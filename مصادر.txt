@@ -1,0 +1,28 @@
+The Rust Programming Language
+Rust by Example
+The Cargo Book
+The rustdoc Book
+The rustc Book
+The Rustonomicon
+The Rust Reference
+Comprehensive Rust
+The Asynchronous Programming in Rust Book
+https://tokio.rs/tokio/tutorial
+The Rust Fuzz Book
+https://tourofrust.com/TOC_en.html
+https://rustlings.rust-lang.org/
+https://lukaswirth.dev/tlborm/
+https://nnethercote.github.io/perf-book/
+https://rust-unofficial.github.io/patterns/
+https://serde.rs/
+https://rust-book.cs.brown.edu/
+https://effective-rust.com/
+https://rust-unofficial.github.io/too-many-lists/index.html
+https://mara.nl/atomics/foreword.html
+https://rust-lang.github.io/api-guidelines/about.html
+https://highassurance.rs/
+https://practice-rust.beatai.org/
+https://fasterthanli.me/articles/a-half-hour-to-learn-rust
+https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md
+https://dhghomon.github.io/easy_rust/
+https://exercism.org/ar/tracks/rust/exercises
