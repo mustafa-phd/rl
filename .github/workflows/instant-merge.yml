@@ -1,0 +1,40 @@
+name: Instant Merge PRs
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh pr merge "$PR_URL" --squash --delete-branch; then
+            exit 0
+          fi
+          status=$(gh pr view "$PR_URL" --json state,isDraft --jq 'if .isDraft then "DRAFT" else .state end' 2>/dev/null || true)
+          if [ "$status" = "MERGED" ] || [ "$status" = "CLOSED" ] || [ "$status" = "DRAFT" ]; then
+            echo "PR is $status; skipping."
+            exit 0
+          fi
+          gh pr merge "$PR_URL" --squash --admin --delete-branch \
+            || gh pr merge "$PR_URL" --squash --auto --delete-branch
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
