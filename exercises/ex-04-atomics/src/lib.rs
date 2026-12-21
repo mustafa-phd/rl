@@ -139,6 +139,7 @@ impl DropBarrier {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+    use std::sync::atomic::AtomicBool;
     use std::thread;
 
     #[test]
@@ -146,10 +147,26 @@ mod tests {
         let counter = BoundedCounter::new(50);
         let successes = AtomicUsize::new(0);
         let sum = AtomicUsize::new(0);
+        let done = AtomicBool::new(false);
 
         thread::scope(|s| {
+            let observer = s.spawn(|| {
+                loop {
+                    let current = counter.current();
+                    assert!(
+                        current <= 50,
+                        "القيمة الحالية {current} يجب ألا تتجاوز السقف 50 أثناء التزاحم"
+                    );
+                    if done.load(Ordering::Acquire) {
+                        break;
+                    }
+                    thread::yield_now();
+                }
+            });
+
+            let mut workers = Vec::with_capacity(8);
             for _ in 0..8 {
-                s.spawn(|| {
+                workers.push(s.spawn(|| {
                     for _ in 0..30 {
                         if let Some(v) = counter.try_increment() {
                             assert!(
@@ -161,7 +178,14 @@ mod tests {
                             sum.fetch_add(v, Ordering::Relaxed);
                         }
                     }
-                });
+                }));
+            }
+
+            let worker_results: Vec<_> = workers.into_iter().map(|h| h.join()).collect();
+            done.store(true, Ordering::Release);
+            observer.join().unwrap();
+            for result in worker_results {
+                result.unwrap();
             }
         });
 
@@ -203,6 +227,33 @@ mod tests {
             producer.join().unwrap();
             assert_eq!(consumer.join().unwrap(), 2024);
         });
+    }
+
+    #[test]
+    fn once_signal_publishes_zero_payload_across_threads() {
+        let signal = OnceSignal::new();
+        assert_eq!(signal.try_read(), None);
+
+        thread::scope(|s| {
+            let producer = s.spawn(|| {
+                assert!(signal.publish(0));
+                assert!(!signal.publish(1));
+            });
+
+            let consumer = s.spawn(|| {
+                loop {
+                    if let Some(v) = signal.try_read() {
+                        return v;
+                    }
+                    thread::yield_now();
+                }
+            });
+
+            producer.join().unwrap();
+            assert_eq!(consumer.join().unwrap(), 0);
+        });
+
+        assert_eq!(signal.try_read(), Some(0));
     }
 
     #[test]
