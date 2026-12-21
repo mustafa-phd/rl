@@ -2,6 +2,8 @@
 
 في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و**`LoadShedLayer`** و**`ConcurrencyLimitLayer`** و**`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق وقت التشغيل غير المتزامن ومزالق حجب الخيوط والإيقاف الآمن المشروحة بمرجعية كاملة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md). أما تشريح `tower::Service` و `poll_ready` وطبقات الوسيط وبناء خدمات `gRPC` عبر `tonic` فمرجعها الأساسي في [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
+
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
 
 ```rust

@@ -4,7 +4,7 @@
 
 ## 1. هندسة توثيق سلسلة التوريد (`SLSA`, `Sigstore`, `SBOM`, `cargo-auditable`)
 
-> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.5**) على أساسيات نظافة التبعيات وقت التطوير والبناء (`Cargo.lock`/`--locked`، نموذج تهديد `build.rs`/`proc-macro`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج) التي يمتلك مرجعها الأساسي [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ويتخصص هنا في **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`tracing` + `OpenTelemetry`/`OTLP`).
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.5**) فوق قواعد النشر والتوافق الدلالي في [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، وأساسيات نظافة التبعيات وقت التطوير والبناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) التي يمتلك مرجعها الأساسي [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، كما يمتدّ فوق تأسيس **`tracing`** المحلي ومعقّمات LLVM في [8.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-08-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md). ويتخصص هذا الدرس في **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`OpenTelemetry`/`OTLP` و `W3C Trace Context`).
 
 ### مستويات `SLSA` (Build Track Levels 1–3) وبيانات `in-toto`
 إطار **SLSA** (Supply-chain Levels for Software Artifacts) يقيس مدى صعوبة تزوير الثنائي بين المستودع المصدري وبيئة الإنتاج:

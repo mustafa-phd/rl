@@ -85,6 +85,73 @@ fn main() { let _ = primary_rust_control(RiskDomain::Web2025); }
 
 **لماذا يفشل؟** مطابقة الأنماط الشاملة (`Exhaustive match`) تمنع إسقاط أي فئة تهديد أو حالة خطأ بصمت — وهو بالضبط ما يعالج ثغرة **إساءة التعامل مع الحالات الاستثنائية (`OWASP 2025: A10`)** وقت الترجمة!
 
+### تفكيك صياغة Rust الأمنية من المبادئ الأولى (`PhantomData`، `impl Trait`، و Turbofish `::<T>`)
+
+تعتمد أنماط الدفاع المعماري في مصفوفة `OWASP` أدناه على ثلاثة تراكيب أساسية في نظام أنواع Rust تفرض الانضباط الأمني وقت الترجمة بصفر كلفة تشغيلية:
+
+- **`PhantomData<State>` (علامة الحالة صفرية الحجم — `Typestate`):** حقل صفري الحجم (`0` بايت، من `std::marker::PhantomData`) يُعلم المترجم أن الهيكل يرتبط منطقيًا بمعامل النوع `State` دون تخزين أي بايتات في الذاكرة. يُستخدم لفصل المراحل الأمنية (مثل `PolicyToken<Unverified>` مقابل `PolicyToken<Verified>` في **A06/A07**)؛ فتقبل الدوال الحساسة الحالة المُتحقَّق منها فقط، ويستحيل تجاوز التحقق وقت الترجمة.
+- **`impl Trait` (تعدد أشكال ساكن بلا تخصيص كومة — `APIT` و `RPIT`):** في موضع المعامل (`rule: impl SecurityRule`) يُولّد المترجم نسخة مخصّصة لكل نوع ملموس (**Monomorphization**) بلا كلفة `Box<dyn Trait>` أو جدول افتراضي؛ وفي موضع الإرجاع (`-> impl SecurityRule`) يُخفي النوع الملموس خلف عقد السمة فقط، ما يمنع المستدعي من الاعتماد على تفاصيل داخلية حساسة.
+- **عامل Turbofish (`::<T>`):** عندما لا يظهر معامل النوع العام في معاملات الدالة (مثل `.parse::<u64>()` لتحليل `order_id` في تحدي `LLM06` أدناه، أو `decode::<Claims>(...)`)، قد يعجز استنتاج الأنواع عن حسم النوع الملموس وحده؛ فتُمرِّر الصيغة `::<T>` النوع صراحةً للمترجم وتُغلق التحليل على حدود رقمية أو هيكلية دقيقة قبل وصول المدخل إلى منطق الأعمال.
+
+```rust
+use std::marker::PhantomData;
+
+struct Unverified;
+struct Verified;
+
+// 1) PhantomData<State>: علامة حالة صفرية الحجم (0 بايت) لمنع تمرير طلب غير مُفحَص (OWASP A06/A07)
+struct PolicyToken<State> {
+    tenant_id: u64,
+    _state: PhantomData<State>,
+}
+
+impl PolicyToken<Unverified> {
+    fn from_raw_tenant(raw: &str) -> Result<Self, &'static str> {
+        // 2) Turbofish ::<u64>: تثبيت نوع التحليل الصريح لمنع الالتباس ورفض أي نص غير رقمي
+        let tenant_id = raw.trim().parse::<u64>().map_err(|_| "invalid tenant_id")?;
+        if tenant_id == 0 {
+            return Err("tenant_id must be non-zero");
+        }
+        Ok(Self { tenant_id, _state: PhantomData })
+    }
+
+    fn verify_with(self, rule: impl SecurityRule) -> Result<PolicyToken<Verified>, &'static str> {
+        // 3) impl Trait في موضع المعامل (APIT): توجيه ساكن بلا تخصيص كومة أو vtable
+        rule.check(self.tenant_id)?;
+        Ok(PolicyToken { tenant_id: self.tenant_id, _state: PhantomData })
+    }
+}
+
+trait SecurityRule {
+    fn check(&self, tenant_id: u64) -> Result<(), &'static str>;
+}
+
+struct ActiveTenantRule;
+impl SecurityRule for ActiveTenantRule {
+    fn check(&self, tenant_id: u64) -> Result<(), &'static str> {
+        if tenant_id <= 10_000 { Ok(()) } else { Err("tenant suspended") }
+    }
+}
+
+// impl Trait في موضع الإرجاع (RPIT): إخفاء النوع الملموس خلف عقد السمة فقط
+fn default_tenant_rule() -> impl SecurityRule {
+    ActiveTenantRule
+}
+
+fn execute_sensitive_action(tok: &PolicyToken<Verified>) -> u64 {
+    tok.tenant_id
+}
+
+fn main() {
+    let raw = PolicyToken::from_raw_tenant("42").unwrap();
+    let verified = raw.verify_with(default_tenant_rule()).unwrap();
+    assert_eq!(execute_sensitive_action(&verified), 42);
+    assert!(PolicyToken::from_raw_tenant("not-a-num").is_err());
+    assert_eq!(std::mem::size_of::<PolicyToken<Verified>>(), std::mem::size_of::<u64>());
+    println!("PhantomData + impl Trait + turbofish verified");
+}
+```
+
 ---
 
 ## المصفوفة المرجعية الكاملة: 60 ثغرة `OWASP` (2020–2026) ودفاعها في Rust
