@@ -97,10 +97,14 @@ pub fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, value, tail))
 }
 
+/// الحد الأقصى الإجمالي لطول إطار كامل (الترويسة + الحمولة).
+pub const MAX_FRAME_LEN: usize = HEADER_LEN + (MAX_PAYLOAD as usize);
+
 /// يقرأ إطارًا مؤطَّرًا من تدفّق (مثل `TcpStream`) داخل مخزن قابل لإعادة الاستخدام.
 ///
 /// يفحص `version` و `len <= MAX_PAYLOAD` **قبل أي تخصيص ذاكرة** على `buf`
-/// لحماية الخادم من هجمات استنزاف الذاكرة (OOM DoS).
+/// لحماية الخادم من هجمات استنزاف الذاكرة (OOM DoS)، ويُفرّغ `buf` عند فشل قراءة الحمولة
+/// حتى لا تبقى بايتات جزئية فاسدة.
 pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut hdr = [0u8; HEADER_LEN];
     reader.read_exact(&mut hdr)?;
@@ -124,8 +128,138 @@ pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Res
     buf.reserve(HEADER_LEN + usize::from(len));
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
-    reader.read_exact(&mut buf[HEADER_LEN..])?;
+    if let Err(err) = reader.read_exact(&mut buf[HEADER_LEN..]) {
+        buf.clear();
+        return Err(err);
+    }
     Ok(())
+}
+
+/// إطار مملوك مستخرج من آلة الحالة التراكمية [`FrameDecoder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedFrame {
+    pub version: u8,
+    pub flags: u8,
+    pub payload: Vec<u8>,
+}
+
+/// أخطاء فك التجميع التراكمي للإطارات عبر التدفّقات المجزَّأة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeError {
+    BufferOverflow,
+    UnsupportedVersion(u8),
+    PayloadTooLarge(usize),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BufferOverflow => {
+                write!(f, "incremental decoder buffer exceeded MAX_FRAME_LEN ({MAX_FRAME_LEN})")
+            }
+            Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
+            Self::PayloadTooLarge(len) => {
+                write!(f, "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecoderState {
+    ReadingHeader,
+    ReadingPayload {
+        version: u8,
+        flags: u8,
+        len: usize,
+    },
+}
+
+/// آلة حالة تراكمية محدودة السعة تفك تجميع الإطارات من دفعات مجزَّأة أو ملتصقة
+/// (مثل قراءات TCP غير الحاجزة) مع احترام سقف `MAX_PAYLOAD` و `MAX_FRAME_LEN`.
+#[derive(Debug)]
+pub struct FrameDecoder {
+    buf: Vec<u8>,
+    state: DecoderState,
+    max_buf: usize,
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameDecoder {
+    /// ينشئ محلّلًا تراكميًا بسقف تخزين افتراضي يساوي [`MAX_FRAME_LEN`].
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            state: DecoderState::ReadingHeader,
+            max_buf: MAX_FRAME_LEN,
+        }
+    }
+
+    /// يعيد عدد البايتات المعلّقة حاليًا داخل مخزن آلة الحالة.
+    pub fn buffered_len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// يغذّي آلة الحالة بدفعة بايتات جديدة مع رفض تجاوز السقف قبل أي تخصيص.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
+        if self.buf.len().saturating_add(chunk.len()) > self.max_buf {
+            return Err(DecodeError::BufferOverflow);
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    /// يستخرج الإطار المكتمل التالي (`Ok(Some(OwnedFrame))`) أو يعيد `Ok(None)`
+    /// عند الحاجة لمزيد من البايتات، مع فحص الإصدار وسقف `MAX_PAYLOAD`.
+    pub fn next_frame(&mut self) -> Result<Option<OwnedFrame>, DecodeError> {
+        loop {
+            match self.state {
+                DecoderState::ReadingHeader => {
+                    if self.buf.len() < HEADER_LEN {
+                        return Ok(None);
+                    }
+                    let version = self.buf[0];
+                    if version != PROTOCOL_VERSION {
+                        return Err(DecodeError::UnsupportedVersion(version));
+                    }
+                    let flags = self.buf[1];
+                    let len = u16::from_be_bytes([self.buf[2], self.buf[3]]);
+                    if len > MAX_PAYLOAD {
+                        return Err(DecodeError::PayloadTooLarge(usize::from(len)));
+                    }
+                    self.buf.drain(..HEADER_LEN);
+                    self.state = DecoderState::ReadingPayload {
+                        version,
+                        flags,
+                        len: usize::from(len),
+                    };
+                }
+                DecoderState::ReadingPayload {
+                    version,
+                    flags,
+                    len,
+                } => {
+                    if self.buf.len() < len {
+                        return Ok(None);
+                    }
+                    let payload: Vec<u8> = self.buf.drain(..len).collect();
+                    self.state = DecoderState::ReadingHeader;
+                    return Ok(Some(OwnedFrame {
+                        version,
+                        flags,
+                        payload,
+                    }));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +362,75 @@ mod tests {
         drop(c2);
 
         server.join().expect("server thread panicked").unwrap();
+    }
+
+    #[test]
+    fn read_bounded_frame_clears_buffer_on_mid_frame_unexpected_eof() {
+        // ترويسة صالحة تعلن طول 5 بايت لكن التدفّق ينقطع بعد بايتين فقط
+        let mut truncated_stream = io::Cursor::new(&[0x01, 0x02, 0x00, 0x05, b'a', b'b'][..]);
+        let mut buf = vec![0xDE, 0xAD];
+        let err = read_bounded_frame(&mut truncated_stream, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn frame_decoder_handles_fragmentation_coalescing_and_bounds() {
+        let f1 = encode_frame(PROTOCOL_VERSION, 0x01, b"hi").unwrap();
+        let f2 = encode_frame(PROTOCOL_VERSION, 0x02, b"bye").unwrap();
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&f1);
+        wire.extend_from_slice(&f2);
+
+        let mut dec = FrameDecoder::new();
+        let mut decoded = Vec::new();
+
+        // تغذية مجزّأة بايتًا تلو الآخر حتى منتصف الإطار الأول
+        for &b in &wire[..5] {
+            dec.push(&[b]).unwrap();
+            if let Some(frame) = dec.next_frame().unwrap() {
+                decoded.push(frame);
+            }
+        }
+        assert!(decoded.is_empty());
+
+        // تغذية الباقي دفعة واحدة (يكمل الإطار الأول ويحمل الإطار الثاني ملتصقًا)
+        dec.push(&wire[5..]).unwrap();
+        while let Some(frame) = dec.next_frame().unwrap() {
+            decoded.push(frame);
+        }
+        assert_eq!(dec.buffered_len(), 0);
+        assert_eq!(
+            decoded,
+            vec![
+                OwnedFrame {
+                    version: 1,
+                    flags: 0x01,
+                    payload: b"hi".to_vec(),
+                },
+                OwnedFrame {
+                    version: 1,
+                    flags: 0x02,
+                    payload: b"bye".to_vec(),
+                },
+            ]
+        );
+
+        // رفض تجاوز سقف المخزن MAX_FRAME_LEN قبل التخصيص
+        let oversized_chunk = vec![0u8; MAX_FRAME_LEN + 1];
+        assert_eq!(dec.push(&oversized_chunk), Err(DecodeError::BufferOverflow));
+        assert_eq!(dec.buffered_len(), 0);
+
+        // رفض إصدار غير مدعوم وطول حمولة يتجاوز MAX_PAYLOAD
+        let mut bad_ver = FrameDecoder::new();
+        bad_ver.push(&[0x09, 0x00, 0x00, 0x00]).unwrap();
+        assert_eq!(
+            bad_ver.next_frame(),
+            Err(DecodeError::UnsupportedVersion(9))
+        );
+
+        let mut too_big = FrameDecoder::new();
+        too_big.push(&[0x01, 0x00, 0x04, 0x01]).unwrap();
+        assert_eq!(too_big.next_frame(), Err(DecodeError::PayloadTooLarge(1025)));
     }
 }
