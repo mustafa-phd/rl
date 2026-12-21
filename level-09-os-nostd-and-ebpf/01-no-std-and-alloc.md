@@ -4,6 +4,8 @@
 
 ## مثال عملي
 
+يوضح المثال التالي مخزنًا نصيًا ثابت السعة على المكدّس (`FixedBuf<const N: usize>`) يعتمد على `core` فقط ويدعم ماكرو التنسيق `write!` دون أي تخصيص Heap أو استدعاء نظام تشغيل:
+
 ```rust
 // كود يعتمد على `core` فقط (صالح للعمل في #![no_std] دون أي Heap أو OS!)
 use core::fmt::{self, Write};
@@ -120,18 +122,127 @@ fn main() { let _ = thread::current(); }
 
 **لماذا يفشل؟** `core` مستقلة تمامًا عن نظام التشغيل؛ كل ما يحتاج نواة OS (`thread`, `fs`, `net`, `Instant`, `println!`) موجود في `std` فقط، وليس في `core`.
 
+## تشريح الإقلاع المجرد ومخطط الرابط (`Bare-Metal Boot & Linker Script`)
+
+في تطبيق `std` عادي، يُحمّل نظام التشغيل ملف `ELF` في الذاكرة ويهيّئ المكدّس ويستدعي `crt0` قبل `main()`. أما على عتاد مجرد (Bare-Metal) عند تشغيل الطاقة (**Power-On Reset**)، فلا يوجد محمّل نظام تشغيل؛ بل يقرأ المعالج جدول المتجهات (Vector Table) مباشرةً من ذاكرة **`Flash` (ROM)** ويهيّئ مؤشّر المكدّس (**Stack Pointer — `SP`**) عند أعلى عنوان في **`RAM`**، ثم يقفز إلى معالج الإقلاع (**Reset Handler**) الذي يُجهّز أقسام الذاكرة قبل دخول كود Rust:
+
+| القسم (Section) | موقعه في الثنائي (`LMA`) | موقعه وقت التشغيل (`VMA`) | ما الذي يحويه؟ | ماذا يفعل كود الإقلاع قبل `_start`؟ |
+| --- | --- | --- | --- | --- |
+| **`.text`** | `Flash` | `Flash` | تعليمات المعالج القابلة للتنفيذ وجدول المتجهات | يُنفَّذ مباشرةً من Flash (XiP — Execute in Place) دون نسخ |
+| **`.rodata`** | `Flash` | `Flash` | الثوابت النصية وجداول البحث (`static` غير القابلة للتعديل) | يُقرأ مباشرةً من Flash لتوفير RAM الثمينة |
+| **`.data`** | `Flash` | **`RAM`** | المتغيرات الساكنة المهيّأة بقيمة غير صفرية (`static mut X: u32 = 42`) | **ينسخها** من `Flash` إلى `RAM` بايتًا ببايت قبل أول سطر Rust |
+| **`.bss`** | لا يشغل مساحة في `Flash` | **`RAM`** | المتغيرات الساكنة المهيّأة بصفر (`static BUF: [u8; 4096] = [0; 4096]`) | **يصفّرها** بالكامل في `RAM` قبل `_start` (وإلا حوت قمامة عشوائية!) |
+| **المكدّس (`Stack`)** | — | أعلى **`RAM`** (ينمو للأسفل) | إطارات الدوال والمتغيرات المحلية مثل `FixedBuf<N>` | يضبط سجل `SP` على `_stack_start`؛ تجاوزه يصطدم بـ `.bss`/`.data` |
+
+> **تشبيه وحدوده:** تخيّل ملف الرابط (`memory.x` + `link.x`) كـ **مخطط معماري صارم لبناء من طابقين**: `Flash` خزانة صخرية لا تُكتب بسهولة لكنها تحفظ التعليمات بعد انقطاع الكهرباء، و`RAM` طاولة عمل سريعة تُمسح عند انقطاع الطاقة. **أين ينكسر التشبيه؟** في العتاد الحقيقي لا توجد «حماية جدران» افتراضية بين المكدّس و`.bss` دون تفعيل وحدة حماية الذاكرة (**MPU**): إذا نما المكدّس أكثر مما يتسع (Stack Overflow)، فإنه يكتب صامتًا فوق `.bss` ويدمّر متغيراتك الساكنة — لذلك تستخدم أنظمة مثل `flip-link` قلب التخطيط بوضع المكدّس أسفل RAM ليتحول الفيضان إلى خطأ عتادي فوري (`HardFault`) بدل تلف صامت!
+
+في منظومة ARM Cortex-M (`cortex-m-rt`)، تكتب ملف **`memory.x`** يخبر الرابط بحدود الذاكرة الفيزيائية للشريحة:
+
+```ld
+/* memory.x: خريطة الذاكرة الفيزيائية لمتحكم ARM Cortex-M (مثل STM32F4) */
+MEMORY
+{
+  /* Flash للقراءة والتنفيذ: تبدأ عند 0x0800_0000 بحجم 512 KiB */
+  FLASH : ORIGIN = 0x08000000, LENGTH = 512K
+  /* SRAM للقراءة والكتابة (.data + .bss + Stack + Heap اختياري) */
+  RAM   : ORIGIN = 0x20000000, LENGTH = 128K
+}
+```
+
+الخطوة الحرجة أمنيًا: إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**) تكسر جميع ثوابت Rust قبل تنفيذ سطر واحد.
+
 ## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 
-| الطبقة | المتطلبات | ما الذي توفره؟ | أين تُستخدم؟ |
+| الطبقة | المتطلبات | ما الذي توفره؟ | التعامل مع نفاد الذاكرة (OOM) | أين تُستخدم؟ |
+| --- | --- | --- | --- | --- |
+| **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | **لا يوجد Heap أصلًا** (كل الذاكرة معروفة وقت الترجمة) | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
+| **`alloc`** | `#[global_allocator]` (`GlobalAlloc`) فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap`, `alloc::format!` | `Vec::push` يُنهي التنفيذ (`abort`/`panic`) عند OOM؛ استخدم `try_reserve` للفشل الآمن | نواة نظام تشغيل بعد تهيئة Heap، أو Firmware بمخصّص ذاكرة مخصّص |
+| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام (`malloc`/jemalloc) | تطبيقات وخوادم User-space |
+
+### تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
+
+لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`:
+
+```rust
+// [no_std: نموذج ربط alloc بمخصّص Heap ساكن في بيئة bare-metal]
+#![no_std]
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+
+struct BumpAlloc; // في الإنتاج: linked_list_allocator أو embedded-alloc (TlsfHeap)
+
+// SAFETY: المخصّص الإنتاجي يضمن محاذاة Layout وعدم تداخل الكتل والتزامن الآمن
+unsafe impl GlobalAlloc for BumpAlloc {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 { core::ptr::null_mut() }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static ALLOCATOR: BumpAlloc = BumpAlloc;
+
+pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), alloc::collections::TryReserveError> {
+    // في النوى والأنظمة الحرجة: افحص التخصيص بـ try_reserve بدل abort فوري عند OOM
+    buf.try_reserve(chunk.len())?;
+    buf.extend_from_slice(chunk);
+    Ok(())
+}
+```
+
+## تصميم حزمة مزدوجة الوضع (`#![cfg_attr(not(feature = "std"), no_std)]`)
+
+قاعدة تصميم المكتبات عالية المستوى في Rust (التشفير، المحلّلات الثنائية، مشغّلات العتاد): **اكتب مكتبتك بـ `core` افتراضيًا واجعل `std` و`alloc` ميزات اختيارية (`Feature Flags`)**، فتعمل نفس الحزمة بلا تعديل على خوادم Linux ومُحمّلات الإقلاع والمتحكمات الدقيقة ونوى أنظمة التشغيل معًا:
+
+```rust
+// [خارجي: بنية lib.rs في حزمة تدعم no_std و alloc و std معًا]
+#![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+// استورد دائمًا من `core::` لا `std::` حتى ينجح البناء عند تعطيل ميزة std
+use core::fmt;
+```
+
+وفي `Cargo.toml` الخاص بالحزمة:
+
+```toml
+[features]
+default = ["std"]
+std = ["alloc"] # تفعيل std يفعّل alloc تلقائيًا
+alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تملك GlobalAlloc
+```
+
+- **التحقق في CI:** اختبر دائمًا `cargo check --no-default-features` (لإثبات نقاء `core` فقط)، ثم `cargo check --no-default-features --features alloc`، ثم `cargo test` (بـ `std` على الحاسوب المضيف). لاحظ أن حزمتَي [`examples/level-09-nostd`](../examples/level-09-nostd/src/lib.rs) و[`exercises/ex-09-nostd-mmio`](../exercises/ex-09-nostd-mmio/src/lib.rs) تستخدمان `#![cfg_attr(not(test), no_std)]` لتبقى المكتبة `no_std` صافية أثناء `cargo check` مع إتاحة مُشغّل الاختبارات على المضيف أثناء `cargo test`.
+
+## استراتيجيات `panic` ومجموعات `heapless` في الأنظمة المدمجة
+
+عند وقوع خطأ غير قابل للاسترداد (`unwrap()` على `None` أو تجاوز فهرس)، يجب أن يقرر معالج `#[panic_handler]` مصير المعالج، مع مراعاة **حجم Flash** (تضمين آلية `core::fmt` لرسائل الـ panic وحدها قد يضيف 10–30 KiB إلى الثنائي!):
+
+| الاستراتيجية / الحزمة | السلوك عند الـ `panic` | الكلفة على `Flash` | متى تختارها؟ |
 | --- | --- | --- | --- |
-| **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
-| **`alloc`** | `#[global_allocator]` فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap` | نواة نظام تشغيل بعد تهيئة Heap، أو برمجيات مدمجة (Firmware) بمخصّص ذاكرة |
-| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | تطبيقات وخوادم User-space |
+| **`panic-halt`** | يدخل حلقة أبدية (`loop {}`) مع إبقاء حالة السجلات للمنقّح | **ضئيلة جدًا** (بضعة بايتات) | اختبارات أولية أو إيقاف فوري بانتظار المنقّح (`GDB`/`probe-rs`) |
+| **`panic-probe` + `defmt`** | يرسل معرّف الرسالة المضغوطة عبر قناة **RTT/SWD** ويُنسّق النص على الحاسوب المضيف (`Deferred Formatting`) | **منخفضة جدًا** (لا يضمّن `core::fmt` في Flash!) | التطوير والتنقيح الاحترافي على المتحكمات الدقيقة |
+| **`panic-reset`** / Watchdog | يسجّل سبب العطل في سجل RAM محفوظ ويعيد تشغيل الشريحة عتاديًا | ضئيلة | الإنتاج الميداني (أنظمة لا يراقبها بشر لمنع التجمّد الدائم) |
+
+- **مكتبة `heapless`:** في بيئات `no_std` بلا مخصّص Heap، توفر حزمة `heapless` هياكل بيانات حتمية ذات سعة ثابتة على المكدّس أو في `.bss` (`heapless::Vec<T, N>`, `heapless::String<N>`, `heapless::spsc::Queue<T, N>`)؛ تعيد `Err(...)` صراحةً عند الامتلاء بدل `abort` وتضمن **صفر تجزئة ذاكرة (Zero Fragmentation)** وزمن تنفيذ حتميًا ($O(1)$).
+
+## تشريح تراكيب Rust من المبادئ الأولى
+
+هذه الأربعة تراكيب هي العمود الفقري لكل كود `#![no_std]` — فهمها من المبادئ الأولى يمنعك من النسخ الأعمى:
+
+| التركيب | ماذا يعني للمترجم؟ | لماذا هو حاسم في `no_std`؟ |
+| --- | --- | --- |
+| **`const N: usize`** (`Const Generics`) | مُعامِل قيمة ثابتة تُعرف وقت الترجمة (ليس متغيرًا على Stack)؛ يولّد `rustc` نسخة مخصّصة (Monomorphization) لكل قيمة `N` (مثل `FixedBuf<32>` و`FixedBuf<4>` كنوعين منفصلين تمامًا) | يمكّنك من وضع المصفوفة `[u8; N]` مباشرةً داخل الـ `struct` على المكدّس بلا Heap ولا مؤشر إضافي ولا كلفة فحص سعة ديناميكية |
+| **`!` (`Never Type`)** | «النوع السفلي» (Bottom Type) بلا أي قيمة ممكنة؛ يعني أن التعبير أو الدالة **لن تعود أبدًا** للمستدعي. لذلك **يتحول `!` ضمنيًا (Coerces) إلى أي نوع** (`u32`, `&str`, `()`) في أفرع `if`/`match` | يُلزم معالج `#[panic_handler]` ودالة `_start() -> !` بألا يعودا أبدًا؛ لأنه لا يوجد نظام تشغيل ولا عنوان عودة صالح في المكدّس للرجوع إليه |
+| **`#[unsafe(no_mangle)]` + `extern "C"`** | `no_mangle` يعطّل تشويه اسم الرمز (Symbol Mangling) ليبقى اسمه `_start` في جدول رموز ELF فيجده الرابط (`Linker`)؛ وسُمّي `unsafe` في Rust 2024 لأن تصادم اسمين في الرابط يسبّب UB صامتًا. أما `extern "C"` فيثبّت اتفاقية الاستدعاء (C ABI) بدل ABI Rust غير المستقر | بدونهما سيسمّي المترجم الدالة شيئًا مثل `_ZN4boot6_start17h9a...E` ويمرّر معاملاتها بترتيب داخلي، فيفشل الرابط أو ينهار الإقلاع فورًا |
+| **`#![cfg_attr(..., no_std)]`** | علامة `!` بعد `#` تجعلها **سمة داخلية (Inner Attribute)** تنطبق على الحزمة بأكملها (`crate root`)، و`cfg_attr(شرط، سمة)` تفعّل `no_std` فقط عند تحقق الشرط وقت الترجمة | تتيح لملف `lib.rs` واحد أن يُترجَم نقيًا على متحكم دقيق (`--no-default-features`) ويُختبر بالكامل على Linux بـ `cargo test` دون تكرار الكود |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **قاعدة تصميم المكتبات عالية المستوى:** اجعل مكتبتك الأساسية تدعم `#![cfg_attr(not(feature = "std"), no_std)]` واستورد من `core::` بدل `std::`؛ هكذا تعمل مكتبتك بسلاسة على خوادم Linux ومُحمّلات الإقلاع (Bootloaders) والمتحكمات الدقيقة ونوى أنظمة التشغيل معًا!
-- **مكتبة `heapless`:** في بيئات `no_std` بلا مخصّص Heap، توفر حزمة `heapless` بدائل آمنة ذات سعة ثابتة على Stack (`heapless::Vec<T, N>`, `heapless::String<N>`, `heapless::spsc::Queue`).
+- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** لأن `self.len <= N` ثابت محفوظ دائمًا، فطرح `N - self.len` **يستحيل أن يفيض**، بينما جمع `self.len + bytes.len()` قد يلتفّ (Overflow) على معالجات 32-بت إذا مرّر متصل شريحة ضخمة — وهو نفس النهج المعتمد في [`examples/level-09-nostd/src/fixed_buf.rs`](../examples/level-09-nostd/src/fixed_buf.rs) و[`exercises/ex-09-nostd-mmio/src/lib.rs`](../exercises/ex-09-nostd-mmio/src/lib.rs).
+- **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
 ## خطأ شائع
 
@@ -140,7 +251,7 @@ fn main() { let _ = thread::current(); }
 
 ## توقّع النتيجة
 
-لماذا يرجع `#[panic_handler]` النوع **`!`** (النوع المتباعد — Never Type)؟
+لماذا يرجع `#[panic_handler]` النوع **`!`** (النوع المتباعد — Never Type)، وكيف يقبل المترجم دمج `halt_forever() -> !` مع الرقم `7: u32` في نفس تعبير `if`؟
 
 ```rust
 fn halt_forever() -> ! {
@@ -158,7 +269,7 @@ fn main() {
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`x=7`**.
-النوع `!` يعني أن الدالة **لن تعود أبدًا** إلى المستدعي (تتوقف أو تدخل حلقة أبدية أو تعيد إقلاع المعالج)؛ وهو ضروري لمعالج الـ `panic` لأنه يستحيل متابعة التنفيذ بعد `panic` في بيئة `no_std`.
+النوع `!` يعني أن الدالة **لن تعود أبدًا** إلى المستدعي (تتوقف أو تدخل حلقة أبدية أو تعيد إقلاع المعالج)، لذلك لا يمكن أن ينتج عن الفرع الأول قيمة من نوع متعارض، فيسمح نظام الأنواع بتحويل `!` ضمنيًا إلى `u32` (أو أي نوع آخر)؛ وهو ضروري لمعالج الـ `panic` و`_start` لأنه يستحيل متابعة التنفيذ بعدهما في بيئة `no_std`.
 
 </details>
 
@@ -211,8 +322,8 @@ fn main() {
 
 ---
 
-- `core` لا تحتاج نظام تشغيل ولا Heap؛ `alloc` تحتاج مخصّصًا فقط؛ `std` تحتاج نظام تشغيل كامل.
-- في `no_std` استخدم `core::fmt::Write` وهياكل ثابتة السعة (`const N: usize` أو `heapless`) بدل `String`/`Vec`.
-- ملفات Bare-Metal التنفيذية تتطلب `#![no_std]` و `#![no_main]` ودالة `#[panic_handler] -> !`.
+- `core` لا تحتاج نظام تشغيل ولا Heap؛ `alloc` تحتاج `#[global_allocator]` (`GlobalAlloc`) فقط وتستدعي `try_reserve` لتفادي `abort` عند OOM؛ `std` تحتاج نظام تشغيل كامل.
+- في Bare-Metal يحدّد `memory.x` حدود `Flash`/`RAM`، ويجب على كود الإقلاع نسخ `.data` وتصفير `.bss` وضبط `SP` قبل الدخول إلى `#[unsafe(no_mangle)] pub extern "C" fn _start() -> !`.
+- صمّم مكتباتك بوضع مزدوج (`#![cfg_attr(not(feature = "std"), no_std)]`)، واستخدم `core::fmt::Write` و`const N: usize` أو `heapless` للذاكرة الحتمية، و`defmt` + `panic-probe` لتفادي تضخم Flash في التنقيح.
 
 **المصادر:** The Embedded Rust Book، Writing an OS in Rust (Philipp Oppermann)، High Assurance Rust | **السابق:** [8.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](../level-08-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) | **التالي:** [9.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md)
