@@ -67,6 +67,8 @@ unshare --user --map-root-user --pid --fork --net --mount ./my_app
 ```
 
 > **حزمة عملية:** جرّب فحوصات سياسة عزل Linux (قائمة `seccomp` وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-10-security`](../examples/level-10-security).
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` من اختبارات فاشلة بصفر تبعيات في [`ex-10-hardening`](../exercises/ex-10-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
 
 ### خطأ قريب (Near-Miss)
 

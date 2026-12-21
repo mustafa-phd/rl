@@ -53,6 +53,8 @@ impl SigningKey for Pkcs11Key {
 ```
 
 > **حزمة عملية:** جرّب مصافحة `Noise_XX` (`snow`) وتصفير الأسرار في [`examples/level-10-security`](../examples/level-10-security).
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` من اختبارات فاشلة بصفر تبعيات في [`ex-10-hardening`](../exercises/ex-10-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
 
 ### خطأ قريب (Near-Miss)
 ```rust

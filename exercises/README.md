@@ -48,6 +48,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | **`ex-07-unsafe-ffi`** | المستوى 7 | تغليف آمن فوق `MaybeUninit` و `NonNull` وحدود FFI دون UB | `init_array`، `safe_slice_from_ffi`، و `OwnedBox<T>` مع `Drop` | `cargo test -p ex-07-unsafe-ffi` |
 | **`ex-08-constant-time`** | المستوى 8 | المقارنة ثابتة الزمن، الاختيار بلا تفرّع، وتصفير الأسرار عند `Drop` | `ct_eq`، `ct_select`، `zeroize_bytes`، و `SecretBuf<N>` | `cargo test -p ex-08-constant-time` |
 | **`ex-09-nostd-mmio`** | المستوى 9 | `#![no_std]`، سجلات `MMIO`، تجريد `embedded-hal`، وترشيح `XDP` | `FixedBuf<N>`، `VolatileReg<u32>` (`set_bits`/`clear_bits`/`wait_ready`)، `TempSensor`/`pulse_reset`، و `xdp_filter_packet` | `cargo test -p ex-09-nostd-mmio` |
+| **`ex-10-hardening`** | المستوى 10 | تحصين الذاكرة ونظافة المفاتيح، عزل Linux (`Cgroups v2`/`seccomp`)، وإثبات `SLSA` مع `traceparent` | `verify_pinned_fingerprint`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent` | `cargo test -p ex-10-hardening` |
 | **`ex-11-invariants`** | المستوى 11 | تصميم الثوابت الموجَّه بالبرهان، الحساب الآمن من الفيضان، وطابور التخرج `RingQueue<T, N>` | `safe_midpoint`، `BoundedIndex<N>`/`read_slot`، `PositiveBalance::sub`، `ValidRange`، و `RingQueue` (`try_push`/`try_pop`) | `cargo test -p ex-11-invariants` |
 
 ## أخطاء شائعة تجنّبها
