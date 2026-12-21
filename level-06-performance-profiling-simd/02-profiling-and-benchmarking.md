@@ -81,6 +81,8 @@ cargo asm --lib -p level-06-performance sum_squares
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance
 > cargo run --manifest-path examples/Cargo.toml -p level-06-performance --profile profiling --example profiling_workload -- 25
 > ```
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق دالة القياس الدقيق `measure_ns_per_iter` بـ `black_box` و `Instant` في [`ex-06-perf-swar`](../exercises/ex-06-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 

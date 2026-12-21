@@ -160,6 +160,8 @@ fn main() {
 > cargo test --manifest-path examples/Cargo.toml -p level-06-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench simd_benchmarks
 > ```
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق الضرب النقطي الصديق للتحويل التلقائي `dot_product_auto_simd` باستخدام `as_chunks::<8>()` و 8 مجمّعات في [`ex-06-perf-swar`](../exercises/ex-06-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 
