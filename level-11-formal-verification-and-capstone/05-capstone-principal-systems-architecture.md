@@ -134,6 +134,8 @@ impl<'a> SecureFrame<'a, Verified> {
 
 > **تطبيق عملي قابل للتشغيل:** جرّب نواة `SecureFrame` المترجَمة بـ `#![no_std]` و `#![forbid(unsafe_code)]` مع اختبارات الحالات الحدّية في [`src/frame.rs`](../examples/level-09-nostd/src/frame.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** نفّذ طابور التخرج `RingQueue<T, N>` (`try_push` بضغط عكسي صريح و `try_pop` بترتيب FIFO عبر دورات الالتفاف) من اختبارات فاشلة في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 
 ### خطأ قريب (Near-Miss)
 

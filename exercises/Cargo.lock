@@ -33,3 +33,7 @@ version = "0.1.0"
 [[package]]
 name = "ex-09-nostd-mmio"
 version = "0.1.0"
+
+[[package]]
+name = "ex-11-invariants"
+version = "0.1.0"
