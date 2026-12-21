@@ -1,10 +1,10 @@
 # 2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)
 
-اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`** للبحث بـ `O(1)` مع حماية **SipHash** ضد هجمات التصادم، **`BTreeMap`** للترتيب والبحث بالمجالات، و**`BinaryHeap`** لطوابير الأولوية.
+اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** للبحث بـ `O(1)` مع حماية **SipHash** ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للترتيب الحتمي والبحث بالمجالات، و**`BinaryHeap`** لطوابير الأولوية.
 
 ## مثال عملي
 ```rust
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 
 fn main() {
     // 1) HashMap + Entry API: عدّ التكرارات ببحث واحد (O(1) متوقّع) بدل بحثين (get ثم insert)
@@ -13,10 +13,13 @@ fn main() {
         *freq.entry(word).or_insert(0) += 1;
     }
 
-    // 2) BTreeMap: مفاتيح مرتّبة دائمًا + استعلام مجال O(log n)
+    // 2) BTreeMap و BTreeSet: ترتيب حتمي دائم + استعلام مجال O(log n) (وعناصر فريدة في BTreeSet)
     let mut ports: BTreeMap<u16, &str> = BTreeMap::from([(443, "https"), (22, "ssh"), (80, "http")]);
     ports.insert(8080, "alt-http");
     let well_known: Vec<_> = ports.range(1..=1024).collect();
+    let allowed: BTreeSet<u16> = BTreeSet::from([443, 22, 80, 443]); // مرتّب وفريد: [22, 80, 443]
+    let mid_ports: Vec<_> = allowed.range(50..=500).copied().collect();
+    assert!(allowed.contains(&443) && mid_ports == vec![80, 443]);
 
     // 3) VecDeque: طابور FIFO حقيقي O(1) من الطرفين (بعكس Vec::remove(0) الذي يكلف O(n)!)
     let mut queue = VecDeque::from(["req1", "req2"]);
@@ -27,7 +30,7 @@ fn main() {
     let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
     let top = alerts.pop();
 
-    println!("rust_freq={} | well_known={:?} | first={:?} | top={:?}", freq["rust"], well_known, first, top);
+    println!("rust_freq={} | well_known={:?} | mid={:?} | first={:?} | top={:?}", freq["rust"], well_known, mid_ports, first, top);
 }
 ```
 
@@ -48,8 +51,8 @@ fn main() {
 | --- | --- | --- | --- | --- |
 | **`Vec<T>`** | نهاية `O(1)`*، بداية `O(n)` | `O(n)` (أو `O(log n)` مرتبًا) | حسب الإدراج | **الخيار الافتراضي**؛ أسرع محلية كاش حتى للبيانات الصغيرة |
 | **`VecDeque<T>`** | بداية ونهاية `O(1)`* | `O(1)` بالفهرس | FIFO / Deque | طوابير المهام، نوافذ انزلاقية، BFS |
-| **`HashMap<K, V>`** | `O(1)` متوقّع | `O(1)` متوقّع | عشوائي | فهرسة سريعة بمفتاح غير مرتّب |
-| **`BTreeMap<K, V>`** | `O(log n)` | `O(log n)` | **مرتّب دائمًا** | استعلامات المجال (`range`), أصغر/أكبر مفتاح، إخراج حتمي |
+| **`HashMap<K, V>` / `HashSet<T>`** | `O(1)` متوقّع | `O(1)` متوقّع | عشوائي | فهرسة سريعة أو فحص عضوية فريد غير مرتّب |
+| **`BTreeMap<K, V>` / `BTreeSet<T>`** | `O(log n)` | `O(log n)` | **مرتّب دائمًا** | عناصر/مفاتيح فريدة مرتّبة، استعلامات المجال (`.range(..)`), إخراج حتمي |
 | **`BinaryHeap<T>`** | `push`/`pop` بـ `O(log n)` | `peek` بـ `O(1)` | Max-Heap (الأكبر أولًا) | جدولة الأولويات، خوارزمية Dijkstra (مع `Reverse<T>` للـ Min-Heap) |
 
 *\*`O(1)` مُطفأ (Amortized): قد يعيد التخصيص عند امتلاء السعة؛ استخدم `with_capacity(n)` إن عرفت الحجم مسبقًا.*
@@ -110,7 +113,7 @@ fn main() {
 </details>
 
 ---
-- اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap` مع `Entry API` للبحث السريع، `BTreeMap` للترتيب والمجالات، و`BinaryHeap` للأولويات.
+- اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap`/`HashSet` للبحث السريع، `BTreeMap`/`BTreeSet` للترتيب الحتمي والمجالات، و`BinaryHeap` للأولويات.
 - `SipHash` في `HashMap` يحمي ضد هجمات **HashDoS**؛ لا تستبدله بمجزّئ غير تشفيري إلا للمفاتيح الموثوقة داخليًا.
 - استخدم `with_capacity(n)` عند معرفة الحجم مسبقًا لتقليل إعادة التخصيص في Heap.
 

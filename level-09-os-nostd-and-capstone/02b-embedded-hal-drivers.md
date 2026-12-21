@@ -1,6 +1,6 @@
 # 9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)
 
-حزمة **`embedded-hal`** توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل مشغّل المستشعر (Driver) عن شريحة المتحكم الدقيق (STM32 / ESP32 / nRF / RP2040)، فتكتب المشغّل **مرة واحدة** وتختبره على الحاسوب عبر محاكاة (Mock) بلا عتاد فعلي!
+حزمة **`embedded-hal`** توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل مشغّل المستشعر (Driver) عن العتاد، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`**) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره بـ Mock على الحاسوب!
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
@@ -55,28 +55,24 @@ fn main() {}
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
 
-## مقارنة طبقات البرمجيات المدمجة في Rust
-
+## مقارنة طبقات البرمجيات المدمجة و HALs (`nrf-hal` مقابل `rppal`)
 | الطبقة | المسؤولية | مثال في منظومة Rust |
 | --- | --- | --- |
 | **PAC (Peripheral Access)** | تغليف آلي لسجلات MMIO لشريحة محددة | `stm32f4`, `nrf52840-pac` |
-| **HAL (Chip HAL)** | واجهة مريحة للشريحة تطبّق سمات `embedded-hal` | `stm32f4xx-hal`, `esp-hal`, `embassy-rp` |
-| **Driver (`embedded-hal`)** | منطق المستشعر/الشاشة مستقل تمامًا عن الشريحة | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
+| **MCU HAL (Bare-Metal `no_std`)** | واجهة متحكم دقيق مباشر على السجلات تطبّق `embedded-hal` | **`nrf-hal`** (Nordic nRF)، `stm32f4xx-hal`, `esp-hal` |
+| **Linux SBC HAL (`std`)** | واجهة محيطيات (GPIO/SPI/I2C) فوق Linux تطبّق `embedded-hal` | **`rppal`** (Raspberry Pi Linux HAL) |
+| **Driver (`embedded-hal`)** | منطق المستشعر مستقل تمامًا عن الشريحة والنظام | مشغّل عام `<S: SpiDevice, P: OutputPin>` يعمل على الاثنين |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-
-- **لماذا `SpiDevice` بدل `SpiBus` في `embedded-hal 1.0`؟** `SpiDevice` يدير خط اختيار الشريحة (`CS`) تلقائيًا حول المعاملة، فيسمح بمشاركة نفس ناقل SPI بين عدة مستشعرات بأمان.
-- **متى تحتاج `embedded-hal-async`؟** في الأنظمة غير المتزامنة (`embassy`) لتجنب الانتظار النشط (Busy-waiting) وتوفير الطاقة أثناء DMA.
+- **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب GPIO/SPI/I2C في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `TempSensor<SPI, LED>` عليهما دون إعادة كتابة منطق المشغّل!
+- **لماذا `SpiDevice` بدل `SpiBus` ومتى `embedded-hal-async`؟** `SpiDevice` يدير خط اختيار الشريحة (`CS`) تلقائيًا لمشاركة الناقل بأمان، و`embedded-hal-async` (مع `embassy`) يتجنب الانتظار النشط (Busy-waiting) أثناء DMA.
 
 ## خطأ شائع
-
-> **الخطأ:** ربط المشغّل مباشرةً بنوع دبوس شريحة محددة (مثل `stm32f4xx_hal::gpio::PA5`) بدل السمة العامة `OutputPin`.
-> **التصحيح:** اجعل المشغّل عامًا على سمات `embedded-hal` (`OutputPin`, `SpiDevice`, `I2c`) ليصبح محمولًا وقابلًا للاختبار على الحاسوب عبر `embedded-hal-mock`.
+> **الخطأ:** ربط المشغّل مباشرةً بنوع دبوس شريحة محددة (مثل `nrf_hal::gpio::Pin` أو `rppal::gpio::OutputPin`) بدل السمة العامة `embedded_hal::digital::OutputPin`.
+> **التصحيح:** اجعل المشغّل عامًا على سمات `embedded-hal` (`OutputPin`, `SpiDevice`, `I2c`) ليصبح محمولًا بين `nrf-hal` و`rppal` وقابلًا للاختبار بـ `embedded-hal-mock`.
 
 ## توقّع النتيجة
-
 ماذا يطبع الكود عند تمرير حرارة أقل من الحدّ؟
-
 ```rust
 trait OutputPin { fn set_high(&mut self); fn set_low(&mut self); }
 struct Led(bool);
@@ -84,16 +80,13 @@ impl OutputPin for Led { fn set_high(&mut self) { self.0 = true; } fn set_low(&m
 fn check<P: OutputPin>(temp: u8, led: &mut P) { if temp >= 80 { led.set_high(); } else { led.set_low(); } }
 fn main() { let mut led = Led(true); check(60, &mut led); println!("led_on={}", led.0); }
 ```
-
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`led_on=false`**؛ لأن `60 < 80` فاستُدعيت `set_low()` عبر نفس السمة المحمولة بصفر تكلفة وقت تشغيل.
 </details>
 
 ## تحدي
-
 اكتب `pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` تضبط الدبوس على `low` ثم `high`، واختبرها بـ `MockPin(Vec<bool>)` للتحقق أن التسلسل `[false, true]`.
-
 <details><summary>الحل المقترح</summary>
 
 ```rust
@@ -112,13 +105,11 @@ fn main() {
     println!("pulse={:?}", pin.0);
 }
 ```
-
 </details>
 
 ---
-
-- **`embedded-hal`** يفصل منطق المشغّل عن الشريحة عبر سمات `no_std` صفرية التكلفة (`OutputPin`, `SpiDevice`, `I2c`).
+- **`embedded-hal`** يفصل منطق المشغّل عن العتاد، فيعمل نفس المشغّل على متحكمات مجردة (**`nrf-hal`**) وحواسيب Linux المدمجة (**`rppal`**) بلا إعادة كتابة.
 - فضّل **`SpiDevice`** على `SpiBus` لمشاركة الناقل بأمان مع إدارة تلقائية لخط `CS`.
 - اختبر المشغّلات على الحاسوب بمحاكاة (`Mock`) قبل تنزيلها على العتاد الحقيقي.
 
-**المصادر:** The Embedded Rust Book (`embedded-hal`), `docs.rs/embedded-hal` (v1.0) | **السابق:** [9.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md) | **التالي:** [9.3 استدعاءات النظام والعزل الأمني](03-syscalls-and-sandboxing.md)
+**المصادر:** The Embedded Rust Book (`embedded-hal`), `docs.rs/embedded-hal` (v1.0), `docs.rs/nrf-hal`, `docs.rs/rppal` | **السابق:** [9.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md) | **التالي:** [9.3 استدعاءات النظام والعزل الأمني](03-syscalls-and-sandboxing.md)
