@@ -292,12 +292,12 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 // ❌ التقاط Rc<T> غير Send داخل كتلة async تُرجع كـ BoxFuture (+ Send)
 fn bad_call() -> BoxFuture<usize> {
     let local = Rc::new(42usize);
-    Box::pin(async move { *local }) // E0277: `Rc<usize>` cannot be sent between threads safely
+    Box::pin(async move { *local }) // error: future cannot be sent between threads safely
 }
 fn main() { let _ = bad_call(); }
 ```
 
-**لماذا يفشل؟** `BoxFuture` يشترط `+ Send` كي يستطيع `tokio` نقل الـ `Future` بين خيوط العمل؛ التقاط `Rc` (أو إبقاء `MutexGuard` حيًا عبر `.await`) يُسقط `Send` ويرفضه المترجم (`E0277`).
+**لماذا يفشل؟** `BoxFuture` يشترط `+ Send` كي يستطيع `tokio` نقل الـ `Future` بين خيوط العمل؛ التقاط `Rc` (أو إبقاء `MutexGuard` حيًا عبر `.await`) يُسقط `Send` ويرفضه المترجم برسالة `error: future cannot be sent between threads safely`.
 
 #### خطأ قريب 2: تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`
 
