@@ -1,7 +1,10 @@
 //! أمثلة واختبارات عملية للمستوى 12: التحقق الصوري (`proptest` و `Kani`) ونظام التخرج المتكامل.
 //!
 //! - **النواة الأساسية (الدروس 12.1–12.4):** `safe_midpoint`، `clamp_u32`، `saturating_discount`،
-//!   `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode`، و `RingBuffer`.
+//!   `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode`، `RingBuffer`،
+//!   وآلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`).
+//! - **مواصفات التحقق الاستنتاجي (`formal/`):** `verus_ring_buffer.rs` و `creusot_bounded_counter.rs`
+//!   مع سكربت التحقق الموحّد `verify_formal.sh`.
 //! - **نظام التخرج المتكامل (الدرس 12.5 — `capstone_system`):**
 //!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بصفر مسارات `panic!`
 //!   - [`queue`]: طابور حلقي محدود السعة `RingQueue<T, N>` بثوابت رياضية مثبتة
@@ -9,6 +12,8 @@
 //!   - [`fuzz`]: محرك Fuzzing حتمي داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
 
 #![forbid(unsafe_code)]
+
+use core::marker::PhantomData;
 
 pub mod fuzz;
 pub mod protocol;
@@ -164,6 +169,111 @@ impl<T: Copy + Default, const N: usize> RingBuffer<T, N> {
     }
 }
 
+/// وحدة ختم خاصة تمنع أي حزمة خارجية من تزوير حالة جديدة لـ [`VerifiedTx`].
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) لحالات المعاملة في نمط `Typestate`.
+pub trait TxState: sealed::Sealed {}
+
+/// حالة ابتدائية: معاملة مسودة لم تُوقَّع بعد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Draft;
+/// حالة وسيطة: معاملة موقَّعة جاهزة للاعتماد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signed;
+/// حالة نهائية: معاملة معتمدة لا يمكن إعادة توقيعها أو تعديلها.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Committed;
+
+impl sealed::Sealed for Draft {}
+impl sealed::Sealed for Signed {}
+impl sealed::Sealed for Committed {}
+
+impl TxState for Draft {}
+impl TxState for Signed {}
+impl TxState for Committed {}
+
+/// آلة حالة معاملة محروسة بالنوع (`Sealed Typestate`) بصفر كلفة تشغيل (`0B` للعلامة).
+///
+/// استخدام `PhantomData<fn() -> State>` بدل `PhantomData<State>` يفصل علامة الحالة
+/// عن الملكية فلا يسرّب `!Send`/`!Sync` إلى الهيكل، كما تمنع `mod sealed` حقن حالات خارجية:
+///
+/// ```compile_fail
+/// use level_12_verification::{TxState, VerifiedTx};
+///
+/// struct Forged;
+/// impl TxState for Forged {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// ```
+///
+/// ```compile_fail
+/// use level_12_verification::VerifiedTx;
+///
+/// let draft = VerifiedTx::new_draft(1, 500);
+/// let _ = draft.commit(); // ❌ خطأ ترجمة: لا يمكن اعتماد مسودة قبل التوقيع
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct VerifiedTx<State: TxState> {
+    id: u64,
+    amount: u64,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: TxState> VerifiedTx<State> {
+    /// معرف المعاملة.
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// قيمة المعاملة.
+    pub const fn amount(&self) -> u64 {
+        self.amount
+    }
+}
+
+impl VerifiedTx<Draft> {
+    /// إنشاء معاملة في حالة المسودة (`Draft`) — بوابة البناء الوحيدة.
+    pub const fn new_draft(id: u64, amount: u64) -> Self {
+        Self {
+            id,
+            amount,
+            _state: PhantomData,
+        }
+    }
+
+    /// انتقال خطّي (`Move`): يستهلك المسودة ولا ينتقل إلى `Signed` إلا عند صحة التوقيع.
+    pub const fn sign(self, signature_valid: bool) -> Result<VerifiedTx<Signed>, Self> {
+        if signature_valid {
+            Ok(VerifiedTx {
+                id: self.id,
+                amount: self.amount,
+                _state: PhantomData,
+            })
+        } else {
+            Err(self)
+        }
+    }
+}
+
+impl VerifiedTx<Signed> {
+    /// انتقال خطّي (`Move`): يستهلك الحالة الموقّعة ويعتمدها نهائيًا (`Committed`).
+    pub const fn commit(self) -> VerifiedTx<Committed> {
+        VerifiedTx {
+            id: self.id,
+            amount: self.amount,
+            _state: PhantomData,
+        }
+    }
+}
+
+impl VerifiedTx<Committed> {
+    /// قراءة إيصال المعاملة المعتمدة فقط.
+    pub const fn receipt(&self) -> (u64, u64) {
+        (self.id, self.amount)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +287,27 @@ mod tests {
         assert!(rb.is_full());
         assert_eq!(rb.push(7), Err(7));
         assert_eq!(rb.pop(), None);
+    }
+
+    #[test]
+    fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<VerifiedTx<Draft>>();
+        assert_send_sync::<VerifiedTx<Signed>>();
+        assert_send_sync::<VerifiedTx<Committed>>();
+
+        assert_eq!(core::mem::size_of::<VerifiedTx<Draft>>(), 16);
+        assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
+
+        let draft = VerifiedTx::new_draft(7, 500);
+        let draft = draft
+            .sign(false)
+            .expect_err("invalid signature keeps Draft");
+        let signed = draft.sign(true).expect("valid signature transitions");
+        let committed = signed.commit();
+        assert_eq!(committed.id(), 7);
+        assert_eq!(committed.amount(), 500);
+        assert_eq!(committed.receipt(), (7, 500));
     }
 
     #[derive(Debug, Clone)]
@@ -339,5 +470,70 @@ mod verification {
         assert_eq!(rb.pop(), Some(c));
         assert_eq!(rb.pop(), None);
         assert!(rb.is_empty());
+    }
+
+    /// برهان صوري على `saturating_discount` مع فحوص القابلية للوصول (`kani::cover!`).
+    #[kani::proof]
+    fn prove_saturating_discount_with_reachability() {
+        let price: u32 = kani::any();
+        let discount: u32 = kani::any();
+        let out = saturating_discount(price, discount);
+
+        assert!(out <= price);
+        if discount >= price {
+            assert_eq!(out, 0);
+            kani::cover!(discount > price, "discount exceeding price saturates to 0");
+        } else {
+            assert_eq!(out, price - discount);
+            kani::cover!(out > 0, "partial discount leaves positive remainder");
+        }
+    }
+
+    /// برهان صوري: السعة الصفرية والالتفاف الكامل في `RingBuffer` خاليان من `panic!` والفيضان.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn prove_ring_buffer_zero_capacity_and_wraparound() {
+        let mut zero = RingBuffer::<u8, 0>::new();
+        let x: u8 = kani::any();
+        assert_eq!(zero.push(x), Err(x));
+        assert_eq!(zero.pop(), None);
+
+        let mut rb = RingBuffer::<u8, 3>::new();
+        let v0: u8 = kani::any();
+        let v1: u8 = kani::any();
+        let v2: u8 = kani::any();
+        let v3: u8 = kani::any();
+        assert_eq!(rb.push(v0), Ok(()));
+        assert_eq!(rb.push(v1), Ok(()));
+        assert_eq!(rb.push(v2), Ok(()));
+        assert_eq!(rb.push(v3), Err(v3));
+        assert_eq!(rb.pop(), Some(v0));
+        assert_eq!(rb.push(v3), Ok(()));
+        assert_eq!(rb.pop(), Some(v1));
+        assert_eq!(rb.pop(), Some(v2));
+        assert_eq!(rb.pop(), Some(v3));
+        assert!(rb.is_empty());
+    }
+
+    /// برهان صوري لثوابت آلة الحالة المختومة `VerifiedTx<State>` لكل القيم الرمزية.
+    #[kani::proof]
+    fn prove_verified_tx_typestate_invariants() {
+        let id: u64 = kani::any();
+        let amount: u64 = kani::any();
+        let valid: bool = kani::any();
+
+        let draft = VerifiedTx::new_draft(id, amount);
+        match draft.sign(valid) {
+            Ok(signed) => {
+                assert!(valid);
+                let committed = signed.commit();
+                assert_eq!(committed.receipt(), (id, amount));
+            }
+            Err(returned_draft) => {
+                assert!(!valid);
+                assert_eq!(returned_draft.id(), id);
+                assert_eq!(returned_draft.amount(), amount);
+            }
+        }
     }
 }

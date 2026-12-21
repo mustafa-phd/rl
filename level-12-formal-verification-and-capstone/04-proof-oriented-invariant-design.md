@@ -2,7 +2,7 @@
 
 التحقق الصوري لا يُضاف في آخر يوم قبل الإطلاق؛ بل يُبنى بـ **تصميم معماري موجَّه بالبرهان**: اعزل **نواة التحقق الحرجة (`Verification / Security Kernel`)** في دوال صغيرة نقية خالية من I/O، واجعل الثوابت جزءًا من **نظام الأنواع (`Newtype` / `Typestate` / `Parse, Don't Validate`)** لئلا يُضطر المدقّق لإعادة إثباتها في كل دالة، وميّز بدقة بين **ثوابت السلامة (`Safety Invariants`)** و**ثوابت الصلاحية (`Validity Invariants`)** قبل تطبيق **هرم الثقة المتدرج**.
 
-**خريطة الدرس:** سنبدأ بمثال `BoundedIndex<const N: usize>` مع تصحيح الفرق الحاسم بين **ضمان عدم الـ `panic!` على مستوى النوع** و**حذف LLVM لفحص الحدود**، ثم نفكّك صياغة Rust من المبادئ الأولى (`BoundedIndex<const N: usize>`، `PhantomData<S>`، و `(v > 0).then_some(...)`)، ثم نطبّق عمليًا **نمط الحالات بالأنواع (`Typestate` + `PhantomData<S>`)**، ومبدأ **حلّل ولا تتحقق فقط (`Parse, Don't Validate`)**، والفارق الدقيق بين **ثوابت السلامة مقابل الصلاحية (`Safety vs Validity`)**، وأخيرًا مثالًا كاملًا قابلًا للتشغيل لـ **النواة الوظيفية والغلاف الإمرائي (`Functional Core, Imperative Shell`)**.
+**خريطة الدرس:** سنبدأ بمثال `BoundedIndex<const N: usize>` مع تصحيح الفرق الحاسم بين **ضمان عدم الـ `panic!` على مستوى النوع** و**حذف LLVM لفحص الحدود**، ثم نفكّك صياغة Rust من المبادئ الأولى (`BoundedIndex<const N: usize>`، `PhantomData<fn() -> S>` مع `mod sealed`، و `(v > 0).then_some(...)`)، ثم نطبّق عمليًا **نمط الحالات بالأنواع المختوم (`Sealed Typestate` + `PhantomData<fn() -> S>`)**، ومبدأ **حلّل ولا تتحقق فقط (`Parse, Don't Validate`)**، والفارق الدقيق بين **ثوابت السلامة مقابل الصلاحية (`Safety vs Validity`)**، وأخيرًا مثالًا كاملًا قابلًا للتشغيل لـ **النواة الوظيفية والغلاف الإمرائي (`Functional Core, Imperative Shell`)**.
 
 ## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`BoundedIndex<N>`) يضمن عدم الـ `panic!`
 
@@ -46,7 +46,7 @@ fn main() {
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
 
 - **`BoundedIndex<const N: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `N` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `BoundedIndex<4>` و `BoundedIndex<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك فهرسة `[u32; 4]` بفهرس `BoundedIndex<8>`!
-- **`PhantomData<S>` (نوع صفري الحجم — `Zero-Sized Type`):** إذا أردت ربط حالة منطقية `S` (مثل `Unauthenticated` أو `Authenticated`) بهيكل `Session<S>` دون تخزين أي حقل فعلي من النوع `S`، سيرفض المترجم وجود معامل نوع غير مستخدم (`error[E0392]: type parameter S is never used`). نضع الحقل `_state: PhantomData<S>` الذي حجمه **0 بايت** في الذاكرة ويدل المترجم على التباين (`Variance`) وعلاقة الملكية دون أي كلفة وقت تشغيل.
+- **`PhantomData<fn() -> S>` مع `mod sealed` (علامة صفرية الحجم بلا تسرّب `!Send`/`!Sync`):** إذا أردت ربط حالة منطقية `S` (مثل `Draft` أو `Signed`) بهيكل `Transaction<S>` دون تخزين حقل فعلي من النوع `S`، يرفض المترجم معامل النوع غير المستخدم (`E0392`). نضع `_state: PhantomData<fn() -> S>` الذي حجمه **0 بايت** في الذاكرة ويفصل العلامة عن الملكية فلا يسرّب `!Send`/`!Sync` (على خلاف `PhantomData<S>`)، ونختم سمة الحالة عبر وحدة خاصة `mod sealed` حتى لا تتمكن أي حزمة خارجية من تزوير حالة دخيلة!
 - **`(v > 0).then_some(Self(v))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(v)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
 
 ### خطأ قريب (Near-Miss)
@@ -67,64 +67,79 @@ fn main() {
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (`Representation Invariant`)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
-> **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) أساسًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**؛ شغّلها عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+> **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و **Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ---
 
-## نمط الحالات بالأنواع (`Typestate`) + `PhantomData<S>` بصفر كلفة تشغيل
+## نمط الحالات بالأنواع المختوم (`Sealed Typestate`) + `PhantomData<fn() -> S>` بصفر كلفة تشغيل
 
-بدل فحص `if !self.authenticated { return Err(...); }` في كل دالة (وهو ثابت وقت تشغيل قد يُنسى)، يحوّل **Typestate** مخطط انتقالات البروتوكول إلى **أنواع مستقلة** ويستخدم **نقل الملكية (`Move Semantics`)** لاستهلاك الحالة القديمة ومنع إعادة استخدامها:
+بدل فحص `if !self.authenticated { return Err(...); }` في كل دالة (وهو ثابت وقت تشغيل قد يُنسى)، يحوّل **Typestate** مخطط انتقالات البروتوكول إلى **أنواع مستقلة مختومة عبر `mod sealed`** ويستخدم **نقل الملكية (`Move Semantics`)** لاستهلاك الحالة القديمة ومنع إعادة استخدامها، مع `PhantomData<fn() -> S>` لمنع تسرّب `!Send`/`!Sync`:
 
 ```rust
-use std::marker::PhantomData;
-use std::mem::size_of;
+mod tx {
+    use std::marker::PhantomData;
 
-// حالات صفرية الحجم (Zero-Sized Marker Types)
-struct Draft;
-struct Signed;
-struct Committed;
-
-struct Transaction<S> {
-    id: u64,
-    amount: u64,
-    _state: PhantomData<S>, // 0 بايت: يثبّت الحالة S في نظام الأنواع فقط
-}
-
-impl Transaction<Draft> {
-    fn new(id: u64, amount: u64) -> Self {
-        Self { id, amount, _state: PhantomData }
+    mod sealed {
+        pub trait Sealed {}
     }
 
-    // تستهلك self (Move) فتستحيل إعادة توقيع نفس المسودة أو تعديلها لاحقًا!
-    fn sign(self, key_ok: bool) -> Result<Transaction<Signed>, &'static str> {
-        if !key_ok { return Err("invalid signature"); }
-        Ok(Transaction { id: self.id, amount: self.amount, _state: PhantomData })
-    }
-}
+    pub trait TxState: sealed::Sealed {}
 
-impl Transaction<Signed> {
-    fn commit(self) -> Transaction<Committed> {
-        Transaction { id: self.id, amount: self.amount, _state: PhantomData }
-    }
-}
+    // حالات صفرية الحجم مختومة (لا يمكن لأي وحدة خارجية تنفيذ TxState)
+    pub struct Draft;
+    pub struct Signed;
+    pub struct Committed;
 
-impl Transaction<Committed> {
-    fn receipt(&self) -> (u64, u64) { (self.id, self.amount) }
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Signed {}
+    impl sealed::Sealed for Committed {}
+    impl TxState for Draft {}
+    impl TxState for Signed {}
+    impl TxState for Committed {}
+
+    pub struct Transaction<S: TxState> {
+        id: u64,
+        amount: u64,
+        _state: PhantomData<fn() -> S>, // 0 بايت: علامة نوع بلا ملكية ولا تسرّب !Send
+    }
+
+    impl Transaction<Draft> {
+        pub fn new(id: u64, amount: u64) -> Self {
+            Self { id, amount, _state: PhantomData }
+        }
+
+        // تستهلك self (Move) فتستحيل إعادة توقيع نفس المسودة أو تعديلها لاحقًا!
+        pub fn sign(self, key_ok: bool) -> Result<Transaction<Signed>, &'static str> {
+            if !key_ok { return Err("invalid signature"); }
+            Ok(Transaction { id: self.id, amount: self.amount, _state: PhantomData })
+        }
+    }
+
+    impl Transaction<Signed> {
+        pub fn commit(self) -> Transaction<Committed> {
+            Transaction { id: self.id, amount: self.amount, _state: PhantomData }
+        }
+    }
+
+    impl Transaction<Committed> {
+        pub fn receipt(&self) -> (u64, u64) { (self.id, self.amount) }
+    }
 }
 
 fn main() {
-    // إثبات أن PhantomData<S> لا يضيف أي بايت على الإطلاق (8 + 8 = 16 بايت فقط)
-    assert_eq!(size_of::<Transaction<Draft>>(), 16);
-    assert_eq!(size_of::<Transaction<Committed>>(), 16);
+    use std::mem::size_of;
+    // إثبات أن PhantomData<fn() -> S> لا يضيف أي بايت على الإطلاق (8 + 8 = 16 بايت فقط)
+    assert_eq!(size_of::<tx::Transaction<tx::Draft>>(), 16);
+    assert_eq!(size_of::<tx::Transaction<tx::Committed>>(), 16);
 
-    let draft = Transaction::new(7, 500);
+    let draft = tx::Transaction::new(7, 500);
     // لا يمكن استدعاء draft.commit() هنا — خطأ ترجمة لأن commit معرّفة فقط على Transaction<Signed>!
     let signed = draft.sign(true).unwrap();
     let committed = signed.commit();
     assert_eq!(committed.receipt(), (7, 500));
-    println!("typestate transitions verified at compile time (0B overhead)");
+    println!("sealed typestate transitions verified at compile time (0B overhead)");
 }
 ```
 
@@ -347,7 +362,7 @@ fn main() {
 
 ---
 
-- احرس كل ثابت رياضي بـ **حقول خاصة داخل وحدة (`mod`)** وبوابات `Parse, Don't Validate` و `Typestate` مع `PhantomData<S>` (0 بايت)، وميّز بين **ضمان عدم الـ `panic!` بالنوع** و**حذف LLVM لفحص الحدود** الذي يُفحص عبر `cargo asm --release`.
+- احرس كل ثابت رياضي بـ **حقول خاصة داخل وحدة (`mod`)** وبوابات `Parse, Don't Validate` و `Typestate` المختوم (`mod sealed` + `PhantomData<fn() -> S>` بـ 0 بايت)، وميّز بين **ضمان عدم الـ `panic!` بالنوع** و**حذف LLVM لفحص الحدود** الذي يُفحص عبر `cargo asm --release`.
 - افصل بدقة بين **ثوابت الصلاحية (`Validity`: ممنوع خرقها لحظة واحدة)** و**ثوابت السلامة (`Safety`: تُستعاد قبل حدود الواجهة الآمنة)**.
 - اعزل **النواة الوظيفية النقية (`Functional Core`)** عن الغلاف الإمرائي (`Imperative Shell`)، وطبّق **هرم الثقة** بذكاء: الأنواع والاختبارات لكل الكود، `cargo-fuzz` للمحلّلات، `Miri` لـ `unsafe`، و **Kani/Verus** للنواة الحرجة أمنيًا.
 

@@ -2,7 +2,7 @@
 
 فحص النماذج المحدود (**Kani**) يقف عند حدّ معين للفّات الحلقات (`unwind(N)`)؛ أما **التحقق الاستنتاجي (`Deductive Verification`)** عبر **Verus** و **Creusot** و **Prusti** فيُبرهن صحة الدالة **لكل الأحجام والمدخلات إلى ما لا نهاية** عبر كتابة **عقود رياضية** (`requires` / `ensures` / `invariant` / `decreases`) تُحوَّل إلى شروط تحقق (`Verification Conditions`) يُثبتها محرك SMT (**Z3** / **CVC5** / **Alt-Ergo**) بالاستقراء الرياضي (**Induction**)!
 
-**خريطة الدرس:** سنبدأ بمثال البحث الثنائي القابل للتشغيل ثم بعقد **Verus** الكامل لدالة `max_slice` (مع إصلاح شرط الانتماء `exists` واستيراد `vstd::prelude::*`)، ثم نفكّك صياغة التحقق الاستنتاجي من المبادئ الأولى (أوضاع `spec`/`proof`/`exec`، والفرق بين `Ghost` و `Tracked`، ونبوءة Pearlite في Creusot `^x` مقابل `*x`)، ثم نغوص في **ثلاثيات هور (`Hoare Triples`)** وأضعف الشروط المسبقة (`Weakest Preconditions`)، ومُحفّزات Z3 (`#[trigger]`) وتشخيص انتهاء المهلة (`Timeout Triage`)، ونختم بمقتطفات عقود حقيقية في **Creusot** و **Prusti**.
+**خريطة الدرس:** سنبدأ بمثال البحث الثنائي القابل للتشغيل ثم بعقد **Verus** الكامل لدالة `max_slice` (مع شرط الانتماء `exists` واستيراد `vstd::prelude::*`)، ثم نفكّك صياغة التحقق الاستنتاجي من المبادئ الأولى (أوضاع `spec`/`proof`/`exec`، والفرق بين `Ghost<T>` و `Tracked<T>`، ونبوءة Pearlite في Creusot `^x` مقابل `*x`)، ثم نبرهن **ثابتًا نظميًا وأمنيًا حقيقيًا في Verus** (طابور حلقي محدود + إذن كتابة خطّي `Tracked<WritePermit>` + عدّاد تسلسل رتيب بلا فيضان)، ثم نغوص في **ثلاثيات هور (`Hoare Triples`)** وأضعف الشروط المسبقة ومُحفّزات Z3 (`#[trigger]` / `#![auto]` / `opaque`)، وبعدها نقارن عقود **Creusot** (النبوءة و `@`) و **Prusti** (`Viper/Silicon`) مع **مصفوفة قرار إنتاجية بين Kani و Verus و Creusot و Prusti**، ونختم بدليل **تشغيل وتحقق محلي قابل لإعادة الإنتاج** عبر [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
 
 ## مثال عملي: محاكاة عقود `requires` / `ensures` / `invariant` في Rust القياسي
 
@@ -86,9 +86,103 @@ verus! {
   - بينما يمثّل **`^x`** (تُقرأ *final value* أو *prophecy of `x`*) القيمة **النهائية** التي سيحملها المتغير عند **انتهاء الاستعارة الحصرية**.
   - لماذا يعمل هذا بأناقة فريدة في Rust؟ لأن نظام الملكية يضمن عدم وجود أي مرجع آخر يقرأ أو يكتب إلى `x` طوال عمر `&mut T` (لا `Aliasing`)؛ فبمجرد انتهاء الاستعارة تُربط النبوءة `^x` بقيمتها النهائية وتنتقل بسلاسة إلى الدالة المستدعية دون الحاجة إلى منطق فصل معقّد للذاكرة!
 
-> **حزمة مرافقة في المستودع:** توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) أساسًا عمليًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**، ويمكنك تشغيل اختباراتها عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+> **حزمة مرافقة ومواصفات صورية جاهزة في المستودع:** توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) كل طبقات التحقق جنبًا إلى جنب:
+> - اختبارات `proptest` وحزم **Kani** (`#[cfg(kani)]`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)، و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
+> - مواصفات استنتاجية مستقلة جاهزة للتشغيل: [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ **Verus** و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ **Creusot**.
+> - سكربت التحقق الموحّد [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) لتشغيل Rust/`proptest` تلقائيًا مع كشف وتنفيذ `kani`/`verus`/`creusot` إن وُجدت.
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+
+---
+
+## برهان ثابت نظمي وأمني حقيقي في **Verus**: طابور حلقي + إذن خطّي (`Tracked`) + تسلسل رتيب
+
+في أنظمة الإنتاج والأمن، لا نبرهن دوال رياضية معزولة فحسب؛ بل نربط **الحالة التنفيذية (`exec`)** بـ **نموذج رياضي شبح (`Ghost<Seq<u64>>`)** و **إذن قدرة خطّي (`Tracked<WritePermit>`)** بحيث يثبت Z3 لكل سعة `cap > 0` استحالة تجاوز الحدود أو الفيضان أو الكتابة دون إذن القناة الصحيح:
+
+```rust
+// [أداة: يتطلب مدقّق Verus (verus-lang) — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
+use vstd::prelude::*;
+
+verus! {
+    /// إذن كتابة خطّي (0 بايت وقت التشغيل): يخضع لـ Borrow Checker فلا يُنسَخ ولا يُزوَّر
+    pub tracked struct WritePermit {
+        pub ghost channel_id: nat,
+    }
+
+    pub struct BoundedRingBuffer {
+        buf: Vec<u64>,
+        cap: usize,
+        head: usize,
+        len: usize,
+        next_seq: u64,
+        model: Ghost<Seq<u64>>,      // نموذج FIFO مجرد: يُمحى قبل كود الآلة
+        channel_id: Ghost<nat>,      // يربط القناة بإذن الكتابة الخطّي
+    }
+
+    impl BoundedRingBuffer {
+        /// دالة مواصفات (spec fn): حساب الفهرس الدائري على أعداد صحيحة غير محدودة `int`
+        pub closed spec fn slot_index(&self, offset: int) -> int {
+            (self.head as int + offset) % (self.cap as int)
+        }
+
+        /// الثابت التمثيلي الكامل (Representation Invariant)
+        pub closed spec fn well_formed(&self) -> bool {
+            &&& self.cap > 0
+            &&& self.buf@.len() == self.cap as int
+            &&& self.head < self.cap
+            &&& self.len <= self.cap
+            &&& self.model@.len() == self.len as int
+            &&& forall|i: int|
+                0 <= i < self.len as int ==>
+                    #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
+        }
+
+        /// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
+        proof fn lemma_tail_distinct(&self, i: int)
+            requires
+                self.well_formed(),
+                self.len < self.cap,
+                0 <= i < self.len as int,
+            ensures
+                self.slot_index(i) != self.slot_index(self.len as int),
+        {
+            // تفكيك رياضي موجّه لـ Z3 يمنع تباطؤ الحساب المعياري غير الخطّي
+            let h = self.head as int;
+            let c = self.cap as int;
+            let l = self.len as int;
+            assert(0 < l - i < c);
+        }
+
+        /// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
+        pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
+            requires
+                old(self).well_formed(),
+                permit.channel_id == old(self).channel_id@,
+            ensures
+                self.well_formed(),
+                self.model@ == old(self).model@,
+                match res {
+                    Some(seq) => seq as nat == old(self).next_seq as nat
+                              && self.next_seq as nat == old(self).next_seq as nat + 1,
+                    None      => old(self).next_seq == u64::MAX
+                              && self.next_seq == old(self).next_seq,
+                },
+        {
+            if self.next_seq == u64::MAX {
+                None
+            } else {
+                let current = self.next_seq;
+                self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
+                Some(current)
+            }
+        }
+    }
+}
+```
+
+**لماذا يُعد هذا النمط معيارًا في نوى الأنظمة والأمن؟**
+1. **حساب الذيل بلا فيضان (`tail = if len < cap - head { head + len } else { len - (cap - head) }`):** في التنفيذ الكامل داخل [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، لا نكتب `(head + len) % cap` لأن جمع `head + len` قد يفيض عند قيم `usize` القريبة من `usize::MAX`؛ بل نستخدم الطرح الآمن ثم نبرهن في كتلة `proof { ... }` تطابقه مع `slot_index(len)`.
+2. **فصل `Ghost<Seq<u64>>` عن `Tracked<WritePermit>`:** المتغير `model: Ghost<Seq<u64>>` نسخة منطقية تُقارَن بها كل عملية `try_push`/`try_pop` لإثبات ترتيب FIFO، بينما `Tracked<&WritePermit>` قيد ملكية خطّي يمنع استدعاء `try_push` أو `allocate_seq` دون إثبات حيازة إذن القناة المطابق — وكلاهما **0 بايت** في الثنائي النهائي!
 
 ### خطأ قريب (Near-Miss)
 
@@ -187,35 +281,52 @@ verus! {
 
 لتتضح الفروق الهندسية بين الأدوات الثلاث، انظر كيف يُكتب عقد تعديل مرجع حصري (`&mut`) في **Creusot** وعقد دالة نقية في **Prusti**:
 
-### 1. عقد **Creusot** باستخدام نبوءة Pearlite (`*x` و `^x`)
+### 1. عقد **Creusot** باستخدام نبوءة Pearlite (`*x` و `^x`) والنموذج العميق (`@`)
+
+في **Creusot** تكتب العقود بلغة **Pearlite** داخل سمات Rust (`#[requires]`، `#[ensures]`، `#[invariant]`، `#[variant]`، `#[logic]`، `#[predicate]`)، ويُترجمها المحرك إلى **Why3** الذي يوزّع التزامات البرهان على **Z3** و **CVC5** و **Alt-Ergo**. قوته الفريدة تظهر عند التعامل مع **مراجع حصرية متعددة (`&mut`)** كما في تحويل رصيد حصة مع إثبات **حفظ المجموع الكلي** (الملف الكامل في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)):
 
 ```rust
 // [أداة: يتطلب مدقّق Creusot (creusot_contracts) فوق Why3]
 use creusot_contracts::*;
 
-// *x هي القيمة عند الدخول، و ^x هي القيمة النهائية عند انتهاء الاستعارة الحصرية &mut u32،
-// وعامل الرؤية `@` يحوّل الأعداد المحدودة إلى أعداد صحيحة رياضية (Int) بلا فيضان داخل Pearlite
-#[requires((*x)@ < u32::MAX@)]
-#[ensures((^x)@ == (*x)@ + 1)]
-pub fn increment_in_place(x: &mut u32) {
-    *x += 1;
+pub struct BoundedCounter {
+    used: u64,
+    limit: u64,
 }
 
-// عرض المصفوفة كمتتالية رياضية عبر عامل الرؤية `@` في Pearlite
-#[requires(s@.len() > 0)]
-#[ensures(result == s@[0])]
-pub fn first_elem(s: &[u64]) -> u64 {
-    s[0]
+impl BoundedCounter {
+    #[open]
+    #[predicate]
+    pub fn invariant(self) -> bool {
+        pearlite! { self.used@ <= self.limit@ } // `@` يحوّل u64 إلى Int رياضي بلا فيضان
+    }
+}
+
+// النبوءة `^src` و `^dst` تمثّل القيم النهائية عند انتهاء الاستعارتين الحصريتين &mut:
+// ولأن Rust يمنع الترادف (Aliasing) بين &mut src و &mut dst، يبرهن Creusot حفظ المجموع مباشرةً!
+#[requires((*src).invariant() && (*dst).invariant())]
+#[ensures((^src).invariant() && (^dst).invariant())]
+#[ensures(result ==> (^src).used@ + (^dst).used@ == (*src).used@ + (*dst).used@)]
+#[ensures(!result ==> (^src).used@ == (*src).used@ && (^dst).used@ == (*dst).used@)]
+pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
+    if amount > src.used || amount > dst.limit - dst.used {
+        return false;
+    }
+    src.used -= amount;
+    dst.used += amount;
+    true
 }
 ```
 
-### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, و `body_invariant!`
+### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
+
+يبني **Prusti** (من ETH Zürich) شروط التحقق فوق منصة **Viper** ومحرك التنفيذ الرمزي **Silicon** (الذي يعتمد بدوره على Z3 مع منطق **Implicit Dynamic Frames** لاستنتاج أذونات الذاكرة تلقائيًا من قواعد استعارة Rust). ميزته الأساسية هي **كتابة عقود مقروءة قريبة جدًا من Rust القياسي** عبر `#[pure]` لدوال الاستعلام النقية و `body_invariant!` لثوابت الحلقات:
 
 ```rust
-// [أداة: يتطلب مدقّق Prusti (prusti_contracts) فوق محرك Viper]
+// [أداة: يتطلب مدقّق Prusti (prusti_contracts) فوق محرك Viper/Silicon]
 use prusti_contracts::*;
 
-#[pure] // دالة نقية يُسمح باستدعائها داخل العقود الرياضية
+#[pure] // دالة نقية يُسمح باستدعائها داخل العقود الرياضية (بلا آثار جانبية)
 fn is_even(n: u32) -> bool {
     n % 2 == 0
 }
@@ -234,13 +345,53 @@ pub fn double_checked(n: u32) -> u32 {
 }
 ```
 
-## مقارنة أدوات التحقق الاستنتاجي الثلاث في Rust
+## مصفوفة القرار الإنتاجية: متى تختار **Kani** مقابل **Verus** مقابل **Creusot** مقابل **Prusti**؟
 
-| الأداة | المحرك والمنطق الأساسي | نقاط القوة الأبرز | الاستخدام الأشهر |
-| --- | --- | --- | --- |
-| **Verus** | **Z3** + أوضاع `spec`/`proof`/`exec` و `Ghost`/`Tracked` | برهنة **أنظمة متزامنة ونوى أنظمة تشغيل** (مثل Asterinas و IronKV) دون كلفة وقت تشغيل | أنظمة تشغيل، أنظمة موزعة، وبنى منخفضة المستوى |
-| **Creusot** | **Why3** (Z3 / CVC5 / Alt-Ergo) + **Prophecy Logic (`^x`)** | معالجة أنيقة للمراجع الحصرية (`&mut T`) والسمات (`Traits`) | خوارزميات، هياكل بيانات، ومكتبات `std` |
-| **Prusti** | **Viper** (ETH Zürich) | عقود مباشرة (`#[requires]` / `#[ensures]` / `#[pure]`) على Rust آمن | تعليم وتطبيق العقود الرياضية في المكتبات الآمنة |
+مهندس الأمن الرئيسي لا يختار أداة التحقق بالتعصّب بل **بتكلفة البرهان مقابل نطاق الضمان** وطبيعة الشيفرة المستهدفة:
+
+| المعيار الهندسي | **Kani** (`BMC`) | **Verus** (`Deductive`) | **Creusot** (`Deductive`) | **Prusti** (`Deductive`) |
+| --- | --- | --- | --- | --- |
+| **المحرك والمنطق** | `CBMC` (SAT/SMT) عبر `MIR -> GotoC` | **Z3** + `spec`/`proof`/`exec` + `Ghost`/`Tracked` | **Why3** (`Z3`/`CVC5`/`Alt-Ergo`) + **Prophecy (`^x`)** | **Viper / Silicon** (`Implicit Dynamic Frames`) |
+| **نطاق الضمان للحلقات** | **محدود** بـ `#[kani::unwind(N)]` | **غير محدود** (استقراء رياضي لكل `N`) | **غير محدود** (استقراء رياضي لكل `N`) | **غير محدود** (استقراء رياضي لكل `N`) |
+| **أتمتة مقابل جهد المهندس** | **الأعلى أتمتة** (تكتب Harness فقط بلا `invariant` للحلقات) | مرتفع (تكتب `spec`/`proof`/`invariant`/`#[trigger]`) | متوسط إلى مرتفع (تكتب عقود Pearlite و `#[invariant]`) | متوسط (عقود قريبة من Rust لكن تغطية اللغة أضيق) |
+| **دعم `&mut` و `Traits` و `unsafe`** | يدعم `unsafe` ومؤشرات خام و`FFI` محدودة جيدًا | **الأقوى في التزامن و`unsafe` المحروس بـ `Tracked`** (نوى OS و Distributed Systems) | **الأقوى في `&mut` المعقّدة والسمات (`Traits`) والهياكل الوظيفية** | يركّز على **Rust الآمن** والدوال النقية (`#[pure]`) |
+| **الاستخدام الإنتاجي الأمثل** | محلّلات بروتوكول، `no_std`، التحقق السريع من خلوّ `panic!`/overflow في CI | نوى أنظمة تشغيل (Asterinas)، أنظمة موزّعة (IronKV)، مخازن متزامنة، وأذونات أمنية خطّية | خوارزميات معقّدة، هياكل بيانات غنية بـ `&mut`، ومكتبات `std`/تشفير خوارزمي | فرق تبدأ بإدخال العقود الصورية على مكتبات Rust آمنة صغيرة أو لأغراض التدقيق المنهجي |
+
+> **قاعدة التدرّج العملي في الإنتاج:** ابدأ دائمًا بـ **`proptest` + `Kani`** في خط CI اليومي لالتقاط أخطاء الحدود والفيضان في دقائق، ثم انقل **النواة الأمنية الحرجة فقط** (التي تتطلب برهانًا غير محدود السعة أو تزامنًا/إذنًا خطّيًا) إلى **Verus** (للأنظمة والتزامن) أو **Creusot** (للخوارزميات والمراجع الحصرية `&mut`).
+
+---
+
+## دليل التشغيل والتحقق المحلي القابل لإعادة الإنتاج (`verify_formal.sh` والحاويات)
+
+عزلنا مواصفات **Verus** و **Creusot** داخل مجلد [`examples/level-12-verification/formal/`](../examples/level-12-verification/formal/) بحيث يبقى بناء مساحة العمل القياسية (`cargo test --locked`) سريعًا بصفر تبعيات إضافية، بينما يجمع سكربت [`examples/level-12-verification/verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) جميع طبقات التحقق في أمر واحد:
+
+```bash
+# 1) تشغيل السكربت الموحّد (يعمل فورًا على أي جهاز وفي CI):
+#    يشغّل unit + proptest + capstone_system، ثم يكتشف ويشغّل kani/verus/creusot تلقائيًا
+./examples/level-12-verification/verify_formal.sh
+
+# 2) وضع صارم (يفشل إذا غابت إحدى أدوات التحقق الصوري الاختيارية):
+./examples/level-12-verification/verify_formal.sh --strict
+```
+
+**أوامر التثبيت والتشغيل المعزولة (قابلة لإعادة الإنتاج محليًا أو عبر Docker):**
+
+```bash
+# Kani (Bounded Model Checking على src/lib.rs و src/protocol.rs و src/queue.rs)
+cargo install --locked kani-verifier && cargo kani setup
+cargo kani --manifest-path examples/Cargo.toml -p level-12-verification
+
+# Verus (نزّل إصدارًا مثبّتًا من https://github.com/verus-lang/verus/releases)
+verus examples/level-12-verification/formal/verus_ring_buffer.rs
+verus --profile examples/level-12-verification/formal/verus_ring_buffer.rs
+
+# Creusot (بعد تثبيت cargo-creusot و Why3 ومحرك SMT مثل Z3/Alt-Ergo)
+cargo creusot new /tmp/creusot-l12
+cp examples/level-12-verification/formal/creusot_bounded_counter.rs /tmp/creusot-l12/src/lib.rs
+(cd /tmp/creusot-l12 && cargo creusot && cargo creusot prove)
+```
+
+راجع الدليل الكامل وأوامر الحاويات داخل [`examples/level-12-verification/README.md`](../examples/level-12-verification/README.md).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
