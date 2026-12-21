@@ -37,7 +37,7 @@ impl<'a> SecureFrame<'a, Unverified> {
     // ترقية الحالة إلى Verified بعد تحقق ثابت الزمن (يستهلك Unverified نهائيًا)
     fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
         let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
-        if std::hint::black_box(actual ^ expected_xor) == 0 {
+        if core::hint::black_box(actual ^ expected_xor) == 0 {
             Ok(SecureFrame {
                 suite_id: self.suite_id,
                 seq: self.seq,
