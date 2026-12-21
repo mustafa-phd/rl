@@ -4,6 +4,12 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust كامل لآلية **OWASP الموصى بها: HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin` ومقارنة ثابتة الزمن، ثم نفكّك صياغة Rust لطبقة Middleware، ثم نفصّل **جميع أنماط الهجوم السبعة** (بما فيها `JSON CSRF` و`Login CSRF` و`CSRF → ATO` و`CSWSH`)، ثم نقارن **أنماط الرموز والتخزين** بعمق (ولماذا ينهار `Double-Submit` الساذج أمام `Subdomain Cookie Tossing`)، ونختم بمكدّس الدفاع الكامل (`SameSite`، `Fetch Metadata`، `CORS`، و`Clickjacking`).
 
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لرموز `Double-Submit` الموقّعة وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1 و2 (`verify_fetch_metadata` و`constant_time_eq`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
 
 ```rust

@@ -6,8 +6,11 @@
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين). أما بناء وسطاء ومستخرجات `Axum`/`Tower` وتدفقات `OIDC` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي البنية السلكية التشفيرية المرجعية (`JWS`/`JWE`، تأطير `PAE`، `PASETO v4`، و`PKCE S256`) [الدرس 9.2ب: أمن الرموز التشفيرية](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 >
-> **الحزمة العملية المرافقة:** [`level-06-web-security`](../examples/level-06-web-security/) (`src/auth.rs` — تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
+> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 2 (`constant_time_eq`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
 

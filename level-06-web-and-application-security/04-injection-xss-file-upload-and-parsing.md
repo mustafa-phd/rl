@@ -4,6 +4,12 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust يجمع الدفاعات الحرجة (قائمة بيضاء `enum` لمعرّفات SQL الديناميكية، حماية `Path Traversal`/`Zip Slip`، فحص `Magic Bytes` لرفع الملفات، وترميم HTML السياقي)، ثم نستعرض الحزم الإنتاجية (`sqlx`, `Askama`, `ammonia`, `regex`)، ثم نفصّل كل فئة هجوم بدقة: `Blind SQLi`، `NoSQL/LDAP/XPath`، `SSTI → RCE`، `Command Injection`، `XXE`، `Path Traversal & Zip Slip`، **التغطية الكاملة لـ `XSS` (بما فيها SVG/`.docx` وCSP/WAF Bypass)**، أمن رفع الملفات، `Prototype Pollution`، `Insecure Deserialization`، و`ReDoS`.
 
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لقوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميم `HTML` وفحص `Magic Bytes` وتجريد `EXIF` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 4 (`safe_join_relative_path`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+
 ## مثال عملي: قائمة بيضاء `enum` لـ SQL، منع `Zip Slip`، وفحص `Magic Bytes`
 
 ```rust
