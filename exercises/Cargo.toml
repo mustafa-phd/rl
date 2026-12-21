@@ -4,6 +4,7 @@ members = [
     "ex-01-ownership",
     "ex-02-typestate",
     "ex-04-atomics",
+    "ex-06-perf-swar",
     "ex-07-unsafe-ffi",
     "ex-08-constant-time",
 ]
