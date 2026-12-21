@@ -27,7 +27,7 @@ fn main() {
     buf.extend_from_slice(&bytes);
 
     // `static` يملك عنوانًا ثابتًا في الذاكرة يمكن أخذ مرجع إليه
-    let tag_addr: *const &str = &SERVICE_TAG;
+    let tag_addr = &SERVICE_TAG;
 
     println!("max={MAX_CONN}, tag={SERVICE_TAG}@{tag_addr:p}, port={port}, retries={retries}");
     println!("ratio={ratio}, active={active}, pair=({}, {}), u64={u64_bytes}B, buf={buf:?}", pair.0, pair.1);
