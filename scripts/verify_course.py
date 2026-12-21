@@ -2,7 +2,8 @@
 """Automated verification for the Arabic Rust Systems & Security course.
 
 Checks:
-1. Fenced `rust` code blocks in README.md and level-*/*.md:
+1. Fenced `rust` code blocks in README.md, examples/README.md, exercises/README.md,
+   and level-*/*.md:
    - Positive blocks compile and execute with `rustc --edition 2021`
      (or `--test` for `#[test]` blocks without `fn main`, or `--crate-type lib`
      for self-contained `#![no_std]` library blocks without `fn main`).
@@ -12,8 +13,11 @@ Checks:
      blocks are cleanly skipped.
 2. Optional `--miri` mode runs `cargo +nightly miri` on self-contained positive
    `unsafe` blocks to catch undefined behavior.
-3. Relative Markdown links in README.md and level-*/*.md resolve to existing files.
+3. Relative Markdown links in README.md, examples/README.md, exercises/README.md,
+   and level-*/*.md resolve to existing files.
 4. Core `len` instructional structure is present in every lesson file.
+5. Repo-wide policy exclusions (WebAssembly, Game Dev, Desktop GUI, `rusqlite`)
+   are enforced across all lessons, READMEs, `مصادر.txt`, and `Cargo.toml` files.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 
 SKIP_COMMENT_PREFIXES = (
@@ -37,8 +41,8 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)::"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|tower_cookies|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|argon2|ammonia|cookie|ipnet|url|pasetors|rusty_paseto|oauth2|openidconnect)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|tower_cookies|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|argon2|ammonia|cookie|ipnet|url|pasetors|rusty_paseto|oauth2|openidconnect)::"),
     re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
@@ -47,6 +51,7 @@ EXTERNAL_CODE_PATTERNS = (
 REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("## مثال عملي", re.compile(r"^##\s+مثال عملي", re.M)),
     ("### خطأ قريب", re.compile(r"^###\s+خطأ قريب", re.M)),
+    ("## لماذا يعمل هكذا ومتى يتوقف؟", re.compile(r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟", re.M)),
     ("## خطأ شائع", re.compile(r"^##\s+خطأ شائع", re.M)),
     ("## توقّع النتيجة", re.compile(r"^##\s+توقّع النتيجة", re.M)),
     ("## تحدي", re.compile(r"^##\s+تحدي", re.M)),
@@ -60,10 +65,14 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
 INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
-LEVEL11_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
 COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
 COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
-COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk-rs|gtk4|relm4|relm)\b", re.I)
+COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk(?:-rs|4)?|relm4?)\b", re.I)
+COURSE_FORBIDDEN_RUSQLITE_RE = re.compile(r"\brusqlite\b", re.I)
+README_OUT_OF_SCOPE_DISCLAIMER_RE = re.compile(
+    r"^\s*-\s+\*\*خارج النطاق \(مستبعَد صراحةً\):\*\*"
+)
+LEVEL_DIR_NUM_RE = re.compile(r"^level-(\d+)(?:-|$)")
 RUNTIME_MARKER_RE = re.compile(
     r"(?://\s*(?:\[?\s*runtime\b|❌\s*\[?\s*runtime\b|runtime-fail\b)|//\s*\[تشغيل:)",
     re.I,
@@ -86,6 +95,7 @@ class CodeBlock:
 @dataclasses.dataclass
 class Stats:
     files_checked: int = 0
+    policy_files_checked: int = 0
     positive_ok: int = 0
     nostd_lib_ok: int = 0
     test_ok: int = 0
@@ -431,40 +441,58 @@ def verify_relative_links(
                 errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
 
 
-def verify_level1_source_urls(
+def format_level_label(dir_name: str) -> str:
+    m = LEVEL_DIR_NUM_RE.match(dir_name)
+    if m:
+        return f"Level {int(m.group(1))}"
+    return dir_name
+
+
+def parse_source_url_levels(raw: str) -> Set[str]:
+    levels: Set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip().lower()
+        if not tok:
+            continue
+        if tok.isdigit():
+            levels.add(f"level-{int(tok):02d}")
+        elif tok.startswith("level-"):
+            levels.add(tok)
+        else:
+            levels.add(tok)
+    return levels
+
+
+def verify_source_urls(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    strict_all: bool = False,
+    enforced_levels: Optional[Set[str]] = None,
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-01") or rel.suffix != ".md":
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
         return
+    if not strict_all:
+        active_levels = enforced_levels if enforced_levels is not None else {"level-01"}
+        if not any(rel.parts[0].startswith(prefix) for prefix in active_levels):
+            return
+    level_label = format_level_label(rel.parts[0])
     for line_no, line in strip_fenced_blocks_for_links(text):
         if "**المصادر:**" not in line:
             continue
         sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
         if not HTTPS_MARKDOWN_LINK_RE.search(sources_segment):
             errors.append(
-                f"{rel}:{line_no}: Level 1 '**المصادر:**' line must include at least one clickable https:// Markdown link before '|'"
+                f"{rel}:{line_no}: {level_label} '**المصادر:**' line must include at least one clickable https:// Markdown link before '|'"
             )
 
 
-def verify_level11_wasm_exclusion(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-11") or rel.suffix != ".md":
-        return
-    for line_no, line in enumerate(text.splitlines(), 1):
-        m = LEVEL11_FORBIDDEN_WASM_RE.search(line)
-        if m:
-            errors.append(
-                f"{rel}:{line_no}: forbidden WebAssembly reference '{m.group(0)}' in Level 11 lesson"
-            )
+def describe_exclusion_scope(rel: pathlib.Path) -> str:
+    if len(rel.parts) == 2 and rel.parts[0].startswith("level-") and rel.suffix == ".md":
+        return f"{format_level_label(rel.parts[0])} lesson"
+    return str(rel)
 
 
 def verify_course_exclusions(
@@ -474,35 +502,30 @@ def verify_course_exclusions(
     errors: List[str],
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or rel.suffix != ".md":
-        return
-    if rel.parts[0].startswith("level-05"):
-        level_label = "Level 5"
-    elif rel.parts[0].startswith("level-06"):
-        level_label = "Level 6"
-    elif rel.parts[0].startswith("level-09"):
-        level_label = "Level 9"
-    elif rel.parts[0].startswith("level-10"):
-        level_label = "Level 10"
-    elif rel.parts[0].startswith("level-12"):
-        level_label = "Level 12"
-    else:
-        return
+    scope_label = describe_exclusion_scope(rel)
+    is_root_readme = rel == pathlib.Path("README.md")
+
     for line_no, line in enumerate(text.splitlines(), 1):
-        m_wasm = COURSE_FORBIDDEN_WASM_RE.search(line)
-        if m_wasm:
+        allow_readme_wasm_disclaimer = is_root_readme and bool(
+            README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
+        )
+        for m_wasm in COURSE_FORBIDDEN_WASM_RE.finditer(line):
+            if allow_readme_wasm_disclaimer and m_wasm.group(0).lower() == "webassembly":
+                continue
             errors.append(
-                f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in {level_label} lesson"
+                f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in {scope_label}"
             )
-        m_game = COURSE_FORBIDDEN_GAMEDEV_RE.search(line)
-        if m_game:
+        for m_game in COURSE_FORBIDDEN_GAMEDEV_RE.finditer(line):
             errors.append(
-                f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in {level_label} lesson"
+                f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in {scope_label}"
             )
-        m_gui = COURSE_FORBIDDEN_GUI_RE.search(line)
-        if m_gui:
+        for m_gui in COURSE_FORBIDDEN_GUI_RE.finditer(line):
             errors.append(
-                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in {level_label} lesson"
+                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in {scope_label}"
+            )
+        for m_rusqlite in COURSE_FORBIDDEN_RUSQLITE_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden rusqlite reference '{m_rusqlite.group(0)}' in {scope_label}"
             )
 
 
@@ -511,21 +534,45 @@ def verify_len_structure(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    strict_source_urls: bool = False,
+    source_url_levels: Optional[Set[str]] = None,
 ) -> None:
     rel = file_path.relative_to(repo_root)
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
-    verify_level1_source_urls(file_path, text, repo_root, errors)
-    verify_level11_wasm_exclusion(file_path, text, repo_root, errors)
-    verify_course_exclusions(file_path, text, repo_root, errors)
+    verify_source_urls(
+        file_path,
+        text,
+        repo_root,
+        errors,
+        strict_all=strict_source_urls,
+        enforced_levels=source_url_levels,
+    )
 
 
-def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[Optional[pathlib.Path], List[pathlib.Path]]:
-    readme = repo_root / "README.md"
-    readme_path = readme if readme.is_file() else None
+def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[List[pathlib.Path], List[pathlib.Path]]:
+    readme_candidates = (
+        repo_root / "README.md",
+        repo_root / "examples" / "README.md",
+        repo_root / "exercises" / "README.md",
+    )
+    doc_files = [path for path in readme_candidates if path.is_file()]
     lessons = sorted(repo_root.glob("level-*/*.md"))
-    return readme_path, lessons
+    return doc_files, lessons
+
+
+def collect_policy_extra_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
+    extra: List[pathlib.Path] = []
+    sources_file = repo_root / "مصادر.txt"
+    if sources_file.is_file():
+        extra.append(sources_file)
+    for manifest in sorted(repo_root.rglob("Cargo.toml")):
+        rel = manifest.relative_to(repo_root)
+        if any(part in ("target", ".git") for part in rel.parts):
+            continue
+        extra.append(manifest)
+    return extra
 
 
 def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
@@ -559,6 +606,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Skip standard rustc/link/structure checks and run only Miri checks.",
     )
     parser.add_argument(
+        "--strict-source-urls",
+        action="store_true",
+        help="Require clickable https:// Markdown links in '**المصادر:**' across all level-* lessons.",
+    )
+    parser.add_argument(
+        "--source-url-levels",
+        default="level-01",
+        help="Comma-separated level prefixes or numbers to enforce clickable source URLs (default: level-01).",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -566,18 +623,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = args.root.resolve()
-    readme_path, lesson_files = collect_markdown_files(repo_root)
+    doc_files, lesson_files = collect_markdown_files(repo_root)
+    policy_extra_files = collect_policy_extra_files(repo_root)
 
-    if not lesson_files and readme_path is None:
+    if not lesson_files and not doc_files:
         print(f"ERROR: no README.md or level-*/*.md files found under {repo_root}", file=sys.stderr)
         return 1
 
-    all_files: List[pathlib.Path] = []
-    if readme_path is not None:
-        all_files.append(readme_path)
-    all_files.extend(lesson_files)
+    all_files: List[pathlib.Path] = [*doc_files, *lesson_files]
+    lesson_set = set(lesson_files)
+    source_url_levels = parse_source_url_levels(args.source_url_levels)
 
-    stats = Stats(files_checked=len(all_files))
+    stats = Stats(
+        files_checked=len(all_files),
+        policy_files_checked=len(all_files) + len(policy_extra_files),
+    )
     errors: List[str] = []
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
@@ -588,12 +648,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         for md_file in all_files:
             text = md_file.read_text(encoding="utf-8")
-            is_lesson = md_file != readme_path
+            is_lesson = md_file in lesson_set
 
             if run_standard:
                 verify_relative_links(md_file, text, repo_root, stats, errors)
+                verify_course_exclusions(md_file, text, repo_root, errors)
                 if is_lesson:
-                    verify_len_structure(md_file, text, repo_root, errors)
+                    verify_len_structure(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        strict_source_urls=args.strict_source_urls,
+                        source_url_levels=source_url_levels,
+                    )
 
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens
@@ -604,9 +672,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
+        if run_standard:
+            for extra_file in policy_extra_files:
+                extra_text = extra_file.read_text(encoding="utf-8")
+                verify_course_exclusions(extra_file, extra_text, repo_root, errors)
+
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")
     if run_standard:
+        print(f"Policy scanned    : {stats.policy_files_checked} files (Markdown + مصادر.txt + Cargo.toml)")
         print(f"Positive blocks   : {stats.positive_ok} passed")
         print(f"Test blocks       : {stats.test_ok} passed")
         print(f"no_std lib blocks : {stats.nostd_lib_ok} passed")

@@ -84,6 +84,9 @@ jobs:
       - name: Run Clippy on level-06-web-security
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings
 
+      - name: Test level-06-web-security
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-06-web-security
+
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 
@@ -128,6 +131,12 @@ jobs:
 
       - name: Run level-12-verification capstone_system example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
+
+      - name: Verify ex-06-web-security compiles
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-06-web-security --no-run
+
+      - name: Run Clippy on ex-06-web-security
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-06-web-security --all-targets -- -D warnings
 
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
