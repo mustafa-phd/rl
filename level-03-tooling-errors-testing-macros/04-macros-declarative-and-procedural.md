@@ -37,12 +37,12 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة مستقلة بـ proc-macro = true مع حزمتي syn و quote]
-// use proc_macro::TokenStream; use quote::quote; use syn::{parse_macro_input, DeriveInput};
-// #[proc_macro_derive(TypeName)]
-// pub fn derive_type_name(input: TokenStream) -> TokenStream {
-//     let name = &parse_macro_input!(input as DeriveInput).ident;
-//     quote! { impl #name { pub fn type_name() -> &'static str { stringify!(#name) } } }.into()
-// }
+use proc_macro::TokenStream; use quote::quote; use syn::{parse_macro_input, DeriveInput};
+#[proc_macro_derive(TypeName)]
+pub fn derive_type_name(input: TokenStream) -> TokenStream {
+    let name = &parse_macro_input!(input as DeriveInput).ident;
+    quote! { impl #name { pub fn type_name() -> &'static str { stringify!(#name) } } }.into()
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة لماكرو `#[derive(TypeName)]` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختباراتها في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):

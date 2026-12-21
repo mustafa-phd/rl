@@ -59,20 +59,20 @@ fn main() {
 ```rust
 // [خارجي: يتطلب حزمتي thiserror و anyhow]
 // 1) داخل المكتبة (core-lib): thiserror يولّد Display و Error و From تلقائيًا بلا كود مكرر
-// #[derive(Debug, thiserror::Error)]
-// pub enum ConfigError {
-//     #[error("الإعداد فارغ")]
-//     EmptyInput,
-//     #[error("منفذ غير رقمي")]
-//     InvalidPort(#[from] std::num::ParseIntError),
-// }
-//
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("الإعداد فارغ")]
+    EmptyInput,
+    #[error("منفذ غير رقمي")]
+    InvalidPort(#[from] std::num::ParseIntError),
+}
+
 // 2) داخل التطبيق (cli-app): anyhow يجمع أي Error ويضيف سياقًا بشريًا عبر .context()
-// fn run_app(raw: &str) -> anyhow::Result<()> {
-//     let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
-//     println!("تشغيل الخادم على {port}");
-//     Ok(())
-// }
+fn run_app(raw: &str) -> anyhow::Result<()> {
+    let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
+    println!("تشغيل الخادم على {port}");
+    Ok(())
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب أخطاء المكتبة بـ `thiserror` في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) وسلسلة سياق `anyhow` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
