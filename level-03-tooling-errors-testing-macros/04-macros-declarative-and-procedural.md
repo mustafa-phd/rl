@@ -33,17 +33,96 @@ fn main() {
 }
 ```
 
-### الماكرو الإجرائي (Procedural Macro) — `#[derive]` و Attribute و Function-Like
+### 1. تفكيك نحو التكرار `$( $k:expr => $v:expr ),* $(,)?` من المبادئ الأولى
+
+نمط المطابقة في `str_map!` يبدو كثيف الرموز، لكنه يتألف من 6 عناصر نحوية منتظمة:
+
+| الرمز / المقطع | الدور النحوي | مثال مطابق أو توضيح |
+| --- | --- | --- |
+| **`$( ... )`** | مجموعة تكرار (Repetition Group) تلتقط سلسلة متكررة من الرموز | كل زوج `مفتاح => قيمة` يُطابق مرة داخل المجموعة |
+| **`$k:expr` و `$v:expr`** | متغيّران وصفيان (Metavariables) يلتقطان أي تعبير Rust صالح (`expr`) | `"http"` و `80u16` |
+| **`=>`** | رمز حرفي فاصل (Literal Token) يشترطه الماكرو كما هو بين المفتاح والقيمة | يفرض كتابة `"http" => 80u16` |
+| **`,`** (قبل `*`) | فاصل التكرار (Repetition Separator) بين عنصر وآخر | `"http" => 80u16, "https" => 443u16` |
+| **`*`** | مُكمِّم التكرار: **صفر أو أكثر** (مقابل `+` لـ **واحد أو أكثر**، و`?` لـ **صفر أو واحد**) | يسمح باستدعاء `str_map! {}` فارغًا دون خطأ |
+| **`$(,)?`** | فاصلة ختامية اختيارية (Optional Trailing Comma) | يسمح بكتابة فاصلة بعد آخر عنصر (`443u16,`) لتسهيل الفروق في Git |
+
+### 2. نظافة المسارات عبر `$crate::` في الماكروز المُصدَّرة (`#[macro_export]`)
+
+النظافة النطاقية في `macro_rules!` تحمي **المتغيرات المحلية** تلقائيًا، لكنها **لا تحلّ مسارات الدوال والأنواع النسبية** من موضع تعريف الماكرو؛ بل تُحلّ المسارات من **موضع الاستدعاء (Call Site)**. إذا استدعت حزمة أخرى أو وحدة فرعية ماكرو مكتبتك دون أن تستورد دوالك المساعدة، سيفشل الترجمة ما لم تُرسِ المسار بـ **`$crate::`** (الذي يتوسّع دائمًا إلى جذر الحزمة التي عرّفت الماكرو) و**`::std::...`** لأنواع المكتبة القياسية.
+
+```rust
+pub fn tag_value(v: u32) -> String {
+    format!("v={v}")
+}
+
+macro_rules! tagged {
+    ($x:expr) => {
+        // ✅ `$crate::` يشير دائمًا إلى جذر الحزمة المُعرِّفة مهما كان موضع الاستدعاء
+        $crate::tag_value($x)
+    };
+}
+
+mod caller {
+    pub fn run() -> String {
+        // لاحظ: لم نستورد `tag_value` داخل وحدة `caller`، ومع ذلك يعمل الماكرو بنظافة تامة!
+        tagged!(42)
+    }
+}
+
+fn main() {
+    assert_eq!(caller::run(), "v=42");
+}
+```
+
+```rust
+// ❌ خطأ قريب (غياب `$crate::`): الاعتماد على مسار نسبي يفشل عند الاستدعاء من وحدة لا تستورد الدالة
+pub fn tag_value(v: u32) -> String { format!("v={v}") }
+
+macro_rules! broken_tagged {
+    ($x:expr) => { tag_value($x) }; // ينقصها `$crate::tag_value($x)`!
+}
+
+mod caller {
+    pub fn run() -> String {
+        broken_tagged!(42) // خطأ ترجمة E0425: cannot find function `tag_value` in this scope
+    }
+}
+
+fn main() { let _ = caller::run(); }
+```
+
+### 3. الماكرو الإجرائي (`#[derive]`) وتفكيك `ast.generics.split_for_impl()`
+
+في الماكرو الإجرائي الحقيقي، إذا كان الهيكل عامًا (`struct Boxed<'a, T: Clone>(&'a T) where T: Send`)، فإن كتابة `impl #name { ... }` مباشرةً ستفشل لأن معاملات الـ Generics وقيود `where` ستضيع! لذلك توفّر `syn` دالة **`ast.generics.split_for_impl()`** (كما في الحزمة المرفقة [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
 ```rust
 // [خارجي: يتطلب حزمة مستقلة بـ proc-macro = true مع حزمتي syn و quote]
-use proc_macro::TokenStream; use quote::quote; use syn::{parse_macro_input, DeriveInput};
+use proc_macro::TokenStream;
+use quote::quote;
+use syn::{parse_macro_input, DeriveInput};
+
 #[proc_macro_derive(TypeName)]
 pub fn derive_type_name(input: TokenStream) -> TokenStream {
-    let name = &parse_macro_input!(input as DeriveInput).ident;
-    quote! { impl #name { pub fn type_name() -> &'static str { stringify!(#name) } } }.into()
+    let ast = parse_macro_input!(input as DeriveInput);
+    let name = &ast.ident;
+    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
+
+    quote! {
+        impl #impl_generics #name #ty_generics #where_clause {
+            pub fn type_name() -> &'static str {
+                stringify!(#name)
+            }
+        }
+    }
+    .into()
 }
 ```
+
+| المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Send` | موضعه في كتلة `impl` |
+| --- | --- | --- |
+| **`impl_generics`** | `<'a, T: Clone>` (المعاملات مع قيودها المضمّنة) | مباشرةً بعد `impl` |
+| **`ty_generics`** | `<'a, T>` (أسماء المعاملات **بدون** قيود وبدون قيم افتراضية) | مباشرةً بعد اسم النوع `#name` |
+| **`where_clause`** | `where T: Send` (جملة القيود الإضافية إن وُجدت) | قبل قوس الكتلة `{` |
 
 > **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة لماكرو `#[derive(TypeName)]` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختباراتها في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
 > ```bash
@@ -132,8 +211,8 @@ fn main() {
 
 ---
 
-- `macro_rules!` يطابق Token Trees بنظافة نطاقية (Hygiene)، ويمكّنك من بناء **DSLs** واضحة (توجيه/صلاحيات/حالات) تُترجَم إلى Rust صفري التكلفة.
-- الماكروز الإجرائية (`Derive`, `Attribute`, `Function-like`) تعيش في حزمة `proc-macro = true` وتستخدم `syn` و `quote`.
+- `macro_rules!` يطابق Token Trees بنظافة نطاقية (Hygiene)، واستخدم **`$crate::`** لتأمين مسارات الماكروز المُصدَّرة وبناء **DSLs** صفرية التكلفة.
+- الماكروز الإجرائية (`Derive`, `Attribute`, `Function-like`) تعيش في حزمة `proc-macro = true` وتستخدم `syn` و `quote` و **`ast.generics.split_for_impl()`** للحفاظ على معاملات الـ Generics وقيود `where`.
 - فضّل الدوال والـ Generics دائمًا قبل الماكروز، واحذر من التقييم المزدوج لـ `$x:expr`.
 
-**المصادر:** The Little Book of Rust Macros (`tlborm`)، The Rust Programming Language (Ch. 20.5)، Effective Rust (Item 28) | **التالي:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md)
+**المصادر:** The Little Book of Rust Macros (`tlborm`)، The Rust Reference (Macros By Example, Hygiene)، The Rust Programming Language (Ch. 20.5)، Effective Rust (Item 28) | **التالي:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md)
