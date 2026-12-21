@@ -77,11 +77,11 @@ cargo audit                  # يفحص Cargo.lock مقابل RustSec Advisory D
 cargo deny check advisories bans licenses sources
 cargo vet                    # يثبت أن كل تبعية (أو فرق التحديث) دُقّقت بشريًا من فريقك أو جهة موثوقة (Mozilla/Google)
 
-# 3) بناء قابل لإعادة الإنتاج (Reproducible Build): نفس الكود => نفس بصمة SHA-256 بالبايت!
-SOURCE_DATE_EPOCH=1700000000 \
-RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" \
-cargo build --release --locked
-sha256sum target/release/my_app
+# 3) بناء قابل لإعادة الإنتاج (Reproducible Build): يتطلب تثبيت نفس نسخة rustc والهدف (target) بالضبط
+# ملاحظة: rustc يتجاهل SOURCE_DATE_EPOCH؛ وللتطابق البتّي (SHA-256) أعد تعيين $CARGO_HOME أيضًا إذا كان خارج $HOME:
+RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+cargo +1.85.0 build --release --locked --target x86_64-unknown-linux-gnu
+sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 ```
 
 > **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-08-crypto-pqc/src/fuzz_targets.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
@@ -92,11 +92,12 @@ sha256sum target/release/my_app
 ```rust
 #![forbid(unsafe_code)]
 
+// ❌ محاولة تجاوز #![forbid(unsafe_code)] عبر #[allow(unsafe_code)]
+#[allow(unsafe_code)] // خطأ ترجمة E0453: allow(unsafe_code) incompatible with previous forbid
 fn main() {
     let x = 42;
     let p = &x as *const i32;
-    // ❌ محاولة استخدام unsafe داخل حزمة محصَّنة بـ #![forbid(unsafe_code)]
-    let _v = unsafe { *p }; // خطأ ترجمة: usage of an `unsafe` block (forbidden!)
+    let _v = unsafe { *p };
 }
 ```
 
