@@ -59,6 +59,61 @@ fn main() {
 
 > **ملاحظة:** عند نسخ المثال إلى حزمة مكتبة (`src/lib.rs`)، استبدل `my_crate` باسم حزمتك في `Cargo.toml` (مع استبدال الشرطات `-` بشرطات سفلية `_` إن وُجدت).
 
+### مثال اختبار تكامل (`tests/*.rs` — اختبار الواجهة العامة كحزمة خارجية)
+
+يترجم Cargo كل ملف مباشر داخل مجلد `tests/` كحزمة مستقلة خارجية تستورد مكتبتك بالاسم، فلا ترى إلا العناصر العامة (`pub`) المعرَّفة في `src/lib.rs`.
+
+**`src/lib.rs`** (واجهة حزمة مكتبة باسم `billing` في `Cargo.toml`):
+
+```rust
+// [أداة: ملف src/lib.rs داخل حزمة مكتبة باسم billing — يُختبر عبر cargo test]
+pub fn apply_discount(price: u64, percent: u64) -> u64 {
+    let pct = clamp_percent(percent); // دالة خاصة لا تُرى من tests/
+    price - (price * pct) / 100
+}
+
+fn clamp_percent(p: u64) -> u64 {
+    p.min(100)
+}
+```
+
+**`tests/common/mod.rs`** (دالة مساعدة مشتركة بين ملفات التكامل):
+
+```rust
+// [أداة: ملف مساعد مشترك tests/common/mod.rs — لا يُترجم كاختبار مستقل]
+pub fn sample_price() -> u64 {
+    200
+}
+```
+
+**`tests/billing_test.rs`** (اختبار التكامل الذي يستدعي الواجهة العامة فقط):
+
+```rust
+// [أداة: اختبار تكامل في tests/billing_test.rs — شغّله عبر cargo test --test billing_test]
+mod common;
+use billing::apply_discount; // يستورد العناصر pub فقط
+
+#[test]
+fn applies_valid_discount() {
+    assert_eq!(apply_discount(common::sample_price(), 25), 150);
+}
+
+#[test]
+fn caps_discount_at_hundred_percent() {
+    assert_eq!(apply_discount(common::sample_price(), 150), 0);
+}
+```
+
+```bash
+cargo test                      # يشغّل اختبارات الوحدة والتكامل والتوثيق معًا
+cargo test --test billing_test  # يشغّل ملف التكامل tests/billing_test.rs فقط (cargo test --test <name>)
+```
+
+- **لماذا `tests/common/mod.rs` وليس `tests/common.rs`؟** يعامل Cargo كل ملف مباشر في `tests/*.rs` كملف اختبار مستقل، بينما **يتجاهل المجلدات الفرعية** داخل `tests/` فلا يدرجها في قائمة اختبارات التكامل؛ وضع المساعدات في `tests/common.rs` (❌) يجعل Cargo يترجمه كاختبار فارغ (`running 0 tests`)، أما `tests/common/mod.rs` فيُستورد عبر `mod common;` فقط عند الحاجة.
+- **قيود النطاق (أخطاء قريبة ❌):**
+  - **لا وصول للعناصر الخاصة:** استدعاء `billing::clamp_percent(50)` من `tests/billing_test.rs` يفشل وقت الترجمة؛ لأن ملفات `tests/*.rs` مستهلك خارجي لا يرى إلا `pub`.
+  - **لا يختبر حزمة تنفيذية فقط (`src/main.rs`):** لا يمكن لـ `tests/*.rs` استيراد `src/main.rs` مباشرة؛ لاختبار تطبيق تنفيذي بالتكامل، انقل المنطق إلى `src/lib.rs` واجعل `src/main.rs` غلافًا رقيقًا يستدعيه.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
