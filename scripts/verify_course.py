@@ -37,8 +37,8 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix)::"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki)::"),
     re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
@@ -58,6 +58,8 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
+INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
+LEVEL10_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
 RUNTIME_MARKER_RE = re.compile(
     r"(?://\s*(?:\[?\s*runtime\b|❌\s*\[?\s*runtime\b|runtime-fail\b)|//\s*\[تشغيل:)",
     re.I,
@@ -310,8 +312,14 @@ def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
         return False, "marked miri-skip"
     if 'extern "C"' in code_no_comments:
         return False, "FFI extern \"C\""
-    if "std::arch" in code_no_comments or "is_x86_feature_detected" in code_no_comments:
-        return False, "target-specific SIMD intrinsics"
+    if (
+        "std::arch" in code_no_comments
+        or "core::arch" in code_no_comments
+        or "is_x86_feature_detected" in code_no_comments
+    ):
+        return False, "target-specific arch/SIMD intrinsics"
+    if INLINE_ASM_RE.search(code_no_comments):
+        return False, "inline assembly"
     if compile_mode == "nostd_lib":
         return False, "no_std library block"
 
@@ -410,6 +418,23 @@ def verify_relative_links(
                 errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
 
 
+def verify_level10_wasm_exclusion(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-10") or rel.suffix != ".md":
+        return
+    for line_no, line in enumerate(text.splitlines(), 1):
+        m = LEVEL10_FORBIDDEN_WASM_RE.search(line)
+        if m:
+            errors.append(
+                f"{rel}:{line_no}: forbidden WebAssembly reference '{m.group(0)}' in Level 10 lesson"
+            )
+
+
 def verify_len_structure(
     file_path: pathlib.Path,
     text: str,
@@ -420,6 +445,7 @@ def verify_len_structure(
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
+    verify_level10_wasm_exclusion(file_path, text, repo_root, errors)
 
 
 def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[Optional[pathlib.Path], List[pathlib.Path]]:
