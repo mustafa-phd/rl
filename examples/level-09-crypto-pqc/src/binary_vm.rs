@@ -96,6 +96,8 @@ pub enum BinaryParseError {
     UnsupportedClass(u8),
     InvalidEndianness(u8),
     UnsupportedVersion(u8),
+    UnsupportedHeaderVersion(u32),
+    InvalidHeaderSize(u16),
     InvalidProgramHeaderSize(u16),
     InvalidSectionHeaderSize(u16),
     OffsetOverflow,
@@ -110,6 +112,15 @@ impl fmt::Display for BinaryParseError {
             Self::UnsupportedClass(class) => write!(f, "unsupported ELF class: {class}"),
             Self::InvalidEndianness(endian) => write!(f, "invalid ELF endianness: {endian}"),
             Self::UnsupportedVersion(ver) => write!(f, "unsupported ELF ident version: {ver}"),
+            Self::UnsupportedHeaderVersion(ver) => {
+                write!(f, "unsupported ELF header version: {ver}")
+            }
+            Self::InvalidHeaderSize(sz) => {
+                write!(
+                    f,
+                    "invalid ELF64 header size {sz} (expected {ELF64_HEADER_LEN})"
+                )
+            }
             Self::InvalidProgramHeaderSize(sz) => {
                 write!(
                     f,
@@ -201,7 +212,7 @@ pub fn slice_checked_region(
 }
 
 /// يحلّل ترويسة `ELF64` (64 بايت) صفري النسخ ويتحقق من `EI_VERSION == 1`
-/// ومن حدود جدول `Program Headers` دون `unsafe` أو `panic!`.
+/// و `e_version == 1` و `e_ehsize == 64` ومن حدود جدول `Program Headers` دون `unsafe` أو `panic!`.
 pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
     let hdr = raw
         .get(..ELF64_HEADER_LEN)
@@ -234,6 +245,19 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         })
     };
 
+    let read_u32 = |range: std::ops::Range<usize>| -> Result<u32, BinaryParseError> {
+        let bytes: [u8; 4] = hdr
+            .get(range)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?;
+        Ok(if is_little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+
     let read_u64 = |range: std::ops::Range<usize>| -> Result<u64, BinaryParseError> {
         let bytes: [u8; 8] = hdr
             .get(range)
@@ -246,6 +270,15 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
             u64::from_be_bytes(bytes)
         })
     };
+
+    let e_version = read_u32(20..24)?;
+    if e_version != 1 {
+        return Err(BinaryParseError::UnsupportedHeaderVersion(e_version));
+    }
+    let e_ehsize = read_u16(52..54)?;
+    if e_ehsize != ELF64_HEADER_LEN as u16 {
+        return Err(BinaryParseError::InvalidHeaderSize(e_ehsize));
+    }
 
     let parsed = Elf64Header {
         is_little_endian,
@@ -565,13 +598,16 @@ pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
     Ok(())
 }
 
-/// يشغّل برنامج بايت كود داخل آلة محصَّنة تفرض سقف الوقود (`fuel`)،
+/// يشغّل برنامج بايت كود داخل آلة محصَّنة تتحقق سكونيًا من صحة التعليمات وأهداف القفز
+/// عبر [`verify_jump_targets`] قبل التنفيذ، وتفرض سقف الوقود (`fuel`)،
 /// وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية المحدودة (`MAX_MEM`)،
 /// وسقف مخرجات المضيف (`MAX_EMIT`)، واستدعاءات المضيف المقيَّدة بالصلاحيات (`caps`)،
 /// والحسابات المحمية (`checked_*`).
 ///
 /// يعيد `(top_of_stack, emitted_values)` عند الوصول إلى `OP_HALT`.
 pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
+    verify_jump_targets(code)?;
+
     let mut stack: Vec<i64> = Vec::new();
     let mut mem = [0i64; MAX_MEM];
     let mut emitted: Vec<i64> = Vec::new();
@@ -702,9 +738,11 @@ mod tests {
         elf[6] = 1; // EI_VERSION = 1
         elf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN (PIE)
         elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = EV_CURRENT (1)
         elf[24..32].copy_from_slice(&0x40_1000u64.to_le_bytes());
         elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
         elf[40..48].copy_from_slice(&120u64.to_le_bytes()); // e_shoff
+        elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes()); // e_ehsize = 64
         elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
         elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
         elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
@@ -742,7 +780,9 @@ mod tests {
         elf_be[6] = 1; // EI_VERSION = 1
         elf_be[16..18].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
         elf_be[18..20].copy_from_slice(&0x16u16.to_be_bytes());
+        elf_be[20..24].copy_from_slice(&1u32.to_be_bytes()); // e_version = EV_CURRENT (1)
         elf_be[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        elf_be[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_be_bytes()); // e_ehsize = 64
         let parsed_be = parse_elf64_header(&elf_be).unwrap();
         assert!(!parsed_be.is_little_endian);
         assert_eq!(parsed_be.e_type, 2);
@@ -786,6 +826,25 @@ mod tests {
         assert_eq!(
             parse_elf64_header(&bad_version),
             Err(BinaryParseError::UnsupportedVersion(2))
+        );
+
+        let mut bad_e_version = sample_elf64_le();
+        bad_e_version[20..24].copy_from_slice(&0u32.to_le_bytes()); // e_version != 1 مرفوض
+        assert_eq!(
+            parse_elf64_header(&bad_e_version),
+            Err(BinaryParseError::UnsupportedHeaderVersion(0))
+        );
+        bad_e_version[20..24].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            parse_elf64_header(&bad_e_version),
+            Err(BinaryParseError::UnsupportedHeaderVersion(2))
+        );
+
+        let mut bad_ehsize = sample_elf64_le();
+        bad_ehsize[52..54].copy_from_slice(&52u16.to_le_bytes()); // e_ehsize != 64 مرفوض
+        assert_eq!(
+            parse_elf64_header(&bad_ehsize),
+            Err(BinaryParseError::InvalidHeaderSize(52))
         );
 
         // Program Header بحجم مدخل أقل من 56 بايت مرفوض
@@ -1114,8 +1173,10 @@ mod tests {
         elf[6] = 1;
         elf[16..18].copy_from_slice(&3u16.to_le_bytes());
         elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = EV_CURRENT (1)
         elf[24..32].copy_from_slice(&0x40_1000u64.to_le_bytes());
         elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes()); // e_ehsize = 64
         elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
         elf[56..58].copy_from_slice(&3u16.to_le_bytes()); // e_phnum = 3
 
@@ -1219,5 +1280,13 @@ mod tests {
             verify_jump_targets(&mid_instruction_jmp),
             Err(VmError::BadOpcode)
         );
+        assert_eq!(run_vm(&mid_instruction_jmp, 20, 0), Err(VmError::BadOpcode));
+
+        // القفزات المشروطة (OP_JZ و OP_JNZ) إلى منتصف معامل فوري تُرفض أيضًا عند دخول run_vm
+        let mid_instruction_jz = [OP_PUSH_U8, 0, OP_JZ, 5, OP_PUSH_U8, OP_HALT];
+        assert_eq!(run_vm(&mid_instruction_jz, 20, 0), Err(VmError::BadOpcode));
+
+        let mid_instruction_jnz = [OP_PUSH_U8, 1, OP_JNZ, 5, OP_PUSH_U8, OP_HALT];
+        assert_eq!(run_vm(&mid_instruction_jnz, 20, 0), Err(VmError::BadOpcode));
     }
 }

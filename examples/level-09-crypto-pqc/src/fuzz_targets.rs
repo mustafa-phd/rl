@@ -131,6 +131,14 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
             u16::from_be_bytes(b)
         }
     };
+    let u32_at = |off: usize| {
+        let b = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
+        if is_le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
+    };
     let u64_at = |off: usize| {
         let b = [
             raw[off],
@@ -148,6 +156,10 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
             u64::from_be_bytes(b)
         }
     };
+
+    if u32_at(20) != 1 || u16_at(52) != binary_vm::ELF64_HEADER_LEN as u16 {
+        return None;
+    }
 
     let hdr = binary_vm::Elf64Header {
         is_little_endian: is_le,
@@ -334,7 +346,9 @@ mod tests {
         valid_elf[5] = 1;
         valid_elf[6] = 1;
         valid_elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        valid_elf[20..24].copy_from_slice(&1u32.to_le_bytes());
         valid_elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        valid_elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
         valid_elf[54..56].copy_from_slice(&56u16.to_le_bytes());
         valid_elf[56..58].copy_from_slice(&1u16.to_le_bytes());
         fuzz_parse_binary(&valid_elf);
