@@ -91,6 +91,9 @@ jobs:
       - name: Run level-07-unsafe-miri tracing_spans example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans
 
+      - name: Run level-07-unsafe-miri c_ffi_boundary example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary
+
       - name: Run Clippy on level-08-crypto-pqc
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --all-targets -- -D warnings
 
