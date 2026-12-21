@@ -1,0 +1,436 @@
+//! الدرس 10.4: محلّل ومرشّح حزم `XDP` نقي لـ `#![no_std]` (بصفر `unsafe` وصفر `panic!`)
+//! يدعم تقشير وسوم **802.1Q VLAN (`0x8100`)** و**QinQ (`0x88A8`)** بسقف محدود،
+//! وترويسات **IPv4 (`0x0800`)** و**IPv6 (`0x86DD`)** بسياسة إغلاق آمن (**Fail-Closed**).
+
+/// قرار مرشّح `XDP` عند بطاقة الشبكة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XdpAction {
+    /// تمرير الحزمة إلى مكدّس الشبكة في النواة (`XDP_PASS`).
+    Pass,
+    /// إسقاط الحزمة فورًا قبل تخصيص `sk_buff` (`XDP_DROP`).
+    Drop,
+}
+
+/// طول ترويسة Ethernet II الأساسية بالبايت (MAC الوجهة + MAC المصدر + EtherType).
+pub const ETH_HLEN: usize = 14;
+/// طول وسم VLAN واحد (TCI 2B + EtherType الداخلي 2B).
+pub const VLAN_TAG_LEN: usize = 4;
+/// الحد الأقصى لوسوم VLAN المتداخلة المسموح بتقشيرها (802.1Q مفرد أو QinQ مزدوج).
+pub const MAX_VLAN_TAGS: usize = 2;
+/// طول ترويسة IPv4 الأساسية دون خيارات (`IHL = 5`).
+pub const IPV4_MIN_HLEN: usize = 20;
+/// طول ترويسة IPv6 الثابتة بالبايت.
+pub const IPV6_HLEN: usize = 40;
+/// طول حقلي منفذ المصدر ومنفذ الوجهة في بداية ترويسة TCP/UDP.
+pub const L4_PORTS_LEN: usize = 4;
+
+/// معرّف EtherType لبروتوكول IPv4.
+pub const ETH_P_IPV4: u16 = 0x0800;
+/// معرّف EtherType لوسم 802.1Q VLAN (C-TAG).
+pub const ETH_P_8021Q: u16 = 0x8100;
+/// معرّف EtherType لوسم 802.1ad QinQ (S-TAG).
+pub const ETH_P_8021AD: u16 = 0x88A8;
+/// معرّف EtherType لبروتوكول IPv6.
+pub const ETH_P_IPV6: u16 = 0x86DD;
+
+/// رقم بروتوكول النقل TCP في حقل IPv4 `protocol` أو IPv6 `next_header`.
+pub const IPPROTO_TCP: u8 = 6;
+/// رقم بروتوكول النقل UDP في حقل IPv4 `protocol` أو IPv6 `next_header`.
+pub const IPPROTO_UDP: u8 = 17;
+
+/// المنافذ المحظورة عند بطاقة الشبكة (Telnet والمنفذ البديل).
+pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
+
+/// أخطاء التحليل الصارم لحزمة شبكة (تُترجم جميعها إلى `XdpAction::Drop` بسياسة Fail-Closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    /// ترويسة Ethernet أقصر من 14 بايت.
+    TruncatedEthernet,
+    /// وسم 802.1Q أو QinQ مبتور قبل إكمال 4 بايت.
+    TruncatedVlan,
+    /// تداخل وسوم VLAN يتجاوز السقف المحدود (`MAX_VLAN_TAGS = 2`).
+    TooManyVlans,
+    /// ترويسة IPv4 مبتورة أو طول خياراتها يتجاوز طول الحزمة.
+    TruncatedIpv4,
+    /// ترويسة IPv4 مشوّهة (`version != 4` أو `IHL < 5`).
+    MalformedIpv4,
+    /// ترويسة IPv6 الثابتة أقصر من 40 بايت.
+    TruncatedIpv6,
+    /// حقل إصدار IPv6 لا يساوي `6`.
+    MalformedIpv6,
+    /// ترويسة TCP/UDP مبتورة قبل إكمال منفذَي المصدر والوجهة (4 بايت).
+    TruncatedL4,
+}
+
+/// بيانات الطبقة الثالثة (L3) المستخرجة من الحزمة دون تخصيص Heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L3Info {
+    Ipv4 {
+        src: [u8; 4],
+        dst: [u8; 4],
+        proto: u8,
+    },
+    Ipv6 {
+        src: [u8; 16],
+        dst: [u8; 16],
+        next_header: u8,
+    },
+}
+
+/// نتيجة التحليل الصفري النسخ لحزمة IPv4 أو IPv6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedPacket {
+    /// عدد وسوم VLAN التي جرى تقشيرها (`0` أو `1` أو `2`).
+    pub vlan_depth: u8,
+    /// بيانات ترويسة IPv4 أو IPv6.
+    pub l3: L3Info,
+    /// `(src_port, dst_port)` إذا كان بروتوكول النقل TCP أو UDP، وإلا `None`.
+    pub l4_ports: Option<(u16, u16)>,
+}
+
+/// يقرأ شريحة ثابتة الطول عند إزاحة محددة بحساب آمن (`checked_add`) يوافق استدلال مدقّق eBPF.
+#[inline]
+fn read_be_u16(pkt: &[u8], offset: usize) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    let bytes = pkt.get(offset..end)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+/// يحلّل حزمة Ethernet مع تقشير محدود لوسوم 802.1Q (`0x8100`) وQinQ (`0x88A8`)
+/// ثم يستخرج ترويسة IPv4 (`0x0800`) أو IPv6 (`0x86DD`) ومنافذ TCP/UDP.
+///
+/// - يعيد `Ok(None)` لبروتوكولات EtherType غير IP (مثل ARP `0x0806`).
+/// - يعيد `Ok(Some(ParsedPacket))` لحزمة IPv4/IPv6 سليمة.
+/// - يعيد `Err(ParseError)` لأي ترويسة مبتورة أو مشوّهة أو تجاوز لسقف VLAN (سياسة Fail-Closed).
+pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> {
+    if pkt.len() < ETH_HLEN {
+        return Err(ParseError::TruncatedEthernet);
+    }
+
+    let mut ethertype = read_be_u16(pkt, 12).ok_or(ParseError::TruncatedEthernet)?;
+    let mut offset = ETH_HLEN;
+    let mut vlan_depth: u8 = 0;
+
+    // حلقة محدودة السقف (حتى وسمين فقط: 802.1Q أو QinQ) يقبلها مدقّق eBPF ساكنًا.
+    for _ in 0..MAX_VLAN_TAGS {
+        if ethertype != ETH_P_8021Q && ethertype != ETH_P_8021AD {
+            break;
+        }
+        let next_offset = offset
+            .checked_add(VLAN_TAG_LEN)
+            .ok_or(ParseError::TruncatedVlan)?;
+        if next_offset > pkt.len() {
+            return Err(ParseError::TruncatedVlan);
+        }
+        let inner_type_offset = offset.checked_add(2).ok_or(ParseError::TruncatedVlan)?;
+        ethertype = read_be_u16(pkt, inner_type_offset).ok_or(ParseError::TruncatedVlan)?;
+        offset = next_offset;
+        vlan_depth += 1;
+    }
+
+    // رفض أي تداخل يتجاوز وسمين (إغلاق آمن ضد التحايل بتكديس وسوم VLAN).
+    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD {
+        return Err(ParseError::TooManyVlans);
+    }
+
+    match ethertype {
+        ETH_P_IPV4 => parse_ipv4(pkt, offset, vlan_depth).map(Some),
+        ETH_P_IPV6 => parse_ipv6(pkt, offset, vlan_depth).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket, ParseError> {
+    let min_end = offset
+        .checked_add(IPV4_MIN_HLEN)
+        .ok_or(ParseError::TruncatedIpv4)?;
+    let hdr = pkt.get(offset..min_end).ok_or(ParseError::TruncatedIpv4)?;
+
+    let version = hdr[0] >> 4;
+    let ihl = (hdr[0] & 0x0F) as usize;
+    if version != 4 || ihl < 5 {
+        return Err(ParseError::MalformedIpv4);
+    }
+
+    let ipv4_hlen = ihl.checked_mul(4).ok_or(ParseError::TruncatedIpv4)?;
+    let l4_offset = offset
+        .checked_add(ipv4_hlen)
+        .ok_or(ParseError::TruncatedIpv4)?;
+    if l4_offset > pkt.len() {
+        return Err(ParseError::TruncatedIpv4);
+    }
+
+    let proto = hdr[9];
+    let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
+    let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
+    let l4_ports = parse_l4_ports(pkt, l4_offset, proto)?;
+
+    Ok(ParsedPacket {
+        vlan_depth,
+        l3: L3Info::Ipv4 { src, dst, proto },
+        l4_ports,
+    })
+}
+
+fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket, ParseError> {
+    let l4_offset = offset
+        .checked_add(IPV6_HLEN)
+        .ok_or(ParseError::TruncatedIpv6)?;
+    let hdr = pkt
+        .get(offset..l4_offset)
+        .ok_or(ParseError::TruncatedIpv6)?;
+
+    let version = hdr[0] >> 4;
+    if version != 6 {
+        return Err(ParseError::MalformedIpv6);
+    }
+
+    let next_header = hdr[6];
+    let mut src = [0u8; 16];
+    let mut dst = [0u8; 16];
+    src.copy_from_slice(&hdr[8..24]);
+    dst.copy_from_slice(&hdr[24..40]);
+    let l4_ports = parse_l4_ports(pkt, l4_offset, next_header)?;
+
+    Ok(ParsedPacket {
+        vlan_depth,
+        l3: L3Info::Ipv6 {
+            src,
+            dst,
+            next_header,
+        },
+        l4_ports,
+    })
+}
+
+fn parse_l4_ports(
+    pkt: &[u8],
+    l4_offset: usize,
+    proto: u8,
+) -> Result<Option<(u16, u16)>, ParseError> {
+    if proto != IPPROTO_TCP && proto != IPPROTO_UDP {
+        return Ok(None);
+    }
+    let l4_end = l4_offset
+        .checked_add(L4_PORTS_LEN)
+        .ok_or(ParseError::TruncatedL4)?;
+    let l4 = pkt.get(l4_offset..l4_end).ok_or(ParseError::TruncatedL4)?;
+    let src_port = u16::from_be_bytes([l4[0], l4[1]]);
+    let dst_port = u16::from_be_bytes([l4[2], l4[3]]);
+    Ok(Some((src_port, dst_port)))
+}
+
+/// مرشّح حزم `XDP` صفري الاعتماديات بسياسة Fail-Closed للترويسات المبتورة/المشوّهة.
+///
+/// - يُسقط أي إطار مبتور أو مشوّه أو يتجاوز وسمَي VLAN (`XdpAction::Drop`).
+/// - يمرّر بروتوكولات EtherType غير IP (مثل ARP) وبروتوكولات النقل غير TCP/UDP (مثل ICMP/ICMPv6).
+/// - يُسقط حزم TCP/UDP (فوق IPv4 أو IPv6، بوسوم VLAN أو دونها) المتجهة إلى أحد `BLOCKED_PORTS`.
+pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
+    let parsed = match parse_xdp_packet(pkt) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return XdpAction::Pass,
+        Err(_) => return XdpAction::Drop,
+    };
+
+    if let Some((_src_port, dst_port)) = parsed.l4_ports {
+        for &blocked in &BLOCKED_PORTS {
+            if dst_port == blocked {
+                return XdpAction::Drop;
+            }
+        }
+    }
+
+    XdpAction::Pass
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_ipv4_frame(
+        vlans: &[(u16, u16)],
+        ihl: u8,
+        proto: u8,
+        src_port: u16,
+        dst_port: u16,
+    ) -> ([u8; 64], usize) {
+        let mut buf = [0u8; 64];
+        let mut off = 12;
+
+        for &(tpid, tci) in vlans {
+            buf[off..off + 2].copy_from_slice(&tpid.to_be_bytes());
+            buf[off + 2..off + 4].copy_from_slice(&tci.to_be_bytes());
+            off += 4;
+        }
+        buf[off..off + 2].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+        off += 2;
+
+        buf[off] = (4 << 4) | (ihl & 0x0F);
+        buf[off + 9] = proto;
+        buf[off + 12..off + 16].copy_from_slice(&[192, 0, 2, 10]);
+        buf[off + 16..off + 20].copy_from_slice(&[198, 51, 100, 20]);
+
+        let l4 = off + (ihl as usize) * 4;
+        buf[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
+        buf[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+
+        (buf, l4 + 4)
+    }
+
+    fn build_ipv6_frame(
+        vlans: &[(u16, u16)],
+        next_header: u8,
+        src_ip: [u8; 16],
+        dst_ip: [u8; 16],
+        src_port: u16,
+        dst_port: u16,
+    ) -> ([u8; 80], usize) {
+        let mut buf = [0u8; 80];
+        let mut off = 12;
+
+        for &(tpid, tci) in vlans {
+            buf[off..off + 2].copy_from_slice(&tpid.to_be_bytes());
+            buf[off + 2..off + 4].copy_from_slice(&tci.to_be_bytes());
+            off += 4;
+        }
+        buf[off..off + 2].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+        off += 2;
+
+        buf[off] = 6 << 4;
+        buf[off + 6] = next_header;
+        buf[off + 8..off + 24].copy_from_slice(&src_ip);
+        buf[off + 24..off + 40].copy_from_slice(&dst_ip);
+
+        let l4 = off + IPV6_HLEN;
+        buf[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
+        buf[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+
+        (buf, l4 + 4)
+    }
+
+    #[test]
+    fn single_tagged_8021q_ipv4_filters_ports_and_supports_options() {
+        let (drop_pkt, drop_len) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 50000, 23);
+        let (pass_pkt, pass_len) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 50000, 443);
+        let (opts_pkt, opts_len) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 200)], 6, IPPROTO_UDP, 51000, 2323);
+
+        assert_eq!(xdp_filter_packet(&drop_pkt[..drop_len]), XdpAction::Drop);
+        assert_eq!(xdp_filter_packet(&pass_pkt[..pass_len]), XdpAction::Pass);
+        assert_eq!(xdp_filter_packet(&opts_pkt[..opts_len]), XdpAction::Drop);
+
+        let parsed = parse_xdp_packet(&pass_pkt[..pass_len]).unwrap().unwrap();
+        assert_eq!(parsed.vlan_depth, 1);
+        assert_eq!(parsed.l4_ports, Some((50000, 443)));
+    }
+
+    #[test]
+    fn double_tagged_qinq_ipv6_extracts_addresses_and_enforces_port_policy() {
+        let src = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let dst = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        let vlans = [(ETH_P_8021AD, 10), (ETH_P_8021Q, 20)];
+
+        let (telnet_v6, len_t) = build_ipv6_frame(&vlans, IPPROTO_TCP, src, dst, 40000, 23);
+        let (https_v6, len_h) = build_ipv6_frame(&vlans, IPPROTO_TCP, src, dst, 40000, 443);
+        let (icmpv6, len_i) = build_ipv6_frame(&vlans, 58, src, dst, 0, 23);
+
+        assert_eq!(xdp_filter_packet(&telnet_v6[..len_t]), XdpAction::Drop);
+        assert_eq!(xdp_filter_packet(&https_v6[..len_h]), XdpAction::Pass);
+        assert_eq!(xdp_filter_packet(&icmpv6[..len_i]), XdpAction::Pass);
+
+        let parsed = parse_xdp_packet(&https_v6[..len_h]).unwrap().unwrap();
+        assert_eq!(parsed.vlan_depth, 2);
+        assert_eq!(
+            parsed.l3,
+            L3Info::Ipv6 {
+                src,
+                dst,
+                next_header: IPPROTO_TCP,
+            }
+        );
+        assert_eq!(parsed.l4_ports, Some((40000, 443)));
+    }
+
+    #[test]
+    fn fail_closed_on_truncated_vlan_ipv4_ipv6_and_l4_headers() {
+        // ترويسة Ethernet مبتورة
+        assert_eq!(parse_xdp_packet(&[]), Err(ParseError::TruncatedEthernet));
+        assert_eq!(xdp_filter_packet(&[0u8; 13]), XdpAction::Drop);
+
+        // وسم VLAN مبتور (14B Ethernet + 2B فقط من وسم VLAN)
+        let mut trunc_vlan = [0u8; 16];
+        trunc_vlan[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&trunc_vlan),
+            Err(ParseError::TruncatedVlan)
+        );
+        assert_eq!(xdp_filter_packet(&trunc_vlan), XdpAction::Drop);
+
+        // 3 وسوم VLAN متداخلة تتجاوز السقف المحدود (2)
+        let mut triple_vlan = [0u8; 32];
+        triple_vlan[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+        triple_vlan[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        triple_vlan[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&triple_vlan),
+            Err(ParseError::TooManyVlans)
+        );
+        assert_eq!(xdp_filter_packet(&triple_vlan), XdpAction::Drop);
+
+        // ترويسة IPv6 مبتورة (أقل من 40 بايت بعد Ethernet)
+        let (v6, _) = build_ipv6_frame(&[], IPPROTO_TCP, [0; 16], [0; 16], 1234, 443);
+        assert_eq!(
+            parse_xdp_packet(&v6[..ETH_HLEN + IPV6_HLEN - 1]),
+            Err(ParseError::TruncatedIpv6)
+        );
+        assert_eq!(
+            xdp_filter_packet(&v6[..ETH_HLEN + IPV6_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        // إصدار IPv6 خاطئ (5 بدل 6)
+        let mut bad_v6 = v6;
+        bad_v6[ETH_HLEN] = 5 << 4;
+        assert_eq!(
+            parse_xdp_packet(&bad_v6[..ETH_HLEN + IPV6_HLEN + 4]),
+            Err(ParseError::MalformedIpv6)
+        );
+        assert_eq!(
+            xdp_filter_packet(&bad_v6[..ETH_HLEN + IPV6_HLEN + 4]),
+            XdpAction::Drop
+        );
+
+        // ترويسة L4 مبتورة (بايتان فقط بعد IPv6 TCP)
+        assert_eq!(
+            parse_xdp_packet(&v6[..ETH_HLEN + IPV6_HLEN + 2]),
+            Err(ParseError::TruncatedL4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&v6[..ETH_HLEN + IPV6_HLEN + 2]),
+            XdpAction::Drop
+        );
+
+        // IPv4 مشوّهة (IHL < 5)
+        let (bad_ihl, len) = build_ipv4_frame(&[], 4, IPPROTO_TCP, 1234, 443);
+        assert_eq!(
+            parse_xdp_packet(&bad_ihl[..len]),
+            Err(ParseError::MalformedIpv4)
+        );
+        assert_eq!(xdp_filter_packet(&bad_ihl[..len]), XdpAction::Drop);
+    }
+
+    #[test]
+    fn non_ip_ethertypes_and_non_tcp_udp_protocols_pass() {
+        // حزمة ARP (EtherType 0x0806) تمرّ إلى مكدّس النواة
+        let mut arp = [0u8; 42];
+        arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+        assert_eq!(parse_xdp_packet(&arp), Ok(None));
+        assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+
+        // حزمة IPv4 ICMP (بروتوكول 1) تمرّ حتى لو وُجدت القيمة 23 في موضع المنفذ
+        let (icmp, len) = build_ipv4_frame(&[], 5, 1, 0, 23);
+        assert_eq!(xdp_filter_packet(&icmp[..len]), XdpAction::Pass);
+    }
+}
