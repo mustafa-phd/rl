@@ -189,6 +189,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut` و `write_unaligned`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - `&mut T` يضمن تفردًا مطلقًا (`noalias`)؛ وجود `&mut` متداخلين = UB فوري حتى بدون كتابة.

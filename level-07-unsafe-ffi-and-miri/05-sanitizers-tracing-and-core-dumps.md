@@ -168,6 +168,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `checked_ffi_slice` (حماية الفيضان بـ `checked_add`) و `AuditSpan::record_redacted` (تسجيل JSON مهيكَل يحجب الأسرار) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/observability.rs`](../exercises/ex-07-unsafe-ffi/src/observability.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - اجمع **Miri** (لـ Rust النقي) مع **ASan/TSan/MSan** (لـ `unsafe` و C FFI واختبارات التزامن الحقيقية).
