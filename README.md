@@ -55,6 +55,8 @@
 5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
 6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات المكتبة (`thiserror` و `serde`) والماكرو الإجرائي (`#[derive(TypeName)]`) وأداة سطر الأوامر (`clap` و `anyhow`) في [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` و `cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli`، وتجربة الأداة عبر `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help`.
+>
 > **مشروع المرحلة 3 (Milestone Project):** وسّع حزم مساحة العمل [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) بإضافة خيار تصفية جديد (`clap`) مع إخراج JSON نقي على `stdout` وتشخيصات على `stderr` ورمز خروج صريح.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features && cargo clippy --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings`
 
