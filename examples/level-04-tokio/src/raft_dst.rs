@@ -485,6 +485,8 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
+        self.clear_read_state();
+        self.heartbeat_deadline = u64::MAX;
         self.current_term += 1;
         self.role = Role::Candidate;
         self.voted_for = Some(self.id);
@@ -824,9 +826,12 @@ impl RaftNode {
                         }
                     }
                 } else {
-                    let next = self.next_index.entry(from).or_insert(1);
-                    if *next > 1 {
+                    let min_next = self.match_index.get(&from).copied().unwrap_or(0) + 1;
+                    let next = self.next_index.entry(from).or_insert(min_next);
+                    if *next > min_next {
                         *next -= 1;
+                    } else {
+                        *next = min_next;
                     }
                 }
             }
@@ -1775,5 +1780,149 @@ mod tests {
             vec!["set x=1"]
         );
         cluster.verify_invariants();
+    }
+
+    #[test]
+    fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(7, 5, faults);
+        cluster.run_ticks(80);
+
+        let leader = cluster.current_leader().expect("initial leader");
+        let round = cluster
+            .begin_read_fence(leader)
+            .expect("active leader starts read fence");
+        cluster.run_ticks(20);
+        assert!(
+            cluster.is_read_fence_confirmed(leader, round),
+            "active leader must confirm read fence before forced election"
+        );
+
+        cluster.trigger_simultaneous_elections(&[leader]);
+
+        let candidate = &cluster.nodes()[&leader];
+        assert_eq!(candidate.role, Role::Candidate);
+        assert_eq!(candidate.read_confirmed_term(), 0);
+        assert_eq!(candidate.read_index(), 0);
+        assert_eq!(candidate.heartbeat_deadline, u64::MAX);
+        assert!(!cluster.is_read_fence_confirmed(leader, round));
+
+        cluster.verify_invariants();
+        cluster.run_ticks(40);
+        cluster.verify_invariants();
+    }
+
+    #[test]
+    fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_index_plus_one() {
+        let clock = SimClock::new();
+        let mut rng = SimRng::new(404);
+        let mut net = SimNetwork::new(
+            404,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        node.current_term = 1;
+        node.become_leader(&clock, &mut net, &mut trace);
+        assert_eq!(
+            node.append_client_command("cmd-1".to_string(), &clock, &mut net),
+            Some(2)
+        );
+        assert_eq!(
+            node.append_client_command("cmd-2".to_string(), &clock, &mut net),
+            Some(3)
+        );
+
+        // Acknowledge up to index 3 for peer 1 -> match_index = 3, next_index = 4
+        node.handle_rpc(
+            1,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: true,
+                match_index: 3,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.match_index.get(&1), Some(&3));
+        assert_eq!(node.next_index.get(&1), Some(&4));
+
+        // Deliver a stale reordered failure for peer 1 in the same term
+        node.handle_rpc(
+            1,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: false,
+                match_index: 0,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.match_index.get(&1), Some(&3));
+        assert_eq!(
+            node.next_index.get(&1),
+            Some(&4),
+            "stale failed AppendEntriesReply must not regress next_index below match_index + 1"
+        );
+
+        // Peer 2 has match_index == 0 and should still backtrack down to index 1
+        node.next_index.insert(2, 3);
+        node.handle_rpc(
+            2,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: false,
+                match_index: 0,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.next_index.get(&2), Some(&2));
+        node.handle_rpc(
+            2,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: false,
+                match_index: 0,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.next_index.get(&2), Some(&1));
+        node.handle_rpc(
+            2,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: false,
+                match_index: 0,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.next_index.get(&2), Some(&1));
     }
 }
