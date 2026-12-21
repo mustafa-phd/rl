@@ -72,7 +72,7 @@ fn main() {
 | القاعدة | ماذا تمنع؟ | البديل السليم |
 | --- | --- | --- |
 | **1. لا تكتب عبر `&T` (خارج `UnsafeCell`)** | تحويل `&x as *const T as *mut T` والكتابة فيه = **UB فوري** | غلّف القيمة بـ `UnsafeCell<T>` (أو استخدم `&mut T`) |
-| **2. لا تُنشئ `&mut T` متداخلين** | وجود مرجعين `&mut` لنفس الذاكرة في نفس اللحظة = **UB حتى لو لم تكتب!** | استخدم مؤشرات خام `*mut T` عند التداخل، أو قسّم النطاقات بـ `split_at_mut` |
+| **2. لا تُنشئ `&mut T` متداخلين** | وجود مرجعين `&mut` لنفس الذاكرة في نفس اللحظة = **UB فوري تحت Stacked Borrows حتى بدون كتابة** (وتحت Tree Borrows يبقى المرجع الجديد `Reserved` حتى أول كتابة ثم يصبح أي تداخل UB — لذا يظل محظورًا تمامًا) | استخدم مؤشرات خام `*mut T` عند التداخل، أو قسّم النطاقات بـ `split_at_mut` |
 | **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` — [7.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
 
 ## واجهات Strict Provenance المستقرة في Rust 1.84+ ووسم المؤشرات
@@ -118,9 +118,10 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يهتم LLVM بـ `noalias`؟** لأنه يتيح للمترجم إبقاء قيم `&T` في سجلات المعالج (Registers) وإعادة ترتيب القراءات دون إعادة قراءة الذاكرة بعد كل استدعاء دالة؛ لو كتبتَ سرًا عبر `&T` بدون `UnsafeCell` فسينتج الكود المحسّن نتائج خاطئة بصمت!
-- **الفرق السلوكي بين Stacked Borrows و Tree Borrows:**
-  - **Stacked Borrows (المكدّس الخطّي):** يفرض إبطالًا فوريًا؛ بمجرد إنشاء `&mut` أو إعادة وسمه تُزال (Pop) صلاحيات المؤشرات الخام المجاورة من المكدّس، مما قد يرفض أنماطًا سليمة مثل Two-Phase Borrows أو اشتقاق مؤشرين خام متجاورين قبل الكتابة.
-  - **Tree Borrows (شجرة الصلاحيات بالتفعيل الكسول):** يبدأ `&mut` الجديد بحالة **`Reserved`** (مسموح بالقراءة الخارجية حتى أول كتابة فعلية)، ولا ينتقل إلى **`Active`** إلا عند أول كتابة، فيحافظ على دقة أعلى مع المؤشرات الخام المشتقة بينما يظل يمنع كل ترادف كتابي غير سليم. فعّله في Miri عبر `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
+- **التوفيق بين القاعدة 2 والفرق السلوكي بين Stacked Borrows و Tree Borrows:**
+  - **Stacked Borrows (المكدّس الخطّي — الافتراضي في Miri):** يفرض إبطالًا فوريًا؛ بمجرد إنشاء `&mut` متداخل أو إعادة وسمه تُزال (Pop) صلاحيات المراجع والمؤشرات الخام المتداخلة من المكدّس، فيقع **UB فورًا حتى لو لم تكتب شيئًا**، مما قد يرفض أحيانًا أنماطًا كـ Two-Phase Borrows.
+  - **Tree Borrows (شجرة الصلاحيات بالتفعيل الكسول — تجريبي اختياري):** يبدأ `&mut` الجديد بحالة **`Reserved`** (مسموح بالقراءة الخارجية حتى أول كتابة فعلية)، ولا ينتقل إلى **`Active`** إلا عند أول كتابة — وعندها يُبطِل أي مرجع أو مؤشر متداخل (ويصبح أي ترادف كتابي أو وجود `&mut` متداخلين نشطين **UB**).
+  - **القاعدة الهندسية الآمنة:** لأن Tree Borrows ما يزال تجريبيًا وStacked Borrows يرفض التداخل فورًا، **لا تعتمد أبدًا على وجود مرجعين `&mut` متداخلين** حتى بدون كتابة؛ استخدم مؤشرات خام `*mut T` عند الحاجة للتداخل واختبر تحت النموذجين (مثلًا عبر `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`).
 
 ## خطأ شائع
 
@@ -129,20 +130,28 @@ fn main() {
 
 ## توقّع النتيجة
 
-لماذا يجب استخدام `std::ptr::addr_of_mut!` بدل `&mut` عند الحصول على مؤشر خام لحقل داخل هيكل غير محاذى أو غير مهيأ؟
+لماذا يجب استخدام `&raw mut` / `&raw const` (أو `addr_of_mut!`) مع `write_unaligned` و `std::ptr::read_unaligned` بدل `&mut` / `&` عند الوصول إلى حقل داخل هيكل `#[repr(packed)]` غير محاذى؟
 
 ```rust
-use std::ptr::addr_of_mut;
+use std::ptr;
 
 #[repr(packed)]
 struct Header { tag: u8, len: u32 }
 
 fn main() {
     let mut h = Header { tag: 1, len: 100 };
-    let p_len: *mut u32 = addr_of_mut!(h.len);
-    unsafe { p_len.write_unaligned(200); }
+
+    // اشتقاق *mut u32 مباشرة دون إنشاء مرجع وسيط `&mut u32` غير محاذى
+    let p_mut: *mut u32 = &raw mut h.len;
+    // SAFETY: `p_mut` يشير إلى حقل `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة 4 بايت.
+    unsafe { p_mut.write_unaligned(200); }
+
+    // اشتقاق *const u32 مباشرة دون إنشاء مرجع وسيط `&u32` غير محاذى
+    let p_const: *const u32 = &raw const h.len;
+    // SAFETY: `p_const` يشير إلى `h.len` المهيّأ؛ و`read_unaligned` يقرأ بأمان دون شرط محاذاة.
+    let val = unsafe { ptr::read_unaligned(p_const) };
+
     let tag = h.tag;
-    let val = h.len;
     println!("tag={tag}, len={val}");
 }
 ```
@@ -150,8 +159,8 @@ fn main() {
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`tag=1, len=200`** بأمان تام!
-لأن `addr_of_mut!` ينشئ `*mut u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32`** (والذي كان سيُحدث UB فورًا بسبب عدم المحاذاة)، ثم `write_unaligned` يكتب بأمان، كما أن نسخ `h.tag` و `h.len` إلى متغيرين محليين يتجنب استعارة حقول `#[repr(packed)]` غير المحاذاة.
+سيطبع **`tag=1, len=200`** بأمان تام وتحت Miri!
+لأن `&raw mut h.len` (أو `addr_of_mut!(h.len)`) و `&raw const h.len` يُنشئان مؤشرين خام `*mut u32` و `*const u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32` أو `&u32`** (الذي كان سيُحدث UB فورًا بسبب خرق محاذاة `u32` داخل `#[repr(packed)]`)، ثم تؤدي `write_unaligned` و `std::ptr::read_unaligned` الكتابة والقراءة بأمان دون افتراض محاذاة، كما أن نسخ `h.tag` يتفادى استعارة الحقل المضغوط.
 
 </details>
 
@@ -189,11 +198,11 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut` و `write_unaligned`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut`/`&raw const` و `write_unaligned`/`read_unaligned`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 
-- `&mut T` يضمن تفردًا مطلقًا (`noalias`)؛ وجود `&mut` متداخلين = UB فوري حتى بدون كتابة.
+- `&mut T` يضمن تفردًا حصريًا (`noalias`)؛ تجنّب إنشاء `&mut` متداخلين أبدًا (فهو UB فوري تحت Stacked Borrows حتى بدون كتابة، وحتى تحت Tree Borrows ينقلب إلى UB فور أول كتابة تنقل المرجع من `Reserved` إلى `Active`).
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
 - حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
