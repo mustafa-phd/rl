@@ -50,6 +50,8 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` بنظافة نطاقية ومنع التقييم المزدوج في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

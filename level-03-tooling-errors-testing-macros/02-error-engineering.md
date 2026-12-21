@@ -80,6 +80,8 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 > cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-cli
 > ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `ConfigError` (`Display` و `Error::source()` و `From<ParseIntError>`) ودالة `parse_port` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

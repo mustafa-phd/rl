@@ -119,6 +119,8 @@ cargo test --test billing_test  # يشغّل ملف التكامل tests/billing
 > cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib
 > ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `is_expired` فوق سمة `Clock` واختبرها حتميًا عبر `FakeClock` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
