@@ -112,7 +112,7 @@
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
-| **المستوى 1** | [The Rust Programming Language](https://doc.rust-lang.org/book/)، [Brown University Rust Book](https://rust-book.cs.brown.edu/)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md)، [Clippy](https://doc.rust-lang.org/clippy/) & [Rustc Diagnostics Docs](https://doc.rust-lang.org/rustc/)، [Rustlings](https://rustlings.rust-lang.org/) |
+| **المستوى 1** | [The Rust Programming Language](https://doc.rust-lang.org/book/)، [Brown University Rust Book](https://rust-book.cs.brown.edu/)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md)، [Clippy](https://doc.rust-lang.org/clippy/) & [Rustc Diagnostics Docs](https://doc.rust-lang.org/rustc/)، [Rustlings](https://rustlings.rust-lang.org/)، [The Rustonomicon](https://doc.rust-lang.org/nomicon/)، [The Rust Reference](https://doc.rust-lang.org/reference/) |
 | **المستوى 2** | Effective Rust، Rust Design Patterns، Rust for Rustaceans، `std::collections` Guide، Too Many Linked Lists، Exercism (مسار Rust بالعربية) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |

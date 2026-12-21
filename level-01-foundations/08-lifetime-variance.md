@@ -105,4 +105,4 @@ fn main() {
 - **`Invariant`** (`&'a mut T` في `T` و `Cell<T>`): يمنع تغيير عمر `T` لحماية المراجع من التلف عند الكتابة.
 - **`Contravariant`** (`fn(&'a T)`): دالة تقبل أي عمر تصحّ حيث يُطلب عمر أطول كـ `'static`.
 
-**المصادر:** The Rustonomicon (Subtyping and Variance)، The Rust Reference (Subtyping) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
+**المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
