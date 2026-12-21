@@ -1,0 +1,123 @@
+# 3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)
+
+نشر مكتبة Rust على **`crates.io`** التزام دائم لا يُحذف (فقط يُعلَّق بـ `cargo yank`)؛ لذا يتطلب تجهيز بيانات **`Cargo.toml`** (`license`, `description`, `readme`, `docs.rs`)، والتحقق بـ **`cargo publish --dry-run`**، والالتزام بقواعد **الإصدارات الدلالية (`SemVer`)** لحماية مستخدمي حزمتك من الكسر المفاجئ.
+
+## مثال عملي: واجهة قابلة للتطور بـ `#[non_exhaustive]` + فحص توافق `SemVer`
+
+```rust
+#[non_exhaustive] // يسمح بإضافة حالات مستقبلية في إصدار MINOR دون كسر مستخدمي المكتبة
+#[derive(Debug, PartialEq, Eq)]
+pub enum ApiError { Timeout, Unauthorized }
+
+#[derive(Clone, Copy)]
+struct SemVer { major: u32, minor: u32, patch: u32 }
+
+impl SemVer {
+    // في Cargo: لـ >=1.0.0 تغيير major فقط يكسر التوافق؛ وفي 0.x.y تغيير minor يكسر التوافق!
+    fn compatible(self, next: Self) -> bool {
+        if self.major == 0 { next.major == 0 && next.minor == self.minor && next.patch >= self.patch }
+        else { next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch) }
+    }
+}
+
+fn main() {
+    let v1 = SemVer { major: 1, minor: 2, patch: 0 };
+    assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
+    assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
+    println!("semver ok | err={:?}", ApiError::Timeout);
+}
+```
+
+### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
+
+```toml
+[package]
+name = "net-frame-codec"
+version = "1.0.0"
+edition = "2021"
+description = "محلّل إطارات ثنائية صفري النسخ"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/org/net-frame-codec"
+readme = "README.md"
+[package.metadata.docs.rs]
+all-features = true # يبني التوثيق على docs.rs بجميع الـ Features
+# قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+mod lib_v1 {
+    pub struct Config { pub port: u16, pub tls: bool } // إضافة حقل pub جديد تكسر البناء الحرفي!
+}
+// ❌ مستخدم المكتبة يبني Config { port: 8080 } بعد إضافة حقل pub في v1.1 (كسر SemVer!)
+fn main() { let _c = lib_v1::Config { port: 8080 }; } // E0063: missing field `tls`
+```
+
+**لماذا يفشل؟** إضافة حقل عام (`pub`) لهيكل عام يكسر التوافق الخلفي؛ الحل: أضف `#[non_exhaustive]` أو اجعل الحقول خاصة ووفّر دالة `Config::new(port)`.
+
+## مصفوفة التوافق الدلالي (`SemVer`) في Rust
+
+| التغيير في الواجهة العامة (`Public API`) | هل يكسر `SemVer`؟ | الإصدار المطلوب |
+| --- | --- | --- |
+| إصلاح خطأ داخلي دون تغيير التوقيعات | **لا** | `PATCH` (`1.2.0` → `1.2.1`) |
+| إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
+| حذف/إعادة تسمية دالة `pub` أو إضافة حقل `pub` لهيكل عادي | **نعم (كسر!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
+| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` | **نعم** | `MINOR` في `0.x` أو `MAJOR` |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **قاعدة `^` في Cargo:** يسمح بالتحديث لأول رقم غير صفري من اليسار؛ `^1.2.3` تقبل `<2.0.0`، أما `^0.2.3` فتقبل `<0.3.0` فقط.
+- **لماذا `cargo yank` بدل الحذف؟** حذف إصدار يكسر `Cargo.lock` للمشاريع القائمة؛ `cargo yank --version 1.0.1` يمنع المشاريع الجديدة من اختياره دون كسر البناءات المثبّتة.
+
+## خطأ شائع
+
+> **الخطأ:** تشغيل `cargo publish` مباشرة دون `--dry-run` أو `cargo package --list` مما يرفع ملفات مؤقتة أو يفشل لنقص `license`/`description`.
+> **التصحيح:** شغّل دائمًا `cargo package --list` و `cargo publish --dry-run` و `cargo semver-checks` قبل النشر.
+
+## توقّع النتيجة
+
+ما نتيجة فحص التوافق لترقية حزمة من `0.2.1` إلى `0.3.0` حسب قواعد Cargo؟
+
+```rust
+fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {
+    if old.0 > 0 { new.0 == old.0 && (new.1, new.2) >= (old.1, old.2) }
+    else if old.1 > 0 { new.0 == 0 && new.1 == old.1 && new.2 >= old.2 }
+    else { new == old }
+}
+fn main() {
+    println!("0.2.1->0.2.5: {} | 0.2.1->0.3.0: {}", cargo_compat((0,2,1),(0,2,5)), cargo_compat((0,2,1),(0,3,0)));
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`0.2.1->0.2.5: true | 0.2.1->0.3.0: false`**؛ لأن قبل `1.0.0` يُعدّ تغيير الرقم الأوسط (`0.2` → `0.3`) كاسرًا للتوافق في Cargo.
+</details>
+
+## تحدي
+
+عرّف `#[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance }` داخل وحدة `api`، واكتب دالة `describe` تتعامل مع `Ok` و `RateLimited` وتغطي أي حالة مستقبلية بذراع `_ => "other"` دون تحذيرات مترجم.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+mod api { #[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance } }
+fn describe(s: api::Status) -> &'static str {
+    match s { api::Status::Ok => "ok", api::Status::RateLimited => "retry", _ => "other" }
+}
+fn main() {
+    assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
+    println!("{}", describe(api::Status::Ok));
+}
+```
+
+</details>
+
+---
+
+- جهّز `Cargo.toml` بـ `description`, `license`, `repository`, `readme`, و `[package.metadata.docs.rs]`.
+- شغّل `cargo package --list` و `cargo publish --dry-run` و `cargo semver-checks` قبل كل نشر.
+- احمِ واجهتك بـ `#[non_exhaustive]` واحترم قواعد `SemVer` (بما فيها `0.x.y`)، واستخدم `cargo yank` عند الحاجة.
+
+**المصادر:** The Cargo Book (Publishing on crates.io, SemVer Compatibility)، `docs.rs` Metadata Docs | **السابق:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md) | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)

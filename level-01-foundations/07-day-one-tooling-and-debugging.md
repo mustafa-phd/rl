@@ -125,4 +125,4 @@ fn main() {
 - اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `rustc --explain EXXXX` لفهم القاعدة الجذرية.
 - استخدم `dbg!(&x)` للاستعارة دون نقل الملكية، و`RUST_BACKTRACE=1` عند أي `panic!`, و`rust-lldb`/`rust-gdb` للتنقيح العميق.
 
-**المصادر:** The Rustc Book، Clippy Documentation، Rust Debugging Guide (`rust-lldb`/`rust-gdb`) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
+**المصادر:** The Rustc Book، Clippy Documentation، Rust Debugging Guide (`rust-lldb`/`rust-gdb`) | **التالي:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](08-lifetime-variance.md)

@@ -50,3 +50,13 @@ https://noiseprotocol.org/
 https://kernel.dk/io_uring.pdf
 https://slsa.dev/
 https://opentelemetry.io/docs/languages/rust/
+https://docs.rs/embedded-hal/
+https://docs.rs/axum/
+https://hyper.rs/
+https://docs.rs/reqwest/
+https://github.com/launchbadge/sqlx
+https://docs.rs/rusqlite/
+https://diesel.rs/
+https://v2.tauri.app/
+https://gtk-rs.org/
+https://relm4.org/

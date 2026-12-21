@@ -140,4 +140,4 @@ fn main() {
 - `volatile` للعتاد وليس للتزامن بين الخيوط؛ للتزامن استخدم `Atomic*`، ولـ DMA أضف `fence`.
 - عطّل المقاطعات داخل الأقسام الحرجة (`without_interrupts`) لمنع Deadlock بين البرنامج الرئيسي ومعالج المقاطعة (ISR).
 
-**المصادر:** Writing an OS in Rust (Hardware Interrupts)، The Embedded Rust Book، The Rust Reference (Volatile) | **التالي:** [9.3 استدعاءات النظام والعزل الأمني](03-syscalls-and-sandboxing.md)
+**المصادر:** Writing an OS in Rust (Hardware Interrupts)، The Embedded Rust Book، The Rust Reference (Volatile) | **التالي:** [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](02b-embedded-hal-drivers.md)

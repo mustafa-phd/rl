@@ -162,4 +162,4 @@ fn main() -> io::Result<()> {
 - مرّر الوسيطات دائمًا عبر `Command::new(prog).arg(...)` ولا تستخدم `sh -c` مع مدخلات المستخدم أبدًا.
 - استخدم `clap` لواجهات CLI و `serde` لفصل نموذج البيانات عن صيغ JSON/TOML/Bincode.
 
-**المصادر:** توثيق `std::io` و `std::process::Command`، `clap` Docs، `serde.rs` | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)
+**المصادر:** توثيق `std::io` و `std::process::Command`، `clap` Docs، `serde.rs` | **التالي:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](06-publishing-crates-and-semver.md)
