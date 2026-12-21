@@ -26,14 +26,21 @@ fn main() {
 ### ربط `rustls::sign::SigningKey` بوحدة `HSM` عبر `cryptoki` (`PKCS#11`)
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
-use std::sync::Arc;
-use cryptoki::{mechanism::Mechanism, object::ObjectHandle, session::Session};
+use std::sync::{Arc, Mutex};
+use cryptoki::{
+    mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism},
+    object::ObjectHandle,
+    session::Session,
+};
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
 #[derive(Debug)]
-struct Pkcs11Key { session: Arc<Session>, key: ObjectHandle } // مقبض معتم فقط — بلا مفتاح في RAM
+struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle } // مقبض معتم فقط — بلا مفتاح في RAM
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        self.session.sign(&Mechanism::Eddsa, self.key, msg).map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
+        let session = self.session.lock().map_err(|_| rustls::Error::General("PKCS#11 session lock failed".into()))?;
+        session
+            .sign(&Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure)), self.key, msg)
+            .map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
     }
     fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
 }
@@ -67,7 +74,7 @@ fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `rustls::sign::SigningKey` + `PKCS#11` أفضل من ملف `.pem`؟** يُرسَل للـ HSM **بصمة المصافحة (32B)** فقط؛ حتى لو اخترق المهاجم ذاكرة العملية لا يستطيع سرقة المفتاح الخاص وتشغيل خادم مزوّر!
+- **لماذا `rustls::sign::SigningKey` + `PKCS#11` أفضل من ملف `.pem`؟** يُرسَل للـ HSM **مدخل التوقيع المُركَّب لرسالة `CertificateVerify` المتضمِّن بصمة المصافحة (Transcript Hash)** وليس مجرّد بصمة خام بطول 32 بايت؛ وحتى لو اخترق المهاجم ذاكرة العملية لا يستطيع سرقة المفتاح الخاص وتشغيل خادم مزوّر!
 - **حدود HSM/TPM:** العتاد يمنع **استخراج المفتاح (Key Exfiltration)**، لكنه لا يمنع عملية مخترَقة من طلب توقيعات (**Signing Oracle**)؛ لذا قيّد الوصول بسياسات TPM وراقب معدل التوقيع.
 
 ## خطأ شائع

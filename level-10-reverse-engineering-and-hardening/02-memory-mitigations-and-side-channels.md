@@ -37,8 +37,8 @@ fn main() {
 # 1) تفعيل Full RELRO و PIE على الإصدار المستقر (يمنع تعديل جدول GOT):
 RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now" cargo build --release
 
-# 2) تفعيل حراس المكدس و CFI (على Nightly مع LTO خصوصًا عند الربط بـ C/FFI):
-RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -C lto=thin" \
+# 2) تفعيل حراس المكدس و CFI (على Nightly مع LTO خصوصًا عند الربط بـ C/FFI؛ يتطلب `-Z build-std` مكوّن `rust-src` على nightly):
+RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -C lto -C codegen-units=1" \
   cargo +nightly build --release -Z build-std
 ```
 
