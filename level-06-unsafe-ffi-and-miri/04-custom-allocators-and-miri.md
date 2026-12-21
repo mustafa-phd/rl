@@ -137,4 +137,4 @@ fn main() {
 - لا تستدعِ `alloc` بحجم `0` وطابِق `Layout` تمامًا بين `alloc` و `dealloc`.
 - اجعل **`cargo +nightly miri test`** بوابة إجبارية في CI لأي مشروع يحتوي على `unsafe`.
 
-**المصادر:** The Rustonomicon (Unchecked Uninit)، Miri Docs، The Rust Reference (GlobalAlloc) | **التالي:** [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)
+**المصادر:** The Rustonomicon (Unchecked Uninit)، Miri Docs، The Rust Reference (GlobalAlloc) | **التالي:** [6.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md)

@@ -1,4 +1,4 @@
-# 9.4 مشروع التخرج المعماري (`Capstone Principal Systems & Security Architecture`)
+# 9.5 مشروع التخرج المعماري (`Capstone Principal Systems & Security Architecture`)
 
 مهندس النظم والأمن الرئيسي لا يكتب ميزات معزولة؛ بل يدمج طبقات المستويات التسعة في **معمارية واحدة متماسكة**: نواة `core`-only محصّنة بـ `#![forbid(unsafe_code)]` و **Zero-Copy** و **Typestate** و **Constant-Time** وجاهزية **ما بعد كمّية (PQC)** وضغط عكسي (**Backpressure**)، محاطة بغلاف Tokio وعزل نظامي، ومثبَتة بـ **Miri** و **Fuzzing** و **Kani/Verus**.
 

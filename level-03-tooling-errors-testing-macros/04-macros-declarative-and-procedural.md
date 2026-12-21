@@ -144,4 +144,4 @@ fn main() {
 - الماكروز الإجرائية (`Derive`, `Attribute`, `Function-like`) تعيش في حزمة `proc-macro = true` وتستخدم `syn` و `quote`.
 - فضّل الدوال والـ Generics دائمًا قبل الماكروز، واحذر من التقييم المزدوج لـ `$x:expr`.
 
-**المصادر:** The Little Book of Rust Macros (`tlborm`)، The Rust Programming Language (Ch. 19.5)، Effective Rust (Item 28) | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)
+**المصادر:** The Little Book of Rust Macros (`tlborm`)، The Rust Programming Language (Ch. 19.5)، Effective Rust (Item 28) | **التالي:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md)
