@@ -137,36 +137,36 @@ pub fn scan_naive(input: &[u8]) -> Tape<'_> {
     let mut open_quote = 0usize;
 
     for (pos, &b) in input.iter().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if b == b'\\' {
-            escaped = true;
-            continue;
-        }
-        if b == b'"' {
-            if in_string {
+        if in_string {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if b == b'"' {
                 tape.push(Token {
                     kind: TokenKind::String,
                     pos: open_quote,
                     slice: &input[open_quote + 1..pos],
                 });
                 in_string = false;
-            } else {
-                open_quote = pos;
-                in_string = true;
             }
             continue;
         }
-        if !in_string {
-            if let Some(kind) = structural_kind(b) {
-                tape.push(Token {
-                    kind,
-                    pos,
-                    slice: &input[pos..pos + 1],
-                });
-            }
+        if b == b'"' {
+            open_quote = pos;
+            in_string = true;
+            continue;
+        }
+        if let Some(kind) = structural_kind(b) {
+            tape.push(Token {
+                kind,
+                pos,
+                slice: &input[pos..pos + 1],
+            });
         }
     }
 
@@ -647,6 +647,50 @@ mod tests {
                 buf.resize(prefix_len, b'a');
                 buf.extend(std::iter::repeat_n(b'\\', bs_count));
                 buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
+                assert_all_scanners_match(&buf);
+            }
+        }
+    }
+
+    #[test]
+    fn backslashes_outside_strings_preserve_structural_parity() {
+        // مدخلات مشوّهة تحتوي شرطات مائلة `\` خارج النصوص قبل رموز هيكلية
+        let malformed_cases: &[&[u8]] = &[
+            br"a\{b}",
+            br"\{,}:[]",
+            br"\\{a:1}\,[2]",
+            br#"a\{b}"c\"d"\{e}"#,
+            br"\\\:a\,b\[c\]",
+        ];
+        for &case in malformed_cases {
+            assert_all_scanners_match(case);
+        }
+
+        // التحقق الصريح من إخراج `a\{b}`: يجب إصدار `{` عند الموضع 2 و `}` عند الموضع 4
+        let input = br"a\{b}";
+        let expected = vec![
+            Token {
+                kind: TokenKind::LBrace,
+                pos: 2,
+                slice: &input[2..3],
+            },
+            Token {
+                kind: TokenKind::RBrace,
+                pos: 4,
+                slice: &input[4..5],
+            },
+        ];
+        assert_eq!(scan_naive(input), expected);
+        assert_eq!(scan_swar(input), expected);
+        assert_eq!(scan_simd_portable(input), expected);
+        assert_eq!(scan_simd(input), expected);
+
+        // شرطات مائلة خارج النصوص على حدود كتل 8 بايت و 64 بايت متبوعة برموز هيكلية
+        for boundary in [7usize, 8, 62, 63, 64] {
+            for bs_count in 1..=3 {
+                let mut buf = vec![b'x'; boundary];
+                buf.extend(std::iter::repeat_n(b'\\', bs_count));
+                buf.extend_from_slice(br#"{a:1,"s":"x\"y",b:[2,3]}"#);
                 assert_all_scanners_match(&buf);
             }
         }
