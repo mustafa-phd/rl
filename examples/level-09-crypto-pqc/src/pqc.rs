@@ -165,8 +165,14 @@ mod tests {
         let rejected_2 = dk.decapsulate(&ct);
 
         assert_eq!(rejected_1.as_slice().len(), 32);
-        assert!(!constant_time_eq(sender_ss.as_slice(), rejected_1.as_slice()));
-        assert!(constant_time_eq(rejected_1.as_slice(), rejected_2.as_slice()));
+        assert!(!constant_time_eq(
+            sender_ss.as_slice(),
+            rejected_1.as_slice()
+        ));
+        assert!(constant_time_eq(
+            rejected_1.as_slice(),
+            rejected_2.as_slice()
+        ));
     }
 
     #[test]

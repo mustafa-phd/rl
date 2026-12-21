@@ -43,9 +43,9 @@ impl fmt::Display for AeadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EncryptionFailed => f.write_str("AES-256-GCM encryption failed"),
-            Self::AuthenticationFailed => {
-                f.write_str("AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)")
-            }
+            Self::AuthenticationFailed => f.write_str(
+                "AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)",
+            ),
             Self::NonceOverflow => {
                 f.write_str("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")
             }

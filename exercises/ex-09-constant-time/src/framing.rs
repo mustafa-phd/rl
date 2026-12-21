@@ -62,7 +62,9 @@ pub enum FrameError {
 ///    إن كانت ناقصة أعد `Err(FrameError::Truncated)`.
 /// 7. أعد `Ok((BoundedFrame { header, payload }, remaining))`.
 #[allow(unused_variables, clippy::needless_lifetimes)]
-pub fn parse_bounded_frame<'a>(input: &'a [u8]) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> {
+pub fn parse_bounded_frame<'a>(
+    input: &'a [u8],
+) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> {
     todo!("تحقق من الإصدار ثم الترويسة ثم MAX_FRAME_LEN ثم اقتطع الحمولة بـ split_at_checked")
 }
 
