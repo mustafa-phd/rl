@@ -21,8 +21,10 @@ use level_06_web_security::injection::{
     OrderByClause,
 };
 use level_06_web_security::protocol::{
-    check_graphql_budget, is_safe_ssrf_ip, validate_safe_redirect, GraphQlLimits,
-    IdempotentReservationGuard,
+    canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing,
+    validate_cache_response_headers, validate_graphql_document, validate_safe_redirect,
+    AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule,
+    GraphQlLimits, GraphQlPolicy, IdempotentReservationGuard,
 };
 use std::net::IpAddr;
 use std::path::Path;
@@ -118,13 +120,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stripped_jpeg.len()
     );
 
-    // 5) Protocol, SSRF, Open Redirect, GraphQL & Idempotency (6.5 & 6.6)
+    // 5) Protocol, SSRF, HTTP Smuggling, Cache, Open Redirect, GraphQL & Concurrency (6.5 & 6.6)
     let imds_v6 = IpAddr::from_str("::ffff:169.254.169.254")?;
     let public_ip = IpAddr::from_str("93.184.216.34")?;
     assert!(!is_safe_ssrf_ip(imds_v6));
     assert!(is_safe_ssrf_ip(public_ip));
+
+    // HTTP Request Smuggling (RFC 9112)
+    let ok_framing = parse_http1_framing(
+        "POST /api/pay HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 8\r\n\r\n",
+    )?;
+    assert!(parse_http1_framing(
+        "POST / HTTP/1.1\r\nHost: app.example.com\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n"
+    )
+    .is_err());
+
+    // Web Cache Poisoning & Deception
+    let cache_policy = CacheKeyPolicy {
+        allowed_query_params: &["lang"],
+        sensitive_prefixes: &["/account"],
+        trusted_proxy: false,
+    };
+    let cache_key = canonicalize_cache_key(
+        &CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/docs",
+            query: Some("utm=1&lang=ar"),
+            body_len: 0,
+            headers: &[],
+        },
+        &cache_policy,
+    )?;
+    validate_cache_response_headers(true, Some("no-store, private"), None, &[])?;
+
+    // Open Redirect (including percent-encoded backslash & double-encoding bypasses)
     let redirect = validate_safe_redirect("/settings", &["app.example.com"])?;
     assert!(validate_safe_redirect("/\\evil.com", &["app.example.com"]).is_err());
+    assert!(validate_safe_redirect("/%5cevil.com", &["app.example.com"]).is_err());
+    assert!(validate_safe_redirect("/%255cevil.com", &["app.example.com"]).is_err());
+
+    // GraphQL budget + document policy + per-resolver field authorization
     let gql = check_graphql_budget(
         "query { viewer { id email } }",
         GraphQlLimits {
@@ -132,12 +169,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_aliases: 3,
         },
     )?;
+    let gql_policy = GraphQlPolicy {
+        max_depth: 4,
+        max_aliases: 3,
+        max_cost: 10,
+        max_batch_size: 5,
+        allow_introspection: false,
+        allow_field_suggestions: false,
+    };
+    let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
+    let mut field_authz = FieldAuthzPolicy::new();
+    field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
+    assert!(field_authz
+        .authorize_field("User", "salary", false, false)
+        .is_err());
+
+    // Race Conditions: IdempotentReservationGuard + AtomicQuotaGuard (CAS)
     let guard = IdempotentReservationGuard::new(100);
     let r1 = guard.reserve("idem-001", 40)?;
     let r2 = guard.reserve("idem-001", 40)?;
+    let cas_quota = AtomicQuotaGuard::new(50);
+    let cas_rem = cas_quota.try_consume(20)?;
     println!(
-        "5) Protocol: imds_v6_blocked=true, redirect={redirect}, gql_depth={}, reserve={r1:?} -> replay={r2:?}",
-        gql.max_depth_seen
+        "5) Protocol: imds_v6_blocked=true, framing={ok_framing:?}, cache_key={cache_key}, redirect={redirect}, gql_depth={}/{}, reserve={r1:?} -> replay={r2:?}, cas_rem={cas_rem}",
+        gql.max_depth_seen,
+        gql_doc.estimated_cost
     );
 
     Ok(())

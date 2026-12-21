@@ -107,14 +107,21 @@ pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Optio
 ///
 /// القواعد المطلوبة:
 /// - ارفض (`false`) الهدف الفارغ، أو المحتوي على أحرف تحكم/مسافات، أو المحتوي على `\`.
-/// - إذا بدأ بـ `/`: اقبل فقط إذا لم يبدأ بـ `//` (مثال مرفوض: `//evil.com` أو `/\evil.com`).
-/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@`، وبعد تقسيم السلطة على
-///   `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts` (دون حساسية لحالة الأحرف)،
-///   وإذا وُجد منفذ بعد `:` فيجب أن يكون رقميًا صالحًا ضمن `1..=65535`.
+/// - **لماذا نرفض `%5c` و `%5C` و `%2f`؟** وفق معيار **WHATWG URL Standard** تطبّع المتصفحات
+///   الشرطة المائلة العكسية `\` إلى `/` في مخططات الويب الخاصة (`http`/`https`)، فإذا فكّ وكيل
+///   أو إطار عمل الترميز لاحقًا يتحول `/%5cevil.com` إلى `/\evil.com` ثم `//evil.com` (إعادة توجيه مفتوحة!).
+/// - لذلك: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) وافحص
+///   كل طبقة مفكّكة؛ ارفض إن ظهرت `\` أو أحرف تحكم (`< 0x20` أو `0x7f`) أو بادئة `//` أو مسافة
+///   مباشرةً بعد `/` (مثال مرفوض: `//evil.com`، `/\evil.com`، `/%5cevil.com`، `/%5Cevil.com`،
+///   `/%2f%2fevil.com`، `/%255cevil.com`، و`/%252f%252fevil.com`).
+/// - إذا بدأ بـ `/`: اقبل فقط إذا نجح في فحوصات البادئة والترميز أعلاه.
+/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@` (خامًا أو مشفّرًا في السلطة)،
+///   وبعد تقسيم السلطة على `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts`
+///   (دون حساسية لحالة الأحرف)، وإذا وُجد منفذ بعد `:` فيجب أن يكون رقميًا صالحًا ضمن `1..=65535`.
 /// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير الصالحة.
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
     todo!(
-        "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و javascript:"
+        "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و /%5cevil.com والترميز المزدوج و javascript:"
     )
 }
 
@@ -294,6 +301,18 @@ mod tests {
         ));
         assert!(!validate_safe_redirect("//evil.com", &allowed));
         assert!(!validate_safe_redirect("/\\evil.com", &allowed));
+        assert!(!validate_safe_redirect("/%5cevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%5Cevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%2f%2fevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%2fevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%2f%5cevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%255cevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%252f%252fevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%0d%0aSet-Cookie:a=1", &allowed));
+        assert!(validate_safe_redirect(
+            "/search?q=rust%20security&next=%2Fhome",
+            &allowed
+        ));
         assert!(!validate_safe_redirect("javascript:alert(1)", &allowed));
         assert!(!validate_safe_redirect(
             "https://app.example.com@evil.com",
