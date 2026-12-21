@@ -1,6 +1,6 @@
 # 10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)
 
-للوصول إلى أعلى إنتاجية إدخال/إخراج في Linux مع أقصى عزل للعمليات، يجمع مهندس النظم بين **`io_uring`** (حلقتا ذاكرة مشتركة `SQ`/`CQ` بنموذج **Proactor** تُرسل دفعات I/O باستدعاء نظام واحد) وبين **عزل الحاويات متعدد الطبقات**: **`Namespaces`** السبعة (عزل الرؤية) مع **`pivot_root`**، و **`Cgroups v2`** (سقوف الموارد الموحّدة)، وإسقاط **`Capabilities`** مع **`PR_SET_NO_NEW_PRIVS`** ونظام ملفات جذري للقراءة فقط فوق **`seccomp`/Landlock**.
+للوصول إلى أعلى إنتاجية إدخال/إخراج في Linux مع أقصى عزل للعمليات، يجمع مهندس النظم بين **`io_uring`** (حلقتا ذاكرة مشتركة `SQ`/`CQ` بنموذج **Proactor** تُرسل دفعات I/O باستدعاء نظام واحد) وبين **عزل الحاويات متعدد الطبقات**: **`Namespaces`** الثمانية (عزل الرؤية) مع **`pivot_root`**، و **`Cgroups v2`** (سقوف الموارد الموحّدة)، وإسقاط **`Capabilities`** مع **`PR_SET_NO_NEW_PRIVS`** ونظام ملفات جذري للقراءة فقط فوق **`seccomp`/Landlock**.
 
 ## 1. معمارية `io_uring` العميقة: الحلقات المشتركة ونموذج Proactor
 
@@ -33,8 +33,8 @@
 
 ## 2. عزل العمليات والحاويات العميق (`Namespaces` + `Cgroups v2` + `Capabilities`)
 
-### مساحات الأسماء السبعة في Linux (`7 Namespaces`) و `pivot_root` مقابل `chroot`
-الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **7 مساحات أسماء (`Namespaces`)**:
+### مساحات الأسماء الثمانية في Linux (`8 Namespaces`) و `pivot_root` مقابل `chroot`
+الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **8 مساحات أسماء (`Namespaces`)**:
 
 | مساحة الاسم (`Namespace`) | ماذا تعزل بدقة؟ | ملاحظة أمنية حاسمة |
 | --- | --- | --- |
@@ -45,6 +45,7 @@
 | **`IPC`** | طوابير الرسائل، الذاكرة المشتركة (`shm`)، والـ Semaphores | تمنع التنصّت أو التلاعب بذاكرة `System V` / `POSIX IPC` المشتركة |
 | **`UTS`** | اسم المضيف (`hostname`) واسم النطاق (`domainname`) | تعزل الهوية الشبكية والبيئية للحاوية |
 | **`CGROUP`** | رؤية مسار `/proc/self/cgroup` وشجرة Cgroups | تخفي بنية المضيف وتُظهر الحاوية وكأنها في جذر شجرة Cgroups الخاصة بها |
+| **`TIME`** | إزاحات ساعتَي `CLOCK_MONOTONIC` و `CLOCK_BOOTTIME` (أُضيفت في Linux 5.6؛ ولا تغيّر ساعة الجدار `CLOCK_REALTIME`) | تمنع كشف مدة تشغيل المضيف (uptime fingerprinting) وتحافظ على استمرارية الساعات الرتيبة عند حفظ/استعادة وترحيل الحاويات (checkpoint/restore) |
 
 - **لماذا `pivot_root` بدل `chroot`؟** استدعاء `chroot` يغيّر مسار البحث عن الجذر `/` للعملية فقط دون فصل شجرة التركيب الأصلية؛ فإذا امتلكت العملية (أو مهاجم بـ `CAP_SYS_CHROOT`) مقبض مجلد مفتوح خارج الجذر أو نفّذ `chroot` متداخلًا مع `fchdir` وصعد عبر `../../../` **يهرب خارج السجن (`chroot escape`)**! أما **`pivot_root`** داخل **`MNT Namespace`** مخصّص فيستبدل نقطة تركيب الجذر نفسها، ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)` فلا يعود للمضيف أي مسار قابل للوصول.
 
@@ -168,7 +169,7 @@ fn main() {
 | الطبقة | الآلية في نواة Linux | ماذا تعزل أو تقيّد؟ |
 | --- | --- | --- |
 | **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` مشتركتان + `Fixed Buffers` + `SQPOLL` | تقلّل تبديلات السياق لعمليات الملفات والشبكة الكثيفة بنموذج Proactor |
-| **`Namespaces` (7)** + **`pivot_root`** | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP` | تعزل الرؤية تمامًا؛ `USER NS` يتيح جذرًا بلا صلاحيات مضيف، و `pivot_root` يمنع هروب `chroot` |
+| **`Namespaces` (8)** + **`pivot_root`** | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا؛ `USER NS` يتيح جذرًا بلا صلاحيات مضيف، و `pivot_root` يمنع هروب `chroot` |
 | **`Cgroups v2`** (`/sys/fs/cgroup/`) | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة و Fork Bombs وتفرض حصص المعالج والقرص |
 | **`Capabilities` + `NO_NEW_PRIVS` + `RO rootfs`** | إسقاط `CAP_SYS_ADMIN` وكل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتمنع تعديل الثنائيات على القرص |
 | **`seccomp` + `Landlock`** (درس 9.3) | قائمة بيضاء للـ Syscalls وتقييد المسارات | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` و `ptrace` للحاويات غير الموثوقة!) |
@@ -226,7 +227,7 @@ fn main() {
 ---
 
 - اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع Use-After-Free عند إلغاء الـ `Future`، ووازن كلفة `Fixed Buffers` و `SQPOLL` مقابل سطح هجوم النواة (احظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة).
-- اجمع **الـ 7 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** (`memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max`) + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/Landlock**.
+- اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** (`memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max`) + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/Landlock**.
 - احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` قبل أي تعديل على الحالة لضمان منع الفيضان والتراجع الذرّي.
 
 **المصادر:** Linux Kernel `io_uring` Docs، `tokio-uring`، Linux `namespaces(7)`, `pivot_root(2)`, `capabilities(7)`, `prctl(2)` & `cgroups(7)` (v2) | **السابق:** [10.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [10.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md)
