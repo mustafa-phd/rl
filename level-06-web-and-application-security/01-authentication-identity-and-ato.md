@@ -15,18 +15,86 @@
 ## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
 
 ```rust
-use std::marker::PhantomData;
+mod auth {
+    use std::marker::PhantomData;
 
-// حالات المصادقة كأنواع صفرية الحجم (ZST) — لا يمكن القفز فوق خطوة MFA وقت الترجمة!
-struct PasswordVerified;
-struct MfaVerified;
+    mod sealed {
+        pub trait Sealed {}
+    }
 
-struct AuthSession<State> {
-    user_id: u64,
-    tenant_id: u64,
-    session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
-    _state: PhantomData<State>,
+    // سمة مختومة تحصر حالات الجلسة داخل الوحدة وتمنع أي وحدة خارجية من تزوير حالة جديدة
+    pub trait AuthState: sealed::Sealed {}
+
+    // حالات المصادقة كأنواع صفرية الحجم (ZST) — لا يمكن القفز فوق خطوة MFA وقت الترجمة!
+    pub struct PasswordVerified;
+    pub struct MfaVerified;
+
+    impl sealed::Sealed for PasswordVerified {}
+    impl sealed::Sealed for MfaVerified {}
+    impl AuthState for PasswordVerified {}
+    impl AuthState for MfaVerified {}
+
+    pub struct AuthSession<State: AuthState> {
+        user_id: u64,
+        tenant_id: u64,
+        session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
+        _state: PhantomData<fn() -> State>, // علامة غير مالِكة (0 بايت) تفصل التباين و Drop Check وتحفظ Send + Sync
+    }
+
+    // مقارنة ثابتة الزمن (Constant-Time) لمنع هجمات التوقيت على رموز OTP
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    impl AuthSession<PasswordVerified> {
+        pub fn from_password(user_id: u64, tenant_id: u64) -> Self {
+            Self {
+                user_id,
+                tenant_id,
+                session_token: format!("pre-mfa-{user_id}"),
+                _state: PhantomData,
+            }
+        }
+
+        // استهلاك self (Move) يُبطل الجلسة القديمة ويُصدر رمز جلسة جديدًا (منع Session Fixation)
+        pub fn verify_mfa(
+            self,
+            expected_otp: &[u8],
+            provided_otp: &[u8],
+        ) -> Result<AuthSession<MfaVerified>, &'static str> {
+            if !ct_eq(expected_otp, provided_otp) {
+                return Err("invalid OTP");
+            }
+            Ok(AuthSession {
+                user_id: self.user_id,
+                tenant_id: self.tenant_id,
+                session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
+                _state: PhantomData,
+            })
+        }
+    }
+
+    impl AuthSession<MfaVerified> {
+        pub fn user_id(&self) -> u64 {
+            self.user_id
+        }
+        pub fn tenant_id(&self) -> u64 {
+            self.tenant_id
+        }
+        pub fn session_token(&self) -> &str {
+            &self.session_token
+        }
+    }
 }
+
+use auth::{AuthSession, MfaVerified};
 
 // تطبيع البريد الإلكتروني لمنع ثغرات Pre-Hijacking وتضارب الهوية
 #[derive(Debug, PartialEq, Eq)]
@@ -44,45 +112,15 @@ impl CanonicalEmail {
     }
 }
 
-// مقارنة ثابتة الزمن (Constant-Time) لمنع هجمات التوقيت على رموز OTP
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-impl AuthSession<PasswordVerified> {
-    fn from_password(user_id: u64, tenant_id: u64) -> Self {
-        Self {
-            user_id,
-            tenant_id,
-            session_token: format!("pre-mfa-{user_id}"),
-            _state: PhantomData,
-        }
-    }
-
-    // استهلاك self (Move) يُبطل الجلسة القديمة ويُصدر رمز جلسة جديدًا (منع Session Fixation)
-    fn verify_mfa(self, expected_otp: &[u8], provided_otp: &[u8]) -> Result<AuthSession<MfaVerified>, &'static str> {
-        if !ct_eq(expected_otp, provided_otp) {
-            return Err("invalid OTP");
-        }
-        Ok(AuthSession {
-            user_id: self.user_id,
-            tenant_id: self.tenant_id,
-            session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
-            _state: PhantomData,
-        })
-    }
-}
-
 // لا تقبل العملية الحساسة إلا AuthSession<MfaVerified>
 fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &CanonicalEmail) -> String {
-    format!("tenant={} user={} token={} -> {}", session.tenant_id, session.user_id, session.session_token, new_email.0)
+    format!(
+        "tenant={} user={} token={} -> {}",
+        session.tenant_id(),
+        session.user_id(),
+        session.session_token(),
+        new_email.0
+    )
 }
 
 fn main() {
@@ -99,7 +137,7 @@ fn main() {
 
 ### تفكيك صياغة Rust الأمنية من المبادئ الأولى
 
-- **`PhantomData<State>` في `AuthSession<State>`:** حقل صفري الحجم (`0` بايت) يُقنع المترجم بأن `AuthSession` «يملك» علامة الحالة `State`. الدالة الحساسة `change_primary_email` تقبل فقط `&AuthSession<MfaVerified>`، فيستحيل تمرير جلسة بعد كلمة المرور فقط (تخطّي `MFA`) قبل الترجمة أصلًا.
+- **`PhantomData<fn() -> State>` و`mod sealed` داخل وحدة خاصة (`mod auth`):** علامة صفرية الحجم (`0` بايت) تربط `AuthSession<State>` بحالته عبر **تباين طردي غير مالِك (Non-owning Covariance)** وتفصلها عن **فحص الإسقاط (`Drop Check`)**، فلا تسرّب `!Send`/`!Sync` من نوع الحالة (على خلاف `PhantomData<State>` التي توحي بملكية `State`). وبحصر الحقول الخاصة داخل `mod auth` وختم `AuthState: sealed::Sealed`، يستحيل تزوير حالة خارجية أو إنشاء `AuthSession<MfaVerified>` دون المرور بـ `verify_mfa`.
 - **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **توليد التحقق الصارم في `jsonwebtoken` و`subtle`:** في الإنتاج، نستخدم `subtle::ConstantTimeEq` للمقارنات السرية و`jsonwebtoken::Validation` بقائمة خوارزميات ثابتة لا تقرأ `alg` من رأس الرمز غير الموثوق:
 
@@ -138,16 +176,39 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 ### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
 
 ```rust
-use std::marker::PhantomData;
+mod auth {
+    use std::marker::PhantomData;
 
-struct PasswordVerified;
-struct MfaVerified;
-struct AuthSession<State> { _uid: u64, _state: PhantomData<State> }
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait AuthState: sealed::Sealed {}
+
+    pub struct PasswordVerified;
+    pub struct MfaVerified;
+    impl sealed::Sealed for PasswordVerified {}
+    impl sealed::Sealed for MfaVerified {}
+    impl AuthState for PasswordVerified {}
+    impl AuthState for MfaVerified {}
+
+    pub struct AuthSession<State: AuthState> {
+        _uid: u64,
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl AuthSession<PasswordVerified> {
+        pub fn from_password(uid: u64) -> Self {
+            Self { _uid: uid, _state: PhantomData }
+        }
+    }
+}
+
+use auth::{AuthSession, MfaVerified};
 
 fn change_primary_email(_session: &AuthSession<MfaVerified>) {}
 
 fn main() {
-    let step1 = AuthSession::<PasswordVerified> { _uid: 42, _state: PhantomData };
+    let step1 = AuthSession::from_password(42);
     // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PasswordVerified مباشرة للعملية الحساسة
     change_primary_email(&step1); // E0308: expected `&AuthSession<MfaVerified>`, found `&AuthSession<PasswordVerified>`
 }
@@ -313,7 +374,7 @@ fn main() {
 
 ---
 
-- اجعل خطوات المصادقة وترقية `MFA` **أنواعًا منفصلة بـ `Typestate` (`PhantomData`)** واستهلك الجلسة القديمة بالقيمة (`self`) لتدوير معرّف الجلسة ومنع **Session Fixation** وتخطّي الخطوات وقت الترجمة.
+- اجعل خطوات المصادقة وترقية `MFA` **أنواعًا منفصلة بـ `Typestate` مختوم (`mod sealed` + `PhantomData<fn() -> State>`)** واستهلك الجلسة القديمة بالقيمة (`self`) لتدوير معرّف الجلسة ومنع **Session Fixation** وتخطّي الخطوات وقت الترجمة.
 - في `JWT` و`SAML` و`OAuth/OIDC`: ثبّت الخوارزمية والمفاتيح على الخادم، اربط `IdP` بنطاق المستأجر وبصمة شهادته، تحقّق من التوقيع على العقدة المستخرَجة نفسها، وافرض **PKCE (`S256`)** ومطابقة `redirect_uri` حرفيًا.
 - طبّع البريد الإلكتروني بنوع `CanonicalEmail` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 

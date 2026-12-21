@@ -307,6 +307,14 @@ impl IsolationPolicy {
 // الركيزة 4 (درس 11.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
 // ============================================================================
 
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::ArtifactState`] لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الحزمة فقط.
+pub trait ArtifactState: sealed::Sealed {}
+
 /// حالة حزمة برمجية قبل التحقق من إثبات مصدر `SLSA`.
 #[derive(Debug)]
 pub struct Unverified;
@@ -314,6 +322,12 @@ pub struct Unverified;
 /// حالة حزمة برمجية اجتازت التحقق من الباني الموثوق وبصمة `SHA-256`.
 #[derive(Debug)]
 pub struct ProvenanceVerified;
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for ProvenanceVerified {}
+
+impl ArtifactState for Unverified {}
+impl ArtifactState for ProvenanceVerified {}
 
 /// خطأ التحقق من إثبات مصدر `SLSA`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,12 +345,12 @@ pub struct SlsaAttestation {
     pub trusted_builder: &'static str,
 }
 
-/// ثنائي محروس بنمط `Typestate` يمنع نشره قبل اجتياز التحقق من `SLSA`.
+/// ثنائي محروس بنمط `Typestate` مختوم يمنع نشره قبل اجتياز التحقق من `SLSA`.
 #[derive(Debug)]
-pub struct Artifact<S> {
+pub struct Artifact<S: ArtifactState> {
     name: &'static str,
     sha256: &'static str,
-    _state: PhantomData<S>,
+    _state: PhantomData<fn() -> S>,
 }
 
 impl Artifact<Unverified> {
@@ -659,6 +673,10 @@ mod tests {
 
     #[test]
     fn slsa_artifact_typestate_verifies_builder_and_digest_before_deploy() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Artifact<Unverified>>();
+        assert_send_sync::<Artifact<ProvenanceVerified>>();
+
         let att = SlsaAttestation {
             expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
             trusted_builder: "github-actions-slsa3",

@@ -89,42 +89,68 @@ fn main() { let _ = primary_rust_control(RiskDomain::Web2025); }
 
 تعتمد أنماط الدفاع المعماري في مصفوفة `OWASP` أدناه على ثلاثة تراكيب أساسية في نظام أنواع Rust تفرض الانضباط الأمني وقت الترجمة بصفر كلفة تشغيلية:
 
-- **`PhantomData<State>` (علامة الحالة صفرية الحجم — `Typestate`):** حقل صفري الحجم (`0` بايت، من `std::marker::PhantomData`) يُعلم المترجم أن الهيكل يرتبط منطقيًا بمعامل النوع `State` دون تخزين أي بايتات في الذاكرة. يُستخدم لفصل المراحل الأمنية (مثل `PolicyToken<Unverified>` مقابل `PolicyToken<Verified>` في **A06:2025/A07:2025**)؛ فتقبل الدوال الحساسة الحالة المُتحقَّق منها فقط، ويستحيل تجاوز التحقق وقت الترجمة.
+- **`PhantomData<fn() -> State>` و`mod sealed` (علامة حالة مختومة غير مالِكة — `Typestate`):** حقل صفري الحجم (`0` بايت، من `std::marker::PhantomData`) يربط الهيكل بمعامل النوع `State` بتباين طردي غير مالِك (Non-owning Covariance) مع فصله عن فحص الإسقاط (**Drop Check**) حتى لا يسرّب `!Send`/`!Sync` (على خلاف `PhantomData<State>`). وبحصر الحقول داخل وحدة خاصة (`mod policy`) وختم السمة عبر `mod sealed`، تُفصل المراحل الأمنية (`PolicyToken<Unverified>` مقابل `PolicyToken<Verified>` في **A06:2025/A07:2025**) ويستحيل تجاوز التحقق أو تزوير حالة خارجية وقت الترجمة.
 - **`impl Trait` (تعدد أشكال ساكن بلا تخصيص كومة — `APIT` و `RPIT`):** في موضع المعامل (`rule: impl SecurityRule`) يُولّد المترجم نسخة مخصّصة لكل نوع ملموس (**Monomorphization**) بلا كلفة `Box<dyn Trait>` أو جدول افتراضي؛ وفي موضع الإرجاع (`-> impl SecurityRule`) يُخفي النوع الملموس خلف عقد السمة فقط، ما يمنع المستدعي من الاعتماد على تفاصيل داخلية حساسة.
 - **عامل Turbofish (`::<T>`):** عندما لا يظهر معامل النوع العام في معاملات الدالة (مثل `.parse::<u64>()` لتحليل `order_id` في تحدي `LLM06` أدناه، أو `decode::<Claims>(...)`)، قد يعجز استنتاج الأنواع عن حسم النوع الملموس وحده؛ فتُمرِّر الصيغة `::<T>` النوع صراحةً للمترجم وتُغلق التحليل على حدود رقمية أو هيكلية دقيقة قبل وصول المدخل إلى منطق الأعمال.
 
 ```rust
-use std::marker::PhantomData;
-
-struct Unverified;
-struct Verified;
-
-// 1) PhantomData<State>: علامة حالة صفرية الحجم (0 بايت) لمنع تمرير طلب غير مُفحَص (OWASP A06:2025/A07:2025)
-struct PolicyToken<State> {
-    tenant_id: u64,
-    _state: PhantomData<State>,
-}
-
-impl PolicyToken<Unverified> {
-    fn from_raw_tenant(raw: &str) -> Result<Self, &'static str> {
-        // 2) Turbofish ::<u64>: تثبيت نوع التحليل الصريح لمنع الالتباس ورفض أي نص غير رقمي
-        let tenant_id = raw.trim().parse::<u64>().map_err(|_| "invalid tenant_id")?;
-        if tenant_id == 0 {
-            return Err("tenant_id must be non-zero");
-        }
-        Ok(Self { tenant_id, _state: PhantomData })
-    }
-
-    fn verify_with(self, rule: impl SecurityRule) -> Result<PolicyToken<Verified>, &'static str> {
-        // 3) impl Trait في موضع المعامل (APIT): توجيه ساكن بلا تخصيص كومة أو vtable
-        rule.check(self.tenant_id)?;
-        Ok(PolicyToken { tenant_id: self.tenant_id, _state: PhantomData })
-    }
-}
-
 trait SecurityRule {
     fn check(&self, tenant_id: u64) -> Result<(), &'static str>;
 }
+
+mod policy {
+    use std::marker::PhantomData;
+    use super::SecurityRule;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    // سمة مختومة تمنع تزوير حالات خارجية لـ PolicyToken
+    pub trait PolicyState: sealed::Sealed {}
+
+    pub struct Unverified;
+    pub struct Verified;
+
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl PolicyState for Unverified {}
+    impl PolicyState for Verified {}
+
+    // 1) PhantomData<fn() -> State> + mod sealed: علامة حالة غير مالِكة (0 بايت) لمنع تمرير طلب غير مُفحَص (OWASP A06:2025/A07:2025)
+    pub struct PolicyToken<State: PolicyState> {
+        tenant_id: u64,
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl PolicyToken<Unverified> {
+        pub fn from_raw_tenant(raw: &str) -> Result<Self, &'static str> {
+            // 2) Turbofish ::<u64>: تثبيت نوع التحليل الصريح لمنع الالتباس ورفض أي نص غير رقمي
+            let tenant_id = raw.trim().parse::<u64>().map_err(|_| "invalid tenant_id")?;
+            if tenant_id == 0 {
+                return Err("tenant_id must be non-zero");
+            }
+            Ok(Self { tenant_id, _state: PhantomData })
+        }
+
+        pub fn verify_with(
+            self,
+            rule: impl SecurityRule,
+        ) -> Result<PolicyToken<Verified>, &'static str> {
+            // 3) impl Trait في موضع المعامل (APIT): توجيه ساكن بلا تخصيص كومة أو vtable
+            rule.check(self.tenant_id)?;
+            Ok(PolicyToken { tenant_id: self.tenant_id, _state: PhantomData })
+        }
+    }
+
+    impl PolicyToken<Verified> {
+        pub fn tenant_id(&self) -> u64 {
+            self.tenant_id
+        }
+    }
+}
+
+use policy::{PolicyToken, Verified};
 
 struct ActiveTenantRule;
 impl SecurityRule for ActiveTenantRule {
@@ -139,7 +165,7 @@ fn default_tenant_rule() -> impl SecurityRule {
 }
 
 fn execute_sensitive_action(tok: &PolicyToken<Verified>) -> u64 {
-    tok.tenant_id
+    tok.tenant_id()
 }
 
 fn main() {

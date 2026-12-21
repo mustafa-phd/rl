@@ -2,6 +2,7 @@
 //! والتحقق من بصمات سلسلة التوريد (`SBOM` / `SLSA` Provenance).
 
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -147,6 +148,104 @@ pub fn verify_artifact_provenance(
     Ok(())
 }
 
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::ArtifactState`] لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
+pub trait ArtifactState: sealed::Sealed {}
+
+/// حالة ثنائي قبل التحقق من إثبات مصدر `SLSA` وقائمة `SBOM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unverified;
+
+/// حالة ثنائي اجتاز التحقق من الباني الموثوق وبصمة `SHA-256` ووجود `SBOM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvenanceVerified;
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for ProvenanceVerified {}
+
+impl ArtifactState for Unverified {}
+impl ArtifactState for ProvenanceVerified {}
+
+/// ثنائي محروس بآلة حالة مختومة (`Sealed Typestate`) تمنع نشره قبل اجتياز [`verify_artifact_provenance`].
+///
+/// استخدام `PhantomData<fn() -> State>` يفصل علامة الحالة عن الملكية فلا يسرّب `!Send`/`!Sync`
+/// إلى الهيكل، بينما تمنع `mod sealed` حقن حالات مزوّرة خارج الوحدة:
+///
+/// ```compile_fail
+/// use level_11_security::policy::ArtifactState;
+///
+/// struct ForgedState;
+/// impl ArtifactState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// ```
+///
+/// ```compile_fail
+/// use level_11_security::policy::{deploy_verified, Artifact};
+///
+/// let raw = Artifact::new("edge-gateway", b"\x7fELF-unverified".to_vec());
+/// // ❌ خطأ ترجمة: لا يمكن نشر ثنائي في حالة Unverified قبل اجتياز التحقق من SLSA
+/// let _ = deploy_verified(&raw);
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct Artifact<State: ArtifactState> {
+    name: String,
+    bytes: Vec<u8>,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: ArtifactState> Artifact<State> {
+    /// اسم الثنائي.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// بايتات الثنائي الخام.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Artifact<Unverified> {
+    /// يُنشئ ثنائيًا غير متحقق منه بعد — بوابة البناء الوحيدة لـ [`Artifact`].
+    pub fn new(name: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            name: name.into(),
+            bytes: bytes.into(),
+            _state: PhantomData,
+        }
+    }
+
+    /// يستهلك الثنائي غير المتحقق منه ويفوّض التحقق إلى [`verify_artifact_provenance`]
+    /// للانتقال إلى `Artifact<ProvenanceVerified>`.
+    pub fn verify(
+        self,
+        builder_id: &str,
+        provenance: &SlsaProvenance,
+    ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation> {
+        verify_artifact_provenance(&self.bytes, builder_id, provenance)?;
+        Ok(Artifact {
+            name: self.name,
+            bytes: self.bytes,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl Artifact<ProvenanceVerified> {
+    /// يعيد بصمة `SHA-256` المعتمدة للثنائي بصيغة ست عشرية صغيرة.
+    pub fn sha256_hex(&self) -> String {
+        compute_sha256_hex(&self.bytes)
+    }
+}
+
+/// بوابة نشر لا تقبل وقت الترجمة إلا ثنائيًا اجتاز التحقق (`Artifact<ProvenanceVerified>`).
+pub fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &str {
+    artifact.name()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +319,56 @@ mod tests {
         empty_sbom.sbom.clear();
         assert_eq!(
             verify_artifact_provenance(binary, "https://github.com/actions/runner", &empty_sbom),
+            Err(PolicyViolation::EmptySbom)
+        );
+    }
+
+    #[test]
+    fn sealed_artifact_typestate_delegates_provenance_and_preserves_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Artifact<Unverified>>();
+        assert_send_sync::<Artifact<ProvenanceVerified>>();
+        assert_eq!(std::mem::size_of::<Unverified>(), 0);
+        assert_eq!(std::mem::size_of::<ProvenanceVerified>(), 0);
+
+        let binary = b"\x7fELF-mock-release-binary-v1";
+        let expected_sha = compute_sha256_hex(binary);
+        let prov = SlsaProvenance {
+            artifact_name: "edge-gateway".into(),
+            expected_sha256_hex: expected_sha.clone(),
+            trusted_builder: "https://github.com/actions/runner".into(),
+            sbom: vec![SbomComponent {
+                name: "snow".into(),
+                version: "0.9".into(),
+                sha256_hex: expected_sha.clone(),
+            }],
+        };
+
+        let verified = Artifact::new("edge-gateway", binary.to_vec())
+            .verify("https://github.com/actions/runner", &prov)
+            .expect("valid provenance must transition to ProvenanceVerified");
+        assert_eq!(verified.name(), "edge-gateway");
+        assert_eq!(verified.bytes(), binary);
+        assert_eq!(verified.sha256_hex(), expected_sha);
+        assert_eq!(deploy_verified(&verified), "edge-gateway");
+
+        let tampered = Artifact::new("edge-gateway", b"tampered-binary".to_vec());
+        assert_eq!(
+            tampered.verify("https://github.com/actions/runner", &prov),
+            Err(PolicyViolation::DigestMismatch)
+        );
+
+        let bad_builder = Artifact::new("edge-gateway", binary.to_vec());
+        assert!(matches!(
+            bad_builder.verify("https://evil.example/ci", &prov),
+            Err(PolicyViolation::UntrustedBuilder { .. })
+        ));
+
+        let mut empty_sbom = prov;
+        empty_sbom.sbom.clear();
+        let no_sbom = Artifact::new("edge-gateway", binary.to_vec());
+        assert_eq!(
+            no_sbom.verify("https://github.com/actions/runner", &empty_sbom),
             Err(PolicyViolation::EmptySbom)
         );
     }
