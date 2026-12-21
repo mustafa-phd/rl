@@ -59,6 +59,12 @@ fn main() {
 | **SoA** (Structure of Arrays: `struct Particles { xs: Vec<f32>, ys: Vec<f32> }`) | `[x0,x1,x2,...]` ثم `[y0,y1,y2,...]` | عند معالجة حقل واحد عبر ملايين العناصر — **كثافة كاش قصوى + تمهيد مثالي لـ SIMD!** |
 | **False Sharing** | عدّادان لخيطين مختلفين يقعان في نفس سطر الكاش (64 بايت) | يتسبب في ارتداد سطر الكاش بين الأنوية (**Cache Line Bouncing**) وإبطاء التوازي بشدة — يُحل بـ `#[repr(align(64))]` |
 
+> **تطبيق عملي قابل للتشغيل:** جرّب مقارنة `ParticleAos` مقابل `ParticlesSoa` في [`lib.rs`](../examples/level-05-performance/src/lib.rs) وقياسات `criterion` في [`layout_and_hot_path.rs`](../examples/level-05-performance/benches/layout_and_hot_path.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-05-performance
+> cargo bench --manifest-path examples/Cargo.toml -p level-05-performance --bench layout_and_hot_path
+> ```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يتدمر الأداء مع False Sharing رغم عدم وجود تشارك منطقي؟** بروتوكول تماسك الكاش (MESI) في المعالج يعمل على وحدة **سطر الكاش (64 بايت)** وليس على البايت الفردي؛ فإذا عدّل الخيط A متغيره بجانب متغير الخيط B في نفس الـ 64 بايت، يُبطِل المعالج سطر الكاش كاملًا لدى النواة الأخرى في كل كتابة!

@@ -112,4 +112,4 @@ fn main() { print_report(&Exam(75)); }
 - الدوال الافتراضية تقلل التكرار وتسمح بالتخصيص، بينما `Blanket Impls` توسّع عائلة كاملة من الأنواع دفعة واحدة.
 - المترجم يفحص قيود الدالة العامة عند تعريفها فقط، فلا يُسمح بأي سلوك لم يُصرَّح به في القيود.
 
-**المصادر:** The Rust Programming Language (Ch. 10)، Effective Rust، Rust API Guidelines | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md)
+**المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md)

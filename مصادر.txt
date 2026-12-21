@@ -21,6 +21,7 @@
 - Effective Rust — https://effective-rust.com/
 - Rust Design Patterns — https://rust-unofficial.github.io/patterns/
 - Learn Rust With Entirely Too Many Linked Lists — https://rust-unofficial.github.io/too-many-lists/index.html
+- Rust std::collections Documentation — https://doc.rust-lang.org/std/collections/index.html
 - Exercism (مسار Rust بالعربية) — https://exercism.org/ar/tracks/rust/exercises
 
 ## المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز
@@ -41,6 +42,7 @@
 - cargo-flamegraph — https://github.com/flamegraph-rs/flamegraph
 - Rust core::arch Documentation (Platform-Specific SIMD Intrinsics) — https://doc.rust-lang.org/core/arch/
 - Rust std::simd Documentation (Portable SIMD) — https://doc.rust-lang.org/std/simd/
+- wide (Portable SIMD for Stable Rust) — https://docs.rs/wide/
 - simdjson (Parsing Gigabytes of JSON per Second) — https://github.com/simdjson/simdjson
 - Parsing Gigabytes of JSON per Second (Langdale & Lemire, VLDB 2019) — https://arxiv.org/abs/1902.08318
 - Bit Twiddling Hacks (SWAR & Bitmask Techniques) — https://graphics.stanford.edu/~seander/bithacks.html

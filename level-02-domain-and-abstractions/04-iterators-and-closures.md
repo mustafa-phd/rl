@@ -112,4 +112,4 @@ fn main() {
 - عند كتابة دوال تقبل Closure، اطلب أضعف قيد ممكن (`FnOnce` إن كنت تستدعيها مرة، ثم `FnMut`، ثم `Fn`).
 - المكررات تزيل فحوصات الحدود المتكررة وتمكّن المترجم من تحسينات SIMD تلقائيًا.
 
-**المصادر:** The Rust Programming Language (Ch. 13)، The Rust Performance Book | **التالي:** [2.5 المؤشرات الذكية والتعديل الداخلي](05-smart-pointers-and-interior-mutability.md)
+**المصادر:** [The Rust Programming Language (Ch. 13)](https://doc.rust-lang.org/book/)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [2.5 المؤشرات الذكية والتعديل الداخلي](05-smart-pointers-and-interior-mutability.md)
