@@ -468,6 +468,26 @@ impl LoginRateLimiter {
         self.records.len()
     }
 
+    fn saturated_unlock_at(&self, now_unix: u64) -> Option<u64> {
+        if self.records.len() < self.max_entries {
+            return None;
+        }
+        if self
+            .records
+            .values()
+            .any(|s| !s.locked_until.is_some_and(|u| now_unix < u))
+        {
+            return None;
+        }
+        let unlock_at = self
+            .records
+            .values()
+            .filter_map(|s| s.locked_until.filter(|&u| now_unix < u))
+            .min()
+            .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
+        Some(unlock_at)
+    }
+
     /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
     pub fn check_allowed(&self, key: &str, now_unix: u64) -> Result<(), AuthError> {
         if let Some(state) = self.records.get(key) {
@@ -476,6 +496,10 @@ impl LoginRateLimiter {
                     return Err(AuthError::AccountLocked { unlock_at });
                 }
             }
+            return Ok(());
+        }
+        if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+            return Err(AuthError::AccountLocked { unlock_at });
         }
         Ok(())
     }
@@ -483,6 +507,9 @@ impl LoginRateLimiter {
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
         if !self.records.contains_key(key) && self.records.len() >= self.max_entries {
+            if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+                return Err(AuthError::AccountLocked { unlock_at });
+            }
             self.prune_expired(now_unix);
             if self.records.len() >= self.max_entries {
                 if let Some(evict_key) = self
@@ -493,14 +520,6 @@ impl LoginRateLimiter {
                     .map(|(k, _)| k.clone())
                 {
                     self.records.remove(&evict_key);
-                } else {
-                    let unlock_at = self
-                        .records
-                        .values()
-                        .filter_map(|s| s.locked_until.filter(|&u| now_unix < u))
-                        .min()
-                        .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
-                    return Err(AuthError::AccountLocked { unlock_at });
                 }
             }
         }
@@ -788,8 +807,12 @@ mod tests {
         );
         assert_eq!(limiter.tracked_keys_len(), 2);
 
-        // Saturation: new key fails closed with earliest active unlock_at (405)
-        // and neither locked victim is evicted
+        // Saturation: new key fails closed in both check_allowed and record_failure
+        // with earliest active unlock_at (405) and neither locked victim is evicted
+        assert_eq!(
+            limiter.check_allowed("attacker", 120),
+            Err(AuthError::AccountLocked { unlock_at: 405 })
+        );
         assert_eq!(
             limiter.record_failure("attacker", 120),
             Err(AuthError::AccountLocked { unlock_at: 405 })
@@ -804,7 +827,9 @@ mod tests {
             Err(AuthError::AccountLocked { unlock_at: 415 })
         );
 
-        // Once victim1's lockout expires at t=405, prune_expired frees its slot
+        // Once victim1's lockout expires at t=405, check_allowed allows untracked keys
+        // and prune_expired frees victim1's slot on record_failure
+        assert!(limiter.check_allowed("attacker", 405).is_ok());
         assert!(limiter.record_failure("attacker", 405).is_ok());
         assert_eq!(limiter.tracked_keys_len(), 2);
         assert_eq!(
@@ -812,7 +837,9 @@ mod tests {
             Err(AuthError::AccountLocked { unlock_at: 415 })
         );
 
-        // When one slot is unlocked and one is locked, only the unlocked entry is evicted
+        // When one slot is unlocked and one is locked, check_allowed allows untracked keys
+        // and only the unlocked entry is evicted on record_failure
+        assert!(limiter.check_allowed("another", 406).is_ok());
         assert!(limiter.record_failure("another", 406).is_ok());
         assert_eq!(limiter.tracked_keys_len(), 2);
         assert_eq!(
