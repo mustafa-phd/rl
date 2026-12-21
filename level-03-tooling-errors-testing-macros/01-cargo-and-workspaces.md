@@ -61,6 +61,11 @@ json = ["dep:serde"]  # ميزة إضافية (Additive) تفعّل تبعية �
 serde = { workspace = true, optional = true }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** استعرض وراثة `[workspace.dependencies]` في [`examples/Cargo.toml`](../examples/Cargo.toml) والميزة الإضافية `serde` في [`level-03-core-lib`](../examples/level-03-core-lib/Cargo.toml):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

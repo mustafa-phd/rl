@@ -1,11 +1,14 @@
 # مساحة عمل التطبيقات العملية (`examples/`)
 
-مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
+مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
 
 ## محتوى مساحة العمل
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا |
 | --- | --- | --- |
+| **`level-03-core-lib`** | المستوى 3 (دروس 3.1–3.3) | وراثة `[workspace.dependencies]`، ميزة `serde` الإضافية (`Additive Feature`)، أخطاء المكتبة بـ `thiserror::Error`، واختبارات الوحدة والتكامل (`tests/`) والتوثيق (`rustdoc`) |
+| **`level-03-derive`** | المستوى 3 (درس 3.4) | حزمة `proc-macro = true` باستخدام `syn` و `quote` لتوليد `#[derive(TypeName)]` وقت الترجمة |
+| **`level-03-cli`** | المستوى 3 (درسا 3.2 و 3.5) | واجهة `clap` (`derive`)، سلسلة سياق الأخطاء بـ `anyhow`، تصفية التدفق بـ `BufReader`/`BufWriter`، `#[derive(TypeName)]`، وإخراج تقرير JSON بـ `serde_json` |
 | **`level-04-tokio`** | المستوى 4 (درس 4.5) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `watch`، الضغط العكسي (`Backpressure`)، `tokio::select!`، والإيقاف الآمن (`CancellationToken` و `watch`) |
 | **`level-05-performance`** | المستوى 5 (دروس 5.1–5.4) | مقارنة `AoS` مقابل `SoA`، إعادة استخدام المخازن بـ `String::clear`، قياس الأداء الإحصائي بـ `criterion` و `black_box`، `SIMD` المحمول على Rust المستقر عبر `wide::f32x8` مع `std::arch`، وملف `[profile.profiling]` |
 | **`level-06-unsafe-miri`** | المستوى 6 (دروس 6.1–6.5) | تهيئة `MaybeUninit`، التخصيص اليدوي (`ptr::write` / `ptr::drop_in_place`)، الترادف و `UnsafeCell`، فحص حدود شرائح FFI تحت **Miri**، مخصّص `GlobalAlloc` معزول (`counting_allocator`)، وتتبع JSON مهيكَل بـ `tracing` مع حجب الأسرار (`tracing_spans`) |
@@ -28,14 +31,28 @@ cd examples
 cargo test
 ```
 
-### 2. تشغيل أمثلة المستوى 4 (Tokio) القابلة للتنفيذ
+### 2. تشغيل اختبارات وأداة المستوى 3 (`thiserror` و `proc-macro` و `clap`/`serde`)
+
+```bash
+# اختبارات الوحدة والتكامل والتوثيق للمكتبة (مع الميزة الإضافية serde)
+cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
+
+# اختبارات ماكرو الاشتقاق #[derive(TypeName)] وأداة سطر الأوامر
+cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli
+
+# عرض مساعدة clap وتشغيل تصفية سجل مع تقرير JSON
+cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
+printf 'INFO ok\nERROR disk full\nERROR timeout\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
+```
+
+### 3. تشغيل أمثلة المستوى 4 (Tokio) القابلة للتنفيذ
 
 ```bash
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
 ```
 
-### 3. قياس الأداء و SIMD والتحليل للمستوى 5 (`criterion` و `wide` و `profiling`)
+### 4. قياس الأداء و SIMD والتحليل للمستوى 5 (`criterion` و `wide` و `profiling`)
 
 ```bash
 # تشغيل اختبارات مطابقة النتائج بين Scalar و Auto-SIMD و wide::f32x8
@@ -49,7 +66,7 @@ cargo build --manifest-path examples/Cargo.toml -p level-05-performance --exampl
 cargo run --manifest-path examples/Cargo.toml -p level-05-performance --profile profiling --example profiling_workload
 ```
 
-### 4. تشغيل أمثلة المستوى 6 (`GlobalAlloc` و `tracing`) والتحقق بـ **Miri**
+### 5. تشغيل أمثلة المستوى 6 (`GlobalAlloc` و `tracing`) والتحقق بـ **Miri**
 
 ```bash
 # مخصّص GlobalAlloc مع عدّادات ذرّية (معزول في المثال دون التأثير على اختبارات المكتبة)
@@ -62,7 +79,7 @@ cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example 
 cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib
 ```
 
-### 5. تشغيل التحقق الصوري بـ **Kani** على المستوى 8
+### 6. تشغيل التحقق الصوري بـ **Kani** على المستوى 8
 
 حزم البرهان في `examples/level-08-verification/src/lib.rs` محمية بـ `#[cfg(kani)]`، لذلك ينجح `cargo test` العادي دون الحاجة لتثبيت Kani.
 
@@ -80,7 +97,8 @@ cargo kani
 
 ---
 
-- شغّل `cargo test --manifest-path examples/Cargo.toml` للتحقق السريع من كل الأمثلة والاختبارات الخصائصية.
+- شغّل `cargo test --manifest-path examples/Cargo.toml` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 3 و 4 و 5 و 6 و 8).
+- شغّل `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help` لتجربة أداة المستوى 3 (`clap` + `anyhow` + `serde_json` + `TypeName`).
 - شغّل `cargo bench --manifest-path examples/Cargo.toml -p level-05-performance` لقياس فروق الكاش و SIMD إحصائيًا بـ `criterion`.
 - شغّل `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib` للتحقق من سلامة كود `unsafe` تحت Miri.
 - شغّل `cargo kani` داخل `examples/level-08-verification/` للبرهان الرياضي الشامل على كل القيم الممكنة.
