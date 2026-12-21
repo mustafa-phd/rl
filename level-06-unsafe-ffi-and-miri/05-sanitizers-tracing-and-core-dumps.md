@@ -164,4 +164,4 @@ fn main() {
 - استخدم **`tracing`** بـ Spans وحقول مهيكلة بدل السجلات النصية العشوائية، وتذكّر `skip(...)` للأسرار.
 - أبقِ رموز التنقيح (`debuginfo = 2` أو ملفات الرموز المنفصلة) جاهزة لتحليل **Core Dumps** عبر `rust-lldb`/`rust-gdb`.
 
-**المصادر:** The Rust Unstable Book (Sanitizers)، توثيق `tracing` و `tracing-subscriber`، Linux `core(5)` Manual | **التالي:** [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)
+**المصادر:** The Rust Unstable Book (Sanitizers)، توثيق `tracing` و `tracing-subscriber`، Linux `core(5)` Manual | **التالي:** [6.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](06-rust-2024-edition-features.md)

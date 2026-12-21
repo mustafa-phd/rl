@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **59 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **61 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -11,7 +11,7 @@
 
 ---
 
-## خريطة المستويات (11 مستوى — 59 درسًا)
+## خريطة المستويات (11 مستوى — 61 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -62,6 +62,7 @@
 3. [6.3 التكامل مع C و ABI](level-06-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — `extern "C"`، `#[repr(C)]`، `CStr`/`CString`، و `catch_unwind`
 4. [6.4 المخصصات المخصصة والتحقق بـ Miri](level-06-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف UB بـ `cargo miri`
 5. [6.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](level-06-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات LLVM عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
+6. [6.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](level-06-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — الدوال المغلقة غير المتزامنة، الالتقاط الدقيق بـ `use<..>`، حدود `unsafe extern`/`#[unsafe(no_mangle)]`، و `LazyLock`/`OnceLock`
 
 ### المستوى 7: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-07-networking-crypto-and-pqc/`)
 1. [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
@@ -93,10 +94,11 @@
 4. [10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](level-10-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) — حلقات الإدخال/الإخراج `SQ`/`CQ` فائقة الإنتاجية، وعزل الحاويات بـ `Namespaces` و `Cgroups v2` مع `seccomp`/Landlock
 5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
 
-### المستوى 11: واجهات الويب، قواعد البيانات، وتطبيقات سطح المكتب (`level-11-web-databases-and-gui/`)
+### المستوى 11: واجهات الويب، `gRPC`، قواعد البيانات، وتطبيقات سطح المكتب (`level-11-web-databases-and-gui/`)
 1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-databases-and-gui/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
-2. [11.2 قواعد البيانات و `ORM`: `sqlx`, `rusqlite`, `Diesel`](level-11-web-databases-and-gui/02-databases-sqlx-rusqlite-diesel.md) — SQL المفحوص وقت الترجمة مقابل SQLite المدمجة مقابل ORM، مجمّع الاتصالات، Migrations، ومنع SQL Injection
-3. [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](level-11-web-databases-and-gui/03-desktop-gui-tauri-gtk-relm.md) — معمارية سطح المكتب في Rust: حدود أوامر `IPC` في Tauri، وشجرة عناصر `gtk-rs` التفاعلية بنمط Elm في `relm`
+2. [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-11-web-databases-and-gui/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
+3. [11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `rusqlite`, `Diesel`, `redb`](level-11-web-databases-and-gui/02-databases-sqlx-rusqlite-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل SQLite مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
+4. [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](level-11-web-databases-and-gui/03-desktop-gui-tauri-gtk-relm.md) — معمارية سطح المكتب في Rust: حدود أوامر `IPC` في Tauri، وشجرة عناصر `gtk-rs` التفاعلية بنمط Elm في `relm`
 
 ---
 
@@ -111,9 +113,9 @@
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
 | **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference |
-| **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
+| **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
-| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `tower`، `sqlx` / `rusqlite` / `diesel.rs`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |
+| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `rusqlite` / `diesel.rs` / `docs.rs/redb`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |

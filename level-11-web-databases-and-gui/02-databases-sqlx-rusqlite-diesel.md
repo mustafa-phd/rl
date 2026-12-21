@@ -1,6 +1,6 @@
-# 11.2 قواعد البيانات و `ORM`: `sqlx` و `rusqlite` و `Diesel`
+# 11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `rusqlite`, `Diesel`, `redb`
 
-الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection** جذريًا، و**مجمّع الاتصالات (Connection Pool)** والترحيلات (**Migrations**)، مع ثلاثة خيارات رئيسية: **`sqlx`** (SQL مفحوص وقت الترجمة)، و**`rusqlite`** (SQLite مدمجة)، و**`Diesel`** (باني استعلامات و ORM صارم الأنواع).
+الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، ومجمّع الاتصالات (**Connection Pool**)، والترحيلات (**Migrations**) عبر أربع فئات: **`sqlx`** (SQL مفحوص وقت الترجمة)، **`Diesel`** (ORM صارم الأنواع)، **`rusqlite`** (SQLite/SQL مدمجة)، و**`redb`** / **`sled`** (قواعد KV/ACID مدمجة بـ **Rust نقي** بلا تبعيات C).
 
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
@@ -25,17 +25,15 @@ fn main() {
 }
 ```
 
-### الاستخدام الفعلي في `sqlx` و `rusqlite` و `Diesel`
+### الاستخدام الفعلي في `sqlx` و `rusqlite` و `Diesel` و `redb`
 
 ```rust
-// [خارجي: يتطلب sqlx / rusqlite / diesel حسب اختيار المشروع]
-// 1) sqlx (async + فحص SQL وقت الترجمة + Migrations):
-//    sqlx::migrate!("./migrations").run(&pool).await?;
-//    let row = sqlx::query!("SELECT id, name FROM users WHERE id = $1", uid).fetch_one(&pool).await?;
-// 2) rusqlite (SQLite مدمجة بـ params![]):
-//    conn.query_row("SELECT name FROM users WHERE id = ?1", rusqlite::params![uid], |r| r.get::<_, String>(0))?;
-// 3) Diesel (ORM وباني استعلامات مقيّد بمخطط schema.rs):
-//    users::table.filter(users::id.eq(uid)).select(users::name).first::<String>(&mut conn)?;
+// [خارجي: يتطلب sqlx / rusqlite / diesel / redb حسب اختيار المشروع]
+// 1) sqlx (async + فحص SQL وقت الترجمة): sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(&pool).await?;
+// 2) rusqlite (SQLite/SQL مدمجة بـ C libsqlite3): conn.query_row("SELECT name FROM users WHERE id = ?1", rusqlite::params![uid], |r| r.get::<_, String>(0))?;
+// 3) Diesel (ORM وباني استعلامات مقيّد بـ schema.rs): users::table.filter(users::id.eq(uid)).select(users::name).first::<String>(&mut conn)?;
+// 4) redb (Rust نقي، B-Tree + ACID، صفر تبعيات C): const T: redb::TableDefinition<u64, &str> = redb::TableDefinition::new("users");
+//    let tx = db.begin_write()?; { tx.open_table(T)?.insert(uid, "ali")?; } tx.commit()?;
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -56,14 +54,14 @@ fn main() { find_user("a@b.com"); }
 
 | الحزمة | الأسلوب | التزامن | متى تختارها؟ |
 | --- | --- | --- | --- |
-| **`sqlx`** | SQL صريح مع فحص الأعمدة والأنواع وقت الترجمة (`query!`) | `async` (`tokio`) | خدمات ويب حديثة تريد قوة SQL الكاملة مع أمان وقت الترجمة |
-| **`rusqlite`** | تغليف آمن ومباشر لـ SQLite المدمجة | متزامن سريع | تطبيقات سطح المكتب، أدوات CLI، والتخزين المحلي |
-| **`Diesel`** | ORM + باني استعلامات مقيّد بمخطط `schema.rs` | متزامن (`diesel-async`) | نماذج بيانات معقدة وتكوين استعلامات ديناميكية بأمان أنواع |
+| **`sqlx`** | SQL صريح مع فحص الأعمدة والأنواع وقت الترجمة (`query!`) | `async` (`tokio`) | خادم-عميل SQL (PostgreSQL/MySQL) بأمان وقت الترجمة |
+| **`Diesel`** | ORM + باني استعلامات مقيّد بمخطط `schema.rs` | متزامن (`diesel-async`) | خادم-عميل SQL بنماذج علائقية معقدة وتكوين استعلامات |
+| **`rusqlite`** | تغليف آمن لـ SQLite المدمجة (يرتبط بـ `libsqlite3` بلغة C) | متزامن سريع | تخزين محلي يحتاج **SQL كامل** و `JOIN` وفهارس علائقية |
+| **`redb`** / `sled` | مخزن **KV/ACID** (B-Tree) بـ **Rust نقي** وصفر تبعيات C | متزامن ACID (MVCC) | تطبيقات محلية/موزعة تحتاج ملفًا واحدًا مقاومًا للأعطال بلا SQL ولا مترجم C (`redb` مستقر؛ `sled` تجريبي) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا Connection Pool (`PgPool` / `r2d2`) إلزامي؟** فتح اتصال TCP+TLS لكل طلب بطيء ويُنهك القاعدة؛ المجمّع يعيد استخدام الاتصالات ويفرض سقفًا (`max_connections`) كـ Backpressure.
-- **الترحيلات (Migrations):** أدر تغييرات المخطط بملفات SQL مرقّمة (`sqlx migrate` / `diesel migration`) لضمان تطابق التطوير والإنتاج.
+- **متى تختار `redb` مقابل `rusqlite` مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`rusqlite`** عند حاجتك لاستعلامات SQL محلية، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل متعددة العقد مع **Connection Pool** و **Migrations**.
 
 ## خطأ شائع
 
@@ -114,8 +112,8 @@ fn main() {
 
 ---
 
-- اختر **`sqlx`** لـ SQL المفحوص وقت الترجمة مع `async`، و**`rusqlite`** لـ SQLite المدمجة، و**`Diesel`** لـ ORM صارم الأنواع.
+- اختر **`redb`** لـ KV/ACID بـ Rust نقي وصفر تبعيات C، و**`rusqlite`** لـ SQLite/SQL مدمج، و**`sqlx`/`Diesel`** لـ SQL خادم-عميل.
 - افصل قالب SQL عن المدخلات عبر المعاملات المربوطة (`$1`/`?1`) دائمًا لمنع **SQL Injection**.
-- شارك **Connection Pool** بسقف محدد وأدر تغييرات الجداول عبر **Migrations** منضبطة.
+- شارك **Connection Pool** بسقف محدد وأدر تغييرات المخطط عبر **Migrations** منضبطة.
 
-**المصادر:** `sqlx` Docs, `rusqlite` Docs, Diesel Guide (`diesel.rs`) | **السابق:** [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](03-desktop-gui-tauri-gtk-relm.md)
+**المصادر:** `sqlx`, `rusqlite`, `diesel.rs`, `docs.rs/redb` | **السابق:** [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](03-desktop-gui-tauri-gtk-relm.md)
