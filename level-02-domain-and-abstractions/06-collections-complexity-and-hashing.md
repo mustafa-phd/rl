@@ -115,6 +115,6 @@ fn main() {
 ---
 - اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap`/`HashSet` للبحث السريع، `BTreeMap`/`BTreeSet` للترتيب الحتمي والمجالات، و`BinaryHeap` للأولويات.
 - `SipHash` في `HashMap` يحمي ضد هجمات **HashDoS**؛ لا تستبدله بمجزّئ غير تشفيري إلا للمفاتيح الموثوقة داخليًا.
-- استخدم `with_capacity(n)` عند معرفة الحجم مسبقًا لتقليل إعادة التخصيص في Heap.
+- استخدم `with_capacity(n)` عند معرفة الحجم مسبقًا لتقليل إعادة التخصيص في Heap؛ وجرّب `HashMap` (`Entry API`) مع `BTreeMap`/`BTreeSet` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
 
 **المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)

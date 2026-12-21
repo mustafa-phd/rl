@@ -1,12 +1,13 @@
 # مساحة عمل التطبيقات العملية (`examples/`)
 
-مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 1 (`level-01-log-scanner`: فحص نصوص `UTF-8` عربية وإيموجي وبناء مسارات `PathBuf` بصفر تبعيات خارجية)** و**المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (واجهات `Axum` + `tower`، و `libsql`/Turso، و `redb` ACID)** و**المستوى 6 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 7 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
+مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 1 (`level-01-log-scanner`: فحص نصوص `UTF-8` عربية وإيموجي وبناء مسارات `PathBuf` بصفر تبعيات خارجية)** و**المستوى 2 (`level-02-auth-fsm`: آلة حالة جلسة بـ `Typestate`/`Newtype` وفهرس مهام `HashMap`/`BTreeMap`/`BTreeSet` و `Cow`/`RefCell` بصفر تبعيات خارجية)** و**المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (واجهات `Axum` + `tower`، و `libsql`/Turso، و `redb` ACID)** و**المستوى 6 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 7 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
 
 ## محتوى مساحة العمل
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
 | **`level-01-log-scanner`** | المستوى 1 (دروس 1.1–1.8) | حزمة ثنائية بصفر تبعيات خارجية: إحصاءات `UTF-8` (`len()` و `chars().count()` و `char_indices()`)، اقتطاع آمن بـ `is_char_boundary()`، بناء مسارات `PathBuf::join` و `Path::display()`، والتنقيح بـ `dbg!` و `assert_eq!` داخل `main()` | `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings && cargo fmt --manifest-path examples/Cargo.toml -p level-01-log-scanner -- --check` |
+| **`level-02-auth-fsm`** | المستوى 2 (دروس 2.1–2.6) | مكتبة بصفر تبعيات خارجية (`#![forbid(unsafe_code)]`): `Newtype` (`UserId`/`TaskId`)، `Typestate` بـ `PhantomData` (`Unauthenticated` -> `Authenticated` -> `Revoked`)، سمة `TaskRepository` بأنواع مرتبطة، مكررات كسولة، `Cow<'a, str>` و `RefCell`، و `HashMap` (`Entry API`) + `BTreeMap`/`BTreeSet` مع اختبارات `compile_fail` في `rustdoc` | `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm` |
 | **`level-03-core-lib`** | المستوى 3 (دروس 3.1–3.3) | وراثة `[workspace.dependencies]`، ميزة `serde` الإضافية (`Additive Feature`)، أخطاء المكتبة بـ `thiserror::Error`، واختبارات الوحدة والتكامل (`tests/`) والتوثيق (`rustdoc`) | `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` |
 | **`level-03-derive`** | المستوى 3 (درس 3.4) | حزمة `proc-macro = true` باستخدام `syn` و `quote` لتوليد `#[derive(TypeName)]` وقت الترجمة | `cargo test --manifest-path examples/Cargo.toml -p level-03-derive` |
 | **`level-03-cli`** | المستوى 3 (درسا 3.2 و 3.5) | واجهة `clap` (`derive`)، سلسلة سياق الأخطاء بـ `anyhow`، تصفية التدفق بـ `BufReader`/`BufWriter`، `#[derive(TypeName)]`، وإخراج تقرير JSON بـ `serde_json` | `cargo test --manifest-path examples/Cargo.toml -p level-03-cli && cargo clippy --manifest-path examples/Cargo.toml -p level-03-cli --all-targets -- -D warnings` |
@@ -21,14 +22,18 @@
 
 ## التشغيل السريع
 
-### 0. تشغيل وفحص حزمة المستوى 1 (`level-01-log-scanner`)
+### 0. تشغيل وفحص حزمة المستوى 1 (`level-01-log-scanner`) وحزمة المستوى 2 (`level-02-auth-fsm`)
 
-تعمل حزمة المستوى 1 بصفر تبعيات خارجية وتستخدم أدوات اليوم الأول فقط (`cargo run` و `cargo clippy` و `cargo fmt --check`):
+تعمل حزمتا المستويين 1 و 2 بصفر تبعيات خارجية (`std` فقط) وتتحققان من الكود عبر أدوات Cargo الأساسية واختبارات `rustdoc` (`compile_fail`):
 
 ```bash
 cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner
 cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings
 cargo fmt --manifest-path examples/Cargo.toml -p level-01-log-scanner -- --check
+
+cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm
+cargo clippy --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings
+cargo fmt --manifest-path examples/Cargo.toml -p level-02-auth-fsm -- --check
 ```
 
 ### 1. تشغيل كل الاختبارات (الوحدة + `tokio::test` + `proptest` + اختبارات التوثيق)
@@ -153,7 +158,8 @@ cargo kani
 ---
 
 - شغّل `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner` و `cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings` للتحقق من مشروع المرحلة 1 (`UTF-8` و `PathBuf` بصفر تبعيات).
-- شغّل `cargo test --manifest-path examples/Cargo.toml --locked` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 3–11).
+- شغّل `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm` للتحقق من مشروع المرحلة 2 (آلة حالة `Typestate` + `Newtype` وفهرس `HashMap`/`BTreeMap`/`BTreeSet` واختبارات `compile_fail` بصفر تبعيات).
+- شغّل `cargo test --manifest-path examples/Cargo.toml --locked` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 1–11).
 - شغّل `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help` لتجربة أداة المستوى 3 (`clap` + `anyhow` + `serde_json` + `TypeName`).
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` لتجربة موجّه `Axum` + `tower` واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID.
 - شغّل `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance` لقياس فروق الكاش و SIMD إحصائيًا بـ `criterion`.

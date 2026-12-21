@@ -1238,6 +1238,10 @@ name = "level-01-log-scanner"
 version = "0.1.0"
 
 [[package]]
+name = "level-02-auth-fsm"
+version = "0.1.0"
+
+[[package]]
 name = "level-03-cli"
 version = "0.1.0"
 dependencies = [
