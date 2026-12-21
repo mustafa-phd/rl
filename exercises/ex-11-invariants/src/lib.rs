@@ -1,12 +1,14 @@
-//! # مختبر المستوى 11: تصميم الثوابت الموجَّه بالبرهان ومشروع التخرج (`Invariants & Capstone`)
+//! # مختبر المستوى 11: التحقق الصوري، الثوابت المحروسة، ومشروع التخرج (`Invariants & Capstone`)
 //!
-//! الهدف: بناء نواة نقية خالية من `unsafe` وبصفر تبعيات خارجية تُجسّد مبادئ المستوى 11:
-//! 1. **التمرين 1 (حساب آمن من الفيضان):** `safe_midpoint` لحساب المنتصف بين عددين `u32` دون فيضان.
-//! 2. **التمرين 2 (درس 11.4):** `BoundedIndex<N>` و `read_slot` لحراسة ثابت الفهرس `idx < N` بالنوع.
-//! 3. **التمرين 3 (درس 11.4):** `PositiveBalance::sub` لرفض الصفر والفيضان السالب (`underflow`).
-//! 4. **التمرين 4 (درس 11.4):** `ValidRange` لفرض الثابت `start <= end` وحساب `len` دون فيضان سالب.
-//! 5. **التمرين 5 (مشروع التخرج — درس 11.5):** الطابور الحلقي `RingQueue<T, N>` بضغط عكسي صريح وترتيب FIFO عبر دورات الالتفاف.
-//! 6. **التمرين 6 (مشروع التخرج — درس 11.5):** محلّل ترويسة إطار ثنائي Big-Endian (`parse_frame_header`) بلا `panic!`.
+//! الهدف: بناء نواة نقية خالية من `unsafe` وبصفر تبعيات خارجية تُجسّد مبادئ الدروس 11.1–11.5:
+//! 1. **التمرين 1 (درس 11.1 — الاختبار الخصائصي):** `rle_encode`/`rle_decode` (خاصية `Roundtrip`) و `normalize_spaces` (خاصية `Idempotence`).
+//! 2. **التمرين 2 (درس 11.2 — الحساب المحدود الخالي من الفيضان):** `safe_midpoint` لحساب المنتصف بين عددين `u32` دون فيضان، و `clamp_u32` لتقييد قيمة ضمن `[lo, hi]`.
+//! 3. **التمرين 3 (درس 11.3 — العقود وثوابت الحلقات):** `binary_search_sorted` مع فحوص `debug_assert!` للشرط المسبق وثابت الحلقة والشرط اللاحق.
+//! 4. **التمرين 4 (درس 11.4):** `BoundedIndex<N>` و `read_slot` لحراسة ثابت الفهرس `idx < N` بالنوع.
+//! 5. **التمرين 5 (درس 11.4):** `PositiveBalance::sub` لرفض الصفر والفيضان السالب (`underflow`).
+//! 6. **التمرين 6 (درس 11.4):** `ValidRange` لفرض الثابت `start <= end` وحساب `len` دون فيضان سالب.
+//! 7. **التمرين 7 (مشروع التخرج — درس 11.5):** الطابور الحلقي `RingQueue<T, N>` بضغط عكسي صريح وترتيب FIFO عبر دورات الالتفاف.
+//! 8. **التمرين 8 (مشروع التخرج — درس 11.5):** محلّل ترويسة إطار ثنائي Big-Endian (`parse_frame_header`) بلا `panic!`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -16,7 +18,37 @@
 #![forbid(unsafe_code)]
 
 // ============================================================================
-// التمرين 1: حساب نقطة المنتصف دون فيضان (`safe_midpoint`)
+// التمرين 1 (درس 11.1): خصائص `Roundtrip` و `Idempotence` (`rle_encode`/`rle_decode` و `normalize_spaces`)
+// ============================================================================
+
+/// رمّز شريحة البايتات `input` بترميز طول التكرار (`Run-Length Encoding`) إلى أزواج `(byte, count)`.
+///
+/// - يجب أن يحقق كل زوج ناتج الثابت `1 <= count <= u8::MAX`.
+/// - ادمج البايتات المتتالية المتماثلة في زوج واحد حتى `u8::MAX` (255)، ثم افتح زوجًا جديدًا عند التجاوز.
+/// - للشريحة الفارغة `&[]` أعد متجهًا فارغًا `Vec::new()`.
+pub fn rle_encode(_input: &[u8]) -> Vec<(u8, u8)> {
+    todo!("رمّز البايتات المتتالية إلى أزواج (val, count) بحيث 1 <= count <= u8::MAX")
+}
+
+/// فك ترميز أزواج `(byte, count)` الناتجة من `rle_encode` لاستعادة البايتات الأصلية.
+///
+/// - يجب أن تتحقق خاصية الرحلة الكاملة (`Roundtrip`): `rle_decode(&rle_encode(x)) == x` لأي شريحة `x`.
+pub fn rle_decode(_encoded: &[(u8, u8)]) -> Vec<u8> {
+    todo!("كرّر كل قيمة val بمقدار count مرة لإعادة بناء شريحة البايتات الأصلية")
+}
+
+/// طبّع المسافات البيضاء في النص `s` إلى مسافة واحدة بين الكلمات مع إزالة المسافات الطرفية.
+///
+/// - يجب أن تتحقق خاصية عدم التغيّر بالتكرار (`Idempotence`):
+///   `normalize_spaces(&normalize_spaces(s)) == normalize_spaces(s)`.
+///
+/// تلميح: استخدم `s.split_whitespace().collect::<Vec<_>>().join(" ")`.
+pub fn normalize_spaces(_s: &str) -> String {
+    todo!("طبّع المسافات المتتالية والطرفية عبر split_whitespace و join(\" \")")
+}
+
+// ============================================================================
+// التمرين 2 (درس 11.2): الحساب المحدود الخالي من الفيضان (`safe_midpoint` و `clamp_u32`)
 // ============================================================================
 
 /// احسب نقطة المنتصف بين `a` و `b` من نوع `u32` دون أي خطر فيضان (`overflow`).
@@ -29,8 +61,33 @@ pub fn safe_midpoint(_a: u32, _b: u32) -> u32 {
     todo!("احسب نقطة المنتصف بين a و b دون فيضان باستخدام lo + (hi - lo) / 2")
 }
 
+/// قيّد القيمة `val` ضمن النطاق المغلق `[lo, hi]` مع فرض الشرط المسبق `lo <= hi`.
+///
+/// - تحقّق من الشرط المسبق عبر `assert!(lo <= hi)` (المكافئ التشغيلي لعقد `#[kani::requires(lo <= hi)]`).
+/// - تضمن النتيجة `res` ثلاث خصائص: `res >= lo`، و `res <= hi`، وإذا كان `lo <= val && val <= hi` فإن `res == val`.
+/// - يجب أن تعمل على الحدود القصوى (`0` و `u32::MAX`) دون أي فيضان.
+pub fn clamp_u32(_val: u32, _lo: u32, _hi: u32) -> u32 {
+    todo!("تحقق من assert!(lo <= hi) ثم قيّد val ضمن [lo, hi]")
+}
+
 // ============================================================================
-// التمرين 2 (درس 11.4): فهرس محروس بالنوع (`BoundedIndex<N>`) + قراءة آمنة
+// التمرين 3 (درس 11.3): العقود وثابت الحلقة (`binary_search_sorted`)
+// ============================================================================
+
+/// ابحث ثنائيًا عن `target` داخل شريحة مرتّبة تصاعديًا `slice` مع فحوص `debug_assert!` للعقود.
+///
+/// العقود المطلوبة (محاكاة `requires` / `invariant` / `ensures` في Rust القياسي):
+/// - **الشرط المسبق (`requires`):** تحقّق عبر `debug_assert!(slice.windows(2).all(|w| w[0] <= w[1]))`.
+/// - **ثابت الحلقة (`invariant`):** حافظ على النطاق نصف المفتوح `lo <= hi && hi <= slice.len()` عبر `debug_assert!`،
+///   واحسب المنتصف دون فيضان (`let mid = lo + (hi - lo) / 2`) بحيث يتناقص `hi - lo` بصرامة في كل دورة (`decreases`).
+/// - **الشرط اللاحق (`ensures`):** قبل إرجاع `Some(idx)` تحقّق عبر `debug_assert!(slice[idx] == target)`،
+///   وعند غياب `target` أعد `None`.
+pub fn binary_search_sorted(_slice: &[u32], _target: u32) -> Option<usize> {
+    todo!("أضف debug_assert! للشرط المسبق وثابت الحلقة والشرط اللاحق ونفّذ البحث الثنائي")
+}
+
+// ============================================================================
+// التمرين 4 (درس 11.4): فهرس محروس بالنوع (`BoundedIndex<N>`) + قراءة آمنة
 // ============================================================================
 
 /// فهرس محروس بالنوع يضمن رياضيًا أن القيمة الداخلية تحقق دائمًا `idx < N`.
@@ -58,7 +115,7 @@ pub fn read_slot<T: Copy, const N: usize>(_table: &[T; N], _idx: BoundedIndex<N>
 }
 
 // ============================================================================
-// التمرين 3 (درس 11.4): رصيد موجب دائمًا (`PositiveBalance`)
+// التمرين 5 (درس 11.4): رصيد موجب دائمًا (`PositiveBalance`)
 // ============================================================================
 
 /// رصيد مالي محروس بالنوع يضمن أن قيمته الداخلية أكبر من الصفر دائمًا (`value > 0`).
@@ -89,7 +146,7 @@ impl PositiveBalance {
 }
 
 // ============================================================================
-// التمرين 4 (درس 11.4): نطاق صالح (`ValidRange`) بثابت `start <= end`
+// التمرين 6 (درس 11.4): نطاق صالح (`ValidRange`) بثابت `start <= end`
 // ============================================================================
 
 /// نطاق عددي محروس بحقول خاصة يفرض الثابت الرياضي `start <= end`.
@@ -128,7 +185,7 @@ impl ValidRange {
 }
 
 // ============================================================================
-// التمرين 5 (مشروع التخرج — درس 11.5): طابور حلقي ثابت السعة (`RingQueue<T, N>`)
+// التمرين 7 (مشروع التخرج — درس 11.5): طابور حلقي ثابت السعة (`RingQueue<T, N>`)
 // ============================================================================
 
 /// طابور حلقي ثابت السعة على المكدس (`Zero-Alloc`) يفرض الضغط العكسي الصريح وترتيب FIFO.
@@ -203,7 +260,7 @@ impl<T, const N: usize> Default for RingQueue<T, N> {
 }
 
 // ============================================================================
-// التمرين 6 (مشروع التخرج — درس 11.5): محلّل ترويسة إطار Big-Endian بلا `panic!`
+// التمرين 8 (مشروع التخرج — درس 11.5): محلّل ترويسة إطار Big-Endian بلا `panic!`
 // ============================================================================
 
 /// الرقم السحري المعتمد لترويسة الإطار (`"RL"`).
@@ -249,6 +306,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rle_roundtrip_and_nonzero_count_property() {
+        let exact_max = [0x55u8; 255];
+        let over_max = [0xAAu8; 300];
+        let mut pattern = Vec::new();
+        for i in 0u8..40 {
+            let run_len = usize::from((i % 5) + 1);
+            for _ in 0..run_len {
+                pattern.push(i.wrapping_mul(17));
+            }
+        }
+
+        let samples: [&[u8]; 8] = [
+            &[],
+            &[7],
+            &[0, 0, 0, 0],
+            &[1, 1, 1, 2, 2, 3],
+            &[9, 8, 9, 8],
+            &exact_max,
+            &over_max,
+            &pattern,
+        ];
+
+        for sample in samples {
+            let encoded = rle_encode(sample);
+            assert!(
+                encoded.iter().all(|&(_, count)| count >= 1),
+                "يجب أن يكون كل عدّاد في RLE أكبر من أو يساوي 1"
+            );
+            assert_eq!(
+                rle_decode(&encoded),
+                sample,
+                "يجب أن تستعيد rle_decode المدخل الأصلي بدقة"
+            );
+        }
+
+        assert_eq!(
+            rle_encode(&[1, 1, 1, 2, 2, 3]),
+            vec![(1, 3), (2, 2), (3, 1)]
+        );
+        assert_eq!(rle_encode(&over_max), vec![(0xAA, 255), (0xAA, 45)]);
+    }
+
+    #[test]
+    fn normalize_spaces_is_idempotent_and_canonical() {
+        let samples = [
+            ("", ""),
+            ("   \t\n  ", ""),
+            ("rust", "rust"),
+            ("  rust   lang ", "rust lang"),
+            ("\thello\t\tworld\n", "hello world"),
+            ("a  b   c\r\nd", "a b c d"),
+            ("  ثوابت   البرهان  ", "ثوابت البرهان"),
+        ];
+
+        for (input, expected) in samples {
+            let once = normalize_spaces(input);
+            assert_eq!(once, expected);
+            let twice = normalize_spaces(&once);
+            assert_eq!(twice, once, "يجب أن تكون normalize_spaces متكافئة بالتكرار");
+            assert!(!once.starts_with(char::is_whitespace));
+            assert!(!once.ends_with(char::is_whitespace));
+            assert!(!once.contains("  "));
+        }
+    }
+
+    #[test]
     fn safe_midpoint_handles_boundaries_and_symmetry_without_overflow() {
         assert_eq!(safe_midpoint(10, 20), 15);
         assert_eq!(safe_midpoint(20, 10), 15);
@@ -258,6 +381,65 @@ mod tests {
         assert_eq!(safe_midpoint(u32::MAX, u32::MAX - 2), u32::MAX - 1);
         assert_eq!(safe_midpoint(0, u32::MAX), u32::MAX / 2);
         assert_eq!(safe_midpoint(u32::MAX, 0), u32::MAX / 2);
+    }
+
+    #[test]
+    fn clamp_u32_enforces_bounds_and_preserves_in_range_values() {
+        let cases = [
+            (0, 10, 20, 10),
+            (9, 10, 20, 10),
+            (10, 10, 20, 10),
+            (15, 10, 20, 15),
+            (20, 10, 20, 20),
+            (21, 10, 20, 20),
+            (u32::MAX, 10, 20, 20),
+            (0, 0, 0, 0),
+            (42, 0, 0, 0),
+            (0, u32::MAX, u32::MAX, u32::MAX),
+            (u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            (0, 0, u32::MAX, 0),
+            (u32::MAX, 0, u32::MAX, u32::MAX),
+        ];
+
+        for (val, lo, hi, expected) in cases {
+            let res = clamp_u32(val, lo, hi);
+            assert!(res >= lo && res <= hi);
+            if val >= lo && val <= hi {
+                assert_eq!(res, val);
+            }
+            assert_eq!(res, expected);
+        }
+
+        // الشرط المسبق lo <= hi يجب أن يطلق panic! عند مخالفته
+        assert!(std::panic::catch_unwind(|| clamp_u32(15, 20, 10)).is_err());
+    }
+
+    #[test]
+    fn binary_search_sorted_handles_empty_boundaries_duplicates_and_missing() {
+        assert_eq!(binary_search_sorted(&[], 0), None);
+        assert_eq!(binary_search_sorted(&[7], 7), Some(0));
+        assert_eq!(binary_search_sorted(&[7], 6), None);
+        assert_eq!(binary_search_sorted(&[7], 8), None);
+
+        let xs = [2, 5, 9, 14, 21];
+        assert_eq!(binary_search_sorted(&xs, 2), Some(0));
+        assert_eq!(binary_search_sorted(&xs, 9), Some(2));
+        assert_eq!(binary_search_sorted(&xs, 21), Some(4));
+        assert_eq!(binary_search_sorted(&xs, 0), None);
+        assert_eq!(binary_search_sorted(&xs, 7), None);
+        assert_eq!(binary_search_sorted(&xs, 22), None);
+        assert_eq!(binary_search_sorted(&xs, u32::MAX), None);
+
+        let dups = [1, 4, 4, 4, 9, 9];
+        let idx4 = binary_search_sorted(&dups, 4).expect("يجب إيجاد القيمة المكررة 4");
+        assert_eq!(dups[idx4], 4);
+        let idx9 = binary_search_sorted(&dups, 9).expect("يجب إيجاد القيمة المكررة 9");
+        assert_eq!(dups[idx9], 9);
+        assert_eq!(binary_search_sorted(&dups, 5), None);
+
+        // الشرط المسبق (debug_assert!) يجب أن يرفض الشريحة غير المرتّبة في وضع التطوير
+        #[cfg(debug_assertions)]
+        assert!(std::panic::catch_unwind(|| binary_search_sorted(&[3, 1, 2], 1)).is_err());
     }
 
     #[test]
