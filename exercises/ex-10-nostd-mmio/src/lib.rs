@@ -277,8 +277,8 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 /// 2. اقرأ `ethertype = u16::from_be_bytes([pkt[12], pkt[13]])`؛ إذا لم يساوِ `ETH_P_IPV4` فأعد `Pass`.
 /// 3. استخرج `version = pkt[14] >> 4` و `ihl = (pkt[14] & 0x0F) as usize`؛
 ///    إذا كان `version != 4 || ihl < 5` فأعد `Pass`.
-/// 4. احسب `ipv4_hlen = ihl * 4` وتحقق من `pkt.len() < ETH_HLEN + ipv4_hlen + 4`
-///    (لضمان وجود منفذَي المصدر والوجهة حتى مع خيارات IPv4 حين `ihl > 5`)؛ وإلا أعد `Pass`.
+/// 4. احسب `ipv4_hlen = ihl * 4`؛ إذا كان `pkt.len() < ETH_HLEN + ipv4_hlen + 4`
+///    فأعد `XdpAction::Pass` (لضمان وجود منفذَي المصدر والوجهة حتى مع خيارات IPv4 حين `ihl > 5`).
 /// 5. اقرأ `proto = pkt[23]`؛ اقصر الفحص على `IPPROTO_TCP` (6) و `IPPROTO_UDP` (17) فقط وإلا أعد `Pass`.
 /// 6. استخرج `dst_port = u16::from_be_bytes([pkt[ETH_HLEN + ipv4_hlen + 2], pkt[ETH_HLEN + ipv4_hlen + 3]])`.
 /// 7. مرّ بحلقة محدودة على `BLOCKED_PORTS`؛ إذا طابق `dst_port` أي منفذ محظور فأعد `Drop` وإلا `Pass`.
