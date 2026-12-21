@@ -15,8 +15,10 @@
 //!   ونقل رسائل مشفّرة ومصادَق عليها عبر `snow` دون الحاجة إلى شبكة أو HSM عتادي.
 //! - [`cgroup`] (الدرس 11.4): نموذج `CgroupV2::try_admit` لضبط `memory.max` و `pids.max`
 //!   عبر `checked_add` وتراجع ذرّي عند تجاوز أي سقف.
-//! - [`policy`] (درسا 11.4 و 11.5): التحقق من سياسة عزل Linux (قائمة Syscalls المسموحة،
-//!   إسقاط القدرات، سقوف الموارد) والتحقق من بصمة SHA-256 وبيانات SBOM/SLSA للثنائيات.
+//! - [`policy`] (درسا 11.4 و 11.5): التحقق من سياسة عزل Linux (`IsolationPolicy`: قائمة
+//!   Syscalls المسموحة، إسقاط القدرات، سقوف الموارد)، والتحقق من بصمة `SHA-256` وبيانات
+//!   `SBOM`/`SLSA` عبر `verify_artifact_provenance`، وآلة الحالة المختومة `Artifact<State>`
+//!   (`Unverified` -> `ProvenanceVerified`) مع بوابة النشر `deploy_verified` واختبارات `compile_fail`.
 //! - [`telemetry`] (الدرس 11.5): تحليل ترويسة **W3C Trace Context Level 1 (`traceparent`)**
 //!   ونشر المقاطع الفرعية (`TraceContext`، `parse_traceparent`، و `child_traceparent`) بلا `panic!`.
 //!

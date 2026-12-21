@@ -143,7 +143,7 @@ fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
 fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SLSA verified; deploying"); }
 ```
 
-> **حزمة عملية:** جرّب التحقق من بصمة `SHA-256` و`SLSA`/`SBOM` وسياسات العزل في `policy.rs` ومحلّل W3C `traceparent` (`parse_traceparent` و `child_traceparent`) في `telemetry.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
+> **حزمة عملية:** جرّب التحقق من بصمة `SHA-256` و`SLSA`/`SBOM` وآلة الحالة المختومة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و `deploy_verified` مع اختبارات `compile_fail`) وسياسات العزل في [`policy.rs`](../examples/level-11-security/src/policy.rs) ومحلّل W3C `traceparent` (`parse_traceparent` و `child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
