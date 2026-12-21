@@ -66,26 +66,66 @@ pub fn poll_to_ready<F: Future>(_fut: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::task::Waker;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Wake, Waker};
+
+    struct CountingWaker {
+        wakes: AtomicUsize,
+    }
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     #[test]
     fn sum_future_yields_pending_before_ready() {
         let mut fut = std::pin::pin!(SumFuture::new(3));
-        let mut cx = Context::from_waker(Waker::noop());
+        let counting = Arc::new(CountingWaker {
+            wakes: AtomicUsize::new(0),
+        });
+        let waker = Waker::from(Arc::clone(&counting));
+        let mut cx = Context::from_waker(&waker);
 
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         assert_eq!(fut.remaining(), 2);
         assert_eq!(fut.acc(), 3);
+        assert_eq!(
+            counting.wakes.load(Ordering::Relaxed),
+            1,
+            "يجب استدعاء wake_by_ref عند إعادة Poll::Pending"
+        );
 
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         assert_eq!(fut.remaining(), 1);
         assert_eq!(fut.acc(), 5);
+        assert_eq!(
+            counting.wakes.load(Ordering::Relaxed),
+            2,
+            "يجب أن يزداد عداد التنبيهات في كل استطلاع يعيد Poll::Pending"
+        );
 
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
         assert_eq!(fut.remaining(), 0);
         assert_eq!(fut.acc(), 6);
+        assert_eq!(
+            counting.wakes.load(Ordering::Relaxed),
+            3,
+            "يجب أن يزداد عداد التنبيهات في كل استطلاع يعيد Poll::Pending"
+        );
 
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(6));
+        assert_eq!(
+            counting.wakes.load(Ordering::Relaxed),
+            3,
+            "لا ينبغي استدعاء المنبّه عند إعادة Poll::Ready"
+        );
     }
 
     #[test]

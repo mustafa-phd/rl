@@ -25,7 +25,7 @@ pub mod consensus;
 pub mod futures;
 pub mod threads;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 pub struct BoundedCounter {
@@ -61,34 +61,44 @@ impl BoundedCounter {
     }
 }
 
-/// إشارة نشر أحادية باستخدام `Release` عند النشر و `Acquire` عند القراءة.
+/// إشارة نشر أحادية آمنة مع عدّة منتجين باستخدام آلة حالات ذرّية ثلاثية
+/// (`EMPTY` -> `PUBLISHING` -> `READY`) مع `Release` عند النشر و `Acquire` عند القراءة.
 pub struct OnceSignal {
-    ready: AtomicBool,
+    state: AtomicU8,
     payload: AtomicUsize,
 }
 
 impl OnceSignal {
+    const EMPTY: u8 = 0;
+    const PUBLISHING: u8 = 1;
+    const READY: u8 = 2;
+
     pub fn new() -> Self {
         Self {
-            ready: AtomicBool::new(false),
+            state: AtomicU8::new(Self::EMPTY),
             payload: AtomicUsize::new(0),
         }
     }
 
-    /// انشر `value` مرة واحدة فقط.
+    /// انشر `value` مرة واحدة فقط بأمان حتى عند تنافس عدّة خيوط منتجة.
     ///
-    /// - إذا لم يُنشر شيء سابقًا: خزّن `payload` ثم بدّل `ready` من `false` إلى `true`
+    /// - احجز حق الكتابة الحصري بعملية `compare_exchange` من `EMPTY` إلى `PUBLISHING`
+    ///   (مثلًا `Ordering::AcqRel` للنجاح و `Ordering::Acquire` للفشل)؛ إذا فشل الـ CAS
+    ///   فقد سبق منتج آخر، لذا لا تعدّل `payload` وأعد `false`.
+    /// - بعد الفوز بالحجز: خزّن `value` في `payload`، ثم خزّن الحالة `READY` في `state`
     ///   بترتيب `Ordering::Release` وأعد `true`.
-    /// - إذا نُشر سابقًا: لا تعدّل القيمة وأعد `false`.
-    #[allow(unused_variables)]
     pub fn publish(&self, value: usize) -> bool {
-        todo!("خزّن القيمة وانشر العلم بترتيب Release مرة واحدة فقط")
+        let _ = (value, Self::EMPTY, Self::PUBLISHING, Self::READY);
+        todo!("احجز EMPTY -> PUBLISHING بـ CAS ثم خزّن payload وانشر READY بترتيب Release")
     }
 
-    /// اقرأ القيمة المنشورة إذا كان العلم مفعّلًا بترتيب `Ordering::Acquire`.
+    /// اقرأ القيمة المنشورة إذا بلغت `state` الحالة `READY` بترتيب `Ordering::Acquire`.
+    ///
+    /// - إذا كانت `state.load(Ordering::Acquire) == Self::READY`: أعد `Some(payload)`.
+    /// - وإلا (`EMPTY` أو `PUBLISHING`): أعد `None`.
     pub fn try_read(&self) -> Option<usize> {
-        let _ = (&self.ready, &self.payload);
-        todo!("تحقق من ready بترتيب Acquire ثم أعد payload")
+        let _ = (&self.state, &self.payload, Self::READY);
+        todo!("تحقق من state == READY بترتيب Acquire ثم أعد payload")
     }
 }
 
@@ -128,20 +138,27 @@ impl DropBarrier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
     use std::thread;
 
     #[test]
     fn bounded_counter_never_exceeds_max_under_contention() {
         let counter = BoundedCounter::new(50);
         let successes = AtomicUsize::new(0);
+        let sum = AtomicUsize::new(0);
 
         thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
                     for _ in 0..30 {
                         if let Some(v) = counter.try_increment() {
-                            assert!(v <= counter.max());
+                            assert!(
+                                v >= 1 && v <= counter.max(),
+                                "القيمة المُعادة {v} يجب أن تكون ضمن النطاق 1..={}",
+                                counter.max()
+                            );
                             successes.fetch_add(1, Ordering::Relaxed);
+                            sum.fetch_add(v, Ordering::Relaxed);
                         }
                     }
                 });
@@ -150,7 +167,17 @@ mod tests {
 
         assert_eq!(counter.current(), 50);
         assert_eq!(successes.load(Ordering::Relaxed), 50);
+        assert_eq!(
+            sum.load(Ordering::Relaxed),
+            1275,
+            "مجموع القيم الفريدة من 1 إلى 50 يجب أن يساوي 1275"
+        );
         assert_eq!(counter.try_increment(), None);
+
+        let zero_counter = BoundedCounter::new(0);
+        assert_eq!(zero_counter.current(), 0);
+        assert_eq!(zero_counter.try_increment(), None);
+        assert_eq!(zero_counter.current(), 0);
     }
 
     #[test]
@@ -176,6 +203,63 @@ mod tests {
             producer.join().unwrap();
             assert_eq!(consumer.join().unwrap(), 2024);
         });
+    }
+
+    #[test]
+    fn once_signal_allows_exactly_one_winner_under_multi_producer_contention() {
+        const PRODUCERS: usize = 8;
+        const READERS: usize = 4;
+
+        for round in 0..32 {
+            let signal = OnceSignal::new();
+            let barrier = Barrier::new(PRODUCERS + READERS);
+
+            thread::scope(|s| {
+                let signal_ref = &signal;
+                let barrier_ref = &barrier;
+                let mut producer_handles = Vec::with_capacity(PRODUCERS);
+                for id in 0..PRODUCERS {
+                    let value = 1_000 + round * 100 + id;
+                    producer_handles.push(s.spawn(move || {
+                        barrier_ref.wait();
+                        if signal_ref.publish(value) {
+                            Some(value)
+                        } else {
+                            None
+                        }
+                    }));
+                }
+
+                let mut reader_handles = Vec::with_capacity(READERS);
+                for _ in 0..READERS {
+                    reader_handles.push(s.spawn(move || {
+                        barrier_ref.wait();
+                        loop {
+                            if let Some(v) = signal_ref.try_read() {
+                                return v;
+                            }
+                            thread::yield_now();
+                        }
+                    }));
+                }
+
+                let winners: Vec<usize> = producer_handles
+                    .into_iter()
+                    .filter_map(|h| h.join().unwrap())
+                    .collect();
+                assert_eq!(winners.len(), 1, "يجب أن ينجح منتج واحد فقط في النشر");
+
+                let expected = winners[0];
+                for h in reader_handles {
+                    assert_eq!(
+                        h.join().unwrap(),
+                        expected,
+                        "يجب أن يرى القارئ قيمة المنتج الفائز بالضبط"
+                    );
+                }
+                assert_eq!(signal.try_read(), Some(expected));
+            });
+        }
     }
 
     #[test]
