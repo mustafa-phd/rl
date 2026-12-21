@@ -170,18 +170,20 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Reset() -> ! {
-    // SAFETY: يضمن ملف الرابط محاذاة الحدود وعدم تداخل Flash مع RAM؛ استخدام addr_of/addr_of_mut
-    // يتفادى إنشاء مراجع Rust إلى ذاكرة غير مهيّأة قبل اكتمال النسخ والتصفير.
+    // SAFETY (نموذج توضيحي): حساب الأطوال بطرح العناوين الصحيحة يتفادى UB الناتج عن
+    // `offset_from` عبر رموز رابط منفصلة، مع تفادي إنشاء مراجع Rust لذاكرة غير مهيّأة.
     unsafe {
-        let data_len = addr_of_mut!(_edata).offset_from(addr_of_mut!(_sdata)) as usize;
+        let data_len = (addr_of_mut!(_edata) as usize) - (addr_of_mut!(_sdata) as usize);
         ptr::copy_nonoverlapping(addr_of!(_sidata), addr_of_mut!(_sdata), data_len);
 
-        let bss_len = addr_of_mut!(_ebss).offset_from(addr_of_mut!(_sbss)) as usize;
+        let bss_len = (addr_of_mut!(_ebss) as usize) - (addr_of_mut!(_sbss) as usize);
         ptr::write_bytes(addr_of_mut!(_sbss), 0, bss_len);
     }
     loop {} // في المشروع الحقيقي: استدعِ دالة الإقلاع `main()` بعد تهيئة .data و.bss
 }
 ```
+
+> **قاعدة أصل المؤشر (`Pointer Provenance`) في كود الإقلاع:** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata` و`_sdata` أو `_ebss` و`_sbss`) هو **سلوك غير معرّف (UB)** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين إلى الكائن المخصّص نفسه؛ بل إن الكتابة المتعددة البايتات عبر `copy_nonoverlapping` أو `write_bytes` خارج حدود متغيّر ساكن من نوع `u8` (بايت واحد) تخالف حدود أصل المؤشر نفسها في Rust الخالصة. **لماذا وما البديل الإنتاجي؟** لهذا السبب تحديدًا تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` مباشرةً عبر **`core::arch::asm!`** (تجميع الإقلاع) قبل دخول أي كود Rust أصلًا.
 
 ## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 

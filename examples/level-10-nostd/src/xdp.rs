@@ -225,6 +225,9 @@ fn parse_l4_ports(
 /// - يُسقط أي إطار مبتور أو مشوّه أو يتجاوز وسمَي VLAN (`XdpAction::Drop`).
 /// - يمرّر بروتوكولات EtherType غير IP (مثل ARP) وبروتوكولات النقل غير TCP/UDP (مثل ICMP/ICMPv6).
 /// - يُسقط حزم TCP/UDP (فوق IPv4 أو IPv6، بوسوم VLAN أو دونها) المتجهة إلى أحد `BLOCKED_PORTS`.
+///
+/// **تنبيه أمني:** هذا المرشّح التعليمي يمرّر قيم `next_header` غير TCP/UDP كما هي؛ بينما يجب على
+/// جدران حماية XDP الإنتاجية معالجة ترويسات امتداد IPv6 وشظايا IPv4 غير الأولية (أو إسقاطها Fail-Closed).
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     let parsed = match parse_xdp_packet(pkt) {
         Ok(Some(parsed)) => parsed,
