@@ -61,6 +61,12 @@ pub const OP_LOAD: u8 = 8;
 /// تعليمة استدعاء مضيف لإصدار قيمة من المكدس (تتطلب صلاحية `CAP_EMIT` وتخضع لسقف `MAX_EMIT`).
 pub const OP_HOST_EMIT: u8 = 9;
 
+/// تعليمة قفز مشروط إلى فهرس بايت `u8` إذا كانت القيمة المسحوبة من المكدس تساوي صفرًا (`== 0`).
+pub const OP_JZ: u8 = 10;
+
+/// تعليمة قفز مشروط إلى فهرس بايت `u8` إذا كانت القيمة المسحوبة من المكدس لا تساوي صفرًا (`!= 0`).
+pub const OP_JNZ: u8 = 11;
+
 /// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryParseError {
@@ -416,6 +422,20 @@ pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), 
                     return Err(VmError::BadOpcode);
                 }
                 ip = target;
+            }
+            OP_JZ | OP_JNZ => {
+                let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
+                if target >= code.len() {
+                    return Err(VmError::BadOpcode);
+                }
+                let cond = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let take_jump = if op == OP_JZ { cond == 0 } else { cond != 0 };
+                ip = if take_jump {
+                    target
+                } else {
+                    ip.checked_add(2).ok_or(VmError::BadOpcode)?
+                };
             }
             OP_STORE => {
                 let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
@@ -788,6 +808,83 @@ mod tests {
         assert_eq!(
             run_vm(&underflow_after_limit, 100, CAP_EMIT),
             Err(VmError::StackUnderflow)
+        );
+    }
+
+    #[test]
+    fn vm_executes_unconditional_and_conditional_jumps_with_bounded_fuel() {
+        // 1) قفز غير مشروط (OP_JMP): يتجاوز تعليمة دفع خادعة ويصل مباشرة إلى النتيجة 42
+        let jmp_skip = [
+            OP_JMP, 4, // ip 0..2 -> اقفز إلى 4
+            OP_PUSH_U8, 99, // ip 2..4 -> يُتجاوز بالكامل
+            OP_PUSH_U8, 42,      // ip 4..6
+            OP_HALT, // ip 6
+        ];
+        assert_eq!(run_vm(&jmp_skip, 10, 0), Ok((42, vec![])));
+
+        // 2) تفرّع مشروط (OP_JZ): يقفز عند الصفر ويكمل عند غير الصفر
+        let jz_taken = [
+            OP_PUSH_U8, 0, // ip 0..2
+            OP_JZ, 6, // ip 2..4 -> cond == 0 => يقفز إلى 6
+            OP_PUSH_U8, 1, // ip 4..6 (يُتجاوز)
+            OP_PUSH_U8, 77,      // ip 6..8
+            OP_HALT, // ip 8
+        ];
+        assert_eq!(run_vm(&jz_taken, 10, 0), Ok((77, vec![])));
+
+        let jz_not_taken = [
+            OP_PUSH_U8, 5, // ip 0..2
+            OP_JZ, 7, // ip 2..4 -> cond != 0 => لا يقفز
+            OP_PUSH_U8, 11,      // ip 4..6
+            OP_HALT, // ip 6
+            OP_PUSH_U8, 99,      // ip 7..9
+            OP_HALT, // ip 9
+        ];
+        assert_eq!(run_vm(&jz_not_taken, 10, 0), Ok((11, vec![])));
+
+        // 3) حلقة عدّ تنازلي حقيقية بـ OP_JNZ: حساب مجموع 5 + 4 + 3 + 2 + 1 = 15
+        // mem[0] = n (العدّاد)، mem[1] = sum (المراكم)
+        let countdown_sum = [
+            OP_PUSH_U8, 5, // ip 0..2
+            OP_STORE, 0, // ip 2..4   mem[0] = 5
+            OP_PUSH_U8, 0, // ip 4..6
+            OP_STORE, 1, // ip 6..8   mem[1] = 0
+            // loop (ip = 8):
+            OP_LOAD, 1, // ip 8..10  stack: [sum]
+            OP_LOAD, 0,      // ip 10..12 stack: [sum, n]
+            OP_ADD, // ip 12     stack: [sum + n]
+            OP_STORE, 1, // ip 13..15 mem[1] = sum + n
+            OP_LOAD, 0, // ip 15..17 stack: [n]
+            OP_PUSH_U8, 1,      // ip 17..19 stack: [n, 1]
+            OP_SUB, // ip 19     stack: [n - 1]
+            OP_STORE, 0, // ip 20..22 mem[0] = n - 1
+            OP_LOAD, 0, // ip 22..24 stack: [n - 1]
+            OP_JNZ, 8, // ip 24..26 إذا (n - 1 != 0) اقفز إلى loop (8)
+            OP_LOAD, 1,       // ip 26..28 stack: [sum]
+            OP_HALT, // ip 28
+        ];
+        assert_eq!(run_vm(&countdown_sum, 200, 0), Ok((15, vec![])));
+        // نفس الحلقة بوقود غير كافٍ تتوقف حتميًا بخطأ OutOfFuel
+        assert_eq!(run_vm(&countdown_sum, 20, 0), Err(VmError::OutOfFuel));
+
+        // 4) أهداف قفز غير صالحة أو معاملات مقطوعة أو نقص مكدس لـ JZ/JNZ
+        assert_eq!(run_vm(&[OP_JZ], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_JNZ], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 0, OP_JZ, 99], 10, 0),
+            Err(VmError::BadOpcode)
+        );
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 99], 10, 0),
+            Err(VmError::BadOpcode)
+        );
+        assert_eq!(run_vm(&[OP_JZ, 0], 10, 0), Err(VmError::StackUnderflow));
+        assert_eq!(run_vm(&[OP_JNZ, 0], 10, 0), Err(VmError::StackUnderflow));
+
+        // 5) حلقة لا نهائية مشروطة (Push 1, JNZ 0) يُوقفها سدّ الوقود فورًا
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 0], 30, 0),
+            Err(VmError::OutOfFuel)
         );
     }
 }

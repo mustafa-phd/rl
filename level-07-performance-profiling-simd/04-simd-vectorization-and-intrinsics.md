@@ -187,7 +187,18 @@ fn main() {
 | --- | --- | --- | --- |
 | **1. Auto-Vectorization** (`as_chunks::<N>()`, `zip`, مجمّعات متعددة) | آمنة 100% (`Safe Rust`) | تعمل على كل المعماريات | **الخيار الأول دائمًا** — تحقّق من التجميع بـ `cargo-show-asm` |
 | **2. Portable SIMD** (`std::simd` / حزمة `wide`) | آمنة 100% (`Safe Rust`) | محمولة عبر `x86_64` و `aarch64` | عندما يفشل التحويل التلقائي وتريد كودًا متجهيًا واضحًا ومضمونًا |
-| **3. Platform Intrinsics** (`std::arch::*` + Dispatch Hoisting) | تتطلب `unsafe` وفحص ميزة العتاد | خاصة بكل معمارية (`x86_64` / `aarch64`) | خوارزميات التشفير/الضغط/المحلّلات القصوى (`AVX2`, `AVX-512`, `NEON`, `AES-NI`) |
+| **3. Platform Intrinsics** (`std::arch::*` + Dispatch Hoisting) | تتطلب `unsafe` وفحص ميزة العتاد | خاصة بكل معمارية (`x86_64` / `aarch64`) | خوارزميات التشفير/الضغط/المحلّلات القصوى (`AVX2`, `AVX-512`, `NEON`, `PMULL`, `AES-NI`) |
+
+### مقارنة معمارية: `x86_64` (`SSE2`/`AVX2`/`PCLMULQDQ`) مقابل `aarch64` (`NEON`/`PMULL`)
+
+| البُعد المعماري | `x86_64` (`SSE2` / `AVX2` / `PCLMULQDQ`) | `aarch64` (`NEON` / `PMULL`) |
+| --- | --- | --- |
+| **عرض وعدد السجلات المتجهية** | `16` سجلًا (`xmm0..15` بـ 128-بت أو `ymm0..15` بـ 256-بت) | `32` سجلًا (`v0..v31` بـ 128-بت) — ضعف عدد السجلات يقلّل ضغط المكدّس (`Register Spilling`) |
+| **الميزة الأساسية المضمونة** | `sse2` مضمونة دائمًا؛ `avx2` و `pclmulqdq` اختياريتان | `neon` مضمونة دائمًا في AArch64؛ `pmull`/`aes` و `dotprod` و `sve` اختيارية |
+| **فحص الميزة وقت التشغيل** | `std::arch::is_x86_feature_detected!("avx2")` / `"pclmulqdq"` | `std::arch::is_aarch64_feature_detected!("neon")` / `"pmull"` / `"aes"` |
+| **استخراج قناع بتّي (`movemask`)** | تعليمة واحدة: `_mm256_movemask_epi8` (32 بتًا مباشرة) | **لا توجد تعليمة `movemask` مباشرة**؛ تُستبدل باختزال المسارات (`vandq_u8` + `vpaddq_u8` × 3 + `vgetq_lane_u64`) |
+| **جدول بحث Nibble (16 بايت)** | `_mm256_shuffle_epi8` (مع `_mm256_srli_epi16` + قناع `0x0F` لعدم وجود إزاحة بايتية) | `vqtbl1q_u8` مع إزاحة بايتية مباشرة `vshrq_n_u8::<4>` واختبار `vtstq_u8` |
+| **الضرب بلا حمل (`GF(2)` Prefix XOR)** | `_mm_clmulepi64_si128` (`PCLMULQDQ`) | `vmull_p64` (`PMULL` تحت `#[target_feature(enable = "neon,aes")]`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

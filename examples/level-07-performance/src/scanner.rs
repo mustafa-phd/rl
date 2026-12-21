@@ -51,7 +51,7 @@ pub fn prefix_xor(mut mask: u8) -> u8 {
     mask
 }
 
-/// حساب قناع «داخل النص» على كتلة 64 بايت بلا تفرّع عبر `prefix_xor` بعرض 64-بت.
+/// حساب قناع «داخل النص» على كتلة 64 بايت بلا تفرّع عبر `prefix_xor` القياسي بعرض 64-بت.
 #[inline]
 pub fn prefix_xor_u64(mut mask: u64) -> u64 {
     mask ^= mask << 1;
@@ -61,6 +61,51 @@ pub fn prefix_xor_u64(mut mask: u64) -> u64 {
     mask ^= mask << 16;
     mask ^= mask << 32;
     mask
+}
+
+/// حساب `prefix_xor` لـ 64 بت بتعليمة العتاد `PCLMULQDQ` (`_mm_clmulepi64_si128`) على `x86_64`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq")]
+#[inline]
+unsafe fn prefix_xor_u64_pclmul(mask: u64) -> u64 {
+    use std::arch::x86_64::*;
+
+    let v = _mm_set_epi64x(0, mask as i64);
+    let all_ones = _mm_set1_epi8(-1);
+    let res = _mm_clmulepi64_si128(v, all_ones, 0x00);
+    _mm_cvtsi128_si64(res) as u64
+}
+
+/// حساب `prefix_xor` لـ 64 بت بتعليمة العتاد `PMULL` (`vmull_p64`) على `aarch64`.
+///
+/// في حقل غالوا GF(2)، الضرب بلا حمل في `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) يكافئ
+/// XOR التراكمي لجميع البتات في تعليمة واحدة.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,aes")]
+#[inline]
+unsafe fn prefix_xor_u64_pmull(mask: u64) -> u64 {
+    use std::arch::aarch64::*;
+
+    vmull_p64(mask, !0u64) as u64
+}
+
+/// حساب `prefix_xor` لـ 64 بت مع توجيه تلقائي وقت التشغيل إلى `PCLMULQDQ` (`x86_64`)
+/// أو `PMULL` (`aarch64`) أو المسار القياسي الآمن [`prefix_xor_u64`].
+#[inline]
+pub fn prefix_xor_u64_simd(mask: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("pclmulqdq") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `pclmulqdq`.
+        return unsafe { prefix_xor_u64_pclmul(mask) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull")
+    {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `aes` و `pmull` (تعليمة `vmull_p64`).
+        return unsafe { prefix_xor_u64_pmull(mask) };
+    }
+    prefix_xor_u64(mask)
 }
 
 /// حساب قناع البايتات المُهرَّبة بعد `\` بلا تفرّع على كتلة 8 بايت (`simdjson` odd/even run algorithm).
@@ -285,7 +330,8 @@ impl<'a> BlockState64<'a> {
 
     /// المرحلة 1.5 (تهريب + قناع نصوص 64-بت) والمرحلة 2 (بناء الشريط المسطّح `Flat Tape`).
     #[inline(always)]
-    fn process_masks(
+    #[allow(clippy::too_many_arguments)]
+    fn process_masks_with(
         &mut self,
         bs_mask: u64,
         quote_mask: u64,
@@ -293,12 +339,13 @@ impl<'a> BlockState64<'a> {
         valid_mask: u64,
         base: usize,
         input: &'a [u8],
+        prefix_xor_fn: fn(u64) -> u64,
     ) {
         let bs = bs_mask & valid_mask;
         let escaped = compute_escaped_mask_u64(bs, &mut self.prev_escaped);
 
         let unescaped_quotes = quote_mask & !escaped & valid_mask;
-        let string_mask = prefix_xor_u64(unescaped_quotes) ^ self.prev_in_string;
+        let string_mask = prefix_xor_fn(unescaped_quotes) ^ self.prev_in_string;
         // ترحيل البت الأعلى (bit 63) كقناع 0 أو u64::MAX للكتلة التالية بلا تفرّع
         self.prev_in_string = ((string_mask as i64) >> 63) as u64;
 
@@ -328,6 +375,27 @@ impl<'a> BlockState64<'a> {
                 });
             }
         }
+    }
+
+    #[inline(always)]
+    fn process_masks(
+        &mut self,
+        bs_mask: u64,
+        quote_mask: u64,
+        struct_mask: u64,
+        valid_mask: u64,
+        base: usize,
+        input: &'a [u8],
+    ) {
+        self.process_masks_with(
+            bs_mask,
+            quote_mask,
+            struct_mask,
+            valid_mask,
+            base,
+            input,
+            prefix_xor_u64,
+        );
     }
 }
 
@@ -480,13 +548,183 @@ unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
     state.tape
 }
 
-/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+/// اختزال 4 متجهات مقارنة NEON (كل منها 16 بايت `0xFF`/`0x00`) إلى قناع `u64` واحد (64 بت).
+///
+/// لأن ARM64 NEON لا يملك تعليمة `movemask` مباشرة مثل `x86_64` (`_mm256_movemask_epi8`)،
+/// نضرب كل مسار بوزنه البتّي `[1, 2, 4, 8, 16, 32, 64, 128]` عبر `vandq_u8` ثم نجمع الأزواج
+/// ثلاث مرات بـ `vpaddq_u8` لتجميع الـ 64 بتًا داخل أدنى كلمة `u64`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn neon_movemask_64(
+    p0: std::arch::aarch64::uint8x16_t,
+    p1: std::arch::aarch64::uint8x16_t,
+    p2: std::arch::aarch64::uint8x16_t,
+    p3: std::arch::aarch64::uint8x16_t,
+) -> u64 {
+    use std::arch::aarch64::*;
+
+    const BIT_WEIGHTS: [u8; 16] = [
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
+        0x80,
+    ];
+    // SAFETY: `BIT_WEIGHTS` مصفوفة ثابتة صالحة بطول 16 بايت.
+    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS.as_ptr()) };
+    let t0 = vandq_u8(p0, bit_mask);
+    let t1 = vandq_u8(p1, bit_mask);
+    let t2 = vandq_u8(p2, bit_mask);
+    let t3 = vandq_u8(p3, bit_mask);
+
+    let sum0 = vpaddq_u8(t0, t1);
+    let sum1 = vpaddq_u8(t2, t3);
+    let sum0 = vpaddq_u8(sum0, sum1);
+    let sum0 = vpaddq_u8(sum0, sum0);
+    vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0)
+}
+
+/// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع دعم اختياري لـ **PMULL (`vmull_p64`)**:
+/// تصنيف متجهي بجدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) + `vceqq_u8` + اختزال `vpaddq_u8`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn scan_simd_neon(input: &[u8], use_pmull: bool) -> Tape<'_> {
+    use std::arch::aarch64::*;
+
+    const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
+    const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    // SAFETY: `LO_LANE` و `HI_LANE` مصفوفتان ثابتتان بطول 16 بايت بالضبط.
+    let lo_tbl = unsafe { vld1q_u8(LO_LANE.as_ptr()) };
+    let hi_tbl = unsafe { vld1q_u8(HI_LANE.as_ptr()) };
+    let mask_0f = vdupq_n_u8(0x0F);
+    let v_bs = vdupq_n_u8(b'\\');
+    let v_quote = vdupq_n_u8(b'"');
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn classify_64(
+        ptr: *const u8,
+        lo_tbl: uint8x16_t,
+        hi_tbl: uint8x16_t,
+        mask_0f: uint8x16_t,
+        v_bs: uint8x16_t,
+        v_quote: uint8x16_t,
+    ) -> (u64, u64, u64) {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`.
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                vld1q_u8(ptr),
+                vld1q_u8(ptr.add(16)),
+                vld1q_u8(ptr.add(32)),
+                vld1q_u8(ptr.add(48)),
+            )
+        };
+
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
+        let bs_mask = unsafe {
+            neon_movemask_64(
+                vceqq_u8(v0, v_bs),
+                vceqq_u8(v1, v_bs),
+                vceqq_u8(v2, v_bs),
+                vceqq_u8(v3, v_bs),
+            )
+        };
+        let quote_mask = unsafe {
+            neon_movemask_64(
+                vceqq_u8(v0, v_quote),
+                vceqq_u8(v1, v_quote),
+                vceqq_u8(v2, v_quote),
+                vceqq_u8(v3, v_quote),
+            )
+        };
+
+        // NEON يملك إزاحة بايتية مباشرة `vshrq_n_u8::<4>` واختبار بت غير صفري `vtstq_u8` في تعليمة واحدة
+        let s0 = vtstq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v0)),
+        );
+        let s1 = vtstq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v1, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v1)),
+        );
+        let s2 = vtstq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v2, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v2)),
+        );
+        let s3 = vtstq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
+        );
+        let struct_mask = unsafe { neon_movemask_64(s0, s1, s2, s3) };
+        (bs_mask, quote_mask, struct_mask)
+    }
+
+    // رفع اختيار `PMULL` خارج الحلقة (Dispatch Hoisting):
+    // إذا تحقّق المستدعي من `aes` + `pmull` نستخدم `vmull_p64`، وإلا `prefix_xor_u64`.
+    fn pmull_wrapper(mask: u64) -> u64 {
+        // SAFETY: لا يُمرَّر هذا الغلاف إلا عندما يكون `use_pmull == true` بعد فحص `is_aarch64_feature_detected!`.
+        unsafe { prefix_xor_u64_pmull(mask) }
+    }
+    let prefix_fn: fn(u64) -> u64 = if use_pmull {
+        pmull_wrapper
+    } else {
+        prefix_xor_u64
+    };
+
+    let mut state = BlockState64::with_capacity(input.len() / 4);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`).
+        let (bs_mask, quote_mask, struct_mask) =
+            unsafe { classify_64(chunk.as_ptr(), lo_tbl, hi_tbl, mask_0f, v_bs, v_quote) };
+        state.process_masks_with(
+            bs_mask,
+            quote_mask,
+            struct_mask,
+            u64::MAX,
+            idx * 64,
+            input,
+            prefix_fn,
+        );
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`).
+        let (bs_mask, quote_mask, struct_mask) =
+            unsafe { classify_64(tail.as_ptr(), lo_tbl, hi_tbl, mask_0f, v_bs, v_quote) };
+        state.process_masks_with(
+            bs_mask,
+            quote_mask,
+            struct_mask,
+            valid_mask,
+            chunks.len() * 64,
+            input,
+            prefix_fn,
+        );
+    }
+
+    state.tape
+}
+
+/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
+/// أو **NEON / PMULL** (`aarch64`) ومسار احتياطي محمول آمن.
 pub fn scan_simd(input: &[u8]) -> Tape<'_> {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
         // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
         return unsafe { scan_simd_avx2(input) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        let use_pmull = std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull");
+        // SAFETY: تحقّقنا وقت التشغيل من دعم NEON (و `aes`+`pmull` قبل تفعيل `use_pmull`)،
+        // وكل تحميلات الذاكرة تستخدم `vld1q_u8` على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]`.
+        return unsafe { scan_simd_neon(input, use_pmull) };
     }
     scan_simd_portable(input)
 }
@@ -829,5 +1067,28 @@ mod tests {
         let bogus_struct_mask = (1u64 << 0) | (1u64 << 2) | (1u64 << 3) | (1u64 << 5);
         state.process_masks(0, 0, bogus_struct_mask, (1u64 << input.len()) - 1, 0, input);
         assert_eq!(state.tape, scan_naive(input));
+    }
+
+    #[test]
+    fn prefix_xor_u64_simd_matches_scalar_reference() {
+        let patterns: [u64; 10] = [
+            0,
+            1,
+            u64::MAX,
+            1u64 << 63,
+            (1u64 << 2) | (1u64 << 6) | (1u64 << 60),
+            0x5555_5555_5555_5555,
+            0xAAAA_AAAA_AAAA_AAAA,
+            0x0123_4567_89AB_CDEF,
+            0xF0F0_0F0F_FF00_00FF,
+            0x8000_0000_0000_0001,
+        ];
+        for mask in patterns {
+            assert_eq!(
+                prefix_xor_u64_simd(mask),
+                prefix_xor_u64(mask),
+                "prefix_xor_u64_simd mismatch for {mask:#018x}"
+            );
+        }
     }
 }

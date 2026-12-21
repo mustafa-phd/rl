@@ -101,9 +101,20 @@ fn parse_elf64_header(raw: &[u8]) -> Option<Elf64Header> {
     Some(Elf64Header { is_little_endian: is_le, e_type, machine, entry_point, phoff, phentsize, phnum })
 }
 
-// 2) آلة بايت كود محصَّنة:
-// PushU8 = 1, Add = 2, Store(slot) = 3, Load(slot) = 4, HostEmit = 5 (يتطلب CAP_EMIT), Halt = 0
+// 2) آلة بايت كود محصَّنة بتعليمات تدفق تحكم (JMP/JZ/JNZ) وسدّ وقود (fuel):
+// Halt = 0, PushU8 = 1, Add = 2, Store(slot) = 3, Load(slot) = 4, HostEmit = 5 (يتطلب CAP_EMIT),
+// Sub = 6, Jmp(target) = 7, Jz(target) = 8, Jnz(target) = 9
 const CAP_EMIT: u32 = 1 << 0;
+const OP_HALT: u8 = 0;
+const OP_PUSH_U8: u8 = 1;
+const OP_ADD: u8 = 2;
+const OP_STORE: u8 = 3;
+const OP_LOAD: u8 = 4;
+const OP_HOST_EMIT: u8 = 5;
+const OP_SUB: u8 = 6;
+const OP_JMP: u8 = 7;
+const OP_JZ: u8 = 8;
+const OP_JNZ: u8 = 9;
 
 #[derive(Debug, PartialEq, Eq)]
 enum VmErr {
@@ -129,37 +140,55 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or(VmErr::OutOfFuel)?; // سدّ ضد DoS بالحلقات اللانهائية
         match op {
-            0 => return Ok((stack.pop().ok_or(VmErr::StackUnderflow)?, emitted)),
-            1 => {
+            OP_HALT => return Ok((stack.pop().ok_or(VmErr::StackUnderflow)?, emitted)),
+            OP_PUSH_U8 => {
                 let imm = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as i64;
                 if stack.len() >= MAX_STACK { return Err(VmErr::StackOverflow); }
                 stack.push(imm);
                 ip += 2;
             }
-            2 => {
+            OP_ADD => {
                 let b = stack.pop().ok_or(VmErr::StackUnderflow)?;
                 let a = stack.pop().ok_or(VmErr::StackUnderflow)?;
                 stack.push(a.checked_add(b).ok_or(VmErr::IntOverflow)?); // سدّ ضد فيضان الأعداد
                 ip += 1;
             }
-            3 => {
+            OP_STORE => {
                 let slot = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
                 let val = stack.pop().ok_or(VmErr::StackUnderflow)?;
                 *mem.get_mut(slot).ok_or(VmErr::MemoryOutOfBounds)? = val;
                 ip += 2;
             }
-            4 => {
+            OP_LOAD => {
                 let slot = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
                 if stack.len() >= MAX_STACK { return Err(VmErr::StackOverflow); }
                 stack.push(*mem.get(slot).ok_or(VmErr::MemoryOutOfBounds)?);
                 ip += 2;
             }
-            5 => {
+            OP_HOST_EMIT => {
                 if (caps & CAP_EMIT) == 0 { return Err(VmErr::CapabilityDenied); } // لا سلطة محيطة!
                 let val = stack.pop().ok_or(VmErr::StackUnderflow)?;
                 if emitted.len() >= MAX_EMIT { return Err(VmErr::OutputLimitExceeded); } // سدّ ضد تضخم المخرجات
                 emitted.push(val);
                 ip += 1;
+            }
+            OP_SUB => {
+                let b = stack.pop().ok_or(VmErr::StackUnderflow)?;
+                let a = stack.pop().ok_or(VmErr::StackUnderflow)?;
+                stack.push(a.checked_sub(b).ok_or(VmErr::IntOverflow)?);
+                ip += 1;
+            }
+            OP_JMP => {
+                let target = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
+                if target >= code.len() { return Err(VmErr::BadOpcode); }
+                ip = target;
+            }
+            OP_JZ | OP_JNZ => {
+                let target = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
+                if target >= code.len() { return Err(VmErr::BadOpcode); }
+                let cond = stack.pop().ok_or(VmErr::StackUnderflow)?;
+                let take_jump = if op == OP_JZ { cond == 0 } else { cond != 0 };
+                ip = if take_jump { target } else { ip + 2 };
             }
             _ => return Err(VmErr::BadOpcode),
         }
@@ -181,25 +210,46 @@ fn main() {
     let parsed = parse_elf64_header(&elf).expect("valid ELF64");
     assert_eq!(parsed.phnum, 1);
 
-    // برنامج: Push 10, Push 32, Add, Store[0], Load[0], HostEmit, Load[0], Halt => (42, [42])
-    let prog = [1, 10, 1, 32, 2, 3, 0, 4, 0, 5, 4, 0, 0];
+    // برنامج 1: حساب وذاكرة واستدعاء مضيف مقيَّد بالصلاحية => (42, [42])
+    let prog = [OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_STORE, 0, OP_LOAD, 0, OP_HOST_EMIT, OP_LOAD, 0, OP_HALT];
     assert_eq!(run_vm(&prog, 100, 0), Err(VmErr::CapabilityDenied)); // بدون صلاحية => رفض فوري
     let (val, log) = run_vm(&prog, 100, CAP_EMIT).expect("valid execution");
     assert_eq!((val, log), (42, vec![42]));
 
+    // برنامج 2: قفز غير مشروط (JMP) + حلقة عدّ تنازلي بـ JNZ لحساب 5+4+3+2+1 = 15 + تفرّع JZ
+    let jmp_skip = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT];
+    assert_eq!(run_vm(&jmp_skip, 10, 0), Ok((42, vec![])));
+    let jz_branch = [OP_PUSH_U8, 0, OP_JZ, 6, OP_PUSH_U8, 1, OP_PUSH_U8, 7, OP_HALT];
+    assert_eq!(run_vm(&jz_branch, 10, 0), Ok((7, vec![])));
+    let loop_sum = [
+        OP_PUSH_U8, 5, OP_STORE, 0, // mem[0] = n = 5
+        OP_PUSH_U8, 0, OP_STORE, 1, // mem[1] = sum = 0
+        // loop (ip = 8):
+        OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, // sum += n
+        OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, // n -= 1
+        OP_LOAD, 0, OP_JNZ, 8, // إذا n != 0 اقفز إلى 8
+        OP_LOAD, 1, OP_HALT,
+    ];
+    assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
+
+    // سدّ الوقود يوقف الحلقات اللانهائية، وفحص الحدود يرفض أهداف القفز الخارجة عن البايت كود
+    assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmErr::OutOfFuel));
+    assert_eq!(run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 0], 50, 0), Err(VmErr::OutOfFuel));
+    assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmErr::BadOpcode));
+
     // فحص سقف المخرجات (MAX_EMIT): 17 عملية HostEmit تُرفض قبل تضخّم المتجه
     let mut flood = Vec::new();
     for _ in 0..17 {
-        flood.extend_from_slice(&[1, 7, 5]); // Push 7, HostEmit
+        flood.extend_from_slice(&[OP_PUSH_U8, 7, OP_HOST_EMIT]);
     }
-    flood.push(0); // Halt
+    flood.push(OP_HALT);
     assert_eq!(run_vm(&flood, 100, CAP_EMIT), Err(VmErr::OutputLimitExceeded));
 
     // فحص مصغّر لثابت "صفر انهيار" (0 Panics) على مدخلات مشوَّهة
     for malformed in [&[][..], &[1], &[3, 99], &[4, 200], &[255, 255]] {
         assert!(run_vm(malformed, 10, CAP_EMIT).is_err());
     }
-    println!("ELF={parsed:?} | VM=Ok({val})");
+    println!("ELF={parsed:?} | VM=Ok({val}) | loop_sum=15");
 }
 ```
 

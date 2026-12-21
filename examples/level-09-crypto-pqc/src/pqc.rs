@@ -10,7 +10,7 @@ use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
     MlKem768,
 };
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -100,6 +100,46 @@ pub fn derive_hybrid_session_key(
     )
     .map_err(|_| PqcError::HkdfExpandFailed)?;
     Ok(SecretKey::new(*okm))
+}
+
+/// مُجمِّع هجين حتمي بـ `SHA-256` (FIPS 180-4) مطابق لمثال الدرس 9.3: يربط معرّف المجموعة
+/// (`SuiteId`) والسياق (`context`) والنص المغلّف (`kem_ciphertext`) بالأطوال الصريحة
+/// ويصفّر المخزن الوسيط تلقائيًا عبر `Zeroizing`. يُفضَّل في الإنتاج استخدام `HKDF-SHA256`
+/// عبر [`derive_hybrid_session_key`].
+pub fn combine_hybrid_sha256(
+    suite: SuiteId,
+    classical_shared: &[u8; 32],
+    pqc_shared: &[u8; 32],
+    kem_ciphertext: &[u8],
+    context: &[u8],
+) -> Result<SecretKey, PqcError> {
+    if context.is_empty() {
+        return Err(PqcError::EmptyDomainLabel);
+    }
+    if kem_ciphertext.is_empty() {
+        return Err(PqcError::EmptyCiphertext);
+    }
+
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(classical_shared);
+    ikm[32..].copy_from_slice(pqc_shared);
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"hybrid-kdf-sha256-v1");
+    hasher.update((suite as u16).to_be_bytes());
+    hasher.update((context.len() as u64).to_be_bytes());
+    hasher.update(context);
+    hasher.update((kem_ciphertext.len() as u64).to_be_bytes());
+    hasher.update(kem_ciphertext);
+    hasher.update((classical_shared.len() as u64).to_be_bytes());
+    hasher.update(&ikm[..32]);
+    hasher.update((pqc_shared.len() as u64).to_be_bytes());
+    hasher.update(&ikm[32..]);
+
+    let digest = hasher.finalize();
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(digest.as_slice());
+    Ok(SecretKey::new(*out))
 }
 
 /// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204).
@@ -288,6 +328,63 @@ mod tests {
         assert_eq!(
             signer.sign_with_context(msg, &too_long_ctx).unwrap_err(),
             PqcError::InvalidContextLength
+        );
+    }
+
+    #[test]
+    fn hybrid_sha256_combiner_is_deterministic_and_binds_context_and_ciphertext() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct_a = b"mlkem768-ct-session-a";
+        let ct_b = b"mlkem768-ct-session-b";
+
+        let k1 = combine_hybrid_sha256(
+            SuiteId::X25519MlKem768,
+            &classical,
+            &pqc,
+            ct_a,
+            b"tls13-hybrid-v1",
+        )
+        .unwrap();
+        let k1_repeat = combine_hybrid_sha256(
+            SuiteId::X25519MlKem768,
+            &classical,
+            &pqc,
+            ct_a,
+            b"tls13-hybrid-v1",
+        )
+        .unwrap();
+        let k_other_ctx = combine_hybrid_sha256(
+            SuiteId::X25519MlKem768,
+            &classical,
+            &pqc,
+            ct_a,
+            b"tls13-hybrid-v2",
+        )
+        .unwrap();
+        let k_other_ct = combine_hybrid_sha256(
+            SuiteId::X25519MlKem768,
+            &classical,
+            &pqc,
+            ct_b,
+            b"tls13-hybrid-v1",
+        )
+        .unwrap();
+
+        assert!(constant_time_eq(k1.as_bytes(), k1_repeat.as_bytes()));
+        assert!(!constant_time_eq(k1.as_bytes(), k_other_ctx.as_bytes()));
+        assert!(!constant_time_eq(k1.as_bytes(), k_other_ct.as_bytes()));
+        assert!(!constant_time_eq(k1.as_bytes(), &classical));
+        assert!(!constant_time_eq(k1.as_bytes(), &pqc));
+        assert_eq!(
+            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, b"", b"ctx")
+                .unwrap_err(),
+            PqcError::EmptyCiphertext
+        );
+        assert_eq!(
+            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, ct_a, b"")
+                .unwrap_err(),
+            PqcError::EmptyDomainLabel
         );
     }
 }

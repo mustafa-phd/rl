@@ -165,11 +165,54 @@ fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
     mask
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
+    use std::arch::aarch64::*;
+
+    const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
+    const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
+    const BIT_WEIGHTS: [u8; 16] = [
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+    ];
+    let ptr = block.as_ptr();
+    // SAFETY: `block` طوله 64 بايت، والجداول الثابتة بطول 16 بايت بالضبط.
+    let (lo_tbl, hi_tbl, bit_mask, v0, v1, v2, v3) = unsafe {
+        (
+            vld1q_u8(LO_LANE.as_ptr()),
+            vld1q_u8(HI_LANE.as_ptr()),
+            vld1q_u8(BIT_WEIGHTS.as_ptr()),
+            vld1q_u8(ptr),
+            vld1q_u8(ptr.add(16)),
+            vld1q_u8(ptr.add(32)),
+            vld1q_u8(ptr.add(48)),
+        )
+    };
+    let mask_0f = vdupq_n_u8(0x0F);
+    let mut classify = |v: uint8x16_t| -> uint8x16_t {
+        let m = vtstq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v)),
+        );
+        vandq_u8(m, bit_mask)
+    };
+    let s0 = vpaddq_u8(classify(v0), classify(v1));
+    let s1 = vpaddq_u8(classify(v2), classify(v3));
+    let sum = vpaddq_u8(vpaddq_u8(s0, s1), vpaddq_u8(s0, s1));
+    vgetq_lane_u64(vreinterpretq_u64_u8(sum), 0)
+}
+
 fn classify_struct_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 و `block` طوله 64 بايت بالضبط مع `loadu`.
         return unsafe { classify_struct_64_avx2(block) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا من دعم NEON و `block` طوله 64 بايت بالضبط.
+        return unsafe { classify_struct_64_neon(block) };
     }
     classify_struct_64_portable(block)
 }
@@ -249,22 +292,32 @@ fn main() {
 
 ---
 
-## 3. قناع النصوص: الضرب بلا حمل (`PCLMULQDQ`) مقابل `prefix_xor_u64`
+## 3. قناع النصوص: الضرب بلا حمل (`PCLMULQDQ` / `PMULL`) مقابل `prefix_xor_u64`
 
 بعد استبعاد علامات الاقتباس المُهرَّبة (`unescaped_quotes = quote_mask & !escaped & valid_mask`)، نحتاج **قناع «داخل النص» (`string_mask`)** حيث يقلب كل بت `1` في `unescaped_quotes` حالة جميع البتات التي تليه، أي المجموع التراكمي بعملية XOR:
-$$\text{string\_mask}[i] = \bigoplus_{j=0}^{i} \text{unescaped\_quotes}[j]$$
 
-في حقل غالوا $\text{GF}(2)$، **الضرب بلا حمل (`Carry-Less Multiplication`)** يطابق الضرب الثنائي تمامًا لكنه يستبدل الجمع بـ `XOR` دون ترحيل حمل؛ لذلك فإن ضرب `unescaped_quotes` بالقناع `0xFFFF_FFFF_FFFF_FFFF` (`all_ones`) يحسب `prefix_xor` كاملًا لـ 64 بت في **تعليمة عتادية واحدة**: `_mm_clmulepi64_si128` (`PCLMULQDQ` على `x86_64` أو `vmull_p64` على `aarch64`). أما للترحيل بين الكتل بلا تفرّع فننسخ البت 63 بإزاحة حسابية موقّعة: `prev_in_string = ((string_mask as i64) >> 63) as u64`.
+$$
+\text{string\_mask}[i] = \bigoplus_{j=0}^{i} \text{unescaped\_quotes}[j]
+$$
 
-| المعيار | `PCLMULQDQ` (`_mm_clmulepi64_si128`) | `prefix_xor_u64` المحمول (`shift-XOR`) |
-| --- | --- | --- |
-| **عدد التعليمات** | تعليمة عتادية واحدة (`pclmulqdq`) + نقل بين `GPR`/`XMM` | 6 إزاحات + 6 عمليات `XOR` (12 تعليمة قياسية خالصة) |
-| **الكمون التقريبي** | ~3–6 دورات ساعة (زائد نقل `movq` إن كان القناع في `GPR`) | ~6–12 دورة ساعة مباشرةً داخل سجل عام (`GPR`) |
-| **قابلية النقل والأمان** | يتطلب `#[target_feature(enable = "pclmulqdq")]` + `unsafe` | `Safe Rust` نقي يعمل على كل معمارية بلا فحص عتاد |
-| **أين يُستخدم؟** | المسار الإنتاجي الأقصى في `simdjson` (مع `PMULL` على ARM64) | المسار المحمول في [`scanner.rs`](../examples/level-07-performance/src/scanner.rs) لثبات الأداء عبر كل المنصات |
+في حقل غالوا $\text{GF}(2)$ ، يطابق **الضرب بلا حمل (`Carry-Less Multiplication`)** الضرب الثنائي تمامًا لكنه يستبدل الجمع بـ `XOR` دون ترحيل حمل؛ لذلك فإن ضرب `unescaped_quotes` بالقناع `0xFFFF_FFFF_FFFF_FFFF` (`all_ones`) يحسب `prefix_xor` كاملًا لـ 64 بت في **تعليمة عتادية واحدة**: `_mm_clmulepi64_si128` (`PCLMULQDQ` على `x86_64`) أو `vmull_p64` (`PMULL` على `aarch64`). أما للترحيل بين الكتل بلا تفرّع فننسخ البت 63 بإزاحة حسابية موقّعة: `prev_in_string = ((string_mask as i64) >> 63) as u64`.
+
+| المعيار | `x86_64` (`PCLMULQDQ`: `_mm_clmulepi64_si128`) | `aarch64` (`PMULL`: `vmull_p64`) | `prefix_xor_u64` المحمول (`shift-XOR`) |
+| --- | --- | --- | --- |
+| **عدد التعليمات** | تعليمة واحدة (`pclmulqdq`) + نقل بين `GPR`/`XMM` | تعليمة واحدة (`pmull`) على معاملَين `u64` إلى `u128` ثم أخذ أدنى 64 بتًا | 6 إزاحات + 6 عمليات `XOR` (12 تعليمة قياسية) |
+| **الكمون التقريبي** | ~3–6 دورات ساعة (زائد `movq` إن كان القناع في `GPR`) | ~2–4 دورات ساعة على أنوية Apple Silicon / Neoverse | ~6–12 دورة ساعة مباشرةً داخل سجل عام (`GPR`) |
+| **فحص الميزة والأمان** | `is_x86_feature_detected!("pclmulqdq")` + `unsafe` | `is_aarch64_feature_detected!("aes") && is_aarch64_feature_detected!("pmull")` + `#[target_feature(enable = "neon,aes")]` | `Safe Rust` نقي يعمل على كل معمارية بلا فحص عتاد |
+| **أين يُستخدم؟** | المسار الإنتاجي الأقصى في `simdjson` على `x86_64` | المسار الإنتاجي الأقصى على ARM64 (`Graviton`, Apple Silicon) في [`scanner.rs`](../examples/level-07-performance/src/scanner.rs) | المسار الاحتياطي المحمول عند غياب الامتداد العتادي |
+
+### كيف يعمل تصنيف 64 بايت على `aarch64` (`NEON`) بدون تعليمة `movemask`؟
+
+على `x86_64`، يقرأ AVX2 كتلة 64 بايت في **متجهَين** بعرض 256-بت (`__m256i`) ويضغط نتائج المقارنة بتعليمة `_mm256_movemask_epi8` واحدة. أما على **ARM64 (`aarch64`)**:
+1. **4 متجهات 128-بت (`uint8x16_t`):** سجل NEON عرضه 128-بت (16 بايت)، لذا نقرأ الكتلة بـ 4 استدعاءات `vld1q_u8`، لكن ARM64 يعوّض ذلك بوجود **32 سجلًا متجهيًا (`v0..v31`)** (ضعف `ymm0..ymm15`).
+2. **جدول Nibble أنظف (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`):** يملك NEON إزاحة يمينية بايتية مباشرة `vshrq_n_u8::<4>` (بلا حاجة لقناع `0x0F` بعد إزاحة `epi16`)، وتفحص `vtstq_u8(lo, hi)` الشرط `(lo & hi) != 0` في تعليمة واحدة (تُرجع `0xFF` عند التطابق و `0x00` عند الصفر).
+3. **بديل `movemask` عبر اختزال المسارات (`Lane Bit-Mask Reduction`):** لأن NEON لا يملك `movemask` مباشرة، نضرب كل متجه مقارنة (`0xFF`/`0x00`) بوزنه البتّي `[0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]` المتكرر مرتين عبر `vandq_u8`، ثم نجمع الأزواج ثلاث مرات عبر **`vpaddq_u8`** (Pairwise Add: `4×16 → 2×16 → 1×16 → 8 bytes`)، ونستخرج الـ 64 بتًا بـ **`vgetq_lane_u64(vreinterpretq_u64_u8(sum), 0)`**.
 
 ```rust
-// ✅ مقارنة `prefix_xor_u64` المحمول ضد تعليمة العتاد `PCLMULQDQ` (`_mm_clmulepi64_si128`)
+// ✅ مقارنة `prefix_xor_u64` المحمول ضد `PCLMULQDQ` (`x86_64`) و `PMULL` (`aarch64`)
 fn prefix_xor_u64(mut mask: u64) -> u64 {
     mask ^= mask << 1;
     mask ^= mask << 2;
@@ -285,6 +338,14 @@ unsafe fn prefix_xor_pclmul(mask: u64) -> u64 {
     _mm_cvtsi128_si64(res) as u64
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,aes")]
+unsafe fn prefix_xor_pmull(mask: u64) -> u64 {
+    use std::arch::aarch64::*;
+    // الضرب بلا حمل في u64::MAX داخل GF(2) ينتج XOR التراكمي لـ 64 بت في تعليمة واحدة
+    vmull_p64(mask, !0u64) as u64
+}
+
 fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
     #[cfg(target_arch = "x86_64")]
     let raw = if std::arch::is_x86_feature_detected!("pclmulqdq") {
@@ -293,7 +354,16 @@ fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
     } else {
         prefix_xor_u64(unescaped_quotes)
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let raw = if std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull")
+    {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `aes` و `pmull` (تعليمة `vmull_p64`).
+        unsafe { prefix_xor_pmull(unescaped_quotes) }
+    } else {
+        prefix_xor_u64(unescaped_quotes)
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let raw = prefix_xor_u64(unescaped_quotes);
 
     let mask = raw ^ *prev_in_string;

@@ -283,15 +283,45 @@ unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     out
 }
 
-/// جمع 8 أعداد `i32` باستخدام AVX2 عند توفره وقت التشغيل مع مسار احتياطي آمن لجميع المعماريات.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn add_i32x8_neon(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+    use std::arch::aarch64::*;
+
+    // SAFETY: `a` و `b` مصفوفتان صالحتان بطول `[i32; 8]` (32 بايت = متجهان 128-بت).
+    let (va0, va1, vb0, vb1) = unsafe {
+        (
+            vld1q_s32(a.as_ptr()),
+            vld1q_s32(a.as_ptr().add(4)),
+            vld1q_s32(b.as_ptr()),
+            vld1q_s32(b.as_ptr().add(4)),
+        )
+    };
+    let s0 = vaddq_s32(va0, vb0);
+    let s1 = vaddq_s32(va1, vb1);
+    let mut out = [0i32; 8];
+    // SAFETY: `out` صالح وحصري للكتابة بطول `[i32; 8]` (32 بايت).
+    unsafe {
+        vst1q_s32(out.as_mut_ptr(), s0);
+        vst1q_s32(out.as_mut_ptr().add(4), s1);
+    }
+    out
+}
+
+/// جمع 8 أعداد `i32` باستخدام AVX2 على `x86_64` أو NEON على `aarch64` مع مسار احتياطي آمن لجميع المعماريات.
 ///
 /// ملاحظة: فحص الميزة هنا لكل متجه منفرد هو مثال نحوي مبسّط فقط؛ في حلقات الإنتاج
-/// يجب رفع `is_x86_feature_detected!` خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
+/// يجب رفع فحص الميزة (`Dispatch Hoisting`) خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 واستخدمنا loadu/storeu غير المشروطين بمحاذاة 32B.
         return unsafe { add_i32x8_avx2(a, b) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا من دعم NEON (إلزامي على AArch64) و `a`/`b` بطول 8 عناصر `i32`.
+        return unsafe { add_i32x8_neon(a, b) };
     }
     core::array::from_fn(|i| a[i].wrapping_add(b[i]))
 }

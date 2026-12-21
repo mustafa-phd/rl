@@ -9,7 +9,7 @@
 - **تحليل الأعداد الصحيحة الكبيرة (Integer Factorization):** أساس **RSA**.
 - **اللوغاريتم المتقطع (Discrete Logarithm — DLP / ECDLP):** أساس **DH** و **ECDH (`X25519`/`P-256`)** و **ECDSA** و **Ed25519**.
 
-تستخدم خوارزمية شور **تحويل فورييه الكمّي (Quantum Fourier Transform — QFT)** لإيجاد دورة دالة دورية (**Period Finding**) بـ $O(\log N)$ كيوبت منطقي و$O((\log N)^3)$ بوابة كمّية بدل الزمن تحت الأسي (GNFS) أو الأسي كلاسيكيًا. النتيجة الهندسية الحاسمة: **مضاعفة طول مفتاح RSA (مثل 2048 → 4096 بت) لا تمنح أمانًا ضد شور**؛ لأن كلًا من كسر شور ($O(\log N)$ كيوبت منطقي و$O((\log N)^3)$ بوابة) وعمليات RSA الكلاسيكية نفسها ينموان بشكل متعدد الحدود (Polynomial) مع عدد البتات — أي تزداد تكلفة الهجوم بعامل محدود فقط بدل النمو الأسي المطلوب دفاعيًا. الحل الوحيد هو تغيير الأساس الرياضي بالكامل إلى مسائل لا تكسرها QFT (مثل الشبكات **Lattices** أو دوال التجزئة **Hash Functions**).
+تستخدم خوارزمية شور **تحويل فورييه الكمّي (Quantum Fourier Transform — QFT)** لإيجاد دورة دالة دورية (**Period Finding**) بـ $O(\log N)$ كيوبت منطقي و $O((\log N)^3)$ بوابة كمّية بدل الزمن تحت الأسي (GNFS) أو الأسي كلاسيكيًا. النتيجة الهندسية الحاسمة: **مضاعفة طول مفتاح RSA (مثل 2048 → 4096 بت) لا تمنح أمانًا ضد شور**؛ لأن كلًا من كسر شور ( $O(\log N)$ كيوبت منطقي و $O((\log N)^3)$ بوابة) وعمليات RSA الكلاسيكية نفسها ينموان بشكل متعدد الحدود (Polynomial) مع عدد البتات — أي تزداد تكلفة الهجوم بعامل محدود فقط بدل النمو الأسي المطلوب دفاعيًا. الحل الوحيد هو تغيير الأساس الرياضي بالكامل إلى مسائل لا تكسرها QFT (مثل الشبكات **Lattices** أو دوال التجزئة **Hash Functions**).
 
 ### خوارزمية غروفر (`Grover's Algorithm`): التسريع التربيعي وحدوده العملية
 توفّر خوارزمية غروفر بحثًا في فضاء غير مهيكل حجمه $N = 2^k$ بتكلفة $O(\sqrt{N}) = O(2^{k/2})$ استعلامًا لدالة التشفير (Oracle):
@@ -41,11 +41,15 @@
 
 ### أ. التشفير القائم على الشبكات: `ML-KEM` (`Module-LWE`) و `ML-DSA` (`Fiat-Shamir with Aborts`)
 - **`ML-KEM` (التعلّم مع الضوضاء الوحدوية — `Module-LWE`):**
-  لو أعطيتك نظام معادلات خطية نقيًا $\mathbf{b} = \mathbf{A}\mathbf{s} \pmod q$، فالحذف الغاوسي (Gaussian Elimination) يحله بسهولة ويستخرج المتجه السري $\mathbf{s}$. الفكرة الجوهرية في **LWE** هي إضافة متجه **ضوضاء صغيرة عشوائية $\mathbf{e}$**:
-  $$\mathbf{b} = \mathbf{A}\mathbf{s} + \mathbf{e} \pmod q$$
-  إضافة هذه الضوضاء الصغيرة تجعل إيجاد $\mathbf{s}$ مكافئًا لمسألة إيجاد **أقصر متجه في شبكة متعددة الأبعاد (Shortest Vector Problem — SVP)**، وهي مسألة لا توجد لها خوارزمية كلاسيكية ولا كمّية فعالة. في `ML-KEM` تُجرى العمليات داخل حلقة كثيرات حدود $R_q = \mathbb{Z}_q[X]/(X^{256}+1)$ مع $q = 3329$، مما يتيح تسريع الضرب عبر **التحويل النظري العددي (Number Theoretic Transform — NTT)** بزمن $O(n \log n)$ ويجعل تغليف وفك تغليف `ML-KEM-768` يستغرق عشرات الميكروثواني فقط! كما يضيف المعيار تحويل **Fujisaki-Okamoto (FO)** لتحقيق أمان **IND-CCA2** (فك التغليف يُعيد التغليف داخليًا للتحقق، وفي حال التلاعب يُرجع سرًا زائفًا حتميًا بدل خطأ صريح لتجنب هجمات أوراكل).
+  لو أعطيتك نظام معادلات خطية نقيًا $\mathbf{b} = \mathbf{A}\mathbf{s} \pmod q$ ، فالحذف الغاوسي (Gaussian Elimination) يحله بسهولة ويستخرج المتجه السري $\mathbf{s}$ . الفكرة الجوهرية في **LWE** هي إضافة متجه **ضوضاء صغيرة عشوائية** $\mathbf{e}$ :
+
+  $$
+  \mathbf{b} = \mathbf{A}\mathbf{s} + \mathbf{e} \pmod q
+  $$
+
+  إضافة هذه الضوضاء الصغيرة تجعل إيجاد $\mathbf{s}$ مكافئًا لمسألة إيجاد **أقصر متجه في شبكة متعددة الأبعاد (Shortest Vector Problem — SVP)**، وهي مسألة لا توجد لها خوارزمية كلاسيكية ولا كمّية فعالة. في `ML-KEM` تُجرى العمليات داخل حلقة كثيرات حدود $R_q = \mathbb{Z}_q[X]/(X^{256}+1)$ مع $q = 3329$ ، مما يتيح تسريع الضرب عبر **التحويل النظري العددي (Number Theoretic Transform — NTT)** بزمن $O(n \log n)$ ويجعل تغليف وفك تغليف `ML-KEM-768` يستغرق عشرات الميكروثواني فقط! كما يضيف المعيار تحويل **Fujisaki-Okamoto (FO)** لتحقيق أمان **IND-CCA2** (فك التغليف يُعيد التغليف داخليًا للتحقق، وفي حال التلاعب يُرجع سرًا زائفًا حتميًا بدل خطأ صريح لتجنب هجمات أوراكل).
 - **`ML-DSA` (`Fiat-Shamir with Aborts` + `Module-LWE / Module-SIS`):**
-  لإنتاج توقيع دون كشف المتجه السري $\mathbf{s}$، يختار الموقّع متجهًا عشوائيًا مؤقتًا $\mathbf{y}$، ويحسب تحديًا بالتجزئة $c = H(\mathbf{w}_1, \mu)$، ثم يكوّن الاستجابة $\mathbf{z} = \mathbf{y} + c\mathbf{s}$. **التفصيل الأمني الحاسم:** إذا وقع $\mathbf{z}$ قريبًا من حواف النطاق المسموح، فقد يسرّب توزيعه الإحصائي اتجاه المفتاح السري $\mathbf{s}$ عبر آلاف التوقيعات؛ لذلك يطبّق `ML-DSA` **أخذ العينات بالرفض (Rejection Sampling / Aborts)** — إذا خرج $\mathbf{z}$ عن الحد الآمن يرفض المحاولة ويعيدها بعشوائية جديدة حتى يصبح توزيع التوقيع مستقلاً إحصائيًا عن المفتاح السري.
+  لإنتاج توقيع دون كشف المتجه السري $\mathbf{s}$ ، يختار الموقّع متجهًا عشوائيًا مؤقتًا $\mathbf{y}$ ، ويحسب تحديًا بالتجزئة $c = H(\mathbf{w}_1, \mu)$ ، ثم يكوّن الاستجابة $\mathbf{z} = \mathbf{y} + c\mathbf{s}$ . **التفصيل الأمني الحاسم:** إذا وقع $\mathbf{z}$ قريبًا من حواف النطاق المسموح، فقد يسرّب توزيعه الإحصائي اتجاه المفتاح السري $\mathbf{s}$ عبر آلاف التوقيعات؛ لذلك يطبّق `ML-DSA` **أخذ العينات بالرفض (Rejection Sampling / Aborts)** — إذا خرج $\mathbf{z}$ عن الحد الآمن يرفض المحاولة ويعيدها بعشوائية جديدة حتى يصبح توزيع التوقيع مستقلاً إحصائيًا عن المفتاح السري.
 
 > **حدود التشبيه الهندسي:** تشبيه الشبكة بـ "نقاط متباعدة في فضاء ثلاثي الأبعاد مع ضوضاء صغيرة" يساعد على تصور صعوبة إيجاد أقرب نقطة، لكنه **ينهار** عند التنفيذ الفعلي لأن الحسابات ليست أعدادًا حقيقية في $\mathbb{R}^3$ بل كثيرات حدود بدرجة 256 في حقل منتهٍ modulo $q$ (حيث الأبعاد الفعالة 512–1024)، وأي خطأ بسيط في التوزيع الإحصائي للضوضاء أو مقارنة معاملات الرفض بزمن غير ثابت يفتح قناة جانبية تكسر النظام بالكامل.
 
@@ -99,8 +103,6 @@
 ## مثال عملي: مُجمِّع مفاتيح هجين بربط السياق والنص المشفّر وتصفير الأسرار
 
 ```rust
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher;
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
 
@@ -117,16 +119,76 @@ impl Drop for ZeroizingBuffer {
     }
 }
 
+// تطبيق حتمي ومكتفٍ ذاتيًا لدالة التجزئة التشفيرية SHA-256 (معيار FIPS 180-4) بـ `std` فقط
+// بدل `DefaultHasher` غير التشفيري (SipHash) الذي لا يجوز استخدامه أبدًا في اشتقاق المفاتيح.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+
+    let mut out = [0u8; 32];
+    for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 enum KemSuite {
     X25519MlKem768 = 0x11EC, // المعرّف القياسي لـ X25519MLKEM768 في TLS 1.3
 }
 
-// مُجمِّع تعليمي بـ `std` فقط يشرح:
+// مُجمِّع هجين حتمي بـ SHA-256 (FIPS 180-4) يطبّق:
 // 1) دمج السرَّين داخل مخزن مُصفَّر تلقائيًا،
 // 2) ربط معرّف المجموعة (SuiteId) والنص المشفّر (ct_binding) لمنع هجمات Downgrade و Re-binding،
-// 3) فصل النطاق (Domain Separation) بطول صريح لكل حقل.
+// 3) فصل النطاق (Domain Separation) بطول صريح (64-bit BE) لكل حقل لمنع غموض اللصق.
 fn combine_hybrid_secrets(
     suite: KemSuite,
     x25519_ss: &[u8; 32],
@@ -143,33 +205,47 @@ fn combine_hybrid_secrets(
     ikm.0[..32].copy_from_slice(x25519_ss);
     ikm.0[32..].copy_from_slice(mlkem_ss);
 
-    // اشتقاق 32 بايت (4 جولات × 8 بايت) مع طول كل حقل وعداد الجولة لـ Domain Separation
-    let mut out = [0u8; 32];
-    for (round, chunk) in out.chunks_exact_mut(8).enumerate() {
-        let mut h = DefaultHasher::new();
-        h.write(b"hybrid-kdf-teaching-v2");
-        h.write(&(suite as u16).to_be_bytes());
-        h.write(&(context.len() as u64).to_le_bytes());
-        h.write(context);
-        h.write(&(ct_binding.len() as u64).to_le_bytes());
-        h.write(ct_binding);
-        h.write(&(x25519_ss.len() as u64).to_le_bytes());
-        h.write(&ikm.0[..32]);
-        h.write(&(mlkem_ss.len() as u64).to_le_bytes());
-        h.write(&ikm.0[32..]);
-        h.write(&[round as u8]);
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    // بناء المخزن المؤقت بطول صريح لكل حقل ثم تجزئته بـ SHA-256 (وتصفيره بعد الاشتقاق)
+    let mut transcript = Vec::with_capacity(128 + context.len() + ct_binding.len());
+    transcript.extend_from_slice(b"hybrid-kdf-sha256-v1");
+    transcript.extend_from_slice(&(suite as u16).to_be_bytes());
+    transcript.extend_from_slice(&(context.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(context);
+    transcript.extend_from_slice(&(ct_binding.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(ct_binding);
+    transcript.extend_from_slice(&(x25519_ss.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(&ikm.0[..32]);
+    transcript.extend_from_slice(&(mlkem_ss.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(&ikm.0[32..]);
+
+    let out = sha256(&transcript);
+    for byte in &mut transcript {
+        // SAFETY: `byte` مرجع حصري لبايت داخل `transcript`؛ write_volatile يصفّر نسخة الأسرار قبل التحرير
+        unsafe { ptr::write_volatile(byte, 0); }
     }
+    compiler_fence(Ordering::SeqCst);
     Ok(out)
 } // هنا يُستدعى Drop على `ikm` فتُصفَّر الـ 64 بايت السرية تلقائيًا
 
 fn main() {
+    // التحقق من مطابقة دالة SHA-256 لمتجه اختبار NIST FIPS 180-4 الرسمي لـ "abc"
+    let nist_abc: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    ];
+    assert_eq!(sha256(b"abc"), nist_abc);
+
     let classical = [0x11u8; 32];
     let pqc = [0x22u8; 32];
     let ct_a = b"mlkem768-ct-session-a";
     let ct_b = b"mlkem768-ct-session-b";
 
     let key_v1 = combine_hybrid_secrets(
+        KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1",
+    ).expect("valid inputs");
+    let key_v1_repeat = combine_hybrid_secrets(
         KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1",
     ).expect("valid inputs");
     let key_v2 = combine_hybrid_secrets(
@@ -179,17 +255,18 @@ fn main() {
         KemSuite::X25519MlKem768, &classical, &pqc, ct_b, b"tls13-hybrid-v1",
     ).expect("valid inputs");
 
+    assert_eq!(key_v1, key_v1_repeat); // حتمي تمامًا عبر التشغيلات والمنصات
     assert_ne!(key_v1, classical);
     assert_ne!(key_v1, pqc);
     assert_ne!(key_v1, key_v2);       // سياق مختلف => مفتاح مختلف (Domain Separation)
     assert_ne!(key_v1, key_other_ct); // نص مشفّر مختلف => مفتاح مختلف (Ciphertext Binding)
     assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, b"", b"ctx").is_err());
 
-    println!("hybrid key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768);
+    println!("hybrid SHA-256 key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768);
 }
 ```
 
-> **حدود المثال التعليمي:** يوضّح هذا الكود بـ `std` فقط معمارية **ربط السياق والنص المشفّر (`Domain Separation + Ciphertext Binding`)** وتصفير المخزن السري المؤقت دون حزم خارجية؛ أما في الإنتاج فلا تستخدم `DefaultHasher` للتشفير أبدًا، بل استبدله بـ **`HKDF-SHA256`** أو **`KMAC256`** كما في المثال التالي.
+> **ملاحظة إنتاجية حاسمة:** يستخدم هذا المثال دالة تجزئة تشفيرية حقيقية وحتمية (**SHA-256 وفق FIPS 180-4**) بدلًا من `DefaultHasher` (الذي يعتمد على SipHash غير التشفيري ولا يضمن حتى ثبات الخرج عبر إصدارات Rust!). أما في الإنتاج فلا تكتب SHA-256 يدويًا، بل اعتمد الحزم المدقَّقة **`hkdf` + `sha2`** (`HKDF-SHA256`) أو **`KMAC256`** مع مسرّعات العتاد كما في المثال التالي.
 
 ### تبادل مفاتيح هجين حقيقي في Rust (`X25519 + ML-KEM-768` + `HKDF-SHA256`)
 
@@ -225,7 +302,7 @@ hk.expand_multi_info(
 - **`#[repr(u16)] enum KemSuite { X25519MlKem768 = 0x11EC }`:** يُثبّت التمثيل الذاكري للمميّز (Discriminant) بحجم `u16` بالضبط ليتطابق مع معرّف البروتوكول على السلك، ويتيح التحويل الصريح `suite as u16` إلى بايتات الشبكة `.to_be_bytes()`.
 - **`&[u8; 32]` مقابل `&[u8]` في توقيع `combine_hybrid_secrets`:** استخدام مرجع مصفوفة ثابتة الحجم `&[u8; 32]` لـ `x25519_ss` و `mlkem_ss` يفرض طول السرّ المشترك (32 بايت) وقت الترجمة بلا فحص طول يدوي، بينما تقبل `ct_binding: &[u8]` و `context: &[u8]` أطوالًا متغيرة.
 - **`Result<[u8; 32], &'static str>`:** يُعيد المصفوفة الناتجة بالقيمة على المكدّس بلا تخصيص Heap، ويستخدم سلسلة نصية ثابتة `&'static str` للخطأ محفوظة في مقطع `.rodata` طوال عمر البرنامج.
-- **`out.chunks_exact_mut(8).enumerate()`:** يجزّئ مصفوفة الـ 32 بايت إلى 4 شرائح متساوية الحجم `&mut [u8]` (كل منها 8 بايتات بالضبط) دون فحص حدود متكرر داخل الحلقة، مع فهرس الجولة `round: usize`.
+- **`out.chunks_exact_mut(4).zip(h)`:** يجزّئ مصفوفة الـ 32 بايت إلى 8 شرائح متساوية الحجم `&mut [u8]` (كل منها 4 بايتات بالضبط) لكتابة كلمات حالة SHA-256 الثماني بترتيب Big-Endian دون فحص حدود متكرر داخل الحلقة.
 - **صياغة Turbofish في `Hkdf::<Sha256>::new(...)` و `SigningKey::<MlDsa65>::generate()`:** الرمز `::<T>` يحدّد معامل النوع العام (خوارزمية التجزئة أو مجموعة معاملات NIST) صراحةً عندما لا يستطيع المترجم استنتاجه من الوسائط وحدها.
 - **`&mut *session_key` عبر `DerefMut`:** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ثم يأخذ `&mut` مرجعًا حصريًا للمصفوفة الداخلية (يتحوّل قسريًا إلى `&mut [u8]`) مع بقاء التصفير التلقائي عند `Drop`.
 

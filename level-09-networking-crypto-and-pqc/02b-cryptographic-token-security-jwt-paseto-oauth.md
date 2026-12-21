@@ -371,7 +371,11 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 ### 1. ربط التدفق التشفيري: `PKCE S256` و`state` و`nonce`
 
 - **`PKCE S256` (RFC 7636):** يحمي رمز التفويض (`authorization_code`) من السرقة والاعتراض. يولّد العميل سرًّا عشوائيًا `code_verifier` (طوله **43–128 محرفًا** من الأبجدية `[A-Za-z0-9\-._~]` بـ 256-bit إنتروبيا من `OsRng`)، ويرسل في طلب التفويض التحدي:
-  $$\text{code\_challenge} = \text{BASE64URL-UNPADDED}\bigl(\text{SHA256}(\text{ASCII}(\text{code\_verifier}))\bigr)$$
+
+  $$
+  \mathrm{code\_challenge} = \mathrm{BASE64URL\text{-}UNPADDED}\bigl(\mathrm{SHA256}(\mathrm{ASCII}(\mathrm{code\_verifier}))\bigr)
+  $$
+
   عند استبدال الكود في خادم التفويض، يُعيد الخادم حساب `SHA256(code_verifier)` ويقارن البصمة الناتجة (32 بايت) بالبصمة المخزّنة **بزمن ثابت (`subtle::ConstantTimeEq`)** مع **رفض طريقة `plain`** نهائيًا.
 - **`state` مقابل `nonce`:** يربط `state` (عشوائي ≥ 128-bit مرتبط بجلسة المتصفح) استجابة التفويض ضد هجمات CSRF وLogin Mixing، بينما يُدمَج `nonce` داخل **OIDC `ID Token`** الموقَّع لمنع إعادة تشغيل (`Replay`) رموز هوية مسروقة.
 
