@@ -10,9 +10,9 @@ fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.len() >= b.len() { a } else { b }
 }
 
-// هيكل يحمل مرجعًا يجب أن يصرّح بمدة صلاحية تضمن أن البيانات الأصلية تعيش أطول منه
-struct PacketView<'a> {
-    header: &'a [u8],
+// دالة تربط عمر الشريحة المُرجَعة بعمر مخزن البايتات المُدخَل
+fn packet_header<'a>(raw: &'a [u8], len: usize) -> &'a [u8] {
+    &raw[..len]
 }
 
 fn main() {
@@ -22,8 +22,8 @@ fn main() {
     println!("الأطول: {res}");
 
     let raw = [0xDE, 0xAD, 0xBE, 0xEF];
-    let view = PacketView { header: &raw[..2] };
-    println!("الترويسة: {:X?}", view.header);
+    let header = packet_header(&raw, 2);
+    println!("الترويسة: {:X?}", header);
 }
 ```
 
@@ -94,25 +94,21 @@ fn main() {
 
 ## تحدي
 
-عرّف هيكل `ConfigRef<'a>` يحوي حقلًا `env: &'a str`، وأضف له دالة `fn env_or_default(&self, fallback: &'a str) -> &'a str` تعيد `self.env` إن لم تكن فارغة وإلا تعيد `fallback`، واختبره في `main`.
+اكتب دالة `pick_first<'a>(a: &'a str, b: &'a str) -> &'a str` تعيد `a` إن لم تكن فارغة وإلا تعيد `b`، ثم استدعِها في `main` على شرائح مستعارة من قيمتَي `String` واطبع النتيجة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-struct ConfigRef<'a> {
-    env: &'a str,
-}
-
-impl<'a> ConfigRef<'a> {
-    fn env_or_default(&self, fallback: &'a str) -> &'a str {
-        if self.env.is_empty() { fallback } else { self.env }
-    }
+fn pick_first<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.is_empty() { b } else { a }
 }
 
 fn main() {
-    let cfg = ConfigRef { env: "" };
-    println!("env={}", cfg.env_or_default("prod"));
+    let primary = String::from("");
+    let fallback = String::from("prod");
+    let active = pick_first(&primary, &fallback);
+    println!("env={active}");
 }
 ```
 

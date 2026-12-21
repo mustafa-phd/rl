@@ -79,7 +79,7 @@ fn main() {
 
 ## تحدي
 
-عرّف ثابتًا `TIMEOUT_MS: u32 = 1_500`، وابدأ بنص `let raw = "3";` ثم ظلّله إلى `u32` عبر `.parse::<u32>().unwrap()`، واحسب إجمالي المهلة (`raw * TIMEOUT_MS`) باستخدام `checked_mul` واطبع النتيجة.
+عرّف ثابتًا `TIMEOUT_MS: u32 = 1_500`، وابدأ بنص `let retries = "###";` (يمثّل طوله عدد المحاولات)، ثم ظلّله إلى `u32` عبر `.len() as u32`، واحسب إجمالي المهلة باستخدام `saturating_mul(TIMEOUT_MS)` واطبع النتيجة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -88,9 +88,9 @@ fn main() {
 const TIMEOUT_MS: u32 = 1_500;
 
 fn main() {
-    let raw = "3";
-    let raw: u32 = raw.parse().unwrap();
-    let total = raw.checked_mul(TIMEOUT_MS).unwrap();
+    let retries = "###";                  // &str: طول النص يمثّل عدد المحاولات (3)
+    let retries = retries.len() as u32;   // ✅ تظليل يغيّر النوع من &str إلى u32
+    let total = retries.saturating_mul(TIMEOUT_MS);
     println!("إجمالي المهلة: {total}ms");
 }
 ```

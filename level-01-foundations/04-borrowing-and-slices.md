@@ -5,11 +5,13 @@
 ## مثال عملي
 
 ```rust
-fn first_word(s: &str) -> &str {         // تقبل &str (شريحة نصية) — تعمل مع String و &str
-    match s.find(' ') {
-        Some(idx) => &s[..idx],          // شريحة بدون نسخ (Zero-copy)
-        None => s,
+fn first_word(text: &str) -> &str {      // تقبل &str (شريحة نصية) — تعمل مع String و &str
+    for (i, &byte) in text.as_bytes().iter().enumerate() {
+        if byte == b' ' {
+            return &text[..i];           // شريحة بدون نسخ (Zero-copy)
+        }
     }
+    text
 }
 
 fn push_byte(buf: &mut Vec<u8>, b: u8) { // استعارة حصرية للتعديل
