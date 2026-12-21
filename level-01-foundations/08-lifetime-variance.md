@@ -21,6 +21,8 @@ fn main() {
 }
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` بفصل مدة صلاحية الاستعارة المتغيرة `'b` عن مدة العناصر `'a` (`&'b mut Vec<&'a str>`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

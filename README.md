@@ -14,7 +14,7 @@
 1. **اقرأ الدرس بتركيز (قراءة سريعة عالية الإشارة)** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
 2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
 3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
-4. **وسّع المختبرات العملية التمهيدية (Cargo Workspace)** في [`examples/README.md`](examples/README.md) عبر `cargo test --manifest-path examples/Cargo.toml`، ثم انتقل منها إلى المراجع الأساسية في جدول [المصادر المعتمدة](#المصادر-المعتمدة) وبناء مشاريعك الواقعية.
+4. **حلّ مختبرات البداية الفاشلة عمدًا** في [`exercises/README.md`](exercises/README.md) (بدءًا من [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`)، ثم **وسّع المختبرات العملية التمهيدية المحلولة (Cargo Workspace)** في [`examples/README.md`](examples/README.md) عبر `cargo test --manifest-path examples/Cargo.toml`، وانتقل منها إلى المراجع الأساسية في جدول [المصادر المعتمدة](#المصادر-المعتمدة) وبناء مشاريعك الواقعية.
 
 ### بوصلة التصميم المرجعية (إلهام هندسي، لا بديل عن الشهادات الكاملة)
 
@@ -42,6 +42,8 @@
 8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
 > **حزمة عملية قابلة للتشغيل:** شغّل ماسح السجلات الصفري التبعيات في [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` والمسارات الآمنة (`longest_slice` و `safe_utf8_prefix` و `split_key_value` و `append_without_cloning` و `push_ref` و `safe_join`) من اختبارات فاشلة عمدًا في [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 >
 > **مشروع المرحلة 1 (Milestone Project):** وسّع [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (أو أنشئ حزمة مستقلة عبر `cargo new log-scanner`) لفحص شرائح نصوص عربية وإيموجي بـ `UTF-8` (`len()` و `chars().count()` و `char_indices()` و `is_char_boundary()`) وبناء مسارات آمنة عبر `PathBuf::join` و `Path::display()` مع التحقق بـ `assert_eq!` داخل `main()` دون أي `unwrap()`.
 > **معيار الإنجاز:** `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings && cargo fmt --manifest-path examples/Cargo.toml -p level-01-log-scanner -- --check` (صفر تحذيرات وصفر `panic!` على نصوص عربية وإيموجي ومسارات مختلطة).

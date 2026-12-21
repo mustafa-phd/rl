@@ -27,6 +27,8 @@ fn main() {
 }
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `longest_slice` لربط مدة صلاحية المخرج `'a` بكلتا الشريحتين المدخلتين دون نسخ في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
