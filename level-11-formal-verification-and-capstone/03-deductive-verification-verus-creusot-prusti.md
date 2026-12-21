@@ -87,6 +87,8 @@ verus! {
   - لماذا يعمل هذا بأناقة فريدة في Rust؟ لأن نظام الملكية يضمن عدم وجود أي مرجع آخر يقرأ أو يكتب إلى `x` طوال عمر `&mut T` (لا `Aliasing`)؛ فبمجرد انتهاء الاستعارة تُربط النبوءة `^x` بقيمتها النهائية وتنتقل بسلاسة إلى الدالة المستدعية دون الحاجة إلى منطق فصل معقّد للذاكرة!
 
 > **حزمة مرافقة في المستودع:** توفر حزمة [`level-11-verification`](../examples/level-11-verification/) ([`src/lib.rs`](../examples/level-11-verification/src/lib.rs)) أساسًا عمليًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**، ويمكنك تشغيل اختباراتها عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 
 ### خطأ قريب (Near-Miss)
 

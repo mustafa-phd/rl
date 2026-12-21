@@ -63,6 +63,8 @@ mod verification {
 - **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا كتبنا `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
 > **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-11-verification/src/lib.rs) ضمن حزمة [`level-11-verification`](../examples/level-11-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`، أو نفّذ `cargo kani` من داخل مجلد الحزمة عند تثبيت `cargo-kani`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و `clamp_u32`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 
 ### خطأ قريب (Near-Miss)
 

@@ -89,6 +89,8 @@ proptest! {
 
 > **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (بما فيها `encode_u32`/`decode_u32` و `normalize_spaces` و `rle_encode` و `RingBuffer`) في [`src/lib.rs`](../examples/level-11-verification/src/lib.rs) ضمن حزمة [`level-11-verification`](../examples/level-11-verification/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و `normalize_spaces`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
