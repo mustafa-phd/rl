@@ -191,6 +191,9 @@ fn main() {
 
 > **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود المحصَّنة وأهداف التراجع العشوائي تحت `#![forbid(unsafe_code)]` في [`src/binary_vm.rs`](../examples/level-08-crypto-pqc/src/binary_vm.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق محلّل ترويسة `ELF64` المحصَّن `parse_elf64_magic_and_class` (بفحص حدود `Program Headers` عبر `checked_mul`/`checked_add`/`usize::try_from`) وآلة المكدس المقاسة بالوقود `Vm::exec_bounded` (سقف وقود ومكدس و`checked_add`/`checked_sub` بلا `panic!`) من اختبارات فاشلة بصفر تبعيات في [`ex-08-constant-time/src/binary_vm.rs`](../exercises/ex-08-constant-time/src/binary_vm.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time`
 
 ### خطأ قريب (Near-Miss)
 
