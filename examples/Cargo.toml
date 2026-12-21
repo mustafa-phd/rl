@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "level-01-log-scanner",
     "level-03-core-lib",
     "level-03-derive",
     "level-03-cli",

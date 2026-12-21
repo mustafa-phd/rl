@@ -33,6 +33,12 @@ jobs:
       - name: Run Cargo workspace tests
         run: cargo test --manifest-path examples/Cargo.toml
 
+      - name: Run level-01-log-scanner milestone binary
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner
+
+      - name: Run Clippy on level-01-log-scanner
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings
+
       - name: Run Clippy on Level 3 crates
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
 
