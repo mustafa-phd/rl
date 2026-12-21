@@ -5,17 +5,24 @@
 ## مثال عملي: `async || {}` و `use<..>` و `unsafe extern` و `LazyLock`/`OnceLock`
 
 ```rust,edition2024
-use std::{ffi::c_char, pin::pin, sync::{LazyLock, OnceLock}, task::{Context, Poll, Waker}};
+use std::{ffi::{c_char, c_int}, pin::pin, sync::{LazyLock, OnceLock}, task::{Context, Poll, Waker}};
 
 static ENGINE: LazyLock<&'static str> = LazyLock::new(|| "rust-2024");
 static MAX_CONN: OnceLock<usize> = OnceLock::new();
 
-#[unsafe(no_mangle)]
-pub extern "C" fn double_val(x: i32) -> i32 { x * 2 }
+mod c_abi {
+    use std::ffi::c_int;
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn double_wrapping_c(x: c_int) -> c_int {
+        x.wrapping_mul(2)
+    }
+}
 
 unsafe extern "C" {
-    safe fn abs(x: i32) -> i32;               // ✅ إعلان دالة FFI آمنة: تُستدعى بلا كتلة unsafe
-    unsafe fn strlen(s: *const c_char) -> usize; // تتطلب كتلة unsafe عند الاستدعاء
+    safe fn double_wrapping_c(x: c_int) -> c_int; // ✅ دالة كلية بلا شروط مسبقة أو UB لأي قيمة c_int
+    unsafe fn abs(x: c_int) -> c_int;             // ⚠️ تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضانًا (UB) في C
+    unsafe fn strlen(s: *const c_char) -> usize;  // تتطلب كتلة unsafe عند الاستدعاء
 }
 
 // التقاط دقيق: يلتقط 'a فقط لا 'b، فيسمح بإسقاط _label مبكرًا!
@@ -35,11 +42,13 @@ fn main() {
     let len = poll_once(append(":ok"));
     let iter = { let tmp = String::from("drop-me"); take_chars("rust2024", &tmp) };
     let head: String = iter.collect();
-    let mag = abs(-9); // لا تحتاج unsafe لأنها مُعلنة كـ safe fn
+    // SAFETY: القيمة `-9` لا تساوي `c_int::MIN`، لذا لا يقع فيضان إشارة (UB) في `libc::abs`.
+    let mag = unsafe { abs(-9) };
+    let doubled = double_wrapping_c(mag); // لا تحتاج unsafe لأنها مُعلنة كـ safe fn وكلية على كل c_int
     // SAFETY: `c"rust"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
     let c_len = unsafe { strlen(c"rust".as_ptr()) };
-    assert_eq!((head.as_str(), double_val(mag), c_len, *MAX_CONN.get().unwrap(), len), ("rust", 18, 4, 128, 12));
-    println!("edition=2024 | head={head} | abs*2={} | c_len={c_len} | max_conn={}", double_val(mag), MAX_CONN.get().unwrap());
+    assert_eq!((head.as_str(), doubled, c_len, *MAX_CONN.get().unwrap(), len), ("rust", 18, 4, 128, 12));
+    println!("edition=2024 | head={head} | abs*2={doubled} | c_len={c_len} | max_conn={}", MAX_CONN.get().unwrap());
 }
 ```
 
@@ -95,9 +104,20 @@ fn main() { let _ = unsafe { abs(-1) }; }
 | **`static_mut_refs`** | إنشاء `&` أو `&mut` لـ `static mut` مسموح مع خطر ترادف | مرفوض افتراضيًا (`deny`) لأي مرجع مشترك أو حصري لـ `static mut` | منع UB الصامت الناتج عن تداخل الاستعارات وتوجيه الكود لـ `Atomic*`/`Mutex` أو المؤشرات الخام |
 | **`&raw const` / `&raw mut`** | ماكرو `addr_of!` / `addr_of_mut!` لإنشاء مؤشر خام | معاملان أصيلان في اللغة (منذ Rust 1.82) ينشئان `*const T` / `*mut T` مباشرةً | الوصول الآمن لمؤشرات `static mut` والحقول غير المحاذاة دون مرجع وسيط يسبب UB |
 
+## تفكيك التواقيع الدقيقة: `+ use<'a, T>` و `pin!(fut)` و `F::Output`
+
+تجمع أمثلة Rust 2024 ثلاث صيغ نوعية كثيفة؛ فهم آلية كل واحدة يمنع أخطاء الاستعارة والتثبيت المبهمة:
+
+| الصيغة | الآلية الأساسية | فخ قريب (Near-Miss) |
+| --- | --- | --- |
+| **`impl Iterator<Item = &'a T> + use<'a, T>`** | في Rust 2024 يلتقط `-> impl Trait` **كل** معاملات النوع والمدد افتراضيًا؛ عند استخدام `+ use<..>` لاستثناء مدة مؤقتة (مثل `'b`) يجب إدراج **كل معامل نوع عام `T`** (أو ثابت) يظهر في نوع الإرجاع صراحةً مع `'a`. | كتابة `+ use<'a>` لدالة عامة `<'a, 'b, T>` يفشل في الترجمة لأن `T` مستخدم في الإرجاع ولم يُدرج في `use<..>`. |
+| **`pin!(fut)`** (`std::pin::pin!`) | تتطلب `Future::poll` مرجعًا مثبّتًا `Pin<&mut Self>` لأن آلة الحالة غير المتزامنة قد تحوي مراجع ذاتية لا يجوز نقلها بعد أول `poll`؛ يثبّت `pin!(fut)` المستقبل **على المكدس (Stack)** بصفر تخصيص على الكومة بدل `Box::pin(fut)`. | محاولة نقل `fut` خارج النطاق بعد `pin!(fut)` مرفوضة من المترجم لأن `pin!` يستهلكه داخل خانة محلية مثبّتة حتى سقوطها. |
+| **`F::Output`** | **إسقاط نوع مرتبط (Associated Type Projection):** السمة `Future` تُعرّف نوعًا داخليًا `type Output;`، فكتابة `fn poll_once<F: Future>(fut: F) -> F::Output` تستخرج نوع النتيجة مباشرةً من `F` دون إضافة معامل نوع ثانٍ `<F, O>`. | الخلط بين `F::Output` (نوع مرتبط بسمة) و`F::new()` (دالة مرتبطة) يُربك قراءة التوقيع؛ الأوضح تذكّر أنه يُكافئ `<F as Future>::Output`. |
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **الالتقاط الافتراضي في Rust 2024:** كل `-> impl Trait` يلتقط تلقائيًا **كل** معاملات النوع ومدد الصلاحية في النطاق؛ أضف **`+ use<'a>`** (أو `+ use<>`) فقط عندما تريد استثناء استعارة مؤقتة.
+- **شرط سلامة `safe fn` داخل `unsafe extern`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** وتعمل بلا أي شروط مسبقة على المستدعي (مستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ `panic!` عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C/POSIX)، بينما تصح `safe fn` لدالة مثل `double_wrapping_c` المبنية على `wrapping_mul`.
+- **الالتقاط الافتراضي في Rust 2024:** كل `-> impl Trait` يلتقط تلقائيًا **كل** معاملات النوع ومدد الصلاحية في النطاق؛ أضف **`+ use<'a>`** (أو `+ use<'a, T>` مع الدوال العامة، أو `+ use<>`) فقط عندما تريد استثناء استعارة مؤقتة.
 - **`LazyLock` مقابل `OnceLock`:** استخدم **`LazyLock`** عندما تكون دالة التهيئة ثابتة ومعروفة مسبقًا، و**`OnceLock`** عندما تأتي القيمة لاحقًا من إعدادات وقت التشغيل (`.set(v)` أو `.get_or_init(...)`).
 - **لماذا أصبحت `std::env::set_var` و `std::env::remove_var` دوال `unsafe` في Rust 2024؟** على أنظمة POSIX، يعتمد تعديل متغيرات البيئة على مؤشر `environ` العام غير المحمي بقفل؛ فتعديله أثناء قراءة خيط آخر أو مكتبة C عبر FFI (مثل `getenv` أو `std::env::var`) يسبّب سباق بيانات (Data Race = UB). لا تستدعهما إلا في برنامج وحيد الخيط قبل إطلاق أي خيوط، وفضّل تمرير الإعدادات عبر هياكل صريحة أو `Command::env` للعمليات الفرعية.
 - **لماذا يفرض Rust 2024 كتلة `unsafe` داخل `unsafe fn` ويمنع مراجع `static mut`؟** وسم `unsafe fn` يعني أن على **المستدعي** الوفاء بشروط السلامة، لا أن كل سطر داخل الدالة خطير؛ لذا يُلزم `unsafe_op_in_unsafe_fn` بعزل العمليات الخطرة داخل `unsafe { ... }` لمنع أخطاء غير مقصودة أثناء التعديل. أما `static_mut_refs` فيرفض `&`/`&mut` لـ `static mut` لأن أي مرجع `&mut` يَعِد LLVM بتفرد عالمي (`noalias`) يسهل خرقه مع تعدد الخيوط أو الاستدعاء المتكرر (Reentrancy) مُحدِثًا UB فوريًا؛ استبدله بـ `Atomic*`/`Mutex`/`LazyLock` أو اشتق مؤشرًا خامًا عبر `&raw mut`/`&raw const`.
