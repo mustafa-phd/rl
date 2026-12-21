@@ -194,19 +194,14 @@ pub fn validate_image_upload(
         return Err(InjectionError::InvalidUploadSize);
     }
 
-    // فحص مبكّر لملفات SVG/HTML/XML أو حمولات <script> المتنكّرة
-    let prefix_len = bytes.len().min(512);
-    let lower_prefix: Vec<u8> = bytes[..prefix_len]
-        .iter()
-        .map(u8::to_ascii_lowercase)
-        .collect();
+    // فحص كامل المخزن المؤقت (حتى max_bytes) لملفات SVG/HTML/XML أو حمولات <script> المتنكّرة
     for needle in [
         b"<svg".as_slice(),
         b"<html".as_slice(),
         b"<script".as_slice(),
         b"<?xml".as_slice(),
     ] {
-        if contains_subslice(&lower_prefix, needle) {
+        if contains_ascii_case_insensitive(bytes, needle) {
             return Err(InjectionError::PolyglotRejected);
         }
     }
@@ -220,42 +215,85 @@ pub fn validate_image_upload(
     }
 }
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    !needle_lower.is_empty()
+        && haystack.windows(needle_lower.len()).any(|w| {
+            w.iter()
+                .zip(needle_lower)
+                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+        })
 }
 
-/// يتحقق مما إذا كانت صورة JPEG تحتوي على مقطع `APP1` خاص ببيانات `Exif` (مثل إحداثيات GPS).
+fn is_standalone_jpeg_marker(marker: u8) -> bool {
+    marker == 0x01 || (0xD0..=0xD7).contains(&marker)
+}
+
+fn is_jpeg_metadata_segment(marker: u8, payload: &[u8]) -> bool {
+    match marker {
+        // APP1: Exif أو XMP (قياسي أو ممتد)
+        0xE1 => {
+            payload.starts_with(b"Exif\0\0")
+                || payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
+                || payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0")
+        }
+        // APP13: IPTC / Photoshop IRB
+        0xED => true,
+        // COM: تعليق JPEG
+        0xFE => true,
+        _ => false,
+    }
+}
+
+/// يتحقق مما إذا كانت صورة JPEG تحتوي على مقاطع بيانات وصفية (`Exif`/`XMP` في `APP1`،
+/// أو `IPTC` في `APP13`، أو تعليقات `COM`).
 pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err(InjectionError::MalformedJpeg);
     }
     let mut pos = 2usize;
-    while pos + 2 <= bytes.len() {
+    while pos < bytes.len() {
         if bytes[pos] != 0xFF {
             return Err(InjectionError::MalformedJpeg);
         }
-        let marker = bytes[pos + 1];
+        // تجاوز بايتات الحشو 0xFF المتتالية وفق ITU-T T.81
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0x00 {
+            return Err(InjectionError::MalformedJpeg);
+        }
         // SOS (0xDA) أو EOI (0xD9): نهاية ترويسات المقاطع
         if marker == 0xDA || marker == 0xD9 {
             return Ok(false);
         }
-        if pos + 4 > bytes.len() {
+        // علامات مستقلة بدون حقل طول (TEM 0x01 و RST0..RST7 0xD0..=0xD7)
+        if is_standalone_jpeg_marker(marker) {
+            continue;
+        }
+        if pos + 2 > bytes.len() {
             return Err(InjectionError::MalformedJpeg);
         }
-        let seg_len = usize::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
-        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
+        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        if seg_len < 2 || pos + seg_len > bytes.len() {
             return Err(InjectionError::MalformedJpeg);
         }
-        let payload = &bytes[pos + 4..pos + 2 + seg_len];
-        if marker == 0xE1 && payload.starts_with(b"Exif\0\0") {
+        let seg_end = pos + seg_len;
+        let payload = &bytes[pos + 2..seg_end];
+        if is_jpeg_metadata_segment(marker, payload) {
             return Ok(true);
         }
-        pos += 2 + seg_len;
+        pos = seg_end;
     }
     Ok(false)
 }
 
-/// يجرّد مقاطع `APP1` (`Exif\0\0`) التي قد تحتوي على GPS وبيانات الكاميرا من صورة JPEG دون أي `panic!`.
+/// يجرّد مقاطع البيانات الوصفية (`Exif`/`XMP` في `APP1`، `IPTC` في `APP13`، وتعليقات `COM`)
+/// من صورة JPEG دون أي `panic!` مع دعم بايتات الحشو `0xFF` والعلامات المستقلة.
 pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err(InjectionError::MalformedJpeg);
@@ -265,27 +303,41 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
     out.extend_from_slice(&bytes[..2]);
     let mut pos = 2usize;
 
-    while pos + 2 <= bytes.len() {
+    while pos < bytes.len() {
+        let marker_start = pos;
         if bytes[pos] != 0xFF {
             return Err(InjectionError::MalformedJpeg);
         }
-        let marker = bytes[pos + 1];
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0x00 {
+            return Err(InjectionError::MalformedJpeg);
+        }
         if marker == 0xDA || marker == 0xD9 {
-            out.extend_from_slice(&bytes[pos..]);
+            out.extend_from_slice(&bytes[marker_start..]);
             return Ok(out);
         }
-        if pos + 4 > bytes.len() {
+        if is_standalone_jpeg_marker(marker) {
+            out.extend_from_slice(&bytes[marker_start..pos]);
+            continue;
+        }
+        if pos + 2 > bytes.len() {
             return Err(InjectionError::MalformedJpeg);
         }
-        let seg_len = usize::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
-        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
+        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        if seg_len < 2 || pos + seg_len > bytes.len() {
             return Err(InjectionError::MalformedJpeg);
         }
-        let seg_end = pos + 2 + seg_len;
-        let payload = &bytes[pos + 4..seg_end];
-        let is_exif = marker == 0xE1 && payload.starts_with(b"Exif\0\0");
-        if !is_exif {
-            out.extend_from_slice(&bytes[pos..seg_end]);
+        let seg_end = pos + seg_len;
+        let payload = &bytes[pos + 2..seg_end];
+        if !is_jpeg_metadata_segment(marker, payload) {
+            out.extend_from_slice(&bytes[marker_start..seg_end]);
         }
         pos = seg_end;
     }
@@ -358,6 +410,15 @@ mod tests {
             validate_image_upload(polyglot, 1024),
             Err(InjectionError::PolyglotRejected)
         );
+
+        // Polyglot payload placed past byte 512 must still be rejected
+        let mut deep_polyglot = Vec::from(PNG_MAGIC.as_slice());
+        deep_polyglot.resize(600, b'A');
+        deep_polyglot.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
+        assert_eq!(
+            validate_image_upload(&deep_polyglot, 2048),
+            Err(InjectionError::PolyglotRejected)
+        );
     }
 
     #[test]
@@ -376,5 +437,40 @@ mod tests {
         let stripped = strip_jpeg_exif_metadata(&jpeg).unwrap();
         assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
         assert_eq!(stripped, vec![0xFF, 0xD8, 0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn jpeg_handles_fill_bytes_standalone_markers_and_strips_xmp_iptc_com() {
+        fn push_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
+            for _ in 0..fill_count {
+                buf.push(0xFF);
+            }
+            buf.push(marker);
+            let len = (payload.len() + 2) as u16;
+            buf.extend_from_slice(&len.to_be_bytes());
+            buf.extend_from_slice(payload);
+        }
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        // Standalone TEM (0x01) and RST0 (0xD0) with 0xFF fill bytes
+        jpeg.extend_from_slice(&[0xFF, 0xFF, 0x01, 0xFF, 0xD0]);
+        // Non-metadata APP0 (JFIF) should be preserved
+        push_segment(&mut jpeg, 2, 0xE0, b"JFIF\0\x01\x01");
+        // XMP in APP1
+        push_segment(&mut jpeg, 2, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
+        // IPTC in APP13
+        push_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
+        // COM comment
+        push_segment(&mut jpeg, 1, 0xFE, b"secret-camera-comment");
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+        assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
+        let stripped = strip_jpeg_exif_metadata(&jpeg).unwrap();
+        assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
+
+        let mut expected = vec![0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xD0];
+        push_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
+        expected.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(stripped, expected);
     }
 }

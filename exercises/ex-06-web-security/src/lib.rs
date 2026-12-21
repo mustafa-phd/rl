@@ -66,11 +66,14 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 ///   المشترك CGNAT (`100.64.0.0/10`)، غير المحدد (`0.0.0.0/8`)، البث (`255.255.255.255`)،
 ///   والمتعدد (`224.0.0.0/4`).
 /// - IPv6: العنوان الحلقي (`::1`)، غير المحدد (`::`)، ULA (`fc00::/7`)،
-///   المحلي للوصلة (`fe80::/10`)، المتعدد (`ff00::/8`)،
+///   المحلي للوصلة (`fe80::/10`)، المحلي للموقع (`fec0::/10`)، المتعدد (`ff00::/8`)،
+///   التوثيق (`2001:db8::/32`)، التجاهل (`100::/64`)،
+///   نطاقات الانتقال NAT64 (`64:ff9b::/96` و `64:ff9b:1::/48`)، IPv4-compatible (`::/96`)،
+///   6to4 (`2002::/16`)، Teredo (`2001::/32`)،
 ///   وعناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254` و `::ffff:127.0.0.1` عبر `v6.to_ipv4_mapped()`).
 pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
     todo!(
-        "ارفض عناوين Loopback و RFC1918 و IMDS 169.254.169.254 و IPv6 ULA/Link-Local و IPv4-mapped IPv6"
+        "ارفض عناوين Loopback و RFC1918 و IMDS و 0.0.0.0/8 و IPv6 الخاصة/الانتقالية (NAT64/6to4/Teredo/::/96/fec0/100::) و IPv4-mapped IPv6"
     )
 }
 
@@ -100,9 +103,10 @@ pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Optio
 /// القواعد المطلوبة:
 /// - ارفض (`false`) الهدف الفارغ، أو المحتوي على أحرف تحكم/مسافات، أو المحتوي على `\`.
 /// - إذا بدأ بـ `/`: اقبل فقط إذا لم يبدأ بـ `//` (مثال مرفوض: `//evil.com` أو `/\evil.com`).
-/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@`، وكان اسم المضيف
-///   (قبل `/` و `:`) مطابقًا لأحد المضيفين في `allowed_hosts` (دون حساسية لحالة الأحرف).
-/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://`.
+/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@`، وبعد تقسيم السلطة على
+///   `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts` (دون حساسية لحالة الأحرف)،
+///   وإذا وُجد منفذ بعد `:` فيجب أن يكون رقميًا صالحًا ضمن `1..=65535`.
+/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير الصالحة.
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
     todo!(
         "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و javascript:"
@@ -186,9 +190,17 @@ mod tests {
             "169.254.169.254",
             "100.64.0.1",
             "0.0.0.0",
+            "0.1.2.3",
             "::1",
             "fc00::1",
             "fe80::1",
+            "fec0::1",
+            "100::1",
+            "::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::127.0.0.1",
+            "2002:7f00:0001::1",
+            "2001:0000::1",
             "::ffff:169.254.169.254",
             "::ffff:127.0.0.1",
         ];
@@ -230,11 +242,47 @@ mod tests {
             "https://docs.example.com/security",
             &allowed
         ));
+        assert!(validate_safe_redirect(
+            "https://docs.example.com:443/security",
+            &allowed
+        ));
         assert!(!validate_safe_redirect("//evil.com", &allowed));
         assert!(!validate_safe_redirect("/\\evil.com", &allowed));
         assert!(!validate_safe_redirect("javascript:alert(1)", &allowed));
         assert!(!validate_safe_redirect(
             "https://app.example.com@evil.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com?@evil.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://evil.com?app.example.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://evil.com#app.example.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:notaport/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:99999/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:0/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com\t/login",
             &allowed
         ));
         assert!(!validate_safe_redirect("https://evil.com/login", &allowed));

@@ -17,11 +17,16 @@ use thiserror::Error;
 
 type HmacSha256 = Hmac<Sha256>;
 
+const MIN_HMAC_SECRET_LEN: usize = 32;
+const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
+
 /// أخطاء المصادقة والهوية والتحقق من JWT.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AuthError {
     #[error("invalid email address")]
     InvalidEmail,
+    #[error("HMAC secret must be at least 32 bytes")]
+    WeakSecret,
     #[error("malformed JWT structure")]
     MalformedJwt,
     #[error("invalid base64url encoding")]
@@ -207,15 +212,38 @@ pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(),
 }
 
 fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
     if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
         return false;
     }
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = host_port.split(':').next().unwrap_or("");
-    !host.is_empty() && allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some(host) = parse_authority_host(authority) else {
+        return false;
+    };
+    allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+}
+
+fn parse_authority_host(authority: &str) -> Option<&str> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some(host)
+    } else {
+        Some(authority)
+    }
 }
 
 /// ينشئ JWT موقَّعًا بـ HS256 (مفيد للاختبارات والتجارب المرجعية).
@@ -224,6 +252,9 @@ pub fn sign_jwt_hs256(
     claims: &JwtClaims,
     secret: &[u8],
 ) -> Result<String, AuthError> {
+    if secret.len() < MIN_HMAC_SECRET_LEN {
+        return Err(AuthError::WeakSecret);
+    }
     let header_json = serde_json::to_vec(header).map_err(|_| AuthError::InvalidJson)?;
     let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
     let signing_input = format!(
@@ -246,6 +277,9 @@ pub fn validate_jwt_hs256(
     policy: &JwtPolicy,
     now_unix: u64,
 ) -> Result<JwtClaims, AuthError> {
+    if secret.len() < MIN_HMAC_SECRET_LEN {
+        return Err(AuthError::WeakSecret);
+    }
     let mut parts = token.split('.');
     let h_b64 = parts.next().ok_or(AuthError::MalformedJwt)?;
     let c_b64 = parts.next().ok_or(AuthError::MalformedJwt)?;
@@ -388,18 +422,54 @@ pub struct LoginRateLimiter {
     max_failures: u32,
     window_secs: u64,
     lockout_secs: u64,
+    max_entries: usize,
     records: HashMap<String, FailureState>,
 }
 
 impl LoginRateLimiter {
-    /// ينشئ محدِّدًا جديدًا بسقف محاولات ونافذة عدّ ومدة قفل بالثواني.
+    /// ينشئ محدِّدًا جديدًا بسقف محاولات ونافذة عدّ ومدة قفل بالثواني وسقف افتراضي للسجلات.
     pub fn new(max_failures: u32, window_secs: u64, lockout_secs: u64) -> Self {
+        Self::with_max_entries(
+            max_failures,
+            window_secs,
+            lockout_secs,
+            DEFAULT_MAX_RATE_LIMIT_ENTRIES,
+        )
+    }
+
+    /// ينشئ محدِّدًا جديدًا مع سقف صريح لعدد المفاتيح المتتبَّعة لمنع استنزاف الذاكرة.
+    pub fn with_max_entries(
+        max_failures: u32,
+        window_secs: u64,
+        lockout_secs: u64,
+        max_entries: usize,
+    ) -> Self {
         Self {
             max_failures: max_failures.max(1),
             window_secs: window_secs.max(1),
             lockout_secs: lockout_secs.max(1),
+            max_entries: max_entries.max(1),
             records: HashMap::new(),
         }
+    }
+
+    fn is_expired(state: &FailureState, now_unix: u64, window_secs: u64) -> bool {
+        match state.locked_until {
+            Some(unlock_at) => now_unix >= unlock_at,
+            None => now_unix.saturating_sub(state.window_start) >= window_secs,
+        }
+    }
+
+    /// يزيل السجلات المنتهية صلاحيتها عند `now_unix`.
+    pub fn prune_expired(&mut self, now_unix: u64) {
+        let window_secs = self.window_secs;
+        self.records
+            .retain(|_, state| !Self::is_expired(state, now_unix, window_secs));
+    }
+
+    /// يعيد عدد المفاتيح المتتبَّعة حاليًا.
+    pub fn tracked_keys_len(&self) -> usize {
+        self.records.len()
     }
 
     /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
@@ -416,6 +486,20 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
+        if !self.records.contains_key(key) && self.records.len() >= self.max_entries {
+            self.prune_expired(now_unix);
+            if self.records.len() >= self.max_entries {
+                if let Some(evict_key) = self
+                    .records
+                    .iter()
+                    .min_by_key(|(_, s)| (s.locked_until.is_some(), s.window_start))
+                    .map(|(k, _)| k.clone())
+                {
+                    self.records.remove(&evict_key);
+                }
+            }
+        }
+
         let entry = self.records.entry(key.to_string()).or_insert(FailureState {
             window_start: now_unix,
             failures: 0,
@@ -498,6 +582,12 @@ pub(crate) fn base64url_decode(input: &str) -> Result<Vec<u8>, AuthError> {
         let mut vals = [0u32; 4];
         for (i, &b) in chunk.iter().enumerate() {
             vals[i] = decode_b64url_char(b).ok_or(AuthError::InvalidBase64Url)?;
+        }
+        if chunk.len() == 2 && (vals[1] & 0x0F) != 0 {
+            return Err(AuthError::InvalidBase64Url);
+        }
+        if chunk.len() == 3 && (vals[2] & 0x03) != 0 {
+            return Err(AuthError::InvalidBase64Url);
         }
         let triple = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
         out.push(((triple >> 16) & 0xFF) as u8);
@@ -584,10 +674,28 @@ mod tests {
             validate_jwt_hs256(&token, secret, &policy, 999),
             Err(AuthError::TokenNotYetValid)
         );
-        // Wrong secret
+        // Wrong secret (>=32 bytes)
         assert_eq!(
-            validate_jwt_hs256(&token, b"wrong-secret", &policy, 1_500),
+            validate_jwt_hs256(
+                &token,
+                b"wrong-jwt-hmac-secret-at-least-32b!",
+                &policy,
+                1_500
+            ),
             Err(AuthError::InvalidSignature)
+        );
+        // Short secrets (<32 bytes) rejected for both signing and validation
+        assert_eq!(
+            sign_jwt_hs256(&header, &claims, b""),
+            Err(AuthError::WeakSecret)
+        );
+        assert_eq!(
+            sign_jwt_hs256(&header, &claims, &[b'k'; 31]),
+            Err(AuthError::WeakSecret)
+        );
+        assert_eq!(
+            validate_jwt_hs256(&token, b"too-short", &policy, 1_500),
+            Err(AuthError::WeakSecret)
         );
 
         // alg: none attack
@@ -658,5 +766,62 @@ mod tests {
             Err(AuthError::AccountLocked { unlock_at: 420 })
         );
         assert!(limiter.check_allowed("alice", 420).is_ok());
+    }
+
+    #[test]
+    fn base64url_rejects_non_zero_trailing_bits() {
+        // Canonical 2-char and 3-char encodings decode cleanly
+        assert_eq!(base64url_decode("AA").unwrap(), vec![0]);
+        assert_eq!(base64url_decode("AAA").unwrap(), vec![0, 0]);
+        // Non-zero trailing bits must be rejected
+        assert_eq!(base64url_decode("AB"), Err(AuthError::InvalidBase64Url));
+        assert_eq!(base64url_decode("AAB"), Err(AuthError::InvalidBase64Url));
+    }
+
+    #[test]
+    fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
+        let allowed = vec!["auth.example.com".to_string()];
+        assert!(is_allowed_https_url(
+            "https://auth.example.com:443/jwks.json",
+            &allowed
+        ));
+        assert!(is_allowed_https_url(
+            "https://auth.example.com?v=1",
+            &allowed
+        ));
+
+        for bad in [
+            "https://evil.com?auth.example.com",
+            "https://evil.com#auth.example.com",
+            "https://auth.example.com:notaport/jwks.json",
+            "https://auth.example.com:99999/jwks.json",
+            "https://auth.example.com:0/jwks.json",
+            "https://auth.example.com:/jwks.json",
+            "https://auth.example.com:443:80/jwks.json",
+            "https://auth.example.com\n/jwks.json",
+            "https://auth.example.com /jwks.json",
+        ] {
+            assert!(
+                !is_allowed_https_url(bad, &allowed),
+                "expected jku URL to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn login_rate_limiter_prunes_expired_and_enforces_entry_cap() {
+        let mut limiter = LoginRateLimiter::with_max_entries(3, 60, 300, 2);
+        assert!(limiter.record_failure("u1", 100).is_ok());
+        assert!(limiter.record_failure("u2", 110).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // At t=200 both u1 and u2 are expired; inserting u3 prunes them
+        assert!(limiter.record_failure("u3", 200).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 1);
+
+        // Filling past cap while active still enforces max_entries == 2
+        assert!(limiter.record_failure("u4", 205).is_ok());
+        assert!(limiter.record_failure("u5", 210).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
     }
 }

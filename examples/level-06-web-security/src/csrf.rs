@@ -17,9 +17,13 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type HmacSha256 = Hmac<Sha256>;
 
+const MIN_CSRF_SECRET_LEN: usize = 32;
+
 /// أخطاء الحماية من CSRF والوصول عبر الأصول.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CsrfError {
+    #[error("CSRF HMAC secret must be at least 32 bytes")]
+    WeakSecret,
     #[error("random nonce generation failed")]
     RngFailed,
     #[error("CSRF token mismatch between cookie and header")]
@@ -45,9 +49,17 @@ pub struct CsrfTokenManager {
 }
 
 impl CsrfTokenManager {
-    /// ينشئ مدير رموز بمفتاح سري (يفضَّل ألا يقل عن 32 بايت في الإنتاج).
+    /// ينشئ مدير رموز بمفتاح سري (يرفض الإصدار والتحقق إذا قلّ الطول عن 32 بايت).
     pub fn new(secret: Vec<u8>) -> Self {
         Self { secret }
+    }
+
+    /// ينشئ مدير رموز مع التحقق الفوري من أن طول المفتاح السري لا يقل عن 32 بايت.
+    pub fn try_new(secret: Vec<u8>) -> Result<Self, CsrfError> {
+        if secret.len() < MIN_CSRF_SECRET_LEN {
+            return Err(CsrfError::WeakSecret);
+        }
+        Ok(Self { secret })
     }
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
@@ -86,7 +98,11 @@ impl CsrfTokenManager {
         let mut parts = header_token.split('.');
         let nonce_hex = parts.next().ok_or(CsrfError::MalformedToken)?;
         let provided_mac_hex = parts.next().ok_or(CsrfError::MalformedToken)?;
-        if parts.next().is_some() || nonce_hex.len() != 32 || provided_mac_hex.len() != 64 {
+        if parts.next().is_some()
+            || nonce_hex.len() != 32
+            || !nonce_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || provided_mac_hex.len() != 64
+        {
             return Err(CsrfError::MalformedToken);
         }
 
@@ -101,6 +117,9 @@ impl CsrfTokenManager {
     }
 
     fn compute_mac(&self, session_id: &str, nonce_hex: &str) -> Result<[u8; 32], CsrfError> {
+        if self.secret.len() < MIN_CSRF_SECRET_LEN {
+            return Err(CsrfError::WeakSecret);
+        }
         let mut mac =
             HmacSha256::new_from_slice(&self.secret).map_err(|_| CsrfError::InvalidSignature)?;
         mac.update(session_id.as_bytes());
@@ -180,22 +199,33 @@ pub fn validate_origin_or_referer(
 }
 
 fn extract_origin(url: &str) -> Option<String> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
+        return None;
+    }
     let (scheme, rest) = url.split_once("://")?;
     if !matches!(scheme, "https" | "http") || rest.is_empty() {
         return None;
     }
-    let authority = rest.split('/').next()?;
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
         return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
     }
     Some(format!("{scheme}://{authority}"))
 }
 
-/// يمنع خطأ تهيئة CORS الكارثي: `Access-Control-Allow-Origin: *` مع `Allow-Credentials: true`.
+/// يمنع خطأ تهيئة CORS الكارثي: `Access-Control-Allow-Origin: *` أو `null` مع `Allow-Credentials: true`.
 pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
-    if allow_credentials
-        && (allow_origin.trim() == "*" || allow_origin.eq_ignore_ascii_case("null"))
-    {
+    let trimmed = allow_origin.trim();
+    if allow_credentials && (trimmed == "*" || trimmed.eq_ignore_ascii_case("null")) {
         return Err(CsrfError::InsecureCorsWildcardWithCredentials);
     }
     Ok(())
@@ -336,7 +366,33 @@ mod tests {
             validate_cors_policy("*", true),
             Err(CsrfError::InsecureCorsWildcardWithCredentials)
         );
+        assert_eq!(
+            validate_cors_policy(" null ", true),
+            Err(CsrfError::InsecureCorsWildcardWithCredentials)
+        );
         assert!(validate_cors_policy("https://app.example.com", true).is_ok());
+
+        // Authority smuggling, invalid ports, and control chars in Origin/Referer
+        assert!(
+            validate_origin_or_referer(None, Some("https://app.example.com?tab=1"), &allowed)
+                .is_ok()
+        );
+        for bad in [
+            "https://evil.example?https://app.example.com",
+            "https://evil.example#https://app.example.com",
+            "https://app.example.com:notaport",
+            "https://app.example.com:99999",
+            "https://app.example.com:0",
+            "https://app.example.com:",
+            "https://app.example.com\r\n",
+            "https://app.example.com ",
+        ] {
+            assert_eq!(
+                validate_origin_or_referer(Some(bad), None, &allowed),
+                Err(CsrfError::UntrustedOrigin),
+                "expected origin to be rejected: {bad}"
+            );
+        }
 
         assert!(require_json_content_type(Some("application/json; charset=utf-8")).is_ok());
         assert_eq!(
@@ -352,5 +408,21 @@ mod tests {
         assert!(headers
             .as_slice()
             .contains(&("X-Content-Type-Options", "nosniff")));
+    }
+
+    #[test]
+    fn csrf_rejects_short_secrets_and_non_hex_nonce() {
+        assert!(CsrfTokenManager::try_new(b"short".to_vec()).is_err());
+        let weak_mgr = CsrfTokenManager::new(b"too-short-secret".to_vec());
+        assert_eq!(weak_mgr.issue_token("sess-1"), Err(CsrfError::WeakSecret));
+
+        let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+        let non_hex_nonce = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+        let fake_mac = "0".repeat(64);
+        let malformed = format!("{non_hex_nonce}.{fake_mac}");
+        assert_eq!(
+            mgr.verify_double_submit("sess-1", &malformed, &malformed),
+            Err(CsrfError::MalformedToken)
+        );
     }
 }

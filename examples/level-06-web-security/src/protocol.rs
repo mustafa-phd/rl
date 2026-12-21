@@ -7,10 +7,12 @@
 //! - [`check_graphql_budget`]: فرض سقف لعمق التداخل وعدد الأسماء المستعارة ضد GraphQL DoS.
 //! - [`IdempotentReservationGuard`]: حارس ذرّي بمفتاح تكافؤ (`Idempotency Key`) يمنع تجاوز الحد في سباقات التزامن.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 use thiserror::Error;
+
+const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
 /// أخطاء أمن البروتوكولات و GraphQL والتزامن.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -77,14 +79,41 @@ fn is_safe_ipv6(v6: Ipv6Addr) -> bool {
     let segs = v6.segments();
     let is_ula = (segs[0] & 0xfe00) == 0xfc00;
     let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
     let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
+    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+    let is_nat64_well_known = segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0;
+    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+    // Deprecated IPv4-compatible IPv6 (::/96)
+    let is_ipv4_compatible = segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0;
+    // 6to4 (2002::/16), Teredo (2001::/32), Discard-Only (100::/64)
+    let is_6to4 = segs[0] == 0x2002;
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
 
     !(v6.is_loopback()
         || v6.is_unspecified()
         || v6.is_multicast()
         || is_ula
         || is_link_local
-        || is_documentation)
+        || is_site_local
+        || is_documentation
+        || is_nat64_well_known
+        || is_nat64_local
+        || is_ipv4_compatible
+        || is_6to4
+        || is_teredo
+        || is_discard)
 }
 
 /// يتحقق من أن `SocketAddr` المثبَّت بعد حل DNS يشير إلى عنوان عام آمن.
@@ -123,16 +152,35 @@ pub fn validate_safe_redirect<'a>(
     if rest.is_empty() || rest.contains('@') {
         return Err(ProtocolError::UnsafeRedirect);
     }
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority.split(':').next().unwrap_or("");
-    if !host.is_empty()
-        && allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(host))
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some(host) = parse_authority_host(authority) else {
+        return Err(ProtocolError::UnsafeRedirect);
+    };
+    if allowed_hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(host))
     {
         Ok(target)
     } else {
         Err(ProtocolError::UnsafeRedirect)
+    }
+}
+
+fn parse_authority_host(authority: &str) -> Option<&str> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some(host)
+    } else {
+        Some(authority)
     }
 }
 
@@ -159,51 +207,97 @@ pub fn check_graphql_budget(
     let mut max_depth_seen: usize = 0;
     let mut aliases_seen: usize = 0;
     let mut paren_depth: usize = 0;
+    let mut input_obj_depth: usize = 0;
     let mut in_string = false;
+    let mut in_block_string = false;
     let mut escaped = false;
     let mut in_comment = false;
 
-    for ch in query.chars() {
+    let bytes = query.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+
         if in_comment {
-            if ch == '\n' {
+            if b == b'\n' || b == b'\r' {
                 in_comment = false;
             }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
+            i += 1;
             continue;
         }
 
-        match ch {
-            '#' => in_comment = true,
-            '"' => in_string = true,
-            '(' => paren_depth = paren_depth.saturating_add(1),
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            '{' => {
-                depth = depth.saturating_add(1);
-                if depth > max_depth_seen {
-                    max_depth_seen = depth;
-                }
-                if depth > limits.max_depth {
-                    return Err(ProtocolError::GraphQlDepthExceeded {
-                        max_depth: limits.max_depth,
-                    });
-                }
+        if in_block_string {
+            if bytes[i..].starts_with(b"\\\"\"\"") {
+                i += 4;
+                continue;
             }
-            '}' => {
-                if depth == 0 {
+            if bytes[i..].starts_with(b"\"\"\"") {
+                in_block_string = false;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if bytes[i..].starts_with(b"\"\"\"") {
+            in_block_string = true;
+            i += 3;
+            continue;
+        }
+
+        match b {
+            b'#' => in_comment = true,
+            b'"' => in_string = true,
+            b'(' => paren_depth = paren_depth.saturating_add(1),
+            b')' => {
+                if paren_depth == 0 || input_obj_depth != 0 {
                     return Err(ProtocolError::GraphQlMalformed);
                 }
-                depth -= 1;
+                paren_depth -= 1;
             }
-            ':' if depth > 0 && paren_depth == 0 => {
+            b'{' => {
+                if paren_depth > 0 {
+                    input_obj_depth = input_obj_depth.saturating_add(1);
+                } else {
+                    depth = depth.saturating_add(1);
+                    if depth > max_depth_seen {
+                        max_depth_seen = depth;
+                    }
+                    if depth > limits.max_depth {
+                        return Err(ProtocolError::GraphQlDepthExceeded {
+                            max_depth: limits.max_depth,
+                        });
+                    }
+                }
+            }
+            b'}' => {
+                if paren_depth > 0 {
+                    if input_obj_depth == 0 {
+                        return Err(ProtocolError::GraphQlMalformed);
+                    }
+                    input_obj_depth -= 1;
+                } else {
+                    if depth == 0 {
+                        return Err(ProtocolError::GraphQlMalformed);
+                    }
+                    depth -= 1;
+                }
+            }
+            b':' if depth > 0 && paren_depth == 0 => {
                 aliases_seen = aliases_seen.saturating_add(1);
                 if aliases_seen > limits.max_aliases {
                     return Err(ProtocolError::GraphQlAliasLimitExceeded {
@@ -213,9 +307,11 @@ pub fn check_graphql_budget(
             }
             _ => {}
         }
+
+        i += 1;
     }
 
-    if depth != 0 || in_string {
+    if depth != 0 || paren_depth != 0 || input_obj_depth != 0 || in_string || in_block_string {
         return Err(ProtocolError::GraphQlMalformed);
     }
 
@@ -237,7 +333,9 @@ pub enum ReservationOutcome {
 #[derive(Debug)]
 struct GuardState {
     remaining: u64,
+    max_keys: usize,
     seen_keys: HashMap<String, u64>,
+    key_order: VecDeque<String>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
@@ -247,12 +345,19 @@ pub struct IdempotentReservationGuard {
 }
 
 impl IdempotentReservationGuard {
-    /// ينشئ حارسًا برصيد أولي محدد.
+    /// ينشئ حارسًا برصيد أولي محدد وسقف افتراضي لعدد المفاتيح المخزَّنة.
     pub fn new(initial_balance: u64) -> Self {
+        Self::with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
+    }
+
+    /// ينشئ حارسًا برصيد أولي محدد وسقف صريح لعدد مفاتيح التكافؤ المخزَّنة لمنع نمو الذاكرة بلا حد.
+    pub fn with_max_keys(initial_balance: u64, max_keys: usize) -> Self {
         Self {
             state: Mutex::new(GuardState {
                 remaining: initial_balance,
+                max_keys: max_keys.max(1),
                 seen_keys: HashMap::new(),
+                key_order: VecDeque::new(),
             }),
         }
     }
@@ -280,8 +385,18 @@ impl IdempotentReservationGuard {
             return Err(ProtocolError::LimitOverrun);
         }
 
+        while guard.seen_keys.len() >= guard.max_keys {
+            if let Some(oldest) = guard.key_order.pop_front() {
+                guard.seen_keys.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+
         guard.remaining -= amount;
-        guard.seen_keys.insert(idempotency_key.to_string(), amount);
+        let key_owned = idempotency_key.to_string();
+        guard.seen_keys.insert(key_owned.clone(), amount);
+        guard.key_order.push_back(key_owned);
         Ok(ReservationOutcome::Reserved {
             remaining: guard.remaining,
         })
@@ -294,6 +409,15 @@ impl IdempotentReservationGuard {
             .lock()
             .map_err(|_| ProtocolError::StatePoisoned)?;
         Ok(guard.remaining)
+    }
+
+    /// يعيد عدد مفاتيح التكافؤ المخزَّنة حاليًا.
+    pub fn tracked_keys_len(&self) -> Result<usize, ProtocolError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ProtocolError::StatePoisoned)?;
+        Ok(guard.seen_keys.len())
     }
 }
 
@@ -314,10 +438,18 @@ mod tests {
             "169.254.169.254",
             "100.64.0.1",
             "0.0.0.0",
+            "0.1.2.3",
             "::1",
             "fc00::1",
             "fd12:3456::1",
             "fe80::1",
+            "fec0::1",
+            "100::1",
+            "::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::127.0.0.1",
+            "2002:7f00:0001::1",
+            "2001:0000::1",
             "::ffff:169.254.169.254",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.5",
@@ -349,6 +481,14 @@ mod tests {
             validate_safe_redirect("https://docs.example.com/guide", &allowed).unwrap(),
             "https://docs.example.com/guide"
         );
+        assert_eq!(
+            validate_safe_redirect("https://docs.example.com:443/guide?v=1#top", &allowed).unwrap(),
+            "https://docs.example.com:443/guide?v=1#top"
+        );
+        assert_eq!(
+            validate_safe_redirect("https://docs.example.com?next=1", &allowed).unwrap(),
+            "https://docs.example.com?next=1"
+        );
 
         for bad in [
             "//evil.com",
@@ -356,6 +496,15 @@ mod tests {
             "javascript:alert(1)",
             "https://evil.com/phish",
             "https://app.example.com@evil.com",
+            "https://app.example.com?@evil.com",
+            "https://evil.com?app.example.com",
+            "https://evil.com#app.example.com",
+            "https://app.example.com:notaport/guide",
+            "https://app.example.com:99999/guide",
+            "https://app.example.com:0/guide",
+            "https://app.example.com:/guide",
+            "https://app.example.com:443:80/guide",
+            "https://app.example.com\r\n/guide",
             "http://app.example.com/downgrade",
         ] {
             assert_eq!(
@@ -388,6 +537,40 @@ mod tests {
             check_graphql_budget(alias_dos, limits),
             Err(ProtocolError::GraphQlAliasLimitExceeded { max_aliases: 2 })
         );
+
+        // Valid triple-quoted block string with escaped \""" and braces inside
+        let block_str_ok =
+            r#"query { user(bio: """hello \""" { { { a1: x a2: y a3: z""") { id } }"#;
+        let block_stats = check_graphql_budget(block_str_ok, limits).unwrap();
+        assert_eq!(block_stats.max_depth_seen, 2);
+        assert_eq!(block_stats.aliases_seen, 0);
+
+        // Input object braces inside (...) do not count toward selection depth
+        let input_obj_ok = "query { user(filter: { a: { b: { c: { d: 1 } } } }) { name } }";
+        let input_stats = check_graphql_budget(input_obj_ok, limits).unwrap();
+        assert_eq!(input_stats.max_depth_seen, 2);
+        assert_eq!(input_stats.aliases_seen, 0);
+
+        // Unclosed block string rejected
+        let unclosed_block = r#"query { user(bio: """unclosed) { id } }"#;
+        assert_eq!(
+            check_graphql_budget(unclosed_block, limits),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+
+        // Unclosed '(' attempting to hide alias batching rejected
+        let unclosed_paren = "query { user(id: 1 { a1: x a2: x a3: x } }";
+        assert_eq!(
+            check_graphql_budget(unclosed_paren, limits),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+
+        // Extra closing ')' rejected
+        let extra_paren = "query { user(id: 1)) { id } }";
+        assert_eq!(
+            check_graphql_budget(extra_paren, limits),
+            Err(ProtocolError::GraphQlMalformed)
+        );
     }
 
     #[test]
@@ -396,14 +579,25 @@ mod tests {
         let mut handles = Vec::new();
         for i in 0..8 {
             let g = Arc::clone(&guard);
-            handles.push(thread::spawn(move || g.reserve(&format!("req-{i}"), 30)));
+            let key = format!("req-{i}");
+            handles.push(thread::spawn(move || {
+                let res = g.reserve(&key, 30);
+                (key, res)
+            }));
         }
 
         let mut reserved_count = 0usize;
         let mut overrun_count = 0usize;
+        let mut winning_key: Option<String> = None;
         for h in handles {
-            match h.join().unwrap() {
-                Ok(ReservationOutcome::Reserved { .. }) => reserved_count += 1,
+            let (key, outcome) = h.join().unwrap();
+            match outcome {
+                Ok(ReservationOutcome::Reserved { .. }) => {
+                    reserved_count += 1;
+                    if winning_key.is_none() {
+                        winning_key = Some(key);
+                    }
+                }
                 Err(ProtocolError::LimitOverrun) => overrun_count += 1,
                 other => panic!("unexpected outcome: {other:?}"),
             }
@@ -413,10 +607,26 @@ mod tests {
         assert_eq!(overrun_count, 5);
         assert_eq!(guard.remaining().unwrap(), 10);
 
-        // Replaying an existing key does not double-charge
-        let replay = guard.reserve("req-0", 30);
-        if let Ok(outcome) = replay {
-            assert_eq!(outcome, ReservationOutcome::Replayed { remaining: 10 });
+        // Replaying a captured winning key deterministically returns Replayed
+        let winner = winning_key.expect("at least one thread must reserve");
+        assert_eq!(
+            guard.reserve(&winner, 30).unwrap(),
+            ReservationOutcome::Replayed { remaining: 10 }
+        );
+    }
+
+    #[test]
+    fn idempotent_reservation_guard_bounds_tracked_keys() {
+        let guard = IdempotentReservationGuard::with_max_keys(100, 3);
+        for i in 0..5 {
+            assert!(guard.reserve(&format!("k-{i}"), 10).is_ok());
         }
+        assert_eq!(guard.tracked_keys_len().unwrap(), 3);
+        assert_eq!(guard.remaining().unwrap(), 50);
+        // Most recent key is still tracked for replay
+        assert_eq!(
+            guard.reserve("k-4", 10).unwrap(),
+            ReservationOutcome::Replayed { remaining: 50 }
+        );
     }
 }
