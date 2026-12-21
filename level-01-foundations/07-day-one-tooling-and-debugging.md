@@ -217,6 +217,6 @@ fn main() {
 
 - اجعل `cargo fmt` و `cargo clippy -- -D warnings` عادة تلقائية، واستخدم **`#[expect(lint, reason = "...")]`** بدل `#[allow]` لتنظيف الكتم القديم تلقائيًا.
 - استخدم **`fn main() -> ExitCode`** بدل `std::process::exit` لضمان تشغيل كل دوال `Drop` وتفريغ المخازن قبل الإنهاء.
-- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `dbg!(&x)` للاستعارة دون نقل الملكية، وأوامر `rust-lldb`/`rust-gdb` (`b`, `run`, `n`, `s`, `p`, `bt`, `frame variable`) للتنقيح العميق.
+- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `dbg!(&x)` للاستعارة دون نقل الملكية، وأوامر `rust-lldb`/`rust-gdb` (`b`, `run`, `n`, `s`, `p`, `bt`, `frame variable`) للتنقيح العميق؛ وطبّق `clippy` و`rustfmt` على [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rustc Book (Lint Levels & `expect`)](https://doc.rust-lang.org/rustc/lints/levels.html)، [Clippy Documentation](https://doc.rust-lang.org/clippy/)، توثيق [`std::process::ExitCode`](https://doc.rust-lang.org/std/process/struct.ExitCode.html)، [Rust Debugging Guide (`rust-lldb`/`rust-gdb`)](https://doc.rust-lang.org/rustc/codegen-options/index.html#debuginfo)، [Rustlings](https://rustlings.rust-lang.org/) | **السابق:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md) | **التالي:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](08-lifetime-variance.md)

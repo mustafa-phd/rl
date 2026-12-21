@@ -173,6 +173,6 @@ fn main() {
 - لكل قيمة مالك واحد؛ عند انتهاء نطاق المالك يُستدعى `Drop` حتميًا بترتيب عكسي (**LIFO**) بلا Garbage Collector.
 - للتحرير المبكّر استخدم `std::mem::drop(x)` (التي تنقل الملكية وتُبطل `x`)؛ أما استدعاء `x.drop()` المباشر فيُرفض بخطأ **`E0040`** منعًا للتحرير المزدوج.
 - **`Copy`** و **`Drop`** متنافيان منطقيًا: أي نوع يملك موردًا يحتاج `Drop` لا يمكن نسخه بتّيًا بـ `Copy`.
-- استخدم `.clone()` فقط عندما تحتاج نسخة مستقلة فعلًا، وإلا استعِر القيمة.
+- استخدم `.clone()` فقط عندما تحتاج نسخة مستقلة فعلًا، وإلا استعِر القيمة؛ وراجع تطبيق الملكية عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
-**المصادر:** [The Rust Programming Language (Ch. 4.1)](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)، [The Rust Reference (Destructors)](https://doc.rust-lang.org/reference/destructors.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **التالي:** [1.4 الاستعارة والشرائح والسلاسل](04-borrowing-and-slices.md)
+**المصادر:** [The Rust Programming Language (Ch. 4.1)](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)، [The Rust Reference (Destructors)](https://doc.rust-lang.org/reference/destructors.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **السابق:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md) | **التالي:** [1.4 الاستعارة والشرائح والسلاسل](04-borrowing-and-slices.md)

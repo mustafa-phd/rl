@@ -139,4 +139,4 @@ fn main() {
 - استخدم `Relaxed` للعدّادات المستقلة، وزوج `Release`/`Acquire` لنشر البيانات بأمان حتى على معالجات ARM64.
 - افصل العدّادات الساخنة بـ `#[repr(align(128))]` لتفادي False Sharing عبر x86-64 و Apple Silicon، وتذكّر أن `fetch_*` تُرجع القيمة القديمة.
 
-**المصادر:** Rust Atomics and Locks (Ch. 2–3)، The Rust Reference | **التالي:** [4.3 الأنماط الخالية من الأقفال](03-lock-free-patterns.md)
+**المصادر:** [Rust Atomics and Locks (Ch. 2–3)](https://mara.nl/atomics/foreword.html)، [The Rust Reference](https://doc.rust-lang.org/reference/) | **السابق:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](01-threads-channels-and-sync.md) | **التالي:** [4.3 الأنماط الخالية من الأقفال](03-lock-free-patterns.md)

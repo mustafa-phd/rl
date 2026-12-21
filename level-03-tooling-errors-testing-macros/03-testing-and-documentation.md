@@ -290,4 +290,4 @@ fn returns_zero_when_missing() {
 - استخدم `compile_fail` لإثبات رفض سوء الاستخدام وقت الترجمة، و`no_run` لأمثلة الشبكة/الملفات، والبادئة `# ` لإخفاء أسطر التجهيز في `rustdoc`.
 - اعزل I/O والوقت خلف Traits صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
 
-**المصادر:** The Rust Programming Language (Ch. 11)، The rustdoc Book (Documentation tests: Attributes & Hiding lines)، Effective Rust (Item 30) | **التالي:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md)
+**المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book (Documentation tests: Attributes & Hiding lines)](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/) | **السابق:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md) | **التالي:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md)

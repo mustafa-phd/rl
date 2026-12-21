@@ -280,4 +280,4 @@ fn main() {
 - `Pin` يحمي الأنواع `!Unpin` (التي تحتوي `PhantomPinned` أو مراجع ذاتية) من النقل في الذاكرة بعد بدء التنفيذ، بينما تسمح الأنواع `Unpin` بالتعديل المباشر عبر `Pin<&mut Self>`.
 - في خدمات الإنتاج: لا تحجب خيوط Tokio، حرّر `std::sync::Mutex` قبل `.await`، وطبّق Backpressure بـ Bounded Channels و `Semaphore` و `timeout`.
 
-**المصادر:** The Asynchronous Programming in Rust Book، Tokio Tutorial، Rust for Rustaceans (Ch. 8) | **التالي:** [4.5 وقت تشغيل Tokio: الأنماط، القنوات، والمزالق](05-tokio-runtime-patterns-and-pitfalls.md)
+**المصادر:** [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/)، [Tokio Tutorial](https://tokio.rs/tokio/tutorial)، Rust for Rustaceans (Ch. 8) | **السابق:** [4.3 الأنماط الخالية من الأقفال (Lock-Free)](03-lock-free-patterns.md) | **التالي:** [4.5 وقت تشغيل Tokio: الأنماط، القنوات، والمزالق](05-tokio-runtime-patterns-and-pitfalls.md)

@@ -130,4 +130,4 @@ fn main() {
 - فرّق بين **Validity** (خرقها = UB فوري) و **Safety** (ثابت تحميه حدود الوحدة)، وتأكد أن واجهتك العامة **Sound** لأي مدخلات آمنة.
 - إنشاء المؤشرات الخام آمن؛ تفكيكها هو ما يتطلب إثبات الصلاحية والمحاذاة وعدم التداخل.
 
-**المصادر:** The Rustonomicon (Ch. 1–2)، Rust for Rustaceans (Ch. 9)، The Rust Reference | **السابق:** [7.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-07-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [8.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md)
+**المصادر:** [The Rustonomicon (Ch. 1–2)](https://doc.rust-lang.org/nomicon/)، Rust for Rustaceans (Ch. 9)، [The Rust Reference](https://doc.rust-lang.org/reference/) | **السابق:** [7.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-07-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [8.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md)
