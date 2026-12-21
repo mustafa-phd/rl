@@ -38,6 +38,54 @@ fn main() {
 }
 ```
 
+### نسخة مكتبة `#![no_std]` حقيقية (تُترجَم بـ `--crate-type lib` بلا `std`)
+
+```rust
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::fmt::{self, Write};
+
+pub struct FixedBuf<const N: usize> {
+    data: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> FixedBuf<N> {
+    pub const fn new() -> Self {
+        Self { data: [0; N], len: 0 }
+    }
+
+    pub fn push_byte(&mut self, byte: u8) -> Result<(), ()> {
+        if self.len >= N {
+            return Err(());
+        }
+        self.data[self.len] = byte;
+        self.len += 1;
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.data[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Write for FixedBuf<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if bytes.len() > N - self.len {
+            return Err(fmt::Error);
+        }
+        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+```
+
+> **تطبيق عملي قابل للتشغيل:** جرّب وحدة `FixedBuf` الكاملة في [`src/fixed_buf.rs`](../examples/level-09-nostd/src/fixed_buf.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) (بصفر تبعيات خارجية) عبر:
+> `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` (بتفعيل `#![no_std]` الصارم) و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+
 ### هيكل ملف تنفيذي Bare-Metal حقيقي (`#![no_std]` + `#![no_main]`)
 
 ```rust

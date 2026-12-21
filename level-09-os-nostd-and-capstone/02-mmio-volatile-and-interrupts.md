@@ -41,6 +41,54 @@ fn main() {
 }
 ```
 
+### نسخة مكتبة `#![no_std]` حقيقية (`VolatileReg` بدون `std`)
+
+```rust
+#![no_std]
+
+use core::hint::spin_loop;
+use core::ptr;
+
+#[repr(transparent)]
+pub struct VolatileReg<T>(T);
+
+impl<T: Copy> VolatileReg<T> {
+    pub const fn new(init: T) -> Self {
+        Self(init)
+    }
+
+    pub fn read(&self) -> T {
+        let addr: *const T = &self.0;
+        // SAFETY: `addr` محاذى وصالح للقراءة لـ `T: Copy` طوال مدة `&self`.
+        unsafe { ptr::read_volatile(addr) }
+    }
+
+    pub fn write(&mut self, val: T) {
+        let addr: *mut T = &mut self.0;
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومحاذى للسجل.
+        unsafe { ptr::write_volatile(addr, val) };
+    }
+
+    pub fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.read());
+        self.write(next);
+    }
+}
+
+pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
+    for _ in 0..max_polls {
+        if (status_reg.read() & mask) != 0 {
+            return true;
+        }
+        spin_loop();
+    }
+    false
+}
+```
+
+> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg` ودالتَي `wait_ready` و `dma_fence` في [`src/mmio.rs`](../examples/level-09-nostd/src/mmio.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) عبر:
+> `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
