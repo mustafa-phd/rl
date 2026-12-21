@@ -140,6 +140,9 @@ fn main() -> io::Result<()> {
 }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص في [`src/framing.rs`](../examples/level-07-crypto-pqc/src/framing.rs) ضمن حزمة [`level-07-crypto-pqc`](../examples/level-07-crypto-pqc/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc`
+
 ### خطأ قريب: `stream.read` واحدة دون تأطير أو مهلة
 
 ```rust

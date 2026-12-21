@@ -76,6 +76,9 @@ fn main() {
 | التوقيع الرقمي | **Ed25519** | `ed25519-dalek` / `ring` |
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
+> **تطبيق عملي قابل للتشغيل:** اختبر التشفير المصادَق `AES-256-GCM` ورفض التلاعب بالـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-07-crypto-pqc/src/aead.rs) ضمن حزمة [`level-07-crypto-pqc`](../examples/level-07-crypto-pqc/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc`
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `self.0.fill(0)` العادية داخل `Drop` غير كافية؟** محسّن LLVM يرى أن الذاكرة ستُحرّر فورًا بعد `Drop` ولا أحد سيقرؤها، فيحذف عملية التصفير بالكامل (**Dead Store Elimination — DSE**)! `write_volatile` + `compiler_fence` يُجبران المترجم على إبقاء التصفير في كود الآلة.

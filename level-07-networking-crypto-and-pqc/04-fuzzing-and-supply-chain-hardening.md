@@ -84,6 +84,9 @@ cargo build --release --locked
 sha256sum target/release/my_app
 ```
 
+> **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-07-crypto-pqc/src/fuzz_targets.rs) ضمن حزمة [`level-07-crypto-pqc`](../examples/level-07-crypto-pqc/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

@@ -1,6 +1,6 @@
 # مساحة عمل التطبيقات العملية (`examples/`)
 
-مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
+مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 7 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
 
 ## محتوى مساحة العمل
 
@@ -12,6 +12,7 @@
 | **`level-04-tokio`** | المستوى 4 (درس 4.5) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `watch`، الضغط العكسي (`Backpressure`)، `tokio::select!`، والإيقاف الآمن (`CancellationToken` و `watch`) |
 | **`level-05-performance`** | المستوى 5 (دروس 5.1–5.4) | مقارنة `AoS` مقابل `SoA`، إعادة استخدام المخازن بـ `String::clear`، قياس الأداء الإحصائي بـ `criterion` و `black_box`، `SIMD` المحمول على Rust المستقر عبر `wide::f32x8` مع `std::arch`، وملف `[profile.profiling]` |
 | **`level-06-unsafe-miri`** | المستوى 6 (دروس 6.1–6.5) | تهيئة `MaybeUninit`، التخصيص اليدوي (`ptr::write` / `ptr::drop_in_place`)، الترادف و `UnsafeCell`، فحص حدود شرائح FFI تحت **Miri**، مخصّص `GlobalAlloc` معزول (`counting_allocator`)، وتتبع JSON مهيكَل بـ `tracing` مع حجب الأسرار (`tracing_spans`) |
+| **`level-07-crypto-pqc`** | المستوى 7 (دروس 7.1–7.4) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: تأطير ثنائي صفري النسخ و TCP محلي (`framing`)، تشفير مصادَق `AES-256-GCM` ومقارنة ثابتة الزمن `subtle` وتصفير `ZeroizeOnDrop` (`aead`)، تغليف `ML-KEM-768` واشتقاق هجين `HKDF-SHA256` وتوقيع `ML-DSA-65` (`pqc`)، وأهداف Fuzzing حتمية بـ `#[derive(Arbitrary)]` (`fuzz_targets`) |
 | **`level-08-verification`** | المستوى 8 (درسا 8.1 و 8.2) | الاختبار الخصائصي بـ `proptest` (خصائص Roundtrip، Idempotence، الحساب الآمن من الفيضان، و Oracle على `RingBuffer`) + حزم برهان صوري محمية بـ `#[cfg(kani)]` |
 
 ## التشغيل السريع
@@ -79,7 +80,19 @@ cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example 
 cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib
 ```
 
-### 6. تشغيل التحقق الصوري بـ **Kani** على المستوى 8
+### 6. تشغيل اختبارات ومثال المستوى 7 (التأطير، `AEAD`، `PQC`، و `Arbitrary`)
+
+تعمل جميع اختبارات الوحدة والتوثيق وأهداف التراجع الحتمية في `level-07-crypto-pqc` على **Rust المستقر** دون الحاجة إلى `libfuzzer-sys` أو Nightly:
+
+```bash
+# تشغيل كل اختبارات الوحدات (framing + aead + pqc + fuzz_targets) واختبار التوثيق
+cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc
+
+# تشغيل مثال الجلسة الهجينة الكامل (ML-KEM-768 + HKDF-SHA256 + AES-256-GCM + ML-DSA-65 + Framing)
+cargo run --manifest-path examples/Cargo.toml -p level-07-crypto-pqc --example secure_session
+```
+
+### 7. تشغيل التحقق الصوري بـ **Kani** على المستوى 8
 
 حزم البرهان في `examples/level-08-verification/src/lib.rs` محمية بـ `#[cfg(kani)]`، لذلك ينجح `cargo test` العادي دون الحاجة لتثبيت Kani.
 
@@ -97,8 +110,9 @@ cargo kani
 
 ---
 
-- شغّل `cargo test --manifest-path examples/Cargo.toml` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 3 و 4 و 5 و 6 و 8).
+- شغّل `cargo test --manifest-path examples/Cargo.toml` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 3 و 4 و 5 و 6 و 7 و 8).
 - شغّل `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help` لتجربة أداة المستوى 3 (`clap` + `anyhow` + `serde_json` + `TypeName`).
 - شغّل `cargo bench --manifest-path examples/Cargo.toml -p level-05-performance` لقياس فروق الكاش و SIMD إحصائيًا بـ `criterion`.
 - شغّل `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib` للتحقق من سلامة كود `unsafe` تحت Miri.
+- شغّل `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc` لتجربة التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، واختبارات تراجع `Arbitrary`.
 - شغّل `cargo kani` داخل `examples/level-08-verification/` للبرهان الرياضي الشامل على كل القيم الممكنة.

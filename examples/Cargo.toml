@@ -7,6 +7,7 @@ members = [
     "level-04-tokio",
     "level-05-performance",
     "level-06-unsafe-miri",
+    "level-07-crypto-pqc",
     "level-08-verification",
 ]
 
