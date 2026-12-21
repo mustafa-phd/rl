@@ -725,6 +725,9 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
             as u32 as u64;
 
         let structural = !(non_s0 | (non_s1 << 32));
+        if structural == 0 {
+            return XmlBlockMasks::default();
+        }
         // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2")]`، و `eq_mask_64` تستخدم AVX2 فقط على سجلات قيَم.
         unsafe {
             XmlBlockMasks {
@@ -1090,5 +1093,57 @@ mod tests {
         assert!(tape.iter().any(|t| t.kind == XmlTokenKind::Text));
         assert!(tape.iter().any(|t| t.kind == XmlTokenKind::CData));
         assert!(tape.iter().any(|t| t.kind == XmlTokenKind::Comment));
+    }
+
+    #[test]
+    fn pure_text_multiblock_fast_path_and_closing_carry_reset_parity() {
+        // 1) نص نقي يمتد عبر عدة كتل 64 بايت داخل عنصر و CDATA وتعليق (structural == 0 في الكتل الوسطى)
+        let pure_192 = vec![b'a'; 192];
+        let mut doc = Vec::new();
+        doc.extend_from_slice(b"<root><p>");
+        doc.extend_from_slice(&pure_192);
+        doc.extend_from_slice(b"</p><![CDATA[");
+        doc.extend_from_slice(&pure_192);
+        doc.extend_from_slice(b"]]><!--");
+        doc.extend_from_slice(&pure_192);
+        doc.extend_from_slice(b"--></root>");
+        assert_all_xml_scanners_match(&doc);
+
+        // 2) ملف نصي نقي بالكامل دون أي محرف هيكلي عبر عدة كتل + ذيل غير محاذٍ
+        let only_text = vec![b'z'; 205];
+        assert_all_xml_scanners_match(&only_text);
+
+        // 3) التحقق من تصفير `ClosingDelimiterCarry` بعد كتلة نص نقي (structural == 0):
+        // الكتلة 0 تنتهي بـ `]]` عند 62..=63 داخل CDATA، تليها كتلة 1 نص نقي (64 بايت `a`)،
+        // ثم تبدأ الكتلة 2 بـ `>` عند الموضع 128 — يجب ألا تُغلق CDATA كذبًا!
+        let mut cdata_carry = Vec::with_capacity(200);
+        cdata_carry.extend_from_slice(b"<![CDATA[");
+        cdata_carry.resize(62, b'x');
+        cdata_carry.extend_from_slice(b"]]");
+        assert_eq!(cdata_carry.len(), 64);
+        cdata_carry.extend_from_slice(&[b'a'; 64]); // كتلة 1: structural == 0
+        cdata_carry.extend_from_slice(b">still_inside_cdata]]><after/>");
+        assert_all_xml_scanners_match(&cdata_carry);
+        let cdata_tape = scan_xml_simd(&cdata_carry);
+        assert_eq!(cdata_tape.len(), 2);
+        assert_eq!(cdata_tape[0].kind, XmlTokenKind::CData);
+        assert!(cdata_tape[0].slice.ends_with(b">still_inside_cdata"));
+        assert_eq!(cdata_tape[1].kind, XmlTokenKind::StartTag);
+
+        // 4) نفس الاختبار للتعليق: الكتلة 0 تنتهي بـ `--` عند 62..=63، تليها كتلة 1 نص نقي،
+        // ثم تبدأ الكتلة 2 بـ `>` عند الموضع 128 — يجب ألا يُغلق التعليق كذبًا!
+        let mut comment_carry = Vec::with_capacity(200);
+        comment_carry.extend_from_slice(b"<!--");
+        comment_carry.resize(62, b'y');
+        comment_carry.extend_from_slice(b"--");
+        assert_eq!(comment_carry.len(), 64);
+        comment_carry.extend_from_slice(&[b'b'; 64]); // كتلة 1: structural == 0
+        comment_carry.extend_from_slice(b">still_inside_comment--><ok/>");
+        assert_all_xml_scanners_match(&comment_carry);
+        let comment_tape = scan_xml_simd(&comment_carry);
+        assert_eq!(comment_tape.len(), 2);
+        assert_eq!(comment_tape[0].kind, XmlTokenKind::Comment);
+        assert!(comment_tape[0].slice.ends_with(b">still_inside_comment"));
+        assert_eq!(comment_tape[1].kind, XmlTokenKind::StartTag);
     }
 }

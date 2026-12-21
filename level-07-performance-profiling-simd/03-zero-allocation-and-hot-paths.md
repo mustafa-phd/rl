@@ -52,6 +52,9 @@ fn main() {
   - شريحة **`&mut [T]`** مؤشر سمين `(ptr, len)` فقط؛ تتيح تعديل العناصر الموجودة في مكانها (`buf[i] = x`)، لكنها **تعجز عن تغيير الطول** (`push`/`clear`/`reserve`) لأنها لا تملك حقل `capacity`.
   - مرجع **`&mut Vec<T>`** يمنح وصولًا حصريًا لرأس المتجه الكامل `(ptr, len, cap)`، ما يتيح تفريغه بـ `clear()` وإعادة ملئه داخل حلقة ساخنة مع الاحتفاظ بنفس كتلة الـ Heap المحجوزة.
 - **`std::fmt::Write` مقابل `std::io::Write`:** سمة **`std::fmt::Write`** تكتب نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` عبر `write_str(&mut self, s: &str) -> fmt::Result` (تُرجع `<String as fmt::Write>::write_str` القيمة `Ok(())` دائمًا، وتُعالَج حالة نفاد الذاكرة `OOM` عبر معالج أخطاء التخصيص لا عبر `Err(fmt::Error)`)، بلا `io::Error` ولا استدعاءات نظام؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
+- **تعميم الثوابت `StackBuf<const N: usize>`:** الثابت العام `const N: usize` يصبح جزءًا من النوع وقت الترجمة، فتُخزَّن المصفوفة `[u8; N]` على المكدّس مباشرةً بلا أي تخصيص Heap، ويُنتج المترجم نسخةً مخصّصة (`Monomorphized`) لكل حجم مستخدَم (`StackBuf<32>` نوع مستقل عن `StackBuf<64>`).
+- **حذف مدد الصلاحية في `&mut self` (`alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`):** وفق القاعدة الثالثة لحذف مدد الصلاحية (Lifetime Elision)، عندما يكون أحد المدخلات `&self` أو `&mut self` فإن المخرج المرجعي يرث عمر `self` تلقائيًا (`fn alloc_bytes<'a>(&'a mut self, data: &[u8], align: usize) -> Option<&'a mut [u8]>`). هذا الربط يجعل استدعاء `arena.reset()` (`&mut self`) خطأ ترجمة طالما بقيت أي شريحة مستعارة حية، فيمنع `Use-After-Reset` وقت الترجمة!
+- **`#[global_allocator]` و `#[inline(never)]`:** تُسند سمة `#[global_allocator]` مخصّصًا بديلًا (مثل `jemalloc`/`mimalloc` أو `dhat::Alloc`) على مستوى الثنائي الكامل؛ أما `#[inline(never)]` فتمنع تضمين دالة باردة (مثل تنسيق رسالة خطأ أو مسار فحص نادر) داخل حلقة ساخنة للحفاظ على كثافة `L1 I-Cache` وإبقاء رمزها واضحًا في `perf`/Flamegraphs.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-07-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-07-performance/benches/layout_and_hot_path.rs):
 > ```bash
@@ -126,8 +129,8 @@ impl BumpArena {
 
     // الشريحة المرجعة مربوطة بعمر `&mut self`: يستحيل استدعاء reset() بينما لا تزال حية!
     fn alloc_bytes(&mut self, data: &[u8], align: usize) -> Option<&mut [u8]> {
-        debug_assert!(align.is_power_of_two());
-        let aligned = (self.cursor + (align - 1)) & !(align - 1);
+        assert!(align.is_power_of_two(), "align must be a power of two");
+        let aligned = self.cursor.checked_add(align - 1)? & !(align - 1);
         let end = aligned.checked_add(data.len())?;
         if end > self.storage.len() { return None; }
         self.storage[aligned..end].copy_from_slice(data);
@@ -166,6 +169,67 @@ fn main() {
   - **الداخلية:** طلب `33` بايت يُقرّب إلى فئة `48` أو `64` بايت، فتهدر `15–31` بايت في كل كائن.
   - **الخارجية:** تناوب تخصيصات قصيرة العمر مع كائنات طويلة العمر يخلّف فجوات صغيرة مبعثرة تمنع إعادة الصفحات لنظام التشغيل وترفع استهلاك `RSS` وإخفاقات `TLB`.
 - **فخّ التحرير عبر خيط مختلف (`Cross-Thread Deallocation`):** إذا خصّص الخيط A رسائل `Vec<u8>` ثم حرّرها الخيط B، لا يستطيع B إعادتها إلى كاشه المحلي بسهولة بل يدفعها لقائمة تحرير عن بُعد (`Remote Free-List`) عبر عمليات ذرّية وتنازع كاش؛ إعادة استخدام مخازن محلية لكل خيط أو تدويرها عبر `Pool` يزيل هذا العبء تمامًا.
+
+### 3. الأمن مقابل إعادة الاستخدام: تصفير الذاكرة (`CWE-226`) وحذف المخازن الميتة (`LLVM DSE`)
+
+إعادة استخدام المخازن عبر `clear()` أو `arena.reset()` تُصفّر `len`/`cursor` **دون مسح البايتات القديمة في الذاكرة**! إذا حمل المخزن مفتاح جلسة أو كلمة مرور أو رمز `JWT` ثم أُعيد استخدامه لمستأجر آخر أو كُشف عبر تفريغ نواة (`Core Dump`)، تقع ثغرة **إعادة استخدام الموارد دون مسح (`CWE-226`)**.
+
+- **لماذا لا تكفي `buf.fill(0)` قبل `drop`؟** يرى محسّن **LLVM** أن المخزن لن يُقرأ مجددًا قبل تحريره، فيحذف حلقة التصفير بالكامل كـ **حذف كتابة ميتة (`Dead-Store Elimination — DSE`)**!
+- **الحل الآمن:** استخدم حزمة **`zeroize`** (`Zeroize` / `ZeroizeOnDrop`) في الإنتاج، أو على مستوى `std` اكتب كل بايت عبر **`std::ptr::write_volatile`** متبوعًا بحاجز مترجم **`compiler_fence(Ordering::SeqCst)`** لمنع LLVM من حذف التصفير أو إعادة ترتيبه:
+
+```rust
+use std::ptr::write_volatile;
+use std::sync::atomic::{compiler_fence, Ordering};
+
+// تصفير حتمي مقاوم لحذف الكتابة الميتة (LLVM DSE) وآمن تحت Miri
+fn secure_zeroize(buf: &mut [u8]) {
+    for slot in buf.iter_mut() {
+        // SAFETY: `slot` مرجع حصري صالح وقابل للكتابة إلى عنصر `u8` داخل `buf`.
+        unsafe { write_volatile(slot, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn main() {
+    let mut secret_buf = *b"top-secret-session-token";
+    secure_zeroize(&mut secret_buf);
+    assert!(secret_buf.iter().all(|&b| b == 0));
+    println!("zeroized {} bytes safely", secret_buf.len());
+}
+```
+
+```rust
+// [خارجي: يتطلب حزمة zeroize في Cargo.toml مع ميزة derive]
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct SessionKey([u8; 32]);
+```
+
+### 4. منظومة التحليل والنسخ الصفري في Rust (`CompactString`، `bytes::Bytes`، `zerocopy`، `rkyv`)
+
+عندما تتجاوز الحاجة `Cow` و `clear()`، توفّر منظومة Rust أربع حزم إنتاجية لكل منها توازن واضح بين الأداء وحدود الثقة:
+
+| الحزمة | الآلية الجوهرية | متى تختارها؟ | المفاضلة / الحد الأمني |
+| --- | --- | --- | --- |
+| **`CompactString`** (`compact_str`) | تخزين مضمّن على المكدّس (`SSO` حتى **24 بايت** على 64-بت) بنفس حجم `String` | معرفات قصيرة، مفاتيح JSON، وسوم UTF-8 قصيرة | تحويلها إلى `String` المملوك عند الطول `<= 24` يتطلب تخصيصًا إن احتجته صراحةً |
+| **`bytes::Bytes`** | شريحة مرجعية ذرّية (`Arc`-backed) تدعم `clone()` و `slice()` بتكلفة `O(1)` بلا نسخ | خوادم الشبكة (`hyper`/`Tokio`/`tonic`) لتمرير حمولات عبر المهام | الاحتفاظ بشريحة 10 بايت من مخزن 1 MiB يُبقي الـ 1 MiB كاملًا حيًا حتى تُسقط الشريحة |
+| **`zerocopy`** | سمات اشتقاق (`FromBytes`/`IntoBytes`/`Immutable`) تفحص المحاذاة وصلاحية البتات وقت الترجمة | ترويسات الشبكة وملفات ثنائية ذات تخطيط ثابت (`#[repr(C)]`) بلا `unsafe` يدوي | يشترط أنواعًا ذات تمثيل بتّي صالح لكل الأنماط (لا `bool` عشوائي ولا `enum` بلا تحقق) |
+| **`rkyv`** | فك تسلسل صفري النسخ (`Archived<T>`) مباشرةً من مخزن بايتات | كاش IPC أو بيانات داخلية فائقة السرعة ومحمّلة بـ `mmap` | **قاعدة أمنية:** لا تستخدم `access_unchecked` على مدخلات غير موثوقة أبدًا؛ استخدم التحقق الكامل (`rkyv::access` / `bytecheck`) وإلا تسبّب UB! |
+
+```rust
+// [خارجي: يتطلب حزم compact_str و bytes و zerocopy و rkyv في Cargo.toml]
+use bytes::Bytes;
+use compact_str::CompactString;
+
+fn demo_zero_copy_ecosystem() {
+    let tag = CompactString::new("user:42"); // 0 تخصيص Heap (<= 24B مضمّنة)
+    let frame = Bytes::from_static(b"HDR:payload-body");
+    let body = frame.slice(4..); // قصّ صفري النسخ (O(1) بزيادة عدّاد مرجعي فقط)
+    assert_eq!(tag.as_str(), "user:42");
+    assert_eq!(&body[..], b"payload-body");
+}
+```
 
 ## مقارنة تقنيات إزالة التخصيص وتحسين المسار الساخن
 
