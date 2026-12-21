@@ -334,7 +334,9 @@ pub const WORKER_ALLOWED_SYSCALLS: [u32; 4] = [0, 1, 11, 231];
 /// 5. أي استدعاء آخر (مثل `execve=59` أو `socket=41`) يُقابل افتراضيًا بـ `SeccompVerdict::KillProcess`.
 #[allow(unused_variables)]
 pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
-    todo!("تحقّق أولًا من AuditArch::X86_64 وغياب X32_SYSCALL_BIT ثم افحص القائمة البيضاء وإلا أعد KillProcess")
+    todo!(
+        "تحقّق أولًا من AuditArch::X86_64 وغياب X32_SYSCALL_BIT ثم افحص القائمة البيضاء وإلا أعد KillProcess"
+    )
 }
 
 /// أخطاء التحقق من احتواء المسار النسبي بأسلوب Landlock / `RESOLVE_BENEATH`.
@@ -394,7 +396,11 @@ mod tests {
         assert_eq!(buf.push_byte(b'a'), Ok(()));
         assert_eq!(buf.push_byte(b'b'), Ok(()));
         assert_eq!(buf.push_slice(b"cde"), Err(BufFull));
-        assert_eq!(buf.as_str(), "ab", "يجب عدم حدوث كتابة جزئية عند تجاوز السعة");
+        assert_eq!(
+            buf.as_str(),
+            "ab",
+            "يجب عدم حدوث كتابة جزئية عند تجاوز السعة"
+        );
 
         assert!(write!(&mut buf, "cd").is_ok());
         assert_eq!(buf.as_str(), "abcd");
