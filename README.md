@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **61 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **62 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -11,7 +11,7 @@
 
 ---
 
-## خريطة المستويات (11 مستوى — 61 درسًا)
+## خريطة المستويات (11 مستوى — 62 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -55,6 +55,9 @@
 2. [5.2 التحليل (Profiling) والقياس الدقيق](level-05-performance-profiling-simd/02-profiling-and-benchmarking.md) — `perf`، Flamegraphs، `criterion`، و `std::hint::black_box`
 3. [5.3 التحسين الصفري التخصيص والمسارات الساخنة](level-05-performance-profiling-simd/03-zero-allocation-and-hot-paths.md) — إعادة استخدام المخازن (`clear()`), `Cow`، و `#[inline]`/`#[cold]`
 4. [5.4 المعالجة المتجهية (`SIMD`)](level-05-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md) — Auto-Vectorization، `std::simd` المحمول، وتعليمات العتاد `std::arch` وشروط المحاذاة والسلامة
+5. [5.5 محلّلات `SIMD` والأقنعة البتّية والماسحات بلا تفرّع (`simdjson` / `gigatoken` / `simdxml`)](level-05-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) — SWAR (`u64`) و `movemask`، دوران `trailing_zeros()`/`blsr`، قناع النصوص `prefix_xor`، وشريط `Flat Tape` صفري النسخ (`&[u8]`)
+
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات وقياسات `AoS`/`SoA`، إعادة استخدام المخازن، `wide::f32x8`، وماسح الأقنعة البتّية بنمط SWAR + الشريط المسطّح في [`examples/level-05-performance/`](examples/level-05-performance/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-05-performance`.
 
 ### المستوى 6: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات (`level-06-unsafe-ffi-and-miri/`)
 1. [6.1 المؤشرات الخام وثوابت السلامة](level-06-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T`، قدرات `unsafe` الخمس، و Validity مقابل Safety
@@ -120,7 +123,7 @@
 | **المستوى 2** | Effective Rust، Rust Design Patterns، Rust for Rustaceans، `std::collections` Guide، Too Many Linked Lists، Exercism (مسار Rust بالعربية) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
-| **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference |
+| **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، `simdjson` & SWAR Bitmask Scanners |
 | **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |

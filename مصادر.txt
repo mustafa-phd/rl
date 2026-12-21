@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى — 61 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى — 62 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -41,6 +41,9 @@
 - cargo-flamegraph — https://github.com/flamegraph-rs/flamegraph
 - Rust core::arch Documentation (Platform-Specific SIMD Intrinsics) — https://doc.rust-lang.org/core/arch/
 - Rust std::simd Documentation (Portable SIMD) — https://doc.rust-lang.org/std/simd/
+- simdjson (Parsing Gigabytes of JSON per Second) — https://github.com/simdjson/simdjson
+- Parsing Gigabytes of JSON per Second (Langdale & Lemire, VLDB 2019) — https://arxiv.org/abs/1902.08318
+- Bit Twiddling Hacks (SWAR & Bitmask Techniques) — https://graphics.stanford.edu/~seander/bithacks.html
 
 ## المستوى 6: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات
 - The Rustonomicon — https://doc.rust-lang.org/nomicon/
