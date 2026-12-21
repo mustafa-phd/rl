@@ -5,10 +5,12 @@
 ## مثال عملي
 
 ```rust
+use std::cell::UnsafeCell;
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 
-// 1) تحديث خالٍ من الأقفال لحساب "أكبر قيمة" عبر حلقة CAS (fetch_max يدويًا للتوضيح)
+// 1) تحديث خالٍ من الأقفال (Lock-Free) لحساب "أكبر قيمة" عبر حلقة CAS (fetch_max يدويًا للتوضيح)
 fn atomic_max(target: &AtomicU64, candidate: u64) {
     let mut cur = target.load(Ordering::Relaxed);
     while candidate > cur {
@@ -25,31 +27,80 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
     }
 }
 
-// 2) Spinlock بسيط يوضح دور Acquire عند القفل و Release عند التحرير
-struct SpinLock { locked: AtomicBool }
-impl SpinLock {
-    const fn new() -> Self { Self { locked: AtomicBool::new(false) } }
-    fn lock(&self) {
-        while self.locked.swap(true, Ordering::Acquire) {
-            std::hint::spin_loop();
+// 2) SpinLock بنمط TTAS (Test-and-Test-and-Set) مع حارس RAII (Drop) آمن ضد panic!
+// تنبيه: SpinLock خوارزمية حاجزة (Blocking) وليست Lock-Free رغم استخدامها للذرّيات.
+struct SpinLock<T> {
+    locked: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: القفل الحصري يضمن أن خيطًا واحدًا فقط يصل إلى `T` في أي لحظة،
+// ويكفي `T: Send` لنقل الوصول الحصري بين الخيوط بأمان.
+unsafe impl<T: Send> Sync for SpinLock<T> {}
+
+struct SpinGuard<'a, T> {
+    lock: &'a SpinLock<T>,
+}
+
+impl<T> SpinLock<T> {
+    const fn new(value: T) -> Self {
+        Self { locked: AtomicBool::new(false), value: UnsafeCell::new(value) }
+    }
+    fn lock(&self) -> SpinGuard<'_, T> {
+        loop {
+            if self
+                .locked
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return SpinGuard { lock: self };
+            }
+            // الدوران على قراءة فقط (Relaxed) يُبقي سطر الكاش في حالة Shared ويقلّل Cache Line Bouncing
+            while self.locked.load(Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
         }
     }
-    fn unlock(&self) {
-        self.locked.store(false, Ordering::Release);
+}
+
+impl<T> Deref for SpinGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: وجود الحارس يثبت امتلاك القفل حصريًا لهذا الخيط.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for SpinGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: وجود الحارس يثبت امتلاك القفل حصريًا، و `&mut self` يمنع الترادف.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SpinGuard<'_, T> {
+    fn drop(&mut self) {
+        // يُحرَّر القفل تلقائيًا بـ Release حتى لو حدث panic! أثناء التفاف المكدس (Unwinding)
+        self.lock.locked.store(false, Ordering::Release);
     }
 }
 
 fn main() {
     static PEAK: AtomicU64 = AtomicU64::new(0);
-    let lock = SpinLock::new();
+    let total = SpinLock::new(0u64);
     thread::scope(|s| {
         for v in [15u64, 92, 41, 77] {
-            s.spawn(move || atomic_max(&PEAK, v));
+            let total_ref = &total;
+            s.spawn(move || {
+                atomic_max(&PEAK, v);
+                *total_ref.lock() += v; // يتحرر الحارس تلقائيًا في نهاية السطر
+            });
         }
     });
-    lock.lock();
-    println!("peak={}", PEAK.load(Ordering::Relaxed));
-    lock.unlock();
+    let sum = *total.lock();
+    assert_eq!(PEAK.load(Ordering::Relaxed), 92);
+    assert_eq!(sum, 225);
+    println!("peak={}, sum={sum}", PEAK.load(Ordering::Relaxed));
 }
 ```
 
@@ -68,6 +119,16 @@ fn main() {
 
 **لماذا يفشل؟** تأخذ `compare_exchange` / `compare_exchange_weak` ترتيبَين منفصلين: `success` و `failure`. عند **الفشل** لا تُكتب أي قيمة جديدة بل تُنفّذ عملية **قراءة (`load`) فقط**؛ لذلك لا يجوز أبدًا تمرير `Release` أو `AcqRel` لترتيب الفشل، بل فقط `Relaxed` أو `Acquire` أو `SeqCst`.
 
+## هرمية ضمانات التقدّم (`Progress Guarantees`)
+
+| الضمان | الشرط الدقيق | أمثلة عملية |
+| --- | --- | --- |
+| **Wait-Free** (خالٍ من الانتظار) | **كل خيط** يُنهي عمليته في عدد محدود من الخطوات بغض النظر عن بقية الخيوط | `load` / `store` / `fetch_add` الذرّية المفردة |
+| **Lock-Free** (خالٍ من الأقفال) | **خيط واحد على الأقل** يُحرز تقدمًا في النظام ككل خلال عدد محدود من الخطوات حتى لو أُوقف غيره | حلقات `compare_exchange_weak` (`atomic_max`، `try_update`) |
+| **Blocking** (حاجز / مُقفِل) | توقّف خيط واحد (Preemption أو تعثّر) قد يُجمّد تقدم جميع الخيوط الأخرى | `Mutex`، `RwLock`، و**`SpinLock` (حاجز وليس Lock-Free!)** |
+
+> **تحذير مهم:** بناء **`SpinLock`** بالذرّيات لا يجعله خاليًا من الأقفال! إذا أُوقف الخيط الممسك بالحارس فستدور بقية الخيوط بلا تقدم. كما أن استخدام TTAS (قراءة `Relaxed` قبل CAS) يقلّل إبطال الكاش مقارنةً بـ TAS (`swap` المتكرر)، وحارس RAII (`Drop`) يمنع بقاء القفل مقفلًا للأبد عند حدوث `panic!`.
+
 ## مقارنة: `compare_exchange` مقابل `compare_exchange_weak` وخطر ABA
 
 | المفهوم | السلوك الدقيق | القاعدة الهندسية |
@@ -75,6 +136,74 @@ fn main() {
 | **`compare_exchange`** | لا يفشل إلا إذا تغيّرت القيمة فعلًا | استخدمه لعملية واحدة خارج حلقة |
 | **`compare_exchange_weak`** | قد يفشل عارضًا (Spurious Failure) على ARM/LL-SC | **الأسرع داخل حلقة `while`** (مثل `atomic_max` و `try_update`) |
 | **مشكلة ABA** | تتغير القيمة `A → B → A` فيظن CAS أنها لم تتغير! | خطيرة مع المؤشرات المعاد تدويرها في Heap؛ تُكتشف بـ **عدّاد إصدار (Tagged Pointer)**، بينما تمنع **Epoch-based Reclamation** أو **Hazard Pointers** إعادة تحرير العنوان وتخصيصه مبكرًا |
+
+### تتبّع عملي لمشكلة ABA في مكدس Treiber (`Treiber Stack`)
+
+افترض مكدسًا خاليًا من الأقفال حالته الأولية `head → A → B → C`:
+1. **الخيط 1** يبدأ `pop()`: يقرأ `head = A` ثم يقرأ `A.next = B`، لكنه يتوقف مؤقتًا (Preempted) قبل تنفيذ `CAS(head, A, B)`.
+2. **الخيط 2** يسحب `A` ويسحب `B` (فيصبح `head → C`)، ثم يحرّر `A` و `B`؛ بعد ذلك يخصّص عقدة جديدة يعيد المخصِّص فيها استخدام **نفس العنوان `A`**، ويضبط `A.next = C` ويدفعها فتصبح الحالة `head → A → C`.
+3. **الخيط 1** يستأنف وينفّذ `CAS(head, A, B)`: يرى أن `head == A` فينجح `CAS` ويضبط **`head = B`** — وهو عنوان محرَّر (**Use-After-Free**) أو مخصَّص لبيانات أخرى!
+4. **كيف نمنعها؟** إمّا بإرفاق عدّاد إصدار مع المؤشر (**Tagged Pointer / Double-Width CAS**) ليفشل `CAS` عند تغيّر الإصدار، أو بتأجيل تحرير العقد عبر **Epoch-based Reclamation** (`crossbeam-epoch`) أو **Hazard Pointers** ما دام أي خيط يحمل مؤشرًا إليها.
+
+### نمط `Seqlock` (قراءة متفائلة بلا أقفال للبيانات الصغيرة `Copy`)
+
+للبيانات الصغيرة المنسوخة (`Copy`) التي تُقرأ كثيرًا ونادرًا ما تُعدَّل (مثل طوابع الوقت أو لقطات الإعدادات)، يسمح **`Seqlock`** للقراء بالقراءة دون حجز أي قفل ودون الكتابة في سطر الكاش: يحمل عدّاد تسلسل ذرّي `seq` (**زوجي** = لقطة متسقة، **فردي** = كتابة جارية). في Rust الآمن، يجب أن تكون حقول الحمولة نفسها **ذرّية** (`AtomicU64`) لتجنّب سباق البيانات (Data Race UB) عند تداخل قراءة متفائلة مع كتابة متزامنة:
+
+```rust
+use std::sync::atomic::{fence, AtomicU64, AtomicUsize, Ordering};
+use std::thread;
+
+struct SeqPoint {
+    seq: AtomicUsize, // زوجي = مستقر، فردي = كتابة جارية
+    x: AtomicU64,
+    y: AtomicU64,
+}
+
+impl SeqPoint {
+    const fn new(x: u64, y: u64) -> Self {
+        Self { seq: AtomicUsize::new(0), x: AtomicU64::new(x), y: AtomicU64::new(y) }
+    }
+    // كاتب واحد (أو محمي بقفل للكتّاب فقط)
+    fn write(&self, x: u64, y: u64) {
+        let s = self.seq.load(Ordering::Relaxed);
+        self.seq.store(s + 1, Ordering::Relaxed);
+        fence(Ordering::Release); // يفصل وسم البداية الفردي عن كتابة الحقول
+        self.x.store(x, Ordering::Relaxed);
+        self.y.store(y, Ordering::Relaxed);
+        self.seq.store(s + 2, Ordering::Release); // ينشر اللقطة الزوجية المتسقة
+    }
+    fn read(&self) -> (u64, u64) {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let x = self.x.load(Ordering::Relaxed);
+            let y = self.y.load(Ordering::Relaxed);
+            fence(Ordering::Acquire); // يمنع إعادة ترتيب القراءات بعد فحص seq الثاني
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return (x, y);
+            }
+        }
+    }
+}
+
+fn main() {
+    let pt = SeqPoint::new(1, 10);
+    thread::scope(|s| {
+        s.spawn(|| {
+            for i in 2..=50 {
+                pt.write(i, i * 10);
+            }
+        });
+        let (x, y) = pt.read();
+        assert_eq!(y, x * 10); // دائمًا لقطة متسقة بلا أي تمزّق
+    });
+    assert_eq!(pt.read(), (50, 500));
+    println!("seqlock={:?}", pt.read());
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -146,8 +275,8 @@ fn main() {
 
 ---
 
-- `compare_exchange_weak` (و `try_update`) هو حجر الأساس للتحديثات الذرّية الخالية من الأقفال دون ثغرات TOCTOU.
-- احذر من مشكلة **ABA** عند تطبيق هياكل بيانات قائمة على المؤشرات، واستخدم عدّاد إصدار أو Epoch Reclamation.
-- لا تستخدم `SpinLock` في User-space بدل `Mutex` إلا بعد قياس حقيقي؛ فالتنافس العالي يحرق المعالج.
+- ميّز بين **Wait-Free** و **Lock-Free** و **Blocking**: حلقة `compare_exchange_weak` (و `try_update`) خالية من الأقفال، بينما **`SpinLock` حاجز (Blocking)** حتى مع TTAS وحارس RAII (`Drop`).
+- احذر من مشكلة **ABA** في الهياكل القائمة على المؤشرات (مثل Treiber Stack)، واستخدم عدّاد إصدار أو Epoch Reclamation / Hazard Pointers، واستفد من **`Seqlock`** للقراءة المتفائلة للبيانات الصغيرة `Copy`.
+- لا تستخدم `SpinLock` في User-space بدل `Mutex` إلا بعد قياس حقيقي؛ فالتنافس العالي أو Preemption يحرق المعالج.
 
 **المصادر:** Rust Atomics and Locks (Ch. 4، Ch. 6–7)، Rust for Rustaceans | **التالي:** [4.4 داخليات Future/Pin والمنفّذات](04-async-internals-pin-and-executors.md)
