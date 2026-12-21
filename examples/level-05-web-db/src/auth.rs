@@ -215,7 +215,7 @@ pub fn validate_oidc_claims(
         });
     }
 
-    if policy.now_unix > claims.exp.saturating_add(policy.leeway_secs) {
+    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
             exp: claims.exp,
             now: policy.now_unix,
@@ -347,7 +347,7 @@ pub fn verify_jwt_hs256(
         });
     }
 
-    if policy.now_unix > claims.exp.saturating_add(policy.leeway_secs) {
+    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
             exp: claims.exp,
             now: policy.now_unix,
@@ -367,7 +367,7 @@ pub fn verify_jwt_hs256(
 }
 
 // ============================================================================
-// 4. PASETO-v4-style Local AEAD (`v4.local.` — delegated to `token-primitives`)
+// 4. Wire-Compatible PASETO v4.local (`v4.local.` — delegated to `token-primitives`)
 // ============================================================================
 
 /// يشفّر حمولة في رمز محلي متوافق سلكيًا مع `PASETO v4.local` (32-byte nonce
@@ -388,7 +388,7 @@ pub fn seal_paseto_v4_local(
     )?)
 }
 
-/// يفك تشفير رمز بنمط `PASETO v4.local` ويتحقق من مصادقة الترويسة والتذييل والادعاء الضمني
+/// يفك تشفير رمز محلي متوافق سلكيًا مع `PASETO v4.local` ويتحقق من مصادقة الترويسة والتذييل والادعاء الضمني
 /// عبر البناء القياسي المفوَّض إلى `token-primitives`.
 pub fn open_paseto_v4_local(
     key: &PasetoLocalKey,
@@ -565,6 +565,42 @@ mod tests {
             })
         );
 
+        // مقبول قبل الحد الدقيق بثانية واحدة (now_unix == exp + leeway_secs - 1)
+        let mut before_exp_policy = policy.clone();
+        before_exp_policy.now_unix = claims.exp + before_exp_policy.leeway_secs - 1;
+        assert_eq!(
+            validate_oidc_claims("state-abc-789", &claims, &before_exp_policy),
+            Ok(())
+        );
+
+        // منتهي الصلاحية عند الحد الدقيق (now_unix == exp + leeway_secs) وفق RFC 7519 §4.1.4
+        let mut exact_exp_policy = policy.clone();
+        exact_exp_policy.now_unix = claims.exp + exact_exp_policy.leeway_secs;
+        assert_eq!(
+            validate_oidc_claims("state-abc-789", &claims, &exact_exp_policy),
+            Err(AuthError::TokenExpired {
+                exp: 1_700_000_600,
+                now: 1_700_000_600,
+            })
+        );
+
+        // التحقق من الحد الدقيق مع هامش سماح غير صفري (leeway_secs = 5)
+        let mut leeway_policy = policy.clone();
+        leeway_policy.leeway_secs = 5;
+        leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs - 1;
+        assert_eq!(
+            validate_oidc_claims("state-abc-789", &claims, &leeway_policy),
+            Ok(())
+        );
+        leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs;
+        assert_eq!(
+            validate_oidc_claims("state-abc-789", &claims, &leeway_policy),
+            Err(AuthError::TokenExpired {
+                exp: 1_700_000_600,
+                now: 1_700_000_605,
+            })
+        );
+
         let mut expired_policy = policy.clone();
         expired_policy.now_unix = 1_700_000_601;
         assert_eq!(
@@ -620,7 +656,34 @@ mod tests {
             Err(AuthError::InvalidSignature)
         );
 
-        // 4. رفض انتهاء الصلاحية
+        // 4. رفض انتهاء الصلاحية (بما في ذلك الحد الدقيق now_unix == exp + leeway_secs)
+        let before_exp_policy = sample_jwt_policy(1_700_000_899);
+        assert_eq!(
+            verify_jwt_hs256(&token, &key, &before_exp_policy),
+            Ok(claims.clone())
+        );
+
+        let exact_exp_policy = sample_jwt_policy(1_700_000_900);
+        assert_eq!(
+            verify_jwt_hs256(&token, &key, &exact_exp_policy),
+            Err(AuthError::TokenExpired {
+                exp: 1_700_000_900,
+                now: 1_700_000_900,
+            })
+        );
+
+        let mut leeway_policy = sample_jwt_policy(1_700_000_904);
+        leeway_policy.leeway_secs = 5;
+        assert_eq!(verify_jwt_hs256(&token, &key, &leeway_policy), Ok(claims));
+        leeway_policy.now_unix = 1_700_000_905;
+        assert_eq!(
+            verify_jwt_hs256(&token, &key, &leeway_policy),
+            Err(AuthError::TokenExpired {
+                exp: 1_700_000_900,
+                now: 1_700_000_905,
+            })
+        );
+
         let expired_policy = sample_jwt_policy(1_700_000_901);
         assert_eq!(
             verify_jwt_hs256(&token, &key, &expired_policy),
