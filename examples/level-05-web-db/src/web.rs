@@ -2,13 +2,17 @@
 //! (`Json`/`Path`/`State`) مع سقف حجم الجسم (`DefaultBodyLimit`) وطبقات وسيط `tower`
 //! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use axum::{
+    async_trait,
     error_handling::HandleErrorLayer,
-    extract::{DefaultBodyLimit, Path, State},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, State},
+    http::{header, request::Parts, StatusCode},
     routing::{get, post},
     BoxError, Json, Router,
 };
@@ -17,19 +21,43 @@ use tower::{
     limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
 };
 
+use crate::auth::{verify_jwt_hs256, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList};
 use crate::libsql_store::{Item, LibsqlError, LibsqlStore};
+
+/// الوقت الافتراضي الحتمي لساعة التحقق في الاختبارات المحلية.
+pub const DEFAULT_AUTH_NOW_UNIX: u64 = 1_700_000_100;
 
 /// حالة التطبيق المشتركة عبر `State<Arc<AppState>>`.
 pub struct AppState {
     pub db: LibsqlStore,
+    pub auth_key: Hs256Key,
+    pub auth_issuer: String,
+    pub auth_audience: String,
+    pub revocations: RevocationList,
+    clock_unix: AtomicU64,
 }
 
 impl AppState {
-    /// إنشاء حالة جديدة بقاعدة بيانات `libsql` محلية في الذاكرة.
+    /// إنشاء حالة جديدة بقاعدة بيانات `libsql` محلية في الذاكرة وإعدادات مصادقة حتمية.
     pub async fn in_memory() -> Result<Arc<Self>, LibsqlError> {
         Ok(Arc::new(Self {
             db: LibsqlStore::open_in_memory().await?,
+            auth_key: Hs256Key::new([0x5A; 32]),
+            auth_issuer: "https://auth.example.test".to_string(),
+            auth_audience: "level-05-api".to_string(),
+            revocations: RevocationList::new(),
+            clock_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
         }))
+    }
+
+    /// يعيد الوقت الحالي المعتمد للتحقق من صلاحية الرموز (`exp`/`nbf`).
+    pub fn now_unix(&self) -> u64 {
+        self.clock_unix.load(Ordering::Relaxed)
+    }
+
+    /// يضبط ساعة التحقق الحتمية للاختبارات المحلية.
+    pub fn set_now_unix(&self, now_unix: u64) {
+        self.clock_unix.store(now_unix, Ordering::Relaxed);
     }
 }
 
@@ -44,6 +72,66 @@ pub struct CreateItemRequest {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthResponse {
     pub status: String,
+}
+
+/// استجابة المسار المحمي (`GET /me`) بعد نجاح مستخرج الرمز الحامل (`Bearer`).
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeResponse {
+    pub sub: String,
+    pub iss: String,
+    pub aud: String,
+    pub jti: String,
+}
+
+/// مستخرج `Axum` عبر `FromRequestParts` يتحقق من ترويسة `Authorization: Bearer <jwt>`
+/// ويفرض تثبيت `HS256` وصلاحية `iss`/`aud`/`exp`/`nbf` وعدم وجود `jti` في قائمة الإلغاء.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedUser(pub JwtClaims);
+
+#[async_trait]
+impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let auth_header = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+
+        let token = auth_header
+            .strip_prefix("Bearer ")
+            .filter(|raw| !raw.is_empty())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+
+        let policy = JwtValidationPolicy {
+            expected_iss: state.auth_issuer.clone(),
+            expected_aud: state.auth_audience.clone(),
+            now_unix: state.now_unix(),
+            leeway_secs: 0,
+        };
+
+        let claims = verify_jwt_hs256(token, &state.auth_key, &policy)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+        if state.revocations.is_revoked(&claims.jti) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+
+        Ok(Self(claims))
+    }
+}
+
+async fn me(AuthenticatedUser(claims): AuthenticatedUser) -> Json<MeResponse> {
+    Json(MeResponse {
+        sub: claims.sub,
+        iss: claims.iss,
+        aud: claims.aud,
+        jti: claims.jti,
+    })
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -138,6 +226,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/healthz", get(health))
         .route("/readyz", get(readyz))
+        .route("/me", get(me))
         .route("/items", post(create_item))
         .route("/items/:id", get(get_item))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -506,5 +595,118 @@ mod tests {
         // أطلق الطلب الأول وتحقّق من نجاحه.
         release.notify_one();
         assert_eq!(req1.await.unwrap(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn protected_me_route_accepts_valid_bearer_and_rejects_unauthorized_tokens() {
+        use crate::auth::sign_jwt_hs256;
+        use base64ct::{Base64UrlUnpadded, Encoding};
+
+        let state = AppState::in_memory().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+
+        let valid_claims = JwtClaims {
+            sub: "alice-42".to_string(),
+            iss: state.auth_issuer.clone(),
+            aud: state.auth_audience.clone(),
+            jti: "jti-session-1".to_string(),
+            iat: DEFAULT_AUTH_NOW_UNIX - 50,
+            exp: DEFAULT_AUTH_NOW_UNIX + 300,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+        };
+        let valid_token = sign_jwt_hs256(&state.auth_key, &valid_claims).unwrap();
+
+        // 1. رمز صالح -> 200 OK
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let bytes = ok_resp.into_body().collect().await.unwrap().to_bytes();
+        let body: MeResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            MeResponse {
+                sub: "alice-42".to_string(),
+                iss: state.auth_issuer.clone(),
+                aud: state.auth_audience.clone(),
+                jti: "jti-session-1".to_string(),
+            }
+        );
+
+        // 2. غياب الترويسة -> 401 Unauthorized
+        let missing_resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/me").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. مخطط مصادقة غير Bearer أو توقيع فاسد أو alg: none -> 401 Unauthorized
+        let none_header = Base64UrlUnpadded::encode_string(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload_b64 =
+            Base64UrlUnpadded::encode_string(&serde_json::to_vec(&valid_claims).unwrap());
+        let alg_none_token = format!("{none_header}.{payload_b64}.sig");
+
+        for bad_auth in [
+            format!("Basic {valid_token}"),
+            "Bearer ".to_string(),
+            "Bearer not-a-jwt".to_string(),
+            format!("Bearer {alg_none_token}"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/me")
+                        .header(header::AUTHORIZATION, bad_auth)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // 4. رمز منتهي الصلاحية -> 401 Unauthorized
+        let expired_claims = JwtClaims {
+            jti: "jti-expired".to_string(),
+            exp: DEFAULT_AUTH_NOW_UNIX - 1,
+            ..valid_claims.clone()
+        };
+        let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+        let expired_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {expired_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 5. رمز ملغى عبر jti -> 401 Unauthorized
+        state.revocations.revoke("jti-session-1");
+        let revoked_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked_resp.status(), StatusCode::UNAUTHORIZED);
     }
 }
