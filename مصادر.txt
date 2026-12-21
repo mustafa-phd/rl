@@ -71,3 +71,13 @@ https://man7.org/linux/man-pages/man7/cgroups.7.html
 https://cyclonedx.org/specification/overview/
 https://spdx.dev/use/specifications/
 https://docs.sigstore.dev/
+https://docs.rs/embedded-hal/
+https://docs.rs/axum/
+https://hyper.rs/
+https://docs.rs/reqwest/
+https://github.com/launchbadge/sqlx
+https://docs.rs/rusqlite/
+https://diesel.rs/
+https://v2.tauri.app/
+https://gtk-rs.org/
+https://relm4.org/

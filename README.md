@@ -1,6 +1,6 @@
-# دورة هندسة الأنظمة والأمن بلغة Rust (10 مستويات)
+# دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **53 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **59 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -10,7 +10,7 @@
 
 ---
 
-## خريطة المستويات (10 مستويات — 53 درسًا)
+## خريطة المستويات (11 مستوى — 59 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -20,6 +20,7 @@
 5. [1.5 مدد الصلاحية (Lifetimes)](level-01-foundations/05-lifetimes.md) — `'a`، قواعد Elision، ومعنى `T: 'static` الدقيق
 6. [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](level-01-foundations/06-utf8-strings-and-os-paths.md) — `bytes()` مقابل `chars()` مقابل Graphemes، و `OsStr`/`PathBuf` بلا انهيارات
 7. [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](level-01-foundations/07-day-one-tooling-and-debugging.md) — قراءة أخطاء `rustc`، `clippy`، `rustfmt`، `dbg!`، `RUST_BACKTRACE`، و `lldb`/`gdb`
+8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
@@ -36,6 +37,7 @@
 3. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
 4. [3.4 الماكروز التصريحية والإجرائية](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene والأنماط) و Proc Macros (`Derive`, Attribute, Function-Like)
 5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
+6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
 ### المستوى 4: التزامن النظمي، الذرّيات، Async مع **Tokio**، والإجماع الموزَّع (`level-04-concurrency-and-tokio/`)
 1. [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) — `thread::scope`، `sync_channel`، `Arc<Mutex/RwLock>`، وتجنّب Deadlocks
@@ -74,9 +76,10 @@
 ### المستوى 9: أنظمة التشغيل، `no_std`، **eBPF**، ومشروع التخرج المعماري (`level-09-os-nostd-and-capstone/`)
 1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-capstone/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
 2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-capstone/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
-3. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-capstone/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
-4. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
-5. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
+3. [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-09-os-nostd-and-capstone/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لكتابة مشغّلات `no_std` محمولة واختبارها بـ Mock
+4. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-capstone/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
+5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
+6. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
 ### المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (`level-10-reverse-engineering-and-hardening/`)
 1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
@@ -84,6 +87,11 @@
 3. [10.3 النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM` / `TPM` / `PKCS#11`)](level-10-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) — `rustls`، `quinn`، `snow`، وإبقاء المفاتيح الخاصة داخل العتاد عبر مقابض توقيع معتمة
 4. [10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](level-10-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) — حلقات الإدخال/الإخراج `SQ`/`CQ` فائقة الإنتاجية، وعزل الحاويات بـ `Namespaces` و `Cgroups v2` مع `seccomp`/Landlock
 5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
+
+### المستوى 11: واجهات الويب، قواعد البيانات، وتطبيقات سطح المكتب (`level-11-web-databases-and-gui/`)
+1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-databases-and-gui/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
+2. [11.2 قواعد البيانات و `ORM`: `sqlx`, `rusqlite`, `Diesel`](level-11-web-databases-and-gui/02-databases-sqlx-rusqlite-diesel.md) — SQL المفحوص وقت الترجمة مقابل SQLite المدمجة مقابل ORM، مجمّع الاتصالات، Migrations، ومنع SQL Injection
+3. [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](level-11-web-databases-and-gui/03-desktop-gui-tauri-gtk-relm.md) — معمارية سطح المكتب في Rust: حدود أوامر `IPC` في Tauri، وشجرة عناصر `gtk-rs` التفاعلية بنمط Elm في `relm`
 
 ---
 
@@ -103,3 +111,4 @@
 | **المستوى 8** | Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
+| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `tower`، `sqlx` / `rusqlite` / `diesel.rs`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |
