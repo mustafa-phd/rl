@@ -138,27 +138,22 @@ pub fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
-/// الضرب النقطي الصديق للتحويل التلقائي (**Auto-Vectorization**) باستخدام `chunks_exact(8)` و 8 مجمّعات.
+/// الضرب النقطي الصديق للتحويل التلقائي (**Auto-Vectorization**) باستخدام `as_chunks::<8>()` و 8 مجمّعات.
 pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let (a, b) = (&a[..n], &b[..n]);
 
     let mut acc = [0.0f32; 8];
-    let mut a_chunks = a.chunks_exact(8);
-    let mut b_chunks = b.chunks_exact(8);
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
-    for (ac, bc) in a_chunks.by_ref().zip(b_chunks.by_ref()) {
+    for (ac, bc) in a_chunks.iter().zip(b_chunks) {
         for i in 0..8 {
             acc[i] += ac[i] * bc[i];
         }
     }
 
-    let tail: f32 = a_chunks
-        .remainder()
-        .iter()
-        .zip(b_chunks.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
+    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
 
     acc.into_iter().sum::<f32>() + tail
 }
@@ -169,25 +164,16 @@ pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
     let (a, b) = (&a[..n], &b[..n]);
 
     let mut acc = f32x8::ZERO;
-    let mut a_chunks = a.chunks_exact(8);
-    let mut b_chunks = b.chunks_exact(8);
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
-    for (ac, bc) in a_chunks.by_ref().zip(b_chunks.by_ref()) {
-        let va = f32x8::new([
-            ac[0], ac[1], ac[2], ac[3], ac[4], ac[5], ac[6], ac[7],
-        ]);
-        let vb = f32x8::new([
-            bc[0], bc[1], bc[2], bc[3], bc[4], bc[5], bc[6], bc[7],
-        ]);
+    for (&ac, &bc) in a_chunks.iter().zip(b_chunks) {
+        let va = f32x8::new(ac);
+        let vb = f32x8::new(bc);
         acc += va * vb;
     }
 
-    let tail: f32 = a_chunks
-        .remainder()
-        .iter()
-        .zip(b_chunks.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
+    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
 
     acc.reduce_add() + tail
 }
