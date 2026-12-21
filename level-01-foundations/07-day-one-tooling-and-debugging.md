@@ -2,6 +2,8 @@
 
 مترجم Rust (`rustc`) ليس خصمك بل **أقوى أداة تنقيح لديك**؛ ومع اقترانه بـ **`rustfmt`** (تنسيق موحّد)، **`clippy`** (تحليل ساكن يكتشف الأخطاء المنطقية والأداء)، **`dbg!`** (فحص فوري للقيم مع اسم الملف والسطر)، و**`RUST_BACKTRACE`** مع **`lldb`/`gdb`**، تقلّ ساعات البحث عن الأخطاء من اليوم الأول.
 
+في هذا الدرس نغطّي سلسلة أدوات اليوم الأول بمعيار الإنتاج: فحص الشيفرة عبر `fmt`/`clippy`/`dbg!`، كتم التحذيرات ذاتي التنظيف عبر **`#[expect(lint)]`** (Rust 1.81+) مقابل `#[allow(lint)]`، إنهاء البرامج بأمان عبر **`std::process::ExitCode`** دون تخطي `Drop`، وورقة أوامر مركّزة للتنقيح التفاعلي بـ **`rust-lldb`/`rust-gdb`**.
+
 ## مثال عملي
 
 ```rust
@@ -41,6 +43,95 @@ fn main() {
 
 **لماذا يفشل؟** المحدّد `{}` يتطلب سمة العرض للمستخدم **`Display`**، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تطبّق سمة التنقيح **`Debug`** (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
 
+## كتم التحذيرات ذاتي التنظيف: `#[expect(lint)]` مقابل `#[allow(lint)]`
+
+عندما تحتاج لكتم تحذير مبرّر مؤقتًا (مثل معامل محجوز لبروتوكول أو كود مؤقت)، قدّم **Rust 1.81** السمة **`#[expect(lint)]`** لتحلّ محل `#[allow(lint)]`:
+
+| السمة | إذا ظهر التحذير فعلًا | إذا اختفى التحذير بعد إعادة الهيكلة (Refactor) | متى تستخدمها؟ |
+| --- | --- | --- | --- |
+| **`#[allow(lint)]`** | تكتمه بصمت | **تبقى صامتة للأبد** وتُخفي أخطاءً مستقبلية جديدة! | فقط في الشيفرة المولّدة آليًا (Macros) حيث قد يظهر التحذير أو لا يظهر |
+| **`#[expect(lint, reason = "...")]`** | تكتمه بنجاح | **تطلق تحذير `unfulfilled_lint_expectations`** لتجبرك على حذف السمة القديمة | **الافتراضي في كل كود إنتاجي** — تنظيف ذاتي مضمون |
+
+```rust
+// ✅ #[expect] تثبت أن التحذير متوقّع ومبرّر؛ لو استُخدم trace_id لاحقًا سينبّهك المترجم لحذفها!
+#[expect(unused_variables, reason = "معامل محجوز لربط التتبّع في الإصدار القادم")]
+fn dispatch_job(job_id: u32, trace_id: &str) -> u32 {
+    job_id * 2
+}
+
+fn main() {
+    assert_eq!(dispatch_job(21, "req-001"), 42);
+    println!("dispatched=42");
+}
+```
+
+### خطأ قريب (Near-Miss): بقاء `#[expect]` قديمة بعد إصلاح الكود
+
+```rust
+// ❌ تفعيل deny على التوقعات غير المتحقّقة يفضح سمات #[expect] القديمة فورًا
+#![deny(unfulfilled_lint_expectations)]
+
+#[expect(dead_code, reason = "كانت غير مستخدمة سابقًا")]
+fn active_helper() -> i32 {
+    7
+}
+
+fn main() {
+    // active_helper مُستخدمة الآن ← خطأ ترجمة: this lint expectation is unfulfilled
+    println!("{}", active_helper());
+}
+```
+
+**لماذا يفشل؟** لأن `active_helper` أصبحت مستخدمة فعلًا فلم ينطلق تحذير `dead_code`؛ وهنا تفشل سمة `#[expect]` (بعكس `#[allow]` التي كانت ستبقى خاملة) وتُخبرك فورًا أن السمة لم تعد لازمة.
+
+## رموز الخروج الآمنة: `std::process::ExitCode` مقابل `std::process::exit`
+
+أحد أكثر أخطاء أدوات CLI خفاءً هو استدعاء `std::process::exit(1)` لإرجاع رمز خطأ لنظام التشغيل:
+- **`std::process::exit(code)`** يُنهي العملية **فورًا على مستوى نظام التشغيل** دون تفكيك المكدّس (**No Stack Unwinding**) — أي **لا يُستدعى أي `Drop`** للمتغيرات المحلية! النتيجة: مخازن الكتابة (`BufWriter`) لا تُفرَّغ للقرص، والملفات المؤقتة لا تُحذَف، وأقفال الموارد لا تُحرَّر.
+- **`fn main() -> std::process::ExitCode`** تُرجع رمز الخروج (`ExitCode::SUCCESS` أو `ExitCode::FAILURE` أو `ExitCode::from(code)`) **كقيمة عائدة طبيعية**، فيضمن المترجم تنفيذ كل دوال `Drop` بترتيبها العكسي قبل إنهاء العملية.
+
+```rust
+use std::process::ExitCode;
+
+struct FlushGuard<'a>(&'a str);
+
+impl Drop for FlushGuard<'_> {
+    fn drop(&mut self) {
+        // ✅ يُنفَّذ حتمًا عند العودة بـ ExitCode، لكنه كان سيتخطّى كليًا لو استدعينا process::exit!
+        println!("flushed buffer: {}", self.0);
+    }
+}
+
+fn run_cli(valid: bool) -> ExitCode {
+    let _guard = FlushGuard("audit.log");
+    if !valid {
+        eprintln!("invalid input");
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let code = run_cli(true);
+    assert_eq!(code, ExitCode::SUCCESS);
+    code
+}
+```
+
+## ورقة أوامر `rust-lldb` و `rust-gdb` (التنقيح التفاعلي)
+
+الأداتان **`rust-lldb`** و**`rust-gdb`** هما غلافان رسميان يحمّلان تلقائيًا عارضات Rust (**Pretty-Printers**) لتظهر `String` و`Vec` و`Option` و`Result` بشكل مقروء بدل مؤشرات خام. احرص على الترجمة بوضع `debug` (الافتراضي في `cargo build`):
+
+| الأمر | الاختصار / المعادل في `gdb` | الوظيفة أثناء الجلسة التفاعلية |
+| --- | --- | --- |
+| **`b <fn\|file:line>`** | `breakpoint set` / `break` | وضع نقطة توقف عند دالة (مثل `b normalize_score`) أو سطر محدد (`b main.rs:12`) |
+| **`run [args]`** | `r` | تشغيل البرنامج مع تمرير وسيطات سطر الأوامر حتى أول نقطة توقف |
+| **`n`** | `next` | التقدم سطرًا واحدًا (**Step Over**) دون الدخول داخل الدوال المُستدعاة |
+| **`s`** | `step` | الدخول داخل الدالة في السطر الحالي (**Step Into**) لتتبعها داخليًا |
+| **`p <expr>`** | `print` | طباعة قيمة متغير أو تعبير في الإطار الحالي (مثل `p total` أو `p scores`) |
+| **`bt`** | `backtrace` | عرض مكدّس الاستدعاءات الكامل لمعرفة المسار الذي أوصل التنفيذ هنا |
+| **`frame variable`** | `fr v` (`lldb`) / `info locals` (`gdb`) | عرض كل المتغيرات المحلية والمعاملات في الإطار الحالي دفعة واحدة |
+
 ## مقارنة أدوات التنقيح والفحص في Rust
 
 | الأداة | متى تعمل؟ | ماذا تكشف؟ | متى تختارها؟ |
@@ -59,8 +150,11 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** ترك `dbg!(secret_token)` في كود الإنتاج أو الاعتماد على `debug_assert!` للتحقق من مدخلات المستخدم.
+> **الخطأ 1:** ترك `dbg!(secret_token)` في كود الإنتاج أو الاعتماد على `debug_assert!` للتحقق من مدخلات المستخدم.
 > **التصحيح:** `dbg!` يطبع على `stderr` دائمًا حتى في `release`، و`debug_assert!` يُحذف تمامًا في `release`؛ استخدم `assert!` أو `Result` للتحقق الأمني من المدخلات، وأزل `dbg!` قبل الدمج.
+>
+> **الخطأ 2:** استدعاء `std::process::exit(1)` داخل دالة تملك ملفًا أو مخزنًا مؤقتًا أو قفلًا.
+> **التصحيح:** `exit()` تتخطى كل `Drop` فورًا؛ أعد `Result` إلى `main` واجعل `main` ترجع `ExitCode` لضمان تنظيف كل الموارد قبل الإغلاق.
 
 ## توقّع النتيجة
 
@@ -112,8 +206,8 @@ fn main() {
 
 ---
 
-- اجعل `cargo fmt` و `cargo clippy -- -D warnings` عادة تلقائية منذ اليوم الأول.
-- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `rustc --explain EXXXX` لفهم القاعدة الجذرية.
-- استخدم `dbg!(&x)` للاستعارة دون نقل الملكية، و`RUST_BACKTRACE=1` عند أي `panic!`, و`rust-lldb`/`rust-gdb` للتنقيح العميق.
+- اجعل `cargo fmt` و `cargo clippy -- -D warnings` عادة تلقائية، واستخدم **`#[expect(lint, reason = "...")]`** بدل `#[allow]` لتنظيف الكتم القديم تلقائيًا.
+- استخدم **`fn main() -> ExitCode`** بدل `std::process::exit` لضمان تشغيل كل دوال `Drop` وتفريغ المخازن قبل الإنهاء.
+- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `dbg!(&x)` للاستعارة دون نقل الملكية، وأوامر `rust-lldb`/`rust-gdb` (`b`, `run`, `n`, `s`, `p`, `bt`, `frame variable`) للتنقيح العميق.
 
-**المصادر:** [The Rustc Book](https://doc.rust-lang.org/rustc/)، [Clippy Documentation](https://doc.rust-lang.org/clippy/)، [Rust Debugging Guide (`rust-lldb`/`rust-gdb`)](https://doc.rust-lang.org/rustc/codegen-options/index.html#debuginfo)، [Rustlings](https://rustlings.rust-lang.org/) | **التالي:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](08-lifetime-variance.md)
+**المصادر:** [The Rustc Book (Lint Levels & `expect`)](https://doc.rust-lang.org/rustc/lints/levels.html)، [Clippy Documentation](https://doc.rust-lang.org/clippy/)، توثيق [`std::process::ExitCode`](https://doc.rust-lang.org/std/process/struct.ExitCode.html)، [Rust Debugging Guide (`rust-lldb`/`rust-gdb`)](https://doc.rust-lang.org/rustc/codegen-options/index.html#debuginfo)، [Rustlings](https://rustlings.rust-lang.org/) | **السابق:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md) | **التالي:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](08-lifetime-variance.md)

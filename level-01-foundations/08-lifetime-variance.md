@@ -2,7 +2,7 @@
 
 التوريث الفرعي (**Subtyping**) في Rust لا يعتمد على وراثة الفئات كما في اللغات كائنية التوجه، بل ينطبق على **مدد الصلاحية** فقط (`'static <: 'a` أي `'static` نوع فرعي لكل مدة `'a` لأنها تعيش على الأقل بقدرها)؛ ويحدّد **التباين (Variance)** متى يسمح المترجم بتمرير نوع فرعي مكان نوع أعمّ دون فتح ثغرة مؤشّر معلّق (**Dangling Pointer**).
 
-في هذا الدرس نغطّي التوريث الفرعي والتباين بدقة **Rustonomicon**: العلاقة `'long <: 'short`، الأنواع الثلاثة للتباين (**Covariant**، **Invariant**، **Contravariant**)، البرهان الدقيق لسبب وجوب ثبات `&'a mut T` في `T`، جدول وصفات `PhantomData<T>` للتحكم في التباين، والفرق الحاسم بين **إعادة الاستعارة (`&mut *r`)** ونقل ملكية `&mut T`.
+في هذا الدرس نغطّي التوريث الفرعي والتباين بدقة **Rustonomicon**: العلاقة `'long <: 'short`، الأنواع الثلاثة للتباين (**Covariant**، **Invariant**، **Contravariant**)، البرهان الدقيق لسبب وجوب ثبات `&'a mut T` في `T`، جدول وصفات `PhantomData<T>` للتحكم في التباين، القيود عالية الرتبة (**`for<'a>` HRTBs**) مع مؤشرات الدوال، حدس **فحص الإسقاط (`dropck`)**، والفرق الحاسم بين **إعادة الاستعارة (`&mut *r`)** ونقل ملكية `&mut T`.
 
 ## مثال عملي: التباين الطردي (`Covariant`) والعكسي (`Contravariant`)
 
@@ -144,6 +144,76 @@ fn main() {
 }
 ```
 
+## القيود عالية الرتبة (`for<'a>` HRTBs) مع مؤشرات الدوال
+
+عندما تأخذ دالة مؤشر دالة (`fn(&str)`) وتستدعيه على **متغير محلي تُنشئه بداخلها**، هناك فرق حاسم بين وضع `'a` على الدالة الخارجية وبين استخدام **`for<'a>`** (التكميم الكلي ∀: «لكل مدة صلاحية `'a`»):
+
+| التوقيع | من يختار المدة `'a`؟ | هل يمكن تمرير `&local` مُنشأ داخل الدالة؟ |
+| --- | --- | --- |
+| **`fn call_fixed<'a>(f: fn(&'a str))`** | **المستدعي (Caller)** قبل دخول الدالة | **لا (`E0597`)** — لأن `local` يُحرَّر قبل انتهاء `'a` التي اختارها المستدعي |
+| **`fn call_any(f: for<'a> fn(&'a str))`** | **جسم الدالة (Callee)** عند كل استدعاء داخلي | **نعم** — لأن `f` مضمون أنه يعمل مع **أي** مدة `'a` مهما قصرت |
+
+```rust
+// for<'a> fn(&'a str) تعني: مؤشر دالة يقبل مرجعًا بأي مدة صلاحية 'a تختارها call_on_local
+fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {
+    let local = String::from("hrtb-local");
+    f(&local) // ✅ call_on_local تختار 'a مساوية لعمر local الداخلي
+}
+
+fn byte_len(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    let n = call_on_local(byte_len);
+    assert_eq!(n, 10);
+    println!("hrtb_len={n}");
+}
+```
+
+### خطأ قريب (Near-Miss): `'a` مبكرة على الدالة بدل `for<'a>`
+
+```rust
+// ❌ المستدعي يختار 'a من الخارج، فلا يمكن ربطها بمتغير محلي يُحرَّر داخل الدالة
+fn call_fixed<'a>(f: fn(&'a str) -> usize) -> usize {
+    let local = String::from("temp");
+    f(&local) // خطأ ترجمة E0597: `local` does not live long enough
+}
+
+fn byte_len(s: &str) -> usize {
+    s.len()
+}
+
+fn main() {
+    println!("{}", call_fixed(byte_len));
+}
+```
+
+**لماذا يفشل؟** وضع `<'a>` على `call_fixed` يعني أن `local` يجب أن يعيش بقدر أي `'a` يختارها المستدعي خارج `call_fixed`، وهو مستحيل لمتغير محلي. الحل هو نقل التكميم إلى معامل الدالة: `for<'a> fn(&'a str) -> usize`.
+
+## حدس فحص الإسقاط (`Drop Check` / `dropck`)
+
+تُحرَّر المتغيرات المحلية في Rust **بالترتيب العكسي لإعلانها** (الأخير يُسقَط أولًا). وإذا كان لهيكلٍ تنفيذٌ مخصّص للسمة **`Drop`** (`impl Drop`) وهو يخزّن مرجعًا `&'a T`، فإن **فحص الإسقاط (`dropck`)** يفرض قاعدة صارمة: **يجب أن تعيش البيانات المستعارة أطول بشكل صارم من الهيكل** حتى لا يقرأ المُدمّر (`drop`) مرجعًا معلّقًا (**Dangling Reference**) لحظة التدمير!
+
+```rust
+// ❌ لأن Inspector يطبّق Drop، يضمن dropck ألا يُسقَط data قبل inspector
+struct Inspector<'a>(&'a str);
+
+impl Drop for Inspector<'_> {
+    fn drop(&mut self) {
+        println!("dropping: {}", self.0); // يقرأ المرجع أثناء التدمير!
+    }
+}
+
+fn main() {
+    let inspector;
+    let data = String::from("secret"); // أُعلن بعد inspector ← يُسقَط قبل inspector!
+    inspector = Inspector(&data);      // خطأ ترجمة E0597: `data` does not live long enough
+}
+```
+
+**لماذا يفشل؟** لو سُمح بهذا الترتيب، لأُسقِط `data` أولًا وحُرّرت ذاكرته، ثم استُدعي `Inspector::drop` فقرأ `self.0` بعد التحرير (**Use-After-Free**)! الحل هو إعلان `data` قبل `inspector` ليكون `inspector` أول من يُسقَط بينما `data` ما زالت حيّة. (ولو لم يطبّق `Inspector` سمة `Drop`، لقبل المترجم الكود لأن التدمير الافتراضي لا يقرأ المرجع).
+
 ## إعادة الاستعارة (`Reborrowing`: `&mut *r`) مقابل نقل `&mut T`
 
 المرجع الحصري `&mut T` **لا يطبّق `Copy`** (لأن نسخه سيصنع مرجعين تعديليين لنفس البيانات ويكسر الحصرية!). إذن كيف نستطيع تمرير `r: &mut String` إلى دالة ثم استخدام `r` مرة أخرى في السطر التالي؟
@@ -251,6 +321,6 @@ fn main() {
 - **`Covariant`** (`&'a T`، `Box<T>`، `Vec<T>`): يسمح بتمرير مدة أطول (`'static`) مكان مدة أقصر (`'a`) لأن الوصول للقراءة أو الملكية الحصرية.
 - **`Invariant`** (`&'a mut T` في `T`، `UnsafeCell<T>`، `Cell<T>`، `RefCell<T>`، `*mut T`): يمنع تغيير عمر `T` لحماية المراجع من التلف عند الكتابة (Use-After-Free).
 - **`Contravariant`** (`fn(T)` في `T`): دالة تقبل أي عمر (`&'a str`) تصلح حيث يُطلب عمر أطول (`&'static str`).
-- استخدم **`PhantomData`** لضبط التباين في الهياكل العامة بدون كلفة، وتذكّر أن **`&mut *r`** يعيد الاستعارة بدل نقل `&mut T` في الدوال العامة.
+- استخدم **`PhantomData`** لضبط التباين في الهياكل العامة بدون كلفة، و**`for<'a>`** عندما تحتاج الدالة تمرير مراجع محلية لمؤشر دالة أو إغلاق، وتذكّر أن **`dropck`** يمنع أي `Drop` من رؤية مرجع معلّق، وأن **`&mut *r`** يعيد الاستعارة بدل نقل `&mut T` في الدوال العامة.
 
-**المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rustonomicon (PhantomData)](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
+**المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rustonomicon (PhantomData)](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rustonomicon (Drop Check & HRTBs)](https://doc.rust-lang.org/nomicon/dropck.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
