@@ -57,7 +57,7 @@ fn main() {
     });
 }
 ```
-**لماذا يفشل؟** في **Work-Stealing Multi-Thread Runtime** قد تُستكمل المهمة على خيط آخر بعد `.await`؛ لذا يشترط `tokio::spawn` أن تكون القيم المحتجزة **`Send + 'static`**. استبدل `Rc` بـ `Arc`.
+**لماذا يفشل؟** في **Work-Stealing Multi-Thread Runtime** قد تُنقل المهمة لتنفيذها أو استكمالها على خيط آخر؛ لذا يشترط `tokio::spawn` أن تكون كل القيم الملتقطة داخل `async move` أو المحتجزة عبر `.await` محقِّقةً لقيد **`Send + 'static`** (راجع شرح `Send` و`T: 'static` في [الدرس 4.1](01-threads-channels-and-sync.md)). هنا التُقطت `Rc<i32>` داخل `async move` رغم عدم وجود `.await`، ففشل الـ `Future` في تحقيق `Send`؛ استبدل `Rc` بـ `Arc`.
 
 ## مقارنة أوقات التشغيل (`Tokio` vs `smol` vs `async-std`) وقنوات Tokio
 | العنصر | السلوك / الوضع في المنظومة | متى تستخدمه؟ |
