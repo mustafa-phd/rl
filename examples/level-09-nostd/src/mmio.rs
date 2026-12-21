@@ -56,8 +56,10 @@ pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) ->
 /// يُستخدم كبديل تمثيلي (placeholder) لمحاكاة الذاكرة (RAM) واختبارات الوحدة فقط.
 ///
 /// على عتاد DMA حقيقي (مثل ARM64 أو Cortex-M7)، هذا الحاجز **غير كافٍ** بمفرده؛
-/// إذ تتطلب برامج التشغيل الفعلية حواجز عتاد خاصة بالمعمارية (`dmb oshst` أو `dsb sy`،
-/// مثل `dma_wmb()`) مع صيانة كاش البيانات (D-cache clean/invalidate) أو مخازن DMA غير قابلة للتخزين المؤقت.
+/// إذ تتطلب برامج التشغيل الفعلية **`dsb sy` أو `dsb osh`** لإتمام عمليات صيانة كاش البيانات
+/// اليدوية (`D-Cache Clean`/`Invalidate`) قبل كتابة سجل الإطلاق أو قراءة البيانات،
+/// بينما يُستخدم **`dmb oshst`** (مثل `dma_wmb()` في Linux) لترتيب الكتابات إلى مخازن DMA
+/// المتماسكة أو غير القابلة للتخزين المؤقت (`Non-Cacheable`).
 pub fn dma_fence() {
     fence(Ordering::SeqCst);
 }
