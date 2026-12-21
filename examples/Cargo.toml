@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "level-04-tokio",
+    "level-05-performance",
     "level-06-unsafe-miri",
     "level-08-verification",
 ]
@@ -14,3 +15,7 @@ publish = false
 [workspace.lints.rust]
 # يسمح بسمة #[cfg(kani)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[profile.profiling]
+inherits = "release"
+debug = true
