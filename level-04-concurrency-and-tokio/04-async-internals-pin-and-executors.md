@@ -184,6 +184,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SumFuture` (`Future::poll` مع `Pin<&mut Self>`) و `poll_to_ready` (منفّذ استطلاع آمن بصفر `unsafe` عبر `Waker::noop()`) في [`ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+
 ---
 
 - `async fn` يولّد آلة حالات كسولة (`Future`) لا تتحرك إلا عبر `poll(Pin<&mut Self>, &mut Context)` من Executor.

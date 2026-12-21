@@ -1,16 +1,29 @@
-//! # مختبر المستوى 4: الذرّيات وترتيب الذاكرة (`Atomics & Memory Ordering`)
+//! # مختبر المستوى 4: التزامن النظمي، الذرّيات، `Future`/`Pin`، والإجماع الموزَّع
 //!
-//! الهدف: بناء ثلاث لبنات تزامن خالية من الأقفال (`Lock-Free`) بلغة Rust الآمنة:
-//! 1. `BoundedCounter`: عدّاد ذرّي محدود بسقف عبر حلقة `compare_exchange_weak`.
-//! 2. `OnceSignal`: نشر قيمة من منتِج إلى مستهلك بترتيب `Release`/`Acquire`.
-//! 3. `DropBarrier`: حاجز إسقاط بأسلوب `Arc` (`fetch_sub(Release)` + `fence(Acquire)`).
+//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 بلغة Rust الآمنة (`#![forbid(unsafe_code)]`)
+//! وبصفر تبعيات خارجية عبر الدروس `4.1` حتى `4.6`:
+//! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
+//!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
+//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter` (`compare_exchange_weak`)،
+//!    `OnceSignal` (`Release`/`Acquire`)، و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`).
+//! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture`)
+//!    ومنفّذ استطلاع آمن بصفر `unsafe` (`poll_to_ready` عبر `Waker::noop()`).
+//! 4. **درس 4.5 (`async_locks`):** تحرير `MutexGuard` قبل `.await` للحفاظ على `Send`
+//!    (`push_and_len_send`).
+//! 5. **درس 4.6 (`consensus`):** نصاب Raft و BFT (`raft_quorum` و `bft_quorum`)
+//!    وثوابت أمان الانتخاب والمحاكاة الحتمية بالبذرة (`ElectionSafetyTracker` و `seeded_dst_election_trace`).
 //!
-//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! شغّل الاختبارات من جذر المستودع:
 //! ```text
-//! cargo test -p ex-04-atomics
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
 //! ```
 
 #![forbid(unsafe_code)]
+
+pub mod async_locks;
+pub mod consensus;
+pub mod futures;
+pub mod threads;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
