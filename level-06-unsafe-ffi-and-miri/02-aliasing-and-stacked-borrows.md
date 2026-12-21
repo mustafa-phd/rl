@@ -42,6 +42,9 @@ fn main() {
 }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` واختباراتها تحت Miri في [`level-06-unsafe-miri`](../examples/level-06-unsafe-miri/src/lib.rs):
+> `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
@@ -96,16 +99,17 @@ fn main() {
     let mut h = Header { tag: 1, len: 100 };
     let p_len: *mut u32 = addr_of_mut!(h.len);
     unsafe { p_len.write_unaligned(200); }
+    let tag = h.tag;
     let val = h.len;
-    println!("len={val}");
+    println!("tag={tag}, len={val}");
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`len=200`** بأمان تام!
-لأن `addr_of_mut!` ينشئ `*mut u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32`** (والذي كان سيُحدث UB فورًا بسبب عدم المحاذاة)، ثم `write_unaligned` يكتب بأمان.
+سيطبع **`tag=1, len=200`** بأمان تام!
+لأن `addr_of_mut!` ينشئ `*mut u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32`** (والذي كان سيُحدث UB فورًا بسبب عدم المحاذاة)، ثم `write_unaligned` يكتب بأمان، كما أن نسخ `h.tag` و `h.len` إلى متغيرين محليين يتجنب استعارة حقول `#[repr(packed)]` غير المحاذاة.
 
 </details>
 

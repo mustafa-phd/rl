@@ -1,6 +1,6 @@
 # 6.3 التكامل مع C و ABI (`extern "C"`, `#[repr(C)]`, `CStr`, `catch_unwind`)
 
-للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع منع عبور **`panic!`** لحدود FFI أبدًا لأنه **UB فوري**.
+للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** — فمنذ Rust 1.81 يُنهي تفريغ `panic!` من Rust عبر `extern "C"` العملية فورًا (abort)، بينما يبقى التفريغ الأجنبي **UB**.
 
 ## مثال عملي
 
@@ -16,13 +16,15 @@ pub struct PacketStat {
 }
 
 // 2) دالة مصدرة بواجهة C ABI: تتحقق من null وتلتقط أي panic قبل العودة إلى C
+/// # Safety
+/// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL طوال الاستدعاء.
 #[no_mangle]
-pub extern "C" fn rust_inspect_cstr(ptr: *const c_char) -> PacketStat {
+pub unsafe extern "C" fn rust_inspect_cstr(ptr: *const c_char) -> PacketStat {
     if ptr.is_null() {
         return PacketStat { code: -1, len: 0 };
     }
     let res = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: تحققنا من عدم كونه null؛ يفترض عقد FFI نصًا منتهيًا ببايت NUL صالحًا.
+        // SAFETY: تحققنا من عدم كونه null؛ ويضمن عقد `# Safety` نصًا صالحًا منتهيًا ببايت NUL.
         let cstr = unsafe { CStr::from_ptr(ptr) };
         PacketStat { code: 0, len: cstr.to_bytes().len() }
     }));
@@ -36,11 +38,15 @@ extern "C" {
 
 fn main() {
     let msg = CString::new("hello-ffi").expect("لا يحتوي بايت NUL داخلي");
-    let stat = rust_inspect_cstr(msg.as_ptr());
+    // SAFETY: `msg` كائن `CString` حيّ، لذا `msg.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
+    let stat = unsafe { rust_inspect_cstr(msg.as_ptr()) };
     let positive = unsafe { abs(-42) }; // استدعاء دالة C
     println!("code={}, len={}, abs={positive}", stat.code, stat.len);
 }
 ```
+
+> **تطبيق عملي قابل للتشغيل:** جرّب `checked_ffi_slice` واختباراتها تحت Miri في [`level-06-unsafe-miri`](../examples/level-06-unsafe-miri/src/lib.rs):
+> `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri`
 
 ### خطأ قريب (Near-Miss)
 
@@ -67,7 +73,7 @@ fn main() {
 | `&str` / `String` (طول صريح، بلا `\0`) | **`CStr`** (مستعار) / **`CString`** (مملوك، ينتهي بـ `\0`) | تمرير `&str.as_ptr()` لـ C يقرأ خارج الحدود لعدم وجود `\0`! |
 | `struct` عادي | **`#[repr(C)] struct`** | Rust يعيد ترتيب الحقول فيفسد التوافق مع C |
 | `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
-| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | تفريغ المكدّس (Unwinding) عبر `extern "C"` يسبّب **UB**! |
+| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -101,7 +107,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `pub extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` تتحقق من أن `out` غير صفري ومن عدم فيضان `a.checked_add(b)`، وتكتب النتيجة في `*out` وتعيد `0` عند النجاح أو `-1` عند الخطأ، ثم اختبرها في `main`.
+اكتب دالة `pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` مع توثيق `# Safety` تتحقق من أن `out` غير صفري ومن عدم فيضان `a.checked_add(b)`، وتكتب النتيجة في `*out` وتعيد `0` عند النجاح أو `-1` عند الخطأ، ثم اختبرها داخل `unsafe` في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -109,12 +115,14 @@ fn main() {
 ```rust
 use std::ffi::c_int;
 
+/// # Safety
+/// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`.
 #[no_mangle]
-pub extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
+pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() { return -1; }
     match a.checked_add(b) {
         Some(sum) => {
-            // SAFETY: تحققنا من أن `out` غير صفري ويفترض عقد FFI أنه محاذى وصالح للكتابة.
+            // SAFETY: تحققنا من أن `out` غير صفري ويضمن عقد `# Safety` أنه محاذًى وصالح للكتابة.
             unsafe { *out = sum; }
             0
         }
@@ -124,9 +132,11 @@ pub extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int
 
 fn main() {
     let mut res: c_int = 0;
-    assert_eq!(rust_add_checked(10, 32, &mut res), 0);
+    // SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
+    assert_eq!(unsafe { rust_add_checked(10, 32, &mut res) }, 0);
     assert_eq!(res, 42);
-    assert_eq!(rust_add_checked(c_int::MAX, 1, &mut res), -1);
+    // SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
+    assert_eq!(unsafe { rust_add_checked(c_int::MAX, 1, &mut res) }, -1);
     println!("res={res}");
 }
 ```
@@ -135,7 +145,7 @@ fn main() {
 
 ---
 
-- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `extern "C"` + `CStr`/`CString` + فحص `null` + `catch_unwind`.
+- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` + `catch_unwind` لمنع إجهاض العملية.
 - حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة.
 - استخدم `bindgen` و `cbindgen` لأتمتة التوافق ومنع أخطاء التطابق اليدوي.
 

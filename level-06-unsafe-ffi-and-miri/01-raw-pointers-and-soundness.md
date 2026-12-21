@@ -33,6 +33,9 @@ fn main() {
 }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` واختباراتها تحت Miri في [`level-06-unsafe-miri`](../examples/level-06-unsafe-miri/src/lib.rs):
+> `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
@@ -87,7 +90,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة آمنة `get_unchecked_checked(slice: &[u8], idx: usize) -> Option<u8>` تتحقق أولًا من `idx < slice.len()` ثم تستخدم `unsafe { *slice.get_unchecked(idx) }` مع تعليق `// SAFETY:` دقيق، واختبرها مع فهرس صالح وفهرس خارج الحدود.
+اكتب دالة آمنة `get_checked(slice: &[u8], idx: usize) -> Option<u8>` تتحقق أولًا من `idx < slice.len()` ثم تستخدم `unsafe { *slice.get_unchecked(idx) }` مع تعليق `// SAFETY:` دقيق، واختبرها مع فهرس صالح وفهرس خارج الحدود.
 
 <details>
 <summary>الحل المقترح</summary>
