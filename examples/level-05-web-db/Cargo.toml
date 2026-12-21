@@ -7,13 +7,19 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.7"
+base64ct = { version = "1.8", features = ["alloc"] }
+chacha20poly1305 = "0.10"
+hmac = "0.13"
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 redb = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.11"
+subtle = "2.6"
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5", features = ["limit", "load-shed", "timeout", "util"] }
+zeroize = { version = "1.9", features = ["derive"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -7,6 +7,9 @@
 //! 3. **التمرين 3 (درس 5.1ب):** التراجع الأسي الآمن من الفيضان (`backoff_ms`) وسياسة الإعادة للمتكافئ فقط (`retry_idempotent`).
 //! 4. **التمرين 4 (درس 5.2):** استعلام معلَّم آمن ضد حقن SQL (`PreparedQuery`) وباني `WHERE` (`build_where_filter`).
 //! 5. **التمرين 5 (درس 5.2):** مجمّع اتصالات محدود السعة (`Pool::acquire` و `Pool::release`).
+//! 6. **التمرين 6 (درس 5.3 — المصادقة والرموز):** قواعد `PKCE S256` (`validate_pkce_verifier` و `verify_pkce_challenge_ct`)،
+//!    التحقق من `OIDC` (`validate_oidc_callback`)، حارس ترويسة `JWT` وتثبيت الخوارزمية (`guard_jwt_header`)،
+//!    وإلغاء/تدوير رموز التحديث مع كشف إعادة الاستخدام (`RefreshTokenStore`).
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -14,6 +17,8 @@
 //! ```
 
 #![forbid(unsafe_code)]
+
+use std::collections::{HashMap, HashSet};
 
 // ============================================================================
 // التمرين 1 (درس 5.1): استخراج المسار + الضغط العكسي + فحوصات الحياة والجاهزية
@@ -240,6 +245,177 @@ impl Pool {
     }
 }
 
+// ============================================================================
+// التمرين 6 (درس 5.3): المصادقة — PKCE S256 و OIDC وحارس JWT وتدوير/إلغاء الرموز
+// ============================================================================
+
+/// أخطاء التحقق من قواعد `code_verifier` في `PKCE S256` (RFC 7636).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkceError {
+    /// الطول خارج النطاق القياسي `43..=128` بايت.
+    InvalidLength(usize),
+    /// حرف خارج مجموعة أحرف `unreserved` المسموحة (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`).
+    DisallowedByte(u8),
+}
+
+/// تحقّق من التزام `code_verifier` بقواعد RFC 7636:
+///
+/// - الطول بين `43` و `128` بايت شاملةً (`43..=128`)؛ وإلا أعد `Err(PkceError::InvalidLength(len))`.
+/// - كل بايت يجب أن يكون حرفًا مسموحًا (`is_ascii_alphanumeric()` أو `'-' | '.' | '_' | '~'`)؛
+///   وإلا أعد `Err(PkceError::DisallowedByte(byte))`.
+pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
+    todo!("تحقق من طول verifier ضمن 43..=128 ومن أن كل بايت ضمن أحرف RFC 7636 unreserved")
+}
+
+/// قارن تحدي `PKCE S256` المتوقّع مع المشتق بزمن ثابت (دون خروج مبكر عند تطابق الطول).
+///
+/// - إذا اختلف الطول أو كانت أي سلسلة فارغة، أعد `false`.
+/// - وإلا اجمع فروق البايتات عبر `XOR` (`diff |= a ^ b`) وأعد `diff == 0`.
+pub fn verify_pkce_challenge_ct(_expected_b64: &str, _derived_b64: &str) -> bool {
+    todo!("قارن السلسلتين بزمن ثابت باستخدام طي XOR على البايتات مع رفض السلاسل الفارغة")
+}
+
+/// مطالبات رمز الهوية `OIDC ID Token` المبسّطة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcClaims {
+    pub iss: String,
+    pub aud: String,
+    pub nonce: String,
+    pub exp: u64,
+    pub nbf: Option<u64>,
+}
+
+/// أخطاء التحقق من رد نداء `OIDC` ومطالبات الهوية.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OidcError {
+    /// غياب أو عدم تطابق `state` (مؤشر لهجوم Login CSRF).
+    StateMismatch,
+    /// غياب أو عدم تطابق `nonce` (مؤشر لهجوم إعادة استخدام رمز الهوية).
+    NonceMismatch,
+    /// المُصدِر `iss` غير مطابق للمتوقّع.
+    IssuerMismatch,
+    /// الجمهور `aud` غير مطابق للعميل المتوقّع.
+    AudienceMismatch,
+    /// انتهت صلاحية الرمز (`now_unix > exp`).
+    Expired,
+    /// الرمز غير صالح بعد (`now_unix < nbf`).
+    NotYetValid,
+}
+
+/// تحقّق من ثوابت رد نداء `OIDC` بالترتيب التالي:
+///
+/// 1. ارفض `state` الفارغ أو غير المطابق بـ `Err(OidcError::StateMismatch)`.
+/// 2. ارفض `nonce` الفارغ أو غير المطابق بـ `Err(OidcError::NonceMismatch)`.
+/// 3. ارفض `claims.iss != expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
+/// 4. ارفض `claims.aud != expected_aud` بـ `Err(OidcError::AudienceMismatch)`.
+/// 5. ارفض `now_unix > claims.exp` بـ `Err(OidcError::Expired)`.
+/// 6. إذا وُجد `claims.nbf` وكان `now_unix < nbf`، أعد `Err(OidcError::NotYetValid)`.
+pub fn validate_oidc_callback(
+    _expected_state: &str,
+    _received_state: &str,
+    _expected_nonce: &str,
+    _claims: &OidcClaims,
+    _expected_iss: &str,
+    _expected_aud: &str,
+    _now_unix: u64,
+) -> Result<(), OidcError> {
+    todo!("تحقق بالترتيب من state و nonce و iss و aud و exp و nbf")
+}
+
+/// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwtHeaderError {
+    /// محاولة استخدام `alg: none` (بأي حالة أحرف مثل `"none"` أو `"None"` أو `"NONE"`).
+    AlgNoneRejected,
+    /// الخوارزمية المعلنة في الترويسة لا تطابق الخوارزمية المثبّتة (`pinned_alg`).
+    AlgorithmMismatch,
+    /// غياب معرّف المفتاح `kid` أو عدم وجوده ضمن قائمة المفاتيح المسموحة (`allowed_kids`).
+    InvalidKeyId,
+}
+
+/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و `alg: none`:
+///
+/// 1. إذا كان `alg.eq_ignore_ascii_case("none")`، أعد `Err(JwtHeaderError::AlgNoneRejected)`.
+/// 2. إذا كان `alg != pinned_alg`، أعد `Err(JwtHeaderError::AlgorithmMismatch)`.
+/// 3. إذا كان `kid` يساوي `None` أو غير موجود داخل `allowed_kids`، أعد `Err(JwtHeaderError::InvalidKeyId)`.
+/// 4. وإلا أعد `Ok(())`.
+pub fn guard_jwt_header(
+    _alg: &str,
+    _pinned_alg: &str,
+    _kid: Option<&str>,
+    _allowed_kids: &[&str],
+) -> Result<(), JwtHeaderError> {
+    todo!(
+        "ارفض alg: none (بأي حالة أحرف)، ثم طابق pinned_alg، ثم تحقق من وجود kid ضمن allowed_kids"
+    )
+}
+
+/// أخطاء تدوير وإلغاء رموز التحديث (`Refresh Token Rotation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotationError {
+    /// معرّف الرمز غير معروف في المخزن.
+    UnknownToken,
+    /// الرمز ملغًى مسبقًا.
+    Revoked,
+    /// اكتُشفت إعادة استخدام رمز مُدوَّر سابقًا؛ يجب إلغاء العائلة كاملة فورًا.
+    TokenReuseDetected,
+}
+
+/// مخزن في الذاكرة لتتبع عائلات رموز التحديث (`Refresh Token`) وإلغائها وكشف إعادة الاستخدام.
+#[derive(Debug, Default)]
+pub struct RefreshTokenStore {
+    /// الخريطة: `family_id -> active_jti` للرمز النشط حاليًا في كل عائلة.
+    active_by_family: HashMap<String, String>,
+    /// الخريطة: `jti -> family_id` لجميع الرموز الصادرة (النشطة والقديمة).
+    jti_to_family: HashMap<String, String>,
+    /// مجموعة `jti` الملغاة صراحةً.
+    revoked_jtis: HashSet<String>,
+    /// مجموعة العائلات الملغاة بالكامل بعد كشف إعادة الاستخدام.
+    revoked_families: HashSet<String>,
+}
+
+impl RefreshTokenStore {
+    /// ينشئ مخزنًا فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يُصدر رمز تحديث ابتدائيًا (`initial_jti`) لعائلة جلسة جديدة (`family_id`).
+    pub fn issue_family(&mut self, family_id: &str, initial_jti: &str) {
+        self.active_by_family
+            .insert(family_id.to_string(), initial_jti.to_string());
+        self.jti_to_family
+            .insert(initial_jti.to_string(), family_id.to_string());
+    }
+
+    /// يلغي معرّف رمز واحد (`jti`) صراحةً.
+    pub fn revoke_jti(&mut self, _jti: &str) {
+        todo!("أضف jti إلى self.revoked_jtis")
+    }
+
+    /// يعيد `true` إذا كان `jti` ملغًى صراحةً أو كانت عائلته ملغاة.
+    pub fn is_revoked(&self, _jti: &str) -> bool {
+        todo!("تحقق من revoked_jtis أو من كون عائلة jti داخل revoked_families")
+    }
+
+    /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` مع كشف إعادة الاستخدام:
+    ///
+    /// 1. إذا لم يكن `presented_jti` مسجّلًا في `jti_to_family`، أعد `Err(RotationError::UnknownToken)`.
+    /// 2. إذا كان `presented_jti` ملغًى صراحةً أو كانت عائلته ضمن `revoked_families`، أعد `Err(RotationError::Revoked)`.
+    /// 3. إذا لم يطابق `presented_jti` الرمز النشط حاليًا لتلك العائلة (`active_by_family`), فهذه محاولة
+    ///    إعادة استخدام (`Reuse`): أضف العائلة إلى `revoked_families` وأعد `Err(RotationError::TokenReuseDetected)`.
+    /// 4. وإلا حدّث الرمز النشط للعائلة إلى `next_jti`، وسجّل `next_jti -> family_id`، وأعد `Ok(())`.
+    pub fn rotate(&mut self, _presented_jti: &str, _next_jti: &str) -> Result<(), RotationError> {
+        let _ = (
+            &self.active_by_family,
+            &self.jti_to_family,
+            &self.revoked_jtis,
+            &self.revoked_families,
+        );
+        todo!("نفّذ التدوير مع فحص UnknownToken و Revoked وكشف TokenReuseDetected وإلغاء العائلة")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +596,185 @@ mod tests {
 
         let mut zero_pool = Pool::new(0);
         assert_eq!(zero_pool.acquire(), Err(PoolError::Exhausted));
+    }
+
+    #[test]
+    fn pkce_verifier_rules_and_constant_time_challenge_comparison() {
+        let valid = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(validate_pkce_verifier(valid), Ok(()));
+        assert_eq!(validate_pkce_verifier(&"a".repeat(128)), Ok(()));
+
+        assert_eq!(
+            validate_pkce_verifier("short"),
+            Err(PkceError::InvalidLength(5))
+        );
+        assert_eq!(
+            validate_pkce_verifier(&"a".repeat(129)),
+            Err(PkceError::InvalidLength(129))
+        );
+        let invalid_char = format!("{}!", "a".repeat(42));
+        assert_eq!(
+            validate_pkce_verifier(&invalid_char),
+            Err(PkceError::DisallowedByte(b'!'))
+        );
+
+        assert!(verify_pkce_challenge_ct("E9Melhoa2Owv", "E9Melhoa2Owv"));
+        assert!(!verify_pkce_challenge_ct("E9Melhoa2Owv", "E9Melhoa2Owx"));
+        assert!(!verify_pkce_challenge_ct("short", "longer"));
+        assert!(!verify_pkce_challenge_ct("", ""));
+    }
+
+    #[test]
+    fn oidc_callback_validates_state_nonce_and_time_claims() {
+        let claims = OidcClaims {
+            iss: "https://idp.example.test".to_string(),
+            aud: "client-1".to_string(),
+            nonce: "nonce-123".to_string(),
+            exp: 2_000,
+            nbf: Some(1_000),
+        };
+
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                1_500,
+            ),
+            Ok(())
+        );
+
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-bad",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                1_500,
+            ),
+            Err(OidcError::StateMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-other",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                1_500,
+            ),
+            Err(OidcError::NonceMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://other.example.test",
+                "client-1",
+                1_500,
+            ),
+            Err(OidcError::IssuerMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-2",
+                1_500,
+            ),
+            Err(OidcError::AudienceMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                2_001,
+            ),
+            Err(OidcError::Expired)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                999,
+            ),
+            Err(OidcError::NotYetValid)
+        );
+    }
+
+    #[test]
+    fn jwt_header_guard_pins_algorithm_and_rejects_alg_none() {
+        let allowed_kids = ["k1", "k2"];
+        assert_eq!(
+            guard_jwt_header("HS256", "HS256", Some("k1"), &allowed_kids),
+            Ok(())
+        );
+        assert_eq!(
+            guard_jwt_header("none", "HS256", Some("k1"), &allowed_kids),
+            Err(JwtHeaderError::AlgNoneRejected)
+        );
+        assert_eq!(
+            guard_jwt_header("NoNe", "HS256", Some("k1"), &allowed_kids),
+            Err(JwtHeaderError::AlgNoneRejected)
+        );
+        assert_eq!(
+            guard_jwt_header("RS256", "HS256", Some("k1"), &allowed_kids),
+            Err(JwtHeaderError::AlgorithmMismatch)
+        );
+        assert_eq!(
+            guard_jwt_header("HS256", "HS256", None, &allowed_kids),
+            Err(JwtHeaderError::InvalidKeyId)
+        );
+        assert_eq!(
+            guard_jwt_header("HS256", "HS256", Some("k99"), &allowed_kids),
+            Err(JwtHeaderError::InvalidKeyId)
+        );
+    }
+
+    #[test]
+    fn refresh_token_store_rotates_revokes_and_detects_reuse() {
+        let mut store = RefreshTokenStore::new();
+        store.issue_family("fam-1", "rt-1");
+        assert!(!store.is_revoked("rt-1"));
+
+        // تدوير صالح من rt-1 إلى rt-2
+        assert_eq!(store.rotate("rt-1", "rt-2"), Ok(()));
+
+        // إعادة استخدام rt-1 القديم تُلغي العائلة fam-1 بالكامل
+        assert_eq!(
+            store.rotate("rt-1", "rt-evil"),
+            Err(RotationError::TokenReuseDetected)
+        );
+        assert!(store.is_revoked("rt-2"));
+        assert_eq!(store.rotate("rt-2", "rt-3"), Err(RotationError::Revoked));
+
+        // الإلغاء الصريح لرمز منفرد
+        store.issue_family("fam-2", "rt-10");
+        store.revoke_jti("rt-10");
+        assert!(store.is_revoked("rt-10"));
+        assert_eq!(store.rotate("rt-10", "rt-11"), Err(RotationError::Revoked));
+        assert_eq!(
+            store.rotate("unknown-jti", "rt-12"),
+            Err(RotationError::UnknownToken)
+        );
     }
 }
