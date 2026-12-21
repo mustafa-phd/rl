@@ -30,7 +30,6 @@ jobs:
   miri-unsafe-check:
     name: Miri Check (Self-Contained Unsafe Blocks)
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       contents: read
     steps:
