@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = [
+    "ex-01-ownership",
+    "ex-02-typestate",
+    "ex-04-atomics",
+    "ex-07-unsafe-ffi",
+    "ex-08-constant-time",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
