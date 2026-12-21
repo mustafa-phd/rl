@@ -38,8 +38,8 @@ fn main() {
 RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now" cargo build --release
 
 # 2) تفعيل حراس المكدس و CFI (على Nightly مع LTO خصوصًا عند الربط بـ C/FFI؛ يتطلب `-Z build-std` مكوّن `rust-src` على nightly):
-RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -C lto -C codegen-units=1" \
-  cargo +nightly build --release -Z build-std
+RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1" \
+  cargo +nightly build --release -Z build-std --target x86_64-unknown-linux-gnu
 ```
 
 ```rust
@@ -83,6 +83,7 @@ fn main() { corrupt_rodata(b"CONST"); }
 - **لماذا `if idx < len` وحده لا يوقف Spectre v1؟** قد يُنفّذ المعالج القراءة `buf[idx]` تخمينيًا قبل التحقق من الشرط، فيُحمّل خط كاش يكشف بايتًا سريًا؛ القناع البتّي أو حاجز `lfence` يكبح القراءة خارج النطاق حتى تخمينيًا.
 - **حدود `std::hint::black_box`:** مجرد تلميح بأفضل جهد (best-effort) للمُحسِّن لغرض التعليم وقياس الأداء، ولا يُعد حاجزًا تشفيريًا للزمن الثابت أو ضد Spectre؛ في الإنتاج اعتمد على `subtle` أو حاجز العتاد `lfence` أو تعليمات التشفير العتادية (`AES-NI`/`ARMv8 AES`).
 - **حدود CFI و Shadow Stack:** تحمي من اختطاف تدفق التحكم، لكنها لا تمنع الهجمات المعتمدة على البيانات فقط (Data-Only Attacks) ولا ثغرات المنطق.
+- **لماذا نضيف `-C embed-bitcode=yes` و `--target` مع CFI؟** يمرّر Cargo الخيار `-C embed-bitcode=no` افتراضيًا، فيتعارض مع `-C lto` ما لم تُضمّن الـ bitcode صراحةً بـ `-C embed-bitcode=yes`؛ كما يعزل `--target` أعلام `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، وعلى أجهزة Linux غير `x86_64` (مثل `aarch64-unknown-linux-gnu`) استبدل ثلاثية الهدف الخاصة بجهازك.
 
 ## خطأ شائع
 
