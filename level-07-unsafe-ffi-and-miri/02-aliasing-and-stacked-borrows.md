@@ -153,4 +153,4 @@ fn main() {
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
 - حافظ على Provenance للمؤشرات واستخدم `addr_of_mut!` لتجنب إنشاء مراجع وسيطة غير صالحة.
 
-**المصادر:** The Rustonomicon (Aliasing)، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)
+**المصادر:** The Rustonomicon (Aliasing)، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **السابق:** [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)

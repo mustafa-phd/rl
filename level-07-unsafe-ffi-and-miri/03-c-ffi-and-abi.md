@@ -150,4 +150,4 @@ fn main() {
 - حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة.
 - استخدم `bindgen` و `cbindgen` لأتمتة التوافق ومنع أخطاء التطابق اليدوي.
 
-**المصادر:** The Rustonomicon (FFI)، The Rust Reference (ABI)، High Assurance Rust | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md)
+**المصادر:** The Rustonomicon (FFI)، The Rust Reference (ABI)، High Assurance Rust | **السابق:** [7.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md) | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md)
