@@ -478,6 +478,8 @@ def verify_course_exclusions(
         return
     if rel.parts[0].startswith("level-05"):
         level_label = "Level 5"
+    elif rel.parts[0].startswith("level-06"):
+        level_label = "Level 6"
     elif rel.parts[0].startswith("level-10"):
         level_label = "Level 10"
     elif rel.parts[0].startswith("level-12"):

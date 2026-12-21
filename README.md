@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **61 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
+**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **68 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
 
 > **توضيح منهجي صريح:** هذه الدورة **ليست بديلًا** عن الكتب المرجعية المعمّقة أو الخبرة العملية الميدانية؛ بل هي **خارطة طريق منظّمة ونقطة انطلاق مركّزة** تختصر عليك التشتت وتبني النماذج الذهنية الصحيحة بسرعة. لتحقيق إتقان حقيقي، اقرن كل مستوى بالمراجع الأساسية المعمّقة — مثل *Rust Atomics and Locks* و *The Rustonomicon* و *The Linux Programming Interface* و *Programming Rust* — وبمشاريع هندسية واقعية.
 
@@ -29,7 +29,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 61 درسًا حاليًا)
+## خريطة المستويات (12 مستوى — 68 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -106,8 +106,16 @@
 > **مشروع المرحلة 5 (Milestone Project):** وسّع [`examples/level-05-web-db/`](examples/level-05-web-db/) بإضافة نقطتَي `/healthz` و `/readyz` وطبقات `tower` (Timeout + ConcurrencyLimit) مع مسار CRUD معلَّم عبر `libsql`/Turso وتخزين `redb`.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db && cargo clippy --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings`
 
-### المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust *(قيد الإضافة)*
-> **قيد الإضافة:** سيتم إضافة دروس ومختبرات المستوى 6 (أمن تطبيقات الويب وثغرات `OWASP` وتحصين خدمات Rust) في المراحل القادمة.
+### المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust (`level-06-web-and-application-security/`)
+1. [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](level-06-web-and-application-security/01-authentication-identity-and-ato.md) — تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT`/`SAML`/Okta متعدد المستأجرين، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، تثبيت الجلسة، وتجاوز `MFA` مع `Typestate`
+2. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR`/`BOLA`/`BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد `EXIF`
+3. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
+4. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`/`XPath`، `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، كل أنواع `XSS` (`SVG`/`.docx`/CSP/WAF)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
+5. [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](level-06-web-and-application-security/05-protocol-ssrf-cache-race-and-graphql.md) — `SSRF` (`IMDSv2` و`DNS Rebinding` مع `SocketAddr` مثبَّت)، `HTTP Request Smuggling` (`hyper`)، `Cache Poisoning/Deception`، `Single-Packet Race Conditions`، `Host Header Injection`، وأمن `GraphQL`
+6. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
+7. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 60 ثغرة عبر 6 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، و`OWASP Top 10:2025`) مربوطة بدفاعات Rust المعمارية
+
+> **مشروع المرحلة 6 (Milestone Project):** ابنِ بوابة أمن تطبيقات ويب متعددة الطبقات بلغة Rust تدمج آلة حالة مصادقة و`MFA` بـ `Typestate`، وعزل مستأجرين `TenantScoped<T>`، وحارس `HMAC-Signed Session-Bound Double-Submit CSRF` مع `Fetch Metadata`، ومُحقِّق رفع ملفات بـ `Magic Bytes` و`Zip Slip`، وحارس `SSRF` (`Resolve-Once` + `PinnedPublicEndpoint`) وحدود `DoS` بلا أي `unwrap()` على مدخلات غير موثوقة *(سيتم إضافة الحزمتين المرافقتين `examples/level-06-web-security` و `exercises/ex-06-web-security` في المرحلة القادمة)*.
 
 ### المستوى 7: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-07-performance-profiling-simd/`)
 1. [7.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-07-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
@@ -209,7 +217,7 @@
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
 | **المستوى 5** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |
-| **المستوى 6** | أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust *(قيد الإضافة)* |
+| **المستوى 6** | OWASP Top 10 (2021 & 2025) / API 2023 / CI/CD / Kubernetes / LLM، OWASP Cheat Sheet Series، PortSwigger Web Security Academy، RFC 8725 / 7636 / 9112، W3C Fetch Metadata & CSP3، `jsonwebtoken` / `subtle` / `hmac` / `secrecy` / `ammonia` / `askama` / `regex` / `tower-http` / `async-graphql` |
 | **المستوى 7** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، Intel Intrinsics Guide، `simdjson` (64-Byte AVX2 SIMD & SWAR Bitmask Scanners) |
 | **المستوى 8** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
 | **المستوى 9** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |

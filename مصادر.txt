@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 61 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 68 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -47,6 +47,31 @@
 - Turso (libSQL Database Engine & Sync) — https://github.com/tursodatabase/turso
 - Diesel (Safe, Extensible ORM and Query Builder) — https://diesel.rs/
 - redb (Embedded ACID Key-Value Store in Pure Rust) — https://docs.rs/redb/
+
+## المستوى 6: أمن الويب وثغرات التطبيقات و OWASP بلغة Rust
+- OWASP Top 10:2021 (Web Application Security Risks) — https://owasp.org/Top10/
+- OWASP Top 10:2025 (Web Application Security Risks) — https://owasp.org/Top10/2025/
+- OWASP Top 10 CI/CD Security Risks — https://owasp.org/www-project-top-10-ci-cd-security-risks/
+- OWASP Kubernetes Top 10 — https://owasp.org/www-project-kubernetes-top-ten/
+- OWASP API Security Top 10:2023 — https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+- OWASP Top 10 for LLM Applications — https://genai.owasp.org/llm-top-10/
+- OWASP Cheat Sheet Series (Auth, Authz, CSRF, XSS, SSRF, DoS, GraphQL) — https://cheatsheetseries.owasp.org/
+- OWASP Web Security Testing Guide (WSTG) — https://owasp.org/www-project-web-security-testing-guide/
+- PortSwigger Web Security Academy — https://portswigger.net/web-security
+- IETF RFC 8725 — JSON Web Token Best Current Practices — https://datatracker.ietf.org/doc/html/rfc8725
+- IETF RFC 7636 — Proof Key for Code Exchange (PKCE) — https://datatracker.ietf.org/doc/html/rfc7636
+- IETF RFC 9112 — HTTP/1.1 Message Syntax and Routing — https://datatracker.ietf.org/doc/html/rfc9112
+- W3C Fetch Metadata Request Headers — https://w3c.github.io/webappsec-fetch-metadata/
+- W3C Content Security Policy Level 3 — https://www.w3.org/TR/CSP3/
+- jsonwebtoken (JWT Creation & Validation in Rust) — https://docs.rs/jsonwebtoken/
+- subtle (Constant-Time Cryptographic Comparisons in Rust) — https://docs.rs/subtle/
+- hmac (Generic-Array HMAC Implementation in Rust) — https://docs.rs/hmac/
+- secrecy (Secret-Keeping Wrapper Types in Rust) — https://docs.rs/secrecy/
+- ammonia (HTML Sanitization in Rust) — https://docs.rs/ammonia/
+- askama (Type-Safe Compile-Time Templates for Rust) — https://docs.rs/askama/
+- regex (Linear-Time NFA/DFA Regular Expressions in Rust) — https://docs.rs/regex/
+- tower-http (HTTP Middleware: Body Limits, CORS, Timeouts) — https://docs.rs/tower-http/
+- async-graphql (GraphQL Server with Depth & Complexity Limits) — https://docs.rs/async-graphql/
 
 ## المستوى 7: الأداء، التحليل (Profiling)، و SIMD
 - The Rust Performance Book — https://nnethercote.github.io/perf-book/

@@ -1,0 +1,216 @@
+# 6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)
+
+حتى لو كُتب كود التطبيق بلا ثغرة حقن واحدة، يمكن أن تسقط المنظومة بالكامل عبر **سجل DNS معلّق (`Subdomain Takeover`)**، أو **خادم قديم يسرّب أسماء الملفات (`IIS Tilde Enumeration`)**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb` (`Unauthenticated API Crash / DoS`)**، أو **ترقيع سطحي بـ Regex/Blocklist يُكسر خلال دقائق (`Patch Bypass`)**.
+
+**خريطة الدرس:** نبدأ بنموذج Rust يوضح منع انهيار الـ API (`No-Panic Parsing`) وحماية فك الضغط ضد `Zip Bomb` (سقف نسبة التضخّم والحجم المخرَج) وتطبيع المسار لمنع `Patch Bypass`، ثم نستعرض طبقات الحماية في `tower_http` (`RequestBodyLimitLayer`، المهلات، والحد من التزامن)، ثم نفصّل **المحاور الأربعة**: `Subdomain Takeover`، `IIS Tilde Enumeration`، `DoS / Unauthenticated API Crash` (بما فيها `HashDoS` و`SipHash` في Rust و`Slowloris`)، وهندسة **منع `Patch Bypass`** عبر المعالجة الجذرية واختبارات التراجع الأمنية.
+
+## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
+
+```rust
+// 1) تحليل آمن بلا unwrap() ولا فهرسة مباشرة [] -> يمنع Unauthenticated API Crash!
+fn parse_bounded_header(raw: &[u8], max_payload: usize) -> Result<(u16, &[u8]), &'static str> {
+    let (hdr, body) = raw.split_at_checked(4).ok_or("truncated header")?;
+    let kind = u16::from_be_bytes([hdr[0], hdr[1]]);
+    let declared_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+    if declared_len > max_payload {
+        return Err("payload exceeds limit");
+    }
+    let payload = body.get(..declared_len).ok_or("declared length out of bounds")?;
+    Ok((kind, payload))
+}
+
+// 2) حارس Zip/Decompression Bomb: يفرض سقفًا مطلقًا للحجم وسقفًا لنسبة التضخم
+fn check_decompression_budget(
+    compressed_bytes: usize,
+    output_bytes: usize,
+    max_output: usize,
+    max_ratio: usize,
+) -> Result<(), &'static str> {
+    if output_bytes > max_output {
+        return Err("decompressed output exceeds hard cap");
+    }
+    let denom = compressed_bytes.max(1);
+    if output_bytes / denom > max_ratio {
+        return Err("decompression ratio bomb detected");
+    }
+    Ok(())
+}
+
+// 3) تطبيع صارم قبل فحص التفويض (منع Patch Bypass عبر /admin;x أو //admin أو /Admin)
+fn canonical_first_segment(raw_path: &str) -> &str {
+    let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
+    let trimmed = without_query.trim_start_matches('/');
+    let first = trimmed.split('/').next().unwrap_or("");
+    // إزالة معاملات المسار (;jsessionid=...) التي تخدع مرشّحات الوكيل العكسي!
+    first.split(';').next().unwrap_or("")
+}
+
+fn is_admin_path(raw_path: &str) -> bool {
+    canonical_first_segment(raw_path).eq_ignore_ascii_case("admin")
+}
+
+fn main() {
+    // حزمة مبتورة أو بطول مزور -> Err نظيف بدل panic!
+    assert!(parse_bounded_header(&[0, 1], 64).is_err());
+    assert!(parse_bounded_header(&[0, 1, 0, 200, 9], 64).is_err());
+    assert_eq!(parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64), Ok((7, b"OK".as_slice())));
+
+    // قنبلة ضغط: 1 KiB مضغوطة تنتفخ إلى 50 MiB -> مرفوضة فورًا
+    assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
+    assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
+
+    // كل محاولات Patch Bypass تُكتشف كمسار إداري واحد!
+    for bypass in ["/admin", "//ADMIN/users", "/admin;v=1/panel", "/admin?x=1"] {
+        assert!(is_admin_path(bypass), "failed to catch {bypass}");
+    }
+    println!("No-panic parser, zip-bomb guard & path canonicalizer verified");
+}
+```
+
+### طبقات حماية التوافر في `Axum` / `tower_http` (`Body Limit`, `Timeout`, `ConcurrencyLimit`)
+
+```rust,ignore
+// [خارجي: يتطلب axum, tower, tower_http]
+use axum::{routing::post, Router};
+use std::time::Duration;
+use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
+use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
+
+fn hardened_router() -> Router {
+    Router::new()
+        .route("/api/upload", post(|| async { "ok" }))
+        .layer(
+            ServiceBuilder::new()
+                // 1) منع استنفاد الذاكرة عبر أجسام طلبات ضخمة (1 MiB حد أقصى)
+                .layer(RequestBodyLimitLayer::new(1024 * 1024))
+                // 2) منع Slowloris والاتصالات المعلّقة بمهلة صارمة
+                .layer(TimeoutLayer::new(Duration::from_secs(10)))
+                // 3) ضغط عكسي (Backpressure) لمنع إغراق المعالج والـ Pool
+                .layer(ConcurrencyLimitLayer::new(256)),
+        )
+}
+```
+
+### خطأ قريب (Near-Miss): فهرسة غير مفحوصة تُسقط الخادم عند Runtime (`Unauthenticated API Crash`)
+
+```rust
+// ❌ [runtime] استخدام الفهرسة المباشرة payload[..declared_len] على طول قادم من الشبكة يسبب panic!
+fn parse_unsafe(raw: &[u8]) -> &[u8] {
+    let declared_len = u16::from_be_bytes([raw[0], raw[1]]) as usize;
+    &raw[2..2 + declared_len] // panic: range end index 1002 out of range for slice of length 4
+}
+
+fn main() {
+    let malicious_packet = [0x03, 0xE8, b'A', b'B']; // يدّعي طول 1000 بايت لكنه 4 بايتات فقط!
+    let _ = parse_unsafe(&malicious_packet);
+}
+```
+
+**لماذا يفشل؟** في خادم ويب غير مصادَق عليه، طلب واحد بحجم 4 بايتات يُطلق `panic!` في المهمة (أو يُسقط الخادم بأكمله إن كان `panic = "abort"` في ملف الإطلاق). استبدال `[..]` بـ `.get(..)` و`split_at_checked` يحوّل الانهيار إلى `Err` رخيص وآمن.
+
+---
+
+## تشريح ثغرات البنية التحتية، توافر الخدمة، وتجاوز الترقيعات
+
+### 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`)
+
+- **كيف يحدث؟** تُنشئ المؤسسة سجل DNS مثل `docs.example.com CNAME my-old-bucket.s3-website.amazonaws.com` (أو Azure App Service / GitHub Pages / Heroku). لاحقًا، يُحذف المورد السحابي دون حذف سجل الـ DNS، فيصبح السجل **معلّقًا (`Dangling CNAME / A / NS`)**.
+- **الأثر الأمني الكارثي:** يسجّل المهاجم الاسم المحذوف `my-old-bucket` على المنصة السحابية، فيستضيف محتواه تحت `https://docs.example.com` بشهادة TLS شرعية! عندها يستطيع:
+  1. قراءة كوكيز النطاق الأب (`Domain=.example.com`) وتنفيذ **`Subdomain Cookie Tossing`** لكسر `Double-Submit CSRF` (الدرس 6.3).
+  2. تجاوز قوائم `CORS` و`CSP` و`OAuth` التي تثق بـ `*.example.com`.
+  3. تنفيذ تصيّد فائق المصداقية على النطاق الرسمي.
+- **الدفاع الهندسي:** حذف سجل DNS **قبل** حذف المورد السحابي في قوالب Infrastructure-as-Code (`Terraform` / `OpenTofu`)، تشغيل فحص دوري آلي للكشف عن سجلات `CNAME`/`A`/`NS` المعلّقة (`NXDOMAIN` أو استجابات الخطأ للمزودين)، وعدم استخدام `Domain=.example.com` للكوكيز الحساسة (استخدم بادئة `__Host-`).
+
+### 2. تعداد الملفات بعلامة التلدة في `Microsoft IIS` (`IIS Tilde ~1 Enumeration`)
+
+- **كيف يحدث؟** في خوادم `Microsoft IIS` القديمة أو غير المحصّنة على Windows، يولّد نظام الملفات أسماءً قصيرة بتوافق `8.3` (`backup_2025.zip` → `BACKUP~1.ZIP`). عند إرسال طلب `OPTIONS /a*~1*/.aspx`، يعيد الخادم `404` إن تطابق النمط و`400` إن لم يتطابق، مما يسمح للمهاجم بتعداد أول 6 أحرف وأول 3 أحرف من امتداد **كل ملف ومجلد مخفي** (مثل `CONFIG~1.BAK` أو `ADMIN_~1`)!
+- **الدفاع الهندسي:** تعطيل توليد أسماء `8.3` في Windows (`fsutil 8dot3name set 1`)، تفعيل قواعد تصفية الطلبات التي ترفض `~` في IIS أو الوكيل العكسي، واستخدام خوادم Rust الحديثة (`Axum`/`hyper`) على Linux في بيئة نظيفة لا تحتوي هذه الآليات الإرثية.
+
+### 3. هجمات حجب الخدمة وانهيار واجهات الـ API (`DoS / Unauthenticated API Crash`)
+
+| متجه `DoS` | كيف يُسقط الخدمة؟ | الدفاع المعماري في Rust |
+| --- | --- | --- |
+| **الانهيار على مدخلات غير موثوقة (`Panics`)** | `unwrap()`, `expect()`, الفهرسة المباشرة `s[i]`, القسمة على صفر، أو فيضان حسابي في وضع Debug | حظر `unwrap`/`expect`/`indexing` في مسارات الشبكة عبر Clippy (`#![deny(clippy::unwrap_used, clippy::indexing_slicing)]`) واستخدام `.get()` و`checked_*` |
+| **`HashDoS`** | إرسال آلاف المفاتيح المصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n²)` وتجميد المعالج | **ميزة Rust المدمجة:** `std::collections::HashMap` يستخدم خوارزمية **`SipHash-1-3` ببذرة عشوائية** لكل عملية — مقاوم لـ `HashDoS` افتراضيًا! (لا تستبدله بـ `FxHashMap` أو `AHash` بدون بذرة عشوائية على مدخلات غير موثوقة) |
+| **قنابل فك الضغط (`Zip / Gzip / Brotli Bombs`)** | ملف `gzip` بحجم 10 KiB يتمدد في الذاكرة إلى 10 GiB فيسقط الحاوية بـ `OOMKilled` | قراءة المخرج عبر `Read::take(MAX_DECOMPRESSED_BYTES)` + فحص نسبة التضخّم + تفعيل `RequestBodyLimitLayer` قبل فك الضغط |
+| **التخصيص غير المحدود (`Unbounded Allocations`)** | `Vec::with_capacity(user_len)` حيث `user_len = u32::MAX` (4 GiB) يسبب `OOM Abort` فورًا | فرض سقف `user_len.min(MAX_CAP)` قبل `with_capacity`، أو التخصيص التزايدي بحدّ أقصى |
+| **`Slowloris` / `Slow Read`** | فتح آلاف الاتصالات وإرسال بايت واحد كل 10 ثوانٍ لإشغال كل خيوط/مقابس الخادم | ضبط مهلات صارمة في `hyper`/`tower`: `header_read_timeout` و`TimeoutLayer` و`ConcurrencyLimitLayer` + وكيل عكسي أمامي (`Nginx`/`Envoy`) |
+
+### 4. لماذا تفشل الترقيعات السطحية (`Patch Bypass`) وكيف نبني إصلاحات جذرية؟
+
+عندما تُكتشف ثغرة، يلجأ بعض الفرق لترقيع سريع بـ **قائمة سوداء (`Blocklist`) أو Regex** بدل معالجة السبب الجذري — فينجح الباحث الأمني في **تجاوز الترقيع (`Patch Bypass`)** خلال دقائق عبر أربعة أساليب كلاسيكية:
+
+| أسلوب تجاوز الترقيع (`Patch Bypass`) | مثال على الترقيع الساذج وكيف يُكسر | الإصلاح الجذري المعماري |
+| --- | --- | --- |
+| **الترميز المزدوج (`Double Encoding`)** | حظر `../` بينما يُمرَّر `%252e%252e%252f` فيفك الوكيل الترميز الأول ويفك التطبيق الثاني! | فك الترميز **مرة واحدة فقط** في طبقة التوجيه ثم التحقق عبر `Path::components()` و`canonicalize` |
+| **تطبيع `Unicode` (`Normalization`)** | حظر `<script>` أو `admin` نصيًا، فيمرّر المهاجم `ａｄｍｉｎ` (Fullwidth) الذي يتحوّل بعد `NFKC` إلى `admin` | التطبيع (`Canonicalization`) **قبل** فحص السياسة الأمنية، لا بعدها! |
+| **معاملات المسار (`Path Parameters`) وتباين الحالة** | حظر `/admin` بـ Regex في الوكيل، فيرسل المهاجم `/admin;x=1` أو `/Admin` أو `//admin` أو `/public/../admin` | تنفيذ التفويض **داخل التطبيق نفسه** بعد التوجيه الموحّد (Deny-by-Default)، لا في قواعد Regex للوكيل |
+| **نقاط النهاية البديلة (`Alternate Endpoints`)** | إصلاح `IDOR` في `/api/v2/users/5` ونسيان `/api/v1/users/5` أو نقطة `GraphQL` أو نقطة التصدير | فرض التفويض في **طبقة المستودع/الخدمة المشتركة (`Domain Layer`)** + كتابة **اختبار تراجع أمني (`Security Regression Test`)** يغطي جميع المسارات |
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا يمنع `SipHash` هجوم `HashDoS` لكن `Vec::with_capacity` لا يزال خطرًا؟** لأن `HashMap` يوزّع المفاتيح بمفتاح عشوائي لا يعرفه المهاجم، بينما `Vec::with_capacity(n)` يثق بالرقم `n` الذي يقرأه محلّل البروتوكول مباشرةً من الشبكة ويطلب تخصيصه من النظام فورًا قبل استلام أي بايت من البيانات!
+- **متى يتوقف `TimeoutLayer` في `tower` وحده ضد `Slowloris`؟** `TimeoutLayer` يقيس زمن تنفيذ المعالج بعد اكتمال قراءة الرؤوس؛ إذا أبطأ المهاجم إرسال ترويسات HTTP نفسها، فأنت بحاجة إلى **`http1_header_read_timeout`** في `hyper` بالإضافة إلى حدود مستوى الشبكة/الوكيل العكسي.
+
+## خطأ شائع
+
+> **الخطأ:** استبدال `HashMap` الافتراضي بـ `FxHashMap` في خادم ويب عام «لتسريع الأداء» على مفاتيح قادمة من ترويسات أو JSON غير موثوق، أو كتابة ترقيع أمني بقائمة سوداء (`if path.contains("..")`) دون تطبيع مسبق أو اختبار تراجع.
+> **التصحيح:** أبقِ `SipHash` (أو `FoldHash`/`AHash` ببذرة عشوائية) لأي خريطة مفاتيحها من المستخدم، عالج الجذر المعماري في طبقة النطاق (`Domain Layer`)، وأضف لكل ثغرة مُصلَحة اختبار تراجع يفشل تلقائيًا إن عادت الثغرة.
+
+## توقّع النتيجة
+
+لماذا تمنع دالة `safe_prealloc` انهيار الذاكرة (`OOM`) عند استلام طول خبيث من الشبكة؟
+
+```rust
+fn safe_prealloc(declared_len: usize) -> Vec<u8> {
+    const MAX_INITIAL_CAP: usize = 64 * 1024; // 64 KiB حد أقصى للتخصيص المسبق
+    Vec::with_capacity(declared_len.min(MAX_INITIAL_CAP))
+}
+
+fn main() {
+    let v = safe_prealloc(usize::MAX);
+    println!("allocated_cap={}", v.capacity());
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`allocated_cap=65536`** بدل انهيار فوري بـ `memory allocation of ... bytes failed`! تقييد السعة الأولية بـ `min(MAX_INITIAL_CAP)` يجبر البيانات الحقيقية على التدفّق التدريجي مع الخضوع لـ `RequestBodyLimitLayer`، فيُحبط هجوم التخصيص المسبق الخبيث.
+</details>
+
+## تحدي
+
+اكتب دالة `detect_dangling_cname(cname_target: &str, active_cloud_resources: &[&str]) -> bool` تكشف ما إذا كان سجل `CNAME` معلّقًا (قابلًا لـ **Subdomain Takeover**) بمقارنة مطبَّعة غير حساسة لحالة الأحرف وبإزالة النقطة الختامية لـ DNS (`.`)، واختبرها في `main` مع مورد نشط ومورد محذوف.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+fn normalize_dns(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn detect_dangling_cname(cname_target: &str, active_cloud_resources: &[&str]) -> bool {
+    let target = normalize_dns(cname_target);
+    !active_cloud_resources.iter().any(|res| normalize_dns(res) == target)
+}
+
+fn main() {
+    let active = ["docs-prod.s3-website.amazonaws.com", "app.azurewebsites.net"];
+    assert!(!detect_dangling_cname("DOCS-PROD.s3-website.amazonaws.com.", &active));
+    // سجل يشير إلى مورد محذوف -> Dangling CNAME معرض لـ Subdomain Takeover!
+    assert!(detect_dangling_cname("old-campaign.s3-website.amazonaws.com.", &active));
+    println!("Dangling CNAME detector verified");
+}
+```
+
+</details>
+
+---
+
+- امنع **Subdomain Takeover** بحذف سجلات DNS قبل الموارد السحابية وفحص السجلات المعلّقة دوريًا، وتجنّب تسريب **IIS Tilde (`~1`)** بتعطيل أسماء `8.3` أو الترحيل لخوادم Rust الحديثة على Linux.
+- حصّن التوافر ضد **DoS وانهيار الـ API**: لا `unwrap()` ولا فهرسة غير مفحوصة على مدخلات الشبكة، أبقِ `SipHash` ضد `HashDoS`، وافرض حدود `RequestBodyLimitLayer` وفك الضغط و`TimeoutLayer` و`ConcurrencyLimitLayer`.
+- اهزم **Patch Bypass** بالتطبيع قبل الفحص، والإصلاح الجذري في طبقة النطاق بدل قوائم Regex السوداء، وتثبيت **اختبار تراجع أمني** لكل ثغرة مُغلَقة.
+
+**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html), [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover), [`docs.rs/tower-http` (`RequestBodyLimitLayer` & `TimeoutLayer`)](https://docs.rs/tower-http/), [Rust `std::collections::HashMap` SipHash Docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) | **السابق:** [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](05-protocol-ssrf-cache-race-and-graphql.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md)
