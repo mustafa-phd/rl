@@ -1,0 +1,236 @@
+//! # أمن الرموز للمستوى 9: تحقق `JWT` الصارم، ترميز `PAE`، ومقارنة `PKCE S256` بزمن ثابت
+//!
+//! الهدف: تطبيق بدائيات أمن الرموز بصفر تبعيات خارجية (`std` فقط) وتحت `#[forbid(unsafe_code)]`:
+//! 1. **التحقق الصارم من ترويسة `JWT` (`validate_jwt_header`):** رفض `alg: none` وأي خوارزمية
+//!    غير `"HS256"`، ورفض أي معرّف مفتاح `kid` غير مثبّت (`pinned_kid`).
+//! 2. **التحقق من مطالبات `JWT` (`validate_jwt_claims`):** فحص `iss` و `aud` و `exp` و `nbf`
+//!    مع هامش السماح (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add`).
+//! 3. **ترميز `PAE` القياسي (`pae_encode`):** ترميز `Pre-Authentication Encoding` وفق مواصفة
+//!    PASETO لمنع غموض اللصق بين الحقول.
+//! 4. **مقارنة بصمة `PKCE S256` بزمن ثابت (`ct_verify_pkce_s256_digest`):** مقارنة بصمتي
+//!    `SHA-256` بطول 32 بايت دون خروج مبكر.
+//!
+//! > **تنبيه أمني (للتعلّم فقط — ليس للإنتاج):**
+//! > هذه الدوال تمارين تعليمية بصفر تبعيات لفهم ثوابت التحقق من الرموز والترميز القياسي.
+//! > في الإنتاج استخدم مكتبات مدقَّقة مثل `jsonwebtoken` و `pasetors` و `subtle::ConstantTimeEq`.
+
+/// عرض مستعار لحقول ترويسة `JWT` الحرجة أمنيًا.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtHeaderView<'a> {
+    pub alg: &'a str,
+    pub kid: &'a str,
+}
+
+/// عرض مستعار لمطالبات `JWT` القياسية (`iss`, `aud`, `exp`, `nbf`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtClaimsView<'a> {
+    pub iss: &'a str,
+    pub aud: &'a str,
+    pub exp: u64,
+    pub nbf: Option<u64>,
+}
+
+/// سياسة التحقق الحتمية من مطالبات `JWT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtPolicy<'a> {
+    pub expected_iss: &'a str,
+    pub expected_aud: &'a str,
+    pub pinned_kid: &'a str,
+    pub now_unix: u64,
+    pub leeway_secs: u64,
+}
+
+/// أخطاء التحقق الصارم من ترويسات ومطالبات `JWT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenValidationError {
+    /// خوارزمية غير مدعومة أو خطيرة (مثل `"none"` أو `"RS256"` عند توقّع `"HS256"`).
+    UnsupportedAlgorithm,
+    /// معرّف المفتاح `kid` لا يطابق المفتاح المثبّت في السياسة.
+    UnpinnedKeyId,
+    /// المُصدر `iss` لا يطابق القيمة المتوقَّعة.
+    InvalidIssuer,
+    /// الجمهور `aud` لا يطابق الخدمة المستهدفة.
+    InvalidAudience,
+    /// الرمز منتهي الصلاحية (`now_unix > exp + leeway_secs`).
+    TokenExpired,
+    /// الرمز لم يدخل حيّز الصلاحية بعد (`now_unix + leeway_secs < nbf`).
+    TokenNotYetValid,
+}
+
+/// تحقّق بصرامة من ترويسة `JWT`:
+/// - اقبل فقط `header.alg == "HS256"` (ارفض `"none"` و `"None"` و `"RS256"` وغيرها بـ `UnsupportedAlgorithm`).
+/// - تحقّق من أن `header.kid == pinned_kid` (وإلا أعد `UnpinnedKeyId`).
+#[allow(unused_variables)]
+pub fn validate_jwt_header(
+    header: &JwtHeaderView<'_>,
+    pinned_kid: &str,
+) -> Result<(), TokenValidationError> {
+    todo!("ارفض أي خوارزمية غير HS256 ثم تحقّق من مطابقة kid لـ pinned_kid")
+}
+
+/// تحقّق بصرامة من مطالبات `JWT` وفق `policy`:
+/// 1. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
+/// 2. إذا كان `claims.aud != policy.expected_aud` أعد `Err(TokenValidationError::InvalidAudience)`.
+/// 3. إذا كان `policy.now_unix > claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
+/// 4. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
+///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
+#[allow(unused_variables)]
+pub fn validate_jwt_claims(
+    claims: &JwtClaimsView<'_>,
+    policy: &JwtPolicy<'_>,
+) -> Result<(), TokenValidationError> {
+    todo!("تحقّق من iss و aud و exp و nbf مع حساب آمن ضد الفيضان")
+}
+
+/// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
+/// - اكتب عدد القطع `(pieces.len() as u64).to_le_bytes()`.
+/// - لكل قطعة في `pieces`: اكتب طولها `(piece.len() as u64).to_le_bytes()` ثم بايتات القطعة.
+#[allow(unused_variables)]
+pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
+    todo!("اكتب عدد القطع بترتيب u64 LE ثم طول كل قطعة (u64 LE) متبوعًا ببايتاتها")
+}
+
+/// قارن بصمتي `SHA-256` (32 بايت) لتحدي `PKCE S256` بزمن ثابت دون خروج مبكر.
+///
+/// راكم `diff |= a ^ b` عبر جميع الـ 32 بايت ثم أعد `diff == 0`.
+///
+/// **ملاحظة تعليمية:** للتدريب فقط؛ في الإنتاج استخدم `subtle::ConstantTimeEq`.
+#[allow(unused_variables)]
+pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+    todo!("قارن جميع الـ 32 بايت بتراكم XOR/OR دون خروج مبكر")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_jwt_header_accepts_hs256_with_pinned_kid_and_rejects_alg_none() {
+        let valid = JwtHeaderView {
+            alg: "HS256",
+            kid: "key-2026-01",
+        };
+        assert_eq!(validate_jwt_header(&valid, "key-2026-01"), Ok(()));
+
+        for bad_alg in ["none", "None", "RS256", "HS512", ""] {
+            let hdr = JwtHeaderView {
+                alg: bad_alg,
+                kid: "key-2026-01",
+            };
+            assert_eq!(
+                validate_jwt_header(&hdr, "key-2026-01"),
+                Err(TokenValidationError::UnsupportedAlgorithm)
+            );
+        }
+
+        let unpinned = JwtHeaderView {
+            alg: "HS256",
+            kid: "../attacker-key",
+        };
+        assert_eq!(
+            validate_jwt_header(&unpinned, "key-2026-01"),
+            Err(TokenValidationError::UnpinnedKeyId)
+        );
+    }
+
+    #[test]
+    fn validate_jwt_claims_enforces_iss_aud_exp_and_nbf() {
+        let policy = JwtPolicy {
+            expected_iss: "https://idp.internal",
+            expected_aud: "orders-api",
+            pinned_kid: "key-2026-01",
+            now_unix: 2_000,
+            leeway_secs: 30,
+        };
+
+        let ok_claims = JwtClaimsView {
+            iss: "https://idp.internal",
+            aud: "orders-api",
+            exp: 2_100,
+            nbf: Some(1_950),
+        };
+        assert_eq!(validate_jwt_claims(&ok_claims, &policy), Ok(()));
+
+        // مقبول ضمن هامش السماح leeway_secs
+        let leeway_claims = JwtClaimsView {
+            exp: 1_970,
+            nbf: Some(2_030),
+            ..ok_claims
+        };
+        assert_eq!(validate_jwt_claims(&leeway_claims, &policy), Ok(()));
+
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://evil.example",
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuer)
+        );
+
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    aud: "other-api",
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidAudience)
+        );
+
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_969,
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenExpired)
+        );
+
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    nbf: Some(2_031),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenNotYetValid)
+        );
+    }
+
+    #[test]
+    fn pae_encode_matches_canonical_le64_layout_and_prevents_ambiguity() {
+        assert_eq!(pae_encode(&[]), 0u64.to_le_bytes());
+
+        let left = pae_encode(&[b"v4.local.", b"ab", b"c"]);
+        let right = pae_encode(&[b"v4.local.", b"a", b"bc"]);
+        assert_ne!(left, right);
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&2u64.to_le_bytes());
+        expected.extend_from_slice(&2u64.to_le_bytes());
+        expected.extend_from_slice(b"ab");
+        expected.extend_from_slice(&1u64.to_le_bytes());
+        expected.extend_from_slice(b"c");
+        assert_eq!(pae_encode(&[b"ab", b"c"]), expected);
+    }
+
+    #[test]
+    fn ct_verify_pkce_s256_digest_matches_exact_32_byte_digest() {
+        let digest = [0x42u8; 32];
+        let mut flipped_first = digest;
+        flipped_first[0] ^= 0x01;
+        let mut flipped_last = digest;
+        flipped_last[31] ^= 0x80;
+
+        assert!(ct_verify_pkce_s256_digest(&digest, &digest));
+        assert!(!ct_verify_pkce_s256_digest(&digest, &flipped_first));
+        assert!(!ct_verify_pkce_s256_digest(&digest, &flipped_last));
+    }
+}

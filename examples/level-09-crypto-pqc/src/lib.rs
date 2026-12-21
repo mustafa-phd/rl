@@ -15,6 +15,9 @@
 //! - [`binary_vm`] (الدرس 9.5): محلّلات `ELF64` (`Program Headers`) و `PE/COFF` صفرية النسخ بـ `std` فقط
 //!   وآلة بايت كود محصَّنة بسقف الوقود (`fuel`) والمكدس (`MAX_STACK`) والذاكرة الخطية (`MAX_MEM`)
 //!   واستدعاءات المضيف المقيَّدة بالصلاحيات (`CAP_EMIT`).
+//! - [`tokens`] (أمن الرموز): التحقق الصارم من `JWS HS256` (رفض `alg: none` وتثبيت `kid` ومقارنة MAC ثابتة الزمن)،
+//!   والتشفير المصادَق بنمط `PASETO v4.local` مع ترميز `PAE` (`XChaCha20Poly1305` + `BLAKE2b`)،
+//!   واشتقاق والتحقق من تحدي `PKCE S256` بزمن ثابت.
 //!
 //! ```
 //! use level_09_crypto_pqc::{aead, framing, pqc};
@@ -50,3 +53,4 @@ pub mod binary_vm;
 pub mod framing;
 pub mod fuzz_targets;
 pub mod pqc;
+pub mod tokens;

@@ -11,6 +11,9 @@
 //!    (`fuzz_parse_tlv`، `TlvRecord<'a>`) مع عينات تراجع واختبار تفاضلي.
 //! 5. **درس 9.5 (`binary_vm`):** محلّل ترويسة `ELF64` المحصَّن (`parse_elf64_magic_and_class`)
 //!    وآلة البايت كود المكدسية المقاسة بالوقود (`Vm::exec_bounded`).
+//! 6. **أمن الرموز (`tokens`):** التحقق الصارم من ترويسات ومطالبات `JWT` (`validate_jwt_header`،
+//!    `validate_jwt_claims`)، وترميز `PAE` القياسي (`pae_encode`)، ومقارنة بصمة `PKCE S256`
+//!    بزمن ثابت (`ct_verify_pkce_s256_digest`).
 //!
 //! > **تنبيه أمني (للتعلّم فقط — ليس للإنتاج):**
 //! > التطبيقات اليدوية لـ `ct_eq` و `ct_select` هنا **تعليمية فقط** لفهم الآلية؛
@@ -33,6 +36,8 @@ pub mod framing;
 pub mod fuzzing;
 #[forbid(unsafe_code)]
 pub mod pqc;
+#[forbid(unsafe_code)]
+pub mod tokens;
 
 pub use binary_vm::{
     Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError, parse_elf64_magic_and_class,
@@ -45,6 +50,10 @@ pub use pqc::{
     HybridCombinerError, MAX_PQC_CT_LEN, MLKEM768_CT_LEN, MLKEM768_EK_LEN, PqcParamSizes,
     PqcScheme, SHARED_SECRET_LEN, SUITE_X25519_MLKEM768, X25519_KEY_LEN, build_hybrid_kdf_input,
     fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
+};
+pub use tokens::{
+    JwtClaimsView, JwtHeaderView, JwtPolicy, TokenValidationError, ct_verify_pkce_s256_digest,
+    pae_encode, validate_jwt_claims, validate_jwt_header,
 };
 
 use std::fmt;
