@@ -12,7 +12,23 @@ permissions:
   contents: read
 
 jobs:
+  verify-lessons:
+    name: Verify Course Lessons
+    runs-on: ubuntu-latest
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run course verification
+        run: python3 scripts/verify_course.py
+
   merge:
+    needs: [verify-lessons]
     runs-on: ubuntu-latest
     if: >-
       !github.event.pull_request.draft &&
