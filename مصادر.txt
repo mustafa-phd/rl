@@ -67,6 +67,7 @@
 - Rust std::sync::OnceLock Documentation — https://doc.rust-lang.org/std/sync/struct.OnceLock.html
 - Stacked Borrows (Aliasing Model for Rust) — https://plv.mpi-sws.org/rustbelt/stacked-borrows/
 - Tree Borrows (Aliasing Model for Rust) — https://perso.crans.org/vanille/treebor/
+- Rust std::ptr Documentation (Strict Provenance) — https://doc.rust-lang.org/std/ptr/index.html#strict-provenance
 - The Rust Unstable Book — Sanitizers — https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html
 - tracing (Application-Level Tracing for Rust) — https://docs.rs/tracing/
 - tracing-subscriber (Utilities for Implementing and Composing tracing Subscribers) — https://docs.rs/tracing-subscriber/
