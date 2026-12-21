@@ -55,6 +55,8 @@ fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fa
 ```
 
 > **حزمة عملية:** جرّب تمارين المقارنة ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) في `hardening.rs` داخل [`examples/level-10-security`](../examples/level-10-security).
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `spectre_safe_get` و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`) من اختبارات فاشلة بصفر تبعيات في [`ex-10-hardening`](../exercises/ex-10-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
 
 ### خطأ قريب (Near-Miss)
 

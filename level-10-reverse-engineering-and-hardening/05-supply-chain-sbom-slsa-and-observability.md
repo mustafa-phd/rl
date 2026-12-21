@@ -48,6 +48,8 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ```
 
 > **حزمة عملية:** جرّب التحقق من بصمة `SHA-256` و`SLSA`/`SBOM` وسياسات العزل في [`examples/level-10-security`](../examples/level-10-security).
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-10-hardening`](../exercises/ex-10-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
 
 ### خطأ قريب (Near-Miss)
 

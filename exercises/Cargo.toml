@@ -9,6 +9,7 @@ members = [
     "ex-07-unsafe-ffi",
     "ex-08-constant-time",
     "ex-09-nostd-mmio",
+    "ex-10-hardening",
     "ex-11-invariants",
 ]
 

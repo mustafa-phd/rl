@@ -1,0 +1,554 @@
+//! # مختبر المستوى 10: التحصين والعزل وأمن سلسلة التوريد (`Hardening, Isolation & SLSA`)
+//!
+//! الهدف: تطبيق ثلاث ركائز أمنية من المستوى 10 دون تبعيات خارجية وبلا `unsafe`:
+//! 1. **تحصين الذاكرة ونظافة المفاتيح (درسا 10.2 و 10.3):**
+//!    `verify_pinned_fingerprint`، `spectre_safe_get`، و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`).
+//! 2. **عزل Linux وضبط الموارد (درس 10.4):**
+//!    `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` (قائمة `seccomp` البيضاء وثوابت العزل).
+//! 3. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 10.5):**
+//!    بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`)
+//!    ومحلّل ترويسة W3C `traceparent` مع نشر المقطع الفرعي (`child_traceparent`).
+//!
+//! > **ملاحظة تعليمية مهمة:** تنفيذ المقارنة ثابتة الزمن والتصفير يدويًا هنا لأغراض تعليمية
+//! > فقط لتوضيح الآلية بصفر تبعيات؛ في الأنظمة الإنتاجية استخدم دائمًا حزمتي
+//! > `subtle` (للمقارنة والاختيار ثابتَي الزمن) و `zeroize` (لتصفير الأسرار بـ `write_volatile`).
+//!
+//! شغّل الاختبارات من جذر المستودع:
+//! ```text
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening
+//! ```
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::marker::PhantomData;
+
+// ============================================================================
+// الركيزة 1 (درسا 10.2 و 10.3): تحصين الذاكرة ونظافة المفاتيح
+// ============================================================================
+
+/// قارن بصمتين مثبَّتتين (`Noise_IK` / TLS Pinning) بزمن ثابت دون خروج مبكر عند أول بايت مختلف.
+///
+/// - إذا اختلف الطولان، أعد `false`.
+/// - وإلا راكم `diff |= a ^ b` على جميع البايتات ثم أعد `diff == 0`.
+///
+/// **حدّ تعليمي:** هذا التنفيذ اليدوي للتوضيح فقط؛ في الإنتاج اعتمد على `subtle::ConstantTimeEq`.
+pub fn verify_pinned_fingerprint(_expected: &[u8], _received: &[u8]) -> bool {
+    todo!("تحقق من تساوي الطولين ثم راكم XOR/OR على جميع البايتات دون خروج مبكر")
+}
+
+/// قراءة آمنة من مصفوفة بطول قوة للعدد 2 مع قناع حدود ضد التنفيذ التخميني (**Spectre v1**).
+///
+/// - إذا كان `idx >= buf.len()` أعد `None`.
+/// - وإلا قيّد الفهرس بالقناع `idx & (buf.len() - 1)` (يمكن تمريره عبر `std::hint::black_box`
+///   كتلميح تعليمي للمُحسِّن) ثم أعد `Some(buf[masked])`.
+///
+/// **حدّ تعليمي:** `black_box` تلميح تعليمي وليس حاجزًا عتاديًا؛ في الإنتاج اعتمد على `lfence` أو دفاعات العتاد.
+pub fn spectre_safe_get(_buf: &[u8; 8], _idx: usize) -> Option<u8> {
+    todo!("تحقق من idx >= buf.len() ثم اقرأ باستخدام القناع idx & (buf.len() - 1)")
+}
+
+/// حارس سرّي يغلف شريحة بايتات لحجبها في `Debug` وتصفيرها تلقائيًا عند `Drop`.
+///
+/// **حدّ تعليمي:** التصفير عبر `fill(0)` + `compiler_fence(Ordering::SeqCst)` هنا للتمرين داخل
+/// `#![forbid(unsafe_code)]`؛ في الإنتاج استخدم حزمة `zeroize` لضمان عدم حذف الكتابة (`DSE`).
+pub struct SecretBuf<'a> {
+    bytes: &'a mut [u8],
+}
+
+impl<'a> SecretBuf<'a> {
+    /// أنشئ حارسًا سرّيًا يملك استعارة حصرية لشريحة البايتات الحساسة.
+    pub fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes }
+    }
+
+    /// أعد قراءة البايتات الحساسة دون نسخها.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl fmt::Debug for SecretBuf<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
+        // أصلحه ليكتب "SecretBuf([REDACTED])" بدل محتوى البايتات.
+        f.debug_tuple("SecretBuf").field(&self.bytes).finish()
+    }
+}
+
+impl Drop for SecretBuf<'_> {
+    fn drop(&mut self) {
+        // ثابت مكسور عمدًا: يترك البايتات السرية في الذاكرة بعد انتهاء العمر!
+        // أصلحه عبر:
+        // self.bytes.fill(0);
+        // std::hint::black_box(&*self.bytes);
+        // std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        let _ = &mut self.bytes;
+    }
+}
+
+// ============================================================================
+// الركيزة 2 (درس 10.4): عزل Linux وضبط الموارد (`Cgroups v2` و `seccomp`)
+// ============================================================================
+
+/// سبب رفض طلب حجز الموارد في `Cgroups v2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupError {
+    /// تجاوز سقف الذاكرة (`memory.max`) أو فيضان عددي عند الجمع.
+    MemoryLimitExceeded,
+    /// تجاوز سقف عدد العمليات (`pids.max`) أو فيضان عددي عند الجمع.
+    PidsLimitExceeded,
+}
+
+/// نموذج ضبط موارد `Cgroups v2` بسقفين صارمين للذاكرة والعمليات.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CgroupV2 {
+    mem_max_kb: u64,
+    pids_max: u32,
+    mem_used_kb: u64,
+    pids_used: u32,
+}
+
+impl CgroupV2 {
+    /// أنشئ مجموعة عزل فارغة بسقف ذاكرة (`mem_max_kb`) وسقف عمليات (`pids_max`).
+    pub const fn new(mem_max_kb: u64, pids_max: u32) -> Self {
+        Self {
+            mem_max_kb,
+            pids_max,
+            mem_used_kb: 0,
+            pids_used: 0,
+        }
+    }
+
+    /// سقف الذاكرة المسموح به بالكيلوبايت.
+    pub const fn mem_max_kb(&self) -> u64 {
+        self.mem_max_kb
+    }
+
+    /// سقف العمليات المسموح به.
+    pub const fn pids_max(&self) -> u32 {
+        self.pids_max
+    }
+
+    /// الذاكرة المستهلكة حاليًا بالكيلوبايت.
+    pub const fn mem_used_kb(&self) -> u64 {
+        self.mem_used_kb
+    }
+
+    /// عدد العمليات المستهلك حاليًا.
+    pub const fn pids_used(&self) -> u32 {
+        self.pids_used
+    }
+
+    /// احجز ذاكرة (`kb`) وعمليات (`pids`) بشكل ذرّي وآمن من الفيضان.
+    ///
+    /// - احسب `next_mem = self.mem_used_kb.checked_add(kb)` وتحقق أنه `<= self.mem_max_kb`،
+    ///   وإلا أعد `Err(CgroupError::MemoryLimitExceeded)`.
+    /// - احسب `next_pids = self.pids_used.checked_add(pids)` وتحقق أنه `<= self.pids_max`،
+    ///   وإلا أعد `Err(CgroupError::PidsLimitExceeded)`.
+    /// - **تراجع ذرّي:** لا تعدّل `self.mem_used_kb` أو `self.pids_used` إلا بعد نجاح الفحصين معًا!
+    pub fn try_admit(&mut self, _kb: u64, _pids: u32) -> Result<(), CgroupError> {
+        todo!("احسب next_mem و next_pids بـ checked_add وحدّث الحقلين فقط بعد نجاح الفحصين")
+    }
+}
+
+/// مخالفة سياسة العزل أو قائمة `seccomp` البيضاء.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyViolation {
+    CapabilitiesNotDropped,
+    WritableRootfs,
+    UnboundedMemory,
+    UnboundedPids,
+    EmptySyscallAllowlist,
+    DeniedSyscall(String),
+}
+
+/// سياسة عزل أساسية لعملية Linux (`Capabilities` + `rootfs` + `Cgroups v2` + `seccomp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsolationPolicy {
+    pub allowed_syscalls: BTreeSet<String>,
+    pub drop_all_caps: bool,
+    pub read_only_rootfs: bool,
+    pub memory_limit_bytes: u64,
+    pub pids_limit: u32,
+}
+
+impl IsolationPolicy {
+    /// سياسة تحصين افتراضية بأقل صلاحيات ممكنة.
+    pub fn hardened_default() -> Self {
+        let allowed_syscalls = [
+            "read",
+            "write",
+            "close",
+            "fstat",
+            "futex",
+            "clock_gettime",
+            "exit_group",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        Self {
+            allowed_syscalls,
+            drop_all_caps: true,
+            read_only_rootfs: true,
+            memory_limit_bytes: 256 * 1024 * 1024,
+            pids_limit: 64,
+        }
+    }
+
+    /// تحقّق من استيفاء جميع ضوابط العزل الأساسية قبل تشغيل الخدمة.
+    ///
+    /// الترتيب المطلوب للتحقق:
+    /// 1. `drop_all_caps` -> وإلا `CapabilitiesNotDropped`
+    /// 2. `read_only_rootfs` -> وإلا `WritableRootfs`
+    /// 3. `memory_limit_bytes > 0` -> وإلا `UnboundedMemory`
+    /// 4. `pids_limit > 0` -> وإلا `UnboundedPids`
+    /// 5. `!allowed_syscalls.is_empty()` -> وإلا `EmptySyscallAllowlist`
+    pub fn validate_baseline(&self) -> Result<(), PolicyViolation> {
+        todo!("تحقق من جميع ضوابط العزل الخمسة وأعد أول PolicyViolation عند الإخلال")
+    }
+
+    /// افحص هل استدعاء النظام (`syscall`) موجود في قائمة `seccomp` البيضاء أم مرفوض.
+    ///
+    /// تلميح: إن لم يكن موجودًا في `self.allowed_syscalls` أعد `Err(PolicyViolation::DeniedSyscall(syscall.to_string()))`.
+    pub fn check_syscall(&self, _syscall: &str) -> Result<(), PolicyViolation> {
+        todo!("تحقق من احتواء self.allowed_syscalls على syscall وإلا أعد DeniedSyscall")
+    }
+}
+
+// ============================================================================
+// الركيزة 3 (درس 10.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
+// ============================================================================
+
+/// حالة حزمة برمجية قبل التحقق من إثبات مصدر `SLSA`.
+#[derive(Debug)]
+pub struct Unverified;
+
+/// حالة حزمة برمجية اجتازت التحقق من الباني الموثوق وبصمة `SHA-256`.
+#[derive(Debug)]
+pub struct ProvenanceVerified;
+
+/// خطأ التحقق من إثبات مصدر `SLSA`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProvenanceError {
+    /// الباني (Builder) لا يطابق الهوية الموثوقة في الإثبات.
+    UntrustedBuilder,
+    /// بصمة الثنائي لا تطابق البصمة المتوقعة أو أنها فارغة.
+    DigestMismatch,
+}
+
+/// إثبات مصدر بناء مبسّط (`SLSA Attestation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlsaAttestation {
+    pub expected_sha256: &'static str,
+    pub trusted_builder: &'static str,
+}
+
+/// ثنائي محروس بنمط `Typestate` يمنع نشره قبل اجتياز التحقق من `SLSA`.
+#[derive(Debug)]
+pub struct Artifact<S> {
+    name: &'static str,
+    sha256: &'static str,
+    _state: PhantomData<S>,
+}
+
+impl Artifact<Unverified> {
+    /// أنشئ حزمة غير متحقق منها بعد بالاسم وبصمة `SHA-256`.
+    pub const fn new(name: &'static str, sha256: &'static str) -> Self {
+        Self {
+            name,
+            sha256,
+            _state: PhantomData,
+        }
+    }
+
+    /// تحقّق من الباني الموثوق وبصمة الثنائي للانتقال إلى `Artifact<ProvenanceVerified>`.
+    ///
+    /// - إن كان `builder != att.trusted_builder` أعد `Err(ProvenanceError::UntrustedBuilder)`.
+    /// - إن كانت البصمة فارغة أو لم تطابق `att.expected_sha256` عبر `verify_pinned_fingerprint`
+    ///   أعد `Err(ProvenanceError::DigestMismatch)`.
+    /// - عند النجاح انقل `name` و `sha256` إلى `Artifact<ProvenanceVerified>`.
+    pub fn verify(
+        self,
+        _att: &SlsaAttestation,
+        _builder: &str,
+    ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+        todo!("تحقق من الباني الموثوق ثم قارن البصمتين بـ verify_pinned_fingerprint وانقل الحالة")
+    }
+}
+
+impl Artifact<ProvenanceVerified> {
+    /// اسم الثنائي المتحقق منه.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// بصمة `SHA-256` المعتمدة للثنائي.
+    pub const fn sha256(&self) -> &'static str {
+        self.sha256
+    }
+}
+
+/// بوابة نشر لا تقبل وقت الترجمة إلا ثنائيًا في حالة `Artifact<ProvenanceVerified>`.
+pub const fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
+    artifact.name()
+}
+
+/// سياق تتبّع موزَّع وفق معيار **W3C Trace Context Level 1 (`traceparent`)**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceContext {
+    pub trace_id: String,
+    pub parent_id: String,
+    pub flags: String,
+}
+
+/// حلّل ترويسة W3C `traceparent` بصيغة `00-<trace-id>-<parent-id>-<flags>` دون `panic!`.
+///
+/// شروط الصحة:
+/// - 4 أجزاء بالضبط مفصولة بـ `'-'` (لا أجزاء ناقصة ولا إضافية).
+/// - الإصدار يساوي `"00"`.
+/// - `trace-id`: 32 محرفًا ست عشريًا صغيرًا (`0-9` أو `a-f`) وليست جميعها أصفارًا.
+/// - `parent-id`: 16 محرفًا ست عشريًا صغيرًا (`0-9` أو `a-f`) وليست جميعها أصفارًا.
+/// - `flags`: محرفان ست عشريان صغيران (`0-9` أو `a-f`).
+pub fn parse_traceparent(_header: &str) -> Option<TraceContext> {
+    todo!("قسّم الترويسة بـ '-' وتحقق من الإصدار والأطوال والأحرف الست عشرية الصغيرة وعدم الصفرية")
+}
+
+impl TraceContext {
+    /// أنشئ ترويسة `traceparent` لمقطع فرعي جديد يحافظ على `trace_id` و `flags` ويستبدل `parent_id`.
+    ///
+    /// - تحقّق أن `child_span_id` بطول 16 محرفًا ست عشريًا صغيرًا وليست جميعها أصفارًا، وإلا أعد `None`.
+    /// - عند الصحة أعد `Some(format!("00-{}-{}-{}", self.trace_id, child_span_id, self.flags))`.
+    pub fn child_traceparent(&self, _child_span_id: &str) -> Option<String> {
+        todo!("تحقق من صلاحية child_span_id ثم نسّق ترويسة المقطع الفرعي مع الحفاظ على trace_id و flags")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_pinned_fingerprint_compares_bytes_and_lengths() {
+        assert!(verify_pinned_fingerprint(b"", b""));
+        assert!(verify_pinned_fingerprint(
+            b"pinned-ed25519-fp",
+            b"pinned-ed25519-fp"
+        ));
+        assert!(!verify_pinned_fingerprint(
+            b"pinned-ed25519-fp",
+            b"Xinned-ed25519-fp"
+        ));
+        assert!(!verify_pinned_fingerprint(
+            b"pinned-ed25519-fp",
+            b"pinned-ed25519-fX"
+        ));
+        assert!(!verify_pinned_fingerprint(b"short", b"longer"));
+    }
+
+    #[test]
+    fn spectre_safe_get_masks_in_bounds_and_rejects_out_of_bounds() {
+        let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
+        assert_eq!(spectre_safe_get(&sbox, 0), Some(0x63));
+        assert_eq!(spectre_safe_get(&sbox, 3), Some(0x7B));
+        assert_eq!(spectre_safe_get(&sbox, 7), Some(0xC5));
+        assert_eq!(spectre_safe_get(&sbox, 8), None);
+        assert_eq!(spectre_safe_get(&sbox, usize::MAX), None);
+    }
+
+    #[test]
+    fn secret_buf_redacts_debug_and_zeroizes_on_drop() {
+        let mut backing = [0xDE, 0xAD, 0xBE, 0xEF];
+        {
+            let secret = SecretBuf::new(&mut backing);
+            assert_eq!(secret.as_bytes(), &[0xDE, 0xAD, 0xBE, 0xEF]);
+            let dbg = format!("{secret:?}");
+            assert_eq!(dbg, "SecretBuf([REDACTED])");
+            assert!(!dbg.contains("222")); // 0xDE == 222 لا يجب أن يتسرّب
+        }
+        assert_eq!(backing, [0u8; 4]);
+    }
+
+    #[test]
+    fn cgroup_v2_enforces_limits_prevents_overflow_and_rolls_back_atomically() {
+        let mut cg = CgroupV2::new(65_536, 16);
+        assert_eq!((cg.mem_max_kb(), cg.pids_max()), (65_536, 16));
+
+        assert_eq!(cg.try_admit(8_192, 4), Ok(()));
+        assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
+
+        // تجاوز سقف الذاكرة: يُرفض دون تغيير أي عدّاد
+        assert_eq!(
+            cg.try_admit(60_000, 1),
+            Err(CgroupError::MemoryLimitExceeded)
+        );
+        assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
+
+        // فيضان u64 في الذاكرة: يُرفض بأمان
+        assert_eq!(
+            cg.try_admit(u64::MAX, 0),
+            Err(CgroupError::MemoryLimitExceeded)
+        );
+        assert_eq!(
+            cg.try_admit(u64::MAX - 8_191, 0),
+            Err(CgroupError::MemoryLimitExceeded)
+        );
+
+        // تراجع ذرّي: الذاكرة صالحة (1024) لكن pids تتجاوز السقف أو تفيض -> لا تتغير الذاكرة!
+        assert_eq!(cg.try_admit(1_024, 13), Err(CgroupError::PidsLimitExceeded));
+        assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
+        assert_eq!(
+            cg.try_admit(1_024, u32::MAX),
+            Err(CgroupError::PidsLimitExceeded)
+        );
+        assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
+    }
+
+    #[test]
+    fn isolation_policy_validates_baseline_and_seccomp_allowlist() {
+        let policy = IsolationPolicy::hardened_default();
+        assert_eq!(policy.validate_baseline(), Ok(()));
+        assert_eq!(policy.check_syscall("read"), Ok(()));
+        assert_eq!(policy.check_syscall("exit_group"), Ok(()));
+        assert_eq!(
+            policy.check_syscall("ptrace"),
+            Err(PolicyViolation::DeniedSyscall(String::from("ptrace")))
+        );
+        assert_eq!(
+            policy.check_syscall("io_uring_setup"),
+            Err(PolicyViolation::DeniedSyscall(String::from(
+                "io_uring_setup"
+            )))
+        );
+
+        let mut no_caps = IsolationPolicy::hardened_default();
+        no_caps.drop_all_caps = false;
+        assert_eq!(
+            no_caps.validate_baseline(),
+            Err(PolicyViolation::CapabilitiesNotDropped)
+        );
+
+        let mut writable = IsolationPolicy::hardened_default();
+        writable.read_only_rootfs = false;
+        assert_eq!(
+            writable.validate_baseline(),
+            Err(PolicyViolation::WritableRootfs)
+        );
+
+        let mut unbounded_mem = IsolationPolicy::hardened_default();
+        unbounded_mem.memory_limit_bytes = 0;
+        assert_eq!(
+            unbounded_mem.validate_baseline(),
+            Err(PolicyViolation::UnboundedMemory)
+        );
+
+        let mut unbounded_pids = IsolationPolicy::hardened_default();
+        unbounded_pids.pids_limit = 0;
+        assert_eq!(
+            unbounded_pids.validate_baseline(),
+            Err(PolicyViolation::UnboundedPids)
+        );
+
+        let mut empty_seccomp = IsolationPolicy::hardened_default();
+        empty_seccomp.allowed_syscalls.clear();
+        assert_eq!(
+            empty_seccomp.validate_baseline(),
+            Err(PolicyViolation::EmptySyscallAllowlist)
+        );
+    }
+
+    #[test]
+    fn slsa_artifact_typestate_verifies_builder_and_digest_before_deploy() {
+        let att = SlsaAttestation {
+            expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
+            trusted_builder: "github-actions-slsa3",
+        };
+
+        let bad_builder = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+        assert_eq!(
+            bad_builder.verify(&att, "untrusted-ci").unwrap_err(),
+            ProvenanceError::UntrustedBuilder
+        );
+
+        let bad_digest = Artifact::new("edge-gw", "00000000000000000000000000000000");
+        assert_eq!(
+            bad_digest.verify(&att, "github-actions-slsa3").unwrap_err(),
+            ProvenanceError::DigestMismatch
+        );
+
+        let empty_att = SlsaAttestation {
+            expected_sha256: "",
+            trusted_builder: "github-actions-slsa3",
+        };
+        let empty_art = Artifact::new("edge-gw", "");
+        assert_eq!(
+            empty_art
+                .verify(&empty_att, "github-actions-slsa3")
+                .unwrap_err(),
+            ProvenanceError::DigestMismatch
+        );
+
+        let raw = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+        let verified = raw
+            .verify(&att, "github-actions-slsa3")
+            .expect("يجب أن ينجح التحقق عند تطابق الباني والبصمة");
+        assert_eq!(verified.sha256(), "e3b0c44298fc1c149afbf4c8996fb924");
+        assert_eq!(deploy_verified(&verified), "edge-gw");
+    }
+
+    #[test]
+    fn traceparent_parses_w3c_header_and_propagates_child_span() {
+        let valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let ctx = parse_traceparent(valid).expect("ترويسة W3C صالحة");
+        assert_eq!(ctx.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(ctx.parent_id, "00f067aa0ba902b7");
+        assert_eq!(ctx.flags, "01");
+
+        // نشر المقطع الفرعي يحافظ على trace_id و flags ويحدّث parent_id
+        assert_eq!(
+            ctx.child_traceparent("b7ad6b7169203331").as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01")
+        );
+        // رفض معرّف مقطع فرعي صفري أو بأحرف كبيرة أو بطول خاطئ
+        assert_eq!(ctx.child_traceparent("0000000000000000"), None);
+        assert_eq!(ctx.child_traceparent("B7AD6B7169203331"), None);
+        assert_eq!(ctx.child_traceparent("short"), None);
+
+        // حالات مرفوضة وفق W3C Trace Context Level 1
+        assert_eq!(
+            parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e473z-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0F"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"),
+            None
+        );
+    }
+}
