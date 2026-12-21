@@ -90,12 +90,19 @@ struct RateLimitedHsm { secret: u64, ops: u32, max_ops: u32 }
 impl RateLimitedHsm {
     fn sign(&mut self, msg: u64) -> Result<u64, &'static str> {
         if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
-        self.ops += 1; Ok(msg ^ self.secret)
+        self.ops += 1;
+        // محاكاة خلط بمفتاح للتعليم فقط (في الإنتاج ينفّذ الـ HSM توقيع HMAC أو Ed25519)
+        let mixed = (msg ^ self.secret.rotate_left(13)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let folded = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        Ok(folded.wrapping_mul(folded.rotate_left(29) | 1) ^ (folded >> 31))
     }
 }
 fn main() {
     let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
-    assert!(hsm.sign(1).is_ok() && hsm.sign(2).is_ok() && hsm.sign(3).is_err());
+    let sig0 = hsm.sign(0).unwrap();
+    assert!(sig0 != 0 && sig0 != hsm.secret);
+    assert!(hsm.sign(2).is_ok());
+    assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
     println!("rate-limited HSM verified");
 }
 ```
