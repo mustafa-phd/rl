@@ -69,6 +69,8 @@ fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> Retry<P, Channel
 
 > **حزمة عملية:** جرّب اختبارات طبقات وسيط `tower` (`TimeoutLayer` و `ConcurrencyLimitLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+
 ### خطأ قريب (Near-Miss)
 ```rust
 struct NonCloneReq(String); // ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer!
