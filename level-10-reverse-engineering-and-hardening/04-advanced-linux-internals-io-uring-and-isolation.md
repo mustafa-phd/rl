@@ -18,9 +18,11 @@ impl IoUringSim {
 struct CgroupV2 { mem_max_kb: u64, pids_max: u32, mem_used_kb: u64, pids_used: u32 }
 impl CgroupV2 {
     fn try_admit(&mut self, kb: u64, pids: u32) -> Result<(), &'static str> {
-        if self.mem_used_kb + kb > self.mem_max_kb { return Err("ENOMEM (memory.max)"); }
-        if self.pids_used + pids > self.pids_max { return Err("EAGAIN (pids.max)"); }
-        self.mem_used_kb += kb; self.pids_used += pids; Ok(())
+        let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM (memory.max)")?;
+        let next_pids = self.pids_used.checked_add(pids).filter(|&t| t <= self.pids_max).ok_or("EAGAIN (pids.max)")?;
+        self.mem_used_kb = next_mem;
+        self.pids_used = next_pids;
+        Ok(())
     }
 }
 fn main() {
@@ -28,6 +30,8 @@ fn main() {
     assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
     let mut cg = CgroupV2 { mem_max_kb: 65_536, pids_max: 16, mem_used_kb: 0, pids_used: 0 };
     assert!(cg.try_admit(8192, 1).is_ok() && cg.try_admit(70_000, 1).is_err());
+    assert!(cg.try_admit(u64::MAX, 0).is_err() && cg.try_admit(u64::MAX - 8191, 0).is_err());
+    assert!(cg.try_admit(1024, u32::MAX).is_err() && cg.mem_used_kb == 8192);
     println!("io_uring batch + cgroup v2 limits verified");
 }
 ```
