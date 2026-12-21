@@ -45,8 +45,11 @@ fn main() {
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `checked_ffi_slice` واختباراتها تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
-> `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
+> **تطبيق عملي قابل للتشغيل:**
+> - تحقّق من دوال C ABI المصدَّرة (`PacketStat` و `ffi_inspect_cstr` و `ffi_add_checked` و `ffi_guarded_div` و `checked_ffi_slice`) تحت **Miri** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs):
+>   `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`
+> - شغّل مثال حدود C FFI المعزول (مع استدعاء `libc::abs`) في [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs):
+>   `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`
 
 ### خطأ قريب (Near-Miss)
 

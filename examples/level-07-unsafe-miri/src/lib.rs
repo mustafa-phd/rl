@@ -7,16 +7,21 @@
 //! - قواعد الترادف (`Stacked/Tree Borrows`) والتعديل الداخلي بـ [`UnsafeCell`] عبر [`MiniCell`]
 //!   وتقسيم الشرائح بالمؤشرات الخام عبر [`split_at_mut_raw`].
 //! - التحقق الآمن من حدود شرائح FFI ضد فيضان الأعداد عبر [`checked_ffi_slice`].
+//! - واجهة C ABI متوافقة مع **Miri** (`#[repr(C)]`، `extern "C"`، [`CStr`](std::ffi::CStr)،
+//!   رفض المؤشرات الصفرية، الحساب المفحوص بمؤشر مخرج، واحتواء `panic!` عبر `catch_unwind`)
+//!   عبر [`PacketStat`] و [`ffi_inspect_cstr`] و [`ffi_add_checked`] و [`ffi_guarded_div`].
 //!
-//! > ملاحظة: لا يحتوي هذا الملف على `#[global_allocator]` ولا على استدعاءات `extern "C"` خارجية
-//! > حتى تعمل اختبارات الوحدة بسلاسة كاملة تحت **Miri**. المخصّص المخصص معزول في المثال
-//! > `examples/counting_allocator.rs`.
+//! > ملاحظة: دوال Rust المصدَّرة بـ `extern "C"` في هذا الملف تعمل بالكامل تحت **Miri** لأنها
+//! > لا تستدعي دوال C أجنبية. أما `#[global_allocator]` واستدعاءات `libc` الخارجية فتبقى معزولة
+//! > في المثالين `examples/counting_allocator.rs` و `examples/c_ffi_boundary.rs`.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::UnsafeCell;
+use std::ffi::{c_char, c_int, CStr};
 use std::marker::PhantomData;
 use std::mem::{self, ManuallyDrop, MaybeUninit};
 use std::ops::{Deref, DerefMut};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -273,6 +278,154 @@ pub fn checked_ffi_slice_mut(buf: &mut [u8], offset: usize, len: usize) -> Optio
     buf.get_mut(offset..end)
 }
 
+/// رمز نجاح قياسي لدوال واجهة C ABI.
+pub const FFI_OK: c_int = 0;
+
+/// رمز خطأ عند تمرير مؤشر صفري (`null`) عبر حدود FFI.
+pub const FFI_ERR_NULL: c_int = -1;
+
+/// رمز خطأ عند احتواء `panic!` عبر `catch_unwind` قبل عبور حدود `extern "C"`.
+pub const FFI_ERR_PANIC: c_int = -2;
+
+/// رمز خطأ عند حدوث فيضان عددي في الحساب المفحوص.
+pub const FFI_ERR_OVERFLOW: c_int = -3;
+
+/// هيكل نتيجة بتخطيط مطابق لـ C (`#[repr(C)]`) لإرجاع رمز الحالة وطول البيانات عبر حدود FFI.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacketStat {
+    /// رمز الحالة (`FFI_OK` عند النجاح، أو قيمة سالبة عند الخطأ).
+    pub code: c_int,
+    /// طول النص بالبايتات (دون بايت `NUL` الختامي) عند النجاح، أو `0` عند الخطأ.
+    pub len: usize,
+}
+
+/// فحص نص C منتهٍ ببايت `NUL` عبر حدود `extern "C"` مع رفض `null` واحتواء أي `panic!`.
+///
+/// # Safety
+/// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت `NUL` قابل للقراءة
+/// دون تعديل متزامن طوال مدة الاستدعاء، وأن تقع كامل بايتاته ضمن تخصيص واحد صالح.
+///
+/// ```
+/// use std::ffi::CString;
+/// use level_07_unsafe_miri::{ffi_inspect_cstr, FFI_ERR_NULL, FFI_OK};
+///
+/// let msg = CString::new("hello-ffi").expect("no interior NUL");
+/// // SAFETY: `msg` كائن `CString` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
+/// let stat = unsafe { ffi_inspect_cstr(msg.as_ptr()) };
+/// assert_eq!(stat.code, FFI_OK);
+/// assert_eq!(stat.len, 9);
+///
+/// // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
+/// let null_stat = unsafe { ffi_inspect_cstr(std::ptr::null()) };
+/// assert_eq!(null_stat.code, FFI_ERR_NULL);
+/// ```
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> PacketStat {
+    if ptr.is_null() {
+        return PacketStat {
+            code: FFI_ERR_NULL,
+            len: 0,
+        };
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: تحققنا من أن `ptr` غير صفري؛ ويضمن عقد `# Safety` نص C صالحًا منتهيًا ببايت NUL.
+        let cstr = unsafe { CStr::from_ptr(ptr) };
+        PacketStat {
+            code: FFI_OK,
+            len: cstr.to_bytes().len(),
+        }
+    }));
+
+    res.unwrap_or(PacketStat {
+        code: FFI_ERR_PANIC,
+        len: 0,
+    })
+}
+
+/// جمع عددين صحيحين بفحص الفيضان وكتابة النتيجة عبر مؤشر مخرج `out` مع رفض `null`.
+///
+/// يعيد [`FFI_OK`] عند النجاح، أو [`FFI_ERR_NULL`] إذا كان `out` صفريًا،
+/// أو [`FFI_ERR_OVERFLOW`] عند الفيضان دون تعديل `*out`.
+///
+/// # Safety
+/// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`
+/// وغير مترادف مع أي مرجع آخر طوال مدة الاستدعاء.
+///
+/// ```
+/// use std::ffi::c_int;
+/// use level_07_unsafe_miri::{ffi_add_checked, FFI_ERR_OVERFLOW, FFI_OK};
+///
+/// let mut out: c_int = 0;
+/// // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة لمتغير `c_int` حيّ.
+/// assert_eq!(unsafe { ffi_add_checked(10, 32, &mut out) }, FFI_OK);
+/// assert_eq!(out, 42);
+///
+/// // SAFETY: `&mut out` لا يزال مؤشرًا محاذًى وصالحًا للكتابة.
+/// assert_eq!(unsafe { ffi_add_checked(c_int::MAX, 1, &mut out) }, FFI_ERR_OVERFLOW);
+/// assert_eq!(out, 42);
+/// ```
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
+    if out.is_null() {
+        return FFI_ERR_NULL;
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| match a.checked_add(b) {
+        Some(sum) => {
+            // SAFETY: تحققنا من أن `out` غير صفري؛ ويضمن عقد `# Safety` أنه محاذٍ وصالح للكتابة.
+            unsafe { out.write(sum) };
+            FFI_OK
+        }
+        None => FFI_ERR_OVERFLOW,
+    }));
+
+    res.unwrap_or(FFI_ERR_PANIC)
+}
+
+/// قسمة عددين داخل حارس `catch_unwind` لتحويل أي `panic!` (مثل القسمة على صفر أو `MIN / -1`)
+/// إلى رمز الخطأ [`FFI_ERR_PANIC`] بدل السماح للتفريغ بعبور حدود `extern "C"`.
+///
+/// # Safety
+/// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`
+/// وغير مترادف مع أي مرجع آخر طوال مدة الاستدعاء.
+///
+/// ```
+/// use std::ffi::c_int;
+/// use level_07_unsafe_miri::{ffi_guarded_div, FFI_ERR_PANIC, FFI_OK};
+///
+/// let mut out: c_int = -1;
+/// // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة لمتغير `c_int` حيّ.
+/// assert_eq!(unsafe { ffi_guarded_div(84, 2, &mut out) }, FFI_OK);
+/// assert_eq!(out, 42);
+///
+/// // SAFETY: `&mut out` لا يزال مؤشرًا محاذًى وصالحًا للكتابة؛ سيُلتقط panic القسمة على صفر.
+/// assert_eq!(unsafe { ffi_guarded_div(84, 0, &mut out) }, FFI_ERR_PANIC);
+/// assert_eq!(out, 42);
+/// ```
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_guarded_div(
+    numerator: c_int,
+    denominator: c_int,
+    out: *mut c_int,
+) -> c_int {
+    if out.is_null() {
+        return FFI_ERR_NULL;
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        // القسمة المباشرة تُطلق panic! عند denominator == 0 أو (c_int::MIN / -1)،
+        // ويلتقطه `catch_unwind` هنا لإثبات احتواء الذعر قبل العودة عبر C ABI.
+        let quotient = numerator / denominator;
+        // SAFETY: تحققنا من أن `out` غير صفري؛ ويضمن عقد `# Safety` أنه محاذٍ وصالح للكتابة.
+        unsafe { out.write(quotient) };
+        FFI_OK
+    }));
+
+    res.unwrap_or(FFI_ERR_PANIC)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,5 +619,97 @@ mod tests {
         sub[1] = 0x22;
         assert_eq!(buf, [0xAA, 0x11, 0x22, 0xDD]);
         assert_eq!(checked_ffi_slice_mut(&mut buf, usize::MAX, 2), None);
+    }
+
+    #[test]
+    fn ffi_inspect_cstr_validates_cstring_and_rejects_null() {
+        use std::ffi::CString;
+
+        let msg = CString::new("rust-ffi-miri").expect("valid CString without interior NUL");
+        // SAFETY: `msg` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
+        let stat = unsafe { ffi_inspect_cstr(msg.as_ptr()) };
+        assert_eq!(
+            stat,
+            PacketStat {
+                code: FFI_OK,
+                len: 13
+            }
+        );
+
+        let empty = CString::new("").expect("empty CString is valid");
+        // SAFETY: `empty` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
+        let empty_stat = unsafe { ffi_inspect_cstr(empty.as_ptr()) };
+        assert_eq!(
+            empty_stat,
+            PacketStat {
+                code: FFI_OK,
+                len: 0
+            }
+        );
+
+        // SAFETY: المؤشر الصفري مرفوض بأمان ويعيد `FFI_ERR_NULL`.
+        let null_stat = unsafe { ffi_inspect_cstr(ptr::null()) };
+        assert_eq!(
+            null_stat,
+            PacketStat {
+                code: FFI_ERR_NULL,
+                len: 0
+            }
+        );
+    }
+
+    #[test]
+    fn ffi_add_checked_handles_valid_overflow_and_null_out() {
+        let mut out: c_int = 7;
+
+        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة لمتغير `c_int` حيّ.
+        assert_eq!(unsafe { ffi_add_checked(15, 27, &mut out) }, FFI_OK);
+        assert_eq!(out, 42);
+
+        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان يترك `out` دون تغيير.
+        assert_eq!(
+            unsafe { ffi_add_checked(c_int::MAX, 1, &mut out) },
+            FFI_ERR_OVERFLOW
+        );
+        assert_eq!(out, 42);
+
+        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان السالب يترك `out` دون تغيير.
+        assert_eq!(
+            unsafe { ffi_add_checked(c_int::MIN, -1, &mut out) },
+            FFI_ERR_OVERFLOW
+        );
+        assert_eq!(out, 42);
+
+        // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
+        assert_eq!(
+            unsafe { ffi_add_checked(1, 2, ptr::null_mut()) },
+            FFI_ERR_NULL
+        );
+    }
+
+    #[test]
+    fn ffi_guarded_div_contains_panics_across_c_abi() {
+        let mut out: c_int = 99;
+
+        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة لمتغير `c_int` حيّ.
+        assert_eq!(unsafe { ffi_guarded_div(84, 2, &mut out) }, FFI_OK);
+        assert_eq!(out, 42);
+
+        // SAFETY: القسمة على صفر تُطلق panic! ويحتويه `catch_unwind` دون تعديل `out`.
+        assert_eq!(unsafe { ffi_guarded_div(84, 0, &mut out) }, FFI_ERR_PANIC);
+        assert_eq!(out, 42);
+
+        // SAFETY: قسمة `c_int::MIN / -1` تُطلق panic! ويحتويه `catch_unwind` دون تعديل `out`.
+        assert_eq!(
+            unsafe { ffi_guarded_div(c_int::MIN, -1, &mut out) },
+            FFI_ERR_PANIC
+        );
+        assert_eq!(out, 42);
+
+        // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
+        assert_eq!(
+            unsafe { ffi_guarded_div(10, 2, ptr::null_mut()) },
+            FFI_ERR_NULL
+        );
     }
 }

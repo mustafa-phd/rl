@@ -14,7 +14,7 @@
 | **`level-04-tokio`** | المستوى 4 (دروس 4.4، 4.5، و 4.6) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `broadcast` (`RecvError::Lagged`) / `watch`، الضغط العكسي (`Backpressure`) بـ `Semaphore` (`acquire_owned`)، `tokio::select!`، الإيقاف الآمن (`CancellationToken` و `watch`)، ووحدة محاكاة **Raft/DST** الحتمية (`raft_dst` بصفر تبعيات إضافية: `Clock`/`Network`/`Rng` و `BinaryHeap` وحقن الأعطال واختبارات الأمان متعددة البذور) | `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` |
 | **`level-05-web-db`** | المستوى 5 (دروس 5.1–5.2) | موجّه `Axum` بحالة مشتركة `Arc` وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer`) مختبَرة بـ `oneshot` (`web`)، استعلامات `libsql` غير المتزامنة المعلَّمة (`params![]`) ومعاملاتها ضد SQL Injection (`libsql_store`)، وتخزين `redb` ACID B-Tree بـ Rust نقي (`kv_store`) | `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` |
 | **`level-06-performance`** | المستوى 6 (دروس 6.1–6.5) | مقارنة `AoS` مقابل `SoA`، إعادة استخدام المخازن بـ `String::clear`، قياس الأداء الإحصائي بـ `criterion` و `black_box`، `SIMD` المحمول على Rust المستقر عبر `wide::f32x8` مع `std::arch`، وماسح الأقنعة البتّية بنمط SWAR + شريط `Flat Tape` (`scanner`) مع ملف `[profile.profiling]` | `cargo test --manifest-path examples/Cargo.toml -p level-06-performance && cargo bench --manifest-path examples/Cargo.toml -p level-06-performance -- --test` |
-| **`level-07-unsafe-miri`** | المستوى 7 (دروس 7.1–7.5) | تهيئة `MaybeUninit`، التخصيص اليدوي (`ptr::write` / `ptr::drop_in_place`)، الترادف و `UnsafeCell`، فحص حدود شرائح FFI تحت **Miri**، مخصّص `GlobalAlloc` معزول (`counting_allocator`)، وتتبع JSON مهيكَل بـ `tracing` مع حجب الأسرار (`tracing_spans`) | `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib` |
+| **`level-07-unsafe-miri`** | المستوى 7 (دروس 7.1–7.5) | تهيئة `MaybeUninit`، التخصيص اليدوي (`ptr::write` / `ptr::drop_in_place`)، الترادف و `UnsafeCell`، واجهة C ABI (`#[repr(C)]`/`extern "C"`/`CStr`/`catch_unwind`) وفحص حدود شرائح FFI تحت **Miri**، مثال حدود `libc` المعزول (`c_ffi_boundary`)، مخصّص `GlobalAlloc` معزول (`counting_allocator`)، وتتبع JSON مهيكَل بـ `tracing` مع حجب الأسرار (`tracing_spans`) | `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib && cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` |
 | **`level-08-crypto-pqc`** | المستوى 8 (دروس 8.1–8.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: تأطير ثنائي صفري النسخ و TCP محلي (`framing`)، تشفير مصادَق `AES-256-GCM` ومقارنة ثابتة الزمن `subtle` وتصفير `ZeroizeOnDrop` (`aead`)، تغليف `ML-KEM-768` واشتقاق هجين `HKDF-SHA256` وتوقيع `ML-DSA-65` (`pqc`)، أهداف Fuzzing حتمية بـ `#[derive(Arbitrary)]` (`fuzz_targets`)، ومحلّلات `ELF64`/`PE` الصفرية النسخ وآلة بايت كود محدودة الوقود والمكدس (`binary_vm`) | `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` |
 | **`level-09-nostd`** | المستوى 9 (درسا 9.1 و 9.2، ودرس 11.5 Capstone) | مكتبة `#![no_std]` بصفر تبعيات خارجية (`#![cfg_attr(not(test), no_std)]`): مخزن ثابت السعة `FixedBuf` (`core::fmt::Write`)، غلاف MMIO `VolatileReg` (`read_volatile`/`write_volatile`)، ونواة `SecureFrame` صفريّة النسخ بنمط `Typestate` | `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd && cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` |
 | **`level-10-security`** | المستوى 10 (دروس 10.2–10.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: مقارنة ثابتة الزمن بـ `subtle` وتصفير الأسرار `ZeroizeOnDrop` (`hardening`)، مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` ونقل مشفّر في الذاكرة بـ `snow` (`noise_transport`)، ومدقّق سياسات عزل Linux وبصمات `SLSA`/`SBOM` (`policy`) | `cargo test --manifest-path examples/Cargo.toml -p level-10-security` |
@@ -95,16 +95,19 @@ cargo build --manifest-path examples/Cargo.toml -p level-06-performance --exampl
 cargo run --manifest-path examples/Cargo.toml -p level-06-performance --profile profiling --example profiling_workload
 ```
 
-### 6. تشغيل أمثلة المستوى 7 (`GlobalAlloc` و `tracing`) والتحقق بـ **Miri**
+### 6. تشغيل أمثلة المستوى 7 (`C FFI` و `GlobalAlloc` و `tracing`) والتحقق بـ **Miri**
 
 ```bash
+# حدود C FFI (استدعاء libc::abs مع دوال Rust المصدَّرة بـ extern "C")
+cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary
+
 # مخصّص GlobalAlloc مع عدّادات ذرّية (معزول في المثال دون التأثير على اختبارات المكتبة)
 cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
 
 # التتبع المهيكَل بصيغة JSON مع حجب الأسرار عبر #[tracing::instrument(skip(...))]
 cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans
 
-# التحقق من خلوّ كود unsafe من السلوك غير المعرّف (UB) وتسريب الذاكرة عبر Miri
+# التحقق من خلوّ كود unsafe ودوال C ABI المصدَّرة من UB وتسريب الذاكرة عبر Miri
 cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
 ```
 
@@ -166,7 +169,7 @@ cargo kani
 - شغّل `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help` لتجربة أداة المستوى 3 (`clap` + `anyhow` + `serde_json` + `TypeName`).
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` لتجربة موجّه `Axum` + `tower` واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID.
 - شغّل `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance` لقياس فروق الكاش و SIMD إحصائيًا بـ `criterion`.
-- شغّل `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib` للتحقق من سلامة كود `unsafe` تحت Miri.
+- شغّل `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib` و `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` للتحقق من سلامة كود `unsafe` وحدود C FFI تحت Miri والتشغيل الفعلي.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` لتجربة التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، اختبارات تراجع `Arbitrary`، ومحلّلات `ELF64`/`PE` وآلة البايت كود المحصَّنة.
 - شغّل `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` للتحقق من نقاء `#![no_std]` وتشغيل اختبارات المستوى 9.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-10-security` لتجربة المقارنة ثابتة الزمن وتصفير الأسرار ومصافحة `Noise_XX` ومدقّق سياسات العزل و `SLSA`/`SBOM`.
