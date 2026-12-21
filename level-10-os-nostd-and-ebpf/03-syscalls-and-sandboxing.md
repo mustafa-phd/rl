@@ -96,7 +96,7 @@ fn main() {}
   - **`BorrowedFd<'a>`**: استعارة مؤقتة للواصف مقيدة بالعمر **`'a`** للمالك الأصلي (مثل `stdout()` التي تعيد `BorrowedFd<'static>`). يضمن المترجم ألّا يُستعمل الواصف بعد إغلاقه (**Use-After-Close** مستحيل في الكود الآمن!).
   - **لماذا تُعدّ `FromRawFd::from_raw_fd(raw: RawFd)` دالة `unsafe`؟** لأن `RawFd` مجرد عدد صحيح `i32` لا يحمل أي إثبات للملكية أو الصلاحية؛ تمرير رقم مغلق أو مملوك لكائن آخر يؤدي إلى **إغلاق مزدوج (Double-Close)** أو تدمير مقبس لخيط آخر (خلل أمان I/O خطير يعادل Use-After-Free على موارد النواة).
 - **`Box<dyn std::error::Error>` (كائن سمة موحّد للأخطاء):** في `lock_down_worker` قد يُعيد معامل `?` خطأ من نوع `seccompiler::Error` أو `seccompiler::BackendError` أو `rustix::io::Errno`. وضع السمة خلف **`Box<dyn std::error::Error>`** يُخفي النوع الملموس خلف مؤشّر على الكومة مع جدول دوال افتراضي (`vtable`) لتوحيد أنواع الأخطاء المتعددة في توقيع دالة واحد.
-- **الانتقال أحادي الاتجاه عبر استهلاك `self` (`fn drop_privileges(self) -> ...`):** أخذ **`self` بالقيمة (By-Value Move)** بدل `&self` أو `&mut self` ينقل ملكية الكائن ذي الصلاحيات العليا ويستهلكه نهائيًا؛ بمجرد استدعاء `drop_privileges` يرفض المترجم (`E0382`) أي محاولة لاحقة لاستخدام النسخة السابقة ذات الصلاحيات الواسعة (**Typestate Pattern** لإسقاط الصلاحيات بلا رجعة).
+- **الانتقال أحادي الاتجاه بنمط Typestate (`BootstrapPolicy::drop_privileges(self) -> WorkerPolicy`):** أخذ **`self` بالقيمة (By-Value Move)** بدل `&self` أو `&mut self` يستهلك كائن الصلاحيات العليا ويمنع إعادة استخدامه عبر خطأ الترجمة (`E0382`)، بينما يُرمّز إرجاع نوع مختلف (**`WorkerPolicy`**) حالة الصلاحيات في نظام الأنواع فلا تقبل دوال العامل مثل `run_worker(&WorkerPolicy)` أي كائن `BootstrapPolicy` قبل إسقاط الامتيازات.
 
 ## آلية استدعاءات النظام تحت الغطاء (Ring 3 إلى Ring 0)
 
@@ -264,7 +264,7 @@ fn main() {
 
 ## تحدي
 
-وسّع `SandboxPolicy` في المثال العملي لتدعم عمليتين: `SandboxPolicy::BOOTSTRAP` (تسمح بـ `OpenAt` و `Socket` و `Read` و `Write` و `Exit`) ودالة `drop_privileges(self) -> SandboxPolicy` (تستهلك `self` وتُرجع `SandboxPolicy::WORKER`) بحيث يستحيل الرجوع للصلاحيات الأعلى، واختبر التحول في `main`.
+طبّق نمط **Typestate** حقيقيًا بنوعَين منفصلَين لإسقاط الصلاحيات بلا رجعة: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) يملك دالة `drop_privileges(self) -> WorkerPolicy` تستهلك `self` وتعيد `WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط)، ثم أضف دالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إلى كود العامل، واختبر الانتقال في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -273,25 +273,44 @@ fn main() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall { Read, Write, Exit, OpenAt, Socket }
 
-struct SandboxPolicy { allowed: &'static [Syscall] }
+struct BootstrapPolicy { allowed: &'static [Syscall] }
+struct WorkerPolicy { allowed: &'static [Syscall] }
 
-impl SandboxPolicy {
-    const BOOTSTRAP: Self = Self {
-        allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit],
-    };
-    const WORKER: Self = Self {
-        allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
-    };
-    fn drop_privileges(self) -> Self { Self::WORKER }
+impl BootstrapPolicy {
+    fn new() -> Self {
+        Self {
+            allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit],
+        }
+    }
+
+    fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
+
+    fn drop_privileges(self) -> WorkerPolicy {
+        WorkerPolicy {
+            allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
+        }
+    }
+}
+
+impl WorkerPolicy {
     fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
 }
 
+fn run_worker(policy: &WorkerPolicy) {
+    assert!(!policy.is_allowed(Syscall::OpenAt));
+    assert!(!policy.is_allowed(Syscall::Socket));
+    assert!(policy.is_allowed(Syscall::Read));
+    assert!(policy.is_allowed(Syscall::Write));
+    assert!(policy.is_allowed(Syscall::Exit));
+}
+
 fn main() {
-    let p = SandboxPolicy::BOOTSTRAP;
-    assert!(p.is_allowed(Syscall::OpenAt));
-    let p = p.drop_privileges(); // انتقال أحادي الاتجاه (One-way drop)
-    assert!(!p.is_allowed(Syscall::OpenAt));
-    assert!(p.is_allowed(Syscall::Read));
+    let bootstrap = BootstrapPolicy::new();
+    assert!(bootstrap.is_allowed(Syscall::OpenAt));
+    assert!(bootstrap.is_allowed(Syscall::Socket));
+    let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
+    // تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
+    run_worker(&worker);
     println!("privileges dropped");
 }
 ```
