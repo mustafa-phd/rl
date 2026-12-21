@@ -26,14 +26,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let static_iv = [0x07u8; 12];
     let mut nonces = aead::NonceSequence::new(static_iv);
     let (nonce, seq) = nonces.next_nonce()?;
-    let aad = b"v1|flags=0x01|seq=0";
-    let ciphertext = aead::seal_aes_256_gcm(&session_key, &nonce, aad, b"quantum-safe payload")?;
+    let aad = format!("v1|flags=0x01|seq={seq}");
+    let ciphertext = aead::seal_aes_256_gcm(
+        &session_key,
+        &nonce,
+        aad.as_bytes(),
+        b"quantum-safe payload",
+    )?;
     let wire_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, &ciphertext)?;
 
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;
     assert!(tail.is_empty());
     let recv_nonce = aead::derive_nonce(&static_iv, seq);
-    let decrypted = aead::open_aes_256_gcm(&session_key, &recv_nonce, aad, parsed.payload)?;
+    let decrypted =
+        aead::open_aes_256_gcm(&session_key, &recv_nonce, aad.as_bytes(), parsed.payload)?;
     assert_eq!(decrypted, b"quantum-safe payload");
     println!(
         "2) Framed + AES-256-GCM verified ({} wire bytes, seq={seq})",
