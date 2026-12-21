@@ -58,19 +58,22 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة و aya في فضاء المستخدم]
-// #![no_std]
-// #![no_main]
-// use aya_ebpf::{bindings::xdp_action, macros::xdp, programs::XdpContext};
-//
-// #[xdp]
-// pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-//     let start = ctx.data();
-//     let end = ctx.data_end();
-//     // شرط مدقّق eBPF الإلزامي: لا يجوز قراءة أي مؤشر قبل إثبات (start + size <= end)!
-//     if start + 14 > end { return xdp_action::XDP_PASS; }
-//     // أي قرار XDP_DROP يُسقط الحزمة قبل أن يخصّص Linux بنية sk_buff لها (عشرات الملايين/ثانية!)
-//     xdp_action::XDP_PASS
-// }
+#![no_std]
+#![no_main]
+
+use aya_ebpf::{bindings::xdp_action, macros::xdp, programs::XdpContext};
+
+#[xdp]
+pub fn xdp_firewall(ctx: XdpContext) -> u32 {
+    let start = ctx.data();
+    let end = ctx.data_end();
+    // شرط مدقّق eBPF الإلزامي: لا يجوز قراءة أي مؤشر قبل إثبات (start + size <= end)!
+    if start + 14 > end {
+        return xdp_action::XDP_PASS;
+    }
+    // أي قرار XDP_DROP يُسقط الحزمة قبل أن يخصّص Linux بنية sk_buff لها (عشرات الملايين/ثانية!)
+    xdp_action::XDP_PASS
+}
 ```
 
 ### خطأ قريب (Near-Miss)
