@@ -7,7 +7,7 @@
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لضوابط البروتوكول ومنع تجاوز الحدود بلا `panic!` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مختبر البداية الخالي من `panic!` وتحت `#![forbid(unsafe_code)]` في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
@@ -52,15 +52,17 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode_safe(input: &str) -> String {
+fn percent_decode_once(input: &str) -> (String, bool) {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
                 if let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) {
                     out.push((hi << 4) | lo);
+                    changed = true;
                     i += 3;
                     continue;
                 }
@@ -69,14 +71,20 @@ fn percent_decode_safe(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    (String::from_utf8_lossy(&out).into_owned(), changed)
 }
 
-fn canonical_first_segment(raw_path: &str) -> String {
+fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
     let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
-    let decoded = percent_decode_safe(without_query);
+    let (decoded, changed) = percent_decode_once(without_query);
+    // رفض الترميز النسبي متعدد الطبقات (مثل /%2561dmin -> /%61dmin -> /admin)
+    if changed && percent_decode_once(&decoded).1 {
+        return Err("multi-layer percent encoding rejected");
+    }
+    // إعادة تجريد ? و # بعد فك الترميز لإغلاق /admin%3fx=1 و /admin%23frag
+    let decoded_path = decoded.split(['?', '#']).next().unwrap_or("");
     let mut stack: Vec<&str> = Vec::new();
-    for raw_seg in decoded.split('/') {
+    for raw_seg in decoded_path.split(['/', '\\']) {
         // إزالة معاملات المسار (;jsessionid=...) من كل مقطع قبل حلّ النقاط لمنع /public/..;/admin
         let seg = raw_seg.split(';').next().unwrap_or("");
         match seg {
@@ -87,11 +95,12 @@ fn canonical_first_segment(raw_path: &str) -> String {
             other => stack.push(other),
         }
     }
-    stack.first().copied().unwrap_or("").to_string()
+    Ok(stack.first().copied().unwrap_or("").to_string())
 }
 
 fn is_admin_path(raw_path: &str) -> bool {
-    canonical_first_segment(raw_path).eq_ignore_ascii_case("admin")
+    // فشل مغلق (Fail-Closed): أي ترميز مزدوج/متعدد الطبقات يُعامل كمسار محظور
+    canonical_first_segment(raw_path).map_or(true, |seg| seg.eq_ignore_ascii_case("admin"))
 }
 
 fn main() {
@@ -110,6 +119,9 @@ fn main() {
         "//ADMIN/users",
         "/admin;v=1/panel",
         "/admin?x=1",
+        "/admin%3fx=1",
+        "/%2561dmin",
+        r"/admin\users",
         "/public/../admin",
         "/../../../admin",
         "/%61dmin",
@@ -121,6 +133,7 @@ fn main() {
     ] {
         assert!(is_admin_path(bypass), "failed to catch {bypass}");
     }
+    assert!(canonical_first_segment("/%2561dmin").is_err());
     // ترميز % مشوّه لا يسبب panic أبدًا
     assert!(!is_admin_path("/%"));
     assert!(!is_admin_path("/%ZZ/ok"));

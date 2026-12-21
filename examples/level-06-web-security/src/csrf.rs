@@ -231,9 +231,12 @@ fn extract_origin(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-/// يمنع خطأ تهيئة CORS الكارثي: `Access-Control-Allow-Origin: *` أو `null` مع `Allow-Credentials: true`.
+/// يمنع خطأ تهيئة CORS الكارثي: الأصل الفارغ أو المحتوي على أحرف تحكم، أو `Access-Control-Allow-Origin: *` أو `null` مع `Allow-Credentials: true`.
 pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
     let trimmed = allow_origin.trim();
+    if trimmed.is_empty() || allow_origin.chars().any(char::is_control) {
+        return Err(CsrfError::UntrustedOrigin);
+    }
     if allow_credentials && (trimmed == "*" || trimmed.eq_ignore_ascii_case("null")) {
         return Err(CsrfError::InsecureCorsWildcardWithCredentials);
     }
@@ -476,5 +479,28 @@ mod tests {
                 "expected valid Referer URL to pass: {valid_referer}"
             );
         }
+    }
+
+    #[test]
+    fn cors_policy_rejects_empty_whitespace_and_control_char_origins() {
+        for bad_origin in [
+            "",
+            "   ",
+            "\t",
+            "https://app.example.com\r\nSet-Cookie: pwn=1",
+            "https://app.example.com\nX-Injected: 1",
+            "https://app.example.com\r",
+            "https://app.example.com\0",
+        ] {
+            for allow_credentials in [false, true] {
+                assert_eq!(
+                    validate_cors_policy(bad_origin, allow_credentials),
+                    Err(CsrfError::UntrustedOrigin),
+                    "expected CORS policy to reject {bad_origin:?} (allow_credentials={allow_credentials})"
+                );
+            }
+        }
+        assert!(validate_cors_policy("*", false).is_ok());
+        assert!(validate_cors_policy("https://app.example.com", false).is_ok());
     }
 }

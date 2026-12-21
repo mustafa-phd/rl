@@ -7,7 +7,7 @@
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لقوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميم `HTML` وفحص `Magic Bytes` وتجريد `EXIF` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 4 (`safe_join_relative_path`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، و`validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: قائمة بيضاء `enum` لـ SQL، منع `Zip Slip`، وفحص `Magic Bytes`

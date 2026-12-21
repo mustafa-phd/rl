@@ -635,9 +635,14 @@ pub fn canonicalize_cache_key(
         || req.path.contains('\\')
         || req.path.contains('#')
         || req.path.contains('?')
+        || req.path.contains(';')
         || req.path.contains("//")
         || req.path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || req.path.split('/').any(|seg| seg == "." || seg == "..")
+        || req
+            .path
+            .split('/')
+            .map(|seg| seg.split(';').next().unwrap_or(""))
+            .any(|seg| seg == "." || seg == "..")
     {
         return Err(ProtocolError::CachePolicyViolation);
     }
@@ -656,9 +661,13 @@ pub fn canonicalize_cache_key(
         || decoded_path.contains('\\')
         || decoded_path.contains('#')
         || decoded_path.contains('?')
+        || decoded_path.contains(';')
         || decoded_path.contains("//")
         || decoded_path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || decoded_path.split('/').any(|seg| seg == "." || seg == "..")
+        || decoded_path
+            .split('/')
+            .map(|seg| seg.split(';').next().unwrap_or(""))
+            .any(|seg| seg == "." || seg == "..")
     {
         return Err(ProtocolError::CachePolicyViolation);
     }
@@ -2353,6 +2362,11 @@ mod tests {
         // Path normalization & deception bypasses
         for bad_path in [
             "/static/../account/settings/x.css",
+            "/static/..;/account/settings/x.css",
+            "/static/..%3b/account/settings/x.css",
+            "/static/..%3B/account/settings/x.css",
+            "/static/style;v=1.css",
+            "/static/style%3bv=1.css",
             "/account/./settings/x.css",
             "//account/settings/x.css",
             "/account/settings/x.css/",

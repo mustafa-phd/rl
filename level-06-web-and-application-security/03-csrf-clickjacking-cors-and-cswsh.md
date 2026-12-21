@@ -7,7 +7,7 @@
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لرموز `Double-Submit` الموقّعة وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1 و2 (`verify_fetch_metadata` و`constant_time_eq`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
@@ -64,9 +64,9 @@ impl<'a> CsrfGuard<'a> {
         cookie_token: &str,
         header_token: &str,
     ) -> Result<(), CsrfError> {
-        // 1) طبقة Fetch Metadata: رفض أي طلب قادم من موقع خارجي (cross-site)
+        // 1) طبقة Fetch Metadata: قائمة سماح صريحة بـ same-origin أو none فقط للطلبات المغيِّرة (ترفض cross-site و same-site)
         if let Some(site) = sec_fetch_site {
-            if !matches!(site, "same-origin" | "same-site" | "none") {
+            if !matches!(site, "same-origin" | "none") {
                 return Err(CsrfError::CrossSiteFetchMetadata);
             }
         }
@@ -106,9 +106,13 @@ fn main() {
         guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &attacker_token, &attacker_token),
         Err(CsrfError::SignatureOrSessionMismatch)
     );
-    // طلب cross-site عبر نموذج مخفي -> مرفوض فورًا عند Fetch Metadata
+    // طلب cross-site أو same-site (من نطاق فرعي مخترَق) -> مرفوض فورًا عند Fetch Metadata
     assert_eq!(
         guard.verify_mutating_request("sess_victim_99", Some("cross-site"), Some("https://evil.com"), &token, &token),
+        Err(CsrfError::CrossSiteFetchMetadata)
+    );
+    assert_eq!(
+        guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token),
         Err(CsrfError::CrossSiteFetchMetadata)
     );
     println!("Signed Double-Submit + Fetch Metadata verified");
@@ -267,7 +271,7 @@ fn main() {
 ## تحدي
 
 اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين حاسمتين:
-1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site == Some("cross-site")` (منع **CSWSH** و**CSRF**).
+1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة (منع **CSWSH** و**CSRF** بما في ذلك `same-site`).
 2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (Media Type قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً (منع **`JSON CSRF`** عبر `text/plain` أو `application/json-evil`).
 تحقّق من الحالات الصالحة والهجمات في `main`.
 
@@ -280,8 +284,10 @@ fn validate_request(
     content_type: Option<&str>,
     is_json_api: bool,
 ) -> Result<(), &'static str> {
-    if matches!(sec_fetch_site, Some("cross-site")) {
-        return Err("blocked cross-site fetch metadata");
+    if let Some(site) = sec_fetch_site {
+        if !matches!(site, "same-origin" | "none") {
+            return Err("blocked cross-site or same-site fetch metadata");
+        }
     }
     if origin != Some("https://app.example.com") {
         return Err("blocked untrusted origin");
@@ -299,8 +305,9 @@ fn validate_request(
 fn main() {
     // طلب WebSocket شرعي
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), None, false).is_ok());
-    // هجوم CSWSH من موقع خبيث
+    // هجوم CSWSH من موقع خبيث أو طلب same-site من نطاق فرعي
     assert!(validate_request(Some("https://evil.com"), Some("cross-site"), None, false).is_err());
+    assert!(validate_request(Some("https://app.example.com"), Some("same-site"), None, false).is_err());
     // هجوم JSON CSRF عبر text/plain أو نوع وسائط مضلّل يبدأ بـ application/json
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("text/plain"), true).is_err());
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json-evil"), true).is_err());
