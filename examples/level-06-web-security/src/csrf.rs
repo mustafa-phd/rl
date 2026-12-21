@@ -177,7 +177,7 @@ pub fn validate_origin_or_referer(
         if o.eq_ignore_ascii_case("null") {
             return Err(CsrfError::UntrustedOrigin);
         }
-        extract_origin(o)
+        parse_bare_origin(o)
     } else if let Some(r) = referer {
         extract_origin(r)
     } else {
@@ -195,6 +195,15 @@ pub fn validate_origin_or_referer(
         Ok(())
     } else {
         Err(CsrfError::UntrustedOrigin)
+    }
+}
+
+fn parse_bare_origin(origin: &str) -> Option<String> {
+    let extracted = extract_origin(origin)?;
+    if extracted == origin {
+        Some(extracted)
+    } else {
+        None
     }
 }
 
@@ -424,5 +433,48 @@ mod tests {
             mgr.verify_double_submit("sess-1", &malformed, &malformed),
             Err(CsrfError::MalformedToken)
         );
+    }
+
+    #[test]
+    fn origin_header_requires_bare_origin_while_referer_allows_full_url() {
+        let allowed = ["https://app.example.com", "https://app.example.com:8443"];
+
+        // Bare origins pass
+        assert!(
+            validate_origin_or_referer(Some("https://app.example.com"), None, &allowed).is_ok()
+        );
+        assert!(
+            validate_origin_or_referer(Some("https://app.example.com:8443"), None, &allowed)
+                .is_ok()
+        );
+
+        // Origin headers with path, query, or fragment suffixes are rejected
+        for bad_origin in [
+            "https://app.example.com/",
+            "https://app.example.com/settings/profile",
+            "https://app.example.com?tab=1",
+            "https://app.example.com#section",
+            "https://app.example.com:8443/path?a=1#top",
+        ] {
+            assert_eq!(
+                validate_origin_or_referer(Some(bad_origin), None, &allowed),
+                Err(CsrfError::UntrustedOrigin),
+                "expected non-bare Origin to be rejected: {bad_origin}"
+            );
+        }
+
+        // Full Referer URLs with paths, queries, and fragments continue to pass
+        for valid_referer in [
+            "https://app.example.com/",
+            "https://app.example.com/settings/profile",
+            "https://app.example.com?tab=1",
+            "https://app.example.com#section",
+            "https://app.example.com:8443/path?a=1#top",
+        ] {
+            assert!(
+                validate_origin_or_referer(None, Some(valid_referer), &allowed).is_ok(),
+                "expected valid Referer URL to pass: {valid_referer}"
+            );
+        }
     }
 }

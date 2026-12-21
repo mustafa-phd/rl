@@ -69,7 +69,11 @@ impl CanonicalEmail {
         if trimmed.is_empty() || trimmed.len() > 254 {
             return Err(AuthError::InvalidEmail);
         }
-        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if !trimmed.is_ascii()
+            || trimmed
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
             return Err(AuthError::InvalidEmail);
         }
 
@@ -484,10 +488,19 @@ impl LoginRateLimiter {
                 if let Some(evict_key) = self
                     .records
                     .iter()
-                    .min_by_key(|(_, s)| (s.locked_until.is_some(), s.window_start))
+                    .filter(|(_, s)| !s.locked_until.is_some_and(|u| now_unix < u))
+                    .min_by_key(|(_, s)| s.window_start)
                     .map(|(k, _)| k.clone())
                 {
                     self.records.remove(&evict_key);
+                } else {
+                    let unlock_at = self
+                        .records
+                        .values()
+                        .filter_map(|s| s.locked_until.filter(|&u| now_unix < u))
+                        .min()
+                        .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
+                    return Err(AuthError::AccountLocked { unlock_at });
                 }
             }
         }
@@ -754,5 +767,74 @@ mod tests {
         assert!(limiter.record_failure("u4", 205).is_ok());
         assert!(limiter.record_failure("u5", 210).is_ok());
         assert_eq!(limiter.tracked_keys_len(), 2);
+    }
+
+    #[test]
+    fn login_rate_limiter_fails_closed_when_all_slots_are_actively_locked() {
+        let mut limiter = LoginRateLimiter::with_max_entries(2, 60, 300, 2);
+
+        // Lock victim1 until 405
+        assert!(limiter.record_failure("victim1", 100).is_ok());
+        assert_eq!(
+            limiter.record_failure("victim1", 105),
+            Err(AuthError::AccountLocked { unlock_at: 405 })
+        );
+
+        // Lock victim2 until 415
+        assert!(limiter.record_failure("victim2", 110).is_ok());
+        assert_eq!(
+            limiter.record_failure("victim2", 115),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // Saturation: new key fails closed with earliest active unlock_at (405)
+        // and neither locked victim is evicted
+        assert_eq!(
+            limiter.record_failure("attacker", 120),
+            Err(AuthError::AccountLocked { unlock_at: 405 })
+        );
+        assert_eq!(limiter.tracked_keys_len(), 2);
+        assert_eq!(
+            limiter.check_allowed("victim1", 120),
+            Err(AuthError::AccountLocked { unlock_at: 405 })
+        );
+        assert_eq!(
+            limiter.check_allowed("victim2", 120),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+
+        // Once victim1's lockout expires at t=405, prune_expired frees its slot
+        assert!(limiter.record_failure("attacker", 405).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+        assert_eq!(
+            limiter.check_allowed("victim2", 405),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+
+        // When one slot is unlocked and one is locked, only the unlocked entry is evicted
+        assert!(limiter.record_failure("another", 406).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+        assert_eq!(
+            limiter.check_allowed("victim2", 406),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+    }
+
+    #[test]
+    fn canonical_email_rejects_invisible_unicode_and_non_ascii_letters() {
+        for bad in [
+            "alice\u{200B}@company.com",
+            "\u{FEFF}alice@company.com",
+            "ali\u{200D}ce@company.com",
+            "Älice@company.com",
+            "alice@compäny.com",
+        ] {
+            assert_eq!(
+                CanonicalEmail::parse(bad),
+                Err(AuthError::InvalidEmail),
+                "expected invalid email for {bad:?}"
+            );
+        }
     }
 }
