@@ -253,6 +253,6 @@ fn main() {
 
 - الهندسة عالية الموثوقية توحّد الطبقات الإحدى عشرة: `Typestate` + `Zero-Copy` + `Tokio Backpressure` + `SIMD` + `PQC` + `Miri`/`Fuzz`/`Kani`/`Verus` + `no_std`/`Sandboxing`.
 - افصل النواة النقية (`core`-only + `#![forbid(unsafe_code)]`) داخل Cargo Workspace لتسهيل التحقق الصوري والاختبار العشوائي.
-- بهذا تكون قد أكملت مسار **مهندس النظم والأمن الرئيسي بلغة Rust** من الصفر حتى البرهان الرياضي وبناء النوى.
+- هذه الدورة **خارطة طريق ونقطة انطلاق منظّمة** لا بديلًا عن التعمّق الميداني؛ لترسيخ الإتقان الفعلي واصل القراءة في *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks*، مع ممارسة التحقق العملي وبناء مشاريع أنظمة واقعية.
 
 **المصادر:** High Assurance Rust، Rust for Rustaceans، Kani & Verus Docs، Writing an OS in Rust | **السابق:** [11.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)
