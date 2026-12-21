@@ -175,7 +175,18 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
             *dst = dst.wrapping_add(add);
         }
+        for word in &mut w {
+            // SAFETY: `word` مرجع حصري لعنصر داخل `w`؛ write_volatile يصفّر جدول الرسالة على المكدّس بعد كل كتلة
+            unsafe { ptr::write_volatile(word, 0); }
+        }
+        compiler_fence(Ordering::SeqCst);
     }
+
+    for byte in &mut msg {
+        // SAFETY: `byte` مرجع حصري لبايت داخل `msg`؛ write_volatile يصفّر نسخة الرسالة المحشوّة قبل تحريرها
+        unsafe { ptr::write_volatile(byte, 0); }
+    }
+    compiler_fence(Ordering::SeqCst);
 
     let mut out = [0u8; 32];
     for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
