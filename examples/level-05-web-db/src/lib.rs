@@ -4,8 +4,9 @@
 //! المدمجة (`libsql`/Turso باستعلامات غير متزامنة معلَّمة و `redb` بتخزين ACID بـ Rust نقي).
 //!
 //! - [`web`] (درسا 5.1 و 5.1ب): موجّه `axum::Router` مع حالة مشتركة `Arc`، مستخرجات
-//!   `Json`/`Path`/`State`، وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer`)
-//!   مختبَرة مباشرة عبر `tower::ServiceExt::oneshot` دون فتح منافذ شبكة.
+//!   `Json`/`Path`/`State`، سقف حجم الجسم (`DefaultBodyLimit`)، وطبقات `tower`
+//!   (`LoadShedLayer` + `ConcurrencyLimitLayer` + `TimeoutLayer`) مختبَرة مباشرة
+//!   عبر `tower::ServiceExt::oneshot` دون فتح منافذ شبكة.
 //! - [`libsql_store`] (الدرس 5.2): مخزن `libsql` مدمج في الذاكرة (`:memory:`) غير متزامن
 //!   (`params![]` ومعاملات `transaction`) يثبت مقاومة حقن SQL (`SQL Injection`).
 //! - [`kv_store`] (الدرس 5.2): مخزن مفاتيح-قيم B-Tree بـ Rust نقي ومعاملات ACID عبر
