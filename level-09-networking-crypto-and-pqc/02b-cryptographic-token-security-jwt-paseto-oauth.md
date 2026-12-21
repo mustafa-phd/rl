@@ -4,7 +4,7 @@
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **البنية السلكية التشفيرية وبدائيات التحقق** (صيغ `JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` التشفيري، وتدوير `JWKS`). أما دمجها في وسطاء ومستخرجات `Axum`/`Tower` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي الاستغلال الهجومي للويب والاستيلاء على الحسابات (`OWASP`/`ATO`) [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
-> **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل لـ `JWS HS256` الصارم وتأطير `PAE` و`v4.local` (`XChaCha20-Poly1305` + `BLAKE2b`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (التي تُعيد تصدير البدائيات السلكية المشتركة من [`token-primitives`](../examples/token-primitives/) المستخدمة أيضًا في المستويين 5 و6) عبر:
+> **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل والمتوافق سلكيًا لـ `JWS HS256` الصارم وتأطير `PAE` و`PASETO v4.local` (اشتقاق `BLAKE2b` المفتاحي + `XChaCha20` + وسم `BLAKE2b-256`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (التي تُعيد تصدير البدائيات السلكية المشتركة من [`token-primitives`](../examples/token-primitives/) المستخدمة أيضًا في المستويين 5 و6) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >
 > وطبّق تمارين التحقق الصارم من الرموز وتأطير `PAE` والمقارنة ثابتة الزمن لـ `PKCE S256` في [`src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs) ضمن [`ex-09-constant-time`](../exercises/ex-09-constant-time/) عبر:
@@ -94,13 +94,12 @@ fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
     }
 }
 
-// التحقق الصارم قبل أي عملية فك توقيع: تثبيت الخوارزمية + تطابق نوع المفتاح + المطالبات
-fn verify_header_and_claims<'a, R: KeyResolver>(
-    header: &JwtHeaderView<'a>,
-    claims: &JwtClaimsView<'a>,
+// 1) قبل التحقق من التوقيع: تثبيت الخوارزمية وجلب المفتاح المربوط بنوعه التشفيري فقط
+fn resolve_pinned_key<'a, R: KeyResolver>(
+    header: &JwtHeaderView<'_>,
     policy: &ValidationPolicy<'_>,
-    resolver: &R,
-) -> Result<&'a str, TokenError> {
+    resolver: &'a R,
+) -> Result<&'a KeyMaterial, TokenError> {
     let parsed_alg = parse_pinned_alg(header.alg).ok_or(TokenError::AlgorithmMismatch)?;
     if parsed_alg != policy.pinned_alg {
         return Err(TokenError::AlgorithmMismatch);
@@ -110,15 +109,22 @@ fn verify_header_and_claims<'a, R: KeyResolver>(
     if key.expected_alg() != policy.pinned_alg {
         return Err(TokenError::KeyAlgorithmConflict);
     }
+    Ok(key)
+}
 
+// 2) بعد نجاح التحقق التشفيري من التوقيع باستخدام المفتاح المُسترجَع: فحص المطالبات
+fn validate_verified_claims<'a>(
+    claims: &JwtClaimsView<'a>,
+    policy: &ValidationPolicy<'_>,
+) -> Result<&'a str, TokenError> {
     if claims.iss != policy.expected_iss {
         return Err(TokenError::InvalidIssuer);
     }
     if claims.aud != policy.expected_aud {
         return Err(TokenError::InvalidAudience);
     }
-    // حساب آمن ضد الفيضان (saturating_add) عند فحص هامش انحراف الساعة
-    if policy.now_unix > claims.exp.saturating_add(policy.leeway_secs) {
+    // حساب آمن ضد الفيضان (saturating_add) مع رفض الحد الدقيق (RFC 7519 §4.1.4: now >= exp)
+    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(TokenError::Expired);
     }
     if let Some(nbf) = claims.nbf {
@@ -173,13 +179,17 @@ fn main() {
         exp: 1_700_000_600,
         nbf: Some(1_700_000_000),
     };
-    assert_eq!(verify_header_and_claims(&header, &claims, &policy, &store), Ok("user-42"));
+    // 1) تثبيت الترويسة واسترجاع المفتاح قبل فحص التوقيع (في الإنتاج نتحقق من التوقيع بهذا المفتاح أولًا)
+    let key = resolve_pinned_key(&header, &policy, &store).unwrap();
+    assert_eq!(key.expected_alg(), PinnedAlg::EdDsa);
+    // 2) بعد نجاح التحقق التشفيري من التوقيع فقط نتحقق من المطالبات
+    assert_eq!(validate_verified_claims(&claims, &policy), Ok("user-42"));
 
-    // رفض alg: none ورفض استخدام مفتاح HMAC تحت سياسة EdDSA
+    // رفض alg: none ورفض استخدام مفتاح HMAC تحت سياسة EdDSA قبل لمس المطالبات
     let alg_none = JwtHeaderView { alg: "none", kid: "ed-2026-01" };
-    assert_eq!(verify_header_and_claims(&alg_none, &claims, &policy, &store), Err(TokenError::AlgorithmMismatch));
+    assert_eq!(resolve_pinned_key(&alg_none, &policy, &store), Err(TokenError::AlgorithmMismatch));
     let wrong_key = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
-    assert_eq!(verify_header_and_claims(&wrong_key, &claims, &policy, &store), Err(TokenError::KeyAlgorithmConflict));
+    assert_eq!(resolve_pinned_key(&wrong_key, &policy, &store), Err(TokenError::KeyAlgorithmConflict));
 
     // PAE يفرّق حتميًا بين ["ab", "c"] و ["a", "bc"]
     assert_ne!(pae_encode(&[b"ab", b"c"]), pae_encode(&[b"a", b"bc"]));
@@ -279,9 +289,9 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 ### 1. تشريح وضعي `PASETO v4`
 
 - **`v4.local` (تشفير متماثل مصادَق — للخدمات الداخلية التي تتشارك مفتاحًا سريًا `k` بطول 32 بايت):**
-  1. يولّد مفتاح عشوائي `n` (`32B` من `OsRng`).
-  2. يشتق عبر **`BLAKE2b`** مفتاح التشفير (`Ek`) وعداد `n2` ومفتاح المصادقة (`Ak`) بفصل نطاق صريح (`"paseto-encryption-key"` و`"paseto-auth-key-for-aead"`).
-  3. يشفّر الحمولة بـ **`XChaCha20`** ثم يحسب وسم مصادقة **`BLAKE2b-256`** فوق `PAE([h, n, c, f, i])` (ويقدّم المختبر المرافق أيضًا نموذج `XChaCha20-Poly1305` + `BLAKE2b` المماثل بمبدأ `PAE` و`AAD`).
+  1. يولّد **`nonce` عشوائيًا `n`** بطول `32B` من `OsRng`.
+  2. يشتق عبر **`BLAKE2b` المفتاحي باستخدام المفتاح `k`** مفتاح التشفير `Ek` (`32B`) و**`nonce` خوارزمية `XChaCha20` المسمّى `n2` (`24B`)** عبر `BLAKE2b-448(key=k, msg="paseto-encryption-key" || n)`، ومفتاح المصادقة `Ak` (`32B`) عبر `BLAKE2b-256(key=k, msg="paseto-auth-key-for-aead" || n)`.
+  3. يشفّر الحمولة بـ **`XChaCha20(Ek, n2)`** ثم يحسب وسم مصادقة **`BLAKE2b-256` المفتاحي بـ `Ak`** (بطول `32B`) فوق `PAE([h, n, c, f, i])` ويتحقّق منه بزمن ثابت قبل فك التشفير (وهو البناء المتوافق سلكيًا المنفَّذ في المختبر المرافق `token-primitives`).
 - **`v4.public` (توقيع غير متماثل — للتوزيع العام عبر مفتاح عام `Ed25519`):**
   - يحسب توقيع **`Ed25519`** بطول `64B` مباشرةً فوق `m2 = PAE(["v4.public.", payload, footer, implicit_assertion])`.
   - يوفّر حقلين قويين: **`footer`** (غير مشفّر لكنه **مصادَق عليه**؛ مثالي لتخزين `kid` بأمان) و**`implicit_assertion`** (يُدخل في التوقيع/الوسم **دون إرساله على السلك** لربط الرمز بسياق مثل `tenant_id` أو بصمة شهادة العميل!).
@@ -326,13 +336,13 @@ fn main() {
 | **التوافقية البيئية** | معيار عالمي إلزامي لـ **OIDC** و**Federation** وواجهات الطرف الثالث | مثالي لـ **الرموز الداخلية (`First-Party`)** والجلسات بين الخدمات المصغّرة |
 
 ```rust
-// [خارجي: يتطلب حزم pasetors و ed25519_dalek و chacha20poly1305 و blake2 و base64ct و hmac]
+// [خارجي: يتطلب حزمة pasetors]
 use pasetors::claims::{Claims, ClaimsValidationRules};
 use pasetors::keys::{AsymmetricKeyPair, Generate};
 use pasetors::public;
-use pasetors::version4::V4;
 use pasetors::token::UntrustedToken;
-use pasetors::Public;
+use pasetors::version4::V4;
+use pasetors::{ImplicitAssertion, Public};
 
 fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
     let kp = AsymmetricKeyPair::<V4>::generate()?;
@@ -342,13 +352,14 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
     claims.audience("payments-api")?;
 
     // ربط Implicit Assertion (مثل معرّف المستأجر) لا يظهر أبدًا في نص الرمز على السلك
-    let token = public::sign(&kp.secret, &claims, None, Some(b"tenant:acme"))?;
+    let implicit = ImplicitAssertion::from("tenant:acme");
+    let token = public::sign(&kp.secret, &claims, None, Some(&implicit))?;
     let untrusted = UntrustedToken::<Public, V4>::try_from(&token)?;
 
     let mut rules = ClaimsValidationRules::new();
     rules.validate_issuer_with("https://auth.example.internal");
     rules.validate_audience_with("payments-api");
-    let _trusted = public::verify(&kp.public, &untrusted, &rules, None, Some(b"tenant:acme"))?;
+    let _trusted = public::verify(&kp.public, &untrusted, &rules, None, Some(&implicit))?;
     Ok(())
 }
 ```
@@ -390,7 +401,7 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 
 ```rust
 fn is_expired(now: u64, exp: u64, leeway: u64) -> bool {
-    now > exp.saturating_add(leeway)
+    now >= exp.saturating_add(leeway)
 }
 
 fn main() {
@@ -404,9 +415,9 @@ fn main() {
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`true false false`**:
+سيطبع **`true true false`**:
 - عند `now = 1050` و `exp + leeway = 1030`: انتهت الصلاحية (`true`).
-- عند `now = 1030`: ما يزال ضمن هامش `leeway` بالضبط (`false`).
+- عند `now = 1030`: وصلنا إلى الحد الدقيق `now >= exp + leeway`، ووفق **RFC 7519 القسم 4.1.4** يجب رفض الرمز عند لحظة الانتهاء أو بعدها (`true`).
 - عند `exp = u64::MAX`: يمنع `saturating_add(30)` فيضان الجمع (`panic!` في Debug أو التفاف إلى `29` في Release)، فيبقى `exp.saturating_add(30) == u64::MAX` وتكون النتيجة `false` بلا انهيار.
 
 </details>

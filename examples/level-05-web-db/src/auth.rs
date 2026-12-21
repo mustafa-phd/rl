@@ -8,8 +8,8 @@
 //! - **OIDC**: التحقق من `state` و `nonce` بزمن ثابت، وفحص `iss` و `aud` و `exp` و `nbf`.
 //! - **JWT HS256 الصارم**: تثبيت الخوارزمية `"HS256"` ورفض `alg: none` وأي خوارزمية مغايرة،
 //!   والتحقق ثابت الزمن من توقيع `HMAC-SHA256` قبل الوثوق بالمطالبات.
-//! - **PASETO-v4-style (`v4.local.`)**: التشفير المصادَق القياسي بـ `nonce` طوله 32 بايت
-//!   مع `BLAKE2b` و `XChaCha20Poly1305` وترميز `PAE`.
+//! - **PASETO v4 (`v4.local.`)**: التشفير المصادَق المتوافق سلكيًا بـ `nonce` طوله 32 بايت
+//!   مع اشتقاق `BLAKE2b` المفتاحي و `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE`.
 //! - **إلغاء الرموز (`RevocationList`)**: قائمة رفض في الذاكرة مفهرسة بـ `jti` وآمنة للتزامن.
 //!
 //! > **تنبيه تعليمي:** هذا التنفيذ مخصّص للتعلّم وفهم الثوابت الأمنية محليًا؛ في الأنظمة الإنتاجية
@@ -94,7 +94,7 @@ pub enum AuthError {
     TokenRevoked(String),
     #[error("invalid PASETO header (expected 'v4.local.')")]
     InvalidPasetoHeader,
-    #[error("PASETO local payload shorter than nonce + Poly1305 tag")]
+    #[error("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")]
     PasetoPayloadTooShort,
     #[error("PASETO local encryption failed")]
     PasetoEncryptionFailed,
@@ -370,8 +370,8 @@ pub fn verify_jwt_hs256(
 // 4. PASETO-v4-style Local AEAD (`v4.local.` — delegated to `token-primitives`)
 // ============================================================================
 
-/// يشفّر حمولة في رمز محلي بنمط `PASETO v4.local` بالبناء القياسي الموحّد (32-byte nonce
-/// مع `BLAKE2b` و `XChaCha20Poly1305` و `PAE`) المفوَّض إلى `token-primitives`.
+/// يشفّر حمولة في رمز محلي متوافق سلكيًا مع `PASETO v4.local` (32-byte nonce
+/// مع اشتقاق `BLAKE2b` المفتاحي و `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE`) المفوَّض إلى `token-primitives`.
 pub fn seal_paseto_v4_local(
     key: &PasetoLocalKey,
     nonce: &[u8; PASETO_LOCAL_NONCE_LEN],
