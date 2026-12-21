@@ -32,18 +32,14 @@ rust-lldb target/debug/my_app             # أو rust-gdb: تنقيح تفاعل
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ نسيان #[derive(Debug)] عند تمرير struct إلى dbg! أو {:?}
-struct Packet {
-    id: u16,
-}
-
+// ❌ محاولة طباعة مصفوفة بمحدّد Display `{}` بدلًا من Debug `{:?}`
 fn main() {
-    let p = Packet { id: 7 };
-    dbg!(p); // خطأ ترجمة E0277: `Packet` doesn't implement `Debug`
+    let ports = [80, 443, 8080];
+    println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
 }
 ```
 
-**لماذا يفشل؟** الماكرو `dbg!` (ومحدّد الطباعة `{:?}`) يشترط تطبيق السمة `std::fmt::Debug`، ولا يولّدها المترجم تلقائيًا حتى لا يُسرّب حقولًا سرية في السجلات دون إذنك. أضف `#[derive(Debug)]` فوق `struct Packet`.
+**لماذا يفشل؟** المحدّد `{}` يتطلب سمة العرض للمستخدم **`Display`**، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تطبّق سمة التنقيح **`Debug`** (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
 
 ## مقارنة أدوات التنقيح والفحص في Rust
 
@@ -88,32 +84,27 @@ fn main() {
 
 ## تحدي
 
-اكتب هيكلًا `#[derive(Debug)] struct Task { id: u32, retries: u8 }` ودالة `next_retry(task: &mut Task) -> Result<u8, &'static str>` تزيد `retries` بمقدار 1 إن كان أقل من `3` وتعيد `Ok(task.retries)` (مع فحص القيمة بـ `dbg!(&task)` دون نقل الملكية)، وإلا تعيد `Err("max retries reached")`. اختبرها في `main`.
+اكتب دالة `next_retry(task_name: &str, retries: &mut u8) -> (bool, u8)` تزيد `*retries` بمقدار `1` إن كان أقل من `3` وتعيد `(true, *retries)` مع فحص القيم عبر `let _ = dbg!((task_name, &*retries));` دون نقل ملكية `task_name`، وإلا تعيد `(false, *retries)`. اختبرها في `main` باستخدام `assert_eq!` للتحقق من سقف المحاولات وبقاء `task_name` مملوكًا بعد الاستعارة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-#[derive(Debug)]
-struct Task {
-    id: u32,
-    retries: u8,
-}
-
-fn next_retry(task: &mut Task) -> Result<u8, &'static str> {
-    if task.retries >= 3 {
-        return Err("max retries reached");
+fn next_retry(task_name: &str, retries: &mut u8) -> (bool, u8) {
+    if *retries >= 3 {
+        return (false, *retries);
     }
-    task.retries += 1;
-    let _ = dbg!(&task); // استعارة فقط للحفاظ على صلاحية task
-    Ok(task.retries)
+    *retries += 1;
+    let _ = dbg!((task_name, &*retries)); // استعارة فقط للحفاظ على ملكية task_name
+    (true, *retries)
 }
 
 fn main() {
-    let mut t = Task { id: 1, retries: 2 };
-    assert_eq!(next_retry(&mut t), Ok(3));
-    assert_eq!(next_retry(&mut t), Err("max retries reached"));
-    println!("task id={} done", t.id);
+    let task_name = String::from("sync-job");
+    let mut retries: u8 = 2;
+    assert_eq!(next_retry(&task_name, &mut retries), (true, 3));
+    assert_eq!(next_retry(&task_name, &mut retries), (false, 3));
+    println!("task={task_name}, retries={retries}");
 }
 ```
 

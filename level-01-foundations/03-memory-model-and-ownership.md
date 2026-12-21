@@ -58,25 +58,26 @@ fn main() {
 
 ## توقّع النتيجة
 
-بأي ترتيب ستُطبع رسائل التحرير (`drop`)؟
+هل يترجم الكود التالي؟ وما الذي يُطبع، ومتى تُحرّر ذاكرة `msg`؟
 
 ```rust
-struct Guard(&'static str);
-impl Drop for Guard {
-    fn drop(&mut self) { println!("drop {}", self.0); }
-}
-
 fn main() {
-    let _first = Guard("الأول");
-    let _second = Guard("الثاني");
+    let x: i32 = 10;
+    let msg = String::from("rust");
+    {
+        let y = x;          // Copy على Stack: يبقى x صالحًا
+        let inner = msg;    // Move لبيانات Heap: تنتقل الملكية إلى inner
+        println!("inside: y={y}, inner={inner}");
+    } // هنا يخرج inner من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap تلقائيًا
+    println!("outside: x={x}"); // ✅ x ما زال صالحًا، أما msg فلم يعد صالحًا هنا
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`drop الثاني`** ثم **`drop الأول`**.
-الـ Stack يعمل بقاعدة LIFO (آخر ما يدخل يُحرّر أولًا)، وهو ترتيب حتمي يضمن عدم بقاء مرجع يشير إلى مورد محرّر.
+**يترجم بنجاح** ويطبع `inside: y=10, inner=rust` ثم `outside: x=10`.
+المتغير `x` من النوع `i32` (يطبّق `Copy`)، لذا نُسخت قيمته إلى `y` وبقي `x` صالحًا خارج النطاق الداخلي. أما `msg` من النوع `String` فقد نُقلت ملكيته (`Move`) إلى `inner` داخل النطاق، وعند نهاية النطاق `}` يخرج `inner` فتُحرّر ذاكرة الـ Heap تلقائيًا عبر `Drop`، ولو حاولنا طباعة `msg` بعد النطاق لفشل الترجمة بخطأ `E0382`.
 
 </details>
 
