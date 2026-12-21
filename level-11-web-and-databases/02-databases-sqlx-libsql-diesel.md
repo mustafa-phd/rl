@@ -1,6 +1,6 @@
-# 11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `rusqlite`, `Diesel`, `redb`
+# 11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql` (Turso), `Diesel`, `redb`
 
-الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، ومجمّع الاتصالات (**Connection Pool**)، والترحيلات (**Migrations**) عبر أربع فئات: **`sqlx`** (SQL مفحوص وقت الترجمة)، **`Diesel`** (ORM صارم الأنواع)، **`rusqlite`** (SQLite/SQL مدمجة)، و**`redb`** / **`sled`** (قواعد KV/ACID مدمجة بـ **Rust نقي** بلا تبعيات C).
+الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، ومجمّع الاتصالات (**Connection Pool**)، والترحيلات (**Migrations**) عبر أربع فئات: **`sqlx`** (SQL مفحوص وقت الترجمة)، **`Diesel`** (ORM صارم الأنواع)، **`libsql`** و**[Turso](https://github.com/tursodatabase/turso)** (محرّك SQLite/libSQL الحديث وغير المتزامن في Rust بوضع محلي مدمج `:memory:`/ملف أو نسخ مضمَّنة متزامنة مع Turso)، و**`redb`** / **`sled`** (قواعد KV/ACID مدمجة بـ **Rust نقي** بلا تبعيات C).
 
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
@@ -25,17 +25,19 @@ fn main() {
 }
 ```
 
-### الاستخدام الفعلي في `sqlx` و `rusqlite` و `Diesel` و `redb`
+### الاستخدام الفعلي في `sqlx` و `libsql` (Turso) و `Diesel` و `redb`
 
 ```rust
-// [خارجي: يتطلب sqlx / rusqlite / diesel / redb حسب اختيار المشروع]
+// [خارجي: يتطلب sqlx / libsql / diesel / redb حسب اختيار المشروع]
 async fn fetch_sqlx(pool: &sqlx::PgPool, uid: i64) -> Result<String, sqlx::Error> {
     let row = sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(pool).await?;
     Ok(row.name)
 }
 
-fn fetch_sqlite(conn: &rusqlite::Connection, uid: i64) -> rusqlite::Result<String> {
-    conn.query_row("SELECT name FROM users WHERE id = ?1", rusqlite::params![uid], |r| r.get(0))
+async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Option<String>> {
+    // يعمل مع قاعدة محلية (:memory: أو ملف) أو نسخة مضمَّنة متزامنة مع Turso
+    let mut rows = conn.query("SELECT name FROM users WHERE id = ?1", libsql::params![uid]).await?;
+    Ok(match rows.next().await? { Some(r) => Some(r.get(0)?), None => None })
 }
 
 fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResult<String> {
@@ -52,7 +54,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db`](../examples/level-11-web-db).
+> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها (CRUD ومنع SQL Injection والتراجع عند خرق القيود) ومعاملات `redb` ACID في [`examples/level-11-web-db`](../examples/level-11-web-db).
 
 ### خطأ قريب (Near-Miss)
 
@@ -74,17 +76,17 @@ fn main() { find_user("a@b.com"); }
 | --- | --- | --- | --- |
 | **`sqlx`** | SQL صريح مع فحص الأعمدة والأنواع وقت الترجمة (`query!`) | `async` (`tokio`) | خادم-عميل SQL (PostgreSQL/MySQL) بأمان وقت الترجمة |
 | **`Diesel`** | ORM + باني استعلامات مقيّد بمخطط `schema.rs` | متزامن (`diesel-async`) | خادم-عميل SQL بنماذج علائقية معقدة وتكوين استعلامات |
-| **`rusqlite`** | تغليف آمن لـ SQLite المدمجة (يرتبط بـ `libsqlite3` بلغة C) | متزامن سريع | تخزين محلي يحتاج **SQL كامل** و `JOIN` وفهارس علائقية |
+| **`libsql` / Turso** | محرّك **SQLite/libSQL** حديث بواجهة `async` يدعم الوضع المحلي (`:memory:`/ملف) والنسخ المضمَّنة (**Embedded Replicas**) ومزامنة [Turso](https://github.com/tursodatabase/turso) | `async` (`tokio`) | تخزين SQL مدمج محليًا أو قراءة فائقة السرعة محليًا مع مزامنة سحابية/طرفية عبر Turso |
 | **`redb`** / `sled` | مخزن **KV/ACID** (B-Tree) بـ **Rust نقي** وصفر تبعيات C | متزامن ACID (MVCC) | تطبيقات محلية/موزعة تحتاج ملفًا واحدًا مقاومًا للأعطال بلا SQL ولا مترجم C (`redb` مستقر؛ `sled` تجريبي) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى تختار `redb` مقابل `rusqlite` مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`rusqlite`** عند حاجتك لاستعلامات SQL محلية، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل متعددة العقد مع **Connection Pool** و **Migrations**.
+- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و **Migrations**.
 
 ## خطأ شائع
 
 > **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو فتح اتصال جديد لكل طلب.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) **دائمًا بلا استثناء**، وشارك مجمّع اتصالات واحدًا (`Pool`).
+> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) **دائمًا بلا استثناء**، وشارك مجمّع اتصالات واحدًا (`Pool`) أو اتصالًا مُدارًا.
 
 ## توقّع النتيجة
 
@@ -130,8 +132,8 @@ fn main() {
 
 ---
 
-- اختر **`redb`** لـ KV/ACID بـ Rust نقي وصفر تبعيات C، و**`rusqlite`** لـ SQLite/SQL مدمج، و**`sqlx`/`Diesel`** لـ SQL خادم-عميل.
+- اختر **`redb`** لـ KV/ACID بـ Rust نقي وصفر تبعيات C، و**`libsql` / Turso** لـ SQLite/libSQL مدمج غير متزامن أو نسخ مضمَّنة متزامنة، و**`sqlx`/`Diesel`** لـ SQL خادم-عميل.
 - افصل قالب SQL عن المدخلات عبر المعاملات المربوطة (`$1`/`?1`) دائمًا لمنع **SQL Injection**.
 - شارك **Connection Pool** بسقف محدد وأدر تغييرات المخطط عبر **Migrations** منضبطة.
 
-**المصادر:** `sqlx`, `rusqlite`, `diesel.rs`, `docs.rs/redb` | **السابق:** [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](03-desktop-gui-tauri-gtk-relm.md)
+**المصادر:** `sqlx`, [`libsql`](https://docs.rs/libsql), [Turso](https://github.com/tursodatabase/turso), `diesel.rs`, `docs.rs/redb` | **السابق:** [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)

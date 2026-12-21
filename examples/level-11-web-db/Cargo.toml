@@ -7,8 +7,8 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.7"
+libsql = { version = "0.10", default-features = false, features = ["core"] }
 redb = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

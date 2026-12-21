@@ -1,6 +1,6 @@
 # مساحة عمل التطبيقات العملية (`examples/`)
 
-مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 7 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (واجهات `Axum` + `tower`، و `rusqlite`، و `redb` ACID)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
+مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 6 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 7 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 8 (التحقق الصوري بـ `proptest` و `Kani`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (واجهات `Axum` + `tower`، و `libsql`/Turso، و `redb` ACID)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
 
 ## محتوى مساحة العمل
 
@@ -16,7 +16,7 @@
 | **`level-08-verification`** | المستوى 8 (درسا 8.1 و 8.2) | الاختبار الخصائصي بـ `proptest` (خصائص Roundtrip، Idempotence، الحساب الآمن من الفيضان، و Oracle على `RingBuffer`) + حزم برهان صوري محمية بـ `#[cfg(kani)]` |
 | **`level-09-nostd`** | المستوى 9 (دروس 9.1، 9.2، و 9.5) | مكتبة `#![no_std]` بصفر تبعيات خارجية (`#![cfg_attr(not(test), no_std)]`): مخزن ثابت السعة `FixedBuf` (`core::fmt::Write`)، غلاف MMIO `VolatileReg` (`read_volatile`/`write_volatile`)، ونواة `SecureFrame` صفريّة النسخ بنمط `Typestate` |
 | **`level-10-security`** | المستوى 10 (دروس 10.2–10.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: مقارنة ثابتة الزمن بـ `subtle` وتصفير الأسرار `ZeroizeOnDrop` (`hardening`)، مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` ونقل مشفّر في الذاكرة بـ `snow` (`noise_transport`)، ومدقّق سياسات عزل Linux وبصمات `SLSA`/`SBOM` (`policy`) |
-| **`level-11-web-db`** | المستوى 11 (دروس 11.1–11.2) | موجّه `Axum` بحالة مشتركة `Arc` وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer`) مختبَرة بـ `oneshot` (`web`)، استعلامات `rusqlite` المعلَّمة (`params![]`) ضد SQL Injection (`sqlite_store`)، وتخزين `redb` ACID B-Tree بـ Rust نقي (`kv_store`) |
+| **`level-11-web-db`** | المستوى 11 (دروس 11.1–11.2) | موجّه `Axum` بحالة مشتركة `Arc` وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer`) مختبَرة بـ `oneshot` (`web`)، استعلامات `libsql` غير المتزامنة المعلَّمة (`params![]`) ومعاملاتها ضد SQL Injection (`libsql_store`)، وتخزين `redb` ACID B-Tree بـ Rust نقي (`kv_store`) |
 
 ## التشغيل السريع
 
@@ -131,9 +131,9 @@ cargo test --manifest-path examples/Cargo.toml -p level-09-nostd
 cargo test --manifest-path examples/Cargo.toml -p level-10-security
 ```
 
-### 10. تشغيل اختبارات المستوى 11 (`Axum` + `tower` + `rusqlite` + `redb`)
+### 10. تشغيل اختبارات المستوى 11 (`Axum` + `tower` + `libsql` + `redb`)
 
-تعمل الاختبارات عبر `tower::ServiceExt::oneshot` وقاعدة `SQLite` في الذاكرة وملف `redb` مؤقت دون فتح منافذ شبكة أو خادم خارجي:
+تعمل الاختبارات عبر `tower::ServiceExt::oneshot` وقاعدة `libsql` محلية في الذاكرة (`:memory:`) وملف `redb` مؤقت دون فتح منافذ شبكة أو خادم خارجي:
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-11-web-db
@@ -149,4 +149,4 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-web-db
 - شغّل `cargo kani` داخل `examples/level-08-verification/` للبرهان الرياضي الشامل على كل القيم الممكنة.
 - شغّل `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` للتحقق من نقاء `#![no_std]` وتشغيل اختبارات المستوى 9.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-10-security` لتجربة المقارنة ثابتة الزمن وتصفير الأسرار ومصافحة `Noise_XX` ومدقّق سياسات العزل و `SLSA`/`SBOM`.
-- شغّل `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db` لتجربة موجّه `Axum` + `tower` واستعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID.
+- شغّل `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db` لتجربة موجّه `Axum` + `tower` واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID.

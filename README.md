@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **62 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **61 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -11,7 +11,7 @@
 
 ---
 
-## خريطة المستويات (11 مستوى — 62 درسًا)
+## خريطة المستويات (11 مستوى — 61 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -103,13 +103,12 @@
 
 > **حزمة عملية قابلة للتشغيل:** جرّب التحصين ومقارنة `subtle`/تصفير `zeroize` ومصافحة `Noise_XX` (`snow`) ومدقّق سياسات العزل و`SLSA`/`SBOM` في [`examples/level-10-security/`](examples/level-10-security/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-10-security`.
 
-### المستوى 11: واجهات الويب، `gRPC`، قواعد البيانات، وتطبيقات سطح المكتب (`level-11-web-databases-and-gui/`)
-1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-databases-and-gui/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
-2. [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-11-web-databases-and-gui/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
-3. [11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `rusqlite`, `Diesel`, `redb`](level-11-web-databases-and-gui/02-databases-sqlx-rusqlite-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل SQLite مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
-4. [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](level-11-web-databases-and-gui/03-desktop-gui-tauri-gtk-relm.md) — معمارية سطح المكتب في Rust: حدود أوامر `IPC` في Tauri، وشجرة عناصر `gtk-rs` التفاعلية بنمط Elm في `relm`
+### المستوى 11: واجهات الويب، `gRPC`، وقواعد البيانات (`level-11-web-and-databases/`)
+1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
+2. [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-11-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
+3. [11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-11-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
 
-> **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db/`](examples/level-11-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db`.
+> **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db/`](examples/level-11-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db`.
 
 ---
 
@@ -129,4 +128,4 @@
 | **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، `embedded-hal` / `nrf-hal` / `rppal`، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
-| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `rusqlite` / `diesel.rs` / `docs.rs/redb`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |
+| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |

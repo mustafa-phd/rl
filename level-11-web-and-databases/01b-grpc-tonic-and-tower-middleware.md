@@ -131,4 +131,4 @@ fn main() {
 - ركّب طبقات **`tower::ServiceBuilder`** بالترتيب الواعي: **`Tracing -> Timeout -> RateLimit -> Retry`**.
 - لا تُعِد محاولة أي طلب غير متكافئ (Non-Idempotent)، وقيّد الإعادات بـ **Exponential Backoff** وسقف زمني.
 
-**المصادر:** `docs.rs/tonic`, `docs.rs/tower`, `docs.rs/tower-http`, gRPC Status Codes Docs | **السابق:** [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [11.2 قواعد البيانات: `sqlx`, `rusqlite`, `Diesel`, `redb`](02-databases-sqlx-rusqlite-diesel.md)
+**المصادر:** `docs.rs/tonic`, `docs.rs/tower`, `docs.rs/tower-http`, gRPC Status Codes Docs | **السابق:** [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [11.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md)

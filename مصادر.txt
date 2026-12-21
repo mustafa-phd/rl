@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى — 62 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى — 61 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -107,16 +107,14 @@
 - Sigstore Documentation — https://docs.sigstore.dev/
 - OpenTelemetry Rust Documentation — https://opentelemetry.io/docs/languages/rust/
 
-## المستوى 11: واجهات الويب، gRPC، قواعد البيانات، وتطبيقات سطح المكتب
+## المستوى 11: واجهات الويب، gRPC، وقواعد البيانات
 - Axum Web Framework Documentation — https://docs.rs/axum/
 - Hyper (HTTP Implementation for Rust) — https://hyper.rs/
 - reqwest (HTTP Client for Rust) — https://docs.rs/reqwest/
 - Tonic (gRPC over HTTP/2 for Rust) — https://docs.rs/tonic/
 - Tower (Networking Services & Middleware) — https://docs.rs/tower/
 - SQLx (Async Rust SQL Toolkit) — https://github.com/launchbadge/sqlx
-- rusqlite (SQLite Bindings for Rust) — https://docs.rs/rusqlite/
+- libsql (Async Rust SQLite/Turso Engine) — https://docs.rs/libsql
+- Turso (libSQL Database Engine & Sync) — https://github.com/tursodatabase/turso
 - Diesel (Safe, Extensible ORM and Query Builder) — https://diesel.rs/
 - redb (Embedded ACID Key-Value Store in Pure Rust) — https://docs.rs/redb/
-- Tauri v2 Documentation — https://v2.tauri.app/
-- gtk-rs (Rust Bindings for GTK) — https://gtk-rs.org/
-- Relm4 (Idiomatic GUI Library for GTK4 in Rust) — https://relm4.org/

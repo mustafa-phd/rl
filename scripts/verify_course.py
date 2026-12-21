@@ -37,9 +37,9 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|rusqlite|diesel|redb|sled|tauri|gtk4|gtk|relm4|relm)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|rusqlite|diesel|redb|sled|tauri|gtk4|gtk|relm4|relm)::"),
-    re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|tauri::command|relm4::component|sqlx::test|tonic::async_trait)"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled)::"),
+    re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
 )
@@ -63,6 +63,7 @@ INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
 LEVEL10_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
 LEVEL11_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
 LEVEL11_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
+LEVEL11_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk-rs|gtk4|relm4|relm)\b", re.I)
 RUNTIME_MARKER_RE = re.compile(
     r"(?://\s*(?:\[?\s*runtime\b|❌\s*\[?\s*runtime\b|runtime-fail\b)|//\s*\[تشغيل:)",
     re.I,
@@ -485,6 +486,11 @@ def verify_level11_exclusions(
         if m_game:
             errors.append(
                 f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in Level 11 lesson"
+            )
+        m_gui = LEVEL11_FORBIDDEN_GUI_RE.search(line)
+        if m_gui:
+            errors.append(
+                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in Level 11 lesson"
             )
 
 
