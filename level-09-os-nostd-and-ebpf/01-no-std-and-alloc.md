@@ -26,7 +26,7 @@ impl<const N: usize> FixedBuf<N> {
 impl<const N: usize> Write for FixedBuf<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
-        if self.len + bytes.len() > N { return Err(fmt::Error); }
+        if bytes.len() > N - self.len { return Err(fmt::Error); }
         self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
         self.len += bytes.len();
         Ok(())
@@ -157,7 +157,7 @@ MEMORY
 | --- | --- | --- | --- | --- |
 | **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | **لا يوجد Heap أصلًا** (كل الذاكرة معروفة وقت الترجمة) | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
 | **`alloc`** | `#[global_allocator]` (`GlobalAlloc`) فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap`, `alloc::format!` | `Vec::push` يُنهي التنفيذ (`abort`/`panic`) عند OOM؛ استخدم `try_reserve` للفشل الآمن | نواة نظام تشغيل بعد تهيئة Heap، أو Firmware بمخصّص ذاكرة مخصّص |
-| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام (`malloc`/jemalloc) | تطبيقات وخوادم User-space |
+| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام الافتراضي منذ Rust 1.32 (مثل `malloc` على Unix و`HeapAlloc` على Windows؛ و`jemalloc` اختياري عبر `#[global_allocator]`) | تطبيقات وخوادم User-space |
 
 ### تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
 
@@ -241,7 +241,7 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** لأن `self.len <= N` ثابت محفوظ دائمًا، فطرح `N - self.len` **يستحيل أن يفيض**، بينما جمع `self.len + bytes.len()` قد يلتفّ (Overflow) على معالجات 32-بت إذا مرّر متصل شريحة ضخمة — وهو نفس النهج المعتمد في [`examples/level-09-nostd/src/fixed_buf.rs`](../examples/level-09-nostd/src/fixed_buf.rs) و[`exercises/ex-09-nostd-mmio/src/lib.rs`](../exercises/ex-09-nostd-mmio/src/lib.rs).
+- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** في Rust لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يمكن لـ `self.len + bytes.len()` أن يتجاوز `usize::MAX - 1` لشريحتين صالحتين)، لكن صيغة `bytes.len() > N - self.len` **نمط دفاعي** يبقى آمنًا من الالتفاف (Overflow) حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.len <= N` استحالة حدوث Underflow — وهو نفس النهج المعتمد في [`examples/level-09-nostd/src/fixed_buf.rs`](../examples/level-09-nostd/src/fixed_buf.rs) و[`exercises/ex-09-nostd-mmio/src/lib.rs`](../exercises/ex-09-nostd-mmio/src/lib.rs).
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
 ## خطأ شائع
