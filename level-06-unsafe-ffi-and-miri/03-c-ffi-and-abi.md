@@ -18,7 +18,7 @@ pub struct PacketStat {
 // 2) دالة مصدرة بواجهة C ABI: تتحقق من null وتلتقط أي panic قبل العودة إلى C
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL طوال الاستدعاء.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_inspect_cstr(ptr: *const c_char) -> PacketStat {
     if ptr.is_null() {
         return PacketStat { code: -1, len: 0 };
@@ -32,7 +32,7 @@ pub unsafe extern "C" fn rust_inspect_cstr(ptr: *const c_char) -> PacketStat {
 }
 
 // 3) استدعاء دالة من مكتبة C القياسية (libc)
-extern "C" {
+unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
@@ -53,7 +53,7 @@ fn main() {
 ```rust
 use std::ffi::c_int;
 
-extern "C" {
+unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
@@ -79,6 +79,7 @@ fn main() {
 
 - **ملكية الذاكرة عبر الحدود (Allocator Mismatch):** ما خُصّص في Rust (عبر `Box::into_raw` أو `CString::into_raw`) **يجب أن يُحرّر في Rust** (`Box::from_raw` / `CString::from_raw`)، وما خُصّص بـ `malloc` في C يجب أن يُحرّر بـ `free`؛ الخلط بينهما يتلف الـ Heap فورًا!
 - **توليد الروابط آليًا:** في المشاريع الحقيقية لا تكتب تواقيع C يدويًا؛ استخدم **`bindgen`** لتوليد واجهات Rust من ملفات `.h`، و **`cbindgen`** لتوليد ملف `.h` من كود Rust.
+- **صيغة Rust 2024 الصريحة:** يشترط إصدار **Rust 2024** كتابة **`#[unsafe(no_mangle)]`** و **`unsafe extern "C"`** صراحةً (متوافقة أيضًا مع Edition 2021 منذ Rust 1.82) لأن تصادم الرموز أو خطأ توقيع ABI يسبّب UB.
 
 ## خطأ شائع
 
@@ -117,7 +118,7 @@ use std::ffi::c_int;
 
 /// # Safety
 /// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لـ `c_int`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() { return -1; }
     match a.checked_add(b) {
