@@ -91,6 +91,46 @@ fn main() {}
 | **تشغيل أوامر خارجية وربط أنابيب** | **`Command::new(prog).arg(...)`** + `Stdio::piped()` | يستدعي `execve` مباشرة **دون `sh -c`** فيمنع ثغرات **Command Injection** |
 | **تبادل البيانات (`serde`)** | **JSON** (واجهات ويب) / **TOML** (إعدادات) / **Bincode** (ثنائي فائق السرعة) | فصل كامل بين بنية البيانات (`struct`) وصيغة الترميز |
 
+## نظافة عمليات نظام التشغيل (OS Process Hygiene)
+
+أداة CLI الاحترافية تفصل **البيانات الصافية على `stdout`** عن **رسائل التشخيص والأخطاء على `stderr`**، وتُرجع **رمز خروج صريحًا** (`0` للنجاح وغير صفري للفشل) حتى تعمل بسلاسة داخل أنابيب Unix (`|`) ونصوص الأتمتة.
+
+- **`stdin` / `stdout` / `stderr`:** اطبع المخرجات القابلة للتحليل (مثل JSON) على `stdout` (`println!`)، ووجّه التحذيرات والأخطاء فقط إلى `stderr` (`eprintln!`).
+- **رموز الخروج (`ExitCode`):** أعِد `ExitCode::SUCCESS` (`0`) عند النجاح، و`ExitCode::FAILURE` (`1`) أو رمزًا مخصصًا عند الخطأ (تعتمد عليه السكربتات عبر `&&` و `$?`).
+- **البيئة والأذونات:** اقرأ الأسرار من متغيرات البيئة (`std::env::var_os`) بدل وسيطات سطر الأوامر المكشوفة في `ps`، وعالج `io::ErrorKind::PermissionDenied` برسالة واضحة على `stderr`.
+
+```rust
+use std::io::Write;
+use std::process::ExitCode;
+
+// ✅ البيانات الصافية على stdout والتشخيص على stderr → يعمل بأمان مع `| jq`
+fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
+    let _ = writeln!(stderr, "WARN: skipped 1 malformed line");
+    let _ = writeln!(stdout, r#"{{"matched":2}}"#);
+    ExitCode::SUCCESS
+}
+
+fn main() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = emit_report(&mut out, &mut err);
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert!(std::str::from_utf8(&out).unwrap().starts_with('{')); // JSON صافٍ جاهز للأنبوب
+}
+```
+
+```rust
+// ❌ [runtime] طباعة التحذيرات إلى stdout (مثل println!) تُفسد الأنابيب مثل `| jq`
+use std::io::Write;
+
+fn main() {
+    let mut stdout = Vec::new();
+    writeln!(stdout, "WARN: skipped 1 malformed line").unwrap(); // تلوّث stdout!
+    writeln!(stdout, r#"{{"matched":2}}"#).unwrap();
+    let payload = std::str::from_utf8(&stdout).unwrap();
+    assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طباعة التحذير على stdout!");
+}
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `Command::new("grep").arg(user_input)` آمن بينما `Command::new("sh").args(["-c", &format!("grep {user_input}")])` ثغرة خطيرة؟** الأول يمرّر `user_input` كوسيط واحد حرفي للبرنامج، أما الثاني فيُشغّل صدفة (`sh`) تفسّر `; rm -rf /` كأمر جديد (**OS Command Injection**)!

@@ -71,6 +71,18 @@ fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mis
 | **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر بناء موقَّع بلا مفاتيح طويلة الأمد (OIDC + Rekor) | `cosign attest-blob` + `cosign verify-blob-attestation --type slsaprovenance --bundle ...` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات مع `traceparent` (W3C) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
 
+## المسؤولية المشتركة في السحابة والركائز الثلاث للمراقبة
+
+في السحابة يحمي المزوّد البنية التحتية (**Security *of* the Cloud**)، بينما يحمي مهندس Rust الحاوية والهوية وسلسلة التوريد (**Security *in* the Cloud**) ويراقب تشغيلها عبر **ركائز المراقبة الثلاث**.
+
+- **المسؤولية المشتركة (AWS Shared Responsibility):**
+  - **أمن السحابة (*of* the Cloud — المزوّد):** مراكز البيانات، العتاد الفيزيائي، الشبكة التحتية، وطبقة المحاكاة الافتراضية.
+  - **الأمن داخل السحابة (*in* the Cloud — مهندس Rust):** تشغيل ثنائي Rust داخل حاوية مصغّرة غير جذرية (`non-root` / `distroless`)، هويات **IAM بأقل صلاحية (Least Privilege)**، وتوقيع الثنائيات بـ **SBOM** و **SLSA**.
+- **الركائز الثلاث للمراقبة (3 Pillars of Observability عبر `tracing` + `OpenTelemetry`/`OTLP`):**
+  - **السجلات المهيكلة (Structured Logs):** أحداث JSON مفهرسة مع حجب الأسرار (`#[instrument(skip(secret))]`).
+  - **المقاييس (Metrics):** عدّادات ومؤشرات زمن الاستجابة (`p99`) ونسبة الأخطاء لتفعيل التنبيهات والتوسّع التلقائي.
+  - **التتبع الموزَّع (Distributed Traces):** ربط رحلة الطلب بين الخدمات عبر `traceparent` وتصديرها ببروتوكول `OTLP`.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `cargo-auditable` مهم بعد النشر؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) حتى دون الوصول لمجلد البناء الأصلي.

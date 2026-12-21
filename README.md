@@ -9,6 +9,15 @@
 3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
 4. **جرّب الحزم العملية (Cargo Workspace)** في [`examples/README.md`](examples/README.md) لتشغيل تمارين المستويات المتقدمة محليًا عبر `cargo test --manifest-path examples/Cargo.toml`.
 
+### معايير الجودة المرجعية
+
+| المرجع العالمي | كيف يُطبَّق في هذه الدورة (11 مستوى)؟ |
+| --- | --- |
+| **CS50** | نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
+| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (مشاريع Cargo مستقلة للمستويين 1–2 وحزم `examples/level-*` للمستويات 3–11) بمعيار إنجاز قابل للقياس. |
+| **CompTIA A+** | ربط Rust بالعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
+| **AWS Certified Cloud Practitioner** | جاهزية السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
+
 ---
 
 ## خريطة المستويات (11 مستوى — 61 درسًا)
@@ -23,6 +32,9 @@
 7. [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](level-01-foundations/07-day-one-tooling-and-debugging.md) — قراءة أخطاء `rustc`، `clippy`، `rustfmt`، `dbg!`، `RUST_BACKTRACE`، و `lldb`/`gdb`
 8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
+> **مشروع المرحلة 1 (Milestone Project):** أنشئ حزمة Cargo مستقلة (`cargo new log-scanner`) تقرأ سطور نص وتطبع إحصاءات البايتات/الحروف (`UTF-8`) وتبني مسارات آمنة عبر `PathBuf` دون أي `unwrap()` على مدخلات المستخدم.
+> **معيار الإنجاز:** `cargo test && cargo clippy --all-targets -- -D warnings` (صفر تحذيرات وصفر `panic!` على نصوص عربية ومسارات مختلطة).
+
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
 2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData` و `const generics`
@@ -32,6 +44,9 @@
 6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
 7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
+> **مشروع المرحلة 2 (Milestone Project):** أنشئ مكتبة Cargo مستقلة (`cargo new --lib auth-fsm`) تنمذج آلة حالة جلسة مستخدم بنمط `Typestate` + `Newtype` مع فهرس مهام يعتمد `HashMap`/`BTreeMap` و `Entry API` و `Cow<'a, str>`.
+> **معيار الإنجاز:** `cargo test && cargo clippy --all-targets -- -D warnings` (مع اختبار `compile_fail` في `rustdoc` يثبت استحالة الانتقال لحالة غير صالحة).
+
 ### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز (`level-03-tooling-errors-testing-macros/`)
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
 2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
@@ -39,6 +54,9 @@
 4. [3.4 الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene وبناء `DSLs`) و Proc Macros (`Derive`, Attribute, Function-Like)
 5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
 6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
+
+> **مشروع المرحلة 3 (Milestone Project):** وسّع حزم مساحة العمل [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) بإضافة خيار تصفية جديد (`clap`) مع إخراج JSON نقي على `stdout` وتشخيصات على `stderr` ورمز خروج صريح.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features && cargo clippy --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings`
 
 ### المستوى 4: التزامن النظمي، الذرّيات، Async مع **Tokio**، والإجماع الموزَّع (`level-04-concurrency-and-tokio/`)
 1. [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) — `thread::scope`، `sync_channel`، `Arc<Mutex/RwLock>`، وتجنّب Deadlocks
@@ -49,6 +67,9 @@
 6. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — تحمّل الأعطال، الساعات والشبكات المُحاكاة، وإعادة إنتاج أخطاء التزامن ببذرة حتمية
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة **Tokio** (بما فيها `broadcast` و `Semaphore` و `select!` والإيقاف الآمن) في [`examples/level-04-tokio/`](examples/level-04-tokio/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
+>
+> **مشروع المرحلة 4 (Milestone Project):** ابنِ فوق [`examples/level-04-tokio/`](examples/level-04-tokio/) مجمّع عمّال غير متزامن (Bounded Worker Pool) بضغط عكسي (`Semaphore`) ومهلة لكل مهمة وإيقاف آمن (`CancellationToken`/`watch`).
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio && cargo clippy --manifest-path examples/Cargo.toml -p level-04-tokio --all-targets -- -D warnings`
 
 ### المستوى 5: واجهات الويب، `gRPC`، وقواعد البيانات (`level-05-web-and-databases/`)
 1. [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
@@ -56,6 +77,9 @@
 3. [5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
 
 > **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-05-web-db/`](examples/level-05-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+>
+> **مشروع المرحلة 5 (Milestone Project):** وسّع [`examples/level-05-web-db/`](examples/level-05-web-db/) بإضافة نقطتَي `/healthz` و `/readyz` وطبقات `tower` (Timeout + ConcurrencyLimit) مع مسار CRUD معلَّم عبر `libsql`/Turso وتخزين `redb`.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db && cargo clippy --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings`
 
 ### المستوى 6: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-06-performance-profiling-simd/`)
 1. [6.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-06-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
@@ -65,6 +89,9 @@
 5. [6.5 محلّلات `SIMD` والأقنعة البتّية والماسحات بلا تفرّع (`simdjson` / `gigatoken` / `simdxml`)](level-06-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) — SWAR (`u64`) و `movemask`، دوران `trailing_zeros()`/`blsr`، قناع النصوص `prefix_xor`، وشريط `Flat Tape` صفري النسخ (`&[u8]`)
 
 > **حزمة عملية قابلة للتشغيل:** جرّب اختبارات وقياسات `AoS`/`SoA`، إعادة استخدام المخازن، `wide::f32x8`، وماسح الأقنعة البتّية بنمط SWAR + الشريط المسطّح في [`examples/level-06-performance/`](examples/level-06-performance/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance`.
+>
+> **مشروع المرحلة 6 (Milestone Project):** وسّع [`examples/level-06-performance/`](examples/level-06-performance/) بمسار ساخن صفري التخصيص (SoA أو ماسح SWAR/SIMD) وقارن تسريعه إحصائيًا ضد النسخة التقليدية بـ `criterion`.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-06-performance && cargo bench --manifest-path examples/Cargo.toml -p level-06-performance -- --test && cargo clippy --manifest-path examples/Cargo.toml -p level-06-performance --all-targets -- -D warnings`
 
 ### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات (`level-07-unsafe-ffi-and-miri/`)
 1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T`، قدرات `unsafe` الخمس، و Validity مقابل Safety
@@ -75,6 +102,9 @@
 6. [7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — الدوال المغلقة غير المتزامنة، الالتقاط الدقيق بـ `use<..>`، حدود `unsafe extern`/`#[unsafe(no_mangle)]`، و `LazyLock`/`OnceLock`
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة `unsafe` و **Miri** و `GlobalAlloc` و `tracing` في [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`، وفحص **Miri** عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator` و `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`.
+>
+> **مشروع المرحلة 7 (Milestone Project):** أضف بنية منخفضة المستوى آمنة الغلاف (`MaybeUninit` أو حدّ FFI مفحوص الطول) داخل [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) مع تعليق `// SAFETY:` وتتبّع `tracing` يحجب الأسرار.
+> **معيار الإنجاز:** `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib && cargo clippy --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --all-targets -- -D warnings`
 
 ### المستوى 8: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-08-networking-crypto-and-pqc/`)
 1. [8.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-08-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
@@ -84,6 +114,9 @@
 5. [8.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-08-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` في [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --example secure_session`.
+>
+> **مشروع المرحلة 8 (Milestone Project):** وسّع [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) بنوع إطار ثنائي جديد (Big-Endian + سقف `MAX_PAYLOAD`) محمي بـ `AES-256-GCM` ومفتاح مشتق من `ML-KEM-768` مع هدف تراجع `Arbitrary` تحت `#![forbid(unsafe_code)]`.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc && cargo clippy --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --all-targets -- -D warnings`
 
 ### المستوى 9: أنظمة التشغيل، `no_std`، و **eBPF** (`level-09-os-nostd-and-ebpf/`)
 1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-ebpf/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
@@ -93,6 +126,9 @@
 5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة `#![no_std]` بصفر تبعيات خارجية (`FixedBuf` و `VolatileReg` و `SecureFrame`) في [`examples/level-09-nostd/`](examples/level-09-nostd/) عبر: `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+>
+> **مشروع المرحلة 9 (Milestone Project):** وسّع [`examples/level-09-nostd/`](examples/level-09-nostd/) بمشغّل سجل عتادي أو محلّل إطارات `#![no_std]` ثابت السعة (`FixedBuf` + `VolatileReg`) بلا أي تخصيص Heap أو تبعيات خارجية.
+> **معيار الإنجاز:** `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd && cargo test --manifest-path examples/Cargo.toml -p level-09-nostd && cargo clippy --manifest-path examples/Cargo.toml -p level-09-nostd --all-targets -- -D warnings`
 
 ### المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (`level-10-reverse-engineering-and-hardening/`)
 1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-show-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
@@ -102,6 +138,9 @@
 5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
 
 > **حزمة عملية قابلة للتشغيل:** جرّب التحصين ومقارنة `subtle`/تصفير `zeroize` ومصافحة `Noise_XX` (`snow`) ومدقّق سياسات العزل و`SLSA`/`SBOM` في [`examples/level-10-security/`](examples/level-10-security/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-10-security`.
+>
+> **مشروع المرحلة 10 (Milestone Project):** وسّع [`examples/level-10-security/`](examples/level-10-security/) بمدقّق سياسة نشر سحابي يتحقق من عدم التشغيل كـ `root` وتطابق بصمة `SLSA`/`SBOM` قبل قبول جلسة `Noise_XX` مشفّرة.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-10-security && cargo clippy --manifest-path examples/Cargo.toml -p level-10-security --all-targets -- -D warnings`
 
 ### المستوى 11: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري (`level-11-formal-verification-and-capstone/`)
 1. [11.1 الاختبار الخصائصي (`proptest`)](level-11-formal-verification-and-capstone/01-property-based-testing-proptest.md) — الاستراتيجيات، Shrinking، وخصائص Roundtrip و Idempotence و Oracle
@@ -111,6 +150,9 @@
 5. [11.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات الأحد عشر في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
 > **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+>
+> **مشروع المرحلة 11 — مشروع التخرج (Milestone Project):** وسّع [`examples/level-11-verification/`](examples/level-11-verification/) بخاصية `proptest` جديدة وحزمة برهان `#[kani::proof]` تثبت انعدام الفيضان والـ `panic!` على نواة `RingBuffer`/البروتوكول.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-11-verification && cargo clippy --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings` (ومع Kani: `cargo kani` داخل الحزمة).
 
 ---
 
