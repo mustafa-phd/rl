@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى — 61 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 61 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -48,7 +48,7 @@
 - Diesel (Safe, Extensible ORM and Query Builder) — https://diesel.rs/
 - redb (Embedded ACID Key-Value Store in Pure Rust) — https://docs.rs/redb/
 
-## المستوى 6: الأداء، التحليل (Profiling)، و SIMD
+## المستوى 7: الأداء، التحليل (Profiling)، و SIMD
 - The Rust Performance Book — https://nnethercote.github.io/perf-book/
 - Criterion.rs User Guide (Benchmarking) — https://bheisler.github.io/criterion.rs/book/
 - cargo-flamegraph — https://github.com/flamegraph-rs/flamegraph
@@ -59,7 +59,7 @@
 - Parsing Gigabytes of JSON per Second (Langdale & Lemire, VLDB 2019) — https://arxiv.org/abs/1902.08318
 - Bit Twiddling Hacks (SWAR & Bitmask Techniques) — https://graphics.stanford.edu/~seander/bithacks.html
 
-## المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات
+## المستوى 8: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات
 - The Rustonomicon — https://doc.rust-lang.org/nomicon/
 - Miri (Undefined Behavior Interpreter for Rust) — https://github.com/rust-lang/miri
 - The Rust 2024 Edition Guide — https://doc.rust-lang.org/edition-guide/rust-2024/
@@ -74,14 +74,14 @@
 - bindgen (Rust FFI Bindings Generator from C/C++ Headers) — https://rust-lang.github.io/rust-bindgen/
 - cbindgen (C/C++ Header Generator from Rust) — https://github.com/mozilla/cbindgen
 
-## المستوى 8: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي
+## المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي
 - NIST FIPS 203 — ML-KEM (Post-Quantum Key Encapsulation) — https://csrc.nist.gov/pubs/fips/203/final
 - NIST FIPS 204 — ML-DSA (Post-Quantum Digital Signature) — https://csrc.nist.gov/pubs/fips/204/final
 - NIST FIPS 205 — SLH-DSA (Stateless Hash-Based Digital Signature) — https://csrc.nist.gov/pubs/fips/205/final
 - RustCrypto Organization — https://github.com/RustCrypto
 - The Rust Fuzz Book — https://rust-fuzz.github.io/book/
 
-## المستوى 9: أنظمة التشغيل، no_std، و eBPF
+## المستوى 10: أنظمة التشغيل، no_std، و eBPF
 - The Rust Core Library (core) — https://doc.rust-lang.org/core/
 - The Embedded Rust Book — https://docs.rust-embedded.org/book/
 - The Embedonomicon — https://docs.rust-embedded.org/embedonomicon/
@@ -99,7 +99,7 @@
 - The Aya Book (eBPF in Rust) — https://aya-rs.dev/book/
 - Linux Kernel Documentation — BPF (eBPF) — https://docs.kernel.org/bpf/index.html
 
-## المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد
+## المستوى 11: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد
 - The Rust Reference — Inline Assembly — https://doc.rust-lang.org/reference/inline-assembly.html
 - cargo-show-asm — https://github.com/pacak/cargo-show-asm
 - Ghidra Software Reverse Engineering Framework — https://ghidra-sre.org/
@@ -122,7 +122,7 @@
 - Sigstore Documentation — https://docs.sigstore.dev/
 - OpenTelemetry Rust Documentation — https://opentelemetry.io/docs/languages/rust/
 
-## المستوى 11: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري
+## المستوى 12: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري
 - Proptest Book (Property-Based Testing) — https://proptest-rs.github.io/proptest/intro.html
 - Kani Rust Verifier (AWS) — https://model-checking.github.io/kani/
 - Verus Guide (Deductive Verification for Rust) — https://verus-lang.github.io/verus/guide/

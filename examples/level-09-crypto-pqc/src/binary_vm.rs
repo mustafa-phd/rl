@@ -1,0 +1,794 @@
+//! الدرس 9.5: محلّلات الصيغ الثنائية المحصَّنة (`ELF64` و `PE`) وآلة بايت كود
+//! محدودة الموارد (سقف الوقود `fuel`، سقف المكدس `MAX_STACK`، وحسابات `checked_*`)
+//! تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية (`std` فقط).
+
+use std::fmt;
+
+/// الطول الثابت لترويسة `ELF64` بالبايت.
+pub const ELF64_HEADER_LEN: usize = 64;
+
+/// الحد الأدنى لحجم مدخل جدول ترويسات البرنامج (`Elf64_Phdr`) في `ELF64`.
+pub const ELF64_PHDR_MIN_SIZE: u16 = 56;
+
+/// الحد الأدنى لحجم مدخل جدول ترويسات المقاطع (`Elf64_Shdr`) في `ELF64`.
+pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
+
+/// الحد الأدنى لترويسة DOS في ملفات `PE` لقراءة `MZ` وإزاحة `e_lfanew` عند `60..64`.
+pub const PE_DOS_HEADER_MIN_LEN: usize = 64;
+
+/// الطول الثابت لترويسة `COFF` التالية مباشرةً بعد توقيع `PE\0\0`.
+pub const PE_COFF_HEADER_LEN: usize = 20;
+
+/// السقف الأقصى لعمق مكدس آلة البايت كود لمنع استنزاف الذاكرة أو فيضان المكدس.
+pub const MAX_STACK: usize = 64;
+
+/// السقف الأقصى لخلايا الذاكرة الخطية داخل آلة البايت كود (`[i64; MAX_MEM]`).
+pub const MAX_MEM: usize = 16;
+
+/// السقف الأقصى لعدد القيم التي يمكن إصدارها عبر `OP_HOST_EMIT` لمنع تضخم المخرجات.
+pub const MAX_EMIT: usize = 16;
+
+/// صلاحية استدعاء المضيف `HostEmit` (لا توجد سلطة محيطة افتراضيًا).
+pub const CAP_EMIT: u32 = 1 << 0;
+
+/// تعليمة إيقاف التنفيذ وإرجاع أعلى قيمة في المكدس.
+pub const OP_HALT: u8 = 0;
+
+/// تعليمة دفع قيمة فورية `u8` (تُوسَّع إلى `i64`) إلى المكدس.
+pub const OP_PUSH_U8: u8 = 1;
+
+/// تعليمة جمع أعلى قيمتين في المكدس بحساب محمي من الفيضان (`checked_add`).
+pub const OP_ADD: u8 = 2;
+
+/// تعليمة دفع قيمة فورية `i64` (8 بايت بترتيب Little-Endian) إلى المكدس.
+pub const OP_PUSH_I64: u8 = 3;
+
+/// تعليمة طرح أعلى قيمتين في المكدس بحساب محمي من الفيضان (`checked_sub`).
+pub const OP_SUB: u8 = 4;
+
+/// تعليمة ضرب أعلى قيمتين في المكدس بحساب محمي من الفيضان (`checked_mul`).
+pub const OP_MUL: u8 = 5;
+
+/// تعليمة قفز غير مشروط إلى فهرس بايت `u8` داخل برنامج البايت كود.
+pub const OP_JMP: u8 = 6;
+
+/// تعليمة تخزين أعلى قيمة في المكدس داخل خلية الذاكرة الخطية `u8` (تخضع لسقف `MAX_MEM`).
+pub const OP_STORE: u8 = 7;
+
+/// تعليمة تحميل قيمة من خلية الذاكرة الخطية `u8` ودفعها إلى المكدس.
+pub const OP_LOAD: u8 = 8;
+
+/// تعليمة استدعاء مضيف لإصدار قيمة من المكدس (تتطلب صلاحية `CAP_EMIT` وتخضع لسقف `MAX_EMIT`).
+pub const OP_HOST_EMIT: u8 = 9;
+
+/// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryParseError {
+    Truncated,
+    InvalidMagic,
+    UnsupportedClass(u8),
+    InvalidEndianness(u8),
+    UnsupportedVersion(u8),
+    InvalidProgramHeaderSize(u16),
+    InvalidSectionHeaderSize(u16),
+    OffsetOverflow,
+    OutOfBounds,
+}
+
+impl fmt::Display for BinaryParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("truncated binary header"),
+            Self::InvalidMagic => f.write_str("invalid binary magic signature"),
+            Self::UnsupportedClass(class) => write!(f, "unsupported ELF class: {class}"),
+            Self::InvalidEndianness(endian) => write!(f, "invalid ELF endianness: {endian}"),
+            Self::UnsupportedVersion(ver) => write!(f, "unsupported ELF ident version: {ver}"),
+            Self::InvalidProgramHeaderSize(sz) => {
+                write!(
+                    f,
+                    "invalid ELF64 program header entry size {sz} (minimum {ELF64_PHDR_MIN_SIZE})"
+                )
+            }
+            Self::InvalidSectionHeaderSize(sz) => {
+                write!(
+                    f,
+                    "invalid ELF64 section header entry size {sz} (minimum {ELF64_SHDR_MIN_SIZE})"
+                )
+            }
+            Self::OffsetOverflow => f.write_str("binary offset or size arithmetic overflow"),
+            Self::OutOfBounds => f.write_str("binary offset or region out of bounds"),
+        }
+    }
+}
+
+impl std::error::Error for BinaryParseError {}
+
+/// حقول أساسية مستخرجة صفري النسخ من ترويسة `ELF64` شاملةً `Program Headers` (رؤية المحمّل).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elf64Header {
+    pub is_little_endian: bool,
+    pub e_type: u16,
+    pub machine: u16,
+    pub entry_point: u64,
+    pub e_phoff: u64,
+    pub e_phentsize: u16,
+    pub e_phnum: u16,
+    pub e_shoff: u64,
+    pub e_shentsize: u16,
+    pub e_shnum: u16,
+}
+
+impl Elf64Header {
+    /// يقتطع شريحة جدول ترويسات البرنامج (`Program Header Table`) صفري النسخ
+    /// مع التحقق من `e_phentsize >= 56` عند `e_phnum > 0` ومن حدود الملف.
+    pub fn program_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
+        if self.e_phnum == 0 {
+            return Ok(&[]);
+        }
+        if self.e_phentsize < ELF64_PHDR_MIN_SIZE {
+            return Err(BinaryParseError::InvalidProgramHeaderSize(self.e_phentsize));
+        }
+        slice_checked_region(
+            raw,
+            self.e_phoff,
+            u64::from(self.e_phnum),
+            u64::from(self.e_phentsize),
+        )
+    }
+
+    /// يقتطع شريحة جدول المقاطع (`Section Header Table`) صفري النسخ بعد التحقق
+    /// من `e_shentsize >= 64` عند `e_shnum > 0` ومن عدم حدوث فيضان في `e_shnum * e_shentsize`.
+    pub fn section_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
+        if self.e_shnum == 0 {
+            return Ok(&[]);
+        }
+        if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
+            return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
+        }
+        slice_checked_region(
+            raw,
+            self.e_shoff,
+            u64::from(self.e_shnum),
+            u64::from(self.e_shentsize),
+        )
+    }
+}
+
+/// يقتطع منطقة ثنائية صفري النسخ بحساب `count * entry_size` و `offset + len`
+/// عبر `checked_mul` و `usize::try_from` و `checked_add` و `slice::get`.
+pub fn slice_checked_region(
+    raw: &[u8],
+    offset: u64,
+    count: u64,
+    entry_size: u64,
+) -> Result<&[u8], BinaryParseError> {
+    let byte_len_u64 = count
+        .checked_mul(entry_size)
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    let start = usize::try_from(offset).map_err(|_| BinaryParseError::OffsetOverflow)?;
+    let byte_len = usize::try_from(byte_len_u64).map_err(|_| BinaryParseError::OffsetOverflow)?;
+    let end = start
+        .checked_add(byte_len)
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    raw.get(start..end).ok_or(BinaryParseError::OutOfBounds)
+}
+
+/// يحلّل ترويسة `ELF64` (64 بايت) صفري النسخ ويتحقق من `EI_VERSION == 1`
+/// ومن حدود جدول `Program Headers` دون `unsafe` أو `panic!`.
+pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
+    let hdr = raw
+        .get(..ELF64_HEADER_LEN)
+        .ok_or(BinaryParseError::Truncated)?;
+    if hdr.get(0..4) != Some(b"\x7fELF".as_slice()) {
+        return Err(BinaryParseError::InvalidMagic);
+    }
+    if hdr[4] != 2 {
+        return Err(BinaryParseError::UnsupportedClass(hdr[4]));
+    }
+    let is_little_endian = match hdr[5] {
+        1 => true,
+        2 => false,
+        other => return Err(BinaryParseError::InvalidEndianness(other)),
+    };
+    if hdr[6] != 1 {
+        return Err(BinaryParseError::UnsupportedVersion(hdr[6]));
+    }
+
+    let read_u16 = |range: std::ops::Range<usize>| -> Result<u16, BinaryParseError> {
+        let bytes: [u8; 2] = hdr
+            .get(range)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?;
+        Ok(if is_little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+
+    let read_u64 = |range: std::ops::Range<usize>| -> Result<u64, BinaryParseError> {
+        let bytes: [u8; 8] = hdr
+            .get(range)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?;
+        Ok(if is_little_endian {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        })
+    };
+
+    let parsed = Elf64Header {
+        is_little_endian,
+        e_type: read_u16(16..18)?,
+        machine: read_u16(18..20)?,
+        entry_point: read_u64(24..32)?,
+        e_phoff: read_u64(32..40)?,
+        e_phentsize: read_u16(54..56)?,
+        e_phnum: read_u16(56..58)?,
+        e_shoff: read_u64(40..48)?,
+        e_shentsize: read_u16(58..60)?,
+        e_shnum: read_u16(60..62)?,
+    };
+
+    // التحقق الإجباري من حدود جدول Program Headers (رؤية المحمّل الفعلية في النواة)
+    let _ = parsed.program_table(raw)?;
+    Ok(parsed)
+}
+
+/// حقول ترويسة `COFF` (20 بايت) التالية مباشرةً بعد توقيع `PE\0\0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeCoffHeader {
+    pub pe_offset: usize,
+    pub machine: u16,
+    pub number_of_sections: u16,
+    pub size_of_optional_header: u16,
+}
+
+/// يتحقق من توقيع ملف `PE` (`MZ` ثم إزاحة `e_lfanew` عند `60..64` تشير إلى `PE\0\0`)
+/// ويعيد إزاحة توقيع `PE` بأمان دون أي فهرسة مباشرة.
+pub fn parse_pe_signature(raw: &[u8]) -> Result<usize, BinaryParseError> {
+    let dos_magic = raw.get(0..2).ok_or(BinaryParseError::Truncated)?;
+    if dos_magic != b"MZ" {
+        return Err(BinaryParseError::InvalidMagic);
+    }
+    let off_bytes: [u8; 4] = raw
+        .get(60..PE_DOS_HEADER_MIN_LEN)
+        .ok_or(BinaryParseError::Truncated)?
+        .try_into()
+        .map_err(|_| BinaryParseError::Truncated)?;
+    let pe_off = usize::try_from(u32::from_le_bytes(off_bytes))
+        .map_err(|_| BinaryParseError::OffsetOverflow)?;
+    let pe_end = pe_off
+        .checked_add(4)
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    let sig = raw
+        .get(pe_off..pe_end)
+        .ok_or(BinaryParseError::OutOfBounds)?;
+    if sig != b"PE\0\0" {
+        return Err(BinaryParseError::InvalidMagic);
+    }
+    Ok(pe_off)
+}
+
+/// يتحقق من توقيع `PE\0\0` ثم يحلّل ويفحص حدود ترويسة `COFF` (20 بايت)
+/// لاستخراج `Machine` و `NumberOfSections` و `SizeOfOptionalHeader` دون أي `panic!`.
+pub fn parse_pe_coff_header(raw: &[u8]) -> Result<PeCoffHeader, BinaryParseError> {
+    let pe_offset = parse_pe_signature(raw)?;
+    let coff_start = pe_offset
+        .checked_add(4)
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    let coff_end = coff_start
+        .checked_add(PE_COFF_HEADER_LEN)
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    let coff = raw
+        .get(coff_start..coff_end)
+        .ok_or(BinaryParseError::OutOfBounds)?;
+
+    let machine = u16::from_le_bytes(
+        coff.get(0..2)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?,
+    );
+    let number_of_sections = u16::from_le_bytes(
+        coff.get(2..4)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?,
+    );
+    let size_of_optional_header = u16::from_le_bytes(
+        coff.get(16..18)
+            .ok_or(BinaryParseError::Truncated)?
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?,
+    );
+
+    Ok(PeCoffHeader {
+        pe_offset,
+        machine,
+        number_of_sections,
+        size_of_optional_header,
+    })
+}
+
+/// أخطاء تنفيذ آلة البايت كود المحصَّنة دون أي `panic!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmError {
+    OutOfFuel,
+    StackOverflow,
+    StackUnderflow,
+    MemoryOutOfBounds,
+    IntOverflow,
+    CapabilityDenied,
+    OutputLimitExceeded,
+    BadOpcode,
+    MissingHalt,
+}
+
+impl fmt::Display for VmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfFuel => f.write_str("bytecode VM exhausted fuel budget"),
+            Self::StackOverflow => write!(f, "bytecode VM stack exceeded MAX_STACK ({MAX_STACK})"),
+            Self::StackUnderflow => f.write_str("bytecode VM stack underflow"),
+            Self::MemoryOutOfBounds => {
+                write!(f, "bytecode VM memory access exceeded MAX_MEM ({MAX_MEM})")
+            }
+            Self::IntOverflow => f.write_str("bytecode VM integer arithmetic overflow"),
+            Self::CapabilityDenied => f.write_str("bytecode VM hostcall denied (missing capability)"),
+            Self::OutputLimitExceeded => {
+                write!(f, "bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")
+            }
+            Self::BadOpcode => f.write_str("bytecode VM encountered invalid opcode or operand"),
+            Self::MissingHalt => f.write_str("bytecode VM reached end of code without Halt"),
+        }
+    }
+}
+
+impl std::error::Error for VmError {}
+
+/// يشغّل برنامج بايت كود داخل آلة محصَّنة تفرض سقف الوقود (`fuel`)،
+/// وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية المحدودة (`MAX_MEM`)،
+/// وسقف مخرجات المضيف (`MAX_EMIT`)، واستدعاءات المضيف المقيَّدة بالصلاحيات (`caps`)،
+/// والحسابات المحمية (`checked_*`).
+///
+/// يعيد `(top_of_stack, emitted_values)` عند الوصول إلى `OP_HALT`.
+pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
+    let mut stack: Vec<i64> = Vec::new();
+    let mut mem = [0i64; MAX_MEM];
+    let mut emitted: Vec<i64> = Vec::new();
+    let mut ip: usize = 0;
+
+    while let Some(&op) = code.get(ip) {
+        fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?;
+        match op {
+            OP_HALT => return Ok((stack.pop().ok_or(VmError::StackUnderflow)?, emitted)),
+            OP_PUSH_U8 => {
+                let imm_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let imm = i64::from(*code.get(imm_idx).ok_or(VmError::BadOpcode)?);
+                if stack.len() >= MAX_STACK {
+                    return Err(VmError::StackOverflow);
+                }
+                stack.push(imm);
+                ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+            }
+            OP_ADD => {
+                let b = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let a = stack.pop().ok_or(VmError::StackUnderflow)?;
+                stack.push(a.checked_add(b).ok_or(VmError::IntOverflow)?);
+                ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            }
+            OP_PUSH_I64 => {
+                let start = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let end = ip.checked_add(9).ok_or(VmError::BadOpcode)?;
+                let bytes: [u8; 8] = code
+                    .get(start..end)
+                    .ok_or(VmError::BadOpcode)?
+                    .try_into()
+                    .map_err(|_| VmError::BadOpcode)?;
+                if stack.len() >= MAX_STACK {
+                    return Err(VmError::StackOverflow);
+                }
+                stack.push(i64::from_le_bytes(bytes));
+                ip = end;
+            }
+            OP_SUB => {
+                let b = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let a = stack.pop().ok_or(VmError::StackUnderflow)?;
+                stack.push(a.checked_sub(b).ok_or(VmError::IntOverflow)?);
+                ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            }
+            OP_MUL => {
+                let b = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let a = stack.pop().ok_or(VmError::StackUnderflow)?;
+                stack.push(a.checked_mul(b).ok_or(VmError::IntOverflow)?);
+                ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            }
+            OP_JMP => {
+                let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
+                if target >= code.len() {
+                    return Err(VmError::BadOpcode);
+                }
+                ip = target;
+            }
+            OP_STORE => {
+                let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
+                let val = stack.pop().ok_or(VmError::StackUnderflow)?;
+                *mem.get_mut(slot).ok_or(VmError::MemoryOutOfBounds)? = val;
+                ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+            }
+            OP_LOAD => {
+                let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
+                if stack.len() >= MAX_STACK {
+                    return Err(VmError::StackOverflow);
+                }
+                let val = *mem.get(slot).ok_or(VmError::MemoryOutOfBounds)?;
+                stack.push(val);
+                ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+            }
+            OP_HOST_EMIT => {
+                if (caps & CAP_EMIT) == 0 {
+                    return Err(VmError::CapabilityDenied);
+                }
+                let val = stack.pop().ok_or(VmError::StackUnderflow)?;
+                if emitted.len() >= MAX_EMIT {
+                    return Err(VmError::OutputLimitExceeded);
+                }
+                emitted.push(val);
+                ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            }
+            _ => return Err(VmError::BadOpcode),
+        }
+    }
+
+    Err(VmError::MissingHalt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_elf64_le() -> Vec<u8> {
+        // 64 (header) + 56 (1 Program Header) + 128 (2 Section Headers) = 248 bytes
+        let mut elf = vec![0u8; 248];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // 64-bit
+        elf[5] = 1; // Little-Endian
+        elf[6] = 1; // EI_VERSION = 1
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN (PIE)
+        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
+        elf[24..32].copy_from_slice(&0x40_1000u64.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        elf[40..48].copy_from_slice(&120u64.to_le_bytes()); // e_shoff
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        elf[60..62].copy_from_slice(&2u16.to_le_bytes()); // e_shnum
+        elf
+    }
+
+    #[test]
+    fn elf64_parses_valid_le_and_be_headers_program_and_section_tables() {
+        let elf_le = sample_elf64_le();
+        let parsed = parse_elf64_header(&elf_le).unwrap();
+        assert_eq!(
+            parsed,
+            Elf64Header {
+                is_little_endian: true,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x40_1000,
+                e_phoff: 64,
+                e_phentsize: 56,
+                e_phnum: 1,
+                e_shoff: 120,
+                e_shentsize: 64,
+                e_shnum: 2,
+            }
+        );
+        assert_eq!(parsed.program_table(&elf_le).unwrap().len(), 56);
+        assert_eq!(parsed.section_table(&elf_le).unwrap().len(), 128);
+
+        // ترويسة Big-Endian صالحة (مثل s390x / PowerPC64 BE) بلا جداول
+        let mut elf_be = [0u8; ELF64_HEADER_LEN];
+        elf_be[0..4].copy_from_slice(b"\x7fELF");
+        elf_be[4] = 2;
+        elf_be[5] = 2; // Big-Endian
+        elf_be[6] = 1; // EI_VERSION = 1
+        elf_be[16..18].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
+        elf_be[18..20].copy_from_slice(&0x16u16.to_be_bytes());
+        elf_be[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        let parsed_be = parse_elf64_header(&elf_be).unwrap();
+        assert!(!parsed_be.is_little_endian);
+        assert_eq!(parsed_be.e_type, 2);
+        assert_eq!(parsed_be.machine, 0x16);
+        assert_eq!(parsed_be.entry_point, 0x0102_0304_0506_0708);
+        assert_eq!(parsed_be.program_table(&elf_be).unwrap(), &[]);
+        assert_eq!(parsed_be.section_table(&elf_be).unwrap(), &[]);
+    }
+
+    #[test]
+    fn elf64_rejects_bad_version_phdr_shdr_sizes_and_overflow_regions() {
+        assert_eq!(parse_elf64_header(&[]), Err(BinaryParseError::Truncated));
+        assert_eq!(
+            parse_elf64_header(&[0u8; ELF64_HEADER_LEN - 1]),
+            Err(BinaryParseError::Truncated)
+        );
+
+        let mut bad_magic = sample_elf64_le();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            parse_elf64_header(&bad_magic),
+            Err(BinaryParseError::InvalidMagic)
+        );
+
+        let mut bad_class = sample_elf64_le();
+        bad_class[4] = 1; // 32-bit مرفوض
+        assert_eq!(
+            parse_elf64_header(&bad_class),
+            Err(BinaryParseError::UnsupportedClass(1))
+        );
+
+        let mut bad_endian = sample_elf64_le();
+        bad_endian[5] = 9;
+        assert_eq!(
+            parse_elf64_header(&bad_endian),
+            Err(BinaryParseError::InvalidEndianness(9))
+        );
+
+        let mut bad_version = sample_elf64_le();
+        bad_version[6] = 2; // EI_VERSION != 1 مرفوض
+        assert_eq!(
+            parse_elf64_header(&bad_version),
+            Err(BinaryParseError::UnsupportedVersion(2))
+        );
+
+        // Program Header بحجم مدخل أقل من 56 بايت مرفوض
+        let mut small_phent = sample_elf64_le();
+        small_phent[54..56].copy_from_slice(&32u16.to_le_bytes());
+        assert_eq!(
+            parse_elf64_header(&small_phent),
+            Err(BinaryParseError::InvalidProgramHeaderSize(32))
+        );
+
+        // Program Header خارج حدود الملف مرفوض
+        let mut oob_phdr = sample_elf64_le();
+        oob_phdr[56..58].copy_from_slice(&10u16.to_le_bytes());
+        assert_eq!(
+            parse_elf64_header(&oob_phdr),
+            Err(BinaryParseError::OutOfBounds)
+        );
+
+        // Section Header مع e_shnum > 0 و e_shentsize < 64 مرفوض
+        let mut small_shent = sample_elf64_le();
+        small_shent[58..60].copy_from_slice(&0u16.to_le_bytes());
+        let hdr = parse_elf64_header(&small_shent).unwrap();
+        assert_eq!(
+            hdr.section_table(&small_shent),
+            Err(BinaryParseError::InvalidSectionHeaderSize(0))
+        );
+
+        // فحص فيضان checked_mul و checked_add وحدود الشريحة
+        assert_eq!(
+            slice_checked_region(&[0u8; 64], 0, u64::MAX, 2),
+            Err(BinaryParseError::OffsetOverflow)
+        );
+        assert_eq!(
+            slice_checked_region(&[0u8; 64], u64::MAX, 1, 4),
+            Err(BinaryParseError::OffsetOverflow)
+        );
+        assert_eq!(
+            slice_checked_region(&[0u8; 64], 60, 2, 8),
+            Err(BinaryParseError::OutOfBounds)
+        );
+    }
+
+    #[test]
+    fn pe_signature_and_coff_header_validate_bounds_and_reject_malformed_inputs() {
+        let mut pe = vec![0u8; 128];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+        pe[80..84].copy_from_slice(b"PE\0\0");
+        pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
+        pe[86..88].copy_from_slice(&5u16.to_le_bytes()); // NumberOfSections = 5
+        pe[100..102].copy_from_slice(&240u16.to_le_bytes()); // SizeOfOptionalHeader = 240
+
+        assert_eq!(parse_pe_signature(&pe), Ok(80));
+        assert_eq!(
+            parse_pe_coff_header(&pe),
+            Ok(PeCoffHeader {
+                pe_offset: 80,
+                machine: 0x8664,
+                number_of_sections: 5,
+                size_of_optional_header: 240,
+            })
+        );
+
+        // ملف مقطوع قبل e_lfanew أو قبل التوقيع أو وسط ترويسة COFF (20 بايت)
+        assert_eq!(parse_pe_signature(&[]), Err(BinaryParseError::Truncated));
+        assert_eq!(
+            parse_pe_signature(&pe[..63]),
+            Err(BinaryParseError::Truncated)
+        );
+        assert_eq!(
+            parse_pe_signature(&pe[..82]),
+            Err(BinaryParseError::OutOfBounds)
+        );
+        assert_eq!(
+            parse_pe_coff_header(&pe[..103]),
+            Err(BinaryParseError::OutOfBounds)
+        );
+
+        // إزاحة e_lfanew قصوى خارج الملف (u32::MAX)
+        let mut huge_off = vec![0u8; 64];
+        huge_off[0..2].copy_from_slice(b"MZ");
+        huge_off[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            parse_pe_coff_header(&huge_off),
+            Err(BinaryParseError::OutOfBounds | BinaryParseError::OffsetOverflow)
+        ));
+
+        // توقيع DOS أو PE غير صالح
+        let mut bad_dos = pe.clone();
+        bad_dos[0..2].copy_from_slice(b"ZM");
+        assert_eq!(
+            parse_pe_coff_header(&bad_dos),
+            Err(BinaryParseError::InvalidMagic)
+        );
+
+        let mut bad_pe = pe;
+        bad_pe[80..84].copy_from_slice(b"NE\0\0");
+        assert_eq!(
+            parse_pe_coff_header(&bad_pe),
+            Err(BinaryParseError::InvalidMagic)
+        );
+    }
+
+    #[test]
+    fn vm_executes_arithmetic_memory_and_capabilities_and_enforces_bounds() {
+        // Push 10, Push 32, Add, Halt => (42, [])
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_HALT], 100, 0),
+            Ok((42, vec![]))
+        );
+
+        // (10 - 3) * 6 = 42
+        assert_eq!(
+            run_vm(
+                &[OP_PUSH_U8, 10, OP_PUSH_U8, 3, OP_SUB, OP_PUSH_U8, 6, OP_MUL, OP_HALT],
+                100,
+                0
+            ),
+            Ok((42, vec![]))
+        );
+
+        // الذاكرة الخطية (Store/Load) واستدعاء المضيف المقيَّد بالصلاحية (CAP_EMIT)
+        let mem_and_emit = [
+            OP_PUSH_U8,
+            10,
+            OP_PUSH_U8,
+            32,
+            OP_ADD,
+            OP_STORE,
+            0,
+            OP_LOAD,
+            0,
+            OP_HOST_EMIT,
+            OP_LOAD,
+            0,
+            OP_HALT,
+        ];
+        assert_eq!(
+            run_vm(&mem_and_emit, 100, 0),
+            Err(VmError::CapabilityDenied)
+        );
+        assert_eq!(
+            run_vm(&mem_and_emit, 100, CAP_EMIT),
+            Ok((42, vec![42]))
+        );
+
+        // تجاوز حدود الذاكرة الخطية MAX_MEM
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 7, OP_STORE, MAX_MEM as u8, OP_HALT], 10, 0),
+            Err(VmError::MemoryOutOfBounds)
+        );
+        assert_eq!(
+            run_vm(&[OP_LOAD, MAX_MEM as u8, OP_HALT], 10, 0),
+            Err(VmError::MemoryOutOfBounds)
+        );
+
+        // نفاد الوقود في حلقة لا نهائية (OP_JMP 0) وعلى برنامج صحيح بوقود غير كافٍ
+        assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmError::OutOfFuel));
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_HALT], 2, 0),
+            Err(VmError::OutOfFuel)
+        );
+
+        // فيضان المكدس (MAX_STACK + 1 عمليات دفع)
+        let mut deep_push = Vec::with_capacity((MAX_STACK + 1) * 2 + 1);
+        for _ in 0..=MAX_STACK {
+            deep_push.push(OP_PUSH_U8);
+            deep_push.push(1);
+        }
+        deep_push.push(OP_HALT);
+        assert_eq!(run_vm(&deep_push, 500, 0), Err(VmError::StackOverflow));
+
+        // نقص المكدس (Stack Underflow)
+        assert_eq!(run_vm(&[OP_HALT], 10, 0), Err(VmError::StackUnderflow));
+        assert_eq!(
+            run_vm(&[OP_ADD, OP_HALT], 10, 0),
+            Err(VmError::StackUnderflow)
+        );
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 1, OP_ADD, OP_HALT], 10, 0),
+            Err(VmError::StackUnderflow)
+        );
+
+        // فيضان الأعداد الصحيحة i64 (i64::MAX + 1)
+        let mut overflow_prog = Vec::new();
+        overflow_prog.push(OP_PUSH_I64);
+        overflow_prog.extend_from_slice(&i64::MAX.to_le_bytes());
+        overflow_prog.extend_from_slice(&[OP_PUSH_U8, 1, OP_ADD, OP_HALT]);
+        assert_eq!(run_vm(&overflow_prog, 10, 0), Err(VmError::IntOverflow));
+
+        // تعليمة غير صالحة أو معامل مقطوع أو نهاية بلا Halt
+        assert_eq!(run_vm(&[0xFF], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_PUSH_U8], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_PUSH_I64, 1, 2], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_STORE], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_LOAD], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_PUSH_U8, 7], 10, 0), Err(VmError::MissingHalt));
+        assert_eq!(run_vm(&[], 10, 0), Err(VmError::MissingHalt));
+    }
+
+    #[test]
+    fn vm_enforces_max_emit_limit_and_error_precedence() {
+        // إصدار MAX_EMIT قيمة بالضبط ينجح ويعيد جميع القيم الصادرة
+        let mut at_limit = Vec::new();
+        let mut expected = Vec::with_capacity(MAX_EMIT);
+        for i in 0..MAX_EMIT {
+            at_limit.extend_from_slice(&[OP_PUSH_U8, i as u8, OP_HOST_EMIT]);
+            expected.push(i as i64);
+        }
+        at_limit.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
+        assert_eq!(run_vm(&at_limit, 100, CAP_EMIT), Ok((99, expected)));
+
+        // إصدار MAX_EMIT + 1 قيمة يُرفض فورًا بخطأ OutputLimitExceeded
+        let mut over_limit = Vec::new();
+        for _ in 0..=MAX_EMIT {
+            over_limit.extend_from_slice(&[OP_PUSH_U8, 7, OP_HOST_EMIT]);
+        }
+        over_limit.extend_from_slice(&[OP_PUSH_U8, 0, OP_HALT]);
+        assert_eq!(
+            run_vm(&over_limit, 100, CAP_EMIT),
+            Err(VmError::OutputLimitExceeded)
+        );
+
+        // الحفاظ على أولوية فحص الصلاحية ونقص المكدس قبل فحص MAX_EMIT
+        assert_eq!(
+            run_vm(&[OP_HOST_EMIT, OP_HALT], 10, 0),
+            Err(VmError::CapabilityDenied)
+        );
+        assert_eq!(
+            run_vm(&[OP_HOST_EMIT, OP_HALT], 10, CAP_EMIT),
+            Err(VmError::StackUnderflow)
+        );
+
+        let mut underflow_after_limit = Vec::new();
+        for _ in 0..MAX_EMIT {
+            underflow_after_limit.extend_from_slice(&[OP_PUSH_U8, 1, OP_HOST_EMIT]);
+        }
+        underflow_after_limit.extend_from_slice(&[OP_HOST_EMIT, OP_HALT]);
+        assert_eq!(
+            run_vm(&underflow_after_limit, 100, CAP_EMIT),
+            Err(VmError::StackUnderflow)
+        );
+    }
+}

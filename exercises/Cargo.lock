@@ -23,25 +23,25 @@ name = "ex-05-web-db"
 version = "0.1.0"
 
 [[package]]
-name = "ex-06-perf-swar"
+name = "ex-07-perf-swar"
 version = "0.1.0"
 
 [[package]]
-name = "ex-07-unsafe-ffi"
+name = "ex-08-unsafe-ffi"
 version = "0.1.0"
 
 [[package]]
-name = "ex-08-constant-time"
+name = "ex-09-constant-time"
 version = "0.1.0"
 
 [[package]]
-name = "ex-09-nostd-mmio"
+name = "ex-10-nostd-mmio"
 version = "0.1.0"
 
 [[package]]
-name = "ex-10-hardening"
+name = "ex-11-hardening"
 version = "0.1.0"
 
 [[package]]
-name = "ex-11-invariants"
+name = "ex-12-invariants"
 version = "0.1.0"
