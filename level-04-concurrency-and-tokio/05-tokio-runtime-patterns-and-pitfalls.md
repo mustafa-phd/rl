@@ -13,8 +13,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handle = tokio::spawn(async move { // تتطلب Send + 'static للانتقال بين خيوط Work-Stealing
         loop { tokio::select! {
             _ = w_cancel.cancelled() => break,
-            Some(msg) = rx.recv() => println!("معالجة: {msg}"),
-            else => break,
+            maybe_msg = rx.recv() => match maybe_msg {
+                Some(msg) => println!("معالجة: {msg}"),
+                None => break, // نطابق None صراحةً؛ فرع else لا يعمل أبدًا ما دام w_cancel.cancelled() مفعّلًا
+            },
         }}
     });
     tx.send("طلب-1".into()).await?;

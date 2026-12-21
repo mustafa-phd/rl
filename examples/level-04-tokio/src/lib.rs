@@ -315,6 +315,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn select_with_cancellation_token_exits_when_channel_closes() {
+        let (tx, rx) = mpsc::channel::<String>(8);
+        let cancel = CancellationToken::new();
+        let worker = spawn_cancellable_worker(rx, cancel.clone());
+
+        tx.send("job-1".into()).await.unwrap();
+        tx.send("job-2".into()).await.unwrap();
+        drop(tx); // إغلاق المرسل دون استدعاء cancel.cancel() يجب أن يُفرّغ الرسائل ويُنهي العامل بنظافة
+
+        let processed = tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .expect("worker must exit cleanly when channel closes without cancellation")
+            .unwrap();
+        assert_eq!(processed, vec!["job-1".to_string(), "job-2".to_string()]);
+        assert!(!cancel.is_cancelled());
+    }
+
+    #[tokio::test]
     async fn select_with_watch_channel_graceful_shutdown() {
         let (tx, rx) = mpsc::channel::<u32>(8);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
