@@ -1,6 +1,6 @@
 # 7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)
 
-يُعزّز إصدار **Rust 2024** الأمان الصريح ومرونة التزامن عبر أربع ركائز: الدوال المغلقة غير المتزامنة (**`async || {}`**)، والالتقاط الدقيق في `impl Trait` بـ **`use<..>`**، ووسم **`unsafe extern`** و **`#[unsafe(no_mangle)]`** الصريح في FFI، والتهيئة الكسولة الآمنة عبر الخيوط بـ **`std::sync::LazyLock`** و **`OnceLock`** بلا حزم خارجية.
+يُعزّز إصدار **Rust 2024** الأمان الصريح ومرونة التزامن عبر ركائز متكاملة: الدوال المغلقة غير المتزامنة (**`async || {}`**)، والالتقاط الدقيق في `impl Trait` بـ **`use<..>`**، ووسم **`unsafe extern`** و **`#[unsafe(no_mangle)]`** الصريح في FFI، والتهيئة الكسولة الآمنة عبر الخيوط بـ **`std::sync::LazyLock`** و **`OnceLock`**، إلى جانب قواعد `unsafe` الصارمة (**`unsafe_op_in_unsafe_fn`**، و **`static_mut_refs`**، ومعاملي **`&raw const`** / **`&raw mut`**).
 
 ## مثال عملي: `async || {}` و `use<..>` و `unsafe extern` و `LazyLock`/`OnceLock`
 
@@ -38,6 +38,29 @@ fn main() {
 }
 ```
 
+### مثال عملي: قواعد `unsafe` في Rust 2024 (`unsafe_op_in_unsafe_fn` و `&raw mut`)
+
+```rust,edition2024
+static mut COUNTER: u32 = 0;
+
+// SAFETY: يجب استدعاؤها من خيط واحد فقط دون أي مؤشر آخر نشط إلى COUNTER
+unsafe fn bump_counter() -> u32 {
+    // في Rust 2024: كتلة unsafe داخلية إلزامية (unsafe_op_in_unsafe_fn)
+    // واستخدام &raw mut / &raw const يمنع إنشاء مراجع محظورة (static_mut_refs)
+    unsafe {
+        let ptr: *mut u32 = &raw mut COUNTER;
+        *ptr += 1;
+        *(&raw const COUNTER)
+    }
+}
+
+fn main() {
+    let val = unsafe { bump_counter() };
+    assert_eq!(val, 1);
+    println!("counter={val}");
+}
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust,edition2024
@@ -58,11 +81,15 @@ fn main() { let _ = unsafe { abs(-1) }; }
 | **`impl Trait + use<..>`** | التقاط ضمني يربك مدد الصلاحية في RPIT | `impl Trait` يلتقط كل المدد افتراضيًا، و`use<'a>` يقيّدها بدقة | إسقاط المراجع المؤقتة مبكرًا دون أخطاء Borrow Checker |
 | **`unsafe extern` / `#[unsafe(no_mangle)]`** | `extern "C"` و `#[no_mangle]` بلا `unsafe` | إلزام `unsafe` على الكتلة والسمة مع إمكانية `safe fn` داخله | تدقيق أمني دقيق لكل حدود FFI عبر `#![deny(unsafe_code)]` |
 | **`LazyLock` / `OnceLock`** | حزم خارجية (`lazy_static`, `once_cell`) | مدمجة في `std::sync` (آمنة للخيوط وصفر تبعيات) | تهيئة `static` كسولة أو لمرة واحدة بقيم وقت التشغيل |
+| **`unsafe_op_in_unsafe_fn`** | جسم `unsafe fn` يعمل ككتلة `unsafe` ضمنية (`allow`) | تحذير افتراضي (`warn`) يُلزم بكتلة `unsafe { ... }` داخلية | فصل شروط المستدعي عن العمليات الخطرة وتقليص مساحة التدقيق |
+| **`static_mut_refs`** | إنشاء `&` أو `&mut` لـ `static mut` مسموح مع خطر ترادف | مرفوض افتراضيًا (`deny`) لأي مرجع مشترك أو حصري لـ `static mut` | منع UB الصامت الناتج عن تداخل الاستعارات وتوجيه الكود لـ `Atomic*`/`Mutex` أو المؤشرات الخام |
+| **`&raw const` / `&raw mut`** | ماكرو `addr_of!` / `addr_of_mut!` لإنشاء مؤشر خام | معاملان أصيلان في اللغة (منذ Rust 1.82) ينشئان `*const T` / `*mut T` مباشرةً | الوصول الآمن لمؤشرات `static mut` والحقول غير المحاذاة دون مرجع وسيط يسبب UB |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **الالتقاط الافتراضي في Rust 2024:** كل `-> impl Trait` يلتقط تلقائيًا **كل** معاملات النوع ومدد الصلاحية في النطاق؛ أضف **`+ use<'a>`** (أو `+ use<>`) فقط عندما تريد استثناء استعارة مؤقتة.
 - **`LazyLock` مقابل `OnceLock`:** استخدم **`LazyLock`** عندما تكون دالة التهيئة ثابتة ومعروفة مسبقًا، و**`OnceLock`** عندما تأتي القيمة لاحقًا من إعدادات وقت التشغيل (`.set(v)` أو `.get_or_init(...)`).
+- **لماذا يفرض Rust 2024 كتلة `unsafe` داخل `unsafe fn` ويمنع مراجع `static mut`؟** وسم `unsafe fn` يعني أن على **المستدعي** الوفاء بشروط السلامة، لا أن كل سطر داخل الدالة خطير؛ لذا يُلزم `unsafe_op_in_unsafe_fn` بعزل العمليات الخطرة داخل `unsafe { ... }` لمنع أخطاء غير مقصودة أثناء التعديل. أما `static_mut_refs` فيرفض `&`/`&mut` لـ `static mut` لأن أي مرجع `&mut` يَعِد LLVM بتفرد عالمي (`noalias`) يسهل خرقه مع تعدد الخيوط أو الاستدعاء المتكرر (Reentrancy) مُحدِثًا UB فوريًا؛ استبدله بـ `Atomic*`/`Mutex`/`LazyLock` أو اشتق مؤشرًا خامًا عبر `&raw mut`/`&raw const`.
 
 ## خطأ شائع
 
@@ -111,6 +138,7 @@ fn main() {
 
 - استخدم **`async || {}`** لتبسيط الدوال المغلقة غير المتزامنة، و**`+ use<..>`** لضبط التقاط مدد الصلاحية في `impl Trait`.
 - اعتمد **`unsafe extern`** و **`#[unsafe(no_mangle)]`** لجعل كل عقد FFI واضحًا وقابلًا للتدقيق في Rust 2024.
+- التزم بكتل `unsafe { ... }` الداخلية داخل `unsafe fn` (`unsafe_op_in_unsafe_fn`)، وتجنّب مراجع `static mut` (`static_mut_refs`) عبر `Atomic*`/`LazyLock` أو **`&raw const`** / **`&raw mut`**.
 - استبدل `lazy_static`/`once_cell` بـ **`std::sync::LazyLock`** و **`OnceLock`** المدمجين في المكتبة القياسية.
 
 **المصادر:** The Rust 2024 Edition Guide (`doc.rust-lang.org/edition-guide/rust-2024/`), `std::sync::LazyLock` & `OnceLock` Docs | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-08-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)
