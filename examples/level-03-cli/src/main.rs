@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 
 /// أداة تحليل سجلات سريعة توضّح أنماط المستوى 3.
 #[derive(Debug, Parser)]
-#[command(version, about = "أداة تحليل سجلات سريعة مع تقرير JSON والتحقق من المنفذ")]
+#[command(
+    version,
+    about = "أداة تحليل سجلات سريعة مع تقرير JSON والتحقق من المنفذ"
+)]
 struct Cli {
     /// مسار ملف الإدخال (إذا تُرك فارغًا تُقرأ البيانات من stdin)
     #[arg(short, long)]
@@ -93,19 +96,14 @@ fn run(cli: Cli) -> Result<()> {
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     if cli.json {
-        let json = serde_json::to_string_pretty(&report)
-            .context("فشل تحويل التقرير إلى JSON")?;
+        let json = serde_json::to_string_pretty(&report).context("فشل تحويل التقرير إلى JSON")?;
         writeln!(out, "{json}")?;
     } else {
         out.write_all(&matched_lines)?;
         writeln!(
             out,
             "[{}] port={} pattern='{}' matched={} status={}",
-            report.report_type,
-            report.service.port,
-            report.pattern,
-            report.matched,
-            report.status
+            report.report_type, report.service.port, report.pattern, report.matched, report.status
         )?;
     }
     out.flush().context("فشل تفريغ مخزن الإخراج القياسي")?;

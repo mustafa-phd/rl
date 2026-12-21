@@ -69,7 +69,9 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 ///   المحلي للوصلة (`fe80::/10`)، المتعدد (`ff00::/8`)،
 ///   وعناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254` و `::ffff:127.0.0.1` عبر `v6.to_ipv4_mapped()`).
 pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
-    todo!("ارفض عناوين Loopback و RFC1918 و IMDS 169.254.169.254 و IPv6 ULA/Link-Local و IPv4-mapped IPv6")
+    todo!(
+        "ارفض عناوين Loopback و RFC1918 و IMDS 169.254.169.254 و IPv6 ULA/Link-Local و IPv4-mapped IPv6"
+    )
 }
 
 // ============================================================================
@@ -102,7 +104,9 @@ pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Optio
 ///   (قبل `/` و `:`) مطابقًا لأحد المضيفين في `allowed_hosts` (دون حساسية لحالة الأحرف).
 /// - ارفض `javascript:` و `http://` وأي مخطط غير `https://`.
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
-    todo!("اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و javascript:")
+    todo!(
+        "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و javascript:"
+    )
 }
 
 // ============================================================================
@@ -193,7 +197,11 @@ mod tests {
             assert!(!is_safe_ssrf_ip(ip), "must block {raw}");
         }
 
-        let allowed = ["93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"];
+        let allowed = [
+            "93.184.216.34",
+            "1.1.1.1",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ];
         for raw in allowed {
             let ip = IpAddr::from_str(raw).expect("valid test IP");
             assert!(is_safe_ssrf_ip(ip), "must allow {raw}");

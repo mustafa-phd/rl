@@ -40,12 +40,7 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
 /// 4. أي طريقة أو مسار آخر يعيد `404`.
 ///
 /// تلميح: تحقق من `in_flight >= max_concurrent` أولًا لحماية الخادم من الانهيار المتسلسل.
-pub fn admit_request(
-    _in_flight: usize,
-    _max_concurrent: usize,
-    _method: &str,
-    _path: &str,
-) -> u16 {
+pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
     todo!("افرض سقف التزامن بـ 503 أولًا، ثم وجّه GET /health و GET /users/<id> وإلا 404")
 }
 
@@ -120,15 +115,13 @@ pub enum RpcError {
 /// - إذا كان `idempotent == false` (مثل خصم بطاقة دون مفتاح تكافؤ): نفّذ `op` مرة واحدة فقط ولا تُعِد أبدًا.
 /// - إذا أرجعت `op` خطأً غير `RpcError::Unavailable`: أرجعه فورًا دون إعادة.
 /// - إذا استمرت `Unavailable`: جرّب حتى `1 + max_retries` استدعاءً إجمالًا ثم أعد `Err(RpcError::Unavailable)`.
-pub fn retry_idempotent<T, F>(
-    _idempotent: bool,
-    _max_retries: usize,
-    _op: F,
-) -> Result<T, RpcError>
+pub fn retry_idempotent<T, F>(_idempotent: bool, _max_retries: usize, _op: F) -> Result<T, RpcError>
 where
     F: FnMut() -> Result<T, RpcError>,
 {
-    todo!("استدعِ op مرة أولى، وأعد حتى max_retries فقط عند idempotent && Err(RpcError::Unavailable)")
+    todo!(
+        "استدعِ op مرة أولى، وأعد حتى max_retries فقط عند idempotent && Err(RpcError::Unavailable)"
+    )
 }
 
 // ============================================================================
@@ -188,10 +181,7 @@ impl PreparedQuery {
 /// - ادمج الشروط بـ `" AND "`؛ وعند غياب الشرطين أعد `(String::new(), Vec::new())`.
 ///
 /// تلميح: الترقيم المتسلسل يعتمد على `params.len()` بعد كل `push`، فيبدأ دائمًا بـ `$1` حتى لو غاب `min_age`.
-pub fn build_where_filter(
-    _min_age: Option<i64>,
-    _role: Option<&str>,
-) -> (String, Vec<SqlParam>) {
+pub fn build_where_filter(_min_age: Option<i64>, _role: Option<&str>) -> (String, Vec<SqlParam>) {
     todo!("ابنِ الشروط المعلَّمة بـ $1 و $2 مع إرجاع (clauses.join(\" AND \"), params)")
 }
 
@@ -237,7 +227,9 @@ impl Pool {
     /// - إذا كان `self.active >= self.max_connections` (بما في ذلك سعة `0`)، أعد `Err(PoolError::Exhausted)`.
     /// - وإلا زد `self.active` بمقدار `1` وأعد `Ok(self.active)`.
     pub fn acquire(&mut self) -> Result<usize, PoolError> {
-        todo!("تحقق من self.active >= self.max_connections، وإلا زد self.active وأعد Ok(self.active)")
+        todo!(
+            "تحقق من self.active >= self.max_connections، وإلا زد self.active وأعد Ok(self.active)"
+        )
     }
 
     /// حرّر اتصالًا عائدًا إلى المجمّع دون خطر فيضان سالب (`underflow`).
@@ -366,9 +358,7 @@ mod tests {
     #[test]
     fn prepared_query_keeps_static_sql_and_binds_parameters_safely() {
         let sql = "SELECT id FROM users WHERE email = $1 AND active = $2";
-        let q = PreparedQuery::new(sql)
-            .bind_text("' OR '1'='1")
-            .bind_int(1);
+        let q = PreparedQuery::new(sql).bind_text("' OR '1'='1").bind_int(1);
 
         assert_eq!(q.sql(), sql);
         assert_eq!(

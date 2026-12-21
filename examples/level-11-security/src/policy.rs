@@ -205,7 +205,11 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            verify_artifact_provenance(b"tampered-binary", "https://github.com/actions/runner", &prov),
+            verify_artifact_provenance(
+                b"tampered-binary",
+                "https://github.com/actions/runner",
+                &prov
+            ),
             Err(PolicyViolation::DigestMismatch)
         );
         assert!(matches!(

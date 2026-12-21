@@ -382,7 +382,9 @@ impl TraceContext {
     /// - تحقّق أن `child_span_id` بطول 16 محرفًا ست عشريًا صغيرًا وليست جميعها أصفارًا، وإلا أعد `None`.
     /// - عند الصحة أعد `Some(format!("00-{}-{}-{}", self.trace_id, child_span_id, self.flags))`.
     pub fn child_traceparent(&self, _child_span_id: &str) -> Option<String> {
-        todo!("تحقق من صلاحية child_span_id ثم نسّق ترويسة المقطع الفرعي مع الحفاظ على trace_id و flags")
+        todo!(
+            "تحقق من صلاحية child_span_id ثم نسّق ترويسة المقطع الفرعي مع الحفاظ على trace_id و flags"
+        )
     }
 }
 

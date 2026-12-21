@@ -249,7 +249,9 @@ impl<T, const N: usize> RingQueue<T, N> {
     /// - وإلا اسحب العنصر عبر `self.buf[self.head].take()`، حدّث `self.head = (self.head + 1) % N`،
     ///   وأنقص `self.len` بمقدار 1.
     pub fn try_pop(&mut self) -> Option<T> {
-        todo!("تحقق من self.len == 0 لإرجاع None، ثم اسحب self.buf[self.head].take() وحدّث head و len")
+        todo!(
+            "تحقق من self.len == 0 لإرجاع None، ثم اسحب self.buf[self.head].take() وحدّث head و len"
+        )
     }
 }
 
@@ -298,7 +300,9 @@ pub enum FrameError {
 /// 5. إذا كان `usize::from(payload_len) > MAX_FRAME_PAYLOAD` أعد `Err(FrameError::PayloadTooLarge(usize::from(payload_len)))`.
 /// 6. وإلا أعد `Ok(FrameHeader { version, kind, seq, payload_len })`.
 pub fn parse_frame_header(_raw: &[u8]) -> Result<FrameHeader, FrameError> {
-    todo!("حلّل ترويسة الإطار Big-Endian مع التحقق من الطول والرقم السحري والإصدار وحد الحمولة بلا panic!")
+    todo!(
+        "حلّل ترويسة الإطار Big-Endian مع التحقق من الطول والرقم السحري والإصدار وحد الحمولة بلا panic!"
+    )
 }
 
 #[cfg(test)]
@@ -547,7 +551,10 @@ mod tests {
         assert_eq!(parse_frame_header(&[0u8; 9]), Err(FrameError::Truncated));
 
         let bad_magic = [b'X', b'L', 1, 2, 0, 0, 0, 7, 0, 4];
-        assert_eq!(parse_frame_header(&bad_magic), Err(FrameError::InvalidMagic));
+        assert_eq!(
+            parse_frame_header(&bad_magic),
+            Err(FrameError::InvalidMagic)
+        );
 
         let bad_ver = [b'R', b'L', 2, 2, 0, 0, 0, 7, 0, 4];
         assert_eq!(

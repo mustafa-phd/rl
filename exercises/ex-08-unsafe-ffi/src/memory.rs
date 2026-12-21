@@ -28,7 +28,9 @@ pub fn init_array<const N: usize>(mut init: impl FnMut(usize) -> u32) -> [u32; N
 /// - استخدم `[const { MaybeUninit::uninit() }; N]` لتهيئة المصفوفة لأن `T` ليس `Copy`.
 #[allow(unused_variables, unused_mut)]
 pub fn try_init_array_panic_safe<T, const N: usize>(mut init: impl FnMut(usize) -> T) -> [T; N] {
-    todo!("هيّئ [const {{ MaybeUninit::uninit() }}; N] مع حارس Drop ينظّف العناصر المهيأة جزئيًا عند panic")
+    todo!(
+        "هيّئ [const {{ MaybeUninit::uninit() }}; N] مع حارس Drop ينظّف العناصر المهيأة جزئيًا عند panic"
+    )
 }
 
 /// غلاف ملكية آمن وبسيط حول مؤشر `NonNull<T>` مخصَّص على الكومة عبر `Box`.
@@ -100,10 +102,17 @@ mod tests {
         {
             let items: [DropTracker<'_>; 4] =
                 try_init_array_panic_safe(|i| DropTracker(&drops, i * 10));
-            assert_eq!(items.iter().map(|t| t.1).collect::<Vec<_>>(), vec![0, 10, 20, 30]);
+            assert_eq!(
+                items.iter().map(|t| t.1).collect::<Vec<_>>(),
+                vec![0, 10, 20, 30]
+            );
             assert_eq!(drops.get(), 0);
         }
-        assert_eq!(drops.get(), 4, "يجب إسقاط جميع العناصر الأربعة مرة واحدة عند الخروج");
+        assert_eq!(
+            drops.get(),
+            4,
+            "يجب إسقاط جميع العناصر الأربعة مرة واحدة عند الخروج"
+        );
     }
 
     #[test]

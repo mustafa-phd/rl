@@ -325,18 +325,72 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
     ];
 
     let lo_tbl = _mm256_setr_epi8(
-        LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4], LO_LANE[5], LO_LANE[6],
-        LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11], LO_LANE[12], LO_LANE[13],
-        LO_LANE[14], LO_LANE[15], LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4],
-        LO_LANE[5], LO_LANE[6], LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11],
-        LO_LANE[12], LO_LANE[13], LO_LANE[14], LO_LANE[15],
+        LO_LANE[0],
+        LO_LANE[1],
+        LO_LANE[2],
+        LO_LANE[3],
+        LO_LANE[4],
+        LO_LANE[5],
+        LO_LANE[6],
+        LO_LANE[7],
+        LO_LANE[8],
+        LO_LANE[9],
+        LO_LANE[10],
+        LO_LANE[11],
+        LO_LANE[12],
+        LO_LANE[13],
+        LO_LANE[14],
+        LO_LANE[15],
+        LO_LANE[0],
+        LO_LANE[1],
+        LO_LANE[2],
+        LO_LANE[3],
+        LO_LANE[4],
+        LO_LANE[5],
+        LO_LANE[6],
+        LO_LANE[7],
+        LO_LANE[8],
+        LO_LANE[9],
+        LO_LANE[10],
+        LO_LANE[11],
+        LO_LANE[12],
+        LO_LANE[13],
+        LO_LANE[14],
+        LO_LANE[15],
     );
     let hi_tbl = _mm256_setr_epi8(
-        HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4], HI_LANE[5], HI_LANE[6],
-        HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11], HI_LANE[12], HI_LANE[13],
-        HI_LANE[14], HI_LANE[15], HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4],
-        HI_LANE[5], HI_LANE[6], HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11],
-        HI_LANE[12], HI_LANE[13], HI_LANE[14], HI_LANE[15],
+        HI_LANE[0],
+        HI_LANE[1],
+        HI_LANE[2],
+        HI_LANE[3],
+        HI_LANE[4],
+        HI_LANE[5],
+        HI_LANE[6],
+        HI_LANE[7],
+        HI_LANE[8],
+        HI_LANE[9],
+        HI_LANE[10],
+        HI_LANE[11],
+        HI_LANE[12],
+        HI_LANE[13],
+        HI_LANE[14],
+        HI_LANE[15],
+        HI_LANE[0],
+        HI_LANE[1],
+        HI_LANE[2],
+        HI_LANE[3],
+        HI_LANE[4],
+        HI_LANE[5],
+        HI_LANE[6],
+        HI_LANE[7],
+        HI_LANE[8],
+        HI_LANE[9],
+        HI_LANE[10],
+        HI_LANE[11],
+        HI_LANE[12],
+        HI_LANE[13],
+        HI_LANE[14],
+        HI_LANE[15],
     );
     let mask_0f = _mm256_set1_epi8(0x0F);
     let zero = _mm256_setzero_si256();
@@ -389,24 +443,20 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
                 as u64;
         let ws = !(non_ws0 | (non_ws1 << 32));
 
-        let non_dig0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls0, digit_plane),
-            zero,
-        )) as u32 as u64;
-        let non_dig1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls1, digit_plane),
-            zero,
-        )) as u32 as u64;
+        let non_dig0 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, digit_plane), zero))
+                as u32 as u64;
+        let non_dig1 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, digit_plane), zero))
+                as u32 as u64;
         let digit = !(non_dig0 | (non_dig1 << 32));
 
-        let non_word0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls0, word_planes),
-            zero,
-        )) as u32 as u64;
-        let non_word1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls1, word_planes),
-            zero,
-        )) as u32 as u64;
+        let non_word0 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, word_planes), zero))
+                as u32 as u64;
+        let non_word1 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, word_planes), zero))
+                as u32 as u64;
         let word = !(non_word0 | (non_word1 << 32));
 
         let punct = !(word | digit | ws);
@@ -496,7 +546,10 @@ mod tests {
         let simd = tokenize_simd(input);
 
         let label = String::from_utf8_lossy(input);
-        assert_eq!(portable, naive, "tokenize_simd_portable mismatch on {label}");
+        assert_eq!(
+            portable, naive,
+            "tokenize_simd_portable mismatch on {label}"
+        );
         assert_eq!(simd, naive, "tokenize_simd mismatch on {label}");
 
         #[cfg(target_arch = "x86_64")]

@@ -437,7 +437,10 @@ mod tests {
         let (mut out_clean, mut err_clean) = (Vec::new(), Vec::new());
         let code_clean = emit_report(&mut out_clean, &mut err_clean, 5, 0);
         assert_eq!(code_clean, ExitCode::SUCCESS);
-        assert_eq!(String::from_utf8(out_clean).unwrap().trim(), r#"{"matched":5}"#);
+        assert_eq!(
+            String::from_utf8(out_clean).unwrap().trim(),
+            r#"{"matched":5}"#
+        );
         assert!(err_clean.is_empty());
     }
 
@@ -492,8 +495,8 @@ mod tests {
         // pub(crate) متاح لاختبارات الحزمة نفسها، بينما internal::normalize_user محصور بـ pub(super).
         assert_eq!(workspace_auth::scoped_label("tok", "alice"), "tok:alice");
 
-        let token = workspace_auth::issue_token("  Admin  ")
-            .expect("يجب إصدار رمز صالح بعد التطبيع");
+        let token =
+            workspace_auth::issue_token("  Admin  ").expect("يجب إصدار رمز صالح بعد التطبيع");
         assert_eq!(token.as_str(), "tok:admin");
         assert_eq!(workspace_auth::issue_token("   \t  "), None);
     }

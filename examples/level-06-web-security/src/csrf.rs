@@ -192,11 +192,9 @@ fn extract_origin(url: &str) -> Option<String> {
 }
 
 /// يمنع خطأ تهيئة CORS الكارثي: `Access-Control-Allow-Origin: *` مع `Allow-Credentials: true`.
-pub fn validate_cors_policy(
-    allow_origin: &str,
-    allow_credentials: bool,
-) -> Result<(), CsrfError> {
-    if allow_credentials && (allow_origin.trim() == "*" || allow_origin.eq_ignore_ascii_case("null"))
+pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
+    if allow_credentials
+        && (allow_origin.trim() == "*" || allow_origin.eq_ignore_ascii_case("null"))
     {
         return Err(CsrfError::InsecureCorsWildcardWithCredentials);
     }
@@ -284,7 +282,9 @@ mod tests {
         let mgr = CsrfTokenManager::new(b"csrf-hmac-master-secret-32-bytes".to_vec());
         let token = mgr.issue_token("sess-alpha").unwrap();
 
-        assert!(mgr.verify_double_submit("sess-alpha", &token, &token).is_ok());
+        assert!(mgr
+            .verify_double_submit("sess-alpha", &token, &token)
+            .is_ok());
         // Session fixation / cross-session replay fails
         assert_eq!(
             mgr.verify_double_submit("sess-beta", &token, &token),
@@ -314,7 +314,9 @@ mod tests {
     #[test]
     fn origin_cors_content_type_and_headers_enforce_strict_policy() {
         let allowed = ["https://app.example.com"];
-        assert!(validate_origin_or_referer(Some("https://app.example.com"), None, &allowed).is_ok());
+        assert!(
+            validate_origin_or_referer(Some("https://app.example.com"), None, &allowed).is_ok()
+        );
         assert!(validate_origin_or_referer(
             None,
             Some("https://app.example.com/settings/profile"),

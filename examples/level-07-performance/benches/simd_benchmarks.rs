@@ -62,7 +62,9 @@ fn bench_add_slices_i32(c: &mut Criterion) {
 
 fn bench_cache_set_stride(c: &mut Criterion) {
     // 64 KiB * 8 = 512 KiB (65,536 عنصر u64) لتجاوز سعة L1d وإبراز تصادم مجموعات الكاش
-    let buf: Vec<u64> = (0..65_536).map(|i| (i as u64).wrapping_mul(17) + 1).collect();
+    let buf: Vec<u64> = (0..65_536)
+        .map(|i| (i as u64).wrapping_mul(17) + 1)
+        .collect();
     let steps = 4_096usize;
 
     let mut group = c.benchmark_group("cache_set_stride_4k_steps");

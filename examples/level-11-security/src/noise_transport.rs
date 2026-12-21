@@ -109,8 +109,14 @@ mod tests {
         let (mut initiator, mut responder) = establish_xx_session_pair().unwrap();
 
         // كلا الطرفين تعرّف على المفتاح العام الثابت للطرف المقابل (32 بايت X25519)
-        assert_eq!(initiator.remote_static_public_key().map(<[u8]>::len), Some(32));
-        assert_eq!(responder.remote_static_public_key().map(<[u8]>::len), Some(32));
+        assert_eq!(
+            initiator.remote_static_public_key().map(<[u8]>::len),
+            Some(32)
+        );
+        assert_eq!(
+            responder.remote_static_public_key().map(<[u8]>::len),
+            Some(32)
+        );
         assert_ne!(
             initiator.remote_static_public_key(),
             responder.remote_static_public_key()
