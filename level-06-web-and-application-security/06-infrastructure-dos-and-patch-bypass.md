@@ -4,6 +4,12 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust يوضح منع انهيار الـ API (`No-Panic Parsing`) وحماية فك الضغط ضد `Zip Bomb` (سقف نسبة التضخّم والحجم المخرَج) وتطبيع المسار لمنع `Patch Bypass`، ثم نستعرض طبقات الحماية في `tower_http` (`RequestBodyLimitLayer`، المهلات، والحد من التزامن)، ثم نفصّل **المحاور الأربعة**: `Subdomain Takeover`، `IIS Tilde Enumeration`، `DoS / Unauthenticated API Crash` (بما فيها `HashDoS` و`SipHash` في Rust و`Slowloris`)، وهندسة **منع `Patch Bypass`** عبر المعالجة الجذرية واختبارات التراجع الأمنية.
 
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لضوابط البروتوكول ومنع تجاوز الحدود بلا `panic!` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مختبر البداية الخالي من `panic!` وتحت `#![forbid(unsafe_code)]` في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 
 ```rust

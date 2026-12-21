@@ -4,6 +4,12 @@
 
 **خريطة الدرس:** نبدأ بنمذجة دفاعات Rust الجوهرية — نوع `TenantScoped<T>` لعزل المستأجرين، غلاف `Secret<T>` لحجب الأسرار في `Debug`/`Display`، ومنع حقن صيغ `CSV` — ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO الصارم، ثم نشرح بدقة `IDOR/BOLA/BFLA`، لوحات الإدارة غير المحمية، التصعيد الرأسي والأفقي، التعيين الشامل (`Mass Assignment`)، تسريب البيانات البنكية والتصديرات، كشف جميع المستخدمين، تسريب الأسرار والنسخ الاحتياطية، وبيانات الموقع في `EXIF`.
 
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لعزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`authorize_tenant_resource`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Secret<T>`، وحماية تصدير `CSV`
 
 ```rust

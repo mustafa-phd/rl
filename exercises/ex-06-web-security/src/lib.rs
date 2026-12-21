@@ -168,6 +168,21 @@ mod tests {
             Some("same-site"),
             Some("cors")
         ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("cross-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "POST",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("bogus"),
+            Some("navigate")
+        ));
         assert!(!verify_fetch_metadata("POST", None, None));
         assert!(verify_fetch_metadata("GET", None, None));
     }
@@ -227,6 +242,13 @@ mod tests {
             safe_join_relative_path(base, "avatars/u1/photo.png"),
             Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
         );
+        assert_eq!(
+            safe_join_relative_path(base, "./avatars/u1/photo.png"),
+            Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        );
+        assert_eq!(safe_join_relative_path(base, "."), None);
+        assert_eq!(safe_join_relative_path(base, "./."), None);
+        assert_eq!(safe_join_relative_path(base, "C:evil.txt"), None);
         assert_eq!(safe_join_relative_path(base, "../../etc/passwd"), None);
         assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
         assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
@@ -244,6 +266,15 @@ mod tests {
         ));
         assert!(validate_safe_redirect(
             "https://docs.example.com:443/security",
+            &allowed
+        ));
+        assert!(validate_safe_redirect(
+            "https://APP.EXAMPLE.COM/dashboard",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect("", &allowed));
+        assert!(!validate_safe_redirect(
+            "http://app.example.com/login",
             &allowed
         ));
         assert!(!validate_safe_redirect("//evil.com", &allowed));

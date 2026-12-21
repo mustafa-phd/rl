@@ -4,6 +4,12 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust يحظر نطاقات IP الداخلية وعناوين IPv4-mapped IPv6 ويطبّق **تثبيت العنوان المحلول (`Pinned SocketAddr`)** لمنع `SSRF` و`DNS Rebinding`، بالإضافة لمحاكاة `Idempotency Key` ضد سباقات `TOCTOU`، ثم نفصّل **كل فئة هجوم ودفاعها المعماري**: `SSRF` (IMDSv1/v2، تجاوزات IP، DNS Rebinding)، `HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`H2.CL`/`H2.TE` وصرامة `hyper`)، `Web Cache Poisoning/Deception`، `Race Conditions`، `Host Header Injection & Open Redirect`، وأمن **`GraphQL`**.
 
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحارس `SSRF` و`Open Redirect` وميزانية `GraphQL` وحارس التزامن المتكافئ في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 3 و5 (`is_safe_ssrf_ip` و`validate_safe_redirect`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) ومفتاح التكافؤ (`Idempotency`)
 
 ```rust
