@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **69 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
+**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **70 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
 
 > **توضيح منهجي صريح:** هذه الدورة **ليست بديلًا** عن الكتب المرجعية المعمّقة أو الخبرة العملية الميدانية؛ بل هي **خارطة طريق منظّمة ونقطة انطلاق مركّزة** تختصر عليك التشتت وتبني النماذج الذهنية الصحيحة بسرعة. لتحقيق إتقان حقيقي، اقرن كل مستوى بالمراجع الأساسية المعمّقة — مثل *Rust Atomics and Locks* و *The Rustonomicon* و *The Linux Programming Interface* و *Programming Rust* — وبمشاريع هندسية واقعية.
 
@@ -29,7 +29,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 69 درسًا)
+## خريطة المستويات (12 مستوى — 70 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -155,9 +155,10 @@
 ### المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-09-networking-crypto-and-pqc/`)
 1. [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
 2. [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
-3. [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (**ML-KEM** / **ML-DSA** / **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
-4. [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
-5. [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
+3. [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) — الصيغ السلكية لـ `JOSE`، تثبيت الخوارزمية و`kid`/تدوير `JWKS`، تأطير `PAE` و`PASETO v4.local`/`v4.public`، و`PKCE S256` بزمن ثابت
+4. [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (**ML-KEM** / **ML-DSA** / **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
+5. [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
+6. [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` ومحلّلات `ELF64`/`PE` وآلة البايت كود المحصَّنة (`binary_vm`) في [`examples/level-09-crypto-pqc/`](examples/level-09-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session`.
 >
@@ -226,7 +227,7 @@
 | **المستوى 6** | OWASP Top 10 (2021 & 2025) / API 2023 / CI/CD / Kubernetes / LLM، OWASP Cheat Sheet Series، PortSwigger Web Security Academy، RFC 8725 / 7636 / 9112، W3C Fetch Metadata & CSP3، `jsonwebtoken` / `subtle` / `hmac` / `secrecy` / `ammonia` / `askama` / `regex` / `tower-http` / `async-graphql` |
 | **المستوى 7** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، Intel Intrinsics Guide، `simdjson` (64-Byte AVX2 SIMD & SWAR Bitmask Scanners) |
 | **المستوى 8** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
-| **المستوى 9** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
+| **المستوى 9** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RFC 7515 / 7516 / 7517 / 7518 / 7519 / 8725 (JOSE/JWS/JWE/JWK/JWT)، PASETO v4 Spec (`PAE`)، RFC 6749 / 7636 (OAuth 2.0/PKCE)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`/`ed25519-dalek`/`chacha20poly1305`/`blake2`/`base64ct`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 10** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، `embedded-hal` / `nrf-hal` / `rppal`، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 11** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
 | **المستوى 12** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
