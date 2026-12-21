@@ -175,6 +175,15 @@ impl<T> Drop for RawBox<T> {
     }
 }
 
+// SAFETY: `RawBox<T>` يملك القيمة `T` ملكية حصرية فريدة عبر `NonNull<T>` (لا ترادف ولا نسخ
+// للمؤشر)، وتحرير الذاكرة في `Drop` يتم عبر المخصّص العام الآمن للخيوط (`dealloc`).
+// وبما أن `T: Send`، فإن نقل `RawBox<T>` إلى خيط آخر وإسقاطه هناك آمن تمامًا وخالٍ من سباق البيانات.
+unsafe impl<T: Send> Send for RawBox<T> {}
+
+// SAFETY: المرجع المشترك `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون أي تعديل داخلي
+// غير متزامن. وبما أن `T: Sync`، فإن مشاركة `&RawBox<T>` عبر عدة خيوط آمنة تمامًا.
+unsafe impl<T: Sync> Sync for RawBox<T> {}
+
 /// خلية تعديل داخلي مصغّرة مبنية فوق [`UnsafeCell`] لتوضيح قواعد الترادف (`Aliasing`).
 ///
 /// لأن `UnsafeCell<T>` لا يحقق `Sync`، تبقى هذه الخلية محصورة بخيط واحد ولا تمنح مراجع
@@ -617,8 +626,12 @@ pub enum FfiSliceError {
 /// لأن `from_raw_parts(null(), 0)` سلوك غير معرّف فوري في Rust.
 ///
 /// # Safety
-/// إذا كان `len > 0` ولم يكن `ptr` صفريًا، يجب أن يشير `ptr` إلى `len` بايت مهيأ
-/// ومتجاور ضمن تخصيص واحد صالح للقراءة دون تعديل متزامن طوال مدة الصلاحية `'a`.
+/// - إذا كان `len > 0` ولم يكن `ptr` صفريًا، يجب أن يشير `ptr` إلى `len` بايت مهيأ
+///   ومتجاور ضمن تخصيص واحد صالح للقراءة دون تعديل متزامن طوال مدة الصلاحية `'a`.
+/// - **تحذير مدة الصلاحية غير المقيدة (`Unbounded Lifetime`):** المعامل `'a` غير مرتبط بأي
+///   مرجع مُدخل، لذا يسمح المترجم للمستدعي باختيار أي مدة صلاحية بما فيها `'static`.
+///   تقع على المستدعي مسؤولية تقييد `'a` بعمر التخصيص الفعلي (أو ربطها بمرجع مالك)
+///   وإلا نتج مرجع معلّق (Use-After-Free) وسلوك غير معرّف (UB).
 ///
 /// ```
 /// use level_07_unsafe_miri::{ffi_bytes_from_raw, FfiSliceError};
@@ -869,6 +882,38 @@ mod tests {
         }
 
         assert_eq!(ZST_DROPS.with(Cell::get), 1);
+    }
+
+    #[test]
+    fn raw_box_send_and_sync_across_threads() {
+        fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
+
+        assert_send::<RawBox<String>>();
+        assert_sync::<RawBox<String>>();
+        assert_send::<RawBox<u32>>();
+        assert_sync::<RawBox<u32>>();
+        assert_send::<RawBox<()>>();
+        assert_sync::<RawBox<()>>();
+
+        // نقل ملكية RawBox<String> إلى خيط آخر وتعديله ثم استعادته وإسقاطه تحت Miri.
+        let boxed = RawBox::new(String::from("cross-thread"));
+        let handle = std::thread::spawn(move || {
+            let mut moved = boxed;
+            moved.push_str("-ok");
+            moved
+        });
+        let returned = handle.join().expect("worker thread must not panic");
+        assert_eq!(returned.as_str(), "cross-thread-ok");
+
+        // مشاركة &RawBox<Vec<u32>> عبر خيوط متعددة عبر std::thread::scope للتحقق من Sync.
+        let shared = RawBox::new(vec![10u32, 20, 30, 40]);
+        let sum = std::thread::scope(|s| {
+            let t1 = s.spawn(|| shared[0] + shared[1]);
+            let t2 = s.spawn(|| shared[2] + shared[3]);
+            t1.join().expect("t1 must not panic") + t2.join().expect("t2 must not panic")
+        });
+        assert_eq!(sum, 100);
     }
 
     #[test]
