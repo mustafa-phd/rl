@@ -1,0 +1,121 @@
+# 6.1 المؤشرات الخام وثوابت السلامة (`*const T`/`*mut T` & Soundness)
+
+كتلة **`unsafe`** لا تُعطّل مدقق الاستعارة؛ هي تفتح **5 قدرات فقط** لا يستطيع المترجم إثبات سلامتها وحده (أهمها تفكيك المؤشرات الخام واستدعاء دوال `unsafe`)، وتنقل مسؤولية إثبات **ثابت السلامة (Safety Invariant)** إلى المبرمج — وأي خرق يعني **سلوكًا غير معرّف (Undefined Behavior — UB)**.
+
+## مثال عملي
+
+```rust
+// بناء تجريد آمن (Safe Abstraction) فوق unsafe: تقسيم شريحة إلى جزأين متباعدين قابلين للتعديل
+fn split_at_mut_safe(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
+    let len = slice.len();
+    assert!(mid <= len, "mid خارج حدود الشريحة"); // فحص حدود إجباري قبل unsafe!
+
+    let ptr: *mut i32 = slice.as_mut_ptr(); // إنشاء مؤشر خام آمن تمامًا (لا يحتاج unsafe)
+
+    // SAFETY:
+    // 1. `mid <= len` مُثبت بـ assert أعلاه، لذا المؤشران داخل نفس التخصيص ومحاذَيان.
+    // 2. النطاقان `[0..mid)` و `[mid..len)` غير متداخلين تمامًا (لا aliasing).
+    // 3. مدة صلاحية الشريحتين مربوطة بمدة `&mut [i32]` المُدخلة.
+    unsafe {
+        (
+            std::slice::from_raw_parts_mut(ptr, mid),
+            std::slice::from_raw_parts_mut(ptr.add(mid), len - mid),
+        )
+    }
+}
+
+fn main() {
+    let mut data = [1, 2, 3, 4, 5];
+    let (left, right) = split_at_mut_safe(&mut data, 2);
+    left[0] = 10;
+    right[0] = 30;
+    println!("{data:?}");
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+// ❌ تفكيك مؤشر خام (*const i32) خارج كتلة unsafe
+fn main() {
+    let x = 42;
+    let p: *const i32 = &x; // إنشاء المؤشر آمن
+    println!("{}", *p);     // خطأ ترجمة E0133: dereference of raw pointer is unsafe
+}
+```
+
+**لماذا يفشل؟** المؤشر الخام قد يكون `null` أو معلقًا أو غير محاذى أو مشيرًا لبيانات غير مهيأة؛ لذلك يجبرك المترجم على حصر التفكيك داخل `unsafe { ... }` وتوثيق تعليق `// SAFETY:` يثبت صلاحيته.
+
+## مقارنة: ثوابت الصلاحية (Validity) مقابل ثوابت السلامة (Safety)
+
+| المفهوم | المعنى الدقيق | مثال |
+| --- | --- | --- |
+| **Validity Invariant** (ثابت الصلاحية — على مستوى اللغة) | شرط يجب أن يتحقق **في كل لحظة** للقيمة وإلا يقع **UB فوريًا** حتى لو لم تُستخدم | `bool` يجب أن يكون `0` أو `1` فقط؛ `&T` غير صفري ومحاذى |
+| **Safety Invariant** (ثابت السلامة — على مستوى المكتبة) | شرط يفرضه نوع ما على حدود دواله الآمنة ويمكن كسره مؤقتًا داخل الوحدة | `str` يجب أن يكون UTF-8 صالحًا (يُحفظ داخل الوحدة ويُكسر مؤقتًا أثناء البناء ثم يُصلح) |
+| **Soundness** (المتانة) | استحالة إحداث **UB** من أي كود آمن يستدعي واجهتك العامة بأي مدخلات | حذف `assert!(mid <= len)` أعلاه يجعل الدالة **Unsound** |
+
+- **القدرات الخمس لـ `unsafe`:** (1) تفكيك `*const T`/`*mut T`، (2) استدعاء `unsafe fn` أو `extern`، (3) الوصول لـ `static mut`، (4) تطبيق `unsafe trait` (مثل `Send`/`Sync`)، (5) قراءة حقول `union`.
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **قاعدة "حدود الوحدة" (Safety Boundary):** حدود `unsafe` ليست القوسين `{ ... }` فقط، بل **كامل الوحدة (`mod`)** التي ترى الحقول الخاصة. إذا كان حقل خاص داخل `struct` يُستخدم في `unsafe`، فإن أي دالة عادية داخل نفس الوحدة تعدّل ذلك الحقل تتحمل مسؤولية الحفاظ على ثابته.
+- **ممنوع `std::mem::transmute` العشوائي:** استخدم البدائل الآمنة أو الأضيق مثل `u32::from_ne_bytes` و `as` و `ptr::cast` لأن `transmute` يُخفي أخطاء التخطيط والصلاحية.
+
+## خطأ شائع
+
+> **الخطأ:** وضع `unsafe` حول دالة آمنة تقبل مدخلات من الخارج دون التحقق منها بحجة "سأستدعيها بشكل صحيح".
+> **التصحيح:** إذا كان بإمكان كود آمن إحداث UB عبر دالتك، فدالتك **Unsound** ويجب إما التحقق من الشروط داخلها (مثل `assert!`) أو تعليم الدالة نفسها كـ `unsafe fn` مع توثيق قسم `# Safety`.
+
+## توقّع النتيجة
+
+هل إنشاء مؤشر خام صفري `std::ptr::null::<i32>()` يحتاج إلى كتلة `unsafe`؟
+
+```rust
+fn main() {
+    let p: *const i32 = std::ptr::null();
+    println!("is_null={}", p.is_null());
+}
+```
+
+<details>
+<summary>تحقق من توقعك</summary>
+
+**لا يحتاج `unsafe`!**
+إنشاء المؤشرات الخام وفحصها (`.is_null()`, `.cast()`) آمن تمامًا؛ الخطر و `unsafe` يبدآن فقط عند **التفكيك (`*p`)** أو الحساب المؤشّري المقيّد (`.add()`).
+
+</details>
+
+## تحدي
+
+اكتب دالة آمنة `get_unchecked_checked(slice: &[u8], idx: usize) -> Option<u8>` تتحقق أولًا من `idx < slice.len()` ثم تستخدم `unsafe { *slice.get_unchecked(idx) }` مع تعليق `// SAFETY:` دقيق، واختبرها مع فهرس صالح وفهرس خارج الحدود.
+
+<details>
+<summary>الحل المقترح</summary>
+
+```rust
+fn get_checked(slice: &[u8], idx: usize) -> Option<u8> {
+    if idx < slice.len() {
+        // SAFETY: تحققنا للتو أن `idx < slice.len()`، لذا الوصول داخل الحدود المخصصة.
+        Some(unsafe { *slice.get_unchecked(idx) })
+    } else {
+        None
+    }
+}
+
+fn main() {
+    let data = [10u8, 20, 30];
+    assert_eq!(get_checked(&data, 1), Some(20));
+    assert_eq!(get_checked(&data, 5), None);
+    println!("verified");
+}
+```
+
+</details>
+
+---
+
+- `unsafe` يفتح 5 قدرات محددة ولا يُوقف مدقق الاستعارة؛ التوثيق الصارم بتعليق `// SAFETY:` إلزامي هندسيًا.
+- فرّق بين **Validity** (خرقها = UB فوري) و **Safety** (ثابت تحميه حدود الوحدة)، وتأكد أن واجهتك العامة **Sound** لأي مدخلات آمنة.
+- إنشاء المؤشرات الخام آمن؛ تفكيكها هو ما يتطلب إثبات الصلاحية والمحاذاة وعدم التداخل.
+
+**المصادر:** The Rustonomicon (Ch. 1–2)، Rust for Rustaceans (Ch. 9)، The Rust Reference | **التالي:** [6.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md)

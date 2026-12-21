@@ -1,57 +1,88 @@
-# دورة تعلم Rust في 5 مستويات
+# دورة هندسة الأنظمة والأمن بلغة Rust (9 مستويات)
 
-تعلّم لغة **Rust** من الصفر حتى الأنماط المتقدمة في **20 درسًا مختصرًا جدًا وواضحًا جدًا** — كل درس يبدأ بالقاعدة المباشرة، ويعرض مثالًا صحيحًا بجانب خطأ قريب، ويكشف خطأً شائعًا، وينتهي بتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **39 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
-1. **اقرأ الدرس في 3–5 دقائق** — ركّز على التعليقات بجانب الكود وجدول المقارنة.
-2. **توقّع قبل أن تفتح الإجابة** — لا تتجاوز سؤال التوقّع.
-3. **جرّب التحدي بنفسك** باستخدام `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
+1. **اقرأ الدرس في 4–6 دقائق** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم التعليقات الملاصقة للكود وجدول المقارنة.
+2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
+3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
 
 ---
 
-## خريطة المستويات (5 مستويات × 4 دروس)
+## خريطة المستويات (9 مستويات — 39 درسًا)
 
-### المستوى 1: الأساسيات وبناء اللغة
-1. [تشغيل أول برنامج وفهم Cargo](level-01-foundations/01-cargo-and-hello.md) — `cargo new` و `cargo check` مقابل `cargo build` و `println!`
-2. [المتغيرات، الثبات، والتظليل](level-01-foundations/02-variables-and-mutability.md) — `let` و `mut` و Shadowing و `const`
-3. [الأنواع الأساسية، الدوال، والتعبيرات](level-01-foundations/03-types-and-functions.md) — الفرق بين Statement و Expression والأنواع العددية
-4. [التحكم في المسار](level-01-foundations/04-control-flow.md) — `if` كتعبير، و `loop` مع قيمة إرجاع، و `while` و `for`
+### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
+1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
+2. [1.2 الدوال، التعبيرات، والتحكم في المسار](level-01-foundations/02-functions-and-control-flow.md) — Expressions مقابل Statements، و `if`/`loop`/`while`/`for`
+3. [1.3 نموذج الذاكرة والملكية](level-01-foundations/03-memory-model-and-ownership.md) — Stack مقابل Heap، و `Move`/`Copy`/`Clone` و `Drop` (RAII)
+4. [1.4 الاستعارة والشرائح والسلاسل](level-01-foundations/04-borrowing-and-slices.md) — `&T`/`&mut T`، NLL، و `String`/`&str`/`&[u8]`
+5. [1.5 مدد الصلاحية (Lifetimes)](level-01-foundations/05-lifetimes.md) — `'a`، قواعد Elision، ومعنى `T: 'static` الدقيق
 
-### المستوى 2: الملكية والاستعارة ومدد الصلاحية
-1. [الملكية والنقل](level-02-ownership/01-ownership-and-move.md) — Stack مقابل Heap، و `Move` مقابل `Copy` و `Clone`
-2. [الاستعارة والمراجع](level-02-ownership/02-borrowing-and-references.md) — `&T` و `&mut T` وقاعدة تعدد القراء أو كاتب واحد
-3. [الشرائح والسلاسل النصية](level-02-ownership/03-slices-and-strings.md) — `String` مقابل `&str` والشرائح `&[T]`
-4. [مدد الصلاحية (Lifetimes)](level-02-ownership/04-lifetimes.md) — `'a` وقواعد الاستنتاج التلقائي و `'static`
+### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
+1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
+2. [2.2 نمط الحالة بالأنواع (`Typestate`) و `Newtype`](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData`
+3. [2.3 التعميم والسمات](level-02-domain-and-abstractions/03-generics-and-traits.md) — `Monomorphization` (Static) مقابل `dyn Trait` و `vtable`، وقاعدة اليتيم
+4. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
+5. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
 
-### المستوى 3: الهياكل، التعدادات، ومعالجة الأخطاء
-1. [الهياكل والدوال المرتبطة](level-03-types-and-errors/01-structs-and-methods.md) — `struct` و `impl` والفرق بين `&self` و `&mut self` و `self`
-2. [التعدادات ومطابقة الأنماط](level-03-types-and-errors/02-enums-and-pattern-matching.md) — `enum` و `match` الشامل و `if let` و `let...else`
-3. [بديل `null`: النوع `Option<T>`](level-03-types-and-errors/03-option-and-no-null.md) — التعامل الآمن مع القيم الغائبة دون أخطاء `NullPointerException`
-4. [معالجة الأخطاء بـ `Result<T, E>` ومعامل `?`](level-03-types-and-errors/04-result-and-error-handling.md) — الأخطاء القابلة للتعافي مقابل `panic!` وانتشار الأخطاء
+### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز (`level-03-tooling-errors-testing-macros/`)
+1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
+2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
+3. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
+4. [3.4 الماكروز التصريحية والإجرائية](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene والأنماط) و Proc Macros (`Derive`, Attribute, Function-Like)
 
-### المستوى 4: التعميم، السمات، المجموعات، والاختبارات
-1. [الأنواع العامة والسمات](level-04-abstractions-and-testing/01-generics-and-traits.md) — `Generics` و `Traits` و `Trait Bounds` دون تكلفة زمنية
-2. [المجموعات والمكررات](level-04-abstractions-and-testing/02-collections-and-iterators.md) — `Vec` و `HashMap` و `Iterator` و `Closures`
-3. [تنظيم المشروع: الوحدات والحزم](level-04-abstractions-and-testing/03-modules-and-crates.md) — `mod` و `pub` و `use` والخصوصية الافتراضية
-4. [الاختبارات وتوثيق الكود](level-04-abstractions-and-testing/04-testing-and-docs.md) — `#[test]` و `cargo test` واختبارات التوثيق بـ `rustdoc`
+### المستوى 4: التزامن النظمي، الذرّيات، و Async مع **Tokio** (`level-04-concurrency-and-tokio/`)
+1. [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) — `thread::scope`، `sync_channel`، `Arc<Mutex/RwLock>`، وتجنّب Deadlocks
+2. [4.2 الذرّيات وترتيب الذاكرة](level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md) — `Atomic*`، و `Relaxed` / `Acquire` / `Release` / `SeqCst`
+3. [4.3 الأنماط الخالية من الأقفال (Lock-Free)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — `compare_exchange_weak`، `fetch_update`، Spinlock، ومشكلة ABA
+4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
+5. [4.5 وقت تشغيل **Tokio**: المعمارية، القنوات، الإيقاف الآمن، والمزالق](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — Work-Stealing vs `current_thread`، `tokio::spawn`، `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، `CancellationToken`، Backpressure، ومزالق Async
 
-### المستوى 5: المؤشرات الذكية، التزامن، والأنماط المتقدمة
-1. [المؤشرات الذكية](level-05-advanced-idiomatic/01-smart-pointers.md) — `Box<T>` و `Rc<T>` و `RefCell<T>` ومتى تختار كل واحد
-2. [التزامن الآمن](level-05-advanced-idiomatic/02-concurrency-and-atomics.md) — `thread::spawn` و `mpsc` و `Arc<Mutex<T>>` وسمتا `Send`/`Sync`
-3. [البرمجة غير المتزامنة](level-05-advanced-idiomatic/03-async-and-futures.md) — `async`/`await` وطبيعة `Future` الكسولة ودور الـ Runtime مثل Tokio
-4. [الماكرو، `unsafe`، وأنماط Rust الاصطلاحية](level-05-advanced-idiomatic/04-macros-unsafe-and-patterns.md) — `macro_rules!` وحدود `unsafe` وأنماط `Newtype` و `Typestate`
+### المستوى 5: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-05-performance-profiling-simd/`)
+1. [5.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-05-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
+2. [5.2 التحليل (Profiling) والقياس الدقيق](level-05-performance-profiling-simd/02-profiling-and-benchmarking.md) — `perf`، Flamegraphs، `criterion`، و `std::hint::black_box`
+3. [5.3 التحسين الصفري التخصيص والمسارات الساخنة](level-05-performance-profiling-simd/03-zero-allocation-and-hot-paths.md) — إعادة استخدام المخازن (`clear()`), `Cow`، و `#[inline]`/`#[cold]`
+4. [5.4 المعالجة المتجهية (`SIMD`)](level-05-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md) — Auto-Vectorization، `std::simd` المحمول، وتعليمات العتاد `std::arch` وشروط المحاذاة والسلامة
+
+### المستوى 6: البرمجة منخفضة المستوى، `unsafe`، FFI، و Miri (`level-06-unsafe-ffi-and-miri/`)
+1. [6.1 المؤشرات الخام وثوابت السلامة](level-06-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T`، قدرات `unsafe` الخمس، و Validity مقابل Safety
+2. [6.2 الترادف ونموذج Stacked/Tree Borrows](level-06-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance، `addr_of_mut!`، و `UnsafeCell<T>`
+3. [6.3 التكامل مع C و ABI](level-06-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — `extern "C"`، `#[repr(C)]`، `CStr`/`CString`، و `catch_unwind`
+4. [6.4 المخصصات المخصصة والتحقق بـ Miri](level-06-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف UB بـ `cargo miri`
+
+### المستوى 7: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-07-networking-crypto-and-pqc/`)
+1. [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
+2. [7.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-07-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
+3. [7.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-07-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (**ML-KEM** / **ML-DSA** / **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
+4. [7.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-07-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`، و `#![forbid(unsafe_code)]`
+
+### المستوى 8: التحقق الصوري والبرهان الرياضي (`level-08-formal-verification/`)
+1. [8.1 الاختبار الخصائصي (`proptest`)](level-08-formal-verification/01-property-based-testing-proptest.md) — الاستراتيجيات، Shrinking، وخصائص Roundtrip و Idempotence و Oracle
+2. [8.2 فحص النماذج المحدود بـ **Kani**](level-08-formal-verification/02-bounded-model-checking-kani.md) — `#[kani::proof]`، `kani::any()`، `kani::assume`/`assert!`، و `#[kani::unwind]`
+3. [8.3 التحقق الاستنتاجي والعقود الصورية (**Verus** / **Creusot** / **Prusti**)](level-08-formal-verification/03-deductive-verification-verus-creusot-prusti.md) — `requires`/`ensures`/`invariant`/`decreases`، وكود Ghost/`spec fn`
+4. [8.4 تصميم الثوابت الموجَّه بالبرهان](level-08-formal-verification/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
+
+### المستوى 9: أنظمة التشغيل، `no_std`، ومشروع التخرج المعماري (`level-09-os-nostd-and-capstone/`)
+1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-capstone/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
+2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-capstone/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
+3. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-capstone/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
+4. [9.4 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/04-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
 ---
 
 ## المصادر المعتمدة
 
-اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt)، وربطت كل مستوى بالمراجع الأنسب للتوسع:
+اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
-| **المستوى 1** | The Rust Programming Language، Rust by Example، The Cargo Book، Easy Rust، Tour of Rust، A half-hour to learn Rust |
-| **المستوى 2** | Brown University Rust Book (نماذج الصلاحيات)، Common Rust Lifetime Misconceptions، Rustlings |
-| **المستوى 3** | The Rust Programming Language (الفصول 5، 6، 9)، Effective Rust، Rust by Practice |
-| **المستوى 4** | Comprehensive Rust، Rust API Guidelines، The rustdoc Book، Exercism (مسار Rust بالعربية) |
-| **المستوى 5** | Too Many Linked Lists، Rust Atomics and Locks، Async Book، Tokio Tutorial، The Little Book of Rust Macros، Rust Design Patterns، The Rustonomicon، The Rust Performance Book |
+| **المستوى 1** | The Rust Programming Language، Brown University Rust Book، Rust by Example، Common Rust Lifetime Misconceptions، Rustlings |
+| **المستوى 2** | Effective Rust، Rust Design Patterns، Rust for Rustaceans، Too Many Linked Lists، Exercism (مسار Rust بالعربية) |
+| **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow` Docs، Rust API Guidelines |
+| **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`) |
+| **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference |
+| **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، Miri Documentation، Stacked/Tree Borrows |
+| **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec |
+| **المستوى 8** | Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
+| **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std` |

@@ -1,0 +1,131 @@
+# 4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`
+
+تمنع Rust **سباقات البيانات (Data Races)** وقت الترجمة عبر سمتين تلقائيتين: **`Send`** (آمن لنقل ملكيته إلى خيط آخر) و **`Sync`** (آمن لمشاركة مرجعه `&T` بين الخيوط، أي `&T: Send`)، وتوفر `thread::scope` لاستعارة بيانات Stack دون `Arc`، وقنوات `mpsc` و `Arc<Mutex/RwLock>` للمشاركة الحية.
+
+## مثال عملي
+
+```rust
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+fn main() {
+    // 1) Scoped Threads: تستعير بيانات محلية (&data) بأمان لأن النطاق ينتظر انتهاء كل الخيوط تلقائيًا
+    let data = vec![10, 20, 30, 40];
+    thread::scope(|s| {
+        s.spawn(|| println!("مجموع النصف الأول: {}", data[..2].iter().sum::<i32>()));
+        s.spawn(|| println!("مجموع النصف الثاني: {}", data[2..].iter().sum::<i32>()));
+    }); // مضمون أن الخيطين انتهيا هنا → لا حاجة لـ Arc أو 'static!
+
+    // 2) قناة محدودة (sync_channel): تفرض ضغطًا عكسيًا (Backpressure) بسعة 2
+    let (tx, rx) = mpsc::sync_channel::<&str>(2);
+    let h = thread::spawn(move || {
+        tx.send("job-1").unwrap();
+        tx.send("job-2").unwrap();
+    });
+    for job in rx { println!("معالجة: {job}"); }
+    h.join().unwrap();
+
+    // 3) حالة مشتركة محمية بقفل: البيانات داخل Mutex لا يمكن لمسها إلا عبر .lock()
+    let counter = Arc::new(Mutex::new(0u32));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            *c.lock().unwrap() += 1; // يُحرّر القفل تلقائيًا فور انتهاء السطر
+        }));
+    }
+    for h in handles { h.join().unwrap(); }
+    println!("العدّاد={}", *counter.lock().unwrap());
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+use std::rc::Rc;
+use std::thread;
+
+// ❌ محاولة إرسال Rc<T> عبر خيط آخر (Rc لا يطبّق Send!)
+fn main() {
+    let shared = Rc::new(99);
+    thread::spawn(move || {
+        println!("{shared}"); // خطأ ترجمة E0277: `Rc<i32>` cannot be sent between threads safely
+    }).join().unwrap();
+}
+```
+
+**لماذا يفشل؟** `Rc<T>` يحدّث عدّاد المراجع بعمليات غير ذرّية لأجل سرعة الخيط الواحد؛ نقله لخيطين معًا يتلف العدّاد ويسبّب Use-After-Free. البديل هو **`Arc<T>`**.
+
+## مقارنة أدوات التزامن النظمي
+
+| الأداة | القاعدة | متى تختارها؟ |
+| --- | --- | --- |
+| **`thread::scope`** | تستعير مراجع محلية بدون `'static` أو `Arc` | تقسيم عمل متوازٍ داخل دالة والانتظار قبل الخروج |
+| **`mpsc::sync_channel(n)`** | قناة محدودة السعة (Bounded) | تمرير رسائل آمن ضد انفجار الذاكرة (مفضّل على `channel()` غير المحدود) |
+| **`Arc<Mutex<T>>`** | قفل حصري لقارئ أو كاتب واحد | حالة مشتركة قصيرة القفل (تعديل متكرر) |
+| **`Arc<RwLock<T>>`** | قراء متعددون معًا أو كاتب واحد حصري | بيانات تُقرأ كثيرًا ونادرًا ما تتعدل (مثل جداول توجيه) |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **ما الذي تمنعه Rust وما الذي لا تمنعه؟** تمنع **Data Races** (قراءة/كتابة متزامنة غير محمية تسبّب UB)، لكنها **لا تمنع Deadlocks** (خيطان يحجز كل منهما قفلًا وينتظر قفل الآخر) ولا **تسمّم القفل (Mutex Poisoning)** إذا حدث `panic!` داخل خيط ممسك بالقفل.
+- **قاعدة منع Deadlock الذهبية:** خذ الأقفال دائمًا بترتيب موحّد عالميًا، ولا تمسك قفلًا أبدًا أثناء I/O أو نداء دالة غير معروفة.
+
+## خطأ شائع
+
+> **الخطأ:** استخدام `mpsc::channel()` غير المحدود بين مُنتِج سريع ومستهلك بطيء في خدمة إنتاجية.
+> **التصحيح:** القناة غير المحدودة تبتلع الذاكرة حتى ينهار النظام (OOM)؛ استخدم دائمًا قناة محدودة (`sync_channel(cap)`) لتطبيق الضغط العكسي.
+
+## توقّع النتيجة
+
+هل `RefCell<i32>` يطبّق `Send` أم `Sync`؟
+
+```rust
+use std::cell::RefCell;
+
+fn assert_send<T: Send>() {}
+
+fn main() {
+    assert_send::<RefCell<i32>>();
+    println!("RefCell<i32> is Send (but NOT Sync!)");
+}
+```
+
+<details>
+<summary>تحقق من توقعك</summary>
+
+**نعم، `RefCell<i32>` يطبّق `Send` لكنه لا يطبّق `Sync`!**
+يمكنك **نقل ملكيته كاملة** إلى خيط واحد آخر (لا أحد غيره يراه)، لكن لا يمكنك مشاركة `&RefCell` بين خيطين لأن عدّاد الاستعارة الداخلي غير ذرّي.
+
+</details>
+
+## تحدي
+
+استخدم `thread::scope` لتشغيل خيطين على نفس شريحة الأرقام `let nums = [3, 9, 1, 7, 4, 8];` دون نسخها ودون `Arc`: الخيط الأول يحسب أكبر قيمة في النصف الأول، والثاني يحسب أكبر قيمة في النصف الثاني، ثم تطبع `main` القيمة العظمى النهائية (`9`).
+
+<details>
+<summary>الحل المقترح</summary>
+
+```rust
+use std::thread;
+
+fn main() {
+    let nums = [3, 9, 1, 7, 4, 8];
+    let (left, right) = nums.split_at(nums.len() / 2);
+    let max_val = thread::scope(|s| {
+        let h1 = s.spawn(|| *left.iter().max().unwrap());
+        let h2 = s.spawn(|| *right.iter().max().unwrap());
+        h1.join().unwrap().max(h2.join().unwrap())
+    });
+    println!("max={max_val}");
+}
+```
+
+</details>
+
+---
+
+- `Send` لنقل الملكية بين الخيوط و `Sync` لمشاركة `&T`؛ المترجم يستنتجهما تلقائيًا ويرفض `Rc`/`RefCell` عند الخطر.
+- استخدم `thread::scope` لاستعارة بيانات Stack بأمان، و `sync_channel(n)` لتفادي استنزاف الذاكرة.
+- Rust تمنع Data Races لكنها لا تمنع Deadlocks — وحّد ترتيب الأقفال وقلّص مدة الإمساك بها.
+
+**المصادر:** Rust Atomics and Locks (Ch. 1)، The Rust Programming Language (Ch. 16) | **التالي:** [4.2 الذرّيات وترتيب الذاكرة](02-atomics-and-memory-ordering.md)
