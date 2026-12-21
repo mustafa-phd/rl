@@ -42,15 +42,32 @@ fn main() {
 ### خادم `tonic` مع `tower::ServiceBuilder` في مشروع حقيقي
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http و prost]
-use std::time::Duration;
-use tower::ServiceBuilder;
-// tonic::transport::Server::builder().layer(ServiceBuilder::new()
-//     .layer(tower_http::trace::TraceLayer::new_for_grpc()) // Tracing
-//     .timeout(Duration::from_secs(3))                      // Timeout
-//     .rate_limit(100, Duration::from_secs(1)))             // Rate Limiting
-//     .add_service(UsersServer::new(MyUsersSvc)).serve(addr).await?;
-// العميل: غلّف Channel بـ tower::retry::RetryLayer للطلبات المتكافئة (Idempotent) فقط.
+use std::{net::SocketAddr, time::Duration};
+use tonic::transport::{Channel, Error, Server};
+use tower::{retry::{Retry, RetryLayer}, ServiceBuilder};
+use tower_http::trace::TraceLayer;
+
+async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<(), Error> {
+    let layers = ServiceBuilder::new()
+        .layer(TraceLayer::new_for_grpc())        // Tracing (أولًا لرصد الرفض والكمون)
+        .timeout(Duration::from_secs(3))          // Timeout
+        .rate_limit(100, Duration::from_secs(1)); // Rate Limiting
+
+    Server::builder()
+        .layer(layers)
+        .add_service(svc)
+        .serve(addr)
+        .await
+}
+
+fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> Retry<P, Channel> {
+    ServiceBuilder::new()
+        .layer(RetryLayer::new(policy)) // للطلبات المتكافئة (Idempotent) فقط
+        .service(channel)
+}
 ```
+
+> **حزمة عملية:** جرّب اختبارات طبقات وسيط `tower` (`TimeoutLayer` و `ConcurrencyLimitLayer`) في [`examples/level-11-web-db`](../examples/level-11-web-db).
 
 ### خطأ قريب (Near-Miss)
 ```rust
