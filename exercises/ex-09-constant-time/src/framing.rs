@@ -16,7 +16,7 @@
 pub const PROTOCOL_VERSION: u8 = 1;
 
 /// السقف الأمني الأقصى لطول الحمولة بالبايتات (يُفحص قبل أي اقتطاع أو تخصيص).
-pub const MAX_FRAME_LEN: u16 = 1024;
+pub const MAX_PAYLOAD: u16 = 1024;
 
 /// ترويسة إطار ثنائي مؤطَّر بالطول على السلك (`4` بايتات):
 /// `[version: u8][flags: u8][len: u16 Big-Endian]`.
@@ -41,7 +41,7 @@ pub enum FrameError {
     Truncated,
     /// إصدار البروتوكول لا يطابق [`PROTOCOL_VERSION`].
     UnsupportedVersion(u8),
-    /// طول الحمولة المعلَن يتجاوز [`MAX_FRAME_LEN`].
+    /// طول الحمولة المعلَن يتجاوز [`MAX_PAYLOAD`].
     PayloadTooLarge(u16),
 }
 
@@ -50,22 +50,23 @@ pub enum FrameError {
 /// تنسيق السلك: `[version: u8][flags: u8][len: u16 BE][payload: len bytes]`.
 ///
 /// ## ترتيب التحقق الإلزامي (من الأعلى أولويةً للأدنى):
-/// 1. إذا كان `input` فارغًا، أعد `Err(FrameError::Truncated)`.
-/// 2. افحص `version = input[0]` **أولًا** قبل قراءة بقية الترويسة أو اقتطاع الحمولة:
-///    إذا كان `version != PROTOCOL_VERSION`، أعد `Err(FrameError::UnsupportedVersion(version))`.
-/// 3. افصل الترويسة الكاملة (`4` بايتات) عبر `input.split_at_checked(4)`؛
+/// 1. افصل الترويسة الكاملة (`4` بايتات) أولًا عبر `input.split_at_checked(4)`؛
 ///    إن لم تتوفر 4 بايتات أعد `Err(FrameError::Truncated)`.
-/// 4. اقرأ `flags = hdr[1]` و `len = u16::from_be_bytes([hdr[2], hdr[3]])`.
-/// 5. افحص السقف قبل اقتطاع الحمولة: إذا كان `len > MAX_FRAME_LEN`،
+/// 2. افحص `version = hdr[0]`:
+///    إذا كان `version != PROTOCOL_VERSION`، أعد `Err(FrameError::UnsupportedVersion(version))`.
+/// 3. اقرأ `flags = hdr[1]` و `len = u16::from_be_bytes([hdr[2], hdr[3]])`.
+/// 4. افحص السقف قبل اقتطاع الحمولة: إذا كان `len > MAX_PAYLOAD`،
 ///    أعد `Err(FrameError::PayloadTooLarge(len))`.
-/// 6. اقتطع الحمولة عبر `rest.split_at_checked(usize::from(len))`؛
+/// 5. اقتطع الحمولة عبر `rest.split_at_checked(usize::from(len))`؛
 ///    إن كانت ناقصة أعد `Err(FrameError::Truncated)`.
-/// 7. أعد `Ok((BoundedFrame { header, payload }, remaining))`.
+/// 6. أعد `Ok((BoundedFrame { header, payload }, remaining))`.
 #[allow(unused_variables, clippy::needless_lifetimes)]
 pub fn parse_bounded_frame<'a>(
     input: &'a [u8],
 ) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> {
-    todo!("تحقق من الإصدار ثم الترويسة ثم MAX_FRAME_LEN ثم اقتطع الحمولة بـ split_at_checked")
+    todo!(
+        "افصل الترويسة (4 بايت) أولًا ثم تحقق من الإصدار ثم MAX_PAYLOAD ثم اقتطع الحمولة بـ split_at_checked"
+    )
 }
 
 #[cfg(test)]
@@ -109,13 +110,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_bounded_frame_rejects_bad_version_before_header_or_payload_slicing() {
-        // حتى مع بايت واحد فقط، يُرفض الإصدار غير المدعوم فورًا
+    fn parse_bounded_frame_rejects_bad_version_after_header_split() {
+        // أي مدخل أقصر من ترويسة 4 بايتات يعيد Truncated قبل فحص الإصدار (تطابقًا مع المرجع)
+        assert_eq!(parse_bounded_frame(&[0x02]), Err(FrameError::Truncated));
         assert_eq!(
-            parse_bounded_frame(&[0x02]),
-            Err(FrameError::UnsupportedVersion(0x02))
+            parse_bounded_frame(&[0x02, 0x00, 0x00]),
+            Err(FrameError::Truncated)
         );
-        // حتى لو كان الطول ضخمًا، يُرفض الإصدار غير المدعوم أولًا
+        // بعد اكتمال الترويسة (4 بايتات)، يُرفض الإصدار غير المدعوم قبل فحص الطول أو الحمولة
         assert_eq!(
             parse_bounded_frame(&[0x99, 0x00, 0xFF, 0xFF]),
             Err(FrameError::UnsupportedVersion(0x99))
@@ -124,7 +126,7 @@ mod tests {
 
     #[test]
     fn parse_bounded_frame_rejects_oversized_payload_before_slicing() {
-        // len = 1025 > MAX_FRAME_LEN (1024)، بلا أي بايتات حمولة
+        // len = 1025 > MAX_PAYLOAD (1024)، بلا أي بايتات حمولة
         let oversized_hdr = [0x01, 0x00, 0x04, 0x01];
         assert_eq!(
             parse_bounded_frame(&oversized_hdr),

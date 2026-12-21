@@ -287,15 +287,26 @@ mod tests {
         assert_eq!(vm.exec_bounded(&prog, 3), Err(VmError::OutOfGas));
         assert_eq!(vm.exec_bounded(&[Op::Halt], 0), Err(VmError::OutOfGas));
 
-        // تجاوز سقف المكدس (17 عملية Push بينما الحد 16)
+        // تجاوز سقف المكدس (17 عملية Push بينما الحد 16، وكذلك Op::Dup عند الامتلاء)
         let mut overflow_prog = vec![Op::Push(1); MAX_VM_STACK + 1];
         overflow_prog.push(Op::Halt);
         assert_eq!(
             vm.exec_bounded(&overflow_prog, 64),
             Err(VmError::StackOverflow)
         );
+        let mut dup_overflow_prog = vec![Op::Push(1); MAX_VM_STACK];
+        dup_overflow_prog.push(Op::Dup);
+        dup_overflow_prog.push(Op::Halt);
+        assert_eq!(
+            vm.exec_bounded(&dup_overflow_prog, 64),
+            Err(VmError::StackOverflow)
+        );
 
-        // نقصان المكدس
+        // نقصان المكدس (بما في ذلك Op::Dup على مكدس فارغ)
+        assert_eq!(
+            vm.exec_bounded(&[Op::Dup, Op::Halt], 10),
+            Err(VmError::StackUnderflow)
+        );
         assert_eq!(
             vm.exec_bounded(&[Op::Add, Op::Halt], 10),
             Err(VmError::StackUnderflow)

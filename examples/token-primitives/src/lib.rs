@@ -153,7 +153,12 @@ pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
 pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
     let total_len = 8usize
         .saturating_add(pieces.len().saturating_mul(8))
-        .saturating_add(pieces.iter().map(|p| p.len()).sum::<usize>());
+        .saturating_add(
+            pieces
+                .iter()
+                .map(|p| p.len())
+                .fold(0usize, usize::saturating_add),
+        );
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
@@ -231,7 +236,9 @@ pub fn seal_paseto_v4_local(
 
     let mut ciphertext = plaintext.to_vec();
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
-    cipher.apply_keystream(&mut ciphertext);
+    cipher
+        .try_apply_keystream(&mut ciphertext)
+        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
 
     let tag =
         compute_paseto_v4_local_tag(&auth_key, nonce, &ciphertext, footer, implicit_assertion);
@@ -297,7 +304,9 @@ pub fn open_paseto_v4_local(
 
     let mut plaintext = ciphertext.to_vec();
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
-    cipher.apply_keystream(&mut plaintext);
+    cipher
+        .try_apply_keystream(&mut plaintext)
+        .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
 
     Ok((plaintext, footer))
 }

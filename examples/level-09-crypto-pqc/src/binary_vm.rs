@@ -67,6 +67,27 @@ pub const OP_JZ: u8 = 10;
 /// تعليمة قفز مشروط إلى فهرس بايت `u8` إذا كانت القيمة المسحوبة من المكدس لا تساوي صفرًا (`!= 0`).
 pub const OP_JNZ: u8 = 11;
 
+/// تعليمة قسمة صحيحة موقّعة (`a / b`) محمية من القسمة على صفر وفخ `i64::MIN / -1`.
+pub const OP_DIV: u8 = 12;
+
+/// نوع شريحة قابلة للتحميل في `Elf64_Phdr` (`PT_LOAD`).
+pub const PT_LOAD: u32 = 1;
+
+/// نوع شريحة صلاحيات المكدس في `Elf64_Phdr` (`PT_GNU_STACK`).
+pub const PT_GNU_STACK: u32 = 0x6474_E551;
+
+/// نوع شريحة إعادة التموضع للقراءة فقط في `Elf64_Phdr` (`PT_GNU_RELRO`).
+pub const PT_GNU_RELRO: u32 = 0x6474_E552;
+
+/// علم التنفيذ في `Elf64_Phdr::p_flags` (`PF_X`).
+pub const PF_X: u32 = 1;
+
+/// علم الكتابة في `Elf64_Phdr::p_flags` (`PF_W`).
+pub const PF_W: u32 = 2;
+
+/// علم القراءة في `Elf64_Phdr::p_flags` (`PF_R`).
+pub const PF_R: u32 = 4;
+
 /// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryParseError {
@@ -244,6 +265,154 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
     Ok(parsed)
 }
 
+/// مدخل واحد محلَّل من جدول ترويسات البرنامج (`Elf64_Phdr` — 56 بايت).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elf64ProgramHeader {
+    pub p_type: u32,
+    pub p_flags: u32,
+    pub p_offset: u64,
+    pub p_vaddr: u64,
+    pub p_paddr: u64,
+    pub p_filesz: u64,
+    pub p_memsz: u64,
+    pub p_align: u64,
+}
+
+impl Elf64ProgramHeader {
+    /// يعيد `true` إذا انتهكت الشريحة قاعدة `W^X` (قابلة للكتابة والتنفيذ معًا `PF_W | PF_X`).
+    pub fn is_rwx(&self) -> bool {
+        (self.p_flags & (PF_W | PF_X)) == (PF_W | PF_X)
+    }
+}
+
+/// أخطاء فحص مداخل `Elf64_Phdr` (ثوابت الأحجام وحدود الملف وسياسة `W^X`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhdrError {
+    Parse(BinaryParseError),
+    FileSizeExceedsMemSize {
+        index: usize,
+        filesz: u64,
+        memsz: u64,
+    },
+    WritableExecutableSegment {
+        index: usize,
+        p_type: u32,
+    },
+    SegmentOutOfBounds {
+        index: usize,
+    },
+}
+
+impl fmt::Display for PhdrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(e) => write!(f, "{e}"),
+            Self::FileSizeExceedsMemSize {
+                index,
+                filesz,
+                memsz,
+            } => write!(
+                f,
+                "ELF64 phdr[{index}] violates p_filesz ({filesz}) <= p_memsz ({memsz})"
+            ),
+            Self::WritableExecutableSegment { index, p_type } => write!(
+                f,
+                "ELF64 phdr[{index}] (type=0x{p_type:x}) violates W^X (PF_W | PF_X)"
+            ),
+            Self::SegmentOutOfBounds { index } => {
+                write!(f, "ELF64 phdr[{index}] file range out of bounds")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PhdrError {}
+
+/// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من ثلاثة ثوابت أمنية:
+/// 1) `p_filesz <= p_memsz`،
+/// 2) أن نطاق الملف `p_offset..p_offset + p_filesz` يقع بالكامل داخل `raw` بلا فيضان،
+/// 3) رفض أي شريحة تنتهك سياسة `W^X` (`PF_W | PF_X` معًا، سواء في `PT_LOAD` أو `PT_GNU_STACK`).
+pub fn parse_elf64_program_headers(
+    raw: &[u8],
+    hdr: &Elf64Header,
+) -> Result<Vec<Elf64ProgramHeader>, PhdrError> {
+    let table = hdr.program_table(raw).map_err(PhdrError::Parse)?;
+    if hdr.e_phnum == 0 {
+        return Ok(Vec::new());
+    }
+    let entry_size = usize::from(hdr.e_phentsize);
+    let is_le = hdr.is_little_endian;
+
+    let read_u32 = |slice: &[u8], off: usize| -> Result<u32, PhdrError> {
+        let bytes: [u8; 4] = slice
+            .get(off..off + 4)
+            .ok_or(PhdrError::Parse(BinaryParseError::Truncated))?
+            .try_into()
+            .map_err(|_| PhdrError::Parse(BinaryParseError::Truncated))?;
+        Ok(if is_le {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+
+    let read_u64 = |slice: &[u8], off: usize| -> Result<u64, PhdrError> {
+        let bytes: [u8; 8] = slice
+            .get(off..off + 8)
+            .ok_or(PhdrError::Parse(BinaryParseError::Truncated))?
+            .try_into()
+            .map_err(|_| PhdrError::Parse(BinaryParseError::Truncated))?;
+        Ok(if is_le {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        })
+    };
+
+    let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
+    for (index, entry) in table.chunks_exact(entry_size).enumerate() {
+        let phdr = Elf64ProgramHeader {
+            p_type: read_u32(entry, 0)?,
+            p_flags: read_u32(entry, 4)?,
+            p_offset: read_u64(entry, 8)?,
+            p_vaddr: read_u64(entry, 16)?,
+            p_paddr: read_u64(entry, 24)?,
+            p_filesz: read_u64(entry, 32)?,
+            p_memsz: read_u64(entry, 40)?,
+            p_align: read_u64(entry, 48)?,
+        };
+
+        if phdr.p_filesz > phdr.p_memsz {
+            return Err(PhdrError::FileSizeExceedsMemSize {
+                index,
+                filesz: phdr.p_filesz,
+                memsz: phdr.p_memsz,
+            });
+        }
+        if phdr.is_rwx() {
+            return Err(PhdrError::WritableExecutableSegment {
+                index,
+                p_type: phdr.p_type,
+            });
+        }
+        if phdr.p_filesz > 0 {
+            let start = usize::try_from(phdr.p_offset)
+                .map_err(|_| PhdrError::SegmentOutOfBounds { index })?;
+            let len = usize::try_from(phdr.p_filesz)
+                .map_err(|_| PhdrError::SegmentOutOfBounds { index })?;
+            let end = start
+                .checked_add(len)
+                .ok_or(PhdrError::SegmentOutOfBounds { index })?;
+            if raw.get(start..end).is_none() {
+                return Err(PhdrError::SegmentOutOfBounds { index });
+            }
+        }
+        out.push(phdr);
+    }
+
+    Ok(out)
+}
+
 /// حقول ترويسة `COFF` (20 بايت) التالية مباشرةً بعد توقيع `PE\0\0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeCoffHeader {
@@ -328,6 +497,7 @@ pub enum VmError {
     StackUnderflow,
     MemoryOutOfBounds,
     IntOverflow,
+    DivisionByZero,
     CapabilityDenied,
     OutputLimitExceeded,
     BadOpcode,
@@ -344,6 +514,7 @@ impl fmt::Display for VmError {
                 write!(f, "bytecode VM memory access exceeded MAX_MEM ({MAX_MEM})")
             }
             Self::IntOverflow => f.write_str("bytecode VM integer arithmetic overflow"),
+            Self::DivisionByZero => f.write_str("bytecode VM division by zero"),
             Self::CapabilityDenied => {
                 f.write_str("bytecode VM hostcall denied (missing capability)")
             }
@@ -357,6 +528,42 @@ impl fmt::Display for VmError {
 }
 
 impl std::error::Error for VmError {}
+
+/// يتحقق سكونيًا قبل التنفيذ من أن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`)
+/// تقع داخل حدود البايت كود وتستهدف بداية تعليمة صالحة لا منتصف معامل فوري.
+pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
+    let mut valid_offsets = vec![false; code.len()];
+    let mut jumps: Vec<usize> = Vec::new();
+    let mut ip = 0usize;
+
+    while let Some(&op) = code.get(ip) {
+        valid_offsets[ip] = true;
+        let width = match op {
+            OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
+            OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+            OP_JMP | OP_JZ | OP_JNZ => {
+                let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
+                jumps.push(target);
+                2
+            }
+            OP_PUSH_I64 => 9,
+            _ => return Err(VmError::BadOpcode),
+        };
+        let next = ip.checked_add(width).ok_or(VmError::BadOpcode)?;
+        if next > code.len() {
+            return Err(VmError::BadOpcode);
+        }
+        ip = next;
+    }
+
+    for target in jumps {
+        if !valid_offsets.get(target).copied().unwrap_or(false) {
+            return Err(VmError::BadOpcode);
+        }
+    }
+    Ok(())
+}
 
 /// يشغّل برنامج بايت كود داخل آلة محصَّنة تفرض سقف الوقود (`fuel`)،
 /// وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية المحدودة (`MAX_MEM`)،
@@ -413,6 +620,16 @@ pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), 
                 let b = stack.pop().ok_or(VmError::StackUnderflow)?;
                 let a = stack.pop().ok_or(VmError::StackUnderflow)?;
                 stack.push(a.checked_mul(b).ok_or(VmError::IntOverflow)?);
+                ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            }
+            OP_DIV => {
+                let b = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let a = stack.pop().ok_or(VmError::StackUnderflow)?;
+                if b == 0 {
+                    return Err(VmError::DivisionByZero);
+                }
+                // checked_div يلتقط فخ i64::MIN / -1 دون SIGFPE أو panic!
+                stack.push(a.checked_div(b).ok_or(VmError::IntOverflow)?);
                 ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
             }
             OP_JMP => {
@@ -885,6 +1102,122 @@ mod tests {
         assert_eq!(
             run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 0], 30, 0),
             Err(VmError::OutOfFuel)
+        );
+    }
+
+    #[test]
+    fn elf64_program_headers_enforce_sizes_bounds_and_wx_policy() {
+        let mut elf = vec![0u8; 64 + 56 * 3 + 64];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        elf[24..32].copy_from_slice(&0x40_1000u64.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        elf[56..58].copy_from_slice(&3u16.to_le_bytes()); // e_phnum = 3
+
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          p_type: u32,
+                          p_flags: u32,
+                          p_offset: u64,
+                          p_filesz: u64,
+                          p_memsz: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+        };
+
+        // 0: PT_LOAD (R+X), 1: PT_GNU_STACK (R+W غير تنفيذي), 2: PT_GNU_RELRO (R فقط)
+        write_phdr(&mut elf, 0, PT_LOAD, PF_R | PF_X, 64 + 56 * 3, 32, 64);
+        write_phdr(&mut elf, 1, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+        write_phdr(&mut elf, 2, PT_GNU_RELRO, PF_R, 64 + 56 * 3, 16, 16);
+
+        let hdr = parse_elf64_header(&elf).unwrap();
+        let phdrs = parse_elf64_program_headers(&elf, &hdr).unwrap();
+        assert_eq!(phdrs.len(), 3);
+        assert!(!phdrs[0].is_rwx());
+        assert_eq!(phdrs[1].p_type, PT_GNU_STACK);
+        assert_eq!(phdrs[2].p_type, PT_GNU_RELRO);
+
+        // انتهاك W^X (PF_W | PF_X) يُرفض فورًا
+        let mut rwx_elf = elf.clone();
+        write_phdr(
+            &mut rwx_elf,
+            0,
+            PT_LOAD,
+            PF_R | PF_W | PF_X,
+            64 + 56 * 3,
+            32,
+            64,
+        );
+        assert_eq!(
+            parse_elf64_program_headers(&rwx_elf, &hdr),
+            Err(PhdrError::WritableExecutableSegment {
+                index: 0,
+                p_type: PT_LOAD,
+            })
+        );
+
+        // انتهاك p_filesz > p_memsz يُرفض فورًا
+        let mut bad_sz = elf.clone();
+        write_phdr(&mut bad_sz, 0, PT_LOAD, PF_R | PF_X, 64 + 56 * 3, 64, 32);
+        assert_eq!(
+            parse_elf64_program_headers(&bad_sz, &hdr),
+            Err(PhdrError::FileSizeExceedsMemSize {
+                index: 0,
+                filesz: 64,
+                memsz: 32,
+            })
+        );
+
+        // شريحة تمتد خارج حدود الملف تُرفض فورًا
+        let mut oob_seg = elf;
+        write_phdr(&mut oob_seg, 0, PT_LOAD, PF_R | PF_X, 64 + 56 * 3, 256, 256);
+        assert_eq!(
+            parse_elf64_program_headers(&oob_seg, &hdr),
+            Err(PhdrError::SegmentOutOfBounds { index: 0 })
+        );
+    }
+
+    #[test]
+    fn vm_traps_division_by_zero_and_i64_min_div_neg_one_and_verifies_jumps() {
+        // قسمة صحيحة طبيعية: 84 / 2 = 42
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 84, OP_PUSH_U8, 2, OP_DIV, OP_HALT], 20, 0),
+            Ok((42, vec![]))
+        );
+
+        // القسمة على صفر تعيد DivisionByZero دون panic!
+        assert_eq!(
+            run_vm(&[OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT], 20, 0),
+            Err(VmError::DivisionByZero)
+        );
+
+        // فخ i64::MIN / -1 يعيد IntOverflow بأمان دون SIGFPE أو panic!
+        let mut min_div_neg1 = Vec::new();
+        min_div_neg1.push(OP_PUSH_I64);
+        min_div_neg1.extend_from_slice(&i64::MIN.to_le_bytes());
+        min_div_neg1.push(OP_PUSH_I64);
+        min_div_neg1.extend_from_slice(&(-1i64).to_le_bytes());
+        min_div_neg1.extend_from_slice(&[OP_DIV, OP_HALT]);
+        assert_eq!(run_vm(&min_div_neg1, 20, 0), Err(VmError::IntOverflow));
+
+        // التحقق السكوني من أهداف القفز: قفز لبداية تعليمة ينجح، وقفز لمنتصف معامل فوري يُرفض
+        let valid_jmp = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT];
+        assert_eq!(verify_jump_targets(&valid_jmp), Ok(()));
+
+        // الفهرس 3 هو معامل فوري لـ OP_PUSH_U8 عند الفهرس 2 وليس بداية تعليمة
+        let mid_instruction_jmp = [OP_JMP, 3, OP_PUSH_U8, OP_HALT];
+        assert_eq!(
+            verify_jump_targets(&mid_instruction_jmp),
+            Err(VmError::BadOpcode)
         );
     }
 }

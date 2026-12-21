@@ -105,6 +105,81 @@ pub fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 /// الحد الأقصى الإجمالي لطول إطار كامل (الترويسة + الحمولة).
 pub const MAX_FRAME_LEN: usize = HEADER_LEN + (MAX_PAYLOAD as usize);
 
+/// السقف الافتراضي لمخزن آلة الحالة [`FrameDecoder`] لاستيعاب إطارين كاملين ملتصقين على الأقل.
+pub const DEFAULT_DECODER_MAX_BUF: usize = 2 * MAX_FRAME_LEN;
+
+/// أقصى قيمة صالحة في ترميز `QUIC Varint` ذي 62 بتًا وفق RFC 9000 القسم 16 (`2^62 - 1`).
+pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
+
+/// أخطاء ترميز وفك ترميز `QUIC Varint` القياسي (RFC 9000 §16) دون أي `panic!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuicVarintError {
+    Truncated,
+    NonCanonical,
+    ValueOutOfRange,
+}
+
+impl fmt::Display for QuicVarintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("truncated QUIC varint"),
+            Self::NonCanonical => f.write_str("non-minimal (non-canonical) QUIC varint encoding"),
+            Self::ValueOutOfRange => {
+                write!(f, "QUIC varint value exceeds maximum ({QUIC_VARINT_MAX})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for QuicVarintError {}
+
+/// يرمّز عددًا صحيحًا (`0..=2^62 - 1`) بأقصر تمثيل قياسي لـ `QUIC Varint` (1 أو 2 أو 4 أو 8 بايتات).
+pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
+    if value <= 0x3F {
+        Ok(vec![value as u8])
+    } else if value <= 0x3FFF {
+        let encoded = (value as u16) | 0x4000;
+        Ok(encoded.to_be_bytes().to_vec())
+    } else if value <= 0x3FFF_FFFF {
+        let encoded = (value as u32) | 0x8000_0000;
+        Ok(encoded.to_be_bytes().to_vec())
+    } else if value <= QUIC_VARINT_MAX {
+        let encoded = value | 0xC000_0000_0000_0000;
+        Ok(encoded.to_be_bytes().to_vec())
+    } else {
+        Err(QuicVarintError::ValueOutOfRange)
+    }
+}
+
+/// يفك ترميز `QUIC Varint` صفري النسخ ويرفض صراحةً أي ترميز غير أدنى (`Non-Canonical`)
+/// لمنع غموض التمثيل وتجاوز فحوصات البروتوكول.
+pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
+    let &first = input.first().ok_or(QuicVarintError::Truncated)?;
+    let prefix = first >> 6;
+    let width = 1usize << prefix; // 1, 2, 4, or 8 bytes
+    let (raw, rest) = input
+        .split_at_checked(width)
+        .ok_or(QuicVarintError::Truncated)?;
+
+    let mut value = u64::from(raw[0] & 0x3F);
+    for &b in &raw[1..] {
+        value = (value << 8) | u64::from(b);
+    }
+
+    let min_for_width = match width {
+        1 => 0,
+        2 => 0x40,
+        4 => 0x4000,
+        8 => 0x4000_0000,
+        _ => unreachable!("2-bit prefix only produces widths 1, 2, 4, or 8"),
+    };
+    if value < min_for_width {
+        return Err(QuicVarintError::NonCanonical);
+    }
+
+    Ok((value, rest))
+}
+
 /// يقرأ إطارًا مؤطَّرًا من تدفّق (مثل `TcpStream`) داخل مخزن قابل لإعادة الاستخدام.
 ///
 /// يفحص `version` و `len <= MAX_PAYLOAD` **قبل أي تخصيص ذاكرة** على `buf`
@@ -160,10 +235,7 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BufferOverflow => {
-                write!(
-                    f,
-                    "incremental decoder buffer exceeded MAX_FRAME_LEN ({MAX_FRAME_LEN})"
-                )
+                f.write_str("incremental decoder buffer exceeded configured capacity limit")
             }
             Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
             Self::PayloadTooLarge(len) => {
@@ -200,13 +272,25 @@ impl Default for FrameDecoder {
 }
 
 impl FrameDecoder {
-    /// ينشئ محلّلًا تراكميًا بسقف تخزين افتراضي يساوي [`MAX_FRAME_LEN`].
+    /// ينشئ محلّلًا تراكميًا بسقف تخزين افتراضي يساوي [`DEFAULT_DECODER_MAX_BUF`] (`2 * MAX_FRAME_LEN`)
+    /// ليستوعب إطارات TCP الملتصقة دون أخطاء فيضان كاذبة.
     pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_DECODER_MAX_BUF)
+    }
+
+    /// ينشئ محلّلًا تراكميًا بسقف تخزين مخصّص لا يقل عن [`MAX_FRAME_LEN`]
+    /// لضمان القدرة الدائمة على فك ترميز إطار صالح كامل واحد على الأقل.
+    pub fn with_capacity(max_buf: usize) -> Self {
         Self {
             buf: Vec::new(),
             state: DecoderState::ReadingHeader,
-            max_buf: MAX_FRAME_LEN,
+            max_buf: max_buf.max(MAX_FRAME_LEN),
         }
+    }
+
+    /// يعيد السقف الأقصى الفعلي لمخزن آلة الحالة بالبايتات.
+    pub fn max_buf(&self) -> usize {
+        self.max_buf
     }
 
     /// يعيد عدد البايتات المعلّقة حاليًا داخل مخزن آلة الحالة.
@@ -224,7 +308,8 @@ impl FrameDecoder {
     }
 
     /// يستخرج الإطار المكتمل التالي (`Ok(Some(OwnedFrame))`) أو يعيد `Ok(None)`
-    /// عند الحاجة لمزيد من البايتات، مع فحص الإصدار وسقف `MAX_PAYLOAD`.
+    /// عند الحاجة لمزيد من البايتات، مع فحص الإصدار وسقف `MAX_PAYLOAD` وتنظيف المخزن
+    /// وإعادة ضبط الحالة فور أي خطأ قاتل في الترويسة.
     pub fn next_frame(&mut self) -> Result<Option<OwnedFrame>, DecodeError> {
         loop {
             match self.state {
@@ -234,11 +319,15 @@ impl FrameDecoder {
                     }
                     let version = self.buf[0];
                     if version != PROTOCOL_VERSION {
+                        self.buf.clear();
+                        self.state = DecoderState::ReadingHeader;
                         return Err(DecodeError::UnsupportedVersion(version));
                     }
                     let flags = self.buf[1];
                     let len = u16::from_be_bytes([self.buf[2], self.buf[3]]);
                     if len > MAX_PAYLOAD {
+                        self.buf.clear();
+                        self.state = DecoderState::ReadingHeader;
                         return Err(DecodeError::PayloadTooLarge(usize::from(len)));
                     }
                     self.buf.drain(..HEADER_LEN);
@@ -423,24 +512,108 @@ mod tests {
             ]
         );
 
-        // رفض تجاوز سقف المخزن MAX_FRAME_LEN قبل التخصيص
-        let oversized_chunk = vec![0u8; MAX_FRAME_LEN + 1];
+        // رفض تجاوز سقف المخزن الافتراضي (2 * MAX_FRAME_LEN) قبل التخصيص
+        let oversized_chunk = vec![0u8; DEFAULT_DECODER_MAX_BUF + 1];
         assert_eq!(dec.push(&oversized_chunk), Err(DecodeError::BufferOverflow));
         assert_eq!(dec.buffered_len(), 0);
 
-        // رفض إصدار غير مدعوم وطول حمولة يتجاوز MAX_PAYLOAD
+        // رفض إصدار غير مدعوم وطول حمولة يتجاوز MAX_PAYLOAD مع تنظيف المخزن بالكامل
         let mut bad_ver = FrameDecoder::new();
-        bad_ver.push(&[0x09, 0x00, 0x00, 0x00]).unwrap();
+        bad_ver.push(&[0x09, 0x00, 0x00, 0x00, 0xAA]).unwrap();
         assert_eq!(
             bad_ver.next_frame(),
             Err(DecodeError::UnsupportedVersion(9))
         );
+        assert_eq!(bad_ver.buffered_len(), 0);
 
         let mut too_big = FrameDecoder::new();
-        too_big.push(&[0x01, 0x00, 0x04, 0x01]).unwrap();
+        too_big.push(&[0x01, 0x00, 0x04, 0x01, 0xBB]).unwrap();
         assert_eq!(
             too_big.next_frame(),
             Err(DecodeError::PayloadTooLarge(1025))
+        );
+        assert_eq!(too_big.buffered_len(), 0);
+    }
+
+    #[test]
+    fn frame_decoder_accepts_two_coalesced_frames_exceeding_single_max_frame_len() {
+        let p1 = vec![0xAAu8; usize::from(MAX_PAYLOAD)];
+        let p2 = vec![0xBBu8; usize::from(MAX_PAYLOAD)];
+        let f1 = encode_frame(PROTOCOL_VERSION, 0x01, &p1).unwrap();
+        let f2 = encode_frame(PROTOCOL_VERSION, 0x02, &p2).unwrap();
+
+        let mut coalesced = Vec::with_capacity(f1.len() + f2.len());
+        coalesced.extend_from_slice(&f1);
+        coalesced.extend_from_slice(&f2);
+        assert!(coalesced.len() > MAX_FRAME_LEN);
+        assert_eq!(coalesced.len(), DEFAULT_DECODER_MAX_BUF);
+
+        let mut dec = FrameDecoder::new();
+        dec.push(&coalesced).unwrap();
+        let first = dec.next_frame().unwrap().expect("first frame");
+        let second = dec.next_frame().unwrap().expect("second frame");
+        assert!(dec.next_frame().unwrap().is_none());
+        assert_eq!(dec.buffered_len(), 0);
+        assert_eq!(first.payload, p1);
+        assert_eq!(second.payload, p2);
+
+        // with_capacity يرفع أي قيمة أصغر من MAX_FRAME_LEN إلى MAX_FRAME_LEN تلقائيًا
+        let clamped = FrameDecoder::with_capacity(16);
+        assert_eq!(clamped.max_buf(), MAX_FRAME_LEN);
+    }
+
+    #[test]
+    fn quic_varint_canonical_roundtrip_and_non_minimal_rejection() {
+        let boundary_values = [
+            (0u64, 1usize),
+            (63, 1),
+            (64, 2),
+            (16_383, 2),
+            (16_384, 4),
+            (1_073_741_823, 4),
+            (1_073_741_824, 8),
+            (QUIC_VARINT_MAX, 8),
+        ];
+
+        for (val, expected_len) in boundary_values {
+            let mut wire = encode_quic_varint(val).unwrap();
+            assert_eq!(wire.len(), expected_len);
+            wire.push(0xEE);
+            let (decoded, rest) = decode_quic_varint(&wire).unwrap();
+            assert_eq!(decoded, val);
+            assert_eq!(rest, &[0xEE]);
+        }
+
+        // رفض القيم الأكبر من 2^62 - 1
+        assert_eq!(
+            encode_quic_varint(QUIC_VARINT_MAX + 1),
+            Err(QuicVarintError::ValueOutOfRange)
+        );
+
+        // رفض الترميزات غير الدنيا (Non-Canonical) لكل عرض
+        assert_eq!(
+            decode_quic_varint(&[0x40, 0x00]),
+            Err(QuicVarintError::NonCanonical)
+        );
+        assert_eq!(
+            decode_quic_varint(&[0x40, 0x3F]),
+            Err(QuicVarintError::NonCanonical)
+        );
+        assert_eq!(
+            decode_quic_varint(&[0x80, 0x00, 0x3F, 0xFF]),
+            Err(QuicVarintError::NonCanonical)
+        );
+        assert_eq!(
+            decode_quic_varint(&[0xC0, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF]),
+            Err(QuicVarintError::NonCanonical)
+        );
+
+        // رفض المدخلات المقطوعة
+        assert_eq!(decode_quic_varint(&[]), Err(QuicVarintError::Truncated));
+        assert_eq!(decode_quic_varint(&[0x40]), Err(QuicVarintError::Truncated));
+        assert_eq!(
+            decode_quic_varint(&[0x80, 0x01, 0x02]),
+            Err(QuicVarintError::Truncated)
         );
     }
 }

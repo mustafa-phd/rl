@@ -139,6 +139,41 @@ fn main() {
 | **النوع-الطول-القيمة (`TLV`)** | `[tag][len][value]...` | عالية (قفز فوق الـ `tag` المجهول بـ `len`) | **ممتازة** (تجاهل الحقول الجديدة بأمان) | منخفض إن مُنع التكرار غير المصرّح به | ترويسات متغيّرة، امتدادات TLS، شهادات ASN.1/DER |
 | **فواصل نصية (`Delimiter`)** | `...\r\n\r\n` | بطيئة ($O(n)$ مسح لكل بايت) | عالية لكنها معرّضة للغموض | **مرتفع** (تعارض الفاصل مع الحمولة / `Request Smuggling`) | تجنّبه في البروتوكولات الثنائية الجديدة |
 
+### 2ب. الترميز متغيّر الطول (`QUIC Varint` و `LEB128`) وحالات `TLV` العدوانية
+
+عند ترميز أطوال أو معرّفات بأعداد صحيحة متغيّرة الطول، **قبول الترميزات غير الدنيا (`Non-Canonical / Overlong Encodings`) ثغرة أمنية** لأنها تسمح بتمثيلات بايتية متعددة لنفس الرقم (مما يكسر توقيعات الشبكة، وذاكرة التخزين المؤقت، وقواعد جدران الحماية):
+
+- **`QUIC Varint` (RFC 9000 §16):** يحدّد البتّان الأعلى في البايت الأول (`first >> 6`) العرض الكلي (`00` → 1 بايت حتى `63`، `01` → 2 بايت حتى `16,383`، `10` → 4 بايتات حتى `2^30 - 1`، `11` → 8 بايتات حتى `2^62 - 1`) بترتيب **Big-Endian**. للتحصين القياسي (`Canonical Decoding`) يجب رفض أي قيمة تقع دون الحد الأدنى لعرضها (مثل `[0x40, 0x00]` الذي يرمّز `0` في بايتين بدل بايت واحد `[0x00]`).
+- **`LEB128` (المستخدَم في DWARF/Protobuf):** يأخذ 7 بتّات بيانات لكل بايت ويجعل البتّ الثامن (`0x80`) علم استمرار (`Continuation Bit`) بترتيب **Little-Endian**. **ثلاثة فخاخ عدوانية:** (1) بايتات استمرار لا نهائية (يجب فرض حد أقصى `10` بايتات لـ `u64` و`5` لـ `u32`)، (2) بتّات فائضة غير صفرية في البايت الأخير، (3) أصفار زائدة غير قياسية (مثل `[0x80, 0x00]` لتمثيل `0`).
+- **حالات `TLV` العدوانية (`Adversarial TLV Edge Cases`):**
+  1. **الوسوم المكرّرة (`Duplicate Tags`):** إذا قبل المحلّل تكرار نفس الـ `tag`، فقد يأخذ الوكيل الأول القيمة الأولى بينما يأخذ الخادم الخلفي القيمة الأخيرة (**Parser Differential**). افرض رفض التكرار للوسوم الأحادية عبر قناع بتّي (`seen_mask`).
+  2. **التداخل العميق (`Nested TLV Depth Bomb`):** السماح بتداخل `TLV` داخل `TLV` بلا سقف يسبّب فيضان مكدّس الاستدعاءات (`Stack Overflow`). افرض حدًا صريحًا `MAX_DEPTH` (مثل `8` مستويات) أو استخدم مكدّسًا تكراريًا محدودًا.
+  3. **الوسوم المجهولة الحرجة مقابل الاختيارية (`Critical vs Non-Critical Tags`):** اتبع قاعدة X.509/QUIC: افحص بتّ الحرجية في الـ `tag`؛ أي وسم مجهول **حرج** يجب أن يُفشل التحليل فورًا لمنع تجاوز القيود الأمنية، بينما يُتخطّى الوسم غير الحرج بـ `split_at_checked(len)`.
+
+```rust
+// محلّل QUIC Varint قياسي صفري النسخ (RFC 9000 §16) يرفض الترميزات غير الدنيا (Non-Canonical)
+fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
+    let &first = input.first()?;
+    let width = 1usize << (first >> 6); // 1, 2, 4, أو 8 بايتات
+    let (raw, rest) = input.split_at_checked(width)?;
+    let mut val = u64::from(raw[0] & 0x3F);
+    for &b in &raw[1..] {
+        val = (val << 8) | u64::from(b);
+    }
+    let min_val = match width { 1 => 0, 2 => 0x40, 4 => 0x4000, _ => 0x4000_0000 };
+    if val < min_val { return None; } // رفض الترميز غير الأدنى (Overlong)
+    Some((val, rest))
+}
+
+fn main() {
+    assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
+    assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
+    assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض!
+    assert_eq!(decode_quic_varint(&[0x40, 0x3F]), None); // 63 مرمَّز ببايتين -> مرفوض!
+    println!("canonical QUIC varint ok");
+}
+```
+
 ### 3. المحاذاة (`Alignment`) والتحليل الصفري النسخ عبر `zerocopy`
 
 على السلك، بايتات الحزمة متلاصقة بمحاذاة `1` (`alignment = 1`) بلا حشو (`padding`). في المقابل، هياكل Rust العادية (`struct`) قد تحتوي حشوًا داخليًا وتُعيد ترتيب حقولها وتطلب محاذاةً أكبر (مثل 4 أو 8 بايت). تحويل `&[u8]` مباشرةً إلى `&MyStruct` عبر `unsafe` و`transmute` يسبّب **سلوكًا غير معرّف (UB) فوريًا** لأربعة أسباب:
@@ -264,7 +299,7 @@ fn main() -> io::Result<()> {
 > **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فحص الإصدار و`MAX_FRAME_LEN` قبل الاقتطاع، فكّ طول `Big-Endian`، ومعالجة البتر التدريجي الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات أولًا، ثم فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ طول `Big-Endian`، ومعالجة البتر التدريجي الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
 
 ### 2. آلة الحالة التراكمية للقراءات الجزئية غير الحاجزة (`Non-Blocking State Machine`)
@@ -275,7 +310,9 @@ fn main() -> io::Result<()> {
 // آلة حالة تراكمية تفك تجميع الإطارات عبر تجزئة عشوائية (بايت-بايت أو عدة إطارات مدمجة)
 const HEADER_LEN: usize = 4;
 const MAX_PAYLOAD: usize = 64;
-const MAX_BUF: usize = HEADER_LEN + MAX_PAYLOAD;
+const MAX_FRAME_LEN: usize = HEADER_LEN + MAX_PAYLOAD;
+// سقف المخزن يساوي إطارين كاملين على الأقل لتفادي رفض قراءات TCP الملتصقة (Coalesced Reads)
+const MAX_BUF: usize = 2 * MAX_FRAME_LEN;
 
 #[derive(Debug, PartialEq)]
 enum DecodeError {
@@ -299,6 +336,10 @@ impl FrameDecoder {
         Self { buf: Vec::with_capacity(MAX_BUF), state: State::ReadingHeader }
     }
 
+    fn buffered_len(&self) -> usize {
+        self.buf.len()
+    }
+
     fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
         if self.buf.len().saturating_add(chunk.len()) > MAX_BUF {
             return Err(DecodeError::BufferOverflow);
@@ -317,11 +358,15 @@ impl FrameDecoder {
                     }
                     let version = self.buf[0];
                     if version != 1 {
+                        self.buf.clear();
+                        self.state = State::ReadingHeader;
                         return Err(DecodeError::UnsupportedVersion(version));
                     }
                     let flags = self.buf[1];
                     let len = u16::from_be_bytes([self.buf[2], self.buf[3]]);
                     if usize::from(len) > MAX_PAYLOAD {
+                        self.buf.clear();
+                        self.state = State::ReadingHeader;
                         return Err(DecodeError::PayloadTooLarge(len));
                     }
                     self.buf.drain(..HEADER_LEN);
@@ -353,7 +398,45 @@ fn main() {
     dec.push(&wire[5..]).unwrap();
     while let Some(f) = dec.next_frame().unwrap() { decoded.push(f); }
     assert_eq!(decoded, vec![(1, 1, b"hi".to_vec()), (1, 2, b"bye".to_vec())]);
+
+    // تنظيف المخزن بالكامل فور خطأ الترويسة يمنع بقاء بايتات مسمومة
+    let mut bad = FrameDecoder::new();
+    bad.push(&[0x09, 0x00, 0x00, 0x00, 0xAA]).unwrap();
+    assert_eq!(bad.next_frame(), Err(DecodeError::UnsupportedVersion(9)));
+    assert_eq!(bad.buffered_len(), 0);
     println!("incremental state-machine decoder ok: {} frames", decoded.len());
+}
+```
+
+### 3. التأطير الصفري النسخ في الإنتاج بـ `bytes::BytesMut` (`split_to` مقابل `Vec::drain`)
+
+لماذا يتجنّب مهندسو الشبكات `Vec::drain(..n)` في الخوادم عالية الإنتاجية؟ لأن `Vec::drain` يُزيح جميع البايتات المتبقية نحو بداية المخزن عبر `memmove` بتكلفة **$O(n)$** عند كل إطار مستخرَج. في المقابل، تعتمد منظومة `Tokio`/`hyper`/`tonic` على **`bytes::BytesMut`**:
+
+- **`buf.advance(HEADER_LEN)`:** يحرّك مؤشّر البداية داخليًا بتكلفة **$O(1)$** دون أي نسخ ذاكرة.
+- **`let frame_bytes = buf.split_to(len).freeze();`:** يقتطع شريحة مملوكة (`Bytes`) بتكلفة **$O(1)$** تشترك بالعدّ المرجعي الذرّي (`Arc`-like) في نفس المخزن الأصلي بلا نسخ، ويعيد استثمار السعة المحرَّرة تلقائيًا عند استدعاء `reserve` إذا لم يبقَ مراجع حيّة للجزء السابق.
+
+```rust
+// [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
+use bytes::{Buf, Bytes, BytesMut};
+
+fn try_decode_zero_copy(buf: &mut BytesMut, max_payload: usize) -> Result<Option<Bytes>, &'static str> {
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    if buf[0] != 1 {
+        buf.clear();
+        return Err("unsupported version");
+    }
+    let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    if len > max_payload {
+        buf.clear();
+        return Err("payload too large");
+    }
+    if buf.len() < 4 + len {
+        return Ok(None);
+    }
+    buf.advance(4);                        // O(1): تخطّي الترويسة بلا memmove
+    Ok(Some(buf.split_to(len).freeze()))   // O(1): استخراج شريحة مملوكة بلا نسخ
 }
 ```
 
@@ -399,6 +482,44 @@ fn main() {
 | **هجوم التباطؤ (`Slowloris` / Trickle)** | إرسال بايت واحد كل 400ms للتحايل على مهلة القراءة المفردة (`500ms`) وحجز المقابس للأبد | لا تكتفِ بـ `set_read_timeout` لكل قراءة؛ افرض **مهلة إجمالية للترويسة والإطار الكامل (`Total Frame Deadline`)** عبر `Instant::now()` |
 | **عدم تزامن التأطير (`Request Smuggling`)** | استغلال تعدد حقول الطول أو تجاهل بايتات زائدة في اتصال واحد لحقن رسالة مخفية للوكيل الخلفي | حقل طول **واحد وحيد** لكل إطار، رفض صارم لأي إصدار/علم غير معروف، وإغلاق الاتصال فور أي خطأ تأطير |
 | **استنزاف الخيوط/المخازن (`Queue Exhaustion`)** | فتح آلاف الاتصالات أو التوقف عن القراءة ليتضخم مخزن الإرسال في الخادم | سقف صارم للاتصالات (`MAX_CONNS` / `Semaphore`)، وقنوات محدودة (`Bounded Channels`) تُطبّق **الضغط العكسي (`Backpressure`)** أو تفصل العميل البطيء |
+
+### فرض المهلة الإجمالية للإطار ضد `Slowloris` عبر `Instant::now()`
+
+مهلة القراءة المفردة (`set_read_timeout(500ms)`) يعيد ضبطها كل بايت واحد يصل من المهاجم! الحل الهندسي هو حساب **`deadline = Instant::now() + total_budget`** مرة واحدة قبل بدء قراءة الإطار، ثم تقليص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط (`deadline.checked_duration_since(Instant::now())`):
+
+```rust
+use std::io::{self, ErrorKind, Read};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+fn read_exact_with_deadline(
+    stream: &mut TcpStream,
+    mut dst: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !dst.is_empty() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "total frame deadline exceeded"))?;
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(dst) {
+            Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "peer closed")),
+            Ok(n) => dst = &mut dst[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn main() {
+    let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+    assert!(past.checked_duration_since(Instant::now()).is_none());
+    let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
+    println!("slowloris deadline helper verified");
+}
+```
 
 ## مكدّس الشبكة، أمن النقل الحديث، وهندسة `MTU`/`MSS`
 
