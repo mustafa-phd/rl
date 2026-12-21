@@ -251,6 +251,6 @@ fn main() {
 
 - الدوال المغلقة تُفكّك إلى هياكل مجهولة على المكدس؛ و`move` مستقل عن `Fn`/`FnMut`/`FnOnce` التي يحددها سلوك جسم الدالة.
 - استخدم `.collect::<Result<Vec<_>, _>>()` لتجميع النتائج بقصر الدائرة، و`for<'a>` (HRTB) عندما تحتاج الدالة المناداة لتمرير مراجع محلية للـ Closure.
-- سلاسل `Iterator` كسولة وتندمج عبر `LLVM` في حلقة واحدة بلا تخصيص وسيط ولا فحوصات حدود؛ اطلب دائمًا أضعف قيد ممكن (`FnOnce` ثم `FnMut` ثم `Fn`).
+- سلاسل `Iterator` كسولة وتندمج عبر `LLVM` في حلقة واحدة بلا تخصيص وسيط ولا فحوصات حدود؛ اطلب دائمًا أضعف قيد ممكن (`FnOnce` ثم `FnMut` ثم `Fn`)، وطبّقها عمليًا في مختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 13)](https://doc.rust-lang.org/book/)، [The Rustonomicon — Higher-Rank Trait Bounds (HRTBs)](https://doc.rust-lang.org/nomicon/hrtb.html)، [The Rust Reference — Closure Types](https://doc.rust-lang.org/reference/types/closure.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [2.5 المؤشرات الذكية والتعديل الداخلي](05-smart-pointers-and-interior-mutability.md)
