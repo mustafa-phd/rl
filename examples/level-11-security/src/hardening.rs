@@ -125,6 +125,14 @@ mod tests {
         assert!(!rendered.contains("top-secret"));
 
         secret.zeroize();
-        assert!(secret.as_bytes().iter().all(|&b| b == 0));
+        // `Vec::zeroize` wipes the buffer and spare capacity, then calls `Vec::clear()`,
+        // leaving `as_bytes()` empty (so `iter().all(...)` would be vacuously true).
+        assert!(secret.is_empty());
+        assert_eq!(secret.len(), 0);
+
+        let mut fixed = [0xAAu8, 0xBB, 0xCC, 0xDD];
+        Zeroize::zeroize(&mut fixed);
+        assert_eq!(fixed.len(), 4);
+        assert_eq!(fixed, [0u8; 4]);
     }
 }
