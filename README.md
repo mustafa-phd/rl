@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **68 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
+**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **69 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
 
 > **توضيح منهجي صريح:** هذه الدورة **ليست بديلًا** عن الكتب المرجعية المعمّقة أو الخبرة العملية الميدانية؛ بل هي **خارطة طريق منظّمة ونقطة انطلاق مركّزة** تختصر عليك التشتت وتبني النماذج الذهنية الصحيحة بسرعة. لتحقيق إتقان حقيقي، اقرن كل مستوى بالمراجع الأساسية المعمّقة — مثل *Rust Atomics and Locks* و *The Rustonomicon* و *The Linux Programming Interface* و *Programming Rust* — وبمشاريع هندسية واقعية.
 
@@ -29,7 +29,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 68 درسًا)
+## خريطة المستويات (12 مستوى — 69 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -98,6 +98,7 @@
 1. [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
 2. [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
 3. [5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
+4. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` + `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، `OIDC` (`ID Token` و`JWKS` مع `kid` و`state`/`nonce`)، `JWT` مثبَّت الخوارزمية وتدوير `Refresh Token` مقابل `PASETO v4` (`ImplicitAssertion`)، و`FromRequestParts`/`Tower` بـ `PhantomData` و`BoxFuture`
 
 > **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-05-web-db/`](examples/level-05-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 >
@@ -221,7 +222,7 @@
 | **المستوى 2** | [Effective Rust](https://effective-rust.com/)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، Rust for Rustaceans، [`std::collections` Guide](https://doc.rust-lang.org/std/collections/index.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [Exercism (مسار Rust بالعربية)](https://exercism.org/ar/tracks/rust/exercises) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
-| **المستوى 5** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |
+| **المستوى 5** | `docs.rs/axum` / `docs.rs/axum-extra` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb`، RFC 6749 / 7636 / 9700 / 7519، OpenID Connect Core، PASETO (`paseto.io`)، `jsonwebtoken` / `pasetors` / `oauth2` / `openidconnect` |
 | **المستوى 6** | OWASP Top 10 (2021 & 2025) / API 2023 / CI/CD / Kubernetes / LLM، OWASP Cheat Sheet Series، PortSwigger Web Security Academy، RFC 8725 / 7636 / 9112، W3C Fetch Metadata & CSP3، `jsonwebtoken` / `subtle` / `hmac` / `secrecy` / `ammonia` / `askama` / `regex` / `tower-http` / `async-graphql` |
 | **المستوى 7** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، Intel Intrinsics Guide، `simdjson` (64-Byte AVX2 SIMD & SWAR Bitmask Scanners) |
 | **المستوى 8** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
