@@ -309,15 +309,113 @@ fn main() {
 
 ### أ. معمارية `gigatoken` (تجزئة UTF-8 وحدود BPE بالأقنعة البتّية)
 - **المرحلة 1 (أقنعة UTF-8 وفئات المحارف):**
-  1. **بايتات الاستمرار في UTF-8 (`0x80..=0xBF`):** لها البتان العليان `10`، وفي تمثيل `i8` الموقّع تقع جميعها في المدى `-128..=-65`؛ لذلك تُكشف في تعليمة SIMD مقارنة واحدة (`v < -64` عبر `_mm256_cmpgt_epi8(neg64, v)`) لإنتاج `cont_mask`، وعكسه `!cont_mask` يحدد **بدايات نقاط UTF-8** دفعة واحدة.
-  2. **حدود ما قبل التجزئة (`Pre-tokenization Boundaries`):** يُصنّف جدول Nibble (`_mm256_shuffle_epi8`) المسافات وعلامات الترقيم والأرقام والحروف إلى أقنعة، فتُستخرج انتقالات الفئات (مثل بداية كلمة أو مسافة أو رقم) عبر عملية `class_mask ^ (class_mask << 1)` لإنتاج `boundary_mask` بلا محرك Regex بطيء.
-- **المرحلة 2 (تقطيع صفري النسخ ودمج BPE):** تدور الحلقة على البتات المضاءة فقط في `boundary_mask` (`trailing_zeros` / `blsr`) لإنتاج شرائح `&[u8]` متجاورة، ثم تجري خوارزمية دمج أزواج البايتات (**BPE Merge**) فوق مصفوفة معرّفات رقمية مضغوطة (`Vec<u32>`) بدل فك ترميز كل محرف وتخصيص `String` لكل رمز.
+  1. **بايتات الاستمرار في UTF-8 (`0x80..=0xBF`):** لها البتان العليان `10`، وفي تمثيل `i8` الموقّع (المتمّم الثنائي) تقع جميعها في المدى `-128..=-65` بالضبط (بينما البايتات البادئة `0xC0..=0xFF` في `-64..=-1` وبايتات ASCII في `0..=127`). لذلك يكشف التحويل `(b as i8) < -64` — أو تعليمة `_mm256_cmpgt_epi8(neg64, v)` (التي تفحص `-64 > v`) — جميع بايتات الاستمرار دفعة واحدة لإنتاج `cont_mask`، وعكسه `!cont_mask` يحدد **بدايات نقاط UTF-8**.
+  2. **حدود ما قبل التجزئة (`Pre-tokenization Boundaries`):** يُصنّف جدول Nibble (`_mm256_shuffle_epi8`) المسافات والأرقام والحروف إلى أقنعة 64-بت، فتُستخرج انتقالات الفئات عبر `class_mask ^ ((class_mask << 1) | carry)` مع التقنيع بـ `& !cont_mask` لإنتاج `boundary_mask` بلا محرك Regex وبلا تمزيق أي محرف UTF-8 عبر حدود 64 بايت.
+- **المرحلة 2 (تقطيع صفري النسخ ودمج BPE):** تدور الحلقة على البتات المضاءة فقط في `boundary_mask` (`trailing_zeros` / `blsr`) لإنتاج شرائح `&[u8]` متجاورة، ثم تجري خوارزمية دمج أزواج البايتات (**BPE Merge**) فوق مصفوفة معرّفات رقمية مضغوطة (`Vec<u32>`) بدل تخصيص `String` لكل رمز.
+
+```rust
+// ✅ نواة gigatoken: قناع استمرار UTF-8 (`i8 < -64`) + تقطيع `boundary_mask` صفري النسخ على عربي/ASCII
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn cont_mask_64_avx2(block: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+    let ptr = block.as_ptr();
+    // SAFETY: `block` بطول 64 بايت بالضبط، و `loadu` لا يشترط محاذاة 32B.
+    let (v0, v1) = unsafe {
+        (_mm256_loadu_si256(ptr as *const __m256i), _mm256_loadu_si256(ptr.add(32) as *const __m256i))
+    };
+    let neg64 = _mm256_set1_epi8(-64); // -64 > v  <=>  v in 0x80..=0xBF (بايتات استمرار UTF-8)
+    let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
+    let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
+    c0 | (c1 << 32)
+}
+
+fn cont_mask_64(block: &[u8; 64]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 و `block` بطول 64 بايت.
+        return unsafe { cont_mask_64_avx2(block) };
+    }
+    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from((b as i8) < -64) << i))
+}
+
+fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
+    assert!(input.len() <= 64);
+    let mut block = [0u8; 64];
+    block[..input.len()].copy_from_slice(input);
+    let valid = if input.len() == 64 { u64::MAX } else { (1u64 << input.len()) - 1 };
+    let cont = cont_mask_64(&block);
+    let mut word = 0u64;
+    for (i, &b) in input.iter().enumerate() {
+        if b >= 0x80 || b.is_ascii_alphabetic() { word |= 1u64 << i; }
+    }
+    // انتقالات الفئة `(word ^ (word << 1))` مع استبعاد بايتات استمرار UTF-8 (`!cont`)
+    let mut boundary = ((word ^ (word << 1)) & !cont & valid) | u64::from(!input.is_empty());
+    let (mut out, mut start) = (Vec::new(), None);
+    while boundary != 0 {
+        let pos = boundary.trailing_zeros() as usize;
+        boundary &= boundary - 1;
+        if let Some(s) = start { out.push(&input[s..pos]); }
+        start = Some(pos);
+    }
+    if let Some(s) = start { out.push(&input[s..]); }
+    out
+}
+
+fn main() {
+    let text = "مرحبا 2026!".as_bytes();
+    let toks = pretokenize_64(text);
+    assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
+    println!("gigatoken_slices={}", toks.len());
+}
+```
+
+> **التطبيق الكامل واختبارات حدود 64 بايت:** راجع [`gigatoken.rs`](../examples/level-06-performance/src/gigatoken.rs) (جدولَي Nibble للفئات الأربع مع ترحيل عبر الكتل ومقارنة بايتًا لبايت ضد `tokenize_naive`) وقياسات الإنتاجية في [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs).
 
 ### ب. معمارية `simdxml` (أقنعة الوسوم و `CDATA` على شريط مسطّح من مرحلتين)
 - **المرحلة 1 (تصنيف الوسوم والمقاطع متعددة البايتات):**
-  1. يُصنّف جدول Nibble مع `cmpeq` المحارف الهيكلية (`<`, `>`, `/`, `!`, `?`, `[`, `]`, `=`, `"`, `'`, `&`) إلى أقنعة 64-بت.
-  2. تُحسب أقنعة السمات النصية داخل الوسوم بـ `prefix_xor` على علامتَي الاقتباس (`"` و `'`)، بينما تُكشف المحدّدات متعددة البايتات **بإزاحة الأقنعة وربطها بـ `AND`** دون فروع؛ مثلًا بداية `<![CDATA[` تطابق `lt & (bang >> 1) & (lbracket >> 2)` ونهاية `]]>` تطابق `rbracket & (rbracket >> 1) & (gt >> 2)` (وبالمثل `<!--` و `-->` للتعليقات)، ليُقنَّع كل ما داخل `CDATA` والتعليقات ويُستبعد من الرموز الهيكلية.
-- **المرحلة 2 (`Flat Tape` بدل شجرة DOM):** تقفز الحلقة على البتات النشطة للوسوم والسمات والنصوص فقط لتوليد شريط مسطّح متجاور (`StartTag`, `AttrName`, `AttrVal`, `Text`, `CData`, `EndTag`) يحمل شرائح `&[u8]` (أو أزواج `offset/len`) صفرية النسخ دون أي عقد Heap متفرقة.
+  1. يُصنّف جدول Nibble مع `cmpeq` المحارف الهيكلية (`<`, `>`, `/`, `!`, `?`, `[`, `]`, `=`, `"`, `'`, `-`) إلى أقنعة 64-بت.
+  2. تُحسب أقنعة السمات النصية داخل الوسوم بـ `prefix_xor_u64` على علامتَي الاقتباس (`"` و `'`)، بينما تُكشف المحدّدات متعددة البايتات **بإزاحة الأقنعة يسارًا وربطها بـ `AND`** ومحاذاة بتّ المطابقة على **البايت الأخير** من المحدّد؛ فمحاذاة `]]>` عند `>` (`gt & rbracket_prev1 & rbracket_prev2`) ومحاذاة `-->` عند `>` (`gt & dash_prev1 & dash_prev2`) تلغي الحاجة لأي استباق للكتلة التالية وتكتفي بترحيل أعلى بتّين (`mask >> 62`) فقط عبر حدّ 64 بايت.
+- **المرحلة 2 (`Flat Tape` بدل شجرة DOM):** تقفز الحلقة على البتات النشطة للوسوم والنصوص و `CDATA` والتعليقات فقط لتوليد شريط مسطّح متجاور (`StartTag`, `EndTag`, `Text`, `CData`, `Comment`) يحمل شرائح `&'a [u8]` صفرية النسخ دون أي عقد Heap متفرقة.
+
+```rust
+// ✅ نواة simdxml: كشف `]]>` عبر حدّ 64 بايت بالأقنعة المزاحة والترحيل + شريط `Flat Tape` صفري النسخ
+fn eq_bitmask_64(block: &[u8; 64], target: u8) -> u64 {
+    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from(b == target) << i))
+}
+
+fn cdata_end_mask(gt: u64, rbracket: u64, prev_rbracket_hi2: &mut u64) -> u64 {
+    // `(rbracket << 1)` يضع البايت `i - 1` في الموضع `i`، ونحقن أعلى بتّين من الكتلة السابقة للترحيل
+    let rb_prev1 = (rbracket << 1) | ((*prev_rbracket_hi2 >> 1) & 0b1);
+    let rb_prev2 = (rbracket << 2) | (*prev_rbracket_hi2 & 0b11);
+    *prev_rbracket_hi2 = rbracket >> 62; // حفظ البتّين 62 و 63 للكتلة التالية
+    gt & rb_prev1 & rb_prev2 // البت i مضاء فقط عندما تكون البايتات [i-2, i-1, i] هي "]]>"
+}
+
+fn main() {
+    // `<![CDATA[...` مع `]]` عند نهاية الكتلة 0 (الموضعان 62..=63) و `>` عند بداية الكتلة 1 (الموضع 64)
+    let mut input = vec![b'x'; 64];
+    input[0..9].copy_from_slice(b"<![CDATA[");
+    input[20..26].copy_from_slice(b"<fake>"); // وسم داخل CDATA يجب تجاهله
+    input[62] = b']';
+    input[63] = b']';
+    input.extend_from_slice(b"><ok/>");
+
+    let mut carry = 0u64;
+    let b0: [u8; 64] = input[..64].try_into().unwrap();
+    let mut b1 = [0u8; 64];
+    b1[..6].copy_from_slice(&input[64..]);
+
+    assert_eq!(cdata_end_mask(eq_bitmask_64(&b0, b'>'), eq_bitmask_64(&b0, b']'), &mut carry), 0);
+    let end_mask = cdata_end_mask(eq_bitmask_64(&b1, b'>'), eq_bitmask_64(&b1, b']'), &mut carry);
+    let end_pos = 64 + end_mask.trailing_zeros() as usize; // الموضع 64 (`>`)
+    let cdata_slice = &input[9..end_pos - 2]; // شريحة صفرية النسخ دون تخصيص String
+    assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
+    println!("cdata_len={}", cdata_slice.len());
+}
+```
+
+> **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-06-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل قياسات الماسحات الثلاثة في [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench scanner_benchmarks`.
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
