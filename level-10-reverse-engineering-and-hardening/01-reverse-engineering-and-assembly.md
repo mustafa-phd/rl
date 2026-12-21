@@ -98,7 +98,7 @@ fn main() {}
 # x86_64 (System V AMD64 — مع مؤشر الإطار)          # ARM64 (AAPCS64)
 push  rbp                  ; حفظ مؤشر الإطار السابق   stp  x29, x30, [sp, #-32]! ; حفظ fp/lr وحجز 32B
 mov   rbp, rsp             ; تثبيت بداية الإطار       mov  x29, sp               ; تثبيت fp
-sub   rsp, 0x20            ; حجز متغيرات محلية (16B)  ...                        ; جسم الدالة (bl للاستدعاء)
+sub   rsp, 0x20            ; حجز متغيرات محلية (32B)  ...                        ; جسم الدالة (bl للاستدعاء)
 ...                        ; جسم الدالة               ldp  x29, x30, [sp], #32   ; استعادة fp/lr وتحرير الإطار
 leave                      ; = mov rsp, rbp; pop rbp  ret                        ; قفز إلى x30 (lr)
 ret                        ; سحب عنوان العودة من rsp
@@ -168,7 +168,7 @@ fn main() {
 | الإجراء / العلم | ما الذي يُزيله فعليًا؟ | ما الذي **يبقى** في الثنائي رغم ذلك؟ |
 | --- | --- | --- |
 | **`-C strip=symbols`** (أو `strip = true`) | جدول الرموز (`.symtab` / `.strtab`) ومعلومات التنقيح (`DWARF`) | جميع دوال `.text`، جداول الـ Vtables في `.data.rel.ro`، سلاسل `.rodata`، وأسماء الدوال المصدَّرة في `.dynsym` |
-| **`-C panic=abort`** | جداول فك المكدس (`.eh_frame` / Unwinding) وجزء من بنية الـ panic (يُصغّر الثنائي ~10–25%) | رسائل `panic!` ومواقع `Location` ومكالمات `panic_bounds_check` تبقى (لتقليصها أكثر في Nightly: `-Z location-detail=none` مع `-Z build-std`) |
+| **`-C panic=abort`** | شيفرة فك المكدس (`Unwinding`) ومنصّات الهبوط (`Landing Pads`) وجزء من بنية الـ panic (يُصغّر الثنائي ~10–25%) | رسائل `panic!` ومواقع `Location` ومكالمات `panic_bounds_check`، كما يبقى `.eh_frame` على `x86_64` Linux ما لم تُمرِّر `-C force-unwind-tables=no` (وتحتفظ `std` المبنية مسبقًا بجداول فك المكدس ما لم تُبنَ عبر `-Z build-std`؛ ولتقليص المواقع في Nightly: `-Z location-detail=none` مع `-Z build-std`) |
 | **`--remap-path-prefix=$HOME=/build`** | المسارات المحلية الحساسة (اسم المستخدم، مسار المشروع، مسار `.cargo/registry`) | أسماء الملفات النسبية (مثل `src/main.rs`) وأسماء الحزم المضمَّنة في رسائل الأخطاء أو `type_name::<T>()` |
 
 ## خريطة السجلات وأدوات التحليل العكسي لثنائيات Rust
