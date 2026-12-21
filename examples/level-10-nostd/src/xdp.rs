@@ -415,6 +415,37 @@ mod tests {
             XdpAction::Drop
         );
 
+        // ترويسة IPv4 مبتورة (أقل من 20 بايت بعد Ethernet)
+        let (v4, len_v4) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 1234, 443);
+        assert_eq!(
+            parse_xdp_packet(&v4[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            Err(ParseError::TruncatedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&v4[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        // خيارات IPv4 مبتورة (IHL = 6 يتطلب 24 بايت لكن المتوفر 23 بايت فقط)
+        let (trunc_opts, _) = build_ipv4_frame(&[], 6, IPPROTO_TCP, 1234, 443);
+        assert_eq!(
+            parse_xdp_packet(&trunc_opts[..ETH_HLEN + 6 * 4 - 1]),
+            Err(ParseError::TruncatedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 - 1]),
+            XdpAction::Drop
+        );
+
+        // إصدار IPv4 خاطئ (6 بدل 4)
+        let mut bad_v4_ver = v4;
+        bad_v4_ver[ETH_HLEN] = 0x65;
+        assert_eq!(
+            parse_xdp_packet(&bad_v4_ver[..len_v4]),
+            Err(ParseError::MalformedIpv4)
+        );
+        assert_eq!(xdp_filter_packet(&bad_v4_ver[..len_v4]), XdpAction::Drop);
+
         // IPv4 مشوّهة (IHL < 5)
         let (bad_ihl, len) = build_ipv4_frame(&[], 4, IPPROTO_TCP, 1234, 443);
         assert_eq!(

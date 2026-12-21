@@ -524,6 +524,7 @@ mod tests {
         history: [bool; 4],
         count: usize,
         fail_on_low: bool,
+        fail_on_high: bool,
     }
 
     impl MockPin {
@@ -532,6 +533,7 @@ mod tests {
                 history: [false; 4],
                 count: 0,
                 fail_on_low: false,
+                fail_on_high: false,
             }
         }
 
@@ -544,6 +546,9 @@ mod tests {
         type Error = ();
 
         fn set_high(&mut self) -> Result<(), Self::Error> {
+            if self.fail_on_high {
+                return Err(());
+            }
             if self.count < self.history.len() {
                 self.history[self.count] = true;
                 self.count += 1;
@@ -588,6 +593,11 @@ mod tests {
         pin_err.fail_on_low = true;
         let mut broken_pin = TempSensor::new(MockSpi::new(60), pin_err);
         assert_eq!(broken_pin.poll_and_alert(75), Err(DriverError::Pin));
+
+        let mut pin_high_err = MockPin::new();
+        pin_high_err.fail_on_high = true;
+        let mut broken_high = TempSensor::new(MockSpi::new(80), pin_high_err);
+        assert_eq!(broken_high.poll_and_alert(75), Err(DriverError::Pin));
     }
 
     #[test]
