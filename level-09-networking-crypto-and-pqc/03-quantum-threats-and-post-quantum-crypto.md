@@ -192,6 +192,11 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
+    for word in &mut h {
+        // SAFETY: `word` مرجع حصري لعنصر داخل `h`؛ write_volatile يصفّر حالة SHA-256 النهائية على المكدّس بعد نسخ الخرج
+        unsafe { ptr::write_volatile(word, 0); }
+    }
+    compiler_fence(Ordering::SeqCst);
     out
 }
 
@@ -326,6 +331,7 @@ hk.expand_multi_info(
 
 ```rust
 // [خارجي: يتطلب حزمة ml-dsa (FIPS 204) مع features = ["getrandom", "zeroize"]]
+use ml_dsa::common::getrandom::SysRng;
 use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
 
 // 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
@@ -333,15 +339,19 @@ let sk = SigningKey::<MlDsa65>::generate();
 let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
 let vk = expanded.verifying_key();
 
-// 2) التوقيع مع سياق فصل النطاق (FIPS 204 Context، حتى 255 بايت) لمنع إعادة استخدام التوقيع بين البروتوكولات
+// 2) التوقيع بالوضع المُحصَّن (FIPS 204 Hedged Mode) عبر SysRng مع سياق فصل النطاق (حتى 255 بايت)
 let msg = b"release-manifest-v1";
 let ctx = b"firmware-sign-v1";
-let sig = expanded.sign_deterministic(msg, ctx).expect("ctx <= 255 bytes");
+let sig = expanded
+    .sign_randomized(msg, ctx, &mut SysRng)
+    .expect("ctx <= 255 bytes and OS RNG available");
 
 // 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
 assert!(vk.verify_with_context(msg, ctx, &sig));
 assert!(!vk.verify_with_context(msg, b"other-context", &sig));
 ```
+
+> **ملاحظة أمنية (`sign_randomized` مقابل `sign_deterministic`):** يطبّق `sign_randomized` الوضع **المُحصَّن (`Hedged`)** الموصى به في الإنتاج وفق FIPS 204 بخلط عشوائية `SysRng` مع الرسالة والمفتاح لصدّ هجمات حقن الأعطال؛ أما `sign_deterministic` فيُحجَز لمتجهات الاختبار المتكررة (`KATs`) أو البيئات التي لا يتوفر فيها مولّد عشوائية (`RNG`).
 
 > **ملاحظة صياغية (معامل النوع `::<MlDsa65>` — Turbofish):** نحدّد مجموعة المعاملات صراحةً بصيغة `::<MlDsa65>` لأن `generate()` لا تأخذ معاملات تكفي المترجم لاستنتاج ما إذا كان المطلوب `MlDsa44` أم `MlDsa65` أم `MlDsa87`.
 

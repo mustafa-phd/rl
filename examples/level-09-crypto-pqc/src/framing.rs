@@ -111,7 +111,10 @@ pub const DEFAULT_DECODER_MAX_BUF: usize = 2 * MAX_FRAME_LEN;
 /// أقصى قيمة صالحة في ترميز `QUIC Varint` ذي 62 بتًا وفق RFC 9000 القسم 16 (`2^62 - 1`).
 pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
 
-/// أخطاء ترميز وفك ترميز `QUIC Varint` القياسي (RFC 9000 §16) دون أي `panic!`.
+/// أخطاء ترميز وفك ترميز `QUIC Varint` (صيغة RFC 9000 §16) بملف تحصين قياسي صارم دون أي `panic!`.
+///
+/// ملاحظة معيارية: يسمح RFC 9000 القسم 16 بالترميزات غير الدنيا على السلك ما لم تمنعها قواعد حقل محدد؛
+/// أما رفض [`QuicVarintError::NonCanonical`] هنا فهو خيار تحصين لملف قياسي صارم (`Strict Canonical Profile`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuicVarintError {
     Truncated,
@@ -151,8 +154,9 @@ pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
     }
 }
 
-/// يفك ترميز `QUIC Varint` صفري النسخ ويرفض صراحةً أي ترميز غير أدنى (`Non-Canonical`)
-/// لمنع غموض التمثيل وتجاوز فحوصات البروتوكول.
+/// يفك ترميز `QUIC Varint` صفري النسخ (صيغة RFC 9000 §16) ويرفض صراحةً أي ترميز غير أدنى
+/// (`NonCanonical`) كخيار تحصين لملف قياسي صارم لمنع غموض التمثيل وتجاوز فحوصات البروتوكول
+/// (بينما يسمح RFC 9000 §16 نفسه بالترميزات غير الدنيا على السلك ما لم يمنعها حقل محدد).
 pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
     let &first = input.first().ok_or(QuicVarintError::Truncated)?;
     let prefix = first >> 6;

@@ -163,6 +163,13 @@ mod tests {
                 v.to_be_bytes()
             });
         };
+        let w32 = |b: &mut [u8], v: u32| {
+            b.copy_from_slice(&if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            });
+        };
         let w64 = |b: &mut [u8], v: u64| {
             b.copy_from_slice(&if is_le {
                 v.to_le_bytes()
@@ -173,8 +180,10 @@ mod tests {
 
         w16(&mut buf[16..18], 3); // ET_DYN
         w16(&mut buf[18..20], 0x3E); // x86_64
+        w32(&mut buf[20..24], 1); // e_version = EV_CURRENT (1)
         w64(&mut buf[24..32], 0x401000);
         w64(&mut buf[32..40], phoff);
+        w16(&mut buf[52..54], 64); // e_ehsize = 64 (ELF64 header size)
         w16(&mut buf[54..56], phentsize);
         w16(&mut buf[56..58], phnum);
         buf

@@ -16,6 +16,7 @@
 
 ```rust
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg {
@@ -23,11 +24,21 @@ enum PinnedAlg {
     Hs256,
 }
 
-// ربط مادة المفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ HMAC!
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// ربط مادة المفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ HMAC،
+// ومنع `Copy`/`Clone` وحجب `Debug` يحميان سرّ HMAC من النسخ الصامت والتسريب في السجلات!
+#[derive(PartialEq, Eq)]
 enum KeyMaterial {
     Ed25519Public([u8; 32]),
     HmacSecret([u8; 32]),
+}
+
+impl fmt::Debug for KeyMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeyMaterial::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(),
+            KeyMaterial::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])"),
+        }
+    }
 }
 
 impl KeyMaterial {
@@ -190,6 +201,13 @@ fn main() {
     assert_eq!(resolve_pinned_key(&alg_none, &policy, &store), Err(TokenError::AlgorithmMismatch));
     let wrong_key = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
     assert_eq!(resolve_pinned_key(&wrong_key, &policy, &store), Err(TokenError::KeyAlgorithmConflict));
+
+    // التحقق من حجب بايتات مفتاح HMAC السري (0x22 = 34) عند طباعة Debug
+    let hmac_key = store.resolve("hs-legacy").unwrap();
+    let redacted = format!("{hmac_key:?}");
+    assert_eq!(redacted, "HmacSecret([REDACTED])");
+    assert!(!redacted.contains("34"));
+    assert!(format!("{key:?}").starts_with("Ed25519Public("));
 
     // PAE يفرّق حتميًا بين ["ab", "c"] و ["a", "bc"]
     assert_ne!(pae_encode(&[b"ab", b"c"]), pae_encode(&[b"a", b"bc"]));
