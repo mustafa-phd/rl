@@ -1,6 +1,6 @@
-# 7.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`)
+# 7.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`)
 
-حتى الكود الآمن 100% من أخطاء الذاكرة (`Safe Rust`) قد يحتوي على **انهيارات (`panic!`)** أو **حلقات لا نهائية** أمام مدخلات شبكة خبيثة أو **تبعية مصابة بثغرة أمنية**؛ لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`)** لكشف حالات الانهيار، و**تحصين سلسلة التوريد والبناء** (`Cargo.lock`, `cargo-audit`, `cargo-deny`, `#![forbid(unsafe_code)]`).
+حتى الكود الآمن 100% من أخطاء الذاكرة (`Safe Rust`) قد يحتوي على **انهيارات (`panic!`)** أو **حلقات لا نهائية** أمام مدخلات شبكة خبيثة أو **تبعية مصابة بثغرة أمنية أو شيفرة مخترَقة**؛ لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`)** لكشف حالات الانهيار، و**تحصين سلسلة التوريد والبناء القابل لإعادة الإنتاج** (`Cargo.lock`, `cargo-audit`, `cargo-deny`, **`cargo-vet`**, **Reproducible Builds**, و `#![forbid(unsafe_code)]`).
 
 ## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` قابل للـ Fuzzing بلا `panic!`
 
@@ -41,9 +41,16 @@ fn main() {
 ```
 
 ```bash
-# تدقيق الثغرات المعروفة في قاعدة بيانات RustSec + سياسات التراخيص والتبعيات في CI:
+# 1) تدقيق الثغرات (RustSec) + السياسات والتراخيص + سلسلة المراجعة البشرية (cargo-vet):
 cargo audit                  # يفحص Cargo.lock مقابل RustSec Advisory Database
 cargo deny check advisories bans licenses sources
+cargo vet                    # يثبت أن كل تبعية (أو فرق التحديث) دُقّقت بشريًا من فريقك أو جهة موثوقة (Mozilla/Google)
+
+# 2) بناء قابل لإعادة الإنتاج (Reproducible Build): نفس الكود => نفس بصمة SHA-256 بالبايت!
+SOURCE_DATE_EPOCH=1700000000 \
+RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" \
+cargo build --release --locked
+sha256sum target/release/my_app
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -68,6 +75,8 @@ fn main() {
 | **`cargo-fuzz` (libFuzzer)** | انهيارات (`panic!`)، DoS، واستنزاف الذاكرة في محلّلات الشبكة والملفات | باستمرار في CI/Nightly مع حفظ **Corpus** الحالات المكتشفة |
 | **`cargo-audit` (RustSec)** | ثغرات CVE وتبعيات مسحوبة (Yanked) أو غير مصانة | في كل PR وجدولة يومية عبر `Cargo.lock` |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة (`git` عشوائي) | بوابة إلزامية في CI قبل الدمج |
+| **`cargo-vet`** | هجمات حقن تبعيات خبيثة (Malicious Crate Updates) غير مسجَّلة بعد في CVE | في كل إضافة أو ترقية تبعية (مراجعة الفروق `cargo vet diff`) |
+| **Reproducible Builds** | تلاعب الخادم الباني بالثنائي التنفيذي (Compromised CI/Build Server) | عند إصدار النسخ: `--locked` + `--remap-path-prefix` + مطابقة SHA-256 |
 | **`overflow-checks = true` في `release`** | فيضان الأعداد الصامت (Silent Wrap-around) في الإنتاج | في الأنظمة الأمنية والمالية بتكلفة أداء ضئيلة جدًا (~1–2%) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -132,7 +141,7 @@ fn main() {
 ---
 
 - شغّل **`cargo-fuzz`** على كل محلّل يستقبل بايتات غير موثوقة واحتفظ بالـ Corpus واختبارات التراجع.
-- حصّن سلسلة التوريد بـ `Cargo.lock` + **`cargo-audit`** + **`cargo-deny`**، واضبط **`overflow-checks = true`** في `release` للأنظمة الحرجة.
+- حصّن سلسلة التوريد بـ `Cargo.lock` + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**، وأنتج **بناءات قابلة لإعادة الإنتاج** (`--locked` و `--remap-path-prefix`)، واضبط **`overflow-checks = true`** في `release`.
 - استخدم **`#![forbid(unsafe_code)]`** في حزم النواة الآمنة وتجنب الفهرسة المباشرة `slice[i]` لصالح `.get()` و `split_at_checked()`.
 
-**المصادر:** The Rust Fuzz Book، High Assurance Rust، RustSec Advisory Database، توثيق `cargo-deny` | **التالي:** [8.1 الاختبار الخصائصي (`proptest`)](../level-08-formal-verification/01-property-based-testing-proptest.md)
+**المصادر:** The Rust Fuzz Book، High Assurance Rust، RustSec Advisory Database، توثيق `cargo-deny` و `cargo-vet` و Reproducible Builds | **التالي:** [7.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md)

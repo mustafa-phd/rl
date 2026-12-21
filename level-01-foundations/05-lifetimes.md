@@ -124,4 +124,4 @@ fn main() {
 - قواعد Elision تعفيك من كتابة `'a` في معظم الدوال أحادية المرجع ودوال `&self`.
 - `T: 'static` تعني عدم وجود مراجع مؤقتة داخل `T`، لذا الأنواع المملوكة مثل `String` تحقق `T: 'static`.
 
-**المصادر:** The Rust Programming Language (Ch. 10.3)، Common Rust Lifetime Misconceptions | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
+**المصادر:** The Rust Programming Language (Ch. 10.3)، Common Rust Lifetime Misconceptions | **التالي:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md)

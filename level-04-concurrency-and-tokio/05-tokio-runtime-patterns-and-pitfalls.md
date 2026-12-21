@@ -158,4 +158,4 @@ fn main() {
 - اختر القناة بدقة: `mpsc` للطوابير ذات الضغط العكسي، `oneshot` لرد واحد، `broadcast` للأحداث، و `watch` لآخر حالة وإشارات الإيقاف.
 - تجنّب مزالق Tokio الثلاثة: لا تحجب المنفّذ (استخدم `spawn_blocking`)، حرّر `std::sync::Mutex` قبل `.await`، وتحقّق من **Cancel Safety** داخل `tokio::select!`.
 
-**المصادر:** Tokio Tutorial (`tokio.rs`)، Tokio Select & Graceful Shutdown Guides، The Asynchronous Programming in Rust Book | **التالي:** [5.1 تخطيط الذاكرة ومحلية الذاكرة المخبئية](../level-05-performance-profiling-simd/01-memory-layout-and-cache-locality.md)
+**المصادر:** Tokio Tutorial (`tokio.rs`)، Tokio Select & Graceful Shutdown Guides، The Asynchronous Programming in Rust Book | **التالي:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](06-distributed-consensus-and-dst.md)

@@ -134,4 +134,4 @@ fn main() {
 - `RefCell<T>` ينقل فحص الاستعارة لوقت التشغيل — قلّص نطاق `borrow_mut()` لتفادي `panic!`.
 - `Cow<'a, T>` يمنحك أداءً صفري التخصيص في المسار الشائع مع مرونة التعديل عند الحاجة.
 
-**المصادر:** The Rust Programming Language (Ch. 15)، Too Many Linked Lists | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)
+**المصادر:** The Rust Programming Language (Ch. 15)، Too Many Linked Lists | **التالي:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](06-collections-complexity-and-hashing.md)

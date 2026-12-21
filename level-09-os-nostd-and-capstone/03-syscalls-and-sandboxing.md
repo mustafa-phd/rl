@@ -151,4 +151,4 @@ fn main() {
 - استخدم `OwnedFd` / `BorrowedFd` (I/O Safety) لمنع أخطاء Double-Close على واصفات نظام التشغيل.
 - طبّق العزل وأسقِط الصلاحيات فور انتهاء التهيئة وقبل معالجة أي مدخل غير موثوق.
 
-**المصادر:** Rust I/O Safety RFC (3128)، `seccompiler` / `cap-std` / `rustix`، Linux Kernel Seccomp & Landlock Docs | **التالي:** [9.4 مشروع التخرج المعماري (Capstone)](04-capstone-principal-systems-architecture.md)
+**المصادر:** Rust I/O Safety RFC (3128)، `seccompiler` / `cap-std` / `rustix`، Linux Kernel Seccomp & Landlock Docs | **التالي:** [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](04-ebpf-kernel-observability-aya.md)
