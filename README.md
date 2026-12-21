@@ -130,6 +130,8 @@
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` ومحلّلات `ELF64`/`PE` وآلة البايت كود المحصَّنة (`binary_vm`) في [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --example secure_session`.
 >
+> **مختبر بداية عملي (`Starter Lab`):** طبّق بدائيات المقارنة ثابتة الزمن والاختيار بلا تفرّع وتصفير الأسرار (`ct_eq` و `ct_select` و `zeroize_bytes` و `SecretBuf<N>`) من اختبارات فاشلة عمدًا في [`exercises/ex-08-constant-time/`](exercises/ex-08-constant-time/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time`.
+>
 > **مشروع المرحلة 8 (Milestone Project):** وسّع [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) بنوع إطار ثنائي جديد (Big-Endian + سقف `MAX_PAYLOAD`) محمي بـ `AES-256-GCM` ومفتاح مشتق من `ML-KEM-768` مع هدف تراجع `Arbitrary` تحت `#![forbid(unsafe_code)]`.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc && cargo clippy --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --all-targets -- -D warnings`
 

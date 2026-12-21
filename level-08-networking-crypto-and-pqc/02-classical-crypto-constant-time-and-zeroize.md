@@ -79,6 +79,9 @@ fn main() {
 
 > **تطبيق عملي قابل للتشغيل:** اختبر التشفير المصادَق `AES-256-GCM` ورفض التلاعب بالـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-08-crypto-pqc/src/aead.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` من اختبارات فاشلة عمدًا (بصفر تبعيات خارجية، للتدريب التعليمي قبل استخدام `subtle` و `zeroize` في الإنتاج) داخل [`ex-08-constant-time`](../exercises/ex-08-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time`
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

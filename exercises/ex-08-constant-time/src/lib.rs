@@ -6,9 +6,17 @@
 //! 3. `zeroize_bytes` و `SecretBuf<N>`: مسح الأسرار بـ `write_volatile` وحاجز
 //!    مترجم `compiler_fence(Ordering::SeqCst)`، مع إخفاء المحتوى في `Debug`.
 //!
-//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! > **تنبيه أمني (للتعلّم فقط — ليس للإنتاج):**
+//! > التطبيقات اليدوية لـ `ct_eq` و `ct_select` هنا **تعليمية فقط** لفهم الآلية؛
+//! > لأن محسّن **LLVM** قد يعيد إدخال تفرّعات شرطية أو تحويل عمليات البت أثناء
+//! > التحسين دون ضمان تشفيري رسمي. في كود الإنتاج استخدم دائمًا الحزم المدقَّقة:
+//! > `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` للمقارنة والاختيار
+//! > ثابتَي الزمن، وحزمة `zeroize` (مثل `zeroize::Zeroizing` / `ZeroizeOnDrop`)
+//! > لتصفير الأسرار بأمان (راجع درس 8.2).
+//!
+//! شغّل الاختبارات من جذر المستودع أو من داخل مجلد `exercises/`:
 //! ```text
-//! cargo test -p ex-08-constant-time
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time
 //! ```
 
 use std::fmt;
@@ -18,6 +26,9 @@ use std::sync::atomic::Ordering;
 ///
 /// - إذا اختلف الطولان، أعد `false`.
 /// - إذا تساوى الطولان، راكم `diff |= x ^ y` على جميع البايتات ثم أعد `diff == 0`.
+///
+/// **ملاحظة تعليمية:** هذا التطبيق اليدوي للتدريب فقط؛ لأن LLVM قد يعيد إدخال
+/// تفرّعات أثناء التحسين. في الإنتاج استخدم `subtle::ConstantTimeEq`.
 #[allow(unused_variables)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     todo!("قارن جميع البايتات بتراكم XOR/OR دون خروج مبكر")
@@ -27,6 +38,9 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 ///
 /// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(u8::from(choice));`
 /// ثم أعد `(a & mask) | (b & !mask)`.
+///
+/// **ملاحظة تعليمية:** هذا التطبيق اليدوي للتدريب فقط؛ لأن LLVM قد يحوّل القناع
+/// البتّي إلى تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم `subtle::ConditionallySelectable`.
 #[allow(unused_variables)]
 pub fn ct_select(choice: bool, a: u8, b: u8) -> u8 {
     todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي")
@@ -36,6 +50,9 @@ pub fn ct_select(choice: bool, a: u8, b: u8) -> u8 {
 ///
 /// تلميح: اكتب `0u8` في كل بايت عبر `core::ptr::write_volatile(byte, 0)`
 /// ثم أضف `core::sync::atomic::compiler_fence(Ordering::SeqCst)`.
+///
+/// **ملاحظة إنتاجية:** في الأنظمة الإنتاجية استخدم حزمة `zeroize` (مثل `zeroize::Zeroize`
+/// و `zeroize::Zeroizing`) للتعامل مع حواجز التحسين والسعة الاحتياطية بأمان.
 pub fn zeroize_bytes(buf: &mut [u8]) {
     // ثابت مكسور عمدًا: لا يصفّر البايتات! أصلحه بـ write_volatile و compiler_fence.
     let _ = (buf, Ordering::SeqCst);
