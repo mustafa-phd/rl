@@ -40,17 +40,15 @@ fn main() {
 ```rust
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ❌ تمرير Ordering::Release لعملية load (أو Acquire لعملية store) غير صالح منطقيًا
+// ❌ تمرير Ordering::Release لعملية load غير صالح منطقيًا (عملية قراءة لا تنشر كتابة!)
 fn main() {
-    let flag = AtomicBool::new(false);
-    // في Rust الحديثة هذا يسبب panic فوريًا في load مع Release؛
-    // وهنا خطأ ترجمة قريب: محاولة تعديل AtomicBool بنمط mut بدون عملية ذرّية عند المشاركة
-    let shared: &AtomicBool = &flag;
-    *shared = AtomicBool::new(true); // خطأ ترجمة E0594: لا يمكن الكتابة فوق مرجع مشترك &
+    let flag = AtomicBool::new(true);
+    // خطأ ترجمة (deny(invalid_atomic_ordering)): لا يمكن لـ load استخدام Release أو AcqRel
+    let _ = flag.load(Ordering::Release);
 }
 ```
 
-**لماذا يفشل؟** الأنواع الذرّية توفر **تعديلًا داخليًا آمنًا للخيوط** عبر دوالها (`store`, `load`, `fetch_add`) التي تأخذ `&self` و `Ordering` صريحًا، لا عبر إسناد مباشر على `&`.
+**لماذا يفشل؟** عملية `load` قراءة بحتة لا يمكنها «نشر» كتابات سابقة (`Release`)؛ لذلك تقبل فقط `Relaxed` أو `Acquire` أو `SeqCst` (بينما تقبل `store` فقط `Relaxed` أو `Release` أو `SeqCst`). يلتقط المترجم الترتيب الخاطئ الثابت وقت الترجمة عبر `#[deny(invalid_atomic_ordering)]`، ويُطلق `panic!` وقت التشغيل إذا مُرّر ترتيب غير صالح ديناميكيًا.
 
 ## مقارنة مستويات ترتيب الذاكرة (`Ordering`)
 
@@ -58,12 +56,13 @@ fn main() {
 | --- | --- | --- |
 | **`Relaxed`** | ذرّية العملية فقط؛ لا ترتيب مع متغيرات أخرى | عدّادات إحصائية مستقلة (`metrics`, `req_count`) |
 | **`Release`** (للكتابة) + **`Acquire`** (للقراءة) | علاقة **Happens-Before** بين خيط كاتب وخيط قارئ | **الافتراضي للأقفال والقنوات** ونشر البيانات (مثل مثالنا) |
-| **`AcqRel`** | يجمع `Acquire` + `Release` في عملية Read-Modify-Write | `fetch_sub` في `Arc::drop` و `compare_exchange` |
+| **`AcqRel`** | يجمع `Acquire` + `Release` في عملية Read-Modify-Write | عمليات Read-Modify-Write التي تقرأ وتنشر حالة مشتركة معًا (مثل `compare_exchange` أو `swap`) |
 | **`SeqCst`** | ترتيب كلي موحّد لكل الخيوط (الأقوى والأبطأ على ARM) | خوارزميات معقدة تتطلب ترتيبًا عالميًا بين عدة ذرّيات (مثل خوارزمية Dekker) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا لا نستخدم `Relaxed` بدل `Release/Acquire` في المثال؟** على معالجات **ARM64** و **RISC-V** (ضعيفة الترتيب)، قد يعيد المعالج ترتيب `READY.store(true)` قبل `DATA.store(...)`؛ فيقرأ المستهلك `READY == true` ثم يقرأ `DATA == 0`! قد يمر الاختبار على x86-64 ثم ينهار في خادم ARM بالإنتاج.
+- **لماذا لا نستخدم `Relaxed` بدل `Release/Acquire` في المثال؟** على معالجات **ARM64** و **RISC-V** (ضعيفة الترتيب)، قد يعيد المعالج أو المترجم ترتيب `READY.store(true)` قبل `DATA.store(...)`؛ فيقرأ المستهلك `READY == true` ثم يقرأ `DATA == 0`! قد يمر الاختبار على x86-64 ثم ينهار في خادم ARM بالإنتاج.
+- **كيف يزامن `std::sync::Arc::drop` فعليًا؟** لا يستخدم `Arc::drop` الترتيب `Ordering::AcqRel` في `fetch_sub`؛ بل ينفّذ `fetch_sub(1, Ordering::Release)` على كل إسقاط، ولا يستدعي `std::sync::atomic::fence(Ordering::Acquire)` إلا عندما تكون القيمة السابقة `1` (قبل تدمير القيمة الداخلية مباشرة) — مما يتجنّب حاجز `Acquire` غير ضروري في كل إسقاط غير نهائي.
 - **تكلفة False Sharing:** إذا وُضع عدّادان ذرّيان لخيطين مختلفين في نفس خط الكاش (64 بايت)، تتصارع النواتان على امتلاك الخط وتنهار السرعة. افصلهما بـ `#[repr(align(64))]`.
 
 ## خطأ شائع

@@ -58,29 +58,28 @@ fn main() {
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-// ❌ خطأ شائع في التزامن (TOCTOU): فحص القيمة ثم كتابتها بعمليتين منفصلتين بدون CAS!
-// وهنا خطأ ترجمة يذكّر بأن AtomicU64 لا يطبّق Copy (لأن نسخه يكسر الذرّية المشتركة)
+// ❌ تمرير Ordering::Release (أو AcqRel) كترتيب فشل (failure ordering) في compare_exchange_weak!
 fn main() {
-    let a = AtomicU64::new(10);
-    let b = a; // نقل ملكية (Move) وليس Copy
-    println!("{}", a.load(Ordering::Relaxed)); // خطأ ترجمة E0382: use of moved value `a`
-    let _ = b;
+    let x = AtomicU64::new(0);
+    // خطأ ترجمة (deny(invalid_atomic_ordering)): فشل CAS لا ينفّذ كتابة أصلًا
+    let _ = x.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::Release);
 }
 ```
 
-**لماذا يفشل؟** الأنواع الذرّية تمثّل موقع ذاكرة مشتركًا لا قيمة تُنسخ؛ يجب مشاركتها عبر مرجع `&AtomicU64` أو `Arc<AtomicU64>`. وتذكّر منطقيًا أن فصل `load()` عن `store()` بدون `compare_exchange` يخلق ثغرة **TOCTOU** (تغيّر القيمة بين القراءة والكتابة).
+**لماذا يفشل؟** تأخذ `compare_exchange` / `compare_exchange_weak` ترتيبَين منفصلين: `success` و `failure`. عند **الفشل** لا تُكتب أي قيمة جديدة بل تُنفّذ عملية **قراءة (`load`) فقط**؛ لذلك لا يجوز أبدًا تمرير `Release` أو `AcqRel` لترتيب الفشل، بل فقط `Relaxed` أو `Acquire` أو `SeqCst`.
 
 ## مقارنة: `compare_exchange` مقابل `compare_exchange_weak` وخطر ABA
 
 | المفهوم | السلوك الدقيق | القاعدة الهندسية |
 | --- | --- | --- |
 | **`compare_exchange`** | لا يفشل إلا إذا تغيّرت القيمة فعلًا | استخدمه لعملية واحدة خارج حلقة |
-| **`compare_exchange_weak`** | قد يفشل عارضًا (Spurious Failure) على ARM/LL-SC | **الأسرع داخل حلقة `while`** (مثل `atomic_max` و `fetch_update`) |
-| **مشكلة ABA** | تتغير القيمة `A → B → A` فيظن CAS أنها لم تتغير! | خطيرة مع المؤشرات المعاد تدويرها في Heap؛ تُحل بـ **عداد إصدار (Tagged Pointer)** أو Epoch-based Reclamation |
+| **`compare_exchange_weak`** | قد يفشل عارضًا (Spurious Failure) على ARM/LL-SC | **الأسرع داخل حلقة `while`** (مثل `atomic_max` و `try_update`) |
+| **مشكلة ABA** | تتغير القيمة `A → B → A` فيظن CAS أنها لم تتغير! | خطيرة مع المؤشرات المعاد تدويرها في Heap؛ تُكتشف بـ **عدّاد إصدار (Tagged Pointer)**، بينما تمنع **Epoch-based Reclamation** أو **Hazard Pointers** إعادة تحرير العنوان وتخصيصه مبكرًا |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى يكون `SpinLock` كارثة؟** إذا حجز خيط الـ `SpinLock` ثم أوقفه مجدول نظام التشغيل (Preemption)، ستظل بقية النوى تدور بـ 100% CPU بلا فائدة! لذلك في User-space استخدم `std::sync::Mutex` (الذي ينام عبر `futex`)، واحصر `SpinLock` في النواة أو أقسام حرجة مدتها بضع نانوثوانٍ فقط.
+- **لماذا لا يكفي فصل `load()` عن `store()`؟** قراءة قيمة ثم فحصها ثم كتابتها بعمليتين منفصلتين تخلق ثغرة **TOCTOU** (قد يغيّر خيط آخر القيمة بين القراءة والكتابة)؛ حلقة CAS تضمن أن التعديل لا يثبت إلا إذا بقيت القيمة كما قرأتها.
+- **متى يكون `SpinLock` كارثة؟** إذا حجز خيط الـ `SpinLock` ثم أوقفه مجدول نظام التشغيل (Preemption)، ستظل بقية النوى تدور بـ 100% CPU بلا فائدة! لذلك في User-space استخدم `std::sync::Mutex` (الذي ينام عبر بدائيات النظام مثل `futex` على Linux)، واحصر `SpinLock` في النواة أو أقسام حرجة مدتها بضع نانوثوانٍ فقط.
 - **ملاحظة:** لتحديثات الأرقام البسيطة وفّرت المكتبة القياسية `try_update` (المعروفة سابقًا بـ `fetch_update`) و `fetch_max` و `fetch_min` المبنية داخليًا على حلقة CAS.
 
 ## خطأ شائع
@@ -145,7 +144,7 @@ fn main() {
 
 ---
 
-- `compare_exchange_weak` (و `fetch_update`) هو حجر الأساس للتحديثات الذرّية الخالية من الأقفال دون ثغرات TOCTOU.
+- `compare_exchange_weak` (و `try_update`) هو حجر الأساس للتحديثات الذرّية الخالية من الأقفال دون ثغرات TOCTOU.
 - احذر من مشكلة **ABA** عند تطبيق هياكل بيانات قائمة على المؤشرات، واستخدم عدّاد إصدار أو Epoch Reclamation.
 - لا تستخدم `SpinLock` في User-space بدل `Mutex` إلا بعد قياس حقيقي؛ فالتنافس العالي يحرق المعالج.
 
