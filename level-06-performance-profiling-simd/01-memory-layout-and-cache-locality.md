@@ -1,39 +1,62 @@
 # 6.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`
 
-سرعة المعالج الحديث أسرع بـ **100 مرة** من الوصول للذاكرة الرئيسية (RAM)؛ لذلك فإن تنظيم البايتات داخل الهيكل (`Alignment`, `#[repr(C)]`, `Niche Optimization`) ومنع **التشارك الزائف (False Sharing)** واختيار **`SoA` مقابل `AoS`** يصنع فارقًا يصل إلى **5×–20×** في الأداء الحقيقي قبل أي تحسين خوارزمي آخر.
+سرعة المعالج الحديث أسرع بـ **100 مرة** من الوصول للذاكرة الرئيسية (`DRAM`)؛ لذلك فإن تنظيم البايتات داخل الهيكل (`Alignment`, `#[repr(...)]`, `Niche Optimization`)، وتفادي **تصادمات مجموعات الكاش (Cache-Set Conflict Misses)** و **التشارك الزائف (False Sharing)**، واختيار **`SoA` مقابل `AoS`** يصنع فارقًا يصل إلى **5×–20×** في الأداء الحقيقي قبل أي تحسين خوارزمي آخر.
 
-## مثال عملي: ترتيب الحقول، `#[repr(C)]`، وتجنب False Sharing بمحاذاة سطر الكاش (64 بايت)
+**خريطة الدرس:** نبدأ بمثال قابل للتشغيل يقيس أثر `#[repr(...)]` والمحاذاة و `Niche Optimization`، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[repr(C/align/packed/transparent)]`، Turbofish `::<T>`، و `std::ptr::addr_of!`)، ثم نغوص في **ترابط مجموعات الكاش وتصادمات قوى العدد 2**، **حدود المُجلِب العتادي (Prefetcher)**، و **TLB والصفحات الضخمة (Huge Pages)**، وأخيرًا نطبّق العزل بـ 128 بايت و `read_unaligned`.
+
+## مثال عملي: ترتيب الحقول، `#[repr(...)]`، و `Niche Optimization`
 
 ```rust
 use std::mem::{align_of, size_of};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // بـ #[repr(C)] يحتفظ المترجم بترتيب الحقول تمامًا كما كتبته -> حشو (Padding) مهدر!
 #[repr(C)]
 struct PaddedC { a: u8, b: u64, c: u8 } // 1 + (7 pad) + 8 + 1 + (7 pad) = 24 بايت
 
 // Rust الافتراضي (#[repr(Rust)]) يعيد ترتيب الحقول تلقائيًا لتقليل الحشو
-#[allow(dead_code)]
 struct AutoRust { a: u8, b: u64, c: u8 } // 8 + 1 + 1 + (6 pad) = 16 بايت
 
-// منع التشارك الزائف (False Sharing): كل عدّاد في سطر كاش مستقل (64 بايت)
-#[allow(dead_code)]
-#[repr(align(64))]
+// #[repr(transparent)] غلاف صفري التكلفة له نفس تخطيط و ABI الحقل الوحيد غير الصفري
+#[repr(transparent)]
+struct MeterId(u64);
+
+// منع التشارك الزائف (False Sharing): كل عدّاد في نطاق 128 بايت مستقل
+#[repr(align(128))]
 struct CachePaddedCounter {
     val: AtomicU64,
 }
 
 fn main() {
+    let p = PaddedC { a: 1, b: 2, c: 3 };
+    let r = AutoRust { a: 1, b: 2, c: 3 };
+    let id = MeterId(42);
+    let ctr = CachePaddedCounter { val: AtomicU64::new(id.0) };
+
+    assert_eq!(p.a as u64 + p.b + p.c as u64, r.a as u64 + r.b + r.c as u64);
+    assert_eq!(ctr.val.load(Ordering::Relaxed), 42);
     assert_eq!(size_of::<PaddedC>(), 24);
     assert_eq!(size_of::<AutoRust>(), 16);
-    assert_eq!(align_of::<CachePaddedCounter>(), 64);
-    assert_eq!(size_of::<CachePaddedCounter>(), 64);
+    assert_eq!(size_of::<MeterId>(), size_of::<u64>());
+    assert_eq!(align_of::<CachePaddedCounter>(), 128);
+    assert_eq!(size_of::<CachePaddedCounter>(), 128);
 
     // Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
     assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-    println!("PaddedC=24B, AutoRust=16B, CachePadded=64B");
+    println!("PaddedC=24B, AutoRust=16B, MeterId=8B, CachePadded=128B");
 }
 ```
+
+### تفكيك صياغة Rust من المبادئ الأولى (تخطيط الذاكرة والمحاذاة والمؤشرات الخام)
+
+كل سمة تخطيط في Rust تغيّر عقدًا مباشرًا بين المترجم والعتاد:
+
+- **`#[repr(C)]`:** يُلزم المترجم بترتيب الحقول في الذاكرة **بنفس ترتيب كتابتها** وإدراج حشو (`Padding`) لمحاذاة كل حقل وفق قواعد C ABI؛ ضروري لـ FFI وتخطيطات الشبكة/العتاد الثابتة، لكنه قد يُضخّم الهيكل إن لم تُرتّب حقوله من الأكبر محاذاة إلى الأصغر.
+- **`#[repr(align(N))]`:** يرفع الحد الأدنى لمحاذاة النوع إلى `N` بايت (يجب أن يكون `N` قوة للعدد 2 مثل `64` أو `128`)، ويُقرّب `size_of::<T>()` تلقائيًا إلى مضاعف `N` كي تبقى عناصر المصفوفة `[T; K]` محاذيةً جميعها.
+- **`#[repr(packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع Rust عادي `&s.field` على حقل غير محاذًى لأن مراجع Rust تحمل شرط محاذاة صارمًا (إخلاله سلوك غير معرّف `UB`، ويمنعه المترجم بالخطأ `E0793`).
+- **`#[repr(transparent)]`:** يُطبّق على `struct` أو `enum` يحوي **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود حقول `PhantomData` صفرية الحجم)؛ يضمن أن الغلاف (`Newtype`) يمتلك نفس الحجم والمحاذاة و **اتفاقية التمرير في السجلات (ABI)** تمامًا كالحقل الداخلي، فيمنح أمان أنواع صفري التكلفة حتى عبر حدود FFI.
+- **عامل Turbofish (`::<T>`):** في `size_of::<PaddedC>()` و `align_of::<CachePaddedCounter>()` لا توجد معاملات للدالة كي يستنتج المترجم النوع `T`، فنمرّره صراحةً عبر `::<T>`. يُقيّم المترجم القيمتين وقت الترجمة ويضعهما كثوابت فورية (`Immediate Constants`) في كود الآلة بلا أي تكلفة تشغيلية.
+- **`std::ptr::addr_of!(place)`:** يولّد مؤشرًا خامًا `*const Field` مباشرةً إلى عنوان الحقل **دون إنشاء مرجع وسيط `&Field`**؛ وهذا هو السبب الوحيد الذي يجعل قراءة حقل داخل `#[repr(packed)]` قانونيةً قبل تمريره إلى `std::ptr::read_unaligned`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -49,29 +72,73 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** معمارية المعالجات والذاكرة تتطلب أن تكون المحاذاة (`Alignment`) دائمًا من **قوى العدد 2** (`1, 2, 4, 8, 16, 32, 64, ...`)؛ لمحاذاة سطر الكاش استخدم `#[repr(align(64))]` (أو `128` على بعض معالجات Apple Silicon/ARM).
+**لماذا يفشل؟** دوائر فك العنونة في المعالج والكاش تعتمد على إزاحة البتات (`addr & (align - 1) == 0`)، لذا تشترط المحاذاة دائمًا قوة للعدد 2 (`1, 2, 4, 8, 16, 32, 64, 128, ...`).
 
-## مقارنة: سُلّم زمن الوصول (L1/L2/L3/TLB/DRAM)، `AoS` مقابل `SoA`، والتشارك الزائف
+---
+
+## ميكانيكا العتاد بعمق: سُلّم الذاكرة، ترابط المجموعات، المُجلِب، و `TLB`
+
+### 1. سُلّم زمن الوصول وتخطيط `AoS` مقابل `SoA`
 
 | المستوى في الذاكرة | زمن الوصول التقريبي | الأثر العملي على تخطيط البيانات |
 | --- | --- | --- |
-| **L1 Cache** (32–64 KB/نواة) | **~1 ns** (~4 دورات) | البيانات الساخنة المتجاورة تُعالج بأقصى سرعة للمعالج |
-| **L2 Cache** (256 KB–1 MB/نواة) | **~4 ns** (~12 دورة) | يتسع لهياكل متوسطة قبل الهبوط إلى الكاش المشترك |
+| **L1d Cache** (32–48 KiB/نواة) | **~1 ns** (~4 دورات) | البيانات الساخنة المتجاورة تُعالج بأقصى عرض نطاق للمعالج |
+| **L2 Cache** (256 KiB–2 MiB/نواة) | **~4 ns** (~12–14 دورة) | يتسع لمجموعات عمل متوسطة قبل الهبوط للكاش المشترك |
 | **L3 Cache** (مشترك بين الأنوية) | **~12–20 ns** (~40–60 دورة) | تضاعُف حجم الهيكل بسبب الحشو يُخرِج البيانات منه مبكرًا |
-| **TLB Miss** (ترجمة الصفحات) | **~10–100+ ns** (Page Walk) | تشتّت المؤشرات (`Box`/`Vec` متفرقة) يدمّر كاش ترجمة العناوين |
-| **DRAM** (الذاكرة الرئيسية) | **~60–100 ns** (~200+ دورة) | كل Cache Miss يوقف المعالج لمئات الدورات بلا عمل |
+| **dTLB Miss** (4-Level Page Walk) | **~10–100+ ns** | تشتّت الصفحات يفرض 4 قراءات متسلسلة لجدول الصفحات (`PML4 → PT`) |
+| **DRAM** (الذاكرة الرئيسية) | **~60–100 ns** (~200+ دورة) | كل Cache Miss يوقف المعالج مئات الدورات في انتظار الذاكرة |
 
 | النمط / المفهوم | كيف يُرتَّب في الذاكرة؟ | متى يتفوق؟ |
 | --- | --- | --- |
-| **AoS** (Array of Structures: `Vec<Particle>`) | `[x0,y0,mass0, x1,y1,mass1, ...]` | عند قراءة كل حقول الكائن الواحد معًا (وصول عشوائي لكائن فردي) |
-| **SoA** (Structure of Arrays: `struct Particles { xs: Vec<f32>, ys: Vec<f32> }`) | `[x0,x1,x2,...]` ثم `[y0,y1,y2,...]` | عند معالجة حقل واحد عبر ملايين العناصر — **كثافة كاش قصوى + تمهيد مثالي لـ SIMD!** |
-| **False Sharing** | عدّادان لخيطين مختلفين يقعان في نفس سطر الكاش (64 بايت) أو زوج الجلب المكاني (128 بايت) | يتسبب في ارتداد سطر الكاش بين الأنوية (**Cache Line Bouncing**) — يُحل بـ `#[repr(align(128))]` أو `crossbeam_utils::CachePadded` |
+| **AoS** (`Vec<Particle>`) | `[x0,y0,mass0, x1,y1,mass1, ...]` | عند قراءة كل حقول الكائن الواحد معًا (وصول عشوائي لكائن فردي) |
+| **SoA** (`struct Particles { xs: Vec<f32>, ys: Vec<f32> }`) | `[x0,x1,x2,...]` ثم `[y0,y1,y2,...]` | عند معالجة حقل واحد عبر ملايين العناصر — **كثافة كاش قصوى + تمهيد مثالي لـ SIMD** |
+| **False Sharing** | عدّادان لخيطين مختلفين يقعان في نفس سطر الكاش (64B) أو زوج الجلب المكاني (128B) | يسبّب ارتداد السطر عبر بروتوكول MESI (**Cache Line Bouncing**) — يُحل بـ `#[repr(align(128))]` |
 
-> **تطبيق عملي قابل للتشغيل:** جرّب مقارنة `ParticleAos` مقابل `ParticlesSoa` ومقارنة التشارك الزائف (`UnpaddedCounters` مقابل `CachePaddedCounters` بمحاذاة 128 بايت) في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات `criterion` في [`layout_and_hot_path.rs`](../examples/level-06-performance/benches/layout_and_hot_path.rs):
+### 2. ترابط مجموعات الكاش (`Cache-Set Associativity`) وتصادمات قوى العدد 2
+
+الكاش ليس جدولًا واحدًا كامل الترابط، بل يُقسّم العنوان إلى ثلاثة حقول بتّية: **`Tag | Set Index | Line Offset`**. في كاش **L1d نموذجي بسعة 32 KiB وترابط 8 طرق (`8-way Set-Associative`) وسطر 64 بايت**:
+
+- **إزاحة السطر (`Line Offset`):** بتات `[5:0]` (`6` بتات = `64` بايت).
+- **فهرس المجموعة (`Set Index`):** بتات `[11:6]` (`6` بتات = `64` مجموعة)، فتكون سعة كل طريق (`Way`) مساوية `64 × 64B = 4096B` (**4 KiB**).
+- **كارثة خطوة قوى العدد 2 (`Power-of-Two Conflict Misses`):** إذا قرأت مصفوفة بخطوة **`4096B`** (أو `8192B` أو عمود مصفوفة عرضها `1024 × f32`)، فإن بتات `[11:6]` تتطابق في كل وصول فتسقط جميع القراءات في **المجموعة 0 وحدها**! بعد 8 وصولات فقط تبدأ المجموعة 0 بطرد سطورها الحيّة (**Thrashing**) بينما **63 مجموعة أخرى (98% من L1d) فارغة تمامًا**.
+- **الحل الهندسي:** أضف حشوًا بسيطًا للصف (`Row Padding`) بمقدار سطر كاش واحد (مثل خطوة **`4160B = 65 × 64B`** بدل `4096B`) لتصبح الخطوة أولية نسبيًا مع عدد المجموعات (`gcd(65, 64) = 1`) فتتوزع الوصولات على جميع الـ 64 مجموعة بالتساوي.
+
+```rust
+// محاكاة حتمية لتصادم مجموعات الكاش في L1d (32 KiB، 8-way، سطر 64B => 64 مجموعة)
+fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -> usize {
+    (byte_offset >> line_bytes.trailing_zeros()) & (num_sets - 1)
+}
+
+fn unique_sets_touched(stride_bytes: usize, steps: usize) -> usize {
+    let mut seen = [false; 64];
+    for step in 0..steps {
+        seen[cache_set_index(step * stride_bytes, 64, 64)] = true;
+    }
+    seen.into_iter().filter(|&used| used).count()
+}
+
+fn main() {
+    // خطوة 4096B (قوة للعدد 2): كل الـ 64 وصولًا تتصادم في مجموعة واحدة!
+    assert_eq!(unique_sets_touched(4096, 64), 1);
+    // خطوة 4160B (65 * 64B): توزيع كامل على جميع المجموعات الـ 64
+    assert_eq!(unique_sets_touched(4160, 64), 64);
+    println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)");
+}
+```
+
+### 3. حدود المُجلِب العتادي (`Hardware Prefetcher`) وكاش `TLB` والصفحات الضخمة (`Huge Pages`)
+
+- **أين يتوقف المُجلِب العتادي؟** يتفوق مُجلِب L1d/L2 على الوصول الخطي والخطوات الثابتة، لكنه يتعطل في ثلاث حالات:
+  1. **حدود صفحة 4 KiB:** يتوقف المُجلِب عند كل حدّ صفحة افتراضية `4 KiB` لئلا يطلق خطأ صفحة (`Page Fault`) على صفحة غير مخصصة.
+  2. **مطاردة المؤشرات (`Pointer Chasing`):** هياكل مثل `LinkedList` أو شجرة `Box<Node>` ذات العناوين غير المتوقعة تُعمي المُجلِب بالكامل؛ استبدلها بمصفوفات مسطّحة وفهارس (`Vec<Node>` + `u32`).
+  3. **عدد التدفقات المحدود:** يتتبع كل نواة عددًا محدودًا من تدفقات الجلب المتزامنة (~16–32 تدفقًا)؛ قراءة 40 مصفوفة متوازية داخل حلقة واحدة تُنهك المُجلِب.
+- **عنق زجاجة `TLB` والصفحات الضخمة (`2 MiB Huge Pages`):** كاش ترجمة العناوين L1 dTLB يملك عادةً **~64 مدخلًا** فقط؛ بصفحات `4 KiB` لا يغطي إلا **`256 KiB`** من الذاكرة (`TLB Reach`)! عند الوصول العشوائي لجدول بحجم 1 GiB تقع كل قراءة تقريبًا في **dTLB Miss** تكلّف جولة 4 مستويات في جدول الصفحات. الترقية إلى صفحات **`2 MiB`** (`madvise(MADV_HUGEPAGE)` أو `hugetlbfs` على Linux) ترفع تغطية L1 dTLB بمقدار **512×** إلى **`128 MiB`** (مع الحذر من ارتفاع زمن الاستجابة أثناء ضغط الذاكرة في Transparent Huge Pages العشوائي).
+
+> **تطبيق عملي قابل للتشغيل:** جرّب `ParticleAos` مقابل `ParticlesSoa`، وعزل `CachePaddedCounters` (128B)، ودوال تصادم المجموعات (`cache_set_index`, `count_unique_cache_sets`, `strided_sum_u64`) في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات `criterion` في [`layout_and_hot_path.rs`](../examples/level-06-performance/benches/layout_and_hot_path.rs) و [`simd_benchmarks.rs`](../examples/level-06-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-06-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench layout_and_hot_path
-> cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench layout_and_hot_path -- false_sharing
+> cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench simd_benchmarks -- cache_set_stride
 > ```
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord` ومحاذاة `CachePaddedSlot` في [`ex-06-perf-swar`](../exercises/ex-06-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-perf-swar`.
@@ -79,19 +146,20 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `#[repr(align(128))]` (أو `crossbeam_utils::CachePadded`) أدق من 64 بايت في الإنتاج؟** بروتوكول تماسك الكاش (MESI) يعمل على سطر 64 بايت، لكن معالجات `x86_64` تفعّل **المُجلِب المكاني (Adjacent Cache-Line Spatial Prefetcher)** الذي يجلب زوجَي سطور (128 بايت) معًا، كما أن معالجات Apple Silicon تستخدم سطور كاش 128 بايت؛ لذا العزل بـ 128 بايت يمنع False Sharing على جميع المعماريات. استخدمه فقط على البيانات المتنازَع على كتابتها بين خيوط متعددة (عدّادات أو مؤشرات `head`/`tail`) لا على مصفوفات ضخمة.
-- **تضخّم الـ `enum` وحلّه بـ `Box<T>` (Enum Variant Boxing):** حجم أي `enum` يساوي حجم **أكبر حالة فيه** زائد المميّز؛ فإذا كانت حالة نادرة تحمل مصفوفة `[u8; 512]` فستدفع كل الحالات الشائعة 512+ بايت! تغليف الحالة الضخمة النادرة بـ `Large(Box<[u8; 512]>)` يقلّص حجم الـ `enum` إلى حجم مؤشر واحد ويضاعف العناصر داخل L1/L2.
-- **خطر `#[repr(packed)]` والقراءة الآمنة غير المحاذاة:** إلغاء الحشو عبر `#[repr(packed)]` لصيغ الشبكة/العتاد يجعل أخذ مرجع `&s.field` **سلوكًا غير معرّف (UB)** يرفضه المترجم (`E0793`) لأن المراجع في Rust تشترط المحاذاة دائمًا؛ لقراءة حقل غير محاذى استخدم النسخ المباشر لقيم `Copy` أو مؤشرًا خامًا عبر `std::ptr::addr_of!(s.field)` مع `unsafe { std::ptr::read_unaligned(ptr) }`.
+- **تضخّم الـ `enum` وحلّه بـ `Box<T>` (Enum Variant Boxing):** حجم أي `enum` يساوي حجم **أكبر حالة فيه** زائد المميّز؛ فإذا كانت حالة نادرة تحمل `[u8; 512]` فستدفع كل الحالات الشائعة 512+ بايت! تغليف الحالة الضخمة النادرة بـ `Large(Box<[u8; 512]>)` يقلّص حجم الـ `enum` إلى حجم مؤشر واحد ويضاعف العناصر داخل L1/L2.
+- **خطر `#[repr(packed)]` والقراءة الآمنة غير المحاذاة:** لقراءة حقل داخل هيكل `#[repr(packed)]` دون UB، استخرج عنوانه عبر `std::ptr::addr_of!(hdr.len)` ثم اقرأه بـ `std::ptr::read_unaligned`:
 
 ```rust
 use std::ptr::{addr_of, read_unaligned};
 
 #[repr(packed)]
-struct WireHeader { _tag: u8, len: u32 }
+struct WireHeader { tag: u8, len: u32 }
 
 fn main() {
-    let hdr = WireHeader { _tag: 1, len: 1024 };
+    let hdr = WireHeader { tag: 1, len: 1024 };
     // SAFETY: المؤشر يشير إلى حقل `len` الصالح والمهيّأ داخل `hdr`، و read_unaligned لا يشترط محاذاة 4B.
     let len = unsafe { read_unaligned(addr_of!(hdr.len)) };
+    assert_eq!(hdr.tag, 1);
     assert_eq!(len, 1024);
     assert_eq!(std::mem::size_of::<WireHeader>(), 5);
 }
@@ -141,6 +209,10 @@ struct BadC { a: u8, b: u32, c: u8 }
 struct GoodC { b: u32, a: u8, c: u8 }
 
 fn main() {
+    let bad = BadC { a: 1, b: 2, c: 3 };
+    let good = GoodC { b: 2, a: 1, c: 3 };
+    assert_eq!(bad.b, good.b);
+    assert_eq!(bad.a + bad.c, good.a + good.c);
     assert_eq!(size_of::<BadC>(), 12);
     assert_eq!(size_of::<GoodC>(), 8);
     println!("BadC=12B -> GoodC=8B (33% saved)");
@@ -151,8 +223,8 @@ fn main() {
 
 ---
 
-- ترتيب الحقول و `Niche Optimization` وتغليف حالات `enum` الضخمة بـ `Box<T>` تقلّص بصمة الذاكرة وترفع الإصابة في L1/L2/L3 و TLB.
-- استخدم **`#[repr(align(128))]`** (أو `crossbeam_utils::CachePadded`) لعزل المتغيرات الذرّية المتنازَع عليها ومنع **False Sharing** والمُجلِب المكاني.
-- مع `#[repr(packed)]` لا تأخذ مرجعًا مباشرًا؛ استخدم `std::ptr::addr_of!` مع `read_unaligned`، وحوّل المصفوفات الساخنة من **AoS** إلى **SoA**.
+- ترتيب الحقول و `Niche Optimization` و `#[repr(transparent)]` وتغليف حالات `enum` الضخمة بـ `Box<T>` تقلّص بصمة الذاكرة وترفع الإصابة في L1/L2/L3 و TLB.
+- تجنّب خطوات قوى العدد 2 (مثل 4096B) لمنع **Cache-Set Conflict Misses**، وتجنّب مطاردة المؤشرات لإبقاء المُجلِب العتادي فعّالًا، وفكّر بصفحات `2 MiB` للبيانات الضخمة العشوائية.
+- استخدم **`#[repr(align(128))]`** لعزل العدّادات المتنازَع عليها ومنع **False Sharing**، ومع `#[repr(packed)]` اقرأ الحقول عبر `std::ptr::addr_of!` و `read_unaligned`.
 
-**المصادر:** The Rust Performance Book، The Rust Reference (Type Layout)، Rust Atomics and Locks (Ch. 7 — Cache Coherence) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](../level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md)
+**المصادر:** Ulrich Drepper — *What Every Programmer Should Know About Memory*، Hennessy & Patterson — *Computer Architecture: A Quantitative Approach*، *The Rust Performance Book*، *The Rust Reference (Type Layout)*، *Rust Atomics and Locks (Ch. 7 — Cache Coherence)* | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](../level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md)
