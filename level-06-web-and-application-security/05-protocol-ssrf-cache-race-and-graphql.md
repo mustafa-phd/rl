@@ -239,7 +239,11 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
         }
         let val = raw_val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if has_cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+            if has_cl
+                || val.is_empty()
+                || !val.bytes().all(|b| b.is_ascii_digit())
+                || val.parse::<usize>().is_err()
+            {
                 return Err("duplicate or invalid Content-Length");
             }
             has_cl = true;
@@ -259,14 +263,49 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
 }
 
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
+    let mut declared_cl: Option<usize> = None;
+    let mut host_seen = false;
     for &(name, val) in headers {
-        if name.bytes().any(|b| b.is_ascii_uppercase()) || val.contains(['\r', '\n', '\0']) {
-            return Err("H2 CRLF/case smuggling rejected");
+        if name.is_empty()
+            || name.bytes().any(|b| b.is_ascii_uppercase())
+            || !name.bytes().all(is_http_token)
+        {
+            return Err("H2 invalid header name rejected");
         }
-        if matches!(name, "transfer-encoding" | "connection" | "upgrade") {
-            return Err("H2.TE forbidden hop-by-hop header");
+        if val.contains(['\r', '\n', '\0'])
+            || val.starts_with([' ', '\t'])
+            || val.ends_with([' ', '\t'])
+        {
+            return Err("H2 CRLF/OWS smuggling rejected");
         }
-        if name == "content-length" && val.parse::<usize>().ok() != Some(actual_body_len) {
+        match name {
+            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
+                return Err("H2.TE forbidden hop-by-hop header");
+            }
+            "te" if !val.eq_ignore_ascii_case("trailers") => {
+                return Err("H2.TE non-trailers TE header rejected");
+            }
+            "host" => {
+                if host_seen || val.is_empty() {
+                    return Err("H2 duplicate or empty host header rejected");
+                }
+                host_seen = true;
+            }
+            "content-length" => {
+                if declared_cl.is_some()
+                    || val.is_empty()
+                    || !val.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err("H2.CL duplicate or invalid Content-Length");
+                }
+                let parsed = val.parse::<usize>().map_err(|_| "H2.CL overflow")?;
+                declared_cl = Some(parsed);
+            }
+            _ => {}
+        }
+    }
+    if let Some(cl) = declared_cl {
+        if cl != actual_body_len {
             return Err("H2.CL length mismatch");
         }
     }
@@ -275,12 +314,17 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
 
 fn main() {
     assert_eq!(validate_http1_framing("POST /pay HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n"), Ok("content-length"));
+    assert!(validate_http1_framing("POST / HTTP/1.1\r\nContent-Length: 999999999999999999999999999999\r\n\r\n").is_err());
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n").is_err());
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding:\r\n chunked\r\n\r\n").is_err());
     assert!(validate_h2_downgrade(&[("content-length", "0")], 19).is_err());
+    assert!(validate_h2_downgrade(&[("content-length", "+5")], 5).is_err());
+    assert!(validate_h2_downgrade(&[("content-length", "5"), ("content-length", "5")], 5).is_err());
+    assert!(validate_h2_downgrade(&[("keep-alive", "timeout=5")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("te", "gzip")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "v\r\nTransfer-Encoding: chunked")], 0).is_err());
-    assert!(validate_h2_downgrade(&[("content-length", "5")], 5).is_ok());
+    assert!(validate_h2_downgrade(&[("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9112/9113 smuggling invariants verified");
 }
 ```
@@ -297,6 +341,36 @@ fn main() {
 ```rust
 use std::collections::BTreeMap;
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
+    let bytes = input.as_bytes();
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1).ok_or("malformed % sequence")?)
+                .ok_or("malformed % sequence")?;
+            let lo = hex_nibble(*bytes.get(i + 2).ok_or("malformed % sequence")?)
+                .ok_or("malformed % sequence")?;
+            out.push((hi << 4) | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).map_err(|_| "invalid utf-8")?;
+    Ok((decoded, changed))
+}
+
 fn canonical_cache_key(
     method: &str,
     path: &str,
@@ -311,25 +385,71 @@ fn canonical_cache_key(
     for &(h, _) in headers {
         if matches!(
             h.to_ascii_lowercase().as_str(),
-            "x-forwarded-host" | "x-original-url" | "x-forwarded-scheme"
+            "forwarded"
+                | "x-forwarded-host"
+                | "x-forwarded-proto"
+                | "x-forwarded-port"
+                | "x-original-url"
+                | "x-rewrite-url"
+                | "x-forwarded-scheme"
+                | "x-host"
+                | "x-http-method-override"
+                | "x-method-override"
         ) {
             return Err("unkeyed poison header rejected");
         }
     }
-    let lower = path.to_ascii_lowercase();
-    if lower.starts_with("/account") && (lower.contains(';') || lower.ends_with(".css") || lower.ends_with(".js")) {
+    if !path.starts_with('/')
+        || path.contains(['\\', '#'])
+        || path.contains("//")
+        || path.split('/').any(|s| s == "." || s == "..")
+    {
+        return Err("unsafe cache path rejected");
+    }
+    let (decoded_path, changed) = percent_decode_once(path)?;
+    if changed && percent_decode_once(&decoded_path)?.1 {
+        return Err("multi-layer percent encoding rejected");
+    }
+    if !decoded_path.starts_with('/')
+        || decoded_path.contains(['\\', '#'])
+        || decoded_path.contains("//")
+        || decoded_path.split('/').any(|s| s == "." || s == "..")
+    {
+        return Err("unsafe decoded cache path rejected");
+    }
+    let lower = decoded_path.to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches('/');
+    if (lower.starts_with("/account") || trimmed == "/account")
+        && (lower.contains(';')
+            || trimmed.ends_with(".css")
+            || trimmed.ends_with(".js"))
+    {
         return Err("Web Cache Deception path confusion rejected");
     }
-    let mut kept = BTreeMap::new();
+    let mut kept: BTreeMap<String, String> = BTreeMap::new();
     if let Some(q) = query {
-        if q.contains(';') { return Err("Parameter Cloaking ';' rejected"); }
+        if q.contains([';', '#']) {
+            return Err("Parameter Cloaking ';' rejected");
+        }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            if allowed_params.contains(&k) { kept.insert(k, v); }
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let (k, k_changed) = percent_decode_once(raw_k)?;
+            let (v, v_changed) = percent_decode_once(raw_v)?;
+            if (k_changed && percent_decode_once(&k)?.1)
+                || (v_changed && percent_decode_once(&v)?.1)
+            {
+                return Err("multi-layer query encoding rejected");
+            }
+            if k.contains([';', '#']) || v.contains([';', '#']) {
+                return Err("encoded Parameter Cloaking ';' rejected");
+            }
+            if allowed_params.contains(&k.as_str()) && kept.insert(k, v).is_some() {
+                return Err("duplicate allowed query parameter (HPP) rejected");
+            }
         }
     }
     let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(if qs.is_empty() { path.to_string() } else { format!("{path}?{}", qs.join("&")) })
+    Ok(if qs.is_empty() { decoded_path } else { format!("{decoded_path}?{}", qs.join("&")) })
 }
 
 fn main() {
@@ -337,7 +457,10 @@ fn main() {
     assert!(canonical_cache_key("GET", "/docs", None, 16, &[], &[]).is_err()); // Fat GET
     assert!(canonical_cache_key("GET", "/docs", None, 0, &[("X-Forwarded-Host", "evil.com")], &[]).is_err());
     assert!(canonical_cache_key("GET", "/docs", Some("utm=1;cb=evil"), 0, &[], &["cb"]).is_err());
+    assert!(canonical_cache_key("GET", "/docs", Some("lang=ar&lang=en"), 0, &[], &["lang"]).is_err());
     assert!(canonical_cache_key("GET", "/account/settings/nonexistent.css", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/account/settings%3bv=1.js", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/%61ccount/settings/x.css", None, 0, &[], &[]).is_err());
     println!("Cache key canonicalizer & deception guard verified");
 }
 ```
@@ -408,16 +531,21 @@ fn detect_fragment_cycle<'a>(
     name: &'a str,
     graph: &HashMap<&'a str, Vec<&'a str>>,
     visiting: &mut HashSet<&'a str>,
+    visited: &mut HashSet<&'a str>,
 ) -> Result<(), &'static str> {
+    if visited.contains(name) {
+        return Ok(());
+    }
     if !visiting.insert(name) {
         return Err("GraphQL cyclic fragment detected");
     }
     if let Some(children) = graph.get(name) {
         for &child in children {
-            detect_fragment_cycle(child, graph, visiting)?;
+            detect_fragment_cycle(child, graph, visiting, visited)?;
         }
     }
     visiting.remove(name);
+    visited.insert(name);
     Ok(())
 }
 
@@ -432,7 +560,15 @@ fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool)
 
 fn main() {
     let cyclic: HashMap<&str, Vec<&str>> = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
-    assert!(detect_fragment_cycle("A", &cyclic, &mut HashSet::new()).is_err());
+    assert!(detect_fragment_cycle("A", &cyclic, &mut HashSet::new(), &mut HashSet::new()).is_err());
+
+    let diamond: HashMap<&str, Vec<&str>> = HashMap::from([
+        ("Root", vec!["L", "R"]),
+        ("L", vec!["Leaf"]),
+        ("R", vec!["Leaf"]),
+        ("Leaf", vec![]),
+    ]);
+    assert!(detect_fragment_cycle("Root", &diamond, &mut HashSet::new(), &mut HashSet::new()).is_ok());
 
     assert!(authorize_field("User", "name", false, false).is_ok());
     assert!(authorize_field("User", "salary", false, true).is_ok());

@@ -20,6 +20,8 @@ use thiserror::Error;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MAX_PERCENT_DECODE_LAYERS: usize = 4;
+const MAX_FRAGMENT_CHAIN_DEPTH: usize = 64;
+const MAX_FRAGMENT_EXPANSION_STEPS: usize = 4_096;
 
 /// أخطاء أمن البروتوكولات والذاكرة المخبأة و GraphQL والتزامن.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -325,7 +327,15 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, ProtocolError
         }
     }
 
-    let mut lines = raw_head.split("\r\n");
+    // RFC 9112 §2.1: يجب أن تنتهي كتلة الترويسات بفاصل `\r\n\r\n` صريح دون كتل مدمجة لاحقة
+    let Some(header_block) = raw_head.strip_suffix("\r\n\r\n") else {
+        return Err(ProtocolError::HttpSmugglingRejected);
+    };
+    if header_block.contains("\r\n\r\n") {
+        return Err(ProtocolError::HttpSmugglingRejected);
+    }
+
+    let mut lines = header_block.split("\r\n");
     let request_line = lines.next().ok_or(ProtocolError::HttpSmugglingRejected)?;
     let mut parts = request_line.split(' ');
     let method = parts.next().unwrap_or("");
@@ -343,10 +353,11 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, ProtocolError
 
     let mut content_length: Option<usize> = None;
     let mut transfer_encoding_seen = false;
+    let mut host_count: usize = 0;
 
     for line in lines {
         if line.is_empty() {
-            break;
+            return Err(ProtocolError::HttpSmugglingRejected);
         }
         // RFC 9112 §5.2: رفض obs-fold (سطر يبدأ بمسافة أو Tab)
         if line.starts_with(' ') || line.starts_with('\t') {
@@ -364,7 +375,12 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, ProtocolError
         }
         let val = raw_val.trim_matches([' ', '\t']);
 
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case("host") {
+            host_count += 1;
+            if host_count > 1 || val.is_empty() {
+                return Err(ProtocolError::HttpSmugglingRejected);
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
             // رفض أي Content-Length مكرر (سواء متطابق أو متعارض) لإغلاق تباين الوكلاء
             if content_length.is_some()
                 || val.is_empty()
@@ -377,12 +393,21 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, ProtocolError
                 .map_err(|_| ProtocolError::HttpSmugglingRejected)?;
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            // RFC 9112 §6.3: Transfer-Encoding غير صالح في HTTP/1.0
+            if version == "HTTP/1.0" {
+                return Err(ProtocolError::HttpSmugglingRejected);
+            }
             // رفض TE.TE: أي تكرار أو قيمة غير `chunked` الحرفية (مثل xchunked أو chunked, identity)
             if transfer_encoding_seen || !val.eq_ignore_ascii_case("chunked") {
                 return Err(ProtocolError::HttpSmugglingRejected);
             }
             transfer_encoding_seen = true;
         }
+    }
+
+    // RFC 9112 §3.2: يتطلب HTTP/1.1 ترويسة Host واحدة بالضبط
+    if version == "HTTP/1.1" && host_count != 1 {
+        return Err(ProtocolError::HttpSmugglingRejected);
     }
 
     match (content_length, transfer_encoding_seen) {
@@ -464,6 +489,7 @@ pub fn validate_h2_downgrade_headers(
     actual_body_len: usize,
 ) -> Result<(), ProtocolError> {
     let mut declared_cl: Option<usize> = None;
+    let mut host_seen = false;
 
     for &(name, val) in headers {
         if name.is_empty()
@@ -472,9 +498,13 @@ pub fn validate_h2_downgrade_headers(
         {
             return Err(ProtocolError::HttpSmugglingRejected);
         }
-        if val.bytes().any(|b| {
-            b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
-        }) {
+        // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
+        if val.starts_with([' ', '\t'])
+            || val.ends_with([' ', '\t'])
+            || val.bytes().any(|b| {
+                b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
+            })
+        {
             return Err(ProtocolError::HttpSmugglingRejected);
         }
 
@@ -484,6 +514,12 @@ pub fn validate_h2_downgrade_headers(
             }
             "te" if !val.eq_ignore_ascii_case("trailers") => {
                 return Err(ProtocolError::HttpSmugglingRejected);
+            }
+            "host" => {
+                if host_seen || val.is_empty() {
+                    return Err(ProtocolError::HttpSmugglingRejected);
+                }
+                host_seen = true;
             }
             "content-length" => {
                 if declared_cl.is_some()
@@ -538,11 +574,16 @@ pub struct CacheKeyPolicy<'a> {
 }
 
 const UNKEYED_POISON_HEADERS: &[&str] = &[
+    "forwarded",
     "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
     "x-original-url",
     "x-rewrite-url",
     "x-forwarded-scheme",
     "x-host",
+    "x-http-method-override",
+    "x-method-override",
 ];
 
 const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
@@ -575,37 +616,95 @@ pub fn canonicalize_cache_key(
         }
     }
 
-    if !req.path.starts_with('/') || req.path.contains('\\') || req.path.contains('\0') {
+    if !req.path.starts_with('/')
+        || req.path.contains('\\')
+        || req.path.contains('#')
+        || req.path.contains("//")
+        || req.path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || req.path.split('/').any(|seg| seg == "." || seg == "..")
+    {
         return Err(ProtocolError::CachePolicyViolation);
     }
 
-    let (decoded_path, _) =
+    let (decoded_path, path_changed) =
         strict_percent_decode_once(req.path).map_err(|_| ProtocolError::CachePolicyViolation)?;
+    if path_changed {
+        // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252f)
+        let (_, second_changed) = strict_percent_decode_once(&decoded_path)
+            .map_err(|_| ProtocolError::CachePolicyViolation)?;
+        if second_changed {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
+    }
+    if !decoded_path.starts_with('/')
+        || decoded_path.contains('\\')
+        || decoded_path.contains('#')
+        || decoded_path.contains("//")
+        || decoded_path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || decoded_path.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return Err(ProtocolError::CachePolicyViolation);
+    }
+
     let lower_path = decoded_path.to_ascii_lowercase();
+    let trimmed_path = lower_path.trim_end_matches('/');
 
     // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
     for prefix in policy.sensitive_prefixes {
         let norm_prefix = prefix.to_ascii_lowercase();
-        if lower_path.starts_with(&norm_prefix)
+        let norm_prefix_trimmed = norm_prefix.trim_end_matches('/');
+        let matches_prefix = lower_path.starts_with(&norm_prefix)
+            || trimmed_path == norm_prefix_trimmed
+            || trimmed_path.starts_with(&format!("{norm_prefix_trimmed}/"));
+        if matches_prefix
             && (lower_path.contains(';')
                 || STATIC_DECEPTION_EXTENSIONS
                     .iter()
-                    .any(|ext| lower_path.ends_with(ext)))
+                    .any(|ext| lower_path.ends_with(ext) || trimmed_path.ends_with(ext)))
         {
             return Err(ProtocolError::CachePolicyViolation);
         }
     }
 
-    let mut canonical_params: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut canonical_params: BTreeMap<String, String> = BTreeMap::new();
     if let Some(q) = req.query {
-        // منع Parameter Cloaking عبر الفاصلة المنقوطة `;`
-        if q.contains(';') {
+        // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
+        if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(ProtocolError::CachePolicyViolation);
         }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            if policy.allowed_query_params.contains(&k) && canonical_params.insert(k, v).is_some() {
-                // رفض تكرار نفس المعامل (HTTP Parameter Pollution)
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let (decoded_k, k_changed) = strict_percent_decode_once(raw_k)
+                .map_err(|_| ProtocolError::CachePolicyViolation)?;
+            let (decoded_v, v_changed) = strict_percent_decode_once(raw_v)
+                .map_err(|_| ProtocolError::CachePolicyViolation)?;
+            if k_changed {
+                let (_, k_second) = strict_percent_decode_once(&decoded_k)
+                    .map_err(|_| ProtocolError::CachePolicyViolation)?;
+                if k_second {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+            }
+            if v_changed {
+                let (_, v_second) = strict_percent_decode_once(&decoded_v)
+                    .map_err(|_| ProtocolError::CachePolicyViolation)?;
+                if v_second {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+            }
+            if decoded_k.contains(';')
+                || decoded_v.contains(';')
+                || decoded_k.contains('#')
+                || decoded_v.contains('#')
+                || decoded_k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || decoded_v.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err(ProtocolError::CachePolicyViolation);
+            }
+            if policy.allowed_query_params.contains(&decoded_k.as_str())
+                && canonical_params.insert(decoded_k, decoded_v).is_some()
+            {
+                // رفض تكرار نفس المعامل بعد فك الترميز (HTTP Parameter Pollution)
                 return Err(ProtocolError::CachePolicyViolation);
             }
         }
@@ -614,14 +713,14 @@ pub fn canonicalize_cache_key(
     let scheme = req.scheme.to_ascii_lowercase();
     let host = req.canonical_host.to_ascii_lowercase();
     if canonical_params.is_empty() {
-        Ok(format!("{scheme}://{host}{}", req.path))
+        Ok(format!("{scheme}://{host}{decoded_path}"))
     } else {
         let query_str = canonical_params
             .into_iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>()
             .join("&");
-        Ok(format!("{scheme}://{host}{}?{query_str}", req.path))
+        Ok(format!("{scheme}://{host}{decoded_path}?{query_str}"))
     }
 }
 
@@ -868,6 +967,8 @@ enum GqlToken {
     RParen,
     Colon,
     Spread,
+    At,
+    Dollar,
 }
 
 fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
@@ -940,6 +1041,14 @@ fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
                 tokens.push(GqlToken::Colon);
                 i += 1;
             }
+            b'@' => {
+                tokens.push(GqlToken::At);
+                i += 1;
+            }
+            b'$' => {
+                tokens.push(GqlToken::Dollar);
+                i += 1;
+            }
             b'.' if bytes[i..].starts_with(b"...") => {
                 tokens.push(GqlToken::Spread);
                 i += 3;
@@ -967,6 +1076,43 @@ struct SelectionSummary {
     spreads: Vec<(String, usize)>,
 }
 
+fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolError> {
+    if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+        return Ok(());
+    }
+    let mut pdepth = 0usize;
+    while *pos < tokens.len() {
+        match tokens[*pos] {
+            GqlToken::LParen => pdepth += 1,
+            GqlToken::RParen => {
+                pdepth -= 1;
+                *pos += 1;
+                if pdepth == 0 {
+                    return Ok(());
+                }
+                continue;
+            }
+            _ => {}
+        }
+        *pos += 1;
+    }
+    Err(ProtocolError::GraphQlMalformed)
+}
+
+fn skip_directives(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolError> {
+    while matches!(tokens.get(*pos), Some(GqlToken::At)) {
+        *pos += 1;
+        if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
+            return Err(ProtocolError::GraphQlMalformed);
+        }
+        *pos += 1;
+        if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+            skip_paren_group(tokens, pos)?;
+        }
+    }
+    Ok(())
+}
+
 fn parse_selection_set(
     tokens: &[GqlToken],
     pos: &mut usize,
@@ -977,6 +1123,7 @@ fn parse_selection_set(
     }
     *pos += 1;
     let current_depth = base_depth + 1;
+    let mut has_selection = false;
     let mut summary = SelectionSummary {
         local_depth: current_depth,
         field_cost: 0,
@@ -987,64 +1134,66 @@ fn parse_selection_set(
     while *pos < tokens.len() {
         match &tokens[*pos] {
             GqlToken::RBrace => {
+                if !has_selection {
+                    return Err(ProtocolError::GraphQlMalformed);
+                }
                 *pos += 1;
                 return Ok(summary);
             }
             GqlToken::Spread => {
+                has_selection = true;
                 *pos += 1;
                 match tokens.get(*pos) {
                     Some(GqlToken::Ident(kw)) if kw == "on" => {
-                        // Inline fragment: `... on Type { ... }`
+                        // Typed inline fragment: `... on Type @dir { ... }`
                         *pos += 1;
-                        if matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                            *pos += 1;
+                        if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
+                            return Err(ProtocolError::GraphQlMalformed);
                         }
-                        if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-                            let sub = parse_selection_set(tokens, pos, base_depth)?;
-                            summary.local_depth = summary.local_depth.max(sub.local_depth);
-                            summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
-                            summary.aliases = summary.aliases.saturating_add(sub.aliases);
-                            summary.spreads.extend(sub.spreads);
-                        }
+                        *pos += 1;
+                        skip_directives(tokens, pos)?;
+                        let sub = parse_selection_set(tokens, pos, base_depth)?;
+                        summary.local_depth = summary.local_depth.max(sub.local_depth);
+                        summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
+                        summary.aliases = summary.aliases.saturating_add(sub.aliases);
+                        summary.spreads.extend(sub.spreads);
+                    }
+                    Some(GqlToken::At) | Some(GqlToken::LBrace) => {
+                        // Untyped inline fragment: `... @include(if: $v) { ... }` or `... { ... }`
+                        skip_directives(tokens, pos)?;
+                        let sub = parse_selection_set(tokens, pos, base_depth)?;
+                        summary.local_depth = summary.local_depth.max(sub.local_depth);
+                        summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
+                        summary.aliases = summary.aliases.saturating_add(sub.aliases);
+                        summary.spreads.extend(sub.spreads);
                     }
                     Some(GqlToken::Ident(frag_name)) => {
                         summary.spreads.push((frag_name.clone(), base_depth));
                         *pos += 1;
+                        skip_directives(tokens, pos)?;
                     }
                     _ => return Err(ProtocolError::GraphQlMalformed),
                 }
             }
             GqlToken::Ident(_) => {
+                has_selection = true;
                 *pos += 1;
                 if matches!(tokens.get(*pos), Some(GqlToken::Colon)) {
                     // alias: field
                     summary.aliases = summary.aliases.saturating_add(1);
                     *pos += 1;
-                    if matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                        *pos += 1;
+                    if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
+                        return Err(ProtocolError::GraphQlMalformed);
                     }
+                    *pos += 1;
                 }
                 summary.field_cost = summary.field_cost.saturating_add(1);
 
-                // تجاوز قائمة الوسائط `( ... )` بأمان
+                // تجاوز قائمة الوسائط `( ... )` والتوجيهات `@dir(...)` بأمان
                 if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    let mut pdepth = 0usize;
-                    while *pos < tokens.len() {
-                        match tokens[*pos] {
-                            GqlToken::LParen => pdepth += 1,
-                            GqlToken::RParen => {
-                                pdepth = pdepth.saturating_sub(1);
-                                *pos += 1;
-                                if pdepth == 0 {
-                                    break;
-                                }
-                                continue;
-                            }
-                            _ => {}
-                        }
-                        *pos += 1;
-                    }
+                    skip_paren_group(tokens, pos)?;
                 }
+                skip_directives(tokens, pos)?;
 
                 if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
                     let sub = parse_selection_set(tokens, pos, current_depth)?;
@@ -1054,7 +1203,7 @@ fn parse_selection_set(
                     summary.spreads.extend(sub.spreads);
                 }
             }
-            _ => *pos += 1,
+            _ => return Err(ProtocolError::GraphQlMalformed),
         }
     }
 
@@ -1066,8 +1215,42 @@ fn expand_fragment_metrics(
     depth_offset: usize,
     fragments: &HashMap<String, SelectionSummary>,
     visiting: &mut HashSet<String>,
+    memo: &mut HashMap<String, (usize, usize, usize)>,
+    steps: &mut usize,
     policy: &GraphQlPolicy,
 ) -> Result<(usize, usize, usize), ProtocolError> {
+    *steps = steps.saturating_add(1);
+    if *steps > MAX_FRAGMENT_EXPANSION_STEPS {
+        return Err(ProtocolError::GraphQlCostExceeded {
+            max_cost: policy.max_cost,
+        });
+    }
+
+    if let Some(&(rel_depth, cost, aliases)) = memo.get(name) {
+        let total_depth = depth_offset.saturating_add(rel_depth);
+        if total_depth > policy.max_depth {
+            return Err(ProtocolError::GraphQlDepthExceeded {
+                max_depth: policy.max_depth,
+            });
+        }
+        if cost > policy.max_cost {
+            return Err(ProtocolError::GraphQlCostExceeded {
+                max_cost: policy.max_cost,
+            });
+        }
+        if aliases > policy.max_aliases {
+            return Err(ProtocolError::GraphQlAliasLimitExceeded {
+                max_aliases: policy.max_aliases,
+            });
+        }
+        return Ok((total_depth, cost, aliases));
+    }
+
+    if visiting.len() >= MAX_FRAGMENT_CHAIN_DEPTH {
+        return Err(ProtocolError::GraphQlDepthExceeded {
+            max_depth: policy.max_depth,
+        });
+    }
     if !visiting.insert(name.to_string()) {
         return Err(ProtocolError::GraphQlCyclicFragment);
     }
@@ -1076,11 +1259,11 @@ fn expand_fragment_metrics(
         return Err(ProtocolError::GraphQlMalformed);
     };
 
-    let mut max_depth = depth_offset.saturating_add(frag.local_depth);
+    let mut rel_max_depth = frag.local_depth;
     let mut total_cost = frag.field_cost;
     let mut total_aliases = frag.aliases;
 
-    if max_depth > policy.max_depth {
+    if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
         visiting.remove(name);
         return Err(ProtocolError::GraphQlDepthExceeded {
             max_depth: policy.max_depth,
@@ -1092,19 +1275,28 @@ fn expand_fragment_metrics(
             max_cost: policy.max_cost,
         });
     }
+    if total_aliases > policy.max_aliases {
+        visiting.remove(name);
+        return Err(ProtocolError::GraphQlAliasLimitExceeded {
+            max_aliases: policy.max_aliases,
+        });
+    }
 
     for (child, child_offset) in &frag.spreads {
-        let (d, c, a) = expand_fragment_metrics(
+        let (child_total_depth, c, a) = expand_fragment_metrics(
             child,
             depth_offset.saturating_add(*child_offset),
             fragments,
             visiting,
+            memo,
+            steps,
             policy,
         )?;
-        max_depth = max_depth.max(d);
+        let child_rel_depth = child_total_depth.saturating_sub(depth_offset);
+        rel_max_depth = rel_max_depth.max(child_rel_depth);
         total_cost = total_cost.saturating_add(c);
         total_aliases = total_aliases.saturating_add(a);
-        if max_depth > policy.max_depth {
+        if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlDepthExceeded {
                 max_depth: policy.max_depth,
@@ -1125,7 +1317,12 @@ fn expand_fragment_metrics(
     }
 
     visiting.remove(name);
-    Ok((max_depth, total_cost, total_aliases))
+    memo.insert(name.to_string(), (rel_max_depth, total_cost, total_aliases));
+    Ok((
+        depth_offset.saturating_add(rel_max_depth),
+        total_cost,
+        total_aliases,
+    ))
 }
 
 /// يفحص وثيقة `GraphQL` كاملة وفق سياسة الإنتاج:
@@ -1167,26 +1364,52 @@ pub fn validate_graphql_document(
                 let Some(GqlToken::Ident(frag_name)) = tokens.get(pos) else {
                     return Err(ProtocolError::GraphQlMalformed);
                 };
+                if frag_name == "on" {
+                    return Err(ProtocolError::GraphQlMalformed);
+                }
                 let frag_name = frag_name.clone();
                 pos += 1;
-                // تخطي `on TypeName` حتى بداية `{`
-                while pos < tokens.len() && !matches!(tokens[pos], GqlToken::LBrace) {
+                match tokens.get(pos) {
+                    Some(GqlToken::Ident(on_kw)) if on_kw == "on" => pos += 1,
+                    _ => return Err(ProtocolError::GraphQlMalformed),
+                }
+                if !matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
+                    return Err(ProtocolError::GraphQlMalformed);
+                }
+                pos += 1;
+                skip_directives(&tokens, &mut pos)?;
+                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                if fragments.insert(frag_name, summary).is_some() {
+                    return Err(ProtocolError::GraphQlMalformed);
+                }
+            }
+            GqlToken::Ident(kw) if matches!(kw.as_str(), "query" | "mutation" | "subscription") => {
+                pos += 1;
+                // اسم العملية الاختياري (يُستهلك هنا حتى لو كان اسمه `fragment`)
+                if matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
                     pos += 1;
                 }
+                // تعريفات المتغيرات `($v: Input = { a: 1 })`
+                if matches!(tokens.get(pos), Some(GqlToken::LParen)) {
+                    skip_paren_group(&tokens, &mut pos)?;
+                }
+                skip_directives(&tokens, &mut pos)?;
                 let summary = parse_selection_set(&tokens, &mut pos, 0)?;
-                fragments.insert(frag_name, summary);
+                operations.push(summary);
             }
             GqlToken::LBrace => {
                 let summary = parse_selection_set(&tokens, &mut pos, 0)?;
                 operations.push(summary);
             }
-            _ => pos += 1,
+            _ => return Err(ProtocolError::GraphQlMalformed),
         }
     }
 
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
+    let mut memo: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut steps: usize = 0;
 
     for op in &operations {
         max_depth_seen = max_depth_seen.max(op.local_depth);
@@ -1195,8 +1418,15 @@ pub fn validate_graphql_document(
 
         for (frag_name, offset) in &op.spreads {
             let mut visiting = HashSet::new();
-            let (d, c, a) =
-                expand_fragment_metrics(frag_name, *offset, &fragments, &mut visiting, policy)?;
+            let (d, c, a) = expand_fragment_metrics(
+                frag_name,
+                *offset,
+                &fragments,
+                &mut visiting,
+                &mut memo,
+                &mut steps,
+                policy,
+            )?;
             max_depth_seen = max_depth_seen.max(d);
             estimated_cost = estimated_cost.saturating_add(c);
             aliases_seen = aliases_seen.saturating_add(a);
@@ -1206,7 +1436,15 @@ pub fn validate_graphql_document(
     // حتى لو لم تُستخدم المقاطع في عملية، نكشف الدورات داخل تعريفات المقاطع نفسها
     for frag_name in fragments.keys() {
         let mut visiting = HashSet::new();
-        let _ = expand_fragment_metrics(frag_name, 0, &fragments, &mut visiting, policy)?;
+        let _ = expand_fragment_metrics(
+            frag_name,
+            0,
+            &fragments,
+            &mut visiting,
+            &mut memo,
+            &mut steps,
+            policy,
+        )?;
     }
 
     if max_depth_seen > policy.max_depth {
@@ -1992,5 +2230,230 @@ mod tests {
             guard.reserve("k-2", 60).unwrap(),
             ReservationOutcome::Replayed { remaining: 0 }
         );
+    }
+
+    #[test]
+    fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives() {
+        let policy = GraphQlPolicy {
+            max_depth: 5,
+            max_aliases: 4,
+            max_cost: 20,
+            max_batch_size: 5,
+            allow_introspection: false,
+            allow_field_suggestions: false,
+        };
+
+        // 1) 40-level acyclic fragment DAG bomb finishes immediately and is rejected
+        let mut dag_bomb = String::from("query { ...F0 } ");
+        for i in 0..40 {
+            dag_bomb.push_str(&format!(
+                "fragment F{i} on Query {{ ...F{} ...F{} }} ",
+                i + 1,
+                i + 1
+            ));
+        }
+        dag_bomb.push_str("fragment F40 on Query { id }");
+        assert_eq!(
+            validate_graphql_document(&dag_bomb, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 20 })
+        );
+
+        // 2) Deep fragment chain exceeding chain-depth budget is rejected without stack overflow
+        let mut deep_chain = String::from("query { ...C0 } ");
+        for i in 0..100 {
+            deep_chain.push_str(&format!("fragment C{i} on Query {{ ...C{} }} ", i + 1));
+        }
+        deep_chain.push_str("fragment C100 on Query { id }");
+        assert_eq!(
+            validate_graphql_document(&deep_chain, &policy),
+            Err(ProtocolError::GraphQlDepthExceeded { max_depth: 5 })
+        );
+
+        // 3) Empty selection set `{}` rejected
+        assert_eq!(
+            validate_graphql_document("query { user {} }", &policy),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+        assert_eq!(
+            validate_graphql_document("query { ...F } fragment F on Query {}", &policy),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+
+        // 4) Duplicate fragment definition overwrite rejected
+        let dup_frag = "query { ...A } fragment A on Query { a b c d e f g h i j k l m n o p q r s t u } fragment A on Query { id }";
+        assert_eq!(
+            validate_graphql_document(dup_frag, &policy),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+
+        // 5) Valid `@include` untyped inline fragment, typed inline fragment, and variable default input object
+        let valid_with_directives = r#"
+            query GetUser($filter: Filter = { a: 1 }, $show: Boolean = true) @cacheControl(maxAge: 60) {
+                user(filter: $filter) @include(if: $show) {
+                    ... @include(if: $show) {
+                        id
+                    }
+                    ... on User @skip(if: false) {
+                        name
+                    }
+                }
+            }
+        "#;
+        let report = validate_graphql_document(valid_with_directives, &policy).unwrap();
+        assert_eq!(report.max_depth_seen, 3);
+        assert_eq!(report.estimated_cost, 3);
+
+        // 6) Operation named `fragment` is not misparsed as a fragment definition
+        let op_named_fragment = "query fragment($x: Int = 1) { viewer { id } }";
+        let report2 = validate_graphql_document(op_named_fragment, &policy).unwrap();
+        assert_eq!(report2.max_depth_seen, 2);
+        assert_eq!(report2.estimated_cost, 2);
+    }
+
+    #[test]
+    fn cache_key_hardening_blocks_dot_segments_double_encoding_cloaking_and_poison_headers() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &["lang", "page"],
+            sensitive_prefixes: &["/account", "/api/private"],
+            trusted_proxy: false,
+        };
+        let base_req = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/docs",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        // Path normalization & deception bypasses
+        for bad_path in [
+            "/static/../account/settings/x.css",
+            "/account/./settings/x.css",
+            "//account/settings/x.css",
+            "/account/settings/x.css/",
+            "/account/settings/x.css#frag",
+            "/account/settings/x%252ecss",
+            "/account/settings%3bv=1.js",
+            "/%61ccount/settings/x.css",
+            "/docs/foo\x07bar",
+        ] {
+            let req = CacheKeyRequest {
+                path: bad_path,
+                ..base_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected cache key guard to reject path {bad_path:?}"
+            );
+        }
+
+        // Percent-encoded query key allowlisting (`%6cang=en`) is keyed canonically
+        let encoded_key_req = CacheKeyRequest {
+            query: Some("%6cang=en&utm=1"),
+            ..base_req
+        };
+        assert_eq!(
+            canonicalize_cache_key(&encoded_key_req, &policy).unwrap(),
+            "https://app.example.com/docs?lang=en"
+        );
+
+        // Legitimate single-encoded query value is preserved
+        let single_enc_val = CacheKeyRequest {
+            query: Some("lang=en%20US"),
+            ..base_req
+        };
+        assert_eq!(
+            canonicalize_cache_key(&single_enc_val, &policy).unwrap(),
+            "https://app.example.com/docs?lang=en US"
+        );
+
+        // Duplicate decoded key (`lang=ar&%6cang=en`) and `%3b` cloaking rejected
+        for bad_query in [
+            "lang=ar&%6cang=en",
+            "utm=1%3bcallback=evil",
+            "%6cang%3bfoo=bar",
+            "lang=en%2520us",
+        ] {
+            let req = CacheKeyRequest {
+                query: Some(bad_query),
+                ..base_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected cache key guard to reject query {bad_query:?}"
+            );
+        }
+
+        // Additional unkeyed poison headers rejected
+        for bad_hdr in [
+            ("Forwarded", "host=evil.com"),
+            ("X-Forwarded-Proto", "http"),
+            ("X-Forwarded-Port", "8080"),
+            ("X-HTTP-Method-Override", "DELETE"),
+            ("X-Method-Override", "PUT"),
+        ] {
+            let req = CacheKeyRequest {
+                headers: &[bad_hdr],
+                ..base_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected cache key guard to reject header {bad_hdr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http1_and_h2_hardening_enforces_host_termination_http10_te_and_ows() {
+        // Valid HTTP/1.0 without Host
+        assert_eq!(
+            parse_http1_framing("GET /legacy HTTP/1.0\r\n\r\n"),
+            Ok(Http1Framing::NoBody)
+        );
+        // Valid HTTP/2 `te: trailers` and single `host`
+        assert!(validate_h2_downgrade_headers(
+            &[
+                ("host", "app.example.com"),
+                ("te", "trailers"),
+                ("content-length", "4")
+            ],
+            4
+        )
+        .is_ok());
+
+        // HTTP/1.1 missing Host, duplicate Host, unterminated headers, HTTP/1.0 Transfer-Encoding
+        for bad_http1 in [
+            "GET / HTTP/1.1\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: \r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: a.example\r\n",
+            "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert_eq!(
+                parse_http1_framing(bad_http1),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected HTTP/1 framing guard to reject {bad_http1:?}"
+            );
+        }
+
+        // H2 leading/trailing SP or HTAB on values and duplicate host headers
+        for bad_h2 in [
+            vec![("x-foo", " leading")],
+            vec![("x-foo", "trailing ")],
+            vec![("x-foo", "\tleading-tab")],
+            vec![("x-foo", "trailing-tab\t")],
+            vec![("host", "a.example"), ("host", "b.example")],
+        ] {
+            assert_eq!(
+                validate_h2_downgrade_headers(&bad_h2, 0),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected H2 downgrade guard to reject {bad_h2:?}"
+            );
+        }
     }
 }
