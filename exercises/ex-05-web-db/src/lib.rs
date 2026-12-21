@@ -296,7 +296,7 @@ pub enum OidcError {
     IssuerMismatch,
     /// الجمهور `aud` غير مطابق للعميل المتوقّع.
     AudienceMismatch,
-    /// انتهت صلاحية الرمز (`now_unix > exp`).
+    /// انتهت صلاحية الرمز (`now_unix >= exp`).
     Expired,
     /// الرمز غير صالح بعد (`now_unix < nbf`).
     NotYetValid,
@@ -308,7 +308,7 @@ pub enum OidcError {
 /// 2. ارفض `nonce` الفارغ أو غير المطابق بـ `Err(OidcError::NonceMismatch)`.
 /// 3. ارفض `claims.iss != expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
 /// 4. ارفض `claims.aud != expected_aud` بـ `Err(OidcError::AudienceMismatch)`.
-/// 5. ارفض `now_unix > claims.exp` بـ `Err(OidcError::Expired)`.
+/// 5. ارفض `now_unix >= claims.exp` بـ `Err(OidcError::Expired)`.
 /// 6. إذا وُجد `claims.nbf` وكان `now_unix < nbf`، أعد `Err(OidcError::NotYetValid)`.
 pub fn validate_oidc_callback(
     _expected_state: &str,
@@ -694,6 +694,30 @@ mod tests {
                 1_500,
             ),
             Err(OidcError::AudienceMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                1_999,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &claims,
+                "https://idp.example.test",
+                "client-1",
+                2_000,
+            ),
+            Err(OidcError::Expired)
         );
         assert_eq!(
             validate_oidc_callback(
