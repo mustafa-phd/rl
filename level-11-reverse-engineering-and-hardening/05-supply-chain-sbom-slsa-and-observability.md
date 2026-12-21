@@ -85,7 +85,7 @@ fn main() {
 
 ```bash
 cargo auditable build --release --locked && cargo audit bin target/release/edge-gw
-cosign verify-blob-attestation --type slsaprovenance --bundle target/release/edge-gw.intoto.jsonl.bundle --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/<org>/<repo>/\.github/workflows/release\.yml@refs/tags/v.*$' target/release/edge-gw
+cosign verify-blob-attestation --type slsaprovenance1 --bundle target/release/edge-gw.intoto.jsonl.bundle --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/<org>/<repo>/\.github/workflows/release\.yml@refs/tags/v.*$' target/release/edge-gw
 ```
 
 ```rust
@@ -140,7 +140,7 @@ fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mis
 | --- | --- | --- |
 | **`cargo-auditable`** | يضغط قائمة التبعيات داخل قسم `.dep-v0` في ELF/PE/Mach-O | `cargo auditable build --release --locked` ثم `cargo audit bin ./app` |
 | **CycloneDX / SPDX (`SBOM`)** | جرد معياري آلي لكل تبعية وإصدارها وترخيصها للتدقيق والأمن | `cargo cyclonedx` / `cargo-sbom` (تُرفق مع كل إصدار) |
-| **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر `in-toto` موقَّع بلا مفاتيح طويلة الأمد (OIDC + Fulcio + Rekor) | `cosign attest-blob` + `cosign verify-blob-attestation --type slsaprovenance --bundle ...` |
+| **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر `in-toto` موقَّع بلا مفاتيح طويلة الأمد (OIDC + Fulcio + Rekor) | `cosign attest-blob` + `cosign verify-blob-attestation --type slsaprovenance1 --bundle ...` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات مع `traceparent`/`tracestate` (W3C) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
 
 ## المسؤولية المشتركة في السحابة والركائز الثلاث للمراقبة

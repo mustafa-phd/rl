@@ -139,7 +139,7 @@ fn main() { corrupt_rodata(b"CONST"); }
 | **Spectre v2 (`Retpoline`)** | **Stable** (`x86_64`) | `-C target-feature=+retpoline` (أو `+retpoline-indirect-calls,+retpoline-indirect-branches`) | `x86_64` (بديل العتاد الحديث: **Intel eIBRS** / **ARM CSV2** + نواة `spectre_v2=on,spectre_bhi=on`) | تسميم `BTB` (`Branch Target Injection`)؛ بينما **BHI** يحتاج مسح `BHB` في النواة | ~5–15% في المسارات كثيفة الاستدعاءات غير المباشرة (أقل مع `eIBRS`) |
 | **`Stack Canaries`** | **Nightly (`-Z`)** | `-Z stack-protector=strong` (أو `all`) | `TLS` (`fs:0x28` على `x86_64`) + `__stack_chk_fail` | فيضان المكدس الخطي قبل `ret` | ~0.5–1% مع `strong`؛ ~2–5% مع `all` |
 | **Forward-Edge `CFI`** | **Nightly (`-Z`)** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | أي CPU مدعوم (يتطلب LTO كامل و `-Z build-std`) | اختطاف الاستدعاءات غير المباشرة و Vtables (`JOP`/`COP`) | ~1–3% |
-| **Kernel `KCFI`** | **Nightly (`-Z`)** | `-Z sanitizer=kcfi` | أي CPU مدعوم (**لا يتطلب LTO**) | اختطاف الاستدعاءات غير المباشرة في النوى والوحدات المنفصلة | ~1–2% |
+| **Kernel `KCFI`** | **Nightly (`-Z`)** | `-Z sanitizer=kcfi -C panic=abort` | أي CPU مدعوم (**لا يتطلب LTO**، ويشترط `-C panic=abort`) | اختطاف الاستدعاءات غير المباشرة في النوى والوحدات المنفصلة | ~1–2% |
 | **`Intel CET`** (`x86_64`) | **Nightly (`-Z`)** | `-Z cf-protection=full` (يدمج `branch`=`IBT` + `return`=`SHSTK`) | Intel Tiger Lake+ (`IBT`+`SHSTK`) / AMD Zen 3+ (`SHSTK`)؛ Linux 6.6+ `CONFIG_X86_USER_SHADOW_STACK` | **IBT (`endbr64`)**: JOP/COP؛ **SHSTK**: ROP (يقارن عنوان العودة عتاديًا) | ~1–2% |
 | **`ARM64 PAC + BTI`** | **Nightly (`-Z`)** | `-Z branch-protection=bti,pac-ret` (خيارات: `,leaf`، `,b-key`) | **PAC**: ARMv8.3-A (`CONFIG_ARM64_PTR_AUTH`)؛ **BTI**: ARMv8.5-A (`CONFIG_ARM64_BTI`) | **BTI (`bti c/j`)**: JOP/COP؛ **PAC (`paciasp`/`autiasp`)**: ROP بتوقيع `x30` | ~1–3% (ومتوافق خلفيًا كـ `NOP` على معالجات ARMv8 الأقدم) |
 
@@ -147,7 +147,7 @@ fn main() { corrupt_rodata(b"CONST"); }
 
 - **`-Z sanitizer=cfi` مقابل `-Z sanitizer=kcfi`:**
   - **`CFI`** يبني **جداول قفز مركزية (Jump Tables)** لكل توقيع دالة وقت الربط عبر **LTO**؛ قبل كل استدعاء غير مباشر يتحقق أن المؤشر يقع داخل جدول التوقيع الصحيح. دقيق جدًا لكنه يفرض `-C lto -C embed-bitcode=yes -C codegen-units=1` ولا يناسب الوحدات المحمَّلة ديناميكيًا (`LKM`) أو الربط المنفصل.
-  - **`KCFI`** يضع **وسم تجزئة للنوع (32-bit Type Hash)** مباشرةً قبل مقدمة كل دالة (عند إزاحة سالبة قبل أول تعليمة)، وقبل القفز يقرأ الوسم ويقارنه؛ لا يحتاج LTO ولا يغيّر عناوين الدوال، لذا هو المعيار في **نواة Linux (`Rust-for-Linux`)** والمشغّلات.
+  - **`KCFI`** يضع **وسم تجزئة للنوع (32-bit Type Hash)** مباشرةً قبل مقدمة كل دالة (عند إزاحة سالبة قبل أول تعليمة)، وقبل القفز يقرأ الوسم ويقارنه؛ لا يحتاج LTO (لكنه يشترط `-C panic=abort`) ولا يغيّر عناوين الدوال، لذا هو المعيار في **نواة Linux (`Rust-for-Linux`)** والمشغّلات.
 - **`ARM64` خيارات `leaf` و `b-key` في `-Z branch-protection=bti,pac-ret`:**
   - افتراضيًا توقّع `pac-ret` سجل العودة `x30` في الدوال غير الورقية (التي تحفظ `x30` على المكدس) باستخدام **A-Key**.
   - إضافة **`leaf`** تُلزم توقيع الدوال الورقية أيضًا؛ وإضافة **`b-key`** تستخدم **B-Key** بدل A-Key (مفيد لعزل سياق التوقيع، مع الانتباه لمتطلبات فك المكدس `unwinder`).
@@ -166,8 +166,8 @@ RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -Z cf-protection=full \
   -C lto -C embed-bitcode=yes -C codegen-units=1 -C link-arg=-Wl,-z,relro,-z,now" \
   cargo +nightly build --release -Z build-std --target x86_64-unknown-linux-gnu
 
-# [Nightly - ARM64] تفعيل KCFI (بلا LTO) + ARMv8.3/8.5 PAC و BTI (مع leaf):
-RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=kcfi -Z branch-protection=bti,pac-ret,leaf \
+# [Nightly - ARM64] تفعيل KCFI (بلا LTO، مع -C panic=abort الإلزامي) + ARMv8.3-A PAC و ARMv8.5-A BTI (مع leaf):
+RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=kcfi -C panic=abort -Z branch-protection=bti,pac-ret,leaf \
   -C link-arg=-Wl,-z,relro,-z,now" \
   cargo +nightly build --release -Z build-std --target aarch64-unknown-linux-gnu
 
@@ -257,4 +257,4 @@ fn main() {
 - ميّز بين أعلام التحصين المستقرة (`PIE`, `NX`, `Full RELRO`, Stack-Clash probing الافتراضي, و `retpoline`) وأعلام `nightly` (`-Z stack-protector`, `-Z sanitizer=cfi/kcfi`, `-Z cf-protection=full`, `-Z branch-protection=bti,pac-ret`)، وتحقّق من الثنائي الناتج فعليًا بـ `readelf` و `objdump` و `checksec`.
 - تذكّر أن دفاعات تدفق التحكم لا توقف **Data-Only Attacks**، وأن المسارات التشفيرية الحساسة تتطلب `subtle` وتعليمات العتاد (`AES-NI`/`ARMv8 AES`) لا `black_box` وحده.
 
-**المصادر:** [Linux Kernel `nospec.h` & Spectre Mitigation](https://docs.kernel.org/admin-guide/hw-vuln/spectre.html)، [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`, `cf-protection`, `branch-protection`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI Design](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [ARMv8.3 PAC & ARMv8.5 BTI in Linux](https://docs.kernel.org/arch/arm64/pointer-authentication.html)، [Intel CET Shadow Stack in Linux](https://docs.kernel.org/arch/x86/shstk.html)، [`subtle` Docs](https://docs.rs/subtle/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md)
+**المصادر:** [Linux Kernel `nospec.h` & Spectre Mitigation](https://docs.kernel.org/admin-guide/hw-vuln/spectre.html)، [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`, `cf-protection`, `branch-protection`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI Design](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [ARMv8.3-A PAC & ARMv8.5-A BTI in Linux](https://docs.kernel.org/arch/arm64/pointer-authentication.html)، [Intel CET Shadow Stack in Linux](https://docs.kernel.org/arch/x86/shstk.html)، [`subtle` Docs](https://docs.rs/subtle/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md)
