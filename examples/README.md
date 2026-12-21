@@ -13,6 +13,7 @@
 | **`level-03-core-lib`** | المستوى 3 (دروس 3.1–3.3) | وراثة `[workspace.dependencies]`، ميزة `serde` الإضافية (`Additive Feature`)، أخطاء المكتبة بـ `thiserror::Error`، واختبارات الوحدة والتكامل (`tests/`) والتوثيق (`rustdoc`) | `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` |
 | **`level-03-derive`** | المستوى 3 (درس 3.4) | حزمة `proc-macro = true` باستخدام `syn` و `quote` لتوليد `#[derive(TypeName)]` وقت الترجمة | `cargo test --manifest-path examples/Cargo.toml -p level-03-derive` |
 | **`level-03-cli`** | المستوى 3 (درسا 3.2 و 3.5) | واجهة `clap` (`derive`)، سلسلة سياق الأخطاء بـ `anyhow`، تصفية التدفق بـ `BufReader`/`BufWriter`، `#[derive(TypeName)]`، وإخراج تقرير JSON بـ `serde_json` | `cargo test --manifest-path examples/Cargo.toml -p level-03-cli && cargo clippy --manifest-path examples/Cargo.toml -p level-03-cli --all-targets -- -D warnings` |
+| **`level-04-loom`** | المستوى 4 (درسا 4.2 و 4.3) | حزمة معزولة عن `tokio` لفحص التزامن: عدّاد خالٍ من الأقفال بحلقة `compare_exchange_weak` (`BoundedCounter`) وقناة نشر غير ذرّي عبر `UnsafeCell<Option<T>>` + `AtomicBool` (`Release`/`Acquire`) مع اختبارات `std` واختبارات فحص النماذج الشامل بـ `loom` (بما فيها اختبار `#[should_panic]` لكشف خطأ `Relaxed`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom && RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom` |
 | **`level-04-tokio`** | المستوى 4 (درسا 4.5 و 4.6؛ وتمارين درس 4.4 في [`exercises/ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs)) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `broadcast` (`RecvError::Lagged`) / `watch`، الضغط العكسي (`Backpressure`) بـ `Semaphore` (`acquire_owned`)، `tokio::select!`، الإيقاف الآمن (`CancellationToken` و `watch`)، ووحدة محاكاة **Raft/DST** الحتمية (`raft_dst` بصفر تبعيات إضافية: `Clock`/`Network`/`Rng` و `BinaryHeap` وحقن الأعطال واختبارات الأمان متعددة البذور) | `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` |
 | **`level-05-web-db`** | المستوى 5 (دروس 5.1–5.3) | موجّه `Axum` بحالة مشتركة `Arc` وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer` + `LoadShedLayer`) ومستخرج `FromRequestParts` للرمز الحامل (`Bearer`) على `/me` مختبَرة بـ `oneshot` (`web`)، ووحدة مصادقة حتمية (`auth` التي تعيد استخدام الحزمة المشتركة `token-primitives`: `PKCE S256`، تحقق `OIDC` لـ `state`/`nonce`/`iss`/`aud`/`exp`/`nbf`، `JWT HS256` مثبَّت الخوارزمية، `PASETO v4.local`، وقائمة إلغاء `jti`)، واستعلامات `libsql` غير المتزامنة المعلَّمة (`libsql_store`)، وتخزين `redb` ACID B-Tree بـ Rust نقي (`kv_store`) | `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` |
 | **`level-06-web-security`** | المستوى 6 (دروس 6.1–6.7) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]` وبلا `panic!`: تطبيع `CanonicalEmail` ومدقّق `JWT` وآلة حالة `Typestate` لـ `MFA` ومحدِّد محاولات (`auth`)، عزل `TenantScoped<T>` و `Secret<T>` وتعقيم `CSV` وسقف الصفحات (`access`)، رموز `HMAC-SHA256` Double-Submit CSRF و `Fetch Metadata` و `Origin`/`CORS` وترويسات Clickjacking (`csrf`)، قوائم سماح `ORDER BY` و `Zip Slip` و `escape_html` و `Magic Bytes` وتجريد `EXIF` (`injection`)، وحارس `SSRF` (بما فيها `169.254.169.254` و IPv4-mapped IPv6) و `Open Redirect` وميزانية `GraphQL` وحجز ذرّي متكافئ (`protocol`) مع المثال التنفيذي `web_security_demo` | `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security && cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo` |
@@ -69,9 +70,13 @@ cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
 printf 'INFO ok\nERROR disk full\nERROR timeout\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### 3. تشغيل أمثلة المستوى 4 (`Tokio` و `Raft/DST`) القابلة للتنفيذ
+### 3. تشغيل أمثلة المستوى 4 (`loom` و `Tokio` و `Raft/DST`) القابلة للتنفيذ
 
 ```bash
+# اختبارات std وفحص التداخلات الشامل بـ loom لحلقات CAS ونشر UnsafeCell (معزولة عن tokio)
+cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
+RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
+
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
@@ -198,6 +203,7 @@ cargo kani
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm` للتحقق من مشروع المرحلة 2 (آلة حالة `Typestate` + `Newtype` وفهرس `HashMap`/`BTreeMap`/`BTreeSet` واختبارات `compile_fail` بصفر تبعيات).
 - شغّل `cargo test --manifest-path examples/Cargo.toml --locked` للتحقق السريع من كل الأمثلة والاختبارات (المستويات 1–12).
 - شغّل `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help` لتجربة أداة المستوى 3 (`clap` + `anyhow` + `serde_json` + `TypeName`).
+- شغّل `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom` لتشغيل فحص التداخلات الشامل بـ `loom` لحلقات `compare_exchange_weak` ونشر `UnsafeCell` بـ `Release`/`Acquire`.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` لتجربة موجّه `Axum` + `tower` (بما فيه `/me` بمستخرج `Bearer`) ووحدة المصادقة `auth` (`PKCE S256` و `OIDC` و `JWT HS256` و `PASETO v4.local` وإلغاء `jti`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security` و `cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo` لتجربة دفاعات أمن الويب و OWASP (المصادقة، عزل المستأجرين، CSRF، الحقن/رفع الملفات، و SSRF/GraphQL/Idempotency).
 - شغّل `cargo bench --manifest-path examples/Cargo.toml -p level-07-performance` لقياس فروق الكاش و SIMD إحصائيًا بـ `criterion`.

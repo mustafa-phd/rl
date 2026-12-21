@@ -60,6 +60,9 @@ jobs:
           test -n "$output"
           printf '%s\n' "$output" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["matched"] == 2, f"unexpected report: {data}"'
 
+      - name: Run level-04-loom exhaustive concurrency model tests
+        run: RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
+
       - name: Run level-04-tokio tasks_and_channels example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 

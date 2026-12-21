@@ -6,6 +6,8 @@
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
 //! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter` (`compare_exchange_weak`)،
 //!    `OnceSignal` (`Release`/`Acquire`)، و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`).
+//!    ولنشر البيانات غير الذرّية عبر `UnsafeCell` وفحص التداخلات الشامل بـ `loom` راجع الحزمة المرافقة
+//!    `examples/level-04-loom` (`RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`).
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture`)
 //!    ومنفّذ استطلاع آمن بصفر `unsafe` (`poll_to_ready` عبر `Waker::noop()`).
 //! 4. **درس 4.5 (`async_locks`):** تحرير `MutexGuard` قبل `.await` للحفاظ على `Send`

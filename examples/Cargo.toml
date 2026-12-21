@@ -7,6 +7,7 @@ members = [
     "level-03-core-lib",
     "level-03-derive",
     "level-03-cli",
+    "level-04-loom",
     "level-04-tokio",
     "level-05-web-db",
     "level-06-web-security",
@@ -34,8 +35,8 @@ syn = { version = "2", features = ["derive"] }
 thiserror = "2"
 
 [workspace.lints.rust]
-# يسمح بسمة #[cfg(kani)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+# يسمح بسمتَي #[cfg(kani)] و #[cfg(loom)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
 
 [profile.profiling]
 inherits = "release"
