@@ -37,25 +37,25 @@ fn main() {
 
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) فوق محرك Z3]
-// verus! {
-//     fn max_slice(s: &[u64]) -> (res: u64)
-//         requires s.len() > 0,                                    // شرط مسبق: ليست فارغة
-//         ensures forall|i: int| 0 <= i < s.len() ==> res >= s[i], // شرط لاحق: res >= كل عنصر
-//     {
-//         let mut best = s[0];
-//         let mut idx = 1;
-//         while idx < s.len()
-//             invariant
-//                 1 <= idx <= s.len(),
-//                 forall|j: int| 0 <= j < idx ==> best >= s[j],    // ثابت الحلقة (Induction)
-//             decreases s.len() - idx,                             // برهان التوقف (Termination)
-//         {
-//             if s[idx] > best { best = s[idx]; }
-//             idx += 1;
-//         }
-//         best
-//     }
-// }
+verus! {
+    fn max_slice(s: &[u64]) -> (res: u64)
+        requires s.len() > 0,                                    // شرط مسبق: ليست فارغة
+        ensures forall|i: int| 0 <= i < s.len() ==> res >= s[i], // شرط لاحق: res >= كل عنصر
+    {
+        let mut best = s[0];
+        let mut idx = 1;
+        while idx < s.len()
+            invariant
+                1 <= idx <= s.len(),
+                forall|j: int| 0 <= j < idx ==> best >= s[j],    // ثابت الحلقة (Induction)
+            decreases s.len() - idx,                             // برهان التوقف (Termination)
+        {
+            if s[idx] > best { best = s[idx]; }
+            idx += 1;
+        }
+        best
+    }
+}
 ```
 
 > **حزمة مرافقة في المستودع:** توفر حزمة [`level-11-verification`](../examples/level-11-verification/) ([`src/lib.rs`](../examples/level-11-verification/src/lib.rs)) أساسًا عمليًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**، ويمكنك تشغيل اختباراتها عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`.

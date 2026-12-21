@@ -34,23 +34,23 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
-// use proptest::prelude::*;
-//
-// proptest! {
-//     // يولّد proptest تلقائيًا 256 حالة من كل قيم u32 (بما فيها 0 و u32::MAX)
-//     // وإذا فشل عند x = 948123، يُقلّصه (Shrink) تلقائيًا حتى أصغر قيمة فاشلة (مثل x = 1)!
-//     #[test]
-//     fn roundtrip_any_u32(x in any::<u32>()) {
-//         prop_assert_eq!(decode_u32(encode_u32(x)), x);
-//     }
-//
-//     // استراتيجية مخصصة (Regex Strategy) لتوليد نصوص متنوعة واختبار Idempotence
-//     #[test]
-//     fn normalize_is_idempotent(s in "[a-z \\t]{0,32}") {
-//         let once = normalize_spaces(&s);
-//         prop_assert_eq!(normalize_spaces(&once), once);
-//     }
-// }
+use proptest::prelude::*;
+
+proptest! {
+    // يولّد proptest تلقائيًا 256 حالة من كل قيم u32 (بما فيها 0 و u32::MAX)
+    // وإذا فشل عند x = 948123، يُقلّصه (Shrink) تلقائيًا حتى أصغر قيمة فاشلة (مثل x = 1)!
+    #[test]
+    fn roundtrip_any_u32(x in any::<u32>()) {
+        prop_assert_eq!(decode_u32(encode_u32(x)), x);
+    }
+
+    // استراتيجية مخصصة (Regex Strategy) لتوليد نصوص متنوعة واختبار Idempotence
+    #[test]
+    fn normalize_is_idempotent(s in "[a-z \\t]{0,32}") {
+        let once = normalize_spaces(&s);
+        prop_assert_eq!(normalize_spaces(&once), once);
+    }
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (بما فيها `encode_u32`/`decode_u32` و `normalize_spaces` و `rle_encode` و `RingBuffer`) في [`src/lib.rs`](../examples/level-11-verification/src/lib.rs) ضمن حزمة [`level-11-verification`](../examples/level-11-verification/) عبر:
