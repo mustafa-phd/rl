@@ -26,27 +26,27 @@ fn main() {
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
-// #[kani::proof]
-// fn prove_safe_midpoint_all_u32() {
-//     let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
-//     let b: u32 = kani::any();
-//     let m = safe_midpoint(a, b);
-//     let lo = a.min(b);
-//     let hi = a.max(b);
-//     assert!(m >= lo && m <= hi); // يُبرهن Kani هذا لكل الأزواج + خلوّه من أي overflow/panic!
-// }
-//
-// // مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
-// #[kani::proof]
-// #[kani::unwind(9)]
-// fn prove_bounded_sum() {
-//     let arr: [u8; 8] = kani::any();
-//     let n: usize = kani::any();
-//     kani::assume(n <= arr.len()); // تقييد المدخل الرمزي بالشرط المسبق (Precondition)
-//     let mut sum: u16 = 0;
-//     for i in 0..n { sum += arr[i] as u16; }
-//     assert!(sum <= (n as u16) * 255);
-// }
+#[kani::proof]
+fn prove_safe_midpoint_all_u32() {
+    let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
+    let b: u32 = kani::any();
+    let m = safe_midpoint(a, b);
+    let lo = a.min(b);
+    let hi = a.max(b);
+    assert!(m >= lo && m <= hi); // يُبرهن Kani هذا لكل الأزواج + خلوّه من أي overflow/panic!
+}
+
+// مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
+#[kani::proof]
+#[kani::unwind(9)]
+fn prove_bounded_sum() {
+    let arr: [u8; 8] = kani::any();
+    let n: usize = kani::any();
+    kani::assume(n <= arr.len()); // تقييد المدخل الرمزي بالشرط المسبق (Precondition)
+    let mut sum: u16 = 0;
+    for i in 0..n { sum += arr[i] as u16; }
+    assert!(sum <= (n as u16) * 255);
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-11-verification/src/lib.rs) ضمن حزمة [`level-11-verification`](../examples/level-11-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`، أو نفّذ `cargo kani` من داخل مجلد الحزمة عند تثبيت `cargo-kani`.
