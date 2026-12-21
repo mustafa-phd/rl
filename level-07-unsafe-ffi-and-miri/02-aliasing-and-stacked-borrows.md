@@ -42,8 +42,8 @@ fn main() {
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` واختباراتها تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
-> `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
+> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و `TaggedPtr` (بواجهات Strict Provenance) واختباراتهما تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
+> `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss)
 
@@ -73,12 +73,54 @@ fn main() {
 | --- | --- | --- |
 | **1. لا تكتب عبر `&T` (خارج `UnsafeCell`)** | تحويل `&x as *const T as *mut T` والكتابة فيه = **UB فوري** | غلّف القيمة بـ `UnsafeCell<T>` (أو استخدم `&mut T`) |
 | **2. لا تُنشئ `&mut T` متداخلين** | وجود مرجعين `&mut` لنفس الذاكرة في نفس اللحظة = **UB حتى لو لم تكتب!** | استخدم مؤشرات خام `*mut T` عند التداخل، أو قسّم النطاقات بـ `split_at_mut` |
-| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` في Rust 1.82+/2024 — [7.6](06-rust-2024-edition-features.md)) |
+| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` — [7.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
+
+## واجهات Strict Provenance المستقرة في Rust 1.84+ ووسم المؤشرات
+
+استقرّت في **Rust 1.84** دوال `std::ptr` للتلاعب بعناوين المؤشرات دون كسر **Provenance** (أصل المؤشر وصلاحية وصوله للتخصيص):
+
+| الدالة | الغرض الدقيق | ملاحظة الأمان / Miri |
+| --- | --- | --- |
+| **`ptr.addr()`** | استخراج العنوان كـ `usize` دون كشف Provenance | بديل آمن لـ `ptr as usize` عند فحص المحاذاة أو استخراج وسم |
+| **`ptr.with_addr(addr)`** | بناء مؤشر جديد بالعنوان `addr` مع الاحتفاظ بـ Provenance المؤشر الأصلي | لا يُنشئ صلاحية جديدة؛ يجب أن يقع العنوان داخل نفس التخصيص عند فك الإشارة |
+| **`ptr.map_addr(f)`** | تطبيق دالة على العنوان (`with_addr(f(self.addr()))`) مع الحفاظ على Provenance | مثالي للمؤشرات الموسومة (**Tagged Pointers**) |
+| **`ptr::without_provenance(addr)`** | إنشاء مؤشر بلا Provenance (وكذلك `without_provenance_mut`) | للقيم الحارسة أو العناوين المعلّقة التي **لا يُفكّ إشارتها أبدًا** |
+| **`expose_provenance()` / `with_exposed_provenance(addr)`** | مخرج طوارئ لتحويل مؤشر ↔ `usize` عبر حدود C (`uintptr_t`) | يُضعف تحسينات LLVM ويرفضه `-Zmiri-strict-provenance` — تجنّبه داخل Rust النقي |
+
+مثال عملي قابل للتشغيل لتخزين 3 بتّات وسم في البتّات الدنيا لمؤشر محاذٍ على 8 بايت باستخدام `addr` و `map_addr` دون أي تحويل `as usize as *const T`:
+
+```rust
+use std::ptr;
+
+#[repr(align(8))]
+struct AlignedNode {
+    value: u64,
+}
+
+fn main() {
+    const TAG_MASK: usize = align_of::<AlignedNode>() - 1; // 0b111 (3 بتّات وسم)
+    let node = AlignedNode { value: 0xCAFE };
+    let base: *const AlignedNode = ptr::from_ref(&node);
+    assert_eq!(base.addr() & TAG_MASK, 0);
+
+    // تخزين الوسم 0b101 داخل البتّات الدنيا مع الحفاظ الكامل على Provenance عبر map_addr
+    let tagged: *const AlignedNode = base.map_addr(|addr| addr | 0b101);
+    assert_eq!(tagged.addr() & TAG_MASK, 0b101);
+
+    // استرجاع المؤشر الأصلي بمسح بتّات الوسم ثم قراءة القيمة بأمان
+    let untagged: *const AlignedNode = tagged.map_addr(|addr| addr & !TAG_MASK);
+    // SAFETY: `untagged` يستعيد العنوان المحاذى والـ Provenance الأصلي لـ `node` الحيّ دون تداخل `&mut`.
+    let val = unsafe { (*untagged).value };
+    println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يهتم LLVM بـ `noalias`؟** لأنه يتيح للمترجم إبقاء قيم `&T` في سجلات المعالج (Registers) وإعادة ترتيب القراءات دون إعادة قراءة الذاكرة بعد كل استدعاء دالة؛ لو كتبتَ سرًا عبر `&T` بدون `UnsafeCell` فسينتج الكود المحسّن نتائج خاطئة بصمت!
-- **Stacked Borrows مقابل Tree Borrows:** كلاهما نماذج رسمية لاختبار الترادف في **Miri**؛ Tree Borrows أحدث وأكثر مرونة مع المؤشرات الخام المشتقة، لكن القواعد الثلاث أعلاه صالحة في كليهما.
+- **الفرق السلوكي بين Stacked Borrows و Tree Borrows:**
+  - **Stacked Borrows (المكدّس الخطّي):** يفرض إبطالًا فوريًا؛ بمجرد إنشاء `&mut` أو إعادة وسمه تُزال (Pop) صلاحيات المؤشرات الخام المجاورة من المكدّس، مما قد يرفض أنماطًا سليمة مثل Two-Phase Borrows أو اشتقاق مؤشرين خام متجاورين قبل الكتابة.
+  - **Tree Borrows (شجرة الصلاحيات بالتفعيل الكسول):** يبدأ `&mut` الجديد بحالة **`Reserved`** (مسموح بالقراءة الخارجية حتى أول كتابة فعلية)، ولا ينتقل إلى **`Active`** إلا عند أول كتابة، فيحافظ على دقة أعلى مع المؤشرات الخام المشتقة بينما يظل يمنع كل ترادف كتابي غير سليم. فعّله في Miri عبر `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
 
 ## خطأ شائع
 
@@ -151,6 +193,6 @@ fn main() {
 
 - `&mut T` يضمن تفردًا مطلقًا (`noalias`)؛ وجود `&mut` متداخلين = UB فوري حتى بدون كتابة.
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
-- حافظ على Provenance للمؤشرات واستخدم `addr_of_mut!` — أو المعاملين الأصيلين `&raw const`/`&raw mut` في Rust 1.82+ وRust 2024 (راجع [7.6 ميزات إصدار Rust 2024](06-rust-2024-edition-features.md)) — لتجنب إنشاء مراجع وسيطة غير صالحة.
+- حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
-**المصادر:** The Rustonomicon (Aliasing)، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **السابق:** [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)
+**المصادر:** The Rustonomicon (Aliasing)، `std::ptr` Strict Provenance Docs، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **السابق:** [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)

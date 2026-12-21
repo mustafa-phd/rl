@@ -60,16 +60,25 @@ fn main() {
 | **`ptr.write(val)`** | يكتب `val` مباشرةً **دون استدعاء `drop` للقديم** | **إجباري** عند الكتابة في ذاكرة جديدة غير مهيأة |
 | **`#[global_allocator]`** | يستبدل مخصّص النظام (`System`) بـ `GlobalAlloc` (مثل `jemalloc`/`mimalloc`/مخصّص تتبع) | أنظمة منخفضة الكمون أو بيئات `no_std` |
 
-- **التحقق بـ Miri في خطوة واحدة:**
+- **التحقق بـ Miri وخيارات `MIRIFLAGS` العملية:**
   ```bash
   rustup +nightly component add miri
-  cargo +nightly miri test
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
   ```
-  يكتشف Miri فورًا: Use-after-free، Out-of-bounds، القراءة من ذاكرة غير مهيأة، عدم المحاذاة، انتهاكات Stacked/Tree Borrows، سباقات البيانات، وتسريب الذاكرة (`dealloc` مفقود أو `Layout` غير مطابق).
-- **تطبيق عملي جاهز في المستودع:** جرّب مخصّص `GlobalAlloc` الكامل مع العدّادات الذرّية في [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs) واختبارات `MaybeUninit`/`RawBox`/`UnsafeCell` تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
+  يكتشف Miri فورًا: Use-after-free، Out-of-bounds، القراءة من ذاكرة غير مهيأة، عدم المحاذاة، انتهاكات Stacked/Tree Borrows، سباقات البيانات، وتسريب الذاكرة (`dealloc` مفقود أو `Layout` غير مطابق). ولرفع صرامة التدقيق في كود الأنظمة، مرّر خيارات **`MIRIFLAGS`**:
+
+  | خيار `MIRIFLAGS` | ماذا يفحص؟ | متى تستخدمه؟ |
+  | --- | --- | --- |
+  | **`-Zmiri-tree-borrows`** | يبدّل نموذج الترادف من Stacked Borrows إلى **Tree Borrows** | التحقق من توافق كود `unsafe` مع النموذج الأحدث المعتمد في CI |
+  | **`-Zmiri-strict-provenance`** | يمنع تحويل الأعداد الصحيحة إلى مؤشرات (`as *const T` و`with_exposed_provenance`) | فرض واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`) في كل المؤشرات الموسومة |
+  | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
+
+- **تطبيق عملي جاهز في المستودع:** جرّب مخصّص `GlobalAlloc` الكامل في [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs) واختبارات `MaybeUninit`/`RawBox`/`MiniCell`/`TaggedPtr` ومساعدات سلامة FFI تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
   ```bash
   cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
   cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
+  MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+  MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
   ```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟

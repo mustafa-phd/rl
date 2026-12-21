@@ -46,7 +46,7 @@ fn main() {
 ```
 
 > **تطبيق عملي قابل للتشغيل:**
-> - تحقّق من دوال C ABI المصدَّرة (`PacketStat` و `ffi_inspect_cstr` و `ffi_add_checked` و `ffi_guarded_div` و `checked_ffi_slice`) تحت **Miri** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs):
+> - تحقّق من دوال C ABI المصدَّرة ومساعدات سلامة FFI (`PacketStat` و `ffi_inspect_cstr` و `ffi_add_checked` و `ffi_guarded_div` و `checked_ffi_slice` و `FfiStatus` و `ffi_bool_from_u8` و `ffi_bytes_from_raw` و `OpaqueCContext`/`OpaqueHandle` و `ffi_invoke_callback`) تحت **Miri** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs):
 >   `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`
 > - شغّل مثال حدود C FFI المعزول (مع استدعاء `libc::abs`) في [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs):
 >   `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`
@@ -77,6 +77,68 @@ fn main() {
 | `struct` عادي | **`#[repr(C)] struct`** | Rust يعيد ترتيب الحقول فيفسد التوافق مع C |
 | `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
 | `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا |
+
+## أنماط السلامة الخمسة عند حدود C/Rust FFI
+
+في الأنظمة الإنتاجية، تتكرر خمس ثغرات **UB** صامتة على حدود FFI رغم صحة `#[repr(C)]`:
+
+1. **فك ترميز التعدادات (`enum`) و`bool` بدل قبولها مباشرةً:** استقبال `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث **UB فوريًا** عند دخول الدالة إذا مرّر كود C قيمة مميّز (`discriminant`) خارج النطاق أو بايتًا غير `0`/`1`. استقبل دائمًا عددًا خامًا (`c_int` أو `u8`) ثم حوّله بـ **`TryFrom`** للتعدادات وبـ **`raw != 0`** لـ `bool`.
+2. **قاعدة الشريحة الفارغة `(NULL, 0)` في `slice::from_raw_parts`:** تشترط `std::slice::from_raw_parts(ptr, len)` مؤشرًا **غير صفري ومحاذًى حتى عندما يكون `len == 0`**، بينما تُمرّر مكتبات C الزوج `(NULL, 0)` لتمثيل مخزن فارغ. افحص `if len == 0 { return Ok(&[]); }` قبل `ptr.is_null()` وقبل `len > isize::MAX as usize` — وهو العقد نفسه المطلوب في تمرين `safe_slice_from_ffi` داخل [`exercises/ex-07-unsafe-ffi/src/lib.rs`](../exercises/ex-07-unsafe-ffi/src/lib.rs).
+3. **المقابض المعتمة (`Opaque Handles`) وغلاف `#[repr(transparent)]`:** لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct Ctx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري، `!Send`/`!Sync`/`!Unpin` فيمنع إنشاءه أو نقله بالقيمة)، ثم غلّف مؤشره في نوع جديد `#[repr(transparent)] struct Handle(*mut Ctx)` لضمان تطابق ABI بصفر تكلفة.
+4. **ردود النداء القابلة للفراغ عبر `Option<extern "C" fn(...)>`:** يضمن تحسين المؤشر الصفري (**NPO**) أن يكون حجم وABI النوع `Option<extern "C" fn(...)>` مطابقًا تمامًا لمؤشر دالة C قابل للفراغ (`NULL` ↔ `None`)، مما يمنع UB استدعاء مؤشر دالة صفري.
+5. **إشارة `c_char` المحمولة عبر المعماريات:** `c_char` يساوي `i8` على `x86_64` Linux لكنه `u8` على `aarch64` Linux؛ كتابة `*const i8` أو `*const u8` في تواقيع FFI يكسر البناء المتقاطع — استخدم **`std::ffi::c_char`** دائمًا وحوّل صراحةً عند الحاجة.
+
+```rust
+use std::ffi::{c_char, c_int};
+use std::marker::{PhantomData, PhantomPinned};
+use std::mem::size_of;
+use std::ptr;
+use std::slice;
+
+#[repr(i32)]
+#[derive(Debug, PartialEq, Eq)]
+enum Status { Ok = 0, Denied = 1 }
+
+impl TryFrom<c_int> for Status {
+    type Error = c_int;
+    fn try_from(v: c_int) -> Result<Self, c_int> {
+        match v { 0 => Ok(Self::Ok), 1 => Ok(Self::Denied), other => Err(other) }
+    }
+}
+
+/// # Safety
+/// إذا كان `len > 0`، يجب أن يشير `ptr` إلى `len` بايت مهيأ وصالح للقراءة طوال `'a`.
+unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
+    if len == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
+    if ptr.is_null() { return Err("null"); }
+    if len > isize::MAX as usize { return Err("overflow"); }
+    // SAFETY: `len > 0` و`ptr` غير صفري وضمن حد `isize::MAX` ويضمن المستدعي صلاحية الذاكرة.
+    Ok(unsafe { slice::from_raw_parts(ptr, len) })
+}
+
+#[repr(C)]
+struct OpaqueCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }
+
+#[repr(transparent)]
+struct CtxHandle(*mut OpaqueCtx);
+
+type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
+extern "C" fn inc(x: c_int) -> c_int { x + 1 }
+
+fn main() {
+    assert_eq!(Status::try_from(0), Ok(Status::Ok));
+    assert_eq!(Status::try_from(99), Err(99));
+    let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
+    // SAFETY: (NULL, 0) يُعاد كشريحة فارغة قبل استدعاء from_raw_parts.
+    assert_eq!(unsafe { slice_from_c(ptr::null(), 0) }, Ok(&[][..]));
+    let handle = CtxHandle(ptr::null_mut());
+    assert!(handle.0.is_null());
+    assert_eq!(size_of::<NullableCb>(), size_of::<usize>());
+    let cb: NullableCb = Some(inc);
+    let _portable_ch: c_char = b'A' as c_char;
+    println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(41)));
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -126,8 +188,9 @@ pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -
     if out.is_null() { return -1; }
     match a.checked_add(b) {
         Some(sum) => {
-            // SAFETY: تحققنا من أن `out` غير صفري ويضمن عقد `# Safety` أنه محاذًى وصالح للكتابة.
-            unsafe { *out = sum; }
+            // SAFETY: تحققنا من أن `out` غير صفري ويضمن عقد `# Safety` أنه محاذًى وصالح للكتابة؛
+            // نستخدم `out.write(sum)` بدل `*out = sum` لتفادي تشغيل `Drop` على ذاكرة C غير مهيأة.
+            unsafe { out.write(sum); }
             0
         }
         None => -1,
@@ -145,12 +208,14 @@ fn main() {
 }
 ```
 
+> **لماذا `out.write(sum)` بدل `*out = sum`؟** الإسناد `*out = val` يُشغّل `Drop` على القيمة السابقة في `*out` قبل الكتابة؛ إذا مرّر كود C مؤشر مخرج غير مهيأ (`uninitialized out-pointer`) لنوع غير بدائي يملك `Drop` فسيقع **UB فوريًا**! استخدام `out.write(...)` (المطبَّق أيضًا في `ffi_add_checked` داخل [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)) يكتب القيمة مباشرةً دون إسقاط محتوى قديم غير مهيأ.
+
 </details>
 
 ---
 
-- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` + `catch_unwind` لمنع إجهاض العملية.
-- حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة.
-- استخدم `bindgen` و `cbindgen` لأتمتة التوافق ومنع أخطاء التطابق اليدوي.
+- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
+- مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` و`#[repr(transparent)]`، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
+- حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، واستخدم `bindgen`/`cbindgen` لتوليد التواقيع آليًا.
 
 **المصادر:** The Rustonomicon (FFI)، The Rust Reference (ABI)، High Assurance Rust | **السابق:** [7.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md) | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md)
