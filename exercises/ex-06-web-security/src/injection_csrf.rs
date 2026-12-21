@@ -1,0 +1,370 @@
+//! # وحدة CSRF و CORS والحقن ورفع الملفات الآمن (الدرسان 6.3 و 6.4)
+//!
+//! تغطي هذه الوحدة 6 ثوابت أمنية أساسية بصفر تبعيات خارجية (`std` فقط):
+//! 1. **سياسة `Fetch Metadata` (`verify_fetch_metadata`):** صدّ طلبات CSRF العابرة للمواقع.
+//! 2. **التحقق من سياسة `CORS` (`validate_cors_policy`):** منع الجمع الكارثي بين `*`/`null` و `Allow-Credentials: true`.
+//! 3. **حلّ المسارات الآمن (`safe_join_relative_path`):** منع Path Traversal و Zip Slip.
+//! 4. **قائمة سماح `ORDER BY` (`SortColumn`, `SortDirection`, `OrderByClause`):** منع حقن SQL في المعرّفات.
+//! 5. **ترميز HTML السياقي (`escape_html`):** صدّ حقن `XSS`.
+//! 6. **التحقق من `Magic Bytes` للصور (`ImageFormat`, `validate_image_magic_bytes`):** صدّ ملفات SVG/HTML المتنكّرة (Polyglots).
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+// ============================================================================
+// التمرين 1 (درس 6.3): سياسة Fetch Metadata لمقاومة CSRF
+// ============================================================================
+
+/// قيّم ما إذا كان الطلب مسموحًا به وفق ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`).
+///
+/// القواعد المطلوبة:
+/// - اسمح دائمًا إذا كان `sec_fetch_site` هو `Some("same-origin")` أو `Some("none")`.
+/// - إذا كان `sec_fetch_site` هو `Some("cross-site")` أو `Some("same-site")`:
+///   اسمح **فقط** إذا كانت الطريقة آمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`) وكان
+///   `sec_fetch_mode == Some("navigate")`.
+/// - إذا كان `sec_fetch_site` غائبًا (`None`): اسمح بالطرق الآمنة فقط (`GET`/`HEAD`/`OPTIONS`)
+///   وارفض الطرق المغيِّرة للحالة (`POST`/`PUT`/`DELETE`/`PATCH`).
+/// - أي قيمة أخرى غير معروفة لـ `sec_fetch_site` تُرفض (`false`).
+pub fn verify_fetch_metadata(
+    _method: &str,
+    _sec_fetch_site: Option<&str>,
+    _sec_fetch_mode: Option<&str>,
+) -> bool {
+    todo!("طبّق سياسة Sec-Fetch-Site و Sec-Fetch-Mode لمنع الطلبات العابرة للمواقع المغيِّرة للحالة")
+}
+
+// ============================================================================
+// التمرين 2 (درس 6.3): التحقق من سياسة CORS الصارمة
+// ============================================================================
+
+/// يتحقق من أمان تهيئة `CORS` (`Access-Control-Allow-Origin` مع `Access-Control-Allow-Credentials`).
+///
+/// القواعد المطلوبة:
+/// - أزل المسافات الطرفية من `allow_origin` (`trim()`).
+/// - ارفض (`false`) إذا كان الأصل فارغًا أو يحتوي على أحرف تحكم (`\r`, `\n`, `\0` أو أي `is_control()`).
+/// - ارفض (`false`) إذا كان `allow_credentials == true` وكان الأصل `"*"` أو `"null"` (دون حساسية لحالة الأحرف).
+/// - اقبل (`true`) الأصول الصريحة الصالحة (مثل `"https://app.example.com"`) أو `"*"` عند `allow_credentials == false`.
+pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
+    todo!("ارفض * و null مع allow_credentials=true وارفض القيم الفارغة وأحرف التحكم")
+}
+
+// ============================================================================
+// التمرين 3 (درس 6.4): حلّ المسارات الآمن ضد Path Traversal و Zip Slip
+// ============================================================================
+
+/// ادمج مسارًا نسبيًا غير موثوق داخل `base_root` مع منع Path Traversal و Zip Slip.
+///
+/// القواعد المطلوبة:
+/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على `\0` أو `\` أو يبدأ بـ `/`.
+/// - افحص مكوّنات المسار عبر `Path::new(untrusted_rel).components()`:
+///   اقبل `Component::Normal` (بعد التأكد من عدم وجود `:` كبادئة قرص) وتجاهل `Component::CurDir`،
+///   وارفض (`None`) أي `Component::ParentDir` (`..`) أو `RootDir` أو `Prefix`.
+/// - إذا لم يبقَ أي مكوّن عادي، أعد `None`.
+/// - أعد `Some(base_root.join(clean_rel))` بعد التأكد من أن الناتج يبدأ بـ `base_root`.
+pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
+    todo!("نظّف المكوّنات وارفض .. و / و \\ و \\0 ثم أعد Some(base_root.join(clean_rel))")
+}
+
+// ============================================================================
+// التمرين 4 (درس 6.4): قائمة سماح SQL ORDER BY عبر التعدادات (enum Allowlist)
+// ============================================================================
+
+/// أخطاء الحقن ورفع الملفات في وحدة `injection_csrf`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InjectionError {
+    /// عمود الفرز غير موجود في قائمة السماح المغلقة.
+    DisallowedSortColumn,
+    /// اتجاه الفرز ليس `asc` ولا `desc`.
+    DisallowedSortDirection,
+    /// الملف المرفوع فارغ أو يتجاوز الحد الأقصى المسموح به.
+    InvalidUploadSize,
+    /// الملف يحتوي على وسوم نشطة (`<svg`, `<html`, `<script`, `<?xml`) أو حمولة متعددة الأشكال.
+    PolyglotRejected,
+    /// البايتات السحرية (`Magic Bytes`) لا تطابق `PNG` ولا `JPEG`.
+    UnsupportedImageFormat,
+}
+
+impl fmt::Display for InjectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DisallowedSortColumn => f.write_str("unknown or disallowed SQL sort column"),
+            Self::DisallowedSortDirection => {
+                f.write_str("unknown or disallowed SQL sort direction")
+            }
+            Self::InvalidUploadSize => {
+                f.write_str("uploaded file is empty or exceeds maximum allowed size")
+            }
+            Self::PolyglotRejected => {
+                f.write_str("uploaded file contains disallowed markup or polyglot signature")
+            }
+            Self::UnsupportedImageFormat => {
+                f.write_str("uploaded file magic bytes do not match an allowed image format")
+            }
+        }
+    }
+}
+
+impl std::error::Error for InjectionError {}
+
+/// قائمة سماح مغلقة لأعمدة الفرز المسموح بها في عبارة `ORDER BY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortColumn {
+    CreatedAt,
+    UpdatedAt,
+    Email,
+    InvoiceTotal,
+}
+
+impl SortColumn {
+    /// يحوّل النص الوارد من المستخدم إلى عمود مسموح حرفيًا (`created_at`, `updated_at`,
+    /// `email`, `invoice_total`) أو يعيد `Err(InjectionError::DisallowedSortColumn)`.
+    pub fn parse(_input: &str) -> Result<Self, InjectionError> {
+        todo!("طابق اسم العمود مقابل قائمة السماح المغلقة فقط")
+    }
+
+    /// يعيد المعرّف الثابت الآمن للدمج في SQL (`"created_at"`, `"updated_at"`, `"email"`, `"invoice_total"`).
+    pub fn as_sql_identifier(self) -> &'static str {
+        todo!("أعد اسم العمود الثابت المقابل لقيمة SortColumn")
+    }
+}
+
+/// اتجاه الفرز المسموح به في SQL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+impl SortDirection {
+    /// يقبل `"asc"` أو `"desc"` دون حساسية لحالة الأحرف، ويرفض أي قيمة أخرى
+    /// بـ `Err(InjectionError::DisallowedSortDirection)`.
+    pub fn parse(_input: &str) -> Result<Self, InjectionError> {
+        todo!("اقبل asc/desc فقط دون حساسية لحالة الأحرف")
+    }
+
+    /// يعيد `"ASC"` أو `"DESC"`.
+    pub fn as_sql(self) -> &'static str {
+        todo!("أعد ASC أو DESC")
+    }
+}
+
+/// عبارة `ORDER BY` مبنية حصريًا من قوائم سماح `enum` لمنع حقن SQL في المعرّفات.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderByClause {
+    pub column: SortColumn,
+    pub direction: SortDirection,
+}
+
+impl OrderByClause {
+    /// يتحقق من العمود والاتجاه معًا عبر [`SortColumn::parse`] و [`SortDirection::parse`].
+    pub fn parse(_column: &str, _direction: &str) -> Result<Self, InjectionError> {
+        todo!("حلّل column و direction وأنشئ OrderByClause")
+    }
+
+    /// يعيد جملة `"ORDER BY <col> <dir>"` آمنة تمامًا من حقن SQL.
+    pub fn to_sql(self) -> String {
+        todo!("أعد النص بصيغة ORDER BY <col> <dir>")
+    }
+}
+
+// ============================================================================
+// التمرين 5 (درس 6.4): ترميز HTML السياقي ضد XSS
+// ============================================================================
+
+/// يرمّز المحارف الخاصة في HTML لمنع حقن الوسوم والخصائص (`XSS`).
+///
+/// التحويلات المطلوبة بدقة:
+/// - `&` -> `&amp;`
+/// - `<` -> `&lt;`
+/// - `>` -> `&gt;`
+/// - `"` -> `&quot;`
+/// - `'` -> `&#x27;`
+/// - باقي المحارف تُنسخ كما هي دون تعديل.
+pub fn escape_html(_input: &str) -> String {
+    todo!("رمّز & و < و > و \" و ' إلى كيانات HTML الآمنة")
+}
+
+// ============================================================================
+// التمرين 6 (درس 6.4): التحقق من Magic Bytes للصور ورفض Polyglots
+// ============================================================================
+
+/// صيغ الصور المسموح برفعها بعد التحقق من `Magic Bytes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+}
+
+/// يتحقق من ملف صورة مرفوع عبر `Magic Bytes` وسقف الحجم ورفض حمولات SVG/HTML المتنكّرة (`Polyglots`).
+///
+/// القواعد المطلوبة:
+/// 1. إذا كان `bytes.is_empty() || bytes.len() > max_bytes` أعد `Err(InjectionError::InvalidUploadSize)`.
+/// 2. افحص كامل المخزن المؤقت (دون حساسية لحالة الأحرف ASCII)؛ إذا احتوى على أي من
+///    `b"<svg"`, `b"<html"`, `b"<script"`, `b"<?xml"` أعد `Err(InjectionError::PolyglotRejected)`.
+/// 3. إذا بدأ بـ PNG Magic (`b"\x89PNG\r\n\x1a\n"`) أعد `Ok(ImageFormat::Png)`.
+/// 4. إذا بدأ بـ JPEG Magic (`&[0xFF, 0xD8, 0xFF]`) أعد `Ok(ImageFormat::Jpeg)`.
+/// 5. خلاف ذلك أعد `Err(InjectionError::UnsupportedImageFormat)`.
+pub fn validate_image_magic_bytes(
+    _bytes: &[u8],
+    _max_bytes: usize,
+) -> Result<ImageFormat, InjectionError> {
+    todo!("تحقق من الحجم، وافحص حمولات polyglot في كامل المخزن، ثم تحقق من Magic Bytes لـ PNG/JPEG")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_verify_fetch_metadata() {
+        assert!(verify_fetch_metadata(
+            "POST",
+            Some("same-origin"),
+            Some("cors")
+        ));
+        assert!(verify_fetch_metadata("GET", Some("none"), Some("navigate")));
+        assert!(verify_fetch_metadata(
+            "GET",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata(
+            "POST",
+            Some("cross-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "DELETE",
+            Some("same-site"),
+            Some("cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("cross-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "POST",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("bogus"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata("POST", None, None));
+        assert!(verify_fetch_metadata("GET", None, None));
+    }
+
+    #[test]
+    fn test_validate_cors_policy() {
+        assert!(validate_cors_policy("https://app.example.com", true));
+        assert!(validate_cors_policy("https://app.example.com", false));
+        assert!(validate_cors_policy("*", false));
+
+        assert!(!validate_cors_policy("*", true));
+        assert!(!validate_cors_policy(" * ", true));
+        assert!(!validate_cors_policy("null", true));
+        assert!(!validate_cors_policy(" NULL ", true));
+        assert!(!validate_cors_policy("", false));
+        assert!(!validate_cors_policy("   ", true));
+        assert!(!validate_cors_policy(
+            "https://app.example.com\r\nX-Injected: 1",
+            false
+        ));
+    }
+
+    #[test]
+    fn test_safe_join_relative_path() {
+        let base = Path::new("/srv/uploads");
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/photo.png"),
+            Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        );
+        assert_eq!(
+            safe_join_relative_path(base, "./avatars/u1/photo.png"),
+            Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        );
+        assert_eq!(safe_join_relative_path(base, "."), None);
+        assert_eq!(safe_join_relative_path(base, "./."), None);
+        assert_eq!(safe_join_relative_path(base, "C:evil.txt"), None);
+        assert_eq!(safe_join_relative_path(base, "../../etc/passwd"), None);
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/../../etc/passwd"),
+            None
+        );
+        assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
+        assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
+        assert_eq!(safe_join_relative_path(base, "pic.png\0.txt"), None);
+        assert_eq!(safe_join_relative_path(base, ""), None);
+    }
+
+    #[test]
+    fn test_order_by_allowlist() {
+        let ok = OrderByClause::parse("created_at", "desc").expect("valid order by");
+        assert_eq!(ok.to_sql(), "ORDER BY created_at DESC");
+
+        let ok2 = OrderByClause::parse("invoice_total", "ASC").expect("valid order by");
+        assert_eq!(ok2.to_sql(), "ORDER BY invoice_total ASC");
+
+        assert_eq!(
+            OrderByClause::parse("created_at; DROP TABLE users--", "asc"),
+            Err(InjectionError::DisallowedSortColumn)
+        );
+        assert_eq!(
+            OrderByClause::parse("email", "ASC; --"),
+            Err(InjectionError::DisallowedSortDirection)
+        );
+    }
+
+    #[test]
+    fn test_escape_html() {
+        assert_eq!(
+            escape_html(r#"<script>alert("x" & 'y')</script>"#),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;y&#x27;)&lt;/script&gt;"
+        );
+        assert_eq!(escape_html("safe text 123"), "safe text 123");
+        assert_eq!(escape_html(""), "");
+    }
+
+    #[test]
+    fn test_validate_image_magic_bytes() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        assert_eq!(validate_image_magic_bytes(png, 1024), Ok(ImageFormat::Png));
+
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        assert_eq!(
+            validate_image_magic_bytes(&jpeg, 1024),
+            Ok(ImageFormat::Jpeg)
+        );
+
+        assert_eq!(
+            validate_image_magic_bytes(&[], 1024),
+            Err(InjectionError::InvalidUploadSize)
+        );
+        assert_eq!(
+            validate_image_magic_bytes(png, 4),
+            Err(InjectionError::InvalidUploadSize)
+        );
+
+        let svg_disguised = b"<svg onload=alert(1)></svg>";
+        assert_eq!(
+            validate_image_magic_bytes(svg_disguised, 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        let mut deep_polyglot = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+        deep_polyglot.resize(600, b'A');
+        deep_polyglot.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
+        assert_eq!(
+            validate_image_magic_bytes(&deep_polyglot, 2048),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        assert_eq!(
+            validate_image_magic_bytes(b"GIF89a...", 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+    }
+}
