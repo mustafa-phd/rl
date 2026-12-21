@@ -102,6 +102,9 @@ jobs:
       - name: Run level-12-verification capstone_system example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 
+      - name: Run level-12-verification formal verification runner
+        run: ./examples/level-12-verification/verify_formal.sh
+
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 
