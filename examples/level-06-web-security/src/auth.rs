@@ -328,18 +328,52 @@ pub fn validate_jwt_hs256(
 // Typestate Session / MFA Guard (Unauthenticated -> PasswordVerified -> MfaVerified)
 // ----------------------------------------------------------------------------
 
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::AuthState`] لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`AuthSession`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
+pub trait AuthState: sealed::Sealed {}
+
 /// حالة جلسة غير مصادَق عليها بعد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unauthenticated;
 /// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز `MFA`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasswordVerified;
 /// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MfaVerified;
 
-/// جلسة مصادقة بنمط `Typestate` تضمن وقت الترجمة عدم تجاوز خطوة `MFA`.
+impl sealed::Sealed for Unauthenticated {}
+impl sealed::Sealed for PasswordVerified {}
+impl sealed::Sealed for MfaVerified {}
+
+impl AuthState for Unauthenticated {}
+impl AuthState for PasswordVerified {}
+impl AuthState for MfaVerified {}
+
+/// جلسة مصادقة مختومة بنمط `Typestate` تضمن وقت الترجمة عدم تجاوز خطوة `MFA`
+/// وتمنع تزوير حالات خارجية عبر `mod sealed` مع الحفاظ على `Send + Sync` عبر `PhantomData<fn() -> State>`.
+///
+/// ```compile_fail
+/// use level_06_web_security::auth::AuthState;
+///
+/// struct ForgedState;
+/// impl AuthState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// ```
+///
+/// ```compile_fail
+/// use level_06_web_security::auth::AuthSession;
+///
+/// struct ForgedState;
+/// fn accept(_session: AuthSession<ForgedState>) {} // ❌ خطأ ترجمة: ForgedState لا ينفّذ AuthState
+/// ```
 #[derive(Debug)]
-pub struct AuthSession<State> {
+pub struct AuthSession<State: AuthState> {
     session_id: String,
-    _state: PhantomData<State>,
+    _state: PhantomData<fn() -> State>,
 }
 
 impl AuthSession<Unauthenticated> {
@@ -695,6 +729,15 @@ mod tests {
 
     #[test]
     fn typestate_mfa_guard_and_rate_limiter_work() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<AuthSession<Unauthenticated>>();
+        assert_send_sync::<AuthSession<PasswordVerified>>();
+        assert_send_sync::<AuthSession<MfaVerified>>();
+        assert_eq!(
+            std::mem::size_of::<AuthSession<MfaVerified>>(),
+            std::mem::size_of::<String>()
+        );
+
         assert!(AuthSession::new("s1").verify_password(false).is_err());
         let pwd_ok = AuthSession::new("s1").verify_password(true).unwrap();
         assert!(pwd_ok.verify_mfa(false).is_err());

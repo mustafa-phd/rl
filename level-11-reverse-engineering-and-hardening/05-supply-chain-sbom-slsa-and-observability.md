@@ -55,23 +55,67 @@
 ## مثال عملي: بوابة تحقق `SLSA` بـ Typestate + نشر سياق تتبّع `OTLP`
 
 ```rust
-use std::marker::PhantomData;
-struct Unverified; struct ProvenanceVerified;
-struct Artifact<S> { name: &'static str, sha256: &'static str, _s: PhantomData<S> }
-struct SlsaAttestation { expected_sha256: &'static str, trusted_builder: &'static str }
-impl Artifact<Unverified> {
-    fn verify(self, att: &SlsaAttestation, builder: &str) -> Result<Artifact<ProvenanceVerified>, &'static str> {
-        if self.sha256 == att.expected_sha256 && builder == att.trusted_builder {
-            Ok(Artifact { name: self.name, sha256: self.sha256, _s: PhantomData })
-        } else { Err("SLSA provenance mismatch") }
+mod supply_chain {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait ArtifactState: sealed::Sealed {}
+
+    pub struct Unverified;
+    pub struct ProvenanceVerified;
+
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for ProvenanceVerified {}
+    impl ArtifactState for Unverified {}
+    impl ArtifactState for ProvenanceVerified {}
+
+    pub struct SlsaAttestation {
+        pub expected_sha256: &'static str,
+        pub trusted_builder: &'static str,
+    }
+
+    pub struct Artifact<S: ArtifactState> {
+        name: &'static str,
+        sha256: &'static str,
+        _s: PhantomData<fn() -> S>,
+    }
+
+    impl Artifact<Unverified> {
+        pub fn new(name: &'static str, sha256: &'static str) -> Self {
+            Self { name, sha256, _s: PhantomData }
+        }
+
+        pub fn verify(
+            self,
+            att: &SlsaAttestation,
+            builder: &str,
+        ) -> Result<Artifact<ProvenanceVerified>, &'static str> {
+            if self.sha256 == att.expected_sha256 && builder == att.trusted_builder {
+                Ok(Artifact { name: self.name, sha256: self.sha256, _s: PhantomData })
+            } else {
+                Err("SLSA provenance mismatch")
+            }
+        }
+    }
+
+    impl Artifact<ProvenanceVerified> {
+        pub fn name(&self) -> &'static str {
+            self.name
+        }
     }
 }
+
+use supply_chain::{Artifact, ProvenanceVerified, SlsaAttestation, Unverified};
+
 struct OtelSpan { trace_id: u64, span_id: u64, parent_id: Option<u64>, op: &'static str }
 fn deploy(art: &Artifact<ProvenanceVerified>, parent: &OtelSpan) -> OtelSpan {
-    OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: art.name }
+    OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: art.name() }
 }
 fn main() {
-    let raw = Artifact::<Unverified> { name: "edge-gw", sha256: "e3b0c442", _s: PhantomData };
+    let raw = Artifact::<Unverified>::new("edge-gw", "e3b0c442");
     let att = SlsaAttestation { expected_sha256: "e3b0c442", trusted_builder: "github-actions-slsa3" };
     let verified = raw.verify(&att, "github-actions-slsa3").unwrap();
     let root = OtelSpan { trace_id: 0xABCD, span_id: 1, parent_id: None, op: "release" };
@@ -107,12 +151,13 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 
 ## 3. تفكيك صياغة Rust من المبادئ الأولى
 
-### لماذا `PhantomData<S>`؟ (علامة صفرية الحجم لآلة حالة وقت الترجمة)
-- **`struct Artifact<S> { ..., _s: PhantomData<S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
-- **`PhantomData<S>`** نوع علامة قياسي **صفري الحجم (`size_of::<PhantomData<S>>() == 0`)**: لا يستهلك أي بايت في الذاكرة ولا أي تعليمة معالج وقت التشغيل، لكنه يربط النوع `S` (`Unverified` أو `ProvenanceVerified`) بالبنية وقت الترجمة فيجعل `Artifact<Unverified>` و `Artifact<ProvenanceVerified>` نوعين مختلفين تمامًا (**Typestate Pattern**).
+### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
+- **`struct Artifact<S: ArtifactState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
+- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `Artifact<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
+- **حدود الوحدة الخاصة و`mod sealed`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإجبار البناء عبر `Artifact::new` يمنع أي شيفرة في `main()` من تزوير `Artifact<ProvenanceVerified>` بحرفية بنية مباشرة (`Struct Literal`)، كما تمنع السمة المختومة `ArtifactState: sealed::Sealed` حقن حالات مزوّرة خارج الوحدة.
 
-### صياغة الـ Turbofish: `Artifact::<Unverified>`
-- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = Unverified` صراحةً عند إنشاء `Artifact::<Unverified> { ... }`.
+### صياغة الـ Turbofish: `Artifact::<Unverified>::new(...)`
+- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = Unverified` صراحةً عند استدعاء الباني `Artifact::<Unverified>::new(...)`.
 
 ### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
 - **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.
@@ -122,15 +167,40 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ### خطأ قريب (Near-Miss)
 
 ```rust
-use std::marker::PhantomData;
-struct Unverified; struct ProvenanceVerified;
-struct Artifact<S> { _s: PhantomData<S> }
+mod supply_chain {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait ArtifactState: sealed::Sealed {}
+
+    pub struct Unverified;
+    pub struct ProvenanceVerified;
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for ProvenanceVerified {}
+    impl ArtifactState for Unverified {}
+    impl ArtifactState for ProvenanceVerified {}
+
+    pub struct Artifact<S: ArtifactState> {
+        _s: PhantomData<fn() -> S>,
+    }
+
+    impl Artifact<Unverified> {
+        pub fn new() -> Self {
+            Self { _s: PhantomData }
+        }
+    }
+}
+
+use supply_chain::{Artifact, ProvenanceVerified};
+
 fn deploy(_: &Artifact<ProvenanceVerified>) {}
 // ❌ محاولة نشر ثنائي لم يجتَز التحقق من إثبات مصدر SLSA بعد!
-fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mismatched types
+fn main() { deploy(&Artifact::new()); } // E0308: mismatched types
 ```
 
-**لماذا يفشل؟** بوابة `Typestate` المدعومة بـ `PhantomData<S>` تجعل تجاوز التحقق من توقيع `SLSA`/Sigstore مستحيلًا برمجيًا وقت الترجمة (`E0308: mismatched types`) دون أي كلفة فحص إضافية وقت التشغيل.
+**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` والمدعومة بـ `PhantomData<fn() -> S>` داخل وحدة خاصة تجعل تجاوز التحقق من توقيع `SLSA`/Sigstore أو اصطناع `Artifact<ProvenanceVerified>` مستحيلًا برمجيًا وقت الترجمة (`E0308: mismatched types`) دون أي كلفة فحص إضافية وقت التشغيل.
 
 ---
 
@@ -238,7 +308,7 @@ fn main() {
 ---
 
 - ضمّن شجرة التبعيات داخل قسم `.dep-v0` بالثنائي بـ **`cargo-auditable`** لفحص ما بعد النشر (`cargo audit bin`)، وأرفق **SBOM** (`CycloneDX` للأمن/VEX أو `SPDX` للتراخيص والامتثال).
-- اعتمد **SLSA Level 3** (باني CI معزول ومؤقت يُصدر بيان `in-toto` غير قابل للتزوير) مع توقيع **`Sigstore`** بلا مفاتيح (`Fulcio` OIDC + `Rekor`) وافرض بوابة التحقق وقت الترجمة بـ **`PhantomData<S>`** (Typestate).
+- اعتمد **SLSA Level 3** (باني CI معزول ومؤقت يُصدر بيان `in-toto` غير قابل للتزوير) مع توقيع **`Sigstore`** بلا مفاتيح (`Fulcio` OIDC + `Rekor`) وافرض بوابة التحقق وقت الترجمة بـ **`mod sealed` و`PhantomData<fn() -> S>`** (Sealed Typestate).
 - اربط الخدمات الموزَّعة عبر **W3C `traceparent`/`tracestate`** بـ **`tracing` + `OpenTelemetry` (`OTLP`)** مع **Head/Tail Sampling** و **`BatchSpanProcessor`** وحجب الأسرار عبر `#[instrument(skip(secret))]`.
 
 **المصادر:** `cargo-auditable`، [CycloneDX](https://cyclonedx.org/specification/overview/) & [SPDX Specs](https://spdx.dev/use/specifications/)، [SLSA (`slsa.dev`)](https://slsa.dev/) & [Sigstore](https://docs.sigstore.dev/) (`cosign`, Fulcio, Rekor)، [OpenTelemetry Rust (`tracing-opentelemetry`)](https://opentelemetry.io/docs/languages/rust/) & W3C Trace Context | **السابق:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md)
