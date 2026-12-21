@@ -1,6 +1,6 @@
-# مساحة عمل التطبيقات العملية (`examples/`)
+# مساحة عمل المختبرات العملية التمهيدية (`examples/`)
 
-مساحة عمل **Cargo Workspace** معزولة لتشغيل تمارين **المستوى 1 (`level-01-log-scanner`: فحص نصوص `UTF-8` عربية وإيموجي وبناء مسارات `PathBuf` بصفر تبعيات خارجية)** و**المستوى 2 (`level-02-auth-fsm`: آلة حالة جلسة بـ `Typestate`/`Newtype` وفهرس مهام `HashMap`/`BTreeMap`/`BTreeSet` و `Cow`/`RefCell` بصفر تبعيات خارجية)** و**المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (واجهات `Axum` + `tower`، و `libsql`/Turso، و `redb` ACID)** و**المستوى 6 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 7 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (التحقق الصوري بـ `proptest` و `Kani`)** محليًا دون الحاجة لأي إعداد يدوي للحزم.
+مساحة عمل **Cargo Workspace** معزولة تضم **مختبرات عملية تمهيدية (`Starter Labs`)** مرافقة لخارطة الطريق في [`../README.md`](../README.md)، تتيح تشغيل تمارين **المستوى 1 (`level-01-log-scanner`: فحص نصوص `UTF-8` عربية وإيموجي وبناء مسارات `PathBuf` بصفر تبعيات خارجية)** و**المستوى 2 (`level-02-auth-fsm`: آلة حالة جلسة بـ `Typestate`/`Newtype` وفهرس مهام `HashMap`/`BTreeMap`/`BTreeSet` و `Cow`/`RefCell` بصفر تبعيات خارجية)** و**المستوى 3 (مساحات العمل، `thiserror`/`anyhow`، الاختبارات، الماكروز الإجرائية، و `clap`/`serde`)** و**المستوى 4 (Tokio)** و**المستوى 5 (واجهات `Axum` + `tower`، و `libsql`/Turso، و `redb` ACID)** و**المستوى 6 (الأداء والقياس بـ `criterion` و `SIMD` المحمول بـ `wide`)** و**المستوى 7 (`unsafe` و `GlobalAlloc` و **Miri** و `tracing`)** و**المستوى 8 (التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، و `Arbitrary`)** و**المستوى 9 (برمجة `#![no_std]` بصفر تبعيات خارجية: `FixedBuf` و `VolatileReg` و `SecureFrame`)** و**المستوى 10 (التحصين، مصافحة `Noise_XX` بـ `snow`، وسياسات العزل و `SLSA`/`SBOM`)** و**المستوى 11 (التحقق الصوري بـ `proptest` وحزم `Kani`)** محليًا كنقطة انطلاق عملية تُبنى فوقها مشاريعك الواقعية وقراءاتك المعمّقة.
 
 ## محتوى مساحة العمل
 
@@ -18,7 +18,7 @@
 | **`level-08-crypto-pqc`** | المستوى 8 (دروس 8.1–8.4) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: تأطير ثنائي صفري النسخ و TCP محلي (`framing`)، تشفير مصادَق `AES-256-GCM` ومقارنة ثابتة الزمن `subtle` وتصفير `ZeroizeOnDrop` (`aead`)، تغليف `ML-KEM-768` واشتقاق هجين `HKDF-SHA256` وتوقيع `ML-DSA-65` (`pqc`)، وأهداف Fuzzing حتمية بـ `#[derive(Arbitrary)]` (`fuzz_targets`) | `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` |
 | **`level-09-nostd`** | المستوى 9 (درسا 9.1 و 9.2، ودرس 11.5 Capstone) | مكتبة `#![no_std]` بصفر تبعيات خارجية (`#![cfg_attr(not(test), no_std)]`): مخزن ثابت السعة `FixedBuf` (`core::fmt::Write`)، غلاف MMIO `VolatileReg` (`read_volatile`/`write_volatile`)، ونواة `SecureFrame` صفريّة النسخ بنمط `Typestate` | `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd && cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` |
 | **`level-10-security`** | المستوى 10 (دروس 10.2–10.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: مقارنة ثابتة الزمن بـ `subtle` وتصفير الأسرار `ZeroizeOnDrop` (`hardening`)، مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` ونقل مشفّر في الذاكرة بـ `snow` (`noise_transport`)، ومدقّق سياسات عزل Linux وبصمات `SLSA`/`SBOM` (`policy`) | `cargo test --manifest-path examples/Cargo.toml -p level-10-security` |
-| **`level-11-verification`** | المستوى 11 (درسا 11.1 و 11.2) | الاختبار الخصائصي بـ `proptest` (خصائص Roundtrip، Idempotence، الحساب الآمن من الفيضان، و Oracle على `RingBuffer`) + حزم برهان صوري محمية بـ `#[cfg(kani)]` | `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani`) |
+| **`level-11-verification`** | المستوى 11 (درسا 11.1 و 11.2) | الاختبار الخصائصي بـ `proptest` (خصائص Roundtrip، Idempotence، الحساب الآمن من الفيضان، و Oracle على `RingBuffer`) + حزم برهان صوري متوافقة مع **Kani** محمية بـ `#[cfg(kani)]` *(بينما مقاطع `Verus` و`Creusot` في درس 11.3 مقاطع مرجعية لأدوات خارجية ولا تُنفَّذ عبر `cargo test`)* | `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani`) |
 
 ## التشغيل السريع
 
@@ -139,9 +139,11 @@ cargo test --manifest-path examples/Cargo.toml -p level-09-nostd
 cargo test --manifest-path examples/Cargo.toml -p level-10-security
 ```
 
-### 10. تشغيل التحقق الصوري بـ **Kani** على المستوى 11
+### 10. تشغيل التحقق الصوري بـ **Kani** واختبارات `proptest` على المستوى 11
 
-حزم البرهان في `examples/level-11-verification/src/lib.rs` محمية بـ `#[cfg(kani)]`، لذلك ينجح `cargo test` العادي دون الحاجة لتثبيت Kani.
+تعمل اختبارات `proptest` وحزم البرهان المتوافقة مع **Kani** (`#[cfg(kani)]`) مباشرةً داخل `examples/level-11-verification/src/lib.rs`؛ ولأن حزم Kani محمية بـ `#[cfg(kani)]` ينجح `cargo test` القياسي دون الحاجة لتثبيت Kani.
+
+> **ملاحظة حول `Verus` و `Creusot`:** مقاطع الكود الخاصة بـ **Verus** و **Creusot** في درس 11.3 هي **مقاطع مرجعية لأدوات تحقق استنتاجي خارجية** (تحتاج سلاسل أدواتها المستقلة ولا تُنفَّذ عبر `cargo test` القياسي)، على عكس اختبارات `proptest` وحزم `#[cfg(kani)]` التي تعمل مباشرةً في `examples/level-11-verification/`.
 
 لتشغيل البراهين الصورية عبر **Kani** (يتطلب تثبيت [`kani-verifier`](https://model-checking.github.io/kani/)):
 

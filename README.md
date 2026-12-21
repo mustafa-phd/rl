@@ -1,22 +1,31 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (11 مستوى)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **61 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **61 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
 
-## كيف تستخدم الدورة؟
+> **توضيح منهجي صريح:** هذه الدورة **ليست بديلًا** عن الكتب المرجعية المعمّقة أو الخبرة العملية الميدانية؛ بل هي **خارطة طريق منظّمة ونقطة انطلاق مركّزة** تختصر عليك التشتت وتبني النماذج الذهنية الصحيحة بسرعة. لتحقيق إتقان حقيقي، اقرن كل مستوى بالمراجع الأساسية المعمّقة — مثل *Rust Atomics and Locks* و *The Rustonomicon* و *The Linux Programming Interface* و *Programming Rust* — وبمشاريع هندسية واقعية.
 
-1. **اقرأ الدرس في 4–6 دقائق** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم التعليقات الملاصقة للكود وجدول المقارنة.
+## النطاق الهندسي وما هو خارج النطاق
+
+- **المجالات الأساسية المستهدَفة:** نموذج الذاكرة والملكية و`unsafe`/FFI/Miri، التزامن النظمي و`Tokio` والإجماع الموزَّع، واجهات الويب و`gRPC` وقواعد البيانات (`libsql`/Turso و`redb`)، الأداء و`SIMD`، **الهندسة العكسية ولغة التجميع (`x86_64`/`ARM64`)**، **دفاعات استغلال الذاكرة ومقاومة القنوات الجانبية**، **التشفير ما بعد الكمّي (`PQC`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)**، **داخليات Linux و`eBPF` والعزل الأمني (`seccomp`/`Landlock`/`Namespaces`/`Cgroups v2`)**، **الاختبار العشوائي (`Fuzzing`)**، **التحقق الصوري (`proptest`/`Kani`/`Verus`/`Creusot`)**، و**تحصين سلسلة التوريد (`SBOM`/`SLSA`)**.
+- **خارج النطاق (مستبعَد صراحةً):** تطوير الويب عبر `WebAssembly`، تطوير الألعاب (`Game Dev`)، وتطبيقات سطح المكتب الرسومية (`Desktop GUI`) — حفاظًا على تركيز المسار الكامل على هندسة الأنظمة والأمن.
+
+## كيف تستخدم هذه الخارطة؟
+
+1. **اقرأ الدرس بتركيز (قراءة سريعة عالية الإشارة)** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
 2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
 3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
-4. **جرّب الحزم العملية (Cargo Workspace)** في [`examples/README.md`](examples/README.md) لتشغيل تمارين المستويات المتقدمة محليًا عبر `cargo test --manifest-path examples/Cargo.toml`.
+4. **وسّع المختبرات العملية التمهيدية (Cargo Workspace)** في [`examples/README.md`](examples/README.md) عبر `cargo test --manifest-path examples/Cargo.toml`، ثم انتقل منها إلى المراجع الأساسية في جدول [المصادر المعتمدة](#المصادر-المعتمدة) وبناء مشاريعك الواقعية.
 
-### معايير الجودة المرجعية
+### بوصلة التصميم المرجعية (إلهام هندسي، لا بديل عن الشهادات الكاملة)
 
-| المرجع العالمي | كيف يُطبَّق في هذه الدورة (11 مستوى)؟ |
+تستلهم بنية هذه الخارطة مبادئ تعليمية وهندسية من أربعة مراجع عالمية بوصفها **بوصلة تصميم** وليست معادِلًا 1:1 أو بديلًا عن إتمام تلك الدورات أو الشهادات الكاملة:
+
+| المرجع العالمي | ما استُلهم منه في تصميم هذه الخارطة؟ |
 | --- | --- |
-| **CS50** | نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
-| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (حزم `examples/level-*` في مساحة العمل للمستويات 1–11) بمعيار إنجاز قابل للقياس. |
-| **CompTIA A+** | ربط Rust بالعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
-| **AWS Certified Cloud Practitioner** | جاهزية السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
+| **CS50** | الإلهام ببناء نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
+| **The Odin Project** | الإلهام بالتعلّم القائم على البناء عبر **11 مشروع مرحلة تمهيديًا (Milestone Starter Labs)** قابلة للبناء والتشغيل (`examples/level-*`) بمعيار تحقق عملي قابل للقياس. |
+| **CompTIA A+** | الإلهام بالربط العملي بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
+| **AWS Certified Cloud Practitioner** | الإلهام بمفاهيم جاهزية وأمن السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
 ---
 
@@ -155,7 +164,9 @@
 4. [11.4 تصميم الثوابت الموجَّه بالبرهان](level-11-formal-verification-and-capstone/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
 5. [11.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات الأحد عشر في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
-> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** المتوافقة (`#[cfg(kani)]`) مباشرةً في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+>
+> **ملاحظة حول أدوات التحقق الاستنتاجي:** مقاطع **`Verus`** و**`Creusot`** في درس 11.3 هي **مقاطع مرجعية لأدوات خارجية** (تتطلب سلاسل أدوات مستقلة ولا تُنفَّذ عبر `cargo test` القياسي)، بينما تعمل اختبارات `proptest` وحزم برهان **Kani** مباشرةً داخل [`examples/level-11-verification/`](examples/level-11-verification/).
 >
 > **مشروع المرحلة 11 — مشروع التخرج (Milestone Project):** وسّع [`examples/level-11-verification/`](examples/level-11-verification/) بخاصية `proptest` جديدة وحزمة برهان `#[kani::proof]` تثبت انعدام الفيضان والـ `panic!` على نواة `RingBuffer`/البروتوكول.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-11-verification && cargo clippy --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings` (ومع Kani: `cargo kani` داخل الحزمة).
@@ -179,3 +190,9 @@
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، `embedded-hal` / `nrf-hal` / `rppal`، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
 | **المستوى 11** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
+
+---
+
+## الترخيص
+
+هذا المستودع مرخّص بموجب **رخصة MIT** — راجع ملف [`LICENSE`](LICENSE) للتفاصيل الكاملة.
