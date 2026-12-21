@@ -65,6 +65,13 @@
 - The Rust 2024 Edition Guide — https://doc.rust-lang.org/edition-guide/rust-2024/
 - Rust std::sync::LazyLock Documentation — https://doc.rust-lang.org/std/sync/struct.LazyLock.html
 - Rust std::sync::OnceLock Documentation — https://doc.rust-lang.org/std/sync/struct.OnceLock.html
+- Stacked Borrows (Aliasing Model for Rust) — https://plv.mpi-sws.org/rustbelt/stacked-borrows/
+- Tree Borrows (Aliasing Model for Rust) — https://perso.crans.org/vanille/treebor/
+- The Rust Unstable Book — Sanitizers — https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html
+- tracing (Application-Level Tracing for Rust) — https://docs.rs/tracing/
+- tracing-subscriber (Utilities for Implementing and Composing tracing Subscribers) — https://docs.rs/tracing-subscriber/
+- bindgen (Rust FFI Bindings Generator from C/C++ Headers) — https://rust-lang.github.io/rust-bindgen/
+- cbindgen (C/C++ Header Generator from Rust) — https://github.com/mozilla/cbindgen
 
 ## المستوى 8: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي
 - NIST FIPS 203 — ML-KEM (Post-Quantum Key Encapsulation) — https://csrc.nist.gov/pubs/fips/203/final

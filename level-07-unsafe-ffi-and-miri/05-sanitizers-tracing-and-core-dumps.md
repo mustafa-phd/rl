@@ -53,11 +53,11 @@ rust-lldb target/release/my_app -c core.12345   # داخل lldb: نفّذ `bt al
 
 ```rust
 // [خارجي: يتطلب tracing = "0.1" و tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }]
-// #[tracing::instrument(skip(secret_key), fields(req_id = %id))]
-// async fn handle_request(id: u64, secret_key: &[u8]) {
-//     tracing::info!(bytes = secret_key.len(), "processing authenticated request");
-// }
-// // في main: tracing_subscriber::fmt().json().with_env_filter("info,my_crate=debug").init();
+#[tracing::instrument(skip(secret_key), fields(req_id = %id))]
+async fn handle_request(id: u64, secret_key: &[u8]) {
+    tracing::info!(bytes = secret_key.len(), "processing authenticated request");
+}
+// في main: tracing_subscriber::fmt().json().with_env_filter("info,my_crate=debug").init();
 ```
 
 > **تطبيق عملي قابل للتشغيل:** نفّذ مثال `tracing` الكامل بصيغة JSON مع حجب `secret_key` مباشرة من [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
@@ -91,12 +91,22 @@ fn main() {
 | **TSan** (`ThreadSanitizer`) | سباقات البيانات (Data Races) في الخيوط والـ Atomics و FFI | **نعم** | ~5×–15× — اختبارات التزامن الحقيقية |
 | **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيأة (Uninitialized Reads) | **نعم** (بشرط إعادة بناء التبعيات بـ MSan) | ~3× — كود `MaybeUninit` و FFI |
 | **`tracing`** | مسار الطلبات عبر `async`/الخيوط بـ Spans وحقول JSON مهيكلة | — | شبه صفرية عند تعطيل المستوى |
-| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGABRT` | **نعم** | فقط عند حدوث الانهيار |
+| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` | **نعم** | فقط عند حدوث الانهيار |
+
+### فرز إشارات الانهيار الأساسية (`SIGSEGV` / `SIGBUS` / `SIGABRT`)
+
+| الإشارة | السبب الجذري على مستوى النظام | نقطة البدء في التشخيص |
+| --- | --- | --- |
+| **`SIGSEGV`** | خطأ صفحة ذاكرة غير مخصّصة أو غير صالحة (Invalid/Unmapped Page Fault) | شغّل **ASan** وافحص المكدس عبر `rust-lldb` بالأمر `bt` |
+| **`SIGBUS`** | وصول غير محاذٍ للذاكرة أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | افحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
+| **`SIGABRT`** | إجهاض متعمّد أو فساد في مخصّص الذاكرة (Allocator Corruption) | تحقّق من إعداد `panic = "abort"` وحالة الـ Heap وقت الانهيار |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!
 - **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`.
+- **أمان Core Dumps في السحابة (Shared Responsibility):** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أو عام أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة.
+- **مراقبة الحاويات والسحابة:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` ليلتقطها مجمّع السجلات تلقائيًا، واحجب الحقول الحساسة دائمًا بـ `skip(...)`.
 
 ## خطأ شائع
 
@@ -164,4 +174,4 @@ fn main() {
 - استخدم **`tracing`** بـ Spans وحقول مهيكلة بدل السجلات النصية العشوائية، وتذكّر `skip(...)` للأسرار.
 - أبقِ رموز التنقيح (`debuginfo = 2` أو ملفات الرموز المنفصلة) جاهزة لتحليل **Core Dumps** عبر `rust-lldb`/`rust-gdb`.
 
-**المصادر:** The Rust Unstable Book (Sanitizers)، توثيق `tracing` و `tracing-subscriber`، Linux `core(5)` Manual | **التالي:** [7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](06-rust-2024-edition-features.md)
+**المصادر:** The Rust Unstable Book (Sanitizers)، توثيق `tracing` و `tracing-subscriber`، Linux `core(5)` Manual | **السابق:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md) | **التالي:** [7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](06-rust-2024-edition-features.md)
