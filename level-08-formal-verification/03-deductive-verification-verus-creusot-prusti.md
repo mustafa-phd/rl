@@ -58,6 +58,8 @@ fn main() {
 // }
 ```
 
+> **حزمة مرافقة في المستودع:** توفر حزمة [`level-08-verification`](../examples/level-08-verification/) ([`src/lib.rs`](../examples/level-08-verification/src/lib.rs)) أساسًا عمليًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**، ويمكنك تشغيل اختباراتها عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-verification`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

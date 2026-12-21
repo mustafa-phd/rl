@@ -49,6 +49,8 @@ fn main() {
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (Representation Invariant)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
+> **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-08-verification`](../examples/level-08-verification/) ([`src/lib.rs`](../examples/level-08-verification/src/lib.rs)) أساسًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**؛ شغّلها عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-verification`.
+
 ## هرم الثقة الهندسي (Assurance Pyramid): أي أداة تختار لأي طبقة؟
 
 | الطبقة في النظام | الأداة المناسبة في Rust | نوع الضمان | التكلفة الهندسية |

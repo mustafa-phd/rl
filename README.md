@@ -73,6 +73,8 @@
 3. [8.3 التحقق الاستنتاجي والعقود الصورية (**Verus** / **Creusot** / **Prusti**)](level-08-formal-verification/03-deductive-verification-verus-creusot-prusti.md) — `requires`/`ensures`/`invariant`/`decreases`، وكود Ghost/`spec fn`
 4. [8.4 تصميم الثوابت الموجَّه بالبرهان](level-08-formal-verification/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
 
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** في [`examples/level-08-verification/`](examples/level-08-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+
 ### المستوى 9: أنظمة التشغيل، `no_std`، **eBPF**، ومشروع التخرج المعماري (`level-09-os-nostd-and-capstone/`)
 1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-capstone/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
 2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-capstone/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
@@ -108,7 +110,7 @@
 | **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference |
 | **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
-| **المستوى 8** | Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
+| **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
 | **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `tower`، `sqlx` / `rusqlite` / `diesel.rs`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |

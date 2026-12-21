@@ -49,6 +49,8 @@ fn main() {
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-08-verification/src/lib.rs) ضمن حزمة [`level-08-verification`](../examples/level-08-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-verification`، أو نفّذ `cargo kani` من داخل مجلد الحزمة عند تثبيت `cargo-kani`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

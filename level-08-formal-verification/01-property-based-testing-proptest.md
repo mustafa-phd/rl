@@ -53,6 +53,9 @@ fn main() {
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (بما فيها `encode_u32`/`decode_u32` و `normalize_spaces` و `rle_encode` و `RingBuffer`) في [`src/lib.rs`](../examples/level-08-verification/src/lib.rs) ضمن حزمة [`level-08-verification`](../examples/level-08-verification/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-08-verification`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
