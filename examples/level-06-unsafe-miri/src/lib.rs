@@ -140,12 +140,27 @@ impl<T> DerefMut for RawBox<T> {
 
 impl<T> Drop for RawBox<T> {
     fn drop(&mut self) {
-        // SAFETY: `self.ptr` يشير إلى قيمة `T` مهيأة، نُسقطها أولًا ثم نحرّر الكومة بنفس الـ `Layout`.
+        struct DeallocGuard<T> {
+            ptr: NonNull<T>,
+        }
+
+        impl<T> Drop for DeallocGuard<T> {
+            fn drop(&mut self) {
+                if mem::size_of::<T>() > 0 {
+                    // SAFETY: الذاكرة خُصّصت بنفس `Layout::new::<T>()` في `RawBox::new`،
+                    // وقد نُفّذ `ptr::drop_in_place` على القيمة قبل تشغيل هذا الحارس.
+                    unsafe {
+                        dealloc(self.ptr.as_ptr().cast::<u8>(), Layout::new::<T>());
+                    }
+                }
+            }
+        }
+
+        let _guard = DeallocGuard { ptr: self.ptr };
+        // SAFETY: `self.ptr` يشير إلى قيمة `T` مهيأة؛ الحارس `_guard` يضمن تحرير الكومة
+        // حتى إذا أطلق `T::drop` ذعرًا (`panic!`) أثناء التفكيك (unwinding).
         unsafe {
             ptr::drop_in_place(self.ptr.as_ptr());
-            if mem::size_of::<T>() > 0 {
-                dealloc(self.ptr.as_ptr().cast::<u8>(), Layout::new::<T>());
-            }
         }
     }
 }
@@ -346,6 +361,60 @@ mod tests {
         let boxed = RawBox::new(());
         let () = *boxed;
         assert_eq!(boxed.into_inner(), ());
+    }
+
+    #[test]
+    fn raw_box_deallocates_when_inner_drop_panics() {
+        struct PanicOnDrop {
+            drops: Rc<Cell<usize>>,
+            _payload: [u64; 4],
+        }
+
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+                panic!("simulated panic in RawBox inner Drop");
+            }
+        }
+
+        let drops = Rc::new(Cell::new(0));
+        let drops_clone = Rc::clone(&drops);
+
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let boxed = RawBox::new(PanicOnDrop {
+                drops: drops_clone,
+                _payload: [1, 2, 3, 4],
+            });
+            drop(boxed);
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(drops.get(), 1);
+    }
+
+    #[test]
+    fn raw_box_drops_zst_with_drop_impl_without_dealloc() {
+        thread_local! {
+            static ZST_DROPS: Cell<usize> = const { Cell::new(0) };
+        }
+
+        struct ZstDrop;
+
+        impl Drop for ZstDrop {
+            fn drop(&mut self) {
+                ZST_DROPS.with(|count| count.set(count.get() + 1));
+            }
+        }
+
+        assert_eq!(mem::size_of::<ZstDrop>(), 0);
+        ZST_DROPS.with(|count| count.set(0));
+
+        {
+            let _boxed = RawBox::new(ZstDrop);
+            assert_eq!(ZST_DROPS.with(Cell::get), 0);
+        }
+
+        assert_eq!(ZST_DROPS.with(Cell::get), 1);
     }
 
     #[test]

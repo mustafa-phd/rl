@@ -24,6 +24,8 @@ jobs:
           python3 --version
           rustc --version
           cargo --version
+          rustup component add clippy
+          cargo clippy --version
 
       - name: Run course verification
         run: python3 scripts/verify_course.py
@@ -31,8 +33,17 @@ jobs:
       - name: Run Cargo workspace tests
         run: cargo test --manifest-path examples/Cargo.toml
 
+      - name: Run Clippy on level-06-unsafe-miri
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --all-targets -- -D warnings
+
+      - name: Run level-06-unsafe-miri counting_allocator example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example counting_allocator
+
+      - name: Run level-06-unsafe-miri tracing_spans example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans
+
   miri-unsafe-check:
-    name: Miri Check (Self-Contained Unsafe Blocks)
+    name: Miri Check (Unsafe Blocks & Level 6 Crate)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,3 +58,6 @@ jobs:
 
       - name: Run Miri on self-contained unsafe blocks
         run: python3 scripts/verify_course.py --miri-only --verbose
+
+      - name: Run Miri on level-06-unsafe-miri
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri
