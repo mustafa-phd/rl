@@ -132,13 +132,38 @@ mod tests {
         let first = seeded_dst_election_trace(2026, 3, 16);
         let second = seeded_dst_election_trace(2026, 3, 16);
         assert_eq!(first, second, "نفس البذرة يجب أن تنتج نفس الأثر بتًّا لبت");
-        assert!(!first.is_empty(), "يجب أن ينجح انتخاب واحد على الأقل في 16 دورة لـ 3 عقد");
+        assert!(
+            first.len() > 1,
+            "يجب أن ينجح أكثر من انتخاب واحد عبر 16 دورة لـ 3 عقد"
+        );
 
         let mut seen_terms = BTreeSet::new();
         for &(term, leader) in &first {
+            assert!(
+                (1..=16).contains(&term),
+                "رقم الدورة {term} يجب أن يكون ضمن النطاق 1..=16"
+            );
             assert!(leader < 3);
             assert!(seen_terms.insert(term), "لا يجوز وجود قائدين في نفس الدورة");
         }
+
+        let mut expected = Vec::new();
+        let mut rng = 2026_u64;
+        let quorum = 3 / 2 + 1;
+        for term in 1..=16_u64 {
+            let mut counts = BTreeMap::new();
+            for _ in 0..3 {
+                let candidate = (next_splitmix64(&mut rng) as usize) % 3;
+                *counts.entry(candidate).or_insert(0_usize) += 1;
+            }
+            if let Some((&winner, _)) = counts.iter().find(|&(_, &votes)| votes >= quorum) {
+                expected.push((term, winner));
+            }
+        }
+        assert_eq!(
+            first, expected,
+            "الأثر الناتج يجب أن يطابق بالضبط خوارزمية next_splitmix64 ونصاب BTreeMap"
+        );
 
         let distinct_traces: BTreeSet<Vec<(u64, usize)>> = (1..=8)
             .map(|seed| seeded_dst_election_trace(seed, 3, 12))
