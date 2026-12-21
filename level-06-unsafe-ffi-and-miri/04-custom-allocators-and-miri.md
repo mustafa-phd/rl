@@ -66,6 +66,11 @@ fn main() {
   cargo +nightly miri test
   ```
   يكتشف Miri فورًا: Use-after-free، Out-of-bounds، القراءة من ذاكرة غير مهيأة، عدم المحاذاة، انتهاكات Stacked/Tree Borrows، سباقات البيانات، وتسريب الذاكرة (`dealloc` مفقود أو `Layout` غير مطابق).
+- **تطبيق عملي جاهز في المستودع:** جرّب مخصّص `GlobalAlloc` الكامل مع العدّادات الذرّية في [`counting_allocator.rs`](../examples/level-06-unsafe-miri/examples/counting_allocator.rs) واختبارات `MaybeUninit`/`RawBox`/`UnsafeCell` تحت Miri في [`level-06-unsafe-miri`](../examples/level-06-unsafe-miri/src/lib.rs):
+  ```bash
+  cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example counting_allocator
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib
+  ```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "level-04-tokio",
+    "level-06-unsafe-miri",
     "level-08-verification",
 ]
 
