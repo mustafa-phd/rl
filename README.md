@@ -89,6 +89,8 @@
 5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 6. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
+> **حزمة عملية قابلة للتشغيل:** جرّب مكتبة `#![no_std]` بصفر تبعيات خارجية (`FixedBuf` و `VolatileReg` و `SecureFrame`) في [`examples/level-09-nostd/`](examples/level-09-nostd/) عبر: `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+
 ### المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (`level-10-reverse-engineering-and-hardening/`)
 1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
 2. [10.2 دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](level-10-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md) — `ASLR`/`PIE`/`NX`/`Stack Canaries`/`CFI`/`Shadow Stack`، ومقاومة القنوات الجانبية وتوقيت الكاش
@@ -122,6 +124,6 @@
 | **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
-| **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
+| **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، `embedded-hal` / `nrf-hal` / `rppal`، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
 | **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `rusqlite` / `diesel.rs` / `docs.rs/redb`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |

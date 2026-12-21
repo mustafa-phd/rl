@@ -113,7 +113,7 @@ fn main() {
 
 ## تحدي
 
-وسّع `SandboxPolicy` في المثال العملي لتدعم عمليتين: `Policy::BOOTSTRAP` (تسمح بـ `OpenAt` و `Socket` و `Read` و `Write` و `Exit`) ودالة `drop_privileges(self) -> SandboxPolicy` (تستهلك `self` وتُرجع `WORKER_STRICT`) بحيث يستحيل الرجوع للصلاحيات الأعلى، واختبر التحول في `main`.
+وسّع `SandboxPolicy` في المثال العملي لتدعم عمليتين: `SandboxPolicy::BOOTSTRAP` (تسمح بـ `OpenAt` و `Socket` و `Read` و `Write` و `Exit`) ودالة `drop_privileges(self) -> SandboxPolicy` (تستهلك `self` وتُرجع `SandboxPolicy::WORKER`) بحيث يستحيل الرجوع للصلاحيات الأعلى، واختبر التحول في `main`.
 
 <details>
 <summary>الحل المقترح</summary>

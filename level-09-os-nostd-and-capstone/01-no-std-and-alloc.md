@@ -106,8 +106,7 @@ impl<const N: usize> Write for FixedBuf<N> {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ استخدام مصفوفة ثابتة بحجم خاطئ أو محاولة تجاوز سعة FixedBuf بدون فحص:
-// وهنا خطأ ترجمة عند استخدام `core` بميزة غير موجودة فيه (لا يوجد `core::fs` أو `core::thread`!)
+// ❌ خطأ ترجمة عند استخدام `core` بميزة غير موجودة فيه (لا يوجد `core::fs` أو `core::thread`!)
 use core::thread; // خطأ ترجمة E0432: unresolved import `core::thread`
 
 fn main() { let _ = thread::current(); }
@@ -159,7 +158,7 @@ fn main() {
 
 ## تحدي
 
-أضف إلى `FixedBuf<N>` دالة `fn push_byte(&mut self, b: u8) -> Result<(), ()>` ترفض الكتابة بـ `Err(())` عند الامتلاء دون `panic!`، واختبرها بسعة `2` عبر كتابة 3 بايتات والتحقق من أن الثالثة ترجع `Err(())`.
+أضف إلى `FixedBuf<N>` دالتين: `fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.len` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn clear(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -172,22 +171,33 @@ struct FixedBuf<const N: usize> {
 
 impl<const N: usize> FixedBuf<N> {
     const fn new() -> Self { Self { data: [0; N], len: 0 } }
-    fn push_byte(&mut self, b: u8) -> Result<(), ()> {
-        if self.len >= N { return Err(()); }
-        self.data[self.len] = b;
-        self.len += 1;
+
+    fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        if bytes.len() > N - self.len {
+            return Err(());
+        }
+        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
         Ok(())
     }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
     fn as_slice(&self) -> &[u8] { &self.data[..self.len] }
 }
 
 fn main() {
-    let mut b = FixedBuf::<2>::new();
-    assert!(b.push_byte(0x10).is_ok());
-    assert!(b.push_byte(0x20).is_ok());
-    assert!(b.push_byte(0x30).is_err());
+    let mut b = FixedBuf::<4>::new();
+    assert!(b.push_slice(&[0x10, 0x20]).is_ok());
+    assert!(b.push_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
     assert_eq!(b.as_slice(), &[0x10, 0x20]);
-    println!("fixed buf ok");
+    b.clear();
+    assert_eq!(b.as_slice(), &[]);
+    assert!(b.push_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
+    assert_eq!(b.as_slice(), &[0xAA, 0xBB, 0xCC, 0xDD]);
+    println!("fixed buf slice/clear ok");
 }
 ```
 

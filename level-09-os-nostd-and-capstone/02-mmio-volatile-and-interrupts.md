@@ -160,7 +160,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool` تقرأ السجل بـ `read()` حتى يصبح `(val & mask) != 0` أو تنتهي `max_polls` (لمنع تعليق أبدي عند تعطل العتاد)، واختبرها مع سجل جاهز وسجل غير جاهز.
+باستخدام دالة `VolatileReg::modify`، أضف دالتين آمنتين لتعديل بتات سجل تحكم `VolatileReg<u32>`: `fn set_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -171,25 +171,47 @@ use core::ptr;
 
 #[repr(transparent)]
 struct VolatileReg<T>(UnsafeCell<T>);
+
 impl<T: Copy> VolatileReg<T> {
-    fn new(v: T) -> Self { Self(UnsafeCell::new(v)) }
-    fn read(&self) -> T { unsafe { ptr::read_volatile(self.0.get()) } }
+    const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
+
+    fn read(&self) -> T {
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
+        unsafe { ptr::read_volatile(addr) }
+    }
+
+    fn write(&mut self, val: T) {
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+        unsafe { ptr::write_volatile(addr, val); }
+    }
+
+    fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.read());
+        self.write(next);
+    }
 }
 
-fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
-    for _ in 0..max_polls {
-        if (status_reg.read() & mask) != 0 {
-            return true;
-        }
-        core::hint::spin_loop();
-    }
-    false
+fn set_bits(reg: &mut VolatileReg<u32>, mask: u32) {
+    reg.modify(|val| val | mask);
+}
+
+fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32) {
+    reg.modify(|val| val & !mask);
 }
 
 fn main() {
-    assert!(wait_ready(&VolatileReg::new(0b0100), 0b0100, 10));
-    assert!(!wait_ready(&VolatileReg::new(0b0000), 0b0100, 10));
-    println!("mmio poll ok");
+    const TX_READY: u32 = 1 << 0;
+    const ENABLE_IRQ: u32 = 1 << 1;
+    const DMA_EN: u32 = 1 << 2;
+
+    let mut ctrl = VolatileReg::new(TX_READY);
+    set_bits(&mut ctrl, ENABLE_IRQ | DMA_EN);
+    assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+    clear_bits(&mut ctrl, ENABLE_IRQ);
+    assert_eq!(ctrl.read(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
+    println!("mmio bits = {:#06b}", ctrl.read());
 }
 ```
 
