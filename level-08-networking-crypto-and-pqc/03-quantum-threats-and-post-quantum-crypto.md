@@ -80,44 +80,44 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزم ml-kem (0.3 مع ميزتي getrandom و zeroize — FIPS 203) و x25519-dalek و hkdf و sha2 و zeroize]
-// use hkdf::Hkdf;
-// use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
-// use sha2::Sha256;
-// use zeroize::Zeroizing;
-//
-// // 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
-// let (dk, ek) = MlKem768::generate_keypair();
-// let (ct, sender_ss) = ek.encapsulate();
-// let receiver_ss = dk.decapsulate(&ct);
-//
-// // 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع Domain Separation
-// let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
-// ikm[..32].copy_from_slice(x25519_shared.as_bytes());
-// ikm[32..].copy_from_slice(sender_ss.as_slice());
-// let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
-// let mut session_key = [0u8; 32];
-// hk.expand(b"session-key", &mut session_key).expect("valid len");
+use hkdf::Hkdf;
+use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+// 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
+let (dk, ek) = MlKem768::generate_keypair();
+let (ct, sender_ss) = ek.encapsulate();
+let receiver_ss = dk.decapsulate(&ct);
+
+// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع Domain Separation
+let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
+ikm[..32].copy_from_slice(x25519_shared.as_bytes());
+ikm[32..].copy_from_slice(sender_ss.as_slice());
+let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
+let mut session_key = [0u8; 32];
+hk.expand(b"session-key", &mut session_key).expect("valid len");
 ```
 
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
 
 ```rust
 // [خارجي: يتطلب حزمة ml-dsa (FIPS 204) مع ميزة getrandom]
-// use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
-//
-// // 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
-// let sk = SigningKey::<MlDsa65>::generate();
-// let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
-// let vk = expanded.verifying_key();
-//
-// // 2) التوقيع مع سياق فصل النطاق (FIPS 204 Context، حتى 255 بايت) لمنع إعادة استخدام التوقيع بين البروتوكولات
-// let msg = b"release-manifest-v1";
-// let ctx = b"firmware-sign-v1";
-// let sig = expanded.sign_deterministic(msg, ctx).expect("ctx <= 255 bytes");
-//
-// // 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
-// assert!(vk.verify_with_context(msg, ctx, &sig));
-// assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
+
+// 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
+let sk = SigningKey::<MlDsa65>::generate();
+let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
+let vk = expanded.verifying_key();
+
+// 2) التوقيع مع سياق فصل النطاق (FIPS 204 Context، حتى 255 بايت) لمنع إعادة استخدام التوقيع بين البروتوكولات
+let msg = b"release-manifest-v1";
+let ctx = b"firmware-sign-v1";
+let sig = expanded.sign_deterministic(msg, ctx).expect("ctx <= 255 bytes");
+
+// 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
+assert!(vk.verify_with_context(msg, ctx, &sig));
+assert!(!vk.verify_with_context(msg, b"other-context", &sig));
 ```
 
 > **تطبيق عملي قابل للتشغيل:** نفّذ الكود الحقيقي والمترجَم لتغليف `ML-KEM-768` (FIPS 203) والدمج الهجين عبر `HKDF-SHA256` وتوقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc.rs`](../examples/level-08-crypto-pqc/src/pqc.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
