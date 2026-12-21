@@ -1,10 +1,16 @@
-//! # مختبر المستوى 8: المقارنة ثابتة الزمن وتصفير الأسرار عند `Drop`
+//! # مختبر المستوى 8: الشبكات الثنائية، التشفير ثابت الزمن، PQC، الاختبار العشوائي، والمحلّلات المحصَّنة
 //!
-//! الهدف: تطبيق ثلاث بدائيات أمنية أساسية دون تبعيات خارجية:
-//! 1. `ct_eq`: مقارنة بايتات ثابتة الزمن بلا خروج مبكر عند أول اختلاف.
-//! 2. `ct_select`: اختيار بايت بلا تفرّع شرطي (`Branchless`).
-//! 3. `zeroize_bytes` و `SecretBuf<N>`: مسح الأسرار بـ `write_volatile` وحاجز
-//!    مترجم `compiler_fence(Ordering::SeqCst)`، مع إخفاء المحتوى في `Debug`.
+//! الهدف: تطبيق ركائز المستوى 8 بالكامل (الدروس `8.1` حتى `8.5`) بصفر تبعيات خارجية:
+//! 1. **درس 8.1 (`framing`):** محلّل الإطارات المحدود الصفري النسخ (`FrameHeader`، `BoundedFrame<'a>`،
+//!    `parse_bounded_frame`) بترتيب `Big-Endian` وفحص الإصدار و `MAX_FRAME_LEN` قبل الاقتطاع.
+//! 2. **درس 8.2 (`lib.rs`):** بدائيات التشفير التعليمية: `ct_eq`، `ct_select`، `zeroize_bytes`،
+//!    و `SecretBuf<N>` (تصفير عبر `write_volatile` و `compiler_fence(Ordering::SeqCst)` وحجب `Debug`).
+//! 3. **درس 8.3 (`pqc`):** مُجمِّع دخل `KDF` الهجين المفصول النطاق (`build_hybrid_kdf_input`)،
+//!    وأحجام معاملات **NIST FIPS 203/204/205** (`fips_param_sizes`)، وفحص ميزانية السلك (`hybrid_x25519_mlkem768_fits_mtu`).
+//! 4. **درس 8.4 (`fuzzing`):** دالة هدف اختبار عشوائي لتيار `TLV` بلا `panic!` وبسقف سجلات
+//!    (`fuzz_parse_tlv`، `TlvRecord<'a>`) مع عينات تراجع واختبار تفاضلي.
+//! 5. **درس 8.5 (`binary_vm`):** محلّل ترويسة `ELF64` المحصَّن (`parse_elf64_magic_and_class`)
+//!    وآلة البايت كود المكدسية المقاسة بالوقود (`Vm::exec_bounded`).
 //!
 //! > **تنبيه أمني (للتعلّم فقط — ليس للإنتاج):**
 //! > التطبيقات اليدوية لـ `ct_eq` و `ct_select` هنا **تعليمية فقط** لفهم الآلية؛
@@ -18,6 +24,29 @@
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time
 //! ```
+
+#[forbid(unsafe_code)]
+pub mod binary_vm;
+#[forbid(unsafe_code)]
+pub mod framing;
+#[forbid(unsafe_code)]
+pub mod fuzzing;
+#[forbid(unsafe_code)]
+pub mod pqc;
+
+pub use binary_vm::{
+    Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError,
+    parse_elf64_magic_and_class,
+};
+pub use framing::{
+    BoundedFrame, FrameError, FrameHeader, MAX_FRAME_LEN, PROTOCOL_VERSION, parse_bounded_frame,
+};
+pub use fuzzing::{MAX_TLV_RECORDS, TlvError, TlvRecord, fuzz_parse_tlv};
+pub use pqc::{
+    HybridCombinerError, MAX_PQC_CT_LEN, MLKEM768_CT_LEN, MLKEM768_EK_LEN, PqcParamSizes,
+    PqcScheme, SHARED_SECRET_LEN, SUITE_X25519_MLKEM768, X25519_KEY_LEN, build_hybrid_kdf_input,
+    fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
+};
 
 use std::fmt;
 use std::sync::atomic::Ordering;

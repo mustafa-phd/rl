@@ -178,6 +178,9 @@ sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 
 > **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-08-crypto-pqc/src/fuzz_targets.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل تيار `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) من اختبارات فاشلة بصفر تبعيات في [`ex-08-constant-time/src/fuzzing.rs`](../exercises/ex-08-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time`
 
 ### خطأ قريب (Near-Miss)
 

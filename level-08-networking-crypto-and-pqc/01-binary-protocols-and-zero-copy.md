@@ -252,6 +252,9 @@ fn main() -> io::Result<()> {
 
 > **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص في [`src/framing.rs`](../examples/level-08-crypto-pqc/src/framing.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فحص الإصدار و`MAX_FRAME_LEN` قبل الاقتطاع، فكّ طول `Big-Endian`، ومعالجة البتر التدريجي الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) من اختبارات فاشلة بصفر تبعيات في [`ex-08-constant-time/src/framing.rs`](../exercises/ex-08-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-08-constant-time`
 
 ### 2. آلة الحالة التراكمية للقراءات الجزئية غير الحاجزة (`Non-Blocking State Machine`)
 
