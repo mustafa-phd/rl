@@ -1,6 +1,8 @@
-# 2.3أ التعميم وقيود السمات (`Generics`, `where`, Blanket Impls)
+# 2.3أ التعميم وقيود السمات (`Generics`, `where`, `impl Trait`, Blanket Impls)
 
-التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (Static Dispatch)** عبر **التخصيص الأحادي (Monomorphization)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` والدوال الافتراضية والتطبيقات الشاملة (`Blanket Impls`) الكود نظيفًا وقابلًا للتوسّع.
+التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (Static Dispatch)** عبر **التخصيص الأحادي (Monomorphization)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` و `impl Trait` والسمات الفائقة (`Supertraits`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
+
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد، ثم نفكّك صياغة التعميم في Rust من المبادئ الأولى (`<T: Trait + Send>`، `where`، Turbofish `::<T>`)، ثم نميّز بدقة بين `impl Trait` في المعاملات (`APIT`) وفي القيمة المعادة (`RPIT` مع `+ use<..>` في Rust 2024)، ثم نغوص في آلية `Monomorphization` ومقايضاتها، وأخيرًا نضبط التطبيقات الشاملة (`Blanket Impls`) وقاعدة اليتيم (`Orphan Rule`) مع نمط `Newtype` والسمات الفائقة (`Supertraits`).
 
 ## مثال عملي
 
@@ -45,26 +47,199 @@ fn inspect<T>(value: &T) { println!("{value:?}"); } // E0277: `T` doesn't implem
 fn main() { inspect(&42); }
 ```
 
-**لماذا يفشل؟** يفحص المترجم الدالة العامة وفق **قيودها المعلنة فقط** لا أنواع الاستدعاء؛ أضف `where T: std::fmt::Debug`.
+**لماذا يفشل؟** بخلاف قوالب C++ (`templates`) التي لا تُفحص إلا عند الاستدعاء، يفحص مترجم Rust الدالة العامة **عند تعريفها وفق قيودها المعلنة فقط** لا وفق أنواع الاستدعاء؛ وبما أن `T` غير مقيّد بـ `Debug` يرفضه المترجم فورًا بالخطأ **`E0277`**. أضف `where T: std::fmt::Debug`.
+
+---
+
+## تفكيك صياغة التعميم في Rust من المبادئ الأولى
+
+### 1. القيود المركّبة `<T: Trait + Send>` وجملة `where`
+
+- **الجمع بـ `+` (`<T: Summarize + Send>`):** يعني «يجب أن يحقق النوع `T` سمة `Summarize` **و** سمة العلامة `Send` (آمن للنقل بين الخيوط) معًا». لا توجد «وراثة» هنا؛ بل تقاطع عقود سلوكية يضمنها المترجم وقت الترجمة.
+- **لماذا نحتاج `where`؟** عندما تتعدد المعاملات العامة أو القيود، تصبح رأس الدالة غير مقروءة، كما أن بعض القيود **لا يمكن كتابتها أصلًا** إلا في `where` — مثل تقييد نوع مركّب أو نوع مرتبط:
+
+```rust
+use std::fmt::{Debug, Display};
+
+// قيد مركّب لا يُكتب داخل <...> بل في where فقط: Option<T> يجب أن يحقق Debug
+fn log_if_present<T, U>(first: &T, second: Option<U>)
+where
+    T: Display + Send,
+    Option<U>: Debug,
+{
+    println!("first={first} | second={second:?}");
+}
+
+fn main() {
+    log_if_present(&"node-1", Some(404u16));
+}
+```
+
+### 2. عامل `Turbofish` (`::<T>`) — متى يحتاج الاستنتاج مساعدتك؟
+
+يستنتج `rustc` الأنواع العامة تلقائيًا من المعاملات أو من نوع المتغير الهدف، لكن عندما يكون النوع العام في **القيمة المعادة فقط** أو غير محدد من السياق (مثل `str::parse` و `Iterator::collect` و `std::mem::size_of`)، يطلب المترجم تحديد النوع صراحةً عبر **`::<T>`**:
+
+```rust
+fn main() {
+    // str::parse<F: FromStr>(&self) -> Result<F, F::Err>
+    // بدون ::<u32> أو تعليق نوع على المتغير، لا يعرف المترجم هل تريد u32 أم i64 أم f64
+    let port = "8080".parse::<u16>().unwrap();
+    // يمكن استخدام `_` لترك نوع العنصر للاستنتاج وتحديد الحاوية فقط:
+    let nums = [1, 2, 3].into_iter().map(|n| n * 10).collect::<Vec<_>>();
+    println!("port={port} | nums={nums:?}");
+}
+```
+
+> **لماذا `::` قبل `<T>`؟** في التعبيرات يلتبس المحلّل النحوي (`Parser`) بين `f<T>(x)` كاستدعاء دالة عامة وبين مقارنتين متتاليتين `(f < T) > (x)`. وجود الفاصل `::` يحسم الإعراب فورًا دون تراجع (`Zero Ambiguity`).
+
+---
+
+## `impl Trait`: معاملات (`APIT`) مقابل قيمة معادة (`RPIT`)
+
+تظهر الصيغة نفسها `impl Trait` في موضعين مختلفين جذريًا في الدلالة:
+
+| البُعد | موضع المعامل (`APIT`: `fn f(x: &impl Display)`) | موضع الإرجاع (`RPIT`: `fn f() -> impl Iterator<Item = i32>`) |
+| --- | --- | --- |
+| **من يختار النوع الملموس؟** | **المُستدعي (Caller)** — هي سكر نحوي لـ `fn f<T: Display>(x: &T)` | **الدالة نفسها (Callee)** — تُخفي النوع الملموس وتُعيد **نوعًا معتمًا (Opaque Type)** |
+| **هل هو توزيع ديناميكي (`dyn`)؟** | **لا** — توزيع ساكن (`Monomorphization`) | **لا** — توزيع ساكن تمامًا (نوع ملموس **واحد** فقط يعرفه المترجم ولا يراه المستدعي) |
+| **متى يُستخدم؟** | تقليل ضجيج التوقيع حين لا تحتاج تسمية `T` أو استدعاء `Turbofish` | إرجاع أنواع غير قابلة للتسمية مثل الدوال المغلقة (`Closures`) وسلاسل المكررات المركّبة |
+| **القيد الأهم** | لا يمكن للمستدعي تمرير `f::<u32>(...)` عبر `Turbofish` | يجب أن تعيد كل فروع الدالة (`if/else`) **نفس النوع الملموس الواحد** |
+
+### خطأ قريب في `RPIT`: إرجاع نوعين ملموسين مختلفين
+
+```rust
+use std::fmt::Display;
+
+// ❌ RPIT ليس dyn Trait؛ يجب أن يكون هناك نوع ملموس واحد فقط!
+fn pick(flag: bool) -> impl Display {
+    if flag { 42i32 } else { "text" } // E0308: mismatched types (`i32` vs `&str`)
+}
+fn main() { println!("{}", pick(true)); }
+```
+
+**لماذا يفشل؟** `-> impl Display` تعني «أعيد نوعًا ملموسًا **واحدًا** يحقق `Display` ولا أكشف اسمه». عندما يعيد فرع `i32` وآخر `&str` لا يوجد نوع ملموس واحد يمثلهما، فيرفضه المترجم بـ **`E0308`**. لإرجاع أنواع مختلفة وقت التشغيل، استخدم `enum` أو `Box<dyn Display>` (انظر الدرس 2.3ب).
+
+### معاينة Rust 2024: التقاط الأعمار الدقيق (`+ use<..>`) في `RPIT`
+
+في Rust 2021 كانت `-> impl Trait` لا تلتقط معاملات العمر (`'a`) إلا إذا ذُكرت صراحةً في القيود؛ أما في **Rust 2024** فتلتقط `-> impl Trait` **جميع** معاملات النوع والعمر الموجودة في النطاق افتراضيًا (لتوحيد السلوك مع `async fn`). وعندما تريد إخبار المترجم صراحةً أن القيمة المعادة **لا** تستعير عمرًا معينًا (مثل `_ctx: &str`) كي تستطيع تحريره أو تعديله فورًا، تستخدم صيغة الالتقاط الدقيق **`+ use<..>`**:
+
+```rust
+// القيمة المعادة تلتقط T فقط ولا تلتقط عمر `_ctx` — فيظل استخدام `owned` بعد الاستدعاء قانونيًا
+fn make_owned_iter<T: Clone>(item: T, _ctx: &str) -> impl Iterator<Item = T> + use<T> {
+    std::iter::repeat_n(item, 2)
+}
+
+fn main() {
+    let mut ctx = String::from("request-1");
+    let iter = make_owned_iter(7u8, &ctx);
+    ctx.push_str("-done"); // مسموح لأن `iter` لا يلتقط عمر `&ctx` بفضل `+ use<T>`
+    let out: Vec<u8> = iter.collect();
+    println!("{ctx} -> {out:?}");
+}
+```
+
+---
+
+## التخصيص الأحادي (`Monomorphization`) ومقايضات الأداء والحجم
+
+عندما تستدعي `print_audit(&Alert(...))` و `print_audit(&Metric { ... })`، يقوم المترجم بنسخ جسم الدالة العامة وتوليد دالتين منفصلتين في كود الآلة:
+
+```text
+المصدر (دالة عامة واحدة):         كود الآلة بعد Monomorphization:
+fn print_audit<T>(item: &T)  ──►  fn print_audit::<Alert>(item: &Alert)   (مباشر + Inlineable)
+                             └──► fn print_audit::<Metric>(item: &Metric) (مباشر + Inlineable)
+```
+
+- **المكسب (Zero-Cost Abstraction):** لا يوجد مؤشر `vtable` ولا استدعاء غير مباشر؛ يستطيع LLVM تضمين (`Inlining`) الدالة بالكامل وتحسينها وكأنك كتبتها يدويًا لكل نوع.
+- **الثمن الهندسي:** إذا كانت الدالة العامة ضخمة وتُستدعى بعشرات الأنواع الملموسة، يتضخم حجم الملف التنفيذي (**Code Bloat**) مما يضغط على ذاكرة تعليمات المعالج (`L1 I-Cache`) ويُبطئ زمن الترجمة.
+- **حيلة مهندسي الأنظمة (Inner Non-Generic Helper):** كما تفعل المكتبة القياسية في `std::fs::read<P: AsRef<Path>>`، اجعل الدالة العامة **قشرة رقيقة جدًا** تحوّل المعامل إلى شريحة أو مرجع ملموس ثم تستدعي دالة داخلية غير عامة تُترجم **مرة واحدة فقط**:
+
+```rust
+fn process_bytes_inner(data: &[u8]) -> usize { data.iter().filter(|&&b| b != 0).count() }
+
+// قشرة عامة صغيرة تُضمَّن مجانًا، بينما المنطق الثقيل له نسخة واحدة فقط في الثنائي
+fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize {
+    process_bytes_inner(input.as_ref())
+}
+
+fn main() {
+    println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 2]));
+}
+```
+
+---
+
+## التطبيقات الشاملة (`Blanket Impls`)، قاعدة اليتيم (`Orphan Rule`)، والسمات الفائقة (`Supertraits`)
+
+### 1. التطبيقات الشاملة (`Blanket Implementations`)
+تمنح سمةً تلقائيًا لكل نوع يحقق شرطًا معينًا؛ أشهر مثال في المكتبة القياسية هو:
+`impl<T: fmt::Display + ?Sized> ToString for T` — لهذا يحصل كل نوع يطبّق `Display` على `.to_string()` مجانًا، ولهذا أيضًا يرفض المترجم تطبيق `ToString` يدويًا على نوعك إذا كان يطبّق `Display` مسبقًا (`E0119` — تضارب التماسك).
+
+### 2. قاعدة اليتيم (`Orphan Rule`) ونمط `Newtype`
+لضمان **التماسك (Coherence)** — أي وجود تطبيق وحيد غير متضارب لأي زوج `(Trait, Type)` عبر جميع حزم المشروع — تفرض Rust **قاعدة اليتيم**:
+> لا يمكنك كتابة `impl Trait for Type` إلا إذا كانت **السمة `Trait` أو النوع `Type` (أو كلاهما) معرّفة داخل حزمتك الحالية (Local Crate)**.
+
+لذلك يُمنع كتابة `impl fmt::Display for Vec<String>` مباشرة (كلاهما من `std`). والحل القياسي صفري التكلفة هو **نمط `Newtype`** (تغليف النوع الخارجي في هيكل محلي بـ 0 بايت إضافية):
+
+```rust
+use std::fmt;
+
+struct DisplayList(Vec<String>); // Newtype محلي (نفس تمثيل Vec<String> في الذاكرة)
+
+impl fmt::Display for DisplayList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}]", self.0.join(", "))
+    }
+}
+
+fn main() {
+    let tags = DisplayList(vec!["auth".into(), "tls".into()]);
+    println!("tags={tags}");
+}
+```
+
+### 3. السمات الفائقة (`Supertraits`: `trait Printable: Display + Debug`)
+كتابة `trait Printable: Display + Debug` **ليست وراثة كائنية (OOP Inheritance)** ولا تنسخ حقولًا؛ بل هي سكر نحوي مكافئ تمامًا لـ `trait Printable where Self: Display + Debug`: أي «لا يُسمح لأي نوع بتطبيق `Printable` ما لم يكن يطبّق `Display` و `Debug` مسبقًا»، وبالتالي تستطيع دوال `Printable` الافتراضية استدعاء تنسيق `{}` و `{:?}` على `self` بأمان:
+
+```rust
+use std::fmt::{Debug, Display};
+
+trait Printable: Display + Debug {
+    fn describe(&self) -> String { format!("user={self} | dev={self:?}") }
+}
+
+#[derive(Debug)]
+struct NodeId(u32);
+impl Display for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "N{}", self.0) }
+}
+impl Printable for NodeId {}
+
+fn main() {
+    println!("{}", NodeId(7).describe());
+}
+```
 
 ## مقارنة: صيغ قيود السمات والتطبيق الشامل
 
 | الأداة | الصيغة | متى تستخدمها؟ |
 | --- | --- | --- |
-| قيد مضمّن | `fn f<T: Clone>(x: &T)` | قيد واحد قصير أو ربط معاملين بنفس النوع `T` |
-| `impl Trait` | `fn f(x: &impl Clone)` | معاملات بسيطة لا تحتاج تسمية صريحة لـ `T` |
-| جملة `where` | `fn f<T>(x: &T) where T: A + B` | قيود متعددة أو مركّبة للحفاظ على وضوح التوقيع |
+| قيد مضمّن | `fn f<T: Clone + Send>(x: &T)` | قيد قصير أو ربط معاملين بنفس النوع `T` مع إتاحة `Turbofish` |
+| `impl Trait` (معامل) | `fn f(x: &impl Clone)` | معاملات بسيطة لا تحتاج تسمية صريحة لـ `T` |
+| `impl Trait` (إرجاع) | `fn f() -> impl Iterator<Item = u8>` | إخفاء نوع ملموس وحيد غير قابل للتسمية بتوزيع ساكن |
+| جملة `where` | `fn f<T>(x: &T) where T: A + B` | قيود متعددة أو مركّبة (`Option<T>: Debug`) لوضوح التوقيع |
+| سمة فائقة (`Supertrait`) | `trait Printable: Display + Debug` | اشتراط سمات مسبقة على `Self` ليعتمد عليها جسم السمة |
 | تطبيق شامل | `impl<T: A> B for T` | منح سمة `B` تلقائيًا لكل نوع يحقق `A` (مثل `ToString`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **التخصيص الأحادي:** يزيل أي استدعاء غير مباشر ويمكّن الـ Inlining، لكنه يزيد حجم الملف التنفيذي وزمن الترجمة مع كثرة الأنواع الملموسة.
-- **تماسك التطبيق الشامل (Coherence):** يمنع تضارب التطبيقات؛ راجع الدرس التالي لقاعدة اليتيم والتوزيع الديناميكي.
+- **التخصيص الأحادي:** يزيل أي استدعاء غير مباشر ويمكّن الـ Inlining، لكنه يزيد حجم الملف التنفيذي وزمن الترجمة مع كثرة الأنواع الملموسة — عالج الدوال الضخمة بفصل قشرة عامة صغيرة تستدعي دالة داخلية غير عامة.
+- **تماسك المنظومة (`Coherence`) وقاعدة اليتيم:** يمنعان تضارب التطبيقات عند ربط حزمتين تستخدمان نفس النوع الخارجي؛ وعندما تحتاج إلى مجموعة غير متجانسة من أنواع مختلفة وقت التشغيل، يتوقف التعميم الساكن وتنتقل إلى `dyn Trait` في الدرس التالي.
 
 ## خطأ شائع
 
-> **الخطأ:** كتابة `impl<T: Summarize> AuditLog for T` ثم إضافة `impl AuditLog for Alert` لتخصيص `Alert`.
-> **التصحيح:** Rust المستقرة لا تدعم التخصيص المتداخل فترفضه بـ `E0119`؛ للتخصيص الاختياري اجعل السلوك **دالة افتراضية** داخل السمة.
+> **الخطأ:** كتابة `impl<T: Summarize> AuditLog for T` ثم إضافة `impl AuditLog for Alert` لتخصيص `Alert`، أو الظن أن `-> impl Trait` يسمح بإرجاع نوعين مختلفين في `if/else`.
+> **التصحيح:** Rust المستقرة لا تدعم التخصيص المتداخل فترفضه بـ `E0119` (استخدم **دالة افتراضية** داخل السمة للتخصيص الاختياري)؛ و`-> impl Trait` يعيد نوعًا ملموسًا **واحدًا** فقط (لا `dyn Trait`).
 
 ## توقّع النتيجة
 
@@ -108,8 +283,8 @@ fn main() { print_report(&Exam(75)); }
 
 ---
 
-- `Monomorphization` يمنحك تجريدًا صفري التكلفة؛ استخدم `where` عند تعدد القيود لتحسين القراءة.
-- الدوال الافتراضية تقلل التكرار وتسمح بالتخصيص، بينما `Blanket Impls` توسّع عائلة كاملة من الأنواع دفعة واحدة.
-- المترجم يفحص قيود الدالة العامة عند تعريفها فقط، فلا يُسمح بأي سلوك لم يُصرَّح به في القيود.
+- `Monomorphization` يمنحك تجريدًا صفري التكلفة؛ استخدم `where` عند تعدد القيود، و`::<T>` عند غموض الاستنتاج، وقشرة عامة رقيقة لتجنّب تضخم الثنائي.
+- `impl Trait` في المعاملات سكر نحوي لتعميم يختاره المستدعي، وفي الإرجاع نوع معتم **وحيد** تختاره الدالة بتوزيع ساكن (ومع `+ use<..>` في Rust 2024 تضبط الأعمار الملتقطة بدقة).
+- `Supertraits` تشترط عقودًا مسبقة على `Self`، و`Blanket Impls` توسّع عائلات كاملة من الأنواع، وقاعدة اليتيم + `Newtype` تحفظ تماسك المنظومة؛ وطبّق السمات والقيود عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md)
+**المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [The Rust Reference — Impl Trait & Precise Capturing](https://doc.rust-lang.org/reference/types/impl-trait.html)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md)
