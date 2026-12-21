@@ -310,6 +310,9 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///    - تحقّق بـ `l4_offset.checked_add(L4_PORTS_LEN)` أن `l4_offset + 4 <= pkt.len()` وإلا أعد `Drop`.
 ///    - استخرج `dst_port = u16::from_be_bytes([pkt[l4_offset + 2], pkt[l4_offset + 3]])`.
 ///    - مرّ بحلقة محدودة على `BLOCKED_PORTS`؛ إذا طابق `dst_port` أي منفذ محظور فأعد `Drop` وإلا `Pass`.
+///
+/// **تنبيه أمني:** هذا المرشّح التعليمي يمرّر قيم `next_header` غير TCP/UDP كما هي؛ بينما يجب على
+/// جدران حماية XDP الإنتاجية معالجة ترويسات امتداد IPv6 وشظايا IPv4 غير الأولية (أو إسقاطها Fail-Closed).
 #[allow(unused_variables)]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     todo!(

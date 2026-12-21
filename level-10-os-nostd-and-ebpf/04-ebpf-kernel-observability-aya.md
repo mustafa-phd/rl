@@ -167,6 +167,8 @@ fn main() {
 }
 ```
 
+> **تنبيه أمني للإنتاج (تجاوز ترويسات IPv6 الامتدادية وتجزئة IPv4):** هذا المرشّح التعليمي يُعيد `XdpAction::Pass` لأي `next_header` غير `TCP` (6) أو `UDP` (17)، ما يسمح للمهاجم بتجاوز حظر المنافذ عبر إدراج **ترويسات امتداد IPv6** (`Hop-by-Hop=0`، `Routing=43`، `Fragment=44`، `Destination Options=60`) قبل TCP/UDP، أو عبر **شظايا IPv4 غير الأولية** (`frag_offset != 0`) التي لا تحمل ترويسة L4. في جدران حماية XDP الإنتاجية، يجب تتبّع سلسلة ترويسات الامتداد بحلقة محدودة السقف (يقبلها المدقّق) أو تطبيق سياسة إغلاق آمن (**Fail-Closed** بإسقاطها عبر `XdpAction::Drop`) بدل تمريرها بـ `XdpAction::Pass`.
+>
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`parse_xdp_packet` مع استخراج عناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
@@ -268,7 +270,7 @@ struct DropEvent {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let iface = std::env::args().nth(1).unwrap_or_else(|| "eth0".into());
 
-    // الخيار 1 (ثنائية إنتاجية مفردة): تضمين كائن eBPF ELF محاذى لـ 32-بت داخل الثنائية
+    // الخيار 1 (ثنائية إنتاجية مفردة): تضمين كائن eBPF ELF محاذى لـ 32-بايت (`#[repr(C, align(32))]`) داخل الثنائية
     // let mut ebpf = Ebpf::load(include_bytes_aligned!(concat!(env!("OUT_DIR"), "/xdp-fw")))?;
     // الخيار 2 (تحميل من مسار ملف ELF على القرص):
     let mut ebpf = Ebpf::load_file("/usr/lib/ebpf/xdp-fw.o")?;
@@ -342,7 +344,7 @@ fn main() {}
   - أما **`&'static [u8]`** فتعد المترجم بأن البايتات تعيش طوال عمر البرنامج بالكامل (مثل ثابت في `.rodata`). في مثال الـ Near-Miss، المصفوفة `local_hdr` تُحجز على مكدس الدالة وتُدمّر فور `return`؛ إرجاع `&local_hdr` ينتج مؤشّرًا معلّقًا (Dangling Pointer)، فيرفضه المترجم بـ **`E0515`**.
 - **الماكرو الإجرائي `#[xdp]`:** داخل `aya-ebpf`، يحوّل `#[xdp]` دالتك إلى نقطة دخول متوافقة مع محمّل eBPF في النواة: يضعها في مقطع ELF مخصص (`#[link_section = "xdp"]`)، ويولّد غلافًا بواجهة `extern "C"` يستقبل مؤشّر السياق الخام (`*mut xdp_md`) ويغلّفه في `XdpContext` ويعيد كود القرار (`u32`).
 - **`#![no_std]` مع `#![no_main]` و`#[panic_handler]` على الهدف `bpfel-unknown-none`:** برنامج eBPF لا يعمل كعملية مستخدم، فلا يملك مكتبة `std` ولا دالة إقلاع `crt0`/`main()` ولا مخصّص كومة (`Heap`)؛ يتوفر له فقط `core` ودوال النواة المساعدة (**BPF Helpers**). وبسبب غياب `std` يشترط `rustc` تعريف `#[panic_handler] fn panic(_: &PanicInfo) -> !`، لكننا نُبقيه غير قابل للوصول أبدًا عبر `panic = "abort"` وحسابات `checked_add` و`.get(..)` حتى يحذفه LLVM قبل المدقّق.
-- **`include_bytes_aligned!` و`checked_add`:** الماكرو `include_bytes_aligned!` في `aya` يضمّن ملف كائن eBPF ELF داخل الثنائية بمحاذاة 32-بت الإلزامية لمحلّل ELF، بينما تمنع `checked_add` فيضان الإزاحات (`offset`) عند تقشير وسوم 802.1Q/QinQ وقراءة ترويسات IPv4/IPv6 دون توليد فرع `panic!`.
+- **`include_bytes_aligned!` و`checked_add`:** الماكرو `include_bytes_aligned!` في `aya` يضمّن ملف كائن eBPF ELF داخل الثنائية بمحاذاة 32-بايت (`#[repr(C, align(32))]`) الإلزامية لمحلّل ELF، بينما تمنع `checked_add` فيضان الإزاحات (`offset`) عند تقشير وسوم 802.1Q/QinQ وقراءة ترويسات IPv4/IPv6 دون توليد فرع `panic!`.
 
 ## بنية الآلة الافتراضية لـ eBPF وأسرار المدقّق (`Verifier Internals`)
 
@@ -459,6 +461,13 @@ pub fn trace_execve(_ctx: TracePointContext) -> u32 {
         entry.submit(0);
     }
     0
+}
+
+// معالج الفزع الإلزامي في #![no_std] لبرنامج eBPF (يحذفه LLVM عند غياب مسارات panic)
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
 }
 ```
 
