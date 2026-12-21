@@ -17,8 +17,8 @@ impl Verifier for Gate {
     fn check(&self, token: u64) -> bool { (token ^ self.key) == 0 }
 }
 
-// #[no_mangle] + extern "C" يثبّت اسم الرمز واتفاقية الاستدعاء (rdi/rsi على x86_64، و x0/x1 على ARM64)
-#[no_mangle]
+// #[unsafe(no_mangle)] + extern "C" يثبّت اسم الرمز واتفاقية الاستدعاء (rdi/rsi على x86_64، و x0/x1 على ARM64)
+#[unsafe(no_mangle)]
 pub extern "C" fn fast_xor(a: u64, b: u64) -> u64 { a ^ b }
 
 fn main() {
@@ -30,6 +30,8 @@ fn main() {
     println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>());
 }
 ```
+
+> **ملاحظة (Rust 2024):** يشترط إصدار Rust 2024 كتابة `#[unsafe(no_mangle)]` بدلًا من `#[no_mangle]` لأن تصدير اسم رمز غير مشوّه قد يسبّب تصادم رموز (Duplicate Symbols) وسلوكًا غير معرّف (UB) وقت الربط، كما في [الدرس 7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) (وتعمل الصيغة نفسها على Rust 2021 بدءًا من Rust 1.82).
 
 ### فحص التجميع الفعلي وتقليص البصمة الثنائية (`cargo asm`, `objdump`, `RUSTFLAGS`)
 
@@ -100,13 +102,13 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `#[no_mangle] pub extern "C" fn rotl32(x: u32, n: u32) -> u32` تُدوّر `x` يسارًا بمقدار `n` بت عبر `rotate_left`، ثم تحقق في `main` أن تدوير `0x8000_0001` بمقدار 1 يعطي `0x0000_0003` (على `x86_64` يُترجمها LLVM لتعليمة واحدة `rol eax, cl`).
+اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn rotl32(x: u32, n: u32) -> u32` تُدوّر `x` يسارًا بمقدار `n` بت عبر `rotate_left`، ثم تحقق في `main` أن تدوير `0x8000_0001` بمقدار 1 يعطي `0x0000_0003` (على `x86_64` يُترجمها LLVM لتعليمة واحدة `rol eax, cl`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn rotl32(x: u32, n: u32) -> u32 {
     x.rotate_left(n)
 }
