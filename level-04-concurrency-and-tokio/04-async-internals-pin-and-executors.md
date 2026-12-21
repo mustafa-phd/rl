@@ -88,11 +88,11 @@ fn main() {}
 
 ```rust
 // [خارجي: يتطلب حزمة tokio] نمط Backpressure إنتاجي بـ Semaphore + timeout
-// let permit = semaphore.acquire_owned().await?;
-// tokio::spawn(async move {
-//     let _permit = permit; // يُحرّر تلقائيًا عند انتهاء المهمة أو إلغائها
-//     let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
-// });
+let permit = semaphore.acquire_owned().await?;
+tokio::spawn(async move {
+    let _permit = permit; // يُحرّر تلقائيًا عند انتهاء المهمة أو إلغائها
+    let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
+});
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب ضغط `tokio::sync::Semaphore` العكسي بـ `acquire_owned` مع اختبار حتمي يتحقق من عدم تجاوز سقف التزامن في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
