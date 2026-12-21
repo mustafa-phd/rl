@@ -114,6 +114,7 @@ mod tests {
         assert_eq!(tracker.record_leader(1, 2), Ok(()));
         // قائد مختلف في نفس الدورة ينتهك Election Safety
         assert_eq!(tracker.record_leader(1, 4), Err((2, 4)));
+        assert_eq!(tracker.leader_for(1), Some(2));
         // دورة جديدة تسمح بقائد مختلف
         assert_eq!(tracker.record_leader(2, 4), Ok(()));
         assert_eq!(tracker.leader_for(2), Some(4));
