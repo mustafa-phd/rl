@@ -68,11 +68,16 @@
 - The Embedded Rust Book — https://docs.rust-embedded.org/book/
 - The Embedonomicon — https://docs.rust-embedded.org/embedonomicon/
 - embedded-hal API Documentation — https://docs.rs/embedded-hal/
+- nrf-hal (Nordic nRF Microcontroller HAL) — https://docs.rs/nrf-hal/
+- rppal (Raspberry Pi Peripheral Access Library) — https://docs.rs/rppal/
 - Writing an OS in Rust (Philipp Oppermann) — https://os.phil-opp.com/
 - Rust for Linux — https://rust-for-linux.com/
 - Rust RFC 3128 — I/O Safety — https://rust-lang.github.io/rfcs/3128-io-safety.html
 - Linux Kernel Documentation — Seccomp BPF — https://docs.kernel.org/userspace-api/seccomp_filter.html
 - Linux Kernel Documentation — Landlock LSM — https://docs.kernel.org/userspace-api/landlock.html
+- rustix (Safe Rust Bindings to POSIX/Linux Syscalls) — https://docs.rs/rustix/
+- cap-std (Capability-Based Standard Library for Rust) — https://docs.rs/cap-std/
+- seccompiler (Rust Seccomp-BPF Filter Library) — https://docs.rs/seccompiler/
 - The Aya Book (eBPF in Rust) — https://aya-rs.dev/book/
 - Linux Kernel Documentation — BPF (eBPF) — https://docs.kernel.org/bpf/index.html
 
