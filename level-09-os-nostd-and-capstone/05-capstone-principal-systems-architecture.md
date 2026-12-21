@@ -66,6 +66,71 @@ fn main() {
 }
 ```
 
+### نسخة نواة مكتبية `#![no_std]` + `#![forbid(unsafe_code)]` (تُترجَم بـ `--crate-type lib`)
+
+```rust
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::hint::black_box;
+use core::marker::PhantomData;
+
+pub struct Unverified;
+pub struct Verified;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelErr {
+    Truncated,
+    UnsupportedSuite,
+    BadTag,
+}
+
+pub struct SecureFrame<'a, State> {
+    suite_id: u16,
+    seq: u32,
+    payload: &'a [u8],
+    _state: PhantomData<State>,
+}
+
+impl<'a> SecureFrame<'a, Unverified> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self, KernelErr> {
+        let (hdr, rest) = raw.split_at_checked(6).ok_or(KernelErr::Truncated)?;
+        let suite_id = u16::from_be_bytes([hdr[0], hdr[1]]);
+        if suite_id != 0x0101 {
+            return Err(KernelErr::UnsupportedSuite);
+        }
+        let seq = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]);
+        if rest.is_empty() {
+            return Err(KernelErr::Truncated);
+        }
+        Ok(Self { suite_id, seq, payload: rest, _state: PhantomData })
+    }
+
+    pub fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
+        let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
+        if black_box(actual ^ expected_xor) == 0 {
+            Ok(SecureFrame {
+                suite_id: self.suite_id,
+                seq: self.seq,
+                payload: self.payload,
+                _state: PhantomData,
+            })
+        } else {
+            Err(KernelErr::BadTag)
+        }
+    }
+}
+
+impl<'a> SecureFrame<'a, Verified> {
+    pub const fn suite_id(&self) -> u16 { self.suite_id }
+    pub const fn seq(&self) -> u32 { self.seq }
+    pub const fn payload(&self) -> &'a [u8] { self.payload }
+}
+```
+
+> **تطبيق عملي قابل للتشغيل:** جرّب نواة `SecureFrame` المترجَمة بـ `#![no_std]` و `#![forbid(unsafe_code)]` مع اختبارات الحالات الحدّية في [`src/frame.rs`](../examples/level-09-nostd/src/frame.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) عبر:
+> `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

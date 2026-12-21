@@ -9,6 +9,7 @@ members = [
     "level-06-unsafe-miri",
     "level-07-crypto-pqc",
     "level-08-verification",
+    "level-09-nostd",
 ]
 
 [workspace.package]
