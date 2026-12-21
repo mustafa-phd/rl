@@ -150,13 +150,24 @@ impl LogEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Follower,
+    PreCandidate,
     Candidate,
     Leader,
 }
 
-/// رسائل Raft RPC الأساسية (الانتخاب ونسخ السجل وتسييج القراءة).
+/// رسائل Raft RPC الأساسية (التصويت المسبق، الانتخاب، نسخ السجل، لقطة الحالة، وتسييج القراءة).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rpc {
+    PreVoteRequest {
+        next_term: u64,
+        candidate_id: NodeId,
+        last_log_index: usize,
+        last_log_term: u64,
+    },
+    PreVoteResponse {
+        term: u64,
+        vote_granted: bool,
+    },
     RequestVote {
         term: u64,
         candidate_id: NodeId,
@@ -181,6 +192,17 @@ pub enum Rpc {
         success: bool,
         match_index: usize,
         read_round: u64,
+    },
+    InstallSnapshot {
+        term: u64,
+        leader_id: NodeId,
+        last_included_index: usize,
+        last_included_term: u64,
+        snapshot_data: Vec<LogEntry>,
+    },
+    InstallSnapshotReply {
+        term: u64,
+        match_index: usize,
     },
 }
 
@@ -323,6 +345,11 @@ impl Network for SimNetwork {
 /// حدث مسجَّل في أثر المحاكاة للتحقق من المطابقة الحتمية بتًّا لبت.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceEvent {
+    PreVoteStarted {
+        tick: u64,
+        node: NodeId,
+        next_term: u64,
+    },
     ElectionStarted {
         tick: u64,
         node: NodeId,
@@ -345,9 +372,15 @@ pub enum TraceEvent {
         index: usize,
         term: u64,
     },
+    SnapshotInstalled {
+        tick: u64,
+        node: NodeId,
+        last_included_index: usize,
+        last_included_term: u64,
+    },
 }
 
-/// عقدة Raft متكاملة (الانتخاب، نسخ السجل، قاعدة الالتزام §5.4.2، وتسييج القراءة).
+/// عقدة Raft متكاملة (التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، قاعدة الالتزام §5.4.2، وتسييج القراءة).
 #[derive(Debug, Clone)]
 pub struct RaftNode {
     pub id: NodeId,
@@ -356,13 +389,18 @@ pub struct RaftNode {
     pub current_term: u64,
     pub voted_for: Option<NodeId>,
     pub role: Role,
+    pub snapshot_index: usize,
+    pub snapshot_term: u64,
+    pub snapshot_data: Vec<LogEntry>,
     pub log: Vec<LogEntry>,
     pub commit_index: usize,
     pub last_applied: usize,
     pub applied: Vec<LogEntry>,
+    pre_votes_received: BTreeSet<NodeId>,
     votes_received: BTreeSet<NodeId>,
     next_index: BTreeMap<NodeId, usize>,
     match_index: BTreeMap<NodeId, usize>,
+    pub last_leader_contact: Option<u64>,
     pub election_deadline: u64,
     pub heartbeat_deadline: u64,
     read_round: u64,
@@ -384,13 +422,18 @@ impl RaftNode {
             current_term: 0,
             voted_for: None,
             role: Role::Follower,
+            snapshot_index: 0,
+            snapshot_term: 0,
+            snapshot_data: Vec::new(),
             log: Vec::new(),
             commit_index: 0,
             last_applied: 0,
             applied: Vec::new(),
+            pre_votes_received: BTreeSet::new(),
             votes_received: BTreeSet::new(),
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
+            last_leader_contact: None,
             election_deadline,
             heartbeat_deadline: u64::MAX,
             read_round: 0,
@@ -406,11 +449,39 @@ impl RaftNode {
     }
 
     pub fn last_log_index(&self) -> usize {
-        self.log.len()
+        self.snapshot_index + self.log.len()
     }
 
     pub fn last_log_term(&self) -> u64 {
-        self.log.last().map_or(0, |e| e.term)
+        self.log.last().map_or(self.snapshot_term, |e| e.term)
+    }
+
+    fn log_offset(&self, index: usize) -> Option<usize> {
+        if index > self.snapshot_index && index <= self.last_log_index() {
+            Some(index - self.snapshot_index - 1)
+        } else {
+            None
+        }
+    }
+
+    pub fn entry_at(&self, index: usize) -> Option<&LogEntry> {
+        self.log_offset(index).and_then(|off| self.log.get(off))
+    }
+
+    /// يضغط السجل حتى `up_to_index` (يجب أن يكون مُطبَّقًا وأعلى من اللقطة الحالية).
+    pub fn compact_log(&mut self, up_to_index: usize) -> bool {
+        if up_to_index <= self.snapshot_index || up_to_index > self.last_applied {
+            return false;
+        }
+        let Some(new_snapshot_term) = self.term_at(up_to_index) else {
+            return false;
+        };
+        let drain_count = up_to_index - self.snapshot_index;
+        self.log.drain(..drain_count);
+        self.snapshot_index = up_to_index;
+        self.snapshot_term = new_snapshot_term;
+        self.snapshot_data = self.applied[..up_to_index].to_vec();
+        true
     }
 
     /// يُرجع أوامر العملاء المطبَّقة فقط على آلة الحالات دون مداخل `NoOp` الداخلية.
@@ -442,11 +513,15 @@ impl RaftNode {
         self.read_index = 0;
     }
 
-    fn term_at(&self, index: usize) -> Option<u64> {
+    pub fn term_at(&self, index: usize) -> Option<u64> {
         if index == 0 {
             Some(0)
+        } else if index == self.snapshot_index {
+            Some(self.snapshot_term)
+        } else if index < self.snapshot_index {
+            None
         } else {
-            self.log.get(index - 1).map(|e| e.term)
+            self.entry_at(index).map(|e| e.term)
         }
     }
 
@@ -466,6 +541,7 @@ impl RaftNode {
         self.current_term = new_term;
         self.role = Role::Follower;
         self.voted_for = None;
+        self.pre_votes_received.clear();
         self.votes_received.clear();
         self.clear_read_state();
         self.heartbeat_deadline = u64::MAX;
@@ -476,6 +552,40 @@ impl RaftNode {
             old_term,
             new_term,
         });
+    }
+
+    /// يبدأ مرحلة التصويت المسبق (`Pre-Vote` — Raft §9.6) دون رفع `current_term`
+    /// حتى لا تُزعزع عقدة معزولة استقرار قائد سليم عند التئام الانقسام.
+    pub fn start_pre_vote(
+        &mut self,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+        net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        self.clear_read_state();
+        self.heartbeat_deadline = u64::MAX;
+        self.role = Role::PreCandidate;
+        self.pre_votes_received.clear();
+        self.pre_votes_received.insert(self.id);
+        self.reset_election_deadline(clock, rng);
+
+        let next_term = self.current_term + 1;
+        trace.push(TraceEvent::PreVoteStarted {
+            tick: clock.now(),
+            node: self.id,
+            next_term,
+        });
+
+        let rpc = Rpc::PreVoteRequest {
+            next_term,
+            candidate_id: self.id,
+            last_log_index: self.last_log_index(),
+            last_log_term: self.last_log_term(),
+        };
+        for &peer in &self.peers {
+            net.send(self.id, peer, rpc.clone());
+        }
     }
 
     pub fn start_election(
@@ -490,6 +600,7 @@ impl RaftNode {
         self.current_term += 1;
         self.role = Role::Candidate;
         self.voted_for = Some(self.id);
+        self.pre_votes_received.clear();
         self.votes_received.clear();
         self.votes_received.insert(self.id);
         self.reset_election_deadline(clock, rng);
@@ -585,10 +696,25 @@ impl RaftNode {
         self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
         for &peer in &self.peers {
             let next_idx = *self.next_index.get(&peer).unwrap_or(&1);
+            if next_idx <= self.snapshot_index {
+                net.send(
+                    self.id,
+                    peer,
+                    Rpc::InstallSnapshot {
+                        term: self.current_term,
+                        leader_id: self.id,
+                        last_included_index: self.snapshot_index,
+                        last_included_term: self.snapshot_term,
+                        snapshot_data: self.snapshot_data.clone(),
+                    },
+                );
+                continue;
+            }
             let prev_log_index = next_idx.saturating_sub(1);
             let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
-            let entries = if next_idx <= self.log.len() {
-                self.log[next_idx - 1..].to_vec()
+            let entries = if next_idx <= self.last_log_index() {
+                let start = next_idx - self.snapshot_index - 1;
+                self.log[start..].to_vec()
             } else {
                 Vec::new()
             };
@@ -611,7 +737,10 @@ impl RaftNode {
     fn apply_committed(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
         while self.last_applied < self.commit_index {
             self.last_applied += 1;
-            let entry = self.log[self.last_applied - 1].clone();
+            let entry = self
+                .entry_at(self.last_applied)
+                .expect("committed uncompacted entry must exist in log")
+                .clone();
             let term = entry.term;
             self.applied.push(entry);
             trace.push(TraceEvent::Committed {
@@ -628,9 +757,10 @@ impl RaftNode {
             return;
         }
         let quorum = self.quorum();
-        for idx in (self.commit_index + 1..=self.log.len()).rev() {
+        let start = self.commit_index.max(self.snapshot_index) + 1;
+        for idx in (start..=self.last_log_index()).rev() {
             // قاعدة Raft §5.4.2: لا يلتزم القائد مباشرةً إلا بمداخل من دورته الحالية
-            if self.log[idx - 1].term != self.current_term {
+            if self.term_at(idx) != Some(self.current_term) {
                 continue;
             }
             let replicated = 1 + self
@@ -655,9 +785,9 @@ impl RaftNode {
     ) {
         let now = clock.now();
         match self.role {
-            Role::Follower | Role::Candidate => {
+            Role::Follower | Role::PreCandidate | Role::Candidate => {
                 if now >= self.election_deadline {
-                    self.start_election(clock, rng, net, trace);
+                    self.start_pre_vote(clock, rng, net, trace);
                 }
             }
             Role::Leader => {
@@ -678,6 +808,41 @@ impl RaftNode {
         trace: &mut Vec<TraceEvent>,
     ) {
         match rpc {
+            Rpc::PreVoteRequest {
+                next_term,
+                candidate_id: _,
+                last_log_index,
+                last_log_term,
+            } => {
+                // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
+                let leader_active = self.role == Role::Leader
+                    || self
+                        .last_leader_contact
+                        .is_some_and(|t| clock.now().saturating_sub(t) < ELECTION_TIMEOUT_MIN);
+                let up_to_date = (last_log_term, last_log_index)
+                    >= (self.last_log_term(), self.last_log_index());
+                let grant = !leader_active && next_term > self.current_term && up_to_date;
+                net.send(
+                    self.id,
+                    from,
+                    Rpc::PreVoteResponse {
+                        term: self.current_term,
+                        vote_granted: grant,
+                    },
+                );
+            }
+            Rpc::PreVoteResponse { term, vote_granted } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                    return;
+                }
+                if self.role == Role::PreCandidate && vote_granted && term <= self.current_term {
+                    self.pre_votes_received.insert(from);
+                    if self.pre_votes_received.len() >= self.quorum() {
+                        self.start_election(clock, rng, net, trace);
+                    }
+                }
+            }
             Rpc::RequestVote {
                 term,
                 candidate_id,
@@ -743,14 +908,44 @@ impl RaftNode {
                 }
                 if self.role != Role::Follower {
                     self.role = Role::Follower;
+                    self.pre_votes_received.clear();
                     self.votes_received.clear();
                     self.clear_read_state();
                     self.heartbeat_deadline = u64::MAX;
                 }
+                self.last_leader_contact = Some(clock.now());
                 self.reset_election_deadline(clock, rng);
 
-                let log_ok = self.term_at(prev_log_index) == Some(prev_log_term);
-                if !log_ok {
+                let last_new_index = prev_log_index + entries.len();
+                if prev_log_index < self.snapshot_index {
+                    if last_new_index <= self.snapshot_index {
+                        net.send(
+                            self.id,
+                            from,
+                            Rpc::AppendEntriesReply {
+                                term: self.current_term,
+                                success: true,
+                                match_index: self.snapshot_index,
+                                read_round,
+                            },
+                        );
+                        return;
+                    }
+                    let snap_offset = self.snapshot_index - prev_log_index - 1;
+                    if entries[snap_offset].term != self.snapshot_term {
+                        net.send(
+                            self.id,
+                            from,
+                            Rpc::AppendEntriesReply {
+                                term: self.current_term,
+                                success: false,
+                                match_index: 0,
+                                read_round,
+                            },
+                        );
+                        return;
+                    }
+                } else if self.term_at(prev_log_index) != Some(prev_log_term) {
                     net.send(
                         self.id,
                         from,
@@ -764,13 +959,16 @@ impl RaftNode {
                     return;
                 }
 
-                // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط وحساب الالتزام والتطابق من last_new_index
-                let last_new_index = prev_log_index + entries.len();
+                // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط مع مراعاة إزاحة snapshot_index
                 for (offset, entry) in entries.into_iter().enumerate() {
                     let idx = prev_log_index + 1 + offset;
-                    if let Some(existing) = self.log.get(idx - 1) {
+                    if idx <= self.snapshot_index {
+                        continue;
+                    }
+                    let local_idx = idx - self.snapshot_index - 1;
+                    if let Some(existing) = self.log.get(local_idx) {
                         if existing.term != entry.term {
-                            self.log.truncate(idx - 1);
+                            self.log.truncate(local_idx);
                             self.log.push(entry);
                         }
                     } else {
@@ -834,6 +1032,96 @@ impl RaftNode {
                         *next = min_next;
                     }
                 }
+            }
+            Rpc::InstallSnapshot {
+                term,
+                leader_id: _,
+                last_included_index,
+                last_included_term,
+                snapshot_data,
+            } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                }
+                if term < self.current_term {
+                    net.send(
+                        self.id,
+                        from,
+                        Rpc::InstallSnapshotReply {
+                            term: self.current_term,
+                            match_index: self.snapshot_index,
+                        },
+                    );
+                    return;
+                }
+                if self.role != Role::Follower {
+                    self.role = Role::Follower;
+                    self.pre_votes_received.clear();
+                    self.votes_received.clear();
+                    self.clear_read_state();
+                    self.heartbeat_deadline = u64::MAX;
+                }
+                self.last_leader_contact = Some(clock.now());
+                self.reset_election_deadline(clock, rng);
+
+                if last_included_index <= self.snapshot_index
+                    || last_included_index <= self.commit_index
+                {
+                    net.send(
+                        self.id,
+                        from,
+                        Rpc::InstallSnapshotReply {
+                            term: self.current_term,
+                            match_index: self.commit_index.max(self.snapshot_index),
+                        },
+                    );
+                    return;
+                }
+
+                // إن كان السجل الحالي يطابق (last_included_index, last_included_term) نحتفظ باللاحقة
+                if self.term_at(last_included_index) == Some(last_included_term) {
+                    let drain_count = last_included_index - self.snapshot_index;
+                    self.log.drain(..drain_count);
+                } else {
+                    self.log.clear();
+                }
+
+                self.snapshot_index = last_included_index;
+                self.snapshot_term = last_included_term;
+                self.snapshot_data = snapshot_data.clone();
+                self.commit_index = self.commit_index.max(last_included_index);
+                self.last_applied = last_included_index;
+                self.applied = snapshot_data;
+
+                trace.push(TraceEvent::SnapshotInstalled {
+                    tick: clock.now(),
+                    node: self.id,
+                    last_included_index,
+                    last_included_term,
+                });
+
+                net.send(
+                    self.id,
+                    from,
+                    Rpc::InstallSnapshotReply {
+                        term: self.current_term,
+                        match_index: self.snapshot_index,
+                    },
+                );
+            }
+            Rpc::InstallSnapshotReply { term, match_index } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                    return;
+                }
+                if self.role != Role::Leader || term != self.current_term {
+                    return;
+                }
+                let prev_match = *self.match_index.get(&from).unwrap_or(&0);
+                let new_match = prev_match.max(match_index);
+                self.match_index.insert(from, new_match);
+                self.next_index.insert(from, new_match + 1);
+                self.advance_leader_commit(clock, trace);
             }
         }
     }
@@ -925,6 +1213,13 @@ impl SimCluster {
             .is_some_and(|n| n.is_read_fence_confirmed(round))
     }
 
+    /// يضغط سجل عقدة محددة حتى `up_to_index` ويُنشئ لقطة حالة متسقة.
+    pub fn compact_node_log(&mut self, node_id: NodeId, up_to_index: usize) -> bool {
+        self.nodes
+            .get_mut(&node_id)
+            .is_some_and(|n| n.compact_log(up_to_index))
+    }
+
     /// يفرض بدء انتخاب متزامن على مجموعة عقد (مفيد لاختبار التعافي من Split Vote حتميًا).
     pub fn trigger_simultaneous_elections(&mut self, candidates: &[NodeId]) {
         for &id in candidates {
@@ -1007,38 +1302,56 @@ impl SimCluster {
             }
         }
 
-        // 2) Log Matching: إذا تطابق (index, term) في عقدتين، تتطابق كل المداخل السابقة
+        // 2) Log Matching (Offset-Aware): إذا تطابق (index, term) في عقدتين، تتطابق كل المداخل السابقة غير المضغوطة
         let all_nodes: Vec<&RaftNode> = self.nodes.values().collect();
         for i in 0..all_nodes.len() {
             for j in (i + 1)..all_nodes.len() {
                 let a = all_nodes[i];
                 let b = all_nodes[j];
-                let shared_len = a.log.len().min(b.log.len());
-                for idx in (0..shared_len).rev() {
-                    if a.log[idx].term == b.log[idx].term {
-                        assert_eq!(
-                            a.log[..=idx],
-                            b.log[..=idx],
-                            "Log Matching violated between nodes {} and {} at index {}",
-                            a.id,
-                            b.id,
-                            idx + 1
-                        );
-                        break;
+                let overlap_start = a.snapshot_index.max(b.snapshot_index) + 1;
+                let overlap_end = a.last_log_index().min(b.last_log_index());
+                if a.snapshot_index > 0 && a.snapshot_index == b.snapshot_index {
+                    assert_eq!(
+                        a.snapshot_term, b.snapshot_term,
+                        "Snapshot term mismatch between nodes {} and {} at index {}",
+                        a.id, b.id, a.snapshot_index
+                    );
+                }
+                if overlap_start <= overlap_end {
+                    for idx in (overlap_start..=overlap_end).rev() {
+                        if a.term_at(idx) == b.term_at(idx) {
+                            for k in overlap_start..=idx {
+                                assert_eq!(
+                                    a.entry_at(k),
+                                    b.entry_at(k),
+                                    "Log Matching violated between nodes {} and {} at index {k}",
+                                    a.id,
+                                    b.id
+                                );
+                            }
+                            break;
+                        }
                     }
                 }
             }
         }
 
-        // 3) State Machine Safety & Log-to-Applied Consistency
+        // 3) State Machine Safety & Log-to-Applied Consistency (Compacted + Uncompacted)
         let mut committed: BTreeMap<usize, &LogEntry> = BTreeMap::new();
         for node in self.nodes.values() {
             assert!(
-                node.commit_index <= node.log.len(),
-                "node {} commit_index {} exceeds log len {}",
+                node.snapshot_index <= node.last_applied,
+                "node {} snapshot_index {} exceeds last_applied {}",
+                node.id,
+                node.snapshot_index,
+                node.last_applied
+            );
+            assert!(
+                node.commit_index <= node.last_log_index(),
+                "node {} commit_index {} exceeds last_log_index {}",
                 node.id,
                 node.commit_index,
-                node.log.len()
+                node.last_log_index()
             );
             assert!(
                 node.last_applied <= node.commit_index,
@@ -1049,9 +1362,24 @@ impl SimCluster {
             );
             assert_eq!(node.applied.len(), node.last_applied);
             assert_eq!(
-                node.applied.as_slice(),
-                &node.log[..node.last_applied],
-                "applied entries diverged from log prefix on node {}",
+                node.snapshot_data.len(),
+                node.snapshot_index,
+                "node {} snapshot_data len {} != snapshot_index {}",
+                node.id,
+                node.snapshot_data.len(),
+                node.snapshot_index
+            );
+            assert_eq!(
+                &node.applied[..node.snapshot_index],
+                node.snapshot_data.as_slice(),
+                "snapshot_data diverged from applied prefix on node {}",
+                node.id
+            );
+            let uncompacted_applied = node.last_applied - node.snapshot_index;
+            assert_eq!(
+                &node.applied[node.snapshot_index..],
+                &node.log[..uncompacted_applied],
+                "applied entries diverged from uncompacted log suffix on node {}",
                 node.id
             );
             for (i, entry) in node.applied.iter().enumerate() {
@@ -1939,5 +2267,133 @@ mod tests {
             &mut trace,
         );
         assert_eq!(node.next_index.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(77, 5, faults);
+        cluster.run_ticks(90);
+
+        let leader = cluster.current_leader().expect("initial leader");
+        let stable_term = cluster.nodes()[&leader].current_term;
+        let isolated_follower = (0..5).find(|&id| id != leader).expect("a follower");
+        let healthy_majority: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
+
+        assert!(cluster.submit_command("steady-1").is_some());
+        cluster.run_ticks(30);
+
+        // عزل تابع واحد لمدة تتجاوز عدة مهل انتخابية
+        cluster.partition(&[isolated_follower], &healthy_majority);
+        cluster.run_ticks(120);
+
+        // التابع المعزول يدخل Role::PreCandidate ولا يرفع دورته current_term إطلاقًا
+        let isolated = &cluster.nodes()[&isolated_follower];
+        assert_eq!(
+            isolated.role,
+            Role::PreCandidate,
+            "isolated follower should remain in PreCandidate without starting a disruptive election"
+        );
+        assert_eq!(
+            isolated.current_term, stable_term,
+            "Pre-Vote must prevent isolated follower from inflating current_term"
+        );
+        assert_eq!(cluster.current_leader(), Some(leader));
+        assert_eq!(cluster.nodes()[&leader].current_term, stable_term);
+
+        // التئام الانقسام: الأقران يرفضون PreVoteRequest لأن القائد حي ضمن ELECTION_TIMEOUT_MIN
+        cluster.heal_partitions();
+        cluster.run_ticks(60);
+
+        assert_eq!(
+            cluster.current_leader(),
+            Some(leader),
+            "healthy leader must NOT step down after partitioned follower rejoins"
+        );
+        assert_eq!(
+            cluster.nodes()[&leader].current_term,
+            stable_term,
+            "healthy leader term must remain unchanged after partition heal"
+        );
+        assert_eq!(cluster.nodes()[&isolated_follower].role, Role::Follower);
+        cluster.verify_invariants();
+    }
+
+    #[test]
+    fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
+        let faults = FaultConfig {
+            drop_percent: 5,
+            min_delay: 1,
+            max_delay: 3,
+        };
+        let mut cluster = SimCluster::new(909, 5, faults);
+        cluster.run_ticks(90);
+
+        let leader = cluster.current_leader().expect("initial leader");
+        let lagging_follower = (0..5).find(|&id| id != leader).expect("a follower");
+        let majority: Vec<NodeId> = (0..5).filter(|&id| id != lagging_follower).collect();
+
+        // عزل التابع ثم الالتزام بعدة أوامر على الأغلبية وضغط سجل القائد
+        cluster.partition(&[lagging_follower], &majority);
+        for i in 1..=6 {
+            assert!(cluster.submit_command(format!("snap-cmd-{i}")).is_some());
+            cluster.run_ticks(20);
+        }
+
+        let compact_target = cluster.nodes()[&leader].last_applied;
+        assert!(
+            compact_target >= 6,
+            "leader should have applied at least 6 entries before compaction"
+        );
+        assert!(
+            cluster.compact_node_log(leader, compact_target),
+            "leader log compaction must succeed"
+        );
+        assert_eq!(cluster.nodes()[&leader].snapshot_index, compact_target);
+        assert!(
+            cluster.nodes()[&leader].log.is_empty(),
+            "compacted entries must be drained from leader log"
+        );
+
+        // كتابة أمر إضافي بعد الضغط لاختبار مزيج InstallSnapshot ثم AppendEntries
+        assert!(cluster.submit_command("after-snapshot").is_some());
+        cluster.run_ticks(30);
+
+        // التئام الانقسام: القائد يرسل InstallSnapshot لأن next_index <= snapshot_index
+        cluster.heal_partitions();
+        cluster.run_ticks(120);
+        cluster.verify_invariants();
+
+        let follower_node = &cluster.nodes()[&lagging_follower];
+        let leader_node = &cluster.nodes()[&leader];
+        assert!(
+            follower_node.snapshot_index >= compact_target,
+            "lagging follower must install snapshot up to at least {compact_target}, got {}",
+            follower_node.snapshot_index
+        );
+        assert_eq!(follower_node.applied, leader_node.applied);
+        assert_eq!(
+            follower_node.applied_commands(),
+            vec![
+                "snap-cmd-1",
+                "snap-cmd-2",
+                "snap-cmd-3",
+                "snap-cmd-4",
+                "snap-cmd-5",
+                "snap-cmd-6",
+                "after-snapshot",
+            ]
+        );
+        assert!(
+            cluster.trace().iter().any(|ev| matches!(
+                ev,
+                TraceEvent::SnapshotInstalled { node, .. } if *node == lagging_follower
+            )),
+            "trace must record SnapshotInstalled for the lagging follower"
+        );
     }
 }
