@@ -25,3 +25,7 @@ version = "0.1.0"
 [[package]]
 name = "ex-08-constant-time"
 version = "0.1.0"
+
+[[package]]
+name = "ex-09-nostd-mmio"
+version = "0.1.0"

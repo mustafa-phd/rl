@@ -7,6 +7,7 @@ members = [
     "ex-06-perf-swar",
     "ex-07-unsafe-ffi",
     "ex-08-constant-time",
+    "ex-09-nostd-mmio",
 ]
 
 [workspace.package]

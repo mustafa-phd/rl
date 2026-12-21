@@ -31,6 +31,8 @@ fn main() {
 }
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و `pulse_reset` فوق سمتَي `OutputPin` و `SpiDevice` مع اختبارات Mock في [`ex-09-nostd-mmio`](../exercises/ex-09-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio`.
+
 ### الاستخدام الحقيقي مع `embedded-hal` (الإصدار 1.0) في `#![no_std]`
 
 ```rust
