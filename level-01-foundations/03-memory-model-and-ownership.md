@@ -65,11 +65,11 @@ fn main() {
     let x: i32 = 10;
     let msg = String::from("rust");
     {
-        let y = x;          // Copy على Stack: يبقى x صالحًا
-        let inner = msg;    // Move لبيانات Heap: تنتقل الملكية إلى inner
+        let y = x;
+        let inner = msg;
         println!("inside: y={y}, inner={inner}");
-    } // هنا يخرج inner من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap تلقائيًا
-    println!("outside: x={x}"); // ✅ x ما زال صالحًا، أما msg فلم يعد صالحًا هنا
+    }
+    println!("outside: x={x}");
 }
 ```
 
