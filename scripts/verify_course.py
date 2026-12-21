@@ -13,11 +13,12 @@ Checks:
      blocks are cleanly skipped.
 2. Optional `--miri` mode runs `cargo +nightly miri` on self-contained positive
    `unsafe` blocks to catch undefined behavior.
-3. Relative Markdown links in README.md, examples/README.md, exercises/README.md,
-   and level-*/*.md resolve to existing files.
+3. Relative Markdown links and heading anchors in README.md, examples/README.md,
+   exercises/README.md, and level-*/*.md resolve to existing files and headings.
 4. Core `len` instructional structure is present in every lesson file.
 5. Repo-wide policy exclusions (WebAssembly, Game Dev, Desktop GUI, `rusqlite`)
-   are enforced across all lessons, READMEs, `مصادر.txt`, and `Cargo.toml` files.
+   are enforced across all lessons, READMEs, `مصادر.txt`, `Cargo.toml`,
+   `examples/` and `exercises/` `.rs` files, and `.github/workflows/*.yml`/`.yaml`.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.parse
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 
 SKIP_COMMENT_PREFIXES = (
@@ -65,8 +67,8 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
 INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
-COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
-COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
+COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|\bwasi\b|webassembly)", re.I)
+COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"\b(?:bevy|wgpu|ggez|macroquad|fyrox)\b", re.I)
 COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk(?:-rs|4)?|relm4?)\b", re.I)
 COURSE_FORBIDDEN_RUSQLITE_RE = re.compile(r"\brusqlite\b", re.I)
 README_OUT_OF_SCOPE_DISCLAIMER_RE = re.compile(
@@ -111,7 +113,12 @@ def strip_line_comments(code: str) -> str:
     return "\n".join(re.sub(r"//.*$", "", line) for line in code.splitlines())
 
 
-def extract_fenced_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]:
+def extract_fenced_blocks(
+    file_path: pathlib.Path,
+    text: str,
+    errors: Optional[List[str]] = None,
+    repo_root: Optional[pathlib.Path] = None,
+) -> List[CodeBlock]:
     """Extract fenced code blocks supporting 3+ backticks (handles nested fences)."""
     blocks: List[CodeBlock] = []
     lines = text.splitlines(keepends=True)
@@ -146,6 +153,10 @@ def extract_fenced_blocks(file_path: pathlib.Path, text: str) -> List[CodeBlock]
                 in_fence = False
             else:
                 body_lines.append(line)
+
+    if in_fence and errors is not None:
+        rel = file_path.relative_to(repo_root) if repo_root is not None else file_path
+        errors.append(f"{rel}:{start_line}: unclosed fenced code block")
 
     return blocks
 
@@ -414,14 +425,82 @@ def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
     return result
 
 
+HEADING_RE = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def slugify_heading(heading_text: str) -> str:
+    """Convert a Markdown heading to a GitHub-compatible anchor slug.
+
+    Preserves Unicode letters (including Arabic), digits, combining marks,
+    hyphens, and underscores; converts spaces to hyphens and strips other
+    punctuation/symbols.
+    """
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
+    cleaned = HTML_TAG_RE.sub("", cleaned).strip().lower()
+    out: List[str] = []
+    for ch in cleaned:
+        if ch in (" ", "\t"):
+            out.append("-")
+            continue
+        if ch in ("-", "_"):
+            out.append(ch)
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N"):
+            out.append(ch)
+    return "".join(out)
+
+
+def extract_markdown_heading_slugs(text: str) -> Set[str]:
+    """Extract GitHub-compatible heading slugs outside fenced code blocks."""
+    slugs: Set[str] = set()
+    counts: Dict[str, int] = {}
+    for _, line in strip_fenced_blocks_for_links(text):
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        base = slugify_heading(m.group(1))
+        if not base:
+            continue
+        if base not in counts:
+            counts[base] = 0
+            slug = base
+        else:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        while slug in slugs:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        slugs.add(slug)
+    return slugs
+
+
+def _get_cached_heading_slugs(
+    md_path: pathlib.Path,
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    text: Optional[str] = None,
+) -> Set[str]:
+    resolved = md_path.resolve()
+    cached = heading_cache.get(resolved)
+    if cached is not None:
+        return cached
+    content = text if text is not None else resolved.read_text(encoding="utf-8")
+    slugs = extract_markdown_heading_slugs(content)
+    heading_cache[resolved] = slugs
+    return slugs
+
+
 def verify_relative_links(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     stats: Stats,
     errors: List[str],
+    heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
 ) -> None:
     rel = file_path.relative_to(repo_root)
+    cache = heading_cache if heading_cache is not None else {}
     for line_no, line in strip_fenced_blocks_for_links(text):
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
@@ -430,15 +509,33 @@ def verify_relative_links(
                 continue
             # Strip optional Markdown link title: (path "title")
             target = raw_target.split()[0].strip("<>")
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            target_path = urllib.parse.unquote(target.split("#", 1)[0])
+            if "#" in target:
+                raw_path, raw_fragment = target.split("#", 1)
+            else:
+                raw_path, raw_fragment = target, None
+            target_path = urllib.parse.unquote(raw_path)
+            fragment = urllib.parse.unquote(raw_fragment) if raw_fragment is not None else None
+
             if not target_path:
+                if fragment is None:
+                    continue
+                stats.links_checked += 1
+                slugs = _get_cached_heading_slugs(file_path, cache, text=text)
+                if not fragment or fragment.lower() not in slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
                 continue
+
             stats.links_checked += 1
             resolved = (file_path.parent / target_path).resolve()
             if not resolved.exists():
                 errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
+                continue
+            if fragment is not None and resolved.is_file() and resolved.suffix.lower() == ".md":
+                target_slugs = _get_cached_heading_slugs(resolved, cache)
+                if not fragment or fragment.lower() not in target_slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
 
 
 def format_level_label(dir_name: str) -> str:
@@ -572,6 +669,22 @@ def collect_policy_extra_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
         if any(part in ("target", ".git") for part in rel.parts):
             continue
         extra.append(manifest)
+    for code_root in (repo_root / "examples", repo_root / "exercises"):
+        if not code_root.is_dir():
+            continue
+        for rs_file in sorted(code_root.rglob("*.rs")):
+            rel = rs_file.relative_to(repo_root)
+            if any(part in ("target", ".git") for part in rel.parts):
+                continue
+            extra.append(rs_file)
+    workflows_dir = repo_root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        for workflow_file in sorted(
+            path
+            for path in workflows_dir.iterdir()
+            if path.is_file() and path.suffix.lower() in (".yml", ".yaml")
+        ):
+            extra.append(workflow_file)
     return extra
 
 
@@ -639,6 +752,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         policy_files_checked=len(all_files) + len(policy_extra_files),
     )
     errors: List[str] = []
+    heading_cache: Dict[pathlib.Path, Set[str]] = {}
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
 
@@ -651,7 +765,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             is_lesson = md_file in lesson_set
 
             if run_standard:
-                verify_relative_links(md_file, text, repo_root, stats, errors)
+                verify_relative_links(
+                    md_file,
+                    text,
+                    repo_root,
+                    stats,
+                    errors,
+                    heading_cache=heading_cache,
+                )
                 verify_course_exclusions(md_file, text, repo_root, errors)
                 if is_lesson:
                     verify_len_structure(
@@ -663,7 +784,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         source_url_levels=source_url_levels,
                     )
 
-            for block in extract_fenced_blocks(md_file, text):
+            for block in extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root):
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
                     continue
@@ -680,7 +801,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")
     if run_standard:
-        print(f"Policy scanned    : {stats.policy_files_checked} files (Markdown + مصادر.txt + Cargo.toml)")
+        print(
+            f"Policy scanned    : {stats.policy_files_checked} files "
+            "(Markdown + مصادر.txt + Cargo.toml + .rs + workflows)"
+        )
         print(f"Positive blocks   : {stats.positive_ok} passed")
         print(f"Test blocks       : {stats.test_ok} passed")
         print(f"no_std lib blocks : {stats.nostd_lib_ok} passed")
