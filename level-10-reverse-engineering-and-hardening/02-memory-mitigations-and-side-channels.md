@@ -54,6 +54,8 @@ fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fa
 }
 ```
 
+> **حزمة عملية:** جرّب تمارين المقارنة ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) في `hardening.rs` داخل [`examples/level-10-security`](../examples/level-10-security).
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

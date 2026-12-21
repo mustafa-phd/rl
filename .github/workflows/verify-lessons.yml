@@ -64,11 +64,20 @@ jobs:
       - name: Run level-06-unsafe-miri tracing_spans example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans
 
+      - name: Run Clippy on level-07-crypto-pqc
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-07-crypto-pqc --all-targets -- -D warnings
+
+      - name: Run level-07-crypto-pqc secure_session example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-crypto-pqc --example secure_session
+
       - name: Check level-09-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-09-nostd
 
       - name: Run Clippy on level-09-nostd
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-09-nostd --all-targets -- -D warnings
+
+      - name: Run Clippy on level-10-security
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-security --all-targets -- -D warnings
 
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 6 & Level 9 Crates)
