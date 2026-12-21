@@ -716,6 +716,50 @@ impl OpaqueHandle {
 /// نوع دالة رد نداء C قابلة للفراغ (`NULL`) بفضل تحسين المؤشر الصفري (`NPO`) لـ `Option<extern "C" fn(...)>`.
 pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 
+/// هيكل ذاتي الإشارة مثبّت مكانيًا عبر [`PhantomPinned`] و [`UnsafeCell`] لتوضيح
+/// علاقة التثبيت (`Pin`) بقواعد الترادف (`Stacked/Tree Borrows`) تحت Miri.
+///
+/// يحمل `ptr` مؤشّرًا خامًا إلى داخل المصفوفة المضمَّنة `buf` نفسها؛ ويمنع `PhantomPinned`
+/// (`!Unpin`) نقل الهيكل عبر `Pin::get_mut` أو `mem::swap` بعد التثبيت، بينما يُبقي `UnsafeCell`
+/// صلاحية القراءة عبر `ptr` سليمة عند استدعاء `Pin<&Self>`.
+pub struct PinnedSelfRef {
+    buf: UnsafeCell<[u8; 32]>,
+    len: usize,
+    ptr: Option<NonNull<u8>>,
+    _pin: PhantomPinned,
+}
+
+impl PinnedSelfRef {
+    /// إنشاء هيكل ذاتي الإشارة قبل التثبيت (يكون المؤشّر الذاتي `None` حتى استدعاء [`Self::init`]).
+    pub fn new(input: &[u8]) -> Self {
+        let mut buf = [0u8; 32];
+        let len = input.len().min(buf.len());
+        buf[..len].copy_from_slice(&input[..len]);
+        Self {
+            buf: UnsafeCell::new(buf),
+            len,
+            ptr: None,
+            _pin: PhantomPinned,
+        }
+    }
+
+    /// تهيئة المؤشّر الذاتي بعد تثبيت الهيكل في مكانه عبر `std::pin::pin!`.
+    pub fn init(self: std::pin::Pin<&mut Self>) {
+        // SAFETY: لا ننقل `PinnedSelfRef` ولا نُبدّل مكانه؛ نضبط فقط `self.ptr`
+        // ليشير إلى بداية المخزن الداخلي `self.buf` المثبّت مكانيًا.
+        let this = unsafe { self.get_unchecked_mut() };
+        this.ptr = NonNull::new(this.buf.get().cast::<u8>());
+    }
+
+    /// قراءة البايتات عبر المؤشّر الذاتي المثبّت (`None` إذا لم يُستدعَ [`Self::init`] بعد).
+    pub fn as_bytes(self: std::pin::Pin<&Self>) -> Option<&[u8]> {
+        let ptr = self.ptr?;
+        // SAFETY: `self` مثبّت مكانيًا ولم يُنقل منذ `init()`، والمؤشّر مشتق من `UnsafeCell::get()`
+        // ويغطي `self.len <= 32` بايت مهيأة وصالحة للقراءة المشتركة طوال عمر `self`.
+        Some(unsafe { slice::from_raw_parts(ptr.as_ptr(), self.len) })
+    }
+}
+
 /// استدعاء دالة رد نداء C قابلة للفراغ مع إرجاع [`FFI_ERR_NULL`] عند `None`.
 ///
 /// بفضل تحسين المؤشر الصفري (`NPO`) يكون حجم وABI النوع [`FfiCallback`] مطابقًا تمامًا
@@ -1177,5 +1221,13 @@ mod tests {
         assert_eq!(ffi_invoke_callback(Some(add_ten), 32), 42);
         assert_eq!(ffi_invoke_callback(Some(negate), 7), -7);
         assert_eq!(ffi_invoke_callback(None, 32), FFI_ERR_NULL);
+    }
+
+    #[test]
+    fn pinned_self_ref_reads_bytes_safely_under_pin() {
+        let mut pinned = std::pin::pin!(PinnedSelfRef::new(b"miri-pinned"));
+        assert_eq!(pinned.as_ref().as_bytes(), None);
+        pinned.as_mut().init();
+        assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-pinned"[..]));
     }
 }

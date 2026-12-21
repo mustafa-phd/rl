@@ -122,6 +122,215 @@ fn main() {
 }
 ```
 
+## تتبّع مكدّس الاستعارة خطوة بخطوة (`Borrow Stack Trace`) ومخرج **Miri** الفعلي
+
+في نموذج **Stacked Borrows** يحتفظ المحرّك لكل بايت في الذاكرة بـ **مكدّس صلاحيات (`Borrow Stack`)** مرتّب من القاع (الأصل) إلى القمة (أحدث اشتقاق). يحمل كل مؤشّر أو مرجع **وسمًا فريدًا (`Tag`)** وإحدى أربع حالات صلاحية:
+
+| الحالة (`Permission`) | من يحصل عليها؟ | القراءة (`Read`) | الكتابة (`Write`) | متى تُزال (`Pop`) أو تُعطَّل؟ |
+| --- | --- | --- | --- | --- |
+| **`Unique`** | `&mut T` (أو المالك الأصلي `x`) | مسموحة | مسموحة | أي وصول عبر وسم أسفل منها يطردها (`Pop`) فورًا |
+| **`SharedReadWrite`** | `*mut T` المشتق من `&mut T` أو `&UnsafeCell<T>` | مسموحة | مسموحة | وصول عبر `Unique` أسفل منها يطردها؛ قراءة عبر `SharedReadOnly` أسفل منها تمنع الكتابة عبرها |
+| **`SharedReadOnly`** | `&T` (خارج `UnsafeCell`) | مسموحة | **ممنوعة (UB)** | أي كتابة عبر وسم أسفل منها تطردها فورًا |
+| **`Disabled`** | صلاحية أُبطلت أو مُنع استخدامها للوصول | **ممنوعة (UB)** | **ممنوعة (UB)** | تبقى كحاجز/أثر إبطال في تتبّع الصلاحيات ولا تعود صالحة أبدًا |
+
+### مثال التتبّع خطوة بخطوة (إبطال مؤشّر خام بلمس المالك الأصلي)
+
+```rust
+// [أداة: مثال UB تعليمي للتحقق بـ `cargo +nightly miri run` — لا يصحّ تشغيله ككود سليم]
+fn main() {
+    let mut x: i32 = 10;          // (1) تخصيص x بوسم <2840>
+    let r1: &mut i32 = &mut x;    // (2) إعادة وسم (Retag) -> <2841>
+    let p: *mut i32 = r1;         // (3) اشتقاق مؤشّر خام -> <2842>
+    let _v = x;                   // (4) قراءة مباشرة عبر المالك <2840> -> طرد (Pop) كل ما فوقه!
+    unsafe {
+        *p = 20;                  // (5) ❌ UB فوري: الوسم <2842> لم يعد في المكدّس!
+    }
+}
+```
+
+| الخطوة | العملية في Rust | حالة مكدّس الاستعارة للبايتات `x` (من القاع إلى القمة) | الحدث الدقيق في Stacked Borrows |
+| --- | --- | --- | --- |
+| **1** | `let mut x = 10;` | `[ <2840>: Unique ]` | إنشاء التخصيص بوسم المالك الأصلي `<2840>` |
+| **2** | `let r1 = &mut x;` | `[ <2840>: Unique, <2841>: Unique ]` | **Retag**: دفع `Unique` جديد لـ `r1` فوق `<2840>` |
+| **3** | `let p: *mut i32 = r1;` | `[ <2840>: Unique, <2841>: Unique, <2842>: SharedReadWrite ]` | اشتقاق مؤشّر خام `*mut` يأخذ صلاحية `SharedReadWrite` |
+| **4** | `let _v = x;` | `[ <2840>: Unique ]` | قراءة عبر `<2840>`: يُطرد (**Pop**) كل `Unique` و `SharedReadWrite` فوقه (`<2842>` و `<2841>` يُزالان نهائيًا؛ وفي Tree Borrows ينتقل `<2841>`/`<2842>` إلى **`Disabled`** عند تضارب الكتابة) |
+| **5** | `unsafe { *p = 20; }` | `[ <2840>: Unique ]` (`<2842>` غير موجود!) | **Undefined Behavior فوري** — محاولة كتابة بوسم مطرود من المكدّس |
+
+**مخرج Miri الفعلي المطابق لهذا الانتهاك (`cargo +nightly miri run`):**
+
+```text
+error: Undefined Behavior: attempting a write access using <2842> at alloc1205[0x0], but that tag does not exist in the borrow stack for this location
+ --> src/main.rs:7:9
+  |
+7 |         *p = 20;
+  |         ^^^^^^^ this error occurs as part of an access at alloc1205[0x0..0x4]
+  |
+help: <2842> was created by a SharedReadWrite retag at offsets [0x0..0x4]
+ --> src/main.rs:4:23
+  |
+4 |     let p: *mut i32 = r1;
+  |                       ^^
+help: <2842> was later invalidated at offsets [0x0..0x4] by a Unique read access
+ --> src/main.rs:5:14
+  |
+5 |     let _v = x;
+  |              ^
+```
+
+> **القاعدة العملية:** إذا اشتققتَ مؤشّرًا خامًا `p` من `r1`، فأنجز **جميع** عملياتك عبر `p` (أو عبر مؤشّرات مشتقّة من `p`) قبل لمس `x` أو `r1` مجددًا — وإلا أطاح الوصول الأبوي بوسم `p` من المكدّس فورًا.
+
+---
+
+## الغوص في سمات LLVM IR: كيف يُترجم Rust المراجع، وكيف يُفسد المحسّن كود الـ UB؟
+
+عندما يولّد `rustc` تمثيل **LLVM IR** (مثلًا عبر `rustc --emit=llvm-ir -O`)، يترجم مراجع Rust إلى معاملات مؤشّرات مرفقة بسمات عقدية صارمة. انظر إلى هذه الدالة البسيطة:
+
+```rust
+pub fn update_and_read(a: &mut u64, b: &u64) -> u64 {
+    *a = 42;
+    *b
+}
+
+fn main() {
+    let mut x = 1;
+    let y = 2;
+    assert_eq!(update_and_read(&mut x, &y), 2);
+    assert_eq!(x, 42);
+}
+```
+
+يولّد لها `rustc -O` تمثيل LLVM IR التالي حرفيًا:
+
+```llvm
+define noundef i64 @update_and_read(
+    ptr noalias nofree noundef writeonly align 8 dereferenceable(8) %a,
+    ptr noalias nofree noundef readonly  align 8 dereferenceable(8) %b
+) {
+  store i64 42, ptr %a, align 8
+  %_0 = load i64, ptr %b, align 8, !noundef !5
+  ret i64 %_0
+}
+```
+
+| سمة LLVM IR | أصلها في نظام أنواع Rust | ماذا تفترض تمريرات التحسين (LLVM Passes)؟ |
+| --- | --- | --- |
+| **`noalias`** | `&mut T` حصري تمامًا، و `&T` (خارج `UnsafeCell`) لا يتداخل مع أي كتابة | كتابة `*a = 42` **يستحيل** أن تغيّر القيمة التي يشير إليها `%b`؛ يجوز إعادة ترتيب القراءات والكتابات بحرّية |
+| **`dereferenceable(N)`** | المرجع يشير دائمًا لتخصيص حيّ بحجم لا يقل عن `size_of::<T>()` بايت (`N = 8` لـ `u64`) | يجوز للمحسّن تنفيذ **تحميل تخميني (`Speculative Load`)** قبل `if` دون خوف من `SIGSEGV` |
+| **`align N`** | المرجع محاذٍ دائمًا لـ `align_of::<T>()` (`8` لـ `u64`) | توليد تعليمات SIMD/تحميل محاذية صارمة؛ خرقها بمرجع غير محاذٍ في `#[repr(packed)]` يسبّب UB/عطلًا فوريًا |
+| **`noundef`** | المراجع و`u64`/`bool` ليست `undef`/`poison` أبدًا | يفترض المحسّن أن القيمة مهيّأة وصالحة دائمًا (تمرير بايت غير مهيّأ أو `bool` قيمته `2` = UB فوري) |
+
+### كيف تُفسد تمريرات LLVM كودًا يخرق `noalias` بصمت؟
+
+لو أجبرتَ `a` و `b` (عبر `unsafe`) على الإشارة إلى نفس العنوان `x = 10` ثم استدعيت `update_and_read(a, b)`:
+1. **رفع التحميل (`Load Hoisting`):** لأن `%a` و `%b` يحملان `noalias`، يجوز لـ LLVM رفع `load %b` **قبل** `store 42, %a`؛ فتُعيد الدالة **`10`** بدل **`42`** في `--release` بينما تعيد `42` في `debug`!
+2. **حذف المخزن الميت (`Dead-Store Elimination — DSE`):** إذا كتبتَ `*a = 1; *b_alias_via_raw = 2; *a = 3;` ولم يرَ LLVM علاقة بين المؤشّرين بسبب `noalias`، فقد يحذف الكتابة الأولى أو يعيد ترتيب الكتابات فتضيع التحديثات.
+3. **رفع الثوابت خارج الحلقة (`LICM — Loop-Invariant Code Motion`):** إذا قرأتَ `*b` داخل حلقة بينما تكتب عبر مؤشّر مترادف يخرق `noalias`، يرفع LLVM قراءة `*b` **مرة واحدة قبل الحلقة** في سجل المعالج ولا يرى التغييرات داخل الحلقة أبدًا (قد ينتج حلقة لا نهائية!).
+
+---
+
+## `PhantomPinned` و `UnsafePinned`: لماذا لا يكفي `!Unpin` وحده مع `noalias`؟
+
+### 1. كيف يمنع `PhantomPinned` (`!Unpin`) نقل الأنواع ذاتية الإشارة (`Self-Referential Types`)؟
+
+النوع ذو الإشارة الذاتية يحتوي حقلًا يشير إلى عنوان حقل آخر داخل **نفس الهيكل** (كما يحدث في آلات حالة `async fn` المولّدة). لو نُقِل الهيكل في الذاكرة (`mem::swap` أو `mem::replace`) لتغيّر عنوان الحقل الداخلي وبقي المؤشّر الذاتي يشير إلى العنوان القديم (**Dangling Pointer / UAF**!).
+
+- جميع الأنواع في Rust تطبّق السمة التلقائية `Unpin` افتراضيًا (مما يسمح بالحصول على `&mut T` من `Pin<&mut T>` عبر `Pin::get_mut` ثم نقل القيمة بـ `mem::swap`).
+- إضافة الحقل صفري الحجم **`PhantomPinned`** (`std::marker::PhantomPinned`) تُسقط سمة `Unpin` (`!Unpin`)، فيمنع المترجم استدعاء `Pin::get_mut` أو `mem::swap` على `Pin<&mut Self>` وقت الترجمة!
+
+```rust
+use std::cell::UnsafeCell;
+use std::marker::PhantomPinned;
+use std::pin::{pin, Pin};
+use std::ptr::NonNull;
+
+// هيكل ذاتي الإشارة: `ptr` يشير إلى داخل `buf` في نفس التخصيص، و `PhantomPinned` يجعله `!Unpin`
+struct SelfRefBuf {
+    buf: UnsafeCell<[u8; 16]>,
+    len: usize,
+    ptr: Option<NonNull<u8>>,
+    _pin: PhantomPinned,
+}
+
+impl SelfRefBuf {
+    fn new(text: &[u8]) -> Self {
+        let mut buf = [0u8; 16];
+        let len = text.len().min(buf.len());
+        buf[..len].copy_from_slice(&text[..len]);
+        Self { buf: UnsafeCell::new(buf), len, ptr: None, _pin: PhantomPinned }
+    }
+
+    fn init(self: Pin<&mut Self>) {
+        // SAFETY: لا ننقل `SelfRefBuf`؛ فقط نضبط المؤشّر الذاتي إلى داخل `self.buf` المثبّت مكانيًا.
+        let this = unsafe { self.get_unchecked_mut() };
+        let base = this.buf.get().cast::<u8>();
+        this.ptr = NonNull::new(base);
+    }
+
+    fn as_bytes(self: Pin<&Self>) -> &[u8] {
+        let p = self.ptr.expect("must call init() first");
+        // SAFETY: `self` مثبّت ولم يُنقل منذ `init()`، والمؤشّر مشتق من `UnsafeCell::get()` الصالح لطول `self.len`.
+        unsafe { std::slice::from_raw_parts(p.as_ptr(), self.len) }
+    }
+}
+
+fn main() {
+    let mut pinned = pin!(SelfRefBuf::new(b"pinned-ok"));
+    pinned.as_mut().init();
+    assert_eq!(pinned.as_ref().as_bytes(), b"pinned-ok");
+    println!("self_ref={}", std::str::from_utf8(pinned.as_ref().as_bytes()).unwrap());
+}
+```
+
+### خطأ قريب إضافي: محاولة أخذ `&mut T` عبر `Pin::get_mut` لنوع يحوي `PhantomPinned`
+
+```rust
+// ❌ PhantomPinned يُسقط Unpin، فيمنع المترجم Pin::get_mut لحماية الإشارة الذاتية من النقل
+use std::marker::PhantomPinned;
+use std::pin::pin;
+
+struct PinnedOnly {
+    _pin: PhantomPinned,
+}
+
+fn main() {
+    let mut p = pin!(PinnedOnly { _pin: PhantomPinned });
+    let _r: &mut PinnedOnly = p.as_mut().get_mut(); // خطأ ترجمة E0277: `PhantomPinned: Unpin` is not satisfied
+}
+```
+
+### 2. الفجوة الدقيقة: لماذا تعارض `!Unpin` وحده مع `noalias` في `&mut T`؟ وكيف يحلّها `UnsafePinned<T>`؟
+
+حتى مع `PhantomPinned` (`!Unpin`)، برزت مشكلة عميقة في نموذج الذاكرة (`Aliasing Model`):
+- `Pin<&mut T>` هو في النهاية غلاف `#[repr(transparent)]` حول **`&mut T`**؛ وبمجرد استدعاء دالة تأخذ `self: Pin<&mut Self>` (مثل `Future::poll`)، يُعيد المترجم وسم `&mut Self` بسمة **`noalias` / `Unique`** على كامل الهيكل `Self`!
+- إذا كان داخل `Self` مؤشّر ذاتي (أو عقدة قائمة مترابطة متداخلة `Intrusive Linked List` حيث يشير الجار إلى `self`)، فإن مجرد إعادة الوسم بـ `noalias` عند دخول الدالة يُبطِل ذلك المؤشّر المترادف (كما رأينا في مكدّس الاستعارة أعلاه) حتى لو لم يُنقل الكائن أبدًا!
+- **الحل الهندسي القياسي (`UnsafePinned<T>` — RFC 3467):** كما أن **`UnsafeCell<T>`** هو البوابة الوحيدة لإلغاء ضمان `readonly`/`noalias` عن المراجع المشتركة **`&T`**، فإن **`UnsafePinned<T>`** هو النظير الدقيق لإلغاء ضمان `noalias` عن المراجع الحصرية **`&mut T`** و **`Pin<&mut T>`** (مع إسقاط `Unpin` تلقائيًا)!
+
+| الغلاف (`Lang Item`) | المرجع الذي يُعدّل دلالاته | ماذا يُلغي في LLVM / Stacked Borrows؟ | الاستخدام المعماري |
+| --- | --- | --- | --- |
+| **`UnsafeCell<T>`** | `&T` (المرجع المشترك) | يُلغي `readonly` و `noalias` عن `&UnsafeCell<T>` | التعديل الداخلي (`Cell`, `RefCell`, `Mutex`, `Atomic*`) |
+| **`PhantomPinned`** | `Pin<P>` (على مستوى الأنواع فقط) | يُسقط `Unpin` لمنع النقل الآمن — **لا يُلغي `noalias` تلقائيًا** | منع النقل السطحي عبر `Pin::get_mut` / `mem::swap` |
+| **`UnsafePinned<T>`** *(nightly)* | `&mut T` و `Pin<&mut T>` | يُسقط `Unpin` **ويُلغي `noalias`** عن `&mut UnsafePinned<T>` | الأنواع ذاتية الإشارة الحقيقية، القوائم المتداخلة (`Intrusive Lists`)، ومستقبلات `async` |
+
+```rust
+// [ليلي: يتطلب #![feature(unsafe_pinned)] على Rust nightly — RFC 3467]
+#![feature(unsafe_pinned)]
+use std::pin::{Pin, UnsafePinned};
+
+struct IntrusiveNode {
+    // UnsafePinned<T> يُلغي noalias عن `&mut` و `Pin<&mut Self>` ويُسقط Unpin تلقائيًا،
+    // فيسمح بوجود مؤشّرات مترادفة (مثل عقد جارة في قائمة متداخلة) دون إبطالها عند Retag.
+    value: UnsafePinned<u64>,
+}
+
+impl IntrusiveNode {
+    fn get_mut_raw(self: Pin<&mut Self>) -> *mut u64 {
+        // SAFETY: لا ننقل `Self`؛ و `UnsafePinned::raw_get_mut` يعيد `*mut u64` دون فرض `noalias`.
+        let this = unsafe { self.get_unchecked_mut() };
+        this.value.get_mut_unchecked()
+    }
+}
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يهتم LLVM بـ `noalias`؟** لأنه يتيح للمترجم إبقاء قيم `&T` في سجلات المعالج (Registers) وإعادة ترتيب القراءات دون إعادة قراءة الذاكرة بعد كل استدعاء دالة؛ لو كتبتَ سرًا عبر `&T` بدون `UnsafeCell` فسينتج الكود المحسّن نتائج خاطئة بصمت!

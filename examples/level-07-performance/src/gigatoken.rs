@@ -218,14 +218,73 @@ fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
     }
 }
 
-/// حساب قناع بايتات استمرار `UTF-8` (`0x80..=0xBF`) لكتلة 64 بايت عبر AVX2 أو المسار المحمول.
+/// حساب قناع بايتات استمرار `UTF-8` (`0x80..=0xBF`) لكتلة 64 بايت عبر AVX2 (`x86_64`)
+/// أو NEON (`aarch64`) أو المسار المحمول الآمن.
 pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 و `block` مصفوفة بطول 64 بايت بالضبط.
         return unsafe { utf8_continuation_mask_64_avx2(block) };
     }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا من دعم NEON و `block` مصفوفة بطول 64 بايت بالضبط.
+        return unsafe { utf8_continuation_mask_64_neon(block) };
+    }
     classify_block_64_portable(block).cont
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn neon_movemask_64(
+    p0: std::arch::aarch64::uint8x16_t,
+    p1: std::arch::aarch64::uint8x16_t,
+    p2: std::arch::aarch64::uint8x16_t,
+    p3: std::arch::aarch64::uint8x16_t,
+) -> u64 {
+    use std::arch::aarch64::*;
+
+    const BIT_WEIGHTS: [u8; 16] = [
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
+        0x80,
+    ];
+    // SAFETY: `BIT_WEIGHTS` مصفوفة صالحة بطول 16 بايت.
+    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS.as_ptr()) };
+    let t0 = vandq_u8(p0, bit_mask);
+    let t1 = vandq_u8(p1, bit_mask);
+    let t2 = vandq_u8(p2, bit_mask);
+    let t3 = vandq_u8(p3, bit_mask);
+
+    let sum0 = vpaddq_u8(t0, t1);
+    let sum1 = vpaddq_u8(t2, t3);
+    let sum0 = vpaddq_u8(sum0, sum1);
+    let sum0 = vpaddq_u8(sum0, sum0);
+    vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn utf8_continuation_mask_64_neon(block: &[u8; 64]) -> u64 {
+    use std::arch::aarch64::*;
+
+    let ptr = block.as_ptr();
+    // SAFETY: `block` بطول 64 بايت بالضبط، و `vld1q_u8` يقرأ 4 متجهات 128-بت متتالية.
+    let (v0, v1, v2, v3) = unsafe {
+        (
+            vld1q_u8(ptr),
+            vld1q_u8(ptr.add(16)),
+            vld1q_u8(ptr.add(32)),
+            vld1q_u8(ptr.add(48)),
+        )
+    };
+    let neg64 = vdupq_n_s8(-64);
+    let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
+    let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
+    let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
+    let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
+    // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
+    unsafe { neon_movemask_64(c0, c1, c2, c3) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -514,13 +573,175 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
     state.finish(input)
 }
 
-/// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+/// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)**:
+/// - `vcltq_s8` لكشف بايتات استمرار `UTF-8` (`i8 < -64`).
+/// - جدولَي Nibble عبر `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8` ثم اختزال المسارات عبر `vpaddq_u8`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
+    use std::arch::aarch64::*;
+
+    if input.is_empty() {
+        return Vec::new();
+    }
+
+    const LO_LANE: [u8; 16] = [
+        0x56, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5D, 0x59, 0x48, 0x48, 0x49, 0x48,
+        0x68,
+    ];
+    const HI_LANE: [u8; 16] = [
+        0x01, 0x00, 0x02, 0x04, 0x08, 0x30, 0x08, 0x10, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+        0x40,
+    ];
+
+    // SAFETY: `LO_LANE` و `HI_LANE` مصفوفتان ثابتتان بطول 16 بايت بالضبط.
+    let lo_tbl = unsafe { vld1q_u8(LO_LANE.as_ptr()) };
+    let hi_tbl = unsafe { vld1q_u8(HI_LANE.as_ptr()) };
+    let mask_0f = vdupq_n_u8(0x0F);
+    let neg64 = vdupq_n_s8(-64);
+    let ws_planes = vdupq_n_u8(0x03);
+    let digit_plane = vdupq_n_u8(0x04);
+    let word_planes = vdupq_n_u8(0x78);
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn classify_64(
+        ptr: *const u8,
+        lo_tbl: uint8x16_t,
+        hi_tbl: uint8x16_t,
+        mask_0f: uint8x16_t,
+        neg64: int8x16_t,
+        ws_planes: uint8x16_t,
+        digit_plane: uint8x16_t,
+        word_planes: uint8x16_t,
+    ) -> ClassMasks64 {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`.
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                vld1q_u8(ptr),
+                vld1q_u8(ptr.add(16)),
+                vld1q_u8(ptr.add(32)),
+                vld1q_u8(ptr.add(48)),
+            )
+        };
+
+        let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
+        let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
+        let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
+        let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
+        let cont = unsafe { neon_movemask_64(c0, c1, c2, c3) };
+
+        let cls0 = vandq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v0)),
+        );
+        let cls1 = vandq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v1, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v1)),
+        );
+        let cls2 = vandq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v2, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v2)),
+        );
+        let cls3 = vandq_u8(
+            vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask_0f)),
+            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
+        );
+
+        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & plane) != 0`، ثم نحول 4×16 إلى `u64`.
+        let ws = unsafe {
+            neon_movemask_64(
+                vtstq_u8(cls0, ws_planes),
+                vtstq_u8(cls1, ws_planes),
+                vtstq_u8(cls2, ws_planes),
+                vtstq_u8(cls3, ws_planes),
+            )
+        };
+        let digit = unsafe {
+            neon_movemask_64(
+                vtstq_u8(cls0, digit_plane),
+                vtstq_u8(cls1, digit_plane),
+                vtstq_u8(cls2, digit_plane),
+                vtstq_u8(cls3, digit_plane),
+            )
+        };
+        let word = unsafe {
+            neon_movemask_64(
+                vtstq_u8(cls0, word_planes),
+                vtstq_u8(cls1, word_planes),
+                vtstq_u8(cls2, word_planes),
+                vtstq_u8(cls3, word_planes),
+            )
+        };
+
+        let punct = !(word | digit | ws);
+        ClassMasks64 {
+            word,
+            digit,
+            ws,
+            punct,
+            cont,
+        }
+    }
+
+    let mut state = GigaState::with_capacity(input.len() / 4 + 1);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        // SAFETY: `chunk` مصفوفة بطول 64 بايت بالضبط (`&[u8; 64]`).
+        let masks = unsafe {
+            classify_64(
+                chunk.as_ptr(),
+                lo_tbl,
+                hi_tbl,
+                mask_0f,
+                neg64,
+                ws_planes,
+                digit_plane,
+                word_planes,
+            )
+        };
+        state.process_masks(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`).
+        let masks = unsafe {
+            classify_64(
+                tail.as_ptr(),
+                lo_tbl,
+                hi_tbl,
+                mask_0f,
+                neg64,
+                ws_planes,
+                digit_plane,
+                word_planes,
+            )
+        };
+        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
+/// أو **NEON** (`aarch64`) ومسار احتياطي محمول آمن.
 pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
         // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
         return unsafe { tokenize_simd_avx2(input) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا من دعم NEON، وكل تحميلات الذاكرة تستخدم `vld1q_u8` على كتل 64 بايت كاملة أو مخزن ذيل.
+        return unsafe { tokenize_simd_neon(input) };
     }
     tokenize_simd_portable(input)
 }
