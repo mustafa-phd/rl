@@ -56,7 +56,7 @@ impl fmt::Display for AeadError {
 impl std::error::Error for AeadError {}
 
 /// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
-/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى $2^{64}$ رسالة.
+/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى `2^64` رسالة.
 pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
     let mut nonce = *static_iv;
     for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
@@ -66,7 +66,18 @@ pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
 }
 
 /// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يرفض الالتفاف عند استنفاد `u64::MAX`.
-#[derive(Debug, Clone)]
+///
+/// لا يطبّق `Clone` عمدًا؛ لأن نسخ `(static_iv, next_seq)` يسمح بإصدار نفس الـ `Nonce`
+/// مرتين تحت نفس المفتاح، وهو ما يكسر سرية ومصادقة `AES-256-GCM`.
+///
+/// ```compile_fail,E0599
+/// use level_08_crypto_pqc::aead::NonceSequence;
+///
+/// let nonces = NonceSequence::new([0x07u8; 12]);
+/// // ❌ خطأ ترجمة E0599: `NonceSequence` لا يطبّق `Clone` لمنع تكرار الـ Nonce
+/// let _dup = nonces.clone();
+/// ```
+#[derive(Debug)]
 pub struct NonceSequence {
     static_iv: [u8; 12],
     next_seq: Option<u64>,
