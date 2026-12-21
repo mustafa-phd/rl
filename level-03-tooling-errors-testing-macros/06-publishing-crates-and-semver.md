@@ -9,14 +9,15 @@
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApiError { Timeout, Unauthorized }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct SemVer { major: u32, minor: u32, patch: u32 }
 
 impl SemVer {
-    // في Cargo: لـ >=1.0.0 تغيير major فقط يكسر التوافق؛ وفي 0.x.y تغيير minor يكسر التوافق!
+    // في Cargo: لـ >=1.0.0 تغيير major يكسر التوافق؛ وفي 0.x.y تغيير minor يكسره؛ وفي 0.0.x أي تغيير يكسره!
     fn compatible(self, next: Self) -> bool {
-        if self.major == 0 { next.major == 0 && next.minor == self.minor && next.patch >= self.patch }
-        else { next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch) }
+        if self.major > 0 { next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch) }
+        else if self.minor > 0 { next.major == 0 && next.minor == self.minor && next.patch >= self.patch }
+        else { next == self }
     }
 }
 
@@ -24,6 +25,8 @@ fn main() {
     let v1 = SemVer { major: 1, minor: 2, patch: 0 };
     assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
     assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
+    assert!(SemVer { major: 0, minor: 2, patch: 1 }.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
+    assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
     println!("semver ok | err={:?}", ApiError::Timeout);
 }
 ```
@@ -63,11 +66,12 @@ fn main() { let _c = lib_v1::Config { port: 8080 }; } // E0063: missing field `t
 | إصلاح خطأ داخلي دون تغيير التوقيعات | **لا** | `PATCH` (`1.2.0` → `1.2.1`) |
 | إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
 | حذف/إعادة تسمية دالة `pub` أو إضافة حقل `pub` لهيكل عادي | **نعم (كسر!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
-| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` | **نعم** | `MINOR` في `0.x` أو `MAJOR` |
+| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **قاعدة `^` في Cargo:** يسمح بالتحديث لأول رقم غير صفري من اليسار؛ `^1.2.3` تقبل `<2.0.0`، أما `^0.2.3` فتقبل `<0.3.0` فقط.
+- **حدود `#[non_exhaustive]`:** تُلزم هذه السمة بإضافة ذراع `_ => ...` عند المطابقة **عبر حدود الحزم (Across Crate Boundaries)** فقط، بينما تبقى المطابقة الشاملة بدون `_` مسموحة داخل الحزمة المُعرِّفة نفسها.
 - **لماذا `cargo yank` بدل الحذف؟** حذف إصدار يكسر `Cargo.lock` للمشاريع القائمة؛ `cargo yank --version 1.0.1` يمنع المشاريع الجديدة من اختياره دون كسر البناءات المثبّتة.
 
 ## خطأ شائع
