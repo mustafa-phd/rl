@@ -1,25 +1,27 @@
 # 6.4 المعالجة المتجهية (`SIMD`): Auto-Vectorization و `std::simd` و `std::arch`
 
-تعليمات **SIMD** (Single Instruction, Multiple Data) تجعل المعالج يُجري نفس العملية على **4 أو 8 أو 16 عنصرًا في دورة ساعة واحدة** عبر سجلات عريضة (`SSE`/`AVX2`/`AVX-512`/`NEON`)؛ وفي Rust لديك ثلاث طبقات متدرجة: **التحويل التلقائي (Auto-Vectorization)** بـ `chunks_exact`، ثم **SIMD المحمول (`std::simd`)**، ثم **تعليمات العتاد المباشرة (`std::arch`)** المحمية بشروط الأمان والمحاذاة.
+تعليمات **SIMD** (`Single Instruction, Multiple Data`) تجعل المعالج يُجري نفس العملية على **4 أو 8 أو 16 عنصرًا في دورة ساعة واحدة** عبر سجلات عريضة (`SSE`/`AVX2`/`AVX-512`/`NEON`)؛ وفي Rust لديك ثلاث طبقات متدرجة: **التحويل التلقائي (`Auto-Vectorization`)** بـ **`as_chunks::<8>()`**، ثم **SIMD المحمول (`std::simd` / `wide`)**، ثم **تعليمات العتاد المباشرة (`std::arch`)** عبر حلقة شريحة كاملة مرفوعة الفحص (**Dispatch Hoisting**) على `x86_64` (`AVX2`) و `aarch64` (`NEON`).
 
-## مثال عملي: كتابة كود صديق لـ Auto-Vectorization + فحص ميزات العتاد بأمان
+**خريطة الدرس:** نبدأ بمثال عملي صديق للتحويل التلقائي باستخدام `as_chunks::<8>()`، ثم نفكّك صياغة Rust من المبادئ الأولى (`as_chunks::<8>()`، `#[target_feature]`، وتعليمات القيم الآمنة في Rust 1.87 تحت قواعد `unsafe_op_in_unsafe_fn` في Edition 2024)، ثم نكتب نواة SIMD كاملة قابلة للتشغيل مع رفع الفحص (`AVX2` + `NEON` + مسار قياسي)، ونختم بمقارنة الطبقات الثلاث وثوابت المحاذاة.
+
+## مثال عملي: كود صديق لـ Auto-Vectorization بـ `as_chunks::<8>()` و 8 مجمّعات
 
 ```rust
-// 1) نمط Auto-Vectorization مثالي: شرائح متساوية الطول + chunks_exact(8) بلا فحص حدود متكرر
+// نمط Auto-Vectorization حديث: as_chunks::<8>() يرجع مصفوفات ثابتة الطول &[[f32; 8]] بلا فحص حدود
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let (a, b) = (&a[..n], &b[..n]);
 
-    let mut acc = [0.0f32; 8]; // 8 مجمّعات مستقلة تكسر تبعية الجمع وتسمح بـ AVX2/NEON
-    let mut a_chunks = a.chunks_exact(8);
-    let mut b_chunks = b.chunks_exact(8);
+    let mut acc = [0.0f32; 8]; // 8 مجمّعات مستقلة تكسر تبعية الجمع العشري وتسمح بـ AVX2/NEON
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
-    for (ac, bc) in a_chunks.by_ref().zip(b_chunks.by_ref()) {
+    for (ac, bc) in a_chunks.iter().zip(b_chunks) {
         for i in 0..8 {
             acc[i] += ac[i] * bc[i];
         }
     }
-    let tail: f32 = a_chunks.remainder().iter().zip(b_chunks.remainder()).map(|(x, y)| x * y).sum();
+    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
     acc.into_iter().sum::<f32>() + tail
 }
 
@@ -31,7 +33,21 @@ fn main() {
 }
 ```
 
-### الطبقة الثانية والثالثة: `std::simd` (Portable SIMD) و `std::arch` (Platform Intrinsics)
+### تفكيك صياغة Rust من المبادئ الأولى (`as_chunks::<8>()`، `#[target_feature]`، وقواعد Edition 2024)
+
+ثلاثة تراكيب لغوية تحكم جودة الكود المتجهي وسلامته في Rust الحديث:
+
+- **`a.as_chunks::<8>()` (تعميم الثوابت `Const Generics` وحذف فحص الحدود):**
+  - المعامل `::<8>` (Turbofish لثابت عام `<const N: usize>`) يثبّت حجم الكتلة `8` **في النوع نفسه**، فتُرجع الدالة زوجًا **`(&[[f32; 8]], &[f32])`**: شريحة من مصفوفات ثابتة `[f32; 8]` زائد ذيل الباقي.
+  - الفرق الجوهري عن `chunks_exact(8)` أن الأخيرة ترجع شرائح ديناميكية `&[f32]` قد يحتاج LLVM لإثبات طولها، بينما `[f32; 8]` يضمن للمترجم وقت الترجمة أن `ac[0..8]` خالٍ تمامًا من أي فحص حدود (`Bounds Check`) وجاهز للتحميل المتجهي الفوري.
+- **`#[target_feature(enable = "avx2")]` وحاجز التضمين (`Inlining Barrier`):**
+  - تُخبر هذه السمة LLVM بتوليد تعليمات `AVX2` (سجلات `ymm` بعرض 256 بت) داخل هذه الدالة فقط، وتفرض وسمها بـ `unsafe fn` (لأن استدعاءها على معالج لا يدعم `AVX2` يسبّب **`SIGILL` / UB**).
+  - **لماذا يمنع المترجم تضمينها (`Inlining`) داخل مستدعٍ عادي؟** لأن تضمين تعليمات `AVX2` داخل دالة عامة قد ينقل تلك التعليمات قبل شرط `if is_x86_feature_detected!("avx2")` فيُعطّل المعالجات الأقدم! لذلك فإن استدعاءها لكل متجه منفرد يدفع ثمن استدعاء دالة في كل دورة؛ والقاعدة الهندسية هي **رفع الفحص مرة واحدة خارج الحلقة (`Dispatch Hoisting`)** وتمرير الشريحة الكاملة للدالة المتجهية.
+- **تعليمات القيم الآمنة في Rust 1.87 وقواعد `unsafe_op_in_unsafe_fn` في Edition 2024:**
+  - بدءًا من **Rust 1.87** أصبحت تعليمات القيم النقية (مثل `_mm256_add_epi32` على `x86_64` و `vaddq_s32` على `aarch64`) **دوالًا آمنةً** داخل دالة تحمل `#[target_feature]` المطابق لأنها تعمل على قيم السجلات دون لمس الذاكرة.
+  - أما تعليمات التحميل والتخزين عبر مؤشرات خام (`_mm256_loadu_si256`، `_mm256_storeu_si256`، `vld1q_s32`، `vst1q_s32`) فتظل `unsafe`، وفي **Rust Edition 2024** (حيث يُفعّل `unsafe_op_in_unsafe_fn` افتراضيًا) يجب تغليف كل عملية مؤشر خام بكتلة **`unsafe { ... }`** داخلية صريحة مسبوقة بتعليق `// SAFETY:` حتى داخل `unsafe fn`.
+
+### الطبقة الثانية والثالثة: `std::simd` المحمول ونواة شريحة كاملة مرفوعة الفحص (`AVX2` + `NEON`)
 
 ```rust
 // [ليلي: std::simd يتطلب #![feature(portable_simd)] على nightly أو حزمة wide على stable]
@@ -42,46 +58,108 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و **`as_chunks::<8>()`** (البديل الحديث لـ `chunks_exact(8)` بإرجاع مصفوفات `&[[f32; 8]]` ثابتة الطول) و **`wide::f32x8`** في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-06-performance/benches/simd_benchmarks.rs):
+الآن نطبّق النمط الإنتاجي الصحيح للطبقة الثالثة (`std::arch`): فحص واحد خارج الحلقة (**Dispatch Hoisting**) يوجّه الشريحة الكاملة إلى نواة **`AVX2`** (8 عناصر `i32` في الدورة على `x86_64`) أو نواة **`NEON`** (4 عناصر `i32` في الدورة على `aarch64`) أو مسار قياسي مطابق في حالات الفيضان (`wrapping_add`):
+
+```rust
+fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let n = a.len().min(b.len()).min(out.len());
+    for ((&x, &y), dst) in a[..n].iter().zip(&b[..n]).zip(&mut out[..n]) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::x86_64::*;
+
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
+
+    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        // SAFETY: `ac` و `bc` مصفوفتان صالحتان بحجم 32 بايت، و loadu لا يشترط محاذاة 32B.
+        let va = unsafe { _mm256_loadu_si256(ac.as_ptr() as *const __m256i) };
+        let vb = unsafe { _mm256_loadu_si256(bc.as_ptr() as *const __m256i) };
+        // Rust 1.87+: تعليمات القيم آمنة داخل #[target_feature(enable = "avx2")]
+        let sum = _mm256_add_epi32(va, vb);
+        // SAFETY: `oc` صالح وحصري للكتابة بحجم 32 بايت، و storeu لا يشترط محاذاة 32B.
+        unsafe { _mm256_storeu_si256(oc.as_mut_ptr() as *mut __m256i, sum) };
+    }
+    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::aarch64::*;
+
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
+
+    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        // SAFETY: `ac` و `bc` مصفوفتان صالحتان بطول `[i32; 4]` (16 بايت).
+        let va = unsafe { vld1q_s32(ac.as_ptr()) };
+        let vb = unsafe { vld1q_s32(bc.as_ptr()) };
+        // Rust 1.87+: vaddq_s32 آمنة داخل #[target_feature(enable = "neon")]
+        let sum = vaddq_s32(va, vb);
+        // SAFETY: `oc` صالح وحصري للكتابة بطول `[i32; 4]` (16 بايت).
+        unsafe { vst1q_s32(oc.as_mut_ptr(), sum) };
+    }
+    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let n = a.len().min(b.len()).min(out.len());
+    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: تحقّقنا مرة واحدة وقت التشغيل أن المعالج يدعم AVX2 قبل دخول الحلقة.
+            unsafe { add_slices_i32_avx2(a, b, out) };
+            return;
+        }
+        add_slices_i32_scalar(a, b, out);
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: تعليمات NEON إلزامية دائمًا في معمارية AArch64.
+        unsafe { add_slices_i32_neon(a, b, out) };
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        add_slices_i32_scalar(a, b, out);
+    }
+}
+
+fn main() {
+    let a = [i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let b = [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+    let mut out_simd = [0i32; 11];
+    let mut out_scalar = [0i32; 11];
+
+    add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
+    add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
+    assert_eq!(out_simd, out_scalar);
+
+    add_slices_i32_simd(&a, &b, &mut out_simd);
+    add_slices_i32_scalar(&a, &b, &mut out_scalar);
+    assert_eq!(out_simd, out_scalar);
+    println!("hoisted_simd_ok={:?}", &out_simd[..4]);
+}
+```
+
+> **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة الشريحة مرفوعة الفحص **`add_slices_i32_simd`** (`AVX2` + `NEON` + `scalar`) في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-06-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-06-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench simd_benchmarks
 > ```
-
-```rust
-// استدعاء تعليمات AVX2 بأمان عبر فحص العتاد وقت التشغيل (Runtime Feature Detection)
-// ملاحظة: فحص الميزة لمتجه واحد هنا مثال نحوي مبسّط؛ في الإنتاج ارفع الفحص خارج حلقة الشريحة الكاملة.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
-    use std::arch::x86_64::*;
-    // _mm256_loadu_si256 يدعم التحميل غير المحاذى (Unaligned)؛ نغلّف عمليات المؤشرات الخام بـ unsafe داخلية (Edition 2024)
-    // SAFETY: `a` و `b` مصفوفتان صالحتان بحجم 32 بايت، و loadu لا يشترط محاذاة 32B.
-    let va = unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) };
-    let vb = unsafe { _mm256_loadu_si256(b.as_ptr() as *const __m256i) };
-    // منذ Rust 1.87: تعليمات القيم (مثل _mm256_add_epi32) آمنة داخل دالة #[target_feature(enable = "avx2")]
-    let sum = _mm256_add_epi32(va, vb);
-    let mut out = [0i32; 8];
-    // SAFETY: `out` صالح للكتابة بحجم 32 بايت، و storeu لا يشترط محاذاة 32B.
-    unsafe { _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, sum) };
-    out
-}
-
-fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحققنا للتو أن المعالج يدعم AVX2، واستخدمنا loadu/storeu غير المشروطين بمحاذاة 32B
-        return unsafe { add_i32x8_avx2(a, b) };
-    }
-    core::array::from_fn(|i| a[i].wrapping_add(b[i])) // مسار احتياطي آمن لأي معمارية
-}
-
-fn main() {
-    let res = add_i32x8([1; 8], [2; 8]);
-    assert_eq!(res, [3; 8]);
-    println!("simd_add={res:?}");
-}
-```
 
 ### خطأ قريب (Near-Miss)
 
@@ -97,52 +175,54 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** تنفيذ تعليمة `AVX2` على معالج لا يدعمها هو **سلوك غير معرّف (UB / SIGILL)**؛ لذا يفرض Rust `unsafe` لتُثبت التحقق أولًا بـ `is_x86_feature_detected!("avx2")` أو البناء بـ `-C target-cpu=native`.
+**لماذا يفشل؟** تنفيذ تعليمة `AVX2` على معالج لا يدعمها هو **سلوك غير معرّف (`UB` / `SIGILL`)**؛ لذا يفرض Rust `unsafe` لتُثبت التحقق أولًا بـ `is_x86_feature_detected!("avx2")` أو البناء بـ `-C target-cpu=native`.
+
+---
 
 ## مقارنة طبقات SIMD الثلاث في Rust
 
-| الطبقة | الأمان (`safe` vs `unsafe`) | قابلية النقل (Portability) | متى تختارها؟ |
+| الطبقة | الأمان (`safe` vs `unsafe`) | قابلية النقل (`Portability`) | متى تختارها؟ |
 | --- | --- | --- | --- |
-| **1. Auto-Vectorization** (`chunks_exact`, `as_chunks::<N>()`, `zip`) | آمنة 100% (`Safe Rust`) | تعمل على كل المعماريات | **الخيار الأول دائمًا** — تحقّق من التجميع بـ `cargo-show-asm` |
-| **2. Portable SIMD** (`std::simd` / حزمة `wide`) | آمنة 100% (`Safe Rust`) | محمولة عبر x86_64 و aarch64 (ARM) | عندما يفشل التحويل التلقائي وتريد كودًا متجهيًا واضحًا ومضمونًا |
-| **3. Platform Intrinsics** (`std::arch::*`) | تتطلب `unsafe` وفحص ميزة العتاد | خاصة بكل معمارية (x86_64 / aarch64) | خوارزميات التشفير/الضغط/البحث القصوى (مثل `AES-NI`, `AVX-512`, `NEON`) |
+| **1. Auto-Vectorization** (`as_chunks::<N>()`, `zip`, مجمّعات متعددة) | آمنة 100% (`Safe Rust`) | تعمل على كل المعماريات | **الخيار الأول دائمًا** — تحقّق من التجميع بـ `cargo-show-asm` |
+| **2. Portable SIMD** (`std::simd` / حزمة `wide`) | آمنة 100% (`Safe Rust`) | محمولة عبر `x86_64` و `aarch64` | عندما يفشل التحويل التلقائي وتريد كودًا متجهيًا واضحًا ومضمونًا |
+| **3. Platform Intrinsics** (`std::arch::*` + Dispatch Hoisting) | تتطلب `unsafe` وفحص ميزة العتاد | خاصة بكل معمارية (`x86_64` / `aarch64`) | خوارزميات التشفير/الضغط/المحلّلات القصوى (`AVX2`, `AVX-512`, `NEON`, `AES-NI`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **ما الذي يُفسِد Auto-Vectorization في LLVM؟**
-  1. التفرعات المعقدة أو إمكانية `panic!` (مثل الفهرسة العشوائية `a[i]` داخل حلقة دون `zip` أو `chunks_exact` أو `as_chunks::<8>()`).
-  2. تبعية البيانات المتسلسلة في أعداد الفاصلة العائمة (`f32` ليس تجميعيًا رياضيًا بدقة IEEE-754، لذا كسرناها بـ 8 مجمّعات `acc[0..8]`!).
-- **حاجز الـ Inlining في `#[target_feature]` ورفع الفحص خارج الحلقة (Dispatch Hoisting):** لا يستطيع LLVM دمج (Inline) دالة موسومة بـ `#[target_feature(enable = "avx2")]` داخل مستدعٍ غير مُفعَّل فيه `avx2`؛ لذا استدعاء `is_x86_feature_detected!("avx2")` لكل متجه من 8 عناصر يدفع ثمن استدعاء دالة وتفرّع في كل دورة! في الإنتاج **ارفع الفحص مرة واحدة خارج الحلقة** ومرّر الشريحة الكاملة (`&[i32]`) إلى الدالة الموسومة بـ `#[target_feature]`.
-- **دعم `aarch64` و `NEON`:** على معمارية `aarch64` (ARM64 و Apple Silicon) تُعدّ تعليمات **`neon`** أساسية ومضمونة دائمًا عبر `std::arch::aarch64` دون حاجة لفحصها وقت التشغيل؛ أما ميزات ARM الاختيارية (مثل `dotprod` أو `sve` أو `aes`/`sha2`) فتُفحص وقت التشغيل عبر **`std::arch::is_aarch64_feature_detected!`** تمامًا كما نفعل مع `is_x86_feature_detected!`.
-- **ثوابت المحاذاة والسلامة (Alignment & Safety Invariants):** في `std::arch` استخدام `_mm256_load_si256` (المحاذي) على مؤشر غير محاذٍ لـ **32 بايت** يسبّب UB أو عطلًا فوريًا! استخدم `loadu`/`storeu` داخل كتل `unsafe` داخلية صريحة (لتفادي تحذير `unsafe_op_in_unsafe_fn` في Edition 2024) ما لم تضمن المحاذاة عبر `#[repr(align(32))]`.
+  1. التفرعات المعقدة أو إمكانية `panic!` (مثل الفهرسة العشوائية `a[i]` داخل حلقة دون `as_chunks::<N>()` أو `zip`).
+  2. تبعية البيانات المتسلسلة في الفاصلة العائمة (`f32` ليس تجميعيًا رياضيًا بدقة IEEE-754، لذا كسرناها بـ 8 مجمّعات `acc[0..8]`).
+  3. تداخل المؤشرات (`Aliasing`) في C/C++ — وهنا تتفوق Rust لأن `&mut [T]` تضمن لـ LLVM عدم التداخل (`noalias`) مجانًا.
+- **ميزات `aarch64` الأساسية مقابل الاختيارية:** على `aarch64` (ARM64 و Apple Silicon) تُعدّ تعليمات **`neon`** أساسية ومضمونة دائمًا عبر `std::arch::aarch64`؛ أما الميزات الاختيارية (مثل `dotprod` أو `sve` أو `aes`/`sha2`) فتُفحص وقت التشغيل عبر **`std::arch::is_aarch64_feature_detected!`** مع رفع الفحص خارج الحلقة تمامًا كـ `x86_64`.
+- **ثوابت المحاذاة والسلامة (`Alignment & Safety Invariants`):** استخدام `_mm256_load_si256` (المحاذي) على مؤشر غير محاذٍ لـ **32 بايت** يسبّب UB أو عطلًا فوريًا! استخدم `loadu`/`storeu` داخل كتل `unsafe` داخلية صريحة (بلا أي عقوبة أداء على معالجات x86 الحديثة عندما تكون البيانات داخل نفس سطر الكاش) ما لم تضمن المحاذاة صراحةً بـ `#[repr(align(32))]`.
 
 ## خطأ شائع
 
 > **الخطأ:** كتابة `for i in 0..a.len() { sum += a[i]; }` على `f32` والافتراض أن LLVM سيُحوّلها تلقائيًا إلى SIMD.
-> **التصحيح:** لأن جمع `f32` ليس تجميعيًا بدقة IEEE-754 (`(a+b)+c != a+(b+c)`), يرفض LLVM إعادة ترتيب الجمع إلى SIMD ما لم تفصل المجمّعات يدويًا (مثل `[0.0f32; 8]` مع `chunks_exact(8)`).
+> **التصحيح:** لأن جمع `f32` ليس تجميعيًا بدقة IEEE-754 (`(a+b)+c != a+(b+c)`), يرفض LLVM إعادة ترتيب الجمع إلى SIMD ما لم تفصل المجمّعات يدويًا (مثل `[0.0f32; 8]` مع `as_chunks::<8>()`).
 
 ## توقّع النتيجة
 
-لماذا أضفنا `a_chunks.remainder()` في المثال العملي لدالة `dot_product_auto_simd`؟
+ماذا ترجع `data.as_chunks::<4>()` عند استدعائها على مصفوفة بطول 10 عناصر؟
 
 ```rust
 fn main() {
     let data = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    let chunks = data.chunks_exact(4);
-    println!("chunks={}, remainder={:?}", chunks.len(), chunks.remainder());
+    let (chunks, remainder) = data.as_chunks::<4>();
+    println!("chunks={}, remainder={remainder:?}", chunks.len());
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`chunks=2, remainder=[9, 10]`**؛ لأن `chunks_exact(4)` يقتطع كتلًا مكتملة من 4 عناصر فقط (فيحذف المترجم فحوصات الحدود داخل الحلقة)، ويضع العناصر المتبقية في `.remainder()` لمعالجتها بذيل قصير.
+ستطبع **`chunks=2, remainder=[9, 10]`**؛ لأن `as_chunks::<4>()` تقتطع مصفوفات مكتملة من النوع `[u32; 4]` (فيحذف المترجم فحوصات الحدود داخل الحلقة)، وتُرجع العناصر المتبقية في `remainder` لمعالجتها بذيل قصير.
 
 </details>
 
 ## تحدي
 
-اكتب دالة `xor_slices_fast(dst: &mut [u8], mask: &[u8])` تجري عملية `dst[i] ^= mask[i]` باستخدام `chunks_exact_mut(16)` و `chunks_exact(16)` (نمط Auto-Vectorization للـ SIMD) مع معالجة الباقي `remainder()`، وتحقّق منها على مصفوفة طولها 19 بايت.
+اكتب دالة `xor_slices_fast(dst: &mut [u8], mask: &[u8])` تجري عملية `dst[i] ^= mask[i]` باستخدام **`as_chunks_mut::<16>()`** و **`as_chunks::<16>()`** (نمط Auto-Vectorization للـ SIMD) مع معالجة الذيل، وتحقّق منها على مصفوفة طولها 19 بايت.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -150,15 +230,15 @@ fn main() {
 ```rust
 fn xor_slices_fast(dst: &mut [u8], mask: &[u8]) {
     let n = dst.len().min(mask.len());
-    let mut d_chunks = dst[..n].chunks_exact_mut(16);
-    let mut m_chunks = mask[..n].chunks_exact(16);
+    let (d_chunks, d_rem) = dst[..n].as_chunks_mut::<16>();
+    let (m_chunks, m_rem) = mask[..n].as_chunks::<16>();
 
-    for (dc, mc) in d_chunks.by_ref().zip(m_chunks.by_ref()) {
+    for (dc, mc) in d_chunks.iter_mut().zip(m_chunks) {
         for i in 0..16 {
             dc[i] ^= mc[i];
         }
     }
-    for (d, m) in d_chunks.into_remainder().iter_mut().zip(m_chunks.remainder()) {
+    for (d, m) in d_rem.iter_mut().zip(m_rem) {
         *d ^= *m;
     }
 }
@@ -176,8 +256,8 @@ fn main() {
 
 ---
 
-- ابدأ دائمًا بكتابة كود آمن صديق لـ **Auto-Vectorization** (`chunks_exact` + مجمّعات متعددة) قبل اللجوء لـ `unsafe`.
-- استخدم **`std::simd`** (أو `wide`) للـ SIMD المحمول، و **`std::arch`** مع `is_x86_feature_detected!` + `#[target_feature]` + مسار احتياطي عند الحاجة القصوى.
-- احترم ثوابت المحاذاة: استخدم `loadu`/`storeu` ما لم تضمن المحاذاة صراحةً بـ `#[repr(align(32))]`.
+- ابدأ دائمًا بكتابة كود آمن صديق لـ **Auto-Vectorization** (`as_chunks::<N>()` + مجمّعات متعددة) قبل اللجوء لـ `unsafe`.
+- عند استخدام `std::arch` (`AVX2` / `NEON`)، **ارفع فحص الميزة مرة واحدة خارج الحلقة (`Dispatch Hoisting`)** لتفادي حاجز التضمين في `#[target_feature]`.
+- التزم بقواعد **Rust 1.87+ و Edition 2024**: اترك تعليمات القيم (`_mm256_add_epi32` / `vaddq_s32`) آمنة داخل `#[target_feature]`، وغلّف `loadu`/`storeu` بكتل `unsafe` داخلية موثّقة بـ `// SAFETY:`.
 
-**المصادر:** The Rust Performance Book (SIMD)، توثيق `std::arch` و `std::simd`، Intel Intrinsics Guide | **التالي:** [6.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](05-simd-parsers-bitmasks-and-branchless-scanners.md)
+**المصادر:** *The Rust Performance Book (SIMD)*، *Intel 64 and IA-32 Architectures Optimization Reference Manual*، *ARM Cortex-A Series Programmer's Guide for ARMv8-A*، توثيق `std::arch` و `std::simd` | **السابق:** [6.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **التالي:** [6.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](05-simd-parsers-bitmasks-and-branchless-scanners.md)

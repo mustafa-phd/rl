@@ -282,7 +282,7 @@ unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
 /// جمع 8 أعداد `i32` باستخدام AVX2 عند توفره وقت التشغيل مع مسار احتياطي آمن لجميع المعماريات.
 ///
 /// ملاحظة: فحص الميزة هنا لكل متجه منفرد هو مثال نحوي مبسّط فقط؛ في حلقات الإنتاج
-/// يجب رفع `is_x86_feature_detected!` خارج الحلقة فوق الشريحة الكاملة لتفادي حاجز الـ Inlining.
+/// يجب رفع `is_x86_feature_detected!` خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
@@ -290,6 +290,153 @@ pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
         return unsafe { add_i32x8_avx2(a, b) };
     }
     core::array::from_fn(|i| a[i].wrapping_add(b[i]))
+}
+
+/// جمع شريحتَي `i32` قياسيًا (`wrapping_add`) كخط أساس ومسار احتياطي لجميع المعماريات.
+pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let n = a.len().min(b.len()).min(out.len());
+    for ((&x, &y), dst) in a[..n].iter().zip(&b[..n]).zip(&mut out[..n]) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::x86_64::*;
+
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
+
+    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        // SAFETY: كل من `ac` و `bc` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)،
+        // و `_mm256_loadu_si256` يدعم التحميل غير المحاذى (لا يشترط محاذاة 32B).
+        let va = unsafe { _mm256_loadu_si256(ac.as_ptr() as *const __m256i) };
+        let vb = unsafe { _mm256_loadu_si256(bc.as_ptr() as *const __m256i) };
+        let sum = _mm256_add_epi32(va, vb);
+        // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 8]` (32 بايت)،
+        // و `_mm256_storeu_si256` يدعم التخزين غير المحاذى.
+        unsafe { _mm256_storeu_si256(oc.as_mut_ptr() as *mut __m256i, sum) };
+    }
+
+    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::aarch64::*;
+
+    let (a_chunks, a_rem) = a.as_chunks::<4>();
+    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
+
+    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
+        // SAFETY: كل من `ac` و `bc` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)،
+        // و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
+        let va = unsafe { vld1q_s32(ac.as_ptr()) };
+        let vb = unsafe { vld1q_s32(bc.as_ptr()) };
+        let sum = vaddq_s32(va, vb);
+        // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 4]` (16 بايت).
+        unsafe { vst1q_s32(oc.as_mut_ptr(), sum) };
+    }
+
+    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = x.wrapping_add(y);
+    }
+}
+
+/// جمع شريحتَي `i32` مع رفع فحص ميزة العتاد (`Dispatch Hoisting`) مرة واحدة خارج الحلقة:
+/// يستخدم `AVX2` على `x86_64`، و `NEON` على `aarch64`، ومسارًا قياسيًا احتياطيًا لبقية المعماريات.
+///
+/// يطابق الجمع القياسي (`wrapping_add`) على الشرائح الفارغة، المحاذاة وغير المحاذاة،
+/// والأطوال غير المتساوية (`min(a.len(), b.len(), out.len())`)، وحالات الفيضان.
+pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let n = a.len().min(b.len()).min(out.len());
+    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: تحقّقنا مرة واحدة وقت التشغيل أن المعالج يدعم AVX2 قبل دخول حلقة الشريحة الكاملة.
+            unsafe { add_slices_i32_avx2(a, b, out) };
+            return;
+        }
+        add_slices_i32_scalar(a, b, out);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: تعليمات NEON إلزامية ومضمونة دائمًا في معمارية AArch64.
+        unsafe { add_slices_i32_neon(a, b, out) };
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        add_slices_i32_scalar(a, b, out);
+    }
+}
+
+/// حساب فهرس مجموعة الكاش (`Cache Set Index`) لإزاحة بايتية معطاة في كاش مقسّم إلى `num_sets` مجموعة
+/// بحجم سطر `line_bytes` بايت (كلاهما من قوى العدد 2؛ مثل L1d 32 KiB 8-way => `line_bytes=64, num_sets=64`).
+///
+/// ```
+/// // خطوة 4096B (قوة للعدد 2) تسقط كل الوصولات في المجموعة 0 (تصادمات Cache-Set Conflict Misses)
+/// assert_eq!(level_06_performance::cache_set_index(0, 64, 64), 0);
+/// assert_eq!(level_06_performance::cache_set_index(4096, 64, 64), 0);
+/// // خطوة 4160B (65 * 64B) توزّع الوصولات عبر المجموعات
+/// assert_eq!(level_06_performance::cache_set_index(4160, 64, 64), 1);
+/// ```
+pub fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -> usize {
+    assert!(line_bytes.is_power_of_two(), "line_bytes must be a power of two");
+    assert!(num_sets.is_power_of_two(), "num_sets must be a power of two");
+    (byte_offset >> line_bytes.trailing_zeros()) & (num_sets - 1)
+}
+
+/// حساب عدد مجموعات الكاش الفريدة التي يمسّها نمط وصول متكرر بخطوة `stride_bytes` لعدد `steps` خطوة.
+pub fn count_unique_cache_sets(
+    base_offset: usize,
+    stride_bytes: usize,
+    steps: usize,
+    line_bytes: usize,
+    num_sets: usize,
+) -> usize {
+    assert!(line_bytes.is_power_of_two(), "line_bytes must be a power of two");
+    assert!(num_sets.is_power_of_two(), "num_sets must be a power of two");
+
+    let mut seen = vec![false; num_sets];
+    let mut unique = 0usize;
+    for step in 0..steps {
+        let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
+        let set = cache_set_index(offset, line_bytes, num_sets);
+        if !seen[set] {
+            seen[set] = true;
+            unique += 1;
+        }
+    }
+    unique
+}
+
+/// جمع عناصر من شريحة `u64` بخطوة ثابتة `stride_elems` لقياس أثر تصادم مجموعات الكاش
+/// (مثل مقارنة خطوة 512 عنصرًا = 4096B مقابل خطوة 520 عنصرًا = 4160B).
+pub fn strided_sum_u64(buf: &[u64], stride_elems: usize, steps: usize) -> u64 {
+    if buf.is_empty() || stride_elems == 0 {
+        return 0;
+    }
+    let len = buf.len();
+    let mut idx = 0usize;
+    let mut acc = 0u64;
+    for _ in 0..steps {
+        acc = acc.wrapping_add(buf[idx]);
+        idx += stride_elems;
+        if idx >= len {
+            idx %= len;
+        }
+    }
+    acc
 }
 
 #[cfg(test)]
@@ -373,6 +520,95 @@ mod tests {
         let expected = core::array::from_fn(|i| a[i].wrapping_add(b[i]));
 
         assert_eq!(add_i32x8(a, b), expected);
+    }
+
+    #[test]
+    fn add_slices_i32_simd_matches_scalar_on_all_edge_cases() {
+        // 1) شرائح فارغة وأطوال صغيرة ومحاذية وغير محاذية
+        for len in [0usize, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 1027] {
+            let a: Vec<i32> = (0..len)
+                .map(|i| (i as i32).wrapping_mul(1_000_003).wrapping_sub(500_000))
+                .collect();
+            let b: Vec<i32> = (0..len)
+                .map(|i| (i as i32).wrapping_mul(-999_983).wrapping_add(123_456))
+                .collect();
+            let mut out_scalar = vec![0i32; len];
+            let mut out_simd = vec![0i32; len];
+
+            add_slices_i32_scalar(&a, &b, &mut out_scalar);
+            add_slices_i32_simd(&a, &b, &mut out_simd);
+            assert_eq!(out_simd, out_scalar, "mismatch at len={len}");
+        }
+
+        // 2) شرائح فرعية غير محاذية (إزاحات مختلفة عن حدود 16B/32B)
+        let a: Vec<i32> = (0..70).map(|i| i * 7 - 20).collect();
+        let b: Vec<i32> = (0..70).map(|i| i * -3 + 11).collect();
+        let mut out_scalar = vec![0i32; 70];
+        let mut out_simd = vec![0i32; 70];
+        add_slices_i32_scalar(&a[1..66], &b[3..68], &mut out_scalar[2..67]);
+        add_slices_i32_simd(&a[1..66], &b[3..68], &mut out_simd[2..67]);
+        assert_eq!(out_simd, out_scalar);
+
+        // 3) حالات الفيضان (Wrapping) عبر متجه كامل وذيل متبقٍ
+        let wrap_a = [
+            i32::MAX,
+            i32::MIN,
+            i32::MAX,
+            i32::MIN,
+            0,
+            -1,
+            123456789,
+            -123456789,
+            i32::MAX,
+            i32::MIN,
+            42,
+        ];
+        let wrap_b = [
+            1,
+            -1,
+            i32::MAX,
+            i32::MIN,
+            0,
+            1,
+            i32::MAX,
+            i32::MIN,
+            10,
+            -10,
+            -42,
+        ];
+        let mut wrap_scalar = [0i32; 11];
+        let mut wrap_simd = [0i32; 11];
+        add_slices_i32_scalar(&wrap_a, &wrap_b, &mut wrap_scalar);
+        add_slices_i32_simd(&wrap_a, &wrap_b, &mut wrap_simd);
+        assert_eq!(wrap_simd, wrap_scalar);
+
+        // 4) أطوال غير متساوية: يكتب حتى min(a.len(), b.len(), out.len()) فقط دون لمس الباقي
+        let mut short_out_scalar = vec![99i32; 12];
+        let mut short_out_simd = vec![99i32; 12];
+        add_slices_i32_scalar(&wrap_a, &wrap_b[..5], &mut short_out_scalar);
+        add_slices_i32_simd(&wrap_a, &wrap_b[..5], &mut short_out_simd);
+        assert_eq!(short_out_simd, short_out_scalar);
+        assert_eq!(&short_out_simd[5..], &[99i32; 7]);
+    }
+
+    #[test]
+    fn power_of_two_stride_causes_cache_set_conflicts_unlike_coprime_stride() {
+        // كاش L1d نموذجي: 32 KiB، 8-way، سطر 64B => 64 مجموعة (كل way = 4096B)
+        let line_bytes = 64;
+        let num_sets = 64;
+
+        // خطوة 4096B (قوة للعدد 2) تسقط كل 64 وصولًا في مجموعة واحدة فقط (تصادم تام!)
+        assert_eq!(count_unique_cache_sets(0, 4096, 64, line_bytes, num_sets), 1);
+        // خطوة 4160B (65 * 64B، أولي نسبيًا مع 64) تغطي جميع المجموعات الـ 64 بالتساوي
+        assert_eq!(count_unique_cache_sets(0, 4160, 64, line_bytes, num_sets), 64);
+
+        let buf: Vec<u64> = (0..16_384).map(|i| (i as u64).wrapping_mul(3) + 1).collect();
+        assert_eq!(strided_sum_u64(&[], 512, 16), 0);
+        assert_eq!(strided_sum_u64(&buf, 0, 16), 0);
+        let s_pow2 = strided_sum_u64(&buf, 512, 64);
+        let s_coprime = strided_sum_u64(&buf, 520, 64);
+        assert!(s_pow2 > 0);
+        assert!(s_coprime > 0);
     }
 
     #[test]
