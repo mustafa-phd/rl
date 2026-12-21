@@ -52,7 +52,12 @@ pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) ->
     false
 }
 
-/// حاجز ذاكرة قوي قبل الكتابة لسجل إطلاق DMA (Doorbell) لضمان رؤية العتاد للبيانات.
+/// حاجز محمول في نطاق المعالج (`fence(Ordering::SeqCst)` مثل `dmb ish` على AArch64)
+/// يُستخدم كبديل تمثيلي (placeholder) لمحاكاة الذاكرة (RAM) واختبارات الوحدة فقط.
+///
+/// على عتاد DMA حقيقي (مثل ARM64 أو Cortex-M7)، هذا الحاجز **غير كافٍ** بمفرده؛
+/// إذ تتطلب برامج التشغيل الفعلية حواجز عتاد خاصة بالمعمارية (`dmb oshst` أو `dsb sy`،
+/// مثل `dma_wmb()`) مع صيانة كاش البيانات (D-cache clean/invalidate) أو مخازن DMA غير قابلة للتخزين المؤقت.
 pub fn dma_fence() {
     fence(Ordering::SeqCst);
 }
