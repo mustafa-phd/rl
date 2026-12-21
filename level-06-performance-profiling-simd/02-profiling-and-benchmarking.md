@@ -29,7 +29,8 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة criterion في dev-dependencies]
-// use criterion::{black_box, criterion_group, criterion_main, Criterion};
+// use criterion::{criterion_group, criterion_main, Criterion};
+// use std::hint::black_box;
 //
 // fn bench_sum(c: &mut Criterion) {
 //     let data: Vec<u64> = (1..=10_000).collect();
@@ -65,7 +66,7 @@ use std::time::Instant;
 
 fn main() {
     let t = Instant::now();
-    // ❌ محاولة قياس زمن بـ Instant::elapsed دون تمرير الوسيط أو طباعة نوع غير Display
+    // ❌ محاولة إسناد قيمة Duration من Instant::elapsed() مباشرةً إلى متغير من النوع u64 (E0308)
     let elapsed_ms: u64 = t.elapsed(); // خطأ ترجمة E0308: expected `u64`, found `Duration`
     println!("{elapsed_ms}");
 }

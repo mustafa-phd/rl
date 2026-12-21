@@ -116,4 +116,4 @@ fn main() {
 - شمولية `match` تحوّل نسيان الحالات المستقبلية إلى خطأ ترجمة فوري؛ تجنّب `_` على تعدادات مشروعك.
 - استخدم `let...else` للخروج المبكر وتقليل تداخل الشروط.
 
-**المصادر:** The Rust Programming Language (Ch. 5–6)، Effective Rust | **التالي:** [2.2 نمط الحالة بالأنواع (Typestate) و Newtype](02-typestate-and-invariants.md)
+**المصادر:** [The Rust Programming Language (Ch. 5–6)](https://doc.rust-lang.org/book/)، [Effective Rust](https://effective-rust.com/) | **التالي:** [2.2 نمط الحالة بالأنواع (Typestate) و Newtype](02-typestate-and-invariants.md)

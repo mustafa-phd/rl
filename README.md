@@ -83,7 +83,7 @@
 4. [8.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-08-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
 5. [8.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-08-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
 
-> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات التأطير الثنائي و `AES-256-GCM`/`subtle`/`zeroize` و `ML-KEM-768`/`ML-DSA-65`/`HKDF` وأهداف `Arbitrary` في [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` ومثال `cargo run --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --example secure_session`.
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` في [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --example secure_session`.
 
 ### المستوى 9: أنظمة التشغيل، `no_std`، و **eBPF** (`level-09-os-nostd-and-ebpf/`)
 1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-ebpf/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
@@ -95,7 +95,7 @@
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة `#![no_std]` بصفر تبعيات خارجية (`FixedBuf` و `VolatileReg` و `SecureFrame`) في [`examples/level-09-nostd/`](examples/level-09-nostd/) عبر: `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
 
 ### المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (`level-10-reverse-engineering-and-hardening/`)
-1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
+1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-show-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
 2. [10.2 دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](level-10-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md) — `ASLR`/`PIE`/`NX`/`Stack Canaries`/`CFI`/`Shadow Stack`، ومقاومة القنوات الجانبية وتوقيت الكاش
 3. [10.3 النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM` / `TPM` / `PKCS#11`)](level-10-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) — `rustls`، `quinn`، `snow`، وإبقاء المفاتيح الخاصة داخل العتاد عبر مقابض توقيع معتمة
 4. [10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](level-10-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) — حلقات الإدخال/الإخراج `SQ`/`CQ` فائقة الإنتاجية، وعزل الحاويات بـ `Namespaces` و `Cgroups v2` مع `seccomp`/Landlock
@@ -121,7 +121,7 @@
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
 | **المستوى 1** | [The Rust Programming Language](https://doc.rust-lang.org/book/)، [Brown University Rust Book](https://rust-book.cs.brown.edu/)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md)، [Clippy](https://doc.rust-lang.org/clippy/) & [Rustc Diagnostics Docs](https://doc.rust-lang.org/rustc/)، [Rustlings](https://rustlings.rust-lang.org/)، [The Rustonomicon](https://doc.rust-lang.org/nomicon/)، [The Rust Reference](https://doc.rust-lang.org/reference/) |
-| **المستوى 2** | Effective Rust، Rust Design Patterns، Rust for Rustaceans، `std::collections` Guide، Too Many Linked Lists، Exercism (مسار Rust بالعربية) |
+| **المستوى 2** | [Effective Rust](https://effective-rust.com/)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، Rust for Rustaceans، [`std::collections` Guide](https://doc.rust-lang.org/std/collections/index.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [Exercism (مسار Rust بالعربية)](https://exercism.org/ar/tracks/rust/exercises) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
 | **المستوى 5** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |

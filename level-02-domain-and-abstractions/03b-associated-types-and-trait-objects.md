@@ -110,4 +110,4 @@ fn main() {
 - `&dyn Trait` مؤشر سمين (16 بايت: بيانات + `vtable`) للأنواع المختلطة وقت التشغيل بشرط توافق السمة (`dyn-compatible`).
 - قاعدة اليتيم (Orphan Rule) تحفظ تماسك المنظومة؛ استخدم `Newtype` للالتفاف الآمن عند الحاجة.
 
-**المصادر:** The Rust Programming Language (Ch. 10, 19)، Effective Rust، Rust API Guidelines | **التالي:** [2.4 المكررات والدوال المغلقة](04-iterators-and-closures.md)
+**المصادر:** [The Rust Programming Language (Ch. 10, 19)](https://doc.rust-lang.org/book/)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **التالي:** [2.4 المكررات والدوال المغلقة](04-iterators-and-closures.md)
