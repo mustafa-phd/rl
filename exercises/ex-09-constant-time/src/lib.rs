@@ -1,6 +1,6 @@
 //! # مختبر المستوى 9: الشبكات الثنائية، التشفير ثابت الزمن، PQC، الاختبار العشوائي، والمحلّلات المحصَّنة
 //!
-//! الهدف: تطبيق ركائز المستوى 9 بالكامل (الدروس `8.1` حتى `8.5`) بصفر تبعيات خارجية:
+//! الهدف: تطبيق ركائز المستوى 9 بالكامل (الدروس `9.1` حتى `9.5`) بصفر تبعيات خارجية:
 //! 1. **درس 9.1 (`framing`):** محلّل الإطارات المحدود الصفري النسخ (`FrameHeader`، `BoundedFrame<'a>`،
 //!    `parse_bounded_frame`) بترتيب `Big-Endian` وفحص الإصدار و `MAX_FRAME_LEN` قبل الاقتطاع.
 //! 2. **درس 9.2 (`lib.rs`):** بدائيات التشفير التعليمية: `ct_eq`، `ct_select`، `zeroize_bytes`،
@@ -35,8 +35,7 @@ pub mod fuzzing;
 pub mod pqc;
 
 pub use binary_vm::{
-    Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError,
-    parse_elf64_magic_and_class,
+    Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError, parse_elf64_magic_and_class,
 };
 pub use framing::{
     BoundedFrame, FrameError, FrameHeader, MAX_FRAME_LEN, PROTOCOL_VERSION, parse_bounded_frame,

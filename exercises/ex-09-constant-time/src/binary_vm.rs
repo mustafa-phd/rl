@@ -66,7 +66,9 @@ pub enum ElfError {
 ///    - أي فشل يعيد `Err(ElfError::InvalidProgramHeaderTable)`.
 #[allow(unused_variables)]
 pub fn parse_elf64_magic_and_class(raw: &[u8]) -> Result<Elf64Summary, ElfError> {
-    todo!("تحقق من Magic/Class/Endianness/Version واقرأ الحقول وافحص حدود Program Headers بـ checked_*")
+    todo!(
+        "تحقق من Magic/Class/Endianness/Version واقرأ الحقول وافحص حدود Program Headers بـ checked_*"
+    )
 }
 
 /// السقف الأقصى لعمق مكدس آلة البايت كود (يمنع استنزاف الذاكرة).
@@ -141,7 +143,13 @@ impl Vm {
 mod tests {
     use super::*;
 
-    fn sample_elf64(is_le: bool, phoff: u64, phentsize: u16, phnum: u16, total_len: usize) -> Vec<u8> {
+    fn sample_elf64(
+        is_le: bool,
+        phoff: u64,
+        phentsize: u16,
+        phnum: u16,
+        total_len: usize,
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; total_len];
         buf[0..4].copy_from_slice(b"\x7fELF");
         buf[4] = 2; // 64-bit
@@ -149,10 +157,18 @@ mod tests {
         buf[6] = 1; // EI_VERSION
 
         let w16 = |b: &mut [u8], v: u16| {
-            b.copy_from_slice(&if is_le { v.to_le_bytes() } else { v.to_be_bytes() });
+            b.copy_from_slice(&if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            });
         };
         let w64 = |b: &mut [u8], v: u64| {
-            b.copy_from_slice(&if is_le { v.to_le_bytes() } else { v.to_be_bytes() });
+            b.copy_from_slice(&if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            });
         };
 
         w16(&mut buf[16..18], 3); // ET_DYN
@@ -189,11 +205,17 @@ mod tests {
 
     #[test]
     fn parse_elf64_rejects_malformed_headers_and_phdr_overflows() {
-        assert_eq!(parse_elf64_magic_and_class(&[0u8; 63]), Err(ElfError::Truncated));
+        assert_eq!(
+            parse_elf64_magic_and_class(&[0u8; 63]),
+            Err(ElfError::Truncated)
+        );
 
         let mut bad_magic = sample_elf64(true, 0, 0, 0, 64);
         bad_magic[0] = 0x00;
-        assert_eq!(parse_elf64_magic_and_class(&bad_magic), Err(ElfError::BadMagic));
+        assert_eq!(
+            parse_elf64_magic_and_class(&bad_magic),
+            Err(ElfError::BadMagic)
+        );
 
         let mut elf32 = sample_elf64(true, 0, 0, 0, 64);
         elf32[4] = 1;
@@ -245,7 +267,14 @@ mod tests {
         assert_eq!(vm.exec_bounded(&prog, 10), Ok(42));
 
         // (5 + 5) - 3 = 7
-        let prog2 = [Op::Push(5), Op::Dup, Op::Add, Op::Push(3), Op::Sub, Op::Halt];
+        let prog2 = [
+            Op::Push(5),
+            Op::Dup,
+            Op::Add,
+            Op::Push(3),
+            Op::Sub,
+            Op::Halt,
+        ];
         assert_eq!(vm.exec_bounded(&prog2, 6), Ok(7));
     }
 
@@ -261,12 +290,24 @@ mod tests {
         // تجاوز سقف المكدس (17 عملية Push بينما الحد 16)
         let mut overflow_prog = vec![Op::Push(1); MAX_VM_STACK + 1];
         overflow_prog.push(Op::Halt);
-        assert_eq!(vm.exec_bounded(&overflow_prog, 64), Err(VmError::StackOverflow));
+        assert_eq!(
+            vm.exec_bounded(&overflow_prog, 64),
+            Err(VmError::StackOverflow)
+        );
 
         // نقصان المكدس
-        assert_eq!(vm.exec_bounded(&[Op::Add, Op::Halt], 10), Err(VmError::StackUnderflow));
-        assert_eq!(vm.exec_bounded(&[Op::Push(1), Op::Sub, Op::Halt], 10), Err(VmError::StackUnderflow));
-        assert_eq!(vm.exec_bounded(&[Op::Halt], 10), Err(VmError::StackUnderflow));
+        assert_eq!(
+            vm.exec_bounded(&[Op::Add, Op::Halt], 10),
+            Err(VmError::StackUnderflow)
+        );
+        assert_eq!(
+            vm.exec_bounded(&[Op::Push(1), Op::Sub, Op::Halt], 10),
+            Err(VmError::StackUnderflow)
+        );
+        assert_eq!(
+            vm.exec_bounded(&[Op::Halt], 10),
+            Err(VmError::StackUnderflow)
+        );
 
         // فيضان حسابي في Add و Sub
         assert_eq!(
@@ -279,6 +320,9 @@ mod tests {
         );
 
         // غياب Halt
-        assert_eq!(vm.exec_bounded(&[Op::Push(7)], 10), Err(VmError::MissingHalt));
+        assert_eq!(
+            vm.exec_bounded(&[Op::Push(7)], 10),
+            Err(VmError::MissingHalt)
+        );
     }
 }

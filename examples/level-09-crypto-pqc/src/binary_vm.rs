@@ -338,7 +338,9 @@ impl fmt::Display for VmError {
                 write!(f, "bytecode VM memory access exceeded MAX_MEM ({MAX_MEM})")
             }
             Self::IntOverflow => f.write_str("bytecode VM integer arithmetic overflow"),
-            Self::CapabilityDenied => f.write_str("bytecode VM hostcall denied (missing capability)"),
+            Self::CapabilityDenied => {
+                f.write_str("bytecode VM hostcall denied (missing capability)")
+            }
             Self::OutputLimitExceeded => {
                 write!(f, "bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")
             }
@@ -688,10 +690,7 @@ mod tests {
             run_vm(&mem_and_emit, 100, 0),
             Err(VmError::CapabilityDenied)
         );
-        assert_eq!(
-            run_vm(&mem_and_emit, 100, CAP_EMIT),
-            Ok((42, vec![42]))
-        );
+        assert_eq!(run_vm(&mem_and_emit, 100, CAP_EMIT), Ok((42, vec![42])));
 
         // تجاوز حدود الذاكرة الخطية MAX_MEM
         assert_eq!(

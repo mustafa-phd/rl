@@ -136,8 +136,11 @@ mod tests {
         for case in 0..256 {
             let len = (case % 32) as usize;
             let buf: Vec<u8> = (0..len).map(|_| next_u8()).collect();
-            let actual = fuzz_parse_tlv(&buf)
-                .map(|recs| recs.into_iter().map(|r| (r.tag, r.value.to_vec())).collect());
+            let actual = fuzz_parse_tlv(&buf).map(|recs| {
+                recs.into_iter()
+                    .map(|r| (r.tag, r.value.to_vec()))
+                    .collect()
+            });
             let expected = oracle_parse_tlv(&buf);
             assert_eq!(actual, expected, "differential mismatch on case {case}");
         }

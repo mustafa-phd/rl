@@ -34,7 +34,10 @@ impl fmt::Display for ParseError {
             Self::Truncated => f.write_str("truncated binary frame"),
             Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
             Self::PayloadTooLarge(len) => {
-                write!(f, "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})")
+                write!(
+                    f,
+                    "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})"
+                )
             }
         }
     }
@@ -47,7 +50,9 @@ impl std::error::Error for ParseError {}
 /// يعتمد على `split_at_checked` و `u16::from_be_bytes` بحيث لا يسبّب `panic!` أبدًا
 /// مهما كانت المدخلات مشوّهة أو مقطوعة.
 pub fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
-    let (hdr, rest) = input.split_at_checked(HEADER_LEN).ok_or(ParseError::Truncated)?;
+    let (hdr, rest) = input
+        .split_at_checked(HEADER_LEN)
+        .ok_or(ParseError::Truncated)?;
     let version = hdr[0];
     if version != PROTOCOL_VERSION {
         return Err(ParseError::UnsupportedVersion(version));
@@ -155,11 +160,17 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BufferOverflow => {
-                write!(f, "incremental decoder buffer exceeded MAX_FRAME_LEN ({MAX_FRAME_LEN})")
+                write!(
+                    f,
+                    "incremental decoder buffer exceeded MAX_FRAME_LEN ({MAX_FRAME_LEN})"
+                )
             }
             Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
             Self::PayloadTooLarge(len) => {
-                write!(f, "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})")
+                write!(
+                    f,
+                    "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})"
+                )
             }
         }
     }
@@ -170,11 +181,7 @@ impl std::error::Error for DecodeError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecoderState {
     ReadingHeader,
-    ReadingPayload {
-        version: u8,
-        flags: u8,
-        len: usize,
-    },
+    ReadingPayload { version: u8, flags: u8, len: usize },
 }
 
 /// آلة حالة تراكمية محدودة السعة تفك تجميع الإطارات من دفعات مجزَّأة أو ملتصقة
@@ -431,6 +438,9 @@ mod tests {
 
         let mut too_big = FrameDecoder::new();
         too_big.push(&[0x01, 0x00, 0x04, 0x01]).unwrap();
-        assert_eq!(too_big.next_frame(), Err(DecodeError::PayloadTooLarge(1025)));
+        assert_eq!(
+            too_big.next_frame(),
+            Err(DecodeError::PayloadTooLarge(1025))
+        );
     }
 }

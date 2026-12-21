@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pqc_shared.as_bytes(),
         &kem_ct,
         b"X25519-MLKEM768-v1",
-        b"level-08-session-key",
+        b"level-09-session-key",
     )?;
     println!(
         "1) ML-KEM-768 ciphertext = {} bytes; session key = {session_key:?}",
@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3) توقيع الإطار والتحقق منه بـ ML-DSA-65 مع ربط السياق
     let signer = pqc::MlDsa65Signer::generate();
     let vk = signer.verifying_key();
-    let ctx = b"level-08-frame-sign";
+    let ctx = b"level-09-frame-sign";
     let sig = signer.sign_with_context(&wire_frame, ctx)?;
     assert!(pqc::verify_ml_dsa_65(&vk, &wire_frame, ctx, &sig));
     assert!(!pqc::verify_ml_dsa_65(&vk, &wire_frame, b"wrong-ctx", &sig));
