@@ -340,6 +340,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+
 ---
 
 - يضمن **Raft (`2f+1`)** سلامة الإجماع عبر تزايد الدورات (`term`)، وحداثة السجل في `RequestVote`، وقاعدة الالتزام في الدورة الحالية (§5.4.2)، وتسييج قراءات القائد (`ReadIndex`).

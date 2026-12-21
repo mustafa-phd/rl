@@ -122,6 +122,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `scoped_parallel_max` (`thread::scope`) و `bounded_try_send_and_drain` (`mpsc::sync_channel`) من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/threads.rs`](../exercises/ex-04-atomics/src/threads.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+
 ---
 
 - `Send` لنقل الملكية بين الخيوط و `Sync` لمشاركة `&T`؛ المترجم يستنتجهما تلقائيًا ويرفض `Rc`/`RefCell` عند الخطر.

@@ -85,6 +85,8 @@
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة **Tokio** ومحاكاة **Raft/DST** الحتمية (بما فيها `broadcast` و `Semaphore` و `select!` والإيقاف الآمن ووحدة `raft_dst` بصفر تبعيات إضافية) في [`examples/level-04-tokio/`](examples/level-04-tokio/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`، وأمثلة `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
 >
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الخيوط النطاقية والضغط العكسي والذرّيات وحلقة CAS و `Future`/`Pin` وانضباط أقفال Async ونصاب Raft/BFT والمحاكاة الحتمية (`scoped_parallel_max` و `bounded_try_send_and_drain` و `BoundedCounter` و `OnceSignal` و `DropBarrier` و `SumFuture`/`poll_to_ready` و `push_and_len_send` و `raft_quorum`/`bft_quorum`/`ElectionSafetyTracker`/`seeded_dst_election_trace`) من اختبارات فاشلة عمدًا في [`exercises/ex-04-atomics/`](exercises/ex-04-atomics/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+>
 > **مشروع المرحلة 4 (Milestone Project):** ابنِ فوق [`examples/level-04-tokio/`](examples/level-04-tokio/) مجمّع عمّال غير متزامن (Bounded Worker Pool) بضغط عكسي (`Semaphore`) ومهلة لكل مهمة وإيقاف آمن (`CancellationToken`/`watch`).
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio && cargo clippy --manifest-path examples/Cargo.toml -p level-04-tokio --all-targets -- -D warnings`
 
@@ -94,6 +96,8 @@
 3. [5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
 
 > **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-05-web-db/`](examples/level-05-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مستخرجات الويب والضغط العكسي وفحوصات السحابة وإعادة المحاولة المتكافئة واستعلامات SQL المعلَّمة ومجمّع الاتصالات (`parse_user_id` و `admit_request` و `probe_status` و `EnvSecret::from_non_empty` و `backoff_ms` و `retry_idempotent` و `PreparedQuery` و `build_where_filter` و `Pool`) من اختبارات فاشلة عمدًا في [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 >
 > **مشروع المرحلة 5 (Milestone Project):** وسّع [`examples/level-05-web-db/`](examples/level-05-web-db/) بإضافة نقطتَي `/healthz` و `/readyz` وطبقات `tower` (Timeout + ConcurrencyLimit) مع مسار CRUD معلَّم عبر `libsql`/Turso وتخزين `redb`.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db && cargo clippy --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings`
@@ -157,6 +161,8 @@
 5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
 
 > **حزمة عملية قابلة للتشغيل:** جرّب التحصين ومقارنة `subtle`/تصفير `zeroize` ومصافحة `Noise_XX` (`snow`) ومدقّق سياسات العزل و`SLSA`/`SBOM` في [`examples/level-10-security/`](examples/level-10-security/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-10-security`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق بدائيات تحصين الذاكرة ونظافة المفاتيح وعزل Linux (`Cgroups v2`/`seccomp`) وبوابة `SLSA` ومحلّل `traceparent` (`verify_pinned_fingerprint` و `spectre_safe_get` و `SecretBuf` و `CgroupV2::try_admit` و `IsolationPolicy` و `Artifact::verify` و `parse_traceparent`/`child_traceparent`) من اختبارات فاشلة عمدًا في [`exercises/ex-10-hardening/`](exercises/ex-10-hardening/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
 >
 > **مشروع المرحلة 10 (Milestone Project):** وسّع [`examples/level-10-security/`](examples/level-10-security/) بمدقّق سياسة نشر سحابي يتحقق من عدم التشغيل كـ `root` وتطابق بصمة `SLSA`/`SBOM` قبل قبول جلسة `Noise_XX` مشفّرة.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-10-security && cargo clippy --manifest-path examples/Cargo.toml -p level-10-security --all-targets -- -D warnings`

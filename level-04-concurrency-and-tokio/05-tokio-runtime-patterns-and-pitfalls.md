@@ -116,6 +116,8 @@ fn main() {
 ```
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.
 - اختر القناة بدقة: `mpsc` للضغط العكسي، `oneshot` لرد واحد، `broadcast` للأحداث، و`watch` لآخر حالة وإشارات الإيقاف.

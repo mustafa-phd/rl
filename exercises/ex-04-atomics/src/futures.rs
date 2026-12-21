@@ -1,0 +1,97 @@
+//! # درس 4.4: داخليات `Future`، `Pin<&mut Self>`، ومنفّذ استطلاع آمن
+//!
+//! - `SumFuture`: آلة حالات يدوية تطبّق `Future::poll` عبر `Pin<&mut Self>` وتجمع `n + (n-1) + ... + 1`.
+//! - `poll_to_ready`: منفّذ استطلاع تعليمي بصفر `unsafe` يعتمد على `std::task::Waker::noop()`
+//!   (أو `std::task::Wake`) وتثبيت `std::pin::pin!`.
+//!
+//! شغّل اختبارات هذه الوحدة:
+//! ```text
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics futures::
+//! ```
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+/// `Future` يدوي يجمع الأرقام من `n` نزولًا إلى `1` بخطوة واحدة في كل استدعاء لـ `poll`.
+pub struct SumFuture {
+    n: u32,
+    acc: u32,
+}
+
+impl SumFuture {
+    /// أنشئ `SumFuture` جديدًا يبدأ من `n` بمراكم صفري.
+    pub fn new(n: u32) -> Self {
+        Self { n, acc: 0 }
+    }
+
+    /// العدد المتبقي من الخطوات قبل الجاهزية.
+    pub fn remaining(&self) -> u32 {
+        self.n
+    }
+
+    /// المجموع المتراكم حتى هذه اللحظة.
+    pub fn acc(&self) -> u32 {
+        self.acc
+    }
+}
+
+impl Future for SumFuture {
+    type Output = u32;
+
+    /// تقدّم خطوة واحدة في كل استطلاع:
+    ///
+    /// - إذا كان `self.n == 0`: أعد `Poll::Ready(self.acc)`.
+    /// - وإلا: أضف `self.n` إلى `self.acc`، أنقص `self.n` بمقدار 1، استدعِ
+    ///   `cx.waker().wake_by_ref()` لإعلام المنفّذ، ثم أعد `Poll::Pending`.
+    ///
+    /// تلميح: `SumFuture` يطبّق `Unpin` تلقائيًا، لذا `let this = self.get_mut();` آمن تمامًا.
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        todo!("نفّذ خطوة poll واحدة مع Poll::Pending واستدعاء wake_by_ref حتى n == 0")
+    }
+}
+
+/// شغّل `Future` جاهزًا محليًا حتى يُعيد `Poll::Ready` بصفر `unsafe` وبصفر تبعيات خارجية.
+///
+/// - أنشئ `Context::from_waker(std::task::Waker::noop())` (أو عبر `Arc` يطبّق `std::task::Wake`).
+/// - ثبّت `_fut` على المكدس بـ `let mut fut = std::pin::pin!(fut);`.
+/// - استطلع `fut.as_mut().poll(&mut cx)` داخل حلقة حتى تحصل على `Poll::Ready(val)`.
+///
+/// **حدّ تعليمي:** هذا المنفّذ بالاستطلاع النشط مخصّص لـ `Future` محلية في الاختبارات فقط،
+/// وليس بديلًا عن مفاعل I/O الإنتاجي مثل Tokio.
+pub fn poll_to_ready<F: Future>(_fut: F) -> F::Output {
+    todo!("ثبّت الـ Future بـ std::pin::pin! واستطلعه بـ Waker::noop() حتى Poll::Ready")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Waker;
+
+    #[test]
+    fn sum_future_yields_pending_before_ready() {
+        let mut fut = std::pin::pin!(SumFuture::new(3));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.remaining(), 2);
+        assert_eq!(fut.acc(), 3);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.remaining(), 1);
+        assert_eq!(fut.acc(), 5);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.remaining(), 0);
+        assert_eq!(fut.acc(), 6);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(6));
+    }
+
+    #[test]
+    fn poll_to_ready_drives_custom_and_std_futures() {
+        assert_eq!(poll_to_ready(SumFuture::new(0)), 0);
+        assert_eq!(poll_to_ready(SumFuture::new(4)), 10);
+        assert_eq!(poll_to_ready(async { 21 + 21 }), 42);
+    }
+}
