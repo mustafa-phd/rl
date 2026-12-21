@@ -1,30 +1,33 @@
 //! الدرس 9.2: غلاف آمن لسجلات العتاد (`MMIO`) عبر `read_volatile`/`write_volatile` وحاجز DMA.
 
+use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 
-/// غلاف سجل عتاد MMIO يمنع المحسّن (LLVM) من حذف أو دمج أو تخزين القراءات/الكتابات مؤقتًا.
+/// غلاف سجل MMIO محاكى في الذاكرة (RAM) يعتمد على `UnsafeCell<T>` لمنع المحسّن (LLVM)
+/// من افتراض ثبات القيمة خلف `&self` أو حذف/دمج القراءات والكتابات.
 #[repr(transparent)]
-pub struct VolatileReg<T>(T);
+pub struct VolatileReg<T>(UnsafeCell<T>);
 
 impl<T: Copy> VolatileReg<T> {
     /// يهيّئ سجلًا بقيمة ابتدائية (مفيد للمحاكاة والاختبارات وكتل العتاد).
     pub const fn new(init: T) -> Self {
-        Self(init)
+        Self(UnsafeCell::new(init))
     }
 
     /// يقرأ قيمة السجل عبر `ptr::read_volatile` حتى لا يفترض المترجم ثباتها.
     pub fn read(&self) -> T {
-        let addr: *const T = &self.0;
-        // SAFETY: `addr` محاذى وصالح للقراءة لـ `T: Copy` طوال مدة استعارة `&self`.
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا للقراءة لـ `T: Copy` داخل
+        // `UnsafeCell<T>`، ما يسمح بقراءة التغييرات الداخلية/الخارجية عبر `&self` دون خرق قواعد الترادف.
         unsafe { ptr::read_volatile(addr) }
     }
 
     /// يكتب قيمة إلى السجل عبر `ptr::write_volatile` حتى لا تُحذف الكتابات المتكررة كـ Dead Store.
     pub fn write(&mut self, val: T) {
-        let addr: *mut T = &mut self.0;
-        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومحاذى وصالحًا للكتابة.
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا للكتابة.
         unsafe { ptr::write_volatile(addr, val) };
     }
 
@@ -98,5 +101,43 @@ mod tests {
         assert!(!wait_ready(&ready, 0b0100, 0));
 
         dma_fence();
+    }
+
+    #[test]
+    fn const_construction_initializes_register_value() {
+        const fn make_ctrl() -> VolatileReg<u32> {
+            VolatileReg::new(TX_READY | ENABLE_IRQ)
+        }
+
+        let ctrl = const { make_ctrl() };
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ);
+    }
+
+    #[test]
+    fn transparent_layout_matches_multiple_register_widths() {
+        assert_eq!(size_of::<VolatileReg<u8>>(), size_of::<u8>());
+        assert_eq!(align_of::<VolatileReg<u8>>(), align_of::<u8>());
+        assert_eq!(size_of::<VolatileReg<u32>>(), size_of::<u32>());
+        assert_eq!(align_of::<VolatileReg<u32>>(), align_of::<u32>());
+        assert_eq!(size_of::<VolatileReg<u64>>(), size_of::<u64>());
+        assert_eq!(align_of::<VolatileReg<u64>>(), align_of::<u64>());
+    }
+
+    #[test]
+    fn shared_reference_observes_interior_write_through_unsafe_cell() {
+        let status = VolatileReg::new(0u32);
+        let shared: &VolatileReg<u32> = &status;
+
+        assert_eq!(shared.read(), 0);
+        assert!(!wait_ready(shared, TX_READY, 4));
+
+        // SAFETY: `status.0` هو `UnsafeCell<u32>`، لذا فالكتابة عبر `get()` أثناء وجود `&VolatileReg<u32>`
+        // سليمة ضمن اختبار أحادي الخيط دون أي وصول متزامن.
+        unsafe {
+            ptr::write_volatile(shared.0.get(), TX_READY);
+        }
+
+        assert_eq!(shared.read(), TX_READY);
+        assert!(wait_ready(shared, TX_READY, 4));
     }
 }
