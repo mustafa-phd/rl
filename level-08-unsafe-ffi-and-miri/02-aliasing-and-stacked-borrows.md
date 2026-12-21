@@ -80,7 +80,7 @@ fn main() {
 | --- | --- | --- |
 | **1. لا تكتب عبر `&T` (خارج `UnsafeCell`)** | تحويل `&x as *const T as *mut T` والكتابة فيه = **UB فوري** | غلّف القيمة بـ `UnsafeCell<T>` (أو استخدم `&mut T`) |
 | **2. لا تُنشئ `&mut T` متداخلين** | وجود مرجعين `&mut` لنفس الذاكرة في نفس اللحظة = **UB فوري تحت Stacked Borrows حتى بدون كتابة** (وتحت Tree Borrows يبقى المرجع الجديد `Reserved` حتى أول كتابة ثم يصبح أي تداخل UB — لذا يظل محظورًا تمامًا) | استخدم مؤشرات خام `*mut T` عند التداخل، أو قسّم النطاقات بـ `split_at_mut` |
-| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` — [7.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
+| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` — [8.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
 
 ## واجهات Strict Provenance المستقرة في Rust 1.84+ ووسم المؤشرات
 
@@ -211,6 +211,6 @@ fn main() {
 
 - `&mut T` يضمن تفردًا حصريًا (`noalias`)؛ تجنّب إنشاء `&mut` متداخلين أبدًا (فهو UB فوري تحت Stacked Borrows حتى بدون كتابة، وحتى تحت Tree Borrows ينقلب إلى UB فور أول كتابة تنقل المرجع من `Reserved` إلى `Active`).
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
-- حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
+- حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([8.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
 **المصادر:** The Rustonomicon (Aliasing)، `std::ptr` Strict Provenance Docs، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **السابق:** [8.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [8.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)
