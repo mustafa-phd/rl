@@ -35,6 +35,13 @@ fn property_monotonic_expiration() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`#[test]`، `#[cfg(test)]`، `&dyn Clock`، و `rustdoc`)
+
+- **`#[test]` و `#[cfg(test)]`:** السمة `#[test]` تُسجّل الدالة في مُشغّل اختبارات `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار وبدائل المحاكاة (`FakeClock`) داخل ثنائي الإنتاج (`cargo build --release`).
+- **`clock: &dyn Clock` (كائن سمة مرجعي):** الكلمة `dyn` تُصرّح صراحةً بـ **التوزيع الديناميكي** عبر مؤشّر سمين `(data_ptr, vtable_ptr)`، ما يسمح بتمرير `&FakeClock(99)` أو `&SystemClock` لنفس الدالة دون معامل نوع `<C: Clock>`.
+- **`struct FakeClock(u64);` و `self.0`:** هيكل صفّي (Tuple Struct) خفيف الوزن؛ يحوي حقلًا واحدًا مجهول الاسم يُقرأ بـ `self.0` ويُبنى مباشرةً كـ `&FakeClock(100)`.
+- **توثيق `///` وسمات الكتل (`no_run` / `compile_fail`) والأسطر المخفية `# `:** تعليقات `///` تُولّد توثيق HTML وتُشغّل كـ Doc-Tests؛ وتثبت `compile_fail` أن سوء استخدام الواجهة (مثل `SessionToken(...)` بحقل خاص) يفشل ترجمته حتميًا.
+
 #### لماذا استخدمنا `&dyn Clock` في بديل الاختبار (`Test Double`)؟
 
 المعامل `clock: &dyn Clock` يمرّر **مؤشرًا عريضًا (Fat Pointer)** بحجم كلمتَي ذاكرة (مؤشر إلى البيانات + مؤشر إلى جدول الدوال `vtable`) ليحقق **التوزيع الديناميكي (Dynamic Dispatch)**:

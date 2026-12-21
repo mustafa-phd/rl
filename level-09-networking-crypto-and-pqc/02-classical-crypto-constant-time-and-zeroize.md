@@ -61,6 +61,14 @@ fn main() {
 } // هنا يُستدعى Drop وتُمسح الـ 32 بايت حتميًا
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
+
+- **`for (&x, &y) in a.iter().zip(b.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
+- **`let mask = 0u8.wrapping_sub(choice & 1);`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u8.wrapping_sub(0) == 0x00` و `0u8.wrapping_sub(1) == 0xFF` بلا أي تفرّع شرطي (`if`)؛ ثم يختار `(a & mask) | (b & !mask)` أحد البايتين بعمليات بتّية ثابتة الزمن.
+- **`struct SecretKey([u8; 32]);` (Newtype بلا `Debug` وبـ `impl Drop`):** تغليف المصفوفة في هيكل صفّي (Tuple Struct) يخفي الحقل `.0` ويمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند خروج المفتاح من النطاق حتى أثناء فك المكدّس (`unwinding`).
+- **`unsafe { ptr::write_volatile(byte, 0); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u8` ضمنيًا إلى مؤشّر خام `*mut u8`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
+- **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

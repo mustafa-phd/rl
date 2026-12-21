@@ -31,6 +31,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`&Path` مقابل `PathBuf`، `char_indices()`، و `path.display()`)
+
+- **`fn config_path(base: &Path, name: &str) -> PathBuf`:** زوج `&Path` (مستعار وغير محدد الحجم، مناظر لـ `&str`) و `PathBuf` (مملوك وقابل للتعديل على الـ Heap، مناظر لـ `String`)؛ ودالة `base.join(...)` تقبل أي نوع يطبّق `AsRef<Path>` (مثل `&str` أو `&OsStr` أو `&Path`).
+- **`for (byte_idx, ch) in s.char_indices()`:** تُنتج أزواجًا `(usize, char)` حيث `byte_idx` هو إزاحة البداية بالبايت (مضمون أن يكون حدّ حرف UTF-8 صالحًا) و `ch` هو قيمة Unicode بطول 4 بايتات.
+- **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً لأن مسار النظام قد يحوي بايتات غير UTF-8؛ لذا يُرجع `.display()` غلافًا يطبّق `Display` بأمان، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` (ولذا تُطبع بـ `{:?}`).
+- **`0b110` و `0xC0` و `&text[..cut_std]`:** البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات UTF-8 بالبتّات، والقطع `&text[..cut_std]` آمن بلا `panic!` فقط لأن `cut_std` مضمون كحدّ حرف عبر `floor_char_boundary` / `is_char_boundary`.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path`/`OsStr` دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss)

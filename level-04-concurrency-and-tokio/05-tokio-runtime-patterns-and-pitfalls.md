@@ -24,6 +24,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`#[tokio::main]`، `async move`، `Future + Send + 'static`، و `select!`)
+
+- **`#[tokio::main(flavor = "multi_thread", worker_threads = 4)]`:** ماكرو سمة (Attribute Macro) يُعيد كتابة `async fn main()` إلى `fn main()` عادية تبني `tokio::runtime::Builder::new_multi_thread().worker_threads(4)` ثم تستدعي `block_on(...)` على جسم الدالة.
+- **`Result<(), Box<dyn std::error::Error>>`:** كائن سمة (`Trait Object`) يجمع أخطاءً متباينة الأنواع (`SendError` و `io::Error` و `JoinError`) خلف نوع خطأ موحّد ليقبلها مشغّل `?` في دالة `main`.
+- **`fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F)`:** هذا هو بالضبط قيد `tokio::spawn`: يجب أن ينتج الـ `Future` القيمة `()` (أو `T: Send + 'static`) وأن يكون قابلًا للنقل بين خيوط Work-Stealing (`Send`) وخاليًا من مراجع محلية قصيرة العمر (`'static`).
+- **`tokio::spawn(async move { ... })` و `let _permit = permit;`:** تنقل `move` ملكية `rx` و `w_cancel` (أو `OwnedSemaphorePermit`) إلى آلة حالات الـ `Future`؛ وتُبقي `let _permit = permit;` التصريح حيًا حتى نهاية الكتلة (خلافًا لـ `let _ = permit;` التي تُسقطه فورًا في نفس السطر!).
+- **`tokio::select! { pat = fut => body, ... }`:** ماكرو يستطلع عدة `Future`s متزامنًا على نفس المهمة، يربط ناتج أول فرع مكتمل بالنمط `pat`، ثم يُسقط (`drop`) بقية الفروع فورًا.
+
 > **تطبيق عملي قابل للتشغيل:** شغّل أنماط Tokio الفعلية (قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، و `Semaphore`، و `select!` والإيقاف الآمن) في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-04-tokio

@@ -25,6 +25,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`pub(crate)`، `dep:serde`، و `include!(concat!(env!(...)))`)
+
+- **هرمية الرؤية `pub` / `pub(crate)` / `pub(super)` / خاص (افتراضي):** في Rust كل عنصر خاص بوحدته (`mod`) افتراضيًا؛ `pub(crate)` يكشف الدالة (`normalize_user`) لكل وحدات الحزمة الحالية فقط دون تسريبها للواجهة العامة (`Public API`)، بينما `pub(super)` يحصرها في الوحدة الأب.
+- **`json = ["dep:serde"]` و `serde = { workspace = true, optional = true }`:** البادئة **`dep:`** تربط الميزة `json` بالتبعية الاختيارية دون إنشاء ميزة ضمنية باسم `serde`، ويرث `workspace = true` الإصدار والميزات الموحّدة من `[workspace.dependencies]` في الجذر.
+- **`include!(concat!(env!("OUT_DIR"), "/build_info.rs"))`:** ثلاثة ماكروز ترجمة متداخلة: يقرأ `env!("OUT_DIR")` المسار وقت الترجمة، ويدمجه `concat!` في سلسلة ثابتة، ويحقن `include!` محتوى الملف المولَّد من `build.rs` مباشرةً في شجرة AST.
+- **`#[cfg(feature = "...")]`:** تجميع شرطي يزيل الكود غير المفعّل كليًا قبل فحص الأنواع؛ لذا يجب أن تكون الميزات إضافية فقط (`Additive`) حتى لا يكسر توحيد الميزات (`Feature Unification`) أي حزمة في الـ Workspace.
+
 ### تهيئة مساحة عمل حديثة (`Cargo.toml` الجذر + وراثة التبعيات + Profiles)
 
 ```toml

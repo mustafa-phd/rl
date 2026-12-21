@@ -33,6 +33,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`*const T`/`*mut T`، `ptr.add(mid)`، و `from_raw_parts_mut`)
+
+- **`let ptr: *mut i32 = slice.as_mut_ptr();`:** `*mut T` (ومثله `*const T`) **مؤشّر خام** لا يحمل ضمانات عمر أو عدم فراغ أو محاذاة؛ إنشاء المؤشّر آمن تمامًا، أمّا تفكيكه (`*ptr`) أو بناء مراجع منه فيتطلب كتلة `unsafe`.
+- **`ptr.add(mid)` (الحساب المؤشّري بعناصر `T` لا بالبايتات):** تُزيح `ptr.add(mid)` العنوان بمقدار `mid * size_of::<i32>()` بايتات، وهي `unsafe fn` لأنها تشترط بقاء المؤشّر الناتج داخل نفس كائن التخصيص (حتى نهاية واحدة بعد الآخر) دون فيضان `isize`.
+- **`std::slice::from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]`:** دالة خطرة تعيد بناء مرجع شريحة من مؤشّر خام وطول؛ لاحظ أن `'a` **غير مقيد** في التوقيع الخام، لذا تربطه دالتنا الآمنة `split_at_mut_safe` بعمر المدخل `slice: &mut [i32]` عبر Elision حتى لا يعيش الناتج بعد `data`.
+- **تعليق `// SAFETY:` فوق كتلة `unsafe { ... }`:** توثيق هندسي يربط كل شرط مسبق (Precondition) مطلوب من الدوال المستدعاة داخل الكتلة بالبرهان الذي تحقق قبلها (`assert!(mid <= len)` وعدم التداخل).
+
 > **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` واختباراتها تحت Miri في [`level-08-unsafe-miri`](../examples/level-08-unsafe-miri/src/lib.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-08-unsafe-miri`
 

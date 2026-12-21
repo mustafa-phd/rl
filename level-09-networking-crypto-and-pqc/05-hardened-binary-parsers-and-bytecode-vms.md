@@ -205,6 +205,14 @@ fn main() {
 
 > **ملاحظة صياغية (`.try_into().ok()?`):** تحوّل الشريحة الديناميكية `&[u8]` إلى مصفوفة ثابتة الطول (`[u8; 2]` أو `[u8; 8]`) عبر `TryFrom` دون `panic!`، ثم تحوّل `.ok()?` أي فشل في الطول من `Result` إلى `Option::None` ليخرج المحلّل بأمان.
 
+### تفكيك صياغة Rust من المبادئ الأولى (`try_into().ok()?`، `usize::try_from`، و `while let Some(&op)`)
+
+- **`let hdr = raw.get(..64)?;`:** الفهرسة عبر `raw[..64]` تُحدث `panic!` إذا كان الملف أقصر من 64 بايت؛ أما `get(..64)` فتُرجع `Option<&[u8]>` ويُنهي `?` الدالة بـ `None` بأمان.
+- **`hdr[16..18].try_into().ok()?`:** المترجم يستنتج النوع المستهدف `[u8; 2]` من معامل `read_u16`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتحوّل `.ok()` خطأ `Result` إلى `Option` ليوافق نوع إرجاع الدالة.
+- **`u64::from(phentsize).checked_mul(...)` + `usize::try_from(table_end).ok()?`:** التحويل `as usize` يقتطع البتّات العليا صامتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
+- **`while let Some(&op) = code.get(ip)`:** حلقة مطابقة نمط تخرج نظيفًا عند وصول `ip` لنهاية البايت كود دون فحص `ip < code.len()` ثم فهرسة مزدوجة، ويفك `&op` المرجع `&u8` إلى بايت `u8`.
+- **`*mem.get_mut(slot).ok_or(VmErr::MemoryOutOfBounds)? = val;`:** يُرجع `get_mut(slot)` القيمة `Option<&mut i64>`؛ بعد تحويل `None` إلى خطأ مهيكل عبر `ok_or(...)?`، يكتب `*` القيمة الجديدة مباشرةً في الخانة المفحوصة بلا أي `unsafe`.
+
 > **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود المحصَّنة وأهداف التراجع العشوائي تحت `#![forbid(unsafe_code)]` في [`src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >

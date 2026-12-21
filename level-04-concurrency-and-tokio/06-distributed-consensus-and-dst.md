@@ -231,6 +231,14 @@ fn main() {
 
 > **ملاحظة إنتاجية (`prev_idx: 0` التعليمي مقابل `next_index[]` الإنتاجي):** يبسّط المحاكي التعليمي أعلاه دالة `broadcast_append` بإعادة إرسال السجل كاملًا من `prev_idx: 0` (`entries: self.log.clone()`) في كل نبضة (`O(N)`). أمّا تطبيقات **Raft** الإنتاجية فتحتفظ لكل تابع بمصفوفتَي **`next_index[peer]`** (تبدأ عند `last_log_index + 1`) و**`match_index[peer]`** لإرسال الفروق التدريجية فقط، مع التراجع السريع عند تعارض السجل (عبر `conflict_term`/`conflict_index`) واستخدام **`InstallSnapshot`** عندما يتأخر التابع خلف السجل المضغوط.
 
+### تفكيك صياغة Rust من المبادئ الأولى (`&impl Clock`، `BinaryHeap<Reverse<Event>>`، و `Ord`/`PartialOrd`)
+
+- **`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`:** صياغة `impl Trait` في موضع المعاملات اختصار لـ **تعميم ثابت الإرسال (Static Dispatch)** مكافئ لـ `<C: Clock, R: Rng, N: Network>`؛ يولّد المترجم نسخة مخصّصة (`Monomorphization`) لكل بيئة (حقيقية أو محاكى DST) بصفر كلفة `vtable`.
+- **`BinaryHeap<Reverse<Event>>`:** طابور الأولوية القياسي في Rust هو **Max-Heap** (يُخرج الأكبر أولًا)؛ تغليف `Event` داخل `std::cmp::Reverse<T>` يعكس ناتج `Ord::cmp` ليحوّله إلى **Min-Heap** يُخرج الحدث الأقرب زمنيًا `(at, seq)` أولًا.
+- **تطبيق `Ord` + `PartialOrd` + `Eq` + `PartialEq` عبر مقارنة صفّية `(self.at, self.seq).cmp(&(o.at, o.seq))`:** مقارنة الصفوف (Tuples) تقارن الحقل الأول (`at`) ثم تفك التعادل تلقائيًا بالحقل الثاني (`seq`)، ما يضمن **ترتيبًا كليًا حتميًا** بلا أي عشوائية عند تساوي الطابع الزمني.
+- **`BTreeMap` / `BTreeSet` بدل `HashMap` / `HashSet`:** لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل، يتغير ترتيب التكرار عبر التشغيلات؛ أما `BTreeMap`/`BTreeSet` فترتيبهما حتمي بالمفتاح وهو شرط أساسي لإعادة الإنتاج بتًّا لبت في DST.
+- **`self.matched.entry(from).and_modify(|m| *m = (*m).max(matched)).or_insert(matched)`:** سلسلة `Entry API` تبحث عن المفتاح مرة واحدة فقط، تحدّث القيمة إن وُجدت بـ `and_modify`، أو تُدرجها بـ `or_insert` إن غابت.
+
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
 
 ```rust

@@ -31,6 +31,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`fn(&'static str)`، `&mut &'a str`، و `PhantomData<fn(T) -> T>`)
+
+- **`fn run_static(f: fn(&'static str))`:** النوع **`fn(...)`** (بأحرف صغيرة) هو **مؤشّر دالة** خالٍ من الحالة (بعكس سمة الإغلاق `Fn(...)`)؛ ولأن معاملات الدوال متباينة عكسيًا (`Contravariant`)، تقبل `f` الدالة `accept_any` التي تحمل ضمنيًا النوع الأعمّ `for<'a> fn(&'a str)`.
+- **`fn overwrite<'a>(slot: &mut &'a str, val: &'a str)`:** مرجعان متداخلان: الخارجي `&mut` (متباين طرديًا مع عمر الاستعارة)، والداخلي `&'a str` في موضع `T` داخل `&mut T` — وبما أن `&mut T` **ثابت (`Invariant`)** في `T`، يمنع المترجم تقصير `&mut &'static str` إلى `&mut &'a str`.
+- **`&'b mut Vec<&'a str>` (فصل عمر الاستعارة عن عمر العناصر):** وضع عمرين منفصلين `'b` و `'a` يضمن عدم توحيد عمر `Vec` مع عمر العناصر المخزّنة داخله، لأن `&'b mut T` ثابت في `T = Vec<&'a str>`.
+- **`_marker: PhantomData<&'a T>` و `PhantomData<fn(T) -> T>`:** نوع صفري الحجم (`0` بايت) لا يستهلك ذاكرة وقت التشغيل؛ يُدرَج كحقل لتلقين المترجم قواعد التباين (طردي لـ `&'a T` وثابت لـ `fn(T) -> T`) و Drop Check للأنواع العامة.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` بفصل مدة صلاحية الاستعارة المتغيرة `'b` عن مدة العناصر `'a` (`&'b mut Vec<&'a str>`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): ثبات `&'a mut T` في `T`
