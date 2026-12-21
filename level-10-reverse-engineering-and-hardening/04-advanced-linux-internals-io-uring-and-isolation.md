@@ -66,6 +66,8 @@ echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
 unshare --user --map-root-user --pid --fork --net --mount ./my_app
 ```
 
+> **حزمة عملية:** جرّب فحوصات سياسة عزل Linux (قائمة `seccomp` وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-10-security`](../examples/level-10-security).
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
