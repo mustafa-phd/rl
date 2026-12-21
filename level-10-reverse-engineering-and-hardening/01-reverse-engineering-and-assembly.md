@@ -59,6 +59,8 @@ RUSTFLAGS="-C strip=symbols -C panic=abort --remap-path-prefix=$HOME=/build --re
   cargo build --release
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `rotl32` ومصنّف تشويه الرموز `classify_rust_symbol` ومحلّل ترويسة `parse_vtable_header` من اختبارات فاشلة بصفر تبعيات في [`ex-10-hardening`](../exercises/ex-10-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-hardening`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

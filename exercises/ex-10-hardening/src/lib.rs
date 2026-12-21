@@ -1,11 +1,14 @@
-//! # مختبر المستوى 10: التحصين والعزل وأمن سلسلة التوريد (`Hardening, Isolation & SLSA`)
+//! # مختبر المستوى 10: الهندسة العكسية والتحصين والعزل وأمن سلسلة التوريد (`RE, Hardening, Isolation & SLSA`)
 //!
-//! الهدف: تطبيق ثلاث ركائز أمنية من المستوى 10 دون تبعيات خارجية وبلا `unsafe`:
-//! 1. **تحصين الذاكرة ونظافة المفاتيح (درسا 10.2 و 10.3):**
+//! الهدف: تطبيق أربع ركائز أمنية من المستوى 10 (الدروس 10.1–10.5) دون تبعيات خارجية وبلا `unsafe`:
+//! 1. **الهندسة العكسية وبصمات ABI (درس 10.1):**
+//!    `rotl32`، تصنيف تشويه الرموز (`ManglingScheme` و `classify_rust_symbol`)،
+//!    وفك ترويسة جدول الدوال الافتراضية (`VtableHeader` و `parse_vtable_header`).
+//! 2. **تحصين الذاكرة ونظافة المفاتيح (درسا 10.2 و 10.3):**
 //!    `verify_pinned_fingerprint`، `spectre_safe_get`، و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`).
-//! 2. **عزل Linux وضبط الموارد (درس 10.4):**
+//! 3. **عزل Linux وضبط الموارد (درس 10.4):**
 //!    `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` (قائمة `seccomp` البيضاء وثوابت العزل).
-//! 3. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 10.5):**
+//! 4. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 10.5):**
 //!    بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`)
 //!    ومحلّل ترويسة W3C `traceparent` مع نشر المقطع الفرعي (`child_traceparent`).
 //!
@@ -25,7 +28,63 @@ use std::fmt;
 use std::marker::PhantomData;
 
 // ============================================================================
-// الركيزة 1 (درسا 10.2 و 10.3): تحصين الذاكرة ونظافة المفاتيح
+// الركيزة 1 (درس 10.1): الهندسة العكسية وبصمات ABI وتشويه الرموز وترويسة Vtable
+// ============================================================================
+
+/// دوّر القيمة `x` يسارًا بمقدار `n` بت عبر `u32::rotate_left`.
+///
+/// - يلتف مقدار الإزاحة `n` تلقائيًا بتردّد 32 (`n % 32`)، بحيث تعطي `rotl32(0x8000_0001, 1)`
+///   و `rotl32(0x8000_0001, 33)` النتيجة نفسها (`0x0000_0003`).
+/// - **ملاحظة (Rust 2024):** في ثنائي مستقل أو حدّ FFI نستخدم `#[unsafe(no_mangle)] pub extern "C"`
+///   لتثبيت الرمز واتفاقية الاستدعاء، لكنها مستبعدة هنا لأن الحزمة تفرض `#![forbid(unsafe_code)]`.
+pub fn rotl32(_x: u32, _n: u32) -> u32 {
+    todo!("أعد x.rotate_left(n)")
+}
+
+/// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`/`Mach-O`/`PE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManglingScheme {
+    /// التشويه التقليدي (`legacy`) المشتق من Itanium C++ بالبادئة `_ZN`.
+    Legacy,
+    /// التشويه الحديث (`v0`) بالبادئة `_RNv`.
+    V0,
+    /// رمز غير مشوّه أو لا يتبع بادئتي Rust القياسيتين.
+    Unknown,
+}
+
+/// صنّف اسم رمز ثنائي حسب بادئة تشويه رموز Rust.
+///
+/// - إذا بدأ الرمز بـ `"_ZN"` أعد `ManglingScheme::Legacy`.
+/// - إذا بدأ الرمز بـ `"_RNv"` أعد `ManglingScheme::V0`.
+/// - خلاف ذلك أعد `ManglingScheme::Unknown`.
+pub fn classify_rust_symbol(_symbol: &str) -> ManglingScheme {
+    todo!("افحص البادئتين _ZN و _RNv عبر starts_with وأعد ManglingScheme المناسب")
+}
+
+/// ترويسة جدول الدوال الافتراضية (`Vtable Header`) على معمارية 64-بت (أول 24 بايت في `.data.rel.ro`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VtableHeader {
+    /// مؤشر دالة الهدم `drop_in_place::<T>` عند الإزاحة `+0x00`.
+    pub drop_ptr: u64,
+    /// حجم النوع الملموس بالبايت (`size_of::<T>`) عند الإزاحة `+0x08`.
+    pub size: u64,
+    /// محاذاة النوع بالبايت (`align_of::<T>`) عند الإزاحة `+0x10` (يجب أن تكون قوة للعدد 2).
+    pub align: u64,
+}
+
+/// فكّ ترميز ترويسة `VtableHeader` من شريحة بطول **24 بايت بالضبط** بترتيب Little-Endian دون `panic!`.
+///
+/// - إذا لم يكن `bytes.len() == 24` (أقصر أو أطول من 24 بايت)، أعد `None`.
+/// - اقرأ ثلاثة أعداد `u64` بترتيب Little-Endian (`drop_ptr` في `0..8`، `size` في `8..16`، `align` في `16..24`).
+/// - تحقّق أن `align.is_power_of_two()` (يرفض الصفر والقيم التي ليست قوة للعدد 2) وإلا أعد `None`.
+pub fn parse_vtable_header(_bytes: &[u8]) -> Option<VtableHeader> {
+    todo!(
+        "تحقق من طول 24 بايت بالضبط ثم فكّ 3 قيم u64 بـ from_le_bytes وتحقق من align.is_power_of_two()"
+    )
+}
+
+// ============================================================================
+// الركيزة 2 (درسا 10.2 و 10.3): تحصين الذاكرة ونظافة المفاتيح
 // ============================================================================
 
 /// قارن بصمتين مثبَّتتين (`Noise_IK` / TLS Pinning) بزمن ثابت دون خروج مبكر عند أول بايت مختلف.
@@ -89,7 +148,7 @@ impl Drop for SecretBuf<'_> {
 }
 
 // ============================================================================
-// الركيزة 2 (درس 10.4): عزل Linux وضبط الموارد (`Cgroups v2` و `seccomp`)
+// الركيزة 3 (درس 10.4): عزل Linux وضبط الموارد (`Cgroups v2` و `seccomp`)
 // ============================================================================
 
 /// سبب رفض طلب حجز الموارد في `Cgroups v2`.
@@ -220,7 +279,7 @@ impl IsolationPolicy {
 }
 
 // ============================================================================
-// الركيزة 3 (درس 10.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
+// الركيزة 4 (درس 10.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
 // ============================================================================
 
 /// حالة حزمة برمجية قبل التحقق من إثبات مصدر `SLSA`.
@@ -330,6 +389,76 @@ impl TraceContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotl32_rotates_bits_and_wraps_shift_amount() {
+        assert_eq!(rotl32(0x8000_0001, 1), 0x0000_0003);
+        assert_eq!(rotl32(0x8000_0001, 33), 0x0000_0003);
+        assert_eq!(rotl32(0x1234_5678, 8), 0x3456_7812);
+        assert_eq!(rotl32(0xDEAD_BEEF, 0), 0xDEAD_BEEF);
+        assert_eq!(rotl32(0xDEAD_BEEF, 32), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn classify_rust_symbol_distinguishes_legacy_v0_and_unknown() {
+        assert_eq!(
+            classify_rust_symbol("_ZN4core3fmt5write17h1234567890abcdefE"),
+            ManglingScheme::Legacy
+        );
+        assert_eq!(
+            classify_rust_symbol("_RNvCs1234_7mycrate8fast_xor"),
+            ManglingScheme::V0
+        );
+        assert_eq!(classify_rust_symbol("_ZN"), ManglingScheme::Legacy);
+        assert_eq!(classify_rust_symbol("_RNv"), ManglingScheme::V0);
+        assert_eq!(classify_rust_symbol("fast_xor"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RN"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol(""), ManglingScheme::Unknown);
+    }
+
+    #[test]
+    fn parse_vtable_header_decodes_le_fields_and_validates_alignment() {
+        let mut raw = [0u8; 24];
+        raw[0..8].copy_from_slice(&0x0000_5555_5555_1234u64.to_le_bytes());
+        raw[8..16].copy_from_slice(&8u64.to_le_bytes());
+        raw[16..24].copy_from_slice(&8u64.to_le_bytes());
+        assert_eq!(
+            parse_vtable_header(&raw),
+            Some(VtableHeader {
+                drop_ptr: 0x0000_5555_5555_1234,
+                size: 8,
+                align: 8,
+            })
+        );
+
+        // نوع صفري الحجم (ZST): size = 0 ومحاذاة صالحة = 1 (قوة للعدد 2)
+        let mut zst = [0u8; 24];
+        zst[16..24].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(
+            parse_vtable_header(&zst),
+            Some(VtableHeader {
+                drop_ptr: 0,
+                size: 0,
+                align: 1,
+            })
+        );
+
+        // شرائح أقصر أو أطول من 24 بايت تُرفض دون panic!
+        assert_eq!(parse_vtable_header(&[]), None);
+        assert_eq!(parse_vtable_header(&raw[..23]), None);
+        let mut too_long = [0u8; 25];
+        too_long[..24].copy_from_slice(&raw);
+        assert_eq!(parse_vtable_header(&too_long), None);
+
+        // محاذاة صفرية أو ليست قوة للعدد 2 تُرفض
+        let mut zero_align = raw;
+        zero_align[16..24].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(parse_vtable_header(&zero_align), None);
+
+        let mut bad_align = raw;
+        bad_align[16..24].copy_from_slice(&6u64.to_le_bytes());
+        assert_eq!(parse_vtable_header(&bad_align), None);
+    }
 
     #[test]
     fn verify_pinned_fingerprint_compares_bytes_and_lengths() {
