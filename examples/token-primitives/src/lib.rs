@@ -7,8 +7,9 @@
 //! - ترميز وفك ترميز `Base64url` غير المبطَّن (RFC 4648 §5) عبر `base64ct`.
 //! - حساب وسم `HMAC-SHA256` (`compute_hs256_mac`) للتحقق الصارم من `JWS`/`JWT HS256`.
 //! - ترميز ما قبل المصادقة القياسي `PAE` (`pae_encode`).
-//! - التشفير المصادَق القياسي بنمط `PASETO v4.local` (`seal_paseto_v4_local` / `open_paseto_v4_local`)
-//!   بـ `nonce` طوله 32 بايت مع اشتقاق `BLAKE2b` للمفتاح الفرعي و `XNonce` وتشفير `XChaCha20Poly1305`.
+//! - التشفير المصادَق المتوافق سلكيًا مع مواصفة `PASETO v4.local` (`seal_paseto_v4_local` /
+//!   `open_paseto_v4_local`) بـ `nonce` طوله 32 بايت مع اشتقاق `BLAKE2b` المفتاحي (`Ek`, `n2`, `Ak`)
+//!   وتشفير `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 //! - التحقق من `PKCE S256` وفق RFC 7636 (`validate_pkce_verifier`، `derive_pkce_s256_challenge`،
 //!   `verify_pkce_s256`) بمقارنة ثابتة الزمن عبر `subtle`.
 //!
@@ -20,10 +21,16 @@
 //! > (مثل `jsonwebtoken` أو `pasetors` أو `oauth2`) مع توليد قيم `nonce` عشوائية تشفيريًا لكل رمز.
 
 use base64ct::{Base64UrlUnpadded, Encoding};
-use blake2::{Blake2b512, Digest as Blake2Digest};
-use chacha20poly1305::{
-    aead::{Aead, KeyInit, Payload},
-    XChaCha20Poly1305, XNonce,
+use blake2::{
+    digest::{
+        consts::{U32, U56},
+        Mac as Blake2Mac,
+    },
+    Blake2bMac,
+};
+use chacha20::{
+    cipher::{KeyIvInit, StreamCipher},
+    XChaCha20,
 };
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -32,18 +39,23 @@ use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
+type Blake2bMac256 = Blake2bMac<U32>;
+type Blake2bMac448 = Blake2bMac<U56>;
 
-/// ترويسة الرمز المحلي بنمط `PASETO v4.local`.
+/// ترويسة الرمز المحلي وفق مواصفة `PASETO v4.local`.
 pub const PASETO_V4_LOCAL_HEADER: &str = "v4.local.";
 
-/// طول الـ `nonce` القياسي في بناء `PASETO v4.local` (32 بايت = 256-bit).
+/// طول الـ `nonce` العشوائي في `PASETO v4.local` (32 بايت = 256-bit).
 pub const PASETO_V4_LOCAL_NONCE_LEN: usize = 32;
 
-/// طول وسم المصادقة `Poly1305` (16 بايت = 128-bit).
-const POLY1305_TAG_LEN: usize = 16;
+/// طول وسم المصادقة `BLAKE2b-256` في `PASETO v4.local` (32 بايت = 256-bit).
+const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
 
-/// سياق فصل النطاق لاشتقاق مفتاح التشفير و `XNonce` داخل `v4.local` التعليمي.
-const PASETO_V4_LOCAL_KDF_DOMAIN: &[u8] = b"paseto-v4-local-style-xchacha20poly1305-v1";
+/// سياق فصل النطاق الرسمي لاشتقاق مفتاح التشفير `Ek` (32 بايت) و `n2` (24 بايت) في `v4.local`.
+const PASETO_V4_LOCAL_ENC_DOMAIN: &[u8] = b"paseto-encryption-key";
+
+/// سياق فصل النطاق الرسمي لاشتقاق مفتاح المصادقة `Ak` (32 بايت) في `v4.local`.
+const PASETO_V4_LOCAL_AUTH_DOMAIN: &[u8] = b"paseto-auth-key-for-aead";
 
 /// الحد الأدنى لطول `code_verifier` وفق RFC 7636 القسم 4.1.
 pub const PKCE_MIN_VERIFIER_LEN: usize = 43;
@@ -95,7 +107,7 @@ impl fmt::Display for PrimitiveError {
                 f.write_str("invalid PASETO header (expected 'v4.local.')")
             }
             Self::PasetoPayloadTooShort => {
-                f.write_str("PASETO v4.local payload shorter than nonce + Poly1305 tag")
+                f.write_str("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")
             }
             Self::PasetoEncryptionFailed => f.write_str("PASETO v4.local encryption failed"),
             Self::PasetoDecryptionFailed => {
@@ -151,27 +163,57 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-fn derive_paseto_subkey_and_nonce(
+fn derive_paseto_v4_local_keys(
     key: &PasetoLocalKey,
     nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
-) -> (Zeroizing<[u8; 32]>, [u8; 24]) {
-    let mut hasher = Blake2b512::new();
-    hasher.update(PASETO_V4_LOCAL_KDF_DOMAIN);
-    hasher.update(nonce);
-    hasher.update(key.as_bytes());
-    let mut digest = Zeroizing::new([0u8; 64]);
-    digest.copy_from_slice(&hasher.finalize());
+) -> (Zeroizing<[u8; 32]>, [u8; 24], Zeroizing<[u8; 32]>) {
+    let mut enc_kdf =
+        Blake2bMac448::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
+    enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
+    enc_kdf.update(nonce);
+    let mut tmp = Zeroizing::new([0u8; 56]);
+    tmp.copy_from_slice(&enc_kdf.finalize().into_bytes());
 
     let mut enc_key = Zeroizing::new([0u8; 32]);
-    enc_key.copy_from_slice(&digest[..32]);
+    enc_key.copy_from_slice(&tmp[..32]);
 
     let mut xnonce = [0u8; 24];
-    xnonce.copy_from_slice(&digest[32..56]);
+    xnonce.copy_from_slice(&tmp[32..56]);
 
-    (enc_key, xnonce)
+    let mut auth_kdf =
+        Blake2bMac256::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
+    auth_kdf.update(PASETO_V4_LOCAL_AUTH_DOMAIN);
+    auth_kdf.update(nonce);
+    let mut auth_key = Zeroizing::new([0u8; 32]);
+    auth_key.copy_from_slice(&auth_kdf.finalize().into_bytes());
+
+    (enc_key, xnonce, auth_key)
 }
 
-/// يشفّر حمولة في رمز محلي بنمط `PASETO v4.local` باستخدام `BLAKE2b` و `XChaCha20Poly1305` و `PAE`.
+fn compute_paseto_v4_local_tag(
+    auth_key: &[u8; 32],
+    nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
+    ciphertext: &[u8],
+    footer: &[u8],
+    implicit_assertion: &[u8],
+) -> [u8; PASETO_V4_LOCAL_TAG_LEN] {
+    let pre_auth = pae_encode(&[
+        PASETO_V4_LOCAL_HEADER.as_bytes(),
+        nonce,
+        ciphertext,
+        footer,
+        implicit_assertion,
+    ]);
+    let mut mac =
+        Blake2bMac256::new_from_slice(auth_key).expect("BLAKE2b-256 accepts 32-byte keys");
+    mac.update(&pre_auth);
+    let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
+    tag.copy_from_slice(&mac.finalize().into_bytes());
+    tag
+}
+
+/// يشفّر حمولة في رمز محلي متوافق سلكيًا مع مواصفة `PASETO v4.local`:
+/// اشتقاق `BLAKE2b` المفتاحي (`Ek`, `n2`, `Ak`) + تشفير `XChaCha20` + وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 ///
 /// يصادق هذا البناء على الترويسة (`v4.local.`)، والـ `nonce` (32 بايت)، والنص المشفّر،
 /// والتذييل الاختياري (`footer`)، والادعاء الضمني (`implicit_assertion`) معًا دون السماح بأي عبث.
@@ -185,29 +227,20 @@ pub fn seal_paseto_v4_local(
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<String, PrimitiveError> {
-    let (enc_key, xnonce_bytes) = derive_paseto_subkey_and_nonce(key, nonce);
-    let aad = pae_encode(&[
-        PASETO_V4_LOCAL_HEADER.as_bytes(),
-        nonce,
-        footer,
-        implicit_assertion,
-    ]);
+    let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, nonce);
 
-    let cipher = XChaCha20Poly1305::new(enc_key.as_ref().into());
-    let xnonce = XNonce::from_slice(&xnonce_bytes);
-    let ciphertext = cipher
-        .encrypt(
-            xnonce,
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
+    let mut ciphertext = plaintext.to_vec();
+    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
+    cipher.apply_keystream(&mut ciphertext);
 
-    let mut body = Vec::with_capacity(PASETO_V4_LOCAL_NONCE_LEN + ciphertext.len());
+    let tag =
+        compute_paseto_v4_local_tag(&auth_key, nonce, &ciphertext, footer, implicit_assertion);
+
+    let mut body =
+        Vec::with_capacity(PASETO_V4_LOCAL_NONCE_LEN + ciphertext.len() + PASETO_V4_LOCAL_TAG_LEN);
     body.extend_from_slice(nonce);
     body.extend_from_slice(&ciphertext);
+    body.extend_from_slice(&tag);
 
     let body_b64 = base64url_encode(&body);
     if footer.is_empty() {
@@ -218,7 +251,7 @@ pub fn seal_paseto_v4_local(
     }
 }
 
-/// يفك تشفير رمز بنمط `PASETO v4.local` ويتحقق من مصادقة الحمولة والتذييل (`footer`) والادعاء الضمني.
+/// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 pub fn open_paseto_v4_local(
     key: &PasetoLocalKey,
     token: &str,
@@ -242,34 +275,29 @@ pub fn open_paseto_v4_local(
     };
 
     let body = base64url_decode(body_b64)?;
-    // 32 بايت للـ nonce + 16 بايت لوسم Poly1305 كحد أدنى
-    if body.len() < PASETO_V4_LOCAL_NONCE_LEN + POLY1305_TAG_LEN {
+    // 32 بايت للـ nonce + 32 بايت لوسم BLAKE2b-256 كحد أدنى (64 بايت)
+    if body.len() < PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN {
         return Err(PrimitiveError::PasetoPayloadTooShort);
     }
 
     let mut nonce = [0u8; PASETO_V4_LOCAL_NONCE_LEN];
     nonce.copy_from_slice(&body[..PASETO_V4_LOCAL_NONCE_LEN]);
-    let ciphertext = &body[PASETO_V4_LOCAL_NONCE_LEN..];
+    let tag_offset = body.len() - PASETO_V4_LOCAL_TAG_LEN;
+    let ciphertext = &body[PASETO_V4_LOCAL_NONCE_LEN..tag_offset];
+    let tag = &body[tag_offset..];
 
-    let (enc_key, xnonce_bytes) = derive_paseto_subkey_and_nonce(key, &nonce);
-    let aad = pae_encode(&[
-        PASETO_V4_LOCAL_HEADER.as_bytes(),
-        &nonce,
-        &footer,
-        implicit_assertion,
-    ]);
+    let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, &nonce);
+    let expected_tag =
+        compute_paseto_v4_local_tag(&auth_key, &nonce, ciphertext, &footer, implicit_assertion);
 
-    let cipher = XChaCha20Poly1305::new(enc_key.as_ref().into());
-    let xnonce = XNonce::from_slice(&xnonce_bytes);
-    let plaintext = cipher
-        .decrypt(
-            xnonce,
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
+    // التحقق ثابت الزمن من الوسم قبل فك التشفير (Encrypt-then-MAC)
+    if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
+        return Err(PrimitiveError::PasetoDecryptionFailed);
+    }
+
+    let mut plaintext = ciphertext.to_vec();
+    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
+    cipher.apply_keystream(&mut plaintext);
 
     Ok((plaintext, footer))
 }
@@ -363,6 +391,21 @@ mod tests {
         assert_eq!(pt, payload);
         assert_eq!(decoded_footer, footer);
 
+        // العبث بوسم BLAKE2b-256
+        let rest = token.strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
+        let (body_b64, footer_b64) = rest.split_once('.').unwrap();
+        let mut body = base64url_decode(body_b64).unwrap();
+        let last = body.len() - 1;
+        body[last] ^= 0x01;
+        let tampered_tag = format!(
+            "{PASETO_V4_LOCAL_HEADER}{}.{footer_b64}",
+            base64url_encode(&body)
+        );
+        assert_eq!(
+            open_paseto_v4_local(&key, &tampered_tag, implicit),
+            Err(PrimitiveError::PasetoDecryptionFailed)
+        );
+
         assert_eq!(
             open_paseto_v4_local(&key, &token, b"tenant=other"),
             Err(PrimitiveError::PasetoDecryptionFailed)
@@ -371,6 +414,63 @@ mod tests {
             open_paseto_v4_local(&key, "v2.local.abc", implicit),
             Err(PrimitiveError::InvalidPasetoHeader)
         );
+    }
+
+    #[test]
+    fn paseto_v4_local_matches_official_spec_test_vectors() {
+        // متجهات اختبار مواصفة PASETO Version 4 الرسمية (4-E-1، 4-E-5، 4-E-6)
+        let key_bytes: [u8; 32] = core::array::from_fn(|idx| 0x70u8 + idx as u8);
+        let key = PasetoLocalKey::new(key_bytes);
+
+        // 4-E-1: حمولة فارغة بلا تذييل ولا ادعاء ضمني
+        let nonce_zero = [0u8; PASETO_V4_LOCAL_NONCE_LEN];
+        let expected_4e1 = "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACJ9-FQi28Bj60m8wi4FU0K5kNSrzOWAn0jlvUK52fM_A";
+        let tok_4e1 = seal_paseto_v4_local(&key, &nonce_zero, b"", b"", b"").unwrap();
+        assert_eq!(tok_4e1, expected_4e1);
+        assert_eq!(
+            open_paseto_v4_local(&key, expected_4e1, b"").unwrap(),
+            (Vec::new(), Vec::new())
+        );
+
+        // 4-E-5: حمولة مع تذييل وبدون ادعاء ضمني
+        let nonce_5: [u8; 32] = [
+            0x45, 0x74, 0x2c, 0x97, 0x6d, 0x68, 0x4f, 0xf8, 0x4e, 0xbd, 0xc0, 0xde, 0x59, 0x80,
+            0x9a, 0x97, 0xcd, 0xa2, 0xf6, 0x4c, 0x84, 0xfd, 0xa1, 0x9b, 0x0e, 0xde, 0x7a, 0x4c,
+            0x28, 0x31, 0x23, 0x1c,
+        ];
+        let payload_5 = br#"{"data":"this is a signed message","exp":"2022-01-01T00:00:00+00:00"}"#;
+        let footer_5 = br#"{"kid":"zVhMiPBP9fQp2RzvjOrientohQCrpa16vcnAeroGJwRt"}"#;
+        let expected_4e5 = "v4.local.RXQsl21oT_hOvcDeWYCal82i9kyE_aGbDt56TCgxIxxEwglrNPoNKK5hze3aGsXm9duFHfVDd7tvb5QCXS4wcqDv3HwJey7I29wr7p4HOB2Sk4qXR7_16--D1scu6kL7g7QaHRu_9mIa3n2WCDjtd8E7sEcVvmsICLMtqUHKCsq75f7heg.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
+        let tok_4e5 = seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, b"").unwrap();
+        assert_eq!(tok_4e5, expected_4e5);
+        assert_eq!(
+            open_paseto_v4_local(&key, expected_4e5, b"").unwrap(),
+            (payload_5.to_vec(), footer_5.to_vec())
+        );
+
+        // 4-E-6: حمولة مع تذييل وادعاء ضمني
+        let implicit_6 = br#"{"test-vector":"4-E-6"}"#;
+        let expected_4e6 = "v4.local.RXQsl21oT_hOvcDeWYCal82i9kyE_aGbDt56TCgxIxxEwglrNPoNKK5hze3aGsXm9duFHfVDd7tvb5QCXS4wcqDv3HwJey7I29wr7p4HOB2Sk4qXR7_16--D1scu6kL7g7QaHRvfcYGeRBqGKdqkh0SB3FnL8J641sUxsW5QqZ026TzDnA.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
+        let tok_4e6 =
+            seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, implicit_6).unwrap();
+        assert_eq!(tok_4e6, expected_4e6);
+        assert_eq!(
+            open_paseto_v4_local(&key, expected_4e6, implicit_6).unwrap(),
+            (payload_5.to_vec(), footer_5.to_vec())
+        );
+    }
+
+    #[test]
+    fn paseto_v4_local_rejects_body_shorter_than_64_bytes() {
+        let key = PasetoLocalKey::new([0x77u8; 32]);
+        for len in [1usize, 32, 48, 63] {
+            let short_body = vec![0xAAu8; len];
+            let token = format!("{PASETO_V4_LOCAL_HEADER}{}", base64url_encode(&short_body));
+            assert_eq!(
+                open_paseto_v4_local(&key, &token, b""),
+                Err(PrimitiveError::PasetoPayloadTooShort)
+            );
+        }
     }
 
     #[test]

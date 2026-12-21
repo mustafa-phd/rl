@@ -35,7 +35,6 @@ pub struct JwtClaimsView<'a> {
 pub struct JwtPolicy<'a> {
     pub expected_iss: &'a str,
     pub expected_aud: &'a str,
-    pub pinned_kid: &'a str,
     pub now_unix: u64,
     pub leeway_secs: u64,
 }
@@ -51,7 +50,7 @@ pub enum TokenValidationError {
     InvalidIssuer,
     /// الجمهور `aud` لا يطابق الخدمة المستهدفة.
     InvalidAudience,
-    /// الرمز منتهي الصلاحية (`now_unix > exp + leeway_secs`).
+    /// الرمز منتهي الصلاحية (`now_unix >= exp + leeway_secs`).
     TokenExpired,
     /// الرمز لم يدخل حيّز الصلاحية بعد (`now_unix + leeway_secs < nbf`).
     TokenNotYetValid,
@@ -71,7 +70,7 @@ pub fn validate_jwt_header(
 /// تحقّق بصرامة من مطالبات `JWT` وفق `policy`:
 /// 1. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
 /// 2. إذا كان `claims.aud != policy.expected_aud` أعد `Err(TokenValidationError::InvalidAudience)`.
-/// 3. إذا كان `policy.now_unix > claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
+/// 3. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
 /// 4. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
 ///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
 #[allow(unused_variables)]
@@ -138,7 +137,6 @@ mod tests {
         let policy = JwtPolicy {
             expected_iss: "https://idp.internal",
             expected_aud: "orders-api",
-            pinned_kid: "key-2026-01",
             now_unix: 2_000,
             leeway_secs: 30,
         };
@@ -151,9 +149,9 @@ mod tests {
         };
         assert_eq!(validate_jwt_claims(&ok_claims, &policy), Ok(()));
 
-        // مقبول ضمن هامش السماح leeway_secs
+        // مقبول ضمن هامش السماح leeway_secs (قبل الحد الدقيق لـ exp بثانية واحدة، وعند حد nbf)
         let leeway_claims = JwtClaimsView {
-            exp: 1_970,
+            exp: 1_971,
             nbf: Some(2_030),
             ..ok_claims
         };
@@ -181,10 +179,11 @@ mod tests {
             Err(TokenValidationError::InvalidAudience)
         );
 
+        // مرفوض عند الحد الدقيق (exp + leeway_secs == now_unix) وفق RFC 7519 §4.1.4
         assert_eq!(
             validate_jwt_claims(
                 &JwtClaimsView {
-                    exp: 1_969,
+                    exp: 1_970,
                     ..ok_claims
                 },
                 &policy

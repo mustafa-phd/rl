@@ -3,7 +3,7 @@
 //!
 //! > **تنبيه أمني (للتعلّم فقط — ليس بديلًا عن مكتبات الإنتاج المدقَّقة):**
 //! > هذا المختبر يعرض البدائيات الأمنية الأساسية لفهم آليات التحقق الصارم من `JWS HS256`
-//! > وترميز `PAE` وبنية `v4.local` (باستخدام `XChaCha20Poly1305` و `BLAKE2b`) وتحدي `PKCE S256`.
+//! > وترميز `PAE` وبنية `v4.local` المتوافقة سلكيًا (باستخدام اشتقاق `BLAKE2b` المفتاحي و`XChaCha20` ووسم `BLAKE2b-256`) وتحدي `PKCE S256`.
 //! > في الأنظمة الإنتاجية استخدم دائمًا مكتبات معيارية مدقَّقة ومواكبة للمواصفات الكاملة
 //! > (مثل `jsonwebtoken` أو `pasetors` أو `oauth2`) مع توليد قيم `nonce` عشوائية تشفيريًا لكل رمز.
 
@@ -123,7 +123,7 @@ impl fmt::Display for TokenError {
                 f.write_str("invalid PASETO header (expected 'v4.local.')")
             }
             Self::PasetoPayloadTooShort => {
-                f.write_str("PASETO v4.local payload shorter than nonce + Poly1305 tag")
+                f.write_str("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")
             }
             Self::PasetoEncryptionFailed => f.write_str("PASETO v4.local encryption failed"),
             Self::PasetoDecryptionFailed => {
@@ -245,7 +245,7 @@ pub fn verify_jws_hs256(
         });
     }
 
-    if policy.now_unix > claims.exp.saturating_add(policy.leeway_secs) {
+    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(TokenError::TokenExpired {
             exp: claims.exp,
             now: policy.now_unix,
@@ -386,6 +386,27 @@ mod tests {
     fn jws_hs256_rejects_expired_not_yet_valid_wrong_iss_and_wrong_aud() {
         let key = HmacSigningKey::new([0x5Au8; 32]);
         let policy = sample_policy();
+
+        // منتهي الصلاحية عند الحد الدقيق (exp + leeway_secs == now_unix) وفق RFC 7519 §4.1.4
+        let mut exact_boundary = sample_claims();
+        exact_boundary.exp = policy.now_unix - policy.leeway_secs;
+        let tok_boundary = sign_jws_hs256(&key, &policy.pinned_kid, &exact_boundary).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&tok_boundary, &key, &policy),
+            Err(TokenError::TokenExpired {
+                exp: exact_boundary.exp,
+                now: policy.now_unix,
+            })
+        );
+
+        // مقبول قبل الحد الدقيق بثانية واحدة (exp + leeway_secs == now_unix + 1)
+        let mut one_sec_left = sample_claims();
+        one_sec_left.exp = policy.now_unix - policy.leeway_secs + 1;
+        let tok_valid_boundary = sign_jws_hs256(&key, &policy.pinned_kid, &one_sec_left).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&tok_valid_boundary, &key, &policy),
+            Ok(one_sec_left)
+        );
 
         // منتهي الصلاحية بعد تجاوز هامش السماح
         let mut expired = sample_claims();
