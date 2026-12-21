@@ -33,16 +33,41 @@ fn main() {
 }
 ```
 
-### مقتطف حقيقي: أمر `Tauri` ومكوّن `relm4` (فوق `gtk-rs`)
+### مقتطف حقيقي: أمر `Tauri` وواجهة `gtk-rs` (`gtk4`) ومكوّن `relm4`
 
 ```rust
-// [خارجي: يتطلب tauri = "2" أو relm4 = "0.9" و gtk4]
-// 1) Tauri: حدّ IPC آمن مع حالة مشتركة عبر tauri::State
-// #[tauri::command]
-// fn read_metric(st: tauri::State<'_, std::sync::Mutex<i32>>) -> Result<i32, String> {
-//     Ok(*st.lock().map_err(|_| "poisoned")?)
-// }
-// 2) relm4 (فوق gtk-rs): impl SimpleComponent for Counter { type Input = Msg; fn update(&mut self, msg: Msg, ...) { ... } }
+// [خارجي: يتطلب tauri = "2" أو gtk4 = "0.9" و relm4 = "0.9"]
+use gtk4::prelude::*;
+use relm4::prelude::*;
+
+#[tauri::command]
+fn read_metric(st: tauri::State<'_, std::sync::Mutex<i32>>) -> Result<i32, String> {
+    Ok(*st.lock().map_err(|_| "poisoned")?)
+}
+
+fn build_gtk_window(app: &gtk4::Application) {
+    let btn = gtk4::Button::with_label("حفظ");
+    btn.connect_clicked(|_| println!("saved"));
+    gtk4::ApplicationWindow::builder().application(app).title("App").child(&btn).build().present();
+}
+
+struct Counter { value: i32 }
+#[derive(Debug)]
+enum CounterMsg { Inc }
+impl SimpleComponent for Counter {
+    type Init = i32;
+    type Input = CounterMsg;
+    type Output = ();
+    type Root = gtk4::Window;
+    type Widgets = gtk4::Button;
+    fn init_root() -> Self::Root { gtk4::Window::default() }
+    fn init(init: i32, _root: Self::Root, _sender: ComponentSender<Self>) -> ComponentParts<Self> {
+        ComponentParts { model: Self { value: init }, widgets: gtk4::Button::with_label("+1") }
+    }
+    fn update(&mut self, msg: CounterMsg, _sender: ComponentSender<Self>) {
+        match msg { CounterMsg::Inc => self.value += 1 }
+    }
+}
 ```
 
 ### خطأ قريب (Near-Miss)

@@ -25,17 +25,33 @@ fn main() {
 }
 ```
 
-### خادم `Axum` + عميل `reqwest` في مشروع حقيقي
+### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع حقيقي
 
 ```rust
-// [خارجي: يتطلب axum = "0.7" و tokio و tower و reqwest = "0.12"]
+// [خارجي: يتطلب axum = "0.7" و hyper = "1" و tower و tower-http و reqwest = "0.12" و tokio]
 use axum::{extract::{Path, State}, routing::get, Json, Router};
-use std::{sync::Arc, time::Duration};
-async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> Json<String> { Json(format!("{db}:{id}")) }
-// Router::new().route("/users/:id", get(get_user)).with_state(Arc::new("pg".into()))
-//   .layer(tower::limit::ConcurrencyLimitLayer::new(256))
-//   .layer(tower_http::timeout::TimeoutLayer::new(Duration::from_secs(5)));
-// العميل: أنشئ reqwest::Client::builder().timeout(Duration::from_secs(3)).build()? مرة واحدة وشاركه!
+use hyper::{body::Incoming, Request, Response};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+
+async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> Json<String> {
+    Json(format!("{db}:{id}"))
+}
+
+fn build_router(db: Arc<String>) -> Router {
+    Router::new()
+        .route("/users/:id", get(get_user))
+        .with_state(db)
+        .layer(tower::limit::ConcurrencyLimitLayer::new(256))
+        .layer(tower_http::timeout::TimeoutLayer::new(Duration::from_secs(5)))
+}
+
+async fn hyper_service(_req: Request<Incoming>) -> Result<Response<String>, Infallible> {
+    Ok(Response::new("ok".into())) // معالج hyper منخفض المستوى عبر service_fn
+}
+
+fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().timeout(Duration::from_secs(3)).build() // يُنشأ مرة واحدة ويُشارك
+}
 ```
 
 > **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-11-web-db`](../examples/level-11-web-db).
