@@ -94,33 +94,64 @@ fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mis
 > **التصحيح:** ولّد الـ SBOM وإثبات **SLSA** تلقائيًا في CI معزول واربطهما ببصمة SHA-256، واحجب الأسرار في `tracing` عبر `#[instrument(skip(secret))]`.
 
 ## توقّع النتيجة
-في ترويسة **W3C `traceparent`** (`00-<trace_id>-<span_id>-01`) بين خدمتين، ما الذي يتطابق وما الذي يتغير؟
+في ترويسة **W3C `traceparent`** (`00-<trace-id>-<parent-id>-01`) بين خدمتين، ما الذي يتطابق وما الذي يتغير؟
 ```rust
 fn main() {
-    let parent = "00-4bf92f35-00f067aa-01";
-    let child = format!("00-{}-{}-01", "4bf92f35", "b7ad6b71");
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let child = format!(
+        "00-{}-{}-01",
+        "4bf92f3577b34da6a3ce929d0e0e4736",
+        "b7ad6b7169203331",
+    );
     println!("{parent}\n{child}");
 }
 ```
 <details><summary>تحقق من توقعك</summary>
 
-يتطابق **`trace_id`** (`4bf92f35`) لربط الرحلة كاملة في Jaeger/Tempo، بينما يتغير **`span_id`** (`00f067aa` -> `b7ad6b71`) لتمييز كل خطوة فرعية مع تسجيل الأب `parent_id`.
+يتطابق **`trace-id`** (`4bf92f3577b34da6a3ce929d0e0e4736`، بطول 32 محرفًا ست عشريًا صغيرًا) لربط الرحلة كاملة في Jaeger/Tempo، بينما يتغير **`parent-id`** (`00f067aa0ba902b7` -> `b7ad6b7169203331`، بطول 16 محرفًا ست عشريًا صغيرًا) لتمييز كل خطوة فرعية مع تسجيل المقطع الأب.
 </details>
 
 ## تحدي
-اكتب `parse_traceparent(hdr: &str) -> Option<(&str, &str)>` تتحقق من 4 أجزاء مفصولة بـ `'-'` وتبدأ بـ `"00"` وتعيد `(trace_id, span_id)` بلا `panic!`، واختبر حالة صالحة وفاسدة في `main`.
+اكتب `parse_traceparent(hdr: &str) -> Option<(&str, &str)>` تتحقق من 4 أجزاء مفصولة بـ `'-'` وفق معيار W3C Trace Context Level 1: الإصدار `"00"` (محرفان)، و`trace-id` بطول 32، و`parent-id` بطول 16، و`trace-flags` بطول 2، بحيث تكون جميع المحارف ASCII ست عشرية صغيرة (`0-9` و`a-f`) مع رفض القيم الصفرية بالكامل لـ `trace-id` أو `parent-id` ورفض أي أجزاء إضافية بلا `panic!`، واختبر الحالات الصالحة والفاسدة في `main`.
 <details><summary>الحل المقترح</summary>
 
 ```rust
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
 fn parse_traceparent(hdr: &str) -> Option<(&str, &str)> {
     let mut p = hdr.split('-');
-    let (ver, tid, sid, _flags) = (p.next()?, p.next()?, p.next()?, p.next()?);
-    if ver != "00" || p.next().is_some() || tid.is_empty() || sid.is_empty() { return None; }
-    Some((tid, sid))
+    let (ver, tid, pid, flags) = (p.next()?, p.next()?, p.next()?, p.next()?);
+    if p.next().is_some()
+        || ver != "00"
+        || !is_lower_hex(tid, 32)
+        || !is_lower_hex(pid, 16)
+        || !is_lower_hex(flags, 2)
+        || tid.bytes().all(|b| b == b'0')
+        || pid.bytes().all(|b| b == b'0')
+    {
+        return None;
+    }
+    Some((tid, pid))
 }
 fn main() {
-    assert_eq!(parse_traceparent("00-4bf92f35-00f067aa-01"), Some(("4bf92f35", "00f067aa")));
-    assert_eq!(parse_traceparent("01-bad-header"), None);
+    assert_eq!(
+        parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        Some(("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")),
+    );
+    // أطوال خاطئة أو إصدار غير مدعوم أو أجزاء ناقصة/إضافية
+    assert_eq!(parse_traceparent("00-4bf92f35-00f067aa-01"), None);
+    assert_eq!(parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"), None);
+    // محارف غير ست عشرية أو أحرف كبيرة أو رايات (flags) غير صالحة
+    assert_eq!(parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e473z-00f067aa0ba902b7-01"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0F"), None);
+    // معرّفات صفرية بالكامل (مرفوضة وفق W3C)
+    assert_eq!(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"), None);
+    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"), None);
     println!("W3C traceparent parser verified");
 }
 ```
