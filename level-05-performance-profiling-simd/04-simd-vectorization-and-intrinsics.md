@@ -174,4 +174,4 @@ fn main() {
 - استخدم **`std::simd`** (أو `wide`) للـ SIMD المحمول، و **`std::arch`** مع `is_x86_feature_detected!` + `#[target_feature]` + مسار احتياطي عند الحاجة القصوى.
 - احترم ثوابت المحاذاة: استخدم `loadu`/`storeu` ما لم تضمن المحاذاة صراحةً بـ `#[repr(align(32))]`.
 
-**المصادر:** The Rust Performance Book (SIMD)، توثيق `std::arch` و `std::simd`، Intel Intrinsics Guide | **التالي:** [6.1 المؤشرات الخام وثوابت السلامة](../level-06-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)
+**المصادر:** The Rust Performance Book (SIMD)، توثيق `std::arch` و `std::simd`، Intel Intrinsics Guide | **التالي:** [5.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](05-simd-parsers-bitmasks-and-branchless-scanners.md)
