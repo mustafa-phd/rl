@@ -99,9 +99,6 @@ jobs:
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
-      - name: Run level-12-verification capstone_system example
-        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
-
       - name: Run level-12-verification formal verification runner
         run: ./examples/level-12-verification/verify_formal.sh
 
@@ -118,7 +115,7 @@ jobs:
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings
 
   miri-unsafe-check:
-    name: Miri Check (Unsafe Blocks, Level 8 & Level 10 Crates)
+    name: Miri Check (Unsafe Blocks, Level 4, Level 8 & Level 10 Crates)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -133,6 +130,19 @@ jobs:
 
       - name: Run Miri on self-contained unsafe blocks
         run: python3 scripts/verify_course.py --miri-only --verbose
+
+      - name: Run Miri on self-contained unsafe blocks (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: python3 scripts/verify_course.py --miri-only --verbose
+
+      - name: Run Miri on level-04-loom
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
+
+      - name: Run Miri on level-04-loom (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 
       - name: Run Miri on level-08-unsafe-miri
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri

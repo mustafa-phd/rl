@@ -238,6 +238,100 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             )
             self.assertEqual(errors, [])
 
+    def test_collect_markdown_files_includes_crate_readmes_in_doc_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (root / "examples" / "README.md").parent.mkdir(parents=True)
+            (root / "examples" / "README.md").write_text("# Examples\n", encoding="utf-8")
+            (root / "examples" / "crate-b").mkdir(parents=True)
+            (root / "examples" / "crate-b" / "README.md").write_text("# Crate B\n", encoding="utf-8")
+            (root / "examples" / "crate-a").mkdir(parents=True)
+            (root / "examples" / "crate-a" / "README.md").write_text("# Crate A\n", encoding="utf-8")
+            (root / "exercises" / "ex-02").mkdir(parents=True)
+            (root / "exercises" / "ex-02" / "README.md").write_text("# Ex 02\n", encoding="utf-8")
+            (root / "exercises" / "ex-01").mkdir(parents=True)
+            (root / "exercises" / "ex-01" / "README.md").write_text("# Ex 01\n", encoding="utf-8")
+            (root / "level-01").mkdir(parents=True)
+            (root / "level-01" / "01-intro.md").write_text("# Lesson 1\n", encoding="utf-8")
+
+            doc_files, lessons = verify_course.collect_markdown_files(root)
+            doc_rels = [p.relative_to(root).as_posix() for p in doc_files]
+            lesson_rels = [p.relative_to(root).as_posix() for p in lessons]
+
+            self.assertEqual(
+                doc_rels,
+                [
+                    "README.md",
+                    "examples/README.md",
+                    "examples/crate-a/README.md",
+                    "examples/crate-b/README.md",
+                    "exercises/ex-01/README.md",
+                    "exercises/ex-02/README.md",
+                ],
+            )
+            self.assertEqual(lesson_rels, ["level-01/01-intro.md"])
+
+    def test_collect_policy_extra_files_includes_sh_and_excludes_target_git(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "examples" / "demo").mkdir(parents=True)
+            (root / "examples" / "demo" / "verify_formal.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            (root / "examples" / "target" / "debug").mkdir(parents=True)
+            (root / "examples" / "target" / "debug" / "gen.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            (root / ".git" / "hooks").mkdir(parents=True)
+            (root / ".git" / "hooks" / "pre-commit.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+
+            extra = verify_course.collect_policy_extra_files(root)
+            rels = {p.relative_to(root).as_posix() for p in extra}
+
+            self.assertIn("scripts/check.sh", rels)
+            self.assertIn("examples/demo/verify_formal.sh", rels)
+            self.assertNotIn("examples/target/debug/gen.sh", rels)
+            self.assertNotIn(".git/hooks/pre-commit.sh", rels)
+
+    def test_sh_and_crate_readme_policy_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sh_file = root / "examples" / "demo" / "verify.sh"
+            sh_file.parent.mkdir(parents=True)
+            sh_file.write_text(
+                "#!/usr/bin/env bash\n"
+                "rustup target add wasm32-unknown-unknown\n"
+                "cargo run -p tauri-demo\n",
+                encoding="utf-8",
+            )
+
+            crate_readme = root / "examples" / "demo" / "README.md"
+            crate_readme.write_text(
+                "# Demo Crate\n"
+                "Do not use rusqlite or bevy here.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                sh_file, sh_file.read_text(encoding="utf-8"), root, errors
+            )
+            verify_course.verify_course_exclusions(
+                crate_readme, crate_readme.read_text(encoding="utf-8"), root, errors
+            )
+
+            self.assertTrue(any("examples/demo/verify.sh:2" in e and "wasm32" in e for e in errors))
+            self.assertTrue(any("examples/demo/verify.sh:3" in e and "tauri" in e for e in errors))
+            self.assertTrue(
+                any("examples/demo/README.md:2" in e and "rusqlite" in e for e in errors)
+            )
+            self.assertTrue(any("examples/demo/README.md:2" in e and "bevy" in e for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

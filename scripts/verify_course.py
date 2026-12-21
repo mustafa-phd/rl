@@ -655,6 +655,12 @@ def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[List[pathlib.Path],
         repo_root / "exercises" / "README.md",
     )
     doc_files = [path for path in readme_candidates if path.is_file()]
+    doc_files.extend(
+        path for path in sorted(repo_root.glob("examples/*/README.md")) if path.is_file()
+    )
+    doc_files.extend(
+        path for path in sorted(repo_root.glob("exercises/*/README.md")) if path.is_file()
+    )
     lessons = sorted(repo_root.glob("level-*/*.md"))
     return doc_files, lessons
 
@@ -677,6 +683,13 @@ def collect_policy_extra_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
             if any(part in ("target", ".git") for part in rel.parts):
                 continue
             extra.append(rs_file)
+    for sh_file in sorted(repo_root.rglob("*.sh")):
+        if not sh_file.is_file():
+            continue
+        rel = sh_file.relative_to(repo_root)
+        if any(part in ("target", ".git") for part in rel.parts):
+            continue
+        extra.append(sh_file)
     workflows_dir = repo_root / ".github" / "workflows"
     if workflows_dir.is_dir():
         for workflow_file in sorted(
@@ -803,7 +816,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if run_standard:
         print(
             f"Policy scanned    : {stats.policy_files_checked} files "
-            "(Markdown + مصادر.txt + Cargo.toml + .rs + workflows)"
+            "(Markdown + مصادر.txt + Cargo.toml + .rs + .sh + workflows)"
         )
         print(f"Positive blocks   : {stats.positive_ok} passed")
         print(f"Test blocks       : {stats.test_ok} passed")
