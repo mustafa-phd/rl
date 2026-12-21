@@ -26,11 +26,14 @@ pub unsafe fn swap_with_raw_ptrs<T>(a: *mut T, b: *mut T) {
 /// شرح الصيغة `&raw mut *value` و `&raw const *value`:
 /// معاملان أصيلان في Rust 2024 يشتقّان `*mut u64` و `*const u64` مباشرةً دون الحاجة إلى
 /// ماكرو `addr_of_mut!` أو التحويل `as *mut _`.
-/// تلميح: اربط `let write_ptr: *mut u64 = &raw mut *value;` و `let read_ptr: *const u64 = &raw const *value;`
-/// ثم نفّذ الكتابة والقراءة داخل كتلة `unsafe` واحدة.
+/// تلميح: نفّذ إعادة استعارة خام متتابعة (أكمل الكتابة عبر `&raw mut *value` قبل اشتقاق `&raw const *value`):
+/// `let write_ptr: *mut u64 = &raw mut *value; unsafe { *write_ptr += delta; } let read_ptr: *const u64 = &raw const *value; unsafe { *read_ptr }`.
+/// ملاحظة ترادف (Miri): لا يجوز تداخل عمري `write_ptr` و `read_ptr` عبر عملية الكتابة (بأي ترتيب
+/// للاشتقاق)، لأن تداخل المؤشرين الخام المشتقّين من `*value` يُبطل أحدهما ويُحدث سلوكًا غير معرّف (UB)
+/// تحت نموذجَي `Stacked Borrows` و `Tree Borrows` في Miri.
 #[allow(unused_variables)]
 pub fn increment_via_raw_mut(value: &mut u64, delta: u64) -> u64 {
-    todo!("اشتق *mut u64 عبر &raw mut *value وزده بـ delta ثم اقرأه عبر &raw const *value")
+    todo!("أكمل الكتابة عبر &raw mut *value (+= delta) أولًا، ثم اشتق &raw const *value واقرأ القيمة")
 }
 
 /// أعد وسم بيئة التشغيل المهيّأ كسولًا عبر `std::sync::LazyLock`.
