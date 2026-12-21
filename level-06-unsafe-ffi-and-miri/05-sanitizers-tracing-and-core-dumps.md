@@ -59,6 +59,9 @@ rust-lldb target/release/my_app -c core.12345   # داخل lldb: نفّذ `bt al
 // // في main: tracing_subscriber::fmt().json().with_env_filter("info,my_crate=debug").init();
 ```
 
+> **تطبيق عملي قابل للتشغيل:** نفّذ مثال `tracing` الكامل بصيغة JSON مع حجب `secret_key` مباشرة من [`tracing_spans.rs`](../examples/level-06-unsafe-miri/examples/tracing_spans.rs):
+> `cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
