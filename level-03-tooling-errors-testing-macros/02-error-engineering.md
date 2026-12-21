@@ -54,6 +54,77 @@ fn main() {
 }
 ```
 
+### تفكيك الصياغة من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
+
+التوقيعان في `Display::fmt` و `Error::source` يجمعان رموزًا خاصة بـ Rust قد تبدو غامضة للوهلة الأولى؛ تفكيك كل رمز يزيل الالتباس نهائيًا:
+
+| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
+| --- | --- | --- |
+| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل **عمرًا مجهولًا (`'_`)** مرتبطًا بمخزن الكتابة الداخلي | `Formatter<'a>` يملك معامل عمر؛ كتابة **`'_` (Anonymous / Elided Lifetime)** تخبر القارئ صراحةً بوجود عمر مستعار وتطلب من المترجم استنتاجه تلقائيًا بدل إخفائه (`elided_lifetimes_in_paths`) |
+| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
+| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
+| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي (Dynamic Dispatch) | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ)، فلا يمكن إرجاع نوع ملموس واحد |
+| **`+ 'static`** | قيد عمر كائن السمة: النوع الملموس خلف `dyn Error` **لا يحتوي على مراجع مستعارة مؤقتة** | لسببين حاسمين: (1) الافتراضي في Rust لـ `&'a dyn Trait` هو `&'a (dyn Trait + 'a)`، وهو أضيق من `'static`؛ (2) دالة **`downcast_ref::<T>()`** تعتمد على `Any::TypeId` التي **لا تصح صوتيًا إلا للأنواع `'static`** لأن `TypeId` لا يتضمن الأعمار |
+
+#### تتبّع سلسلة `Error::source()` وفحص النوع عبر `downcast_ref`
+
+```rust
+use std::error::Error;
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+struct PortError(ParseIntError);
+
+impl fmt::Display for PortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "فشل تحليل رقم المنفذ")
+    }
+}
+
+impl Error for PortError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0) // ParseIntError يحقق 'static فيسمح بـ downcast_ref لاحقًا
+    }
+}
+
+fn main() {
+    let err = PortError("abc".parse::<u16>().unwrap_err());
+    // السير على سلسلة الأسباب + استرجاع النوع الأصلي بأمان بفضل قيد `+ 'static`
+    let cause = err.source().expect("يجب وجود سبب داخلي");
+    assert!(cause.downcast_ref::<ParseIntError>().is_some());
+    println!("{err} -> السبب الجذري: {cause}");
+}
+```
+
+```rust
+// ❌ خطأ قريب إضافي: خطأ يحمل مرجعًا مستعارًا `&'a str` لا يحقق `+ 'static` فلا يمكن إرجاعه من `source()`
+use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct BorrowedErr<'a>(&'a str);
+impl fmt::Display for BorrowedErr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
+}
+impl Error for BorrowedErr<'_> {}
+
+#[derive(Debug)]
+struct Wrapper<'a>(BorrowedErr<'a>);
+impl fmt::Display for Wrapper<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "غلاف خطأ") }
+}
+impl<'a> Error for Wrapper<'a> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0) // خطأ ترجمة: lifetime may not live long enough (`'a` must outlive `'static`)
+    }
+}
+
+fn main() {}
+```
+
+**القاعدة الهندسية:** اجعل أنواع الأخطاء دائمًا **مالكة لبياناتها (`'static`)** — مثل `String` أو `Cow<'static, str>` أو أخطاء قياسية — ولا تضع فيها مراجع `&'a str` قصيرة العمر حتى تعمل بسلاسة مع `Error::source()` و `downcast_ref` و `anyhow`.
+
 ### المقابل العملي في المشاريع الإنتاجية (`thiserror` للمكتبة و `anyhow` للتطبيق)
 
 ```rust
@@ -186,8 +257,8 @@ fn main() {
 
 ---
 
-- في المكتبات: صمّم هرمية أخطاء مُنمَّطة بـ `enum` + `thiserror` مع تطبيق `Error::source()` و `From`.
+- في المكتبات: صمّم هرمية أخطاء مُنمَّطة ومالكة لبياناتها (`'static`) بـ `enum` + `thiserror` مع تطبيق `Error::source()` و `From`.
 - في التطبيقات: استخدم `anyhow::Result` مع `.context(...)` لتتبّع سلسلة الفشل بوضوح.
 - اجعل `panic!` حكرًا على الأخطاء البرمجية المستحيلة منطقيًا، ولا تُبقِ `E` ضخمًا في مسارات الأداء الحرجة.
 
-**المصادر:** The Rust Programming Language (Ch. 9)، Effective Rust (Item 4)، توثيق `thiserror` و `anyhow` | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)
+**المصادر:** The Rust Programming Language (Ch. 9)، The Rust Reference (Trait object lifetime bounds)، Effective Rust (Item 4)، Rust for Rustaceans (Ch. 4) | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)

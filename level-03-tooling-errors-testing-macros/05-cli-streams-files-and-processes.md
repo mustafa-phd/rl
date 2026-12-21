@@ -38,6 +38,91 @@ fn main() -> io::Result<()> {
 }
 ```
 
+### 1. القراءة الصفرية التخصيص عبر `BufRead::read_line` وإعادة استخدام المخزن (`buf.clear()`)
+
+المكرّر `reader.lines()` مريح وممتاز للملفات الصغيرة، لكنه يخصّص **`String` جديدًا على الكومة (Heap) لكل سطر** ثم يحرّره في نهاية الدورة! عند معالجة ملف سجلات يحوي 10 ملايين سطر، يُحدث هذا ضغطًا هائلًا على مخصّص الذاكرة. البديل الإنتاجي هو حلقة **`BufRead::read_line(&mut buf)`** مع إعادة استخدام `String` واحد عبر **`buf.clear()`** (التي تُصفّر الطول `len` إلى `0` مع **الاحتفاظ بالسعة `capacity`**، فلا يحدث أي تخصيص جديد بعد أطول سطر):
+
+```rust
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+
+fn filter_lines_zero_alloc<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    needle: &str,
+) -> io::Result<usize> {
+    let mut buf = String::new(); // مخزن واحد يُعاد استخدامه لكل الأسطر
+    let mut count = 0;
+
+    while reader.read_line(&mut buf)? > 0 {
+        let line = buf.trim_end_matches(&['\r', '\n'][..]); // read_line تحتفظ بمحرف السطر الجديد
+        if line.contains(needle) {
+            writeln!(writer, "{line}")?;
+            count += 1;
+        }
+        buf.clear(); // صفّر الطول واحتفظ بالسعة (capacity) دون إعادة تخصيص!
+    }
+    writer.flush()?;
+    Ok(count)
+}
+
+fn main() -> io::Result<()> {
+    let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
+    let mut out = Vec::new();
+    let matched = filter_lines_zero_alloc(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
+    assert_eq!(matched, 2);
+    assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR timeout\n");
+    Ok(())
+}
+```
+
+```rust
+// ❌ [runtime] نسيان `buf.clear()` داخل حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة والذاكرة!
+use std::io::{BufRead, BufReader};
+
+fn main() {
+    let input = b"ERROR first\nINFO second\n";
+    let mut reader = BufReader::new(&input[..]);
+    let mut buf = String::new();
+    let mut matched = 0;
+
+    while reader.read_line(&mut buf).unwrap() > 0 {
+        if buf.contains("ERROR") {
+            matched += 1;
+        }
+        // ❌ نسينا `buf.clear()`! في الدورة الثانية يصبح `buf` = "ERROR first\nINFO second\n" فيطابق خطأً!
+    }
+    assert_eq!(matched, 1, "نسيان buf.clear() جعل السطر INFO يطابق ERROR أيضًا (matched={matched})!");
+}
+```
+
+### 2. مقارنة استراتيجيات تمرير السمات: `<R: BufRead, W: Write>` مقابل `impl Write` مقابل `&mut dyn Write`
+
+ستصادف في دوال I/O ثلاث صيغ لتمرير `Write` (مثل `filter_lines<R: BufRead, W: Write>` أعلاه و`emit_report(mut stdout: impl Write, ...)` أدناه)؛ اختيار الصيغة الصحيحة يوازن بين الأداء، مرونة وقت التشغيل، وحجم الملف التنفيذي:
+
+| الصيغة | نوع التوزيع | متى تختارها؟ | القيد أو المفاضلة |
+| --- | --- | --- | --- |
+| **`fn f<R: BufRead, W: Write>(r: R, w: W)`** | **ساكن (Static / Monomorphized)** | عندما تحتاج **تحديد النوع صراحةً بـ Turbofish** (`f::<BufReader<File>, _>`) أو ربط معاملَين بنفس النوع `<W: Write>(a: W, b: W)` | يولّد نسخة كود آلة لكل تركيبة أنواع مختلفة |
+| **`fn f(mut w: impl Write)`** | **ساكن (Static)** — اختصار لنوع عام مجهول | واجهات نظيفة لا تحتاج Turbofish؛ وفي `emit_report(stdout: impl Write, stderr: impl Write)` يسمح بـ **نوعين مختلفين** تلقائيًا | لا يمكن للمستدعي تمرير Turbofish، ولا يمكن إرجاع نوعين مختلفين من دالة واحدة |
+| **`fn f(w: &mut dyn Write)`** | **ديناميكي (Dynamic / vtable)** | عندما يُحدَّد المخرج **وقت التشغيل** (مثل `--output file.txt` مقابل `stdout`) أو لتقليل حجم الملف التنفيذي وزمن الترجمة | قفزة `vtable` طفيفة (ضئيلة جدًا مقارنة بزمن I/O الفعلي) |
+
+```rust
+use std::io::{self, Write};
+
+fn write_audit(sink: &mut dyn Write, msg: &str) -> io::Result<()> {
+    writeln!(sink, "AUDIT: {msg}")
+}
+
+fn main() -> io::Result<()> {
+    let (mut file_buf, mut stdout_buf) = (Vec::new(), Vec::new());
+    let write_to_file = true; // قرار يُتخذ وقت التشغيل (مثل علم CLI)
+    let target: &mut dyn Write = if write_to_file { &mut file_buf } else { &mut stdout_buf };
+    write_audit(target, "login_ok")?;
+    assert_eq!(file_buf, b"AUDIT: login_ok\n");
+    assert!(stdout_buf.is_empty());
+    Ok(())
+}
+```
+
 ### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Bincode)
 
 ```rust
@@ -206,8 +291,8 @@ fn main() -> io::Result<()> {
 
 ---
 
-- صمّم دوال I/O بسمتَي `BufRead` و `Write` لتكون سريعة وقابلة للاختبار في الذاكرة دون ملفات حقيقية.
+- صمّم دوال I/O بسمتَي `BufRead` و `Write`، واستخدم حلقة `read_line(&mut buf)` + `buf.clear()` بدل `reader.lines()` للملفات الضخمة؛ واختر بين `<R, W>` و`impl Write` و`&mut dyn Write` حسب الحاجة للـ Turbofish أو اختيار المخرج وقت التشغيل.
 - مرّر الوسيطات دائمًا عبر `Command::new(prog).arg(...)` ولا تستخدم `sh -c` مع مدخلات المستخدم أبدًا.
 - استخدم `clap` لواجهات CLI و `serde` لفصل نموذج البيانات عن صيغ JSON/TOML/Bincode.
 
-**المصادر:** توثيق `std::io` و `std::process::Command`، `clap` Docs، `serde.rs` | **التالي:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](06-publishing-crates-and-semver.md)
+**المصادر:** توثيق `std::io` و `std::process::Command`، The Rust Reference (Trait objects, `impl Trait`)، Effective Rust (Item 12–13)، Rust for Rustaceans (Ch. 2)، `clap` Docs، `serde.rs` | **التالي:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](06-publishing-crates-and-semver.md)

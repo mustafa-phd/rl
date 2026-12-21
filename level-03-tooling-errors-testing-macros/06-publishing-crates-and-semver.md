@@ -64,9 +64,102 @@ fn main() { let _c = lib_v1::Config { port: 8080 }; } // E0063: missing field `t
 | التغيير في الواجهة العامة (`Public API`) | هل يكسر `SemVer`؟ | الإصدار المطلوب |
 | --- | --- | --- |
 | إصلاح خطأ داخلي دون تغيير التوقيعات | **لا** | `PATCH` (`1.2.0` → `1.2.1`) |
-| إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
+| إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` أو دالة لـ **Sealed Trait** | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
 | حذف/إعادة تسمية دالة `pub` أو إضافة حقل `pub` لهيكل عادي | **نعم (كسر!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
-| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
+| إسقاط سمة تلقائية (`Send`/`Sync`) بإضافة حقل خاص مثل `Rc` أو `RefCell` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
+| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV (`resolver = "3"`) يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
+
+## 1. نمط السمة المختومة (`Sealed Trait Pattern`)
+
+عندما تنشر سمة عامة (`pub trait`) تريد أن **يستدعيها** المستخدمون أو يضعوها قيدًا عامًا (`T: HashAlg`) دون أن يتمكنوا من **تطبيقها** على أنواعهم الخاصة، أضِف سمةً عليا عامة (`pub trait Sealed {}`) داخل **وحدة خاصة (`mod private`)**:
+
+- **لماذا ينجح هذا النمط؟** لأن `private::Sealed` سمة عامة داخل وحدة خاصة؛ فيسمح المترجم بظهورها كسمة عليا لـ `pub trait HashAlg` دون خطأ `private-in-public`، بينما تعجز أي حزمة خارجية عن تسمية `private::Sealed` لتطبيقها.
+- **المكسب الدلالي (`SemVer`):** بما أنه يستحيل على أي مستخدم خارجي تطبيق `HashAlg`، يمكنك إضافة دوال جديدة (حتى بدون تنفيذ افتراضي!) أو تعديل تواقيعها الداخلية في إصدار **`MINOR`** دون كسر أي حزمة تابعة.
+
+```rust
+mod crypto_api {
+    mod private {
+        pub trait Sealed {}
+    }
+
+    // سمة عامة يمكن استخدامها كقيد، لكن لا يمكن تطبيقها خارج هذه الوحدة/الحزمة!
+    pub trait HashAlg: private::Sealed {
+        fn alg_name(&self) -> &'static str;
+    }
+
+    pub struct Sha256;
+    impl private::Sealed for Sha256 {}
+    impl HashAlg for Sha256 {
+        fn alg_name(&self) -> &'static str { "SHA-256" }
+    }
+}
+
+fn describe_alg<A: crypto_api::HashAlg>(alg: &A) -> &'static str {
+    alg.alg_name()
+}
+
+fn main() {
+    assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
+}
+```
+
+```rust
+// ❌ خطأ قريب (السمة المختومة تمنع التطبيق الخارجي): محاولة تنفيذ `HashAlg` من خارج الوحدة تفشل وقت الترجمة
+mod crypto_api {
+    mod private {
+        pub trait Sealed {}
+    }
+    pub trait HashAlg: private::Sealed {
+        fn alg_name(&self) -> &'static str;
+    }
+}
+
+struct CustomAlg;
+impl crypto_api::HashAlg for CustomAlg {
+    // خطأ ترجمة E0277: the trait bound `CustomAlg: crypto_api::private::Sealed` is not satisfied
+    fn alg_name(&self) -> &'static str { "custom" }
+}
+
+fn main() {}
+```
+
+## 2. مخاطر السمات التلقائية (`Auto-Trait SemVer Hazards`) وحارس `assert_send_sync::<T>()`
+
+السمات التلقائية (**`Send`**، **`Sync`**، و **`Unpin`**) يشتقّها المترجم بنيويًا من **كل حقول الهيكل بما فيها الحقول الخاصة (`private`)**. هنا يقع أخطر فخّ `SemVer` صامت في Rust: إذا كان `pub struct Client` يحقق `Send + Sync` في الإصدار `1.0.0` ثم أضفت له في `1.1.0` حقلًا **خاصًا** من نوع `Rc<T>` أو `Cell<T>` أو `RefCell<T>` ظنًا أن الحقول الخاصة لا تمسّ الواجهة العامة، سيفقد `Client` سمة `Send`/`Sync` فورًا وينكسر كود كل مستخدم يضعه داخل `Arc<Client>` أو يمرّره بين الخيوط!
+
+- **الحارس الوقائي وقت الترجمة:** أضف اختبارًا صفري التكلفة (`assert_send_sync::<T>()`) لجميع أنواع الواجهة العامة في مجموعات اختباراتك؛ إذا أسقط أي تعديل مستقبلي `Send` أو `Sync` عن طريق الخطأ، سيفشل البناء في CI قبل النشر.
+
+```rust
+use std::sync::Arc;
+
+pub struct Client {
+    _endpoint: Arc<str>, // حقل خاص يحقق Send + Sync
+}
+
+// حارس وقت ترجمة يثبّت عقد Send + Sync في CI ضد التراجع الصامت
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn main() {
+    assert_send_sync::<Client>();
+    println!("auto-trait SemVer contract verified");
+}
+```
+
+```rust
+// ❌ خطأ قريب (كسر SemVer صامت عبر حقل خاص): إضافة `Rc<String>` تُسقط `Send + Sync` تلقائيًا!
+use std::rc::Rc;
+
+pub struct BrokenClient {
+    _shared_cache: Rc<String>, // حقل خاص، لكنه يُسقط Send و Sync عن الهيكل كله!
+}
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn main() {
+    // خطأ ترجمة E0277: `Rc<String>` cannot be sent between threads safely
+    assert_send_sync::<BrokenClient>();
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -120,8 +213,8 @@ fn main() {
 
 ---
 
-- جهّز `Cargo.toml` بـ `description`, `license`, `repository`, `readme`, و `[package.metadata.docs.rs]`.
-- شغّل `cargo package --list` و `cargo publish --dry-run` و `cargo semver-checks` قبل كل نشر.
-- احمِ واجهتك بـ `#[non_exhaustive]` واحترم قواعد `SemVer` (بما فيها `0.x.y`)، واستخدم `cargo yank` عند الحاجة.
+- جهّز `Cargo.toml` بـ `description`, `license`, `repository`, `readme`, و `[package.metadata.docs.rs]`، وشغّل `cargo package --list` و `cargo publish --dry-run` و `cargo semver-checks` قبل كل نشر.
+- احمِ قابلية تطور واجهتك بـ `#[non_exhaustive]` وبنمط **Sealed Trait** (`mod private { pub trait Sealed {} }`) لمنع التطبيقات الخارجية غير المقصودة.
+- احذر الكسر الصامت للسمات التلقائية (`Send`/`Sync`) عند إضافة حقول خاصة، وثبّتها بحارس وقت ترجمة **`assert_send_sync::<T>()`** في اختبارات CI.
 
-**المصادر:** The Cargo Book (Publishing on crates.io, SemVer Compatibility)، `docs.rs` Metadata Docs | **السابق:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md) | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)
+**المصادر:** The Cargo Book (Publishing on crates.io, SemVer Compatibility)، Rust API Guidelines (`C-SEALED`)، Rust for Rustaceans (Ch. 3)، Effective Rust (Item 21, 24)، `docs.rs` Metadata Docs | **السابق:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md) | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)

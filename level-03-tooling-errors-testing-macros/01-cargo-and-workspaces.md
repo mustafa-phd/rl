@@ -94,9 +94,73 @@ fn main() {
 | **Feature Unification** | دمج Cargo لكل الـ Features المفعّلة لنفس التبعية عبر الـ Workspace | إذا فعّلت حزمة A ميزة `x` في `serde`، تُفعَّل أيضًا لحزمة B تلقائيًا |
 | **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ | `dev` يفعّل `overflow-checks` ورموز التصحيح؛ `release` يفعّل `opt-level = 3` |
 
+## 1. سكربتات البناء (`build.rs`): نموذج التنفيذ ومخاطر سلسلة التوريد
+
+ملف **`build.rs`** في جذر الحزمة هو برنامج Rust عادي يُترجم ويُنفَّذ على **جهاز المضيف (Host)** *قبل* ترجمة الحزمة نفسها، لتوليد كود داخل `OUT_DIR` أو ربط مكتبات C/النظام أو تمرير أعلام `#[cfg(...)]` عبر طباعة توجيهات `cargo::` على `stdout`.
+
+- **نموذج التنفيذ والتبعيات:** تبعيات `build.rs` تُعلن تحت **`[build-dependencies]`** فقط (تُبنى للمضيف ولا تُدمج في الملف التنفيذي النهائي).
+- **مُحفّزات إعادة البناء (`cargo::rerun-if-changed`):** افتراضيًا، يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف** في الحزمة. بمجرد طباعة سطر واحد `cargo::rerun-if-changed=...`، يتوقف Cargo عن مراقبة بقية الملفات ويراقب فقط المسارات التي صرّحت بها — لذلك أدرِج `build.rs` نفسه مع أي ملف أصول أو ترويسة C تعتمد عليها، واستخدم `cargo::rerun-if-env-changed=VAR` لمتغيرات البيئة.
+- **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله حزم `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو حتى فهرسة `rust-analyzer`؛ أي تبعية خبيثة تستطيع قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة** قبل أن تشغّل برنامجك أصلًا!
+  - **التخفيف العملي:** قلّل الاعتماد على الحزم ذات `build.rs` متى توفّر بديل Rust نقي، راجعها بأدوات مثل `cargo-vet` و `cargo-deny`، واعزل بيئة بناء CI بلا أسرار غير لازمة.
+
+```rust
+// [أداة: ملف build.rs في جذر الحزمة — يُترجم ويُشغَّل على المضيف قبل src/lib.rs]
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    // 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة Cargo الحديثة `cargo::`)
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=schema/protocol.txt");
+    println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
+
+    // 2) توليد كود Rust وقت الترجمة داخل مجلد OUT_DIR المعزول (لا تكتب أبدًا داخل src/)
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("Cargo يضبط OUT_DIR دائمًا"));
+    let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
+    fs::write(out_dir.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?};\n"))
+        .expect("فشل كتابة الملف المولَّد");
+}
+```
+
+> **قاعدة أمان:** لا يكتب `build.rs` أبدًا داخل مجلد `src/`؛ اكتب كل المخرجات المولّدة داخل `OUT_DIR` وضمّنها في كودك عبر `include!(concat!(env!("OUT_DIR"), "/build_info.rs"));` حتى تنجح حزم النشر (`cargo publish`) والبناءات المتوازية.
+
+## 2. وراثة قواعد التدقيق المركزية (`[workspace.lints]`)
+
+بدل تكرار سمات `#![deny(...)]` و `#![warn(...)]` في رأس كل حزمة داخل مساحة العمل، يتيح **`[workspace.lints]`** تعريف سياسة واحدة لـ `rustc` و `clippy` في `Cargo.toml` الجذر ووراثتها بسطر واحد في كل عضو.
+
+```toml
+# الجذر: Cargo.toml — سياسة تدقيق موحّدة لكل حزم الـ Workspace
+[workspace.lints.rust]
+unsafe_code = "forbid"          # منع unsafe إلا في الحزم التي تتجاوز القاعدة صراحةً
+elided_lifetimes_in_paths = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 } # priority = -1 يسمح بتخصيص قواعد فردية دون تعارض
+unwrap_used = "deny"                         # منع .unwrap() العشوائي في كود الإنتاج
+```
+
+```toml
+# داخل crates/core-lib/Cargo.toml — وراثة تلقائية من الجذر
+[lints]
+workspace = true
+```
+
+- **لماذا `priority = -1` لمجموعات Clippy؟** عند تفعيل مجموعة واسعة مثل `pedantic` مع استثناء أو تشديد قاعدة فرعية داخلها (مثل `unwrap_used = "deny"` أو `module_name_repetitions = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع خطأ تعارض الأولويات في Cargo.
+
+## 3. محلّل التبعيات `resolver = "3"` (Edition 2024) مقابل `resolver = "2"`
+
+اختيار إصدار المحلّل في `[workspace]` يحدد كيف يوحّد Cargo الـ Features وكيف يختار إصدارات التبعيات المتوافقة مع إصدار المترجم لديك (**MSRV** — Minimum Supported Rust Version).
+
+| المحلّل | الإصدار الافتراضي | توحيد Features (`build`/`dev`/target) | الوعي بـ MSRV (`package.rust-version`) | متى تستخدمه؟ |
+| --- | --- | --- | --- | --- |
+| **`resolver = "1"`** | Edition 2015 / 2018 | يدمجها معًا (قد يُفعّل `std` خطأً في `no_std`) | **لا** | مشاريع قديمة فقط — تجنّبه في أي مشروع جديد |
+| **`resolver = "2"`** | Edition 2021 | **يفصلها بدقة** (يمنع تسرب `dev`/`build` Features) | **لا** (يختار أحدث إصدار SemVer حتى لو كسر `rust-version`) | مشاريع Edition 2021 التي لا تعتمد على حل MSRV التلقائي |
+| **`resolver = "3"`** | **Edition 2024** | **يفصلها بدقة** (يرث كل سلوك `"2"`) | **نعم** — يتجنب اختيار إصدارات تبعيات تتطلب `rustc` أحدث من `rust-version` | **الخيار الموصى به** في Edition 2024 ومساحات العمل التي تلتزم بـ MSRV ثابت |
+
+- **ملاحظة Virtual Workspace:** ملف `Cargo.toml` الجذر لمساحة عمل افتراضية لا يملك حقل `edition`؛ لذا يظل الافتراضي فيه `"1"` ما لم تكتب صراحةً **`resolver = "2"`** أو **`resolver = "3"`** داخل `[workspace]`.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `resolver = "2"` ضروري؟** الموحّد القديم (`resolver = "1"`) كان يدمج Features تبعيات البناء (`build-dependencies`) والاختبار (`dev-dependencies`) مع التبعيات العادية، مما قد يُفعّل `std` داخل حزمة `no_std`! الإصدار `2` يفصلها بدقة.
+- **لماذا `resolver = "2"` ضروري (ومتى نرقّي إلى `"3"`)؟** الموحّد القديم (`resolver = "1"`) كان يدمج Features تبعيات البناء (`build-dependencies`) والاختبار (`dev-dependencies`) مع التبعيات العادية، مما قد يُفعّل `std` داخل حزمة `no_std`! الإصدار `2` يفصلها بدقة، بينما يضيف **`resolver = "3"`** في Edition 2024 اختيار إصدارات متوافقة مع `package.rust-version` بدل تعطيل البناء كلما نشرت تبعية إصدارًا فرعيًا يرفع MSRV.
 - **متى تُقسّم مشروعًا إلى Workspace؟** عندما يتضخم زمن إعادة الترجمة، أو عندما تحتاج فصل نواة نقية (`core-lib`) عن واجهة CLI/HTTP أو حزمة `proc-macro`.
 
 ## خطأ شائع
@@ -158,8 +222,8 @@ fn main() {
 
 ---
 
-- Cargo Workspace يوحّد `Cargo.lock` والتبعيات عبر `[workspace.dependencies]` ويسرّع البناء بمشاركة `target/`.
-- Feature Flags يجب أن تكون **إضافية دائمًا** لتنجح تحت Feature Unification مع `resolver = "2"`.
-- احفظ `Cargo.lock` في التطبيقات، واضبط `pub`/`pub(crate)` لحصر سطح الواجهة العامة.
+- Cargo Workspace يوحّد `Cargo.lock` والتبعيات عبر `[workspace.dependencies]` وسياسة التدقيق عبر `[workspace.lints]`، ويسرّع البناء بمشاركة `target/`.
+- Feature Flags يجب أن تكون **إضافية دائمًا** تحت `resolver = "2"`، ومع Edition 2024 يضيف **`resolver = "3"`** حلًا واعيًا بـ MSRV (`package.rust-version`).
+- تعامل مع `build.rs` ككود غير معزول وقت الترجمة (خاطر سلسلة توريد)، واضبط `cargo::rerun-if-changed` بدقة ولا تكتب أبدًا خارج `OUT_DIR`.
 
-**المصادر:** The Cargo Book (Workspaces, Features, Profiles)، Effective Rust (Item 25–27) | **التالي:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md)
+**المصادر:** The Cargo Book (Workspaces, Build Scripts, Lints, Dependency Resolution / Resolver v3, Profiles)، Effective Rust (Item 25–27) | **التالي:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md)
