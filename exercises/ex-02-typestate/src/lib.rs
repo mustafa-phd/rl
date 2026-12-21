@@ -112,7 +112,7 @@ pub struct Authenticated;
 pub struct Connection<State> {
     host: String,
     port: Port,
-    _state: PhantomData<State>,
+    _state: PhantomData<fn() -> State>,
 }
 
 impl<State> Connection<State> {
@@ -389,7 +389,9 @@ impl TreeNode {
     /// 1. خزّن `Rc::downgrade(parent)` داخل `child.parent.borrow_mut()`.
     /// 2. أضف `Rc::clone(child)` إلى `parent.children.borrow_mut()`.
     pub fn add_child(_parent: &Rc<Self>, _child: &Rc<Self>) {
-        todo!("حدّث child.parent بـ Weak عبر Rc::downgrade وأضف Rc::clone(child) إلى parent.children")
+        todo!(
+            "حدّث child.parent بـ Weak عبر Rc::downgrade وأضف Rc::clone(child) إلى parent.children"
+        )
     }
 
     /// أعد اسم الأب إن كان ما يزال حيًا (`Some(name)`)، أو `None` إذا أُسقط الأب.
@@ -474,7 +476,10 @@ mod tests {
         assert_eq!(extract_admin_id(&viewer), None);
         assert_eq!(extract_admin_id(&AccessEvent::Anonymous), None);
 
-        assert_eq!(parse_endpoint("  api.local : 8443  "), Some(("api.local", 8443)));
+        assert_eq!(
+            parse_endpoint("  api.local : 8443  "),
+            Some(("api.local", 8443))
+        );
         assert_eq!(parse_endpoint(":443"), None);
         assert_eq!(parse_endpoint("api.local:0"), None);
         assert_eq!(parse_endpoint("api.local:not_a_port"), None);
@@ -492,7 +497,7 @@ mod tests {
 
     #[test]
     fn phantom_state_is_zero_sized() {
-        assert_eq!(std::mem::size_of::<PhantomData<Connected>>(), 0);
+        assert_eq!(std::mem::size_of::<PhantomData<fn() -> Connected>>(), 0);
         assert_eq!(
             std::mem::size_of::<Connection<Disconnected>>(),
             std::mem::size_of::<Connection<Authenticated>>()
@@ -594,7 +599,13 @@ mod tests {
 
     #[test]
     fn lesson_2_4_lazy_iterator_pipeline_and_short_circuit_collect() {
-        let logs = ["INFO ok", "ERR disk", "WARN slow", "ERR timeout", "INFO done"];
+        let logs = [
+            "INFO ok",
+            "ERR disk",
+            "WARN slow",
+            "ERR timeout",
+            "INFO done",
+        ];
         assert_eq!(sum_err_payload_lens(&logs), (2, 11));
         assert_eq!(sum_err_payload_lens(&["INFO only"]), (0, 0));
 
@@ -648,7 +659,10 @@ mod tests {
         buf.record("login");
         buf.record("grant");
         assert_eq!(buf.len(), 2);
-        assert_eq!(buf.snapshot(), vec!["login".to_string(), "grant".to_string()]);
+        assert_eq!(
+            buf.snapshot(),
+            vec!["login".to_string(), "grant".to_string()]
+        );
     }
 
     #[test]
@@ -690,7 +704,10 @@ mod tests {
     #[test]
     fn lesson_2_6_binary_heap_selects_top_k_priorities() {
         let tasks = [(1, "info"), (9, "critical"), (5, "warn"), (7, "alert")];
-        assert_eq!(top_k_priorities(&tasks, 2), vec![(9, "critical"), (7, "alert")]);
+        assert_eq!(
+            top_k_priorities(&tasks, 2),
+            vec![(9, "critical"), (7, "alert")]
+        );
         assert_eq!(top_k_priorities(&tasks, 0), vec![]);
         assert_eq!(top_k_priorities(&tasks, 10).len(), 4);
     }

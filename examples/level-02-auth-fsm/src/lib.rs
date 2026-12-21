@@ -1,6 +1,6 @@
 //! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) بصفر تبعيات خارجية (`std` فقط):
 //! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
-//! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
+//! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
 //! - السمات والأنواع المرتبطة (`TaskRepository`) والمكررات الكسولة والدوال المغلقة.
 //! - التطبيع الصفري النسخ بـ `Cow<'a, str>` والتعديل الداخلي بـ `RefCell` لسجل التدقيق.
 //! - هياكل البيانات: `HashMap` مع `Entry API`، و `BTreeMap` للاستعلامات المرتّبة، و `BTreeSet` للوسوم الفريدة.
@@ -189,7 +189,7 @@ pub struct Session<State> {
     username: String,
     role: Role,
     audit_log: RefCell<Vec<String>>,
-    _state: PhantomData<State>,
+    _state: PhantomData<fn() -> State>,
 }
 
 impl Session<Unauthenticated> {
