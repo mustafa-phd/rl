@@ -47,6 +47,8 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 # قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق قواعد توافق `SemVer` (`SemVer::is_cargo_compatible` لـ `>=1.0.0` و `0.x.y` و `0.0.x`) ومطابقة التعداد القابل للتطور `#[non_exhaustive]` (`ApiStatus` و `classify_api_status`) مع اختبار حدود الحزمة في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

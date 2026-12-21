@@ -1,14 +1,17 @@
-//! # مختبر المستوى 3: هندسة الأخطاء، المحاكاة، التدفقات، والماكروز التصريحية
+//! # مختبر المستوى 3: Cargo، هندسة الأخطاء، المحاكاة، الماكروز، التدفقات، و SemVer
 //!
-//! الهدف: إتقان أربع مهارات أساسية في هندسة Rust الإنتاجية بصفر تبعيات خارجية:
+//! الهدف: إتقان المهارات الست الأساسية في هندسة Rust الإنتاجية بصفر تبعيات خارجية:
 //! 1. **التمرين 1 (درس 3.2):** بناء هرمية أخطاء مكتبة (`ConfigError`) تطبّق `Display` و `Error::source()` و `From<ParseIntError>` مع `parse_port` باستخدام `?`.
 //! 2. **التمرين 2 (درس 3.3):** عزل تبعية الوقت خلف سمة `Clock` وتنفيذ `is_expired` مع اختبارات حتمية عبر `FakeClock`.
 //! 3. **التمرين 3 (درس 3.5):** معالجة التدفقات المخزَّنة مؤقتًا (`filter_lines`) مع تفريغ صريح `flush()`، وفصل `stdout` عن `stderr` مع رمز خروج `ExitCode` (`emit_report`).
 //! 4. **التمرين 4 (درس 3.4):** كتابة ماكرو تصريحي نظيف النطاق (`sum_squared!`) يجمع مربعات عدد متغير من التعبيرات دون تقييم مزدوج.
+//! 5. **التمرين 5 (درس 3.1):** تغليف حدود الرؤية (`pub` / `pub(crate)` / `pub(super)`) دون تسريب أنواع خاصة (`workspace_auth`)، وحلّ الميزات الإضافية (`resolve_additive_features`) مع ميزة اختيارية إضافية `audit-tags` (`format_audit_tag`).
+//! 6. **التمرين 6 (درس 3.6):** فحص قواعد توافق Cargo `SemVer` لـ `>=1.0.0` و `0.x.y` و `0.0.x` (`SemVer::is_cargo_compatible`) ومعالجة تعداد `#[non_exhaustive]` (`ApiStatus` و `classify_api_status`) عبر حدود الحزم.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
 //! cargo test -p ex-03-errors-and-macros
+//! cargo test -p ex-03-errors-and-macros --all-features
 //! ```
 
 #![forbid(unsafe_code)]
@@ -147,6 +150,137 @@ macro_rules! sum_squared {
         $( let _ = $x; )+
         $crate::__macro_todo()
     }};
+}
+
+// ============================================================================
+// التمرين 5 (درس 3.1): حدود الرؤية (pub / pub(crate) / pub(super)) والميزات الإضافية
+// ============================================================================
+
+/// وحدة تمثّل حزمة مكتبة منظَّمة بحدود رؤية دقيقة دون تسريب أنواع خاصة (`private-in-public`).
+///
+/// القاعدة:
+/// - التفاصيل الداخلية تبقى خلف `mod internal` مع `pub(super)` للوحدة الأب فقط.
+/// - الدوال المساعدة المشتركة داخل الحزمة فقط تستخدم `pub(crate)`.
+/// - الواجهة العامة (`pub`) تُرجع نوعًا عامًا بحقول خاصة (`ScopedToken`) لا يكشف التمثيل الداخلي.
+pub mod workspace_auth {
+    mod internal {
+        /// طبّع اسم المستخدم بإزالة المسافات الطرفية (`trim`) وتحويله لأحرف ASCII صغيرة (`to_ascii_lowercase`).
+        ///
+        /// - مرئية للوحدة الأب (`workspace_auth`) فقط عبر `pub(super)`.
+        pub(super) fn normalize_user(_raw: &str) -> String {
+            todo!("أعد raw.trim().to_ascii_lowercase()")
+        }
+    }
+
+    /// كوّن وسمًا منظَّمًا بالصيغة `"{scope}:{user}"` داخل الحزمة الحالية فقط (`pub(crate)`).
+    ///
+    /// - مرئية لوحدات واختبارات الحزمة نفسها، لكنها مخفية عن أي حزمة خارجية.
+    pub(crate) fn scoped_label(_scope: &str, _user: &str) -> String {
+        todo!("أعد النص بصيغة scope:user باستخدام format!")
+    }
+
+    /// رمز مصادقة عام بحقل خاص يحافظ على التغليف ويمنع تسريب التفاصيل الداخلية.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ScopedToken(String);
+
+    impl ScopedToken {
+        /// أعد تمثيل الرمز النصي للقراءة فقط دون كشف الحقل الداخلي للتعديل المباشر.
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// أنشئ `ScopedToken` بعد تطبيع اسم المستخدم عبر `internal::normalize_user` وتغليفه عبر `scoped_label("tok", ...)`.
+    ///
+    /// الخطوات المطلوبة:
+    /// 1. استدعِ `internal::normalize_user(raw_user)`.
+    /// 2. إذا كان النص المُطبَّع فارغًا، أعد `None`.
+    /// 3. خلاف ذلك أعد `Some(ScopedToken(scoped_label("tok", &normalized)))`.
+    pub fn issue_token(raw_user: &str) -> Option<ScopedToken> {
+        let normalized = internal::normalize_user(raw_user);
+        let _label = scoped_label("tok", &normalized);
+        todo!("أعد None إذا كان normalized فارغًا، وإلا Some(ScopedToken(label))")
+    }
+}
+
+/// وحّد وتحقق من مجموعة ميزات Cargo إضافية (`Additive Features`) مطلوبة عبر أعضاء مساحة عمل.
+///
+/// القاعدة: تحت **Feature Unification** في Cargo قد يطلب أكثر من عضو نفس الميزة، ولا يجوز
+/// لميزة أن تُعطّل أخرى؛ لذا نحلّ القائمة بالتحقق من وجود كل ميزة ضمن `allowed` ثم إزالة التكرار والترتيب.
+///
+/// المتطلبات:
+/// - إذا وردت ميزة في `requested` غير موجودة في `allowed`، أعد `Err(feature)` لأول ميزة غير معروفة.
+/// - خلاف ذلك أعد `Ok(Vec<&'a str>)` مرتَّبًا تصاعديًا وبلا تكرار.
+pub fn resolve_additive_features<'a>(
+    _requested: &[&'a str],
+    _allowed: &[&'a str],
+) -> Result<Vec<&'a str>, &'a str> {
+    todo!("تحقّق أن كل ميزة في requested موجودة في allowed، ثم أزل التكرار ورتّب النتيجة")
+}
+
+/// دالة اختيارية إضافية لا تُترجم إلا عند تفعيل الميزة `audit-tags` (`--features audit-tags` أو `--all-features`).
+///
+/// - القاعدة: تفعيل ميزة إضافية يضيف قدرات جديدة فقط دون كسر البناء الافتراضي (`default = []`).
+/// - المطلوب: أعد النص بالصيغة `format!("audit[{}]", token.as_str())`.
+#[cfg(feature = "audit-tags")]
+pub fn format_audit_tag(_token: &workspace_auth::ScopedToken) -> String {
+    todo!("أعد النص بصيغة audit[token] باستخدام token.as_str()")
+}
+
+// ============================================================================
+// التمرين 6 (درس 3.6): توافق Cargo SemVer وقابلية التطور بـ `#[non_exhaustive]`
+// ============================================================================
+
+/// رقم إصدار دلالي (`MAJOR.MINOR.PATCH`) لفحص قواعد التوافق في Cargo (`^`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl SemVer {
+    /// أنشئ قيمة `SemVer` جديدة.
+    pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    /// تحقّق إن كانت الترقية من `self` إلى `next` متوافقة وفق قاعدة `^` في Cargo:
+    /// - لإصدارات **`>= 1.0.0`** (`self.major > 0`): يجب `next.major == self.major` وأن `(next.minor, next.patch) >= (self.minor, self.patch)`.
+    /// - لإصدارات **`0.x.y`** (`self.major == 0 && self.minor > 0`): تغيير `minor` يكسر التوافق؛ يجب `next.major == 0 && next.minor == self.minor && next.patch >= self.patch`.
+    /// - لإصدارات **`0.0.x`** (`self.major == 0 && self.minor == 0`): أي تغيير يكسر التوافق؛ يجب `next == self`.
+    pub fn is_cargo_compatible(self, _next: Self) -> bool {
+        todo!("طبّق قواعد توافق Cargo SemVer للحالات الثلاث: >=1.0.0 و 0.x.y و 0.0.x")
+    }
+}
+
+/// حالة استجابة عامة قابلة للتطور المستقبلي دون كسر `SemVer`.
+///
+/// القاعدة: سمة `#[non_exhaustive]` تُلزم أي حزمة خارجية بإضافة ذراع `_ => ...` عند المطابقة (`match`)
+/// بحيث تبقى إضافة حالات مستقبلية في إصدار `MINOR` متوافقة خلفيًا.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiStatus {
+    /// الطلب نجح.
+    Ok,
+    /// تجاوز حد المعدّل ويمكن إعادة المحاولة.
+    RateLimited,
+    /// الخدمة في وضع صيانة مؤقت.
+    Maintenance,
+}
+
+/// صنّف حالة الاستجابة إلى تسمية مختصرة مستقرة مع تغطية أي حالات مستقبلية بذراع `_`.
+///
+/// المطلوب:
+/// - `ApiStatus::Ok` => `"ok"`
+/// - `ApiStatus::RateLimited` => `"retry"`
+/// - أي حالة أخرى (بما فيها `ApiStatus::Maintenance` أو حالات مستقبلية) => `"other"`
+pub fn classify_api_status(_status: ApiStatus) -> &'static str {
+    todo!("طابق ApiStatus وأعد \"ok\" لـ Ok و \"retry\" لـ RateLimited و \"other\" لبقية الحالات")
 }
 
 #[cfg(test)]
@@ -347,5 +481,82 @@ mod tests {
         );
         assert_eq!(total, 999);
         assert_eq!(val, 777);
+    }
+
+    // ------------------------------------------------------------------------
+    // اختبارات التمرين 5 (درس 3.1): حدود الرؤية والميزات الإضافية
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn workspace_auth_encapsulates_visibility_and_issues_tokens() {
+        // pub(crate) متاح لاختبارات الحزمة نفسها، بينما internal::normalize_user محصور بـ pub(super).
+        assert_eq!(workspace_auth::scoped_label("tok", "alice"), "tok:alice");
+
+        let token = workspace_auth::issue_token("  Admin  ")
+            .expect("يجب إصدار رمز صالح بعد التطبيع");
+        assert_eq!(token.as_str(), "tok:admin");
+        assert_eq!(workspace_auth::issue_token("   \t  "), None);
+    }
+
+    #[test]
+    fn resolve_additive_features_deduplicates_sorts_and_rejects_unknown() {
+        let allowed = ["audit-tags", "json", "metrics"];
+
+        let resolved = resolve_additive_features(&["json", "audit-tags", "json"], &allowed)
+            .expect("الميزات الصالحة يجب أن تُوحَّد دون تكرار");
+        assert_eq!(resolved, vec!["audit-tags", "json"]);
+
+        let empty = resolve_additive_features(&[], &allowed)
+            .expect("القائمة الفارغة صالحة تحت default = []");
+        assert!(empty.is_empty());
+
+        assert_eq!(
+            resolve_additive_features(&["json", "sync-only"], &allowed),
+            Err("sync-only")
+        );
+    }
+
+    #[cfg(feature = "audit-tags")]
+    #[test]
+    fn additive_audit_tags_feature_formats_token_without_breaking_default() {
+        let token = workspace_auth::issue_token("SecOps").expect("رمز صالح");
+        assert_eq!(format_audit_tag(&token), "audit[tok:secops]");
+    }
+
+    // ------------------------------------------------------------------------
+    // اختبارات التمرين 6 (درس 3.6): قواعد توافق SemVer و #[non_exhaustive]
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn semver_cargo_compatibility_rules_for_1x_0x_and_00x() {
+        // >= 1.0.0: تغيير minor/patch متوافق، تغيير major أو التراجع غير متوافق
+        let v1 = SemVer::new(1, 2, 0);
+        assert!(v1.is_cargo_compatible(SemVer::new(1, 2, 0)));
+        assert!(v1.is_cargo_compatible(SemVer::new(1, 2, 5)));
+        assert!(v1.is_cargo_compatible(SemVer::new(1, 3, 0)));
+        assert!(!v1.is_cargo_compatible(SemVer::new(1, 1, 9)));
+        assert!(!v1.is_cargo_compatible(SemVer::new(2, 0, 0)));
+
+        // 0.x.y: ترقية patch فقط متوافقة؛ تغيير minor يكسر التوافق
+        let v02 = SemVer::new(0, 2, 1);
+        assert!(v02.is_cargo_compatible(SemVer::new(0, 2, 1)));
+        assert!(v02.is_cargo_compatible(SemVer::new(0, 2, 5)));
+        assert!(!v02.is_cargo_compatible(SemVer::new(0, 2, 0)));
+        assert!(!v02.is_cargo_compatible(SemVer::new(0, 3, 0)));
+        assert!(!v02.is_cargo_compatible(SemVer::new(1, 0, 0)));
+
+        // 0.0.x: أي تغيير يكسر التوافق
+        let v002 = SemVer::new(0, 0, 2);
+        assert!(v002.is_cargo_compatible(SemVer::new(0, 0, 2)));
+        assert!(!v002.is_cargo_compatible(SemVer::new(0, 0, 3)));
+        assert!(!v002.is_cargo_compatible(SemVer::new(0, 0, 1)));
+        assert!(!v002.is_cargo_compatible(SemVer::new(0, 1, 0)));
+    }
+
+    #[test]
+    fn classify_api_status_handles_known_and_fallback_variants() {
+        assert_eq!(classify_api_status(ApiStatus::Ok), "ok");
+        assert_eq!(classify_api_status(ApiStatus::RateLimited), "retry");
+        assert_eq!(classify_api_status(ApiStatus::Maintenance), "other");
     }
 }
