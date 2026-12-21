@@ -37,8 +37,8 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)::"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|ml_dsa|x25519_dalek|ed25519_dalek|chacha20poly1305|aes_gcm|blake2|base64ct|hmac|hkdf|sha2|serde_json|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)::"),
     re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
@@ -480,6 +480,8 @@ def verify_course_exclusions(
         level_label = "Level 5"
     elif rel.parts[0].startswith("level-06"):
         level_label = "Level 6"
+    elif rel.parts[0].startswith("level-09"):
+        level_label = "Level 9"
     elif rel.parts[0].startswith("level-10"):
         level_label = "Level 10"
     elif rel.parts[0].startswith("level-12"):

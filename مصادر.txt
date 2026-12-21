@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 69 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 70 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -112,6 +112,15 @@
 - NIST FIPS 203 — ML-KEM (Post-Quantum Key Encapsulation) — https://csrc.nist.gov/pubs/fips/203/final
 - NIST FIPS 204 — ML-DSA (Post-Quantum Digital Signature) — https://csrc.nist.gov/pubs/fips/204/final
 - NIST FIPS 205 — SLH-DSA (Stateless Hash-Based Digital Signature) — https://csrc.nist.gov/pubs/fips/205/final
+- IETF RFC 7515 — JSON Web Signature (JWS) — https://datatracker.ietf.org/doc/html/rfc7515
+- IETF RFC 7516 — JSON Web Encryption (JWE) — https://datatracker.ietf.org/doc/html/rfc7516
+- IETF RFC 7517 — JSON Web Key (JWK) — https://datatracker.ietf.org/doc/html/rfc7517
+- IETF RFC 7518 — JSON Web Algorithms (JWA) — https://datatracker.ietf.org/doc/html/rfc7518
+- PASETO v4 Specification (PAE, v4.local, v4.public) — https://github.com/paseto-standard/paseto-spec/blob/master/docs/01-Protocol-Versions/Version4.md
+- ed25519-dalek (Ed25519 Digital Signatures in Rust) — https://docs.rs/ed25519-dalek/
+- chacha20poly1305 (XChaCha20-Poly1305 AEAD in Rust) — https://docs.rs/chacha20poly1305/
+- blake2 (BLAKE2b/BLAKE2s Cryptographic Hashing in Rust) — https://docs.rs/blake2/
+- base64ct (Constant-Time Base64/Base64URL Encoding in Rust) — https://docs.rs/base64ct/
 - RustCrypto Organization — https://github.com/RustCrypto
 - The Rust Fuzz Book — https://rust-fuzz.github.io/book/
 

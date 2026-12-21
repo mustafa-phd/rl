@@ -327,4 +327,4 @@ fn main() {
 - صفّر الأسرار عبر `zeroize` (`write_volatile` + `compiler_fence`) وأخفِها في `Debug`، مع الانتباه لحدود الـ Stack و`Swap` و`core dumps`.
 - اربط سياق البروتوكول كاملًا في `AAD`، واستخدم عدّادات حتمية لـ 96-bit Nonce (`AES-256-GCM`/`ChaCha20-Poly1305`) أو `XChaCha20-Poly1305` (192-bit) للعشوائية، واشتق المفاتيح بـ `HKDF` مع حفظ الجذور في `HSM`/`TPM`/`KMS`.
 
-**المصادر:** High Assurance Rust، RFC 5869 (HKDF)، NIST SP 800-38D (GCM)، RustCrypto (`subtle`, `zeroize`)، OWASP Cryptographic Storage | **السابق:** [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](01-binary-protocols-and-zero-copy.md) | **التالي:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (PQC)](03-quantum-threats-and-post-quantum-crypto.md)
+**المصادر:** High Assurance Rust، RFC 5869 (HKDF)، NIST SP 800-38D (GCM)، RustCrypto (`subtle`, `zeroize`)، OWASP Cryptographic Storage | **السابق:** [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](01-binary-protocols-and-zero-copy.md) | **التالي:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md)
