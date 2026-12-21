@@ -27,15 +27,16 @@ pub type Tape<'a> = Vec<Token<'a>>;
 
 /// توليد قناع 8-بت بحيث يكون البت `i` مضاءً (`1`) إذا كان البايت `i` في الكلمة `word` يساوي `target`.
 ///
-/// يعتمد على اختبار البايت الصفري لـ Mycroft ثم ضغط البتات العليا الثمانية في 8 بتات بضرب واحد (`SWAR movemask`).
+/// يعتمد على اختبار البايت الصفري بلا استلاف عبر البايتات (`borrow-free SWAR`) لمنع الإيجابيات الكاذبة
+/// على البايت `target ^ 0x01` بعد أي بايت مطابق، ثم ضغط البتات العليا الثمانية في 8 بتات بضرب واحد (`SWAR movemask`).
 #[inline]
 pub fn eq_mask_u64(word: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
-    const HI: u64 = 0x8080_8080_8080_8080;
+    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
     const MOVEMASK_MAGIC: u64 = 0x0002_0408_1020_4081;
 
     let x = word ^ (LO * u64::from(target));
-    let has_zero = x.wrapping_sub(LO) & !x & HI;
+    let has_zero = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
     (has_zero.wrapping_mul(MOVEMASK_MAGIC) >> 56) as u8
 }
 
@@ -117,15 +118,15 @@ fn structural_kind(byte: u8) -> Option<TokenKind> {
     }
 }
 
-/// جدول بحث ثابت (`256 B`) لتحويل أي رمز هيكلي مُصنَّف في المرحلة 1 إلى `TokenKind` بلا تفرّع.
-const STRUCT_KIND_LUT: [TokenKind; 256] = {
-    let mut lut = [TokenKind::Comma; 256];
-    lut[b'{' as usize] = TokenKind::LBrace;
-    lut[b'}' as usize] = TokenKind::RBrace;
-    lut[b'[' as usize] = TokenKind::LBracket;
-    lut[b']' as usize] = TokenKind::RBracket;
-    lut[b':' as usize] = TokenKind::Colon;
-    lut[b',' as usize] = TokenKind::Comma;
+/// جدول بحث ثابت (`256 B`) لتحويل أي بايت هيكلي إلى `Option<TokenKind>` مع إعادة تحقق دفاعي في المرحلة 2.
+const STRUCT_KIND_LUT: [Option<TokenKind>; 256] = {
+    let mut lut = [None; 256];
+    lut[b'{' as usize] = Some(TokenKind::LBrace);
+    lut[b'}' as usize] = Some(TokenKind::RBrace);
+    lut[b'[' as usize] = Some(TokenKind::LBracket);
+    lut[b']' as usize] = Some(TokenKind::RBracket);
+    lut[b':' as usize] = Some(TokenKind::Colon);
+    lut[b',' as usize] = Some(TokenKind::Comma);
     lut
 };
 
@@ -314,9 +315,9 @@ impl<'a> BlockState64<'a> {
                 } else {
                     self.open_quote = Some(pos);
                 }
-            } else {
+            } else if let Some(kind) = STRUCT_KIND_LUT[byte as usize] {
                 self.tape.push(Token {
-                    kind: STRUCT_KIND_LUT[byte as usize],
+                    kind,
                     pos,
                     slice: &input[pos..pos + 1],
                 });
@@ -693,5 +694,135 @@ mod tests {
         let payload = sample_json_payload(256);
         assert_all_scanners_match(&payload);
         assert!(!scan_simd(&payload).is_empty());
+    }
+
+    #[test]
+    fn eq_mask_u64_exhaustive_all_65536_byte_pairs_for_scanner_targets() {
+        const TARGETS: [u8; 10] = [b'\\', b'"', b'{', b'}', b'[', b']', b':', b',', 0x00, 0xFF];
+
+        for target in TARGETS {
+            for b0 in 0u8..=255 {
+                for b1 in 0u8..=255 {
+                    let bytes = [b0, b1, b0, b1, b1, b0, b1, b0];
+                    let mut expected = 0u8;
+                    for (lane, &b) in bytes.iter().enumerate() {
+                        if b == target {
+                            expected |= 1 << lane;
+                        }
+                    }
+                    let word = u64::from_le_bytes(bytes);
+                    let got = eq_mask_u64(word, target);
+                    assert_eq!(
+                        got, expected,
+                        "eq_mask_u64 mismatch for target={target:#04x}, pair=({b0:#04x}, {b1:#04x})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_scanners_match_naive_on_all_65536_byte_pairs() {
+        for b0 in 0u8..=255 {
+            for b1 in 0u8..=255 {
+                let pair = [b0, b1];
+                assert_all_scanners_match(&pair);
+
+                // نُلحق `{` لكشف أي إفساد لحالة `in_string` (باستثناء `\"` غير المقتبَس خارج النصوص)
+                if !(b0 == b'\\' && b1 == b'"') {
+                    let with_brace = [b0, b1, b'{'];
+                    assert_all_scanners_match(&with_brace);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn handles_negative_numbers_after_commas_without_false_positive_comma() {
+        // `'-'` (0x2D) == `','` (0x2C) ^ 1: صيغة Mycroft تُضيء بتًا كاذبًا على `'-'` بعد `','`
+        let input = br"[1,-2]";
+        assert_all_scanners_match(input);
+
+        let expected = vec![
+            Token {
+                kind: TokenKind::LBracket,
+                pos: 0,
+                slice: &input[0..1],
+            },
+            Token {
+                kind: TokenKind::Comma,
+                pos: 2,
+                slice: &input[2..3],
+            },
+            Token {
+                kind: TokenKind::RBracket,
+                pos: 5,
+                slice: &input[5..6],
+            },
+        ];
+        assert_eq!(scan_naive(input), expected);
+        assert_eq!(scan_swar(input), expected);
+        assert_eq!(scan_simd_portable(input), expected);
+        assert_eq!(scan_simd(input), expected);
+
+        let more_negatives = br#"[-1,-2,-3,{"n":-42,"arr":[0,-9,-10]}]"#;
+        assert_all_scanners_match(more_negatives);
+    }
+
+    #[test]
+    fn handles_hash_after_quote_without_leaking_inner_structural_tokens() {
+        // `'#'` (0x23) == `'"'` (0x22) ^ 1: صيغة Mycroft تُضيء اقتباسًا كاذبًا على `'#'` فتُسرّب `{`
+        let input = br##"{"a":"#{"}"##;
+        assert_all_scanners_match(input);
+
+        let expected = vec![
+            Token {
+                kind: TokenKind::LBrace,
+                pos: 0,
+                slice: &input[0..1],
+            },
+            Token {
+                kind: TokenKind::String,
+                pos: 1,
+                slice: b"a",
+            },
+            Token {
+                kind: TokenKind::Colon,
+                pos: 4,
+                slice: &input[4..5],
+            },
+            Token {
+                kind: TokenKind::String,
+                pos: 5,
+                slice: b"#{",
+            },
+            Token {
+                kind: TokenKind::RBrace,
+                pos: 9,
+                slice: &input[9..10],
+            },
+        ];
+        assert_eq!(scan_naive(input), expected);
+        assert_eq!(scan_swar(input), expected);
+        assert_eq!(scan_simd_portable(input), expected);
+        assert_eq!(scan_simd(input), expected);
+
+        let more_cases: &[&[u8]] = &[
+            br###"{"a":"#{,}","b":"##[]:"}"###,
+            br###"["#{","##{,}","\"#{"]"###,
+        ];
+        for &case in more_cases {
+            assert_all_scanners_match(case);
+        }
+    }
+
+    #[test]
+    fn stage2_defense_in_depth_ignores_non_structural_bytes() {
+        // التحقق أن المرحلة 2 ترفض أي بت هيكلي كاذب يشير إلى بايت غير هيكلي (مثل `'-'`)
+        let input = br"[1,-2]";
+        let mut state = BlockState64::with_capacity(8);
+        let bogus_struct_mask = (1u64 << 0) | (1u64 << 2) | (1u64 << 3) | (1u64 << 5);
+        state.process_masks(0, 0, bogus_struct_mask, (1u64 << input.len()) - 1, 0, input);
+        assert_eq!(state.tape, scan_naive(input));
     }
 }
