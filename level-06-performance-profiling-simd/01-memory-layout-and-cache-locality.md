@@ -64,6 +64,8 @@ fn main() {
 > cargo test --manifest-path examples/Cargo.toml -p level-06-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench layout_and_hot_path
 > ```
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord` ومحاذاة `CachePaddedSlot` في [`ex-06-perf-swar`](../exercises/ex-06-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-perf-swar`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

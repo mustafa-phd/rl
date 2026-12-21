@@ -109,6 +109,9 @@ jobs:
       - name: Verify starter exercises workspace compiles
         run: cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 
+      - name: Run Clippy on starter exercises workspace
+        run: cargo clippy --manifest-path exercises/Cargo.toml --workspace --all-targets -- -D warnings
+
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 7 & Level 9 Crates)
     runs-on: ubuntu-latest

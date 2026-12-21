@@ -15,6 +15,10 @@ name = "ex-04-atomics"
 version = "0.1.0"
 
 [[package]]
+name = "ex-06-perf-swar"
+version = "0.1.0"
+
+[[package]]
 name = "ex-07-unsafe-ffi"
 version = "0.1.0"
 
