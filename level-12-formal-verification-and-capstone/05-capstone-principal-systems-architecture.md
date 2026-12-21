@@ -1,0 +1,321 @@
+# 12.5 مشروع التخرج المعماري (`Capstone Principal Systems & Security Architecture`)
+
+مهندس النظم الرئيسي لا يبني ميزات متناثرة؛ بل يجمع طبقات المستويات الاثني عشر في **نظام مصغّر متكامل (`capstone_system`)** يفصل النواة النقية القابلة للبرهان الصوري (`protocol` + `queue` تحت `#![forbid(unsafe_code)]`) عن غلاف التشغيل غير المتزامن (`tokio` `service` بالضغط العكسي والإغلاق المنظّم)، ويخضعها جميعًا لطبقات تحقق متدرجة (`proptest` + `fuzz` + `Kani`).
+
+## معمارية نظام التخرج المتكامل (`capstone_system`)
+
+```text
+  Untrusted Wire Bytes (&[u8])
+               │
+               ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 1. protocol (Big-Endian Framed Codec, Zero-Panic)        │
+  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16    │
+  │    -> Rejects malformed/oversized input with explicit Err│
+  └───────────────────────────┬──────────────────────────────┘
+                              │ Validated Frame
+                              ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 2. queue (RingQueue<Frame, N>, Bounded FIFO Invariants)  │
+  │    len <= N, safe wrap-around, N == 0 safe, Err(item)    │
+  └───────────────────────────┬──────────────────────────────┘
+                              │ Explicit Backpressure / Notify
+                              ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 3. service (Tokio CapstoneService + ServiceHandle)       │
+  │    RejectWhenFull | WaitWithTimeout + Graceful Shutdown  │
+  └───────────────────────────┬──────────────────────────────┘
+                              │
+         ┌────────────────────┼────────────────────┐
+         ▼                    ▼                    ▼
+   [proptest]        [fuzz (in-crate &       [Kani Proofs]
+   Roundtrip &        cargo-fuzz template)]   #[cfg(kani)]
+   VecDeque Oracle    Zero-panic streams      protocol & queue
+```
+
+### خريطة تقاطع المستويات الـ 12 داخل النظام
+
+| المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
+| --- | --- | --- |
+| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `Frame` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن الملكية وتمثيل كل حالة خطأ بـ `enum` صريح |
+| **L3 الهندسة والتنظيم** | تقسيم الوحدات في `level-12-verification` | حدود وحدات واضحة (`protocol` / `queue` / `service` / `fuzz`) ومثال تشغيل مستقل |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير الأمد غير عابر لـ `.await` مع `tokio::sync::Notify` وضغط عكسي وإغلاق منظّم |
+| **L7–L8 الأداء والسلامة** | `RingQueue<T, N>` و `encode_into` | تخزين ثابت السعة على المكدس بلا توسّع ذاكرة وبلا أي `unsafe` (`#![forbid(unsafe_code)]`) |
+| **L9–L10 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
+| **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
+
+## مثال عملي: خط أنابيب مصغّر (`protocol -> RingQueue`) بلا `panic!`
+
+```rust
+#![forbid(unsafe_code)]
+
+const MAGIC: [u8; 2] = *b"RL";
+const HEADER_LEN: usize = 6;
+const MAX_PAYLOAD: usize = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProtoErr { Truncated, BadMagic, TooLarge }
+
+#[derive(Debug, PartialEq, Eq)]
+struct Frame<'a> { seq: u16, payload: &'a [u8] }
+
+fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
+    let (hdr, rest) = raw.split_at_checked(HEADER_LEN).ok_or(ProtoErr::Truncated)?;
+    if [hdr[0], hdr[1]] != MAGIC { return Err(ProtoErr::BadMagic); }
+    let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
+    let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+    if len > MAX_PAYLOAD { return Err(ProtoErr::TooLarge); }
+    let payload = rest.get(..len).ok_or(ProtoErr::Truncated)?;
+    Ok(Frame { seq, payload })
+}
+
+struct RingQueue<T, const N: usize> {
+    buf: [Option<T>; N],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl<T, const N: usize> RingQueue<T, N> {
+    fn new() -> Self {
+        Self { buf: core::array::from_fn(|_| None), head: 0, tail: 0, len: 0 }
+    }
+    fn try_push(&mut self, item: T) -> Result<(), T> {
+        if self.len == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء
+        self.buf[self.tail] = Some(item);
+        self.tail = if self.tail + 1 == N { 0 } else { self.tail + 1 };
+        self.len += 1;
+        Ok(())
+    }
+    fn try_pop(&mut self) -> Option<T> {
+        if self.len == 0 { return None; }
+        let item = self.buf[self.head].take();
+        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
+        self.len -= 1;
+        item
+    }
+}
+
+fn main() {
+    let wire_ok = [b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+    let frame = decode_frame(&wire_ok).expect("valid frame");
+    assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
+
+    let mut q: RingQueue<u16, 2> = RingQueue::new();
+    assert_eq!(q.try_push(frame.seq), Ok(()));
+    assert_eq!(q.try_push(8), Ok(()));
+    assert_eq!(q.try_push(9), Err(9)); // رفض صريح بدل OOM أو panic!
+    assert_eq!(q.try_pop(), Some(7));
+    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
+}
+```
+
+> **النظام الكامل القابل للتشغيل في المستودع:** استعرض الوحدات الإنتاجية الكاملة في حزمة [`level-12-verification`](../examples/level-12-verification/):
+> - البروتوكول المؤطَّر ومجموع التحقق `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+> - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
+> - خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-12-verification/src/service.rs)
+> - محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
+> - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
+>
+> شغّل الاختبارات والمثال عبر:
+> `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`
+> و `cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+
+### خطأ قريب (Near-Miss)
+
+```rust
+struct Frame<'a> {
+    seq: u16,
+    payload: &'a [u8],
+}
+
+fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
+    let payload = raw.get(6..)?;
+    Some(Frame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
+}
+
+// ❌ إرجاع إطار صفري النسخ Frame<'a> يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
+fn main() {
+    let frame = {
+        let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+        decode_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
+    };
+    println!("seq={} payload={:?}", frame.seq, frame.payload);
+}
+```
+
+**لماذا يفشل؟** لأن `decode_frame(&wire)` تعيد `Frame<'_>` يستعير شريحة `payload: &'a [u8]` مباشرةً من `wire` دون نسخ؛ وعند خروج `wire` من النطاق يُحرَّر المخزن، فيمنع المترجم (`E0597`) ثغرة الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة — ولهذا تحوّل `capstone_system` الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله إلى مهام `Tokio`.
+
+## تفكيك التواقيع والتراكيب المعقّدة في كود التخرج
+
+يعتمد كود مشروع التخرج على عقودٍ يفرضها مترجم Rust وقت الترجمة **بتكلفة تشغيلية صفرية** — ولا يوجد لها مقابل مباشر في لغات مثل Java أو Python أو Go أو C#؛ كل تركيب منها يحل خطرًا محددًا في الذاكرة أو التزامن أو البرهان الصوري:
+
+| التركيب في كود التخرج | أين يظهر؟ | العقد من المبادئ الأولى |
+| --- | --- | --- |
+| `'a` و `'_` و `T: 'a` / `T: 'static` | `FrameRef<'a>`، `spawn`، `Error::source` | تحديد حدود بقاء المراجع داخل النوع لمنع المؤشرات المعلّقة عبر الخيوط والمكدس |
+| `const N: usize` و `from_fn` | `RingQueue<T, const N: usize>`، `CapstoneService<const N: usize>` | إدماج السعة الثابتة داخل النوع نفسه لتخصيص مصفوفة بلا `Heap` وبلا اشتراط `Copy` |
+| `Send` و `Sync` | `spawn<F, Fut>`، `Arc<SharedState<N>>` | وسمان آليان يضمنان أمان نقل الملكية (`Send`) أو مشاركة المراجع (`Sync`) بين خيوط النظام |
+| `FnMut(Frame) -> Fut` | `CapstoneService::spawn<F, Fut>` | فصل نوع الدالة المغلقة `F` عن نوع آلة الحالة غير المتزامنة `Fut` التي تُعيدها |
+| `Pin` و `tokio::pin!` | `enqueue_frame` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
+| `PhantomData<S>` | أنماط `Typestate` في الدورة (مثل `SecureFrame<'a, S>` في `level-10-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع (`Unverified`/`Verified`) بالمترجم بلا تكلفة تشغيل |
+| `#[kani::proof]` / `unwind` / `any` / `assume` | `protocol.rs` و `queue.rs` | تحويل الدالة إلى معادلة منطقية تثبت خلوّها من `panic!` لكل المدخلات ضمن حدّ معيّن |
+
+### 1. قيود الأعمار على الأنواع (`'a` و `T: 'a` و `T: 'static`)
+
+- **الاستعارة صفرية النسخ (`FrameRef<'a>` و `'_`):** في `protocol.rs` نقرأ التوقيع:
+  `pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError>`
+  العمر `'a` في `struct FrameRef<'a> { payload: &'a [u8], .. }` يعني أن `FrameRef` **لا يملك** البايتات بل يستعير شريحة من `input`؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) يربط عمر الناتج تلقائيًا بعمر `input`، فيمنع المترجم استخدام `FrameRef` بعد تحرير `input` — بينما يُستخدم `Frame` المملوك (`Vec<u8>`) فقط عند عبور حدود الطابور ومهام `Tokio`.
+- **الفرق بين قيد النوع `T: 'a` وقيد النوع `T: 'static`:**
+  - `T: 'a` يعني: «أي مرجع محتوى داخل `T` يظل صالحًا طوال العمر `'a` على الأقل».
+  - `T: 'static` يعني: «النوع `T` **لا يحتوي على أي مراجع قصيرة العمر** (كل ما بداخله مملوك مثل `Vec<u8>` و `Frame` و `Arc<...>`، أو مراجع ثابتة لعمر البرنامج)».
+- **تصحيح شائع:** `F: 'static` في `CapstoneService::spawn` **لا يعني** أن الدالة أو بياناتها «تعيش إلى الأبد» أو أنها متغير عام (`global`)؛ بل يعني أنه يجوز لمهمة `tokio::spawn` امتلاكها والبقاء حيّة بعد انتهاء إطار المكدس الذي أنشأها، ثم إسقاطها فور انتهاء المهمة. بالمثل، `Option<&(dyn std::error::Error + 'static)>` في `ServiceError::source` يضمن أن الخطأ الداخلي لا يستعير مراجع مؤقتة قد تموت قبل عرض الخطأ.
+
+### 2. المعاملات الثابتة في الأنواع (`Const Generics`) وتهيئة مصفوفة بلا `Copy`
+
+- في `queue.rs` و `service.rs` نكتب `RingQueue<T, const N: usize>` و `CapstoneService<const N: usize>`: هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`RingQueue<Frame, 4>` و `RingQueue<Frame, 8>` نوعان مختلفان لا يمكن خلطهما)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
+- **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما `Frame` يملك `Vec<u8>` (ليس `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`.
+
+### 3. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
+
+```rust,ignore
+pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
+where
+    F: FnMut(Frame) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+```
+
+- **`Send` مقابل `Sync`:**
+  - **`T: Send`** تعني أنه آمن **نقل ملكية** قيمة من `T` من خيط إلى آخر (شرط إلزامي لمجدول `Tokio` متعدد الخيوط `Work-Stealing` حيث قد تبدأ المهمة على خيط وتُستأنف بعد `.await` على خيط آخر).
+  - **`T: Sync`** تعني أنه آمن **مشاركة مرجع `&T`** بين عدة خيوط بالتوازي (`T: Sync` تكافئ رياضيًا `&T: Send`).
+  - في `service.rs`: القفل `Mutex<QueueState<N>>` يجعل التعديل المتزامن `Sync`، والعداد الذري `Arc<SharedState<N>>` يشترط `Send + Sync` لمشاركة الحالة بين كل `ServiceHandle` والعامل الخلفي. أما `MutexGuard` فهو **`!Send`**، ولذلك يُسقَط القفل صراحة (`drop(state)` أو بنهاية النطاق `{ ... }`) قبل أي `.await`.
+- **لماذا معاملان عامّان `F` و `Fut` في `spawn`؟** كل كتلة `async move { ... }` في Rust تولّد نوعًا مخفيًا فريدًا (آلة حالة تنفّذ `Future`). لذلك نفصل العقد إلى شرطين:
+  1. `F: FnMut(Frame) -> Fut + Send + 'static`: دالة قابلة للاستدعاء المتكرر وتعديل حالتها الملتقطة (`FnMut`) مع كل `Frame` مملوك، وقابلة للنقل إلى مهمة الخلفية (`Send + 'static`).
+  2. `Fut: Future<Output = ()> + Send`: آلة الحالة التي يعيدها `handler(frame)` يجب أن تكون `Send` كي يتمكن `Tokio` من استئنافها على أي خيط بعد نقاط `.await`.
+
+### 4. التثبيت في الذاكرة (`Pin`) واستدعاء `tokio::pin!(notified)`
+
+```rust,ignore
+let notified = self.shared.space_available.notified();
+tokio::pin!(notified);
+notified.as_mut().enable();
+```
+
+- **من المبادئ الأولى:** في Rust يمكن نقل أي قيمة في الذاكرة (`memcpy`) افتراضيًا. لكن `Notified` في `Tokio` (وكثيرًا من الـ `Future` ذاتية الإشارة `Self-Referential`) يسجّل **عنوانه الفعلي في الذاكرة** داخل قائمة انتظار داخلية (`Intrusive List`)؛ لو نُقل بعد التسجيل لأصبح العنوان المسجّل مؤشرًا معلّقًا!
+- **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
+- **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
+
+### 5. العلامة صفرية الحجم (`PhantomData<S>`)
+
+- في أنماط حالة النوع (`Typestate`) عبر الدورة — مثل `SecureFrame<'a, S>` في حزمة المستوى 10 (`level-10-nostd`) أو آلة حالة المصادقة في المستوى 2 — يرفض مترجم Rust وجود معامل نوع عام `S` غير مستخدم في أي حقل لأنه يحتاج لمعرفة قواعد التباين (`Variance`) والإسقاط (`Drop Check`) لهذا النوع.
+- `PhantomData<S>` نوع **صفري الحجم (`size_of::<PhantomData<S>>() == 0`)**: لا يستهلك بايتًا واحدًا في الذاكرة وقت التشغيل ولا يحتاج إلى حقل `bool` أو فحص شرطي وقت التشغيل، لكنه يمكّن نمط **حالة النوع (`Typestate`)** لتمييز الحالات (مثل `Unverified` عن `Verified`) وقت الترجمة فقط.
+
+### 6. تواقيع البرهان الصوري (`Kani`)
+
+```rust,ignore
+#[cfg(kani)]
+mod verification {
+    #[kani::proof]
+    #[kani::unwind(26)]
+    fn prove_protocol_decode_never_panics() {
+        let buf: [u8; 24] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let _ = decode_frame(&buf[..len]);
+    }
+}
+```
+
+- **`#[cfg(kani)]`:** ترجمة شرطية تعزل الوحدة تمامًا عن `cargo build` و `cargo test` العادية، فلا تدخل في الملف التنفيذي الإنتاجي ولا تتطلب وجود Kani عند البناء الاعتيادي.
+- **`#[kani::proof]`:** نقطة دخول لمدقّق النماذج المحدود (`Bounded Model Checking`) يحوّل الدالة إلى صيغة رياضية (`SMT/SAT`) بدل تشغيل عينات محدودة.
+- **`kani::any()` مقابل الاختبار العشوائي:** لا تولّد قيمة عشوائية واحدة؛ بل تنشئ **متغيرًا رمزيًا يمثّل جميع تركيبات البتات الممكنة دفعة واحدة** (مثل كل $2^{192}$ حالة للمصفوفة `[u8; 24]`).
+- **`kani::assume(cond)` مقابل `assert!(cond)`:** `assume` تقيّد مجال المدخلات المسموح بها (شرط مسبق يُستبعد ما خالفه)، بينما `assert!` خاصية يجب أن تصح لكل الحالات وإلا يقدّم Kani مثالًا مضادًا (`Counterexample`).
+- **`#[kani::unwind(26)]`:** يحدد الحد الأقصى لتفكيك الحلقات (`Loop Unwinding`) كي ينتهي البرهان (هنا `24` بايت كحد أقصى في حلقة `fletcher16` + هامش لشرط التوقف)؛ ويكون البرهان قطعيًا ضمن هذا الحد، وإذا أمكن لحلقة تجاوزه ينبّهك Kani بأن البرهان غير مكتمل.
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا نفصل `protocol` و `queue` عن `tokio` `service`؟** لأن **Kani** يُثبت غياب `panic!` وحفظ الثوابت على المحلّل والطابور في نطاق محدود بسرعة، بينما يختبر **Tokio** سلوك الضغط العكسي والإغلاق المنظّم، ويهاجم **Fuzzing** مسار الدمج الكامل ببايتات مشوّهة.
+- **حدود كل أداة بصدق هندسي:** برهان **Kani** محدود بالعتبة `#[kani::unwind]` وحجم المدخلات المختار؛ ومجموع `Fletcher-16` يكشف التلف العرضي فقط ولا يُعدّ مصادقة تشفيرية (استبدله بـ AEAD/HMAC ومقارنة زمن ثابت في بيئة الإنتاج).
+- **متى تتوقف عن هذا التعقيد؟** لا تبنِ طابورًا حلقيًا وبراهين صورية لسكربت عابر؛ خصّص هذا المستوى من الصرامة لحدود الشبكة، المحلّلات الثنائية، أنظمة الدفع، والبنية التحتية الحساسة.
+
+## خطأ شائع
+
+> **الخطأ:** استخدام قناة غير محدودة (`unbounded_channel`) أو تمرير شريحة الشبكة بفهرسة مباشرة `raw[..len]` ثم الاعتماد على اختبارات Happy-Path فقط.
+> **التصحيح:** القناة غير المحدودة تحوّل بطء المستهلك إلى استنزاف ذاكرة (OOM)، والفهرسة المباشرة تحوّل حزمة خبيثة إلى `panic!` (DoS)؛ افرض سعة محدودة (`RingQueue<T, N>`) مع فحص حدود صريح (`split_at_checked` / `get`).
+
+## توقّع النتيجة
+
+في `CapstoneService`، إذا أُغلق النظام عبر `shutdown()` بينما يحتوي `RingQueue` على 3 إطارات مقبولة مسبقًا، ثم حاول منتِج إرسال إطار رابع، ماذا يحدث لكل من الإطارات الثلاثة والإطار الرابع؟
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum Admission { Accepted, ShuttingDown }
+
+fn admit(closed: bool) -> Admission {
+    if closed { Admission::ShuttingDown } else { Admission::Accepted }
+}
+
+fn main() {
+    let buffered = 3usize;
+    let late_submit = admit(true);
+    println!("late={late_submit:?}, drained={buffered}");
+}
+```
+
+<details>
+<summary>تحقق من توقعك</summary>
+
+يُرفض الإطار الرابع فورًا بـ **`ShuttingDown`**، ويوقظ النظام أي منتِج متوقف على الضغط العكسي، ثم يواصل العامل استهلاك وتفريغ الإطارات الثلاثة المقبولة مسبقًا بالكامل قبل الخروج — **بلا جمود (`Deadlock`) وبلا فقدان صامت**.
+
+</details>
+
+## تحدي التخرج المعماري (Principal Systems Capstone)
+
+اكتب دالة `encode_and_push(seq: u16, payload: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str>` تفرض ثلاث قواعد متكاملة دون `panic!`:
+1. ترفض أي حمولة يتجاوز طولها `16` بايت بـ `Err("payload too large")`.
+2. ترفض الإدراج إذا بلغ الطابور `q.len() >= cap` بـ `Err("backpressure: full")`.
+3. تُدرج `seq` في `q` وتعيد `Ok(())` فقط عند اجتياز الفحصين، ثم تحقق من جميع الحالات الثلاث في `main`.
+
+<details>
+<summary>الحل المقترح</summary>
+
+```rust
+#![forbid(unsafe_code)]
+
+fn encode_and_push(
+    seq: u16,
+    payload: &[u8],
+    q: &mut Vec<u16>,
+    cap: usize,
+) -> Result<(), &'static str> {
+    if payload.len() > 16 {
+        return Err("payload too large");
+    }
+    if q.len() >= cap {
+        return Err("backpressure: full");
+    }
+    q.push(seq);
+    Ok(())
+}
+
+fn main() {
+    let mut q = Vec::new();
+    assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
+    assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));
+    assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
+    assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
+    assert_eq!(q, vec![1, 2]);
+    println!("capstone admission invariants verified");
+}
+```
+
+</details>
+
+---
+
+- المعمارية عالية الموثوقية تجمع **بروتوكولًا بلا `panic!`** + **طابورًا محدود السعة بضغط عكسي** + **خدمة `Tokio` بإغلاق منظّم** + **تحققًا متدرجًا (`proptest` + `fuzz` + `Kani`)**.
+- فصل النواة النقية (`protocol` و `queue`) عن غلاف التشغيل غير المتزامن هو ما يجعل البرهان الصوري والـ Fuzzing عمليين وسريعين.
+- هذه الدورة **خارطة طريق منظّمة** وليست نهاية المطاف؛ لترسيخ الإتقان واصل القراءة في *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks* مع بناء أنظمة حقيقية واختبارها.
+
+**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani Docs، Tokio Docs، Writing an OS in Rust | **السابق:** [12.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)

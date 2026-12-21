@@ -1,0 +1,233 @@
+# 11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)
+
+للوصول إلى أعلى إنتاجية إدخال/إخراج في Linux مع أقصى عزل للعمليات، يجمع مهندس النظم بين **`io_uring`** (حلقتا ذاكرة مشتركة `SQ`/`CQ` بنموذج **Proactor** تُرسل دفعات I/O باستدعاء نظام واحد) وبين **عزل الحاويات متعدد الطبقات**: **`Namespaces`** الثمانية (عزل الرؤية) مع **`pivot_root`**، و **`Cgroups v2`** (سقوف الموارد الموحّدة)، وإسقاط **`Capabilities`** مع **`PR_SET_NO_NEW_PRIVS`** ونظام ملفات جذري للقراءة فقط فوق **`seccomp`/Landlock**.
+
+## 1. معمارية `io_uring` العميقة: الحلقات المشتركة ونموذج Proactor
+
+### حلقتا الذاكرة المشتركة (`SQ` / `CQ`) دون أقفال (`Lock-Free Ring Buffers`)
+في `io_uring` تُشارك مساحة المستخدم والنواة منطقتَي ذاكرة عبر `mmap()` دون نسخ متكرر ولا أقفال متبادلة:
+- **حلقة الإرسال (`SQ` — Submission Queue):** يكتب التطبيق فيها أوصاف العمليات (**SQE** — Submission Queue Entry، مثل قراءة ملف أو إرسال مقبس) ويحدّث مؤشر الذيل (`tail`) بعملية ذرّية مع حاجز ذاكرة (`Release`)؛ فتقرؤها النواة بدفعة واحدة عبر استدعاء نظام واحد فقط (`io_uring_enter`).
+- **حلقة الإتمام (`CQ` — Completion Queue):** تكتب النواة فيها نتائج العمليات المكتملة (**CQE** — Completion Queue Entry: المعرّف `user_data` وعدد البايتات أو رمز الخطأ `res`) وتحدّث ذيلها؛ فيسحبها التطبيق مباشرة من الذاكرة المشتركة **بصفر استدعاءات نظام** عند التوفّر.
+
+### مقارنة: نموذج Proactor (`io_uring`) مقابل Reactor (`epoll`)
+
+| المعيار | Reactor (`epoll` — مبني على الجاهزية) | Proactor (`io_uring` — مبني على الإتمام) |
+| --- | --- | --- |
+| **آلية التنفيذ** | النواة تُعلم أن المقبس *جاهز*، ثم يستدعي التطبيق `read`/`write` بنفسه (استدعاء نظام لكل عملية) | التطبيق يُسلّم الطلب والمخزن في `SQ`، والنواة تنفّذ I/O بالخلفية وتُرجع النتيجة المكتملة في `CQ` |
+| **عمليات الملفات (Disk I/O)** | `epoll` لا يدعم الملفات العادية بشكل غير متزامن حقيقي (تُعيد جاهزية فورية وتُحجب في `read` أو تتطلب Thread Pool) | غير متزامن حقيقي للملفات والمقابس معًا عبر `SQ`/`CQ` وعمال النواة الداخليين |
+| **ملكية المخزن (`Buffer`)** | مرجع مستعار `&mut [u8]` يكفي لأن النواة لا تحتفظ بالمؤشر بعد عودة `read()` | **يجب نقل الملكية (`Ownership-Passing`)** لأن النواة تكتب في العنوان بعد عودة الخيط |
+| **تكلفة إلغاء `Future`** | `Future::drop` آمن فوريًا (لا عملية DMA/كتابة جارية في الذاكرة) | `Future::drop` مع مرجع مستعار يسبّب **Use-After-Free** فوريًا! |
+
+### لماذا يسبّب `Future::drop` ثغرة Use-After-Free مع `&mut [u8]` — وكيف يحلّها `tokio-uring`؟
+في Rust المعتاد (`tokio` فوق `epoll`)، إلغاء `Future` يتم ببساطة بإسقاطه (`Drop`)؛ فتُحرَّر متغيراته المحلية على المكدس أو الكومة فورًا. لكن مع **`io_uring`** تكون النواة قد استلمت **مؤشر المخزن الخام** وبدأت نقل البيانات بالخلفية (DMA / Page Cache copy):
+- لو كان المخزن مرجعًا مستعارًا `&mut [u8]` على مكدس دالة `async` وأُسقط الـ `Future` (بسبب `timeout` أو `select!`)، يُحرَّر إطار المكدس وتُعاد تهيئته لبيانات أخرى بينما النواة ما زالت تكتب في العنوان القديم — **تلف ذاكرة صامت و Use-After-Free خطير!**
+- **الحل (Ownership-Passing في `tokio-uring`):** تنقل الدالة ملكية المخزن المخصَّص على الكومة (`Vec<u8>`) بالكامل إلى العملية غير المتزامنة، وتعيده مع النتيجة كزوج `(io::Result<usize>, Vec<u8>)` عند وصول الـ `CQE`. إذا أُسقط الـ `Future` قبل الإتمام، **تُبقي بيئة التشغيل (`tokio-uring`) المخزن حيًا** في جدول العمليات المعلَّقة ولا تحرّره إلا بعد وصول الـ `CQE` من النواة.
+
+### تحسينات الأداء المتقدمة ومقايضاتها (`Fixed Buffers`, `SQPOLL`, `ASYNC_CANCEL`)
+- **المخازن المسجَّلة/الثابتة (`Registered / Fixed Buffers` — `IORING_REGISTER_BUFFERS`):** في كل عملية I/O عادية تُثبّت النواة صفحات ذاكرة المستخدم (`get_user_pages`) ثم تفكّها؛ تسجيل مصفوفة مخازن مسبقًا يُزيل هذه الكلفة تمامًا، لكنه يحجز تلك الذاكرة مثبتةً ضمن سقف `RLIMIT_MEMLOCK` / `memory.max`.
+- **الاستطلاع من النواة (`SQPOLL` — `IORING_SETUP_SQPOLL`):** يُنشئ خيطًا داخل النواة يستطلع حلقة `SQ` باستمرار؛ فيُرسل التطبيق عمليات I/O **بصفر استدعاءات نظام** طالما الخيط نشط. **المقايضة:** يستهلك نواة معالج كاملة عند الضغط، وقد يتطلب صلاحيات أعلى (`CAP_SYS_NICE` أو ضبطًا خاصًا في النوى الأقدم) — لذا لا يلائم إلا أحمال I/O فائقة الكثافة.
+- **الإلغاء غير المتزامن (`IORING_OP_ASYNC_CANCEL`):** يرسل طلبًا للنواة لإلغاء عملية معلَّقة، لكنه **سباق غير مضمون الفورية** (قد تكون العملية قد اكتملت للتو قبل وصول الإلغاء)؛ لذا يظل من المحظور تحرير المخزن قبل استلام `CQE` العملية الأصلية نفسها!
+- **سطح هجوم النواة (`Kernel Attack Surface`):** لأن `io_uring` يعرض مسارات معقّدة داخل النواة شهدت ثغرات تصعيد صلاحيات تاريخيًا، تمنع سياسة **`seccomp` الافتراضية في Docker و Kubernetes** استدعاءات `io_uring_setup` و `io_uring_enter` و `io_uring_register`. فعّله فقط للخدمات الموثوقة عالية الأداء فوق نواة محدَّثة، واحظره للحاويات غير الموثوقة.
+
+---
+
+## 2. عزل العمليات والحاويات العميق (`Namespaces` + `Cgroups v2` + `Capabilities`)
+
+### مساحات الأسماء الثمانية في Linux (`8 Namespaces`) و `pivot_root` مقابل `chroot`
+الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **8 مساحات أسماء (`Namespaces`)**:
+
+| مساحة الاسم (`Namespace`) | ماذا تعزل بدقة؟ | ملاحظة أمنية حاسمة |
+| --- | --- | --- |
+| **`USER`** | خريطة معرّفات المستخدمين والمجموعات (`UID`/`GID`) | تتيح تشغيل العملية كـ `UID 0` داخل الحاوية بينما تقابل مستخدمًا بلا صلاحيات على المضيف (**Rootless**) |
+| **`PID`** | شجرة العمليات (ترى العملية نفسها `PID 1`) | تمنع رؤية أو إرسال إشارات (`kill`) لعمليات المضيف والحاويات الأخرى |
+| **`NET`** | بطاقات الشبكة، جداول التوجيه، والمنافذ | تعزل حركة الشبكة تمامًا؛ بدون ربط جسر/`veth` لا تملك العملية أي منفذ خارجي |
+| **`MNT`** | شجرة نقاط التركيب (`Mount Table`) ونظام الملفات | أساس فصل جذر الحاوية عن جذر المضيف عبر `pivot_root` |
+| **`IPC`** | طوابير الرسائل، الذاكرة المشتركة (`shm`)، والـ Semaphores | تمنع التنصّت أو التلاعب بذاكرة `System V` / `POSIX IPC` المشتركة |
+| **`UTS`** | اسم المضيف (`hostname`) واسم النطاق (`domainname`) | تعزل الهوية الشبكية والبيئية للحاوية |
+| **`CGROUP`** | رؤية مسار `/proc/self/cgroup` وشجرة Cgroups | تخفي بنية المضيف وتُظهر الحاوية وكأنها في جذر شجرة Cgroups الخاصة بها |
+| **`TIME`** | إزاحات ساعتَي `CLOCK_MONOTONIC` و `CLOCK_BOOTTIME` (أُضيفت في Linux 5.6؛ ولا تغيّر ساعة الجدار `CLOCK_REALTIME`) | تمنع كشف مدة تشغيل المضيف (uptime fingerprinting) وتحافظ على استمرارية الساعات الرتيبة عند حفظ/استعادة وترحيل الحاويات (checkpoint/restore) |
+
+- **لماذا `pivot_root` بدل `chroot`؟** استدعاء `chroot` يغيّر مسار البحث عن الجذر `/` للعملية فقط دون فصل شجرة التركيب الأصلية؛ فإذا امتلكت العملية (أو مهاجم بـ `CAP_SYS_CHROOT`) مقبض مجلد مفتوح خارج الجذر أو نفّذ `chroot` متداخلًا مع `fchdir` وصعد عبر `../../../` **يهرب خارج السجن (`chroot escape`)**! أما **`pivot_root`** داخل **`MNT Namespace`** مخصّص فيستبدل نقطة تركيب الجذر نفسها، ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)` فلا يعود للمضيف أي مسار قابل للوصول.
+
+### سقوف الموارد الموحّدة في `Cgroups v2` (`/sys/fs/cgroup/`)
+على عكس `Cgroups v1` المجزّأة إلى أشجار منفصلة لكل متحكم، يفرض **`Cgroups v2`** شجرة هرمية موحّدة تمنع تضارب السياسات وتوفّر ضوابط دقيقة:
+- **`memory.max`:** السقف الصارم للذاكرة؛ تجاوزه يُفعّل **OOM Killer** داخل المجموعة فقط دون إسقاط المضيف.
+- **`memory.high`:** سقف ضغط ناعم (Throttling & Reclaim) يبطّئ العملية ويسترد صفحاتها مبكرًا قبل الاصطدام بـ `memory.max`.
+- **`pids.max`:** السقف الصارم لعدد العمليات والخيوط؛ يوقف **Fork Bombs** فورًا بإرجاع `EAGAIN`.
+- **`cpu.max`:** حصة المعالج بصيغة `<quota> <period>` بالميكروثانية (مثل `50000 100000` = 50% من نواة واحدة كحد أقصى).
+- **`io.max`:** سقف قراءة/كتابة القرص لكل جهاز كتلي (`rbps`, `wbps`, `riops`, `wiops`) لمنع خنق I/O الجيران.
+
+### صلاحيات Linux (`Capabilities`)، راية `PR_SET_NO_NEW_PRIVS`، وجذر القراءة فقط
+- **تقسيم صلاحية الجذر (`Capabilities`):** بدل منح `root` كامل، يجزّئ Linux الصلاحيات: مثلًا **`CAP_NET_BIND_SERVICE`** تسمح فقط بالربط على المنافذ `< 1024` (محدودة الأثر)، بينما **`CAP_SYS_ADMIN`** تشمل التركيب والـ BPF وإدارة النواة وتُعدّ فعليًا **مكافئة لصلاحية `root` الكاملة**! القاعدة الذهبية: **أسقط جميع الـ Capabilities (`drop_all_caps = true`)** ولا تُبقِ إلا ما لا غنى عنه.
+- **`PR_SET_NO_NEW_PRIVS` (`prctl`):** راية أحادية الاتجاه لا يمكن التراجع عنها بعد تفعيلها؛ تمنع العملية وأبناءها من اكتساب أي صلاحيات جديدة عبر `execve` (تُبطل بتّات `setuid`/`setgid` و File Capabilities)، وهي شرط إلزامي لتحميل مرشّح `seccomp` دون صلاحيات جذر.
+- **نظام ملفات جذري للقراءة فقط (`Read-Only Rootfs`):** يمنع المهاجم (حتى لو اخترق التطبيق) من تعديل الثنائيات أو زرع ملفات دائمة؛ وتُخصَّص فقط مجلدات مؤقتة محدودة الحجم (`tmpfs` مع `noexec,nosuid,nodev`) عند الحاجة.
+
+---
+
+## مثال عملي: محاكاة حلقتَي `io_uring` (`SQ`/`CQ`) مع سقوف `Cgroups v2`
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CqEntry { op_id: u32, result: i32 }
+struct IoUringSim { sq: Vec<(u32, u32)>, cq: Vec<CqEntry> }
+impl IoUringSim {
+    fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد (io_uring_enter) للدفعة كاملة!
+        let n = self.sq.len();
+        self.cq.extend(self.sq.drain(..).map(|(op_id, len)| CqEntry { op_id, result: len as i32 }));
+        n
+    }
+}
+struct CgroupV2 { mem_max_kb: u64, pids_max: u32, mem_used_kb: u64, pids_used: u32 }
+impl CgroupV2 {
+    fn try_admit(&mut self, kb: u64, pids: u32) -> Result<(), &'static str> {
+        let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM (memory.max)")?;
+        let next_pids = self.pids_used.checked_add(pids).filter(|&t| t <= self.pids_max).ok_or("EAGAIN (pids.max)")?;
+        self.mem_used_kb = next_mem;
+        self.pids_used = next_pids;
+        Ok(())
+    }
+}
+fn main() {
+    let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
+    assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
+    let mut cg = CgroupV2 { mem_max_kb: 65_536, pids_max: 16, mem_used_kb: 0, pids_used: 0 };
+    assert!(cg.try_admit(8192, 1).is_ok() && cg.try_admit(70_000, 1).is_err());
+    assert!(cg.try_admit(u64::MAX, 0).is_err() && cg.try_admit(u64::MAX - 8191, 0).is_err());
+    assert!(cg.try_admit(1024, u32::MAX).is_err() && cg.mem_used_kb == 8192);
+    println!("io_uring batch + cgroup v2 limits verified");
+}
+```
+
+### قراءة بنقل الملكية بـ `tokio-uring` وعزل العملية بـ `unshare` و `Cgroups v2`
+
+```rust
+// [خارجي: يتطلب هدف Linux + حزمة tokio-uring]
+use tokio_uring::fs::File;
+
+fn read_with_uring() -> std::io::Result<()> {
+    tokio_uring::start(async {
+        let file = File::open("/etc/hostname").await?;
+        let buf = vec![0u8; 4096];
+        // نقل ملكية المخزن للنواة واستعادته مع عدد البايتات بعد إتمام حدث CQ
+        let (res, buf) = file.read_at(buf, 0).await;
+        let n = res?;
+        println!("read {n} bytes: {:?}", &buf[..n]);
+        Ok(())
+    })
+}
+```
+
+```bash
+# 1) فرض سقوف الموارد عبر Cgroups v2 (سقف 64 MiB للذاكرة و 16 عملية ضد Fork Bombs):
+sudo mkdir -p /sys/fs/cgroup/sandbox_app
+echo 67108864 | sudo tee /sys/fs/cgroup/sandbox_app/memory.max
+echo 16       | sudo tee /sys/fs/cgroup/sandbox_app/pids.max
+echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
+
+# 2) إطلاق الخدمة داخل Namespaces معزولة (User/PID/Net/Mount) بلا صلاحيات مضيف:
+unshare --user --map-root-user --pid --fork --net --mount ./my_app
+```
+
+> **حزمة عملية:** جرّب فحوصات سياسة عزل Linux (قائمة `seccomp` البيضاء، `drop_all_caps`، `read_only_rootfs`، وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+
+---
+
+## 3. تفكيك صياغة Rust من المبادئ الأولى
+
+### نقل الملكية (`Vec<u8>` -> `(Result, Vec<u8>)`) مقابل المراجع المستعارة (`&mut [u8]`)
+- **`let (res, buf) = file.read_at(buf, 0).await;`:** عند تمرير `buf: Vec<u8>` بالقيمة لا تُنسَخ الـ 4096 بايت من الكومة، بل يُنقل رأس المتجه فقط (مؤشر + طول + سعة = 24 بايت على 64-بت) إلى الـ `Future` التابع لـ `tokio-uring`. وبمجرد إتمام النواة للعملية تعيد الدالة ملكية `buf` نفسه مع `res` لإعادة استخدامه دون إعادة تخصيص.
+- **لماذا يفشل المرجع المستعار `&mut [u8]`؟** في الاستعارة المتزامنة يمنع مدقق الاستعارة (`Borrow Checker`) تحرير المخزن قبل انتهاء المرجع (خطأ **`E0505`** أدناه). لكن في `io_uring` غير المتزامن، تبقى النواة تكتب في العنوان حتى بعد إسقاط المرجع عند إلغاء الـ `Future`؛ لذلك يجعل `tokio-uring` الـ `Future` **مالكًا** للـ `Vec<u8>` فيمنع تحريره قبل `CQE`.
+
+### سلسلة التركيب الآمن والتراجع الذرّي: `checked_add(...).filter(...).ok_or(...)`
+لاحظ كيف تحقّق `CgroupV2::try_admit` **منع الفيضان العددي** و**التراجع الذرّي (Atomic Rollback)** في سطرين فقط دون `if` متداخلة ولا تعديل جزئي:
+1. **`self.mem_used_kb.checked_add(kb)`:** تجمع القيمتين وترجع `Option<u64>`: إذا حدث فيضان (`u64::MAX`) ترجع `None` بدل الالتفاف الصامت (`Wrapping`) الذي كان سيسمح بتجاوز `memory.max`!
+2. **`.filter(|&t| t <= self.mem_max_kb)`:** تفحص القيمة المجمَّعة؛ إذا تجاوزت السقف تحوّل `Some(t)` إلى `None`، وإلا تُبقيها `Some(t)`.
+3. **`.ok_or("ENOMEM (memory.max)")?`:** تحوّل `Option<u64>` إلى `Result<u64, &str>`، ثم يُخرج المعامل **`?`** الدالة فورًا بالخطأ عند الفشل **قبل تعديل أي حقل في `self`**.
+4. **التراجع الذرّي:** لأن `next_mem` و `next_pids` يُحسبان ويُفحصان بالكامل أولًا قبل إسناد `self.mem_used_kb = next_mem` و `self.pids_used = next_pids`، فإن فشل فحص `pids` (مثل `u32::MAX`) يترك `self.mem_used_kb` سليمًا تمامًا كما كان (`8192`).
+
+### خطأ قريب (Near-Miss)
+
+```rust
+// ❌ تحرير مخزن ما زالت نواة Linux تكتب فيه عبر io_uring
+fn submit_read(buf: &mut [u8]) -> &[u8] { buf }
+fn main() {
+    let mut buf = vec![0u8; 64];
+    let in_flight = submit_read(&mut buf);
+    drop(buf); // خطأ ترجمة E0505: cannot move out of `buf` because it is borrowed
+    println!("{}", in_flight.len());
+}
+```
+
+**لماذا يفشل؟** يمنع مترجم Rust تحريك أو تحرير `buf` طالما المرجع `in_flight` حيّ (`E0505`). في `io_uring` الحقيقي لا يرى المترجم مؤشر النواة بالخلفية عند إلغاء `Future`؛ فلو حُرّر المخزن قبل وصول حدث `CQ` لحدث **Use-After-Free**، ولذلك تفرض **`tokio-uring`** تمرير ملكية `Vec<u8>` واستعادته مع النتيجة.
+
+---
+
+## طبقات عزل Linux المتكاملة (`Namespaces` + `Cgroups v2` + `Capabilities` + `seccomp`/`Landlock`)
+
+| الطبقة | الآلية في نواة Linux | ماذا تعزل أو تقيّد؟ |
+| --- | --- | --- |
+| **`io_uring`** (`tokio-uring`) | حلقتا `SQ`/`CQ` مشتركتان + `Fixed Buffers` + `SQPOLL` | تقلّل تبديلات السياق لعمليات الملفات والشبكة الكثيفة بنموذج Proactor |
+| **`Namespaces` (8)** + **`pivot_root`** | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا؛ `USER NS` يتيح جذرًا بلا صلاحيات مضيف، و `pivot_root` يمنع هروب `chroot` |
+| **`Cgroups v2`** (`/sys/fs/cgroup/`) | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة و Fork Bombs وتفرض حصص المعالج والقرص |
+| **`Capabilities` + `NO_NEW_PRIVS` + `RO rootfs`** | إسقاط `CAP_SYS_ADMIN` وكل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتمنع تعديل الثنائيات على القرص |
+| **`seccomp` + `Landlock`** (درس 10.3) | قائمة بيضاء للـ Syscalls وتقييد المسارات | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` و `ptrace` للحاويات غير الموثوقة!) |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا ندمج الطبقات كلها معًا؟** `Namespaces` تخفي الموارد لكنها لا تمنع التهام 100% من RAM أو CPU؛ `Cgroups v2` تفرض السقوف لكنها لا تخفي شبكة المضيف؛ إسقاط `Capabilities` مع `PR_SET_NO_NEW_PRIVS` يمنع تصعيد الصلاحيات؛ و `seccomp`/Landlock يغلقان الـ Syscalls الخطرة.
+- **متى تتوقف الحاويات عن كفايتها؟** الحاويات تشترك في **نواة Linux واحدة**؛ أي ثغرة تصعيد صلاحيات في النواة (مثل ثغرة في `io_uring` أو `netfilter`) تكسر العزل. للعمل متعدد المستأجرين غير الموثوق تمامًا، أضف طبقة عزل عتادية عبر **MicroVM** (مثل Firecracker) أو **gVisor**.
+
+## خطأ شائع
+
+> **الخطأ:** إلغاء (`Drop`) عملية `io_uring` معلَّقة تعتمد على مرجع مكدس `&mut [u8]` مثل `epoll`، أو منح الحاوية `CAP_SYS_ADMIN` / `chroot` ظنًا أنها "معزولة".
+> **التصحيح:** `epoll` يُعلم بالجاهزية فقط بينما `io_uring` يحتفظ بمؤشر المخزن في النواة حتى إتمام `CQ`؛ استخدم نموذج **Ownership-Passing** (`tokio-uring`) ولا تحرّر المخزن قبل استلام `CQE` الأصلي (حتى مع `IORING_OP_ASYNC_CANCEL`). وللعزل استخدم `pivot_root` داخل `MNT NS` مع إسقاط جميع الـ `Capabilities` وتفعيل `PR_SET_NO_NEW_PRIVS` و `seccomp`.
+
+## توقّع النتيجة
+
+لو أرسلت 4 عمليات بدفعة واحدة (`submit_batch`) ثم سحبت أول نتيجتين من `cq`، كم استدعاء نظام احتجنا وكم عنصرًا يبقى؟
+
+```rust
+fn main() {
+    let mut cq = vec![10, 20, 30, 40];
+    let taken: Vec<_> = cq.drain(..2).collect();
+    println!("consumed={} | remaining={}", taken.len(), cq.len());
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`consumed=2 | remaining=2`** — والعمليات الأربع أُرسلت باستدعاء نظام **واحد** (`io_uring_enter`)، بينما سُحبت النتيجتان من حلقة `CQ` المشتركة بصفر استدعاءات نظام.
+</details>
+
+## تحدي
+
+أضف إلى `CgroupV2` دالة `release(&mut self, kb: u64)` باستخدام `saturating_sub` لتحرير الذاكرة دون Underflow، وتحقق في `main` أن التحرير يسمح بقبول طلب كان مرفوضًا.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+struct CgroupV2 { mem_max_kb: u64, mem_used_kb: u64 }
+impl CgroupV2 {
+    fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
+        if self.mem_used_kb.checked_add(kb).map_or(true, |t| t > self.mem_max_kb) { return Err("ENOMEM"); }
+        self.mem_used_kb += kb; Ok(())
+    }
+    fn release(&mut self, kb: u64) { self.mem_used_kb = self.mem_used_kb.saturating_sub(kb); }
+}
+fn main() {
+    let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
+    assert!(cg.try_alloc(30).is_err()); cg.release(50); assert!(cg.try_alloc(30).is_ok());
+    println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
+}
+```
+</details>
+
+---
+
+- اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع Use-After-Free عند إلغاء الـ `Future`، ووازن كلفة `Fixed Buffers` و `SQPOLL` مقابل سطح هجوم النواة (احظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة).
+- اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** (`memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max`) + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/Landlock**.
+- احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` قبل أي تعديل على الحالة لضمان منع الفيضان والتراجع الذرّي.
+
+**المصادر:** Linux Kernel `io_uring` Docs، `tokio-uring`، Linux `namespaces(7)`, `pivot_root(2)`, `capabilities(7)`, `prctl(2)` & `cgroups(7)` (v2) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md)

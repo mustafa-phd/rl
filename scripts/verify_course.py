@@ -60,7 +60,7 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
 INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
-LEVEL10_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
+LEVEL11_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
 COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
 COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
 COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk-rs|gtk4|relm4|relm)\b", re.I)
@@ -450,20 +450,20 @@ def verify_level1_source_urls(
             )
 
 
-def verify_level10_wasm_exclusion(
+def verify_level11_wasm_exclusion(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-10") or rel.suffix != ".md":
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-11") or rel.suffix != ".md":
         return
     for line_no, line in enumerate(text.splitlines(), 1):
-        m = LEVEL10_FORBIDDEN_WASM_RE.search(line)
+        m = LEVEL11_FORBIDDEN_WASM_RE.search(line)
         if m:
             errors.append(
-                f"{rel}:{line_no}: forbidden WebAssembly reference '{m.group(0)}' in Level 10 lesson"
+                f"{rel}:{line_no}: forbidden WebAssembly reference '{m.group(0)}' in Level 11 lesson"
             )
 
 
@@ -478,10 +478,10 @@ def verify_course_exclusions(
         return
     if rel.parts[0].startswith("level-05"):
         level_label = "Level 5"
-    elif rel.parts[0].startswith("level-09"):
-        level_label = "Level 9"
-    elif rel.parts[0].startswith("level-11"):
-        level_label = "Level 11"
+    elif rel.parts[0].startswith("level-10"):
+        level_label = "Level 10"
+    elif rel.parts[0].startswith("level-12"):
+        level_label = "Level 12"
     else:
         return
     for line_no, line in enumerate(text.splitlines(), 1):
@@ -513,7 +513,7 @@ def verify_len_structure(
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
     verify_level1_source_urls(file_path, text, repo_root, errors)
-    verify_level10_wasm_exclusion(file_path, text, repo_root, errors)
+    verify_level11_wasm_exclusion(file_path, text, repo_root, errors)
     verify_course_exclusions(file_path, text, repo_root, errors)
 
 

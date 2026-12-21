@@ -1294,7 +1294,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-06-performance"
+name = "level-07-performance"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -1302,7 +1302,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-07-unsafe-miri"
+name = "level-08-unsafe-miri"
 version = "0.1.0"
 dependencies = [
  "tracing",
@@ -1310,7 +1310,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-08-crypto-pqc"
+name = "level-09-crypto-pqc"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.11.1",
@@ -1324,11 +1324,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-09-nostd"
+name = "level-10-nostd"
 version = "0.1.0"
 
 [[package]]
-name = "level-10-security"
+name = "level-11-security"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1340,7 +1340,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-11-verification"
+name = "level-12-verification"
 version = "0.1.0"
 dependencies = [
  "proptest",

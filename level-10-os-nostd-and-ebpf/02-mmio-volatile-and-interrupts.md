@@ -1,0 +1,359 @@
+# 10.2 العتاد، MMIO، `read_volatile`/`write_volatile`، والمقاطعات
+
+التخاطب مع العتاد (UART، المؤقتات، وحدات DMA) يتم عبر **سجلات الإدخال/الإخراج المربوطة بالذاكرة (MMIO)**؛ القراءة والكتابة العادية هناك خطيرة لأن المترجم قد **يحذفها أو يدمجها أو يخزّنها مؤقتًا في سجل المعالج** — لذلك يجب استخدام **`ptr::read_volatile`** و **`ptr::write_volatile`**، وحماية عمليات التعديل المشتركة مع المقاطعات (ISRs) بـ **أقسام حرجة (Critical Sections)** أو طوابير **SPSC خالية من الأقفال**، وضبط **حواجز العتاد وصيانة الكاش** قبل وبعد كل نقل **DMA**.
+
+## مثال عملي
+
+```rust
+use core::cell::UnsafeCell;
+use core::ptr;
+
+// محاكاة سجل MMIO في الذاكرة (RAM) عبر UnsafeCell<T> لمنع افتراض ثبات القيمة خلف &self
+#[repr(transparent)]
+struct VolatileReg<T>(UnsafeCell<T>);
+
+impl<T: Copy> VolatileReg<T> {
+    fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
+
+    // read_volatile يمنع المترجم من افتراض أن قيمة السجل لم تتغير خارجيًا بواسطة العتاد!
+    fn read(&self) -> T {
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>`، مما يجيز القراءة
+        // لـ `T: Copy` حتى مع تغيّر السجل داخليًا أو خارجيًا أثناء وجود `&self`.
+        unsafe { ptr::read_volatile(addr) }
+    }
+
+    // write_volatile يمنع المترجم من حذف الكتابة المكررة (مثل إرسال بايتين متتاليين لـ UART)
+    fn write(&mut self, val: T) {
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+        unsafe { ptr::write_volatile(addr, val); }
+    }
+}
+
+// واجهة سجل تحكم UART بتغليف آمن (Bitflags)
+const TX_READY: u32 = 1 << 0;
+const ENABLE_IRQ: u32 = 1 << 1;
+
+fn main() {
+    let mut ctrl = VolatileReg::new(TX_READY);
+    assert_ne!(ctrl.read() & TX_READY, 0);
+    ctrl.write(ctrl.read() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
+    println!("UART CTRL = {:#06b}", ctrl.read());
+}
+```
+
+### نسخة مكتبة `#![no_std]` حقيقية (`VolatileReg` بدون `std`)
+
+```rust
+#![no_std]
+
+use core::cell::UnsafeCell;
+use core::hint::spin_loop;
+use core::ptr;
+
+#[repr(transparent)]
+pub struct VolatileReg<T>(UnsafeCell<T>);
+
+impl<T: Copy> VolatileReg<T> {
+    pub const fn new(init: T) -> Self {
+        Self(UnsafeCell::new(init))
+    }
+
+    pub fn read(&self) -> T {
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
+        unsafe { ptr::read_volatile(addr) }
+    }
+
+    pub fn write(&mut self, val: T) {
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+        unsafe { ptr::write_volatile(addr, val) };
+    }
+
+    pub fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.read());
+        self.write(next);
+    }
+}
+
+pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
+    for _ in 0..max_polls {
+        if (status_reg.read() & mask) != 0 {
+            return true;
+        }
+        spin_loop();
+    }
+    false
+}
+```
+
+> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg` ودالتَي `wait_ready` و `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
+> `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `set_bits` و `clear_bits` و `wait_ready` فوق `VolatileReg<u32>` في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+
+### خطأ قريب (Near-Miss)
+
+```rust
+// ❌ محاولة تمرير مرجع عادي (&u32) مباشرةً إلى ptr::write_volatile (تتطلب *mut T!)
+fn write_reg(reg: &u32, val: u32) {
+    unsafe {
+        core::ptr::write_volatile(reg, val); // خطأ ترجمة E0308: متوقع `*mut u32` ووُجد `&u32`
+    }
+}
+
+fn main() { let x = 0u32; write_reg(&x, 1); }
+```
+
+**لماذا يفشل؟** الكتابة عبر مرجع قراءة `&u32` (دون `UnsafeCell`) تخرق قواعد الترادف؛ لسجل MMIO قابل للتعديل يجب استخدام `&mut` أو `UnsafeCell<T>` أو عنوان خام `*mut T` من مخطط العتاد.
+
+#### حدّ المحاكاة: سجل RAM محاكى (`UnsafeCell<T>`) مقابل MMIO حقيقي على العتاد (`*mut T` / `VolatilePtr`)
+
+تغليف `VolatileReg<T>(UnsafeCell<T>)` مخصّص **لمحاكاة السجلات في الذاكرة (RAM)** والاختبارات؛ أما على العتاد الحقيقي (Bare-Metal) فيُفضَّل الاحتفاظ بعنوان خام `*mut T` أو غلاف `VolatilePtr` دون بناء مراجع Rust (`&T` / `&mut T`) مباشرةً على عنوان عتاد.
+
+| البُعد | سجل RAM محاكى (`VolatileReg<T>(UnsafeCell<T>)`) | عتاد MMIO حقيقي (`*mut T` / `VolatilePtr`) |
+| --- | --- | --- |
+| **لماذا يعمل؟** | `UnsafeCell<T>` يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا لمنع المشاركة غير المتزامنة مع الخيوط أو المقاطعات | يتجنّب إنشاء `&T`/`&mut T` على عنوان عتاد، فلا يفترض LLVM إمكانية القراءة التخمينية أو غياب الآثار الجانبية للعتاد |
+| **متى تستخدمه؟** | اختبارات الوحدة ومحاكاة السجلات في ذاكرة RAM عادية | برامج تشغيل العتاد الفعلية عند عناوين فيزيائية ثابتة (مثل `0x4000_0000 as *mut u32`) |
+
+## طبقة وصول المحيطيات المولَّدة (`PAC` عبر `svd2rust`) مقابل المؤشرات الخام
+
+كتابة عناوين سحرية (`0x4001_100C as *mut u32`) وأقنعة بتّات يدويًا مصدر خصب لثغرات إتلاف العتاد. في منظومة Embedded Rust، تولّد أداة **`svd2rust`** حزمة **PAC** (مثل `stm32f4` أو `nrf52840-pac`) تلقائيًا من ملف **CMSIS-SVD XML** الرسمي للشريحة، فتوفر ثلاث ضمانات وقت الترجمة بصفر كلفة:
+
+1. **ملكية فردية (`Peripherals::take()` Singleton):** تمنع مشغّلين مختلفين من امتلاك نفس الطرفية (`USART1`) في آن واحد.
+2. **صلاحيات قراءة/كتابة مُحقّقة بالأنواع:** سجل الحالة للقراءة فقط لا يملك `.write()`؛ والبتات المحجوزة (`Reserved`) محمية من الكتابة العشوائية.
+3. **حقول بتّات مسمّاة (Typed Bitfields):** بدل `reg.modify(|v| v | (1 << 13) | (1 << 3))` تكتب واجهة مقروءة ومفحوصة:
+
+```rust
+// [خارجي: نموذج استخدام PAC مولَّد عبر svd2rust مثل stm32f4]
+let dp = stm32f4::stm32f407::Peripherals::take().unwrap(); // Singleton: لن ينجح الاستدعاء الثاني
+dp.USART1.cr1().modify(|_, w| w.ue().set_bit().te().set_bit()); // read_volatile -> modify -> write_volatile
+```
+
+## المقاطعات العتادية (`ISR`) والأقسام الحرجة (`Critical Sections`)
+
+عند وصول إشارة عتادية (مثل وصول بايت على UART أو انتهاء مؤقّت)، يُعلّق المعالج الكود الرئيسي فورًا بين أي تعليمتين، ويدفع السجلات النشطة على المكدّس، ويقفز عبر جدول المتجهات إلى **معالج المقاطعة (`ISR`)**. هذا التداخل غير المتوقّع يخلق خطَرَين قاتلين على نواة واحدة:
+
+1. **ضياع التحديث في القراءة-التعديل-الكتابة (`Lost Update` في RMW):** إذا نفّذ البرنامج الرئيسي `ctrl.modify(|v| v | BIT_A)` فقرأ القيمة القديمة، ثم قاطعه `ISR` وفعّل `BIT_B` وكتب السجل، فعندما يعود البرنامج الرئيسي سيكتب نسخته القديمة + `BIT_A` و**يمحو `BIT_B` صامتًا!**
+2. **جمود القفل الدوار (`Single-Core SpinLock Deadlock`):** إذا أمسك البرنامج الرئيسي قفل `SpinLock` عاديًا، ثم جاءت مقاطعة على **نفس النواة** وحاول `ISR` أخذ نفس القفل، سيجمد المعالج للأبد لأن البرنامج الرئيسي لن يعود لتحرير القفل أبدًا.
+
+### كيف تحل `critical-section` و`PRIMASK`/`BASEPRI` المشكلة؟
+
+- **حجب المقاطعات في ARM Cortex-M:**
+  - **`PRIMASK` (`cpsid i` / `cpsie i`):** يحجب **جميع** المقاطعات القابلة للتهيئة (مع إبقاء `NMI` و`HardFault`). سريع وحاسم للأقسام الحرجة القصيرة جدًا (بضع تعليمات).
+  - **`BASEPRI` / أولويات `NVIC`:** يحجب فقط المقاطعات التي تساوي أو تقل أولويتها عن عتبة محددة، فيُبقي المقاطعات فائقة الحساسية للزمن الحقيقي (مثل التحكم بالمحركات أو الراديو) تعمل بزمن استجابة صفري. *(تنبيه معماري: يتوفر `BASEPRI` على **ARMv7-M** و**ARMv8-M Mainline** مثل Cortex-M3/M4/M7/M33، ولا يوجد على **ARMv6-M** مثل Cortex-M0/M0+ ولا **ARMv8-M Baseline** مثل Cortex-M23 التي تعتمد على `PRIMASK`.)*
+- **حزمة `critical-section` (رمز الصلاحية وقت الترجمة):** بدل تعطيل المقاطعات يدويًا ونسيان إعادة تفعيلها عند الخروج المبكر بـ `?` أو `return`، تمرّر `critical_section::with(|cs| ...)` **رمزًا (`cs: CriticalSection<'_>`)** يثبت لنظام الأنواع أن المقاطعات معطّلة حاليًا، ولا يفتح `Mutex::borrow(cs)` بدونه:
+
+```rust
+// [خارجي: يتطلب حزمة critical-section مع تفعيل تنفيذ العتاد مثل cortex-m]
+use core::cell::RefCell;
+use critical_section::Mutex;
+
+static SHARED_FLAGS: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));
+
+pub fn set_flag_from_main_or_isr(bit: u32) {
+    // تعطّل المقاطعات تلقائيًا وتعيد تفعيلها بحتمية RAII حتى عند الخروج المبكر
+    critical_section::with(|cs| {
+        *SHARED_FLAGS.borrow(cs).borrow_mut() |= bit;
+    });
+}
+```
+
+## طابور حلقي `SPSC` خالٍ من الأقفال بين `ISR` والحلقة الرئيسية
+
+تعطيل المقاطعات ممتاز لتحديث سجل سريع، لكنه يرفع **تأخير المقاطعات (Interrupt Latency)** إذا استُخدم لنسخ حزم بيانات كبيرة. النمط المعماري القياسي لتمرير البيانات من **`ISR` (منتِج وحيد — Producer)** إلى **الحلقة الرئيسية (مستهلِك وحيد — Consumer)** دون تعطيل المقاطعات هو **طابور حلقي `SPSC` خالٍ من الأقفال (`Lock-Free SPSC Ring Buffer`)**:
+
+- **`ISR` وحده يكتب `tail`** (بترتيب **`Release`** بعد كتابة البايت) ويقرأ `head` (بترتيب **`Acquire`**).
+- **الحلقة الرئيسية وحدها تكتب `head`** (بترتيب **`Release`** بعد قراءة البايت) وتقرأ `tail` (بترتيب **`Acquire`**).
+- سعة المخزن قوة للعدد 2 (`N = 4`) فيصبح الالتفاف عملية قناع بتّي رخيصة (`& (N - 1)`) بلا قسمة عتادية (`%`).
+
+```rust
+// طابور حلقي SPSC خالٍ من الأقفال (صفر unsafe): ينقل البايتات من ISR إلى الحلقة الرئيسية دون تعطيل المقاطعات
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize, // يعدّله المستهلك (الحلقة الرئيسية) فقط
+    tail: AtomicUsize, // يعدّله المنتج (ISR) فقط
+}
+
+impl<const N: usize> SpscRing<N> {
+    fn new() -> Self {
+        assert!(N.is_power_of_two(), "السعة يجب أن تكون قوة للعدد 2");
+        Self {
+            buf: core::array::from_fn(|_| AtomicU8::new(0)),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    // يستدعيها معالج المقاطعة (ISR) فقط: لا تنتظر ولا تقفل أبدًا
+    fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) == N {
+            return Err(byte); // الطابور ممتلئ: نُفشل فورًا بدل التعليق داخل ISR
+        }
+        self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
+        self.tail.store(tail.wrapping_add(1), Ordering::Release); // ينشر البايت للمستهلك
+        Ok(())
+    }
+
+    // تستدعيها الحلقة الرئيسية فقط
+    fn pop_in_main(&self) -> Option<u8> {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire); // يضمن رؤية البايت المكتوب قبل تحديث tail
+        if head == tail {
+            return None;
+        }
+        let byte = self.buf[head & (N - 1)].load(Ordering::Relaxed);
+        self.head.store(head.wrapping_add(1), Ordering::Release); // يحرّر الخانة لـ ISR
+        Some(byte)
+    }
+}
+
+fn main() {
+    let rx_queue = SpscRing::<4>::new();
+    for &b in b"UART" {
+        assert_eq!(rx_queue.push_from_isr(b), Ok(()));
+    }
+    assert_eq!(rx_queue.push_from_isr(b'!'), Err(b'!')); // حماية حتمية من الامتلاء
+    let mut out = [0u8; 4];
+    for slot in &mut out {
+        *slot = rx_queue.pop_in_main().unwrap();
+    }
+    assert_eq!(&out, b"UART");
+    assert_eq!(rx_queue.pop_in_main(), None);
+    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
+}
+```
+
+## تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
+
+وحدة **DMA (Direct Memory Access)** تنقل البيانات مباشرةً بين المحيطيات و`RAM` دون المرور بنواة المعالج — وغالبًا **دون المرور بكاش البيانات (`D-Cache`)** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش. لذلك فإن `core::sync::atomic::fence(Ordering::SeqCst)` (الذي يُستخدم في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) كبديل تمثيلي للمحاكاة في RAM فقط) **لا يكفي أبدًا** على عتاد DMA حقيقي؛ لأنه يرتّب الذرّيات داخل نطاق النوى فقط (مثل `dmb ish` على AArch64):
+
+| الاتجاه | التسلسل الإلزامي على عتاد غير متماسك مع الكاش (مثل Cortex-M7 / ARM64 غير متماسك) | ماذا يحدث لو أهملت خطوة واحدة؟ |
+| --- | --- | --- |
+| **إرسال TX (المعالج ← DMA)** | 1) المعالج يملأ المخزن في RAM ← 2) **تنظيف الكاش (`D-Cache Clean`: `DC CVAC` / `DCCMVAC`)** لدفع الأسطر المتسخة إلى RAM ← 3) **حاجز إتمام إلزامي (`dsb sy` أو `dsb osh`)** لإتمام صيانة الكاش قبل الإطلاق *(أما `dmb oshst` / `dma_wmb()` فللمخازن المتماسكة/غير المخبّأة أو بعد `dma_sync_single_for_device` في Linux التي تُصدر `DSB` مسبقًا)* ← 4) `write_volatile` إلى سجل الإطلاق (**Doorbell Register**) | قد يقرأ DMA بيانات قديمة من RAM قبل وصول التعديل من الكاش، أو يصل أمر الـ Doorbell قبل اكتمال `D-Cache Clean` لأن `DMB` لا يضمن إتمام صيانة الكاش |
+| **استقبال RX (DMA ← المعالج)** | 1) **قبل تسليح DMA:** تنظيف/إبطال الكاش (**`D-Cache Clean/Invalidate`**) للمخزن المحاذى لسطر الكاش + **`DSB`** (`dsb sy` / `dsb osh`) ← 2) DMA يكتب في RAM ويرفع مقاطعة اكتمال ← 3) **حاجز قراءة عتادي (`dma_rmb()`)** ← 4) **إبطال الكاش (`D-Cache Invalidate`)** + **`DSB`** (`dsb sy` / `dsb osh`) لصدّ الجلب المسبق التخميني (`Speculative Prefetch`) أثناء النقل ← 5) المعالج يقرأ البيانات الجديدة | بدون الخطوة (1) قد يُطرَد سطر كاش متّسخ (Dirty Eviction) أثناء النقل فيكتب فوق بيانات DMA في RAM؛ وبدون الإبطال البعدي و`DSB` قد يقرأ المعالج نسخة قديمة أو مُجلوبة تخمينيًا في D-Cache؛ **وخطر المحاذاة:** إذا لم يكن المخزن محاذيًا لحجم سطر الكاش (`Cache-Line Aligned`) ومضاعفاته، فإن `Invalidate` يُسقط أيضًا الكتابات المتسخة (Dirty Writes) للبيانات المجاورة للمعالج على نفس سطر الكاش! |
+| **البديل الأنظف (مخازن غير مخبّأة)** | تخصيص مخزن DMA في منطقة ذاكرة **غير قابلة للتخزين المؤقت (`Non-Cacheable`)** عبر وحدة **MPU** (في Bare-Metal) أو `dma_alloc_coherent` (في نواة Linux) مع إبقاء حاجز الترتيب (`dmb oshst`/`dsb sy`) | يُلغي أخطاء Clean/Invalidate تمامًا مقابل وصول أبطأ قليلًا من RAM مباشرةً |
+
+## مقارنة: `volatile` مقابل `Atomic` والمقاطعات (Interrupts)
+
+| الآلية | ماذا تمنع؟ | ماذا **لا** تمنع؟ |
+| --- | --- | --- |
+| **`read_volatile` / `write_volatile`** | تمنع **المترجم (LLVM)** من حذف أو دمج أو إعادة ترتيب الوصول للعتاد | **لا** تمنع سباقات البيانات بين الخيوط ولا توفر تزامن كاش بين النوى أو DMA! |
+| **`Atomic*` (`Acquire`/`Release`)** | تضمن الذرّية وترتيب الذاكرة بين **النوى/الخيوط** وتبني طوابير `SPSC` بلا أقفال | قد يدمج المترجم قراءات غير ضرورية إن لم تكن على عتاد MMIO، ولا تغني عن صيانة D-Cache في DMA |
+| **Critical Section** (تعطيل المقاطعات مؤقتًا) | يمنع ضياع تحديثات RMW وDeadlock إذا قاطع **ISR** خيطًا يمسك بنفس القفل | يجب أن يبقى قصيرًا جدًا حتى لا يضيع زمن الاستجابة الفوري (Real-time latency) |
+
+## تشريح تراكيب Rust من المبادئ الأولى
+
+| التركيب | ماذا يفعل بدقة؟ | لماذا لا يمكن الاستغناء عنه في غلاف MMIO؟ |
+| --- | --- | --- |
+| **`#[repr(transparent)]`** | يضمن أن للهيكل المغلِّف (`VolatileReg<T>`) **نفس الحجم والمحاذاة وABI** للحقل الداخلي الوحيد `T` دون أي بايت إضافي أو حشو | يسمح بتمثيل كتل سجلات متجاورة بالبايت تمامًا كما في ورقة بيانات الشريحة (Datasheet) بصفر كلفة ذاكرة |
+| **`UnsafeCell<T>`** | **البدائية الوحيدة السليمة** للتعديل الداخلي في Rust؛ تعطّل افتراض LLVM بأن الذاكرة خلف `&self` ثابتة (`noalias` immutability)، وتجعل النوع **`!Sync`** تلقائيًا | بدونه، يفترض المترجم أن القيمة خلف `&self` لن تتغير أبدًا ويخزّنها في سجل معالج أو يحذف القراءات اللاحقة؛ كما أن `!Sync` يمنع مشاركة السجل عشوائيًا عبر الخيوط/المقاطعات دون حماية |
+| **`impl<T: Copy>`** | يقيّد التنفيذ بأنواع قابلة للنسخ البتّي البسيط (`u8`, `u16`, `u32`, `u64`) دون دالة `Drop` | لأن `ptr::read_volatile` ينسخ البتات خامًا من السجل في كل قراءة دون نقل ملكية؛ تطبيقها على نوع يملك ذاكرة Heap سيسبّب Double-Free |
+| **`F: FnOnce(T) -> T`** | قيد سمة يقبل أي دالة مغلقة (Closure) أو دالة عادية تُستدعى **مرة واحدة**، تأخذ القيمة القديمة `T` وتعيد الجديدة `T` | يتيح واجهة `reg.modify(\|v\| v \| MASK)` مرنة تلتقط المتغيرات المحيطة وتُدمج (Inlined) وقت الترجمة إلى تعليمات بتّية مباشرة بصفر كلفة |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا يسبّب القفل العادي (`SpinLock`) Deadlock مع المقاطعات على نواة واحدة؟** إذا حجز البرنامج الرئيسي قفلًا، ثم جاءت مقاطعة عتاد (IRQ) على **نفس النواة** وحاول معالج المقاطعة (ISR) حجز نفس القفل، سيتوقف المعالج إلى الأبد لأن البرنامج الرئيسي لن يعود لتحرير القفل أبدًا! الحل: **عطّل المقاطعات قبل أخذ القفل** (`critical-section` أو `PRIMASK`/`BASEPRI`)، أو انقل البيانات عبر طابور **`SPSC` خالٍ من الأقفال**.
+- **متى نحتاج حواجز ذاكرة العتاد وصيانة الكاش في DMA؟** حاجز `core::sync::atomic::fence(Ordering::SeqCst)` **لا يكفي** لضمان رؤية عتاد DMA الحقيقي؛ فهو يرتّب الذرّيات داخل نطاق المعالج فقط (مثل `dmb ish` على AArch64 في نطاق Inner Shareable). على عتاد ARM الحقيقي، ميّز بدقة بين حاجزَين: **مع صيانة الكاش اليدوية** (`D-Cache Clean` قبل TX، و`Clean/Invalidate` قبل تسليح RX ثم `Invalidate` بعده)، يجب إصدار **`dsb sy` أو `dsb osh`** لأن `DMB` لا يضمن إتمام عمليات صيانة الكاش قبل الكتابة لسجل الإطلاق (**Doorbell Register**) أو قراءة البيانات؛ أما **`dmb oshst`** (`dma_wmb()` في Linux) فمخصّص لترتيب الكتابات إلى **مخازن DMA المتماسكة أو غير القابلة للتخزين المؤقت (`Non-Cacheable`)** (أو بعد `dma_sync_single_for_device` التي تُصدر `DSB` مسبقًا) على الأنظمة غير المتماسكة مع الكاش مثل **Cortex-M7** و**ARM64**.
+
+## خطأ شائع
+
+> **الخطأ:** استخدام `read_volatile` للتزامن بين خيطين (بدل `Atomic*`) كما كان شائعًا بالخطأ في C القديمة.
+> **التصحيح:** في Rust، قراءة/كتابة `volatile` متزامنة من خيطين بدون ذرّية هي **Data Race (UB)**؛ استخدم `volatile` **للعتاد (MMIO) وتصفير الأسرار فقط**، واستخدم `Atomic*` للتزامن بين الخيوط.
+
+## توقّع النتيجة
+
+لو أرسلنا البايت `'A'` ثم البايت `'A'` إلى نفس عنوان سجل UART بكتابة عادية (`*reg = b'A'; *reg = b'A';`) بدل `write_volatile`، ماذا سيفعل محسّن LLVM؟
+
+```rust
+fn main() {
+    let mut reg = 0u8;
+    let p: *mut u8 = &mut reg;
+    unsafe {
+        core::ptr::write_volatile(p, b'A');
+        core::ptr::write_volatile(p, b'A');
+        println!("final byte = {}", core::ptr::read_volatile(p) as char);
+    }
+}
+```
+
+<details>
+<summary>تحقق من توقعك</summary>
+
+بكتابة عادية سيحذف LLVM الكتابة الأولى تمامًا كـ **Dead Store** ويرسل حرفًا واحدًا فقط!
+أما مع `write_volatile` فيُجبر المترجم على إصدار تعليمتَي تخزين فعليتين للعتاد، ويطبع المثال `final byte = A`.
+
+</details>
+
+## تحدي
+
+باستخدام دالة `VolatileReg::modify`، أضف دالتين آمنتين لتعديل بتات سجل تحكم `VolatileReg<u32>`: `fn set_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
+
+<details>
+<summary>الحل المقترح</summary>
+
+```rust
+use core::cell::UnsafeCell;
+use core::ptr;
+
+#[repr(transparent)]
+struct VolatileReg<T>(UnsafeCell<T>);
+
+impl<T: Copy> VolatileReg<T> {
+    const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
+
+    fn read(&self) -> T {
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
+        unsafe { ptr::read_volatile(addr) }
+    }
+
+    fn write(&mut self, val: T) {
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+        unsafe { ptr::write_volatile(addr, val); }
+    }
+
+    fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.read());
+        self.write(next);
+    }
+}
+
+fn set_bits(reg: &mut VolatileReg<u32>, mask: u32) {
+    reg.modify(|val| val | mask);
+}
+
+fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32) {
+    reg.modify(|val| val & !mask);
+}
+
+fn main() {
+    const TX_READY: u32 = 1 << 0;
+    const ENABLE_IRQ: u32 = 1 << 1;
+    const DMA_EN: u32 = 1 << 2;
+
+    let mut ctrl = VolatileReg::new(TX_READY);
+    set_bits(&mut ctrl, ENABLE_IRQ | DMA_EN);
+    assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+    clear_bits(&mut ctrl, ENABLE_IRQ);
+    assert_eq!(ctrl.read(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
+    println!("mmio bits = {:#06b}", ctrl.read());
+}
+```
+
+</details>
+
+---
+
+- استخدم `read_volatile`/`write_volatile` لكل سجل MMIO (وفضّل PAC مولَّدًا عبر `svd2rust` على المؤشرات الخام) لمنع LLVM من حذف أو دمج عمليات العتاد.
+- احمِ تعديلات RMW المشتركة مع المقاطعات بـ `critical-section` (`PRIMASK`/`BASEPRI`) لمنع Lost Updates وDeadlock، واستخدم طابور `SPSC` بذرّيات `Acquire`/`Release` لنقل البيانات من `ISR` إلى الحلقة الرئيسية دون تعطيل المقاطعات.
+- `volatile` للعتاد وليس للتزامن بين الخيوط؛ ولـ DMA حقيقي استخدم `dsb sy`/`dsb osh` بعد صيانة كاش البيانات اليدوية (`D-Cache Clean`/`Invalidate` قبل وبعد النقل)، أو `dmb oshst` (`dma_wmb()`) مع المخازن المتماسكة/غير القابلة للتخزين المؤقت بدل الاكتفاء بـ `atomic::fence`.
+
+**المصادر:** Writing an OS in Rust (Hardware Interrupts)، The Embedded Rust Book، The Rust Reference (Volatile)، `docs.rs/critical-section` | **السابق:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](01-no-std-and-alloc.md) | **التالي:** [10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](02b-embedded-hal-drivers.md)
