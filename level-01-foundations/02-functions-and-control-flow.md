@@ -121,4 +121,4 @@ fn main() {
 - `if` و `loop` تعبيران يُنتجان قيمًا، ويجب تطابق أنواع الفروع في `if`.
 - فضّل `for` على `while` مع الفهارس اليدوية لتفادي أخطاء تجاوز الحدود (Off-by-one).
 
-**المصادر:** The Rust Programming Language (Ch. 3.3–3.5)، Rust by Example | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md)
+**المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md)

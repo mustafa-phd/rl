@@ -1,14 +1,14 @@
-The Rust Programming Language
-Rust by Example
-The Cargo Book
-The rustdoc Book
-The rustc Book
-The Rustonomicon
-The Rust Reference
-Comprehensive Rust
-The Asynchronous Programming in Rust Book
+The Rust Programming Language - https://doc.rust-lang.org/book/
+Rust by Example - https://doc.rust-lang.org/rust-by-example/
+The Cargo Book - https://doc.rust-lang.org/cargo/
+The rustdoc Book - https://doc.rust-lang.org/rustdoc/
+The rustc Book - https://doc.rust-lang.org/rustc/
+The Rustonomicon - https://doc.rust-lang.org/nomicon/
+The Rust Reference - https://doc.rust-lang.org/reference/
+Comprehensive Rust - https://google.github.io/comprehensive-rust/
+The Asynchronous Programming in Rust Book - https://rust-lang.github.io/async-book/
 https://tokio.rs/tokio/tutorial
-The Rust Fuzz Book
+The Rust Fuzz Book - https://rust-fuzz.github.io/book/
 https://tourofrust.com/TOC_en.html
 https://rustlings.rust-lang.org/
 https://lukaswirth.dev/tlborm/
@@ -50,3 +50,24 @@ https://noiseprotocol.org/
 https://kernel.dk/io_uring.pdf
 https://slsa.dev/
 https://opentelemetry.io/docs/languages/rust/
+https://bheisler.github.io/criterion.rs/book/
+https://github.com/flamegraph-rs/flamegraph
+https://doc.rust-lang.org/core/arch/
+https://doc.rust-lang.org/std/simd/
+https://aya-rs.dev/book/
+https://docs.kernel.org/bpf/index.html
+https://doc.rust-lang.org/reference/inline-assembly.html
+https://github.com/pacak/cargo-show-asm
+https://ghidra-sre.org/
+https://doc.rust-lang.org/rustc/exploit-mitigations.html
+https://clang.llvm.org/docs/ControlFlowIntegrity.html
+https://datatracker.ietf.org/doc/html/rfc8446
+https://datatracker.ietf.org/doc/html/rfc9000
+https://trustedcomputinggroup.org/resource/tpm-library-specification/
+https://docs.oasis-open.org/pkcs11/pkcs11-base/v3.0/pkcs11-base-v3.0.html
+https://docs.kernel.org/admin-guide/cgroup-v2.html
+https://man7.org/linux/man-pages/man7/namespaces.7.html
+https://man7.org/linux/man-pages/man7/cgroups.7.html
+https://cyclonedx.org/specification/overview/
+https://spdx.dev/use/specifications/
+https://docs.sigstore.dev/
