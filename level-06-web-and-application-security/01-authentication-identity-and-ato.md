@@ -1,0 +1,302 @@
+# 6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)
+
+المصادقة الآمنة ليست «فحص كلمة مرور» فحسب، بل هي **آلة حالة حتمية (Deterministic State Machine)** تثبت هوية الكيان عبر حدود الثقة (`JWT`، `SAML`، `OAuth/OIDC`، `MFA`، وتطبيع البريد الإلكتروني)؛ وأي ثغرة تسمح بتجاوز انتقال حالة واحد — مثل قبول `alg: none` في JWT أو تخطّي خطوة MFA أو خلط البريد الإلكتروني عند إعادة التسجيل — تفتح باب **الاستيلاء الكامل على الحساب (`Account Takeover / ATO`)**.
+
+**خريطة الدرس:** نبدأ بنمذجة خط أنابيب مصادقة بـ **`Typestate` و`PhantomData`** يجعل تخطّي `MFA` أو استخدام جلسة غير مُحقَّقة مستحيلًا وقت الترجمة، ثم نفكّك صياغة Rust الأمنية من المبادئ الأولى، ثم نشرح بدقة آلية الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT`، ثغرات `SAML` و`Okta` متعدد المستأجرين، الاستيلاء عبر إعادة التسجيل (`Pre-Hijacking`)، تسريب رموز `OAuth/OIDC`، التخمين (`Brute Force`)، وتثبيت الجلسة وتجاوز `MFA`.
+
+## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
+
+```rust
+use std::marker::PhantomData;
+
+// حالات المصادقة كأنواع صفرية الحجم (ZST) — لا يمكن القفز فوق خطوة MFA وقت الترجمة!
+struct PasswordVerified;
+struct MfaVerified;
+
+struct AuthSession<State> {
+    user_id: u64,
+    tenant_id: u64,
+    session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
+    _state: PhantomData<State>,
+}
+
+// تطبيع البريد الإلكتروني لمنع ثغرات Pre-Hijacking وتضارب الهوية
+#[derive(Debug, PartialEq, Eq)]
+struct CanonicalEmail(String);
+
+impl CanonicalEmail {
+    fn parse(raw: &str) -> Result<Self, &'static str> {
+        let trimmed = raw.trim();
+        let (local, domain) = trimmed.split_once('@').ok_or("invalid email")?;
+        if local.is_empty() || domain.is_empty() || domain.contains('@') {
+            return Err("invalid email");
+        }
+        // إزالة المسافات وتوحيد حالة الأحرف يمنع تسجيل Alice@company.com و alice@company.com كحسابين
+        Ok(Self(format!("{}@{}", local.to_ascii_lowercase(), domain.to_ascii_lowercase())))
+    }
+}
+
+// مقارنة ثابتة الزمن (Constant-Time) لمنع هجمات التوقيت على رموز OTP
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+impl AuthSession<PasswordVerified> {
+    fn from_password(user_id: u64, tenant_id: u64) -> Self {
+        Self {
+            user_id,
+            tenant_id,
+            session_token: format!("pre-mfa-{user_id}"),
+            _state: PhantomData,
+        }
+    }
+
+    // استهلاك self (Move) يُبطل الجلسة القديمة ويُصدر رمز جلسة جديدًا (منع Session Fixation)
+    fn verify_mfa(self, expected_otp: &[u8], provided_otp: &[u8]) -> Result<AuthSession<MfaVerified>, &'static str> {
+        if !ct_eq(expected_otp, provided_otp) {
+            return Err("invalid OTP");
+        }
+        Ok(AuthSession {
+            user_id: self.user_id,
+            tenant_id: self.tenant_id,
+            session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
+            _state: PhantomData,
+        })
+    }
+}
+
+// لا تقبل العملية الحساسة إلا AuthSession<MfaVerified>
+fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &CanonicalEmail) -> String {
+    format!("tenant={} user={} token={} -> {}", session.tenant_id, session.user_id, session.session_token, new_email.0)
+}
+
+fn main() {
+    let email = CanonicalEmail::parse("  Admin@Company.COM ").unwrap();
+    assert_eq!(email, CanonicalEmail("admin@company.com".into()));
+
+    let step1 = AuthSession::from_password(42, 7);
+    let step2 = step1.verify_mfa(b"482910", b"482910").unwrap();
+    let audit = change_primary_email(&step2, &email);
+    assert!(audit.contains("rot-7-42"));
+    println!("{audit}");
+}
+```
+
+### تفكيك صياغة Rust الأمنية من المبادئ الأولى
+
+- **`PhantomData<State>` في `AuthSession<State>`:** حقل صفري الحجم (`0` بايت) يُقنع المترجم بأن `AuthSession` «يملك» علامة الحالة `State`. الدالة الحساسة `change_primary_email` تقبل فقط `&AuthSession<MfaVerified>`، فيستحيل تمرير جلسة بعد كلمة المرور فقط (تخطّي `MFA`) قبل الترجمة أصلًا.
+- **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
+- **توليد التحقق الصارم في `jsonwebtoken` و`subtle`:** في الإنتاج، نستخدم `subtle::ConstantTimeEq` للمقارنات السرية و`jsonwebtoken::Validation` بقائمة خوارزميات ثابتة لا تقرأ `alg` من رأس الرمز غير الموثوق:
+
+```rust,ignore
+// [خارجي: يتطلب jsonwebtoken و subtle]
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use subtle::ConstantTimeEq;
+
+#[derive(serde::Deserialize)]
+struct Claims {
+    sub: String,
+    iss: String,
+    aud: String,
+    exp: usize,
+    tenant_id: String,
+}
+
+fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
+    // ✅ تثبيت الخوارزمية صراحةً (RS256) يمنع هجوم alg:none وخلط RS256->HS256
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&["https://auth.example.com"]);
+    validation.set_audience(&["api.example.com"]);
+    validation.validate_exp = true;
+    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+
+    let key = DecodingKey::from_rsa_pem(rsa_pub_pem)?;
+    let data = decode::<Claims>(token, &key, &validation)?;
+    Ok(data.claims)
+}
+
+fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
+    expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
+}
+```
+
+### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
+
+```rust
+use std::marker::PhantomData;
+
+struct PasswordVerified;
+struct MfaVerified;
+struct AuthSession<State> { _uid: u64, _state: PhantomData<State> }
+
+fn change_primary_email(_session: &AuthSession<MfaVerified>) {}
+
+fn main() {
+    let step1 = AuthSession::<PasswordVerified> { _uid: 42, _state: PhantomData };
+    // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PasswordVerified مباشرة للعملية الحساسة
+    change_primary_email(&step1); // E0308: expected `&AuthSession<MfaVerified>`, found `&AuthSession<PasswordVerified>`
+}
+```
+
+**لماذا يفشل؟** المترجم يرفض الكود بـ `E0308`؛ في التطبيقات التي تخزّن حالة `mfa_passed: bool` داخل الجلسة أو تعتمد على التوجيه التسلسلي في الواجهة الأمامية، يكفي إرسال طلب مباشر إلى نقطة النهاية النهائية لتجاوز `MFA` بالكامل!
+
+---
+
+## تشريح ثغرات المصادقة والهوية (الهجوم، الكشف، والدفاع المعماري في Rust)
+
+### 1. تجاوز نموذج التسجيل والتلاعب بالاستجابة (`Registration Bypass & Response Manipulation`)
+
+- **تجاوز التسجيل (`Registration Form Auth Bypass`):** عند السماح بالتسجيل ببريد موجود أو تمرير حقول إضافية مثل `is_verified: true` أو `role: "admin"`، أو عند دمج الحسابات تلقائيًا دون التحقق من ملكية البريد الأصلي، يحصل المهاجم على جلسة صالحة لحساب آخر.
+- **التلاعب باستجابة التسجيل/الدخول (`Registration Response Manipulation / Login Denial`):** عندما يعتمد العميل (SPA/Mobile) على حقل JSON في الاستجابة مثل `{"authenticated": false, "mfa_required": true}` ليقرر السماح بالدخول، يقوم المهاجم عبر وكيل اعتراض (`Burp Suite`) بتعديل الاستجابة إلى `{"authenticated": true, "mfa_required": false}` لفتح الواجهة!
+- **الدفاع المعماري:** قرار التفويض وبناء الجلسة يحدث **حصرًا على الخادم**؛ لا تصدر الجلسة الفعّالة (`Set-Cookie` أو `JWT`) إلا بعد اكتمال التحقق على الخادم، وتُرفض أي حقول زائدة في جسم التسجيل عبر `#[serde(deny_unknown_fields)]`.
+
+### 2. تجاوز المصادقة في `JWT` (الهجمات الأربعة القاتلة)
+
+| هجوم `JWT` | كيف يحدث الاستغلال؟ | الكشف في التدقيق | الدفاع الصارم في Rust |
+| --- | --- | --- | --- |
+| **`alg: none`** | يغيّر المهاجم الرأس إلى `{"alg":"none"}` ويحذف التوقيع (`header.payload.`)، فتقبل المكتبة الرمز بلا توقيع | إرسال رمز بـ `alg: none` أو `None` وتوقيع فارغ | تمرير خوارزمية واحدة ثابتة في `Validation::new(Algorithm::EdDSA)` وعدم الوثوق برأس الرمز أبدًا |
+| **خلط `RS256 → HS256`** | يغيّر المهاجم `alg` إلى `HS256` ويوقّع الرمز باستخدام **المفتاح العام (Public Key)** كسرّ HMAC؛ الخادم يمرّر المفتاح العام نفسه لدالة التحقق فينجح التوقيع! | استخراج `JWKS` العام وتوقيع رمز `HS256` به | فصل أنواع المفاتيح (`DecodingKey::from_rsa_pem` فقط مع `Algorithm::RS256`)؛ عدم خلط خوارزميات متماثلة وغير متماثلة في نفس نقطة التحقق |
+| **حقن `kid` / `jku` / `x5u`** | حقن `kid: "../../dev/null"` (توقيع بمفتاح فارغ) أو `kid: "' UNION SELECT 'secret'"` أو توجيه `jku` لخادم المهاجم لجلب مفاتيحه | فحص قبول `jku`/`x5u` خارجي أو رموز مسار/SQL في `kid` | تجاهل `jku`/`x5u` تمامًا؛ التحقق من `kid` ضد قائمة بيضاء داخل خريطة مفاتيح محلية ثابتة في الذاكرة |
+| **غياب `exp`/`iss`/`aud`** | إعادة استخدام رمز منتهٍ أو رمز صادر لتطبيق آخر (`Cross-Service Token Replay`) | تمرير رمز من خدمة أخرى أو بدون `exp` | إلزام `set_required_spec_claims(&["exp", "iss", "aud", "sub"])` ومدة حياة قصيرة (5–15 دقيقة) مع تدوير `Refresh Token` |
+
+### 3. ثغرات `SAML → ATO` ومعرّف تطبيق `Okta` المشترك (`Shared Okta App ID`)
+
+- **تغليف توقيع XML (`XML Signature Wrapping — XSW`):** التوقيع الرقمي في `SAML` يوقّع عنصر `<Assertion>` محدّدًا بـ `ID`. يضيف المهاجم عنصر `<Assertion>` مزوَّرًا ببريد الضحية، ويُبقي العنصر الموقَّع الأصلي في موضع آخر من شجرة XML؛ يتحقق مدقّق التوقيع من العنصر الموقَّع، بينما يقرأ منطق التطبيق العنصر الأول غير الموقَّع (`XSW1–XSW8`)!
+- **حقن التعليقات (`XML Comment Injection`):** إرسال `victim@corp.com<!---->evil.com`؛ يتحقق التوقيع من النص الكامل، لكن محلّل XML يقتطع النص قبل التعليق فيسجّل المهاجم دخولًا كـ `victim@corp.com`.
+- **إعادة الإرسال (`Assertion Replay`):** إعادة إرسال نفس `SAMLResponse` الصالح مرارًا لفتح جلسات جديدة.
+- **ثغرة `Shared Okta App ID` وعزل `IdP` متعدد المستأجرين:** في أنظمة SaaS متعددة المستأجرين، إذا شاركت مؤسسات متعددة نفس تطبيق Okta دون ربط صارم بين `IdP EntityID` (و`Issuer` وشهادة `X.509` الخاصة بالمستأجر) وبين نطاق البريد (`@tenant-a.com`)، يستطيع مدير في `Tenant B` إنشاء مستخدم باسم `ceo@tenant-a.com` في Okta الخاص به والدخول إلى حساب `Tenant A`!
+- **الدفاع المعماري:**
+  1. التحقق من التوقيع **على نفس العقدة المستخرَجة بالضبط** (استخراج النص من العنصر الموقَّع بعد التحقق عبر `ID` فريد، مع رفض أي تعدد لعناصر `<Assertion>` أو تعليقات XML داخل `NameID`).
+  2. تخزين `AssertionID` في كاش موزع (`Redis`/`redb`) حتى انتهاء `NotOnOrAfter` لمنع الإعادة.
+  3. ربط كل مستأجر بسجل مستقل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` والتحقق من تطابق النطاق والبصمة معًا.
+
+### 4. الاستيلاء على الحساب عبر إعادة التسجيل (`Pre-Hijacking` وتطبيع `@company.com`)
+
+- **السيناريو 1 (`Pre-Hijacking`):** يُنشئ المهاجم حسابًا مسبقًا بكلمة مرور يتحكم بها باستخدام بريد الضحية `victim@company.com` (قبل انضمام الضحية). لاحقًا، يسجّل الضحية الدخول عبر `Sign in with Google/Okta`؛ إذا دمج التطبيق الحسابين تلقائيًا دون إبطال كلمة المرور القديمة والجلسات النشطة، يبقى المهاجم داخل حساب الضحية!
+- **السيناريو 2 (تباين التطبيع / Email Canonicalization):** اختلاف قواعد التطبيع بين البريد والتطبيق: `victim@company.com` مقابل `VICTIM@company.com` أو `victim+alias@company.com` أو أحرف Unicode مشابهة (`NFKC` مثل `K` الكلفن مقابل `K`).
+- **الدفاع المعماري:** توحيد البريد عبر `CanonicalEmail` قبل أي بحث أو إدراج في قاعدة البيانات (مع فهرس فريد `UNIQUE` غير حساس لحالة الأحرف `CITEXT` أو `LOWER(email)`), عدم دمج حساب محلي غير مُفعَّل مع دخول `OIDC/SAML` تلقائيًا، وإبطال كافة الجلسات وكلمات المرور غير الموثَّقة عند ربط مزوّد هوية موثوق.
+
+### 5. تسريب رموز `OAuth 2.0 / OIDC` (`Token Leak`)
+
+- **تجاوز `redirect_uri`:** استخدام مطابقة جزئية (`starts_with` أو Regex رخو) يسمح بـ `https://app.example.com.evil.com/cb` أو `https://app.example.com/cb/../../open-redirect` لتسريب `code` أو `access_token` لخادم المهاجم.
+- **غياب `state` و`PKCE`:** غياب `state` يفتح **Login CSRF** (إجبار الضحية على ربط حسابه بحساب المهاجم)، وغياب `PKCE` (`S256` فقط، ليس `plain`) يسمح باعتراض `authorization code` واستبداله.
+- **تسريب عبر `Referer` و`URL Fragment`:** استخدام `Implicit Flow` (`response_type=token`) يضع الرمز في العنوان فيتسرب في سجل المتصفح ووكلاء الشبكة وعبر ترويسة `Referer` للروابط الخارجية.
+- **الدفاع المعماري:** استخدام **Authorization Code Flow + PKCE (`S256`)** حصرًا، مقارنة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة مسبقًا، ربط `state` عشوائي (256-bit) بالجلسة في `HttpOnly` Cookie، وتعيين `Referrer-Policy: no-referrer`.
+
+### 6. التخمين (`Brute Force`)، بيانات الدخول الافتراضية، تثبيت الجلسة، وتجاوز `MFA`
+
+- **تخمين رموز التحقق (`OTP` / إعادة تعيين كلمة المرور):** رمز مكوّن من 4–6 أرقام يملك 10,000–1,000,000 احتمال فقط؛ بلا حدّ معدل لكل حساب ولكل IP وبلا إبطال الرمز بعد 5 محاولات خاطئة، يُكسر خلال ثوانٍ (ولا سيما عند غياب تقييد التزامن — راجع هجمات السباق في الدرس 6.5).
+- **بيانات الدخول الافتراضية (`Default Credentials`):** ترك `admin/admin` أو مفاتيح تهيئة ثابتة في صور الحاويات؛ الحل في Rust هو إلزام قراءة سرّ التهيئة من متغيّر بيئة غير فارغ عند الإقلاع مع رفض القيم الافتراضية والفشل الصريح (`Fail-Closed`).
+- **تثبيت الجلسة (`Session Fixation`):** إبقاء نفس معرّف الجلسة قبل وبعد تسجيل الدخول؛ الحل الإلزامي هو **تدوير معرّف الجلسة (`Session Regeneration`)** عند كل تغيير في مستوى الامتياز (تسجيل الدخول، `MFA`، تغيير كلمة المرور).
+- **تجاوز `MFA`:**
+  1. **تخطّي الخطوة (`Step Skipping`):** معالجة بنمط `Typestate` كما في المثال العملي.
+  2. **التلاعب بالاستجابة (`Response Tampering`):** لا تمنح الجلسة النهائية إلا بعد التحقق على الخادم.
+  3. **إعادة استخدام الرمز (`OTP Reuse`) أو ربط الرمز بمستخدم آخر:** إتلاف `OTP` فور أول استخدام ناجح وربطه بمعرّف المستخدم ومعرّف تحدّي الجلسة (`(user_id, challenge_id)`).
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا يتفوّق `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل نسيانه في مسار API جديد، بينما `AuthSession<MfaVerified>` يجبر المترجم على فحص اكتمال `MFA` في **كل نقطة استدعاء** على مستوى المشروع بأكمله بصفر كلفة تشغيلية.
+- **أين يتوقف `Typestate`؟** عند حدود الشبكة (استقبال HTTP Request من العميل): يجب أن يبني مستخرج الـ Middleware (`FromRequestParts` في Axum) النوع `AuthSession<MfaVerified>` **حصرًا** بعد التحقق من توقيع الجلسة/الـ JWT وحالتها في مخزن الجلسات الخادمي؛ إذا أمكن لأي دالة عامة إنشاء `AuthSession<MfaVerified>` دون المرور بالمستخرج، انهار الضمان. لذلك نُبقي حقول `AuthSession` خاصة (`private`) داخل وحدة `auth`.
+
+## خطأ شائع
+
+> **الخطأ:** قراءة حقل `alg` من رأس الـ `JWT` ثم اختيار خوارزمية التحقق بناءً عليه، أو الاكتفاء بتقييد معدل المحاولات (`Rate Limiting`) بناءً على عنوان IP فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية رموز `OTP`.
+> **التصحيح:** ثبّت خوارزمية `JWT` ومفتاحها في إعدادات الخادم وتجاهل ما يطلبه الرمز في `alg`/`jku`، وطبق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** مع سقف محاولات صارم يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي فقط).
+
+## توقّع النتيجة
+
+ماذا يطبع الكود التالي عند فحص `redirect_uri` بمطابقة بادئة (`starts_with`) مقابل المطابقة التامة (`==`)؟
+
+```rust
+fn is_safe_naive(uri: &str) -> bool {
+    uri.starts_with("https://app.example.com/callback")
+}
+
+fn is_safe_strict(uri: &str, allowlist: &[&str]) -> bool {
+    allowlist.contains(&uri)
+}
+
+fn main() {
+    let evil = "https://app.example.com/callback.evil.com/steal";
+    let allow = ["https://app.example.com/callback"];
+    println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow));
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`naive=true strict=false`**؛ لأن `starts_with` يسمح بنطاق فرعي خبيث (`callback.evil.com` أو `https://app.example.com.evil.com`) أو اجتياز مسار (`/callback/../open-redirect`)، مما يُسرّب رمز `OAuth` للمهاجم. المطابقة الحرفية التامة ضد قائمة مسجّلة مسبقًا هي القاعدة الإلزامية في RFC 6749 / OAuth 2.1.
+</details>
+
+## تحدي
+
+اكتب هيكل `OtpGuard` في Rust يفرض سياسة قفل صارمة ضد التخمين (`Brute Force`): يقبل رمز OTP صحيحًا بمقارنة ثابتة الزمن (`ct_eq`)، يُبطل الرمز فورًا بعد أول نجاح (منع إعادة الاستخدام)، ويُقفل التحدّي نهائيًا بعد `3` محاولات فاشلة حتى لو أُدخل الرمز الصحيح في المحاولة الرابعة. أثبت السلوكين في `main` باستخدام `assert_eq!`.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum VerifyResult { Accepted, Invalid, LockedOrConsumed }
+
+struct OtpGuard {
+    secret: [u8; 6],
+    failed_attempts: u8,
+    max_attempts: u8,
+    consumed: bool,
+}
+
+impl OtpGuard {
+    fn new(secret: [u8; 6], max_attempts: u8) -> Self {
+        Self { secret, failed_attempts: 0, max_attempts, consumed: false }
+    }
+
+    fn verify(&mut self, candidate: &[u8]) -> VerifyResult {
+        if self.consumed || self.failed_attempts >= self.max_attempts {
+            return VerifyResult::LockedOrConsumed;
+        }
+        let mut diff = (self.secret.len() ^ candidate.len()) as u8;
+        for (&a, &b) in self.secret.iter().zip(candidate.iter()) {
+            diff |= a ^ b;
+        }
+        if diff == 0 {
+            self.consumed = true; // منع إعادة استخدام الرمز
+            VerifyResult::Accepted
+        } else {
+            self.failed_attempts += 1;
+            VerifyResult::Invalid
+        }
+    }
+}
+
+fn main() {
+    let mut g1 = OtpGuard::new(*b"930174", 3);
+    assert_eq!(g1.verify(b"930174"), VerifyResult::Accepted);
+    assert_eq!(g1.verify(b"930174"), VerifyResult::LockedOrConsumed);
+
+    let mut g2 = OtpGuard::new(*b"930174", 3);
+    for _ in 0..3 {
+        assert_eq!(g2.verify(b"000000"), VerifyResult::Invalid);
+    }
+    assert_eq!(g2.verify(b"930174"), VerifyResult::LockedOrConsumed);
+    println!("OtpGuard verified");
+}
+```
+
+</details>
+
+---
+
+- اجعل خطوات المصادقة وترقية `MFA` **أنواعًا منفصلة بـ `Typestate` (`PhantomData`)** واستهلك الجلسة القديمة بالقيمة (`self`) لتدوير معرّف الجلسة ومنع **Session Fixation** وتخطّي الخطوات وقت الترجمة.
+- في `JWT` و`SAML` و`OAuth/OIDC`: ثبّت الخوارزمية والمفاتيح على الخادم، اربط `IdP` بنطاق المستأجر وبصمة شهادته، تحقّق من التوقيع على العقدة المستخرَجة نفسها، وافرض **PKCE (`S256`)** ومطابقة `redirect_uri` حرفيًا.
+- طبّع البريد الإلكتروني بنوع `CanonicalEmail` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
+
+**المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication), [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](../level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md)
