@@ -178,6 +178,10 @@ fn build_auth_router(state: Arc<AuthState>) -> Router {
 }
 ```
 
+> **حزمة عملية:** جرّب اختبارات `PKCE S256` و`OIDC` و`JWT` و`PASETO` في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع `src/auth.rs` ومسار `GET /me` في `src/web.rs`).
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه (`Token<Unverified>`) إلى معالج محمي
 
 ```rust
@@ -277,13 +281,13 @@ fn bad_extract<'a>() -> BoxFuture<'a, String> {
         let token = Rc::new(String::from("tok"));
         check_remote().await;
         (*token).clone()
-    }) // E0277: `Rc<String>` cannot be sent between threads safely
+    }) // error: future cannot be sent between threads safely (`Rc<String>` cannot be sent between threads safely)
 }
 
 fn main() { let _ = bad_extract(); }
 ```
 
-**لماذا يفشل؟** لأن `token` (`Rc<String>`) يعيش عبر نقطة `.await` فيصبح جزءًا من آلة حالة الـ `Future`، فيفقد الـ `Future` سمة `Send` ويرفضه المترجم بـ `E0277`؛ استخدم `Arc<String>` أو أَسقط `Rc` قبل `.await`.
+**لماذا يفشل؟** لأن `token` (`Rc<String>`) يعيش عبر نقطة `.await` فيصبح جزءًا من آلة حالة الـ `Future`، فيفقد الـ `Future` سمة `Send` ويرفضه المترجم برسالة غير مرقّمة `error: future cannot be sent between threads safely` (لأن `Rc<String>` لا يمكن إرساله بأمان بين الخيوط)؛ استخدم `Arc<String>` أو أَسقط `Rc` قبل `.await`.
 
 ---
 
@@ -310,7 +314,7 @@ fn main() { let _ = bad_extract(); }
 
 | البُعد الهندسي | `JWT` (`RFC 7519` / `RFC 8725`) | `PASETO` (`v4.local` / `v4.public`) |
 | --- | --- | --- |
-| **مرونة الخوارزمية (Algorithm Agility)** | يضع `alg` داخل رأس غير موثوق -> يفتح ثغرات **`alg: none`** و**خلط `RS256 → HS256`** إن لم تُثبِّت الخوارزمية صراحةً | **ممنوعة تصميميًا:** الإصدار `v4` يثبّت الخوارزمية حتميًا (`XChaCha20-Poly1305` + `BLAKE2b` في `v4.local`، و`Ed25519` في `v4.public`) |
+| **مرونة الخوارزمية (Algorithm Agility)** | يضع `alg` داخل رأس غير موثوق -> يفتح ثغرات **`alg: none`** و**خلط `RS256 → HS256`** إن لم تُثبِّت الخوارزمية صراحةً | **ممنوعة تصميميًا:** الإصدار `v4` يثبّت الخوارزمية حتميًا (`XChaCha20` للتشفير التدفّقي + وسم `BLAKE2b-256` بمفتاح فوق `PAE` في `v4.local`، و`Ed25519` في `v4.public`) |
 | **السرية مقابل التوقيع العام** | `JWS` موقَّع مكشوف (Base64URL قابل للقراءة)؛ التشفير يتطلب `JWE` معقّدًا | **`v4.local`:** تشفير مُصادَق (AEAD) بمفتاح متماثل للخدمات الداخلية؛ **`v4.public`:** توقيع عام (`Ed25519`) للخدمات الموزَّعة |
 | **الربط السياقي (`Implicit Assertions`)** | غير مدمج؛ أي ربط بمستأجر أو مسار يتطلب كتابته داخل الـ Payload | **`ImplicitAssertion`:** بيانات إضافية تدخل في المصادقة التشفيرية (`AAD`/توقيع) **دون إرسالها داخل الرمز** (مثل `tenant_id` أو `service_id`) |
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و**OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
@@ -395,7 +399,10 @@ impl PasetoGuard {
         let body = token.strip_prefix("v4.local.").ok_or("unsupported version/purpose")?;
         let (payload, hex_tag) = body.rsplit_once('.').ok_or("malformed token")?;
         let expected = format!("{:016x}", self.tag(payload, implicit_tenant));
-        let mut diff = (hex_tag.len() ^ expected.len()) as u8;
+        if hex_tag.len() != expected.len() {
+            return Err("invalid-mac");
+        }
+        let mut diff = 0u8;
         for (&a, &b) in hex_tag.as_bytes().iter().zip(expected.as_bytes()) {
             diff |= a ^ b;
         }
@@ -408,6 +415,8 @@ fn main() {
     let tok = g.seal("sub=usr_7;exp=9999", "tenant-a");
     assert_eq!(g.open(&tok, "tenant-a"), Ok("sub=usr_7;exp=9999"));
     assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
+    let forged = format!("{tok}{}", "0".repeat(256));
+    assert_eq!(g.open(&forged, "tenant-a"), Err("invalid-mac"));
     assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
     println!("PasetoGuard verified");
 }
