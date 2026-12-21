@@ -686,7 +686,8 @@ impl RaftNode {
                     return;
                 }
 
-                // حذف أي مداخل متعارضة ثم إلحاق المداخل الجديدة
+                // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط وحساب الالتزام والتطابق من last_new_index
+                let last_new_index = prev_log_index + entries.len();
                 for (offset, entry) in entries.into_iter().enumerate() {
                     let idx = prev_log_index + 1 + offset;
                     if let Some(existing) = self.log.get(idx - 1) {
@@ -699,8 +700,9 @@ impl RaftNode {
                     }
                 }
 
-                if leader_commit > self.commit_index {
-                    self.commit_index = leader_commit.min(self.last_log_index());
+                let new_commit = leader_commit.min(last_new_index);
+                if new_commit > self.commit_index {
+                    self.commit_index = new_commit;
                     self.apply_committed(clock, trace);
                 }
 
@@ -710,7 +712,7 @@ impl RaftNode {
                     Rpc::AppendEntriesReply {
                         term: self.current_term,
                         success: true,
-                        match_index: self.last_log_index(),
+                        match_index: last_new_index,
                         read_round,
                     },
                 );
@@ -1146,5 +1148,294 @@ mod tests {
 
         assert_eq!(voter.current_term, 3);
         assert_eq!(voter.voted_for, None, "voter must reject stale-log candidate");
+    }
+
+    #[test]
+    fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
+        let mut clock = SimClock::new();
+        let mut rng = SimRng::new(101);
+        let mut net = SimNetwork::new(
+            101,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
+        follower.current_term = 1;
+        follower.log.push(LogEntry {
+            term: 1,
+            command: "T1:STALE".into(),
+        });
+
+        // نبضة فارغة من قائد دورة أحدث مع leader_commit=1 يجب ألا تلتزم بلاحقة متقادمة غير مؤكَّدة
+        follower.handle_rpc(
+            0,
+            Rpc::AppendEntries {
+                term: 2,
+                leader_id: 0,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: Vec::new(),
+                leader_commit: 1,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+
+        assert_eq!(follower.current_term, 2);
+        assert_eq!(
+            follower.commit_index, 0,
+            "empty heartbeat must never commit an unverified stale suffix"
+        );
+        assert!(follower.applied.is_empty());
+        assert_eq!(follower.log.len(), 1);
+
+        clock.advance(1);
+        net.set_now(clock.now());
+        let replies = net.pop_ready(clock.now());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].rpc,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 0,
+                read_round: 0,
+            },
+            "empty heartbeat reply must report last_new_index (0), not last_log_index (1)"
+        );
+
+        // عند وصول المدخل الحقيقي المتعارض للدورة 2 يُحذف المتقادم ويُلتزم بالجديد
+        follower.handle_rpc(
+            0,
+            Rpc::AppendEntries {
+                term: 2,
+                leader_id: 0,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![LogEntry {
+                    term: 2,
+                    command: "T2:REAL".into(),
+                }],
+                leader_commit: 1,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+
+        assert_eq!(follower.commit_index, 1);
+        assert_eq!(
+            follower.applied,
+            vec![LogEntry {
+                term: 2,
+                command: "T2:REAL".into(),
+            }]
+        );
+        clock.advance(1);
+        net.set_now(clock.now());
+        let replies = net.pop_ready(clock.now());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].rpc,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 1,
+                read_round: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn append_entries_reordered_heartbeat_preserves_log_and_commit_index() {
+        let mut clock = SimClock::new();
+        let mut rng = SimRng::new(202);
+        let mut net = SimNetwork::new(
+            202,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
+        follower.current_term = 2;
+
+        let e1 = LogEntry {
+            term: 2,
+            command: "cmd-1".into(),
+        };
+        let e2 = LogEntry {
+            term: 2,
+            command: "cmd-2".into(),
+        };
+
+        // استلام رسائل أحدث أولًا والالتزام حتى الفهرس 2
+        follower.handle_rpc(
+            0,
+            Rpc::AppendEntries {
+                term: 2,
+                leader_id: 0,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![e1.clone(), e2.clone()],
+                leader_commit: 2,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(follower.log, vec![e1.clone(), e2.clone()]);
+        assert_eq!(follower.commit_index, 2);
+        assert_eq!(follower.applied.len(), 2);
+
+        clock.advance(1);
+        net.set_now(clock.now());
+        let _ = net.pop_ready(clock.now());
+
+        // وصول نبضة فارغة متأخرة (معاد ترتيبها) حتى مع leader_commit أعلى من commit_index
+        follower.handle_rpc(
+            0,
+            Rpc::AppendEntries {
+                term: 2,
+                leader_id: 0,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: Vec::new(),
+                leader_commit: 3,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(
+            follower.log,
+            vec![e1.clone(), e2.clone()],
+            "reordered empty heartbeat must not truncate replicated entries"
+        );
+        assert_eq!(
+            follower.commit_index, 2,
+            "commit_index must remain monotonic on reordered empty heartbeat"
+        );
+        assert_eq!(follower.applied.len(), 2);
+
+        clock.advance(1);
+        net.set_now(clock.now());
+        let replies = net.pop_ready(clock.now());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].rpc,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 0,
+                read_round: 0,
+            }
+        );
+
+        // وصول AppendEntries متأخرة ببادئة أقصر من نفس الدورة لا يحذف المداخل اللاحقة
+        follower.handle_rpc(
+            0,
+            Rpc::AppendEntries {
+                term: 2,
+                leader_id: 0,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![e1.clone()],
+                leader_commit: 1,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(follower.log, vec![e1, e2]);
+        assert_eq!(follower.commit_index, 2);
+        clock.advance(1);
+        net.set_now(clock.now());
+        let replies = net.pop_ready(clock.now());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].rpc,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 1,
+                read_round: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
+        let faults = FaultConfig {
+            drop_percent: 10,
+            min_delay: 1,
+            max_delay: 5,
+        };
+        let mut cluster = SimCluster::new(5, 5, faults);
+        cluster.run_ticks(60);
+
+        let old_leader = cluster.current_leader().expect("seed 5 initial leader");
+        let old_term = cluster.nodes()[&old_leader].current_term;
+        let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+
+        // عزل القائد القديم وإلحاق أمر متقادم غير ملتزَم به في سجله قبل انتخاب قائد للأغلبية
+        cluster.partition(&[old_leader], &majority);
+        let (submitted_to, stale_idx) = cluster
+            .submit_command("T1:STALE")
+            .expect("isolated old leader accepts uncommitted stale entry");
+        assert_eq!(submitted_to, old_leader);
+        assert_eq!(stale_idx, 1);
+
+        // الأغلبية تنتخب قائدًا جديدًا في دورة أعلى وتلتزم بأمر حقيقي عند نفس الفهرس 1
+        cluster.run_ticks(80);
+        let new_leader = majority
+            .iter()
+            .copied()
+            .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+            .expect("majority must elect a new leader");
+        assert_ne!(new_leader, old_leader);
+        assert!(cluster.nodes()[&new_leader].current_term > old_term);
+
+        let (real_leader, real_idx) = cluster
+            .submit_command("T2:REAL")
+            .expect("majority leader accepts real entry");
+        assert_eq!(real_leader, new_leader);
+        assert_eq!(real_idx, 1);
+        cluster.run_ticks(60);
+        assert!(
+            cluster.nodes()[&new_leader].commit_index >= 1,
+            "majority leader must commit T2:REAL before partition heal"
+        );
+
+        // التئام الانقسام: يجب ألا ينهار State Machine Safety ويجب أن يتطابق القائد القديم مع الأغلبية
+        cluster.heal_partitions();
+        cluster.run_ticks(80);
+
+        cluster.verify_invariants();
+        assert_eq!(cluster.nodes()[&old_leader].role, Role::Follower);
+        assert_eq!(
+            cluster.nodes()[&old_leader].applied,
+            cluster.nodes()[&new_leader].applied
+        );
+        assert_eq!(cluster.nodes()[&old_leader].applied[0].command, "T2:REAL");
     }
 }
