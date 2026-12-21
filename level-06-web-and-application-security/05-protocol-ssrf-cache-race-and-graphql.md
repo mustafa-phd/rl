@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust يحظر نطاقات IP الداخلية وعناوين IPv4-mapped IPv6 ويطبّق **تثبيت العنوان المحلول (`Pinned SocketAddr`)** لمنع `SSRF` و`DNS Rebinding`، بالإضافة لمحاكاة `Idempotency Key` ضد سباقات `TOCTOU`، ثم نفصّل **كل فئة هجوم ودفاعها المعماري**: `SSRF` (IMDSv1/v2، تجاوزات IP، DNS Rebinding)، `HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`H2.CL`/`H2.TE` وصرامة `hyper`)، `Web Cache Poisoning/Deception`، `Race Conditions`، `Host Header Injection & Open Redirect`، وأمن **`GraphQL`**.
 
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحارس `SSRF` و`Open Redirect` وميزانية `GraphQL` وحارس التزامن المتكافئ في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) وتطبيع الكاش و`Open Redirect` (`/%5cevil.com`) وأمن `GraphQL` (المقاطع الدائرية وتفويض الحقول) و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 3 و5 (`is_safe_ssrf_ip` و`validate_safe_redirect`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
@@ -204,79 +204,326 @@ fn main() {
 - **هجوم `DNS Rebinding`:** يملك المهاجم نطاقًا بـ `TTL = 0`؛ عند الفحص الأول يُرجع DNS عنوانًا عامًا (`93.184.216.34`) فينجح الفحص، وعند الاتصال الفعلي بعد ميلي ثانية يُرجع DNS العنوان `169.254.169.254`!
 - **الحل الجذري في Rust:** حلّ الاسم **مرة واحدة** (`tokio::net::lookup_host`), فحص `IpAddr` (بعد `to_ipv4_mapped()`), **تثبيت `SocketAddr`** في عميل HTTP (`reqwest::ClientBuilder::resolve`), تعطيل `Redirects` أو إعادة فحص كل قفزة، واستخدام بروتوكول `https://` فقط.
 
-### 2. تهريب طلبات `HTTP` (`HTTP Request Smuggling`) وصرامة `hyper`
+### 2. تهريب طلبات `HTTP` (`HTTP Request Smuggling`: `CL.TE`, `TE.CL`, `TE.TE`, `H2.CL` / `H2.TE`)
 
-تحدث الثغرة عندما يختلف الوكيل العكسي (Front-End مثل CDN/LB) عن الخادم الخلفي (Back-End) في تحديد نهاية الطلب الأول وبداية الثاني عبر اتصال `Keep-Alive` مشترك، فيُسمّم المهاجم طلب المستخدم التالي أو يتجاوز قيود الوصول:
+تحدث الثغرة عندما يختلف الوكيل العكسي (`Front-End`) عن الخادم الخلفي (`Back-End`) في تحديد نهاية الطلب الأول وبداية الثاني عبر اتصال `Keep-Alive` مشترك، فيُسمّم المهاجم طلب المستخدم التالي أو يتجاوز قيود الوصول:
 
-| النمط | سبب الاختلاف بين Front-End و Back-End | كيف تحمي `hyper` (Rust) خدماتك؟ |
+| النمط | حمولة الهجوم على مستوى البروتوكول (Wire Payload) | سبب الاختلاف وثابت الحماية في Rust (`RFC 9112/9113` و`hyper`) |
 | --- | --- | --- |
-| **`CL.TE`** | الوكيل يعتمد `Content-Length`، بينما الخلفي يعتمد `Transfer-Encoding: chunked` | `hyper` تطبّق **RFC 9112/9113** بصرامة: ترفض تلقائيًا الطلبات الغامضة التي تجمع `Content-Length` مع `Transfer-Encoding` أو تحوي ترويسات `Content-Length` مكررة مختلفة |
-| **`TE.CL`** | الوكيل يعتمد `Transfer-Encoding` والخلفي يعتمد `Content-Length` | ترفض `hyper` الترويسات المشوّهة (`Transfer-Encoding: xchunked` أو مسافات قبل `:`) |
-| **`H2.CL` / `H2.TE`** | الوكيل يستقبل `HTTP/2` ويُخفضه (`Downgrade`) إلى `HTTP/1.1` نحو الخلفي حاقنًا `CL` أو `TE` مزوَّرين (أو `\r\n` في أسماء/قيم الترويسات) | تفعيل **`HTTP/2` من الطرف إلى الطرف (End-to-End HTTP/2)** بين الوكيل وخادم `Axum`/`hyper` يلغي التخفيض (`Downgrade`) من الجذر! |
+| **`CL.TE`** | `Content-Length: 6` + `Transfer-Encoding: chunked` وجسم `0\r\n\r\nG` (الوكيل يمرّر 6 بايتات، الخلفي ينهي الطلب عند `0\r\n\r\n` ويُلحق `G` بأول طلب الضحية التالي!) | `RFC 9112 §6.3`: **رفض فوري** لأي طلب يجمع `Content-Length` مع `Transfer-Encoding` بدل الترجيح بينهما |
+| **`TE.CL`** | `Content-Length: 3` + `Transfer-Encoding: chunked` وجسم `8\r\nSMUGGLED\r\n0\r\n\r\n` (الوكيل يقرأ القطع كاملة، الخلفي يقف بعد 3 بايتات ويعامل `SMUGGLED...` كطلب ثانٍ!) | فرض قاعدة تأطير واحدة غير غامضة، ورفض أي بايتات ذيل بعد `0\r\n\r\n` أو امتدادات قطع مشبوهة (`5;ext=x`) |
+| **`TE.TE` (تمويه الترويسة)** | `Transfer-Encoding: chunked` مع ترويسة مموّهة `Transfer-Encoding: xchunked` أو `Transfer-Encoding : chunked` (مسافة قبل `:`) أو `obs-fold` (سطر استمرار يبدأ بمسافة) | `RFC 9112 §5.1–5.2`: رفض تكرار `Transfer-Encoding`، رفض أي قيمة غير `chunked` الحرفية، رفض المسافة قبل `:`، ورفض `obs-fold` و`Bare LF` |
+| **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113` بحظر `transfer-encoding`/`connection` وأحرف `\r\n\0` ومطابقة `content-length` للطول الفعلي |
+
+**مثال Rust قابل للتشغيل: مدقّق تأطير `RFC 9112/9113` لصدّ `CL.TE`/`TE.CL`/`TE.TE` و`H2 Downgrade`**
+
+```rust
+fn is_http_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
+    if raw_head.bytes().enumerate().any(|(i, b)| {
+        (b == b'\n' && (i == 0 || raw_head.as_bytes()[i - 1] != b'\r'))
+            || (b == b'\r' && raw_head.as_bytes().get(i + 1) != Some(&b'\n'))
+    }) {
+        return Err("bare CR/LF smuggling rejected");
+    }
+    let (mut has_cl, mut has_te) = (false, false);
+    for line in raw_head.split("\r\n").skip(1) {
+        if line.is_empty() { break; }
+        if line.starts_with([' ', '\t']) { return Err("obs-fold rejected"); }
+        let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
+        if name.is_empty() || !name.bytes().all(is_http_token) {
+            return Err("invalid header name (e.g. space before colon)");
+        }
+        let val = raw_val.trim_matches([' ', '\t']);
+        if name.eq_ignore_ascii_case("content-length") {
+            if has_cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("duplicate or invalid Content-Length");
+            }
+            has_cl = true;
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if has_te || !val.eq_ignore_ascii_case("chunked") {
+                return Err("TE.TE obfuscation rejected");
+            }
+            has_te = true;
+        }
+    }
+    match (has_cl, has_te) {
+        (true, true) => Err("CL.TE / TE.CL ambiguity rejected"),
+        (false, true) => Ok("chunked"),
+        (true, false) => Ok("content-length"),
+        (false, false) => Ok("no-body"),
+    }
+}
+
+fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
+    for &(name, val) in headers {
+        if name.bytes().any(|b| b.is_ascii_uppercase()) || val.contains(['\r', '\n', '\0']) {
+            return Err("H2 CRLF/case smuggling rejected");
+        }
+        if matches!(name, "transfer-encoding" | "connection" | "upgrade") {
+            return Err("H2.TE forbidden hop-by-hop header");
+        }
+        if name == "content-length" && val.parse::<usize>().ok() != Some(actual_body_len) {
+            return Err("H2.CL length mismatch");
+        }
+    }
+    Ok(())
+}
+
+fn main() {
+    assert_eq!(validate_http1_framing("POST /pay HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n"), Ok("content-length"));
+    assert!(validate_http1_framing("POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+    assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n").is_err());
+    assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding:\r\n chunked\r\n\r\n").is_err());
+    assert!(validate_h2_downgrade(&[("content-length", "0")], 19).is_err());
+    assert!(validate_h2_downgrade(&[("x-hdr", "v\r\nTransfer-Encoding: chunked")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("content-length", "5")], 5).is_ok());
+    println!("RFC 9112/9113 smuggling invariants verified");
+}
+```
 
 ### 3. تسميم وخداع الذاكرة المخبأة (`Web Cache Poisoning & Deception`)
 
-- **`Web Cache Poisoning` (تسميم الكاش):** يُخزّن الـ CDN الاستجابة باستخدام مفتاح كاش (`Cache Key`) يشمل عادةً `Host + Path` فقط، متجاهلًا ترويسات غير مفهرَسة (**Unkeyed Headers**) مثل `X-Forwarded-Host` أو `X-Original-URL`. إذا عكس التطبيق `X-Forwarded-Host: evil.com` داخل `<script src="https://evil.com/app.js">`، يُخزَّن الرد المسموم في الكاش ويُقدَّم لجميع الزوار!
-  - **الدفاع:** لا تثق بأي ترويسة `X-Forwarded-*` إلا من الوكيل العكسي الموثوق، ولا تعكس ترويسات غير مفهرَسة في جسم الاستجابة، واضبط ترويسة `Vary` بدقة.
-- **`Web Cache Deception` (خداع الكاش):** يرسل المهاجم للضحية رابطًا مثل `https://app.example.com/account/profile/nonexistent.css`. خادم التطبيق يتجاهل اللاحقة أو يعالج `/account/profile` ويرجع بيانات الضحية الخاصة، بينما يرى الـ CDN الامتداد `.css` فيُخزّن صفحة الضحية في الكاش العام ليقرأها المهاجم!
-  - **الدفاع:** إرجاع **`Cache-Control: no-store, private`** في جميع الاستجابات المصادَق عليها، ورفض المسارات غير المطابقة حرفيًا (`404` بدل استغلال `Path Mapping` الرخو).
+- **`Web Cache Poisoning` (تسميم الكاش):** يخزّن الـ CDN الاستجابة بمفتاح كاش (`Cache Key`) يشمل عادةً `Host + Path` فقط، متجاهلًا مدخلات تؤثر في الاستجابة (**Unkeyed Inputs**):
+  1. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إرسال `X-Forwarded-Host: evil.com` أو `X-Original-URL: /admin` أو `X-Forwarded-Scheme: http`؛ إذا عكس التطبيق `X-Forwarded-Host` داخل `<script src="https://evil.com/app.js">` تُخزَّن الصفحة المسمومة لكل الزوار.
+  2. **`Fat GET`:** إرسال طلب `GET /api/data` يحمل جسمًا (`body: "callback=evil"`)؛ الـ CDN يتجاهل جسم `GET` في مفتاح الكاش بينما يقرأه التطبيق ويعكسه!
+  3. **`Parameter Cloaking`:** إرسال `/js/app?utm_content=1;callback=evil`؛ الـ CDN يفصل المعاملات بـ `&` فقط فيستبعد `utm_content` بالكامل، بينما يفصل الخادم الخلفي بـ `;` وينفّذ `callback=evil`!
+- **`Web Cache Deception` (خداع الكاش):** يرسل المهاجم للضحية رابطًا مثل `https://app.example.com/account/settings/nonexistent.css` (أو `/account/settings;v=1.js`). الخادم يعالج `/account/settings` ويرجع بيانات الضحية، بينما يرى الـ CDN الامتداد `.css` فيُخزّن الرد الخاص في الكاش العام!
+- **الدفاع المعماري في Rust:** تطبيع مفتاح الكاش بقائمة سماح صارمة للمعاملات، رفض `Fat GET` و`;` في الاستعلام، رفض ترويسات `X-Forwarded-*` غير الموثوقة، رفض الامتدادات الثابتة تحت المسارات الحساسة، وفرض **`Cache-Control: no-store, private`** لكل استجابة مصادَق عليها وترويسة **`Vary`** لكل ترويسة مؤثرة.
+
+```rust
+use std::collections::BTreeMap;
+
+fn canonical_cache_key(
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    body_len: usize,
+    headers: &[(&str, &str)],
+    allowed_params: &[&str],
+) -> Result<String, &'static str> {
+    if matches!(method, "GET" | "HEAD") && body_len > 0 {
+        return Err("Fat GET rejected");
+    }
+    for &(h, _) in headers {
+        if matches!(
+            h.to_ascii_lowercase().as_str(),
+            "x-forwarded-host" | "x-original-url" | "x-forwarded-scheme"
+        ) {
+            return Err("unkeyed poison header rejected");
+        }
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.starts_with("/account") && (lower.contains(';') || lower.ends_with(".css") || lower.ends_with(".js")) {
+        return Err("Web Cache Deception path confusion rejected");
+    }
+    let mut kept = BTreeMap::new();
+    if let Some(q) = query {
+        if q.contains(';') { return Err("Parameter Cloaking ';' rejected"); }
+        for pair in q.split('&').filter(|s| !s.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if allowed_params.contains(&k) { kept.insert(k, v); }
+        }
+    }
+    let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    Ok(if qs.is_empty() { path.to_string() } else { format!("{path}?{}", qs.join("&")) })
+}
+
+fn main() {
+    assert_eq!(canonical_cache_key("GET", "/docs", Some("utm=1&lang=ar"), 0, &[], &["lang"]), Ok("/docs?lang=ar".into()));
+    assert!(canonical_cache_key("GET", "/docs", None, 16, &[], &[]).is_err()); // Fat GET
+    assert!(canonical_cache_key("GET", "/docs", None, 0, &[("X-Forwarded-Host", "evil.com")], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/docs", Some("utm=1;cb=evil"), 0, &[], &["cb"]).is_err());
+    assert!(canonical_cache_key("GET", "/account/settings/nonexistent.css", None, 0, &[], &[]).is_err());
+    println!("Cache key canonicalizer & deception guard verified");
+}
+```
 
 ### 4. شروط السباق (`Race Conditions`: `TOCTOU`, `Limit Overrun`, `Single-Packet Attack`)
 
-- **`TOCTOU` (Time-of-Check to Time-of-Use) و`Limit Overrun`:** قراءة الرصيد (`SELECT balance`)، ثم التحقق في التطبيق (`if balance >= 100`)، ثم الخصم (`UPDATE balance = balance - 100`). إذا وصلت 10 طلبات في اللحظة نفسها، تقرأ جميعها نفس الرصيد وتنجح جميعها!
-- **هجوم الحزمة الواحدة (`Single-Packet Attack` فوق HTTP/2):** يجمع المهاجم 20 طلب `HTTP/2` داخل **حزمة TCP واحدة** (بإرسال البايت الأخير من كل تيار معًا)، فتلغي فوارق زمن الشبكة (`Jitter`) وتصل الطلبات للخادم في نفس الميكروثانية!
-- **الدفاع المعماري:**
-  1. **التحديث الذرّي في قاعدة البيانات:** `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance` (يُنفَّذ كعملية ذرّية واحدة لا تقبل السباق).
-  2. **قفل الصف داخل المعاملة:** `SELECT ... FOR UPDATE` مع مستوى عزل `SERIALIZABLE` أو `REPEATABLE READ`.
-  3. **مفاتيح التكافؤ (`Idempotency Keys`):** عمود `UNIQUE(idempotency_key)` يضمن تنفيذ العملية المالية مرة واحدة فقط حتى مع الإرسال المتوازي.
+- **نموذج الفشل (`TOCTOU` + `Single-Packet Attack`):** قراءة الرصيد (`SELECT balance`)، ثم التحقق في التطبيق (`if balance >= 30`)، ثم الخصم (`UPDATE balance = balance - 30`). في هجوم **الحزمة الواحدة (`Single-Packet Attack` فوق HTTP/2)** يجمع المهاجم 20 طلبًا داخل **حزمة TCP واحدة** بإرسال البايت الأخير من كل تيار معًا، فيلغي تباين زمن الشبكة (`Jitter`) وتدخل الطلبات كلها نافذة الفحص في الميكروثانية نفسها!
+- **الدفاع المعماري في Rust + قاعدة البيانات:**
+  1. **التحديث الذرّي بـ CAS (`AtomicU64::compare_exchange_weak`)** في الذاكرة المحلية، أو **`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`** في قاعدة البيانات (عملية ذرّية واحدة بلا نافذة TOCTOU).
+  2. **مفاتيح التكافؤ (`Idempotency Keys`):** عمود `UNIQUE(idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة أو الإرسال المتوازي.
+  3. **تفكيك صياغة `compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)`:** تقارن القيمة الذرّية الحالية بـ `current` وتستبدلها بـ `next` في تعليمة عتاد واحدة (مثل `LOCK CMPXCHG` على x86)؛ إن سبقها خيط آخر تعيد `Err(observed)` فتعيد الحلقة الفحص على القيمة الجديدة دون أي تجاوز للحد!
+
+```rust
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Barrier};
+use std::thread;
+
+fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
+    let mut cur = balance.load(Ordering::Acquire);
+    loop {
+        let next = cur.checked_sub(amount).ok_or("limit overrun")?;
+        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(next),
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+fn main() {
+    let threads = 10;
+    let balance = Arc::new(AtomicU64::new(100));
+    let barrier = Arc::new(Barrier::new(threads)); // محاكاة Single-Packet Attack متزامن
+    let handles: Vec<_> = (0..threads).map(|_| {
+        let (bal, bar) = (Arc::clone(&balance), Arc::clone(&barrier));
+        thread::spawn(move || { bar.wait(); try_atomic_debit(&bal, 30).is_ok() })
+    }).collect();
+    let winners = handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .filter(|&ok| ok)
+        .count();
+    assert_eq!(winners, 3); // 3 * 30 = 90 <= 100 فقط، ولا تجاوز أبدًا!
+    assert_eq!(balance.load(Ordering::Acquire), 10);
+    println!("Barrier CAS burst verified: winners={winners}, remaining=10");
+}
+```
 
 ### 5. حقن ترويسة `Host` (`Host Header Injection`) وإعادة التوجيه المفتوحة (`Open Redirect`)
 
-- **`Host Header Injection` (تسميم رابط إعادة تعيين كلمة المرور):** إذا بنى الخادم رابط الاستعادة هكذا: `format!("https://{}/reset?token={}", req.host(), token)`، يرسل المهاجم `Host: evil.com` (أو `X-Forwarded-Host: evil.com`)، فيصل للضحية بريد رسمي يحمل رابطًا نحو `evil.com` يسرق رمز الاستعادة فور النقر عليه!
-  - **الدفاع:** بناء جميع الروابط المطلقة من ثابت إعدادات الخادم **`CANONICAL_BASE_URL`** فقط، وعدم قراءة `Host` لبناء الروابط أبدًا.
-- **`Open Redirect`:** `/login?next=https://evil.com` أو `/login?next=//evil.com` (رابط نسبي للبروتوكول!).
-  - **الدفاع:** السماح بالمسارات الداخلية النسبية فقط: يبدأ بـ `/` **ولا** يبدأ بـ `//` ولا يحوي `\` أو `@`.
+- **`Host Header Injection` (تسميم رابط إعادة تعيين كلمة المرور):** إذا بنى الخادم رابط الاستعادة من `req.host()` أو `X-Forwarded-Host`، يرسل المهاجم `Host: evil.com` فيصل للضحية بريد رسمي يوجّهه نحو `evil.com`! **الدفاع:** بناء جميع الروابط المطلقة من ثابت إعدادات الخادم **`CANONICAL_BASE_URL`** فقط.
+- **`Open Redirect` وتجاوز الشرطة المائلة العكسية المشفّرة (`/%5cevil.com`):**
+  - وفق **معيار WHATWG URL Standard**، تُطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` داخل مخططات الويب الخاصة (`http`, `https`, `ws`, `wss`). لذلك يُفسَّر `/\evil.com` مباشرةً كـ `//evil.com` (رابط نسبي للبروتوكول يتّجه إلى `https://evil.com`)!
+  - **أين يفشل الفحص السطحي `!next.contains('\\')`؟** إذا أرسل المهاجم **`/%5cevil.com`** أو **`/%5Cevil.com`** أو **`/%2f%2fevil.com`** أو الترميز المزدوج **`/%255cevil.com`**، ثم فكّ وكيل عكسي أو إطار عمل الترميز قبل إصدار ترويسة `Location`، ينقلب الرابط إلى `/\evil.com` ثم `//evil.com`!
+  - **الدفاع:** فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم (`< 0x20` أو `0x7f`) أو مسافة مباشرةً بعد `/`.
 
-### 6. أمن **`GraphQL`** (الاستكشاف، التجميع، الأسماء المستعارة، العمق والتعقيد)
+### 6. أمن **`GraphQL`** (التضخيم، المقاطع الدائرية، الاستكشاف، وتفويض كل محلّل)
 
-| هجوم `GraphQL` | كيف يحدث؟ | الدفاع في Rust (مثل `async-graphql`) |
+| هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
 | --- | --- | --- |
-| **`Introspection` المكشوف** | استعلام `__schema` يكشف كل الأنواع والحقول الإدارية المخفية | تعطيل Introspection في الإنتاج (`Schema::build(...).disable_introspection()`) |
-| **`Batching` و`Aliasing` (تجاوز Rate Limit)** | إرسال مصفوفة من 500 طلب أو 500 اسم مستعار (`a1: verifyOtp(code:"0001") a2: verifyOtp(code:"0002") ...`) في **طلب HTTP واحد** لتخمين OTP! | تعطيل/تقييد `Batching`، وتطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** لا طلبات HTTP فقط |
-| **`Depth & Complexity DoS`** | استعلام متداخل دائريًا (`user { friends { friends { friends { ... } } } }`) يستهلك CPU والذاكرة أسيًا | ضبط حدود صارمة: `.limit_depth(8).limit_complexity(200).limit_directives(10)` + سقف حجم الاستعلام |
+| **`Introspection` وتلميحات الحقول (`Field Suggestions`)** | استعلام `__schema` يكشف المخطط؛ وحتى بعد تعطيله، إرسال حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` فيُعيد بناء المخطط! | تعطيل Introspection (`.disable_introspection()`) **وحجب** تلميحات `Did you mean ...` في رسائل خطأ الإنتاج |
+| **`Batching` و`Aliasing` (تجاوز Rate Limit)** | مصفوفة JSON من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...) a2: verifyOtp(...)`) في طلب HTTP واحد لتخمين `OTP` | فرض `max_batch_size` صارم + `max_aliases` + تطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** لا طلبات HTTP |
+| **التداخل العميق والمقاطع الدائرية وكائنات الإدخال** | `user { friends { friends { ... } } }` أو مقاطع دائرية `fragment A on User { ...B } fragment B on User { ...A }` أو كائنات إدخال متداخلة `(filter: { a: { b: { c: ... } } })` | فرض حدود العمق والتكلفة **بعد توسعة المقاطع** مع كشف الدورات (`DFS visiting set`) + سقف عمق كائنات الإدخال |
+| **غياب التفويض على مستوى الحقل (`Field-Level Authz`)** | السماح للمستخدم بقراءة `user(id: 5) { name }` فينسى المطور حماية حقل `salary` أو `adminNotes` داخل نفس النوع `User` | تفويض صريح داخل **كل محلّل حقل (`Per-Resolver Guard`)** بمبدأ `Fail-Closed` (لا يكفي تفويض الاستعلام الجذري فقط!) |
+
+```rust
+use std::collections::{HashMap, HashSet};
+
+fn detect_fragment_cycle<'a>(
+    name: &'a str,
+    graph: &HashMap<&'a str, Vec<&'a str>>,
+    visiting: &mut HashSet<&'a str>,
+) -> Result<(), &'static str> {
+    if !visiting.insert(name) {
+        return Err("GraphQL cyclic fragment detected");
+    }
+    if let Some(children) = graph.get(name) {
+        for &child in children {
+            detect_fragment_cycle(child, graph, visiting)?;
+        }
+    }
+    visiting.remove(name);
+    Ok(())
+}
+
+fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool) -> Result<(), &'static str> {
+    match (type_name, field) {
+        ("User", "name") => Ok(()),
+        ("User", "salary") if is_owner || is_admin => Ok(()),
+        ("Admin", "auditLogs") if is_admin => Ok(()),
+        _ => Err("GraphQL field authorization denied (fail-closed)"),
+    }
+}
+
+fn main() {
+    let cyclic: HashMap<&str, Vec<&str>> = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
+    assert!(detect_fragment_cycle("A", &cyclic, &mut HashSet::new()).is_err());
+
+    assert!(authorize_field("User", "name", false, false).is_ok());
+    assert!(authorize_field("User", "salary", false, true).is_ok());
+    assert!(authorize_field("User", "salary", false, false).is_err());
+    println!("GraphQL cycle detector & per-resolver field authz verified");
+}
+```
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا يكفي منع `127.0.0.1` و`169.254.169.254` كنص (`String`) ضد SSRF؟** لأن تمثيلات IP متعددة (عشري، ثماني، ست عشري، `IPv4-mapped IPv6`، وإعادة توجيه `DNS`). التحويل إلى `std::net::IpAddr` بعد حل DNS وتثبيت `SocketAddr` هو الطريقة الوحيدة التي تقضي على التباين النصي و`DNS Rebinding` معًا.
-- **أين يتوقف `Mutex` المحلي في Rust ضد `Race Conditions`؟** `Mutex` في الذاكرة يحمي نسخة واحدة فقط من الخادم؛ في النشر الأفقي (عدة حاويات خلف Load Balancer) لا تتشارك الحاويات نفس الـ `Mutex`، ولذلك يجب أن يكون قفل السباق في **قاعدة البيانات** (`UPDATE ... WHERE balance >= $1` أو `FOR UPDATE` أو قفل موزع).
+- **لماذا لا يكفي فحص `!next.contains('\\')` وحده ضد Open Redirect؟** لأن معيار WHATWG URL يحوّل `\` إلى `/` في المتصفح، فإذا مرّ `/%5cevil.com` أو `/%255cevil.com` عبر طبقة تفك الترميز لاحقًا يتحوّل إلى `/\evil.com` ثم `//evil.com`. فك الترميز التكراري الصارم قبل القرار يُغلق هذا التفاوت بين الطبقات.
+- **أين يتوقف `AtomicU64` / `Mutex` المحلي في Rust ضد `Race Conditions`؟** الذرّية في الذاكرة تحمي نسخة واحدة فقط من الخادم؛ في النشر الأفقي (عدة حاويات خلف Load Balancer) لا تتشارك الحاويات نفس الذاكرة، ولذلك يجب أن يكون قفل السباق في **قاعدة البيانات** (`UPDATE ... WHERE balance >= $1` أو `FOR UPDATE` + عمود `UNIQUE(idempotency_key)`).
 
 ## خطأ شائع
 
-> **الخطأ:** فحص رابط المستخدم عبر `dns_lookup` أولًا ثم تمرير الرابط الأصلي `https://user-host.com` إلى `reqwest::get` (ما يفتح نافذة `DNS Rebinding` في المرة الثانية!)، أو استخدام `Host` من الطلب لبناء روابط البريد الإلكتروني.
-> **التصحيح:** استخدم `Resolve-Once + Pinned SocketAddr` مع `Policy::none()` لإعادة التوجيه، وابنِ جميع روابط الاستعادة من `BASE_URL` الثابت في إعدادات الخادم.
+> **الخطأ:** فحص رابط المستخدم عبر `dns_lookup` أولًا ثم تمرير الرابط الأصلي `https://user-host.com` إلى `reqwest::get` (ما يفتح نافذة `DNS Rebinding`!)، أو قبول `/%5cevil.com` في `Open Redirect` دون فك ترميز، أو الاكتفاء بتفويض استعلام `GraphQL` الجذري دون تفويض كل حقل حساس.
+> **التصحيح:** استخدم `Resolve-Once + Pinned SocketAddr` مع `Policy::none()`، افحص كل طبقات فك الترميز `%XX` في `safe_relative_redirect`، وطبّق `Fail-Closed` على كل محلّل حقل في `GraphQL`.
 
 ## توقّع النتيجة
 
-أي من روابط `next` التالية يقبله حارس `Open Redirect` الصارم وأيها يرفضه؟
+أي من روابط `next` التالية يقبله حارس `safe_relative_redirect` المحصَّن ضد تجاوزات WHATWG (`/%5cevil.com` والترميز المزدوج) وأيها يرفضه؟
 
 ```rust
-fn safe_relative_redirect(next: &str) -> Option<&str> {
-    // مسار داخلي فقط: يبدأ بـ / واحدة، ليس //، ولا يحوي \ أو أحرف تحكم
-    if next.starts_with('/')
-        && !next.starts_with("//")
-        && !next.contains('\\')
-        && !next.bytes().any(|b| b < 0x20)
-    {
-        Some(next)
-    } else {
-        None
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
+fn percent_decode_strict(input: &str) -> Option<(String, bool)> {
+    let bytes = input.as_bytes();
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_val(*bytes.get(i + 1)?)?;
+            let lo = hex_val(*bytes.get(i + 2)?)?;
+            out.push((hi << 4) | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some((String::from_utf8(out).ok()?, changed))
+}
+
+fn safe_relative_redirect(next: &str) -> Option<&str> {
+    if !next.starts_with('/')
+        || next.starts_with("//")
+        || next.bytes().any(|b| b == b'\\' || b <= 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let mut cur = next.to_string();
+    for _ in 0..4 {
+        let (decoded, changed) = percent_decode_strict(&cur)?;
+        if !changed {
+            return Some(next);
+        }
+        if !decoded.starts_with('/')
+            || decoded.starts_with("//")
+            || decoded.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f)
+            || decoded.as_bytes().get(1).is_some_and(|&b| b == b'/' || b == b'\\' || b <= 0x20)
+        {
+            return None;
+        }
+        cur = decoded;
+    }
+    let (_, still_changing) = percent_decode_strict(&cur)?;
+    (!still_changing).then_some(next)
+}
+
 fn main() {
-    for candidate in ["/dashboard", "//evil.com", "/\\evil.com", "https://evil.com"] {
+    for candidate in [
+        "/dashboard",
+        "/search?q=rust%20sec",
+        "//evil.com",
+        "/\\evil.com",
+        "/%5cevil.com",
+        "/%5Cevil.com",
+        "/%2f%2fevil.com",
+        "/%255cevil.com",
+        "https://evil.com",
+    ] {
         println!("{candidate:?} => {:?}", safe_relative_redirect(candidate));
     }
 }
@@ -284,7 +531,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-يقبل **`Some("/dashboard")`** فقط ويرفض البقية (`None`). لاحظ خطورة `//evil.com` (يُفسّره المتصفح كـ `https://evil.com`) و`/\evil.com` (تحوّل بعض المتصفحات `\` إلى `/` فتجعله `//evil.com`)!
+يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/\evil.com`، و`/%5cevil.com` / `/%5Cevil.com` (بعد فك ترميز واحد)، و`/%255cevil.com` (بعد فك ترميز مزدوج)، و`/%2f%2fevil.com` تنقلب جميعها إلى `//evil.com` (إعادة توجيه مفتوحة نحو مضيف المهاجم) عند تمريرها لطبقة تفك الترميز!
 </details>
 
 ## تحدي
@@ -336,7 +583,7 @@ fn main() {
 ---
 
 - اهزم **`SSRF` و`DNS Rebinding`** بنمط **Resolve-Once + فحص `IpAddr` (مع `to_ipv4_mapped`) + تثبيت `SocketAddr`** وتعطيل `Redirects` مع تفعيل **IMDSv2** في السحابة.
-- اعتمد **`HTTP/2` من الطرف إلى الطرف** وصرامة `hyper` لـ RFC 9112/9113 ضد **Request Smuggling**، وفرض `Cache-Control: no-store, private` ضد **Web Cache Deception**، وثابت `BASE_URL` ضد **Host Header Injection**.
-- أغلق **شروط السباق (`Single-Packet Attack`)** بالتحديثات الذرّية في قاعدة البيانات ومفاتيح `Idempotency`، وحصّن **`GraphQL`** بتعطيل Introspection وفرض حدود العمق والتعقيد والأسماء المستعارة.
+- اعتمد **`HTTP/2` من الطرف إلى الطرف** وصرامة **RFC 9112/9113** ضد `CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`، وطبّع مفتاح الكاش مع `Cache-Control: no-store, private` و`Vary` ضد **Cache Poisoning/Deception**، وفكّ الترميز التكراري لصدّ **`/%5cevil.com`** في `Open Redirect`.
+- أغلق **شروط السباق (`Single-Packet Attack`)** بـ `AtomicU64` CAS / التحديثات الذرّية في DB ومفاتيح `Idempotency`، وحصّن **`GraphQL`** بكشف المقاطع الدائرية وتعطيل Introspection/Field Suggestions وتفويض كل محلّل حقل.
 
-**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html), [PortSwigger SSRF, Request Smuggling, Cache & Race Conditions Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [`docs.rs/hyper`](https://docs.rs/hyper/), [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md)
+**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html), [PortSwigger SSRF, Request Smuggling, Cache & Race Conditions Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113), [WHATWG URL Standard](https://url.spec.whatwg.org/), [`docs.rs/hyper`](https://docs.rs/hyper/), [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md)
