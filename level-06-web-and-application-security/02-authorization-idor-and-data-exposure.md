@@ -76,10 +76,15 @@ fn fetch_invoice<'a>(
     })
 }
 
-// منع حقن صيغ Excel/CSV (CSV Formula Injection: =, +, -, @, \t, \r)
+// منع حقن صيغ Excel/CSV (CSV Formula Injection: =, +, -, @, \t, \r, \n)
 fn sanitize_csv_cell(raw: &str) -> String {
-    let trimmed = raw.trim_start_matches([' ', '\t', '\r', '\n']);
-    let dangerous = trimmed.starts_with(['=', '+', '-', '@']);
+    let dangerous = matches!(
+        raw.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
+    ) || matches!(
+        raw.trim_start().chars().next(),
+        Some('=' | '+' | '-' | '@')
+    );
     let escaped = raw.replace('"', "\"\"");
     if dangerous {
         format!("\"'{escaped}\"")
@@ -105,6 +110,8 @@ fn main() {
     let own = fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap();
     let safe_cell = sanitize_csv_cell(&own.memo);
     assert_eq!(safe_cell, "\"'=CMD|' /C calc'!A0\"");
+    assert_eq!(sanitize_csv_cell("\t1+1"), "\"'\t1+1\"");
+    assert_eq!(sanitize_csv_cell(" =1+1"), "\"' =1+1\"");
     println!("TenantScoped BOLA blocked | CSV neutralized: {safe_cell}");
 }
 ```

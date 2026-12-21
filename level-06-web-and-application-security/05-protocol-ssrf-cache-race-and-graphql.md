@@ -47,29 +47,20 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 return is_public_ipv4(mapped);
             }
             let segs = v6.segments();
-            let is_unique_local = (segs[0] & 0xfe00) == 0xfc00; // fc00::/7
-            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;   // fe80::/10
-            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;   // fec0::/10
-            let is_ipv4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0]; // ::/96
-            let is_nat64_well_known = segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]; // 64:ff9b::/96
-            let is_nat64_local = segs[0..3] == [0x0064, 0xff9b, 0x0001]; // 64:ff9b:1::/48
-            let is_6to4 = segs[0] == 0x2002;                    // 2002::/16
+            // قائمة سماح Global Unicast (2000::/3): ترفض تلقائيًا النطاقات غير العالمية
+            // (::1، ::، ULA، Link-Local، Site-Local، Multicast، NAT64، Discard، ::/96، وSIIT ::ffff:0:0/96)
+            if (segs[0] & 0xe000) != 0x2000 {
+                return false;
+            }
+            // استثناء النطاقات الفرعية المحجوزة داخل 2000::/3
             let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000; // 2001::/32
-            let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8; // 2001:db8::/32
-            let is_discard = segs[0..4] == [0x0100, 0, 0, 0];   // 100::/64
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_unique_local
-                || is_link_local
-                || is_site_local
-                || is_ipv4_compat
-                || is_nat64_well_known
-                || is_nat64_local
-                || is_6to4
-                || is_teredo
-                || is_documentation
-                || is_discard)
+            let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000; // 2001:2::/48
+            let is_orchid = segs[0] == 0x2001
+                && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020); // 2001:10::/28 & 2001:20::/28
+            let is_documentation = (segs[0] == 0x2001 && segs[1] == 0x0db8)
+                || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000); // 2001:db8::/32 & 3fff::/20
+            let is_6to4 = segs[0] == 0x2002; // 2002::/16
+            !(is_teredo || is_benchmarking || is_orchid || is_documentation || is_6to4)
         }
     }
 }
@@ -129,6 +120,7 @@ fn main() {
         "fec0::1",
         "100::1",
         "::169.254.169.254",
+        "::ffff:0:169.254.169.254",
     ] {
         let ip: IpAddr = blocked.parse().unwrap();
         assert!(!is_public_ip(ip), "expected {blocked} to be blocked");

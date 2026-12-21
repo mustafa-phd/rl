@@ -65,15 +65,20 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 ///   المحلي للوصلة / سحابة IMDS (`169.254.0.0/16` بما فيها `169.254.169.254`)،
 ///   المشترك CGNAT (`100.64.0.0/10`)، غير المحدد (`0.0.0.0/8`)، البث (`255.255.255.255`)،
 ///   والمتعدد (`224.0.0.0/4`).
-/// - IPv6: العنوان الحلقي (`::1`)، غير المحدد (`::`)، ULA (`fc00::/7`)،
-///   المحلي للوصلة (`fe80::/10`)، المحلي للموقع (`fec0::/10`)، المتعدد (`ff00::/8`)،
-///   التوثيق (`2001:db8::/32`)، التجاهل (`100::/64`)،
-///   نطاقات الانتقال NAT64 (`64:ff9b::/96` و `64:ff9b:1::/48`)، IPv4-compatible (`::/96`)،
-///   6to4 (`2002::/16`)، Teredo (`2001::/32`)،
-///   وعناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254` و `::ffff:127.0.0.1` عبر `v6.to_ipv4_mapped()`).
+/// - IPv6:
+///   - فكّ أولًا عناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254` و `::ffff:127.0.0.1`) عبر
+///     `v6.to_ipv4_mapped()` وطبّق عليها قواعد IPv4.
+///   - استخدم قائمة سماح **Global Unicast** (`2000::/3`، أي `(segs[0] & 0xe000) == 0x2000`)
+///     بحيث تُرفض جميع النطاقات غير العالمية تلقائيًا (`::1`، `::`، ULA `fc00::/7`،
+///     المحلي للوصلة `fe80::/10`، المحلي للموقع `fec0::/10`، المتعدد `ff00::/8`،
+///     التجاهل `100::/64`، NAT64 `64:ff9b::/96` و `64:ff9b:1::/48`، IPv4-compatible `::/96`،
+///     و **SIIT** `::ffff:0:0/96` مثل `::ffff:0:169.254.169.254`).
+///   - استثنِ النطاقات الفرعية المحجوزة داخل `2000::/3`:
+///     Teredo (`2001::/32`)، القياس المرجعي (`2001:2::/48`)، ORCHID/ORCHIDv2
+///     (`2001:10::/28` و `2001:20::/28`)، التوثيق (`2001:db8::/32` و `3fff::/20`)، و 6to4 (`2002::/16`).
 pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
     todo!(
-        "ارفض عناوين Loopback و RFC1918 و IMDS و 0.0.0.0/8 و IPv6 الخاصة/الانتقالية (NAT64/6to4/Teredo/::/96/fec0/100::) و IPv4-mapped IPv6"
+        "ارفض نطاقات IPv4 غير العامة، وافحص v6.to_ipv4_mapped()، وطبّق قائمة السماح 2000::/3 مع استثناء النطاقات المحجوزة (Teredo/benchmarking/ORCHID/documentation/6to4) لرفض SIIT ::ffff:0:0/96 وغيرها"
     )
 }
 
@@ -256,6 +261,10 @@ mod tests {
         assert_eq!(safe_join_relative_path(base, "./."), None);
         assert_eq!(safe_join_relative_path(base, "C:evil.txt"), None);
         assert_eq!(safe_join_relative_path(base, "../../etc/passwd"), None);
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/../../etc/passwd"),
+            None
+        );
         assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
         assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
         assert_eq!(safe_join_relative_path(base, "pic.png\0.txt"), None);
