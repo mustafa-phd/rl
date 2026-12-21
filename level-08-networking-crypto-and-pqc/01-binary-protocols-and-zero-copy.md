@@ -87,6 +87,9 @@ fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError>
 fn read_bounded_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr)?; // ينتظر اكتمال 4 بايت حتى لو تجزّأت عبر TCP
+    if hdr[0] != 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported protocol version"));
+    }
     let len = u16::from_be_bytes([hdr[2], hdr[3]]);
     if len > MAX_PAYLOAD {
         // رفض فوري قبل أي resize/تخصيص ذاكرة (حماية من OOM DoS)
@@ -110,9 +113,10 @@ fn main() -> io::Result<()> {
             stream.set_read_timeout(Some(IO_TIMEOUT))?;
             stream.set_write_timeout(Some(IO_TIMEOUT))?;
             if read_bounded_frame(&mut stream, &mut buf).is_ok() {
-                let (frame, _) = parse_frame(&buf).expect("valid frame");
-                assert_eq!(frame.payload, b"ok!");
-                stream.write_all(b"ACK")?;
+                if let Ok((frame, _)) = parse_frame(&buf) {
+                    assert_eq!(frame.payload, b"ok!");
+                    stream.write_all(b"ACK")?;
+                }
             }
         }
         Ok(())
@@ -177,15 +181,16 @@ fn main() {
 
 ## مكدّس الشبكة من المنظور العتادي والبرمجي
 
-كل بايت يصل لمحلّلك يمر عبر 5 طبقات متتالية، وقاعدة السلك الذهبية هي: **ترتيب الشبكة (Network Byte Order) دائمًا Big-Endian**، وحجم الحزمة العتادي المعتاد (**MTU**) يقارب **1500 بايت** على Ethernet.
+كل بايت يصل لمحلّلك يمر عبر طبقات متتالية في مكدّس الشبكة، وقاعدة السلك الذهبية هي: **ترتيب الشبكة (Network Byte Order) دائمًا Big-Endian**، وحجم الحزمة العتادي المعتاد (**MTU**) يقارب **1500 بايت** على Ethernet.
 
 | الطبقة | المسؤولية | أثرها المباشر على كود Rust |
 | --- | --- | --- |
-| **IP / DNS** | ترجمة الأسماء لعناوين (`DNS`) وتوجيه الحزم (`IPv4`/`IPv6`) ضمن **MTU** (~1500B) | تجاوز MTU يسبّب تجزئة (Fragmentation) تزيد الخسارة والتأخير |
+| **IP (الطبقة 3)** | توجيه الحزم (`IPv4`/`IPv6`) ضمن **MTU** (~1500B) | تجاوز MTU يسبّب تجزئة (Fragmentation) تزيد الخسارة والتأخير |
 | **المنافذ (`Ports`)** | توجيه الحركة للعملية الصحيحة (`443` HTTPS، `53` DNS، `0..65535`) | اربط `127.0.0.1:0` في الاختبارات لتجنّب تعارض المنافذ |
 | **TCP مقابل UDP** | **TCP**: تدفّق بايتات موثوق بلا حدود رسائل؛ **UDP**: حزم مستقلة سريعة بلا ضمان تسليم | على TCP يلزم تأطير بـ `read_exact` ومهل I/O؛ وعلى UDP افحص اكتمال الحزمة |
 | **TLS 1.3 / QUIC** | تشفير ومصادقة النقل (`rustls` / `quinn`) فوق TCP أو UDP | يمنع التنصّت والتلاعب قبل وصول البايتات لمحلّل البروتوكول |
 | **الإطار الثنائي (`Frame`)** | ترويسة طول ثابت + حمولة بترتيب **Big-Endian** وسقف `MAX_PAYLOAD` | استخدم `from_be_bytes` و `split_at_checked` دائمًا |
+| **DNS (الطبقة 7)** | ترجمة الأسماء لعناوين عبر UDP/TCP على المنفذ `53` | يزوّدك بعناوين `IP` قبل الاتصال، وقد يعود لـ TCP عند تجاوز حجم حزمة UDP |
 
 ```rust
 // ✅ قراءة طول ترويسة الشبكة بترتيب Big-Endian الصريح (ثابت على كل المعالجات)
