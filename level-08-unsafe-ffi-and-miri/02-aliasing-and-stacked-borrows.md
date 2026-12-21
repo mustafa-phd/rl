@@ -324,7 +324,7 @@ struct IntrusiveNode {
 
 impl IntrusiveNode {
     fn get_mut_raw(self: Pin<&mut Self>) -> *mut u64 {
-        // SAFETY: لا ننقل `Self`؛ و `UnsafePinned::raw_get_mut` يعيد `*mut u64` دون فرض `noalias`.
+        // SAFETY: لا ننقل `Self`؛ و `UnsafePinned::get_mut_unchecked` يعيد `*mut u64` دون فرض `noalias`.
         let this = unsafe { self.get_unchecked_mut() };
         this.value.get_mut_unchecked()
     }
