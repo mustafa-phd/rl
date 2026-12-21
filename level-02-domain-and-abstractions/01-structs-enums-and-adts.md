@@ -1,8 +1,11 @@
 # 2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs & Pattern Matching)
 
-تجمع Rust بين **الأنواع الجُدائية (Product Types — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (Sum Types — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة.
+تجمع Rust بين **الأنواع الجُدائية (Product Types — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (Sum Types — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (Niche Optimization)** لإلغاء وسم التعداد عند الإمكان.
+
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `struct` و `enum` ومطابقة `match`، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك صياغة روابط الأنماط المتقدمة (`ref` / `ref mut` و `@`)، وأخيرًا نضبط تطوّر واجهات البرمجة عبر `#[non_exhaustive]`.
 
 ## مثال عملي
+
 ```rust
 struct Endpoint { host: String, port: u16 }
 
@@ -37,6 +40,7 @@ fn main() {
 ```
 
 ### خطأ قريب (Near-Miss)
+
 ```rust
 enum State { Open, Closed, HalfOpen }
 // ❌ نسيان تغطية إحدى حالات enum في match
@@ -48,9 +52,224 @@ fn label(s: State) -> &'static str {
 }
 fn main() { println!("{}", label(State::HalfOpen)); }
 ```
-**لماذا يفشل؟** `match` في Rust **شامل إجباريًا (Exhaustive)**؛ عند إضافة حالة جديدة إلى `enum` لاحقًا، يكشف لك المترجم فورًا كل مكان في النظام نسيت تحديثه.
+
+**لماذا يفشل؟** `match` في Rust **شامل إجباريًا (Exhaustive)**؛ عند إضافة حالة جديدة إلى `enum` لاحقًا، يكشف لك المترجم فورًا كل مكان في النظام نسيت تحديثه بالخطأ **`E0004`**.
+
+---
+
+## تخطيط الذاكرة، تحسين الفجوات (`Niche Optimization`)، وتقليص الحالات الضخمة
+
+### 1. تحسين الفجوات وإلغاء الوسم (`Discriminant Elision`)
+
+في الأصل، يشغل `enum` في الذاكرة حجم **أكبر حالة + وسم التمييز (Discriminant) + الحشو (Padding)** لمواءمة المحاذاة (`Alignment`). لذلك فإن `Option<u64>` يشغل **16 بايت** (8 بايت للـ `u64` + 1 بايت للوسم + 7 بايت حشو لمحاذاة 8 بايت)؛ لأن جميع أنماط البتات `2^64` صالحة كقيم لـ `u64`.
+
+لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (Niche)** — مثل القيمة `0` في المؤشرات غير الفارغة (`&T`, `Box<T>`, `NonZeroU64`, `NonZeroUsize`) أو القيم `2..=255` في `bool` — يُخزّن مترجم Rust حالة `None` داخل تلك الفجوة مباشرةً **ويلغي بايت الوسم بالكامل (0 بايت إضافية)**:
+
+```text
+Option<u64> (16 بايت — لا توجد فجوة):
+┌─────────┬───────────────┬──────────────────────┐
+│ tag (1B)│ padding (7B)  │   u64 payload (8B)   │
+└─────────┴───────────────┴──────────────────────┘
+
+Option<NonZeroU64> أو Option<&T> (8 بايت — فجوة الصفر تمثّل None):
+┌────────────────────────────────────────────────┐
+│  0x0000_0000_0000_0000 => None                 │
+│  أي قيمة غير صفرية     => Some(val)            │
+└────────────────────────────────────────────────┘
+```
+
+### 2. حشو الهياكل (`Struct Padding`) وتغليف الحالات الضخمة بـ `Box<T>`
+
+- **إعادة ترتيب الحقول تلقائيًا (`#[repr(Rust)]`):** يعيد `rustc` ترتيب حقول الهياكل تلقائيًا لتقليل بايتات الحشو، لكن حجم `enum` يظل محكومًا بأكبر حالة فيه مهما كانت نادرة.
+- **عزل الحالة الضخمة بـ `Box<T>`:** إذا احتوى `enum` على حالة صغيرة (1 بايت) وحالة نادرة ضخمة (`[u8; 256]`)، فستدفع **كل قيمة** من التعداد 257+ بايت على المكدس (Stack) مما يضعف محلية الكاش (`Cache Locality`)؛ تغليف الحالة الضخمة بـ `Box<[u8; 256]>` يقلّص التعداد كله إلى **16 بايت** (وسم + مؤشر 8 بايت مع حشو، أو حتى 8 بايت إن انطبق تحسين الفجوة).
+
+```rust
+use std::mem::size_of;
+use std::num::{NonZeroU64, NonZeroUsize};
+
+enum FatEvent {
+    Ping(u8),
+    Payload([u8; 256]),
+}
+
+enum LeanEvent {
+    Ping(u8),
+    Payload(Box<[u8; 256]>),
+}
+
+fn inspect_fat(e: &FatEvent) -> usize {
+    match e { FatEvent::Ping(b) => *b as usize, FatEvent::Payload(buf) => buf.len() }
+}
+
+fn inspect_lean(e: &LeanEvent) -> usize {
+    match e { LeanEvent::Ping(b) => *b as usize, LeanEvent::Payload(buf) => buf.len() }
+}
+
+fn main() {
+    // 1) إثبات تحسين الفجوات (Niche Optimization)
+    assert_eq!(size_of::<Option<u64>>(), 16);
+    assert_eq!(size_of::<Option<NonZeroU64>>(), 8);
+    assert_eq!(size_of::<Option<NonZeroUsize>>(), size_of::<usize>());
+    assert_eq!(size_of::<Option<&u64>>(), size_of::<usize>());
+    assert_eq!(size_of::<Option<bool>>(), 1);
+
+    // 2) أثر تغليف الحالة الضخمة بـ Box<T> على حجم الـ enum
+    let fat = [FatEvent::Ping(1), FatEvent::Payload([0u8; 256])];
+    let lean = [LeanEvent::Ping(1), LeanEvent::Payload(Box::new([0u8; 256]))];
+    println!(
+        "Option<u64>={}B | Option<NonZeroU64>={}B | FatEvent={}B ({}) | LeanEvent={}B ({})",
+        size_of::<Option<u64>>(),
+        size_of::<Option<NonZeroU64>>(),
+        size_of::<FatEvent>(),
+        inspect_fat(&fat[0]) + inspect_fat(&fat[1]),
+        size_of::<LeanEvent>(),
+        inspect_lean(&lean[0]) + inspect_lean(&lean[1]),
+    );
+}
+```
+
+---
+
+## التعدادات التكرارية (`Recursive ADTs`) ودور `Box<T>`
+
+عند نمذجة أشجار التعبير (`AST`) أو القوائم المرتبطة، يحتاج التعداد إلى احتواء نفسه؛ لكن `rustc` يجب أن يعرف حجم كل نوع **ثابتًا وقت الترجمة (`Sized`)**. تضمين النوع داخل نفسه مباشرةً يُنتج معادلة لا نهائية الحجم (`size(Expr) = tag + 2 * size(Expr)`) فيرفضه المترجم فورًا بـ **`E0072`**.
+
+### خطأ قريب: تعداد تكراري بلا توجيه غير مباشر (`Indirection`)
+
+```rust
+// ❌ نوع تكراري بحجم لا نهائي وقت الترجمة
+enum BadExpr {
+    Val(i32),
+    Add(BadExpr, BadExpr), // خطأ ترجمة E0072: recursive type `BadExpr` has infinite size
+}
+fn main() { let _ = BadExpr::Val(1); }
+```
+
+**الحل:** كسر اللانهاية بمؤشر ذكي ثابت الحجم مثل `Box<Expr>` (يشغل `usize` واحدًا على المكدس ويشير إلى الابن على الـ Heap):
+
+```rust
+enum Expr {
+    Val(i32),
+    Add(Box<Expr>, Box<Expr>),
+}
+
+impl Expr {
+    fn eval(&self) -> i32 {
+        match self {
+            Expr::Val(n) => *n,
+            Expr::Add(lhs, rhs) => lhs.eval() + rhs.eval(),
+        }
+    }
+}
+
+fn main() {
+    let ast = Expr::Add(Box::new(Expr::Val(10)), Box::new(Expr::Val(32)));
+    assert_eq!(ast.eval(), 42);
+    println!("eval={}", ast.eval());
+}
+```
+
+---
+
+## روابط الأنماط المتقدمة: `ref` / `ref mut` و `@` (Pattern Bindings)
+
+عند مطابقة قيمة مملوكة (`match packet`)، ينقل النمط الافتراضي ملكية الحقول غير الـ `Copy` (مثل `String`) إلى متغير الذراع — ما يُسبّب **نقلًا جزئيًا (Partial Move)** يمنعك من استخدام الهيكل الأصلي بعدها.
+
+- **`ref` و `ref mut`:** تعكسان السلوك داخل النمط؛ بدل نقل الحقل من الهيكل، تنشئان مرجعًا (`&T` أو `&mut T`) إلى الحقل في مكانه مع إبقاء الملكية سليمة.
+- **رابط `@` (`name @ pattern`):** يتيح لك **التحقق من نمط فرعي** (مثل مجال `100..=999` أو تعداد محدد) **وربط القيمة المطابقة باسم متغير في الوقت نفسه** دون تكرار القيمة أو تفكيكها مرتين.
+
+```rust
+struct Packet {
+    id: u16,
+    payload: String,
+}
+
+fn main() {
+    let mut pkt = Packet { id: 404, payload: String::from("not-found") };
+
+    // 1) @ يربط الرقم المطابق للمجال بالاسم `code`، و `ref` يستعير payload دون نقله
+    match pkt {
+        Packet { id: code @ 400..=499, ref payload } => {
+            println!("client error {code}: {payload}");
+        }
+        Packet { id, ref payload } => {
+            println!("packet {id}: {payload}");
+        }
+    }
+
+    // 2) `ref mut` لتعديل الحقل في مكانه داخل النمط مع بقاء ملكية `pkt` كاملة
+    if let Packet { id: 404, ref mut payload } = pkt {
+        payload.push_str("!");
+    }
+    println!("still owned: id={} payload={}", pkt.id, pkt.payload);
+}
+```
+
+### خطأ قريب: نقل جزئي (`Partial Move`) عند إهمال `ref`
+
+```rust
+struct Packet { id: u16, payload: String }
+
+fn main() {
+    let pkt = Packet { id: 200, payload: String::from("ok") };
+    // ❌ النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
+    match pkt {
+        Packet { id, payload } => println!("{id}: {payload}"),
+    }
+    println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially moved value: `pkt`
+}
+```
+
+**لماذا يفشل؟** `String` لا يطبّق `Copy`؛ ففكّه بالنمط `Packet { payload, .. }` ينقل ملكيته إلى ذراع `match` ويُتلفه عند نهايته، لذا يرفض المترجم استخدام `pkt.payload` لاحقًا بـ **`E0382`**. استخدم `ref payload` أو طابق على `&pkt`.
+
+---
+
+## تطوّر واجهات البرمجة بأمان مع `#[non_exhaustive]`
+
+شمولية `match` سيف ذو حدّين في المكتبات العامة (`Public Crates`): إذا أضفتَ حالة جديدة إلى `pub enum ApiError` في إصدار ثانوي (`1.1.0`)، فستنكسر كل المشاريع المستهلكة التي تكتب `match err` بلا ذراع افتراضية — ما يفرض كسر التوافق الدلالي (**SemVer Breaking Change**).
+
+تُحلّ هذه المعضلة بالسمة **`#[non_exhaustive]`**:
+- **على `pub enum`:** تُلزم المستهلكين **خارج الحزمة (Downstream Crates)** بإضافة ذراع `_ => ...` في كل `match`، مما يسمح لمؤلف المكتبة بإضافة حالات جديدة مستقبلًا دون كسر التوافق.
+- **على `pub struct`:** تمنع المستهلك الخارجي من إنشاء الهيكل مباشرةً بالصيغة الحرفية `Config { ... }` أو فكّه دون `..`، مما يسمح بإضافة حقول جديدة مستقبلًا بأمان.
+- **ملاحظة مهمة:** داخل الحزمة نفسها يظل `match` شاملًا ليُذكّرك المترجم بحالاتك الجديدة، بينما يُفرض `_` تلقائيًا على كل مستهلك خارجي.
+
+```rust
+mod api {
+    #[non_exhaustive]
+    #[derive(Debug)]
+    pub enum ApiError {
+        Timeout,
+        RateLimited { retry_after_secs: u64 },
+        Internal,
+    }
+}
+
+fn handle(err: &api::ApiError) -> String {
+    // في الحزم المستهلكة خارجيًا يُجبرك #[non_exhaustive] على وجود ذراع `_`
+    // لاستيعاب أي حالات جديدة (مثل `Internal`) دون كسر التوافق
+    match err {
+        api::ApiError::Timeout => "أعد المحاولة لاحقًا".into(),
+        api::ApiError::RateLimited { retry_after_secs } => format!("انتظر {retry_after_secs}ث"),
+        _ => "خطأ جديد غير معروف".into(),
+    }
+}
+
+fn main() {
+    let errs = [
+        api::ApiError::Timeout,
+        api::ApiError::RateLimited { retry_after_secs: 30 },
+        api::ApiError::Internal,
+    ];
+    for e in &errs {
+        println!("{}", handle(e));
+    }
+}
+```
+
+---
 
 ## مقارنة: `match` مقابل `if let` مقابل `let...else`
+
 | الأداة | متى تختارها؟ | ميزة رئيسية |
 | --- | --- | --- |
 | **`match`** | عند معالجة كل حالات `enum` أو قيم متعددة | يفحص الشمولية وقت الترجمة |
@@ -60,14 +279,17 @@ fn main() { println!("{}", label(State::HalfOpen)); }
 - **مستقبلات الدوال في `impl`:** `&self` للقراءة، `&mut self` للتعديل، `self` لاستهلاك القيمة وتحويلها (كما في `into_host`).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-- **لماذا ADTs أقوى من الوراثة في نمذجة النطاق؟** بدل وضع حقلين متعارضين `token: Option<String>` و `revoked_reason: Option<String>` داخل `struct` واحد، يفرض `enum` أن تكون القيمة في **حالة واحدة فقط** صالحة في كل لحظة.
-- **حجم `enum` في الذاكرة:** يساوي حجم **أكبر حالة** + الوسم (Discriminant). إذا كانت إحدى الحالات ضخمة جدًا، غلّفها بـ `Box<T>` لتقليص حجم الـ `enum` كله.
+
+- **لماذا ADTs أقوى من الوراثة في نمذجة النطاق؟** بدل وضع حقلين متعارضين `token: Option<String>` و `revoked_reason: Option<String>` داخل `struct` واحد، يفرض `enum` أن تكون القيمة في **حالة واحدة فقط** صالحة في كل لحظة، كما يستغل تحسين الفجوات (`Niche Optimization`) لتخزين الحالات الفارغة بـ 0 بايت إضافية متى ما وُجدت قيم غير صالحة في النوع الداخلي.
+- **متى يتوقف `enum` عن كونه الخيار المثالي؟** عندما تحتاج مجموعة حالات **مفتوحة** يستطيع مستخدم خارجي توسيعها بأنواعه الخاصة دون تعديل التعداد الأصلي؛ هنا ينتقل التصميم إلى السمات (`Traits` / `dyn Trait` في الدرس 2.3ب).
 
 ## خطأ شائع
-> **الخطأ:** وضع `_ => ...` كحالة افتراضية في كل `match` على `enum` خاص بمشروعك.
-> **التصحيح:** تجنّب `_` على تعدادات نطاقك الداخلي؛ فوجود `_` يُسكت المترجم مستقبلًا عندما تضيف حالة جديدة وتنسى التعامل معها.
+
+> **الخطأ:** وضع `_ => ...` كحالة افتراضية في كل `match` على `enum` داخلي خاص بمشروعك، أو ترك حالة ضخمة غير مغلفة بـ `Box<T>` داخل `enum` يُنسخ بكثرة.
+> **التصحيح:** تجنّب `_` على تعدادات نطاقك الداخلي كي يكتشف المترجم الحالات المنسية (واحصر `_` في تعدادات المكتبات الموسومة بـ `#[non_exhaustive]`)؛ وغلّف الحالات النادرة الضخمة بـ `Box<T>` لإبقاء حجم التعداد صغيرًا وصديقًا للكاش.
 
 ## توقّع النتيجة
+
 ماذا يطبع هذا الكود؟
 ```rust
 fn classify(port: u16) -> &'static str {
@@ -87,6 +309,7 @@ fn main() { println!("{}", classify(443)); }
 </details>
 
 ## تحدي
+
 عرّف تعدادًا `Command { Ping, Set { key: String, value: i32 }, Quit }` واكتب دالة `execute(cmd: &Command) -> String` تستخدم `match` لإرجاع وصف كل أمر، واستخدم `let Command::Set { value, .. } = &cmd else { return; };` في `main` لاستخراج القيمة وطباعتها.
 <details>
 <summary>الحل المقترح</summary>
@@ -112,8 +335,9 @@ fn main() {
 </details>
 
 ---
-- `struct` يجمع الحقول معًا (AND)، و `enum` يفرض حالة واحدة حصرية (OR) — معًا يبنيان نموذج نطاق دقيقًا بلا حالات متناقضة.
-- شمولية `match` تحوّل نسيان الحالات المستقبلية إلى خطأ ترجمة فوري؛ تجنّب `_` على تعدادات مشروعك.
-- استخدم `let...else` للخروج المبكر وتقليل تداخل الشروط.
 
-**المصادر:** [The Rust Programming Language (Ch. 5–6)](https://doc.rust-lang.org/book/)، [Effective Rust](https://effective-rust.com/) | **التالي:** [2.2 نمط الحالة بالأنواع (Typestate) و Newtype](02-typestate-and-invariants.md)
+- `struct` يجمع الحقول معًا (AND)، و `enum` يفرض حالة واحدة حصرية (OR) — معًا يبنيان نموذج نطاق دقيقًا بلا حالات متناقضة.
+- تحسين الفجوات (`Niche Optimization`) يجعل `Option<NonZeroU64>` و `Option<&T>` بحجم 8 بايت فقط؛ واستخدم `Box<T>` لكسر الحجم اللانهائي في التعدادات التكرارية (`E0072`) وتقليص الحالات الضخمة.
+- استخدم `ref`/`ref mut` لمنع النقل الجزئي في الأنماط، و`@` لربط القيمة مع التحقق من نمطها، و`#[non_exhaustive]` لتطور واجهات المكتبات العامة دون كسر SemVer.
+
+**المصادر:** [The Rust Programming Language (Ch. 5–6, 19)](https://doc.rust-lang.org/book/)، [The Rust Reference — Type Layout & Attributes](https://doc.rust-lang.org/reference/type-layout.html)، [Effective Rust](https://effective-rust.com/) | **التالي:** [2.2 نمط الحالة بالأنواع (Typestate) و Newtype](02-typestate-and-invariants.md)
