@@ -156,6 +156,8 @@
 
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة `#![no_std]` بصفر تبعيات خارجية (`FixedBuf` و `VolatileReg` و `SecureFrame`) في [`examples/level-09-nostd/`](examples/level-09-nostd/) عبر: `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
 >
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الدروس 9.1–9.4 بصفر تبعيات خارجية وببناء `#![no_std]` نقي: مخزن المكدس الثابت (`FixedBuf<N>`)، سجل العتاد المحاكى (`VolatileReg<u32>`)، مشغّل `embedded-hal` المحمول (`TempSensor`/`pulse_reset`)، مرشّح حزم `XDP` (`xdp_filter_packet`)، وعزل `seccomp-bpf`/`Landlock` (`eval_seccomp_filter`/`validate_landlock_rel_path`) من اختبارات فاشلة عمدًا في [`exercises/ex-09-nostd-mmio/`](exercises/ex-09-nostd-mmio/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio`.
+>
 > **مشروع المرحلة 9 (Milestone Project):** وسّع [`examples/level-09-nostd/`](examples/level-09-nostd/) بمشغّل سجل عتادي أو محلّل إطارات `#![no_std]` ثابت السعة (`FixedBuf` + `VolatileReg`) بلا أي تخصيص Heap أو تبعيات خارجية.
 > **معيار الإنجاز:** `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd && cargo test --manifest-path examples/Cargo.toml -p level-09-nostd && cargo clippy --manifest-path examples/Cargo.toml -p level-09-nostd --all-targets -- -D warnings`
 
