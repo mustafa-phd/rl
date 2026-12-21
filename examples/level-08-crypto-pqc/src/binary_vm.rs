@@ -25,6 +25,9 @@ pub const MAX_STACK: usize = 64;
 /// السقف الأقصى لخلايا الذاكرة الخطية داخل آلة البايت كود (`[i64; MAX_MEM]`).
 pub const MAX_MEM: usize = 16;
 
+/// السقف الأقصى لعدد القيم التي يمكن إصدارها عبر `OP_HOST_EMIT` لمنع تضخم المخرجات.
+pub const MAX_EMIT: usize = 16;
+
 /// صلاحية استدعاء المضيف `HostEmit` (لا توجد سلطة محيطة افتراضيًا).
 pub const CAP_EMIT: u32 = 1 << 0;
 
@@ -55,7 +58,7 @@ pub const OP_STORE: u8 = 7;
 /// تعليمة تحميل قيمة من خلية الذاكرة الخطية `u8` ودفعها إلى المكدس.
 pub const OP_LOAD: u8 = 8;
 
-/// تعليمة استدعاء مضيف لإصدار قيمة من المكدس (تتطلب صلاحية `CAP_EMIT`).
+/// تعليمة استدعاء مضيف لإصدار قيمة من المكدس (تتطلب صلاحية `CAP_EMIT` وتخضع لسقف `MAX_EMIT`).
 pub const OP_HOST_EMIT: u8 = 9;
 
 /// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
@@ -320,6 +323,7 @@ pub enum VmError {
     MemoryOutOfBounds,
     IntOverflow,
     CapabilityDenied,
+    OutputLimitExceeded,
     BadOpcode,
     MissingHalt,
 }
@@ -335,6 +339,9 @@ impl fmt::Display for VmError {
             }
             Self::IntOverflow => f.write_str("bytecode VM integer arithmetic overflow"),
             Self::CapabilityDenied => f.write_str("bytecode VM hostcall denied (missing capability)"),
+            Self::OutputLimitExceeded => {
+                write!(f, "bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")
+            }
             Self::BadOpcode => f.write_str("bytecode VM encountered invalid opcode or operand"),
             Self::MissingHalt => f.write_str("bytecode VM reached end of code without Halt"),
         }
@@ -345,7 +352,8 @@ impl std::error::Error for VmError {}
 
 /// يشغّل برنامج بايت كود داخل آلة محصَّنة تفرض سقف الوقود (`fuel`)،
 /// وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية المحدودة (`MAX_MEM`)،
-/// واستدعاءات المضيف المقيَّدة بالصلاحيات (`caps`)، والحسابات المحمية (`checked_*`).
+/// وسقف مخرجات المضيف (`MAX_EMIT`)، واستدعاءات المضيف المقيَّدة بالصلاحيات (`caps`)،
+/// والحسابات المحمية (`checked_*`).
 ///
 /// يعيد `(top_of_stack, emitted_values)` عند الوصول إلى `OP_HALT`.
 pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
@@ -429,6 +437,9 @@ pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), 
                     return Err(VmError::CapabilityDenied);
                 }
                 let val = stack.pop().ok_or(VmError::StackUnderflow)?;
+                if emitted.len() >= MAX_EMIT {
+                    return Err(VmError::OutputLimitExceeded);
+                }
                 emitted.push(val);
                 ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
             }
@@ -735,5 +746,49 @@ mod tests {
         assert_eq!(run_vm(&[OP_LOAD], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(run_vm(&[OP_PUSH_U8, 7], 10, 0), Err(VmError::MissingHalt));
         assert_eq!(run_vm(&[], 10, 0), Err(VmError::MissingHalt));
+    }
+
+    #[test]
+    fn vm_enforces_max_emit_limit_and_error_precedence() {
+        // إصدار MAX_EMIT قيمة بالضبط ينجح ويعيد جميع القيم الصادرة
+        let mut at_limit = Vec::new();
+        let mut expected = Vec::with_capacity(MAX_EMIT);
+        for i in 0..MAX_EMIT {
+            at_limit.extend_from_slice(&[OP_PUSH_U8, i as u8, OP_HOST_EMIT]);
+            expected.push(i as i64);
+        }
+        at_limit.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
+        assert_eq!(run_vm(&at_limit, 100, CAP_EMIT), Ok((99, expected)));
+
+        // إصدار MAX_EMIT + 1 قيمة يُرفض فورًا بخطأ OutputLimitExceeded
+        let mut over_limit = Vec::new();
+        for _ in 0..=MAX_EMIT {
+            over_limit.extend_from_slice(&[OP_PUSH_U8, 7, OP_HOST_EMIT]);
+        }
+        over_limit.extend_from_slice(&[OP_PUSH_U8, 0, OP_HALT]);
+        assert_eq!(
+            run_vm(&over_limit, 100, CAP_EMIT),
+            Err(VmError::OutputLimitExceeded)
+        );
+
+        // الحفاظ على أولوية فحص الصلاحية ونقص المكدس قبل فحص MAX_EMIT
+        assert_eq!(
+            run_vm(&[OP_HOST_EMIT, OP_HALT], 10, 0),
+            Err(VmError::CapabilityDenied)
+        );
+        assert_eq!(
+            run_vm(&[OP_HOST_EMIT, OP_HALT], 10, CAP_EMIT),
+            Err(VmError::StackUnderflow)
+        );
+
+        let mut underflow_after_limit = Vec::new();
+        for _ in 0..MAX_EMIT {
+            underflow_after_limit.extend_from_slice(&[OP_PUSH_U8, 1, OP_HOST_EMIT]);
+        }
+        underflow_after_limit.extend_from_slice(&[OP_HOST_EMIT, OP_HALT]);
+        assert_eq!(
+            run_vm(&underflow_after_limit, 100, CAP_EMIT),
+            Err(VmError::StackUnderflow)
+        );
     }
 }

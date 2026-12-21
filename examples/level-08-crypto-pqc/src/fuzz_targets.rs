@@ -209,6 +209,11 @@ pub fn fuzz_run_vm(data: &[u8]) {
     let unprivileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, 0);
     let privileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, binary_vm::CAP_EMIT);
 
+    // خاصية ثابتة: التشغيل الممنوح الصلاحية لا يمكن أن يتجاوز سقف مخرجات المضيف MAX_EMIT.
+    if let Ok((_, ref emitted)) = privileged {
+        assert!(emitted.len() <= binary_vm::MAX_EMIT);
+    }
+
     // خاصية ثابتة: التشغيل بلا صلاحيات لا يمكن أن يصدر أي قيم مضيف،
     // وإذا نجح بلا صلاحيات وجب أن يتطابق تمامًا مع التشغيل الممنوح الصلاحية.
     if let Ok((val, emitted)) = unprivileged {
