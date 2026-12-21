@@ -5,31 +5,76 @@
 ## مثال عملي: دمج مفتاح هجين (Hybrid Key Combiner) بـ Domain Separation وتصفير الأسرار
 
 ```rust
-// محاكاة مُجمِّع مفتاح هجين (Hybrid Key Combiner) يربط سرًا كلاسيكيًا (X25519) + سرًا ما بعد كمّي (ML-KEM-768)
-// القاعدة الأمنية: يبقى المفتاح النهائي آمنًا ما دام أحد المكوِّنَين على الأقل لم يُكسر!
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher;
+use std::ptr;
+use std::sync::atomic::{compiler_fence, Ordering};
+
+// حاوية مؤقتة تصفّر سرّ الإدخال المدمج تلقائيًا عند الخروج من النطاق (كما في الدرس 7.2)
+struct ZeroizingBuffer([u8; 64]);
+
+impl Drop for ZeroizingBuffer {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            // SAFETY: `byte` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store
+            unsafe { ptr::write_volatile(byte, 0); }
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+// مُجمِّع تعليمي بـ `std` فقط يشرح Domain Separation وتصفير الأسرار دون حزم خارجية
+// القاعدة الأمنية: يبقى المفتاح النهائي آمنًا ما دام أحد المكوِّنَين (X25519 أو ML-KEM-768) لم يُكسر!
 fn combine_hybrid_secrets(
     x25519_ss: &[u8; 32],
     mlkem_ss: &[u8; 32],
     context: &[u8],
-) -> [u8; 32] {
-    // في الإنتاج نستخدم HKDF-SHA256 / SHA3-256 (Domain-Separated KDF) فوق كلا السرّين معًا
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        let ctx_byte = context[i % context.len()];
-        out[i] = x25519_ss[i] ^ mlkem_ss[i].rotate_left(3) ^ ctx_byte;
+) -> Result<[u8; 32], &'static str> {
+    if context.is_empty() {
+        return Err("context label must not be empty");
     }
-    out
-}
+
+    // تجميع السرَّين في مخزن مؤقت يُصفَّر حتميًا عند انتهاء الدالة (Drop)
+    let mut ikm = ZeroizingBuffer([0u8; 64]);
+    ikm.0[..32].copy_from_slice(x25519_ss);
+    ikm.0[32..].copy_from_slice(mlkem_ss);
+
+    // اشتقاق 32 بايت (4 جولات × 8 بايت) مع طول كل حقل وعداد الجولة لـ Domain Separation
+    let mut out = [0u8; 32];
+    for (round, chunk) in out.chunks_exact_mut(8).enumerate() {
+        let mut h = DefaultHasher::new();
+        h.write(b"hybrid-kdf-teaching-v1");
+        h.write(&(context.len() as u64).to_le_bytes());
+        h.write(context);
+        h.write(&(x25519_ss.len() as u64).to_le_bytes());
+        h.write(&ikm.0[..32]);
+        h.write(&(mlkem_ss.len() as u64).to_le_bytes());
+        h.write(&ikm.0[32..]);
+        h.write(&[round as u8]);
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    Ok(out)
+} // هنا يُستدعى Drop على `ikm` فتُصفَّر الـ 64 بايت السرية تلقائيًا
 
 fn main() {
     let classical = [0x11u8; 32];
     let pqc = [0x22u8; 32];
-    let session_key = combine_hybrid_secrets(&classical, &pqc, b"X25519-MLKEM768-v1");
-    assert_ne!(session_key, classical);
-    assert_ne!(session_key, pqc);
-    println!("hybrid key derived ({} bytes)", session_key.len());
+
+    let key_v1 = combine_hybrid_secrets(&classical, &pqc, b"X25519-MLKEM768-v1")
+        .expect("non-empty context should succeed");
+    let key_v2 = combine_hybrid_secrets(&classical, &pqc, b"X25519-MLKEM768-v2")
+        .expect("non-empty context should succeed");
+
+    assert_ne!(key_v1, classical);
+    assert_ne!(key_v1, pqc);
+    assert_ne!(key_v1, key_v2); // سياق مختلف يُنتج مفتاحًا مختلفًا (Domain Separation)
+    assert!(combine_hybrid_secrets(&classical, &pqc, b"").is_err());
+
+    println!("hybrid key derived ({} bytes)", key_v1.len());
 }
 ```
+
+> **حدود المثال التعليمي:** يوضّح هذا الكود بـ `std` فقط مبدأ **فصل النطاق (`Domain Separation`)** وتصفير المخزن السري المؤقت دون حزم خارجية؛ أما في الإنتاج فلا تستخدم `DefaultHasher` للتشفير أبدًا، بل استبدله بـ **`HKDF-SHA256`** كما في المثال التالي.
 
 ### تبادل مفاتيح هجين حقيقي في Rust (`X25519 + ML-KEM-768` + `HKDF-SHA256`)
 
