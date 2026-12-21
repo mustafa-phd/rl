@@ -1,0 +1,603 @@
+//! مُجزِّئ ما قبل التجزئة فائق السرعة بنمط **`gigatoken`** (64 بايت بـ **AVX2** + مسار محمول آمن)
+//! باستخدام مقارنة بايتات استمرار `UTF-8` (`i8 < -64` عبر `_mm256_cmpgt_epi8`) وجداول Nibble
+//! (`_mm256_shuffle_epi8`) لتصنيف محارف ASCII واستخراج `boundary_mask` عبر حدود الكتل بلا تفرّع،
+//! مع شرائح `&'a [u8]` صفرية النسخ مطابقة تمامًا للماسح القياسي (`tokenize_naive`).
+
+/// فئة البايت المستخدمة لاستخراج حدود ما قبل التجزئة (`Pre-tokenization`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TokenClass {
+    /// حروف ASCII (`A-Z`, `a-z`, `_`) أو محارف `UTF-8` متعددة البايتات (`0x80..=0xFF`، مثل العربية والإيموجي).
+    Word = 0,
+    /// أرقام ASCII (`0`..=`9`).
+    Digit = 1,
+    /// مسافات بيضاء ASCII (`' '`, `'\t'`, `'\n'`, `'\r'`).
+    Whitespace = 2,
+    /// علامات ترقيم ورموز ASCII الأخرى.
+    Punctuation = 3,
+}
+
+/// رمز ما قبل التجزئة يحمل شريحة صفرية النسخ `&'a [u8]` تشير مباشرةً إلى المدخل الأصلي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreToken<'a> {
+    pub class: TokenClass,
+    pub pos: usize,
+    pub slice: &'a [u8],
+}
+
+/// شريط مسطّح صفري النسخ لرموز ما قبل التجزئة (`Flat Tape`).
+pub type TokenTape<'a> = Vec<PreToken<'a>>;
+
+/// فحص ما إذا كان البايت بايت استمرار في `UTF-8` (`0x80..=0xBF`).
+///
+/// في التمثيل الموقّع (`i8`) تقع جميع بايتات الاستمرار `0b10xx_xxxx` في المدى `-128..=-65`
+/// بالضبط، بينما تقع البايتات البادئة (`0xC0..=0xFF`) في `-64..=-1` وبايتات ASCII في `0..=127`.
+#[inline]
+pub const fn is_utf8_continuation(byte: u8) -> bool {
+    (byte as i8) < -64
+}
+
+/// جدول تصنيف ثابت (`256 B`) يحوّل كل بايت إلى فئته (`TokenClass`) في قراءة واحدة بلا تفرّع.
+const BYTE_CLASS_LUT: [TokenClass; 256] = {
+    let mut lut = [TokenClass::Punctuation; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let b = i as u8;
+        lut[i] = if b >= 0x80 || b.is_ascii_alphabetic() || b == b'_' {
+            TokenClass::Word
+        } else if b.is_ascii_digit() {
+            TokenClass::Digit
+        } else if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            TokenClass::Whitespace
+        } else {
+            TokenClass::Punctuation
+        };
+        i += 1;
+    }
+    lut
+};
+
+/// تصنيف بايت واحد إلى فئته (`TokenClass`).
+#[inline]
+pub const fn classify_byte(byte: u8) -> TokenClass {
+    BYTE_CLASS_LUT[byte as usize]
+}
+
+/// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
+///
+/// يُستخدم كمرجع حتمي (`Scalar Oracle`) للتحقق من تطابق المسار المحمول ومسار AVX2 بايتًا لبايت.
+pub fn tokenize_naive(input: &[u8]) -> TokenTape<'_> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+
+    let mut tokens = Vec::with_capacity(input.len() / 4 + 1);
+    let mut start = 0usize;
+    let mut prev_class = classify_byte(input[0]);
+
+    for (pos, &b) in input.iter().enumerate().skip(1) {
+        let class = classify_byte(b);
+        if class != prev_class && !is_utf8_continuation(b) {
+            tokens.push(PreToken {
+                class: classify_byte(input[start]),
+                pos: start,
+                slice: &input[start..pos],
+            });
+            start = pos;
+        }
+        prev_class = class;
+    }
+
+    tokens.push(PreToken {
+        class: classify_byte(input[start]),
+        pos: start,
+        slice: &input[start..],
+    });
+
+    tokens
+}
+
+/// أقنعة تصنيف كتلة 64 بايت واحدة في المرحلة 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClassMasks64 {
+    word: u64,
+    digit: u64,
+    ws: u64,
+    punct: u64,
+    cont: u64,
+}
+
+/// حالة الترحيل عبر حدود كتل 64 بايت لاستخراج `boundary_mask` دون تمزيق أي محرف `UTF-8`.
+struct GigaState<'a> {
+    prev_word_bit: u64,
+    prev_digit_bit: u64,
+    prev_ws_bit: u64,
+    prev_punct_bit: u64,
+    current_start: Option<usize>,
+    tokens: TokenTape<'a>,
+}
+
+impl<'a> GigaState<'a> {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            prev_word_bit: 0,
+            prev_digit_bit: 0,
+            prev_ws_bit: 0,
+            prev_punct_bit: 0,
+            current_start: None,
+            tokens: Vec::with_capacity(cap),
+        }
+    }
+
+    /// المرحلة 1.5 (حساب `boundary_mask` مع الترحيل عبر الكتل) والمرحلة 2 (تقطيع `&'a [u8]` صفري النسخ).
+    #[inline(always)]
+    fn process_masks(&mut self, m: ClassMasks64, valid_mask: u64, base: usize, input: &'a [u8]) {
+        // إزاحة كل قناع يسارًا بمقدار بت واحد مع إدخال البت 63 المرحَّل من الكتلة السابقة
+        let prev_word = (m.word << 1) | self.prev_word_bit;
+        let prev_digit = (m.digit << 1) | self.prev_digit_bit;
+        let prev_ws = (m.ws << 1) | self.prev_ws_bit;
+        let prev_punct = (m.punct << 1) | self.prev_punct_bit;
+
+        // ترحيل البت 63 للكتلة التالية بلا تفرّع
+        self.prev_word_bit = m.word >> 63;
+        self.prev_digit_bit = m.digit >> 63;
+        self.prev_ws_bit = m.ws >> 63;
+        self.prev_punct_bit = m.punct >> 63;
+
+        // أي انتقال بين فئتين مختلفتين يضيء البت المقابل؛ ونستبعد بايتات استمرار UTF-8 (`!m.cont`)
+        // لضمان عدم تقسيم أي نقطة UTF-8 متعددة البايتات أبدًا.
+        let class_change = (m.word ^ prev_word)
+            | (m.digit ^ prev_digit)
+            | (m.ws ^ prev_ws)
+            | (m.punct ^ prev_punct);
+
+        let mut boundary = (class_change & !m.cont) & valid_mask;
+        // البايت 0 في المدخل غير الفارغ يبدأ دائمًا أول رمز (حتى لو بدأ ببايت استمرار غير صالح).
+        if base == 0 && valid_mask != 0 {
+            boundary |= 1;
+        }
+
+        // المرحلة 2: القفز إلى بتات الحدود فقط عبر `trailing_zeros` و `blsr` (`boundary &= boundary - 1`)
+        while boundary != 0 {
+            let bit = boundary.trailing_zeros() as usize;
+            boundary &= boundary - 1;
+            let pos = base + bit;
+            if let Some(start) = self.current_start {
+                self.tokens.push(PreToken {
+                    class: classify_byte(input[start]),
+                    pos: start,
+                    slice: &input[start..pos],
+                });
+            }
+            self.current_start = Some(pos);
+        }
+    }
+
+    #[inline]
+    fn finish(mut self, input: &'a [u8]) -> TokenTape<'a> {
+        if let Some(start) = self.current_start {
+            self.tokens.push(PreToken {
+                class: classify_byte(input[start]),
+                pos: start,
+                slice: &input[start..],
+            });
+        }
+        self.tokens
+    }
+}
+
+/// تصنيف كتلة 64 بايت عبر المسار المحمول الآمن (`Safe Rust`) لإنتاج أقنعة 64-بت.
+#[inline]
+fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
+    let mut word = 0u64;
+    let mut digit = 0u64;
+    let mut ws = 0u64;
+    let mut cont = 0u64;
+
+    for (i, &b) in block.iter().enumerate() {
+        let bit = 1u64 << i;
+        match BYTE_CLASS_LUT[b as usize] {
+            TokenClass::Word => word |= bit,
+            TokenClass::Digit => digit |= bit,
+            TokenClass::Whitespace => ws |= bit,
+            TokenClass::Punctuation => {}
+        }
+        if is_utf8_continuation(b) {
+            cont |= bit;
+        }
+    }
+
+    let punct = !(word | digit | ws);
+    ClassMasks64 {
+        word,
+        digit,
+        ws,
+        punct,
+        cont,
+    }
+}
+
+/// حساب قناع بايتات استمرار `UTF-8` (`0x80..=0xBF`) لكتلة 64 بايت عبر AVX2 أو المسار المحمول.
+pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 و `block` مصفوفة بطول 64 بايت بالضبط.
+        return unsafe { utf8_continuation_mask_64_avx2(block) };
+    }
+    classify_block_64_portable(block).cont
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn utf8_continuation_mask_64_avx2(block: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+
+    let ptr = block.as_ptr();
+    // SAFETY: `block` بطول 64 بايت بالضبط، و `_mm256_loadu_si256` يقرأ `[0..32)` و `[32..64)` بلا اشتراط محاذاة.
+    let (v0, v1) = unsafe {
+        (
+            _mm256_loadu_si256(ptr as *const __m256i),
+            _mm256_loadu_si256(ptr.add(32) as *const __m256i),
+        )
+    };
+    let neg64 = _mm256_set1_epi8(-64);
+    let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
+    let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
+    c0 | (c1 << 32)
+}
+
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
+pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+
+    let mut state = GigaState::with_capacity(input.len() / 4 + 1);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let masks = classify_block_64_portable(chunk);
+        state.process_masks(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        let masks = classify_block_64_portable(&tail);
+        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)**:
+/// - `_mm256_cmpgt_epi8(neg64, v)` لكشف بايتات استمرار `UTF-8` (`i8 < -64`) دفعة واحدة.
+/// - جدولَي Nibble (`_mm256_shuffle_epi8`) بسبع طبقات بتّية منفصلة لتصنيف المسافات والأرقام
+///   والحروف والبايتات غير ASCII بلا أي إيجابيات كاذبة عبر جميع القيم `0x00..=0xFF`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
+    use std::arch::x86_64::*;
+
+    if input.is_empty() {
+        return Vec::new();
+    }
+
+    // تصميم جدولَي Nibble (7 مستويات بتّية مستقلة = 0 إيجابيات كاذبة):
+    // bit 0 (0x01): \t(0x09), \n(0x0A), \r(0x0D)  -> hi = 0,       lo in {9, A, D}
+    // bit 1 (0x02): ' ' (0x20)                     -> hi = 2,       lo = 0
+    // bit 2 (0x04): '0'..='9' (0x30..=0x39)        -> hi = 3,       lo in {0..=9}
+    // bit 3 (0x08): A..=O (0x41..=0x4F), a..=o     -> hi in {4, 6}, lo in {1..=F}
+    // bit 4 (0x10): P..=Z (0x50..=0x5A), p..=z     -> hi in {5, 7}, lo in {0..=A}
+    // bit 5 (0x20): '_' (0x5F)                     -> hi = 5,       lo = F
+    // bit 6 (0x40): non-ASCII (0x80..=0xFF)        -> hi in {8..=F},lo in {0..=F}
+    const LO_LANE: [i8; 16] = [
+        0x56, // 0: ' '(0x02) | digit(0x04) | P-Z/p-z(0x10) | utf8(0x40)
+        0x5C, // 1: digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+        0x5C, // 2
+        0x5C, // 3
+        0x5C, // 4
+        0x5C, // 5
+        0x5C, // 6
+        0x5C, // 7
+        0x5C, // 8
+        0x5D, // 9: \t(0x01) | digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+        0x59, // A: \n(0x01) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+        0x48, // B: A-O/a-o(0x08) | utf8(0x40)
+        0x48, // C
+        0x49, // D: \r(0x01) | A-O/a-o(0x08) | utf8(0x40)
+        0x48, // E
+        0x68, // F: A-O/a-o(0x08) | '_'(0x20) | utf8(0x40)
+    ];
+    const HI_LANE: [i8; 16] = [
+        0x01, // 0: \t, \n, \r
+        0x00, // 1
+        0x02, // 2: ' '
+        0x04, // 3: '0'..='9'
+        0x08, // 4: 'A'..='O'
+        0x30, // 5: 'P'..='Z' (0x10) | '_' (0x20)
+        0x08, // 6: 'a'..='o'
+        0x10, // 7: 'p'..='z'
+        0x40, // 8..=F: non-ASCII UTF-8
+        0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+    ];
+
+    let lo_tbl = _mm256_setr_epi8(
+        LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4], LO_LANE[5], LO_LANE[6],
+        LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11], LO_LANE[12], LO_LANE[13],
+        LO_LANE[14], LO_LANE[15], LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4],
+        LO_LANE[5], LO_LANE[6], LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11],
+        LO_LANE[12], LO_LANE[13], LO_LANE[14], LO_LANE[15],
+    );
+    let hi_tbl = _mm256_setr_epi8(
+        HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4], HI_LANE[5], HI_LANE[6],
+        HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11], HI_LANE[12], HI_LANE[13],
+        HI_LANE[14], HI_LANE[15], HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4],
+        HI_LANE[5], HI_LANE[6], HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11],
+        HI_LANE[12], HI_LANE[13], HI_LANE[14], HI_LANE[15],
+    );
+    let mask_0f = _mm256_set1_epi8(0x0F);
+    let zero = _mm256_setzero_si256();
+    let neg64 = _mm256_set1_epi8(-64);
+    let ws_planes = _mm256_set1_epi8(0x03);
+    let digit_plane = _mm256_set1_epi8(0x04);
+    let word_planes = _mm256_set1_epi8(0x78);
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn classify_64(
+        ptr: *const u8,
+        lo_tbl: __m256i,
+        hi_tbl: __m256i,
+        mask_0f: __m256i,
+        zero: __m256i,
+        neg64: __m256i,
+        ws_planes: __m256i,
+        digit_plane: __m256i,
+        word_planes: __m256i,
+    ) -> ClassMasks64 {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
+        let (v0, v1) = unsafe {
+            (
+                _mm256_loadu_si256(ptr as *const __m256i),
+                _mm256_loadu_si256(ptr.add(32) as *const __m256i),
+            )
+        };
+
+        // 1) بايتات استمرار UTF-8 (`0x80..=0xBF` <=> `i8 < -64`)
+        let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
+        let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
+        let cont = c0 | (c1 << 32);
+
+        // 2) تصنيف Nibble لكل متجه 32 بايت
+        let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
+        let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
+        let cls0 = _mm256_and_si256(lo0, hi0);
+
+        let lo1 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v1, mask_0f));
+        let hi1 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), mask_0f));
+        let cls1 = _mm256_and_si256(lo1, hi1);
+
+        let non_ws0 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, ws_planes), zero)) as u32
+                as u64;
+        let non_ws1 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, ws_planes), zero)) as u32
+                as u64;
+        let ws = !(non_ws0 | (non_ws1 << 32));
+
+        let non_dig0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_and_si256(cls0, digit_plane),
+            zero,
+        )) as u32 as u64;
+        let non_dig1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_and_si256(cls1, digit_plane),
+            zero,
+        )) as u32 as u64;
+        let digit = !(non_dig0 | (non_dig1 << 32));
+
+        let non_word0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_and_si256(cls0, word_planes),
+            zero,
+        )) as u32 as u64;
+        let non_word1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_and_si256(cls1, word_planes),
+            zero,
+        )) as u32 as u64;
+        let word = !(non_word0 | (non_word1 << 32));
+
+        let punct = !(word | digit | ws);
+        ClassMasks64 {
+            word,
+            digit,
+            ws,
+            punct,
+            cont,
+        }
+    }
+
+    let mut state = GigaState::with_capacity(input.len() / 4 + 1);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        // SAFETY: `chunk` مصفوفة بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let masks = unsafe {
+            classify_64(
+                chunk.as_ptr(),
+                lo_tbl,
+                hi_tbl,
+                mask_0f,
+                zero,
+                neg64,
+                ws_planes,
+                digit_plane,
+                word_planes,
+            )
+        };
+        state.process_masks(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let masks = unsafe {
+            classify_64(
+                tail.as_ptr(),
+                lo_tbl,
+                hi_tbl,
+                mask_0f,
+                zero,
+                neg64,
+                ws_planes,
+                digit_plane,
+                word_planes,
+            )
+        };
+        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
+        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
+        return unsafe { tokenize_simd_avx2(input) };
+    }
+    tokenize_simd_portable(input)
+}
+
+/// توليد حمولة نصية حتمية مختلطة (عربية + إنجليزية + أرقام + ترقيم + إيموجي) للاختبارات وقياسات `criterion`.
+pub fn sample_gigatoken_payload(records: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(records * 72);
+    for i in 0..records {
+        out.push_str("مرحبا rust_simd ");
+        out.push_str(&i.to_string());
+        out.push_str(": أمان+أداء=100%! 🦀\n");
+    }
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_all_tokenizers_match(input: &[u8]) {
+        let naive = tokenize_naive(input);
+        let portable = tokenize_simd_portable(input);
+        let simd = tokenize_simd(input);
+
+        let label = String::from_utf8_lossy(input);
+        assert_eq!(portable, naive, "tokenize_simd_portable mismatch on {label}");
+        assert_eq!(simd, naive, "tokenize_simd mismatch on {label}");
+
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
+            let avx2 = unsafe { tokenize_simd_avx2(input) };
+            assert_eq!(avx2, naive, "tokenize_simd_avx2 mismatch on {label}");
+        }
+
+        // التحقق من خاصية صفر النسخ: كل شريحة تشير مباشرة إلى داخل ذاكرة `input`
+        let base_ptr = input.as_ptr() as usize;
+        let end_ptr = base_ptr + input.len();
+        for tok in &simd {
+            let p = tok.slice.as_ptr() as usize;
+            assert!(p >= base_ptr && p + tok.slice.len() <= end_ptr);
+        }
+    }
+
+    #[test]
+    fn utf8_continuation_mask_covers_all_256_byte_values() {
+        for base in (0usize..256).step_by(64) {
+            let mut block = [0u8; 64];
+            let mut expected = 0u64;
+            for (i, slot) in block.iter_mut().enumerate() {
+                let b = (base + i) as u8;
+                *slot = b;
+                if (0x80..=0xBF).contains(&b) {
+                    expected |= 1u64 << i;
+                }
+            }
+            assert_eq!(utf8_continuation_mask_64(&block), expected);
+            assert_eq!(classify_block_64_portable(&block).cont, expected);
+        }
+    }
+
+    #[test]
+    fn handles_empty_and_unaligned_tail_lengths() {
+        assert!(tokenize_naive(b"").is_empty());
+        assert!(tokenize_simd(b"").is_empty());
+        assert_all_tokenizers_match(b"");
+
+        let samples: &[&[u8]] = &[
+            b"a",
+            b"1",
+            b" ",
+            b"!",
+            b"hello_world 2026!",
+            "مرحبا بالعالم 2026! 🦀".as_bytes(),
+            "أداء+أمان==100%\t\nسطر_ثانٍ".as_bytes(),
+        ];
+        for &s in samples {
+            assert_all_tokenizers_match(s);
+        }
+
+        // اختبار جميع الأطوال من 1 إلى 130 بايت (عبور حدود 32 و 64 و 128 بايت)
+        let base = sample_gigatoken_payload(4);
+        for len in 1..=130.min(base.len()) {
+            assert_all_tokenizers_match(&base[..len]);
+        }
+    }
+
+    #[test]
+    fn multibyte_utf8_never_splits_across_64_byte_boundaries() {
+        // اختبار محارف 2-بايت (عربي)، 3-بايت (شجرة/عملة)، و 4-بايت (إيموجي 🦀) تعبر الحد 64 عند كل إزاحة
+        let multibyte_samples = ["م", "€", "🦀", "مرحبا🦀2026"];
+        for sym in multibyte_samples {
+            for prefix_len in 58..=66 {
+                let mut buf = vec![b'a'; prefix_len];
+                buf.extend_from_slice(sym.as_bytes());
+                buf.extend_from_slice(b" 42!");
+                assert_all_tokenizers_match(&buf);
+
+                // التأكد أن كل شريحة ناتجة هي UTF-8 صالحة لم تنقسم وسط نقطة ترميز
+                let tokens = tokenize_simd(&buf);
+                for tok in &tokens {
+                    assert!(
+                        std::str::from_utf8(tok.slice).is_ok(),
+                        "UTF-8 codepoint split at prefix_len={prefix_len}, sym={sym}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_256_bytes_match_between_avx2_portable_and_naive() {
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        assert_all_tokenizers_match(&all_bytes);
+
+        // بايت استمرار في البداية وبعد رقم لاختبار التطابق حتى على مدخلات غير صالحة UTF-8
+        assert_all_tokenizers_match(&[0x80, 0x81, b'1', 0x80, b'a', b'!']);
+    }
+
+    #[test]
+    fn large_payload_parity_and_non_empty_tokens() {
+        let payload = sample_gigatoken_payload(256);
+        assert_all_tokenizers_match(&payload);
+        let tokens = tokenize_simd(&payload);
+        assert!(tokens.iter().any(|t| t.class == TokenClass::Word));
+        assert!(tokens.iter().any(|t| t.class == TokenClass::Digit));
+        assert!(tokens.iter().any(|t| t.class == TokenClass::Whitespace));
+        assert!(tokens.iter().any(|t| t.class == TokenClass::Punctuation));
+    }
+}

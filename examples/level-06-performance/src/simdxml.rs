@@ -1,0 +1,801 @@
+//! ماسح XML فائق السرعة بنمط **`simdxml`** (64 بايت بـ **AVX2** + مسار محمول آمن)
+//! يعيد استخدام `eq_mask_u64` و `prefix_xor_u64` من [`crate::scanner`]، ويستخدم أقنعة مزاحة
+//! مع ترحيل عبر حدود 64 بايت لكشف `<![CDATA[` و `]]>` و `<!--` و `-->` دون تفرّع، ثم يُصدر
+//! شريطًا مسطّحًا صفري النسخ (`Flat Tape`: `Vec<XmlToken<'a>>`) مطابقًا لـ `scan_xml_naive` بايتًا لبايت.
+
+use crate::scanner::{eq_mask_u64, prefix_xor_u64};
+
+/// نوع الرمز في الشريط المسطّح (`Flat Tape`) لماسح XML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlTokenKind {
+    /// وسم فتح أو ذاتي الإغلاق (مثل `<item id="1">` أو `<br/>`) — يحمل الشريحة بين `<` و `>`.
+    StartTag,
+    /// وسم إغلاق (مثل `</item>`) — يحمل الشريحة بين `</` و `>`.
+    EndTag,
+    /// نص ظاهر بين الوسوم (شريحة غير فارغة).
+    Text,
+    /// مقطع CDATA (مثل `<![CDATA[...]]>`) — يحمل المحتوى الداخلي بين `<![CDATA[` و `]]>`.
+    CData,
+    /// تعليق XML (مثل `<!--...-->`) — يحمل المحتوى الداخلي بين `<!--` و `-->`.
+    Comment,
+}
+
+/// رمز واحد في الشريط المسطّح يحمل شريحة صفرية النسخ `&'a [u8]` تشير مباشرةً إلى المدخل الأصلي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XmlToken<'a> {
+    pub kind: XmlTokenKind,
+    pub pos: usize,
+    pub slice: &'a [u8],
+}
+
+/// الشريط المسطّح (`Flat Tape`) لـ XML: مصفوفة متجاورة بدل شجرة DOM مبعثرة على الـ Heap.
+pub type XmlTape<'a> = Vec<XmlToken<'a>>;
+
+#[inline]
+fn find_delim3(input: &[u8], start: usize, delim: &[u8; 3]) -> Option<usize> {
+    input
+        .get(start..)?
+        .windows(3)
+        .position(|w| w == delim)
+        .map(|rel| start + rel)
+}
+
+/// خط الأساس الساذج: مسح XML بايتًا تلو الآخر مع تفرعات شرطية (المرجع الحتمي `Scalar Oracle`).
+pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
+    let mut tape = Vec::with_capacity(input.len() / 8);
+    let mut i = 0usize;
+    let mut text_start = 0usize;
+    let len = input.len();
+
+    while i < len {
+        if input[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if text_start < i {
+            tape.push(XmlToken { kind: XmlTokenKind::Text, pos: text_start, slice: &input[text_start..i] });
+        }
+
+        let open_pos = i;
+        if input[i..].starts_with(b"<![CDATA[") {
+            let content_start = i + 9;
+            let Some(end) = find_delim3(input, content_start, b"]]>") else { return tape; };
+            tape.push(XmlToken { kind: XmlTokenKind::CData, pos: open_pos, slice: &input[content_start..end] });
+            i = end + 3;
+            text_start = i;
+        } else if input[i..].starts_with(b"<!--") {
+            let content_start = i + 4;
+            let Some(end) = find_delim3(input, content_start, b"-->") else { return tape; };
+            tape.push(XmlToken { kind: XmlTokenKind::Comment, pos: open_pos, slice: &input[content_start..end] });
+            i = end + 3;
+            text_start = i;
+        } else {
+            let is_end = input.get(i + 1) == Some(&b'/');
+            let mut j = if is_end { i + 2 } else { i + 1 };
+            let mut active_quote: Option<u8> = None;
+            let mut closed = false;
+            while j < len {
+                let b = input[j];
+                match active_quote {
+                    Some(q) if b == q => active_quote = None,
+                    Some(_) => {}
+                    None if b == b'"' || b == b'\'' => active_quote = Some(b),
+                    None if b == b'>' => {
+                        let slice_start = if is_end { open_pos + 2 } else { open_pos + 1 };
+                        let kind = if is_end { XmlTokenKind::EndTag } else { XmlTokenKind::StartTag };
+                        tape.push(XmlToken { kind, pos: open_pos, slice: &input[slice_start..j] });
+                        i = j + 1;
+                        text_start = i;
+                        closed = true;
+                        break;
+                    }
+                    None => {}
+                }
+                j += 1;
+            }
+            if !closed {
+                return tape;
+            }
+        }
+    }
+
+    if text_start < len {
+        tape.push(XmlToken { kind: XmlTokenKind::Text, pos: text_start, slice: &input[text_start..len] });
+    }
+    tape
+}
+
+/// أقنعة المحارف الهيكلية الـ 11 لـ XML في كتلة 64 بايت (`< > / ! ? [ ] = " ' -`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct XmlBlockMasks {
+    lt: u64,
+    gt: u64,
+    bang: u64,
+    lbracket: u64,
+    rbracket: u64,
+    dquote: u64,
+    squote: u64,
+    dash: u64,
+    /// قناع مجمّع لجميع المحارف الهيكلية الـ 11 (`< > / ! ? [ ] = " ' -`) لتسريع تخطي الكتل النصية الخالصة.
+    structural: u64,
+}
+
+/// أقنعة المحدّدات متعددة البايتات المحسوبة بإزاحة الأقنعة مع ترحيل عبر حدود 64 بايت.
+///
+/// كل بت مضاء `i` يشير إلى **آخر بايت** في المحدّد:
+/// - `cdata_prefix_end`: نهاية `<![` (عند `[` -> البداية `i - 2`)
+/// - `cdata_end`: نهاية `]]>` (عند `>` -> البداية `i - 2`)
+/// - `comment_start_end`: نهاية `<!--` (عند ثاني `-` -> البداية `i - 3`)
+/// - `comment_end`: نهاية `-->` (عند `>` -> البداية `i - 2`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DelimiterMasks64 {
+    pub cdata_prefix_end: u64,
+    pub cdata_end: u64,
+    pub comment_start_end: u64,
+    pub comment_end: u64,
+}
+
+/// حالة الترحيل للأقنعة المزاحة عبر حدود كتل 64 بايت (آخر 1–3 بتات من الكتلة السابقة).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DelimiterCarry {
+    prev_lt: u64,
+    prev_bang: u64,
+    prev_rbracket: u64,
+    prev_dash: u64,
+}
+
+impl DelimiterCarry {
+    /// حساب أقنعة المحدّدات متعددة البايتات (`<![`, `]]>`, `<!--`, `-->`) للكتلة الحالية وتحديث الترحيل.
+    #[inline]
+    pub fn advance(
+        &mut self,
+        lt: u64,
+        gt: u64,
+        bang: u64,
+        lbracket: u64,
+        rbracket: u64,
+        dash: u64,
+    ) -> DelimiterMasks64 {
+        let lt_prev2 = (lt << 2) | (self.prev_lt & 0b11);
+        let lt_prev3 = (lt << 3) | (self.prev_lt & 0b111);
+        let bang_prev1 = (bang << 1) | ((self.prev_bang >> 1) & 0b1);
+        let bang_prev2 = (bang << 2) | (self.prev_bang & 0b11);
+        let rbracket_prev1 = (rbracket << 1) | ((self.prev_rbracket >> 1) & 0b1);
+        let rbracket_prev2 = (rbracket << 2) | (self.prev_rbracket & 0b11);
+        let dash_prev1 = (dash << 1) | ((self.prev_dash >> 1) & 0b1);
+        let dash_prev2 = (dash << 2) | (self.prev_dash & 0b11);
+
+        // حفظ أعلى البتات (61..=63 أو 62..=63) للكتلة التالية
+        self.prev_lt = lt >> 61;
+        self.prev_bang = bang >> 62;
+        self.prev_rbracket = rbracket >> 62;
+        self.prev_dash = dash >> 62;
+
+        DelimiterMasks64 {
+            cdata_prefix_end: lbracket & bang_prev1 & lt_prev2,
+            cdata_end: gt & rbracket_prev1 & rbracket_prev2,
+            comment_start_end: dash & dash_prev1 & bang_prev2 & lt_prev3,
+            comment_end: gt & dash_prev1 & dash_prev2,
+        }
+    }
+}
+
+/// حالة آلة المسح في المرحلة 2 عبر كتل 64 بايت.
+#[derive(Debug, Clone, Copy)]
+enum ScanMode {
+    Text {
+        text_start: usize,
+    },
+    Tag {
+        open_pos: usize,
+        is_end: bool,
+        active_quote: Option<u8>,
+    },
+    CData {
+        open_pos: usize,
+        content_start: usize,
+    },
+    Comment {
+        open_pos: usize,
+        content_start: usize,
+    },
+}
+
+struct XmlScanState<'a> {
+    mode: ScanMode,
+    cursor: usize,
+    carry: DelimiterCarry,
+    tape: XmlTape<'a>,
+}
+
+impl<'a> XmlScanState<'a> {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            mode: ScanMode::Text { text_start: 0 },
+            cursor: 0,
+            carry: DelimiterCarry::default(),
+            tape: Vec::with_capacity(cap),
+        }
+    }
+
+    #[inline(always)]
+    fn process_block(
+        &mut self,
+        raw: XmlBlockMasks,
+        valid_mask: u64,
+        base: usize,
+        input: &'a [u8],
+    ) {
+        let lt = raw.lt & valid_mask;
+        let gt = raw.gt & valid_mask;
+        let bang = raw.bang & valid_mask;
+        let lbracket = raw.lbracket & valid_mask;
+        let rbracket = raw.rbracket & valid_mask;
+        let dquote = raw.dquote & valid_mask;
+        let squote = raw.squote & valid_mask;
+        let dash = raw.dash & valid_mask;
+
+        // المرحلة 1.5: أقنعة المحدّدات المزاحة مع ترحيل عبر حدود 64 بايت
+        let delims = self
+            .carry
+            .advance(lt, gt, bang, lbracket, rbracket, dash);
+
+        // مسار سريع: إذا لم يحتوِ المقطع على أي رمز هيكلي XML نتخطى الكتلة كلها في فرع واحد
+        if (raw.structural & valid_mask) == 0 {
+            return;
+        }
+
+        let block_end = base + 64;
+        while self.cursor < block_end {
+            let offset = self.cursor.saturating_sub(base);
+            if offset >= 64 {
+                break;
+            }
+            let rem_mask = (!0u64 << offset) & valid_mask;
+            if rem_mask == 0 {
+                break;
+            }
+
+            match self.mode {
+                ScanMode::Text { text_start } => {
+                    let active_lt = lt & rem_mask;
+                    if active_lt == 0 {
+                        self.cursor = block_end;
+                        break;
+                    }
+                    let pos = base + active_lt.trailing_zeros() as usize;
+                    if text_start < pos {
+                        self.tape.push(XmlToken {
+                            kind: XmlTokenKind::Text,
+                            pos: text_start,
+                            slice: &input[text_start..pos],
+                        });
+                    }
+
+                    if input[pos..].starts_with(b"<![CDATA[") {
+                        let content_start = pos + 9;
+                        self.mode = ScanMode::CData {
+                            open_pos: pos,
+                            content_start,
+                        };
+                        // `]]>` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2`
+                        self.cursor = content_start + 2;
+                    } else if input[pos..].starts_with(b"<!--") {
+                        let content_start = pos + 4;
+                        self.mode = ScanMode::Comment {
+                            open_pos: pos,
+                            content_start,
+                        };
+                        // `-->` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2` (يمنع `<!-->`)
+                        self.cursor = content_start + 2;
+                    } else if input.get(pos + 1) == Some(&b'/') {
+                        self.mode = ScanMode::Tag {
+                            open_pos: pos,
+                            is_end: true,
+                            active_quote: None,
+                        };
+                        self.cursor = pos + 2;
+                    } else {
+                        self.mode = ScanMode::Tag {
+                            open_pos: pos,
+                            is_end: false,
+                            active_quote: None,
+                        };
+                        self.cursor = pos + 1;
+                    }
+                }
+                ScanMode::CData {
+                    open_pos,
+                    content_start,
+                } => {
+                    let active_end = delims.cdata_end & rem_mask;
+                    if active_end == 0 {
+                        self.cursor = block_end;
+                        break;
+                    }
+                    let end_pos = base + active_end.trailing_zeros() as usize;
+                    self.tape.push(XmlToken {
+                        kind: XmlTokenKind::CData,
+                        pos: open_pos,
+                        slice: &input[content_start..end_pos - 2],
+                    });
+                    self.mode = ScanMode::Text {
+                        text_start: end_pos + 1,
+                    };
+                    self.cursor = end_pos + 1;
+                }
+                ScanMode::Comment {
+                    open_pos,
+                    content_start,
+                } => {
+                    let active_end = delims.comment_end & rem_mask;
+                    if active_end == 0 {
+                        self.cursor = block_end;
+                        break;
+                    }
+                    let end_pos = base + active_end.trailing_zeros() as usize;
+                    self.tape.push(XmlToken {
+                        kind: XmlTokenKind::Comment,
+                        pos: open_pos,
+                        slice: &input[content_start..end_pos - 2],
+                    });
+                    self.mode = ScanMode::Text {
+                        text_start: end_pos + 1,
+                    };
+                    self.cursor = end_pos + 1;
+                }
+                ScanMode::Tag {
+                    open_pos,
+                    is_end,
+                    mut active_quote,
+                } => {
+                    let dq = dquote & rem_mask;
+                    let sq = squote & rem_mask;
+                    let gt_rem = gt & rem_mask;
+
+                    // المسار السريع بـ `prefix_xor_u64` بلا تفرّع عندما لا تتداخل علامتا `"` و `'` في نفس الكتلة
+                    let single_quote_kind = match active_quote {
+                        None => dq == 0 || sq == 0,
+                        Some(b'"') => sq == 0,
+                        Some(b'\'') => dq == 0,
+                        _ => false,
+                    };
+
+                    if single_quote_kind {
+                        let (q_mask, q_byte, init_in_q) = if active_quote == Some(b'\'') || (active_quote.is_none() && dq == 0 && sq != 0) {
+                            (sq, b'\'', if active_quote == Some(b'\'') { u64::MAX } else { 0 })
+                        } else {
+                            (dq, b'"', if active_quote == Some(b'"') { u64::MAX } else { 0 })
+                        };
+
+                        let in_quote = prefix_xor_u64(q_mask) ^ init_in_q;
+                        let unquoted_gt = gt_rem & !in_quote;
+                        if unquoted_gt != 0 {
+                            let close_pos = base + unquoted_gt.trailing_zeros() as usize;
+                            self.emit_tag(open_pos, close_pos, is_end, input);
+                        } else {
+                            // ترحيل حالة الاقتباس للكتلة التالية عبر فحص البت 63 من `in_quote`
+                            let still_in_quote = (in_quote as i64) < 0;
+                            self.mode = ScanMode::Tag {
+                                open_pos,
+                                is_end,
+                                active_quote: if still_in_quote { Some(q_byte) } else { None },
+                            };
+                            self.cursor = block_end;
+                            break;
+                        }
+                    } else {
+                        // مسار احتياطي للسمات المختلطة (`"it's > ok"` مع `'say "hi"'` في نفس الكتلة) عبر `blsr`
+                        let mut events = dq | sq | gt_rem;
+                        let mut closed = false;
+                        while events != 0 {
+                            let bit = events.trailing_zeros() as usize;
+                            events &= events - 1;
+                            let pos = base + bit;
+                            let b = input[pos];
+                            match active_quote {
+                                Some(q) if b == q => active_quote = None,
+                                Some(_) => {}
+                                None if b == b'"' || b == b'\'' => active_quote = Some(b),
+                                None if b == b'>' => {
+                                    self.emit_tag(open_pos, pos, is_end, input);
+                                    closed = true;
+                                    break;
+                                }
+                                None => {}
+                            }
+                        }
+                        if !closed {
+                            self.mode = ScanMode::Tag { open_pos, is_end, active_quote };
+                            self.cursor = block_end;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn emit_tag(&mut self, open_pos: usize, close_pos: usize, is_end: bool, input: &'a [u8]) {
+        let slice_start = if is_end { open_pos + 2 } else { open_pos + 1 };
+        let kind = if is_end { XmlTokenKind::EndTag } else { XmlTokenKind::StartTag };
+        self.tape.push(XmlToken { kind, pos: open_pos, slice: &input[slice_start..close_pos] });
+        self.mode = ScanMode::Text { text_start: close_pos + 1 };
+        self.cursor = close_pos + 1;
+    }
+
+    #[inline]
+    fn finish(mut self, input: &'a [u8]) -> XmlTape<'a> {
+        if let ScanMode::Text { text_start } = self.mode {
+            if text_start < input.len() {
+                self.tape.push(XmlToken {
+                    kind: XmlTokenKind::Text,
+                    pos: text_start,
+                    slice: &input[text_start..],
+                });
+            }
+        }
+        self.tape
+    }
+}
+
+/// تصنيف كتلة 64 بايت عبر المسار المحمول (إعادة استخدام `eq_mask_u64` من `scanner.rs`).
+#[inline]
+fn classify_xml_64_portable(block: &[u8; 64]) -> XmlBlockMasks {
+    let mut m = XmlBlockMasks::default();
+    let (words, _) = block.as_chunks::<8>();
+
+    for (i, chunk) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*chunk);
+        let shift = i * 8;
+
+        let lt = eq_mask_u64(word, b'<');
+        let gt = eq_mask_u64(word, b'>');
+        let slash = eq_mask_u64(word, b'/');
+        let bang = eq_mask_u64(word, b'!');
+        let question = eq_mask_u64(word, b'?');
+        let lbracket = eq_mask_u64(word, b'[');
+        let rbracket = eq_mask_u64(word, b']');
+        let eq = eq_mask_u64(word, b'=');
+        let dquote = eq_mask_u64(word, b'"');
+        let squote = eq_mask_u64(word, b'\'');
+        let dash = eq_mask_u64(word, b'-');
+
+        m.lt |= u64::from(lt) << shift;
+        m.gt |= u64::from(gt) << shift;
+        m.bang |= u64::from(bang) << shift;
+        m.lbracket |= u64::from(lbracket) << shift;
+        m.rbracket |= u64::from(rbracket) << shift;
+        m.dquote |= u64::from(dquote) << shift;
+        m.squote |= u64::from(squote) << shift;
+        m.dash |= u64::from(dash) << shift;
+        m.structural |= u64::from(
+            lt | gt | slash | bang | question | lbracket | rbracket | eq | dquote | squote | dash,
+        ) << shift;
+    }
+
+    m
+}
+
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
+pub fn scan_xml_simd_portable(input: &[u8]) -> XmlTape<'_> {
+    let mut state = XmlScanState::with_capacity(input.len() / 8);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let masks = classify_xml_64_portable(chunk);
+        state.process_block(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        let masks = classify_xml_64_portable(&tail);
+        state.process_block(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)**:
+/// جدول Nibble (`_mm256_shuffle_epi8`) لتصنيف المحارف الهيكلية الـ 11 معًا (`< > / ! ? [ ] = " ' -`)
+/// + `_mm256_cmpeq_epi8`/`_mm256_movemask_epi8` لإنتاج الأقنعة الفردية للمحدّدات المزاحة و `prefix_xor_u64`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
+    use std::arch::x86_64::*;
+
+    // جدول Nibble لتصنيف الرموز الـ 11 (< > / ! ? [ ] = " ' -) دون أي إيجابيات كاذبة:
+    // bit 0 (0x01): '!'(0x21), '"'(0x22), '\''(0x27), '-'(0x2D), '/'(0x2F) -> hi = 2, lo in {1, 2, 7, D, F}
+    // bit 1 (0x02): '<'(0x3C), '='(0x3D), '>'(0x3E), '?'(0x3F)             -> hi = 3, lo in {C, D, E, F}
+    // bit 2 (0x04): '['(0x5B), ']'(0x5D)                                   -> hi = 5, lo in {B, D}
+    const LO_LANE: [i8; 16] = [
+        0, 0x01, 0x01, 0, 0, 0, 0, 0x01, 0, 0, 0, 0x04, 0x02, 0x07, 0x02, 0x03,
+    ];
+    const HI_LANE: [i8; 16] = [0, 0, 0x01, 0x02, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    struct Avx2Tables {
+        lo_tbl: __m256i,
+        hi_tbl: __m256i,
+        mask_0f: __m256i,
+        zero: __m256i,
+        v_lt: __m256i,
+        v_gt: __m256i,
+        v_bang: __m256i,
+        v_lbracket: __m256i,
+        v_rbracket: __m256i,
+        v_dquote: __m256i,
+        v_squote: __m256i,
+        v_dash: __m256i,
+    }
+
+    let tbl = Avx2Tables {
+        lo_tbl: _mm256_setr_epi8(
+            LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4], LO_LANE[5], LO_LANE[6],
+            LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11], LO_LANE[12], LO_LANE[13],
+            LO_LANE[14], LO_LANE[15], LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4],
+            LO_LANE[5], LO_LANE[6], LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11],
+            LO_LANE[12], LO_LANE[13], LO_LANE[14], LO_LANE[15],
+        ),
+        hi_tbl: _mm256_setr_epi8(
+            HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4], HI_LANE[5], HI_LANE[6],
+            HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11], HI_LANE[12], HI_LANE[13],
+            HI_LANE[14], HI_LANE[15], HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4],
+            HI_LANE[5], HI_LANE[6], HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11],
+            HI_LANE[12], HI_LANE[13], HI_LANE[14], HI_LANE[15],
+        ),
+        mask_0f: _mm256_set1_epi8(0x0F),
+        zero: _mm256_setzero_si256(),
+        v_lt: _mm256_set1_epi8(b'<' as i8),
+        v_gt: _mm256_set1_epi8(b'>' as i8),
+        v_bang: _mm256_set1_epi8(b'!' as i8),
+        v_lbracket: _mm256_set1_epi8(b'[' as i8),
+        v_rbracket: _mm256_set1_epi8(b']' as i8),
+        v_dquote: _mm256_set1_epi8(b'"' as i8),
+        v_squote: _mm256_set1_epi8(b'\'' as i8),
+        v_dash: _mm256_set1_epi8(b'-' as i8),
+    };
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn eq_mask_64(v0: __m256i, v1: __m256i, target: __m256i) -> u64 {
+        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, target)) as u32 as u64;
+        let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, target)) as u32 as u64;
+        m0 | (m1 << 32)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn classify_64(ptr: *const u8, t: &Avx2Tables) -> XmlBlockMasks {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
+        let (v0, v1) = unsafe {
+            (
+                _mm256_loadu_si256(ptr as *const __m256i),
+                _mm256_loadu_si256(ptr.add(32) as *const __m256i),
+            )
+        };
+
+        let lo0 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v0, t.mask_0f));
+        let hi0 =
+            _mm256_shuffle_epi8(t.hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), t.mask_0f));
+        let non_s0 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), t.zero)) as u32
+                as u64;
+
+        let lo1 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v1, t.mask_0f));
+        let hi1 =
+            _mm256_shuffle_epi8(t.hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), t.mask_0f));
+        let non_s1 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), t.zero)) as u32
+                as u64;
+
+        let structural = !(non_s0 | (non_s1 << 32));
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2")]`، و `eq_mask_64` تستخدم AVX2 فقط على سجلات قيَم.
+        unsafe {
+            XmlBlockMasks {
+                lt: eq_mask_64(v0, v1, t.v_lt),
+                gt: eq_mask_64(v0, v1, t.v_gt),
+                bang: eq_mask_64(v0, v1, t.v_bang),
+                lbracket: eq_mask_64(v0, v1, t.v_lbracket),
+                rbracket: eq_mask_64(v0, v1, t.v_rbracket),
+                dquote: eq_mask_64(v0, v1, t.v_dquote),
+                squote: eq_mask_64(v0, v1, t.v_squote),
+                dash: eq_mask_64(v0, v1, t.v_dash),
+                structural,
+            }
+        }
+    }
+
+    let mut state = XmlScanState::with_capacity(input.len() / 8);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let masks = unsafe { classify_64(chunk.as_ptr(), &tbl) };
+        state.process_block(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let masks = unsafe { classify_64(tail.as_ptr(), &tbl) };
+        state.process_block(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// ماسح XML فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+pub fn scan_xml_simd(input: &[u8]) -> XmlTape<'_> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
+        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
+        return unsafe { scan_xml_simd_avx2(input) };
+    }
+    scan_xml_simd_portable(input)
+}
+
+/// توليد حمولة XML حتمية تحتوي وسومًا وسمات مقتبَسة و `CDATA` وتعليقات للاختبارات وقياسات `criterion`.
+pub fn sample_xml_payload(records: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(records * 140 + 16);
+    out.push_str("<root>");
+    for i in 0..records {
+        out.push_str(r#"<item id=""#);
+        out.push_str(&i.to_string());
+        out.push_str(r#"" expr="a>b">hello world<!-- skip <fake> & <![CDATA[x]]> --><![CDATA[<raw>1>2</raw>]]></item>"#);
+    }
+    out.push_str("</root>");
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_all_xml_scanners_match(input: &[u8]) {
+        let naive = scan_xml_naive(input);
+        let portable = scan_xml_simd_portable(input);
+        let simd = scan_xml_simd(input);
+
+        let label = String::from_utf8_lossy(input);
+        assert_eq!(portable, naive, "scan_xml_simd_portable mismatch on {label}");
+        assert_eq!(simd, naive, "scan_xml_simd mismatch on {label}");
+
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
+            let avx2 = unsafe { scan_xml_simd_avx2(input) };
+            assert_eq!(avx2, naive, "scan_xml_simd_avx2 mismatch on {label}");
+        }
+
+        // التحقق أن جميع شرائح الشريط المسطّح صفرية النسخ وتشير مباشرة إلى داخل `input`
+        let base_ptr = input.as_ptr() as usize;
+        let end_ptr = base_ptr + input.len();
+        for tok in &simd {
+            let p = tok.slice.as_ptr() as usize;
+            assert!(p >= base_ptr && p + tok.slice.len() <= end_ptr);
+        }
+    }
+
+    #[test]
+    fn handles_empty_and_unaligned_tail_lengths() {
+        assert!(scan_xml_naive(b"").is_empty());
+        assert!(scan_xml_simd(b"").is_empty());
+        assert_all_xml_scanners_match(b"");
+
+        let samples: &[&[u8]] = &[
+            b"plain text without tags",
+            b"<a/>",
+            b"<a>text</a>",
+            b"<p>don't \"quote\" me</p>",
+            b"<!---->",
+            b"<!-->",
+            b"<![CDATA[]]>",
+            b"</>",
+            b"<unterminated attr=\"1\"",
+            b"<!-- unterminated comment",
+            b"<![CDATA[ unterminated cdata",
+        ];
+        for &s in samples {
+            assert_all_xml_scanners_match(s);
+        }
+
+        // اختبار جميع الأطوال من 1 إلى 130 بايت (عبور حدود 32 و 64 و 128 بايت)
+        let base = sample_xml_payload(2);
+        for len in 1..=130.min(base.len()) {
+            assert_all_xml_scanners_match(&base[..len]);
+        }
+    }
+
+    #[test]
+    fn masks_out_tags_inside_cdata_comments_and_quoted_attributes() {
+        let input = br#"<doc a="1>2" b='it"s>ok'><!-- <ignored> <![CDATA[no]]> -->hi<![CDATA[<fake attr="1">]]c]]>done</doc>"#;
+        assert_all_xml_scanners_match(input);
+
+        let tape = scan_xml_simd(input);
+        let kinds_and_slices: Vec<(XmlTokenKind, &[u8])> =
+            tape.iter().map(|t| (t.kind, t.slice)).collect();
+        assert_eq!(
+            kinds_and_slices,
+            vec![
+                (XmlTokenKind::StartTag, &br#"doc a="1>2" b='it"s>ok'"#[..]),
+                (XmlTokenKind::Comment, &b" <ignored> <![CDATA[no]]> "[..]),
+                (XmlTokenKind::Text, &b"hi"[..]),
+                (XmlTokenKind::CData, &br#"<fake attr="1">]]c"#[..]),
+                (XmlTokenKind::Text, &b"done"[..]),
+                (XmlTokenKind::EndTag, &b"doc"[..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn cdata_and_comment_delimiters_crossing_64_byte_boundaries() {
+        // عبور `<![CDATA[` و `]]>` و `<!--` و `-->` للحد 64 عند كل إزاحة من 55 إلى 66
+        for prefix_len in 55..=66 {
+            let mut cdata_buf = vec![b'x'; prefix_len];
+            cdata_buf.extend_from_slice(b"<![CDATA[<tag>a]b]]c]]>after");
+            assert_all_xml_scanners_match(&cdata_buf);
+
+            let mut cdata_close_buf = b"<![CDATA[".to_vec();
+            cdata_close_buf.resize(prefix_len, b'y');
+            cdata_close_buf.extend_from_slice(b"]]><ok/>");
+            assert_all_xml_scanners_match(&cdata_close_buf);
+
+            let mut comment_buf = vec![b'z'; prefix_len];
+            comment_buf.extend_from_slice(b"<!-- <ignored> a-b--c --><end/>");
+            assert_all_xml_scanners_match(&comment_buf);
+
+            let mut comment_close_buf = b"<!--".to_vec();
+            comment_close_buf.resize(prefix_len, b'w');
+            comment_close_buf.extend_from_slice(b"--><after/>");
+            assert_all_xml_scanners_match(&comment_close_buf);
+        }
+    }
+
+    #[test]
+    fn quoted_attributes_crossing_64_byte_boundaries() {
+        for prefix_len in 56..=66 {
+            let mut buf = b"<tag k=\"".to_vec();
+            buf.resize(prefix_len, b'a');
+            buf.extend_from_slice(b">still_in_quote\" second='x>y'>body</tag>");
+            assert_all_xml_scanners_match(&buf);
+        }
+    }
+
+    #[test]
+    fn delimiter_carry_detects_split_delimiters_across_blocks() {
+        // وضع `]]` في آخر بايتين من الكتلة 0 (62..=63) و `>` في البايت 0 من الكتلة 1
+        let mut b0 = [b'a'; 64];
+        b0[62] = b']';
+        b0[63] = b']';
+        let mut b1 = [b'a'; 64];
+        b1[0] = b'>';
+
+        let m0 = classify_xml_64_portable(&b0);
+        let m1 = classify_xml_64_portable(&b1);
+
+        let mut carry = DelimiterCarry::default();
+        let d0 = carry.advance(m0.lt, m0.gt, m0.bang, m0.lbracket, m0.rbracket, m0.dash);
+        let d1 = carry.advance(m1.lt, m1.gt, m1.bang, m1.lbracket, m1.rbracket, m1.dash);
+        assert_eq!(d0.cdata_end, 0);
+        assert_eq!(d1.cdata_end, 1u64 << 0);
+    }
+
+    #[test]
+    fn large_xml_payload_parity() {
+        let payload = sample_xml_payload(256);
+        assert_all_xml_scanners_match(&payload);
+        let tape = scan_xml_simd(&payload);
+        assert!(tape.iter().any(|t| t.kind == XmlTokenKind::StartTag));
+        assert!(tape.iter().any(|t| t.kind == XmlTokenKind::EndTag));
+        assert!(tape.iter().any(|t| t.kind == XmlTokenKind::Text));
+        assert!(tape.iter().any(|t| t.kind == XmlTokenKind::CData));
+        assert!(tape.iter().any(|t| t.kind == XmlTokenKind::Comment));
+    }
+}

@@ -2,7 +2,9 @@
 //! المسارات الساخنة الصفرية التخصيص، المعالجة المتجهية (`Auto-Vectorization` و `wide::f32x8` و `std::arch`)،
 //! وماسح الأقنعة البتّية بنمط SWAR و AVX2 بكتل 64 بايت (`scan_simd`) مع قناع التهريب بلا تفرّع والشريط المسطّح (`scanner`).
 
+pub mod gigatoken;
 pub mod scanner;
+pub mod simdxml;
 
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
