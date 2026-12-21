@@ -5,7 +5,7 @@
 //!    `rotl32`، تصنيف تشويه الرموز (`ManglingScheme` و `classify_rust_symbol`)،
 //!    وفك ترويسة جدول الدوال الافتراضية (`VtableHeader` و `parse_vtable_header`).
 //! 2. **تحصين الذاكرة ونظافة المفاتيح (درسا 11.2 و 11.3):**
-//!    `verify_pinned_fingerprint`، `spectre_safe_get`، و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`).
+//!    `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`).
 //! 3. **عزل Linux وضبط الموارد (درس 11.4):**
 //!    `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` (قائمة `seccomp` البيضاء وثوابت العزل).
 //! 4. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 11.5):**
@@ -103,15 +103,31 @@ pub fn verify_pinned_fingerprint(_expected: &[u8], _received: &[u8]) -> bool {
     todo!("تحقق من تساوي الطولين ثم راكم XOR/OR على جميع البايتات دون خروج مبكر")
 }
 
-/// قراءة آمنة من مصفوفة بطول قوة للعدد 2 مع قناع حدود ضد التنفيذ التخميني (**Spectre v1**).
+/// احسب قناع حدود خاليًا من الفروع وفق خوارزمية نواة Linux (`array_index_mask_nospec`).
 ///
-/// - إذا كان `idx >= buf.len()` أعد `None`.
-/// - وإلا قيّد الفهرس بالقناع `idx & (buf.len() - 1)` (يمكن تمريره عبر `std::hint::black_box`
-///   كتلميح تعليمي للمُحسِّن) ثم أعد `Some(buf[masked])`.
+/// - عند `index < size` (مع `size <= isize::MAX as usize`) أعد `usize::MAX` (`!0usize`).
+/// - عند `size == 0` أو `index >= size` (بما يشمل `usize::MAX` و `(isize::MAX as usize) + 1`) أعد `0`.
+/// - الصيغة الدقيقة:
+///   `!((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize`
+/// - مرّر `index` و `size` عبر `std::hint::black_box` (مكافئ `OPTIMIZER_HIDE_VAR`) لمنع LLVM
+///   من اختزال القناع بعد فحص الحدود.
+pub fn array_index_mask_nospec(_index: usize, _size: usize) -> usize {
+    todo!(
+        "طبّق قناع نواة Linux: !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize"
+    )
+}
+
+/// قراءة آمنة من أي شريحة `&[u8]` مع قناع حدود نواة Linux ضد التنفيذ التخميني (**Spectre v1**).
 ///
-/// **حدّ تعليمي:** `black_box` تلميح تعليمي وليس حاجزًا عتاديًا؛ في الإنتاج اعتمد على `lfence` أو دفاعات العتاد.
-pub fn spectre_safe_get(_buf: &[u8; 8], _idx: usize) -> Option<u8> {
-    todo!("تحقق من idx >= buf.len() ثم اقرأ باستخدام القناع idx & (buf.len() - 1)")
+/// - إذا كان `buf.is_empty() || idx >= buf.len()` أعد `None` (فحص `is_empty()` حاسم لأن الفهرس `0`
+///   نفسه خارج الحدود للشريحة الفارغة).
+/// - وإلا احسب `let mask = array_index_mask_nospec(idx, buf.len());` ثم أعد `Some(buf[idx & mask])`.
+///
+/// **حدّ تعليمي:** `black_box` يمنع اختزال المُحسِّن؛ في أنوية الإنتاج (`unsafe`) يُدعَّم بحاجز عتادي (`sbb`/`cmov` أو `csdb`).
+pub fn spectre_safe_get(_buf: &[u8], _idx: usize) -> Option<u8> {
+    todo!(
+        "تحقق من buf.is_empty() || idx >= buf.len() ثم اقرأ عبر buf[idx & array_index_mask_nospec(idx, buf.len())]"
+    )
 }
 
 /// حارس نطاق مستعار (`Borrowed RAII Guard`) يغلف شريحة بايتات مملوكة للمستدعي (`&'a mut [u8]`)
@@ -499,13 +515,45 @@ mod tests {
     }
 
     #[test]
+    fn array_index_mask_nospec_handles_empty_bounds_and_high_bit_indices() {
+        let sign_bit = (isize::MAX as usize) + 1;
+
+        for idx in [0, 1, isize::MAX as usize, sign_bit, usize::MAX] {
+            assert_eq!(array_index_mask_nospec(idx, 0), 0);
+        }
+
+        for size in [1usize, 5, 8] {
+            assert_eq!(array_index_mask_nospec(0, size), usize::MAX);
+            assert_eq!(array_index_mask_nospec(size - 1, size), usize::MAX);
+            assert_eq!(array_index_mask_nospec(size, size), 0);
+            assert_eq!(array_index_mask_nospec(size + 1, size), 0);
+            assert_eq!(array_index_mask_nospec(sign_bit, size), 0);
+            assert_eq!(array_index_mask_nospec(usize::MAX, size), 0);
+        }
+    }
+
+    #[test]
     fn spectre_safe_get_masks_in_bounds_and_rejects_out_of_bounds() {
+        let sign_bit = (isize::MAX as usize) + 1;
+
+        let empty: &[u8] = &[];
+        assert_eq!(spectre_safe_get(empty, 0), None);
+        assert_eq!(spectre_safe_get(empty, usize::MAX), None);
+
         let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
         assert_eq!(spectre_safe_get(&sbox, 0), Some(0x63));
         assert_eq!(spectre_safe_get(&sbox, 3), Some(0x7B));
         assert_eq!(spectre_safe_get(&sbox, 7), Some(0xC5));
         assert_eq!(spectre_safe_get(&sbox, 8), None);
+        assert_eq!(spectre_safe_get(&sbox, sign_bit), None);
         assert_eq!(spectre_safe_get(&sbox, usize::MAX), None);
+
+        let odd = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
+        assert_eq!(spectre_safe_get(&odd, 0), Some(0xAA));
+        assert_eq!(spectre_safe_get(&odd, 4), Some(0xEE));
+        assert_eq!(spectre_safe_get(&odd, 5), None);
+        assert_eq!(spectre_safe_get(&odd, sign_bit), None);
+        assert_eq!(spectre_safe_get(&odd, usize::MAX), None);
     }
 
     #[test]

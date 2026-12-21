@@ -71,19 +71,77 @@ pub fn ct_lookup<const N: usize>(table: &[u8; N], secret_idx: usize) -> u8 {
     out
 }
 
-/// قراءة محمية بقناع حدود ضد التنفيذ التخميني **Spectre v1** من مصفوفة بطول قوة للعدد 2 (الدرس 11.2).
+/// يحسب قناع حدود خاليًا من الفروع وفق خوارزمية نواة Linux (`array_index_mask_nospec` في `include/linux/nospec.h`).
 ///
-/// > **ملاحظة حدّية:** `black_box` تلميح تعليمي للمُحسِّن؛ في المسارات الحرجة إنتاجيًا يُدمج مع `lfence`/`csdb`.
-pub fn spectre_safe_get(buf: &[u8; 8], idx: usize) -> Option<u8> {
-    if idx >= buf.len() {
+/// - يعيد `usize::MAX` (`!0usize` — جميع البتات `1`) عندما يكون `index < size` (مع شرط `size <= isize::MAX as usize`
+///   المضمون تلقائيًا لكل شريحة `&[u8]` في Rust).
+/// - يعيد `0` عندما يكون `size == 0` أو `index >= size` (بما يشمل `index == size`، و `index == (isize::MAX as usize) + 1`،
+///   و `index == usize::MAX`).
+///
+/// ## إثبات بتّ الإشارة بالمتمّم الثنائي:
+/// - إذا كان `size == 0`: فإن `size.wrapping_sub(1) == usize::MAX` (البتّ الأعلى `1`)، وعند أي `index <= isize::MAX`
+///   تبقى نتيجة الطرح سالبة، وعند `index > isize::MAX` يكون البتّ الأعلى في `index` نفسه `1`؛ لذا البتّ الأعلى في ناتج `|`
+///   يساوي `1` دائمًا -> الإزاحة الحسابية `>> (BITS - 1)` تعطي `-1isize` -> النفي `!` يعطي `0`.
+/// - إذا كان `index < size <= isize::MAX`: كلّ من `index` و `size - 1 - index` غير سالب (البتّ الأعلى `0`) ->
+///   البتّ الأعلى في ناتج `|` يساوي `0` -> الإزاحة الحسابية تعطي `0isize` -> النفي `!` يعطي `!0usize`.
+/// - إذا كان `index >= size`: إما أن يلتف `size - 1 - index` إلى قيمة سالبة (عند `size <= index <= isize::MAX`)،
+///   أو يكون البتّ الأعلى في `index` نفسه `1` (عند `index > isize::MAX` بما فيها `usize::MAX` حيث يلتف الطرح لموجب!)،
+///   ولذلك فإن عملية `index | ...` حاسمة لمنع عودة البتّ الأعلى إلى `0` -> النفي يعطي `0`.
+///
+/// > **حاجز اعتمادية البيانات:** تمرير `index` و `size` عبر `core::hint::black_box` يؤدي دور
+/// > `OPTIMIZER_HIDE_VAR` في نواة Linux لمنع LLVM من اختزال القناع إلى `!0usize` بعد فحص الحدود؛
+/// > وفي أنوية الإنتاج (`unsafe`) يُدعَّم بتعليمات عتادية (`cmp`/`sbb` أو `cmov` على `x86_64`، و `csdb` على `AArch64`).
+#[inline]
+pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
+    let index = black_box(index);
+    let size = black_box(size);
+    !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize
+}
+
+/// قراءة محمية ضد التنفيذ التخميني **Spectre v1** من أي شريحة `&[u8]` مهما كان طولها (الدرس 11.2).
+///
+/// - تفحص `buf.is_empty()` أولًا لحماية الشريحة الفارغة (حيث حتى الفهرس المقنَّع `0` خارج الحدود).
+/// - تفحص `idx >= buf.len()` معماريًا ثم تُقيّد الفهرس عبر [`array_index_mask_nospec`]
+///   كي يبقى الفهرس في المسار التخميني ضمن `0..buf.len()` (إما `idx` الصالح أو `0`).
+pub fn spectre_safe_get(buf: &[u8], idx: usize) -> Option<u8> {
+    if buf.is_empty() || idx >= buf.len() {
         return None;
     }
-    Some(buf[black_box(idx & (buf.len() - 1))])
+    let mask = array_index_mask_nospec(idx, buf.len());
+    Some(buf[idx & mask])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_index_mask_nospec_handles_all_boundary_and_sign_bit_cases() {
+        let sign_bit = (isize::MAX as usize) + 1;
+
+        // 1) size == 0: القناع يساوي 0 دائمًا لكل فهرس ممكن
+        for idx in [0, 1, isize::MAX as usize, sign_bit, usize::MAX] {
+            assert_eq!(
+                array_index_mask_nospec(idx, 0),
+                0,
+                "size=0 must always produce zero mask for idx={idx:#x}"
+            );
+        }
+
+        // 2) أحجام مختلفة: 1، غير قوة للعدد 2 (5)، وقوة للعدد 2 (8)
+        for size in [1usize, 5, 8] {
+            // داخل الحدود: 0 و size - 1 -> القناع كله واحدات
+            assert_eq!(array_index_mask_nospec(0, size), usize::MAX);
+            assert_eq!(array_index_mask_nospec(size - 1, size), usize::MAX);
+
+            // على الحدّ وخارجه: size، size + 1، isize::MAX، (isize::MAX + 1)، و usize::MAX -> 0
+            assert_eq!(array_index_mask_nospec(size, size), 0);
+            assert_eq!(array_index_mask_nospec(size + 1, size), 0);
+            assert_eq!(array_index_mask_nospec(isize::MAX as usize, size), 0);
+            assert_eq!(array_index_mask_nospec(sign_bit, size), 0);
+            assert_eq!(array_index_mask_nospec(usize::MAX, size), 0);
+        }
+    }
 
     #[test]
     fn ct_lookup_and_spectre_safe_get_enforce_constant_access_and_bounds() {
@@ -93,10 +151,28 @@ mod tests {
         assert_eq!(ct_lookup(&sbox, 7), 0xC5);
         assert_eq!(ct_lookup(&sbox, 99), 0);
 
+        let sign_bit = (isize::MAX as usize) + 1;
+
+        // شريحة فارغة (size == 0)
+        let empty: &[u8] = &[];
+        assert_eq!(spectre_safe_get(empty, 0), None);
+        assert_eq!(spectre_safe_get(empty, sign_bit), None);
+        assert_eq!(spectre_safe_get(empty, usize::MAX), None);
+
+        // مصفوفة بطول قوة للعدد 2 (8)
         assert_eq!(spectre_safe_get(&sbox, 0), Some(0x63));
         assert_eq!(spectre_safe_get(&sbox, 7), Some(0xC5));
         assert_eq!(spectre_safe_get(&sbox, 8), None);
+        assert_eq!(spectre_safe_get(&sbox, sign_bit), None);
         assert_eq!(spectre_safe_get(&sbox, usize::MAX), None);
+
+        // شريحة بطول ليس قوة للعدد 2 (5) — تثبت تفوّق array_index_mask_nospec على قناع `len - 1`
+        let odd_buf = [0x10, 0x20, 0x30, 0x40, 0x50];
+        assert_eq!(spectre_safe_get(&odd_buf, 0), Some(0x10));
+        assert_eq!(spectre_safe_get(&odd_buf, 4), Some(0x50));
+        assert_eq!(spectre_safe_get(&odd_buf, 5), None);
+        assert_eq!(spectre_safe_get(&odd_buf, sign_bit), None);
+        assert_eq!(spectre_safe_get(&odd_buf, usize::MAX), None);
     }
 
     #[test]
