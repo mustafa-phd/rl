@@ -1,8 +1,11 @@
 # 2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)
 
-اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** للبحث بـ `O(1)` مع حماية **SipHash** ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للترتيب الحتمي والبحث بالمجالات، و**`BinaryHeap`** لطوابير الأولوية.
+اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** (المبنيين على **SwissTable**) للبحث بـ `O(1)` مع حماية **`SipHash-1-3`** ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للترتيب الحتمي ومحلية عُقد شجرة B، و**`BinaryHeap`** لطوابير الأولوية.
+
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لهياكل `std::collections`، ثم نفكّك عقد **`Borrow<Q>`** للبحث الصفري التخصيص داخل `HashMap<String, V>`، ثم نغوص في المعمارية العتادية لكلٍ من **SwissTable (`hashbrown`)** بفحص بايتات التحكم بـ SIMD ومقارنتها بمحلية الكاش في عُقد **`BTreeMap`**، وأخيرًا نحلّل نموذج تهديد **HashDoS** ودور **`SipHash-1-3`** وكيفية تبديل `BuildHasher` للمفاتيح الموثوقة.
 
 ## مثال عملي
+
 ```rust
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 
@@ -35,6 +38,7 @@ fn main() {
 ```
 
 ### خطأ قريب (Near-Miss)
+
 ```rust
 use std::collections::HashMap;
 
@@ -44,28 +48,167 @@ fn main() {
     scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `Eq` ولا `Hash` (بسبب NaN != NaN)
 }
 ```
+
 **لماذا يفشل؟** مفاتيح `HashMap` تتطلب `Eq + Hash`؛ والعدد العشري `f64` يخرق الانعكاس لأن `NaN != NaN`، مما يفسد جدول التجزئة. استخدم أعدادًا صحيحة مُقاسة (مثل السنتات `u64`) أو غلافًا مرتّبًا للـ floats.
 
+---
+
+## عقد `Borrow<Q>`: البحث صفري التخصيص (Zero-Allocation Lookups)
+
+لماذا ينجح `map.get("alice")` على خريطة من النوع `HashMap<String, u32>` **دون تخصيص `String` مؤقت على الـ Heap**؟ السر في التوقيع العام لدالة `get`:
+
+```text
+pub fn get<Q: ?Sized>(&self, k: &Q) -> Option<&V>
+where
+    K: Borrow<Q>,
+    Q: Hash + Eq,
+```
+
+- **`Q: ?Sized`:** يسمح بتمرير أنواع غير معلومة الحجم مثل `str` أو `[u8]` أو `Path` عبر مرجع `&Q`.
+- **العقد الرياضي الصارم لـ `Borrow<Q>`:** بعكس `AsRef<Q>` (التي تحوّل المرجع فقط)، تشترط `Borrow<Q>` أن تكون نتائج **`Hash` و `Eq` و `Ord` متطابقة تمامًا** بين القيمة المملوكة `K` والنسخة المستعارة `Q` (مثلاً `hash(&String::from("auth")) == hash("auth")`). كسر هذا العقد لا يسبّب خطأ ترجمة لكنه يُخفي المفاتيح داخل الخريطة!
+
+```rust
+use std::borrow::Borrow;
+use std::collections::HashMap;
+
+#[derive(Hash, PartialEq, Eq)]
+struct ServiceName(String);
+
+// تنفيذ Borrow<str> بشرط تطابق Hash و Eq بين ServiceName و str
+impl Borrow<str> for ServiceName {
+    fn borrow(&self) -> &str { &self.0 }
+}
+
+fn main() {
+    let mut ports: HashMap<ServiceName, u16> = HashMap::new();
+    ports.insert(ServiceName("auth".into()), 8443);
+
+    // بحث بـ &str مباشرةً: 0 تخصيصات Heap!
+    assert_eq!(ports.get("auth"), Some(&8443));
+    println!("auth_port={:?}", ports.get("auth"));
+}
+```
+
+### خطأ قريب: غياب `Borrow<str>` يمنع البحث بـ `&str`
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Hash, PartialEq, Eq)]
+struct RawKey(String); // لا يطبّق Borrow<str>
+
+// ❌ محاولة البحث بـ &str على مفتاح مخصص دون Borrow<str>
+fn main() {
+    let mut map: HashMap<RawKey, u16> = HashMap::new();
+    map.insert(RawKey("auth".into()), 443);
+    println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: Borrow<str>` is not satisfied
+}
+```
+
+**لماذا يفشل؟** دون تطبيق `Borrow<str>` على `RawKey`، لا يضمن المترجم أن تجزئة `"auth"` تطابق تجزئة `RawKey("auth")` فيرفض الاستدعاء بـ **`E0277`**.
+
+---
+
+## المعمارية العتادية: `SwissTable` (`hashbrown`) مقابل محلية الكاش في `BTreeMap`
+
+### 1. كيف تعمل `HashMap` في Rust من الداخل؟ (`SwissTable` + فحص SIMD)
+
+لا تستخدم `HashMap` في Rust قوائم مرتبطة لكل خانة (**Separate Chaining**) لأن القفز بين عُقد مبعثرة يدمّر كاش المعالج؛ بل تستخدم محرك **`hashbrown` (SwissTable)** المبني على **العنونة المفتوحة (Open Addressing)** ومصفوفة مسطّحة من بايتات التحكم:
+
+```text
+تجزئة 64-بت للمفتاح:
+┌─────────────────────────────────────────┬──────────────┐
+│           H1 (أعلى 57 بت)               │ H2 (7 بتات)  │
+│     تحدد المجموعة الأولية في الجدول     │  تُخزّن في    │
+└─────────────────────────────────────────┴── بايت التحكم ┘
+
+مصفوفة بايتات التحكم (1 بايت لكل خانة، تُفحص كمجموعات من 16 بايت بـ SIMD):
+┌────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┬────┐
+│0x80│0x3A│0x7F│0xFE│0x12│0x3A│0x80│ ... (16 بايت في سجل SSE2/NEON واحد!)       │
+└────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┴────┘
+  │    │         └── 0xFE = محذوف (Deleted)
+  │    └──────────── 0xxxxxxx = مشغول (يحمل H2) -> يُقارن المفتاح الفعلي عند التطابق فقط!
+  └───────────────── 0x80 = فارغ (Empty) -> يتوقف البحث فورًا
+```
+
+- **قفزة الأداء:** بتعليمة **SIMD** واحدة (`SSE2` على x86_64 أو `NEON` على ARM64)، يقارن المعالج `H2` مع **16 خانة متجاورة دفعة واحدة**، ولا يلمس بيانات المفاتيح الكبيرة إلا عند تطابق نادر في `H2`، مما يسمح بمعامل امتلاء عالٍ (`87.5%`) مع كاش ساخن جدًا.
+
+### 2. لماذا اختارت Rust شجرة `BTreeMap` بدل الشجرة الحمراء-السوداء (`Red-Black Tree`)؟
+
+في لغة مثل C++ (`std::map`)، تحتوي كل عقدة في الشجرة الثنائية على **مفتاح واحد + مؤشرين + لون** في تخصيص Heap مستقل — ما يسبّب **Cache Miss** عند كل خطوة نزول!
+أما `BTreeMap` في Rust فتعامل الذاكرة بواقعية العتاد عبر شجرة B بمعامل تفرّع **`B = 6`** (حتى **11 مفتاحًا متجاورًا** داخل مصفوفة واحدة في كل عقدة):
+
+```text
+Red-Black Tree (قفزات عشوائية في الـ Heap):
+  [K] ──► [K] ──► [K] ──► [K]   (تخصيص لكل عنصر، ارتفاع كبير، Cache Misses متكررة)
+
+BTreeMap في Rust (B = 6، حتى 11 مفتاحًا متجاورًا في العقدة الواحدة):
+  ┌────────────────────────────────────────────┐
+  │ K0 | K1 | K2 | K3 | K4 | K5 | ... | K10   │ ← متجاورة في سطور كاش 64-بايت
+  └────────────────────────────────────────────┘
+     │    │    │                                  (ارتفاع أقل بكثير وتخصيصات أقل بـ ~6–11x)
+```
+
+---
+
+## دفاع `SipHash-1-3` ضد `HashDoS` ومقايضات المجزّئات غير التشفيرية
+
+- **نموذج التهديد (`HashDoS`):** إذا استقبل خادمك مفاتيح من مستخدم غير موثوق (رؤوس HTTP، معاملات JSON، استعلامات)، واستخدم مجزّئًا حتميًا سريعًا غير مشفّر، يستطيع المهاجم توليد آلاف المفاتيح المتصادمة في نفس الخانة، مما يحوّل البحث من `O(1)` إلى **`O(n²)`** ويشلّ المعالج (Denial of Service).
+- **الدفاع الافتراضي:** تستخدم `HashMap::new()` مُنشئ `RandomState` الذي يبذر **`SipHash-1-3`** بمفتاح عشوائي مستقل لكل خريطة — محصّن ضد هجمات التصادم الخوارزمي.
+- **متى تبدّل المجزّئ؟** فقط عندما تكون المفاتيح **داخلية وموثوقة 100%** (مثل جداول الرموز في مترجم أو معرفات رقمية داخلية)، حيث تقلّص المجزّئات السريعة مثل `FxHash` أو `AHash` زمن التجزئة للمفاتيح الصغيرة عبر تمرير `BuildHasher` مخصص إلى `HashMap::with_hasher`:
+
+```rust
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+// مثال تعليمي لمجزّئ FNV-1a غير تشفيري (للمفاتيح الداخلية الموثوقة فقط — غير آمن ضد HashDoS!)
+struct FnvHasher(u64);
+impl Default for FnvHasher { fn default() -> Self { Self(0xcbf29ce484222325) } }
+impl Hasher for FnvHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+    fn finish(&self) -> u64 { self.0 }
+}
+
+fn main() {
+    let mut internal: HashMap<u64, &str, BuildHasherDefault<FnvHasher>> =
+        HashMap::with_hasher(BuildHasherDefault::default());
+    internal.insert(101, "worker-a");
+    internal.insert(202, "worker-b");
+    println!("101 -> {:?}", internal.get(&101));
+}
+```
+
+---
+
 ## مقارنة هياكل البيانات وتعقيدها الزمني (`Big-O`)
+
 | الهيكل | الإدراج / الحذف | البحث | الترتيب | متى تختاره؟ |
 | --- | --- | --- | --- | --- |
 | **`Vec<T>`** | نهاية `O(1)`*، بداية `O(n)` | `O(n)` (أو `O(log n)` مرتبًا) | حسب الإدراج | **الخيار الافتراضي**؛ أسرع محلية كاش حتى للبيانات الصغيرة |
 | **`VecDeque<T>`** | بداية ونهاية `O(1)`* | `O(1)` بالفهرس | FIFO / Deque | طوابير المهام، نوافذ انزلاقية، BFS |
-| **`HashMap<K, V>` / `HashSet<T>`** | `O(1)` متوقّع | `O(1)` متوقّع | عشوائي | فهرسة سريعة أو فحص عضوية فريد غير مرتّب |
-| **`BTreeMap<K, V>` / `BTreeSet<T>`** | `O(log n)` | `O(log n)` | **مرتّب دائمًا** | عناصر/مفاتيح فريدة مرتّبة، استعلامات المجال (`.range(..)`), إخراج حتمي |
-| **`BinaryHeap<T>`** | `push`/`pop` بـ `O(log n)` | `peek` بـ `O(1)` | Max-Heap (الأكبر أولًا) | جدولة الأولويات، خوارزمية Dijkstra (مع `Reverse<T>` للـ Min-Heap) |
+| **`HashMap<K, V>` / `HashSet<T>`** | `O(1)` متوقّع | `O(1)` متوقّع | عشوائي | فهرسة سريعة (`SwissTable`) أو فحص عضوية غير مرتّب |
+| **`BTreeMap<K, V>` / `BTreeSet<T>`** | `O(log n)` | `O(log n)` | **مرتّب دائمًا** | مفاتيح مرتّبة، استعلامات المجال (`.range(..)`), إخراج حتمي |
+| **`BinaryHeap<T>`** | `push`/`pop` بـ `O(log n)` | `peek` بـ `O(1)` | Max-Heap (الأكبر أولًا) | جدولة الأولويات، Dijkstra (مع `Reverse<T>` للـ Min-Heap) |
 
 *\*`O(1)` مُطفأ (Amortized): قد يعيد التخصيص عند امتلاء السعة؛ استخدم `with_capacity(n)` إن عرفت الحجم مسبقًا.*
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-- **لماذا تختار Rust خوارزمية `SipHash-1-3` افتراضيًا في `HashMap`؟** لحماية خادمك من هجوم **HashDoS**: المهاجم يرسل آلاف المفاتيح المصممة للتصادم في نفس الخانة فيحوّل `O(1)` إلى `O(n²)` ويُشلّ المعالج! `SipHash` يستخدم بذرة عشوائية لكل خريطة، وللمفاتيح **الداخلية الموثوقة** يمكن استبداله بـ `FxHashMap` أو `AHashMap`.
-- **متى يتفوق `Vec` على `HashMap`؟** للعناصر القليلة جدًا (أقل من ~15 عنصرًا)، البحث الخطي في `Vec` المتجاور في الكاش أسرع فعليًا من حساب التجزئة وقفزات الذاكرة في `HashMap`!
+
+- **متى يتفوق `Vec` على `HashMap`؟** للعناصر القليلة جدًا (أقل من ~15 عنصرًا)، البحث الخطي في `Vec` المتجاور في الكاش أسرع فعليًا من حساب `SipHash` وفحص بايتات التحكم في `HashMap`!
+- **متى يتوقف `HashMap` عن التفوّق على `BTreeMap`؟** عندما تحتاج استعلامات مجال (`.range(a..=b)`), أو ترتيبًا حتميًا للمفاتيح عند التسلسل والتشفير، أو تجنّب طفرات زمن إعادة التخصيص الكبيرة لجدول التجزئة.
 
 ## خطأ شائع
-> **الخطأ:** كتابة `if !map.contains_key(&k) { map.insert(k, v); }` أو استخدام `vec.remove(0)` داخل حلقة كطابور.
-> **التصحيح:** استخدم **`map.entry(k).or_insert(v)`** لحساب التجزئة والبحث مرة واحدة بدل مرتين؛ واستخدم **`VecDeque::pop_front()`** بدل `Vec::remove(0)` التي تزيح كل العناصر وتُحوّل الحلقة من `O(n)` إلى `O(n²)`!
+
+> **الخطأ:** كتابة `if !map.contains_key(&k) { map.insert(k, v); }`، أو تخصيص `String` جديد عند كل `map.get(&key.to_string())`، أو استخدام `vec.remove(0)` داخل حلقة كطابور.
+> **التصحيح:** استخدم **`map.entry(k).or_insert(v)`** لحساب التجزئة مرة واحدة؛ استغل **`Borrow<Q>`** بتمرير `&str` مباشرةً؛ واستخدم **`VecDeque::pop_front()`** بدل `Vec::remove(0)` التي تزيح كل العناصر وتُحوّل الحلقة من `O(n)` إلى `O(n²)`!
 
 ## توقّع النتيجة
+
 ما الترتيب الذي ستُطبع به الأرقام باستخدام `std::cmp::Reverse` داخل `BinaryHeap`؟
 ```rust
 use std::cmp::Reverse;
@@ -86,6 +229,7 @@ fn main() {
 </details>
 
 ## تحدي
+
 اكتب دالة `top_k_words(words: &[&str], k: usize) -> Vec<(&str, u32)>` تعدّ تكرار الكلمات باستخدام `HashMap` و `Entry API`، ثم تُعيد أكثر `k` كلمات تكرارًا مرتّبة تنازليًا (وعند التساوي أبجديًا). اختبرها في `main`.
 <details>
 <summary>الحل المقترح</summary>
@@ -113,8 +257,9 @@ fn main() {
 </details>
 
 ---
-- اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap`/`HashSet` للبحث السريع، `BTreeMap`/`BTreeSet` للترتيب الحتمي والمجالات، و`BinaryHeap` للأولويات.
-- `SipHash` في `HashMap` يحمي ضد هجمات **HashDoS**؛ لا تستبدله بمجزّئ غير تشفيري إلا للمفاتيح الموثوقة داخليًا.
-- استخدم `with_capacity(n)` عند معرفة الحجم مسبقًا لتقليل إعادة التخصيص في Heap؛ وجرّب `HashMap` (`Entry API`) مع `BTreeMap`/`BTreeSet` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
 
-**المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)
+- اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap` (`SwissTable` + SIMD) للبحث غير المرتّب، `BTreeMap` (عُقد B-tree صديقة للكاش) للترتيب والمجالات، و`BinaryHeap` للأولويات.
+- عقد `Borrow<Q>` (بشرط تطابق `Hash`/`Eq`/`Ord`) يتيح البحث في `HashMap` و`BTreeMap` بصفر تخصيصات Heap.
+- `SipHash-1-3` يحمي من هجمات **HashDoS**؛ لا تستبدله بمجزّئ غير تشفيري (`FxHash`/`AHash`) إلا للمفاتيح الموثوقة داخليًا، وجرّب `Entry API` و`BTreeMap` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
+
+**المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [توثيق `std::borrow::Borrow`](https://doc.rust-lang.org/std/borrow/trait.Borrow.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md)

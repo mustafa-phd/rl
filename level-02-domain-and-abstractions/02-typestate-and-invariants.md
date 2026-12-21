@@ -2,12 +2,16 @@
 
 بدل فحص صحة البيانات وترتيب العمليات والأبعاد وقت التشغيل بعبارات `if` متناثرة، ينقل **`Newtype`** و **`Typestate`** و**البرمجة على مستوى الأنواع (Type-Level Programming)** بدمج **`PhantomData`** و **`const generics`** قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية.
 
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `Newtype` و `Typestate` و `const N: usize`، ثم نفكّك من المبادئ الأولى لماذا يحتاج المترجم `PhantomData<T>` (`E0392`)، ثم نضبط **التباين (Variance)** ومنع تسرّب السمات التلقائية (`Send`/`Sync`) عبر `PhantomData<fn() -> State>`، ثم نتحقق من ضمانات التخطيط الثنائي بـ **`#[repr(transparent)]`**، وبعدها نفكّك **الانتقالات الخطية/الأفينية (Affine Transitions)** وقيود **`const N: usize`** وقت الترجمة.
+
 ## مثال عملي
+
 ```rust
 use std::marker::PhantomData;
 
 // 1) Newtype: يمنع خلط المعرفات ويفرض صحة القيمة عند الإنشاء فقط (Parse, don't validate)
 #[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
 struct ValidPort(u16);
 impl ValidPort {
     fn new(p: u16) -> Option<Self> { (p >= 1024).then_some(Self(p)) }
@@ -17,7 +21,7 @@ impl ValidPort {
 // 2) Typestate: حالات فارغة (0 بايت) تتحكم في العمليات المسموحة وقت الترجمة
 struct Unauthenticated;
 struct Authenticated;
-struct Session<State> { user: String, _state: PhantomData<State> }
+struct Session<State> { user: String, _state: PhantomData<fn() -> State> }
 impl Session<Unauthenticated> {
     fn new(user: &str) -> Self { Self { user: user.into(), _state: PhantomData } }
     fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
@@ -31,7 +35,7 @@ impl Session<Authenticated> {
 
 // 3) Type-Level Programming: دمج PhantomData (وحدة/بُعد) مع const generics (حجم ثابت) بصفر تكلفة
 struct Meters;
-struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<Unit> }
+struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }
 impl<Unit, const N: usize> VecN<Unit, N> {
     fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
     fn add(self, rhs: Self) -> Self { Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i])) }
@@ -46,6 +50,7 @@ fn main() {
 ```
 
 ### خطأ قريب (Near-Miss)
+
 ```rust
 use std::marker::PhantomData;
 struct Unauthenticated;
@@ -58,30 +63,195 @@ fn main() {
     println!("{}", raw.read_secret()); // خطأ ترجمة E0599: الدالة غير موجودة لهذا النوع!
 }
 ```
-**لماذا يفشل؟** الدالة `read_secret` معرّفة فقط على `Session<Authenticated>`؛ يستحيل نسيان المصادقة أو تجاوزها في أي مسار كود لأن البرنامج لن يُترجم أصلًا.
+
+**لماذا يفشل؟** الدالة `read_secret` معرّفة فقط على `Session<Authenticated>`؛ يستحيل نسيان المصادقة أو تجاوزها في أي مسار كود لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
+
+---
+
+## تفكيك `PhantomData<T>`، الخطأ `E0392`، والتباين (`Variance`)
+
+### 1. لماذا يرفض المترجم معامل النوع غير المستخدم (`E0392`)؟
+
+يحتاج مترجم Rust لمعرفة علاقة كل معامل نوع `State` بالهيكل `Session<State>` كي يحدد ثلاث خصائص جوهرية: **التباين (Variance)**، وفحص التدمير (**Drop Check**)، وتوريث السمات التلقائية (**`Send`/`Sync`**). إذا أعلنت `struct Session<State>` دون استخدام `State` في أي حقل، يرفضه المترجم فورًا بالخطأ **`E0392`**:
+
+```rust
+// ❌ معامل النوع State غير مستخدم في أي حقل داخل الهيكل
+struct BrokenSession<State> {
+    user: String, // خطأ ترجمة E0392: type parameter `State` is never used
+}
+fn main() { let _ = BrokenSession::<()> { user: "alice".into() }; }
+```
+
+إضافة الحقل `_state: PhantomData<State>` تخبر المترجم «عامل الهيكل كأنه يحمل علاقة منطقية مع `State`» مع تكلفة **0 بايت** في الذاكرة (ZST — Zero-Sized Type).
+
+### 2. فخ تسرّب السمات التلقائية: `PhantomData<State>` مقابل `PhantomData<fn() -> State>`
+
+ليست كل صيغ `PhantomData` متكافئة! اختيار الصيغة الخاطئة قد يكسر قابلية استخدام نوعك عبر الخيوط:
+
+| الصيغة | الدلالة للمترجم | التباين (`Variance`) | هل يسرّب `!Send` / `!Sync` من `State`؟ |
+| --- | --- | --- | --- |
+| `PhantomData<State>` | الهيكل **يملك** قيمة من `State` (يفعّل Drop Check) | متغير طرديًا (Covariant) | **نعم** — إذا كان `State` غير `Send` يصبح الهيكل كله `!Send` |
+| `PhantomData<fn() -> State>` | علامة نوع **فقط** بلا ملكية (دالة تُعيد `State`) | متغير طرديًا (Covariant) | **لا** — مؤشر الدالة `Send + Sync` دائمًا، مثالي لـ `Typestate` |
+| `PhantomData<fn(State) -> State>` | علامة نوع **ثابتة التباين** بلا ملكية | ثابت التباين (Invariant) | **لا** — يمنع أي تحويل ضمني للأعمار في `State` |
+
+### خطأ قريب: تسرّب `!Send` بسبب `PhantomData<State>`
+
+```rust
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+struct LocalOnly(Rc<u8>); // Rc غير آمن للنقل بين الخيوط (!Send)
+struct LeakySession<State> {
+    user: String,
+    _state: PhantomData<State>, // يعامل الهيكل كأنه يملك State فعليًا!
+}
+fn assert_send<T: Send>(_: &T) {}
+
+// ❌ تسرّب !Send من العلامة الوهمية إلى الجلسة رغم أن الحقل الوحيد هو String
+fn main() {
+    let s: LeakySession<LocalOnly> = LeakySession { user: "alice".into(), _state: PhantomData };
+    assert_send(&s); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
+}
+```
+
+**الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يفصل العلامة عن الملكية ويحافظ على `Send + Sync`:
+
+```rust
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+struct LocalOnly(Rc<u8>);
+struct SafeSession<State> {
+    user: String,
+    _state: PhantomData<fn() -> State>, // لا ملكية -> لا تسرّب لـ !Send
+}
+fn assert_send<T: Send>(_: &T) {}
+
+fn main() {
+    let s: SafeSession<LocalOnly> = SafeSession { user: "alice".into(), _state: PhantomData };
+    assert_send(&s); // ينجح! لأن fn() -> LocalOnly يحقق Send + Sync دائمًا
+    let local = LocalOnly(Rc::new(1));
+    println!("safe send session for {} (local={})", s.user, local.0);
+}
+```
+
+---
+
+## ضمان التخطيط الثنائي للـ `Newtype` عبر `#[repr(transparent)]`
+
+بشكل افتراضي (`#[repr(Rust)]`)، **لا يضمن المترجم** أن هيكل `struct UserId(u64);` يمتلك نفس اتفاقية الاستدعاء (ABI) أو نفس التخطيط في الذاكرة لـ `u64` عند حدود FFI أو التحويلات منخفضة المستوى، حتى لو تطابق `size_of` اليوم.
+
+إضافة **`#[repr(transparent)]`** على هيكل يحوي **حقلًا واحدًا غير صفري الحجم** (مع أي عدد من الحقول صفرية الحجم مثل `PhantomData`) تمنح ضمانًا رسميًا من المترجم بأن التمثيل والـ ABI **متطابقان 100%** مع الحقل الداخلي:
+
+```text
+#[repr(transparent)] struct TaggedPort<Tag> { raw: u16, _tag: PhantomData<fn() -> Tag> }
+
+تخطيط الذاكرة والـ ABI:
+┌───────────────┐
+│   raw: u16    │  ← 2 بايت، محاذاة 2، نفس سجل المعالج لـ u16 تمامًا
+└───────────────┘    (_tag: 0 بايت، يُزال كليًا)
+```
+
+```rust
+use std::marker::PhantomData;
+use std::mem::{align_of, size_of};
+
+struct Tls;
+
+#[repr(transparent)]
+struct TaggedPort<Tag> {
+    raw: u16,
+    _tag: PhantomData<fn() -> Tag>,
+}
+
+impl<Tag> TaggedPort<Tag> {
+    fn new(raw: u16) -> Self { Self { raw, _tag: PhantomData } }
+    fn raw(&self) -> u16 { self.raw }
+}
+
+fn main() {
+    let p = TaggedPort::<Tls>::new(443);
+    assert_eq!(size_of::<TaggedPort<Tls>>(), size_of::<u16>());
+    assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
+    println!("tls_port={} ({}B)", p.raw(), size_of::<TaggedPort<Tls>>());
+}
+```
+
+---
+
+## الانتقالات الأفينية (`Affine Transitions`) وقيود `const N: usize`
+
+### 1. آلة حالة أفينية: منع إعادة استخدام الحالة القديمة
+
+لأن نظام الملكية في Rust **أفيني (Affine Type System)** — أي تُستهلك كل قيمة غير `Copy` **مرة واحدة على الأكثر** — فإن توقيع دالة الانتقال `fn authenticate(self, ...) -> Result<Session<Authenticated>, ...>` يستهلك `Session<Unauthenticated>` بالملكية (`self`). بمجرد حدوث الانتقال، يموت المقبض القديم ساكنًا ويستحيل إعادة تشغيل الانتقال (**Replay / Use-After-Transition**):
+
+```rust
+use std::marker::PhantomData;
+struct Unauth;
+struct Auth;
+struct Conn<S> { id: u32, _s: PhantomData<fn() -> S> }
+impl Conn<Unauth> {
+    fn upgrade(self) -> Conn<Auth> { Conn { id: self.id, _s: PhantomData } }
+}
+// ❌ محاولة استخدام الحالة القديمة بعد استهلاكها في الانتقال
+fn main() {
+    let c = Conn::<Unauth> { id: 1, _s: PhantomData };
+    let _upgraded = c.upgrade();
+    let _replay = c.upgrade(); // خطأ ترجمة E0382: use of moved value: `c`
+}
+```
+
+### 2. تفكيك `const N: usize` (Const Generics)
+
+في `struct VecN<Unit, const N: usize> { vals: [f64; N], ... }`:
+- **`const N: usize`** معامل ثابت وقت الترجمة يُعامل كجزء من **هوية النوع** نفسها؛ أي أن `VecN<Meters, 2>` و `VecN<Meters, 3>` **نوعان مختلفان تمامًا** يولّد لهما المترجم نسخًا مخصصة عبر `Monomorphization`.
+- يستطيع المترجم استنتاج `N` تلقائيًا من مصفوفة ثابتة الطول `[f64; 2]` دون كتابته، ويرفض أي عملية تجمع أطوالًا غير متطابقة وقت الترجمة:
+
+```rust
+use std::marker::PhantomData;
+struct Meters;
+struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }
+impl<Unit, const N: usize> VecN<Unit, N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+    fn add(self, rhs: Self) -> Self { Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i])) }
+}
+// ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
+fn main() {
+    let a = VecN::<Meters, 2>::new([1.0, 2.0]);
+    let b = VecN::<Meters, 3>::new([3.0, 4.0, 5.0]);
+    let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<Meters, 2>`, found `VecN<Meters, 3>`
+}
+```
+
+---
 
 ## مقارنة: التحقق وقت التشغيل مقابل `Newtype` / `Typestate`
+
 | المعيار | حقول خام + `if is_auth` | `Newtype` + `Typestate` |
 | --- | --- | --- |
 | وقت اكتشاف الخطأ | وقت التشغيل (وقد يُنسى في فرع نادر) | **وقت الترجمة (حتمي 100%)** |
 | التكلفة في الذاكرة/المعالج | فحوصات متكررة + حقل `bool` | **صفر بايت وصفر تعليمات إضافية** (`PhantomData` = ZST) |
-| خلط الوحدات والأبعاد (`Meters` vs `Seconds`, `N=2` vs `3`) | ممكن بصمت مع `Vec<f64>` أو `u64` | **مستحيل** عبر `PhantomData<Unit>` + `const N: usize` |
+| ضمان الـ ABI مع FFI | غير مضمون في `#[repr(Rust)]` | **مضمون 100%** مع `#[repr(transparent)]` |
+| خلط الوحدات والأبعاد (`Meters` vs `Seconds`, `N=2` vs `3`) | ممكن بصمت مع `Vec<f64>` أو `u64` | **مستحيل** عبر `PhantomData<fn() -> Unit>` + `const N: usize` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-- **قاعدة "حلّل ولا تتحقق فقط" (Parse, don't validate):** أنشئ `ValidPort` مرة واحدة عند مدخل النظام؛ بعدها كل دالة تضمن صحته رياضيًا. وبدمج **`PhantomData`** مع **`const generics`** (`VecN<Unit, const N: usize>`) يرفض المترجم جمع وحدات أو أطوال مختلفة بصفر تكلفة.
-- **متى يتوقف؟** عندما تتحدد الحالة أو الحجم **ديناميكيًا وقت التشغيل** (مثل مصفوفة جلسات مختلطة أو طول قادم من الشبكة)؛ عندها استخدم `enum` أو `Vec`/شرائح.
+
+- **قاعدة "حلّل ولا تتحقق فقط" (Parse, don't validate):** أنشئ `ValidPort` مرة واحدة عند مدخل النظام؛ بعدها كل دالة تضمن صحته رياضيًا. وبدمج **`PhantomData<fn() -> Unit>`** مع **`const generics`** (`VecN<Unit, const N: usize>`) يرفض المترجم جمع وحدات أو أطوال مختلفة بصفر تكلفة ودون تسرّب `!Send`.
+- **متى يتوقف؟** عندما تتحدد الحالة أو الحجم **ديناميكيًا وقت التشغيل** (مثل مصفوفة جلسات مختلطة أو طول قادم من الشبكة)؛ عندها استخدم `enum` أو `Vec`/شرائح، أو غلّف حالات `Typestate` داخل `enum` واحد عند الحدود الديناميكية.
 
 ## خطأ شائع
-> **الخطأ:** استخدام `type UserId = u64;` ظنًا أنه يمنع خلطه مع `OrderId`.
-> **التصحيح:** `type` مجرد اسم مستعار (Type Alias) مطابق تمامًا لـ `u64`؛ للتمييز الصارم يجب تعريف `struct UserId(u64);` (Newtype).
+
+> **الخطأ:** استخدام `type UserId = u64;` ظنًا أنه يمنع خلطه مع `OrderId`، أو كتابة `PhantomData<State>` تلقائيًا لكل `Typestate`.
+> **التصحيح:** `type` مجرد اسم مستعار (Type Alias) مطابق تمامًا لـ `u64`؛ للتمييز الصارم يجب تعريف `#[repr(transparent)] struct UserId(u64);`. ولحالات `Typestate` الوهمية فضّل `PhantomData<fn() -> State>` حتى لا يسرّب نوع الحالة `!Send`/`!Sync` إلى هيكلك.
 
 ## توقّع النتيجة
+
 ما حجم `Session<Authenticated>` مقارنة بحجم `String` وحده؟
 ```rust
 use std::marker::PhantomData;
 use std::mem::size_of_val;
 struct Authenticated;
-struct Session<S> { user: String, _s: PhantomData<S> }
+struct Session<S> { user: String, _s: PhantomData<fn() -> S> }
 fn main() {
     let s: Session<Authenticated> = Session { user: "alice".into(), _s: PhantomData };
     println!("String={} | Session={}", size_of_val(&s.user), size_of_val(&s));
@@ -89,10 +259,11 @@ fn main() {
 ```
 <details><summary>تحقق من توقعك</summary>
 
-الحجمان **متطابقان تمامًا** (`24` بايت على معمارية 64 بت). لأن `PhantomData<S>` نوع صفري الحجم (**ZST — Zero-Sized Type**)، يُزال كليًا بعد فحص الأنواع وقت الترجمة.
+الحجمان **متطابقان تمامًا** (`24` بايت على معمارية 64 بت). لأن `PhantomData<fn() -> S>` نوع صفري الحجم (**ZST — Zero-Sized Type**)، يُزال كليًا بعد فحص الأنواع وقت الترجمة.
 </details>
 
 ## تحدي
+
 طبّق نمط `Typestate` لبروتوكول ملف بحالتين `Closed` و `Open`: `FileHandle<Closed>` يملك `open(self) -> FileHandle<Open>`، و `FileHandle<Open>` يملك `write(&mut self, msg: &str)` و `close(self) -> FileHandle<Closed>`، واختبر دورة فتح → كتابة → إغلاق في `main`.
 <details><summary>الحل المقترح</summary>
 
@@ -100,7 +271,7 @@ fn main() {
 use std::marker::PhantomData;
 struct Closed;
 struct Open;
-struct FileHandle<S> { buf: String, _state: PhantomData<S> }
+struct FileHandle<S> { buf: String, _state: PhantomData<fn() -> S> }
 impl FileHandle<Closed> {
     fn new() -> Self { Self { buf: String::new(), _state: PhantomData } }
     fn open(self) -> FileHandle<Open> { FileHandle { buf: self.buf, _state: PhantomData } }
@@ -118,8 +289,9 @@ fn main() {
 </details>
 
 ---
-- `Newtype` (`struct T(Inner)`) يمنع خلط القيم المتشابهة؛ `type` مجرد اسم مستعار لا يحمي شيئًا.
-- `Typestate` والبرمجة على مستوى الأنواع (`PhantomData` + `const generics`) تفرض الترتيب والوحدات والأحجام وقت الترجمة بتكلفة **0 بايت**.
-- استخدمها للثوابت المعروفة وقت الترجمة، و `enum`/`Vec` للحالات والأحجام الديناميكية وقت التشغيل؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
 
-**المصادر:** [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
+- `Newtype` مع `#[repr(transparent)]` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
+- `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت** دون تسرّب `!Send`/`!Sync`، وتستهلك الانتقالات الأفينية (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
+- اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
+
+**المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
