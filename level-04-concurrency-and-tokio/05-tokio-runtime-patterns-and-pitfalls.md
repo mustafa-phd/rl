@@ -61,7 +61,7 @@ fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
 fn main() {
     let shared = Rc::new(10); // Rc غير آمن للنقل بين خيوط العمل (!Send)
     spawn_like(async move {
-        // ❌ خطأ ترجمة E0277: `Rc<i32>` cannot be sent between threads safely
+        // ❌ خطأ ترجمة: future cannot be sent between threads safely (future created by async block is not Send)
         println!("{}", shared);
     });
 }
