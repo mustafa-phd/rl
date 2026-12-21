@@ -1,6 +1,6 @@
 //! أمثلة واختبارات عملية للمستوى 6: هندسة الأداء، محلية الكاش (`AoS` مقابل `SoA`)،
 //! المسارات الساخنة الصفرية التخصيص، المعالجة المتجهية (`Auto-Vectorization` و `wide::f32x8` و `std::arch`)،
-//! وماسح الأقنعة البتّية بنمط SWAR و AVX2 بكتل 64 بايت (`scan_simd`) مع قناع التهريب بلا تفرّع والشريط المسطّح (`scanner`).
+//! وماسحات الأقنعة البتّية بنمط SWAR و AVX2 بكتل 64 بايت: `scanner` (`scan_simd`)، ومقطّع النصوص `gigatoken`، ومحلّل `simdxml` بالشريط المسطّح.
 
 pub mod gigatoken;
 pub mod scanner;
@@ -17,7 +17,9 @@ use wide::f32x8;
 /// assert_eq!(level_06_performance::sum_squares(&[1, 2, 3, 4]), 30);
 /// ```
 pub fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.wrapping_mul(x)).sum()
+    xs.iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add)
 }
 
 /// تمثيل جُسَيم بنمط مصفوفة من الهياكل (**AoS**: Array of Structures).
@@ -450,6 +452,15 @@ mod tests {
         let data: Vec<u64> = (1..=100).collect();
         // مجموع المربعات من 1 إلى n يساوي n(n+1)(2n+1)/6
         assert_eq!(sum_squares(&data), 100 * 101 * 201 / 6);
+    }
+
+    #[test]
+    fn sum_squares_wraps_without_panicking_in_debug() {
+        assert_eq!(sum_squares(&[]), 0);
+        let x = 3_037_000_500u64;
+        let expected = x.wrapping_mul(x).wrapping_add(x.wrapping_mul(x));
+        assert_eq!(sum_squares(&[x, x]), expected);
+        assert_eq!(sum_squares(&[x, x]), 290_948_384u64);
     }
 
     #[test]
