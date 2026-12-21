@@ -122,4 +122,4 @@ fn main() {
 - `Typestate` والبرمجة على مستوى الأنواع (`PhantomData` + `const generics`) تفرض الترتيب والوحدات والأحجام وقت الترجمة بتكلفة **0 بايت**.
 - استخدمها للثوابت المعروفة وقت الترجمة، و `enum`/`Vec` للحالات والأحجام الديناميكية وقت التشغيل.
 
-**المصادر:** Rust Design Patterns، Effective Rust، High Assurance Rust | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
+**المصادر:** [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)

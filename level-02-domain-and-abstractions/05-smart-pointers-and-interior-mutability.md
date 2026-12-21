@@ -118,4 +118,4 @@ fn main() {
 - `Cell<T>` للتعديل الداخلي بالنسخ لقيم `Copy` دون `panic!`؛ و`RefCell<T>` للأنواع غير `Copy` بفحص وقت التشغيل — قلّص نطاق `borrow_mut()`.
 - `Cow<'a, T>` يمنحك أداءً صفري التخصيص في المسار الشائع مع مرونة التعديل عند الحاجة.
 
-**المصادر:** The Rust Programming Language (Ch. 15)، Too Many Linked Lists، The Rust Performance Book | **التالي:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](06-collections-complexity-and-hashing.md)
+**المصادر:** [The Rust Programming Language (Ch. 15)](https://doc.rust-lang.org/book/)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **التالي:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](06-collections-complexity-and-hashing.md)

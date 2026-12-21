@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-// 1) صفر تخصيص في الحالة الشائعة (عندما لا توجد مسافات في البداية أو النهاية)
+// 1) صفر تخصيص في الحالة الشائعة (عندما لا يحتوي النص على محرف الجدولة '\t')
 fn sanitize(input: &str) -> Cow<'_, str> {
     if !input.contains('\t') {
         Cow::Borrowed(input) // لا تخصيص Heap!
@@ -36,6 +36,12 @@ fn main() {
     println!("zero-alloc hot path verified");
 }
 ```
+
+> **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-05-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-05-performance/benches/layout_and_hot_path.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-05-performance
+> cargo bench --manifest-path examples/Cargo.toml -p level-05-performance --bench layout_and_hot_path
+> ```
 
 ### خطأ قريب (Near-Miss)
 

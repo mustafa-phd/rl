@@ -34,7 +34,7 @@ fn main() {
 ### خطّ سلسلة التوريد (`cargo-auditable`, `cosign`) وتتبّع `OpenTelemetry` (`tracing`)
 ```bash
 cargo auditable build --release --locked && cargo audit bin target/release/edge-gw
-cosign verify-blob-attestation --type slsaprovenance --bundle target/release/edge-gw.intoto.jsonl.bundle --certificate-oidc-issuer https://token.actions.githubusercontent.com target/release/edge-gw
+cosign verify-blob-attestation --type slsaprovenance --bundle target/release/edge-gw.intoto.jsonl.bundle --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/<org>/<repo>/\.github/workflows/release\.yml@refs/tags/v.*$' target/release/edge-gw
 ```
 ```rust
 // [خارجي: يتطلب tracing و tracing-subscriber و tracing-opentelemetry و opentelemetry_sdk و opentelemetry-otlp]
@@ -68,7 +68,7 @@ fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mis
 | --- | --- | --- |
 | **`cargo-auditable`** | يضغط قائمة التبعيات داخل قسم ELF/PE بالثنائي نفسه | `cargo auditable build --release` ثم `cargo audit bin ./app` |
 | **CycloneDX / SPDX (`SBOM`)** | جرد معياري آلي لكل تبعية وإصدارها وترخيصها للتدقيق | `cargo cyclonedx` / `cargo-sbom` (تُرفق مع كل إصدار) |
-| **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر بناء موقَّع بلا مفاتيح طويلة الأمد (OIDC + Rekor) | `cosign sign-blob` + `cosign verify-blob-attestation --type slsaprovenance --bundle ...` |
+| **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر بناء موقَّع بلا مفاتيح طويلة الأمد (OIDC + Rekor) | `cosign attest-blob` + `cosign verify-blob-attestation --type slsaprovenance --bundle ...` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات مع `traceparent` (W3C) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
