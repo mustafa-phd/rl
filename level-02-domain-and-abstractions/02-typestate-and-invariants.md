@@ -292,6 +292,6 @@ fn main() {
 
 - `Newtype` مع `#[repr(transparent)]` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
 - `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت** دون تسرّب `!Send`/`!Sync`، وتستهلك الانتقالات الأفينية (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
-- اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
+- اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
