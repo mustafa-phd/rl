@@ -133,7 +133,7 @@ fn main() {
     let counter = Arc::new(Mutex::new(0u32));
     let c = Arc::clone(&counter);
     assert_send(async move {
-        { let mut guard = c.lock().unwrap(); *guard += 1; } // تحرير MutexGuard قبل .await!
+        { let mut guard = c.lock().unwrap(); *guard += 1; }
         std::future::ready(()).await;
     });
     println!("Send future verified");
