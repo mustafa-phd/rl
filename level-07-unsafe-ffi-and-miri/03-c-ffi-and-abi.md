@@ -212,6 +212,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_slice_from_ffi` و `FfiInspectResult` و `ffi_inspect_cstr` (`CStr::from_ptr`) و `ffi_guarded_div` (`catch_unwind` و `out.write`) من اختبارات فاشلة بصفر تبعيات ومتوافقة مع Miri في [`ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
