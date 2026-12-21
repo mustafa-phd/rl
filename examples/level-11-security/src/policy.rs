@@ -5,9 +5,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
-
-use crate::hardening::constant_time_eq;
 
 /// أخطاء مخالفة سياسة العزل أو سلسلة التوريد.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -142,7 +141,7 @@ pub fn verify_artifact_provenance(
     }
     let actual_hex = compute_sha256_hex(artifact_bytes);
     let expected_lower = provenance.expected_sha256_hex.to_ascii_lowercase();
-    if !constant_time_eq(actual_hex.as_bytes(), expected_lower.as_bytes()) {
+    if !bool::from(actual_hex.as_bytes().ct_eq(expected_lower.as_bytes())) {
         return Err(PolicyViolation::DigestMismatch);
     }
     Ok(())
