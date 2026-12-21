@@ -50,6 +50,9 @@ jobs:
       - name: Run level-01-log-scanner milestone binary
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner
 
+      - name: Run level-01-borrow-lab milestone binary
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-borrow-lab
+
       - name: Test level-03-core-lib without default features
         run: cargo test --locked --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
 
