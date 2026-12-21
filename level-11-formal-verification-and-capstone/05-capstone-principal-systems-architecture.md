@@ -126,20 +126,27 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-use core::marker::PhantomData;
-struct Unverified;
-struct Verified;
-struct SecureFrame<'a, S> { payload: &'a [u8], _s: PhantomData<S> }
-impl<'a> SecureFrame<'a, Verified> { fn payload(&self) -> &'a [u8] { self.payload } }
+struct Frame<'a> {
+    seq: u16,
+    payload: &'a [u8],
+}
 
-// ❌ محاولة قراءة payload من إطار شبكة غير موثّق (Unverified)
+fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
+    let payload = raw.get(6..)?;
+    Some(Frame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
+}
+
+// ❌ إرجاع إطار صفري النسخ Frame<'a> يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 fn main() {
-    let raw = SecureFrame::<Unverified> { payload: b"untrusted", _s: PhantomData };
-    println!("{:?}", raw.payload()); // خطأ ترجمة E0599: الدالة متاحة لحالة Verified فقط!
+    let frame = {
+        let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+        decode_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
+    };
+    println!("seq={} payload={:?}", frame.seq, frame.payload);
 }
 ```
 
-**لماذا يفشل؟** لأن `payload()` معرّفة حصريًا على `SecureFrame<'a, Verified>`؛ فيمنع المترجم ثغرة القراءة قبل التحقق (Use-Before-Verify) وقت الترجمة قبل وصول أي بايت إلى الخدمة.
+**لماذا يفشل؟** لأن `decode_frame(&wire)` تعيد `Frame<'_>` يستعير شريحة `payload: &'a [u8]` مباشرةً من `wire` دون نسخ؛ وعند خروج `wire` من النطاق يُحرَّر المخزن، فيمنع المترجم (`E0597`) ثغرة الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة — ولهذا تحوّل `capstone_system` الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله إلى مهام `Tokio`.
 
 ## تفكيك التواقيع والتراكيب المعقّدة في كود التخرج
 
@@ -152,7 +159,7 @@ fn main() {
 | `Send` و `Sync` | `spawn<F, Fut>`، `Arc<SharedState<N>>` | وسمان آليان يضمنان أمان نقل الملكية (`Send`) أو مشاركة المراجع (`Sync`) بين خيوط النظام |
 | `FnMut(Frame) -> Fut` | `CapstoneService::spawn<F, Fut>` | فصل نوع الدالة المغلقة `F` عن نوع آلة الحالة غير المتزامنة `Fut` التي تُعيدها |
 | `Pin` و `tokio::pin!` | `enqueue_frame` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
-| `PhantomData<S>` | `SecureFrame<'a, S>` (في `خطأ قريب`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع (`Unverified`/`Verified`) بالمترجم بلا تكلفة تشغيل |
+| `PhantomData<S>` | أنماط `Typestate` في الدورة (مثل `SecureFrame<'a, S>` في `level-09-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع (`Unverified`/`Verified`) بالمترجم بلا تكلفة تشغيل |
 | `#[kani::proof]` / `unwind` / `any` / `assume` | `protocol.rs` و `queue.rs` | تحويل الدالة إلى معادلة منطقية تثبت خلوّها من `panic!` لكل المدخلات ضمن حدّ معيّن |
 
 ### 1. قيود الأعمار على الأنواع (`'a` و `T: 'a` و `T: 'static`)
@@ -201,8 +208,8 @@ notified.as_mut().enable();
 
 ### 5. العلامة صفرية الحجم (`PhantomData<S>`)
 
-- في `SecureFrame<'a, S>` (بفقرة `خطأ قريب` أعلاه)، يرفض مترجم Rust وجود معامل نوع عام `S` غير مستخدم في أي حقل لأنه يحتاج لمعرفة قواعد التباين (`Variance`) والإسقاط (`Drop Check`) لهذا النوع.
-- `PhantomData<S>` نوع **صفري الحجم (`size_of::<PhantomData<S>>() == 0`)**: لا يستهلك بايتًا واحدًا في الذاكرة وقت التشغيل ولا يحتاج إلى حقل `bool` أو فحص شرطي وقت التشغيل، لكنه يمكّن نمط **حالة النوع (`Typestate`)** لتمييز `SecureFrame<'a, Unverified>` عن `SecureFrame<'a, Verified>` وقت الترجمة فقط.
+- في أنماط حالة النوع (`Typestate`) عبر الدورة — مثل `SecureFrame<'a, S>` في حزمة المستوى 9 (`level-09-nostd`) أو آلة حالة المصادقة في المستوى 2 — يرفض مترجم Rust وجود معامل نوع عام `S` غير مستخدم في أي حقل لأنه يحتاج لمعرفة قواعد التباين (`Variance`) والإسقاط (`Drop Check`) لهذا النوع.
+- `PhantomData<S>` نوع **صفري الحجم (`size_of::<PhantomData<S>>() == 0`)**: لا يستهلك بايتًا واحدًا في الذاكرة وقت التشغيل ولا يحتاج إلى حقل `bool` أو فحص شرطي وقت التشغيل، لكنه يمكّن نمط **حالة النوع (`Typestate`)** لتمييز الحالات (مثل `Unverified` عن `Verified`) وقت الترجمة فقط.
 
 ### 6. تواقيع البرهان الصوري (`Kani`)
 

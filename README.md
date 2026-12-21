@@ -180,14 +180,14 @@
 4. [11.4 تصميم الثوابت الموجَّه بالبرهان](level-11-formal-verification-and-capstone/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
 5. [11.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات الأحد عشر في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
-> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** المتوافقة (`#[cfg(kani)]`) مباشرةً في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** المتوافقة (`#[cfg(kani)]`) ونظام التخرج رباعي الوحدات (`protocol` و `queue` (`RingQueue`) و `service` و `fuzz`) مباشرةً في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` وتشغيل المثال المتكامل عبر: `cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system` (أو `cargo kani` من داخل مجلد الحزمة).
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الدروس 11.1–11.5 بصفر تبعيات خارجية: خصائص `Roundtrip`/`Idempotence` (`rle_encode`/`rle_decode` و `normalize_spaces`)، والحساب المحدود دون فيضان (`safe_midpoint` و `clamp_u32`)، وعقود البحث الثنائي (`binary_search_sorted`)، والثوابت المحروسة بالنوع (`BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange`)، ونواة التخرج (`RingQueue` و `parse_frame_header`) من اختبارات فاشلة عمدًا في [`exercises/ex-11-invariants/`](exercises/ex-11-invariants/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 >
 > **ملاحظة حول أدوات التحقق الاستنتاجي:** مقاطع **`Verus`** و**`Creusot`** في درس 11.3 هي **مقاطع مرجعية لأدوات خارجية** (تتطلب سلاسل أدوات مستقلة ولا تُنفَّذ عبر `cargo test` القياسي)، بينما تعمل اختبارات `proptest` وحزم برهان **Kani** مباشرةً داخل [`examples/level-11-verification/`](examples/level-11-verification/).
 >
-> **مشروع المرحلة 11 — مشروع التخرج (Milestone Project):** وسّع [`examples/level-11-verification/`](examples/level-11-verification/) بخاصية `proptest` جديدة وحزمة برهان `#[kani::proof]` تثبت انعدام الفيضان والـ `panic!` على نواة `RingBuffer`/البروتوكول.
-> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-11-verification && cargo clippy --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings` (ومع Kani: `cargo kani` داخل الحزمة).
+> **مشروع المرحلة 11 — مشروع التخرج (Milestone Project):** وسّع [`examples/level-11-verification/`](examples/level-11-verification/) بخاصية `proptest` جديدة وحزمة برهان `#[kani::proof]` تثبت انعدام الفيضان والـ `panic!` على نواة `RingQueue`/البروتوكول.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-11-verification && cargo clippy --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings && cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system` (ومع Kani: `cargo kani` داخل الحزمة).
 
 ---
 

@@ -112,6 +112,9 @@ jobs:
       - name: Run Clippy on level-11-verification
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings
 
+      - name: Run level-11-verification capstone_system example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system
+
       - name: Check ex-09-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio
 
