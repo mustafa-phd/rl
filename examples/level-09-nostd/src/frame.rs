@@ -1,4 +1,4 @@
-//! الدرس 9.5: نواة تحليل وتوثيق إطارات أمان (`SecureFrame`) صالحة لـ `#![no_std]` وبلا `unsafe`.
+//! الدرس 11.5 (`level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md`): نواة تحليل وتوثيق إطارات أمان (`SecureFrame`) صالحة لـ `#![no_std]` وبلا `unsafe`.
 
 use core::hint::black_box;
 use core::marker::PhantomData;

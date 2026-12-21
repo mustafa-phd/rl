@@ -1,0 +1,116 @@
+# 7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)
+
+يُعزّز إصدار **Rust 2024** الأمان الصريح ومرونة التزامن عبر أربع ركائز: الدوال المغلقة غير المتزامنة (**`async || {}`**)، والالتقاط الدقيق في `impl Trait` بـ **`use<..>`**، ووسم **`unsafe extern`** و **`#[unsafe(no_mangle)]`** الصريح في FFI، والتهيئة الكسولة الآمنة عبر الخيوط بـ **`std::sync::LazyLock`** و **`OnceLock`** بلا حزم خارجية.
+
+## مثال عملي: `async || {}` و `use<..>` و `unsafe extern` و `LazyLock`/`OnceLock`
+
+```rust,edition2024
+use std::{pin::pin, sync::{LazyLock, OnceLock}, task::{Context, Poll, Waker}};
+
+static ENGINE: LazyLock<&'static str> = LazyLock::new(|| "rust-2024");
+static MAX_CONN: OnceLock<usize> = OnceLock::new();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn double_val(x: i32) -> i32 { x * 2 }
+
+unsafe extern "C" { fn abs(x: i32) -> i32; }
+
+// التقاط دقيق: يلتقط 'a فقط لا 'b، فيسمح بإسقاط _label مبكرًا!
+fn take_chars<'a, 'b>(s: &'a str, _label: &'b str) -> impl Iterator<Item = char> + use<'a> {
+    s.chars().take(4)
+}
+
+fn poll_once<F: Future>(fut: F) -> F::Output {
+    let mut cx = Context::from_waker(Waker::noop());
+    match pin!(fut).poll(&mut cx) { Poll::Ready(v) => v, Poll::Pending => panic!("pending") }
+}
+
+fn main() {
+    let _ = MAX_CONN.set(128);
+    let mut log = String::from(*ENGINE);
+    let mut append = async |suffix: &str| { log.push_str(suffix); log.len() }; // ✅ Async Closure
+    let len = poll_once(append(":ok"));
+    let iter = { let tmp = String::from("drop-me"); take_chars("rust2024", &tmp) };
+    let head: String = iter.collect();
+    let mag = unsafe { abs(-9) };
+    assert_eq!((head.as_str(), double_val(mag), *MAX_CONN.get().unwrap(), len), ("rust", 18, 128, 12));
+    println!("edition=2024 | head={head} | abs*2={} | max_conn={}", double_val(mag), MAX_CONN.get().unwrap());
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust,edition2024
+// ❌ كتابة extern "C" أو #[no_mangle] بدون unsafe في إصدار Rust 2024
+#[no_mangle]
+pub extern "C" fn bad_export() -> i32 { 1 }
+extern "C" { fn abs(x: i32) -> i32; } // خطأ ترجمة في 2024: يجب كتابة `unsafe extern "C"` و `#[unsafe(no_mangle)]`
+fn main() { let _ = unsafe { abs(-1) }; }
+```
+
+**لماذا يفشل؟** في **Rust 2024**، تصدير رمز غير مشوّه (`no_mangle`) قد يسبّب تصادم رموز (UB)، وتصريح توقيع FFI خاطئ في `extern` يفسد الـ ABI؛ لذا يشترط المترجم **`#[unsafe(no_mangle)]`** و **`unsafe extern`** صراحةً!
+
+## مقارنة ميزات Rust 2024 الأساسية
+
+| الميزة | قبل Rust 2024 | في Rust 2024 | الفائدة الهندسية |
+| --- | --- | --- | --- |
+| **`async \|\| {}`** | `\|\| async move { ... }` (قيود استعارة صارمة) | دالة مغلقة غير متزامنة تستعير من بيئتها مباشرة | كتابة Callbacks غير متزامنة (مع `AsyncFn`/`AsyncFnMut`) بلا `Arc::clone` متكرر |
+| **`impl Trait + use<..>`** | التقاط ضمني يربك مدد الصلاحية في RPIT | `impl Trait` يلتقط كل المدد افتراضيًا، و`use<'a>` يقيّدها بدقة | إسقاط المراجع المؤقتة مبكرًا دون أخطاء Borrow Checker |
+| **`unsafe extern` / `#[unsafe(no_mangle)]`** | `extern "C"` و `#[no_mangle]` بلا `unsafe` | إلزام `unsafe` على الكتلة والسمة مع إمكانية `safe fn` داخله | تدقيق أمني دقيق لكل حدود FFI عبر `#![deny(unsafe_code)]` |
+| **`LazyLock` / `OnceLock`** | حزم خارجية (`lazy_static`, `once_cell`) | مدمجة في `std::sync` (آمنة للخيوط وصفر تبعيات) | تهيئة `static` كسولة أو لمرة واحدة بقيم وقت التشغيل |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **الالتقاط الافتراضي في Rust 2024:** كل `-> impl Trait` يلتقط تلقائيًا **كل** معاملات النوع ومدد الصلاحية في النطاق؛ أضف **`+ use<'a>`** (أو `+ use<>`) فقط عندما تريد استثناء استعارة مؤقتة.
+- **`LazyLock` مقابل `OnceLock`:** استخدم **`LazyLock`** عندما تكون دالة التهيئة ثابتة ومعروفة مسبقًا، و**`OnceLock`** عندما تأتي القيمة لاحقًا من إعدادات وقت التشغيل (`.set(v)` أو `.get_or_init(...)`).
+
+## خطأ شائع
+
+> **الخطأ:** الاستمرار في إضافة حزم `lazy_static` أو `once_cell` لمشاريع جديدة، أو نسيان تحويل `#[no_mangle]` إلى `#[unsafe(no_mangle)]` عند الترقية إلى `edition = "2024"`.
+> **التصحيح:** استخدم **`std::sync::LazyLock`** و **`OnceLock`** مباشرة من المكتبة القياسية، وشغّل `cargo fix --edition` قبل ترقية `Cargo.toml` إلى `edition = "2024"`.
+
+## توقّع النتيجة
+
+ماذا يطبع الكود عند استدعاء `OnceLock::set` مرتين على نفس المتغير الثابت؟
+
+```rust,edition2024
+use std::sync::OnceLock;
+static CFG: OnceLock<u16> = OnceLock::new();
+fn main() {
+    println!("first={} | second={} | val={}", CFG.set(8080).is_ok(), CFG.set(9090).is_ok(), CFG.get().unwrap());
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`first=true | second=false | val=8080`**؛ لأن `OnceLock` يُهيّأ **مرة واحدة فقط** بشكل ذرّي وآمن بين الخيوط، وأي استدعاء لاحق لـ `set` يُعيد `Err(9090)` ويحافظ على القيمة الأولى.
+</details>
+
+## تحدي
+
+اكتب في `edition = "2024"` دالة `first_n<'a, 'b>(nums: &'a [i32], _tag: &'b str, n: usize) -> impl Iterator<Item = &'a i32> + use<'a>` تعيد أول `n` عناصر وتسمح بإسقاط `_tag` قبل استهلاك المكرر، ثم اختبرها في `main`.
+
+<details><summary>الحل المقترح</summary>
+
+```rust,edition2024
+fn first_n<'a, 'b>(nums: &'a [i32], _tag: &'b str, n: usize) -> impl Iterator<Item = &'a i32> + use<'a> {
+    nums.iter().take(n)
+}
+fn main() {
+    let data = [10, 20, 30, 40];
+    let it = { let tag = String::from("temp"); first_n(&data, &tag, 2) };
+    let out: Vec<i32> = it.copied().collect();
+    assert_eq!(out, vec![10, 20]);
+    println!("{out:?}");
+}
+```
+
+</details>
+
+---
+
+- استخدم **`async || {}`** لتبسيط الدوال المغلقة غير المتزامنة، و**`+ use<..>`** لضبط التقاط مدد الصلاحية في `impl Trait`.
+- اعتمد **`unsafe extern`** و **`#[unsafe(no_mangle)]`** لجعل كل عقد FFI واضحًا وقابلًا للتدقيق في Rust 2024.
+- استبدل `lazy_static`/`once_cell` بـ **`std::sync::LazyLock`** و **`OnceLock`** المدمجين في المكتبة القياسية.
+
+**المصادر:** The Rust 2024 Edition Guide (`doc.rust-lang.org/edition-guide/rust-2024/`), `std::sync::LazyLock` & `OnceLock` Docs | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-08-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)

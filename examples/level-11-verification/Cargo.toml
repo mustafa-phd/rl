@@ -1,0 +1,12 @@
+[package]
+name = "level-11-verification"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

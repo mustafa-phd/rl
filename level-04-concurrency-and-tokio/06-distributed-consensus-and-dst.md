@@ -159,4 +159,4 @@ fn main() {
 - طبّق **DST** بعزل الساعة والشبكة والعشوائية خلف سمات (`traits`) والتحكم فيها ببذرة واحدة (`seed`) قابلة لإعادة الإنتاج.
 - استخدم **`BTreeMap`** بدل `HashMap` داخل المحاكي لضمان حتمية 100% في ترتيب الأحداث.
 
-**المصادر:** ورقة Raft (Ongaro & Ousterhout)، هندسة الاختبار في FoundationDB و TigerBeetle، توثيق `turmoil` و `madsim` | **التالي:** [5.1 تخطيط الذاكرة ومحلية الذاكرة المخبئية](../level-05-performance-profiling-simd/01-memory-layout-and-cache-locality.md)
+**المصادر:** ورقة Raft (Ongaro & Ousterhout)، هندسة الاختبار في FoundationDB و TigerBeetle، توثيق `turmoil` و `madsim` | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)

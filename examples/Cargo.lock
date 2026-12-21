@@ -1270,7 +1270,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-05-performance"
+name = "level-05-web-db"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "libsql",
+ "redb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "level-06-performance"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -1278,7 +1294,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-06-unsafe-miri"
+name = "level-07-unsafe-miri"
 version = "0.1.0"
 dependencies = [
  "tracing",
@@ -1286,7 +1302,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-07-crypto-pqc"
+name = "level-08-crypto-pqc"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.11.1",
@@ -1297,13 +1313,6 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "level-08-verification"
-version = "0.1.0"
-dependencies = [
- "proptest",
 ]
 
 [[package]]
@@ -1323,19 +1332,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-11-web-db"
+name = "level-11-verification"
 version = "0.1.0"
 dependencies = [
- "axum",
- "http-body-util",
- "libsql",
- "redb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tower",
+ "proptest",
 ]
 
 [[package]]

@@ -1,0 +1,27 @@
+[package]
+name = "level-06-performance"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wide = "0.7"
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "layout_and_hot_path"
+harness = false
+
+[[bench]]
+name = "simd_benchmarks"
+harness = false
+
+[[bench]]
+name = "scanner_benchmarks"
+harness = false
+
+[lints]
+workspace = true

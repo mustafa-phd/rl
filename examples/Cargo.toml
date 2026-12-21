@@ -5,13 +5,13 @@ members = [
     "level-03-derive",
     "level-03-cli",
     "level-04-tokio",
-    "level-05-performance",
-    "level-06-unsafe-miri",
-    "level-07-crypto-pqc",
-    "level-08-verification",
+    "level-05-web-db",
+    "level-06-performance",
+    "level-07-unsafe-miri",
+    "level-08-crypto-pqc",
     "level-09-nostd",
     "level-10-security",
-    "level-11-web-db",
+    "level-11-verification",
 ]
 
 [workspace.package]
