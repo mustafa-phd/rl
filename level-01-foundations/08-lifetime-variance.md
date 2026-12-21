@@ -1,21 +1,31 @@
-# 1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)
+# 1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping, Variance & Reborrowing`)
 
-التوريث الفرعي (Subtyping) في Rust ينطبق على **مدد الصلاحية** فقط (`'static: 'a` أي `'static` أطول من `'a`)، ويحدّد **التباين (Variance)** متى يسمح المترجم بتمرير مرجع أطول عمرًا مكان مرجع أقصر عمرًا بأمان دون كسر سلامة الذاكرة.
+التوريث الفرعي (**Subtyping**) في Rust لا يعتمد على وراثة الفئات كما في اللغات كائنية التوجه، بل ينطبق على **مدد الصلاحية** فقط (`'static <: 'a` أي `'static` نوع فرعي لكل مدة `'a` لأنها تعيش على الأقل بقدرها)؛ ويحدّد **التباين (Variance)** متى يسمح المترجم بتمرير نوع فرعي مكان نوع أعمّ دون فتح ثغرة مؤشّر معلّق (**Dangling Pointer**).
+
+في هذا الدرس نغطّي التوريث الفرعي والتباين بدقة **Rustonomicon**: العلاقة `'long <: 'short`، الأنواع الثلاثة للتباين (**Covariant**، **Invariant**، **Contravariant**)، البرهان الدقيق لسبب وجوب ثبات `&'a mut T` في `T`، جدول وصفات `PhantomData<T>` للتحكم في التباين، والفرق الحاسم بين **إعادة الاستعارة (`&mut *r`)** ونقل ملكية `&mut T`.
 
 ## مثال عملي: التباين الطردي (`Covariant`) والعكسي (`Contravariant`)
 
 ```rust
 // &'a T متباين طرديًا (Covariant) مع 'a: يمكن تقصير &'static str إلى &'a str تلقائيًا
-fn print_two<'a>(a: &'a str, b: &'a str) { println!("{a} | {b}"); }
+fn print_two<'a>(a: &'a str, b: &'a str) {
+    println!("{a} | {b}");
+}
 
 // fn(&'a str) متباين عكسيًا (Contravariant): دالة تقبل أي 'a تصلح حيث يُطلب &'static str
-fn run_static(f: fn(&'static str)) { f("ثابت عالمي"); }
-fn accept_any(s: &str) { println!("قبول عام: {s}"); }
+fn run_static(f: fn(&'static str)) {
+    f("ثابت عالمي");
+}
+
+fn accept_any(s: &str) {
+    println!("قبول عام: {s}");
+}
 
 fn main() {
     let global: &'static str = "Rust";
     let local = String::from("Variance");
     print_two(global, &local); // تقلّص عمر global إلى عمر local بأمان (Covariance)
+
     let f: fn(&'static str) = accept_any; // Contravariance في معامل الدالة
     run_static(f);
 }
@@ -23,11 +33,13 @@ fn main() {
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` بفصل مدة صلاحية الاستعارة المتغيرة `'b` عن مدة العناصر `'a` (`&'b mut Vec<&'a str>`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): ثبات `&'a mut T` في `T`
 
 ```rust
 // ❌ &'a mut T ثابت (Invariant) في T: يمنع تمرير &mut &'static str مكان &mut &'a str!
-fn overwrite<'a>(slot: &mut &'a str, val: &'a str) { *slot = val; }
+fn overwrite<'a>(slot: &mut &'a str, val: &'a str) {
+    *slot = val;
+}
 
 fn main() {
     let mut global: &'static str = "خالد";
@@ -39,34 +51,163 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** لو كان `&mut T` متباينًا طرديًا في `T`، لسمح بكتابة `&temp` المؤقت داخل `global`، وعند خروج `temp` يصبح `global` مرجعًا معلقًا (Dangling Reference)! لذا جعلت Rust النوع `&'a mut T` **ثابتًا (Invariant)** في `T`.
+**لماذا يفشل؟** لو كان `&mut T` متباينًا طرديًا في `T`، لسمح بكتابة `&temp` المؤقت داخل `global`، وعند خروج `temp` يصبح `global` مرجعًا معلّقًا (**Use-After-Free**)! لذلك جعلت Rust النوع `&'a mut T` **ثابتًا (`Invariant`)** في `T`.
 
-## جدول قواعد التباين في Rust
+## التوريث الفرعي (`Subtyping`) والتباين من المبادئ الأولى
+
+نكتب **`T <: U`** (تُقرأ: `T` نوع فرعي من `U`) عندما يكون `T` **على الأقل بفائدة `U`**، أي يمكن تمرير `T` بأمان في كل موضع يتوقع `U`. في Rust:
+- إذا كانت **`'long: 'short`** (`'long` تعيش على الأقل بقدر `'short`)، فإن **`'long <: 'short`**، وبالتالي **`'static <: 'a`** لكل مدة `'a`.
+- **التباين (Variance)** خاصية لمُنشئ النوع `F<T>` تحدّد كيف تنتقل علاقة `T <: U` عبر `F`:
+
+| نوع التباين | القاعدة الرياضية (بافتراض `T <: U`) | المعنى العملي | المثال الأشهر |
+| --- | --- | --- | --- |
+| **طردي (`Covariant`)** | `F<T> <: F<U>` (نفس الاتجاه) | يمكنك **تقصير** مدة الصلاحية (`&'static T` ← `&'a T`) | `&'a T`، `Box<T>`، `Vec<T>`، `fn() -> T`، `*const T` |
+| **ثابت (`Invariant`)** | لا علاقة بين `F<T>` و `F<U>` | يجب **تطابق المدّة تمامًا**؛ ممنوع التقصير وممنوع التطويل | `&'a mut T` في **`T`**، `UnsafeCell<T>`، `Cell<T>`، `RefCell<T>`، `*mut T` |
+| **عكسي (`Contravariant`)** | `F<U> <: F<T>` (**عكس** الاتجاه) | دالة تقبل مدة أعمّ/أقصر (`&'a str`) أصلح من دالة تشترط `'static` | `fn(T)` في معامل الدالة **`T`** |
+
+> **تشبيه وحدوده:** تخيّل **Covariant** كـ «متجر يبيع سلعًا صالحة لسنة مكان طلبك لسلعة صالحة ليوم» (المشتري رابح)، و**Contravariant** كـ «طبيب يعالج كل الأعمار مكان طلبك لطبيب يعالج كبار السن فقط» (المستفيد رابح)، أما **Invariant** فـ «حساب بنكي مشترك للإيداع والسحب معًا»: أي تخفيف في شروط الإيداع يفسد ضمانات السحب. **أين ينكسر التشبيه؟** التباين في Rust لا يتعلق بالوراثة السلوكية (OOP)، بل يقتصر على مدد الصلاحية لضمان سلامة الذاكرة وقت الترجمة.
+
+## البرهان الدقيق: لماذا يجب أن يكون `&'a mut T` ثابتًا (`Invariant`) في `T`؟
+
+لنفترض **جدلًا** أن `&'a mut T` كان متباينًا طرديًا (**Covariant**) في `T`، ولنتتبع الكارثة خطوة بخطوة على الكود أعلاه (`overwrite`):
+
+1. نعرّف متغيرًا `let mut global: &'static str = "خالد";` — نوعه المضمون للمترجم هو **`&'static str`** (صالح طوال البرنامج).
+2. داخل الكتلة الداخلية نُنشئ `temp: String` بعمر قصير `'short`، فيكون نوع `&temp` هو **`&'short str`**.
+3. لو كان `&mut T` طرديًا في `T`، ولأن `'static <: 'short` (إذن `&'static str <: &'short str`)، لقبل المترجم تحويل `&mut global` من **`&mut &'static str`** إلى **`&mut &'short str`**.
+4. تستدعي `overwrite` العملية `*slot = &temp;` فتكتب عنوان الذاكرة المؤقتة لـ `temp` داخل `global`!
+5. نخرج من الكتلة الداخلية عند `}` ← يُستدعى `drop(temp)` وتُحرّر ذاكرة `"مؤقت"` على الـ Heap فورًا.
+6. في السطر التالي `println!("{global}")`، يعتقد المترجم أن `global` ما زال من النوع الآمن **`&'static str`**، فيقرأ ذاكرة محرّرة (**Use-After-Free** في Rust آمنة بلا أي `unsafe`!).
+
+- **النتيجة البرهانية:** لأن `&'a mut T` يتيح **القراءة والكتابة معًا** (إخراج `T` وإدخال `T`)، فلو كان طرديًا لأفسد الكتابة، ولو كان عكسيًا لأفسد القراءة؛ لذا الحل السليم الوحيد هو أن يكون **`Invariant` في `T`**.
+- **وماذا عن `'a` في `&'a mut T`؟** `&'a mut T` يظل **طرديًا (`Covariant`) في `'a`** نفسها؛ لأن تقصير مدة **الاستعارة نفسها** (إرجاع القفل مبكرًا) آمن دائمًا ولا يغيّر نوع القيمة المخزّنة `T`.
+
+## جدول التباين الكامل لأنواع Rust الأساسية
 
 | النوع | التباين مع `'a` | التباين مع `T` | السبب الهندسي |
 | --- | --- | --- | --- |
-| **`&'a T`** | **Covariant** | **Covariant** | قراءة فقط؛ تقصير عمر القراءة آمن دائمًا |
-| **`&'a mut T`** | **Covariant** | **Invariant** | الكتابة عبر المرجع تمنع تغيير عمر `T` للداخل أو الخارج |
-| **`fn(T) -> U`** | — | **Contravariant** في `T`، **Covariant** في `U` | دالة تقبل مدخلًا أعمّ (`&'a str`) أكثر فائدة من `&'static str` |
-| **`Cell<T>` / `UnsafeCell<T>`** | — | **Invariant** | التعديل الداخلي يكافئ `&mut T` فيمنع التباين |
-| **`Box<T>` / `Vec<T>`** | — | **Covariant** | ملكية حصرية بلا مشاركة متغيرة متزامنة |
+| **`&'a T`** | **Covariant** | **Covariant** | وصول قراءة فقط؛ تقصير عمر القراءة آمن دائمًا |
+| **`&'a mut T`** | **Covariant** | **Invariant** | تقصير مدة الاستعارة `'a` آمن، لكن الكتابة في `T` تفرض ثبات `T` |
+| **`Box<T>` / `Vec<T>`** | — | **Covariant** | ملكية حصرية كاملة بلا مشاركة متغيرة متزامنة |
+| **`fn(T) -> U`** | — | **Contravariant** في `T`، **Covariant** في `U` | المدخلات عكسية (تقبل أعمّ) والمخرجات طردية (تعيد أخصّ) |
+| **`UnsafeCell<T>`** | — | **Invariant** | الأساس الوحيد للتعديل الداخلي في Rust؛ أي تباين فيه يكسر السلامة |
+| **`Cell<T>` / `RefCell<T>`** | — | **Invariant** | مبنيان فوق `UnsafeCell<T>` فيرثان ثباته في `T` |
+| **`*const T`** | — | **Covariant** | مؤشر خام للقراءة فقط (كـ `&T` دون ضمان مدة صلاحية) |
+| **`*mut T`** | — | **Invariant** | مؤشر خام للقراءة والكتابة (كـ `&mut T` في `T`) |
+
+## التحكم في التباين عبر `PhantomData<T>` (وصفات Rustonomicon)
+
+عندما تبني هيكلًا عامًا لا يخزّن `T` أو `'a` مباشرةً في حقوله (مثل مؤشر خام أو معرّف نوعي `TypedId<T>` أو مكرّر صفري النسخ)، يحدّد `PhantomData<...>` التباين (وقواعد `Send`/`Sync` و Drop Check) بحجم **صفر بايت (ZST)**:
+
+| الوصفة (`PhantomData`) | التباين مع `'a` | التباين مع `T` | متى تختارها؟ |
+| --- | --- | --- | --- |
+| **`PhantomData<T>`** | — | **Covariant** (يمتلك `T` لـ Drop Check) | هيكل يمتلك `T` منطقيًا (مثل `Vec<T>` مخصّص) |
+| **`PhantomData<&'a T>`** | **Covariant** | **Covariant** | استعارة قراءة منطقية بعمر `'a` |
+| **`PhantomData<&'a mut T>`** | **Covariant** | **Invariant** | استعارة تعديل منطقية بعمر `'a` |
+| **`PhantomData<fn(T)>`** | — | **Contravariant** | مستهلِك منطقي لـ `T` دون امتلاكه (`Send + Sync` دائمًا) |
+| **`PhantomData<fn(T) -> T>`** | — | **Invariant** | ثبات صارم في `T` مع إبقاء الهيكل `Send + Sync` دون `UnsafeCell` |
+| **`PhantomData<Cell<T>>`** | — | **Invariant** | ثبات في `T` مع إلغاء `Sync` تلقائيًا |
+| **`PhantomData<*const T>`** | — | **Covariant** | تباين طردي بلا ملكية Drop Check (لكن يلغي `Send`/`Sync`) |
+| **`PhantomData<*mut T>`** | — | **Invariant** | تباين ثابت بلا ملكية Drop Check (ويلغي `Send`/`Sync`) |
+
+```rust
+use std::marker::PhantomData;
+
+// Covariant في 'a و T: يقبل تقصير &'static str إلى &'a str تلقائيًا
+struct ReadHandle<'a, T> {
+    id: u64,
+    _marker: PhantomData<&'a T>,
+}
+
+// Invariant في T مع إبقاء النوع خفيفًا وخاليًا من unsafe
+struct InvariantSlot<T> {
+    id: u64,
+    _marker: PhantomData<fn(T) -> T>,
+}
+
+fn accept_short<'a>(h: ReadHandle<'a, u8>) -> u64 {
+    h.id
+}
+
+fn main() {
+    let static_handle: ReadHandle<'static, u8> = ReadHandle {
+        id: 7,
+        _marker: PhantomData,
+    };
+    // ✅ Covariance: تقلّص ReadHandle<'static, u8> إلى ReadHandle<'a, u8>
+    let id = accept_short(static_handle);
+
+    let slot: InvariantSlot<&'static str> = InvariantSlot {
+        id: 42,
+        _marker: PhantomData,
+    };
+    println!("covariant_id={id} | invariant_slot_id={}", slot.id);
+}
+```
+
+## إعادة الاستعارة (`Reborrowing`: `&mut *r`) مقابل نقل `&mut T`
+
+المرجع الحصري `&mut T` **لا يطبّق `Copy`** (لأن نسخه سيصنع مرجعين تعديليين لنفس البيانات ويكسر الحصرية!). إذن كيف نستطيع تمرير `r: &mut String` إلى دالة ثم استخدام `r` مرة أخرى في السطر التالي؟
+
+السر هو **إعادة الاستعارة التلقائية (`Implicit Reborrow`)**: عندما يرى المترجم أن معامل الدالة هو نوع مرجعي صريح مثل `&mut String`، يحوّل تلقائيًا تمرير `r` إلى **`&mut *r`** — أي يستعير من `r` استعارة فرعية أقصر عمرًا بدل نقل ملكية `r`، فتعود `r` صالحة فور انتهاء الاستدعاء! أما مع **دالة عامة `fn consume<T>(x: T)`** فلا يطبّق المترجم إعادة استعارة تلقائية بل **ينقل `r` (Move)** إلا إذا كتبت `&mut *r` صراحةً:
+
+```rust
+fn append_tag(buf: &mut String) {
+    buf.push_str("-v1");
+}
+
+fn consume_generic<T>(_val: T) {}
+
+fn main() {
+    let mut text = String::from("release");
+    let r: &mut String = &mut text;
+
+    // 1) معامل ملموس (&mut String): يعيد المترجم الاستعارة تلقائيًا كـ &mut *r
+    append_tag(r);
+    // ✅ r ما زال حيًّا لأن append_tag استعارته مؤقتًا ولم تنقله
+    append_tag(r);
+
+    // 2) دالة عامة <T>: إعادة استعارة صريحة (&mut *r) تمنع نقل r!
+    consume_generic(&mut *r);
+    println!("final={r}");
+}
+```
+
+### خطأ قريب (Near-Miss): نقل `&mut T` عند تمريره لدالة عامة
+
+```rust
+// ❌ تمرير r: &mut String مباشرةً إلى معامل عام T ينقل r بدل إعادة استعارته!
+fn consume_generic<T>(_val: T) {}
+
+fn main() {
+    let mut text = String::from("data");
+    let r: &mut String = &mut text;
+    consume_generic(r); // نُقلت ملكية r هنا (Move) لأن المعامل عام T
+    println!("{r}");    // خطأ ترجمة E0382: borrow of moved value: `r`
+}
+```
+
+**لماذا يفشل؟** لأن `consume_generic<T>` لا تفرض أن المعامل `&mut _`, فلا يُدرج المترجم إعادة استعارة ضمنية ويُعامل `r` كأي قيمة غير `Copy` تُنقل عند التمرير. الحل هو تمرير `&mut *r` صراحةً.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ما معنى `'long: 'short`؟** تعني "`'long` تعيش على الأقل بقدر `'short`"؛ لذا `'static` نوع فرعي لكل مدة صلاحية.
-- **قاعدة سريعة:** كل نوع **للقراءة فقط** يكون **Covariant**؛ وكل نوع يتيح **الكتابة/التعديل** على `T` (`&mut T`، `Cell<T>`) يصبح **Invariant** في `T`.
+- **ما معنى `'long: 'short`؟** تعني «`'long` تعيش على الأقل بقدر `'short`»؛ لذا `'static` نوع فرعي لكل مدة صلاحية.
+- **قاعدة سريعة لحفظ التباين:** كل نوع **للقراءة فقط** يكون **Covariant**؛ وكل نوع يتيح **الكتابة/التعديل** على `T` (`&mut T`، `Cell<T>`، `*mut T`) يصبح **Invariant** في `T`؛ ومعاملات مؤشرات الدوال `fn(T)` هي الحالة القياسية الوحيدة لـ **Contravariant**.
+- **التركيب داخل الهياكل:** إذا احتوى `struct` على حقلين لـ `T` أحدهما `Covariant` والآخر `Invariant`، يصبح الهيكل بالكامل **`Invariant`** في `T` (الأكثر تقييدًا يغلب دائمًا).
 
 ## خطأ شائع
 
-> **الخطأ:** كتابة `fn push<'a>(buf: &'a mut Vec<&'a str>, s: &'a str)` بمدة واحدة فتُجمّد `buf` طوال عمر `'a`!
-> **التصحيح:** افصل مدة الاستعارة المتغيرة عن مدة البيانات بمدّتين: `fn push<'a, 'b>(buf: &'b mut Vec<&'a str>, s: &'a str)`.
+> **الخطأ:** كتابة `fn push<'a>(buf: &'a mut Vec<&'a str>, s: &'a str)` بمدة واحدة فتُجمّد `buf` طوال عمر `'a` بسبب ثبات `T = Vec<&'a str>` داخل `&'a mut T`!
+> **التصحيح:** افصل مدة الاستعارة المتغيرة عن مدة البيانات بمدّتين: `fn push<'a, 'b>(buf: &'b mut Vec<&'a str>, s: &'a str)` (أو دع الاستنتاج التلقائي Elision يفصلها لك عبر `buf: &mut Vec<&'a str>`).
 
 ## توقّع النتيجة
 
 هل ينجح هذا الكود عندما يفصل المترجم تلقائيًا مدة الاستعارة المتغيرة (`&mut`) عن مدة العناصر (`'a`) عبر الاستنتاج التلقائي (Elision)؟
 
 ```rust
-fn push_item<'a>(list: &mut Vec<&'a str>, item: &'a str) { list.push(item); }
+fn push_item<'a>(list: &mut Vec<&'a str>, item: &'a str) {
+    list.push(item);
+}
+
 fn main() {
     let mut items: Vec<&str> = Vec::new();
     let label = String::from("ok");
@@ -75,21 +216,25 @@ fn main() {
 }
 ```
 
-<details><summary>تحقق من توقعك</summary>
+<details>
+<summary>تحقق من توقعك</summary>
 
-**ينجح ويطبع `len=1`**؛ لأن المترجم يستنتج تلقائيًا مدة صلاحية مستقلة للاستعارة المتغيرة (`&mut`) فتنتهي فور انتهاء `push_item`، وتبقى `items` متاحة للقراءة بعدها مع الحفاظ على ثبات `T = &'a str`.
+**ينجح ويطبع `len=1`**؛ لأن المترجم يستنتج تلقائيًا مدة صلاحية مستقلة للاستعارة المتغيرة (`&'b mut`) فتنتهي فور انتهاء `push_item`، وتبقى `items` متاحة للقراءة بعدها مع الحفاظ على ثبات `T = Vec<&'a str>`.
+
 </details>
 
 ## تحدي
 
 اكتب `pick_longer_lived<'a, 'b: 'a>(x: &'b str, y: &'a str) -> &'a str` تعيد `x` إذا كان طولها أكبر من `y` وإلا `y`، واختبرها في `main` مع `&'static str` و `String` محلي.
 
-<details><summary>الحل المقترح</summary>
+<details>
+<summary>الحل المقترح</summary>
 
 ```rust
 fn pick_longer_lived<'a, 'b: 'a>(x: &'b str, y: &'a str) -> &'a str {
     if x.len() > y.len() { x } else { y }
 }
+
 fn main() {
     let static_s: &'static str = "principal-rust";
     let local_s = String::from("hi");
@@ -103,8 +248,9 @@ fn main() {
 
 ---
 
-- **`Covariant`** (`&'a T`): يسمح بتمرير مدة أطول (`'static`) مكان مدة أقصر (`'a`) لأن الوصول للقراءة فقط.
-- **`Invariant`** (`&'a mut T` في `T` و `Cell<T>`): يمنع تغيير عمر `T` لحماية المراجع من التلف عند الكتابة.
-- **`Contravariant`** (`fn(&'a T)`): دالة تقبل أي عمر تصحّ حيث يُطلب عمر أطول كـ `'static`.
+- **`Covariant`** (`&'a T`، `Box<T>`، `Vec<T>`): يسمح بتمرير مدة أطول (`'static`) مكان مدة أقصر (`'a`) لأن الوصول للقراءة أو الملكية الحصرية.
+- **`Invariant`** (`&'a mut T` في `T`، `UnsafeCell<T>`، `Cell<T>`، `RefCell<T>`، `*mut T`): يمنع تغيير عمر `T` لحماية المراجع من التلف عند الكتابة (Use-After-Free).
+- **`Contravariant`** (`fn(T)` في `T`): دالة تقبل أي عمر (`&'a str`) تصلح حيث يُطلب عمر أطول (`&'static str`).
+- استخدم **`PhantomData`** لضبط التباين في الهياكل العامة بدون كلفة، وتذكّر أن **`&mut *r`** يعيد الاستعارة بدل نقل `&mut T` في الدوال العامة.
 
-**المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
+**المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rustonomicon (PhantomData)](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)
