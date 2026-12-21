@@ -40,9 +40,10 @@ fn main() {
 
 ```bash
 # 1) معقّمات LLVM (على nightly — تكشف أخطاء unsafe و C FFI بسرعة قريبة من الأصلية):
+# يتطلب -Z build-std تثبيت rust-src أولًا: rustup +nightly component add rust-src
 RUSTFLAGS="-Z sanitizer=address" cargo +nightly test --target x86_64-unknown-linux-gnu # ASan
-RUSTFLAGS="-Z sanitizer=thread"  cargo +nightly test --target x86_64-unknown-linux-gnu # TSan
-RUSTFLAGS="-Z sanitizer=memory"  cargo +nightly test --target x86_64-unknown-linux-gnu # MSan
+RUSTFLAGS="-Z sanitizer=thread"  cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # TSan
+RUSTFLAGS="-Z sanitizer=memory"  cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # MSan
 
 # 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging):
 ulimit -c unlimited
@@ -95,7 +96,7 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!
-- **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة (مع `--target` محدد ليعاد بناء المكتبة القياسية).
+- **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`.
 
 ## خطأ شائع
 
