@@ -162,4 +162,4 @@ fn main() {
 - `Typestate` + `PhantomData` يمنعان استدعاء العمليات بترتيب خاطئ وقت الترجمة بتكلفة **0 بايت**.
 - استخدم `Typestate` للانتقالات المعروفة وقت الترجمة، و `enum` للحالات الديناميكية وقت التشغيل.
 
-**المصادر:** Rust Design Patterns، Effective Rust، High Assurance Rust | **التالي:** [2.3 التعميم والسمات](03-generics-and-traits.md)
+**المصادر:** Rust Design Patterns، Effective Rust، High Assurance Rust | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
