@@ -37,8 +37,8 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled)::"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|aya_ebpf|embedded_hal|libfuzzer_sys|criterion|thiserror|anyhow|rustix|seccompiler|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|axum_extra|hyper|reqwest|tonic|tower|tower_http|sqlx|libsql|turso|diesel|redb|sled|jsonwebtoken|pasetors|rusty_paseto|oauth2|openidconnect)::"),
     re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
