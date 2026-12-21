@@ -75,6 +75,11 @@ fn main() {
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب أخطاء المكتبة بـ `thiserror` في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) وسلسلة سياق `anyhow` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-cli
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

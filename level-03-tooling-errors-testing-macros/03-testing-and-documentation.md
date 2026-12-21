@@ -114,6 +114,11 @@ cargo test --test billing_test  # يشغّل ملف التكامل tests/billing
   - **لا وصول للعناصر الخاصة:** استدعاء `billing::clamp_percent(50)` من `tests/billing_test.rs` يفشل وقت الترجمة؛ لأن ملفات `tests/*.rs` مستهلك خارجي لا يرى إلا `pub`.
   - **لا يختبر حزمة تنفيذية فقط (`src/main.rs`):** لا يمكن لـ `tests/*.rs` استيراد `src/main.rs` مباشرة؛ لاختبار تطبيق تنفيذي بالتكامل، انقل المنطق إلى `src/lib.rs` واجعل `src/main.rs` غلافًا رقيقًا يستدعيه.
 
+> **تطبيق عملي قابل للتشغيل:** شغّل اختبارات الوحدة والتوثيق (`rustdoc`) في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) واختبارات التكامل في [`core_integration.rs`](../examples/level-03-core-lib/tests/core_integration.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

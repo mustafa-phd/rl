@@ -1,0 +1,18 @@
+[package]
+name = "level-03-core-lib"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# ميزة إضافية (Additive Feature) تفعّل تسلسل serde اختياريًا دون تغيير السلوك الافتراضي
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -48,6 +48,11 @@ fn main() {
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة لماكرو `#[derive(TypeName)]` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختباراتها في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-03-derive
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

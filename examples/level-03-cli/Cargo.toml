@@ -1,0 +1,17 @@
+[package]
+name = "level-03-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+level-03-core-lib = { path = "../level-03-core-lib", features = ["serde"] }
+level-03-derive = { path = "../level-03-derive" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

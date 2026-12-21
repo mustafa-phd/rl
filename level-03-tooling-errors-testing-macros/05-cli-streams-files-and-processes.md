@@ -59,6 +59,12 @@ fn main() -> io::Result<()> {
 // // نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو bincode::serialize(&r)
 ```
 
+> **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة بـ `clap` و `BufReader`/`BufWriter` و `serde_json` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
+> ```bash
+> cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
+> printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
