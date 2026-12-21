@@ -115,6 +115,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `split_at_mut_raw` (تقسيم شريحة بمؤشرات خام متباعدة وفحص حدود `mid`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - `unsafe` يفتح 5 قدرات محددة ولا يُوقف مدقق الاستعارة؛ التوثيق الصارم بتعليق `// SAFETY:` إلزامي هندسيًا.

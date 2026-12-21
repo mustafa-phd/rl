@@ -146,6 +146,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `init_array` و `try_init_array_panic_safe` (تنظيف `Drop` الجزئي لـ `MaybeUninit<T>` عند `panic!`) و `OwnedBox<T>` (`NonNull<T>` + `PhantomData<T>`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - استخدم `MaybeUninit<T>` و `ptr::write` لتهيئة الذاكرة غير المهيأة، و `ptr::drop_in_place` قبل `dealloc` للأنواع التي تطبّق `Drop`.

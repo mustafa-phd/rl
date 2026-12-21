@@ -1,6 +1,6 @@
 # 9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)
 
-حزمة **`embedded-hal`** توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل مشغّل المستشعر (Driver) عن العتاد، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`**) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره بـ Mock على الحاسوب!
+حزمة **`embedded-hal`** (الإصدار 1.0) توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل منطق مشغّل المستشعر (Driver) عن تفاصيل الشريحة ونظام التشغيل، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`** و`stm32f4xx-hal` و`esp-hal`) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره حتميًا في CI بـ **`embedded-hal-mock`**!
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
@@ -57,24 +57,164 @@ fn main() {}
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
 
-## مقارنة طبقات البرمجيات المدمجة و HALs (`nrf-hal` مقابل `rppal`)
-| الطبقة | المسؤولية | مثال في منظومة Rust |
+## المعمارية رباعية الطبقات لـ Embedded Rust
+
+تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
+
+| الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
+| --- | --- | --- | --- |
+| **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
+| **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
+| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`TempSensor<SPI, LED>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
+
+> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
+
+## تشريح سمات `embedded-hal` 1.0 الجوهرية
+
+### 1. `SpiDevice` مقابل `SpiBus` ومشاركة الناقل (`embedded-hal-bus`)
+
+في `embedded-hal` 1.0، فُصلت واجهة SPI إلى سمتين بمسؤوليتين مختلفتين تمامًا:
+
+| السمة | ماذا تملك؟ | متى تستخدمها في مشغّل؟ |
 | --- | --- | --- |
-| **PAC (Peripheral Access)** | تغليف آلي لسجلات MMIO لشريحة محددة | `stm32f4`, `nrf52840-pac` |
-| **MCU HAL (Bare-Metal `no_std`)** | واجهة متحكم دقيق مباشر على السجلات تطبّق `embedded-hal` | **`nrf-hal`** (Nordic nRF)، `stm32f4xx-hal`, `esp-hal` |
-| **Linux SBC HAL (`std`)** | واجهة محيطيات (GPIO/SPI/I2C) فوق Linux تطبّق `embedded-hal` | **`rppal`** (Raspberry Pi Linux HAL) |
-| **Driver (`embedded-hal`)** | منطق المستشعر مستقل تمامًا عن الشريحة والنظام | مشغّل عام `<S: SpiDevice, P: OutputPin>` يعمل على الاثنين |
+| **`SpiBus`** | خطوط الناقل الخام فقط (`MOSI`/`MISO`/`SCLK`) **دون** إدارة خط اختيار الشريحة (`CS`) | داخل حزم الـ HAL أو عند كتابة مكيّف ناقل مخصّص؛ **تجنّبها في مشغّلات المستشعرات** لأنها لا تدعم مشاركة الناقل بأمان |
+| **`SpiDevice`** | جهازًا واحدًا على الناقل مع إدارة **تلقائية وذرّية لخط `CS`** طوال المعاملة (`transaction`) | **الخيار الإلزامي لمشغّلات المستشعرات!** تُمكّن عدة مشغّلات من مشاركة نفس وحدة SPI عبر **`embedded-hal-bus`** (`ExclusiveDevice`, `RefCellDevice`, `CriticalSectionDevice`, `MutexDevice`) دون تداخل البايتات أو بقاء `CS` منخفضًا عند خطأ |
+
+أقوى ميزة في `SpiDevice` هي دالة **`transaction(&mut [Operation])`** التي تُبقي خط `CS` مُفعّلًا (Low) طوال سلسلة عمليات متتابعة (`Write` ثم `DelayNs` ثم `Read` أو `Transfer`) ثم ترفعه تلقائيًا عند النهاية أو عند أي خطأ:
+
+```rust
+// نمذجة ذاتية لعملية SpiDevice::transaction ذرّية تُبقي خط CS نشطًا عبر عدة خطوات
+enum Operation<'a> {
+    Write(&'a [u8]),
+    Read(&'a mut [u8]),
+    DelayNs(u32),
+}
+
+trait SpiDeviceTx {
+    type Error;
+    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), Self::Error>;
+}
+
+struct SharedSpiMock {
+    cs_asserted: bool,
+    events: Vec<&'static str>,
+    last_tx: Vec<u8>,
+    total_delay_ns: u32,
+    response: [u8; 2],
+}
+
+impl SpiDeviceTx for SharedSpiMock {
+    type Error = ();
+    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {
+        self.cs_asserted = true; // تفعيل CS تلقائيًا قبل أول عملية
+        self.events.push("cs_low");
+        for op in ops {
+            match op {
+                Operation::Write(tx) => {
+                    self.last_tx.extend_from_slice(tx);
+                    self.events.push("write");
+                }
+                Operation::DelayNs(ns) => {
+                    self.total_delay_ns += *ns;
+                    self.events.push("delay");
+                }
+                Operation::Read(buf) => {
+                    buf.copy_from_slice(&self.response[..buf.len()]);
+                    self.events.push("read");
+                }
+            }
+        }
+        self.cs_asserted = false; // تحرير CS تلقائيًا بعد اكتمال المعاملة
+        self.events.push("cs_high");
+        Ok(())
+    }
+}
+
+fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
+    let mut rx = [0u8; 2];
+    spi.transaction(&mut [
+        Operation::Write(&[reg]),
+        Operation::DelayNs(500),
+        Operation::Read(&mut rx),
+    ])?;
+    Ok(rx)
+}
+
+fn main() {
+    let mut dev = SharedSpiMock {
+        cs_asserted: false,
+        events: Vec::new(),
+        last_tx: Vec::new(),
+        total_delay_ns: 0,
+        response: [0x12, 0x34],
+    };
+    assert_eq!(read_sensor_reg(&mut dev, 0x0F).unwrap(), [0x12, 0x34]);
+    assert!(!dev.cs_asserted);
+    assert_eq!(dev.last_tx, vec![0x0F]);
+    assert_eq!(dev.total_delay_ns, 500);
+    assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
+    println!("spi transaction ok: {:?}", dev.events);
+}
+```
+
+### 2. ناقل `I2c` (عنونة 7-بت و`Repeated Start` عبر `write_read`) وسمة `DelayNs`
+
+- **`I2c` (عنونة 7-بت و`write_read`):** يتشارك عدة مستشعرات سلكَين فقط (`SDA`/`SCL`) ويُخاطَب كل مستشعر بعنوان **7-بت** (مثل `0x48`). لقراءة سجل داخل مستشعر I2C، لا تستدعِ `write()` ثم `read()` منفصلتين — لأن `write()` تصدر إشارة `STOP` فتُحرّر الناقل وقد يتدخل سيّد آخر أو يصفر المستشعر مؤشّره! استخدم دائمًا **`i2c.write_read(0x48, &[REG_TEMP], &mut rx)`** التي تصدر إشارة **بدء متكرر (`Repeated Start — Sr`)** دون تحرير الناقل.
+- **`DelayNs`:** توفر تأخيرات محمولة بدقة النانوثانية/الميكروثانية/المليثانية (`delay_ns`, `delay_us`, `delay_ms`) لنبضات إعادة الضبط (Reset) وزمن استقرار محوّل ADC دون كتابة حلقات انتظار تعتمد على تردد معالج معين.
+
+### 3. `embedded-hal-async` + `embassy` (نقل `DMA` غير متزامن بصفر Heap)
+
+سمات `embedded-hal` القياسية **حاجزة (Blocking)**: أثناء انتظار `spi.transfer(...)` أو `delay.delay_ms(50)` يدور المعالج في انتظار نشط (Busy-waiting) مهدرًا الطاقة وزمن المعالجة.
+حزمة **`embedded-hal-async`** توفر نظائر `async fn` (`SpiDevice::transaction().await`, `I2c::write_read().await`, `DelayNs::delay_ms().await`) يعمل عليها وقت تشغيل **`embassy`**:
+
+- **صفر تخصيص Heap:** كل مهمة `#[embassy_executor::task]` تُخصّص ساكنًا في `.bss` وقت الترجمة.
+- **نوم عميق تلقائي (`WFI`/`WFE`):** يطلق المشغّل نقل **DMA** ويعيد `Poll::Pending`، فينام المعالج باستهلاك ميكروأمبير حتى توقظه مقاطعة اكتمال DMA!
+
+### 4. الاختبار الحتمي في CI عبر `embedded-hal-mock`
+
+قبل لمس أي لوحة إلكترونية، تحقّق من كل تسلسل سلكي وحالات الأعطال على خادم CI (`x86_64`) عبر **`embedded-hal-mock`** الذي يطابق المعاملات بالترتيب الدقيق ويتحقق عبر `mock.done()` من عدم بقاء أي معاملة غير منفّذة:
+
+```rust
+// [خارجي: يتطلب embedded-hal-mock = "0.11" في dev-dependencies]
+use embedded_hal::spi::SpiDevice;
+use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};
+
+let expectations = [
+    SpiTx::transaction_start(),
+    SpiTx::transfer(vec![0x01, 0x00], vec![0x00, 82]),
+    SpiTx::transaction_end(),
+];
+let mut spi = SpiMock::new(&expectations);
+let mut rx = [0u8; 2];
+spi.transfer(&mut rx, &[0x01, 0x00]).unwrap();
+assert_eq!(rx[1], 82);
+spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايتًا زائدًا أو نسي إغلاق المعاملة
+```
+
+## تشريح تراكيب Rust من المبادئ الأولى
+
+| التركيب | ماذا يعني؟ | لماذا اختارته `embedded-hal`؟ |
+| --- | --- | --- |
+| **الأنواع المرتبطة (`type Error;`) مقابل المعمّمات (`Trait<E>`)** | `type Error;` يحدّد نوع خطأ **واحدًا فقط** لكل تطبيق للسمة (مثل `nrf_hal::spi::Error`)، بينما `Trait<E>` يسمح لنفس النوع بتطبيق السمة عدة مرات لأنواع `E` مختلفة (مثل `From<u8>` و`From<u16>`) | لكل دبوس أو وحدة SPI نوع خطأ عتادي واحد بطبيعته؛ استخدام `type Error;` يجنّبك تلويث كل دالة بـ `<P: OutputPin<E>, E>` ويُبقي توقيع المشغّل نظيفًا |
+| **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
+| **`impl<SPI: SpiDevice, LED: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct TempSensor<SPI, LED>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
+| **التخصيص الساكن (`Monomorphization`) مقابل الإرسال الديناميكي (`dyn Trait`)** | مع `<SPI: SpiDevice>` يولّد المترجم كودًا مخصّصًا لكل زوج عتادي ويدمج استدعاءات السجلات (**Zero-Cost**)؛ أما `&mut dyn SpiDevice` فيمرّ عبر `vtable` ويمنع الدمج ويصعب معه تفاوت `type Error` | في `no_std` بلا Heap، التخصيص الساكن يعطي أصغر تأخير وأعلى أمان، لكن انتبه لـ **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات (الحل حينها عزل المنطق غير المرتبط بالعتاد في دوال غير معمّمة) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
+
 - **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب GPIO/SPI/I2C في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `TempSensor<SPI, LED>` عليهما دون إعادة كتابة منطق المشغّل!
-- **لماذا `SpiDevice` بدل `SpiBus` ومتى `embedded-hal-async`؟** `SpiDevice` يدير خط اختيار الشريحة (`CS`) تلقائيًا لمشاركة الناقل بأمان، و`embedded-hal-async` (مع `embassy`) يتجنب الانتظار النشط (Busy-waiting) أثناء DMA.
+- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت DMA مزدوج المخزن، أو مؤقّتات PWM متقدمة للتحكم الحرج، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع
-> **الخطأ:** ربط المشغّل مباشرةً بنوع دبوس شريحة محددة (مثل `nrf_hal::gpio::Pin` أو `rppal::gpio::OutputPin`) بدل السمة العامة `embedded_hal::digital::OutputPin`.
-> **التصحيح:** اجعل المشغّل عامًا على سمات `embedded-hal` (`OutputPin`, `SpiDevice`, `I2c`) ليصبح محمولًا بين `nrf-hal` و`rppal` وقابلًا للاختبار بـ `embedded-hal-mock`.
+
+> **الخطأ:** ربط المشغّل مباشرةً بنوع دبوس شريحة محددة (مثل `nrf_hal::gpio::Pin` أو `rppal::gpio::OutputPin`) أو قبول `SpiBus` بدل `SpiDevice`.
+> **التصحيح:** اجعل المشغّل عامًا على سمات `embedded-hal` 1.0 (`OutputPin`, `SpiDevice`, `I2c`, `DelayNs`) ليصبح محمولًا بين `nrf-hal` و`rppal` وقابلًا لمشاركة الناقل عبر `embedded-hal-bus` والاختبار الحتمي بـ `embedded-hal-mock`.
 
 ## توقّع النتيجة
+
 ماذا يطبع الكود عند تمرير حرارة أقل من الحدّ؟
+
 ```rust
 trait OutputPin { fn set_high(&mut self); fn set_low(&mut self); }
 struct Led(bool);
@@ -82,14 +222,20 @@ impl OutputPin for Led { fn set_high(&mut self) { self.0 = true; } fn set_low(&m
 fn check<P: OutputPin>(temp: u8, led: &mut P) { if temp >= 80 { led.set_high(); } else { led.set_low(); } }
 fn main() { let mut led = Led(true); check(60, &mut led); println!("led_on={}", led.0); }
 ```
-<details><summary>تحقق من توقعك</summary>
 
-سيطبع **`led_on=false`**؛ لأن `60 < 80` فاستُدعيت `set_low()` عبر نفس السمة المحمولة بصفر تكلفة وقت تشغيل.
+<details>
+<summary>تحقق من توقعك</summary>
+
+سيطبع **`led_on=false`**؛ لأن `60 < 80` فاستُدعيت `set_low()` عبر نفس السمة المحمولة بصفر تكلفة وقت تشغيل (Monomorphization).
+
 </details>
 
 ## تحدي
+
 اكتب `pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` تضبط الدبوس على `low` ثم `high`، واختبرها بـ `MockPin(Vec<bool>)` للتحقق أن التسلسل `[false, true]`.
-<details><summary>الحل المقترح</summary>
+
+<details>
+<summary>الحل المقترح</summary>
 
 ```rust
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
@@ -107,11 +253,13 @@ fn main() {
     println!("pulse={:?}", pin.0);
 }
 ```
+
 </details>
 
 ---
-- **`embedded-hal`** يفصل منطق المشغّل عن العتاد، فيعمل نفس المشغّل على متحكمات مجردة (**`nrf-hal`**) وحواسيب Linux المدمجة (**`rppal`**) بلا إعادة كتابة.
-- فضّل **`SpiDevice`** على `SpiBus` لمشاركة الناقل بأمان مع إدارة تلقائية لخط `CS`.
-- اختبر المشغّلات على الحاسوب بمحاكاة (`Mock`) قبل تنزيلها على العتاد الحقيقي.
 
-**المصادر:** The Embedded Rust Book (`embedded-hal`), `docs.rs/embedded-hal` (v1.0), `docs.rs/nrf-hal`, `docs.rs/rppal` | **السابق:** [9.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md) | **التالي:** [9.3 استدعاءات النظام والعزل الأمني](03-syscalls-and-sandboxing.md)
+- تفصل المعمارية رباعية الطبقات (**PAC → HAL → `embedded-hal` 1.0 → Driver**) تفاصيل السيليكون عن منطق المشغّل، فيعمل نفس المشغّل على متحكمات مجردة (**`nrf-hal`**) وحواسيب Linux المدمجة (**`rppal`**) بصفر كلفة عبر Monomorphization.
+- فضّل **`SpiDevice`** (مع `transaction` و`embedded-hal-bus`) على `SpiBus` لإدارة خط `CS` ذرّيًا، واستخدم **`I2c::write_read`** لبدء متكرر (`Repeated Start`)، و**`DelayNs`** للتأخيرات المحمولة، و**`embedded-hal-async` + `embassy`** لتفادي الانتظار النشط عبر DMA.
+- اختبر المشغّلات حتميًا في CI باستخدام **`embedded-hal-mock`** (`mock.done()`) قبل تنزيل الشيفرة على العتاد الحقيقي.
+
+**المصادر:** The Embedded Rust Book (`embedded-hal`), `docs.rs/embedded-hal` (v1.0), `docs.rs/embedded-hal-bus`, `docs.rs/embedded-hal-async`, `docs.rs/embedded-hal-mock`, `docs.rs/nrf-hal`, `docs.rs/rppal` | **السابق:** [9.2 العتاد، MMIO، والمقاطعات](02-mmio-volatile-and-interrupts.md) | **التالي:** [9.3 استدعاءات النظام والعزل الأمني](03-syscalls-and-sandboxing.md)

@@ -145,6 +145,8 @@ fn main() {
 
 </details>
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين Rust 2024: `swap_with_raw_ptrs` (`unsafe_op_in_unsafe_fn`)، و `increment_via_raw_mut` (`&raw mut`/`&raw const`)، و `default_runtime_tag`/`init_once_port` (`LazyLock`/`OnceLock`)، و `take_first_n` (`impl Iterator + use<'a, T>`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+
 ---
 
 - استخدم **`async || {}`** لتبسيط الدوال المغلقة غير المتزامنة، و**`+ use<..>`** لضبط التقاط مدد الصلاحية في `impl Trait`.
