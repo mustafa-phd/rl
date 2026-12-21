@@ -61,9 +61,9 @@ ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
 INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
 LEVEL10_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm32|wasi|webassembly)", re.I)
-LEVEL11_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
-LEVEL11_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
-LEVEL11_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk-rs|gtk4|relm4|relm)\b", re.I)
+COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|wasi|webassembly)", re.I)
+COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"(?:bevy|wgpu|ggez|macroquad|fyrox)", re.I)
+COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk-rs|gtk4|relm4|relm)\b", re.I)
 RUNTIME_MARKER_RE = re.compile(
     r"(?://\s*(?:\[?\s*runtime\b|❌\s*\[?\s*runtime\b|runtime-fail\b)|//\s*\[تشغيل:)",
     re.I,
@@ -467,30 +467,35 @@ def verify_level10_wasm_exclusion(
             )
 
 
-def verify_level11_exclusions(
+def verify_course_exclusions(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-11") or rel.suffix != ".md":
+    if (
+        len(rel.parts) != 2
+        or not (rel.parts[0].startswith("level-05") or rel.parts[0].startswith("level-11"))
+        or rel.suffix != ".md"
+    ):
         return
+    level_label = "Level 5" if rel.parts[0].startswith("level-05") else "Level 11"
     for line_no, line in enumerate(text.splitlines(), 1):
-        m_wasm = LEVEL11_FORBIDDEN_WASM_RE.search(line)
+        m_wasm = COURSE_FORBIDDEN_WASM_RE.search(line)
         if m_wasm:
             errors.append(
-                f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in Level 11 lesson"
+                f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in {level_label} lesson"
             )
-        m_game = LEVEL11_FORBIDDEN_GAMEDEV_RE.search(line)
+        m_game = COURSE_FORBIDDEN_GAMEDEV_RE.search(line)
         if m_game:
             errors.append(
-                f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in Level 11 lesson"
+                f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in {level_label} lesson"
             )
-        m_gui = LEVEL11_FORBIDDEN_GUI_RE.search(line)
+        m_gui = COURSE_FORBIDDEN_GUI_RE.search(line)
         if m_gui:
             errors.append(
-                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in Level 11 lesson"
+                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in {level_label} lesson"
             )
 
 
@@ -506,7 +511,7 @@ def verify_len_structure(
             errors.append(f"{rel}: missing required len section '{label}'")
     verify_level1_source_urls(file_path, text, repo_root, errors)
     verify_level10_wasm_exclusion(file_path, text, repo_root, errors)
-    verify_level11_exclusions(file_path, text, repo_root, errors)
+    verify_course_exclusions(file_path, text, repo_root, errors)
 
 
 def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[Optional[pathlib.Path], List[pathlib.Path]]:

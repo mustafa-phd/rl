@@ -50,49 +50,47 @@
 
 > **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة **Tokio** (بما فيها `broadcast` و `Semaphore` و `select!` والإيقاف الآمن) في [`examples/level-04-tokio/`](examples/level-04-tokio/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
 
-### المستوى 5: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-05-performance-profiling-simd/`)
-1. [5.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-05-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
-2. [5.2 التحليل (Profiling) والقياس الدقيق](level-05-performance-profiling-simd/02-profiling-and-benchmarking.md) — `perf`، Flamegraphs، `criterion`، و `std::hint::black_box`
-3. [5.3 التحسين الصفري التخصيص والمسارات الساخنة](level-05-performance-profiling-simd/03-zero-allocation-and-hot-paths.md) — إعادة استخدام المخازن (`clear()`), `Cow`، و `#[inline]`/`#[cold]`
-4. [5.4 المعالجة المتجهية (`SIMD`)](level-05-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md) — Auto-Vectorization، `std::simd` المحمول، وتعليمات العتاد `std::arch` وشروط المحاذاة والسلامة
-5. [5.5 محلّلات `SIMD` والأقنعة البتّية والماسحات بلا تفرّع (`simdjson` / `gigatoken` / `simdxml`)](level-05-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) — SWAR (`u64`) و `movemask`، دوران `trailing_zeros()`/`blsr`، قناع النصوص `prefix_xor`، وشريط `Flat Tape` صفري النسخ (`&[u8]`)
+### المستوى 5: واجهات الويب، `gRPC`، وقواعد البيانات (`level-05-web-and-databases/`)
+1. [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
+2. [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
+3. [5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
 
-> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات وقياسات `AoS`/`SoA`، إعادة استخدام المخازن، `wide::f32x8`، وماسح الأقنعة البتّية بنمط SWAR + الشريط المسطّح في [`examples/level-05-performance/`](examples/level-05-performance/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-05-performance`.
+> **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-05-web-db/`](examples/level-05-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
-### المستوى 6: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات (`level-06-unsafe-ffi-and-miri/`)
-1. [6.1 المؤشرات الخام وثوابت السلامة](level-06-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T`، قدرات `unsafe` الخمس، و Validity مقابل Safety
-2. [6.2 الترادف ونموذج Stacked/Tree Borrows](level-06-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance، `addr_of_mut!`، و `UnsafeCell<T>`
-3. [6.3 التكامل مع C و ABI](level-06-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — `extern "C"`، `#[repr(C)]`، `CStr`/`CString`، و `catch_unwind`
-4. [6.4 المخصصات المخصصة والتحقق بـ Miri](level-06-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف UB بـ `cargo miri`
-5. [6.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](level-06-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات LLVM عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
-6. [6.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](level-06-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — الدوال المغلقة غير المتزامنة، الالتقاط الدقيق بـ `use<..>`، حدود `unsafe extern`/`#[unsafe(no_mangle)]`، و `LazyLock`/`OnceLock`
+### المستوى 6: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-06-performance-profiling-simd/`)
+1. [6.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-06-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
+2. [6.2 التحليل (Profiling) والقياس الدقيق](level-06-performance-profiling-simd/02-profiling-and-benchmarking.md) — `perf`، Flamegraphs، `criterion`، و `std::hint::black_box`
+3. [6.3 التحسين الصفري التخصيص والمسارات الساخنة](level-06-performance-profiling-simd/03-zero-allocation-and-hot-paths.md) — إعادة استخدام المخازن (`clear()`), `Cow`، و `#[inline]`/`#[cold]`
+4. [6.4 المعالجة المتجهية (`SIMD`)](level-06-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md) — Auto-Vectorization، `std::simd` المحمول، وتعليمات العتاد `std::arch` وشروط المحاذاة والسلامة
+5. [6.5 محلّلات `SIMD` والأقنعة البتّية والماسحات بلا تفرّع (`simdjson` / `gigatoken` / `simdxml`)](level-06-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) — SWAR (`u64`) و `movemask`، دوران `trailing_zeros()`/`blsr`، قناع النصوص `prefix_xor`، وشريط `Flat Tape` صفري النسخ (`&[u8]`)
 
-> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة `unsafe` و **Miri** و `GlobalAlloc` و `tracing` في [`examples/level-06-unsafe-miri/`](examples/level-06-unsafe-miri/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri`، وفحص **Miri** عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example counting_allocator` و `cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans`.
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات وقياسات `AoS`/`SoA`، إعادة استخدام المخازن، `wide::f32x8`، وماسح الأقنعة البتّية بنمط SWAR + الشريط المسطّح في [`examples/level-06-performance/`](examples/level-06-performance/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance`.
 
-### المستوى 7: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-07-networking-crypto-and-pqc/`)
-1. [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
-2. [7.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-07-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
-3. [7.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-07-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (**ML-KEM** / **ML-DSA** / **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
-4. [7.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-07-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
-5. [7.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-07-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
+### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات (`level-07-unsafe-ffi-and-miri/`)
+1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T`، قدرات `unsafe` الخمس، و Validity مقابل Safety
+2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance، `addr_of_mut!`، و `UnsafeCell<T>`
+3. [7.3 التكامل مع C و ABI](level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — `extern "C"`، `#[repr(C)]`، `CStr`/`CString`، و `catch_unwind`
+4. [7.4 المخصصات المخصصة والتحقق بـ Miri](level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف UB بـ `cargo miri`
+5. [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات LLVM عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
+6. [7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — الدوال المغلقة غير المتزامنة، الالتقاط الدقيق بـ `use<..>`، حدود `unsafe extern`/`#[unsafe(no_mangle)]`، و `LazyLock`/`OnceLock`
 
-> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` في [`examples/level-07-crypto-pqc/`](examples/level-07-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-07-crypto-pqc --example secure_session`.
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة `unsafe` و **Miri** و `GlobalAlloc` و `tracing` في [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`، وفحص **Miri** عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator` و `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`.
 
-### المستوى 8: التحقق الصوري والبرهان الرياضي (`level-08-formal-verification/`)
-1. [8.1 الاختبار الخصائصي (`proptest`)](level-08-formal-verification/01-property-based-testing-proptest.md) — الاستراتيجيات، Shrinking، وخصائص Roundtrip و Idempotence و Oracle
-2. [8.2 فحص النماذج المحدود بـ **Kani**](level-08-formal-verification/02-bounded-model-checking-kani.md) — `#[kani::proof]`، `kani::any()`، `kani::assume`/`assert!`، و `#[kani::unwind]`
-3. [8.3 التحقق الاستنتاجي والعقود الصورية (**Verus** / **Creusot** / **Prusti**)](level-08-formal-verification/03-deductive-verification-verus-creusot-prusti.md) — `requires`/`ensures`/`invariant`/`decreases`، وكود Ghost/`spec fn`
-4. [8.4 تصميم الثوابت الموجَّه بالبرهان](level-08-formal-verification/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
+### المستوى 8: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-08-networking-crypto-and-pqc/`)
+1. [8.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-08-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
+2. [8.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-08-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
+3. [8.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](level-08-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md) — خوارزميتا **Shor** و **Grover**، **HNDL**، معايير NIST (**ML-KEM** / **ML-DSA** / **SLH-DSA**)، والهجين **X25519 + ML-KEM-768**
+4. [8.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-08-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
+5. [8.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-08-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
 
-> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** في [`examples/level-08-verification/`](examples/level-08-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-verification` (أو `cargo kani` من داخل مجلد الحزمة).
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال التأطير الثنائي و `AES-256-GCM` و `subtle`/`zeroize` و **PQC** (`ML-KEM-768`/`ML-DSA-65`/`HKDF`) وأهداف `Arbitrary` في [`examples/level-08-crypto-pqc/`](examples/level-08-crypto-pqc/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` ومثال الجلسة الهجينة `cargo run --manifest-path examples/Cargo.toml -p level-08-crypto-pqc --example secure_session`.
 
-### المستوى 9: أنظمة التشغيل، `no_std`، **eBPF**، ومشروع التخرج المعماري (`level-09-os-nostd-and-capstone/`)
-1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-capstone/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
-2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-capstone/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
-3. [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-09-os-nostd-and-capstone/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لمشغّلات محمولة عبر `nrf-hal` و `rppal` واختبارها بـ Mock
-4. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-capstone/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
-5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
-6. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
+### المستوى 9: أنظمة التشغيل، `no_std`، و **eBPF** (`level-09-os-nostd-and-ebpf/`)
+1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-ebpf/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
+2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
+3. [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-09-os-nostd-and-ebpf/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لمشغّلات محمولة عبر `nrf-hal` و `rppal` واختبارها بـ Mock
+4. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
+5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة `#![no_std]` بصفر تبعيات خارجية (`FixedBuf` و `VolatileReg` و `SecureFrame`) في [`examples/level-09-nostd/`](examples/level-09-nostd/) عبر: `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
 
@@ -105,12 +103,14 @@
 
 > **حزمة عملية قابلة للتشغيل:** جرّب التحصين ومقارنة `subtle`/تصفير `zeroize` ومصافحة `Noise_XX` (`snow`) ومدقّق سياسات العزل و`SLSA`/`SBOM` في [`examples/level-10-security/`](examples/level-10-security/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-10-security`.
 
-### المستوى 11: واجهات الويب، `gRPC`، وقواعد البيانات (`level-11-web-and-databases/`)
-1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-and-databases/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
-2. [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-11-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
-3. [11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-11-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
+### المستوى 11: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري (`level-11-formal-verification-and-capstone/`)
+1. [11.1 الاختبار الخصائصي (`proptest`)](level-11-formal-verification-and-capstone/01-property-based-testing-proptest.md) — الاستراتيجيات، Shrinking، وخصائص Roundtrip و Idempotence و Oracle
+2. [11.2 فحص النماذج المحدود بـ **Kani**](level-11-formal-verification-and-capstone/02-bounded-model-checking-kani.md) — `#[kani::proof]`، `kani::any()`، `kani::assume`/`assert!`، و `#[kani::unwind]`
+3. [11.3 التحقق الاستنتاجي والعقود الصورية (**Verus** / **Creusot** / **Prusti**)](level-11-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md) — `requires`/`ensures`/`invariant`/`decreases`، وكود Ghost/`spec fn`
+4. [11.4 تصميم الثوابت الموجَّه بالبرهان](level-11-formal-verification-and-capstone/04-proof-oriented-invariant-design.md) — عزل النواة النقية، الثوابت المحروسة بالنوع، وهرم الثقة (Assurance Pyramid)
+5. [11.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات الأحد عشر في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
-> **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `libsql` غير المتزامنة المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db/`](examples/level-11-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db`.
+> **حزمة عملية قابلة للتشغيل:** جرّب اختبارات `proptest` وحزم برهان **Kani** في [`examples/level-11-verification/`](examples/level-11-verification/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani` من داخل مجلد الحزمة).
 
 ---
 
@@ -124,10 +124,10 @@
 | **المستوى 2** | [Effective Rust](https://effective-rust.com/)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، Rust for Rustaceans، [`std::collections` Guide](https://doc.rust-lang.org/std/collections/index.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [Exercism (مسار Rust بالعربية)](https://exercism.org/ar/tracks/rust/exercises) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
-| **المستوى 5** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، `simdjson` & SWAR Bitmask Scanners |
-| **المستوى 6** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
-| **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
-| **المستوى 8** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
+| **المستوى 5** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |
+| **المستوى 6** | The Rust Performance Book (`nnethercote`)، `criterion` & `cargo-flamegraph` Docs، `std::simd` & `std::arch` Reference، `simdjson` & SWAR Bitmask Scanners |
+| **المستوى 7** | The Rustonomicon، The Rust Reference (ABI/Unsafe)، The Rust 2024 Edition Guide، `LazyLock`/`OnceLock` Docs، Miri Documentation، Stacked/Tree Borrows، Rust Sanitizers & `tracing` Docs |
+| **المستوى 8** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، `embedded-hal` / `nrf-hal` / `rppal`، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
 | **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
-| **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `docs.rs/tonic` / `docs.rs/tower`، `sqlx` / `docs.rs/libsql` / Turso (`github.com/tursodatabase/turso`) / `diesel.rs` / `docs.rs/redb` |
+| **المستوى 11** | High Assurance Rust، Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |

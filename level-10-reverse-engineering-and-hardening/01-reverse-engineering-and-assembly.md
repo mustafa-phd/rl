@@ -126,4 +126,4 @@ fn main() {
 - افحص كود الآلة الفعلي بـ `cargo-show-asm` و `objdump -dC` للتحقق من اتفاقيات الاستدعاء (`System V AMD64` / `AAPCS64`).
 - لا تعتمد على `strip` لإخفاء الأسرار؛ فعّل `--remap-path-prefix` و `panic = "abort"` ولا تضمّن مفاتيح داخل الثنائي.
 
-**المصادر:** System V AMD64 ABI، ARM64 AAPCS64 Spec، `cargo-show-asm`، Ghidra Docs | **السابق:** [9.5 مشروع التخرج المعماري](../level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) | **التالي:** [10.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md)
+**المصادر:** System V AMD64 ABI، ARM64 AAPCS64 Spec، `cargo-show-asm`، Ghidra Docs | **السابق:** [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](../level-09-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) | **التالي:** [10.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md)
