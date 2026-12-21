@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -67,6 +69,57 @@ pub fn push_ref<'a, 'b>(_buf: &'b mut Vec<&'a str>, _item: &'a str) {
 /// تلميح: استخدم `Path::join` مباشرةً بدل تحويل المسار إلى `&str`.
 pub fn safe_join(_base: &Path, _segment: &OsStr) -> PathBuf {
     todo!("استخدم _base.join(_segment) للحفاظ على ترميز نظام التشغيل الخام")
+}
+
+/// استخرج الحقل التالي من مؤشر شريحة متغير `_cursor: &mut &'a str` حتى أول فاصل `_sep`
+/// وأعده بمدة صلاحية `'a` الأصلية (مفصولة عن عمر `&mut`)، مع تحديث `_cursor` للبقية.
+///
+/// - إذا وُجد `_sep`، حدّث `*_cursor` إلى الجزء بعد الفاصل وأعد الجزء قبله.
+/// - إذا لم يوجد `_sep`، افرغ `*_cursor` (`""`) وأعد المتبقي كاملًا.
+pub fn take_field<'a>(_cursor: &mut &'a str, _sep: char) -> &'a str {
+    todo!("استخدم _cursor.split_once(_sep) لفصل الحقل وتحديث المؤشر دون ربط الناتج بعمر &mut")
+}
+
+/// احجب أي قيمة تبدأ بـ `"secret="` بالنسخ عند الكتابة (`Cow<'a, str>`).
+///
+/// - إذا لم يحتوِ `_line` على `"secret="` أعد `Cow::Borrowed(_line)` بصفر تخصيص.
+/// - وإلا استبدل كل `"secret=<val>"` (حتى أول مسافة أو نهاية السطر) بـ `"secret=[REDACTED]"`
+///   وأعد النتيجة داخل `Cow::Owned`.
+pub fn redact_secret_cow<'a>(_line: &'a str) -> Cow<'a, str> {
+    todo!("أعد Cow::Borrowed إذا لم يوجد secret=، وإلا احجب القيمة وأعد Cow::Owned")
+}
+
+/// عدّاد استعلامات يستخدم التعديل الداخلي (`RefCell<usize>`) للتحديث عبر `&self` دون `&mut self`.
+#[derive(Debug, Default)]
+pub struct QueryCounter {
+    hits: RefCell<usize>,
+}
+
+impl QueryCounter {
+    /// ينشئ عدّادًا صفريًا جديدًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يزيد العدّاد بمقدار 1 عبر `borrow_mut()` بنطاق قصير ويعيد القيمة الجديدة.
+    pub fn record_hit(&self) -> usize {
+        let _ = &self.hits;
+        todo!("حدّث *self.hits.borrow_mut() += 1 وأعد القيمة الجديدة")
+    }
+
+    /// يعيد عدد الاستعلامات الحالي عبر `borrow()`.
+    pub fn hits(&self) -> usize {
+        *self.hits.borrow()
+    }
+}
+
+/// حلّل دفعة أسطر `key=value` صفريًا مع **تعافٍ مهيكَل من الأخطاء** (بلا `panic!`).
+///
+/// - يعيد زوجًا `(valid_pairs, rejected_line_numbers)` حيث:
+///   - `valid_pairs`: أزواج `(&'a str, &'a str)` المستخرجة عبر `split_key_value`.
+///   - `rejected_line_numbers`: أرقام الأسطر الفاشلة (تبدأ من `1`).
+pub fn parse_kv_records(_input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
+    todo!("مرّ على _input.lines().enumerate() واجمع الأزواج الصالحة وأرقام الأسطر المرفوضة (1-based)")
 }
 
 #[cfg(test)]
@@ -152,5 +205,47 @@ mod tests {
             let joined_raw = safe_join(Path::new("/tmp"), raw);
             assert_eq!(joined_raw, Path::new("/tmp").join(raw));
         }
+    }
+
+    #[test]
+    fn take_field_decouples_cursor_borrow_from_output_lifetime() {
+        let owned = String::from("ts|AUDIT|auth|ok");
+        let mut cursor = owned.as_str();
+        let f1 = take_field(&mut cursor, '|');
+        let f2 = take_field(&mut cursor, '|');
+        let f3 = take_field(&mut cursor, '|');
+        let f4 = take_field(&mut cursor, '|');
+        assert_eq!((f1, f2, f3, f4), ("ts", "AUDIT", "auth", "ok"));
+        assert_eq!(cursor, "");
+    }
+
+    #[test]
+    fn redact_secret_cow_avoids_allocation_when_clean() {
+        let clean = redact_secret_cow("user=alice action=login");
+        assert!(matches!(clean, Cow::Borrowed("user=alice action=login")));
+
+        let dirty = redact_secret_cow("user=alice secret=s3cr3t! role=admin");
+        assert!(matches!(dirty, Cow::Owned(_)));
+        assert_eq!(dirty, "user=alice secret=[REDACTED] role=admin");
+    }
+
+    #[test]
+    fn query_counter_updates_through_shared_ref_with_refcell() {
+        let counter = QueryCounter::new();
+        assert_eq!(counter.hits(), 0);
+        assert_eq!(counter.record_hit(), 1);
+        assert_eq!(counter.record_hit(), 2);
+        assert_eq!(counter.hits(), 2);
+    }
+
+    #[test]
+    fn parse_kv_records_recovers_from_malformed_lines() {
+        let batch = "host=127.0.0.1\nbad_line\nport=8443\n=missing_key\nenv=prod";
+        let (valid, rejected) = parse_kv_records(batch);
+        assert_eq!(
+            valid,
+            vec![("host", "127.0.0.1"), ("port", "8443"), ("env", "prod")]
+        );
+        assert_eq!(rejected, vec![2, 4]);
     }
 }

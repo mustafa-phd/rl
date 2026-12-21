@@ -1,31 +1,31 @@
-# دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
+# المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**خارطة طريق هندسية سريعة وعالية الإشارة بالعربية + مختبرات عملية تمهيدية (`Starter Labs`)** في **70 درسًا مختصرًا وواضحًا ("مفهوم جدا وقليل جدا")**، صُمِّمت لتوجيهك نحو معايير **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى.
+**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **70 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
 
-> **توضيح منهجي صريح:** هذه الدورة **ليست بديلًا** عن الكتب المرجعية المعمّقة أو الخبرة العملية الميدانية؛ بل هي **خارطة طريق منظّمة ونقطة انطلاق مركّزة** تختصر عليك التشتت وتبني النماذج الذهنية الصحيحة بسرعة. لتحقيق إتقان حقيقي، اقرن كل مستوى بالمراجع الأساسية المعمّقة — مثل *Rust Atomics and Locks* و *The Rustonomicon* و *The Linux Programming Interface* و *Programming Rust* — وبمشاريع هندسية واقعية.
+> **المنهجية المرجعية الصريحة:** صُمِّم هذا المستودع بوصفه **بديلًا مرجعيًا تامًا ومستقلًا (Standalone Principal-Caliber Reference)** يغطي المبادئ الأولى، الآليات الداخلية للمترجم والنواة والعتاد، أنماط التحصين الأمني، الشيفرات القابلة للتشغيل والتحقق الآلي (`rustc` و `clippy` و `Miri`)، والمختبرات العملية متعددة الوحدات دون فجوات تفرض عليك التنقل بين مصادر متفرقة. وتُدرَج المراجع الأولية الرسمية (مثل *The Rust Reference* و *The Rustonomicon* و *Rust Atomics and Locks* و *The Linux Programming Interface* ومواصفات `RFC`/`NIST`) في ذيل كل درس بوصفها **مراسي توثيق وتحقق (Verification & Citation Anchors)** للرجوع إلى النص المعياري عند الحاجة.
 
 ## النطاق الهندسي وما هو خارج النطاق
 
 - **المجالات الأساسية المستهدَفة:** نموذج الذاكرة والملكية و`unsafe`/FFI/Miri، التزامن النظمي و`Tokio` والإجماع الموزَّع، واجهات الويب و`gRPC` وقواعد البيانات (`libsql`/Turso و`redb`)، **أمن الويب والتطبيقات ومصفوفة `OWASP`**، الأداء و`SIMD`، **الهندسة العكسية ولغة التجميع (`x86_64`/`ARM64`)**، **دفاعات استغلال الذاكرة ومقاومة القنوات الجانبية**، **التشفير ما بعد الكمّي (`PQC`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)**، **داخليات Linux و`eBPF` والعزل الأمني (`seccomp`/`Landlock`/`Namespaces`/`Cgroups v2`)**، **الاختبار العشوائي (`Fuzzing`)**، **التحقق الصوري (`proptest`/`Kani`/`Verus`/`Creusot`)**، و**تحصين سلسلة التوريد (`SBOM`/`SLSA`)**.
 - **خارج النطاق (مستبعَد صراحةً):** تطوير الويب عبر `WebAssembly`، تطوير الألعاب (`Game Dev`)، وتطبيقات سطح المكتب الرسومية (`Desktop GUI`) — حفاظًا على تركيز المسار الكامل على هندسة الأنظمة والأمن.
 
-## كيف تستخدم هذه الخارطة؟
+## كيف تستخدم هذا المرجع؟
 
-1. **اقرأ الدرس بتركيز (قراءة سريعة عالية الإشارة)** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
+1. **اقرأ الدرس بتركيز عالي الإشارة** — ابدأ بالسطر الأول (القاعدة الجوهرية والآلية الداخلية)، ثم قارن المثال الصحيح بالخطأ القريب (`// ❌`) وراجع الخطأ الشائع.
 2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
 3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
-4. **حلّ مختبرات البداية الفاشلة عمدًا** في [`exercises/README.md`](exercises/README.md) (بدءًا من [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`)، ثم **وسّع المختبرات العملية التمهيدية المحلولة (Cargo Workspace)** في [`examples/README.md`](examples/README.md) عبر `cargo test --manifest-path examples/Cargo.toml`، وانتقل منها إلى المراجع الأساسية في جدول [المصادر المعتمدة](#المصادر-المعتمدة) وبناء مشاريعك الواقعية.
+4. **حلّ المختبرات الفاشلة عمدًا** في [`exercises/README.md`](exercises/README.md) (بدءًا من [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`)، ثم **افحص ووسّع المشاريع المرجعية الكاملة (Cargo Workspace)** في [`examples/README.md`](examples/README.md) عبر `cargo test --manifest-path examples/Cargo.toml`، وارجع إلى جدول [المصادر المعتمدة](#المصادر-المعتمدة) بوصفه مراسي توثيق وتحقق معيارية.
 
-### بوصلة التصميم المرجعية (إلهام هندسي، لا بديل عن الشهادات الكاملة)
+### الركائز الهندسية والتعليمية لتصميم المرجع
 
-تستلهم بنية هذه الخارطة مبادئ تعليمية وهندسية من أربعة مراجع عالمية بوصفها **بوصلة تصميم** وليست معادِلًا 1:1 أو بديلًا عن إتمام تلك الدورات أو الشهادات الكاملة:
+تدمج بنية هذا المرجع أربعة معايير هندسية وتعليمية عالمية داخل مسار متكامل واحد:
 
-| المرجع العالمي | ما استُلهم منه في تصميم هذه الخارطة؟ |
+| الركيزة المرجعية | كيف تتجسّد عمليًا داخل هذا المرجع؟ |
 | --- | --- |
-| **CS50** | الإلهام ببناء نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
-| **The Odin Project** | الإلهام بالتعلّم القائم على البناء عبر **12 مشروع مرحلة تمهيديًا (Milestone Starter Labs)** قابلة للبناء والتشغيل (`examples/level-*`) بمعيار تحقق عملي قابل للقياس. |
-| **CompTIA A+** | الإلهام بالربط العملي بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
-| **AWS Certified Cloud Practitioner** | الإلهام بمفاهيم جاهزية وأمن السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
+| **CS50** | بناء النماذج الذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
+| **The Odin Project** | التعلّم القائم على البناء عبر **مشاريع مراحل عملية متكاملة (Milestone Projects)** قابلة للبناء والتشغيل والاختبار الآلي (`examples/level-*`) بمعيار تحقق قابل للقياس. |
+| **CompTIA A+** | الربط المباشر بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
+| **AWS Certified Cloud Practitioner** | جاهزية وأمن السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
 ---
 
@@ -41,9 +41,9 @@
 7. [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](level-01-foundations/07-day-one-tooling-and-debugging.md) — قراءة أخطاء `rustc`، `clippy`، `rustfmt`، `dbg!`، `RUST_BACKTRACE`، و `lldb`/`gdb`
 8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
-> **حزمة عملية قابلة للتشغيل:** شغّل ماسح السجلات الصفري التبعيات في [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner`.
+> **حزم عملية قابلة للتشغيل:** شغّل ماسح السجلات الصفري التبعيات في [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) عبر `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner`، والمختبر المتعدد الوحدات للتعايش الواقعي مع مدقق الاستعارة (مدد صلاحية صريحة، `Cow<'a, str>`، `RefCell`، تقسيم الشرائح، والتعافي المهيكَل من الأخطاء) في [`examples/level-01-borrow-lab/`](examples/level-01-borrow-lab/) عبر `cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab` و `cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab`.
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` والمسارات الآمنة (`longest_slice` و `safe_utf8_prefix` و `split_key_value` و `append_without_cloning` و `push_ref` و `safe_join`) من اختبارات فاشلة عمدًا في [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` والمسارات الآمنة ومؤشر الشرائح `take_field` و `redact_secret_cow` (`Cow`) و `QueryCounter` (`RefCell`) والتعافي المهيكَل `parse_kv_records` من اختبارات فاشلة عمدًا في [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 >
 > **مشروع المرحلة 1 (Milestone Project):** وسّع [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (أو أنشئ حزمة مستقلة عبر `cargo new log-scanner`) لفحص شرائح نصوص عربية وإيموجي بـ `UTF-8` (`len()` و `chars().count()` و `char_indices()` و `is_char_boundary()`) وبناء مسارات آمنة عبر `PathBuf::join` و `Path::display()` مع التحقق بـ `assert_eq!` داخل `main()` دون أي `unwrap()`.
 > **معيار الإنجاز:** `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings && cargo fmt --manifest-path examples/Cargo.toml -p level-01-log-scanner -- --check` (صفر تحذيرات وصفر `panic!` على نصوص عربية وإيموجي ومسارات مختلطة).
@@ -72,9 +72,9 @@
 5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
 6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
-> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات المكتبة (`thiserror` و `serde`) والماكرو الإجرائي (`#[derive(TypeName)]`) وأداة سطر الأوامر (`clap` و `anyhow`) في [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` و `cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli`، وتجربة الأداة عبر `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help`.
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات المكتبة (`thiserror` و `serde`) وحزمة الماكروز الإجرائية الكاملة (`#[derive(TypeName)]` و `#[audit_call]` و `route_table!` مع تشخيصات `syn::Error::new_spanned`) وأداة سطر الأوامر (`clap` و `anyhow`) في [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` و `cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli`، وتجربة الأداة عبر `cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help`.
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الدروس 3.1–3.6 بصفر تبعيات خارجية: حدود الرؤية والميزات الإضافية (`workspace_auth` و `resolve_additive_features` و `format_audit_tag`)، وهندسة الأخطاء (`ConfigError`/`parse_port`)، والمحاكاة (`Clock`/`is_expired`)، والتدفقات (`filter_lines`/`emit_report`)، والماكرو التصريحي (`sum_squared!`)، وتوافق `SemVer` و `#[non_exhaustive]` (`SemVer::is_cargo_compatible` و `ApiStatus`/`classify_api_status`) من اختبارات فاشلة عمدًا في [`exercises/ex-03-errors-and-macros/`](exercises/ex-03-errors-and-macros/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` و `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الدروس 3.1–3.6 بصفر تبعيات خارجية: حدود الرؤية والميزات الإضافية (`workspace_auth` و `resolve_additive_features` و `format_audit_tag`)، وهندسة الأخطاء (`ConfigError`/`parse_port`)، والمحاكاة (`Clock`/`is_expired`)، والتدفقات (`filter_lines`/`emit_report`)، والماكروز التصريحية (`sum_squared!` و TT-muncher `kv_pairs!`)، وتوافق `SemVer` و `#[non_exhaustive]` (`SemVer::is_cargo_compatible` و `ApiStatus`/`classify_api_status`) من اختبارات فاشلة عمدًا في [`exercises/ex-03-errors-and-macros/`](exercises/ex-03-errors-and-macros/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` و `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
 >
 > **مشروع المرحلة 3 (Milestone Project):** وسّع حزم مساحة العمل [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و [`examples/level-03-derive/`](examples/level-03-derive/) و [`examples/level-03-cli/`](examples/level-03-cli/) بإضافة خيار تصفية جديد (`clap`) مع إخراج JSON نقي على `stdout` وتشخيصات على `stderr` ورمز خروج صريح.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features && cargo clippy --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings`
