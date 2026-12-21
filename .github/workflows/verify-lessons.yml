@@ -46,6 +46,15 @@ jobs:
           test -n "$output"
           printf '%s\n' "$output" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["matched"] == 2, f"unexpected report: {data}"'
 
+      - name: Run Clippy on level-05-performance
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-05-performance --all-targets -- -D warnings
+
+      - name: Test level-05-performance benchmark targets
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-05-performance --benches
+
+      - name: Run level-05-performance profiling_workload example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-05-performance --profile profiling --example profiling_workload
+
       - name: Run Clippy on level-06-unsafe-miri
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --all-targets -- -D warnings
 
