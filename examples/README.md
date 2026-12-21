@@ -20,7 +20,7 @@
 | **`level-08-crypto-pqc`** | المستوى 8 (دروس 8.1–8.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: تأطير ثنائي صفري النسخ و TCP محلي (`framing`)، تشفير مصادَق `AES-256-GCM` ومقارنة ثابتة الزمن `subtle` وتصفير `ZeroizeOnDrop` (`aead`)، تغليف `ML-KEM-768` واشتقاق هجين `HKDF-SHA256` وتوقيع `ML-DSA-65` (`pqc`)، أهداف Fuzzing حتمية بـ `#[derive(Arbitrary)]` (`fuzz_targets`)، ومحلّلات `ELF64`/`PE` الصفرية النسخ وآلة بايت كود محدودة الوقود والمكدس (`binary_vm`) | `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` |
 | **`level-09-nostd`** | المستوى 9 (درسا 9.1 و 9.2، ودرس 11.5 Capstone) | مكتبة `#![no_std]` بصفر تبعيات خارجية (`#![cfg_attr(not(test), no_std)]`): مخزن ثابت السعة `FixedBuf` (`core::fmt::Write`)، غلاف MMIO `VolatileReg` (`read_volatile`/`write_volatile`)، ونواة `SecureFrame` صفريّة النسخ بنمط `Typestate` | `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd && cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` |
 | **`level-10-security`** | المستوى 10 (دروس 10.2–10.5) | حزمة محصَّنة بـ `#![forbid(unsafe_code)]`: مقارنة ثابتة الزمن بـ `subtle` وتصفير الأسرار `ZeroizeOnDrop` (`hardening`)، مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` ونقل مشفّر في الذاكرة بـ `snow` (`noise_transport`)، ومدقّق سياسات عزل Linux وبصمات `SLSA`/`SBOM` (`policy`) | `cargo test --manifest-path examples/Cargo.toml -p level-10-security` |
-| **`level-11-verification`** | المستوى 11 (درسا 11.1 و 11.2) | الاختبار الخصائصي بـ `proptest` (خصائص Roundtrip، Idempotence، الحساب الآمن من الفيضان، و Oracle على `RingBuffer`) + حزم برهان صوري متوافقة مع **Kani** محمية بـ `#[cfg(kani)]` *(بينما مقاطع `Verus` و`Creusot` في درس 11.3 مقاطع مرجعية لأدوات خارجية ولا تُنفَّذ عبر `cargo test`)* | `cargo test --manifest-path examples/Cargo.toml -p level-11-verification` (أو `cargo kani`) |
+| **`level-11-verification`** | المستوى 11 (دروس 11.1–11.5) | الاختبار الخصائصي بـ `proptest` (Roundtrip، Idempotence، الحساب الآمن، و Oracle على `RingQueue`) + حزم برهان صوري متوافقة مع **Kani** (`#[cfg(kani)]`) + نظام التخرج رباعي الوحدات (`protocol` و `queue` (`RingQueue`) و `service` و `fuzz`) مع المثال التنفيذي `capstone_system` *(بينما مقاطع `Verus` و`Creusot` في درس 11.3 مقاطع مرجعية لأدوات خارجية ولا تُنفَّذ عبر `cargo test`)* | `cargo test --manifest-path examples/Cargo.toml -p level-11-verification && cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system` (أو `cargo kani`) |
 
 ## التشغيل السريع
 
@@ -145,11 +145,19 @@ cargo test --manifest-path examples/Cargo.toml -p level-09-nostd
 cargo test --manifest-path examples/Cargo.toml -p level-10-security
 ```
 
-### 10. تشغيل التحقق الصوري بـ **Kani** واختبارات `proptest` على المستوى 11
+### 10. تشغيل نظام التخرج المتكامل (`capstone_system`) والتحقق الصوري بـ **Kani** واختبارات `proptest` على المستوى 11
 
-تعمل اختبارات `proptest` وحزم البرهان المتوافقة مع **Kani** (`#[cfg(kani)]`) مباشرةً داخل `examples/level-11-verification/src/lib.rs`؛ ولأن حزم Kani محمية بـ `#[cfg(kani)]` ينجح `cargo test` القياسي دون الحاجة لتثبيت Kani.
+تضم حزمة `examples/level-11-verification/` النواة الأساسية في `src/lib.rs` بالإضافة إلى **أربع وحدات لنظام التخرج** (`src/protocol.rs`، `src/queue.rs` (`RingQueue`)، `src/service.rs`، و `src/fuzz.rs`) والمثال التنفيذي الشامل `examples/capstone_system.rs`؛ ولأن حزم **Kani** محمية بـ `#[cfg(kani)]` ينجح `cargo test` القياسي وتشغيل `capstone_system` دون الحاجة لتثبيت Kani.
 
-> **ملاحظة حول `Verus` و `Creusot`:** مقاطع الكود الخاصة بـ **Verus** و **Creusot** في درس 11.3 هي **مقاطع مرجعية لأدوات تحقق استنتاجي خارجية** (تحتاج سلاسل أدواتها المستقلة ولا تُنفَّذ عبر `cargo test` القياسي)، على عكس اختبارات `proptest` وحزم `#[cfg(kani)]` التي تعمل مباشرةً في `examples/level-11-verification/`.
+> **ملاحظة حول `Verus` و `Creusot`:** مقاطع الكود الخاصة بـ **Verus** و **Creusot** في درس 11.3 هي **مقاطع مرجعية لأدوات تحقق استنتاجي خارجية** (تحتاج سلاسل أدواتها المستقلة ولا تُنفَّذ عبر `cargo test` القياسي)، على عكس اختبارات `proptest` وحزم `#[cfg(kani)]` ونظام التخرج التي تعمل مباشرةً في `examples/level-11-verification/`.
+
+```bash
+# تشغيل اختبارات الوحدات و proptest واختبارات Oracle على RingQueue ومحرك fuzz
+cargo test --manifest-path examples/Cargo.toml -p level-11-verification
+
+# تشغيل مثال نظام التخرج المتكامل (protocol -> RingQueue -> Tokio service -> fuzz)
+cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system
+```
 
 لتشغيل البراهين الصورية عبر **Kani** (يتطلب تثبيت [`kani-verifier`](https://model-checking.github.io/kani/)):
 
@@ -175,4 +183,4 @@ cargo kani
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc` لتجربة التأطير الثنائي، `AES-256-GCM`/`subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، اختبارات تراجع `Arbitrary`، ومحلّلات `ELF64`/`PE` وآلة البايت كود المحصَّنة.
 - شغّل `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd` للتحقق من نقاء `#![no_std]` وتشغيل اختبارات المستوى 9.
 - شغّل `cargo test --manifest-path examples/Cargo.toml -p level-10-security` لتجربة المقارنة ثابتة الزمن وتصفير الأسرار ومصافحة `Noise_XX` ومدقّق سياسات العزل و `SLSA`/`SBOM`.
-- شغّل `cargo kani` داخل `examples/level-11-verification/` للبرهان الرياضي الشامل على كل القيم الممكنة.
+- شغّل `cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system` لتشغيل نظام التخرج المتكامل (`protocol` + `RingQueue` + `service` + `fuzz`)، و `cargo kani` داخل `examples/level-11-verification/` للبرهان الرياضي الشامل على كل القيم الممكنة.
