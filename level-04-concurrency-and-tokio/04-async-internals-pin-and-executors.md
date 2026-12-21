@@ -95,6 +95,9 @@ fn main() {}
 // });
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب ضغط `tokio::sync::Semaphore` العكسي بـ `acquire_owned` مع اختبار حتمي يتحقق من عدم تجاوز سقف التزامن في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نموذج السحب (Poll-based) في Rust فريد؟** في لغات أخرى تبدأ الـ Promise فورًا وتخصّص Heap؛ في Rust الـ `Future` كسول وصفري التخصيص حتى يُشغَّل، وإلغاء مهمة يعني مجرد `drop(fut)` فتتحرر كل مواردها فورًا.

@@ -1,9 +1,11 @@
 //! أمثلة واختبارات عملية للمستوى 4: وقت تشغيل **Tokio**
-//! (المهام، القنوات المحدودة، `select!`، الضغط العكسي، والإيقاف الآمن).
+//! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، والإيقاف الآمن).
 
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -126,6 +128,97 @@ pub async fn recv_with_timeout<T>(rx: oneshot::Receiver<T>, timeout: Duration) -
     }
 }
 
+/// نتيجة قراءة مشترك من قناة `broadcast`: الرسائل المستلمة وعدد الرسائل الفائتة (`Lagged`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct BroadcastReport<T> {
+    pub received: Vec<T>,
+    pub lagged: u64,
+}
+
+/// قراءة جميع رسائل قناة `broadcast` مع التعافي من `RecvError::Lagged`
+/// بدل إنهاء الحلقة عند امتلاء المخزن الحلقي وتأخّر المستقبِل.
+pub async fn collect_broadcast_with_lag_recovery<T: Clone>(
+    mut rx: broadcast::Receiver<T>,
+) -> BroadcastReport<T> {
+    let mut received = Vec::new();
+    let mut lagged = 0u64;
+
+    loop {
+        match rx.recv().await {
+            Ok(msg) => received.push(msg),
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                // عند تجاوز سعة القناة تُسقط أقدم الرسائل؛ نسجّل الفائت ونواصل من أحدث رسالة متاحة
+                lagged = lagged.saturating_add(skipped);
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+
+    BroadcastReport { received, lagged }
+}
+
+/// إحصاءات تنفيذ مهام متزامنة محكومة بسقف تصاريح `tokio::sync::Semaphore`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BoundedRunStats<T> {
+    pub results: Vec<T>,
+    pub max_observed_concurrency: usize,
+}
+
+/// تشغيل مهام Tokio متزامنة بسقف صارم عبر `Semaphore::acquire_owned`.
+///
+/// يُحرَّر التصريح (`OwnedSemaphorePermit`) تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها.
+pub async fn run_with_semaphore_limit<I, F, Fut, T>(
+    items: I,
+    max_concurrent: usize,
+    work: F,
+) -> BoundedRunStats<T>
+where
+    I: IntoIterator,
+    I::Item: Send + 'static,
+    F: Fn(I::Item) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    assert!(max_concurrent > 0, "max_concurrent must be greater than 0");
+
+    let semaphore = Arc::new(Semaphore::new(max_concurrent));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let work = Arc::new(work);
+
+    let mut handles = Vec::new();
+    for item in items {
+        let permit = Arc::clone(&semaphore)
+            .acquire_owned()
+            .await
+            .expect("semaphore closed unexpectedly");
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        let work = Arc::clone(&work);
+
+        handles.push(tokio::spawn(async move {
+            let _permit = permit; // يُحرَّر تلقائيًا عند خروج النطاق
+            let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+            peak.fetch_max(current, Ordering::AcqRel);
+
+            let output = work(item).await;
+
+            active.fetch_sub(1, Ordering::AcqRel);
+            output
+        }));
+    }
+
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        results.push(handle.await.expect("bounded task panicked"));
+    }
+
+    BoundedRunStats {
+        results,
+        max_observed_concurrency: peak.load(Ordering::Acquire),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +328,57 @@ mod tests {
         tx.send(99).unwrap();
         let received = recv_with_timeout(rx, Duration::from_secs(1)).await;
         assert_eq!(received, Some(99));
+    }
+
+    #[tokio::test]
+    async fn broadcast_fanout_and_lagged_recovery() {
+        // قناة بث بسعة 2: مستقبِلان سريعان يتسلّمان كل الرسائل ومستقبِل بطيء يتعافى من Lagged
+        let (tx, mut fast_rx_a) = broadcast::channel::<u32>(2);
+        let mut fast_rx_b = tx.subscribe();
+        let slow_rx = tx.subscribe();
+
+        let mut fast_a = Vec::new();
+        let mut fast_b = Vec::new();
+        for event in 1..=4 {
+            tx.send(event).unwrap();
+            fast_a.push(fast_rx_a.recv().await.unwrap());
+            fast_b.push(fast_rx_b.recv().await.unwrap());
+        }
+        drop(tx); // إغلاق المرسل لإنهاء حلقة المستقبِل البطيء بنظافة
+
+        assert_eq!(fast_a, vec![1, 2, 3, 4]);
+        assert_eq!(fast_b, vec![1, 2, 3, 4]);
+        assert!(matches!(
+            fast_rx_a.recv().await,
+            Err(broadcast::error::RecvError::Closed)
+        ));
+
+        let slow_report = collect_broadcast_with_lag_recovery(slow_rx).await;
+        assert_eq!(
+            slow_report,
+            BroadcastReport {
+                received: vec![3, 4],
+                lagged: 2,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn semaphore_acquire_owned_caps_active_concurrency() {
+        // حاجز ثنائي حتمي (بلا sleep): يثبت تزامن مهمتين فعليًا دون تجاوز السقف (2) عبر 6 مهام
+        let limit = 2;
+        let barrier = Arc::new(tokio::sync::Barrier::new(limit));
+
+        let stats = run_with_semaphore_limit(0..6u32, limit, move |n| {
+            let barrier = Arc::clone(&barrier);
+            async move {
+                barrier.wait().await;
+                n * 2
+            }
+        })
+        .await;
+
+        assert_eq!(stats.results, vec![0, 2, 4, 6, 8, 10]);
+        assert_eq!(stats.max_observed_concurrency, limit);
     }
 }

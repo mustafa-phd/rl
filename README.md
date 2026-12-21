@@ -7,6 +7,7 @@
 1. **اقرأ الدرس في 4–6 دقائق** — ابدأ بالسطر الأول (القاعدة الجوهرية)، ثم التعليقات الملاصقة للكود وجدول المقارنة.
 2. **توقّع قبل فتح الإجابة** — قف عند قسم **توقّع النتيجة** وجرّب استنتاج المخرج بنفسك.
 3. **طبّق التحدي عمليًا** عبر `cargo run` أو [Rust Playground](https://play.rust-lang.org/) قبل فتح الحل.
+4. **جرّب الحزم العملية (Cargo Workspace)** في [`examples/README.md`](examples/README.md) لتشغيل تمارين المستويات المتقدمة محليًا عبر `cargo test --manifest-path examples/Cargo.toml`.
 
 ---
 
@@ -46,6 +47,8 @@
 4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
 5. [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — `Tokio` vs `smol` vs `async-std`، Work-Stealing، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، Backpressure، ومزالق Async
 6. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — تحمّل الأعطال، الساعات والشبكات المُحاكاة، وإعادة إنتاج أخطاء التزامن ببذرة حتمية
+
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة **Tokio** (بما فيها `broadcast` و `Semaphore` و `select!` والإيقاف الآمن) في [`examples/level-04-tokio/`](examples/level-04-tokio/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
 
 ### المستوى 5: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-05-performance-profiling-simd/`)
 1. [5.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-05-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing
