@@ -75,6 +75,38 @@ fn main() { require_send_sync(Rc::new(String::from("cfg"))); } // E0277: `Rc<Str
 | **`Axum`** | إطار ويب مبني على `hyper` + `tower` بمستخرجات مقيّدة بالأنواع | خوادم REST/gRPC الإنتاجية بأقل تعقيد وأعلى أمان أنواع |
 | **`reqwest`** | عميل HTTP غير متزامن/متزامن مع TLS و Connection Pool | استدعاء خدمات خارجية (احفظ `Client` واحدًا ولا تنشئه في كل طلب!) |
 
+## الجاهزية السحابية (Cloud Readiness)
+
+الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
+
+- **`/healthz` (Liveness) مقابل `/readyz` (Readiness):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها).
+- **Stateless + IAM وأقل صلاحية:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager بدل كتابتها في الكود.
+- **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` أوقف قبول طلبات جديدة وأكمل الطلبات الجارية ضمن مهلة (`Graceful Shutdown`) مع `TimeoutLayer` و`ConcurrencyLimitLayer`.
+
+```rust
+// ✅ حقن الأسرار من البيئة/Secret Manager عبر نوع مخصّص يمنع الخلط بالنصوص الثابتة
+struct EnvSecret(String);
+impl EnvSecret {
+    fn from_env_or(name: &str, fallback: &str) -> Self {
+        Self(std::env::var(name).unwrap_or_else(|_| fallback.to_string()))
+    }
+    fn is_non_empty(&self) -> bool { !self.0.is_empty() }
+}
+fn main() {
+    let secret = EnvSecret::from_env_or("APP_API_KEY", "injected-by-secret-manager");
+    assert!(secret.is_non_empty());
+}
+```
+
+```rust
+struct EnvSecret(String);
+fn connect(_token: &EnvSecret) {}
+// ❌ كتابة سر مباشر في الكود (Hardcoded Secret) بدل حقنه عبر البيئة أو Secret Manager
+fn main() {
+    connect("sk_live_hardcoded_secret"); // E0308: مرفوض وقت الترجمة؛ الأسرار تُحقن عبر البيئة/IAM فقط
+}
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **ترتيب المستخرجات في `Axum`:** أي مستخرج يستهلك جسم الطلب (`Json<T>`, `String`) يجب أن يكون **الأخير** في معاملات الدالة؛ وإلا يرفضه المترجم فورًا.
