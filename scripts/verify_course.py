@@ -474,13 +474,16 @@ def verify_course_exclusions(
     errors: List[str],
 ) -> None:
     rel = file_path.relative_to(repo_root)
-    if (
-        len(rel.parts) != 2
-        or not (rel.parts[0].startswith("level-05") or rel.parts[0].startswith("level-11"))
-        or rel.suffix != ".md"
-    ):
+    if len(rel.parts) != 2 or rel.suffix != ".md":
         return
-    level_label = "Level 5" if rel.parts[0].startswith("level-05") else "Level 11"
+    if rel.parts[0].startswith("level-05"):
+        level_label = "Level 5"
+    elif rel.parts[0].startswith("level-09"):
+        level_label = "Level 9"
+    elif rel.parts[0].startswith("level-11"):
+        level_label = "Level 11"
+    else:
+        return
     for line_no, line in enumerate(text.splitlines(), 1):
         m_wasm = COURSE_FORBIDDEN_WASM_RE.search(line)
         if m_wasm:
