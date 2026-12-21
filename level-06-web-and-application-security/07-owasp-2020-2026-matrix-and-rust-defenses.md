@@ -89,7 +89,7 @@ fn main() { let _ = primary_rust_control(RiskDomain::Web2025); }
 
 تعتمد أنماط الدفاع المعماري في مصفوفة `OWASP` أدناه على ثلاثة تراكيب أساسية في نظام أنواع Rust تفرض الانضباط الأمني وقت الترجمة بصفر كلفة تشغيلية:
 
-- **`PhantomData<State>` (علامة الحالة صفرية الحجم — `Typestate`):** حقل صفري الحجم (`0` بايت، من `std::marker::PhantomData`) يُعلم المترجم أن الهيكل يرتبط منطقيًا بمعامل النوع `State` دون تخزين أي بايتات في الذاكرة. يُستخدم لفصل المراحل الأمنية (مثل `PolicyToken<Unverified>` مقابل `PolicyToken<Verified>` في **A06/A07**)؛ فتقبل الدوال الحساسة الحالة المُتحقَّق منها فقط، ويستحيل تجاوز التحقق وقت الترجمة.
+- **`PhantomData<State>` (علامة الحالة صفرية الحجم — `Typestate`):** حقل صفري الحجم (`0` بايت، من `std::marker::PhantomData`) يُعلم المترجم أن الهيكل يرتبط منطقيًا بمعامل النوع `State` دون تخزين أي بايتات في الذاكرة. يُستخدم لفصل المراحل الأمنية (مثل `PolicyToken<Unverified>` مقابل `PolicyToken<Verified>` في **A06:2025/A07:2025**)؛ فتقبل الدوال الحساسة الحالة المُتحقَّق منها فقط، ويستحيل تجاوز التحقق وقت الترجمة.
 - **`impl Trait` (تعدد أشكال ساكن بلا تخصيص كومة — `APIT` و `RPIT`):** في موضع المعامل (`rule: impl SecurityRule`) يُولّد المترجم نسخة مخصّصة لكل نوع ملموس (**Monomorphization**) بلا كلفة `Box<dyn Trait>` أو جدول افتراضي؛ وفي موضع الإرجاع (`-> impl SecurityRule`) يُخفي النوع الملموس خلف عقد السمة فقط، ما يمنع المستدعي من الاعتماد على تفاصيل داخلية حساسة.
 - **عامل Turbofish (`::<T>`):** عندما لا يظهر معامل النوع العام في معاملات الدالة (مثل `.parse::<u64>()` لتحليل `order_id` في تحدي `LLM06` أدناه، أو `decode::<Claims>(...)`)، قد يعجز استنتاج الأنواع عن حسم النوع الملموس وحده؛ فتُمرِّر الصيغة `::<T>` النوع صراحةً للمترجم وتُغلق التحليل على حدود رقمية أو هيكلية دقيقة قبل وصول المدخل إلى منطق الأعمال.
 
@@ -99,7 +99,7 @@ use std::marker::PhantomData;
 struct Unverified;
 struct Verified;
 
-// 1) PhantomData<State>: علامة حالة صفرية الحجم (0 بايت) لمنع تمرير طلب غير مُفحَص (OWASP A06/A07)
+// 1) PhantomData<State>: علامة حالة صفرية الحجم (0 بايت) لمنع تمرير طلب غير مُفحَص (OWASP A06:2025/A07:2025)
 struct PolicyToken<State> {
     tenant_id: u64,
     _state: PhantomData<State>,
@@ -167,7 +167,7 @@ fn main() {
 | **A05** | **Security Misconfiguration** | لوحات افتراضية، `CORS` مفتوح، أخطاء تفصيلية، أو `.env`/`.git` مكشوف | فحص الترويسات الأمنية (`Mozilla Observatory`) وماسحات الإعدادات (`Nuclei`/`Trivy`) للملفات المكشوفة | فشل مغلق عند الإقلاع (`Fail-Closed`)، `CorsLayer` حرفي، فصل `public/` عن جذر المشروع |
 | **A06** | **Vulnerable & Outdated Components** | تبعيات مصابة بـ CVEs أو إصدارات غير مقفلة | تشغيل `cargo-audit` و`cargo-deny` و`Dependabot`/RustSec آليًا في CI | `Cargo.lock` + `--locked`، `cargo-audit`، `cargo-deny`، و`Dependabot`/RustSec |
 | **A07** | **Identification & Authentication Failures** | تجاوز `JWT`/`SAML`/`MFA`، تخمين `OTP`، وتثبيت الجلسة | تنبيهات SIEM لارتفاع فشل الدخول/`OTP`، وفحص رموز `JWT`/`OAuth` بأدوات التدقيق | `AuthSession<MfaVerified>`، تدوير الجلسة، `subtle::ConstantTimeEq`، و`Validation::new(Algorithm::EdDSA)` |
-| **A08** | **Software & Data Integrity Failures** | تحديثات غير موقّعة أو فك تسلسل غير آمن | التحقق من تواقيع الحزم (`cosign verify`)، ومراقبة فشل تحقق التجزئة أو `HMAC` في السجلات | `serde` بحدود حجم (`bincode::with_limit`)، توقيع البناء (`Sigstore`/`SLSA`) |
+| **A08** | **Software & Data Integrity Failures** | تحديثات غير موقّعة أو فك تسلسل غير آمن | التحقق من تواقيع الحزم (`cosign verify`)، ومراقبة فشل تحقق التجزئة أو `HMAC` في السجلات | `serde` بحدود حجم (`bincode::options().with_limit` في v1 أو `bincode::config::standard().with_limit::<N>()` في v2)، توقيع البناء (`Sigstore`/`SLSA`) |
 | **A09** | **Security Logging & Monitoring Failures** | غياب سجلات التدقيق أو تسريب الأسرار/حقن الأسطر في السجلات | تمارين محاكاة هجوم للتحقق من إطلاق تنبيهات SIEM، وفحص السجلات ضد تسريب التوكنات | `tracing` المهيكَل (JSON) مع حجب `Secret<T>` وتصدير `OTLP` وتنبيهات فشل الدخول |
 | **A10** | **Server-Side Request Forgery (`SSRF`)** | توجيه الخادم لـ `169.254.169.254` أو خدمات داخلية عبر DNS/Redirect | رصد طلبات خروج نحو `169.254.169.254` أو RFC1918 في سجلات الوكيل/DNS وجدار الخروج | `Resolve-Once` + فحص `IpAddr` (`to_ipv4_mapped`) + تثبيت `SocketAddr` + `Policy::none()` + `IMDSv2` |
 
