@@ -28,7 +28,7 @@ fn main() {
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
 
 ```rust
-// [خارجي: يتطلب axum = "0.7" (مع ميزة macros) و hyper = "1" و tower و tower-http و reqwest = "0.12" و tokio]
+// [خارجي: يتطلب axum = "0.7" (مع ميزة macros) و hyper = "1" و tower و reqwest = "0.12" و tokio]
 use axum::{
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, Path, State},
@@ -39,8 +39,7 @@ use axum::{
 };
 use hyper::{body::Incoming, Request, Response};
 use std::{convert::Infallible, sync::Arc, time::Duration};
-use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, ServiceBuilder};
-use tower_http::timeout::TimeoutLayer;
+use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder};
 
 #[axum::debug_handler] // يُحوّل أخطاء Handler المعقّدة إلى تشخيص مباشر لسطر المعامل المخالف
 async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> impl IntoResponse {
