@@ -55,7 +55,6 @@ fn main() {
 
 ```rust
 use std::future::Future;
-use std::pin::Pin;
 
 // ❌ محاولة تمرير Future غير مثبّت (Pin) مباشرةً إلى poll
 fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {

@@ -1,5 +1,7 @@
-//! أمثلة واختبارات عملية للمستوى 4: وقت تشغيل **Tokio**
-//! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، والإيقاف الآمن).
+//! أمثلة واختبارات عملية للمستوى 4: وقت تشغيل **Tokio** والإجماع الموزَّع (**Raft** + **DST**)
+//! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، الإيقاف الآمن، ومحاكاة Raft الحتمية).
+
+pub mod raft_dst;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,11 +99,18 @@ pub fn spawn_watch_shutdown_worker(
 ) -> JoinHandle<u32> {
     tokio::spawn(async move {
         let mut sum = 0u32;
+        // فحص القيمة الحالية أولًا: لو كانت إشارة الإيقاف `true` مسبقًا نفرّغ الطابور ونخرج فورًا دون تعليق
+        if *shutdown.borrow_and_update() {
+            while let Ok(v) = rx.try_recv() {
+                sum = sum.saturating_add(v);
+            }
+            return sum;
+        }
         loop {
             tokio::select! {
                 biased;
                 changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
+                    if changed.is_err() || *shutdown.borrow_and_update() {
                         while let Ok(v) = rx.try_recv() {
                             sum = sum.saturating_add(v);
                         }
@@ -316,6 +325,24 @@ mod tests {
         shutdown_tx.send(true).unwrap();
 
         assert_eq!(worker.await.unwrap(), 25);
+    }
+
+    #[tokio::test]
+    async fn select_with_watch_channel_pre_signaled_drains_and_exits() {
+        let (tx, rx) = mpsc::channel::<u32>(8);
+        // القناة مُشعَرة مسبقًا بـ `true` مع بقاء المرسل حيًا (لا يُسقَط)
+        let (_shutdown_tx, shutdown_rx) = watch::channel(true);
+
+        tx.send(7).await.unwrap();
+        tx.send(13).await.unwrap();
+
+        let worker = spawn_watch_shutdown_worker(rx, shutdown_rx);
+        let sum = tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .expect("worker must not hang when shutdown is pre-signaled")
+            .unwrap();
+        assert_eq!(sum, 20);
+        drop(_shutdown_tx);
     }
 
     #[tokio::test]
