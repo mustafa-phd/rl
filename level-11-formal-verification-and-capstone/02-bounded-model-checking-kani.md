@@ -1,6 +1,8 @@
 # 11.2 فحص النماذج المحدود بـ **Kani** (`Bounded Model Checking`)
 
-**Kani** (من AWS) هو مدقّق صوري لـ Rust يترجم دالتك إلى معادلات منطقية يحلّها **محرك SAT/SMT (CBMC)** ليُبرهن رياضيًا على **جميع المدخلات الممكنة** (مثل كل قيم `u64` البالغة $2^{64}$) أن الكود خالٍ من **`panic!` والفيضان الحسابي والقسمة على صفر ومؤشرات الذاكرة غير الصالحة (`null`/المتدلّية/خارج الحدود)** ويحقق شروط `assert!` — أو يعطيك **مثالًا مضادًا ملموسًا (Counterexample)** خلال ثوانٍ!
+**Kani** (من AWS) هو مدقّق صوري لـ Rust يترجم دالتك عبر `MIR -> GotoC` إلى معادلات منطقية يحلّها **محرك SAT/SMT (`CBMC`)** ليُبرهن رياضيًا على **جميع المدخلات الممكنة** (مثل كل قيم `u64` البالغة $2^{64}$) أن الكود خالٍ من **`panic!` والفيضان الحسابي والقسمة على صفر ومؤشرات الذاكرة غير الصالحة (`null`/المتدلّية/خارج الحدود)** ويحقق شروط `assert!` — أو يُخرج **مثالًا مضادًا ملموسًا (`Counterexample`)** خلال ثوانٍ!
+
+**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لدالة حساب منتصف خالية من الفيضان مع حزمة برهان Kani، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[cfg(kani)]`، `#[kani::proof]`، و `#[kani::unwind(N)]`)، ثم ننتقل إلى أدوات المهندس المتقدم في Kani: فحوصات القابلية للوصول **`kani::cover!`**، وتنفيذ **`kani::Arbitrary`** المخصّص، والعزل بـ **`#[kani::stub]`**، و**عقود الدوال التركيبية (`Function Contracts` مع `#[kani::stub_verified]`)**، وأخيرًا توليد اختبارات وحدة حتمية عبر **`--concrete-playback`**.
 
 ## مثال عملي: مقارنة الصيغة الساذجة بالصيغة المثبَتة رياضيًا (وقابليتها لـ Kani)
 
@@ -22,32 +24,43 @@ fn main() {
 }
 ```
 
-### برهان صوري حقيقي بأداة **Kani** (`#[kani::proof]`, `kani::any()`, `kani::assume`, `#[kani::unwind]`)
+### برهان صوري حقيقي بأداة **Kani** (`#[cfg(kani)]`, `#[kani::proof]`, `kani::any()`, `#[kani::unwind]`)
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
-#[kani::proof]
-fn prove_safe_midpoint_all_u32() {
-    let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
-    let b: u32 = kani::any();
-    let m = safe_midpoint(a, b);
-    let lo = a.min(b);
-    let hi = a.max(b);
-    assert!(m >= lo && m <= hi); // يُبرهن Kani هذا لكل الأزواج + خلوّه من أي overflow/panic!
-}
+#[cfg(kani)]
+mod verification {
+    use super::*;
 
-// مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
-#[kani::proof]
-#[kani::unwind(9)]
-fn prove_bounded_sum() {
-    let arr: [u8; 8] = kani::any();
-    let n: usize = kani::any();
-    kani::assume(n <= arr.len()); // تقييد المدخل الرمزي بالشرط المسبق (Precondition)
-    let mut sum: u16 = 0;
-    for i in 0..n { sum += arr[i] as u16; }
-    assert!(sum <= (n as u16) * 255);
+    #[kani::proof]
+    fn prove_safe_midpoint_all_u32() {
+        let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
+        let b: u32 = kani::any();
+        let m = safe_midpoint(a, b);
+        let lo = a.min(b);
+        let hi = a.max(b);
+        assert!(m >= lo && m <= hi); // يُبرهن Kani هذا لكل الأزواج + خلوّه من أي overflow/panic!
+    }
+
+    // مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn prove_bounded_sum() {
+        let arr: [u8; 8] = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= arr.len()); // تقييد المدخل الرمزي بالشرط المسبق (Precondition)
+        let mut sum: u16 = 0;
+        for i in 0..n { sum += arr[i] as u16; }
+        assert!(sum <= (n as u16) * 255);
+    }
 }
 ```
+
+### تفكيك صياغة Rust من المبادئ الأولى (كيف تتعايش حزم Kani مع `cargo build`؟)
+
+- **`#[cfg(kani)]` (الترجمة الشرطية — `Conditional Compilation`):** حزمة `kani` ليست تبعية عادية في `Cargo.toml`، بل يُحقنها مترجم Kani فقط عند تشغيل `cargo kani` عبر تمرير العلم `--cfg kani` إلى `rustc`. لذلك نضع وحدة حزم البرهان (`mod verification`) والسمات الخاصة بـ Kani تحت `#[cfg(kani)]` (أو `#[cfg_attr(kani, kani::proof)]`) حتى ينجح `cargo build` و `cargo test` و `cargo clippy` القياسي بلا أخطاء رموز غير معرّفة!
+- **`#[kani::proof]` (نقطة دخول البرهان):** سمة إجرائية تُسجّل الدالة كـ **حزمة تحقق (`Proof Harness`)** شبيهة بـ `#[test]`، لكن بدل تشغيلها بقيمة ملموسة، يبدأ Kani التنفيذ الرمزي من هذه الدالة ويحوّل جميع مساراتها الممكنة إلى صيغة منطقية (`CNF`) لمحرك SAT/SMT.
+- **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا كتبنا `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
 > **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-11-verification/src/lib.rs) ضمن حزمة [`level-11-verification`](../examples/level-11-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`، أو نفّذ `cargo kani` من داخل مجلد الحزمة عند تثبيت `cargo-kani`.
 
@@ -67,25 +80,186 @@ fn main() {
 
 **لماذا يفشل؟** الصيغة `(a + b) / 2` تبدو سليمة على أرقام صغيرة مثل `(10, 20)`، لكن عند **`(2_147_483_648, 2_147_483_648)`** يتجاوز مجموعهما `u32::MAX` فيحدث فيضان عددي (**integer overflow**) يُسقط البرنامج بـ `panic!` في وضع التطوير (أو يلتف صامتًا إلى `0` في `release`). **Kani** يفحص جميع أزواج `u32` رمزيًا ويُخرج هذا المثال المضاد فورًا، على خلاف `a + (b - a) / 2` الآمنة.
 
+---
+
+## أدوات Kani المتقدمة للمهندس الرئيسي (`Principal Verification Toolkit`)
+
+البرهنة على دوال حسابية صغيرة بداية فقط؛ في الأنظمة الإنتاجية ستواجه أربعة تحديات: **البراهين الفراغية (`Vacuous Truth`)**، **الهياكل ذات الثوابت**، **الدوال الخارجية/الثقيلة (FFI / Crypto)**، و**انفجار الحالات (`State Explosion`)**. فيما يلي أدوات Kani المصمّمة لكل تحدٍّ منها:
+
+### 1. فحص القابلية للوصول بـ `kani::cover!` (كشف البراهين الفراغية)
+
+أخطر فخ في التحقق الصوري أن ينجح البرهان (`VERIFICATION:- SUCCESSFUL`) ليس لأن الكود سليم، بل لأن `kani::assume` متناقض أو أن فرعًا حرجًا لا يُصل إليه أبدًا! **`kani::cover!(cond, "msg")`** يُجبر محرك SAT على إثبات وجود **مثال واحد على الأقل** يصل إلى هذا السطر ويحقق الشرط:
+
+```rust
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
+#[cfg(kani)]
+#[kani::proof]
+fn prove_discount_with_reachability() {
+    let price: u32 = kani::any();
+    let tier: u8 = kani::any();
+    kani::assume(price <= 100_000 && tier <= 2);
+
+    let final_price = match tier {
+        0 => price,
+        1 => price - price / 10,
+        _ => price - price / 4,
+    };
+
+    assert!(final_price <= price);
+    // إثبات أن فرع الخصم الأكبر قابل للوصول فعليًا وأن الفرضيات ليست فراغية
+    kani::cover!(tier == 2 && final_price < price, "tier 2 discount must be reachable");
+}
+```
+
+- إذا طبع Kani الحالة **`SATISFIED`** فهذا يثبت أن الشرط قابل للوصول.
+- إذا طبع **`UNSATISFIABLE`** أو **`UNREACHABLE`** فاكتشفت فورًا فرضيةً مبالغًا فيها أو كودًا ميتًا!
+
+### 2. تنفيذ `kani::Arbitrary` المخصّص لهياكل المجال
+
+بدل تكرار `kani::assume(...)` في كل حزمة برهان، نفّذ سمة **`kani::Arbitrary`** للهيكل نفسه بحيث يُولّد Kani قيمًا رمزية محكومة بثوابت الهيكل مباشرةً:
+
+```rust
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
+#[derive(Clone, Copy)]
+struct PacketHeader {
+    version: u8,     // الثابت: 1 أو 2 فقط
+    payload_len: u16, // الثابت: <= 1400 بايت (MTU)
+}
+
+#[cfg(kani)]
+impl kani::Arbitrary for PacketHeader {
+    fn any() -> Self {
+        let version: u8 = kani::any();
+        let payload_len: u16 = kani::any();
+        kani::assume(version == 1 || version == 2);
+        kani::assume(payload_len <= 1400);
+        Self { version, payload_len }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn prove_header_serialization() {
+    let hdr: PacketHeader = kani::any(); // يولّد فقط ترويسات صالحة وفق الثابت!
+    assert!(hdr.payload_len as usize + 20 <= 1500);
+}
+```
+
+### 3. التجريد عبر `#[kani::stub]` (تجاوز FFI والتشفير الثقيل)
+
+إذا استدعت دالتك دالةً ثقيلةً على محرك SAT (مثل هاش `SHA-256`، أو استدعاء نظام `getrandom`، أو FFI غير متاح رمزيًا)، سينفجر زمن التحقق. **`#[kani::stub(original, replacement)]`** يستبدل الدالة المستهدفة بدالة بديلة (**Stub**) أثناء التحقق فقط:
+
+```rust
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z stubbing`]
+fn fetch_entropy_from_os() -> u64 {
+    // في الإنتاج تستدعي getrandom / syscall
+    0xDEAD_BEEF
+}
+
+#[cfg(kani)]
+fn symbolic_entropy_stub() -> u64 {
+    kani::any() // تقريب فوقي (Over-approximation): يمثّل أي قيمة u64 ممكنة!
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::stub(fetch_entropy_from_os, symbolic_entropy_stub)]
+fn prove_nonce_framing() {
+    let nonce = fetch_entropy_from_os();
+    let tag = nonce ^ 0x5A5A_5A5A_5A5A_5A5A;
+    assert_eq!(tag ^ 0x5A5A_5A5A_5A5A_5A5A, nonce);
+}
+```
+
+> **قاعدة السلامة (`Soundness Obligation`):** يجب أن يكون البديل (`Stub`) **تقريبًا فوقيًا (`Over-approximation`)** لسلوك الدالة الأصلية (مثل إرجاع `kani::any()` لكل القيم المسموحة في العقد)؛ إذا ضيّق البديل المخرجات أكثر من الواقع (مثل إرجاع ثابت `0` فقط)، فقد يخفي أخطاء حقيقية في الدالة المستدعية!
+
+### 4. عقود الدوال والتحقق التركيبي (`Function Contracts` و `#[kani::stub_verified]`)
+
+بدل فحص برنامج ضخم دفعة واحدة (انفجار حالات)، تتيح **عقود الدوال في Kani** تقسيم البرهان إلى وحدات مستقلة (**Modular Verification**):
+1. تُعلن عقد الدالة الفرعية بـ **`#[kani::requires(...)]`** (شرط مسبق) و **`#[kani::ensures(|result| ...)]`** (شرط لاحق).
+2. تُثبت الدالة الفرعية مرة واحدة بحزمة **`#[kani::proof_for_contract(callee)]`**.
+3. في الدالة الكبرى، تستبدل الاستدعاء بـ **`#[kani::stub_verified(callee)]`**؛ فيتحقق Kani تلقائيًا من أن الدالة الكبرى تُلبي `requires` ثم يفترض تحقق `ensures` دون إعادة فكّ جسم `callee`!
+
+```rust
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts`]
+#[cfg_attr(kani, kani::requires(lo <= hi))]
+#[cfg_attr(kani, kani::ensures(|&res| res >= lo && res <= hi))]
+fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
+    if val < lo { lo } else if val > hi { hi } else { val }
+}
+
+#[cfg(kani)]
+#[kani::proof_for_contract(clamp_u32)]
+fn verify_clamp_contract() {
+    let _ = clamp_u32(kani::any(), kani::any(), kani::any());
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::stub_verified(clamp_u32)] // يستخدم العقد المثبَت بدل فكّ جسم clamp_u32!
+fn verify_caller_using_contract() {
+    let v: u32 = kani::any();
+    let bounded = clamp_u32(v, 10, 100);
+    assert!(bounded >= 10 && bounded <= 100);
+}
+```
+
+### 5. تحويل المثال المضاد إلى اختبار وحدة بـ `--concrete-playback`
+
+عندما يكتشف Kani علة، قد ترغب في حفظ المثال المضاد كاختبار `#[test]` قياسي يعمل بـ `cargo test` داخل CI دون الحاجة لتثبيت Kani في كل مسار بناء:
+
+```bash
+# يطبع اختبار #[test] جاهزًا يحوي القيم الملموسة التي كسرت البرهان:
+cargo kani --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=print
+
+# أو يدرجه تلقائيًا داخل الملف المصدري بجانب الحزمة:
+cargo kani --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=inplace
+```
+
+بهذه الطريقة يُغلق المسار الهندسي بالكامل: **Kani يكتشف المثال المضاد النادر** ← **`--concrete-playback` يثبّته كاختبار وحدة سريع** يعمل في كل `git push`.
+
+### 6. قراءة حالات تقرير Kani وتشخيص انفجار الحالات (`State Explosion Triage`)
+
+عند تشغيل `cargo kani` في خط أنابيب CI، يمرّ الكود عبر السلسلة **`rustc MIR -> GotoC -> CBMC -> SAT Solver (CaDiCaL / Kissat)`** ويُخرج حالة محددة لكل فحص:
+
+| حالة الفحص في تقرير Kani | المعنى الهندسي الدقيق | الإجراء المطلوب |
+| --- | --- | --- |
+| **`SUCCESS`** | ثبُت رياضيًا تحقق الشرط (`assert!` / سلامة الذاكرة / عدم الفيضان) لكل المدخلات ضمن حد `unwind` | لا شيء؛ تحقّق فقط من عدم وجود `UNREACHABLE` مريبة |
+| **`FAILURE`** | وجد محرك SAT مثالًا مضادًا ملموسًا يكسر الخاصية أو يُحدث `panic!` أو فيضانًا | شغّل `--concrete-playback=print` لاستخراج القيم الملموسة وإصلاح العلة |
+| **`UNREACHABLE`** | لم يوجد أي مسار تنفيذي يصل لهذا السطر (غالبًا بسبب `kani::assume` متناقض أو كود ميت) | راجع شروط `assume` وأضف `kani::cover!` للتأكد من عدم فراغ البرهان |
+| **`SATISFIED`** (لـ `cover!`) | أُثبت وجود مدخل واحد على الأقل يحقق شرط القابلية للوصول | يؤكد أن فرضيات الحزمة غير مفرطة التقييد |
+| **`UNSATISFIABLE`** (لـ `cover!`) | يستحيل تحقق شرط `cover!` تحت الفرضيات الحالية | فشل في تصميم الحزمة؛ خفّف `kani::assume` أو أصلح المنطق |
+
+**متى تستخدم `#[kani::stub]` مقابل `#[kani::stub_verified]`؟**
+- **`#[kani::stub(f, g)]`** هو **افتراض غير مُبرهَن (`Unverified Assumption`)**: يثق Kani ببديلك `g` دون التحقق من تطابقه مع `f`؛ يُستخدم فقط لحدود FFI أو استدعاءات النظام أو التشفير التي يستحيل تحليلها رمزيًا.
+- **`#[kani::stub_verified(f)]`** هو **تجريد مُبرهَن (`Verified Abstraction`)**: يتطلب وجود حزمة `#[kani::proof_for_contract(f)]` ناجحة تثبت أن `f` تحقق عقدها فعلًا، ثم يستبدلها بعقدها في الدالة المستدعية — **صفر ثغرات ثقة** مع تقليص زمن التحقق أسيًا!
+
+**قائمة تشخيص سريعة لانفجار الحالات (`State Explosion`):**
+1. **قلّص أحجام المصفوفات والمخازن في الحزمة:** برهنة `RingBuffer<4>` تكشف جميع علل الالتفاف (`Wrap-around`) في ثانية واحدة، بينما `RingBuffer<1024>` قد يستغرق ساعات.
+2. **تجنّب التخصيص الديناميكي غير المحدود:** استخدم `kani::vec::any_vec::<T, MAX_LEN>()` بدل بناء `Vec` بحجم رمزي غير مقيّد.
+3. **بدّل محرك SAT عند الحاجة:** جرّب `cargo kani --solver kissat` أو `cadical`؛ بعض مسائل العمليات البتية والحسابية تكون أسرع بـ 10× على محرك مختلف.
+
+---
+
 ## مقارنة: `cargo test` مقابل `proptest` مقابل **Kani**
 
 | المعيار | `cargo test` | `proptest` / `cargo-fuzz` | **Kani (Bounded Model Checking)** |
 | --- | --- | --- | --- |
 | التغطية | بضع حالات يدوية فقط | آلاف/ملايين عينات عشوائية | **100% من كل القيم الممكنة** ضمن حدود الـ `unwind` |
-| كيف يعمل؟ | تنفيذ فعلي | تنفيذ عشوائي متكرر | **تنفيذ رمزي + SAT/SMT Solver** |
+| كيف يعمل؟ | تنفيذ فعلي | تنفيذ عشوائي متكرر | **تنفيذ رمزي (`MIR -> CBMC`) + SAT/SMT Solver** |
 | ماذا يفحص تلقائيًا؟ | ما تكتبه في `assert!` فقط | `assert!` + `panic!` | `assert!` و `panic!` + **الفيضان الحسابي، القسمة على صفر، وسلامة المؤشرات (`null`/المتدلّية/خارج الحدود)** |
-| الحد الرئيسي | يغفل الحالات الحدية | قد يفوّت قيمة نادرة جدًا | **انفجار الحالات** في الحلقات غير المحدودة أو الكود الضخم |
+| الحد الرئيسي | يغفل الحالات الحدية | قد يفوّت قيمة نادرة جدًا | **انفجار الحالات** في الحلقات غير المحدودة أو الكود الضخم (يُخفَّف بـ `stub` و `contracts`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ما معنى "محدود" (Bounded) في Bounded Model Checking؟** Kani يفكّ الحلقات حتى عدد لفات محدد (`#[kani::unwind(N)]`)؛ إذا انتهت الحلقة ضمن `N` لفة فالبرهان كامل 100%، وإذا لم تنتهِ يُحذّرك Kani (`unwinding assertion failed`) كي لا تُخدع ببرهان ناقص!
-- **حذارِ من الإفراط في `kani::assume(...)`:** إذا كتبت `kani::assume(false)` أو شروطًا متناقضة مثل `kani::assume(x > 10 && x < 5)`، فسيصبح البرهان **فراغيًا (Vacuously True)** وينجح دائمًا دون فحص أي حالة! (تُظهر تقارير Kani تنبيه `UNREACHABLE` لكشف هذا الفخ).
+- **ما معنى "محدود" (`Bounded`) في Bounded Model Checking؟** Kani يفكّ الحلقات حتى عدد لفات محدد (`#[kani::unwind(N)]`)؛ إذا انتهت الحلقة ضمن `N - 1` لفة فالبرهان كامل 100%، وإذا لم تنتهِ يُحذّرك Kani (`unwinding assertion failed`) كي لا تُخدع ببرهان ناقص!
+- **حذارِ من الإفراط في `kani::assume(...)`:** إذا كتبت `kani::assume(false)` أو شروطًا متناقضة مثل `kani::assume(x > 10 && x < 5)`، فسيصبح البرهان **فراغيًا (`Vacuously True`)** وينجح دائمًا دون فحص أي حالة؛ أضف `kani::cover!` دائمًا للتأكد من الوصول الفعلي.
 - **ما الذي لا يفحصه Kani في كود `unsafe`؟** لا يتحقق Kani افتراضيًا من **قواعد الاستعارة المتداخلة في Rust (`Stacked Borrows` / `Tree Borrows`)** ولا من **سباقات البيانات متعددة الخيوط (`Data Races`)**؛ لذلك يقرن المهندسون **Kani** (للبرهان الشامل على القيم وسلامة المؤشرات) بـ **Miri** (لفحص قواعد الـ Aliasing والسلوك غير المعرَّف) عند التحقق من كود `unsafe`.
 
 ## خطأ شائع
 
-> **الخطأ:** كتابة `kani::assume(result_is_ok)` بدل `assert!(result_is_ok)` عند التحقق من النتيجة.
-> **التصحيح:** **`kani::assume`** يُقيّد **المدخلات المسموحة فقط** (الشروط المسبقة Preconditions)، بينما **`assert!`** هو **الخاصية التي تريد برهنتها** (Postconditions)؛ وضع `assume` على المخرج يُخفي الأخطاء بدل كشفها!
+> **الخطأ:** كتابة `kani::assume(result_is_ok)` بدل `assert!(result_is_ok)` عند التحقق من النتيجة، أو نسيان `kani::cover!` بعد عدة شروط `assume`.
+> **التصحيح:** **`kani::assume`** يُقيّد **المدخلات المسموحة فقط** (الشروط المسبقة `Preconditions`)، بينما **`assert!`** هو **الخاصية التي تريد برهنتها** (`Postconditions`)؛ وضع `assume` على المخرج يُخفي الأخطاء بدل كشفها، و `kani::cover!` يضمن أن فرضياتك لم تُفرغ فضاء البحث.
 
 ## توقّع النتيجة
 
@@ -104,20 +278,20 @@ fn main() {
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`buggy(0)=true, std(0)=false`**؛ لأن `0 & u32::MAX == 0`! لو كتبت `assert_eq!(is_power_of_two_buggy(x), x.is_power_of_two())` مع `let x: u32 = kani::any();` سيجد Kani المثال المضاد **`x = 0`** خلال أجزاء من الثانية.
+ستطبع **`buggy(0)=true, std(0)=false`**؛ لأن `0 & u32::MAX == 0`! لو كتبت `assert_eq!(is_power_of_two_buggy(x), x.is_power_of_two())` مع `let x: u32 = kani::any();` سيجد Kani المثال المضاد **`x = 0`** خلال أجزاء من الثانية ويستطيع تحويله إلى اختبار وحدة عبر `--concrete-playback`.
 
 </details>
 
 ## تحدي
 
-اكتب دالة `clamp_u32(val: u32, lo: u32, hi: u32) -> u32` تفترض الشرط المسبق `lo <= hi` (وإذا اختلّ تُصحّحه أو تتحقق منه بـ `assert!(lo <= hi)`) وتضمن ثلاث خصائص: `res >= lo`، `res <= hi`، وإذا كان `val` داخل `[lo, hi]` فإن `res == val`، ثم اختبرها على الحالات الحدية (`0`, `u32::MAX`).
+اكتب دالة `clamp_u32(val: u32, lo: u32, hi: u32) -> u32` تفترض الشرط المسبق `lo <= hi` (تتحقق منه بـ `assert!(lo <= hi)`) وتضمن ثلاث خصائص: `res >= lo`، `res <= hi`، وإذا كان `val` داخل `[lo, hi]` فإن `res == val`، ثم اختبرها على الحالات الحدية (`0`, `u32::MAX`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
-    assert!(lo <= hi); // شرط مسبق واضح (في Kani يُقابله kani::assume(lo <= hi))
+    assert!(lo <= hi); // شرط مسبق واضح (في Kani يُقابله #[kani::requires(lo <= hi)] أو kani::assume)
     if val < lo { lo } else if val > hi { hi } else { val }
 }
 
@@ -139,8 +313,8 @@ fn main() {
 
 ---
 
-- **Kani** يستخدم فحص النماذج الرمزي (SAT/SMT) لإثبات تحقق `assert!` وخلوّ الدوال من `panic!` والفيضان الحسابي والقسمة على صفر وأخطاء المؤشرات (`null`/المتدلّية/خارج الحدود) على **كل** قيم المدخلات الممكنة — مع إقرانه بـ **Miri** عند فحص `unsafe` لتغطية قواعد الـ Aliasing وسباقات البيانات.
-- استخدم `kani::any()` للمدخل الرمزي، و `kani::assume(...)` للشروط المسبقة فقط، و `assert!` للخصائص المُثبَتة، و `#[kani::unwind(N)]` للحلقات المحدودة.
-- انتبه لفخ `UNREACHABLE` الناتج عن `kani::assume` المتناقض، واحصر فحص Kani في الوحدات الحرجة أمنيًا لتجنب انفجار الحالات.
+- **Kani** يستخدم فحص النماذج الرمزي (`MIR -> CBMC`) لإثبات تحقق `assert!` وخلوّ الدوال من `panic!` والفيضان الحسابي والقسمة على صفر وأخطاء المؤشرات على **كل** القيم الممكنة — مع إقرانه بـ **Miri** عند فحص `unsafe` لتغطية قواعد الـ Aliasing وسباقات البيانات.
+- اعزل حزم البرهان تحت `#[cfg(kani)]`، واضبط `#[kani::unwind(N)]` بحيث يشمل فحص الخروج (`iterations + 1`)، واستخدم `kani::cover!` لكشف البراهين الفراغية و `kani::Arbitrary` لثوابت الهياكل.
+- اكسر انفجار الحالات بـ `#[kani::stub]` و**عقود الدوال التركيبية (`#[kani::requires]` / `#[kani::ensures]` / `#[kani::stub_verified]`)**، وحوّل الأمثلة المضادة إلى اختبارات وحدة دائمة بـ `--concrete-playback`.
 
-**المصادر:** Kani Rust Verifier Book (AWS)، High Assurance Rust | **التالي:** [11.3 التحقق الاستنتاجي والعقود الصورية (`Verus` / `Creusot` / `Prusti`)](03-deductive-verification-verus-creusot-prusti.md)
+**المصادر:** Kani Rust Verifier Book (AWS)، High Assurance Rust | **السابق:** [11.1 الاختبار الخصائصي (`Property-Based Testing` مع `proptest`)](01-property-based-testing-proptest.md) | **التالي:** [11.3 التحقق الاستنتاجي والعقود الصورية (`Verus` / `Creusot` / `Prusti`)](03-deductive-verification-verus-creusot-prusti.md)
