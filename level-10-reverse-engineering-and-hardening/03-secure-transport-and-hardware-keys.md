@@ -3,17 +3,10 @@
 حتى مع تشفير النقل الحديث (**`rustls`** لـ TLS 1.3، و **`quinn`** لـ QUIC، و **`snow`** لبروتوكول Noise)، يظل حفظ المفتاح الخاص في ذاكرة العملية (**RAM**) نقطة ضعف قاتلة عند تسرّب الذاكرة؛ الحل المؤسسي هو إبقاء المفتاح **داخل العتاد (`HSM` / `TPM` / `PKCS#11`)** والتعامل معه في Rust عبر **مقبض توقيع معتم (Opaque Signing Handle)**.
 
 ## مثال عملي: مقبض مفتاح عتادي معتم (`HSM`/`PKCS#11`) يمنع خروج المفتاح إلى RAM
-
 ```rust
-// مقبض معتم يحمل معرّف الخانة (Slot/Key ID) فقط — بلا بايتات سرية ولا Clone/Copy
-struct HsmKeyHandle { slot_id: u32, key_label: &'static str }
-
-trait HardwareSigner {
-    fn sign_digest(&self, handle: &HsmKeyHandle, digest: &[u8; 32]) -> Result<[u8; 8], &'static str>;
-}
-
-// محاكاة وحدة عتادية (HSM/TPM): المفتاح محصور داخلها ولا توجد دالة export_key()
-struct MockHsm { internal_secret: u64 }
+struct HsmKeyHandle { slot_id: u32, key_label: &'static str } // مقبض معتم — بلا بايتات سرية ولا Clone/Copy
+trait HardwareSigner { fn sign_digest(&self, handle: &HsmKeyHandle, digest: &[u8; 32]) -> Result<[u8; 8], &'static str>; }
+struct MockHsm { internal_secret: u64 } // محاكاة HSM/TPM: لا توجد دالة export_key()
 impl HardwareSigner for MockHsm {
     fn sign_digest(&self, handle: &HsmKeyHandle, digest: &[u8; 32]) -> Result<[u8; 8], &'static str> {
         if handle.slot_id != 1 || handle.key_label.is_empty() { return Err("unknown HSM slot"); }
@@ -31,42 +24,36 @@ fn main() {
 ```
 
 ### ربط `rustls::sign::SigningKey` بوحدة `HSM` عبر `cryptoki` (`PKCS#11`)
-
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use std::sync::Arc;
 use cryptoki::{mechanism::Mechanism, object::ObjectHandle, session::Session};
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
-
 #[derive(Debug)]
 struct Pkcs11Key { session: Arc<Session>, key: ObjectHandle } // مقبض معتم فقط — بلا مفتاح في RAM
-
 impl Signer for Pkcs11Key {
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        self.session.sign(&Mechanism::Eddsa, self.key, message) // التوقيع يتم داخل شريحة الـ HSM
-            .map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        self.session.sign(&Mechanism::Eddsa, self.key, msg).map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
     }
     fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
 }
-
 impl SigningKey for Pkcs11Key {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered.contains(&SignatureScheme::ED25519)
-            .then(|| Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>)
+        offered.contains(&SignatureScheme::ED25519).then(|| Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>)
     }
     fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
 }
 ```
 
-### خطأ قريب (Near-Miss)
+> **حزمة عملية:** جرّب مصافحة `Noise_XX` (`snow`) وتصفير الأسرار في [`examples/level-10-security`](../examples/level-10-security).
 
+### خطأ قريب (Near-Miss)
 ```rust
 struct HsmKeyHandle { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
 // ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين
 fn duplicate_key(h: HsmKeyHandle) -> (HsmKeyHandle, HsmKeyHandle) { (h, h) } // E0382: use of moved value
 fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 ```
-
 **لماذا يفشل؟** عدم اشتقاق `Copy`/`Clone` يفرض الملكية الحصرية على مسار التوقيع، وغياب أي حقل يحمل بايتات المفتاح يمنع استخراجه إلى RAM أو طباعته في السجلات.
 
 ## مقارنة بروتوكولات النقل الآمن وطبقات حماية المفاتيح في Rust
@@ -89,29 +76,21 @@ fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 > **التصحيح:** بيانات `0-RTT` قابلة لهجوم الإعادة (**Replay Attack**) فلا تستخدمها إلا لعمليات قراءة آمنة (`GET` idempotent)، ودع `rustls` يفرض التحقق الكامل من الشهادات (أو تثبيت المفاتيح في `Noise_IK`).
 
 ## توقّع النتيجة
-
 في `Noise_IK` (مفتاح الخادم الثابت معروف مسبقًا)، ماذا تُرجع دالة التحقق من البصمة عند تطابق المفتاح وعند تزويره؟
-
 ```rust
 fn verify_pinned_key(expected: &[u8; 4], received: &[u8; 4]) -> bool {
     expected.iter().zip(received).fold(0u8, |acc, (&a, &b)| acc | (a ^ b)) == 0
 }
 fn main() { println!("{} | {}", verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]), verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 9])); }
 ```
-
-<details>
-<summary>تحقق من توقعك</summary>
+<details><summary>تحقق من توقعك</summary>
 
 ستطبع **`true | false`**؛ تثبيت المفتاح العام مع مقارنة ثابتة الزمن يُسقط هجوم الرجل في المنتصف (**MITM**) فورًا بلا اعتماد على سلسلة CA خارجية.
-
 </details>
 
 ## تحدي
-
 أضف حدًا أقصى للتوقيعات (`max_ops: u32`) لمنع استغلال الـ HSM كـ **Signing Oracle** بحيث يُرجع `Err("rate limit exceeded")` عند تجاوز السقف، واختبر نجاح توقيعين وفشل الثالث في `main`.
-
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 struct RateLimitedHsm { secret: u64, ops: u32, max_ops: u32 }
@@ -119,7 +98,6 @@ impl RateLimitedHsm {
     fn sign(&mut self, msg: u64) -> Result<u64, &'static str> {
         if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
         self.ops += 1;
-        // محاكاة خلط بمفتاح للتعليم فقط (في الإنتاج ينفّذ الـ HSM توقيع HMAC أو Ed25519)
         let mixed = (msg ^ self.secret.rotate_left(13)).wrapping_add(0x9E37_79B9_7F4A_7C15);
         let folded = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         Ok(folded.wrapping_mul(folded.rotate_left(29) | 1) ^ (folded >> 31))
@@ -128,13 +106,11 @@ impl RateLimitedHsm {
 fn main() {
     let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
     let sig0 = hsm.sign(0).unwrap();
-    assert!(sig0 != 0 && sig0 != hsm.secret);
-    assert!(hsm.sign(2).is_ok());
+    assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
     assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
     println!("rate-limited HSM verified");
 }
 ```
-
 </details>
 
 ---

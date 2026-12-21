@@ -10,6 +10,8 @@ members = [
     "level-07-crypto-pqc",
     "level-08-verification",
     "level-09-nostd",
+    "level-10-security",
+    "level-11-web-db",
 ]
 
 [workspace.package]
