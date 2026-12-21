@@ -25,7 +25,7 @@ impl Future for Countdown {
     }
 }
 
-// منفّذ (Executor) مصغّر بـ std فقط يوضح كيف يشغّل Tokio الـ Future فعليًا
+// منفّذ (Executor) تعليمي مصغّر بـ std فقط (استطلاع نشط للـ Futures الجاهزة محليًا فقط)
 fn block_on<F: Future>(fut: F) -> F::Output {
     fn clone(_: *const ()) -> RawWaker { dummy_raw_waker() }
     fn noop(_: *const ()) {}
@@ -48,6 +48,8 @@ fn main() {
     println!("{result}");
 }
 ```
+
+> **حدود المنفّذ التعليمي (`block_on`):** تعتمد دالة `block_on` هنا على حلقة استطلاع نشط (Busy-Polling) غير محدودة مع `RawWaker` وهمي لا يفعل شيئًا، وهي مخصّصة فقط للـ `Future` التعليمية المتزامنة التي تجهز محليًا. لو استُخدمت مع `Future` حقيقي لعمليات I/O يعيد `Poll::Pending` بانتظار الشبكة أو القرص، فستستهلك **100% من المعالج (CPU)** دون ركن الخيط (Thread Parking). أمّا منفّذات الإنتاج مثل **Tokio** فتُركن الخيط عند `Poll::Pending` ولا تُوقظه إلا عبر مفاعل نظام التشغيل (**OS Reactor**: `epoll`/`kqueue`/`io_uring`) واستدعاء `Waker::wake()`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -89,6 +91,7 @@ fn main() {}
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نموذج السحب (Poll-based) في Rust فريد؟** في لغات أخرى تبدأ الـ Promise فورًا وتخصّص Heap؛ في Rust الـ `Future` كسول وصفري التخصيص حتى يُشغَّل، وإلغاء مهمة يعني مجرد `drop(fut)` فتتحرر كل مواردها فورًا.
+- **حدود `block_on` التعليمي مقابل منفّذات الإنتاج:** يعمل `block_on` أعلاه فقط مع `Future` تعليمية جاهزة محليًا لأن حلقته تدور باستمرار مع `RawWaker` صامت (Busy-Polling). مع مهام I/O حقيقية تعيد `Poll::Pending` سيُحرق هذا الأسلوب **100% من المعالج** بلا ركن للخيط؛ بينما تُركن منفّذات الإنتاج مثل **Tokio** الخيط وتنتظر مفاعل نظام التشغيل (`epoll`/`kqueue`/`io_uring`) لاستدعاء `Waker::wake()` عند جاهزية الحدث.
 - **خطر Cancel Safety:** إذا أُلغيت مهمة عبر `tokio::select!` أثناء انتظار `.await` بعد أن قرأت نصف بيانات من قناة، قد تُفقد حالة وسيطة إن لم تصمّم المهمة لتكون آمنة للإلغاء.
 
 ## خطأ شائع
@@ -148,6 +151,8 @@ impl Future for SumFuture {
     }
 }
 
+// منفّذ تعليمي بالاستطلاع النشط (Busy-Polling) مع RawWaker صامت:
+// مناسب للـ Futures التعليمية الجاهزة محليًا فقط، وليس لمهام I/O الحقيقية (Poll::Pending).
 fn block_on<F: Future>(fut: F) -> F::Output {
     fn clone(_: *const ()) -> RawWaker { raw() }
     fn noop(_: *const ()) {}
