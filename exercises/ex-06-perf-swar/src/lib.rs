@@ -1,10 +1,12 @@
-//! # مختبر المستوى 6: تخطيط الذاكرة، المسار الصفري التخصيص، وماسح `SWAR`
+//! # مختبر المستوى 6: تخطيط الذاكرة، القياس الدقيق، المسار الصفري التخصيص، Auto-Vectorization، وماسح `SWAR`
 //!
-//! الهدف: إتقان أربع لبنات أداء عالية في Rust الآمنة دون تبعيات خارجية:
-//! 1. **التمرين 1 (درس 6.1):** تقليص حشو `#[repr(C)]` في `CompactRecord` (24B → 16B) وعزل سطر الكاش في `CachePaddedSlot` (`#[repr(align(64))]`).
-//! 2. **التمرين 2 (درس 6.3):** إعادة استخدام `String` دون إعادة تخصيص (`append_csv_reuse`) والاستعارة الصفرية عبر `Cow` (`sanitize_tabs`).
-//! 3. **التمرين 3 (درس 6.5):** بدائيات `SWAR` المحمولة `eq_mask_u64` و `prefix_xor`.
-//! 4. **التمرين 4 (درس 6.5):** عدّ الفواصل الهيكلية `count_structural_commas` مع ترحيل حالة الاقتباس وقناع الذيل `valid`.
+//! الهدف: إتقان ست لبنات أداء عالية تغطي دروس المستوى 6 الخمسة في Rust الآمنة دون تبعيات خارجية:
+//! 1. **التمرين 1 (درس 6.1):** تقليص حشو `#[repr(C)]` في `CompactRecord` (24B → 16B) وعزل سطر الكاش في `CachePaddedSlot` (`#[repr(align(128))]`).
+//! 2. **التمرين 2 (درس 6.2):** قياس متوسط زمن التنفيذ بالنانو ثانية عبر `std::time::Instant` وحاجز `std::hint::black_box` (`measure_ns_per_iter`).
+//! 3. **التمرين 3 (درس 6.3):** إعادة استخدام `String` دون إعادة تخصيص (`append_csv_reuse`) والاستعارة الصفرية عبر `Cow` (`sanitize_tabs`).
+//! 4. **التمرين 4 (درس 6.4):** الضرب النقطي الصديق للتحويل التلقائي `dot_product_auto_simd` عبر `as_chunks::<8>()` و 8 مجمّعات.
+//! 5. **التمرين 5 (درس 6.5):** بدائيات `SWAR` المحمولة `eq_mask_u64` و `prefix_xor`.
+//! 6. **التمرين 6 (درس 6.5):** عدّ الفواصل الهيكلية `count_structural_commas` مع ترحيل حالة الاقتباس وقناع الذيل `valid`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -33,12 +35,12 @@ pub struct CompactRecord {
     pub flags: u8,
 }
 
-/// عدّاد ذرّي معزول على سطر كاش مستقل (64 بايت) لمنع التشارك الزائف (`False Sharing`).
+/// عدّاد ذرّي معزول بمحاذاة 128 بايت لمنع التشارك الزائف (`False Sharing`) مع مُجلِب الكاش المكاني (Spatial Prefetcher) على `x86_64` ومعالجات Apple Silicon.
 ///
-/// المطلوب: أضف سمة المحاذاة `#[repr(align(64))]` حتى يصبح كلٌّ من
-/// `align_of::<CachePaddedSlot>()` و `size_of::<CachePaddedSlot>()` مساويًا لـ `64` بايت.
+/// المطلوب: أضف سمة المحاذاة `#[repr(align(128))]` حتى يصبح كلٌّ من
+/// `align_of::<CachePaddedSlot>()` و `size_of::<CachePaddedSlot>()` مساويًا لـ `128` بايت.
 #[derive(Debug)]
-// ثابت مكسور عمدًا: المحاذاة الحالية 8 بايت فقط؛ أضف #[repr(align(64))].
+// ثابت مكسور عمدًا: المحاذاة الحالية 8 بايت فقط؛ أضف #[repr(align(128))].
 pub struct CachePaddedSlot {
     pub counter: AtomicU64,
 }
@@ -52,7 +54,27 @@ impl CachePaddedSlot {
 }
 
 // ============================================================================
-// التمرين 2 (درس 6.3): التحسين الصفري التخصيص وإعادة استخدام المخازن
+// التمرين 2 (درس 6.2): القياس الدقيق ومنع حذف الكود الميت عبر black_box
+// ============================================================================
+
+/// قِس متوسط زمن تنفيذ الدالة `f` بالنانو ثانية عبر `iters` دورة باستخدام `std::time::Instant`
+/// وحاجز التحسين `std::hint::black_box`.
+///
+/// المطلوب:
+/// - إذا كان `iters == 0`: أعد `0` مباشرةً دون استدعاء `f` ودون قسمة على صفر.
+/// - وإلا: ابدأ القياس بـ `std::time::Instant::now()`، ثم نفّذ `f()` عدد `iters` مرة مع تغليف
+///   ناتج كل استدعاء بـ `std::hint::black_box(f())` لمنع LLVM من حذف الحساب (`DCE`) أو رفعه خارج الحلقة،
+///   ثم أعد `start.elapsed().as_nanos() / u128::from(iters)`.
+#[allow(unused_variables, unused_mut)]
+pub fn measure_ns_per_iter<F, R>(iters: u32, mut f: F) -> u128
+where
+    F: FnMut() -> R,
+{
+    todo!("احرس iters == 0، وقِس الزمن بـ Instant::now() مع لفّ ناتج f() بـ std::hint::black_box")
+}
+
+// ============================================================================
+// التمرين 3 (درس 6.3): التحسين الصفري التخصيص وإعادة استخدام المخازن
 // ============================================================================
 
 /// اكتب عناصر `items` مفصولة بفاصلة `,` داخل `buf` بعد تفريغه بـ `buf.clear()` دون تحرير سعته.
@@ -74,7 +96,23 @@ pub fn sanitize_tabs(input: &str) -> Cow<'_, str> {
 }
 
 // ============================================================================
-// التمرين 3 (درس 6.5): بدائيات SWAR المحمولة للأقنعة البتّية
+// التمرين 4 (درس 6.4): الضرب النقطي الصديق للتحويل التلقائي (Auto-Vectorization)
+// ============================================================================
+
+/// احسب الضرب النقطي لشريحتَين من `f32` بنمط صديق للتحويل التلقائي (`Auto-Vectorization`)
+/// باستخدام `as_chunks::<8>()` و 8 مجمّعات مستقلة `[0.0f32; 8]`.
+///
+/// المطلوب:
+/// - تعامل مع الشرائح الفارغة والأطوال غير المتساوية بأمان دون `panic!` عبر اقتطاع الطول إلى `n = a.len().min(b.len())`.
+/// - قسّم `&a[..n]` و `&b[..n]` عبر `as_chunks::<8>()` واجمع حاصل ضرب كل كتلة في مصفوفة `acc = [0.0f32; 8]`.
+/// - اجمع الذيل المتبقي (`a_rem.iter().zip(b_rem)`) وأضفه إلى `acc.into_iter().sum::<f32>()`.
+#[allow(unused_variables)]
+pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
+    todo!("استخدم a.len().min(b.len()) و as_chunks::<8>() و 8 مجمّعات [0.0f32; 8] مع معالجة الذيل")
+}
+
+// ============================================================================
+// التمرين 5 (درس 6.5): بدائيات SWAR المحمولة للأقنعة البتّية
 // ============================================================================
 
 /// قناع 8-بت يضيء البت `i` (`1`) إذا ساوى البايت `i` في `word` (بترتيب Little-Endian) القيمة `target`.
@@ -100,7 +138,7 @@ pub fn prefix_xor(mask: u8) -> u8 {
 }
 
 // ============================================================================
-// التمرين 4 (درس 6.5): ماسح فواصل هيكلي بكتل 8 بايت وترحيل الحالة وتقنيع الذيل
+// التمرين 6 (درس 6.5): ماسح فواصل هيكلي بكتل 8 بايت وترحيل الحالة وتقنيع الذيل
 // ============================================================================
 
 /// عدّ الفواصل الهيكلية `,` الواقعة **خارج** علامات الاقتباس البسيطة `"..."` (دون تهريب `\`).
@@ -141,8 +179,30 @@ mod tests {
     fn cache_padded_slot_aligned_to_cache_line() {
         let slot = CachePaddedSlot::new(42);
         assert_eq!(slot.counter.load(Ordering::Relaxed), 42);
-        assert_eq!(align_of::<CachePaddedSlot>(), 64);
-        assert_eq!(size_of::<CachePaddedSlot>(), 64);
+        assert_eq!(align_of::<CachePaddedSlot>(), 128);
+        assert_eq!(size_of::<CachePaddedSlot>(), 128);
+    }
+
+    #[test]
+    fn measure_ns_per_iter_guards_zero_and_executes_exact_iterations() {
+        // حراسة iters == 0 تمنع القسمة على صفر ولا تستدعي الدالة
+        let mut zero_calls = 0u32;
+        let zero_ns = measure_ns_per_iter(0, || {
+            zero_calls += 1;
+            zero_calls
+        });
+        assert_eq!(zero_ns, 0);
+        assert_eq!(zero_calls, 0);
+
+        // تنفيذ دقيق لعدد الدورات المطلوب مع إرجاع قيمة قابلة للتغليف بـ black_box
+        let mut calls = 0u32;
+        let data: Vec<u64> = (1..=256).collect();
+        let avg_ns = measure_ns_per_iter(50, || {
+            calls += 1;
+            data.iter().map(|&x| x.wrapping_mul(x)).sum::<u64>()
+        });
+        assert_eq!(calls, 50);
+        assert!(avg_ns < 10_000_000_000);
     }
 
     #[test]
@@ -176,6 +236,40 @@ mod tests {
         let res_dirty = sanitize_tabs(dirty);
         assert!(matches!(res_dirty, Cow::Owned(_)));
         assert_eq!(res_dirty.as_ref(), "col1 col2 col3");
+    }
+
+    #[test]
+    fn dot_product_auto_simd_handles_empty_chunks_tails_and_mismatched_lengths() {
+        // شرائح فارغة
+        assert_eq!(dot_product_auto_simd(&[], &[]), 0.0);
+        assert_eq!(dot_product_auto_simd(&[], &[1.0, 2.0, 3.0]), 0.0);
+        assert_eq!(dot_product_auto_simd(&[1.0, 2.0, 3.0], &[]), 0.0);
+
+        // كتل 8 عناصر بالضبط ومضاعفاتها
+        assert_eq!(dot_product_auto_simd(&[1.0; 8], &[2.0; 8]), 16.0);
+        assert_eq!(dot_product_auto_simd(&[0.5; 16], &[4.0; 16]), 32.0);
+
+        // ذيول غير من مضاعفات 8 وشرائح فرعية غير محاذية
+        assert_eq!(
+            dot_product_auto_simd(&[1.5, -2.0, 4.0], &[2.0, 3.0, -0.5]),
+            -5.0
+        );
+        assert_eq!(dot_product_auto_simd(&[1.0; 19], &[3.0; 19]), 57.0);
+
+        let a: Vec<f32> = (0..25).map(|i| ((i % 4) as f32) * 0.5).collect();
+        let b: Vec<f32> = (0..25).map(|i| (((i + 1) % 4) as f32) * 2.0).collect();
+        let expected_sub: f32 = a[1..18].iter().zip(&b[2..19]).map(|(x, y)| x * y).sum();
+        assert_eq!(dot_product_auto_simd(&a[1..18], &b[2..19]), expected_sub);
+
+        // أطوال غير متساوية: يقتطع حتى min(a.len(), b.len()) دون panic
+        assert_eq!(
+            dot_product_auto_simd(
+                &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+                &[2.0; 9]
+            ),
+            90.0
+        );
+        assert_eq!(dot_product_auto_simd(&[2.0; 5], &[3.0; 12]), 30.0);
     }
 
     #[test]

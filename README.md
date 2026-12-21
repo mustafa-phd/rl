@@ -113,6 +113,8 @@
 
 > **حزمة عملية قابلة للتشغيل:** جرّب اختبارات وقياسات `AoS`/`SoA`، إعادة استخدام المخازن، `wide::f32x8`، وماسح الأقنعة البتّية بنمط SWAR و **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع والشريط المسطّح في [`examples/level-06-performance/`](examples/level-06-performance/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance`.
 >
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين الدروس 6.1–6.5 بصفر تبعيات خارجية: تخطيط الذاكرة وعزل سطر الكاش 128B (`CompactRecord` و `CachePaddedSlot`)، والقياس الدقيق بـ `black_box` (`measure_ns_per_iter`)، والمسار الصفري التخصيص (`append_csv_reuse` و `sanitize_tabs`)، والضرب النقطي الصديق لـ Auto-Vectorization (`dot_product_auto_simd`)، وأقنعة `SWAR` البتّية (`eq_mask_u64` و `prefix_xor` و `count_structural_commas`) من اختبارات فاشلة عمدًا في [`exercises/ex-06-perf-swar/`](exercises/ex-06-perf-swar/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-06-perf-swar`.
+>
 > **مشروع المرحلة 6 (Milestone Project):** وسّع [`examples/level-06-performance/`](examples/level-06-performance/) بمسار ساخن صفري التخصيص (SoA أو ماسح SWAR/SIMD) وقارن تسريعه إحصائيًا ضد النسخة التقليدية بـ `criterion`.
 > **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-06-performance && cargo bench --manifest-path examples/Cargo.toml -p level-06-performance -- --test && cargo clippy --manifest-path examples/Cargo.toml -p level-06-performance --all-targets -- -D warnings`
 
