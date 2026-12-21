@@ -43,11 +43,28 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة `rustix` أو `seccompiler`]
-// 1) بديل آمن لـ libc في Rust: حزمة `rustix` توفر استدعاءات نظام بلا C ABI غير ضروري
-// 2) تفعيل فلتر seccomp-bpf (قائمة بيضاء لـ read/write/exit_group فقط):
-//    let filter: BpfProgram = SeccompFilter::new(rules, SeccompAction::KillProcess, ...).try_into()?;
-//    seccompiler::apply_filter(&filter)?;
-//    // أي محاولة استدعاء `execve` أو `socket` بعد هذا السطر تقتل العملية فورًا من النواة!
+use std::collections::BTreeMap;
+use rustix::io::write;
+use rustix::stdio::stdout;
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+
+fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
+    // قائمة بيضاء لاستدعاءات النظام على x86_64: read(0), write(1), exit_group(231) فقط
+    let rules = BTreeMap::from([(0, vec![]), (1, vec![]), (231, vec![])]);
+    let filter: BpfProgram = SeccompFilter::new(
+        rules,
+        SeccompAction::KillProcess, // الافتراضي: قتل العملية فورًا عند أي Syscall غير مسموح
+        SeccompAction::Allow,
+        TargetArch::x86_64,
+    )?
+    .try_into()?;
+
+    seccompiler::apply_filter(&filter)?;
+    // بعد هذا السطر: أي محاولة لاستدعاء `execve` أو `socket` تقتل العملية فورًا من النواة!
+    // وتوفّر `rustix` استدعاءات نظام آمنة النوع (عبر BorrowedFd) بلا غلاف C ABI غير ضروري:
+    write(stdout(), b"sandboxed worker active\n")?;
+    Ok(())
+}
 ```
 
 ### خطأ قريب (Near-Miss)

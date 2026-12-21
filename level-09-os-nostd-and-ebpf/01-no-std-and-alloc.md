@@ -90,17 +90,21 @@ impl<const N: usize> Write for FixedBuf<N> {
 
 ```rust
 // [no_std: يتطلب هدف bare-metal مثل thumbv7em-none-eabihf أو x86_64-unknown-none]
-// #![no_std]
-// #![no_main]
-// use core::panic::PanicInfo;
-//
-// #[panic_handler]
-// fn panic(_info: &PanicInfo) -> ! {
-//     loop {} // في النواة أو المتحكم: لا يوجد OS للخروج إليه، أوقف المعالج أو أعد الإقلاع
-// }
-//
-// #[no_mangle]
-// pub extern "C" fn _start() -> ! { loop {} }
+#![no_std]
+#![no_main]
+
+use core::panic::PanicInfo;
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {} // في النواة أو المتحكم: لا يوجد OS للخروج إليه، أوقف المعالج أو أعد الإقلاع
+}
+
+// في إصدار Rust 2024 تُكتب السمة صراحةً `#[unsafe(no_mangle)]` لمنع تصادم الرموز (متوافقة منذ Rust 1.82)
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    loop {}
+}
 ```
 
 ### خطأ قريب (Near-Miss)
