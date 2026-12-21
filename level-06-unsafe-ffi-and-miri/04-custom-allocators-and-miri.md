@@ -93,6 +93,7 @@ fn main() {
     let layout = Layout::new::<String>();
     unsafe {
         let ptr = alloc(layout) as *mut String;
+        assert!(!ptr.is_null(), "فشل تخصيص الذاكرة");
         ptr.write(String::from("hi"));
         println!("{}", &*ptr);
         ptr.drop_in_place(); // تحرير String الداخلي قبل تحرير الـ Heap
