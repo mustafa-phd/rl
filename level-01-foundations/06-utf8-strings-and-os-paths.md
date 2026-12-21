@@ -119,4 +119,4 @@ fn main() {
 - لا تقتطع `&str` عشوائيًا بـ `&s[..n]`؛ استخدم `.get(..n)` أو تحقق بـ `is_char_boundary(n)`.
 - تعامل مع المسارات عبر `Path`/`PathBuf` و `OsStr`/`OsString` وتجنب `path.to_str().unwrap()`.
 
-**المصادر:** The Rust Programming Language (Ch. 8.2)، توثيق `std::path` و `std::ffi::OsStr` | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md)
+**المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path`](https://doc.rust-lang.org/std/path/index.html) و [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md)

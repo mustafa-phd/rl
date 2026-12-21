@@ -114,4 +114,4 @@ fn main() {
 - الشرائح (`&str`, `&[T]`) مراجع خفيفة (مؤشر + طول) بلا نسخ بيانات.
 - فضّل `&str` و `&[T]` في معاملات الدوال بدلًا من `&String` و `&Vec<T>`.
 
-**المصادر:** The Rust Programming Language (Ch. 4.2–4.3)، Brown University Rust Book | **التالي:** [1.5 مدد الصلاحية (Lifetimes)](05-lifetimes.md)
+**المصادر:** [The Rust Programming Language (Ch. 4.2–4.3)](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **التالي:** [1.5 مدد الصلاحية (Lifetimes)](05-lifetimes.md)

@@ -61,20 +61,30 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ نسيان إرجاع قيمة في أحد مسارات البحث (أو خلط نوع الإرجاع)
-fn find_first(slice: &[u32], target: u32) -> Option<usize> {
-    for (i, &v) in slice.iter().enumerate() {
-        if v == target { return i; } // خطأ ترجمة E0308: expected `Option<usize>`, found `usize`
+// ❌ [runtime] كسر ثابت الحلقة (invariant) بتقليص الحد الأعلى hi إلى slice.len() - 1 في نطاق نصف مفتوح
+fn binary_search_buggy(slice: &[u32], target: u32) -> Option<usize> {
+    let (mut lo, mut hi) = (0usize, slice.len() - 1); // خطأ: يستثني العنصر الأخير من slice[lo..hi]!
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if slice[mid] < target {
+            lo = mid + 1;
+        } else if slice[mid] > target {
+            hi = mid;
+        } else {
+            return Some(mid);
+        }
     }
     None
 }
 
 fn main() {
-    let _ = find_first(&[1, 2], 2);
+    let xs = [2, 5, 9, 14, 21];
+    assert_eq!(binary_search_buggy(&xs, 14), Some(3)); // ينجح على عنصر داخلي
+    assert_eq!(binary_search_buggy(&xs, 21), Some(4)); // يفشل وقت التشغيل: يعيد None للعنصر الحدّي!
 }
 ```
 
-**لماذا يفشل؟** نظام الأنواع يفرض تغليف النتيجة بـ `Some(i)`؛ ومع التحقق الاستنتاجي نذهب خطوة أبعد من الأنواع لنُثبت رياضيًا أن `Some(i)` يعني حتمًا `slice[i] == target` وأن `None` يعني عدم وجود `target` في أي موضع.
+**لماذا يفشل؟** الحلقة تعتمد النطاق نصف المفتوح `slice[lo..hi]` (`while lo < hi`)، لكن تهيئة `hi = slice.len() - 1` تكسر **ثابت الحلقة (`invariant`)** منذ اللحظة الأولى لأن العنصر الأخير (`21`) يقع خارج النطاق. ينجح البحث على عنصر داخلي (`14`) ويفشل على الحافة (`21`) فينكسر **الشرط اللاحق (`ensures`)**؛ وفي **Verus/Creusot/Prusti** يرفض المحرك البرهان فورًا عند فحص تهيئة `invariant` قبل تشغيل البرنامج أصلًا.
 
 ## مقارنة أدوات التحقق الاستنتاجي الثلاث في Rust
 

@@ -108,4 +108,4 @@ fn main() {
 - الأنواع على Stack فقط تطبّق `Copy`، والأنواع المالكة للـ Heap تنتقل بالملكية (`Move`) لمنع Double Free و Use-After-Free.
 - استخدم `.clone()` فقط عندما تحتاج نسخة مستقلة فعلًا، وإلا استعِر القيمة.
 
-**المصادر:** The Rust Programming Language (Ch. 4.1)، Brown University Rust Book | **التالي:** [1.4 الاستعارة والشرائح والسلاسل](04-borrowing-and-slices.md)
+**المصادر:** [The Rust Programming Language (Ch. 4.1)](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **التالي:** [1.4 الاستعارة والشرائح والسلاسل](04-borrowing-and-slices.md)

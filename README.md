@@ -101,7 +101,7 @@
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
-| **المستوى 1** | The Rust Programming Language، Brown University Rust Book، Rust by Example، Common Rust Lifetime Misconceptions، Clippy & Rustc Diagnostics Docs، Rustlings |
+| **المستوى 1** | [The Rust Programming Language](https://doc.rust-lang.org/book/)، [Brown University Rust Book](https://rust-book.cs.brown.edu/)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md)، [Clippy](https://doc.rust-lang.org/clippy/) & [Rustc Diagnostics Docs](https://doc.rust-lang.org/rustc/)، [Rustlings](https://rustlings.rust-lang.org/) |
 | **المستوى 2** | Effective Rust، Rust Design Patterns، Rust for Rustaceans، `std::collections` Guide، Too Many Linked Lists، Exercism (مسار Rust بالعربية) |
 | **المستوى 3** | The Cargo Book، The rustdoc Book، The Little Book of Rust Macros (`tlborm`)، `thiserror`/`anyhow`/`clap`/`serde` Docs، Rust API Guidelines |
 | **المستوى 4** | Rust Atomics and Locks (Mara Bos)، The Asynchronous Programming in Rust Book، Tokio Tutorial (`tokio.rs`)، Raft Paper، `turmoil` / `madsim` (DST) |
@@ -110,5 +110,5 @@
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 8** | Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
-| **المستوى 10** | System V AMD64 & ARM64 AAPCS64 Specs، Ghidra & `cargo-show-asm`، Rust Unstable Book (`cfi`/`stack-protector`)، `rustls` / `quinn` / `snow` / `cryptoki`، Linux `io_uring` / `namespaces(7)` / `cgroups(7)`، `cargo-auditable` / SLSA / Sigstore / OpenTelemetry (`OTLP`) |
+| **المستوى 10** | Rust Inline Assembly & `cargo-show-asm` & Ghidra (System V AMD64 / ARM64 AAPCS64)، rustc Exploit Mitigations (`cfi`/`stack-protector`) & LLVM CFI، `rustls` (RFC 8446) / `quinn` (RFC 9000) / Noise (`snow`) / TPM 2.0 & PKCS#11 (`cryptoki`)، Linux `io_uring` / `namespaces(7)` / `cgroups(7)` v2، `cargo-auditable` / CycloneDX & SPDX / SLSA / Sigstore / OpenTelemetry Rust (`OTLP`) |
 | **المستوى 11** | `docs.rs/axum` / `hyper.rs` / `docs.rs/reqwest` / `tower`، `sqlx` / `rusqlite` / `diesel.rs`، Tauri v2 (`v2.tauri.app`) / `gtk-rs.org` / `relm4.org` |

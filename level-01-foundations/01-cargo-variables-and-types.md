@@ -103,4 +103,4 @@ fn main() {
 - المتغيرات ثابتة افتراضيًا؛ استخدم `mut` لتعديل القيمة فقط، والتظليل لتحويل النوع أو القيمة مع إبقائها ثابتة.
 - لا تفترض سلوك فيضان الأعداد الصحيحة: استخدم `checked_*` أو `saturating_*` في الحسابات الحساسة.
 
-**المصادر:** The Rust Programming Language (Ch. 1–3)، The Cargo Book | **التالي:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md)
+**المصادر:** [The Rust Programming Language (Ch. 1–3)](https://doc.rust-lang.org/book/)، [The Cargo Book](https://doc.rust-lang.org/cargo/) | **التالي:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md)
