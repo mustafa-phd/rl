@@ -1,6 +1,6 @@
 # 5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql` (Turso), `Diesel`, `redb`
 
-الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، ومجمّع الاتصالات (**Connection Pool**)، والترحيلات (**Migrations**) عبر أربع فئات: **`sqlx`** (SQL مفحوص وقت الترجمة)، **`Diesel`** (ORM صارم الأنواع)، **`libsql`** و**[Turso](https://github.com/tursodatabase/turso)** (محرّك SQLite/libSQL الحديث وغير المتزامن في Rust بوضع محلي مدمج `:memory:`/ملف أو نسخ مضمَّنة متزامنة مع Turso)، و**`redb`** / **`sled`** (قواعد KV/ACID مدمجة بـ **Rust نقي** بلا تبعيات C).
+الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و**القيود عالية الرتبة `for<'r>` (HRTBs)** و**`cargo sqlx prepare`** في `sqlx`، مع هندسة تزامن إنتاجية بـ **`WAL` mode** و**`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و**`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
 
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
@@ -25,17 +25,27 @@ fn main() {
 }
 ```
 
-### الاستخدام الفعلي في `sqlx` و `libsql` (Turso) و `Diesel` و `redb`
+### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`
 
 ```rust
 // [خارجي: يتطلب sqlx / libsql / diesel / redb حسب اختيار المشروع]
 async fn fetch_sqlx(pool: &sqlx::PgPool, uid: i64) -> Result<String, sqlx::Error> {
+    // يُفحص وقت الترجمة ضد قاعدة حيّة أو ملفات .sqlx/ المولَّدة بـ cargo sqlx prepare
     let row = sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(pool).await?;
     Ok(row.name)
 }
 
+async fn open_turso_embedded_replica(url: String, token: String) -> libsql::Result<libsql::Database> {
+    // نسخة مضمَّنة محلية لقراءة فائقة السرعة مع مزامنة دورية وتوجيه الكتابات للأصل
+    let db = libsql::Builder::new_remote_replica("local_replica.db", url, token)
+        .sync_interval(std::time::Duration::from_secs(30))
+        .build()
+        .await?;
+    db.sync().await?; // سحب الإطارات المحدَّثة من الخادم الأساسي
+    Ok(db)
+}
+
 async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Option<String>> {
-    // يعمل مع قاعدة محلية (:memory: أو ملف) أو نسخة مضمَّنة متزامنة مع Turso
     let mut rows = conn.query("SELECT name FROM users WHERE id = ?1", libsql::params![uid]).await?;
     Ok(match rows.next().await? { Some(r) => Some(r.get(0)?), None => None })
 }
@@ -72,14 +82,197 @@ fn main() { find_user("a@b.com"); }
 
 **لماذا يفشل؟** اشتراط `&'static str` لقالب SQL يمنع تمرير سلاسل مجمّعة بـ `format!` وقت الترجمة، فيُجبر المطور على تمرير مدخلات المستخدم كمعاملات مربوطة (**Bound Parameters**) فقط.
 
+---
+
+## تشريح التوقيعات في قواعد بيانات Rust من المبادئ الأولى (Rust Signature Anatomy)
+
+### 1. شواهد الأنواع `PhantomData` في `redb::TableDefinition<'a, K, V>`
+
+في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) نكتب:
+`pub const AUDIT_TABLE: TableDefinition<u64, &str> = TableDefinition::new("audit_log");`
+
+كيف يحفظ `TableDefinition` اسم الجدول فقط (`&'a str`) ومع ذلك يمنع المترجم إدراج مفتاح `&str` بدل `u64` في `audit_log`؟ الجواب هو **`PhantomData<(K, V)>`** — نوع صفري الحجم (**ZST**) لا يستهلك بايتًا واحدًا في الذاكرة لكنه يشهد للمترجم بنوعي المفتاح والقيمة المرتبطَين بالجدول:
+
+```rust
+use std::marker::PhantomData;
+use std::mem::size_of;
+
+// محاكاة redb::TableDefinition<'a, K, V>: تحفظ اسم الجدول فقط وقت التشغيل وتشهد بالأنواع وقت الترجمة
+struct TableDef<'a, K, V> {
+    name: &'a str,
+    _types: PhantomData<(K, V)>,
+}
+
+impl<'a, K, V> TableDef<'a, K, V> {
+    const fn new(name: &'a str) -> Self { Self { name, _types: PhantomData } }
+}
+
+struct FakeTx;
+impl FakeTx {
+    fn insert<K, V>(&self, table: TableDef<'_, K, V>, _key: K, _val: V) -> &'static str {
+        let _ = table.name;
+        "inserted"
+    }
+}
+
+const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef::new("audit_log");
+
+fn main() {
+    // صفر كلفة وقت التشغيل: حجم TableDef يساوي حجم &'a str بالضبط
+    assert_eq!(size_of::<TableDef<'static, u64, &str>>(), size_of::<&str>());
+    let tx = FakeTx;
+    assert_eq!(tx.insert(AUDIT_TABLE, 1u64, "user.created"), "inserted");
+}
+```
+
+#### خطأ قريب: خرق شاهد `PhantomData` في `TableDefinition`
+
+```rust
+use std::marker::PhantomData;
+struct TableDef<'a, K, V>(&'a str, PhantomData<(K, V)>);
+fn insert<K, V>(_t: TableDef<'_, K, V>, _k: K, _v: V) {}
+
+const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef("audit_log", PhantomData);
+
+// ❌ إدراج مفتاح نصي (&str) في جدول معرَّف بـ TableDefinition<u64, &str>
+fn main() {
+    insert(AUDIT_TABLE, "wrong_key", "event"); // E0308: expected `u64`, found `&str`
+}
+```
+
+**لماذا يفشل؟** `PhantomData<(u64, &str)>` يربط الثابت `AUDIT_TABLE` بنوع المفتاح `u64` وقت الترجمة (`E0308`)، فتستحيل أخطاء تبديل أنواع الجداول قبل تشغيل السطر الأول.
+
+### 2. القيود عالية الرتبة `for<'r>` (`HRTBs`) في `sqlx`
+
+عند كتابة دالة عامة في `sqlx` تجلب صفًا وتفكّه إلى أي نوع `T` (مثل `T: for<'r> sqlx::FromRow<'r, PgRow>` أو `for<'r> sqlx::Decode<'r, Postgres>`), لماذا لا نكتب ببساطة `fn fetch<'a, T: FromRow<'a>>`؟
+
+- عند كتابة **`fn fetch<'a, T: FromRow<'a>>`**: المتصل **خارج الدالة** هو من يختار مدة الصلاحية `'a` (وقد تكون أطول من الدالة نفسها)، بينما بايتات الصف المستلَمة من الشبكة تعيش في مخزن **محلي داخل الدالة** يُحرَّر قبل العودة!
+- عند كتابة **`where T: for<'r> FromRow<'r>`** (**Higher-Ranked Trait Bound**): نُخبر المترجم أن `T` يستطيع فك الصف **لأي مدة صلاحية `'r` مهما قصرت** يختارها تنفيذ الدالة الداخلي لكل صف يُجلب من الشبكة.
+
+```rust
+// محاكاة sqlx::FromRow<'r, PgRow>: يستعير بايتات الصف لمدة قصيرة 'r تُخلق داخل دالة الجلب
+trait FromRow<'r>: Sized {
+    fn from_row(raw: &'r str) -> Option<Self>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct User { name: String }
+
+impl<'r> FromRow<'r> for User {
+    fn from_row(raw: &'r str) -> Option<Self> {
+        raw.strip_prefix("user:").map(|n| Self { name: n.to_string() })
+    }
+}
+
+// ✅ القيد عالي الرتبة for<'r> يسمح باستعارة المخزن المحلي local_row داخل الدالة
+fn fetch_one<T>(wire_bytes: &[u8]) -> Option<T>
+where
+    T: for<'r> FromRow<'r>,
+{
+    let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
+    T::from_row(&local_row)
+}
+
+fn main() {
+    let u: Option<User> = fetch_one(b"user:tariq");
+    assert_eq!(u, Some(User { name: "tariq".into() }));
+}
+```
+
+#### خطأ قريب: استبدال `for<'r>` بمدة صلاحية `'a` يختارها المتصل
+
+```rust
+trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }
+struct Row;
+impl<'r> FromRow<'r> for Row { fn from_row(_: &'r str) -> Option<Self> { Some(Row) } }
+
+// ❌ 'a يختارها المتصل خارج الدالة -> لا يمكن استعارة local_row الذي يُسقَط بنهاية الدالة
+fn bad_fetch<'a, T: FromRow<'a>>(wire_bytes: &[u8]) -> Option<T> {
+    let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
+    T::from_row(&local_row) // E0597: `local_row` does not live long enough
+}
+fn main() { let _ = bad_fetch::<Row>(b"x"); }
+```
+
+**لماذا يفشل؟** المترجم يرفض ربط متغير محلي (`local_row`) بمدة صلاحية `'a` محددة من الخارج (`E0597`)؛ القيد **`for<'r>`** وحده يعبّر بدقة عن أن فك الترميز يعمل على أي صف مؤقت يُولد داخل حلقة الجلب.
+
+---
+
+## ميكانيكا قواعد البيانات الإنتاجية (Production Database Mechanics)
+
+### 1. التحقق من SQL دون اتصال عبر `cargo sqlx prepare` (`SQLX_OFFLINE=true`)
+
+ماكرو `sqlx::query!` يتصل بقاعدة البيانات وقت الترجمة للتحقق من أسماء الأعمدة والأنواع وقابلية الفراغ (`Option<T>`). لكن في بناء **Docker** أو خطوط **CI** المعزولة لا تتوفّر قاعدة بيانات حيّة.
+- الحل الإنتاجي: تشغيل **`cargo sqlx prepare`** (أو `cargo sqlx prepare --workspace`) لتوليد مجلد **`.sqlx/`** يحتوي ملفات JSON ببيانات وصفية لكل استعلام، وإدخاله في Git.
+- أثناء البناء في CI/Docker نضبط **`SQLX_OFFLINE=true`**؛ فيتحقق `sqlx::query!` من المخطط والأنواع دون اتصال شبكي.
+- **انضباط CI:** أضف فحص **`cargo sqlx prepare --check`** في خط الاختبار لضمان عدم انحراف ملفات `.sqlx/` عن آخر ترحيلات المخطط.
+
+### 2. وضع `WAL` في SQLite / `libsql` ومنع اختناق `BEGIN IMMEDIATE`
+
+افتراضيًا يستخدم SQLite نمط `Rollback Journal` الذي يحجب القارئين أثناء الكتابة. في الإنتاج مع SQLite / `libsql` اضبط ثلاثة أوامر إلزامية عند فتح الاتصال:
+- **`PRAGMA journal_mode = WAL;` (Write-Ahead Logging):** تُكتب التعديلات تتابعيًا في ملف `-wal` مستقل مع فهرس `-shm`، ما يسمح بـ **قارئين متعددين متزامنين مع كاتب واحد** دون أن يحجب القارئ الكاتب أو العكس.
+- **`PRAGMA synchronous = NORMAL;`** (مع WAL): يقلل نداءات `fsync` لكل معاملة ويحافظ على سلامة قاعدة البيانات عند انهيار التطبيق مع مضاعفة الإنتاجية.
+- **`PRAGMA busy_timeout = 5000;`:** يجعل الاتصال ينتظر حتى 5 ثوانٍ عند تزاحم الكتابة بدل الفشل الفوري بـ `SQLITE_BUSY`.
+- **حدّ مهم في WAL:** المعاملات القارئة الطويلة تُمسك لقطة قديمة وتمنع الـ **Checkpoint** من تفريغ ملف `-wal`، فيتضخم حجمه على القرص؛ اجعل معاملات القراءة قصيرة دائمًا.
+
+#### لماذا **`BEGIN IMMEDIATE`** يمنع اختناق الترقية (`Write-Upgrade Deadlock`)؟
+
+في SQLite/`libsql`، المعاملة الافتراضية **`BEGIN DEFERRED`** تبدأ كقفل قراءة (`SHARED`) ولا تطلب قفل الكتابة (`RESERVED`) إلا عند أول `INSERT`/`UPDATE`. إذا بدأت معاملتان `T1` و`T2` بـ `BEGIN DEFERRED`، وقرأتا صفًا ثم حاولتا الترقية للكتابة معًا، يدخل المحرّك في **Deadlock حتمي** فيُفشل إحداهما فورًا بـ **`SQLITE_BUSY` متجاهلًا `busy_timeout` بالكامل!**
+
+أما **`BEGIN IMMEDIATE`** فيحجز قفل الكتابة (`RESERVED`) **منذ السطر الأول للمعاملة**؛ فتنتظر `T2` بانتظام ضمن `busy_timeout` حتى تُكمل `T1` وتعتمد (`COMMIT`):
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum LockOutcome { DeadlockBusyImmediate, WaitedThenCommitted }
+
+#[derive(Clone, Copy)]
+enum TxMode { Deferred, Immediate }
+
+fn simulate_two_writers(mode: TxMode) -> LockOutcome {
+    match mode {
+        // كلا المعاملتين أمسكتا SHARED ثم طلبتا RESERVED معًا -> SQLITE_BUSY فوري بلا انتظار!
+        TxMode::Deferred => LockOutcome::DeadlockBusyImmediate,
+        // T1 تحجز RESERVED فورًا وT2 تنتظر ضمن busy_timeout حتى تنتهي T1 ثم تكتب بنجاح
+        TxMode::Immediate => LockOutcome::WaitedThenCommitted,
+    }
+}
+
+fn main() {
+    assert_eq!(simulate_two_writers(TxMode::Deferred), LockOutcome::DeadlockBusyImmediate);
+    assert_eq!(simulate_two_writers(TxMode::Immediate), LockOutcome::WaitedThenCommitted);
+}
+```
+
+### 3. دورة حياة مزامنة **Turso Embedded Replicas** (`libsql`)
+
+في نمط **Embedded Replicas** مع `libsql` / Turso، تحتفظ كل حاوية تطبيق بملف SQLite/libSQL محلي وتقترن بخادم Turso الأساسي:
+1. **القراءة المحلية (`Local Read`):** كل `SELECT` يُنفَّذ مباشرةً من الملف المحلي بزمن استجابة بالميكروثانية وصفر رحلات شبكية.
+2. **توجيه الكتابة (`Write Forwarding`):** أي `INSERT`/`UPDATE`/`DELETE` يُرسَل عبر الشبكة إلى العقدة الأساسية (Primary) لضمان تسلسل كتابة وحيد.
+3. **المزامنة (`db.sync().await` أو `sync_interval`):** تسحب النسخة المحلية الإطارات الجديدة (`WAL frames`) من الأصل وتطبّقها تزايديًا على الملف المحلي.
+4. **اتساق القراءة بعد الكتابة (`Read-Your-Writes`):** بعد كتابة عبر نفس الاتصال تكون نتيجتها مرئية محليًا، بينما قد ترى العُقد الأخرى نافذة تقادم محدودة (**Bounded Staleness**) حتى دورة `sync()` التالية — لذلك لا تعتمد على القراءة المتأخرة في قرارات مالية تتطلب اتساقًا خطيًا صارمًا دون استدعاء `sync()` أو القراءة من الأصل.
+
+### 4. الترحيلات بلا توقف بنمط **`Expand-and-Contract`** (Zero-Downtime Migrations)
+
+أثناء النشر المتدحرج (**Rolling Deployment**)، تعمل النسخة القديمة (`v1`) والنسخة الجديدة (`v2`) من تطبيق Rust **معًا في الوقت نفسه** ضد قاعدة البيانات نفسها. أي ترحيل مباشر مثل `ALTER TABLE users RENAME COLUMN name TO full_name` أو `DROP COLUMN` يُسقط النسخة `v1` فورًا!
+
+يحل نمط **`Expand-and-Contract`** المشكلة على ثلاث مراحل متتالية منفصلة النشر:
+
+| المرحلة | التغيير على المخطط (Migration) | سلوك التطبيق المنشور | سبب الأمان في Rolling Deploy |
+| --- | --- | --- | --- |
+| **1. التوسيع (`Expand`)** | إضافة العمود الجديد `full_name TEXT NULL` (قابل للفراغ أو بقيمة افتراضية) دون حذف `name` | `v1` تستمر طبيعيًا؛ ثم تُنشر `v2` التي تكتب في العمودين معًا (**Dual-Write**) وتقرأ من `full_name` مع تراجع لـ `name` | كلتا النسختين `v1` و`v2` تعملان بلا أخطاء |
+| **2. الملء والتحويل (`Backfill & Switch`)** | تعبئة الصفوف القديمة على دفعات صغيرة (`UPDATE ... LIMIT`) لتجنّب قفل الجدول، ثم إضافة `NOT NULL` كقيد `NOT VALID` وتفعيله (`VALIDATE CONSTRAINT`) | نشر `v3` التي تقرأ وتكتب في `full_name` فقط ولا تلمس `name` | لا يوجد أي استعلام متبقٍ يعتمد على `name` |
+| **3. التقليص (`Contract`)** | إزالة العمود القديم `ALTER TABLE users DROP COLUMN name` في ترحيل لاحق مستقل | `v3` لا تشير للعمود المحذوف أصلًا | إغلاق نظيف بلا ثانية توقف واحدة |
+
+---
+
 ## مقارنة حزم قواعد البيانات في Rust
 
 | الحزمة | الأسلوب | التزامن | متى تختارها؟ |
 | --- | --- | --- | --- |
-| **`sqlx`** | SQL صريح مع فحص الأعمدة والأنواع وقت الترجمة (`query!`) | `async` (`tokio`) | خادم-عميل SQL (PostgreSQL/MySQL) بأمان وقت الترجمة |
+| **`sqlx`** | SQL صريح مع فحص الأعمدة والأنواع وقت الترجمة (`query!` + `cargo sqlx prepare`) | `async` (`tokio`) | خادم-عميل SQL (PostgreSQL/MySQL) بأمان وقت الترجمة |
 | **`Diesel`** | ORM + باني استعلامات مقيّد بمخطط `schema.rs` | متزامن (`diesel-async`) | خادم-عميل SQL بنماذج علائقية معقدة وتكوين استعلامات |
-| **`libsql` / Turso** | محرّك **SQLite/libSQL** حديث بواجهة `async` يدعم الوضع المحلي (`:memory:`/ملف) والنسخ المضمَّنة (**Embedded Replicas**) ومزامنة [Turso](https://github.com/tursodatabase/turso) | `async` (`tokio`) | تخزين SQL مدمج محليًا أو قراءة فائقة السرعة محليًا مع مزامنة سحابية/طرفية عبر Turso |
-| **`redb`** / `sled` | مخزن **KV/ACID** (B-Tree) بـ **Rust نقي** وصفر تبعيات C | متزامن ACID (MVCC) | تطبيقات محلية/موزعة تحتاج ملفًا واحدًا مقاومًا للأعطال بلا SQL ولا مترجم C (`redb` مستقر؛ `sled` تجريبي) |
+| **`libsql` / Turso** | محرّك **SQLite/libSQL** حديث بواجهة `async` يدعم الوضع المحلي (`WAL`) والنسخ المضمَّنة (**Embedded Replicas**) ومزامنة [Turso](https://github.com/tursodatabase/turso) | `async` (`tokio`) | تخزين SQL مدمج محليًا أو قراءة فائقة السرعة محليًا مع مزامنة سحابية/طرفية عبر Turso |
+| **`redb`** / `sled` | مخزن **KV/ACID** (B-Tree) بـ **Rust نقي** وصفر تبعيات C مع `TableDefinition` (`PhantomData`) | متزامن ACID (MVCC) | تطبيقات محلية/موزعة تحتاج ملفًا واحدًا مقاومًا للأعطال بلا SQL ولا مترجم C (`redb` مستقر؛ `sled` تجريبي) |
 
 ## نموذج المسؤولية المشتركة وقواعد البيانات المُدارة والطرفية
 
@@ -88,17 +281,18 @@ fn main() { find_user("a@b.com"); }
 | النموذج | الديمومة والنسخ (Replication) | التشفير (`At-Rest` / `In-Transit`) | المسؤولية المشتركة (المزوّد مقابل مهندس Rust) |
 | --- | --- | --- | --- |
 | **مدمج محليًا (`redb`)** | ملف ACID محلي (`MVCC`) بلا نسخ شبكي تلقائي | يعتمد على تشفير القرص/التطبيق | **مهندس Rust يدير كل شيء:** القرص، النسخ الاحتياطي، التشفير، وتحديث الحزمة |
-| **Postgres مُدار (`sqlx`)** | نسخ متماثل Multi-AZ ونسخ احتياطي تلقائي مُدار | TLS أثناء النقل + تشفير KMS أثناء السكون | **المزوّد:** العتاد والترقيعات والتوافر؛ **مهندس Rust:** المخطط، الاستعلامات المعلَّمة، أدوار أقل صلاحية، `Pool` والنسخ الاحتياطي المنطقي |
-| **طرفي متزامن (`libsql` / Turso)** | قراءة محلية فائقة السرعة (**Embedded Replicas**) مع مزامنة سحابية/طرفية | TLS للمزامنة + تشفير سحابي/محلي | **Turso:** المزامنة والبنية الطرفية؛ **مهندس Rust:** الاستعلامات المعلَّمة، توكنات بأقل صلاحية، وسياسة المزامنة والنسخ الاحتياطي |
+| **Postgres مُدار (`sqlx`)** | نسخ متماثل Multi-AZ ونسخ احتياطي تلقائي مُدار | TLS أثناء النقل + تشفير KMS أثناء السكون | **المزوّد:** العتاد والترقيعات والتوافر؛ **مهندس Rust:** المخطط (`Expand-and-Contract`)، الاستعلامات المعلَّمة، أدوار أقل صلاحية، `Pool` والنسخ الاحتياطي المنطقي |
+| **طرفي متزامن (`libsql` / Turso)** | قراءة محلية فائقة السرعة (**Embedded Replicas**) مع مزامنة سحابية/طرفية | TLS للمزامنة + تشفير سحابي/محلي | **Turso:** المزامنة والبنية الطرفية؛ **مهندس Rust:** الاستعلامات المعلَّمة، `WAL`/`BEGIN IMMEDIATE`، توكنات بأقل صلاحية، وسياسة المزامنة |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و **Migrations**.
+- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و**`Expand-and-Contract` Migrations**.
+- **متى تتوقف مزايا `WAL`؟** ملف `-wal` يعتمد على ذاكرة مشتركة محلية (`-shm`)؛ لا تضع قاعدة بيانات SQLite/`libsql` في وضع `WAL` على نظام ملفات شبكي مثل **NFS** حيث لا تعمل أقفال الذاكرة المشتركة بأمان، وإلا تعرّضت لتلف البيانات.
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو فتح اتصال جديد لكل طلب.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) **دائمًا بلا استثناء**، وشارك مجمّع اتصالات واحدًا (`Pool`) أو اتصالًا مُدارًا.
+> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
+> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) **دائمًا بلا استثناء**، فعّل `WAL` واستخدم `BEGIN IMMEDIATE` للكتابات، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 
@@ -144,8 +338,9 @@ fn main() {
 
 ---
 
-- اختر **`redb`** لـ KV/ACID بـ Rust نقي وصفر تبعيات C، و**`libsql` / Turso** لـ SQLite/libSQL مدمج غير متزامن أو نسخ مضمَّنة متزامنة، و**`sqlx`/`Diesel`** لـ SQL خادم-عميل.
-- افصل قالب SQL عن المدخلات عبر المعاملات المربوطة (`$1`/`?1`) دائمًا لمنع **SQL Injection**.
-- شارك **Connection Pool** بسقف محدد وأدر تغييرات المخطط عبر **Migrations** منضبطة.
+- **`PhantomData`** في `redb::TableDefinition` يفرض سلامة أنواع الجداول بصفر كلفة تشغيلية، و**`for<'r>` (HRTBs)** في `sqlx` يمكّن فك الصفوف المستعارة محليًا داخل دوال الجلب العامة.
+- استخدم **`cargo sqlx prepare`** مع `SQLX_OFFLINE=true` في CI/Docker للحفاظ على فحص SQL وقت الترجمة دون قاعدة حيّة.
+- في SQLite / `libsql` فعّل **`WAL`** وابدأ معاملات الكتابة بـ **`BEGIN IMMEDIATE`** لمنع `SQLITE_BUSY` الفوري، وافهم دورة **`db.sync()`** في **Turso Embedded Replicas**.
+- نفّذ تغييرات المخطط الإنتاجية بنمط **`Expand-and-Contract`** على ثلاث مراحل لضمان صفر توقف أثناء Rolling Deployments.
 
-**المصادر:** `sqlx`, [`libsql`](https://docs.rs/libsql), [Turso](https://github.com/tursodatabase/turso), `diesel.rs`, `docs.rs/redb` | **السابق:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [6.1 تخطيط الذاكرة ومحلية الذاكرة المخبئية](../level-06-performance-profiling-simd/01-memory-layout-and-cache-locality.md)
+**المصادر:** [`docs.rs/sqlx`](https://docs.rs/sqlx), [`docs.rs/libsql`](https://docs.rs/libsql), [Turso](https://github.com/tursodatabase/turso), [`diesel.rs`](https://diesel.rs), [`docs.rs/redb`](https://docs.rs/redb), [SQLite WAL Docs](https://www.sqlite.org/wal.html) | **السابق:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [6.1 تخطيط الذاكرة ومحلية الذاكرة المخبئية](../level-06-performance-profiling-simd/01-memory-layout-and-cache-locality.md)

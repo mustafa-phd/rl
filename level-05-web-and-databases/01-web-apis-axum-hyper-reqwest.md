@@ -1,6 +1,6 @@
 # 5.1 واجهات الويب و `HTTP`: `Axum` و `hyper` و `reqwest`
 
-في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**Extractors**) ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ Timeout والـ Backpressure، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
+في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و**`LoadShedLayer`** و**`ConcurrencyLimitLayer`** و**`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
 
@@ -25,24 +25,67 @@ fn main() {
 }
 ```
 
-### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع حقيقي
+### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
 
 ```rust
-// [خارجي: يتطلب axum = "0.7" و hyper = "1" و tower و tower-http و reqwest = "0.12" و tokio]
-use axum::{extract::{Path, State}, routing::get, Json, Router};
+// [خارجي: يتطلب axum = "0.7" (مع ميزة macros) و hyper = "1" و tower و tower-http و reqwest = "0.12" و tokio]
+use axum::{
+    error_handling::HandleErrorLayer,
+    extract::{DefaultBodyLimit, Path, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+    BoxError, Json, Router,
+};
 use hyper::{body::Incoming, Request, Response};
 use std::{convert::Infallible, sync::Arc, time::Duration};
+use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, ServiceBuilder};
+use tower_http::timeout::TimeoutLayer;
 
-async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> Json<String> {
-    Json(format!("{db}:{id}"))
+#[axum::debug_handler] // يُحوّل أخطاء Handler المعقّدة إلى تشخيص مباشر لسطر المعامل المخالف
+async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> impl IntoResponse {
+    (StatusCode::OK, Json(format!("{db}:{id}")))
+}
+
+#[axum::debug_handler]
+async fn create_note(
+    State(_db): State<Arc<String>>, // FromRequestParts: يستعير الأجزاء فقط
+    Json(payload): Json<String>,    // FromRequest: يستهلك جسم الطلب -> يجب أن يكون الأخير!
+) -> impl IntoResponse {
+    (StatusCode::CREATED, Json(payload))
+}
+
+async fn handle_tower_err(err: BoxError) -> StatusCode {
+    if err.is::<tower::load_shed::error::Overloaded>() {
+        StatusCode::SERVICE_UNAVAILABLE // 503 فوري من LoadShedLayer
+    } else if err.is::<tower::timeout::error::Elapsed>() {
+        StatusCode::REQUEST_TIMEOUT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
 }
 
 fn build_router(db: Arc<String>) -> Router {
+    let backpressure = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(handle_tower_err))
+        .layer(LoadShedLayer::new())               // رفض فوري بـ 503 عند امتلاء السعة
+        .layer(ConcurrencyLimitLayer::new(256))    // سقف الطلبات النشطة داخل الخادم
+        .layer(TimeoutLayer::new(Duration::from_secs(5)));
+
     Router::new()
         .route("/users/:id", get(get_user))
+        .route("/notes", post(create_note))
+        .layer(DefaultBodyLimit::max(64 * 1024))   // سقف 64 KiB للجسم ضد هجمات OOM DoS
+        .layer(backpressure)
         .with_state(db)
-        .layer(tower::limit::ConcurrencyLimitLayer::new(256))
-        .layer(tower_http::timeout::TimeoutLayer::new(Duration::from_secs(5)))
+}
+
+async fn serve_with_drain(app: Router, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await; // أو إشارة SIGTERM في Linux/Kubernetes
+        })
+        .await
 }
 
 async fn hyper_service(_req: Request<Incoming>) -> Result<Response<String>, Infallible> {
@@ -69,6 +112,231 @@ fn main() { require_send_sync(Rc::new(String::from("cfg"))); } // E0277: `Rc<Str
 
 **لماذا يفشل؟** معالجات `Axum` تعمل فوق `tokio` متعدد الخيوط وتشترط `Send + Sync + 'static`؛ استخدم **`Arc<T>`** (أو `Arc<RwLock<T>>` عند التعديل) بدل `Rc<T>`.
 
+---
+
+## تشريح التوقيعات في `Axum` من المبادئ الأولى (Rust Signature Anatomy)
+
+أغلب أخطاء المترجم الغامضة في `Axum` تزول فورًا عندما تفهم **التوقيع الفعلي للسمات الثلاث** التي تحكم كل معالج HTTP: مستخرجات الطلب، استجابة الخروج، ومولّد التشخيص `#[axum::debug_handler]`.
+
+### 1. `FromRequestParts<S>` مقابل `FromRequest<S>` (لماذا يجب أن يكون مستخرج الجسم أخيرًا؟)
+
+ينقسم طلب HTTP في `hyper`/`Axum` إلى نصفين غير متماثلين في الملكية:
+- **أجزاء الرأس (`http::request::Parts`):** المسار، الترويسات، `Method`، و`Extensions` — يمكن قراءتها مرات متعددة عبر استعارة قابلة للتعديل `&mut Parts` دون إتلاف الطلب.
+- **جسم الطلب (`Body`):** تدفّق بايتات أحادي الاستهلاك يُنقل بالملكية (`Move`) مرة واحدة فقط.
+
+لذلك يفرض `Axum` سمتين مختلفتين:
+
+| السمة | التوقيع الجوهري | الملكية على الطلب | الترتيب والعدد في المعالج | أمثلة في `Axum` |
+| --- | --- | --- | --- | --- |
+| **`FromRequestParts<S>`** | `async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection>` | يستعير `&mut Parts` فقط (لا يستهلك الجسم) | أي عدد وبأي ترتيب **قبل** مستخرج الجسم | `State<T>`, `Path<T>`, `Query<T>`, `HeaderMap`, `Extension<T>` |
+| **`FromRequest<S>`** | `async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection>` | **يستهلك `Request` كاملًا بالملكية (`Move`)** | **واحد فقط ويجب أن يكون المعامل الأخير** | `Json<T>`, `String`, `Bytes`, `Form<T>`, `Multipart` |
+
+النموذج التالي بـ `std` يوضّح الآلية الصارمة نفسها وقت الترجمة:
+
+```rust
+struct Parts { path: String, auth: Option<String> }
+struct HttpRequest { parts: Parts, body: Vec<u8> }
+
+// مستخرج الأجزاء يستعير &mut Parts فقط -> يمكن تكراره بأي عدد
+trait FromParts: Sized {
+    fn from_parts(parts: &mut Parts) -> Result<Self, u16>;
+}
+
+// مستخرج الجسم يستهلك HttpRequest بالملكية (Move) -> مرّة واحدة فقط في النهاية
+trait FromReq: Sized {
+    fn from_req(req: HttpRequest) -> Result<Self, u16>;
+}
+
+struct PathId(u64);
+impl FromParts for PathId {
+    fn from_parts(parts: &mut Parts) -> Result<Self, u16> {
+        let id = parts.path.strip_prefix("/users/").ok_or(404u16)?;
+        id.parse::<u64>().map(PathId).map_err(|_| 400)
+    }
+}
+
+struct BearerToken(String);
+impl FromParts for BearerToken {
+    fn from_parts(parts: &mut Parts) -> Result<Self, u16> {
+        parts.auth.clone().ok_or(401).map(BearerToken)
+    }
+}
+
+struct JsonBody(String);
+impl FromReq for JsonBody {
+    fn from_req(req: HttpRequest) -> Result<Self, u16> {
+        String::from_utf8(req.body).map(JsonBody).map_err(|_| 400)
+    }
+}
+
+fn main() {
+    let mut req = HttpRequest {
+        parts: Parts { path: "/users/7".into(), auth: Some("tok_abc".into()) },
+        body: br#"{"role":"admin"}"#.to_vec(),
+    };
+    // 1) مستخرجات FromRequestParts تُشغَّل أولًا عبر &mut req.parts
+    let PathId(uid) = PathId::from_parts(&mut req.parts).unwrap();
+    let BearerToken(tok) = BearerToken::from_parts(&mut req.parts).unwrap();
+    // 2) مستخرج FromRequest يستهلك req أخيرًا بالملكية
+    let JsonBody(body) = JsonBody::from_req(req).unwrap();
+    assert_eq!((uid, tok.as_str(), body.as_str()), (7, "tok_abc", r#"{"role":"admin"}"#));
+}
+```
+
+#### خطأ قريب: استهلاك جسم الطلب مرتين (`FromRequest` قبل مستخرج آخر)
+
+```rust
+struct HttpRequest { body: Vec<u8> }
+fn extract_body(req: HttpRequest) -> Vec<u8> { req.body }
+
+// ❌ محاولة تمرير مستخرجَين يستهلكان جسم الطلب (مثل Json<T> ثم String)
+fn main() {
+    let req = HttpRequest { body: b"{}".to_vec() };
+    let _first = extract_body(req);
+    let _second = extract_body(req); // E0382: use of moved value: `req`
+}
+```
+
+**لماذا يفشل؟** أول مستخرج `FromRequest` ينقل ملكية `Request` (`Move`) ويستهلك دفق البايتات، فيستحيل استدعاء أي مستخرج لاحق يقرأ من `req` (`E0382`). إن أردت فحص التوقيع الخام **و**تحليل JSON معًا، اكتب مستخرجًا واحدًا يقرأ `Bytes` ثم يتحقق من HMAC ويفك `serde_json::from_slice`.
+
+### 2. `impl IntoResponse` (التوحيد الساكن للأنواع مقابل فخ تفرّع `if`/`else`)
+
+أي نوع يطبّق سمة `IntoResponse` (`fn into_response(self) -> Response`) يصلح كمخرج لمعالج `Axum`: مثل `StatusCode` أو `(StatusCode, Json<T>)` أو `Result<T, E>` (بشرط أن يطبّق كلاهما `IntoResponse`). كتابة **`-> impl IntoResponse`** في توقيع المعالج تعني **نوعًا ملموسًا واحدًا مخفيًا (Opaque Return Type)** يُحسَم وقت الترجمة بلا `Box` ولا `vtable`؛ لكنها **ليست** تعدّد أشكال ديناميكيًا (`dyn`)، لذا يجب أن تُرجع جميع فروع `if`/`else` النوع الملموس نفسه.
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+struct HttpResp { status: u16, body: String }
+
+trait IntoResp { fn into_resp(self) -> HttpResp; }
+impl IntoResp for (u16, &'static str) {
+    fn into_resp(self) -> HttpResp { HttpResp { status: self.0, body: self.1.to_string() } }
+}
+impl IntoResp for HttpResp {
+    fn into_resp(self) -> HttpResp { self }
+}
+
+// ✅ توحيد الفروع عبر استدعاء into_resp() (أو إرجاع Result<T, AppError>)
+fn create_handler(valid: bool) -> impl IntoResp {
+    if valid {
+        (201, "created").into_resp()
+    } else {
+        (400, "invalid payload").into_resp()
+    }
+}
+
+fn main() {
+    assert_eq!(create_handler(true).into_resp(), HttpResp { status: 201, body: "created".into() });
+    assert_eq!(create_handler(false).into_resp(), HttpResp { status: 400, body: "invalid payload".into() });
+}
+```
+
+#### خطأ قريب: إرجاع نوعين مختلفين تحت `impl IntoResponse`
+
+```rust
+struct HttpResp(u16);
+trait IntoResp { fn into_resp(self) -> HttpResp; }
+impl IntoResp for u16 { fn into_resp(self) -> HttpResp { HttpResp(self) } }
+impl IntoResp for &'static str { fn into_resp(self) -> HttpResp { HttpResp(200) } }
+
+// ❌ إرجاع &str في فرع و u16 في فرع آخر مع توقيع impl IntoResp
+fn bad_handler(ok: bool) -> impl IntoResp {
+    if ok { "ok" } else { 500u16 } // E0308: `if` and `else` have incompatible types
+}
+fn main() { let _ = bad_handler(true).into_resp(); }
+```
+
+**لماذا يفشل؟** `impl IntoResponse` يتطلّب نوعًا ملموسًا واحدًا لكل مسارات الدالة (`E0308`). الحل الإنتاجي الأنقى هو إرجاع **`Result<Json<T>, AppError>`** مع تطبيق `IntoResponse` لـ `AppError` في مكان واحد، فتتخلص من تكرار `into_response()` وتحصل على `?` نظيف.
+
+### 3. `#[axum::debug_handler]` (تفكيك أخطاء `Handler<T, S>` العملاقة)
+
+في `Axum`، دالة المعالج `async fn` لا تُفحص مباشرةً؛ بل تُمرَّر إلى تطبيق شامل (`Blanket Impl`) لسمة `Handler<T, S>` يربط كل المعاملات (`T1..T16`) ونوع الحالة `S` وقيد `Future: Send` معًا. لذلك عند خطأ بسيط — كحمل `MutexGuard` غير `Send` عبر `.await`، أو عكس ترتيب `Json` قبل `State`، أو اختلاف نوع `State<S>` — يطبع المترجم رسالة `E0277` عامة تقول فقط: `the trait bound fn: Handler<_, _> is not satisfied` دون تحديد السبب!
+
+إضافة الماكرو **`#[axum::debug_handler]`** (من ميزة `macros` في `axum`) تولّد فحوصات ترجمة مخصّصة لكل معامل ولكل قيد `Send` على حدة، فتشير مباشرةً إلى السطر المخالف (مثل: `Json<T> must be the last argument` أو `Future is not Send because MutexGuard is held across await`). استخدمه أثناء التطوير على كل معالج غير تافه، فله **صفر كلفة وقت التشغيل**.
+
+---
+
+## ميكانيكا الموثوقية الإنتاجية (Production Reliability Mechanics)
+
+### 1. سقف حجم الجسم (`DefaultBodyLimit`) ضد هجمات استنزاف الذاكرة (`OOM DoS`)
+
+بدون سقف صارم على جسم الطلب، يستطيع مهاجم إرسال طلب `POST` بحجم 10 GiB إلى نقطة `Json<T>` فيُخزِّن الخادم الحمولة كاملةً في الذاكرة قبل التحليل ويسقط بـ **OOM Killer**.
+- يفرض `Axum` افتراضيًا **`DefaultBodyLimit` بقيمة `2 MiB`** على مستخرجات الجسم المخزَّنة (`Json`, `String`, `Bytes`, `Form`).
+- لنقاط JSON القياسية، شدّد السقف إلى ما تحتاجه فعليًا مثل **`DefaultBodyLimit::max(64 * 1024)`** (64 KiB).
+- لرفع ملفات كبيرة، لا ترفع الحد إلى مئات الميجابايت مع `Bytes`؛ بل عطّل الحد على ذلك المسار فقط عبر **`DefaultBodyLimit::disable()`** واقرأ الجسم **كتدفّق (`BodyStream` / `Multipart`)** مباشرةً إلى القرص أو مخزن الكائنات مع عدّاد بايتات أقصى.
+
+### 2. `LoadShedLayer` (الرفض الفوري `503`) مقابل `ConcurrencyLimitLayer` (الانتظار في الطابور)
+
+> **تشبيه وحدوده:** تخيّل بوابة طوارئ في مستشفى: **`ConcurrencyLimitLayer`** يحدّ عدد المرضى داخل الغرفة بـ 10 ويُبقي البقية في **قاعة انتظار**، بينما **`LoadShedLayer`** يغلق الباب فور امتلاء الـ 10 ويُعيد القادمين فورًا (`503`) لمستشفى آخر. **أين ينكسر التشبيه؟** في الشبكات، قاعة الانتظار المفتوحة تُضاعف الكمون الذّيلي (`p99`) وتستنفد الذاكرة حتى يتخلّى العميل بعد انتهاء مهلته، فيعالج خادمك طلبات **مات أصحابها بالفعل (Goodput Collapse)**.
+
+| الطبقة (`tower`) | السلوك عند الامتلاء | الأثر على الكمون (`p99`) والذاكرة | متى تستخدمها؟ |
+| --- | --- | --- | --- |
+| **`ConcurrencyLimitLayer`** | يضع الطلبات الزائدة في **انتظار** عبر `Semaphore` حتى يتحرّر تصريح | يحمي التبعيات الخلفية، لكن الطابور غير المقصوص يرفع `p99` والذاكرة | داخل الخدمة لتحديد عدد الطلبات المتزامنة الفعلي (العتبة الداخلية) |
+| **`LoadShedLayer`** | يفحص `poll_ready` للطبقة الداخلية؛ إن لم تكن جاهزة فورًا يُرجع **`Overloaded` (`503`)** بلا انتظار | كمون ثابت ومنخفض للمقبولين ورفض رخيص وفوري للفائض (**Fail-Fast**) | **فوق** `ConcurrencyLimitLayer` في بوابات API الحرجة لمنع تضخم الطوابير والانهيار المتسلسل |
+
+### 3. الإيقاف السلس (`with_graceful_shutdown`) وتصريف إشارة `SIGTERM`
+
+عند نشر نسخة جديدة أو تحجيم الحاوية في Kubernetes، يرسل المنسّق إشارة **`SIGTERM`** ثم ينتظر مهلة `terminationGracePeriodSeconds` (افتراضيًا 30 ثانية) قبل القتل القسري بـ `SIGKILL`.
+تمر دورة التصريف عبر **`axum::serve(listener, app).with_graceful_shutdown(signal)`** بأربع خطوات حتمية:
+1. تتوقف حلقة القبول (`accept`) عن استقبال اتصالات TCP جديدة وتُغلق استماع المنفذ.
+2. يتحوّل فحص `/readyz` إلى `503` (مع `preStop` قصير في Kubernetes لتصفير قوائم `kube-proxy`/موازن الأحمال).
+3. تُترك الاتصالات والطلبات الجارية (**In-Flight**) لتُكمل معالجتها وإرسال استجاباتها بسلام.
+4. ينتهي `serve().await` فور وصول عدّاد الطلبات الجارية إلى `0`، وعندها فقط تُغلق مجمّعات قواعد البيانات وتُفرَّغ السجلات.
+
+النموذج التالي بـ `std` يجمع الميكانيكيات الثلاث (`DefaultBodyLimit` و`LoadShed` مقابل `Queue` و`SIGTERM Drain`) في محاكاة قابلة للتشغيل:
+
+```rust
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+const MAX_BODY_BYTES: usize = 64 * 1024; // DefaultBodyLimit::max(64 KiB)
+
+struct ServerGate {
+    draining: AtomicBool,      // يُقلب إلى true عند وصول SIGTERM
+    in_flight: AtomicUsize,
+    max_concurrent: usize,
+}
+
+impl ServerGate {
+    fn new(max_concurrent: usize) -> Self {
+        Self { draining: AtomicBool::new(false), in_flight: AtomicUsize::new(0), max_concurrent }
+    }
+
+    // LoadShedLayer + DefaultBodyLimit + بوابة SIGTERM: رفض فوري بلا طابور
+    fn try_admit(&self, body_len: usize) -> Result<usize, u16> {
+        if self.draining.load(Ordering::Acquire) {
+            return Err(503); // الخادم يصرّف الطلبات الجارية قبل الإغلاق
+        }
+        if body_len > MAX_BODY_BYTES {
+            return Err(413); // Payload Too Large قبل أي تخصيص ذاكرة
+        }
+        let prev = self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if prev >= self.max_concurrent {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            return Err(503); // LoadShed: رفض فوري بدل تراكم الطابور
+        }
+        Ok(prev + 1)
+    }
+
+    fn finish_one(&self) { self.in_flight.fetch_sub(1, Ordering::AcqRel); }
+    fn trigger_sigterm(&self) { self.draining.store(true, Ordering::Release); }
+    fn is_drained(&self) -> bool { self.draining.load(Ordering::Acquire) && self.in_flight.load(Ordering::Acquire) == 0 }
+}
+
+fn main() {
+    let gate = ServerGate::new(2);
+    assert_eq!(gate.try_admit(128 * 1024), Err(413)); // مرفوض بسقف DefaultBodyLimit
+    assert_eq!(gate.try_admit(1024), Ok(1));
+    assert_eq!(gate.try_admit(1024), Ok(2));
+    assert_eq!(gate.try_admit(1024), Err(503));       // مرفوض فورًا بـ LoadShed
+
+    gate.trigger_sigterm();                           // وصول SIGTERM
+    assert_eq!(gate.try_admit(512), Err(503));        // لا طلبات جديدة أثناء التصريف
+    assert!(!gate.is_drained());                      // طلبان جاريان لم يكتملَا بعد
+    gate.finish_one();
+    gate.finish_one();
+    assert!(gate.is_drained());                       // اكتمل التصريف -> إغلاق آمن
+}
+```
+
 ## مقارنة ركائز HTTP في Rust
 
 | الحزمة | الدور | متى تختارها؟ |
@@ -83,7 +351,7 @@ fn main() { require_send_sync(Rc::new(String::from("cfg"))); } // E0277: `Rc<Str
 
 - **`/healthz` (Liveness) مقابل `/readyz` (Readiness):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها).
 - **Stateless + IAM وأقل صلاحية:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager بدل كتابتها في الكود.
-- **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` أوقف قبول طلبات جديدة وأكمل الطلبات الجارية ضمن مهلة (`Graceful Shutdown`) مع `TimeoutLayer` و`ConcurrencyLimitLayer`.
+- **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust
 // ✅ حقن الأسرار من البيئة/Secret Manager عبر نوع مخصّص يمنع الخلط بالنصوص الثابتة
@@ -111,13 +379,14 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ترتيب المستخرجات في `Axum`:** أي مستخرج يستهلك جسم الطلب (`Json<T>`, `String`) يجب أن يكون **الأخير** في معاملات الدالة؛ وإلا يرفضه المترجم فورًا.
-- **حماية الموارد:** دون `TimeoutLayer` و `ConcurrencyLimitLayer` عبر `tower`، هجوم Slowloris أو خدمة خلفية بطيئة تستنفد الذاكرة وتُسقط الخادم.
+- **ترتيب المستخرجات في `Axum`:** لأن `FromRequestParts` يستعير `&mut Parts` بينما `FromRequest` يستهلك `Request` بالملكية، فإن أي مستخرج جسم (`Json<T>`, `String`, `Bytes`) يجب أن يكون **الأخير** ووحيدًا؛ وإلا يرفضه المترجم فورًا.
+- **حماية الموارد وحدود `ConcurrencyLimitLayer`:** دون `DefaultBodyLimit` و`TimeoutLayer` و`LoadShedLayer` فوق `ConcurrencyLimitLayer`، هجوم Slowloris أو حمولة ضخمة أو طابور انتظار متضخم يستنفد الذاكرة ويسقط الخادم.
+- **متى لا يكفي `with_graceful_shutdown` وحده؟** إذا كان هناك اتصال WebSocket أو SSE مفتوح بلا مهلة، قد يبقى `in_flight > 0` حتى يقتل Kubernetes العملية بـ `SIGKILL`؛ لذلك اربط التصريف بـ `CancellationToken` يُنهي البث المفتوح بلطف خلال ثوانٍ.
 
 ## خطأ شائع
 
-> **الخطأ:** إنشاء `reqwest::Client::new()` داخل كل طلب HTTP أو استدعاء `reqwest::blocking` داخل خيط `tokio`.
-> **التصحيح:** أنشئ **`reqwest::Client`** مرة واحدة مع `timeout` وشاركه (`clone` رخيص بـ `Arc`)، واستخدم `async` دائمًا داخل `tokio`.
+> **الخطأ:** إنشاء `reqwest::Client::new()` داخل كل طلب HTTP، أو الاعتماد على `ConcurrencyLimitLayer` وحده دون `LoadShedLayer` و`DefaultBodyLimit`، أو ترك `reqwest::blocking` داخل خيط `tokio`.
+> **التصحيح:** أنشئ **`reqwest::Client`** مرة واحدة مع `timeout` وشاركه (`clone` رخيص بـ `Arc`)، استخدم `async` دائمًا داخل `tokio`، وركّب `LoadShedLayer` فوق `ConcurrencyLimitLayer` مع `DefaultBodyLimit::max(...)` وإيقاف سلس عبر `with_graceful_shutdown`.
 
 ## توقّع النتيجة
 
@@ -130,12 +399,12 @@ fn main() { println!("req1={} | req2={}", admit(0, 1), admit(1, 1)); }
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`req1=200 | req2=503`**؛ رفض الطلب الزائد مبكرًا بـ `503` يحمي الخادم من الانهيار المتسلسل (Cascading Failure).
+سيطبع **`req1=200 | req2=503`**؛ رفض الطلب الزائد مبكرًا بـ `503` (نمط `LoadShedLayer`) يحمي الخادم من تراكم الطوابير والانهيار المتسلسل (Cascading Failure).
 </details>
 
 ## تحدي
 
-اكتب `parse_user_id(path: &str) -> Result<u64, u16>` تحاكي مستخرج `Path<u64>`: تقبل مسارًا يبدأ بـ `"/users/"` وتُرجع `Ok(id)` إن كان رقمًا، وإلا `Err(400)` لرقم فاسد و `Err(404)` لمسار آخر، واختبرها في `main`.
+اكتب `parse_user_id(path: &str) -> Result<u64, u16>` تحاكي مستخرج `Path<u64>` (`FromRequestParts`): تقبل مسارًا يبدأ بـ `"/users/"` وتُرجع `Ok(id)` إن كان رقمًا، وإلا `Err(400)` لرقم فاسد و `Err(404)` لمسار آخر، واختبرها في `main`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -154,8 +423,9 @@ fn main() {
 
 ---
 
-- **`Axum`** (فوق **`hyper`** و **`tower`**) يفرض صحة المسارات والمستخرجات والحالة المشتركة (`Arc`) وقت الترجمة.
+- **`FromRequestParts`** يستعير `&mut Parts` ويُكرَّر بأي ترتيب، بينما **`FromRequest`** يستهلك الجسم بالملكية فيأتي أخيرًا؛ واستعن بـ **`#[axum::debug_handler]`** لتفكيك أخطاء `Handler` فورًا.
+- **`impl IntoResponse`** يتطلب نوعًا ملموسًا واحدًا لكل فروع المعالج؛ وحّد الاستجابات عبر `Result<T, AppError>`.
+- حصّن الإنتاج بأربعة سدود متكاملة: **`DefaultBodyLimit`** (ضد OOM)، **`LoadShedLayer`** فوق **`ConcurrencyLimitLayer`** (رفض فوري `503` بلا تضخم طوابير)، **`TimeoutLayer`**، و**`with_graceful_shutdown`** لتصريف `SIGTERM`.
 - شارك **`reqwest::Client`** واحدًا للاستفادة من Connection Pooling، واضبط **Timeouts** لكل اتصال خارجي.
-- فعّل **Backpressure** (`ConcurrencyLimit` + `TimeoutLayer`) لحماية الخادم من استنفاد الموارد.
 
-**المصادر:** `docs.rs/axum`, `hyper.rs`, `docs.rs/reqwest`, `tower` Docs | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)
+**المصادر:** [`docs.rs/axum`](https://docs.rs/axum), [`hyper.rs`](https://hyper.rs), [`docs.rs/reqwest`](https://docs.rs/reqwest), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)
