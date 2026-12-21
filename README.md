@@ -64,6 +64,8 @@
 5. [6.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](level-06-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات LLVM عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
 6. [6.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](level-06-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — الدوال المغلقة غير المتزامنة، الالتقاط الدقيق بـ `use<..>`، حدود `unsafe extern`/`#[unsafe(no_mangle)]`، و `LazyLock`/`OnceLock`
 
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات وأمثلة `unsafe` و **Miri** و `GlobalAlloc` و `tracing` في [`examples/level-06-unsafe-miri/`](examples/level-06-unsafe-miri/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri`، وفحص **Miri** عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --lib`، ومثالي `cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example counting_allocator` و `cargo run --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans`.
+
 ### المستوى 7: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (`level-07-networking-crypto-and-pqc/`)
 1. [7.1 البروتوكولات الثنائية والتحليل الصفري النسخ](level-07-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) — `&'a [u8]`، `split_at_checked`، Endianness، وسقوف الذاكرة ضد DoS
 2. [7.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](level-07-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) — AEAD/Hashing، `subtle` Constant-Time، و `write_volatile` / `zeroize`
