@@ -1,6 +1,7 @@
 //! أمثلة واختبارات عملية للمستوى 4: وقت تشغيل **Tokio** والإجماع الموزَّع (**Raft** + **DST**)
 //! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، الإيقاف الآمن، ومحاكاة Raft الحتمية).
 
+pub mod bft_dst;
 pub mod raft_dst;
 
 use std::future::Future;

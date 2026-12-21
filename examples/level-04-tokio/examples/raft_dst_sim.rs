@@ -1,6 +1,9 @@
-//! مثال قابل للتشغيل لمحاكاة **Raft + DST** الحتمية ببذرة ثابتة مع حقن الأعطال
-//! (إسقاط حزم، تأخير/إعادة ترتيب، انقسام شبكة، تسييج القراءة، ثم التئام الانقسام).
+//! مثال قابل للتشغيل لمحاكاة **Raft + DST** و**HotStuff BFT** الحتمية ببذرة ثابتة مع حقن الأعطال
+//! (إسقاط حزم، تأخير/إعادة ترتيب، انقسام شبكة، تسييج القراءة، حماية `Pre-Vote`، ضغط السجل `InstallSnapshot`، وكشف الازدواجية البيزنطية).
 
+use std::collections::BTreeSet;
+
+use level_04_tokio::bft_dst::BftCluster;
 use level_04_tokio::raft_dst::{FaultConfig, NodeId, Role, SimCluster};
 
 fn main() {
@@ -11,6 +14,7 @@ fn main() {
         max_delay: 5,
     };
 
+    // 1) انقسام شبكة + رفض تسييج القراءة للقائد القديم + التئام وتقارب
     let mut cluster = SimCluster::new(seed, 5, faults);
     cluster.run_ticks(90);
 
@@ -20,7 +24,6 @@ fn main() {
     assert!(cluster.submit_command("set x=1").is_some());
     cluster.run_ticks(40);
 
-    // عزل القائد الأول في أقلية والتحقق من رفض تسييج القراءة الخطّية (ReadIndex)
     let majority: Vec<NodeId> = (0..5).filter(|&id| id != initial_leader).collect();
     cluster.partition(&[initial_leader], &majority);
     let stale_fence = cluster
@@ -36,7 +39,6 @@ fn main() {
     assert!(cluster.submit_command("set x=2").is_some());
     cluster.run_ticks(40);
 
-    // التئام الانقسام وتنازل القائد القديم وتقارب السجلات
     cluster.heal_partitions();
     cluster.run_ticks(60);
     cluster.verify_invariants();
@@ -57,5 +59,71 @@ fn main() {
         stats.delivered,
         stats.dropped_fault,
         stats.dropped_partition,
+    );
+
+    // 2) حماية Pre-Vote: عزل تابع لا يرفع current_term ولا يُزعزع القائد السليم عند الالتئام
+    let stable_term = cluster.nodes()[&final_leader].current_term;
+    let isolated_follower = (0..5).find(|&id| id != final_leader).expect("follower");
+    let healthy_group: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
+    cluster.partition(&[isolated_follower], &healthy_group);
+    cluster.run_ticks(100);
+    assert_eq!(cluster.nodes()[&isolated_follower].role, Role::PreCandidate);
+    assert_eq!(
+        cluster.nodes()[&isolated_follower].current_term,
+        stable_term
+    );
+
+    cluster.heal_partitions();
+    cluster.run_ticks(50);
+    cluster.verify_invariants();
+    assert_eq!(cluster.current_leader(), Some(final_leader));
+    assert_eq!(cluster.nodes()[&final_leader].current_term, stable_term);
+    println!(
+        "Pre-Vote OK | isolated_follower={isolated_follower} stayed at term={stable_term} | leader={final_leader} kept leadership"
+    );
+
+    // 3) ضغط السجل ولقطة الحالة (InstallSnapshot): لحاق تابع معزول بعد اقتطاع سجل القائد
+    cluster.partition(&[isolated_follower], &healthy_group);
+    for idx in 3..=6 {
+        assert!(cluster.submit_command(format!("set x={idx}")).is_some());
+        cluster.run_ticks(20);
+    }
+    let compact_at = cluster.nodes()[&final_leader].last_applied;
+    assert!(cluster.compact_node_log(final_leader, compact_at));
+    assert!(cluster.submit_command("set x=7").is_some());
+    cluster.run_ticks(30);
+
+    cluster.heal_partitions();
+    cluster.run_ticks(120);
+    cluster.verify_invariants();
+    assert!(cluster.nodes()[&isolated_follower].snapshot_index >= compact_at);
+    assert_eq!(
+        cluster.nodes()[&isolated_follower].applied_commands(),
+        cluster.nodes()[&final_leader].applied_commands()
+    );
+    println!(
+        "InstallSnapshot OK | compacted_at={compact_at} | follower={isolated_follower} snapshot_index={} | applied_commands={}",
+        cluster.nodes()[&isolated_follower].snapshot_index,
+        cluster.nodes()[&isolated_follower].applied_commands().len(),
+    );
+
+    // 4) محاكاة HotStuff BFT: أمان مضمون عند f < n/3 وكسر الأمان عند f >= n/3
+    let mut safe_bft = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
+    let safe_out = safe_bft.run_equivocating_view(1, 0xAA, 0xBB, &[0, 1], &[2]);
+    assert!(safe_out.safety_preserved);
+    assert_eq!(safe_out.commit_qcs.len(), 1);
+    assert!(safe_bft.detector().flagged_byzantine().contains(&3));
+
+    let mut unsafe_bft = BftCluster::with_standard_quorum(4, BTreeSet::from([2, 3]));
+    let unsafe_out = unsafe_bft.run_equivocating_view(1, 0xAA, 0xBB, &[0], &[1]);
+    assert!(!unsafe_out.safety_preserved);
+    assert_eq!(unsafe_out.commit_qcs.len(), 2);
+
+    println!(
+        "HotStuff BFT OK | safe(n=4,f=1): commit_qcs={} flagged={:?} | unsafe(n=4,f=2): commit_qcs={} safety_preserved={}",
+        safe_out.commit_qcs.len(),
+        safe_bft.detector().flagged_byzantine(),
+        unsafe_out.commit_qcs.len(),
+        unsafe_out.safety_preserved,
     );
 }

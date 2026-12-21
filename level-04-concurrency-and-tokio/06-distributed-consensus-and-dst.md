@@ -74,6 +74,7 @@ struct Node {
     log: Vec<Entry>,
     commit: usize,
     votes: BTreeSet<usize>,
+    next_index: BTreeMap<usize, usize>,
     matched: BTreeMap<usize, usize>,
     deadline: u64,
 }
@@ -82,7 +83,7 @@ impl Node {
     fn new(id: usize, n: usize, clk: &impl Clock, rng: &mut impl Rng) -> Self {
         Self {
             id, n, term: 0, voted_for: None, role: Role::Follower, log: Vec::new(),
-            commit: 0, votes: BTreeSet::new(), matched: BTreeMap::new(),
+            commit: 0, votes: BTreeSet::new(), next_index: BTreeMap::new(), matched: BTreeMap::new(),
             deadline: clk.now() + rng.range(12, 28), // مهلة انتخاب عشوائية لكسر التعادل (Split Vote)
         }
     }
@@ -99,9 +100,12 @@ impl Node {
     }
     fn broadcast_append(&self, net: &mut impl Network) {
         for peer in (0..self.n).filter(|&p| p != self.id) {
+            let next = *self.next_index.get(&peer).unwrap_or(&1);
+            let prev_idx = next.saturating_sub(1);
+            let prev_term = self.term_at(prev_idx).unwrap_or(0);
+            let entries = if next <= self.log.len() { self.log[next - 1..].to_vec() } else { Vec::new() };
             net.send(self.id, peer, Rpc::AppendReq {
-                term: self.term, prev_idx: 0, prev_term: 0,
-                entries: self.log.clone(), commit: self.commit,
+                term: self.term, prev_idx, prev_term, entries, commit: self.commit,
             });
         }
     }
@@ -120,7 +124,13 @@ impl Node {
                     self.votes.insert(from);
                     if self.votes.len() >= self.n / 2 + 1 {
                         self.role = Role::Leader;
+                        self.next_index.clear();
                         self.matched.clear();
+                        let next = self.log.len() + 1;
+                        for peer in (0..self.n).filter(|&p| p != self.id) {
+                            self.next_index.insert(peer, next);
+                            self.matched.insert(peer, 0);
+                        }
                         self.deadline = clk.now() + 4;
                         self.broadcast_append(net);
                     }
@@ -146,8 +156,11 @@ impl Node {
             }
             Rpc::AppendResp { term, ok, matched } => {
                 if term > self.term { self.step_down(term, clk, rng); return; }
-                if self.role == Role::Leader && term == self.term && ok {
-                    self.matched.entry(from).and_modify(|m| *m = (*m).max(matched)).or_insert(matched);
+                if self.role != Role::Leader || term != self.term { return; }
+                if ok {
+                    let new_match = self.matched.get(&from).copied().unwrap_or(0).max(matched);
+                    self.matched.insert(from, new_match);
+                    self.next_index.insert(from, new_match + 1);
                     for i in (self.commit + 1..=self.log.len()).rev() {
                         // قاعدة Raft §5.4.2: لا يُلتزم إلا بمداخل الدورة الحالية عند تحقق النصاب
                         if self.log[i - 1].term == self.term
@@ -157,6 +170,11 @@ impl Node {
                             break;
                         }
                     }
+                } else {
+                    // التراجع التدريجي لـ next_index دون النزول أسفل match_index + 1 (حماية ضد الردود المتأخرة)
+                    let floor = self.matched.get(&from).copied().unwrap_or(0) + 1;
+                    let next = self.next_index.entry(from).or_insert(floor);
+                    if *next > floor { *next -= 1; } else { *next = floor; }
                 }
             }
         }
@@ -229,7 +247,7 @@ fn main() {
 }
 ```
 
-> **ملاحظة إنتاجية (`prev_idx: 0` التعليمي مقابل `next_index[]` الإنتاجي):** يبسّط المحاكي التعليمي أعلاه دالة `broadcast_append` بإعادة إرسال السجل كاملًا من `prev_idx: 0` (`entries: self.log.clone()`) في كل نبضة (`O(N)`). أمّا تطبيقات **Raft** الإنتاجية فتحتفظ لكل تابع بمصفوفتَي **`next_index[peer]`** (تبدأ عند `last_log_index + 1`) و**`match_index[peer]`** لإرسال الفروق التدريجية فقط، مع التراجع السريع عند تعارض السجل (عبر `conflict_term`/`conflict_index`) واستخدام **`InstallSnapshot`** عندما يتأخر التابع خلف السجل المضغوط.
+> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و**`match_index[peer]`** (أعلى فهرس مؤكَّد). عند رفض التابع يتراجع `next_index` تدريجيًا حتى يتطابق السجل، وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`&impl Clock`، `BinaryHeap<Reverse<Event>>`، و `Ord`/`PartialOrd`)
 
@@ -250,7 +268,7 @@ let mut sim = turmoil::Builder::new()
 // يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
 ```
 
-> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدة [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (تتضمّن الانقسام والالتئام وتسييج القراءة واختبارات 50 بذرة والمطابقة بتًّا لبت) عبر:
+> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`Pre-Vote`، وضغط السجل `InstallSnapshot`، وتسييج القراءة `ReadIndex`، واختبارات 50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (إجماع **HotStuff** ثنائي المرحلة وكشف الازدواجية) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
 
 ### خطأ قريب (Near-Miss)
@@ -289,6 +307,32 @@ fn main() {
 3. **انتظار التطبيق المحلي (`last_applied >= read_index`):** لا يخدم القائد القراءة إلا بعد أن تطبّق آلة الحالات المحلية جميع المداخل حتى `read_index`.
 
 - **عقود التأجير (`Leader Leases`):** تتجنّب جولة الشبكة عبر نافذة زمنية محلية، لكنها تفترض **انحراف ساعة محدودًا (Bounded Clock Drift)**؛ أي توقف GC طويل أو قفزة ساعة قد يكسر أمانها.
+
+## تحصين **Raft** الإنتاجي: التصويت المسبق (`Pre-Vote`) وضغط السجل (`InstallSnapshot`)
+
+تُضيف بيئات الإنتاج (مثل `etcd` و`TiKV`) آليتين جوهريتين فوق نواة **Raft** الأساسية لمنع انهيار التوفر ونفاد الذاكرة:
+
+### 1) التصويت المسبق (`Pre-Vote` — Raft PhD §9.6)
+
+- **المشكلة بدون `Pre-Vote`:** عندما ينفصل تابع وحيد عن العنقود، تنتهي مهلة انتخابه مرارًا فيرفع `current_term` إلى أرقام ضخمة؛ وعند التئام الانقسام يُرسل `RequestVote` بدورة أعلى فيُجبر القائد السليم على التنحّي ويُعطّل الكتابة رغم أن التابع المعزول يملك سجلًا متأخرًا لن يفوز أصلًا.
+- **الآلية (`Role::PreCandidate`):** عند انتهاء المهلة تدخل العقدة حالة **`PreCandidate`** وتبث **`PreVoteRequest { next_term: current_term + 1, .. }`** **دون رفع `current_term` ودون تعديل `voted_for`**. يرفض كل قرين الطلب إذا كان قد سمع من قائد حي خلال **`ELECTION_TIMEOUT_MIN`** (`last_leader_contact`)؛ ولا تنتقل العقدة إلى `Candidate` ورفع `current_term` إلا بعد الفوز بنصاب `PreVoteResponse`.
+- **متى يتوقف أثرها؟** إذا فُصل القائد الفعلي عن الأغلبية وتجاوزت الأغلبية `ELECTION_TIMEOUT_MIN` بلا نبضات، تمنح الأغلبية `PreVote` فورًا وتنتخب قائدًا جديدًا بلا تأخير إضافي يُذكر.
+
+### 2) ضغط السجل ولقطات الحالة (`Log Compaction` و `InstallSnapshot` — Raft §7)
+
+- **المشكلة:** نمو `Vec<LogEntry>` إلى الأبد يستنفد الذاكرة والقرص ويُبطئ تعافي العقد.
+- **الفهرسة المُزاحة (`Offset-Aware Indexing`):** تحتفظ العقدة بحدّ اللقطة **`(snapshot_index, snapshot_term)`** مع لقطة حالة آلة الحالات؛ فيصبح الفهرس الفعلي في المتجه `local_idx = raft_index - snapshot_index - 1`، ويُحسب `last_log_index() = snapshot_index + log.len()`. عند استدعاء **`compact_log(up_to_index)`** تُزال المداخل المطبَّقة `..=up_to_index` من `log` وتُحفظ في `snapshot_data`.
+- **التحويل التلقائي إلى `InstallSnapshot`:** في `broadcast_append_entries`، إذا تراجع **`next_index[peer] <= snapshot_index`** (لأن التابع معزول منذ ما قبل الضغط)، يُرسل القائد **`Rpc::InstallSnapshot`** ببيانات اللقطة دفعة واحدة؛ فيُحدِّث التابع حالته (`snapshot_index` و`commit_index` و`last_applied`) ويردّ بـ `InstallSnapshotReply` ليواصل القائد بعدها نسخ المداخل اللاحقة بـ `AppendEntries` المعتاد دون خرق **Log Matching** أو **State Machine Safety**.
+
+## الإجماع البيزنطي بأسلوب **HotStuff** ذي المرحلتين وكشف الازدواجية (`Equivocation`)
+
+في نموذج **BFT** قد يرسل قائد خبيث كتلتين متعارضتين (`block_a` و`block_b`) إلى مجموعتين من النسخ الصادقة في نفس الجولة (`View`)، بينما تصوّت النسخ البيزنطية لكلا الكتلتين معًا (**Equivocation**). يعالج محاكي [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) هذا الهجوم عبر ثلاث ركائز:
+
+| المرحلة / المكون | القاعدة الصارمة | لماذا تمنع التفرّع (`Split-Brain`) عند `f < n / 3`؟ |
+| --- | --- | --- |
+| **1. `Prepare` + `QuorumCertificate`** | تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في `(view, Prepare)`، وتُشكَّل شهادة **`Prepare QC`** عند جمع `quorum = n - f` صوتًا. | أي شهادتَي نصاب تتقاطعان في `2q - n >= f + 1` نسخة؛ لذا توجد **نسخة صادقة واحدة على الأقل** في التقاطع ترفض التصويت لكتلتين. |
+| **2. القفل و`Commit QC`** | تُقفل النسخة على `Prepare QC` (`locked_qc`) وتصوّت `Commit`؛ ولا يُلتزَم بالكتلة إلا بعد **`Commit QC`**. | يضمن القفل أن أي جولة لاحقة تلتزم بالكتلة المقفولة ولا تكتب فوق التزام سابق. |
+| **3. كاشف الازدواجية (`EquivocationDetector`)** | يسجّل `(replica, view, phase) -> block_id` ويرصد فورًا أي تصويت ثانٍ بكتلة مختلفة (`EquivocationEvidence`). | يكشف العقد البيزنطية حتميًا (ومصدَرًا لـ Slashing/العزل)؛ لكنه **لا يمنع كسر الأمان إذا وصل `f >= n / 3`** لأن العقد البيزنطية تكفي وحدها لإكمال نصابين متعارضين (`{0,2,3}` و`{1,2,3}` في `n=4, f=2`). |
 
 ## خصائص أمان **Raft** الخمس وتغيير العضوية (`Joint Consensus` §6)
 
@@ -407,4 +451,4 @@ fn main() {
 - اختر **BFT (`3f+1`)** عندما لا تثق بصدق العقد المشاركة.
 - طبّق **DST** بعزل `Clock`/`Network`/`Rng` واستخدام `BinaryHeap` و`BTreeMap` داخل محاكي أحادي الخيط لإعادة إنتاج أعطال التزامن حتميًا ضمن حدود بيئة المحاكاة.
 
-**المصادر:** [ورقة Raft (Ongaro & Ousterhout)](https://raft.github.io/raft.pdf)، [DDIA Ch. 8–9 (Kleppmann)](https://dataintensive.net/)، [ورقة PBFT (Castro & Liskov)](https://pmg.csail.mit.edu/papers/osdi99.pdf)، [Database Internals (Petrov)](https://www.databass.dev/)، [FoundationDB Simulation & Testing](https://apple.github.io/foundationdb/testing.html)، [TigerBeetle DST (VOPR)](https://docs.tigerbeetle.com/about/vopr/)، [توثيق `turmoil`](https://docs.rs/turmoil) | **السابق:** [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](05-tokio-runtime-patterns-and-pitfalls.md) | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)
+**المصادر:** [ورقة Raft (Ongaro & Ousterhout)](https://raft.github.io/raft.pdf)، [أطروحة Raft للدكتوراه — `Pre-Vote` و`InstallSnapshot` (Ongaro)](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf)، [ورقة HotStuff BFT (Yin et al.)](https://arxiv.org/abs/1803.05069)، [DDIA Ch. 8–9 (Kleppmann)](https://dataintensive.net/)، [ورقة PBFT (Castro & Liskov)](https://pmg.csail.mit.edu/papers/osdi99.pdf)، [Database Internals (Petrov)](https://www.databass.dev/)، [FoundationDB Simulation & Testing](https://apple.github.io/foundationdb/testing.html)، [TigerBeetle DST (VOPR)](https://docs.tigerbeetle.com/about/vopr/)، [توثيق `turmoil`](https://docs.rs/turmoil) | **السابق:** [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](05-tokio-runtime-patterns-and-pitfalls.md) | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)
