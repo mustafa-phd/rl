@@ -236,6 +236,10 @@ mod tests {
             "::ffff:169.254.169.254",
             "::ffff:127.0.0.1",
             "::ffff:0:169.254.169.254",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "3fff::1",
         ];
         for raw in blocked {
             let ip = IpAddr::from_str(raw).expect("valid test IP");
@@ -308,6 +312,11 @@ mod tests {
         assert!(!validate_safe_redirect("/%2f%5cevil.com", &allowed));
         assert!(!validate_safe_redirect("/%255cevil.com", &allowed));
         assert!(!validate_safe_redirect("/%252f%252fevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%2525252561", &allowed));
+        assert!(!validate_safe_redirect("/%5", &allowed));
+        assert!(!validate_safe_redirect("/%ZZevil.com", &allowed));
+        assert!(!validate_safe_redirect("/%20//evil.com", &allowed));
+        assert!(!validate_safe_redirect("/%09/evil.com", &allowed));
         assert!(!validate_safe_redirect("/%0d%0aSet-Cookie:a=1", &allowed));
         assert!(validate_safe_redirect(
             "/search?q=rust%20security&next=%2Fhome",
@@ -316,6 +325,14 @@ mod tests {
         assert!(!validate_safe_redirect("javascript:alert(1)", &allowed));
         assert!(!validate_safe_redirect(
             "https://app.example.com@evil.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com%40evil.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com/%5cevil.com",
             &allowed
         ));
         assert!(!validate_safe_redirect(
