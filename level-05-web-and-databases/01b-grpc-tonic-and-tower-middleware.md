@@ -1,8 +1,9 @@
 # 5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)
 
-لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**؛ حيث توحّد سمة **`tower::Service`** و **`Layer`** إضافة طبقات **تحديد المعدل (Rate Limiting)**، **المهل الزمنية (Timeout)**، **إعادة المحاولة (Retry)**، و**التتبع (Tracing)** بنفس الأسلوب لكل من `Axum` و `tonic`.
+لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**؛ حيث ترتكز منظومة الوسيط بأكملها على سمة **`tower::Service<Request>`** بثلاثة أنواع مرتبطة (**`Response`**, **`Error`**, **`Future`**)، وعقد الضغط العكسي ثنائي الطور **`poll_ready(&mut self, cx: &mut Context<'_>)`**، ومحو الأنواع عبر **`BoxError`** و**`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وتكييف الأخطاء لـ `Axum` عبر **`HandleErrorLayer`**.
 
 ## مثال عملي: نمذجة `tower::Service` + طبقات `Layer` (Rate Limit, Timeout, Retry, Tracing)
+
 ```rust
 #[derive(Clone)]
 struct GrpcReq { method: &'static str, budget_ms: u64 }
@@ -39,19 +40,27 @@ fn main() {
 }
 ```
 
-### خادم `tonic` مع `tower::ServiceBuilder` في مشروع حقيقي
+### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
+
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http و prost]
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http و axum = "0.7" و prost]
 use std::{net::SocketAddr, time::Duration};
 use tonic::transport::{Channel, Error, Server};
-use tower::{retry::{Retry, RetryLayer}, ServiceBuilder};
+use tower::{
+    limit::ConcurrencyLimitLayer,
+    load_shed::LoadShedLayer,
+    retry::{Retry, RetryLayer},
+    timeout::TimeoutLayer,
+    BoxError, ServiceBuilder,
+};
 use tower_http::trace::TraceLayer;
 
 async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<(), Error> {
     let layers = ServiceBuilder::new()
-        .layer(TraceLayer::new_for_grpc())        // Tracing (أولًا لرصد الرفض والكمون)
-        .timeout(Duration::from_secs(3))          // Timeout
-        .rate_limit(100, Duration::from_secs(1)); // Rate Limiting
+        .layer(TraceLayer::new_for_grpc())        // 1) Tracing أولًا لرصد الرفض والكمون
+        .layer(LoadShedLayer::new())              // 2) رفض فوري عند امتلاء السعة
+        .timeout(Duration::from_secs(3))          // 3) Timeout
+        .rate_limit(100, Duration::from_secs(1)); // 4) Rate Limiting
 
     Server::builder()
         .layer(layers)
@@ -65,39 +74,278 @@ fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> Retry<P, Channel
         .layer(RetryLayer::new(policy)) // للطلبات المتكافئة (Idempotent) فقط
         .service(channel)
 }
+
+// في Axum: الطبقات القابلة للفشل (TimeoutLayer/LoadShedLayer) تحتاج HandleErrorLayer لتحويل BoxError -> StatusCode
+fn attach_to_axum(router: axum::Router) -> axum::Router {
+    async fn map_err(err: BoxError) -> axum::http::StatusCode {
+        if err.is::<tower::timeout::error::Elapsed>() {
+            axum::http::StatusCode::REQUEST_TIMEOUT
+        } else {
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
+    }
+    let mw = ServiceBuilder::new()
+        .layer(axum::error_handling::HandleErrorLayer::new(map_err))
+        .layer(TimeoutLayer::new(Duration::from_secs(5)))
+        .layer(ConcurrencyLimitLayer::new(64));
+    router.layer(mw)
+}
 ```
 
-> **حزمة عملية:** جرّب اختبارات طبقات وسيط `tower` (`TimeoutLayer` و `ConcurrencyLimitLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db).
+> **حزمة عملية:** جرّب اختبارات طبقات وسيط `tower` (`HandleErrorLayer` و`BoxError` و`TimeoutLayer` و`ConcurrencyLimitLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع `src/web.rs`).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
 ### خطأ قريب (Near-Miss)
+
 ```rust
 struct NonCloneReq(String); // ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer!
 fn retry_once<R: Clone, F: Fn(R) -> bool>(req: R, f: F) -> bool { f(req.clone()) || f(req) }
 fn main() { let _ = retry_once(NonCloneReq("pay".into()), |_| false); } // E0277: `NonCloneReq: Clone`
 ```
+
 **لماذا يفشل؟** طبقة **`tower::retry::RetryLayer`** تحتاج `Clone` لإعادة إرسال الطلب عند فشل مؤقت؛ وهندسيًا لا تُعِد محاولة عمليات **غير متكافئة** كالدفع دون **Idempotency Key**.
 
+---
+
+## تشريح سمة `tower::Service` من المبادئ الأولى (Rust Signature Anatomy)
+
+التوقيع الحقيقي لسمة **`tower::Service`** غير متزامن ويفرض عقد ضغط عكسي صارمًا قبل كل استدعاء:
+
+```rust
+// [خارجي: توقيع tower::Service الحقيقي]
+pub trait Service<Request> {
+    type Response;
+    type Error;
+    type Future: std::future::Future<Output = Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>>;
+    fn call(&mut self, req: Request) -> Self::Future;
+}
+```
+
+### 1. لماذا `Response` و `Error` و `Future` أنواع مرتبطة (`Associated Types`) لا معاملات عامة؟
+
+- **`Request` معامل عام (`Service<Request>`):** يسمح للخدمة الواحدة أن تقبل أكثر من نوع طلب إن أرادت.
+- **`Response` و `Error` و `Future` أنواع مرتبطة:** لكل زوج `(Service, Request)` يوجد نوع استجابة واحد ونوع خطأ واحد ونوع `Future` واحد فقط. لو كانت معاملات عامة (`Service<Req, Res, Err, Fut>`) لاضطر كل `Layer` في السلسلة لتمرير أربعة معاملات عامة متداخلة، ولعجز المترجم عن استنتاج الأنواع تلقائيًا في `ServiceBuilder`.
+
+### 2. عقد الضغط العكسي ثنائي الطور: `poll_ready(&mut self, cx: &mut Context<'_>)` ثم `call`
+
+> **تشبيه وحدوده:** `poll_ready` مثل **حجز تذكرة مقعد قبل الصعود للطائرة**، و`call` هو **تسليم الحقيبة والجلوس**. لا يجوز استدعاء `call(req)` قبل أن تعيد `poll_ready(cx)` القيمة `Poll::Ready(Ok(()))`! **أين ينكسر التشبيه؟** إذا حجزت السعة بـ `poll_ready` ثم أسقطت الـ `Service` دون استدعاء `call`، يجب أن يعيد `Drop` التصريح المحجوز وإلا تتسرب السعة (**Permit Leak**).
+
+- **عندما تكون الخدمة مشغولة** (نفدت تصاريح `ConcurrencyLimit` أو رموز `RateLimit` أو اتصالات الـ `Pool`): تُسجّل `poll_ready` المنبّه `cx.waker()` وتُرجع **`Poll::Pending`**؛ فلا تُنشئ `Future` ولا تحجز ذاكرة للطلب أصلًا.
+- **عندما تتوفّر السعة:** تحجز `poll_ready` التصريح وتُرجع **`Poll::Ready(Ok(()))`**، وعندها فقط يستدعي المتصل `call(req)` (أو يختصر الخطوتين بـ `svc.ready().await?.call(req).await` من `tower::ServiceExt`).
+- **مخالفة العقد** (استدعاء `call` مباشرةً دون `poll_ready`) قد تسبّب **`panic!`** في طبقات مثل `ConcurrencyLimit` و`RateLimit` و`Buffer` لأن التصريح لم يُحجَز بعد.
+
+### 3. `BoxError` ومحو أنواع الأخطاء المتباينة
+
+تُنتج كل طبقة في `ServiceBuilder` نوع خطأ مختلفًا: `TimeoutLayer` يُنتج `Elapsed`، و`LoadShedLayer` يُنتج `Overloaded`، والخدمة الداخلية قد تُنتج `io::Error` أو `Infallible`. لتوحيد خطأ السلسلة دون تعريف `enum` عملاق لكل تركيبة طبقات، يعرّف `tower` الاسم المستعار:
+
+```rust
+// [خارجي: تعريف tower::BoxError الحقيقي]
+pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+```
+
+يسمح **`BoxError`** لكل طبقة بتحويل خطئها عبر `.into()`، ثم فحص النوع الأصلي لاحقًا عبر **`err.is::<Elapsed>()`** أو **`err.downcast_ref::<T>()`** في طبقة المعالجة العليا.
+
+### 4. `BoxFuture` (`Pin<Box<dyn Future<Output = ...> + Send>>`)
+
+لماذا نرى **`Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>`** في معظم تطبيقات `tower::Service` المخصّصة؟
+1. **نوع مسمّى لـ `type Future`:** سمة `tower::Service` تتطلب اسمًا ملموسًا للنوع المرتبط `Future`؛ وكتل `async move { ... }` تُنتج نوعًا مجهولًا فريدًا لا يمكنك تسميته في `type Future = ...` إلا بتغليفه داخل كائن سمة `dyn Future` (أو كتابة آلة حالة يدوية بـ `pin-project`).
+2. **لماذا `Pin<Box<...>>`؟** آلة الحالة المولَّدة من `async` قد تحتوي مؤشرات ذاتية (`Self-Referential`) تشير لمتغيرات محلية عبر `.await`؛ تغليفها بـ **`Box::pin(...)`** يثبّتها في عنوان ثابت على الكومة ويمنع نقلها (`!Unpin`) قبل اكتمالها.
+3. **لماذا `+ Send`؟** منفّذ `tokio` متعدد الخيوط (`Work-Stealing`) قد ينقل المهمة بين خيط وآخر عند كل `.await`؛ غياب `+ Send` يمنع تشغيل الخدمة على خادم `Axum`/`tonic` متعدد الخيوط.
+
+### 5. `HandleErrorLayer` وشرط `Error = Infallible` في `Axum`
+
+موجّه **`axum::Router`** يشترط أن تكون الخدمة النهائية **معصومة من الأخطاء (`Error = std::convert::Infallible`)** لأن HTTP يجب أن يُرجع دائمًا استجابة صالحة (مثل `408` أو `503` أو `500`) لا أن يُسقط اتصال TCP بخطأ غير مُعالَج.
+- طبقات مثل `TimeoutLayer` و`LoadShedLayer` و`RateLimitLayer` تحوّل خطأ الخدمة إلى **`BoxError`** (خدمة **Fallible**).
+- لذلك لا يقبل `Router::layer(...)` تركيبها مباشرةً!
+- هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (كما في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم.
+
+النموذج الكامل التالي بـ `std` فقط يبني سمة `AsyncService` حقيقية بـ `poll_ready` + `BoxError` + `BoxFuture` + `HandleError` (`Infallible`) ويختبرها دون أي حزمة خارجية:
+
+```rust
+use std::convert::Infallible;
+use std::error::Error;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+
+type BoxError = Box<dyn Error + Send + Sync + 'static>;
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+#[derive(Debug)]
+struct Elapsed;
+impl fmt::Display for Elapsed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("request timed out") }
+}
+impl Error for Elapsed {}
+
+trait AsyncService<Request> {
+    type Response;
+    type Error;
+    type Future: Future<Output = Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
+    fn call(&mut self, req: Request) -> Self::Future;
+}
+
+struct Backend { permits: usize }
+
+impl AsyncService<&'static str> for Backend {
+    type Response = u16;
+    type Error = BoxError;
+    type Future = BoxFuture<Result<u16, BoxError>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        if self.permits == 0 {
+            Poll::Pending // ضغط عكسي: لا تقبل call() حتى تتوفّر سعة
+        } else {
+            self.permits -= 1;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn call(&mut self, req: &'static str) -> Self::Future {
+        Box::pin(async move {
+            if req == "/slow" { Err(Box::new(Elapsed) as BoxError) } else { Ok(200) }
+        })
+    }
+}
+
+// محاكاة HandleErrorLayer: تحوّل BoxError إلى رمز HTTP وتُعيد الخطأ إلى Infallible
+struct HandleError<S, F> { inner: S, on_err: F }
+
+impl<R, S, F> AsyncService<R> for HandleError<S, F>
+where
+    S: AsyncService<R, Response = u16, Error = BoxError>,
+    S::Future: Send + 'static,
+    F: Fn(BoxError) -> u16 + Copy + Send + 'static,
+{
+    type Response = u16;
+    type Error = Infallible;
+    type Future = BoxFuture<Result<u16, Infallible>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        match self.inner.poll_ready(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(_)) => Poll::Ready(Ok(())),
+        }
+    }
+
+    fn call(&mut self, req: R) -> Self::Future {
+        let fut = self.inner.call(req);
+        let on_err = self.on_err;
+        Box::pin(async move {
+            match fut.await {
+                Ok(code) => Ok(code),
+                Err(err) => Ok(on_err(err)), // طيّ الخطأ إلى استجابة HTTP -> Error = Infallible
+            }
+        })
+    }
+}
+
+struct NoopWake;
+impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
+
+fn block_once<F: Future + ?Sized>(mut fut: Pin<&mut F>) -> F::Output {
+    let waker: Waker = Arc::new(NoopWake).into();
+    let mut cx = Context::from_waker(&waker);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("expected immediate ready"),
+    }
+}
+
+fn map_box_err(err: BoxError) -> u16 {
+    if err.is::<Elapsed>() { 408 } else { 500 }
+}
+
+fn main() {
+    let waker: Waker = Arc::new(NoopWake).into();
+    let mut cx = Context::from_waker(&waker);
+
+    let mut svc = HandleError { inner: Backend { permits: 2 }, on_err: map_box_err };
+
+    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
+    let mut f1 = svc.call("/ok");
+    assert_eq!(block_once(f1.as_mut()), Ok(200));
+
+    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
+    let mut f2 = svc.call("/slow");
+    assert_eq!(block_once(f2.as_mut()), Ok(408)); // Elapsed حُوِّل إلى 408 عبر HandleError
+
+    // بعد استهلاك التصريحين، poll_ready يُرجع Poll::Pending (ضغط عكسي حقيقي)
+    assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending));
+}
+```
+
+#### خطأ قريب 1: التقاط `Rc<T>` غير `Send` داخل `BoxFuture`
+
+```rust
+use std::{future::Future, pin::Pin, rc::Rc};
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+// ❌ التقاط Rc<T> غير Send داخل كتلة async تُرجع كـ BoxFuture (+ Send)
+fn bad_call() -> BoxFuture<usize> {
+    let local = Rc::new(42usize);
+    Box::pin(async move { *local }) // E0277: `Rc<usize>` cannot be sent between threads safely
+}
+fn main() { let _ = bad_call(); }
+```
+
+**لماذا يفشل؟** `BoxFuture` يشترط `+ Send` كي يستطيع `tokio` نقل الـ `Future` بين خيوط العمل؛ التقاط `Rc` (أو إبقاء `MutexGuard` حيًا عبر `.await`) يُسقط `Send` ويرفضه المترجم (`E0277`).
+
+#### خطأ قريب 2: تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`
+
+```rust
+use std::convert::Infallible;
+trait Svc { type Error; }
+struct TimeoutSvc;
+impl Svc for TimeoutSvc { type Error = &'static str; } // خطأ محتمل (مثل BoxError)
+
+fn mount_on_router<S: Svc<Error = Infallible>>(_svc: S) {}
+
+// ❌ تركيب TimeoutLayer/LoadShedLayer على Router دون تحويل الخطأ بـ HandleErrorLayer
+fn main() {
+    mount_on_router(TimeoutSvc); // E0271: type mismatch resolving `<TimeoutSvc as Svc>::Error == Infallible`
+}
+```
+
+**لماذا يفشل؟** يشترط `Router` أن يكون `Service::Error = Infallible`؛ أي طبقة `tower` تُنتج `BoxError` يجب تغليفها بـ **`HandleErrorLayer`** في مستوى أعلى داخل `ServiceBuilder` لتحويل الخطأ إلى استجابة HTTP.
+
+---
+
 ## مقارنة أدوار `tonic` و `tower::Layer`
+
 | المكوّن | الوظيفة | متى تستخدمه؟ |
 | --- | --- | --- |
 | **`tonic` (gRPC)** | خادم/عميل من `.proto` عبر HTTP/2 + Streaming ثنائي الاتجاه | خدمات داخلية بعقد صارم وكفاءة ثنائية أعلى من JSON |
+| **`HandleErrorLayer`** | تحويل `BoxError` من طبقات `tower` إلى `StatusCode` و`Error = Infallible` | إلزامي فوق `TimeoutLayer`/`LoadShedLayer`/`RateLimitLayer` عند التركيب على `Axum` |
+| **`LoadShedLayer`** | رفض فوري (`Overloaded` / `503`) عندما تُرجع `poll_ready` القيمة `Pending` | حماية البوابات من تضخم الطوابير وانهيار الكمون الذّيلي |
 | **`RateLimitLayer`** | تقييد عدد الطلبات في الثانية (`permits / duration`) | حماية الخدمة من الطفرات المرورية (`RESOURCE_EXHAUSTED`) |
-| **`TimeoutLayer`** | قطع الطلب بعد مهلة محددة (`DEADLINE_EXCEEDED`) | منع تعليق المهام والاتصالات عند بطء خدمة خلفية |
+| **`TimeoutLayer`** | قطع الطلب بعد مهلة محددة (`DEADLINE_EXCEEDED` / `408`) | منع تعليق المهام والاتصالات عند بطء خدمة خلفية |
 | **`RetryLayer`** | إعادة المحاولة وفق `Policy` للأخطاء المؤقتة (`UNAVAILABLE`) | استدعاءات **متكافئة (Idempotent)** مع **Backoff + Jitter** |
 | **`TraceLayer`** | إنشاء `tracing::Span` لكل طلب gRPC/HTTP مع زمن التنفيذ | تتبع الأعطال والكمون عبر الخدمات الموزَّعة (`OpenTelemetry`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-- **ترتيب `ServiceBuilder`:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `RateLimit`/`Timeout`، وضع **`Timeout`** حول `Retry` لفرض سقف زمني كلي.
+
+- **ترتيب `ServiceBuilder`:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`، وضع **`Timeout`** حول `Retry` لفرض سقف زمني كلي.
+- **مطب `Service::clone` مع `poll_ready`:** عند استدعاء `let mut ready = svc.clone();` داخل معالج، لا تستنسخ خدمةً بعد أن نجحت `poll_ready` على النسخة الأصلية ثم تستدعي `call` على النسخة المستنسخة؛ النسخة المستنسخة لم تحجز تصريحًا! النمط الصحيح هو `std::mem::replace` بعد `poll_ready` (أو استخدام `tower::ServiceExt::oneshot`).
 - **توحيد المنظومة:** لأن **`Axum`** و **`tonic`** و **`hyper`** تتشارك `tower::Service`، يُعاد استخدام نفس `Layer` الأمني في REST و gRPC معًا.
 
 ## خطأ شائع
-> **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**.
-> **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** وسقف للمحاولات لمنع **Retry Storm**.
+
+> **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`.
+> **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** وسقف للمحاولات لمنع **Retry Storm**، التزم بعقد `ready().await?.call(req)`، وغلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`.
 
 ## توقّع النتيجة
+
 كم مرة يُستدعى المعالج الداخلي `inner` عند تنفيذ الطلب الأول مع `max_retries = 2` وفشل أول محاولة فقط؟
+
 ```rust
 fn run_retries(max_retries: usize, fail_count: usize) -> usize {
     let mut calls = 0;
@@ -106,13 +354,16 @@ fn run_retries(max_retries: usize, fail_count: usize) -> usize {
 }
 fn main() { println!("calls={}", run_retries(2, 1)); }
 ```
+
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`calls=2`**؛ المحاولة الأولى تفشل (`Unavailable`) ثم تنجح الإعادة الأولى فورًا دون استهلاك الإعادة الثانية.
 </details>
 
 ## تحدي
+
 اكتب `backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64) -> u64` تحسب **Exponential Backoff** (`base_ms * 2^attempt`) مقصوصًا بسقف `cap_ms` دون فيضان، واختبرها في `main`.
+
 <details><summary>الحل المقترح</summary>
 
 ```rust
@@ -129,8 +380,9 @@ fn main() {
 
 ---
 
-- اختر **`tonic`** لخدمات **gRPC** عالية الأداء بعقود **Protobuf** فوق HTTP/2، و**`Axum`** لواجهات HTTP/REST العامة.
-- ركّب طبقات **`tower::ServiceBuilder`** بالترتيب الواعي: **`Tracing -> Timeout -> RateLimit -> Retry`**.
+- **`tower::Service<Request>`** يثبّت `Response`/`Error`/`Future` كأنواع مرتبطة ويفرض عقد **`poll_ready` ثم `call`** للضغط العكسي الحقيقي.
+- وحّد أخطاء الطبقات بـ **`BoxError`**، وغلّف `Future` المجهول بـ **`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وطوِ الخطأ في `Axum` إلى `Infallible` عبر **`HandleErrorLayer`**.
+- ركّب طبقات **`tower::ServiceBuilder`** بالترتيب الواعي: **`Tracing -> HandleError -> LoadShed -> Timeout -> RateLimit/ConcurrencyLimit -> Retry`**.
 - لا تُعِد محاولة أي طلب غير متكافئ (Non-Idempotent)، وقيّد الإعادات بـ **Exponential Backoff** وسقف زمني.
 
-**المصادر:** `docs.rs/tonic`, `docs.rs/tower`, `docs.rs/tower-http`, gRPC Status Codes Docs | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md)
+**المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http), [`docs.rs/axum`](https://docs.rs/axum), gRPC Status Codes Docs | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md)
