@@ -8,6 +8,7 @@ members = [
     "level-03-cli",
     "level-04-tokio",
     "level-05-web-db",
+    "level-06-web-security",
     "level-07-performance",
     "level-08-unsafe-miri",
     "level-09-crypto-pqc",

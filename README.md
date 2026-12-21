@@ -23,7 +23,7 @@
 | المرجع العالمي | ما استُلهم منه في تصميم هذه الخارطة؟ |
 | --- | --- |
 | **CS50** | الإلهام ببناء نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
-| **The Odin Project** | الإلهام بالتعلّم القائم على البناء عبر **11 مشروع مرحلة تمهيديًا (Milestone Starter Labs)** قابلة للبناء والتشغيل (`examples/level-*`) بمعيار تحقق عملي قابل للقياس. |
+| **The Odin Project** | الإلهام بالتعلّم القائم على البناء عبر **12 مشروع مرحلة تمهيديًا (Milestone Starter Labs)** قابلة للبناء والتشغيل (`examples/level-*`) بمعيار تحقق عملي قابل للقياس. |
 | **CompTIA A+** | الإلهام بالربط العملي بين البرمجيات والعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
 | **AWS Certified Cloud Practitioner** | الإلهام بمفاهيم جاهزية وأمن السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
@@ -115,7 +115,12 @@
 6. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
 7. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 60 ثغرة عبر 6 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، و`OWASP Top 10:2025`) مربوطة بدفاعات Rust المعمارية
 
-> **مشروع المرحلة 6 (Milestone Project):** ابنِ بوابة أمن تطبيقات ويب متعددة الطبقات بلغة Rust تدمج آلة حالة مصادقة و`MFA` بـ `Typestate`، وعزل مستأجرين `TenantScoped<T>`، وحارس `HMAC-Signed Session-Bound Double-Submit CSRF` مع `Fetch Metadata`، ومُحقِّق رفع ملفات بـ `Magic Bytes` و`Zip Slip`، وحارس `SSRF` (`Resolve-Once` + `PinnedPublicEndpoint`) وحدود `DoS` بلا أي `unwrap()` على مدخلات غير موثوقة *(سيتم إضافة الحزمتين المرافقتين `examples/level-06-web-security` و `exercises/ex-06-web-security` في المرحلة القادمة)*.
+> **حزمة عملية قابلة للتشغيل:** شغّل اختبارات ومثال دفاعات أمن الويب و `OWASP` المحصَّنة بـ `#![forbid(unsafe_code)]` (`auth` و `access` و `csrf` و `injection` و `protocol`) في [`examples/level-06-web-security/`](examples/level-06-web-security/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security` وتشغيل المثال الشامل عبر: `cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق 6 ثوابت أمنية جوهرية بصفر تبعيات خارجية (`verify_fetch_metadata` و `constant_time_eq` و `is_safe_ssrf_ip` و `safe_join_relative_path` و `validate_safe_redirect` و `authorize_tenant_resource`) من اختبارات فاشلة عمدًا في [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (راجع [`exercises/README.md`](exercises/README.md)) عبر: `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+>
+> **مشروع المرحلة 6 (Milestone Project):** وسّع [`examples/level-06-web-security/`](examples/level-06-web-security/) بإضافة قاعدة فحص جديدة لبوابة أمن الويب (آلة حالة مصادقة و`MFA` بـ `Typestate`، عزل مستأجرين `TenantScoped<T>`، حارس `HMAC-Signed Session-Bound Double-Submit CSRF` مع `Fetch Metadata`، مُحقِّق رفع ملفات بـ `Magic Bytes` و`Zip Slip`، وحارس `SSRF` وميزانية `GraphQL` وحجز ذرّي متكافئ) بلا أي `unwrap()` على مدخلات غير موثوقة.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security && cargo clippy --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings && cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo`
 
 ### المستوى 7: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-07-performance-profiling-simd/`)
 1. [7.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](level-07-performance-profiling-simd/01-memory-layout-and-cache-locality.md) — `#[repr(C)]`، المحاذاة، Niche Optimization، و False Sharing

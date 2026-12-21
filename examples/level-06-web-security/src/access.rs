@@ -1,0 +1,248 @@
+//! دفاعات التفويض وعزل المستأجرين ومنع تسريب البيانات (الدرس 6.2).
+//!
+//! يضمّ هذا النموذج:
+//! - [`TenantScoped<T>`]: فرض عزل `tenant_id` وملكية المورد لمنع BOLA و IDOR.
+//! - [`Secret<T>`]: غلاف أسرار يحجب القيم في `Debug`/`Display` (`[REDACTED]`) ويصفّرها عند الإسقاط.
+//! - [`sanitize_csv_cell`]: تعقيم خلايا CSV ضد حقن الصيغ (`=`, `+`, `-`, `@`, `\t`, `\r`).
+//! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
+
+use std::fmt;
+use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
+pub const MAX_PAGE_SIZE: usize = 100;
+
+/// أخطاء التحكم بالوصول والتفويض.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum AccessError {
+    #[error("cross-tenant access denied")]
+    CrossTenantDenied,
+    #[error("actor does not own resource and lacks admin role")]
+    Forbidden,
+    #[error("page number must be >= 1")]
+    InvalidPage,
+    #[error("page size must be in 1..={MAX_PAGE_SIZE}")]
+    InvalidPageSize,
+}
+
+/// دور المستخدم داخل المستأجر.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+
+/// الفاعل الذي يطلب الوصول إلى مورد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Actor {
+    pub tenant_id: u64,
+    pub user_id: u64,
+    pub role: Role,
+}
+
+/// غلاف مورد محصور بمستأجر ومالك محددين لمنع ثغرات BOLA / IDOR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantScoped<T> {
+    tenant_id: u64,
+    owner_id: u64,
+    inner: T,
+}
+
+impl<T> TenantScoped<T> {
+    /// ينشئ موردًا مربوطًا صراحةً بـ `tenant_id` و `owner_id`.
+    pub fn new(tenant_id: u64, owner_id: u64, inner: T) -> Self {
+        Self {
+            tenant_id,
+            owner_id,
+            inner,
+        }
+    }
+
+    /// يعيد مرجعًا للمورد فقط إذا تطابق `tenant_id` وكان الفاعل هو المالك أو `Role::Admin` في نفس المستأجر.
+    pub fn access(&self, actor: &Actor) -> Result<&T, AccessError> {
+        if actor.tenant_id != self.tenant_id {
+            return Err(AccessError::CrossTenantDenied);
+        }
+        if actor.user_id == self.owner_id || actor.role == Role::Admin {
+            Ok(&self.inner)
+        } else {
+            Err(AccessError::Forbidden)
+        }
+    }
+
+    /// يعيد مرجعًا قابلًا للتعديل وفق نفس شروط العزل والملكية الصارمة.
+    pub fn access_mut(&mut self, actor: &Actor) -> Result<&mut T, AccessError> {
+        if actor.tenant_id != self.tenant_id {
+            return Err(AccessError::CrossTenantDenied);
+        }
+        if actor.user_id == self.owner_id || actor.role == Role::Admin {
+            Ok(&mut self.inner)
+        } else {
+            Err(AccessError::Forbidden)
+        }
+    }
+}
+
+/// غلاف آمن للأسرار (كلمات المرور، مفاتيح API، الرموز) يمنع تسريبها في السجلات ويصفّرها عند الإسقاط.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct Secret<T: Zeroize>(T);
+
+impl<T: Zeroize> Secret<T> {
+    /// يغلّف قيمة سرية لحمايتها من التسريب العرضي في `Debug`/`Display`.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// وصول صريح ومقصود إلى القيمة السرية عند الحاجة فقط.
+    pub fn expose_secret(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Zeroize> fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<T: Zeroize> fmt::Display for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// يعقّم خلية CSV لمنع حقن الصيغ (CSV / Formula Injection) في Excel و LibreOffice.
+///
+/// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`) تُسبَق بعلامة `'`.
+pub fn sanitize_csv_cell(cell: &str) -> String {
+    let needs_prefix = matches!(
+        cell.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    );
+    if needs_prefix {
+        format!("'{cell}")
+    } else {
+        cell.to_string()
+    }
+}
+
+/// طلب ترقيم صفحات محمي بسقف صارم (`MAX_PAGE_SIZE`) لمنع سحب الجدول كاملًا دفعة واحدة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRequest {
+    page: usize,
+    per_page: usize,
+}
+
+impl PageRequest {
+    /// يتحقق من رقم الصفحة وحجمها ويرفض أي قيمة تتجاوز [`MAX_PAGE_SIZE`].
+    pub fn new(page: usize, per_page: usize) -> Result<Self, AccessError> {
+        if page == 0 {
+            return Err(AccessError::InvalidPage);
+        }
+        if per_page == 0 || per_page > MAX_PAGE_SIZE {
+            return Err(AccessError::InvalidPageSize);
+        }
+        Ok(Self { page, per_page })
+    }
+
+    /// يبني طلب ترقيم صفحات بقصّ الحجم تلقائيًا إلى `1..=MAX_PAGE_SIZE` والصفحة إلى `>= 1`.
+    pub fn clamped(page: usize, per_page: usize) -> Self {
+        Self {
+            page: page.max(1),
+            per_page: per_page.clamp(1, MAX_PAGE_SIZE),
+        }
+    }
+
+    pub fn page(&self) -> usize {
+        self.page
+    }
+
+    pub fn per_page(&self) -> usize {
+        self.per_page
+    }
+
+    /// يحسب الإزاحة الآمنة (`(page - 1) * per_page`) دون فيضان.
+    pub fn offset(&self) -> usize {
+        self.page.saturating_sub(1).saturating_mul(self.per_page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_scoped_enforces_bola_and_cross_tenant_isolation() {
+        let invoice = TenantScoped::new(10, 1001, "INV-2026-001".to_string());
+
+        let owner = Actor {
+            tenant_id: 10,
+            user_id: 1001,
+            role: Role::Member,
+        };
+        let same_tenant_other = Actor {
+            tenant_id: 10,
+            user_id: 1002,
+            role: Role::Member,
+        };
+        let same_tenant_admin = Actor {
+            tenant_id: 10,
+            user_id: 9999,
+            role: Role::Admin,
+        };
+        let other_tenant_admin = Actor {
+            tenant_id: 20,
+            user_id: 9999,
+            role: Role::Admin,
+        };
+
+        assert_eq!(invoice.access(&owner).unwrap(), "INV-2026-001");
+        assert_eq!(invoice.access(&same_tenant_admin).unwrap(), "INV-2026-001");
+        assert_eq!(
+            invoice.access(&same_tenant_other),
+            Err(AccessError::Forbidden)
+        );
+        assert_eq!(
+            invoice.access(&other_tenant_admin),
+            Err(AccessError::CrossTenantDenied)
+        );
+    }
+
+    #[test]
+    fn secret_redacts_debug_and_display() {
+        let api_key = Secret::new("sk_live_very_secret_token".to_string());
+        assert_eq!(format!("{api_key:?}"), "[REDACTED]");
+        assert_eq!(format!("{api_key}"), "[REDACTED]");
+        assert_eq!(api_key.expose_secret(), "sk_live_very_secret_token");
+    }
+
+    #[test]
+    fn csv_sanitizer_neutralizes_formula_prefixes() {
+        assert_eq!(sanitize_csv_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(sanitize_csv_cell("+1+1"), "'+1+1");
+        assert_eq!(sanitize_csv_cell("-2+3"), "'-2+3");
+        assert_eq!(sanitize_csv_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+        assert_eq!(sanitize_csv_cell("\t=1+1"), "'\t=1+1");
+        assert_eq!(sanitize_csv_cell("\r=1+1"), "'\r=1+1");
+        assert_eq!(sanitize_csv_cell("normal value"), "normal value");
+        assert_eq!(sanitize_csv_cell(""), "");
+    }
+
+    #[test]
+    fn pagination_enforces_max_page_size() {
+        assert_eq!(PageRequest::new(0, 20), Err(AccessError::InvalidPage));
+        assert_eq!(PageRequest::new(1, 0), Err(AccessError::InvalidPageSize));
+        assert_eq!(
+            PageRequest::new(1, MAX_PAGE_SIZE + 1),
+            Err(AccessError::InvalidPageSize)
+        );
+
+        let p = PageRequest::new(3, 25).unwrap();
+        assert_eq!(p.offset(), 50);
+
+        let clamped = PageRequest::clamped(0, 999_999);
+        assert_eq!(clamped.page(), 1);
+        assert_eq!(clamped.per_page(), MAX_PAGE_SIZE);
+    }
+}

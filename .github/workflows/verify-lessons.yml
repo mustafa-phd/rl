@@ -73,6 +73,12 @@ jobs:
       - name: Run Clippy on level-05-web-db
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
 
+      - name: Run Clippy on level-06-web-security
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings
+
+      - name: Run level-06-web-security web_security_demo example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
+
       - name: Run Clippy on level-07-performance
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-07-performance --all-targets -- -D warnings
 
