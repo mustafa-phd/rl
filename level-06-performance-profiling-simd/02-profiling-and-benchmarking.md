@@ -90,7 +90,7 @@ cargo asm --lib -p level-06-performance sum_squares
 use std::hint::black_box;
 
 fn run_bench<F: FnMut() -> u64>(mut f: F) -> u64 {
-    let mut acc = 0;
+    let mut acc = 0u64;
     for _ in 0..10 {
         acc = acc.wrapping_add(f());
     }
