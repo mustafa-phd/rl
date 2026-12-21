@@ -316,12 +316,24 @@ mod tests {
     #[test]
     fn drop_barrier_elects_exactly_one_last_owner() {
         let barrier = DropBarrier::new(16);
+        let work_done = AtomicUsize::new(0);
         let last_owner_count = AtomicUsize::new(0);
 
         thread::scope(|s| {
             for _ in 0..16 {
                 s.spawn(|| {
+                    work_done.fetch_add(1, Ordering::Relaxed);
                     if barrier.release_one() {
+                        assert_eq!(
+                            barrier.remaining(),
+                            0,
+                            "يجب أن يصل العداد إلى 0 عند انتخاب المالك الأخير"
+                        );
+                        assert_eq!(
+                            work_done.load(Ordering::Relaxed),
+                            16,
+                            "يجب أن يرى المالك الأخير جميع أعمال الخيوط الـ 16 بعد Release و fence(Acquire)"
+                        );
                         last_owner_count.fetch_add(1, Ordering::Relaxed);
                     }
                 });
@@ -330,5 +342,20 @@ mod tests {
 
         assert_eq!(barrier.remaining(), 0);
         assert_eq!(last_owner_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn drop_barrier_sequential_boundary_counts() {
+        let single = DropBarrier::new(1);
+        assert_eq!(single.remaining(), 1);
+        assert!(single.release_one());
+        assert_eq!(single.remaining(), 0);
+
+        let pair = DropBarrier::new(2);
+        assert_eq!(pair.remaining(), 2);
+        assert!(!pair.release_one());
+        assert_eq!(pair.remaining(), 1);
+        assert!(pair.release_one());
+        assert_eq!(pair.remaining(), 0);
     }
 }
