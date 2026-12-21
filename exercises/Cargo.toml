@@ -5,6 +5,7 @@ members = [
     "ex-02-typestate",
     "ex-03-errors-and-macros",
     "ex-04-atomics",
+    "ex-05-web-db",
     "ex-06-perf-swar",
     "ex-07-unsafe-ffi",
     "ex-08-constant-time",

@@ -56,6 +56,8 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 
 > **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها (CRUD ومنع SQL Injection والتراجع عند خرق القيود) ومعاملات `redb` ACID في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
