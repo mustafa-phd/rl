@@ -1,6 +1,6 @@
 # 7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة (`Core Dumps`)
 
-بينما يكتشف **Miri** أخطاء الذاكرة في كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **وعبر حدود FFI مع C**؛ وفي الإنتاج يوفّر **`tracing`** تتبعًا مهيكَلًا مترابطًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة الدقيقة لحظة الانهيار.
+بينما يكتشف **Miri** أخطاء الذاكرة في كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **وعبر حدود FFI مع C**؛ وفي الإنتاج يوفّر **`tracing`** تتبعًا مهيكَلًا مترابطًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة الدقيقة لحظة الانهيار.
 
 ## مثال عملي: سياق تتبع مهيكَل (`Span`) + حارس حدود آمن لبيانات FFI
 
@@ -41,14 +41,22 @@ fn main() {
 ```bash
 # 1) معقّمات LLVM (على nightly — تكشف أخطاء unsafe و C FFI بسرعة قريبة من الأصلية):
 # يتطلب -Z build-std تثبيت rust-src أولًا: rustup +nightly component add rust-src
-RUSTFLAGS="-Z sanitizer=address" cargo +nightly test --target x86_64-unknown-linux-gnu # ASan
-RUSTFLAGS="-Z sanitizer=thread"  cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # TSan
-RUSTFLAGS="-Z sanitizer=memory"  cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # MSan
+RUSTFLAGS="-Z sanitizer=address"   cargo +nightly test --target x86_64-unknown-linux-gnu # ASan
+RUSTFLAGS="-Z sanitizer=leak"      cargo +nightly test --target x86_64-unknown-linux-gnu # LSan (كشف تسريب الذاكرة فقط)
+RUSTFLAGS="-Z sanitizer=hwaddress" cargo +nightly test --target aarch64-unknown-linux-gnu # HWASan (ARM64 Linux)
+RUSTFLAGS="-Z sanitizer=thread"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # TSan
+RUSTFLAGS="-Z sanitizer=memory"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # MSan
 
-# 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging):
+# 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging على Linux):
 ulimit -c unlimited
 RUSTFLAGS="-C debuginfo=2" cargo build --release
-rust-lldb target/release/my_app -c core.12345   # داخل lldb: نفّذ `bt all` لعرض كل الخيوط!
+coredumpctl list                               # سرد تفريغات systemd-coredump المسجّلة
+coredumpctl debug <PID>                        # فتح التفريغ مباشرة؛ وفي GDB نفّذ: thread apply all bt
+rust-gdb target/release/my_app core.12345 -ex "thread apply all bt" -batch
+rust-lldb target/release/my_app -c core.12345  # داخل lldb: نفّذ `bt all` لعرض كل الخيوط!
+
+# 3) تعطيل Core Dumps في الإنتاج للخدمات الحساسة للأسرار:
+ulimit -c 0                                    # على مستوى القشرة/الخدمة، وبرمجيًا: prctl(PR_SET_DUMPABLE, 0)
 ```
 
 ```rust
@@ -88,24 +96,26 @@ fn main() {
 | --- | --- | --- | --- |
 | **Miri** | كل UB في Rust (Stacked Borrows، Uninit، تسريب) | **لا** (لا ينفّذ C) | بطيء (10×–100×) — لاختبارات الوحدة |
 | **ASan** (`AddressSanitizer`) | Use-after-free، Buffer overflow (Heap/Stack)، تسريب الذاكرة | **نعم** | ~2× — ممتاز لـ `unsafe` و FFI و Fuzzing |
+| **LSan** (`LeakSanitizer`) | تسريب الذاكرة (Memory Leaks) دون تتبع كل عملية قراءة/كتابة | **نعم** | شبه صفري أثناء التشغيل — يفحص عند خروج العملية |
+| **HWASan** (`HWAddressSanitizer`) | Use-after-free و Buffer overflow بوسوم مؤشرات عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل بكثير من ASan — عملي على ARM64 |
 | **TSan** (`ThreadSanitizer`) | سباقات البيانات (Data Races) في الخيوط والـ Atomics و FFI | **نعم** | ~5×–15× — اختبارات التزامن الحقيقية |
 | **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيأة (Uninitialized Reads) | **نعم** (بشرط إعادة بناء التبعيات بـ MSan) | ~3× — كود `MaybeUninit` و FFI |
 | **`tracing`** | مسار الطلبات عبر `async`/الخيوط بـ Spans وحقول JSON مهيكلة | — | شبه صفرية عند تعطيل المستوى |
-| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` | **نعم** | فقط عند حدوث الانهيار |
+| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` (عبر `coredumpctl`/GDB/LLDB) | **نعم** | فقط عند حدوث الانهيار |
 
 ### فرز إشارات الانهيار الأساسية (`SIGSEGV` / `SIGBUS` / `SIGABRT`)
 
 | الإشارة | السبب الجذري على مستوى النظام | نقطة البدء في التشخيص |
 | --- | --- | --- |
-| **`SIGSEGV`** | خطأ صفحة ذاكرة غير مخصّصة أو غير صالحة (Invalid/Unmapped Page Fault) | شغّل **ASan** وافحص المكدس عبر `rust-lldb` بالأمر `bt` |
-| **`SIGBUS`** | وصول غير محاذٍ للذاكرة أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | افحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
+| **`SIGSEGV`** | خطأ صفحة ذاكرة غير مخصّصة أو غير صالحة (Invalid/Unmapped Page Fault) | شغّل **ASan** وافحص المكدس عبر `coredumpctl debug` أو `rust-gdb` بالأمر `thread apply all bt` |
+| **`SIGBUS`** | الوصول لملف `mmap` مقصوص/مبتور (Truncated `mmap` File) على Linux، أو وصول غير محاذٍ أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | تحقّق من تقلّص حجم الملف المُسقَط بـ `mmap`، وافحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
 | **`SIGABRT`** | إجهاض متعمّد أو فساد في مخصّص الذاكرة (Allocator Corruption) | تحقّق من إعداد `panic = "abort"` وحالة الـ Heap وقت الانهيار |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!
 - **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`.
-- **أمان Core Dumps في السحابة (Shared Responsibility):** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أو عام أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة.
+- **أمان Core Dumps وتعطيلها في الإنتاج:** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة. للخدمات الحساسة، عطّل التفريغ بـ `ulimit -c 0` (أو `LimitCORE=0` في systemd) وداخل العملية عبر `prctl(PR_SET_DUMPABLE, 0)` لمنع التفريغ وإلحاق `ptrace` غير المخوّل.
 - **مراقبة الحاويات والسحابة:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` ليلتقطها مجمّع السجلات تلقائيًا، واحجب الحقول الحساسة دائمًا بـ `skip(...)`.
 
 ## خطأ شائع
@@ -172,8 +182,8 @@ fn main() {
 
 ---
 
-- اجمع **Miri** (لـ Rust النقي) مع **ASan/TSan/MSan** (لـ `unsafe` و C FFI واختبارات التزامن الحقيقية).
+- اجمع **Miri** (لـ Rust النقي) مع **ASan/LSan/HWASan/TSan/MSan** (لـ `unsafe` و C FFI واختبارات التزامن والتسريب على x86_64 و ARM64 Linux).
 - استخدم **`tracing`** بـ Spans وحقول مهيكلة بدل السجلات النصية العشوائية، وتذكّر `skip(...)` للأسرار.
-- أبقِ رموز التنقيح (`debuginfo = 2` أو ملفات الرموز المنفصلة) جاهزة لتحليل **Core Dumps** عبر `rust-lldb`/`rust-gdb`.
+- أبقِ رموز التنقيح (`debuginfo = 2` أو ملفات الرموز المنفصلة) جاهزة لتحليل **Core Dumps** عبر `coredumpctl`/`rust-gdb` (`thread apply all bt`)/`rust-lldb`، وعطّل التفريغ في خدمات الإنتاج الحساسة عبر `ulimit -c 0` و `prctl(PR_SET_DUMPABLE, 0)`.
 
 **المصادر:** The Rust Unstable Book (Sanitizers)، توثيق `tracing` و `tracing-subscriber`، Linux `core(5)` Manual | **السابق:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md) | **التالي:** [7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](06-rust-2024-edition-features.md)
