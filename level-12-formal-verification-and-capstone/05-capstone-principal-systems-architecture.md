@@ -117,9 +117,11 @@ fn main() {
 > - خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-12-verification/src/service.rs)
 > - محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 > - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
+> - مواصفات التحقق الاستنتاجي (`Verus`/`Creusot`) وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
 >
 > شغّل الاختبارات والمثال عبر:
-> `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`
+> `./examples/level-12-verification/verify_formal.sh`
+> أو مباشرةً عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`
 > و `cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
 >
 > **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
@@ -160,7 +162,7 @@ fn main() {
 | `Send` و `Sync` | `spawn<F, Fut>`، `Arc<SharedState<N>>` | وسمان آليان يضمنان أمان نقل الملكية (`Send`) أو مشاركة المراجع (`Sync`) بين خيوط النظام |
 | `FnMut(Frame) -> Fut` | `CapstoneService::spawn<F, Fut>` | فصل نوع الدالة المغلقة `F` عن نوع آلة الحالة غير المتزامنة `Fut` التي تُعيدها |
 | `Pin` و `tokio::pin!` | `enqueue_frame` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
-| `PhantomData<S>` | أنماط `Typestate` في الدورة (مثل `SecureFrame<'a, S>` في `level-10-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع (`Unverified`/`Verified`) بالمترجم بلا تكلفة تشغيل |
+| `PhantomData<fn() -> S>` + `mod sealed` | أنماط `Typestate` في الدورة (مثل `VerifiedTx<State>` في `level-12-verification` و `SecureFrame<'a, S>` في `level-10-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع المختومة بالمترجم بلا تكلفة تشغيل ودون تسرّب `!Send`/`!Sync` |
 | `#[kani::proof]` / `unwind` / `any` / `assume` | `protocol.rs` و `queue.rs` | تحويل الدالة إلى معادلة منطقية تثبت خلوّها من `panic!` لكل المدخلات ضمن حدّ معيّن |
 
 ### 1. قيود الأعمار على الأنواع (`'a` و `T: 'a` و `T: 'static`)
@@ -207,10 +209,10 @@ notified.as_mut().enable();
 - **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
 - **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
 
-### 5. العلامة صفرية الحجم (`PhantomData<S>`)
+### 5. العلامة صفرية الحجم (`PhantomData<fn() -> S>`) والسمات المختومة (`mod sealed`)
 
-- في أنماط حالة النوع (`Typestate`) عبر الدورة — مثل `SecureFrame<'a, S>` في حزمة المستوى 10 (`level-10-nostd`) أو آلة حالة المصادقة في المستوى 2 — يرفض مترجم Rust وجود معامل نوع عام `S` غير مستخدم في أي حقل لأنه يحتاج لمعرفة قواعد التباين (`Variance`) والإسقاط (`Drop Check`) لهذا النوع.
-- `PhantomData<S>` نوع **صفري الحجم (`size_of::<PhantomData<S>>() == 0`)**: لا يستهلك بايتًا واحدًا في الذاكرة وقت التشغيل ولا يحتاج إلى حقل `bool` أو فحص شرطي وقت التشغيل، لكنه يمكّن نمط **حالة النوع (`Typestate`)** لتمييز الحالات (مثل `Unverified` عن `Verified`) وقت الترجمة فقط.
+- في أنماط حالة النوع (`Typestate`) عبر الدورة — مثل `VerifiedTx<State>` في حزمة المستوى 12 (`level-12-verification`) أو آلة حالة المصادقة في المستوى 2 — يرفض مترجم Rust وجود معامل نوع عام `S` غير مستخدم في أي حقل لأنه يحتاج لمعرفة قواعد التباين (`Variance`) والإسقاط (`Drop Check`) لهذا النوع.
+- `PhantomData<fn() -> S>` نوع **صفري الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)**: لا يستهلك بايتًا واحدًا في الذاكرة وقت التشغيل، ولا يسرّب `!Send`/`!Sync` من نوع الحالة (على خلاف `PhantomData<S>`)، وعند دمجه مع وحدة خاصة `mod sealed` يستحيل على أي حزمة خارجية تزوير حالة غير شرعية وقت الترجمة.
 
 ### 6. تواقيع البرهان الصوري (`Kani`)
 
