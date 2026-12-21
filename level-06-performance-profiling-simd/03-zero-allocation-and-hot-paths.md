@@ -51,7 +51,7 @@ fn main() {
 - **`&mut Vec<T>` مقابل `&mut [T]`:**
   - شريحة **`&mut [T]`** مؤشر سمين `(ptr, len)` فقط؛ تتيح تعديل العناصر الموجودة في مكانها (`buf[i] = x`)، لكنها **تعجز عن تغيير الطول** (`push`/`clear`/`reserve`) لأنها لا تملك حقل `capacity`.
   - مرجع **`&mut Vec<T>`** يمنح وصولًا حصريًا لرأس المتجه الكامل `(ptr, len, cap)`، ما يتيح تفريغه بـ `clear()` وإعادة ملئه داخل حلقة ساخنة مع الاحتفاظ بنفس كتلة الـ Heap المحجوزة.
-- **`std::fmt::Write` مقابل `std::io::Write`:** سمة **`std::fmt::Write`** تكتب نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` عبر `write_str(&mut self, s: &str) -> fmt::Result` (في `String` لا تفشل إلا عند نفاد الذاكرة)، بلا `io::Error` ولا استدعاءات نظام؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
+- **`std::fmt::Write` مقابل `std::io::Write`:** سمة **`std::fmt::Write`** تكتب نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` عبر `write_str(&mut self, s: &str) -> fmt::Result` (تُرجع `<String as fmt::Write>::write_str` القيمة `Ok(())` دائمًا، وتُعالَج حالة نفاد الذاكرة `OOM` عبر معالج أخطاء التخصيص لا عبر `Err(fmt::Error)`)، بلا `io::Error` ولا استدعاءات نظام؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-06-performance/benches/layout_and_hot_path.rs):
 > ```bash
@@ -154,6 +154,8 @@ fn main() {
     println!("stack_key={}, arena_reset_from={}B", key.as_str(), used_before);
 }
 ```
+
+> **ملاحظة سلامة (`BumpArena::alloc_bytes`):** محاذاة عنوان الأساس لـ `Vec<u8>` تساوي **`1` بايت فقط**؛ لذا فإن محاذاة الإزاحة `self.cursor` تحاذي الإزاحة داخل شريحة البايتات فحسب ولا تضمن محاذاة مؤشرات لأنواع تتطلب محاذاة أكبر من `1` (مثل `u64` أو `T`). عند تخصيص أنواع ذات محاذاة `> 1` يجب محاذاة عنوان البداية الفعلي (`storage.as_ptr() as usize + cursor`) أو بناء الساحة فوق تخزين محاذًى صراحةً.
 
 ### 2. داخل مخصّص الذاكرة: كاش الخيوط المحلي (`Thread-Local Caches`) والتجزئة
 
