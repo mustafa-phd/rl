@@ -51,42 +51,58 @@ criterion_main!(benches);
 # توليد خريطة اللهب (Flamegraph) وتتبّع Cache Misses بـ perf على Linux:
 cargo flamegraph --profile profiling --bin my-service
 perf stat -e cycles,instructions,cache-misses,branch-misses ./target/profiling/my-service
+
+# للتحليل المستمر في الإنتاج (Continuous Profiling) بدون DWARF ثقيل، أبقِ مؤشر الإطار (Frame Pointer):
+RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
+
+# فحص تعليمات التجميع المولّدة لدالة محددة (للتحقق من Inlining أو SIMD):
+cargo asm --lib -p level-06-performance sum_squares
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب قياسات `criterion` الجاهزة في [`layout_and_hot_path.rs`](../examples/level-06-performance/benches/layout_and_hot_path.rs) ومثال التحليل في [`profiling_workload.rs`](../examples/level-06-performance/examples/profiling_workload.rs) عبر حزمة [`level-06-performance`](../examples/level-06-performance/Cargo.toml):
+> **تطبيق عملي قابل للتشغيل:** جرّب قياسات `criterion` الجاهزة في [`layout_and_hot_path.rs`](../examples/level-06-performance/benches/layout_and_hot_path.rs) وقياس الإنتاجية بـ `Throughput::Bytes` في [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs)، وشغّل مثال التحليل [`profiling_workload.rs`](../examples/level-06-performance/examples/profiling_workload.rs) بالمدة الافتراضية (~500–1000ms لجمع عينات كافية لـ Flamegraph) أو مع تمرير عدد تكرارات مخصّص للفحص السريع:
 > ```bash
 > cargo bench --manifest-path examples/Cargo.toml -p level-06-performance
-> cargo build --manifest-path examples/Cargo.toml -p level-06-performance --examples --profile profiling
+> cargo run --manifest-path examples/Cargo.toml -p level-06-performance --profile profiling --example profiling_workload
+> cargo run --manifest-path examples/Cargo.toml -p level-06-performance --profile profiling --example profiling_workload -- 25
 > ```
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
-use std::time::Instant;
+use std::hint::black_box;
+
+fn run_bench<F: FnMut() -> u64>(mut f: F) -> u64 {
+    let mut acc = 0;
+    for _ in 0..10 {
+        acc = acc.wrapping_add(f());
+    }
+    acc
+}
 
 fn main() {
-    let t = Instant::now();
-    // ❌ محاولة إسناد قيمة Duration من Instant::elapsed() مباشرةً إلى متغير من النوع u64 (E0308)
-    let elapsed_ms: u64 = t.elapsed(); // خطأ ترجمة E0308: expected `u64`, found `Duration`
-    println!("{elapsed_ms}");
+    let data: Vec<u64> = (1..=1_000).collect();
+    // ❌ نقل ملكية data داخل black_box يلتهمها في أول تكرار داخل إغلاق FnMut (E0507)
+    let _ = run_bench(|| black_box(data).iter().sum()); // خطأ ترجمة E0507: cannot move out of `data`, a captured variable in an `FnMut` closure
 }
 ```
 
-**لماذا يفشل؟** `Instant::elapsed()` يعيد **`std::time::Duration`** (نوعًا آمنًا يمنع خلط الثواني بالملي ثانية والنانو ثانية) وليس رقمًا خامًا؛ استخدم `.as_nanos()` أو `.as_micros()` أو `.as_secs_f64()`.
+**لماذا يفشل؟** حلقة القياس (`FnMut`) تستدعي الإغلاق مئات المرات؛ تمرير `data` بالملكية (`black_box(data)`) ينقلها في التكرار الأول فيمنعه المترجم (`E0507`). **انتبه:** اتباع اقتراح المترجم بكتابة `data.clone()` داخل الحلقة **يفسد القياس** لأنه يقيس تخصيص الـ Heap والنسخ في كل دورة بدل الخوارزمية! الحل الصحيح هو استعارة البيانات **`black_box(&data)`** للقراءة، أو استخدام **`Bencher::iter_batched`** عندما تتطلب الدالة ملكية أو تعديلًا على المدخلات في كل دورة.
 
 ## مقارنة أدوات القياس والتحليل في Rust
 
-| الأداة | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
+| الأداة / الميزة | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
 | --- | --- | --- |
 | **`cargo flamegraph` (`perf`)** | استهلاك المعالج (CPU Hotspots) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
 | **`perf stat`** | اختناقات العتاد (IPC، `cache-misses`، `branch-misses`) | IPC منخفض + `cache-misses` مرتفع يعني مشكلة تخطيط ذاكرة لا خوارزمية |
-| **`criterion`** | قياس زمن دالة واحدة (Microbenchmark) مع كشف التراجع الإحصائي | يعطيك المتوسط + فاصل الثقة + نسبة التغير (`-18.4%`) عبر مئات العينات |
+| **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` (مع `Throughput::Bytes`) ويعزل زمن التهيئة عبر `iter_batched` |
+| **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / IR) | يتحقق فعليًا هل نجح الـ Inlining أو Auto-Vectorization دون تخمين |
 | **`dhat` / `heaptrack`** | عدد وحجم التخصيصات في الـ Heap | يكشف الدوال التي تخصّص `String`/`Vec` داخل الحلقات الساخنة |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نُفعّل `debug = true` في ملف `profiling` المنفصل؟** بدون رموز التصحيح (DWARF) ستظهر لك Flamegraph عناوين سداسية عشرية غامضة بدل أسماء الدوال! وجود `debug = true` يُضيف رموزًا للتحليل دون أن يُبطّئ تعليمات الآلة المولّدة بـ `opt-level = 3`.
-- **متى يُضلّلك Microbenchmark؟** قياس دالة على بيانات صغيرة ملائمة لـ L1 Cache (مثلاً 1KB) قد يعطي نتائج مثالية تنهار تمامًا في الإنتاج على 100MB عندما تضرب الـ RAM؛ قِس دائمًا على أحجام بيانات واقعية.
+- **لماذا `Throughput::Bytes` و `Bencher::iter_batched` في `criterion`؟** ضبط `group.throughput(Throughput::Bytes(payload.len() as u64))` (كما في [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs)) يحوّل الزمن الخام إلى سرعة تدفّق (`MiB/s` / `GiB/s`) قابلة للمقارنة عبر أحجام مدخلات مختلفة؛ أما `b.iter_batched(|| setup(), |input| work(input), BatchSize::SmallInput)` فيفصل زمن بناء/نسخ البيانات (`setup`) عن زمن القياس الفعلي (`work`).
+- **لماذا `debug = true` و `RUSTFLAGS="-C force-frame-pointers=yes"`؟** بدون رموز التصحيح (DWARF) ستظهر Flamegraph عناوين سداسية عشرية غامضة بدل أسماء الدوال؛ وفي بيئات الإنتاج (Continuous Profiling عبر `perf` أو eBPF) يتيح `-C force-frame-pointers=yes` تتبّع مكدس الاستدعاءات بتكلفة شبه صفرية (~1%) دون الحاجة لفك DWARF الثقيل.
+- **متى يُضلّلك Microbenchmark؟** قياس دالة على بيانات صغيرة ملائمة لـ L1 Cache (مثلاً 1KB) قد يعطي نتائج مثالية تنهار تمامًا في الإنتاج على 100MB عندما تضرب الـ RAM؛ قِس دائمًا على أحجام بيانات واقعية وتحقق من التجميع بـ `cargo-show-asm`.
 
 ## خطأ شائع
 

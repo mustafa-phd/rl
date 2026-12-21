@@ -5,6 +5,8 @@
 pub mod scanner;
 
 use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use wide::f32x8;
 
 /// مجموع مربعات شريحة من الأعداد الصحيحة مع جمع/ضرب آمن من الفيضان (`wrapping`).
@@ -98,6 +100,87 @@ pub fn update_positions_soa(particles: &mut ParticlesSoa, dt: f32) {
     }
 }
 
+/// عدّادان ذرّيان متجاوران في نفس سطر الكاش (16 بايت إجمالًا) لإظهار أثر التشارك الزائف (False Sharing).
+#[derive(Debug, Default)]
+pub struct UnpaddedCounters {
+    pub a: AtomicU64,
+    pub b: AtomicU64,
+}
+
+impl UnpaddedCounters {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// غلاف محاذى لـ 128 بايت لمنع التشارك الزائف على سطور 64B ومُجلِب الكاش المكاني (Spatial Prefetcher) على x86_64 و Apple Silicon.
+#[repr(align(128))]
+#[derive(Debug, Default)]
+pub struct CachePaddedU64 {
+    pub value: AtomicU64,
+}
+
+impl CachePaddedU64 {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// عدّادان ذرّيان معزولان بمحاذاة 128 بايت لكل منهما لمنع ارتداد سطور الكاش بين الأنوية.
+#[derive(Debug, Default)]
+pub struct CachePaddedCounters {
+    pub a: CachePaddedU64,
+    pub b: CachePaddedU64,
+}
+
+impl CachePaddedCounters {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// زيادة عدّادَي `UnpaddedCounters` بشكل حتمي عبر خيطين متوازيين باستخدام `std::thread::scope` و `Ordering::Relaxed`.
+pub fn increment_unpadded_counters(counters: &UnpaddedCounters, iters: u64) -> (u64, u64) {
+    thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..iters {
+                counters.a.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        s.spawn(|| {
+            for _ in 0..iters {
+                counters.b.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    });
+
+    (
+        counters.a.load(Ordering::Relaxed),
+        counters.b.load(Ordering::Relaxed),
+    )
+}
+
+/// زيادة عدّادَي `CachePaddedCounters` بشكل حتمي عبر خيطين متوازيين باستخدام `std::thread::scope` و `Ordering::Relaxed`.
+pub fn increment_cache_padded_counters(counters: &CachePaddedCounters, iters: u64) -> (u64, u64) {
+    thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..iters {
+                counters.a.value.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        s.spawn(|| {
+            for _ in 0..iters {
+                counters.b.value.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    });
+
+    (
+        counters.a.value.load(Ordering::Relaxed),
+        counters.b.value.load(Ordering::Relaxed),
+    )
+}
+
 /// خط أساس بطيء يخصّص `String` جديدًا في كل دورة عبر `format!`.
 pub fn format_batch_alloc(ids: &[u32]) -> usize {
     let mut total_bytes = 0;
@@ -186,15 +269,20 @@ pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
 unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     use std::arch::x86_64::*;
 
-    let va = _mm256_loadu_si256(a.as_ptr() as *const __m256i);
-    let vb = _mm256_loadu_si256(b.as_ptr() as *const __m256i);
+    // SAFETY: `a` و `b` مصفوفتان صالحتان بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
+    let va = unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) };
+    let vb = unsafe { _mm256_loadu_si256(b.as_ptr() as *const __m256i) };
     let sum = _mm256_add_epi32(va, vb);
     let mut out = [0i32; 8];
-    _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, sum);
+    // SAFETY: `out` صالح للكتابة بحجم 32 بايت، و `_mm256_storeu_si256` يدعم التخزين غير المحاذى.
+    unsafe { _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, sum) };
     out
 }
 
 /// جمع 8 أعداد `i32` باستخدام AVX2 عند توفره وقت التشغيل مع مسار احتياطي آمن لجميع المعماريات.
+///
+/// ملاحظة: فحص الميزة هنا لكل متجه منفرد هو مثال نحوي مبسّط فقط؛ في حلقات الإنتاج
+/// يجب رفع `is_x86_feature_detected!` خارج الحلقة فوق الشريحة الكاملة لتفادي حاجز الـ Inlining.
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
@@ -285,5 +373,27 @@ mod tests {
         let expected = core::array::from_fn(|i| a[i].wrapping_add(b[i]));
 
         assert_eq!(add_i32x8(a, b), expected);
+    }
+
+    #[test]
+    fn false_sharing_counters_layout_and_counts_are_exact() {
+        use std::mem::{align_of, size_of};
+
+        assert_eq!(size_of::<UnpaddedCounters>(), 16);
+        assert_eq!(align_of::<UnpaddedCounters>(), 8);
+        assert_eq!(align_of::<CachePaddedU64>(), 128);
+        assert_eq!(size_of::<CachePaddedU64>(), 128);
+        assert_eq!(align_of::<CachePaddedCounters>(), 128);
+        assert_eq!(size_of::<CachePaddedCounters>(), 256);
+
+        let iters = 5_000;
+        let unpadded = UnpaddedCounters::new();
+        let padded = CachePaddedCounters::new();
+
+        assert_eq!(increment_unpadded_counters(&unpadded, iters), (iters, iters));
+        assert_eq!(
+            increment_cache_padded_counters(&padded, iters),
+            (iters, iters)
+        );
     }
 }
