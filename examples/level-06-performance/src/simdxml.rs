@@ -1,7 +1,9 @@
 //! ماسح XML فائق السرعة بنمط **`simdxml`** (64 بايت بـ **AVX2** + مسار محمول آمن)
-//! يعيد استخدام `eq_mask_u64` و `prefix_xor_u64` من [`crate::scanner`]، ويستخدم أقنعة مزاحة
-//! مع ترحيل عبر حدود 64 بايت لكشف `<![CDATA[` و `]]>` و `<!--` و `-->` دون تفرّع، ثم يُصدر
-//! شريطًا مسطّحًا صفري النسخ (`Flat Tape`: `Vec<XmlToken<'a>>`) مطابقًا لـ `scan_xml_naive` بايتًا لبايت.
+//! يعيد استخدام `eq_mask_u64` و `prefix_xor_u64` من [`crate::scanner`]، وتستخدم الحلقة الساخنة
+//! أقنعة مزاحة مع ترحيل عبر حدود 64 بايت لكشف محدّدَي الإغلاق `]]>` و `-->` دون تفرّع بينما
+//! تتحقق من `<![CDATA[` و `<!--` عند `<`، وتبقى [`DelimiterCarry`] عامة لتعليم الأقنعة المزاحة
+//! للمحدّدات الأربعة كلها، ثم يُصدر شريطًا مسطّحًا صفري النسخ (`Flat Tape`: `Vec<XmlToken<'a>>`)
+//! مطابقًا لـ `scan_xml_naive` بايتًا لبايت.
 
 use crate::scanner::{eq_mask_u64, prefix_xor_u64};
 
@@ -110,8 +112,6 @@ pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
 struct XmlBlockMasks {
     lt: u64,
     gt: u64,
-    bang: u64,
-    lbracket: u64,
     rbracket: u64,
     dquote: u64,
     squote: u64,
@@ -201,10 +201,42 @@ enum ScanMode {
     },
 }
 
+/// أقنعة محدّدَي الإغلاق (`]]>` و `-->`) المحسوبة في الحلقة الساخنة فقط.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ClosingDelimiterMasks64 {
+    cdata_end: u64,
+    comment_end: u64,
+}
+
+/// حالة الترحيل الخاصة بالحلقة الساخنة لمحدّدَي الإغلاق (`]]>` و `-->`) عبر حدود 64 بايت.
+#[derive(Debug, Clone, Copy, Default)]
+struct ClosingDelimiterCarry {
+    prev_rbracket: u64,
+    prev_dash: u64,
+}
+
+impl ClosingDelimiterCarry {
+    #[inline(always)]
+    fn advance(&mut self, gt: u64, rbracket: u64, dash: u64) -> ClosingDelimiterMasks64 {
+        let rbracket_prev1 = (rbracket << 1) | ((self.prev_rbracket >> 1) & 0b1);
+        let rbracket_prev2 = (rbracket << 2) | (self.prev_rbracket & 0b11);
+        let dash_prev1 = (dash << 1) | ((self.prev_dash >> 1) & 0b1);
+        let dash_prev2 = (dash << 2) | (self.prev_dash & 0b11);
+
+        self.prev_rbracket = rbracket >> 62;
+        self.prev_dash = dash >> 62;
+
+        ClosingDelimiterMasks64 {
+            cdata_end: gt & rbracket_prev1 & rbracket_prev2,
+            comment_end: gt & dash_prev1 & dash_prev2,
+        }
+    }
+}
+
 struct XmlScanState<'a> {
     mode: ScanMode,
     cursor: usize,
-    carry: DelimiterCarry,
+    carry: ClosingDelimiterCarry,
     tape: XmlTape<'a>,
 }
 
@@ -214,7 +246,7 @@ impl<'a> XmlScanState<'a> {
         Self {
             mode: ScanMode::Text { text_start: 0 },
             cursor: 0,
-            carry: DelimiterCarry::default(),
+            carry: ClosingDelimiterCarry::default(),
             tape: Vec::with_capacity(cap),
         }
     }
@@ -229,17 +261,13 @@ impl<'a> XmlScanState<'a> {
     ) {
         let lt = raw.lt & valid_mask;
         let gt = raw.gt & valid_mask;
-        let bang = raw.bang & valid_mask;
-        let lbracket = raw.lbracket & valid_mask;
         let rbracket = raw.rbracket & valid_mask;
         let dquote = raw.dquote & valid_mask;
         let squote = raw.squote & valid_mask;
         let dash = raw.dash & valid_mask;
 
-        // المرحلة 1.5: أقنعة المحدّدات المزاحة مع ترحيل عبر حدود 64 بايت
-        let delims = self
-            .carry
-            .advance(lt, gt, bang, lbracket, rbracket, dash);
+        // المرحلة 1.5: أقنعة محدّدَي الإغلاق (`]]>` و `-->`) المزاحة مع ترحيل عبر حدود 64 بايت
+        let delims = self.carry.advance(gt, rbracket, dash);
 
         // مسار سريع: إذا لم يحتوِ المقطع على أي رمز هيكلي XML نتخطى الكتلة كلها في فرع واحد
         if (raw.structural & valid_mask) == 0 {
@@ -465,8 +493,6 @@ fn classify_xml_64_portable(block: &[u8; 64]) -> XmlBlockMasks {
 
         m.lt |= u64::from(lt) << shift;
         m.gt |= u64::from(gt) << shift;
-        m.bang |= u64::from(bang) << shift;
-        m.lbracket |= u64::from(lbracket) << shift;
         m.rbracket |= u64::from(rbracket) << shift;
         m.dquote |= u64::from(dquote) << shift;
         m.squote |= u64::from(squote) << shift;
@@ -524,8 +550,6 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
         zero: __m256i,
         v_lt: __m256i,
         v_gt: __m256i,
-        v_bang: __m256i,
-        v_lbracket: __m256i,
         v_rbracket: __m256i,
         v_dquote: __m256i,
         v_squote: __m256i,
@@ -551,8 +575,6 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
         zero: _mm256_setzero_si256(),
         v_lt: _mm256_set1_epi8(b'<' as i8),
         v_gt: _mm256_set1_epi8(b'>' as i8),
-        v_bang: _mm256_set1_epi8(b'!' as i8),
-        v_lbracket: _mm256_set1_epi8(b'[' as i8),
         v_rbracket: _mm256_set1_epi8(b']' as i8),
         v_dquote: _mm256_set1_epi8(b'"' as i8),
         v_squote: _mm256_set1_epi8(b'\'' as i8),
@@ -598,8 +620,6 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
             XmlBlockMasks {
                 lt: eq_mask_64(v0, v1, t.v_lt),
                 gt: eq_mask_64(v0, v1, t.v_gt),
-                bang: eq_mask_64(v0, v1, t.v_bang),
-                lbracket: eq_mask_64(v0, v1, t.v_lbracket),
                 rbracket: eq_mask_64(v0, v1, t.v_rbracket),
                 dquote: eq_mask_64(v0, v1, t.v_dquote),
                 squote: eq_mask_64(v0, v1, t.v_squote),
@@ -768,6 +788,16 @@ mod tests {
         }
     }
 
+    fn byte_mask_64(block: &[u8; 64], target: u8) -> u64 {
+        let mut mask = 0u64;
+        for (i, &b) in block.iter().enumerate() {
+            if b == target {
+                mask |= 1u64 << i;
+            }
+        }
+        mask
+    }
+
     #[test]
     fn delimiter_carry_detects_split_delimiters_across_blocks() {
         // وضع `]]` في آخر بايتين من الكتلة 0 (62..=63) و `>` في البايت 0 من الكتلة 1
@@ -781,8 +811,22 @@ mod tests {
         let m1 = classify_xml_64_portable(&b1);
 
         let mut carry = DelimiterCarry::default();
-        let d0 = carry.advance(m0.lt, m0.gt, m0.bang, m0.lbracket, m0.rbracket, m0.dash);
-        let d1 = carry.advance(m1.lt, m1.gt, m1.bang, m1.lbracket, m1.rbracket, m1.dash);
+        let d0 = carry.advance(
+            m0.lt,
+            m0.gt,
+            byte_mask_64(&b0, b'!'),
+            byte_mask_64(&b0, b'['),
+            m0.rbracket,
+            m0.dash,
+        );
+        let d1 = carry.advance(
+            m1.lt,
+            m1.gt,
+            byte_mask_64(&b1, b'!'),
+            byte_mask_64(&b1, b'['),
+            m1.rbracket,
+            m1.dash,
+        );
         assert_eq!(d0.cdata_end, 0);
         assert_eq!(d1.cdata_end, 1u64 << 0);
     }
@@ -794,9 +838,88 @@ mod tests {
         let m1 = classify_xml_64_portable(b1);
 
         let mut carry = DelimiterCarry::default();
-        let d0 = carry.advance(m0.lt, m0.gt, m0.bang, m0.lbracket, m0.rbracket, m0.dash);
-        let d1 = carry.advance(m1.lt, m1.gt, m1.bang, m1.lbracket, m1.rbracket, m1.dash);
+        let d0 = carry.advance(
+            m0.lt,
+            m0.gt,
+            byte_mask_64(b0, b'!'),
+            byte_mask_64(b0, b'['),
+            m0.rbracket,
+            m0.dash,
+        );
+        let d1 = carry.advance(
+            m1.lt,
+            m1.gt,
+            byte_mask_64(b1, b'!'),
+            byte_mask_64(b1, b'['),
+            m1.rbracket,
+            m1.dash,
+        );
         (d0, d1)
+    }
+
+    #[test]
+    fn closing_delimiter_carry_detects_split_closing_delimiters_and_masks_tail() {
+        // `]]>` مقسوم عبر الحدود 62..=64 و 63..=65
+        for (start, expected_bit) in [(62usize, 0u32), (63, 1)] {
+            let mut buf = [b'a'; 128];
+            buf[start..start + 3].copy_from_slice(b"]]>");
+            let b0: &[u8; 64] = buf[..64].try_into().unwrap();
+            let b1: &[u8; 64] = buf[64..].try_into().unwrap();
+            let m0 = classify_xml_64_portable(b0);
+            let m1 = classify_xml_64_portable(b1);
+
+            let mut carry = ClosingDelimiterCarry::default();
+            let d0 = carry.advance(m0.gt, m0.rbracket, m0.dash);
+            let d1 = carry.advance(m1.gt, m1.rbracket, m1.dash);
+            assert_eq!(d0.cdata_end, 0);
+            assert_eq!(d1.cdata_end, 1u64 << expected_bit);
+            assert_eq!(d0.comment_end, 0);
+            assert_eq!(d1.comment_end, 0);
+        }
+
+        // `-->` مقسوم عبر الحدود 62..=64 و 63..=65
+        for (start, expected_bit) in [(62usize, 0u32), (63, 1)] {
+            let mut buf = [b'a'; 128];
+            buf[start..start + 3].copy_from_slice(b"-->");
+            let b0: &[u8; 64] = buf[..64].try_into().unwrap();
+            let b1: &[u8; 64] = buf[64..].try_into().unwrap();
+            let m0 = classify_xml_64_portable(b0);
+            let m1 = classify_xml_64_portable(b1);
+
+            let mut carry = ClosingDelimiterCarry::default();
+            let d0 = carry.advance(m0.gt, m0.rbracket, m0.dash);
+            let d1 = carry.advance(m1.gt, m1.rbracket, m1.dash);
+            assert_eq!(d0.comment_end, 0);
+            assert_eq!(d1.comment_end, 1u64 << expected_bit);
+            assert_eq!(d0.cdata_end, 0);
+            assert_eq!(d1.cdata_end, 0);
+        }
+
+        // حالة سلبية: فجوة تمنع المطابقة عبر الحد
+        let mut gap = [b'a'; 128];
+        gap[61..65].copy_from_slice(b"]x]>");
+        let m0 = classify_xml_64_portable(gap[..64].try_into().unwrap());
+        let m1 = classify_xml_64_portable(gap[64..].try_into().unwrap());
+        let mut carry = ClosingDelimiterCarry::default();
+        let d0 = carry.advance(m0.gt, m0.rbracket, m0.dash);
+        let d1 = carry.advance(m1.gt, m1.rbracket, m1.dash);
+        assert_eq!(d0.cdata_end, 0);
+        assert_eq!(d1.cdata_end, 0);
+
+        // الحفاظ على قناع الذيل `valid_mask`: البايتات خارج `valid_mask` لا تُنتج إغلاقًا كاذبًا
+        let mut tail_buf = [b'a'; 128];
+        tail_buf[63..66].copy_from_slice(b"]]>");
+        let m0 = classify_xml_64_portable(tail_buf[..64].try_into().unwrap());
+        let m1 = classify_xml_64_portable(tail_buf[64..].try_into().unwrap());
+        let valid_mask = (1u64 << 1) - 1; // البايت 0 فقط صالح (البايت 1 `>` خارج الذيل)
+        let mut carry = ClosingDelimiterCarry::default();
+        let _ = carry.advance(m0.gt, m0.rbracket, m0.dash);
+        let d1 = carry.advance(
+            m1.gt & valid_mask,
+            m1.rbracket & valid_mask,
+            m1.dash & valid_mask,
+        );
+        assert_eq!(d1.cdata_end, 0);
     }
 
     #[test]
