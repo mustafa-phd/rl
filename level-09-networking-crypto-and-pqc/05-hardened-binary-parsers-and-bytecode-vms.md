@@ -141,7 +141,42 @@ enum VmErr {
     BadOpcode,
 }
 
+fn verify_jump_targets(code: &[u8]) -> Result<(), VmErr> {
+    let mut valid_offsets = vec![false; code.len()];
+    let mut jumps = Vec::new();
+    let mut ip = 0usize;
+
+    while let Some(&op) = code.get(ip) {
+        valid_offsets[ip] = true;
+        let width = match op {
+            OP_HALT | OP_ADD | OP_SUB | OP_HOST_EMIT => 1,
+            OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+            OP_JMP | OP_JZ | OP_JNZ => {
+                let target_idx = ip.checked_add(1).ok_or(VmErr::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmErr::BadOpcode)?);
+                jumps.push(target);
+                2
+            }
+            _ => return Err(VmErr::BadOpcode),
+        };
+        let next = ip.checked_add(width).ok_or(VmErr::BadOpcode)?;
+        if next > code.len() {
+            return Err(VmErr::BadOpcode);
+        }
+        ip = next;
+    }
+
+    for target in jumps {
+        if !valid_offsets.get(target).copied().unwrap_or(false) {
+            return Err(VmErr::BadOpcode);
+        }
+    }
+    Ok(())
+}
+
 fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
+    verify_jump_targets(code)?;
+
     const MAX_STACK: usize = 64;
     const MAX_MEM: usize = 16;
     const MAX_EMIT: usize = 16;
@@ -247,10 +282,11 @@ fn main() {
     ];
     assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
 
-    // سدّ الوقود يوقف الحلقات اللانهائية، وفحص الحدود يرفض أهداف القفز الخارجة عن البايت كود
+    // سدّ الوقود يوقف الحلقات اللانهائية، والتحقق السكوني يرفض أهداف القفز الخارجة عن البايت كود أو وسط تعليمة
     assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmErr::OutOfFuel));
     assert_eq!(run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 0], 50, 0), Err(VmErr::OutOfFuel));
     assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmErr::BadOpcode));
+    assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0), Err(VmErr::BadOpcode));
 
     // فحص سقف المخرجات (MAX_EMIT): 17 عملية HostEmit تُرفض قبل تضخّم المتجه
     let mut flood = Vec::new();

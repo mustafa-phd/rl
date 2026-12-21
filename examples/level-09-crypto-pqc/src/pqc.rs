@@ -5,7 +5,10 @@
 
 use crate::aead::{constant_time_eq, SecretKey};
 use hkdf::Hkdf;
-use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey, VerifyingKey};
+use ml_dsa::{
+    common::getrandom::SysRng, ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey,
+    VerifyingKey,
+};
 use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
     MlKem768,
@@ -32,6 +35,7 @@ pub enum PqcError {
     InvalidContextLength,
     SharedSecretMismatch,
     HkdfExpandFailed,
+    SigningFailed,
 }
 
 impl fmt::Display for PqcError {
@@ -42,6 +46,7 @@ impl fmt::Display for PqcError {
             Self::InvalidContextLength => f.write_str("ML-DSA context must be at most 255 bytes"),
             Self::SharedSecretMismatch => f.write_str("ML-KEM shared secret mismatch"),
             Self::HkdfExpandFailed => f.write_str("HKDF-SHA256 expansion failed"),
+            Self::SigningFailed => f.write_str("ML-DSA-65 signing failed"),
         }
     }
 }
@@ -136,7 +141,7 @@ pub fn combine_hybrid_sha256(
     hasher.update((pqc_shared.len() as u64).to_be_bytes());
     hasher.update(&ikm[32..]);
 
-    let digest = hasher.finalize();
+    let digest = Zeroizing::new(hasher.finalize());
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(digest.as_slice());
     Ok(SecretKey::new(*out))
@@ -160,15 +165,34 @@ impl MlDsa65Signer {
         self.expanded.verifying_key().clone()
     }
 
-    /// يوقّع رسالة مع سياق فصل نطاق (FIPS 204 Context بحد أقصى 255 بايت).
+    /// يوقّع رسالة بالوضع المُحصَّن (`FIPS 204 Hedged Mode`) عبر `SysRng` مع سياق فصل نطاق
+    /// (`FIPS 204 Context` بحد أقصى 255 بايت).
     pub fn sign_with_context(
         &self,
         message: &[u8],
         context: &[u8],
     ) -> Result<Signature<MlDsa65>, PqcError> {
+        if context.len() > 255 {
+            return Err(PqcError::InvalidContextLength);
+        }
+        self.expanded
+            .sign_randomized(message, context, &mut SysRng)
+            .map_err(|_| PqcError::SigningFailed)
+    }
+
+    /// يوقّع رسالة بالوضع الحتمي (`Deterministic Mode`) للاستخدام في متجهات الاختبار المتكررة (`KATs`)
+    /// أو البيئات عديمة `RNG` مع سياق فصل نطاق بحد أقصى 255 بايت.
+    pub fn sign_deterministic_with_context(
+        &self,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<Signature<MlDsa65>, PqcError> {
+        if context.len() > 255 {
+            return Err(PqcError::InvalidContextLength);
+        }
         self.expanded
             .sign_deterministic(message, context)
-            .map_err(|_| PqcError::InvalidContextLength)
+            .map_err(|_| PqcError::SigningFailed)
     }
 }
 
@@ -318,15 +342,29 @@ mod tests {
 
         let msg = b"release-manifest-v1";
         let ctx = b"firmware-sign-v1";
-        let sig = signer.sign_with_context(msg, ctx).unwrap();
+        let sig1 = signer.sign_with_context(msg, ctx).unwrap();
+        let sig2 = signer.sign_with_context(msg, ctx).unwrap();
 
-        assert!(verify_ml_dsa_65(&vk, msg, ctx, &sig));
-        assert!(!verify_ml_dsa_65(&vk, b"release-manifest-v2", ctx, &sig));
-        assert!(!verify_ml_dsa_65(&vk, msg, b"other-context", &sig));
+        assert!(verify_ml_dsa_65(&vk, msg, ctx, &sig1));
+        assert!(verify_ml_dsa_65(&vk, msg, ctx, &sig2));
+        assert_ne!(sig1.encode(), sig2.encode());
+        assert!(!verify_ml_dsa_65(&vk, b"release-manifest-v2", ctx, &sig1));
+        assert!(!verify_ml_dsa_65(&vk, msg, b"other-context", &sig1));
+
+        let det1 = signer.sign_deterministic_with_context(msg, ctx).unwrap();
+        let det2 = signer.sign_deterministic_with_context(msg, ctx).unwrap();
+        assert!(verify_ml_dsa_65(&vk, msg, ctx, &det1));
+        assert_eq!(det1.encode(), det2.encode());
 
         let too_long_ctx = [0xAAu8; 256];
         assert_eq!(
             signer.sign_with_context(msg, &too_long_ctx).unwrap_err(),
+            PqcError::InvalidContextLength
+        );
+        assert_eq!(
+            signer
+                .sign_deterministic_with_context(msg, &too_long_ctx)
+                .unwrap_err(),
             PqcError::InvalidContextLength
         );
     }
