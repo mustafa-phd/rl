@@ -511,8 +511,8 @@ mod tests {
         assert_eq!(parsed_be.e_type, 2);
         assert_eq!(parsed_be.machine, 0x16);
         assert_eq!(parsed_be.entry_point, 0x0102_0304_0506_0708);
-        assert_eq!(parsed_be.program_table(&elf_be).unwrap(), &[]);
-        assert_eq!(parsed_be.section_table(&elf_be).unwrap(), &[]);
+        assert_eq!(parsed_be.program_table(&elf_be).unwrap(), b"");
+        assert_eq!(parsed_be.section_table(&elf_be).unwrap(), b"");
     }
 
     #[test]
