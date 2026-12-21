@@ -2,7 +2,7 @@
 //!
 //! الهدف: تطبيق ركائز المستوى 9 بالكامل (الدروس `9.1` حتى `9.5`) بصفر تبعيات خارجية:
 //! 1. **درس 9.1 (`framing`):** محلّل الإطارات المحدود الصفري النسخ (`FrameHeader`، `BoundedFrame<'a>`،
-//!    `parse_bounded_frame`) بترتيب `Big-Endian` وفحص الإصدار و `MAX_FRAME_LEN` قبل الاقتطاع.
+//!    `parse_bounded_frame`) بترتيب `Big-Endian` وفحص الترويسة والإصدار و `MAX_PAYLOAD` قبل الاقتطاع.
 //! 2. **درس 9.2 (`lib.rs`):** بدائيات التشفير التعليمية: `ct_eq`، `ct_select`، `zeroize_bytes`،
 //!    و `SecretBuf<N>` (تصفير عبر `write_volatile` و `compiler_fence(Ordering::SeqCst)` وحجب `Debug`).
 //! 3. **درس 9.3 (`pqc`):** مُجمِّع دخل `KDF` الهجين المفصول النطاق (`build_hybrid_kdf_input`)،
@@ -43,7 +43,7 @@ pub use binary_vm::{
     Elf64Summary, ElfError, Endianness, MAX_VM_STACK, Op, Vm, VmError, parse_elf64_magic_and_class,
 };
 pub use framing::{
-    BoundedFrame, FrameError, FrameHeader, MAX_FRAME_LEN, PROTOCOL_VERSION, parse_bounded_frame,
+    BoundedFrame, FrameError, FrameHeader, MAX_PAYLOAD, PROTOCOL_VERSION, parse_bounded_frame,
 };
 pub use fuzzing::{MAX_TLV_RECORDS, TlvError, TlvRecord, fuzz_parse_tlv};
 pub use pqc::{

@@ -6,7 +6,7 @@
 
 ### كيف يخترق الـ Fuzzer مسارات المحلّل العميقة؟
 الاختبار العشوائي الأعمى (Black-Box Fuzzing) يفشل أمام شرط بسيط مثل `if hdr == 0xDEAD_BEEF` لأن احتمال تخمينه $1/2^{32}$. أما الـ Fuzzer الحديث فيعمل بحلقة تغذية راجعة داخل كود الآلة نفسه:
-- **`cargo-fuzz` / `libFuzzer` (تغطية الحواف وتتبع المقارنات):** يضيف المترجم عبر **LLVM SanitizerCoverage** تعليمات خفيفة تسجّل كل انتقال بين كتلتين أساسيتين (**Edge-Coverage Bitmap**). كل مدخل يفتح حافة جديدة يُحفَظ في **Corpus** ويُحوَّر لاحقًا. والأهم: ميزة **Value Profiling (`cmp` instrumentation)** تراقب المقارنات متعددة البايتات (`==`, `memcmp`) وتكافئ المدخل الذي يطابق بايتًا إضافيًا واحدًا؛ فبدل $2^{32}$ محاولة، يُخترق `0xDEAD_BEEF` خلال ثوانٍ!
+- **`cargo-fuzz` / `libFuzzer` (تغطية الحواف، `trace-cmp`/TORC، و `Value Profiling`):** يضيف المترجم عبر **LLVM SanitizerCoverage** تعليمات خفيفة تسجّل كل انتقال بين كتلتين أساسيتين (**Edge-Coverage Bitmap**)، ويفعّل افتراضيًا تتبع المقارنات (**`trace-cmp` / Table of Recent Compares — TORC**) لتسجيل الثوابت في المقارنات متعددة البايتات (`==`, `memcmp`) وحقنها مباشرة في التحوير. وعند تفعيل خيار **Value Profiling** الاختياري صراحةً (**`-use_value_profile=1`**، غير مفعَّل افتراضيًا)، يكافئ الـ Fuzzer أيضًا التقدّم الجزئي بتًّا فبتًّا (مثل مطابقة بايت إضافي من `0xDEAD_BEEF`)؛ فبدل $2^{32}$ محاولة، يُخترق الشرط خلال ثوانٍ!
 - **`AFL++` (`Forkserver` و `Persistent Mode`):** بدل تشغيل عملية جديدة بـ `execve` لكل مدخل (بطيء جدًا)، يوقف `AFL++` العملية بعد التهيئة ويستنسخها بـ `fork()` (**Forkserver**)، وفي الوضع المستمر (**Persistent Mode — `__AFL_LOOP`**) يختبر آلاف المدخلات داخل نفس العملية دون `fork` ليصل إلى عشرات آلاف التنفيذات في الثانية.
 
 ### الاختبار الواعي بالبنية (`Structure-Aware Fuzzing` بـ `arbitrary::Arbitrary`)
@@ -46,6 +46,43 @@
 | **`cargo-auditable` + SBOM** | العمى التشغيلي عن تبعيات الثنائيات المنشورة في الإنتاج | يدمج شجرة التبعيات مضغوطة داخل ثنائي ELF/PE (قابلة للفحص دون الكود المصدري) بجانب تصدير **CycloneDX/SPDX**. |
 | **Reproducible Builds + SLSA** | تلاعب خادم البناء بالثنائي التنفيذي (**Compromised CI**) | تثبيت `rustc` والهدف و `Cargo.lock` + `--remap-path-prefix` لمطابقة `SHA-256` + توقيع **SLSA Provenance**. |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل كتل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` في حزمتك وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في شجرة التبعيات. |
+
+### سياسات `deny.toml` و `cargo-vet` العملية (`Policy-as-Code`)
+
+```toml
+# deny.toml — بوابات CI الإلزامية (cargo deny check advisories bans licenses sources)
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+```
+
+```toml
+# supply-chain/config.toml — استيراد شبكة ثقة Mozilla و Google في cargo-vet
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+# supply-chain/audits.toml — تسجيل تدقيق بشري لحزمة محلية
+[[audits.my-parser]]
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = "Reviewed zero-copy slice bounds and checked arithmetic; #![forbid(unsafe_code)]."
+```
 
 ### حقيقة هندسية دقيقة حول البناء القابل لإعادة الإنتاج (`Reproducible Builds`)
 - **`rustc` يتجاهل `SOURCE_DATE_EPOCH`:** ضبط هذا المتغير وحده لا يكفي لتطابق البايتات في Rust (بعكس بعض أدوات C/Debian).
@@ -150,6 +187,31 @@ fuzz_target!(|msg: ProtocolMsg| {
 });
 ```
 
+#### تنفيذ يدوي لـ `Arbitrary<'a>` مع `Unstructured<'a>` وتشريح عمر `'a` (بلا تخصيص `Heap`)
+عندما تحتاج لتقييد الأطوال أو استعارة شرائح صفرية النسخ مباشرة من مخزن `libFuzzer` دون تخصيص `Vec<u8>` في كل تكرار، نفّذ السمة يدويًا:
+
+```rust
+// [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> مع استعارة صفرية النسخ]
+use arbitrary::{Arbitrary, Result as ArbResult, Unstructured};
+
+#[derive(Debug)]
+pub struct BoundedFrameSpec<'a> {
+    pub version: u8,
+    pub payload: &'a [u8],
+}
+
+impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
+    fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
+        let version = u.int_in_range(0..=3)?;
+        let len = u.int_in_range(0..=1024)?;
+        let payload = u.bytes(len)?; // يستعير شريحة &'a [u8] مباشرة من مخزن libFuzzer بلا نسخ!
+        Ok(Self { version, payload })
+    }
+}
+```
+
+- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط الشريحة المستعارة `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`)؛ بذلك تتحقق حزمة `arbitrary` وقت الترجمة أن الهيكل الناتج لا يعيش أطول من عينة الاختبار الحالية، مع **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-crypto-pqc/src/fuzz_targets.rs`).
+
 ```rust
 // [أداة: يتطلب cargo-fuzz على nightly — هدف اختبار تفاضلي (Differential Fuzzing)]
 #![no_main]
@@ -172,6 +234,9 @@ cargo +nightly fuzz run parse_tlv -- -dict=fuzz/tlv.dict       # تشغيل libF
 cargo +nightly fuzz run parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>  # إعادة إنتاج عطل محفوظ بدقة
 cargo +nightly fuzz cmin parse_tlv                             # يقلّص الـ Corpus إلى أصغر مجموعة تحافظ على التغطية
 cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash> # يقلّص ملف العطل إلى أصغر مدخل يعيد العطل
+cargo +nightly fuzz coverage parse_tlv                         # يولّد ملف تغطية profdata من الـ Corpus لكشف الفروع غير المختبرة
+llvm-cov show target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/parse_tlv \
+    --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata > fuzz-coverage.html
 
 # 2) تدقيق الثغرات (RustSec) + السياسات والتراخيص + المراجعة البشرية (cargo-vet) + تضمين SBOM (cargo-auditable):
 cargo audit                                    # يفحص Cargo.lock مقابل RustSec Advisory Database
@@ -289,4 +354,4 @@ fn main() {
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
 - أدمج شجرة التبعيات في الثنائي بـ **`cargo-auditable`** وأنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و `$PWD` و `$CARGO_HOME` مع تثبيت `rustc` والهدف — علمًا أن `rustc` يتجاهل `SOURCE_DATE_EPOCH`) مع توقيع **SLSA Provenance**.
 
-**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [High Assurance Rust](https://highassurance.rs/)، RustSec Advisory Database، توثيق `cargo-deny` و `cargo-vet` و `cargo-auditable` و Reproducible Builds و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md)
+**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md)

@@ -22,6 +22,39 @@ pub struct ProtocolMsg {
     pub payload: Vec<u8>,
 }
 
+/// مواصفة إطار ثنائي مضمونة الحدود تُطبّق السمة `Arbitrary<'a>` **يدويًا** عبر `Unstructured<'a>`
+/// بحيث تستعير الحمولة صفري النسخ (`&'a [u8]`) من شريحة الـ Fuzzer مباشرة وتفرض سقف `MAX_PAYLOAD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundedFrameSpec<'a> {
+    pub flags: u8,
+    pub payload: &'a [u8],
+}
+
+impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
+    fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
+        let flags = u.arbitrary::<u8>()?;
+        let max_len = u.len().min(usize::from(MAX_PAYLOAD));
+        let len = u.int_in_range(0..=max_len)?;
+        let payload = u.bytes(len)?;
+        Ok(Self { flags, payload })
+    }
+}
+
+/// هدف اختبار عشوائي يستخدم التنفيذ اليدوي لـ `Arbitrary<'a>` للتحقق من ثبات جولة الترميز والتحليل
+/// (`encode_frame` -> `parse_frame`) دون أي تخصيصات غير محدودة أو `panic!`.
+pub fn fuzz_bounded_frame_spec(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    if let Ok(spec) = BoundedFrameSpec::arbitrary(&mut u) {
+        assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
+        let wire = framing::encode_frame(framing::PROTOCOL_VERSION, spec.flags, spec.payload)
+            .expect("BoundedFrameSpec always obeys PROTOCOL_VERSION and MAX_PAYLOAD");
+        let (decoded, tail) = framing::parse_frame(&wire).expect("encoded frame must roundtrip");
+        assert!(tail.is_empty());
+        assert_eq!(decoded.flags, spec.flags);
+        assert_eq!(decoded.payload, spec.payload);
+    }
+}
+
 /// أخطاء معالجة رسالة البروتوكول المهيكَلة (دون أي `panic!`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -335,9 +368,24 @@ mod tests {
             }
             fuzz_parse_raw(&buf[..len]);
             fuzz_protocol_msg(&buf[..len]);
+            fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
             fuzz_run_vm(&buf[..len]);
         }
+    }
+
+    #[test]
+    fn manual_arbitrary_bounded_frame_spec_borrows_zero_copy_and_roundtrips() {
+        let backing = [0x07u8, 0x03, b'r', b'u', b's', b't', 0xFF];
+        let mut u = Unstructured::new(&backing);
+        let spec = BoundedFrameSpec::arbitrary(&mut u).expect("valid manual arbitrary");
+        assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
+        // تحقق أن الحمولة مستعارة مباشرة من شريحة backing دون نسخ
+        let backing_range = backing.as_ptr_range();
+        if !spec.payload.is_empty() {
+            assert!(backing_range.contains(&spec.payload.as_ptr()));
+        }
+        fuzz_bounded_frame_spec(&backing);
     }
 
     #[test]

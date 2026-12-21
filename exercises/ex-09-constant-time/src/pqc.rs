@@ -139,10 +139,15 @@ mod tests {
         let swapped = build_hybrid_kdf_input(b"ab", &s2, &s1, b"c").unwrap();
         assert_ne!(t1, swapped);
 
-        // رفض الوسم الفارغ والنص المشفّر الذي يتجاوز السقف
+        // رفض الوسم الفارغ، والوسم الأطول من u16::MAX، والنص المشفّر الذي يتجاوز السقف
         assert_eq!(
             build_hybrid_kdf_input(b"", &s1, &s2, b"ct"),
             Err(HybridCombinerError::EmptySuiteLabel)
+        );
+        let huge_label = vec![b'a'; usize::from(u16::MAX) + 1];
+        assert_eq!(
+            build_hybrid_kdf_input(&huge_label, &s1, &s2, b"ct"),
+            Err(HybridCombinerError::LabelTooLong)
         );
         let huge_ct = vec![0u8; MAX_PQC_CT_LEN + 1];
         assert_eq!(
