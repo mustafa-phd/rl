@@ -66,7 +66,7 @@ use std::io::Write;
 
 // ❌ تجاهل Result الناتج عن flush/write أو استدعاء دالة Write دون استيراد السمة std::io::Write
 fn write_header(buf: &mut Vec<u8>) {
-    // خطأ ترجمة E0599 لو لم تُستورد السمة، وهنا خطأ E0277: تمرير &str بدل &[u8] إلى write_all
+    // خطأ ترجمة E0599 لو لم تُستورد السمة، وهنا خطأ E0308 (mismatched types): تمرير &str بدل &[u8] إلى write_all
     let _ = buf.write_all("HEADER"); // متوقع &[u8] ووُجد &str (استخدم b"HEADER" أو .as_bytes())
 }
 
