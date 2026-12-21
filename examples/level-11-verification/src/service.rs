@@ -1,0 +1,478 @@
+//! محرك خدمة `Tokio` غير متزامن يربط:
+//! `raw bytes -> protocol::decode_exact -> RingQueue<Frame, N> -> async worker`
+//! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
+
+use core::fmt;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::protocol::{decode_exact, Frame, ProtocolError};
+use crate::queue::RingQueue;
+
+/// سياسة الضغط العكسي عند امتلاء الطابور الحلقي `RingQueue<Frame, N>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackpressurePolicy {
+    /// رفض فوري صريح (`ServiceError::BackpressureFull`) دون انتظار.
+    RejectWhenFull,
+    /// انتظار توفر خانة حتى انقضاء المهلة، ثم إرجاع `ServiceError::BackpressureTimeout`.
+    WaitWithTimeout(Duration),
+}
+
+/// إعدادات تشغيل الخدمة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceConfig {
+    pub backpressure: BackpressurePolicy,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            backpressure: BackpressurePolicy::RejectWhenFull,
+        }
+    }
+}
+
+/// أخطاء مسار الاستقبال والإغلاق في الخدمة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceError {
+    Protocol(ProtocolError),
+    BackpressureFull,
+    BackpressureTimeout,
+    ShuttingDown,
+    WorkerExited,
+}
+
+impl fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protocol(err) => write!(f, "protocol error: {err}"),
+            Self::BackpressureFull => write!(f, "backpressure: bounded ring queue is full"),
+            Self::BackpressureTimeout => {
+                write!(f, "backpressure: timed out waiting for queue capacity")
+            }
+            Self::ShuttingDown => write!(f, "service is shutting down"),
+            Self::WorkerExited => write!(f, "background worker exited unexpectedly"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Protocol(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<ProtocolError> for ServiceError {
+    fn from(value: ProtocolError) -> Self {
+        Self::Protocol(value)
+    }
+}
+
+/// تقرير المقاييس النهائي للخدمة (يُعاد بعد الإغلاق المنظّم أو كـ Snapshot أثناء التشغيل).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServiceReport {
+    pub frames_accepted: u64,
+    pub frames_processed: u64,
+    pub frames_rejected_backpressure: u64,
+    pub frames_rejected_protocol: u64,
+}
+
+struct QueueState<const N: usize> {
+    queue: RingQueue<Frame, N>,
+    closed: bool,
+    report: ServiceReport,
+}
+
+struct SharedState<const N: usize> {
+    inner: Mutex<QueueState<N>>,
+    item_available: Notify,
+    space_available: Notify,
+    config: ServiceConfig,
+}
+
+/// مقبض قابل للاستنساخ لإرسال الإطارات الثنائية إلى الخدمة من عدة مهام Tokio متزامنة.
+#[derive(Clone)]
+pub struct ServiceHandle<const N: usize> {
+    shared: Arc<SharedState<N>>,
+}
+
+impl<const N: usize> ServiceHandle<N> {
+    /// فك ترميز إطار ثنائي خام وإدراجه في الطابور الحلقي المحدود وفق سياسة الضغط العكسي.
+    pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
+        let frame = match decode_exact(raw) {
+            Ok(frame_ref) => frame_ref.to_owned_frame(),
+            Err(err) => {
+                let mut state = self.lock_state();
+                state.report.frames_rejected_protocol += 1;
+                return Err(ServiceError::Protocol(err));
+            }
+        };
+
+        self.enqueue_frame(frame).await
+    }
+
+    /// قراءة لقطة من عدادات الخدمة الحالية.
+    pub fn snapshot(&self) -> ServiceReport {
+        self.lock_state().report
+    }
+
+    /// عدد الإطارات الموجودة حاليًا داخل الطابور الحلقي.
+    pub fn queued_len(&self) -> usize {
+        self.lock_state().queue.len()
+    }
+
+    async fn enqueue_frame(&self, mut frame: Frame) -> Result<(), ServiceError> {
+        match self.shared.config.backpressure {
+            BackpressurePolicy::RejectWhenFull => {
+                let mut state = self.lock_state();
+                if state.closed {
+                    return Err(ServiceError::ShuttingDown);
+                }
+                match state.queue.try_push(frame) {
+                    Ok(()) => {
+                        state.report.frames_accepted += 1;
+                        drop(state);
+                        self.shared.item_available.notify_one();
+                        Ok(())
+                    }
+                    Err(_returned) => {
+                        state.report.frames_rejected_backpressure += 1;
+                        Err(ServiceError::BackpressureFull)
+                    }
+                }
+            }
+            BackpressurePolicy::WaitWithTimeout(timeout) => {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    // تسجيل إشعار الانتظار قبل القفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
+                    let notified = self.shared.space_available.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+
+                    {
+                        let mut state = self.lock_state();
+                        if state.closed {
+                            return Err(ServiceError::ShuttingDown);
+                        }
+                        match state.queue.try_push(frame) {
+                            Ok(()) => {
+                                state.report.frames_accepted += 1;
+                                drop(state);
+                                self.shared.item_available.notify_one();
+                                return Ok(());
+                            }
+                            Err(returned) => {
+                                frame = returned;
+                            }
+                        }
+                    }
+
+                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        let mut state = self.lock_state();
+                        state.report.frames_rejected_backpressure += 1;
+                        return Err(ServiceError::BackpressureTimeout);
+                    }
+                }
+            }
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, QueueState<N>> {
+        self.shared
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// الخدمة المتكاملة المالكة لمهمة العامل الخلفية وقناة الإغلاق المنظّم.
+pub struct CapstoneService<const N: usize> {
+    shared: Arc<SharedState<N>>,
+    worker: JoinHandle<ServiceReport>,
+}
+
+impl<const N: usize> CapstoneService<N> {
+    /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler`.
+    pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
+    where
+        F: FnMut(Frame) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send,
+    {
+        let shared = Arc::new(SharedState {
+            inner: Mutex::new(QueueState {
+                queue: RingQueue::new(),
+                closed: false,
+                report: ServiceReport::default(),
+            }),
+            item_available: Notify::new(),
+            space_available: Notify::new(),
+            config,
+        });
+
+        let worker_shared = Arc::clone(&shared);
+        let worker = tokio::spawn(async move {
+            loop {
+                let notified = worker_shared.item_available.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+
+                let next_frame = {
+                    let mut state = worker_shared
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(frame) = state.queue.try_pop() {
+                        Some(frame)
+                    } else if state.closed {
+                        return state.report;
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some(frame) = next_frame {
+                    // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج العنصر من الطابور.
+                    worker_shared.space_available.notify_one();
+                    handler(frame).await;
+                    let mut state = worker_shared
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.report.frames_processed += 1;
+                } else {
+                    notified.await;
+                }
+            }
+        });
+
+        Self { shared, worker }
+    }
+
+    /// الحصول على مقبض قابل للاستنساخ لإرسال الإطارات للخدمة.
+    pub fn handle(&self) -> ServiceHandle<N> {
+        ServiceHandle {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// إغلاق منظّم: يوقف قبول إطارات جديدة، يوقظ المنتِجين المنتظرين، ويفرّغ كل ما في الطابور قبل الخروج.
+    pub async fn shutdown(self) -> Result<ServiceReport, ServiceError> {
+        {
+            let mut state = self
+                .shared
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closed = true;
+        }
+        self.shared.item_available.notify_waiters();
+        self.shared.space_available.notify_waiters();
+
+        self.worker.await.map_err(|_| ServiceError::WorkerExited)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::FrameKind;
+
+    #[tokio::test]
+    async fn end_to_end_fifo_processing_and_malformed_resilience() {
+        let processed = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let sink = Arc::clone(&processed);
+
+        let service = CapstoneService::<4>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(1)),
+            },
+            move |frame| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(frame.seq);
+                }
+            },
+        );
+        let handle = service.handle();
+
+        // رفض إطار تالف لا يعطّل الخدمة
+        let err = handle.submit_raw(b"bad").await.unwrap_err();
+        assert!(matches!(
+            err,
+            ServiceError::Protocol(ProtocolError::TruncatedHeader { .. })
+        ));
+
+        for seq in 1..=6u32 {
+            let wire = Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
+                .expect("valid")
+                .encode()
+                .expect("encode");
+            handle.submit_raw(&wire).await.expect("accepted");
+        }
+
+        let report = service.shutdown().await.expect("graceful shutdown");
+        assert_eq!(report.frames_accepted, 6);
+        assert_eq!(report.frames_processed, 6);
+        assert_eq!(report.frames_rejected_protocol, 1);
+        assert_eq!(report.frames_rejected_backpressure, 0);
+
+        let order = processed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(order, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    #[tokio::test]
+    async fn backpressure_reject_when_full_enforces_bounded_capacity() {
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service = CapstoneService::<2>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::RejectWhenFull,
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let release = Arc::clone(&release_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                }
+            },
+        );
+        let handle = service.handle();
+
+        // الإطار 1 يسحبه العامل ويتوقف عند الحاجز
+        let f1 = Frame::new(FrameKind::Command, 1, vec![1])
+            .unwrap()
+            .encode()
+            .unwrap();
+        handle.submit_raw(&f1).await.unwrap();
+        worker_started.notified().await;
+
+        // الإطاران 2 و 3 يملآن الطابور ذي السعة 2
+        for seq in 2..=3u32 {
+            let wire = Frame::new(FrameKind::Command, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap();
+            handle.submit_raw(&wire).await.unwrap();
+        }
+        assert_eq!(handle.queued_len(), 2);
+
+        // الإطار 4 يُرفض فورًا بضغط عكسي صريح
+        let f4 = Frame::new(FrameKind::Command, 4, vec![4])
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert_eq!(
+            handle.submit_raw(&f4).await,
+            Err(ServiceError::BackpressureFull)
+        );
+
+        // إطلاق العامل ثم الإغلاق المنظّم لتفريغ كل الإطارات المقبولة
+        worker_release.notify_one();
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 3);
+        assert_eq!(report.frames_processed, 3);
+        assert_eq!(report.frames_rejected_backpressure, 1);
+    }
+
+    #[tokio::test]
+    async fn backpressure_wait_with_timeout_handles_timeout_and_recovery() {
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_millis(25)),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let release = Arc::clone(&release_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                }
+            },
+        );
+        let handle = service.handle();
+
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Heartbeat, seq, vec![])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle.submit_raw(&mk(2)).await.unwrap();
+
+        // العامل ما يزال متوقفًا والطابور ممتلئ -> تنتهي المهلة دون تعليق دائم
+        assert_eq!(
+            handle.submit_raw(&mk(3)).await,
+            Err(ServiceError::BackpressureTimeout)
+        );
+
+        // إرسال متزامن مع إطلاق العامل -> ينجح بمجرد توفر خانة
+        let h2 = handle.clone();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            worker_release.notify_one();
+        });
+        h2.submit_raw(&mk(4)).await.unwrap();
+        releaser.await.unwrap();
+
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 3);
+        assert_eq!(report.frames_processed, 3);
+        assert_eq!(report.frames_rejected_backpressure, 1);
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_rejects_new_frames_and_drains_existing() {
+        let service = CapstoneService::<4>::spawn(ServiceConfig::default(), |_frame| async {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        });
+        let handle = service.handle();
+
+        for seq in 0..4u32 {
+            let wire = Frame::new(FrameKind::Telemetry, seq, vec![0x55])
+                .unwrap()
+                .encode()
+                .unwrap();
+            handle.submit_raw(&wire).await.unwrap();
+        }
+
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 4);
+        assert_eq!(report.frames_processed, 4);
+
+        // أي إرسال بعد الإغلاق يُرفض بوضوح دون جمود
+        let late = Frame::new(FrameKind::Heartbeat, 99, vec![])
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert_eq!(
+            handle.submit_raw(&late).await,
+            Err(ServiceError::ShuttingDown)
+        );
+    }
+}

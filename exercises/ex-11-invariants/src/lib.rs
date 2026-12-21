@@ -6,6 +6,7 @@
 //! 3. **التمرين 3 (درس 11.4):** `PositiveBalance::sub` لرفض الصفر والفيضان السالب (`underflow`).
 //! 4. **التمرين 4 (درس 11.4):** `ValidRange` لفرض الثابت `start <= end` وحساب `len` دون فيضان سالب.
 //! 5. **التمرين 5 (مشروع التخرج — درس 11.5):** الطابور الحلقي `RingQueue<T, N>` بضغط عكسي صريح وترتيب FIFO عبر دورات الالتفاف.
+//! 6. **التمرين 6 (مشروع التخرج — درس 11.5):** محلّل ترويسة إطار ثنائي Big-Endian (`parse_frame_header`) بلا `panic!`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -201,6 +202,48 @@ impl<T, const N: usize> Default for RingQueue<T, N> {
     }
 }
 
+// ============================================================================
+// التمرين 6 (مشروع التخرج — درس 11.5): محلّل ترويسة إطار Big-Endian بلا `panic!`
+// ============================================================================
+
+/// الرقم السحري المعتمد لترويسة الإطار (`"RL"`).
+pub const FRAME_MAGIC: [u8; 2] = *b"RL";
+/// طول الترويسة الثابت بالبايتات: `magic(2) + version(1) + kind(1) + seq(4) + payload_len(2) = 10`.
+pub const FRAME_HEADER_LEN: usize = 10;
+/// الحد الأقصى المسموح به لطول الحمولة.
+pub const MAX_FRAME_PAYLOAD: usize = 1024;
+
+/// ترويسة إطار صالحة مفكوكة من بايتات Big-Endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameHeader {
+    pub version: u8,
+    pub kind: u8,
+    pub seq: u32,
+    pub payload_len: u16,
+}
+
+/// أخطاء فك ترويسة الإطار الصريحة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameError {
+    Truncated,
+    InvalidMagic,
+    UnsupportedVersion(u8),
+    PayloadTooLarge(usize),
+}
+
+/// حلّل ترويسة إطار ثنائي Big-Endian بطول `FRAME_HEADER_LEN` (10 بايت) دون أي `panic!`.
+///
+/// القواعد المطلوبة بالترتيب:
+/// 1. إذا كان `raw.len() < FRAME_HEADER_LEN` أعد `Err(FrameError::Truncated)`.
+/// 2. إذا لم يطابق `[raw[0], raw[1]]` القيمة `FRAME_MAGIC` أعد `Err(FrameError::InvalidMagic)`.
+/// 3. إذا كان `version != 1` أعد `Err(FrameError::UnsupportedVersion(version))`.
+/// 4. اقرأ `kind = raw[3]` و `seq` (Big-Endian `u32` من `raw[4..8]`) و `payload_len` (Big-Endian `u16` من `raw[8..10]`).
+/// 5. إذا كان `usize::from(payload_len) > MAX_FRAME_PAYLOAD` أعد `Err(FrameError::PayloadTooLarge(usize::from(payload_len)))`.
+/// 6. وإلا أعد `Ok(FrameHeader { version, kind, seq, payload_len })`.
+pub fn parse_frame_header(_raw: &[u8]) -> Result<FrameHeader, FrameError> {
+    todo!("حلّل ترويسة الإطار Big-Endian مع التحقق من الطول والرقم السحري والإصدار وحد الحمولة بلا panic!")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +357,37 @@ mod tests {
         assert_eq!(owned.try_pop().as_deref(), Some("beta"));
         assert_eq!(owned.try_pop().as_deref(), Some("gamma"));
         assert_eq!(owned.try_pop(), None);
+    }
+
+    #[test]
+    fn parse_frame_header_validates_bounds_magic_version_and_max_payload() {
+        assert_eq!(parse_frame_header(&[]), Err(FrameError::Truncated));
+        assert_eq!(parse_frame_header(&[0u8; 9]), Err(FrameError::Truncated));
+
+        let bad_magic = [b'X', b'L', 1, 2, 0, 0, 0, 7, 0, 4];
+        assert_eq!(parse_frame_header(&bad_magic), Err(FrameError::InvalidMagic));
+
+        let bad_ver = [b'R', b'L', 2, 2, 0, 0, 0, 7, 0, 4];
+        assert_eq!(
+            parse_frame_header(&bad_ver),
+            Err(FrameError::UnsupportedVersion(2))
+        );
+
+        let too_large = [b'R', b'L', 1, 1, 0, 0, 0, 1, 0x04, 0x01]; // 1025 > 1024
+        assert_eq!(
+            parse_frame_header(&too_large),
+            Err(FrameError::PayloadTooLarge(1025))
+        );
+
+        let valid = [b'R', b'L', 1, 2, 0x00, 0x00, 0x01, 0x02, 0x04, 0x00]; // seq=258, len=1024
+        assert_eq!(
+            parse_frame_header(&valid),
+            Ok(FrameHeader {
+                version: 1,
+                kind: 2,
+                seq: 258,
+                payload_len: 1024,
+            })
+        );
     }
 }

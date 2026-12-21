@@ -1,212 +1,73 @@
 # 11.5 مشروع التخرج المعماري (`Capstone Principal Systems & Security Architecture`)
 
-مهندس النظم والأمن الرئيسي لا يكتب ميزات معزولة؛ بل يدمج طبقات المستويات الأحد عشر في **معمارية واحدة متماسكة**: نواة `core`-only محصّنة بـ `#![forbid(unsafe_code)]` و **Zero-Copy** و **Typestate** و **Constant-Time** وجاهزية **ما بعد كمّية (PQC)** وضغط عكسي (**Backpressure**)، محاطة بغلاف Tokio وعزل نظامي، ومثبَتة بـ **Miri** و **Fuzzing** و **Kani/Verus**.
+مهندس النظم الرئيسي لا يبني ميزات متناثرة؛ بل يجمع طبقات المستويات الأحد عشر في **نظام مصغّر متكامل (`capstone_system`)** يفصل النواة النقية القابلة للبرهان الصوري (`protocol` + `queue` تحت `#![forbid(unsafe_code)]`) عن غلاف التشغيل غير المتزامن (`tokio` `service` بالضغط العكسي والإغلاق المنظّم)، ويخضعها جميعًا لطبقات تحقق متدرجة (`proptest` + `fuzz` + `Kani`).
 
-## مثال عملي: نواة حزمة أمان عالية الموثوقية تجمع المستويات الأحد عشر
+## معمارية نظام التخرج المتكامل (`capstone_system`)
 
-```rust
-#![forbid(unsafe_code)]
-
-use core::marker::PhantomData;
-
-// نموذج مصغّر يجمع: Typestate (L2) + Zero-Alloc/Zero-Copy (L6/L8) + تحقق وسم تعليمي (L8) + core-only (L9)
-struct Unverified;
-struct Verified;
-
-#[derive(Debug, PartialEq)]
-enum KernelErr { Truncated, UnsupportedSuite, BadTag }
-
-struct SecureFrame<'a, State> {
-    suite_id: u16, // مثلاً 0x0101 = X25519 + ML-KEM-768 (Hybrid PQC)
-    seq: u32,
-    payload: &'a [u8],
-    _state: PhantomData<State>,
-}
-
-impl<'a> SecureFrame<'a, Unverified> {
-    // تحليل صفري النسخ والتخصيص وخالٍ من panic! (قابل للـ Fuzzing والإثبات بـ Kani)
-    fn parse(raw: &'a [u8]) -> Result<Self, KernelErr> {
-        let (hdr, rest) = raw.split_at_checked(6).ok_or(KernelErr::Truncated)?;
-        let suite_id = u16::from_be_bytes([hdr[0], hdr[1]]);
-        if suite_id != 0x0101 { return Err(KernelErr::UnsupportedSuite); }
-        let seq = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]);
-        if rest.is_empty() { return Err(KernelErr::Truncated); }
-        Ok(Self { suite_id, seq, payload: rest, _state: PhantomData })
-    }
-
-    // ترقية الحالة إلى Verified (تستهلك Unverified نهائيًا).
-    // تنبيه: XOR لبايت واحد + core::hint::black_box بديل تعليمي بـ core فقط (ليس MAC ولا يضمن زمنًا ثابتًا)؛
-    // في الإنتاج استخدم AEAD أو HMAC مع subtle::ConstantTimeEq.
-    fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
-        let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
-        if core::hint::black_box(actual ^ expected_xor) == 0 {
-            Ok(SecureFrame {
-                suite_id: self.suite_id,
-                seq: self.seq,
-                payload: self.payload,
-                _state: PhantomData,
-            })
-        } else {
-            Err(KernelErr::BadTag)
-        }
-    }
-}
-
-impl<'a> SecureFrame<'a, Verified> {
-    // يستحيل استدعاء هذه الدوال قبل اجتياز verify_tag!
-    fn suite_id(&self) -> u16 { self.suite_id }
-    fn seq(&self) -> u32 { self.seq }
-    fn payload(&self) -> &'a [u8] { self.payload }
-}
-
-fn main() {
-    // suite=0x0101 (X25519+ML-KEM-768), seq=7, payload=[0x10, 0x20] (xor=0x30)
-    let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x07, 0x10, 0x20];
-    let frame = SecureFrame::parse(&wire).unwrap().verify_tag(0x30).unwrap();
-    assert_eq!((frame.suite_id(), frame.seq(), frame.payload()), (0x0101, 7, &[0x10, 0x20][..]));
-    println!("principal kernel frame verified: suite=0x{:04X} seq={}", frame.suite_id(), frame.seq());
-}
+```text
+  Untrusted Wire Bytes (&[u8])
+               │
+               ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 1. protocol (Big-Endian Framed Codec, Zero-Panic)        │
+  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16    │
+  │    -> Rejects malformed/oversized input with explicit Err│
+  └───────────────────────────┬──────────────────────────────┘
+                              │ Validated Frame
+                              ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 2. queue (RingQueue<Frame, N>, Bounded FIFO Invariants)  │
+  │    len <= N, safe wrap-around, N == 0 safe, Err(item)    │
+  └───────────────────────────┬──────────────────────────────┘
+                              │ Explicit Backpressure / Notify
+                              ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ 3. service (Tokio CapstoneService + ServiceHandle)       │
+  │    RejectWhenFull | WaitWithTimeout + Graceful Shutdown  │
+  └───────────────────────────┬──────────────────────────────┘
+                              │
+         ┌────────────────────┼────────────────────┐
+         ▼                    ▼                    ▼
+   [proptest]        [fuzz (in-crate &       [Kani Proofs]
+   Roundtrip &        cargo-fuzz template)]   #[cfg(kani)]
+   VecDeque Oracle    Zero-panic streams      protocol & queue
 ```
 
-### نسخة نواة مكتبية `#![no_std]` + `#![forbid(unsafe_code)]` (تُترجَم بـ `--crate-type lib`)
+### خريطة تقاطع المستويات الـ 11 داخل النظام
 
-```rust
-#![no_std]
-#![forbid(unsafe_code)]
-
-use core::hint::black_box;
-use core::marker::PhantomData;
-
-pub struct Unverified;
-pub struct Verified;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KernelErr {
-    Truncated,
-    UnsupportedSuite,
-    BadTag,
-}
-
-pub struct SecureFrame<'a, State> {
-    suite_id: u16,
-    seq: u32,
-    payload: &'a [u8],
-    _state: PhantomData<State>,
-}
-
-impl<'a> SecureFrame<'a, Unverified> {
-    pub fn parse(raw: &'a [u8]) -> Result<Self, KernelErr> {
-        let (hdr, rest) = raw.split_at_checked(6).ok_or(KernelErr::Truncated)?;
-        let suite_id = u16::from_be_bytes([hdr[0], hdr[1]]);
-        if suite_id != 0x0101 {
-            return Err(KernelErr::UnsupportedSuite);
-        }
-        let seq = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]);
-        if rest.is_empty() {
-            return Err(KernelErr::Truncated);
-        }
-        Ok(Self { suite_id, seq, payload: rest, _state: PhantomData })
-    }
-
-    // بديل تعليمي بـ core فقط: XOR لبايت واحد + core::hint::black_box ليس MAC ولا يضمن زمنًا ثابتًا؛
-    // في الإنتاج استخدم AEAD أو HMAC مع subtle::ConstantTimeEq.
-    pub fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
-        let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
-        if black_box(actual ^ expected_xor) == 0 {
-            Ok(SecureFrame {
-                suite_id: self.suite_id,
-                seq: self.seq,
-                payload: self.payload,
-                _state: PhantomData,
-            })
-        } else {
-            Err(KernelErr::BadTag)
-        }
-    }
-}
-
-impl<'a> SecureFrame<'a, Verified> {
-    pub const fn suite_id(&self) -> u16 { self.suite_id }
-    pub const fn seq(&self) -> u32 { self.seq }
-    pub const fn payload(&self) -> &'a [u8] { self.payload }
-}
-```
-
-> **تطبيق عملي قابل للتشغيل:** جرّب نواة `SecureFrame` المترجَمة بـ `#![no_std]` و `#![forbid(unsafe_code)]` مع اختبارات الحالات الحدّية في [`src/frame.rs`](../examples/level-09-nostd/src/frame.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) عبر:
-> `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
->
-> **مختبر بداية عملي (`Starter Lab`):** نفّذ طابور التخرج `RingQueue<T, N>` (`try_push` بضغط عكسي صريح و `try_pop` بترتيب FIFO عبر دورات الالتفاف) من اختبارات فاشلة في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
-
-### خطأ قريب (Near-Miss)
-
-```rust
-use core::marker::PhantomData;
-struct Unverified;
-struct Verified;
-struct SecureFrame<'a, S> { payload: &'a [u8], _s: PhantomData<S> }
-impl<'a> SecureFrame<'a, Verified> { fn payload(&self) -> &'a [u8] { self.payload } }
-
-// ❌ محاولة قراءة payload من إطار شبكة غير موثّق (Unverified)
-fn main() {
-    let raw = SecureFrame::<Unverified> { payload: b"untrusted", _s: PhantomData };
-    println!("{:?}", raw.payload()); // خطأ ترجمة E0599: الدالة متاحة لـ Verified فقط!
-}
-```
-
-**لماذا يفشل؟** نظام الأنواع (`Typestate`) يُلغي فئة كاملة من الثغرات (Use-Before-Verify) وقت الترجمة قبل وصول أي بايت إلى منطق الأعمال.
-
-## الخريطة المعمارية الكاملة لنظام إنتاجي عالي الموثوقية (تكامل المستويات الـ 11)
-
-| الطبقة المعمارية | المستويات المطبَّقة | القرار الهندسي المعتمد |
+| المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
 | --- | --- | --- |
-| **1. النواة النقية (`core-kernel`)** | L1, L2, L9, L11 | `#![no_std]` + `#![forbid(unsafe_code)]` + `Typestate` + ثوابت محروسة بـ `Kani`/`Verus` |
-| **2. المحلّل والتشفير (`wire-crypto`)** | L6, L8 | Zero-Copy (`&[u8]`) + `subtle`/`zeroize` + هجين **X25519 + ML-KEM-768** + `cargo-fuzz` |
-| **3. المسار الساخن والأداء (`hot-path`)** | L6, L7 | محاذاة 64B ضد False Sharing + Zero-Alloc + SIMD + عزل أي `unsafe`/FFI تحت **Miri** |
-| **4. وقت التشغيل والخدمات (`edge-service`)** | L3, L4, L5, L8, L9, L10 | Cargo Workspace + `thiserror`/`anyhow` + **Tokio** (Backpressure + Graceful Shutdown) + `seccomp`/`Landlock` + `cargo-audit`/`cargo-deny` |
+| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `Frame` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن الملكية وتمثيل كل حالة خطأ بـ `enum` صريح |
+| **L3 الهندسة والتنظيم** | تقسيم الوحدات في `level-11-verification` | حدود وحدات واضحة (`protocol` / `queue` / `service` / `fuzz`) ومثال تشغيل مستقل |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير الأمد غير عابر لـ `.await` مع `tokio::sync::Notify` وضغط عكسي وإغلاق منظّم |
+| **L6–L7 الأداء والسلامة** | `RingQueue<T, N>` و `encode_into` | تخزين ثابت السعة على المكدس بلا توسّع ذاكرة وبلا أي `unsafe` (`#![forbid(unsafe_code)]`) |
+| **L8–L9 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
+| **L10–L11 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
 
-## لماذا يعمل هكذا ومتى يتوقف؟
-
-- **لماذا تقسيم الـ Workspace إلى 4 حزم متدرجة؟** لأنك تُشغّل **Kani/Verus** على `core-kernel` الصغيرة النقية في ثوانٍ، و **`cargo-fuzz`** على `wire-crypto`، و **Miri** على حزمة `unsafe` المعزولة فقط، بينما يبقى غلاف **Tokio** رقيقًا وبسيط المراجعة.
-- **مبدأ التدرج الواقعي:** لا تُفرط في الهندسة لسكربت عابر؛ طبّق هذه المعمارية كاملة على الأنظمة ذات المخاطر العالية (بوابات الشبكة، أنظمة الدفع، التشفير، النوى، البنية التحتية السحابية).
-
-## خطأ شائع
-
-> **الخطأ:** كتابة كل شيء (الشبكة + التشفير + التخزين + `unsafe`) داخل حزمة واحدة متشابكة ثم محاولة تأمينها أو إثباتها لاحقًا.
-> **التصحيح:** التشابك يمنع `#![no_std]` ويفجّر حالات **Kani** ويعقّد **Fuzzing** و **Miri**؛ افصل النواة النقية من اليوم الأول داخل Cargo Workspace.
-
-## توقّع النتيجة
-
-إذا امتلأ طابور حلقي (`RingQueue<u32, 4>`) بـ 4 عناصر ثم حاول منتِج إضافة العنصر الخامس عبر `try_push`، ماذا يجب أن تفعل الدالة في نظام إنتاجي محصّن؟
-
-```rust
-fn try_admit(len: usize, cap: usize) -> Result<(), &'static str> {
-    if len >= cap { Err("backpressure: queue full") } else { Ok(()) }
-}
-
-fn main() {
-    println!("{:?}", try_admit(4, 4));
-}
-```
-
-<details>
-<summary>تحقق من توقعك</summary>
-
-ستطبع **`Err("backpressure: queue full")`**؛ في الأنظمة الموثوقة لا نُوسّع الذاكرة بلا حد (فتنهار بـ OOM) ولا ننهار بـ `panic!`, بل نُعيد رفضًا صريحًا يفرض **الضغط العكسي (Backpressure)** على المستدعي.
-
-</details>
-
-## تحدي التخرج المعماري (Principal Systems Capstone)
-
-صمّم ونفّذ نواة طابور حلقي ثابت السعة `RingQueue<T, const N: usize>` تجمع مبادئ الدورة:
-1. `#![forbid(unsafe_code)]` وبلا تخصيص Heap متكرر (روح `no_std` و Zero-Alloc).
-2. `try_push(&mut self, item: T) -> Result<(), T>` تفرض **الضغط العكسي (Backpressure)** عند الامتلاء دون `panic!`.
-3. `try_pop(&mut self) -> Option<T>` تحافظ على ترتيب FIFO عبر دورات التفاف متكررة (اختبرها على 100 دورة كخاصية Invariant).
-
-<details>
-<summary>الحل المقترح</summary>
+## مثال عملي: خط أنابيب مصغّر (`protocol -> RingQueue`) بلا `panic!`
 
 ```rust
 #![forbid(unsafe_code)]
+
+const MAGIC: [u8; 2] = *b"RL";
+const HEADER_LEN: usize = 6;
+const MAX_PAYLOAD: usize = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProtoErr { Truncated, BadMagic, TooLarge }
+
+#[derive(Debug, PartialEq, Eq)]
+struct Frame<'a> { seq: u16, payload: &'a [u8] }
+
+fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
+    let (hdr, rest) = raw.split_at_checked(HEADER_LEN).ok_or(ProtoErr::Truncated)?;
+    if [hdr[0], hdr[1]] != MAGIC { return Err(ProtoErr::BadMagic); }
+    let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
+    let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+    if len > MAX_PAYLOAD { return Err(ProtoErr::TooLarge); }
+    let payload = rest.get(..len).ok_or(ProtoErr::Truncated)?;
+    Ok(Frame { seq, payload })
+}
 
 struct RingQueue<T, const N: usize> {
     buf: [Option<T>; N],
@@ -222,30 +83,138 @@ impl<T, const N: usize> RingQueue<T, N> {
     fn try_push(&mut self, item: T) -> Result<(), T> {
         if self.len == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء
         self.buf[self.tail] = Some(item);
-        self.tail = (self.tail + 1) % N;
+        self.tail = if self.tail + 1 == N { 0 } else { self.tail + 1 };
         self.len += 1;
         Ok(())
     }
     fn try_pop(&mut self) -> Option<T> {
         if self.len == 0 { return None; }
         let item = self.buf[self.head].take();
-        self.head = (self.head + 1) % N;
+        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
         self.len -= 1;
         item
     }
 }
 
 fn main() {
-    let mut q: RingQueue<u32, 4> = RingQueue::new();
-    for i in 0..4 { assert!(q.try_push(i).is_ok()); }
-    assert_eq!(q.try_push(99), Err(99)); // التحقق من الضغط العكسي
+    let wire_ok = [b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+    let frame = decode_frame(&wire_ok).expect("valid frame");
+    assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
 
-    // اختبار خاصية FIFO عبر عدة دورات التفاف (Wrap-around)
-    for step in 0..100u32 {
-        assert_eq!(q.try_pop(), Some(step));
-        assert!(q.try_push(step + 4).is_ok());
+    let mut q: RingQueue<u16, 2> = RingQueue::new();
+    assert_eq!(q.try_push(frame.seq), Ok(()));
+    assert_eq!(q.try_push(8), Ok(()));
+    assert_eq!(q.try_push(9), Err(9)); // رفض صريح بدل OOM أو panic!
+    assert_eq!(q.try_pop(), Some(7));
+    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
+}
+```
+
+> **النظام الكامل القابل للتشغيل في المستودع:** استعرض الوحدات الإنتاجية الكاملة في حزمة [`level-11-verification`](../examples/level-11-verification/):
+> - البروتوكول المؤطَّر ومجموع التحقق `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-11-verification/src/protocol.rs)
+> - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-11-verification/src/queue.rs)
+> - خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-11-verification/src/service.rs)
+> - محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-11-verification/src/fuzz.rs)
+> - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-11-verification/examples/capstone_system.rs)
+>
+> شغّل الاختبارات والمثال عبر:
+> `cargo test --locked --manifest-path examples/Cargo.toml -p level-11-verification`
+> و `cargo run --locked --manifest-path examples/Cargo.toml -p level-11-verification --example capstone_system`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` من اختبارات فاشلة دون تبعيات خارجية في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
+
+### خطأ قريب (Near-Miss)
+
+```rust
+use core::marker::PhantomData;
+struct Unverified;
+struct Verified;
+struct SecureFrame<'a, S> { payload: &'a [u8], _s: PhantomData<S> }
+impl<'a> SecureFrame<'a, Verified> { fn payload(&self) -> &'a [u8] { self.payload } }
+
+// ❌ محاولة قراءة payload من إطار شبكة غير موثّق (Unverified)
+fn main() {
+    let raw = SecureFrame::<Unverified> { payload: b"untrusted", _s: PhantomData };
+    println!("{:?}", raw.payload()); // خطأ ترجمة E0599: الدالة متاحة لحالة Verified فقط!
+}
+```
+
+**لماذا يفشل؟** لأن `payload()` معرّفة حصريًا على `SecureFrame<'a, Verified>`؛ فيمنع المترجم ثغرة القراءة قبل التحقق (Use-Before-Verify) وقت الترجمة قبل وصول أي بايت إلى الخدمة.
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا نفصل `protocol` و `queue` عن `tokio` `service`؟** لأن **Kani** يُثبت غياب `panic!` وحفظ الثوابت على المحلّل والطابور في نطاق محدود بسرعة، بينما يختبر **Tokio** سلوك الضغط العكسي والإغلاق المنظّم، ويهاجم **Fuzzing** مسار الدمج الكامل ببايتات مشوّهة.
+- **حدود كل أداة بصدق هندسي:** برهان **Kani** محدود بالعتبة `#[kani::unwind]` وحجم المدخلات المختار؛ ومجموع `Fletcher-16` يكشف التلف العرضي فقط ولا يُعدّ مصادقة تشفيرية (استبدله بـ AEAD/HMAC ومقارنة زمن ثابت في بيئة الإنتاج).
+- **متى تتوقف عن هذا التعقيد؟** لا تبنِ طابورًا حلقيًا وبراهين صورية لسكربت عابر؛ خصّص هذا المستوى من الصرامة لحدود الشبكة، المحلّلات الثنائية، أنظمة الدفع، والبنية التحتية الحساسة.
+
+## خطأ شائع
+
+> **الخطأ:** استخدام قناة غير محدودة (`unbounded_channel`) أو تمرير شريحة الشبكة بفهرسة مباشرة `raw[..len]` ثم الاعتماد على اختبارات Happy-Path فقط.
+> **التصحيح:** القناة غير المحدودة تحوّل بطء المستهلك إلى استنزاف ذاكرة (OOM)، والفهرسة المباشرة تحوّل حزمة خبيثة إلى `panic!` (DoS)؛ افرض سعة محدودة (`RingQueue<T, N>`) مع فحص حدود صريح (`split_at_checked` / `get`).
+
+## توقّع النتيجة
+
+في `CapstoneService`، إذا أُغلق النظام عبر `shutdown()` بينما يحتوي `RingQueue` على 3 إطارات مقبولة مسبقًا، ثم حاول منتِج إرسال إطار رابع، ماذا يحدث لكل من الإطارات الثلاثة والإطار الرابع؟
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum Admission { Accepted, ShuttingDown }
+
+fn admit(closed: bool) -> Admission {
+    if closed { Admission::ShuttingDown } else { Admission::Accepted }
+}
+
+fn main() {
+    let buffered = 3usize;
+    let late_submit = admit(true);
+    println!("late={late_submit:?}, drained={buffered}");
+}
+```
+
+<details>
+<summary>تحقق من توقعك</summary>
+
+يُرفض الإطار الرابع فورًا بـ **`ShuttingDown`**، ويوقظ النظام أي منتِج متوقف على الضغط العكسي، ثم يواصل العامل استهلاك وتفريغ الإطارات الثلاثة المقبولة مسبقًا بالكامل قبل الخروج — **بلا جمود (`Deadlock`) وبلا فقدان صامت**.
+
+</details>
+
+## تحدي التخرج المعماري (Principal Systems Capstone)
+
+اكتب دالة `encode_and_push(seq: u16, payload: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str>` تفرض ثلاث قواعد متكاملة دون `panic!`:
+1. ترفض أي حمولة يتجاوز طولها `16` بايت بـ `Err("payload too large")`.
+2. ترفض الإدراج إذا بلغ الطابور `q.len() >= cap` بـ `Err("backpressure: full")`.
+3. تُدرج `seq` في `q` وتعيد `Ok(())` فقط عند اجتياز الفحصين، ثم تحقق من جميع الحالات الثلاث في `main`.
+
+<details>
+<summary>الحل المقترح</summary>
+
+```rust
+#![forbid(unsafe_code)]
+
+fn encode_and_push(
+    seq: u16,
+    payload: &[u8],
+    q: &mut Vec<u16>,
+    cap: usize,
+) -> Result<(), &'static str> {
+    if payload.len() > 16 {
+        return Err("payload too large");
     }
-    println!("capstone 11-level ring queue verified");
+    if q.len() >= cap {
+        return Err("backpressure: full");
+    }
+    q.push(seq);
+    Ok(())
+}
+
+fn main() {
+    let mut q = Vec::new();
+    assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
+    assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));
+    assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
+    assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
+    assert_eq!(q, vec![1, 2]);
+    println!("capstone admission invariants verified");
 }
 ```
 
@@ -253,8 +222,8 @@ fn main() {
 
 ---
 
-- الهندسة عالية الموثوقية توحّد الطبقات الإحدى عشرة: `Typestate` + `Zero-Copy` + `Tokio Backpressure` + `SIMD` + `PQC` + `Miri`/`Fuzz`/`Kani`/`Verus` + `no_std`/`Sandboxing`.
-- افصل النواة النقية (`core`-only + `#![forbid(unsafe_code)]`) داخل Cargo Workspace لتسهيل التحقق الصوري والاختبار العشوائي.
-- هذه الدورة **خارطة طريق ونقطة انطلاق منظّمة** لا بديلًا عن التعمّق الميداني؛ لترسيخ الإتقان الفعلي واصل القراءة في *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks*، مع ممارسة التحقق العملي وبناء مشاريع أنظمة واقعية.
+- المعمارية عالية الموثوقية تجمع **بروتوكولًا بلا `panic!`** + **طابورًا محدود السعة بضغط عكسي** + **خدمة `Tokio` بإغلاق منظّم** + **تحققًا متدرجًا (`proptest` + `fuzz` + `Kani`)**.
+- فصل النواة النقية (`protocol` و `queue`) عن غلاف التشغيل غير المتزامن هو ما يجعل البرهان الصوري والـ Fuzzing عمليين وسريعين.
+- هذه الدورة **خارطة طريق منظّمة** وليست نهاية المطاف؛ لترسيخ الإتقان واصل القراءة في *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks* مع بناء أنظمة حقيقية واختبارها.
 
-**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani & Verus Docs، Writing an OS in Rust | **السابق:** [11.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)
+**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani Docs، Tokio Docs، Writing an OS in Rust | **السابق:** [11.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)

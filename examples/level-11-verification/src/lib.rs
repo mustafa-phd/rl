@@ -1,8 +1,19 @@
-//! أمثلة واختبارات عملية للمستوى 11: التحقق الصوري (`proptest` و `Kani`).
+//! أمثلة واختبارات عملية للمستوى 11: التحقق الصوري (`proptest` و `Kani`) ونظام التخرج المتكامل.
 //!
-//! - اختبارات خصائصية (`proptest!`) للرحلة الكاملة (Roundtrip)، عدم التغير بالتكرار (Idempotence)،
-//!   الحساب الآمن من الفيضان، والتحقق بالمرجع القياسي (Oracle) على `RingBuffer`.
-//! - حزم برهان صوري محمية بـ `#[cfg(kani)]` جاهزة للتنفيذ عبر `cargo kani`.
+//! - **النواة الأساسية (الدروس 11.1–11.4):** `safe_midpoint`، `clamp_u32`، `saturating_discount`،
+//!   `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode`، و `RingBuffer`.
+//! - **نظام التخرج المتكامل (الدرس 11.5 — `capstone_system`):**
+//!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بصفر مسارات `panic!`
+//!   - [`queue`]: طابور حلقي محدود السعة `RingQueue<T, N>` بثوابت رياضية مثبتة
+//!   - [`service`]: خدمة `Tokio` غير متزامنة بضغط عكسي وإغلاق منظّم
+//!   - [`fuzz`]: محرك Fuzzing حتمي داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
+
+#![forbid(unsafe_code)]
+
+pub mod fuzz;
+pub mod protocol;
+pub mod queue;
+pub mod service;
 
 /// حساب نقطة المنتصف بين عددين من نوع `u32` دون أي خطر فيضان (`overflow`).
 ///

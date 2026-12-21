@@ -1,0 +1,276 @@
+//! طابور حلقي محدود السعة (`RingQueue<T, N>`) بترتيب FIFO صارم وضغط عكسي صريح دون أي `panic!`.
+//!
+//! الثوابت الرياضية المحروسة بعد كل عملية:
+//! - `self.len <= N` دائمًا.
+//! - عند `N == 0`: `self.head == 0 && self.tail == 0 && self.len == 0`، ويرفض `try_push` دائمًا دون قسمة على صفر.
+//! - عند `N > 0`: `self.head < N && self.tail < N` والعلاقة الدائرية بين `head` و `tail` و `len` محفوظة دائمًا.
+
+/// طابور حلقي ثابت السعة يدعم أي نوع مملوك `T` (بما في ذلك `Frame`) دون الحاجة إلى `Copy` أو `Default`.
+#[derive(Debug)]
+pub struct RingQueue<T, const N: usize> {
+    buf: [Option<T>; N],
+    head: usize,
+    tail: usize,
+    len: usize,
+}
+
+impl<T, const N: usize> Default for RingQueue<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> RingQueue<T, N> {
+    /// إنشاء طابور حلقي فارغ بسعة ثابتة `N`.
+    pub fn new() -> Self {
+        Self {
+            buf: core::array::from_fn(|_| None),
+            head: 0,
+            tail: 0,
+            len: 0,
+        }
+    }
+
+    /// السعة القصوى للطابور.
+    pub const fn capacity(&self) -> usize {
+        N
+    }
+
+    /// عدد العناصر المخزّنة حاليًا.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// يعيد `true` إذا كان الطابور فارغًا.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// يعيد `true` إذا بلغ الطابور سعته القصوى `N`.
+    pub const fn is_full(&self) -> bool {
+        self.len == N
+    }
+
+    /// معاينة أقدم عنصر في مقدمة الطابور دون إخراجه.
+    pub fn peek(&self) -> Option<&T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.buf.get(self.head).and_then(Option::as_ref)
+    }
+
+    /// إدراج عنصر في ذيل الطابور؛ يعيد `Err(item)` كضغط عكسي صريح عند الامتلاء دون `panic!`.
+    pub fn try_push(&mut self, item: T) -> Result<(), T> {
+        if self.len == N {
+            return Err(item);
+        }
+        if let Some(slot) = self.buf.get_mut(self.tail) {
+            *slot = Some(item);
+            self.tail = Self::advance(self.tail);
+            self.len += 1;
+            Ok(())
+        } else {
+            Err(item)
+        }
+    }
+
+    /// إخراج أقدم عنصر من مقدمة الطابور بترتيب FIFO؛ يعيد `None` إذا كان فارغًا.
+    pub fn try_pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        let item = self.buf.get_mut(self.head).and_then(Option::take)?;
+        self.head = Self::advance(self.head);
+        self.len -= 1;
+        Some(item)
+    }
+
+    /// تفريغ جميع العناصر المتبقية بترتيب FIFO (مفيد عند الإغلاق المنظّم).
+    pub fn drain_all(&mut self) -> Vec<T> {
+        let mut out = Vec::with_capacity(self.len);
+        while let Some(item) = self.try_pop() {
+            out.push(item);
+        }
+        out
+    }
+
+    /// فحص صريح لثوابت الطابور الرياضية — مناسب للاختبارات والـ Fuzzing و **Kani**.
+    pub const fn check_invariants(&self) -> bool {
+        if N == 0 {
+            return self.len == 0 && self.head == 0 && self.tail == 0;
+        }
+        if self.len > N || self.head >= N || self.tail >= N {
+            return false;
+        }
+        let dist_to_end = N - self.head;
+        let expected_tail = if self.len < dist_to_end {
+            self.head + self.len
+        } else {
+            self.len - dist_to_end
+        };
+        self.tail == expected_tail
+    }
+
+    #[inline]
+    const fn advance(idx: usize) -> usize {
+        let next = idx + 1;
+        if next == N {
+            0
+        } else {
+            next
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn zero_and_one_capacity_boundaries() {
+        let mut zero = RingQueue::<u8, 0>::default();
+        assert!(zero.check_invariants());
+        assert!(zero.is_empty());
+        assert!(zero.is_full());
+        assert_eq!(zero.peek(), None);
+        assert_eq!(zero.try_push(42), Err(42));
+        assert_eq!(zero.try_pop(), None);
+        assert!(zero.check_invariants());
+
+        let mut one = RingQueue::<String, 1>::new();
+        assert_eq!(one.try_push(String::from("a")), Ok(()));
+        assert_eq!(one.peek().map(String::as_str), Some("a"));
+        assert_eq!(one.try_push(String::from("b")), Err(String::from("b")));
+        assert_eq!(one.try_pop().as_deref(), Some("a"));
+        assert_eq!(one.try_pop(), None);
+        assert!(one.check_invariants());
+    }
+
+    #[test]
+    fn wrap_around_fifo_and_drain() {
+        let mut q = RingQueue::<u32, 4>::new();
+        for i in 0..4 {
+            assert_eq!(q.try_push(i), Ok(()));
+            assert!(q.check_invariants());
+        }
+        assert_eq!(q.try_push(99), Err(99));
+
+        for step in 0..128u32 {
+            assert_eq!(q.peek(), Some(&step));
+            assert_eq!(q.try_pop(), Some(step));
+            assert_eq!(q.try_push(step + 4), Ok(()));
+            assert!(q.check_invariants());
+        }
+
+        assert_eq!(q.drain_all(), vec![128, 129, 130, 131]);
+        assert!(q.is_empty());
+        assert!(q.check_invariants());
+    }
+
+    #[derive(Debug, Clone)]
+    enum QueueOp {
+        Push(u16),
+        Pop,
+        Peek,
+    }
+
+    fn queue_op_strategy() -> impl Strategy<Value = QueueOp> {
+        prop_oneof![
+            any::<u16>().prop_map(QueueOp::Push),
+            Just(QueueOp::Pop),
+            Just(QueueOp::Peek),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn prop_ring_queue_matches_vecdeque_oracle(ops in prop::collection::vec(queue_op_strategy(), 0..150)) {
+            const CAP: usize = 6;
+            let mut q = RingQueue::<u16, CAP>::new();
+            let mut oracle = VecDeque::with_capacity(CAP);
+
+            for op in ops {
+                match op {
+                    QueueOp::Push(v) => {
+                        let res = q.try_push(v);
+                        if oracle.len() < CAP {
+                            oracle.push_back(v);
+                            prop_assert_eq!(res, Ok(()));
+                        } else {
+                            prop_assert_eq!(res, Err(v));
+                        }
+                    }
+                    QueueOp::Pop => {
+                        prop_assert_eq!(q.try_pop(), oracle.pop_front());
+                    }
+                    QueueOp::Peek => {
+                        prop_assert_eq!(q.peek(), oracle.front());
+                    }
+                }
+                prop_assert!(q.check_invariants());
+                prop_assert_eq!(q.len(), oracle.len());
+                prop_assert!(q.len() <= CAP);
+                prop_assert_eq!(q.is_empty(), oracle.is_empty());
+                prop_assert_eq!(q.is_full(), oracle.len() == CAP);
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// برهان صوري: `RingQueue<u16, 4>` يحافظ على الثوابت وترتيب FIFO عبر التفاف كامل بلا panic.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn prove_ring_queue_invariants_and_fifo() {
+        let mut q = RingQueue::<u16, 4>::new();
+        let v0: u16 = kani::any();
+        let v1: u16 = kani::any();
+        let v2: u16 = kani::any();
+        let v3: u16 = kani::any();
+        let v4: u16 = kani::any();
+        let v5: u16 = kani::any();
+
+        assert!(q.check_invariants());
+        assert_eq!(q.try_push(v0), Ok(()));
+        assert_eq!(q.try_push(v1), Ok(()));
+        assert_eq!(q.try_push(v2), Ok(()));
+        assert_eq!(q.try_push(v3), Ok(()));
+        assert!(q.is_full());
+        assert_eq!(q.try_push(v4), Err(v4)); // ضغط عكسي صريح عند الامتلاء
+        assert!(q.check_invariants());
+
+        assert_eq!(q.try_pop(), Some(v0));
+        assert_eq!(q.try_pop(), Some(v1));
+        assert!(q.check_invariants());
+
+        // التفاف (Wrap-around) بعد تحرير خانتين
+        assert_eq!(q.try_push(v4), Ok(()));
+        assert_eq!(q.try_push(v5), Ok(()));
+        assert!(q.check_invariants());
+
+        assert_eq!(q.try_pop(), Some(v2));
+        assert_eq!(q.try_pop(), Some(v3));
+        assert_eq!(q.try_pop(), Some(v4));
+        assert_eq!(q.try_pop(), Some(v5));
+        assert_eq!(q.try_pop(), None);
+        assert!(q.is_empty());
+        assert!(q.check_invariants());
+    }
+
+    /// برهان صوري: السعة الصفرية `N == 0` لا تسبّب قسمة على صفر أو panic أبدًا.
+    #[kani::proof]
+    fn prove_ring_queue_zero_capacity_safe() {
+        let mut q = RingQueue::<u8, 0>::new();
+        let x: u8 = kani::any();
+        assert!(q.check_invariants());
+        assert_eq!(q.try_push(x), Err(x));
+        assert_eq!(q.try_pop(), None);
+        assert_eq!(q.peek(), None);
+        assert!(q.check_invariants());
+    }
+}
