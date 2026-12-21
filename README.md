@@ -51,10 +51,10 @@
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
 2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData` و `const generics`
-3. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، الدوال الافتراضية، والتطبيقات الشاملة (`Blanket Impls`)
-4. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، `dyn Trait` و `vtable`، وقاعدة اليتيم
+3. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، `impl Trait`، Turbofish `::<T>`، الدوال الافتراضية، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم
+4. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، و `dyn Trait` و `vtable`
 5. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
-6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
+6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Deref`، `Box`، `Rc`/`Weak`، `Cell`/`RefCell`، `UnsafeCell`، و `Cow<'a, T>`
 7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة آلة حالة المصادقة الصفرية التبعيات في [`examples/level-02-auth-fsm/`](examples/level-02-auth-fsm/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm`.
