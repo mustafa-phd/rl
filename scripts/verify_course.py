@@ -37,9 +37,9 @@ SKIP_COMMENT_PREFIXES = (
 )
 
 EXTERNAL_CODE_PATTERNS = (
-    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|sqlx|rusqlite|diesel|tauri|gtk4|gtk|relm4|relm)\b"),
-    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|sqlx|rusqlite|diesel|tauri|gtk4|gtk|relm4|relm)::"),
-    re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|tauri::command|relm4::component|sqlx::test)"),
+    re.compile(r"\buse\s+(?:tokio|proptest|kani|vstd|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|ml_kem|x25519_dalek|hkdf|sha2|rustix|seccompiler|syn|quote|proc_macro2|subtle|zeroize|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|rusqlite|diesel|redb|sled|tauri|gtk4|gtk|relm4|relm)\b"),
+    re.compile(r"\b(?:tokio|kani|proptest|creusot_contracts|prusti_contracts|aya|libfuzzer_sys|criterion|thiserror|anyhow|rustix|rustls|quinn|snow|io_uring|opentelemetry|tss_esapi|cryptoki|axum|hyper|reqwest|tonic|tower|tower_http|sqlx|rusqlite|diesel|redb|sled|tauri|gtk4|gtk|relm4|relm)::"),
+    re.compile(r"#\[\s*(?:tokio::main|tokio::test|kani::|creusot::|prusti::|proc_macro|tauri::command|relm4::component|sqlx::test|tonic::async_trait)"),
     re.compile(r"\b(?:proptest|verus|fuzz_target)!\s*[\{\(\[]"),
     re.compile(r"^\s*#!\[feature\(", re.M),
 )
@@ -229,7 +229,8 @@ def verify_rust_block(
     out_path = tmp_dir / ("libsnippet.rlib" if compile_mode == "nostd_lib" else "snippet_bin")
     src_path.write_text(block.body, encoding="utf-8")
 
-    cmd = ["rustc", "--edition", "2021", str(src_path), "-o", str(out_path)]
+    edition = "2024" if "edition2024" in block.info_tokens else "2021"
+    cmd = ["rustc", "--edition", edition, str(src_path), "-o", str(out_path)]
     if compile_mode == "test":
         cmd.append("--test")
     elif compile_mode == "nostd_lib":
@@ -348,6 +349,11 @@ def verify_miri_block(
         return
 
     _, compile_mode = classify_block(block)
+    edition = "2024" if "edition2024" in block.info_tokens else "2021"
+    (miri_crate_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "miri_check"\nversion = "0.1.0"\nedition = "{edition}"\n',
+        encoding="utf-8",
+    )
     (miri_crate_dir / "src" / "main.rs").write_text(block.body, encoding="utf-8")
 
     subcmd = "test" if compile_mode == "test" else "run"

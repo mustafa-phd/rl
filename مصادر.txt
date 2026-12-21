@@ -81,3 +81,9 @@ https://diesel.rs/
 https://v2.tauri.app/
 https://gtk-rs.org/
 https://relm4.org/
+https://doc.rust-lang.org/edition-guide/rust-2024/
+https://doc.rust-lang.org/std/sync/struct.LazyLock.html
+https://doc.rust-lang.org/std/sync/struct.OnceLock.html
+https://docs.rs/tonic/
+https://docs.rs/tower/
+https://docs.rs/redb/

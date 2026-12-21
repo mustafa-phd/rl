@@ -106,4 +106,4 @@ fn main() {
 - شارك **`reqwest::Client`** واحدًا للاستفادة من Connection Pooling، واضبط **Timeouts** لكل اتصال خارجي.
 - فعّل **Backpressure** (`ConcurrencyLimit` + `TimeoutLayer`) لحماية الخادم من استنفاد الموارد.
 
-**المصادر:** `docs.rs/axum`, `hyper.rs`, `docs.rs/reqwest`, `tower` Docs | **السابق:** [10.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) | **التالي:** [11.2 قواعد البيانات و ORM: `sqlx`, `rusqlite`, `Diesel`](02-databases-sqlx-rusqlite-diesel.md)
+**المصادر:** `docs.rs/axum`, `hyper.rs`, `docs.rs/reqwest`, `tower` Docs | **السابق:** [10.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) | **التالي:** [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)
