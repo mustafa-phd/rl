@@ -160,7 +160,7 @@ fn main() {
 
 - **التشويه التقليدي (`legacy`) مقابل `v0`:**
   - الافتراضي (`legacy`) ينتج أسماء بصيغة `_ZN...17h<16-hex-hash>E` (مشتقة من تنسيق Itanium C++ مع هاش فريد للنسخة).
-  - النسخة الحديثة **`v0`** (`RUSTFLAGS="-C symbol-mangling-version=v0"`) تبدأ بالبادئة **`_RNv`** وتُرمّز المعاملات العامة (`Generics`) والأنواع والـ `const generics` بدقة كاملة بلا غموض، ويدعم `objdump -dC` الحديث و `rustfilt` و Ghidra فك تشويهها.
+  - النسخة الحديثة **`v0`** (`RUSTFLAGS="-C symbol-mangling-version=v0"`, RFC 2603) تبدأ بالبادئة **`_R`** متبوعةً بوسم المسار (مثل **`_RNv`** للعناصر العادية، و**`_RINv`** لنسخ الدوال العامة `Generics`، و**`_RNC`** للإغلاقات `Closures`) وتُرمّز المعاملات العامة والأنواع والـ `const generics` بدقة كاملة بلا غموض، ويدعم `objdump -dC` الحديث و `rustfilt` و Ghidra فك تشويهها.
 - **بصمة `core::panicking::panic_bounds_check`:** كل فهرسة شريحة `slice[i]` لم ينجح LLVM في إثبات سلامتها تولّد مقارنة `cmp i, len; jae .Lpanic` تقفز إلى كتلة باردة تستدعي `core::panicking::panic_bounds_check` وتمرّر مؤشرًا لهيكل `core::panic::Location` (يحتوي اسم الملف ورقم السطر والعمود). البحث عن هذه الاستدعاءات في Ghidra يدلّك فورًا على حلقات معالجة المخازن والمحلّلات!
 
 ### 5. ماذا تُزيل أعلام التحصين (`strip`, `panic=abort`, `--remap-path-prefix`) وماذا تترك خلفها؟
