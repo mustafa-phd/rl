@@ -1,7 +1,8 @@
 use criterion::{criterion_group, criterion_main, Criterion};
 use level_06_performance::{
-    format_batch_alloc, format_batch_reuse, sample_particles_aos, sum_squares,
-    update_positions_aos, update_positions_soa, ParticlesSoa,
+    format_batch_alloc, format_batch_reuse, increment_cache_padded_counters,
+    increment_unpadded_counters, sample_particles_aos, sum_squares, update_positions_aos,
+    update_positions_soa, CachePaddedCounters, ParticlesSoa, UnpaddedCounters,
 };
 use std::hint::black_box;
 
@@ -44,10 +45,28 @@ fn bench_buffer_reuse(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_false_sharing(c: &mut Criterion) {
+    let mut group = c.benchmark_group("false_sharing_atomics");
+    let unpadded = UnpaddedCounters::new();
+    let padded = CachePaddedCounters::new();
+    let iters = 50_000u64;
+
+    group.bench_function("unpadded_atomics", |b| {
+        b.iter(|| increment_unpadded_counters(black_box(&unpadded), black_box(iters)))
+    });
+
+    group.bench_function("cache_padded_atomics", |b| {
+        b.iter(|| increment_cache_padded_counters(black_box(&padded), black_box(iters)))
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_sum_squares,
     bench_aos_vs_soa,
-    bench_buffer_reuse
+    bench_buffer_reuse,
+    bench_false_sharing
 );
 criterion_main!(benches);

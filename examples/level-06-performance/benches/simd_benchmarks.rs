@@ -13,7 +13,7 @@ fn bench_dot_product(c: &mut Criterion) {
         bencher.iter(|| dot_product_scalar(black_box(&a), black_box(&b)))
     });
 
-    group.bench_function("auto_simd_chunks_exact_8", |bencher| {
+    group.bench_function("auto_simd_as_chunks_8", |bencher| {
         bencher.iter(|| dot_product_auto_simd(black_box(&a), black_box(&b)))
     });
 
@@ -24,6 +24,8 @@ fn bench_dot_product(c: &mut Criterion) {
     group.finish();
 }
 
+// ملاحظة: قياس `add_i32x8` لمتجه واحد هو مثال نحوي مبسّط فقط؛
+// في الإنتاج يجب رفع فحص ميزة العتاد (`is_x86_feature_detected!`) خارج الحلقة فوق الشريحة الكاملة.
 fn bench_add_i32x8(c: &mut Criterion) {
     let a = [1, 2, 3, 4, 5, 6, 7, 8];
     let b = [8, 7, 6, 5, 4, 3, 2, 1];
