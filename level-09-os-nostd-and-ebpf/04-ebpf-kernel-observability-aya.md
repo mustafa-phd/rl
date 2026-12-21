@@ -1,6 +1,6 @@
 # 9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)
 
-تتيح تقنية **eBPF** تشغيل برامج مصغّرة محقَّقة رياضيًا **داخل نواة Linux نفسها** بسرعة سلكية (Wire-Speed) دون تعديل شفرة النواة أو المخاطرة بتحطيمها — لفحص حزم الشبكة وإسقاط هجمات DDoS عند بطاقة الشبكة (**XDP/TC**)، وتتبع استدعاءات النظام (**Tracepoints/Kprobes**)، وكشف الاختراق (**IDS**)؛ وتمنحك مكتبة **`aya`** كتابة كود النواة وفضاء المستخدم معًا بـ **Rust النقية** دون حاجة لمترجم C أو `libbpf`.
+تتيح تقنية **eBPF** تشغيل برامج مصغّرة مدقَّقة ساكنًا عبر مدقّق eBPF **داخل نواة Linux نفسها** بسرعة سلكية (Wire-Speed) دون تعديل شفرة النواة أو إعادة تجميعها — لفحص حزم الشبكة وإسقاط هجمات DDoS عند بطاقة الشبكة (**XDP/TC**)، وتتبع استدعاءات النظام (**Tracepoints/Kprobes**)، وكشف الاختراق (**IDS**)؛ وتمنحك مكتبة **`aya`** كتابة كود النواة وفضاء المستخدم معًا بـ **Rust النقية** دون حاجة لمترجم C أو `libbpf`.
 
 ## مثال عملي: نموذج مرشّح حزم `XDP` يلتزم بقيود مدقّق eBPF (فحص الحدود وحلقات محدودة)
 
@@ -12,22 +12,39 @@
 enum XdpAction { Pass, Drop }
 
 const ETH_HLEN: usize = 14;
-const IPV4_HLEN: usize = 20; // ترويسة IPv4 القياسية بدون خيارات (IHL=5)
+const IPV4_MIN_HLEN: usize = 20; // الحد الأدنى لترويسة IPv4 (IHL=5)
 const ETH_P_IPV4: u16 = 0x0800;
+const IPPROTO_TCP: u8 = 6;
+const IPPROTO_UDP: u8 = 17;
 const BLOCKED_PORTS: [u16; 2] = [23, 2323]; // حظر Telnet فورًا عند بطاقة الشبكة
 
 fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    // فحص طول Ethernet (14B) + ترويسة IPv4 قياسية بلا خيارات (20B، IHL=5) + أول 4 بايتات نقل (38B؛ وإلا Pass)
-    if pkt.len() < ETH_HLEN + IPV4_HLEN + 4 {
+    // 1) فحص الحد الأدنى: Ethernet (14B) + ترويسة IPv4 الأساسية (20B)
+    if pkt.len() < ETH_HLEN + IPV4_MIN_HLEN {
         return XdpAction::Pass;
     }
     let ethertype = u16::from_be_bytes([pkt[12], pkt[13]]);
     if ethertype != ETH_P_IPV4 {
         return XdpAction::Pass;
     }
+    // 2) التحقق من إصدار IPv4 وطول الترويسة الديناميكي IHL (≥ 5 أي ≥ 20 بايت)
+    let version = pkt[14] >> 4;
+    let ihl = (pkt[14] & 0x0F) as usize;
+    if version != 4 || ihl < 5 {
+        return XdpAction::Pass;
+    }
+    let ipv4_hlen = ihl * 4;
+    if pkt.len() < ETH_HLEN + ipv4_hlen + 4 {
+        return XdpAction::Pass;
+    }
+    // 3) قصر الفحص على بروتوكولي النقل TCP (6) و UDP (17) فقط
+    let proto = pkt[23];
+    if proto != IPPROTO_TCP && proto != IPPROTO_UDP {
+        return XdpAction::Pass;
+    }
     let dst_port = u16::from_be_bytes([
-        pkt[ETH_HLEN + IPV4_HLEN + 2],
-        pkt[ETH_HLEN + IPV4_HLEN + 3],
+        pkt[ETH_HLEN + ipv4_hlen + 2],
+        pkt[ETH_HLEN + ipv4_hlen + 3],
     ]);
 
     // حلقة محدودة الطول (2 تكرارات فقط) — يقبلها مدقّق eBPF لأنها مضمونة التوقف
@@ -43,14 +60,32 @@ fn main() {
     let mut telnet_pkt = [0u8; 38];
     telnet_pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
     telnet_pkt[14] = 0x45; // IPv4 + IHL=5 (ترويسة 20 بايت بلا خيارات)
+    telnet_pkt[23] = IPPROTO_TCP;
     telnet_pkt[36..38].copy_from_slice(&23u16.to_be_bytes());
 
     let mut https_pkt = telnet_pkt;
     https_pkt[36..38].copy_from_slice(&443u16.to_be_bytes());
 
+    let mut telnet_opts_pkt = [0u8; 42];
+    telnet_opts_pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+    telnet_opts_pkt[14] = 0x46; // IPv4 + IHL=6 (ترويسة 24 بايت مع خيارات)
+    telnet_opts_pkt[23] = IPPROTO_TCP;
+    telnet_opts_pkt[40..42].copy_from_slice(&23u16.to_be_bytes());
+
+    let mut icmp_pkt = telnet_pkt;
+    icmp_pkt[23] = 1; // ICMP (ليست TCP/UDP رغم وجود القيمة 23 في البايتين 36..38)
+
     assert_eq!(xdp_filter_packet(&telnet_pkt), XdpAction::Drop);
     assert_eq!(xdp_filter_packet(&https_pkt), XdpAction::Pass);
-    println!("Telnet={:?} | HTTPS={:?}", xdp_filter_packet(&telnet_pkt), xdp_filter_packet(&https_pkt));
+    assert_eq!(xdp_filter_packet(&telnet_opts_pkt), XdpAction::Drop);
+    assert_eq!(xdp_filter_packet(&icmp_pkt), XdpAction::Pass);
+    println!(
+        "Telnet={:?} | HTTPS={:?} | Telnet+Opts={:?} | ICMP={:?}",
+        xdp_filter_packet(&telnet_pkt),
+        xdp_filter_packet(&https_pkt),
+        xdp_filter_packet(&telnet_opts_pkt),
+        xdp_filter_packet(&icmp_pkt),
+    );
 }
 ```
 
