@@ -1,4 +1,5 @@
-//! ماسح هيكلي فائق السرعة بنمط **SWAR (`u64` — 8 بايت دفعة واحدة)** مع أقنعة بتّية (`Bitmasks`)
+//! ماسح هيكلي فائق السرعة بنمط **SIMD (`AVX2` — 64 بايت دفعة واحدة)** و **SWAR (`u64` — 8 بايت)**
+//! مع أقنعة بتّية (`Bitmasks`) وقناع تهريب بلا تفرّع (`simdjson` escape algorithm)
 //! وشريط مسطّح صفري النسخ (`Flat Tape`) — النواة الهندسية وراء `simdjson` و `gigatoken` و `simdxml`.
 
 /// نوع الرمز الهيكلي في الشريط المسطّح (`Flat Tape`).
@@ -49,24 +50,58 @@ pub fn prefix_xor(mut mask: u8) -> u8 {
     mask
 }
 
-/// حساب قناع البايتات المُهرَّبة بعد `\` مع ترحيل الحالة عبر حدود كتل 8 بايت.
+/// حساب قناع «داخل النص» على كتلة 64 بايت بلا تفرّع عبر `prefix_xor` بعرض 64-بت.
 #[inline]
-fn compute_escaped_mask(bs_mask: u8, prev_escaped: &mut bool) -> u8 {
-    if bs_mask == 0 && !*prev_escaped {
-        return 0;
-    }
-    let mut escaped = 0u8;
-    let mut prev = *prev_escaped;
-    for i in 0..8 {
-        if prev {
-            escaped |= 1 << i;
-            prev = false;
-        } else if (bs_mask & (1 << i)) != 0 {
-            prev = true;
-        }
-    }
-    *prev_escaped = prev;
-    escaped
+pub fn prefix_xor_u64(mut mask: u64) -> u64 {
+    mask ^= mask << 1;
+    mask ^= mask << 2;
+    mask ^= mask << 4;
+    mask ^= mask << 8;
+    mask ^= mask << 16;
+    mask ^= mask << 32;
+    mask
+}
+
+/// حساب قناع البايتات المُهرَّبة بعد `\` بلا تفرّع على كتلة 8 بايت (`simdjson` odd/even run algorithm).
+#[inline]
+fn compute_escaped_mask(bs_mask: u8, prev_escaped: &mut u8) -> u8 {
+    const EVEN_BITS: u8 = 0x55;
+    const ODD_BITS: u8 = 0xAA;
+
+    let prev = *prev_escaped;
+    let bs = bs_mask & !prev;
+    let starts = bs & !(bs << 1);
+    let even_starts = starts & EVEN_BITS;
+    let odd_starts = starts & ODD_BITS;
+
+    let even_carries = bs.wrapping_add(even_starts);
+    let (odd_carries, odd_overflow) = bs.overflowing_add(odd_starts);
+    *prev_escaped = u8::from(odd_overflow);
+
+    let escaped = ((even_carries ^ bs) & ODD_BITS) | ((odd_carries ^ bs) & EVEN_BITS);
+    escaped | prev
+}
+
+/// حساب قناع البايتات المُهرَّبة بعد `\` بلا تفرّع على كتلة 64 بايت مع ترحيل الحالة عبر الحدود.
+///
+/// يعتمد على خوارزمية `simdjson` لتحديد سلاسل الشرطات المائلة (`\`) الزوجية والفردية عبر `overflowing_add`.
+#[inline]
+fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
+    const EVEN_BITS: u64 = 0x5555_5555_5555_5555;
+    const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+
+    let prev = *prev_escaped;
+    let bs = bs_mask & !prev;
+    let starts = bs & !(bs << 1);
+    let even_starts = starts & EVEN_BITS;
+    let odd_starts = starts & ODD_BITS;
+
+    let even_carries = bs.wrapping_add(even_starts);
+    let (odd_carries, odd_overflow) = bs.overflowing_add(odd_starts);
+    *prev_escaped = u64::from(odd_overflow);
+
+    let escaped = ((even_carries ^ bs) & ODD_BITS) | ((odd_carries ^ bs) & EVEN_BITS);
+    escaped | prev
 }
 
 #[inline]
@@ -81,6 +116,18 @@ fn structural_kind(byte: u8) -> Option<TokenKind> {
         _ => None,
     }
 }
+
+/// جدول بحث ثابت (`256 B`) لتحويل أي رمز هيكلي مُصنَّف في المرحلة 1 إلى `TokenKind` بلا تفرّع.
+const STRUCT_KIND_LUT: [TokenKind; 256] = {
+    let mut lut = [TokenKind::Comma; 256];
+    lut[b'{' as usize] = TokenKind::LBrace;
+    lut[b'}' as usize] = TokenKind::RBrace;
+    lut[b'[' as usize] = TokenKind::LBracket;
+    lut[b']' as usize] = TokenKind::RBracket;
+    lut[b':' as usize] = TokenKind::Colon;
+    lut[b',' as usize] = TokenKind::Comma;
+    lut
+};
 
 /// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
 pub fn scan_naive(input: &[u8]) -> Tape<'_> {
@@ -128,7 +175,7 @@ pub fn scan_naive(input: &[u8]) -> Tape<'_> {
 
 /// حالة الترحيل بين كتل 8 بايت في ماسح SWAR.
 struct SwarState<'a> {
-    prev_escaped: bool,
+    prev_escaped: u8,
     prev_in_string: u8,
     open_quote: Option<usize>,
     tape: Tape<'a>,
@@ -186,10 +233,10 @@ impl<'a> SwarState<'a> {
     }
 }
 
-/// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع قناع النصوص بلا تفرّع وشريط `Tape` مسطّح صفري النسخ.
+/// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع قناع تهريب ونصوص بلا تفرّع وشريط `Tape` مسطّح صفري النسخ.
 pub fn scan_swar(input: &[u8]) -> Tape<'_> {
     let mut state = SwarState {
-        prev_escaped: false,
+        prev_escaped: 0,
         prev_in_string: 0,
         open_quote: None,
         tape: Vec::with_capacity(input.len() / 4),
@@ -209,6 +256,241 @@ pub fn scan_swar(input: &[u8]) -> Tape<'_> {
     }
 
     state.tape
+}
+
+/// حالة الترحيل بين كتل 64 بايت في ماسح SIMD (AVX2 أو المسار المحمول).
+struct BlockState64<'a> {
+    prev_escaped: u64,
+    prev_in_string: u64,
+    open_quote: Option<usize>,
+    tape: Tape<'a>,
+}
+
+impl<'a> BlockState64<'a> {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            prev_escaped: 0,
+            prev_in_string: 0,
+            open_quote: None,
+            tape: Vec::with_capacity(cap),
+        }
+    }
+
+    /// المرحلة 1.5 (تهريب + قناع نصوص 64-بت) والمرحلة 2 (بناء الشريط المسطّح `Flat Tape`).
+    #[inline(always)]
+    fn process_masks(
+        &mut self,
+        bs_mask: u64,
+        quote_mask: u64,
+        struct_mask: u64,
+        valid_mask: u64,
+        base: usize,
+        input: &'a [u8],
+    ) {
+        let bs = bs_mask & valid_mask;
+        let escaped = compute_escaped_mask_u64(bs, &mut self.prev_escaped);
+
+        let unescaped_quotes = quote_mask & !escaped & valid_mask;
+        let string_mask = prefix_xor_u64(unescaped_quotes) ^ self.prev_in_string;
+        // ترحيل البت الأعلى (bit 63) كقناع 0 أو u64::MAX للكتلة التالية بلا تفرّع
+        self.prev_in_string = ((string_mask as i64) >> 63) as u64;
+
+        let active_struct = struct_mask & valid_mask & !string_mask;
+        let mut combined = active_struct | unescaped_quotes;
+
+        while combined != 0 {
+            let bit = combined.trailing_zeros() as usize;
+            combined &= combined - 1;
+            let pos = base + bit;
+            let byte = input[pos];
+            if byte == b'"' {
+                if let Some(start) = self.open_quote.take() {
+                    self.tape.push(Token {
+                        kind: TokenKind::String,
+                        pos: start,
+                        slice: &input[start + 1..pos],
+                    });
+                } else {
+                    self.open_quote = Some(pos);
+                }
+            } else {
+                self.tape.push(Token {
+                    kind: STRUCT_KIND_LUT[byte as usize],
+                    pos,
+                    slice: &input[pos..pos + 1],
+                });
+            }
+        }
+    }
+}
+
+/// تصنيف كتلة 64 بايت عبر SWAR محمول (8 كلمات `u64`) لإنتاج أقنعة 64-بت على المعماريات غير الداعمة لـ AVX2.
+#[inline]
+fn classify_block_64_portable(block: &[u8; 64]) -> (u64, u64, u64) {
+    let mut bs_mask = 0u64;
+    let mut quote_mask = 0u64;
+    let mut struct_mask = 0u64;
+
+    let (words, _) = block.as_chunks::<8>();
+    for (i, chunk) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*chunk);
+        let shift = i * 8;
+        bs_mask |= u64::from(eq_mask_u64(word, b'\\')) << shift;
+        quote_mask |= u64::from(eq_mask_u64(word, b'"')) << shift;
+        let sm = eq_mask_u64(word, b'{')
+            | eq_mask_u64(word, b'}')
+            | eq_mask_u64(word, b'[')
+            | eq_mask_u64(word, b']')
+            | eq_mask_u64(word, b':')
+            | eq_mask_u64(word, b',');
+        struct_mask |= u64::from(sm) << shift;
+    }
+
+    (bs_mask, quote_mask, struct_mask)
+}
+
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
+fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
+    let mut state = BlockState64::with_capacity(input.len() / 4);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let (bs_mask, quote_mask, struct_mask) = classify_block_64_portable(chunk);
+        state.process_masks(bs_mask, quote_mask, struct_mask, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        let (bs_mask, quote_mask, struct_mask) = classify_block_64_portable(&tail);
+        state.process_masks(
+            bs_mask,
+            quote_mask,
+            struct_mask,
+            valid_mask,
+            chunks.len() * 64,
+            input,
+        );
+    }
+
+    state.tape
+}
+
+/// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة عبر متجهي 32 بايت)**:
+/// تصنيف متجهي بجدول Nibble (`_mm256_shuffle_epi8`) لستة رموز هيكلية معًا + `cmpeq` للشرطة المائلة وعلامة الاقتباس.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
+    use std::arch::x86_64::*;
+
+    // جدول Nibble لتصنيف الرموز الستة { } [ ] : , دفعة واحدة دون أي إيجابيات كاذبة:
+    // bit 0 (0x01): '[' (0x5B), ']' (0x5D), '{' (0x7B), '}' (0x7D) -> lo in {B, D}, hi in {5, 7}
+    // bit 1 (0x02): ':' (0x3A)                                     -> lo = A, hi = 3
+    // bit 2 (0x04): ',' (0x2C)                                     -> lo = C, hi = 2
+    let lo_tbl = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x02, 0x01, 0x04, 0x01, 0, 0,
+    );
+    let hi_tbl = _mm256_setr_epi8(
+        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x02, 0, 0x01, 0,
+        0x01, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let mask_0f = _mm256_set1_epi8(0x0F);
+    let zero = _mm256_setzero_si256();
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+    let v_quote = _mm256_set1_epi8(b'"' as i8);
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn classify_64(
+        ptr: *const u8,
+        lo_tbl: __m256i,
+        hi_tbl: __m256i,
+        mask_0f: __m256i,
+        zero: __m256i,
+        v_bs: __m256i,
+        v_quote: __m256i,
+    ) -> (u64, u64, u64) {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
+        let v0 = _mm256_loadu_si256(ptr as *const __m256i);
+        let v1 = _mm256_loadu_si256(ptr.add(32) as *const __m256i);
+
+        let bs0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, v_bs)) as u32 as u64;
+        let bs1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, v_bs)) as u32 as u64;
+        let bs_mask = bs0 | (bs1 << 32);
+
+        let q0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, v_quote)) as u32 as u64;
+        let q1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, v_quote)) as u32 as u64;
+        let quote_mask = q0 | (q1 << 32);
+
+        let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
+        let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
+        let non_s0 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), zero)) as u32 as u64;
+
+        let lo1 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v1, mask_0f));
+        let hi1 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), mask_0f));
+        let non_s1 =
+            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), zero)) as u32 as u64;
+
+        let struct_mask = !(non_s0 | (non_s1 << 32));
+        (bs_mask, quote_mask, struct_mask)
+    }
+
+    let mut state = BlockState64::with_capacity(input.len() / 4);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let (bs_mask, quote_mask, struct_mask) = classify_64(
+            chunk.as_ptr(),
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            zero,
+            v_bs,
+            v_quote,
+        );
+        state.process_masks(bs_mask, quote_mask, struct_mask, u64::MAX, idx * 64, input);
+    }
+
+    // معالجة الذيل غير المحاذي (< 64 بايت) عبر مخزن مكدس `[0u8; 64]` وقناع `valid_mask` دون قراءة خارج الحدود
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        let (bs_mask, quote_mask, struct_mask) = classify_64(
+            tail.as_ptr(),
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            zero,
+            v_bs,
+            v_quote,
+        );
+        state.process_masks(
+            bs_mask,
+            quote_mask,
+            struct_mask,
+            valid_mask,
+            chunks.len() * 64,
+            input,
+        );
+    }
+
+    state.tape
+}
+
+/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+pub fn scan_simd(input: &[u8]) -> Tape<'_> {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
+        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
+        return unsafe { scan_simd_avx2(input) };
+    }
+    scan_simd_portable(input)
 }
 
 /// توليد حمولة JSON حتمية للاختبارات وقياسات الأداء (`criterion`).
@@ -231,6 +513,26 @@ pub fn sample_json_payload(records: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// التحقق من تطابق جميع الماسحات (الساذج، SWAR، المحمول 64B، و SIMD/AVX2) بايتًا لبايت.
+    fn assert_all_scanners_match(input: &[u8]) {
+        let naive = scan_naive(input);
+        let swar = scan_swar(input);
+        let portable = scan_simd_portable(input);
+        let simd = scan_simd(input);
+
+        let label = String::from_utf8_lossy(input);
+        assert_eq!(swar, naive, "scan_swar mismatch on {label}");
+        assert_eq!(portable, naive, "scan_simd_portable mismatch on {label}");
+        assert_eq!(simd, naive, "scan_simd mismatch on {label}");
+
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
+            let avx2 = unsafe { scan_simd_avx2(input) };
+            assert_eq!(avx2, naive, "scan_simd_avx2 mismatch on {label}");
+        }
+    }
+
     #[test]
     fn eq_mask_u64_matches_all_256_bit_patterns() {
         for expected in 0u8..=255 {
@@ -246,9 +548,40 @@ mod tests {
     }
 
     #[test]
+    fn branchless_escape_mask_u8_matches_scalar_reference_exhaustively() {
+        for prev_init in [0u8, 1u8] {
+            for bs_mask in 0u8..=255 {
+                let mut ref_escaped = 0u8;
+                let mut ref_prev = prev_init != 0;
+                for i in 0..8 {
+                    if ref_prev {
+                        ref_escaped |= 1 << i;
+                        ref_prev = false;
+                    } else if (bs_mask & (1 << i)) != 0 {
+                        ref_prev = true;
+                    }
+                }
+
+                let mut branchless_prev = prev_init;
+                let got = compute_escaped_mask(bs_mask, &mut branchless_prev);
+                assert_eq!(
+                    got, ref_escaped,
+                    "u8 escaped mismatch for bs={bs_mask:#010b}, prev={prev_init}"
+                );
+                assert_eq!(
+                    branchless_prev,
+                    u8::from(ref_prev),
+                    "u8 carry mismatch for bs={bs_mask:#010b}, prev={prev_init}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn handles_empty_and_unaligned_tail_lengths() {
         assert!(scan_swar(b"").is_empty());
-        assert_eq!(scan_swar(b""), scan_naive(b""));
+        assert!(scan_simd(b"").is_empty());
+        assert_all_scanners_match(b"");
 
         let samples: &[&[u8]] = &[
             b"{",
@@ -257,17 +590,24 @@ mod tests {
             b"{\"k\":1}",
             b"{\"a\":\"b\"}",
             b"{\"a\":\"{,}\",\"c\":[1,2,3]}",
+            "{\"ar\":\"مرحبا {1,2}\",\"n\":42}".as_bytes(),
         ];
         for &s in samples {
-            assert_eq!(scan_swar(s), scan_naive(s), "mismatch on {:?}", s);
+            assert_all_scanners_match(s);
+        }
+
+        // اختبار جميع الأطوال من 1 إلى 130 بايت (عبور حدود 8 و 32 و 64 و 128 بايت)
+        let base = sample_json_payload(4);
+        for len in 1..=130.min(base.len()) {
+            assert_all_scanners_match(&base[..len]);
         }
     }
 
     #[test]
     fn ignores_structural_bytes_inside_strings_and_zero_copy_slices() {
         let input = br#"{"k":"{a:[1,2]:3}","x":[1,2]}"#;
-        let tape = scan_swar(input);
-        assert_eq!(tape, scan_naive(input));
+        assert_all_scanners_match(input);
+        let tape = scan_simd(input);
 
         let strings: Vec<&[u8]> = tape
             .iter()
@@ -287,29 +627,35 @@ mod tests {
 
     #[test]
     fn handles_escaped_quotes_and_backslashes_across_chunk_boundaries() {
-        // وضع `\"` و `\\"` عبر حدود 8 بايت بدقة
+        // وضع `\"` و `\\"` و `\\\"` عبر حدود 8 بايت و 64 بايت بدقة
         let cases: &[&[u8]] = &[
             br#"{"a":"x\"y{,}z","b":1}"#,
             br#"{"a":"123456\"78","b":"end\\"}"#,
             br#"{"p":"0123456\\","q":"{}"}"#,
+            br#"{"t":"a\\\"{,}b","u":"c\\\\\"d","v":"e\\\\"{}"}"#,
             br#"{"unterminated":"{,}"#,
         ];
         for &c in cases {
-            assert_eq!(
-                scan_swar(c),
-                scan_naive(c),
-                "mismatch on {}",
-                String::from_utf8_lossy(c)
-            );
+            assert_all_scanners_match(c);
+        }
+
+        // اختبار عبور حدود 64 بايت بعدد شرطات مائلة من 1 إلى 6 (مواضع 60..66)
+        for prefix_len in 55..=66 {
+            for bs_count in 1..=6 {
+                let mut buf = Vec::with_capacity(128);
+                buf.extend_from_slice(b"{\"s\":\"");
+                buf.resize(prefix_len, b'a');
+                buf.extend(std::iter::repeat_n(b'\\', bs_count));
+                buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
+                assert_all_scanners_match(&buf);
+            }
         }
     }
 
     #[test]
-    fn swar_matches_naive_on_large_payload() {
+    fn swar_and_simd_match_naive_on_large_payload() {
         let payload = sample_json_payload(256);
-        let naive = scan_naive(&payload);
-        let swar = scan_swar(&payload);
-        assert_eq!(swar, naive);
-        assert!(!swar.is_empty());
+        assert_all_scanners_match(&payload);
+        assert!(!scan_simd(&payload).is_empty());
     }
 }

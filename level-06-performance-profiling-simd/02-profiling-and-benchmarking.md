@@ -29,17 +29,17 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة criterion في dev-dependencies]
-// use criterion::{criterion_group, criterion_main, Criterion};
-// use std::hint::black_box;
-//
-// fn bench_sum(c: &mut Criterion) {
-//     let data: Vec<u64> = (1..=10_000).collect();
-//     c.bench_function("sum_squares_10k", |b| {
-//         b.iter(|| sum_squares(black_box(&data)))
-//     });
-// }
-// criterion_group!(benches, bench_sum);
-// criterion_main!(benches);
+use criterion::{criterion_group, criterion_main, Criterion};
+use std::hint::black_box;
+
+fn bench_sum(c: &mut Criterion) {
+    let data: Vec<u64> = (1..=10_000).collect();
+    c.bench_function("sum_squares_10k", |b| {
+        b.iter(|| sum_squares(black_box(&data)))
+    });
+}
+criterion_group!(benches, bench_sum);
+criterion_main!(benches);
 ```
 
 ```bash

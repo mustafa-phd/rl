@@ -35,11 +35,11 @@ fn main() {
 
 ```rust
 // [ليلي: std::simd يتطلب #![feature(portable_simd)] على nightly أو حزمة wide على stable]
-// #![feature(portable_simd)]
-// use std::simd::f32x8;
-// fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
-//     (f32x8::from_array(a) + f32x8::from_array(b)).to_array()
-// }
+#![feature(portable_simd)]
+use std::simd::f32x8;
+fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
+    (f32x8::from_array(a) + f32x8::from_array(b)).to_array()
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `chunks_exact(8)` و **`wide::f32x8`** في [`lib.rs`](../examples/level-06-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-06-performance/benches/simd_benchmarks.rs):
