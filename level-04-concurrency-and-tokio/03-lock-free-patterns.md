@@ -6,6 +6,7 @@
 
 ```rust
 use std::cell::UnsafeCell;
+use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -40,6 +41,7 @@ unsafe impl<T: Send> Sync for SpinLock<T> {}
 
 struct SpinGuard<'a, T> {
     lock: &'a SpinLock<T>,
+    _marker: PhantomData<&'a mut T>,
 }
 
 impl<T> SpinLock<T> {
@@ -53,7 +55,7 @@ impl<T> SpinLock<T> {
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
             {
-                return SpinGuard { lock: self };
+                return SpinGuard { lock: self, _marker: PhantomData };
             }
             // الدوران على قراءة فقط (Relaxed) يُبقي سطر الكاش في حالة Shared ويقلّل Cache Line Bouncing
             while self.locked.load(Ordering::Relaxed) {
@@ -103,6 +105,8 @@ fn main() {
     println!("peak={}, sum={sum}", PEAK.load(Ordering::Relaxed));
 }
 ```
+
+> **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فإن احتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بمشاركة `&T` عبر `Deref` بين خيطين وحدوث سباق بيانات في Rust آمن. إضافة `PhantomData<&'a mut T>` تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -163,14 +167,14 @@ impl SeqPoint {
     const fn new(x: u64, y: u64) -> Self {
         Self { seq: AtomicUsize::new(0), x: AtomicU64::new(x), y: AtomicU64::new(y) }
     }
-    // كاتب واحد (أو محمي بقفل للكتّاب فقط)
+    // كاتب واحد فقط (يجب على المستدعي تسلسل الكتّاب المتزامنين خارجيًا بقفل للكتّاب)
     fn write(&self, x: u64, y: u64) {
         let s = self.seq.load(Ordering::Relaxed);
-        self.seq.store(s + 1, Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release); // يفصل وسم البداية الفردي عن كتابة الحقول
         self.x.store(x, Ordering::Relaxed);
         self.y.store(y, Ordering::Relaxed);
-        self.seq.store(s + 2, Ordering::Release); // ينشر اللقطة الزوجية المتسقة
+        self.seq.store(s.wrapping_add(2), Ordering::Release); // ينشر اللقطة الزوجية المتسقة
     }
     fn read(&self) -> (u64, u64) {
         loop {
@@ -209,7 +213,7 @@ fn main() {
 
 - **لماذا لا يكفي فصل `load()` عن `store()`؟** قراءة قيمة ثم فحصها ثم كتابتها بعمليتين منفصلتين تخلق ثغرة **TOCTOU** (قد يغيّر خيط آخر القيمة بين القراءة والكتابة)؛ حلقة CAS تضمن أن التعديل لا يثبت إلا إذا بقيت القيمة كما قرأتها.
 - **متى يكون `SpinLock` كارثة؟** إذا حجز خيط الـ `SpinLock` ثم أوقفه مجدول نظام التشغيل (Preemption)، ستظل بقية النوى تدور بـ 100% CPU بلا فائدة! لذلك في User-space استخدم `std::sync::Mutex` (الذي ينام عبر بدائيات النظام مثل `futex` على Linux)، واحصر `SpinLock` في النواة أو أقسام حرجة مدتها بضع نانوثوانٍ فقط.
-- **ملاحظة:** لتحديثات الأرقام البسيطة وفّرت المكتبة القياسية `try_update` (المعروفة سابقًا بـ `fetch_update`) و `fetch_max` و `fetch_min` المبنية داخليًا على حلقة CAS.
+- **ملاحظة:** لتحديثات الأرقام البسيطة وفّرت المكتبة القياسية `try_update` (المعروفة سابقًا بـ `fetch_update`) التي تشغّل حلقة CAS داخليًا، بينما تُترجَم `fetch_max` و `fetch_min` إلى تعليمات LLVM الداخلية `atomicrmw` (تعليمة مفردة مثل `ldumax` على معمارية ARMv8.1 LSE عند دعمها، أو حلقة CAS/LL-SC بخلاف ذلك).
 
 ## خطأ شائع
 
