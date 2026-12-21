@@ -46,6 +46,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | **`ex-06-perf-swar`** | المستوى 6 | تخطيط الذاكرة، محاذاة سطر الكاش، المسار الصفري التخصيص، وأقنعة `SWAR` البتّية | `CompactRecord`، `CachePaddedSlot`، `append_csv_reuse`، `sanitize_tabs`، `eq_mask_u64`، `prefix_xor`، و `count_structural_commas` | `cargo test -p ex-06-perf-swar` |
 | **`ex-07-unsafe-ffi`** | المستوى 7 | تغليف آمن فوق `MaybeUninit` و `NonNull` وحدود FFI دون UB | `init_array`، `safe_slice_from_ffi`، و `OwnedBox<T>` مع `Drop` | `cargo test -p ex-07-unsafe-ffi` |
 | **`ex-08-constant-time`** | المستوى 8 | المقارنة ثابتة الزمن، الاختيار بلا تفرّع، وتصفير الأسرار عند `Drop` | `ct_eq`، `ct_select`، `zeroize_bytes`، و `SecretBuf<N>` | `cargo test -p ex-08-constant-time` |
+| **`ex-09-nostd-mmio`** | المستوى 9 | `#![no_std]`، سجلات `MMIO`، تجريد `embedded-hal`، وترشيح `XDP` | `FixedBuf<N>`، `VolatileReg<u32>` (`set_bits`/`clear_bits`/`wait_ready`)، `TempSensor`/`pulse_reset`، و `xdp_filter_packet` | `cargo test -p ex-09-nostd-mmio` |
 
 ## أخطاء شائعة تجنّبها
 

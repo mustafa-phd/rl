@@ -89,6 +89,8 @@ fn main() {
 }
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `xdp_filter_packet` بفحوصات حدود IPv4/IHL و TCP/UDP دون `panic!` في [`ex-09-nostd-mmio`](../exercises/ex-09-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio`.
+
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** (Rust `no_std`)
 
 ```rust

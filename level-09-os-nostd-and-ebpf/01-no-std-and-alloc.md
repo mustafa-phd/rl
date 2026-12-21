@@ -86,6 +86,8 @@ impl<const N: usize> Write for FixedBuf<N> {
 > **تطبيق عملي قابل للتشغيل:** جرّب وحدة `FixedBuf` الكاملة في [`src/fixed_buf.rs`](../examples/level-09-nostd/src/fixed_buf.rs) ضمن حزمة [`level-09-nostd`](../examples/level-09-nostd/) (بصفر تبعيات خارجية) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-09-nostd` (بتفعيل `#![no_std]` الصارم) و `cargo test --manifest-path examples/Cargo.toml -p level-09-nostd`.
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` مع `core::fmt::Write` وفحص السعة بلا تخصيص Heap في [`ex-09-nostd-mmio`](../exercises/ex-09-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio`.
+
 ### هيكل ملف تنفيذي Bare-Metal حقيقي (`#![no_std]` + `#![no_main]`)
 
 ```rust
