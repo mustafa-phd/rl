@@ -134,15 +134,20 @@ impl Node {
                 }
                 self.role = Role::Follower;
                 self.deadline = clk.now() + rng.range(12, 28);
-                self.log.truncate(prev_idx);
-                self.log.extend(entries);
-                self.commit = self.commit.max(commit.min(self.log.len()));
-                net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: true, matched: self.log.len() });
+                // قواعد Raft Fig.2 (3-5): فحص التعارض قبل الحذف ثم الالتزام حتى last_new
+                let last_new = prev_idx + entries.len();
+                for (i, e) in entries.into_iter().enumerate() {
+                    let idx = prev_idx + i;
+                    if self.log.get(idx).is_some_and(|old| old.term != e.term) { self.log.truncate(idx); }
+                    if idx >= self.log.len() { self.log.push(e); }
+                }
+                self.commit = self.commit.max(commit.min(last_new));
+                net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: true, matched: last_new });
             }
             Rpc::AppendResp { term, ok, matched } => {
                 if term > self.term { self.step_down(term, clk, rng); return; }
                 if self.role == Role::Leader && term == self.term && ok {
-                    self.matched.insert(from, matched);
+                    self.matched.entry(from).and_modify(|m| *m = (*m).max(matched)).or_insert(matched);
                     for i in (self.commit + 1..=self.log.len()).rev() {
                         // قاعدة Raft §5.4.2: لا يُلتزم إلا بمداخل الدورة الحالية عند تحقق النصاب
                         if self.log[i - 1].term == self.term
