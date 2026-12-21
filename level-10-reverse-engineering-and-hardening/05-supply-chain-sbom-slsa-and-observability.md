@@ -31,6 +31,39 @@ fn main() {
 }
 ```
 
+### خطّ سلسلة التوريد (`cargo-auditable`, `cosign`) وتتبّع `OpenTelemetry` (`tracing`)
+
+```bash
+# 1) بناء ثنائي يحمل SBOM مضغوطة للتبعيات ثم فحص الثنائي المنشور ضد RustSec:
+cargo auditable build --release --locked
+cargo audit bin target/release/edge-gw
+
+# 2) التحقق من إثبات مصدر البناء (SLSA Provenance) الموقَّع بـ Sigstore قبل النشر:
+cosign verify-attestation --type slsaprovenance \
+  --certificate-identity-regexp 'github\.com/org/repo' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  target/release/edge-gw
+```
+
+```rust
+// [خارجي: يتطلب tracing و tracing-subscriber و tracing-opentelemetry و opentelemetry-otlp]
+use tracing::instrument;
+use tracing_subscriber::prelude::*;
+
+// ربط طبقة OpenTelemetry بـ tracing لتصدير المقاطع عبر OTLP
+fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
+    let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+    tracing_subscriber::registry().with(otel_layer).init();
+}
+
+// skip(secret) يحجب السر تمامًا من حقول Span المُصدَّرة إلى Jaeger/Tempo!
+#[instrument(skip(secret), fields(artifact = %name))]
+fn deploy_release(name: &str, secret: &str) {
+    let _ = secret; // يُستخدم داخليًا دون تسجيله في OTLP
+    tracing::info!("verified SLSA provenance; deploying artifact");
+}
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

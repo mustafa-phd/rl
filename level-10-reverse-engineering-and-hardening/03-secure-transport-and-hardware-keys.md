@@ -30,6 +30,34 @@ fn main() {
 }
 ```
 
+### ربط `rustls::sign::SigningKey` بوحدة `HSM` عبر `cryptoki` (`PKCS#11`)
+
+```rust
+// [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
+use std::sync::Arc;
+use cryptoki::{mechanism::Mechanism, object::ObjectHandle, session::Session};
+use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
+
+#[derive(Debug)]
+struct Pkcs11Key { session: Arc<Session>, key: ObjectHandle } // مقبض معتم فقط — بلا مفتاح في RAM
+
+impl Signer for Pkcs11Key {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        self.session.sign(&Mechanism::Eddsa, self.key, message) // التوقيع يتم داخل شريحة الـ HSM
+            .map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
+    }
+    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+}
+
+impl SigningKey for Pkcs11Key {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered.contains(&SignatureScheme::ED25519)
+            .then(|| Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>)
+    }
+    fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
+}
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
