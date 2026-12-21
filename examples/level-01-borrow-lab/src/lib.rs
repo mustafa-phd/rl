@@ -1,0 +1,131 @@
+//! مختبر المستوى 1 المتعدد الوحدات للتعايش الواقعي مع مدقق الاستعارة (`Borrow Checker`):
+//! - [`error`]: أخطاء مهيكَلة للتعافي من السطور التالفة بلا `panic!`.
+//! - [`parser`]: مدد صلاحية صريحة (`EventView<'a>`, `ParserCursor<'a>`) وتقسيم شرائح صفري النسخ وحدود `UTF-8`.
+//! - [`normalize`]: حجب الأسرار بالنسخ عند الكتابة (`Cow<'a, str>`).
+//! - [`session`]: التعديل الداخلي (`RefCell<AuditMetrics>`) عبر `&self` دون تعطيل القراءة المرجعية.
+
+#![forbid(unsafe_code)]
+
+pub mod error;
+pub mod normalize;
+pub mod parser;
+pub mod session;
+
+use crate::normalize::NormalizedEvent;
+use crate::parser::parse_event_line;
+use crate::session::AuditSession;
+
+/// يحلّل دفعة سجلات نصية كاملة مع تعافٍ مهيكَل: السطور الصالحة تُفهرس صفريًا،
+/// والسطور التالفة تُجمع في `session.rejected()` دون أي `panic!`.
+pub fn ingest_batch<'a>(raw: &'a str) -> AuditSession<'a> {
+    let mut events = Vec::new();
+    let mut rejected = Vec::new();
+
+    for (idx, line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        match parse_event_line(line_no, line) {
+            Ok(view) => events.push(NormalizedEvent::from_view(view)),
+            Err(err) => rejected.push(err),
+        }
+    }
+
+    AuditSession::new(events, rejected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ParseErrorKind;
+    use crate::normalize::redact_token;
+    use crate::parser::{safe_utf8_preview, Level, ParserCursor};
+    use std::borrow::Cow;
+
+    #[test]
+    fn cursor_decouples_mutable_borrow_from_input_lifetime() {
+        let raw = String::from("2026-12-21T10:00Z|AUDIT|auth|login ok");
+        let mut cursor = ParserCursor::new(&raw);
+
+        let ts = cursor.take_until('|').expect("timestamp");
+        let lvl = cursor.take_until('|').expect("level");
+        let svc = cursor.take_until('|').expect("service");
+        let msg = cursor.take_rest();
+
+        // جميع الشرائح الأربع حيّة معًا وتشير مباشرةً إلى ذاكرة `raw` (صفر نسخ).
+        let base = raw.as_ptr() as usize;
+        let end = base + raw.len();
+        for part in [ts, lvl, svc, msg] {
+            assert!((base..=end).contains(&(part.as_ptr() as usize)));
+        }
+        assert_eq!(
+            (ts, lvl, svc, msg),
+            ("2026-12-21T10:00Z", "AUDIT", "auth", "login ok")
+        );
+    }
+
+    #[test]
+    fn cow_redaction_borrows_clean_lines_and_allocates_only_on_secrets() {
+        let clean = redact_token("تم التحقق من الهوية بنجاح 🦀");
+        assert!(matches!(clean, Cow::Borrowed(_)));
+        assert_eq!(clean, "تم التحقق من الهوية بنجاح 🦀");
+
+        let sensitive = redact_token("user=alice token=sec_9912; ip=10.0.0.1");
+        assert!(matches!(sensitive, Cow::Owned(_)));
+        assert_eq!(sensitive, "user=alice token=[REDACTED]; ip=10.0.0.1");
+    }
+
+    #[test]
+    fn ingest_batch_recovers_from_malformed_lines_and_tracks_refcell_metrics() {
+        let batch = "\
+2026-12-21T10:00Z|INFO|gateway|طلب سليم من العميل 🦀
+malformed_line_without_delimiters
+2026-12-21T10:01Z|BOGUS|auth|مستوى غير معروف
+2026-12-21T10:02Z|AUDIT|auth|تسجيل دخول token=topsecret_xyz مكتمل
+   
+2026-12-21T10:03Z|ERROR| |خدمة فارغة";
+
+        let session = ingest_batch(batch);
+        assert_eq!(session.events().len(), 2);
+        assert_eq!(session.rejected().len(), 4);
+
+        assert_eq!(session.rejected()[0].line_no, 2);
+        assert!(matches!(
+            session.rejected()[0].kind,
+            ParseErrorKind::MissingDelimiter { .. }
+        ));
+        assert_eq!(session.rejected()[1].line_no, 3);
+        assert!(matches!(
+            session.rejected()[1].kind,
+            ParseErrorKind::UnknownLevel(_)
+        ));
+        assert_eq!(session.rejected()[2].line_no, 5);
+        assert_eq!(session.rejected()[2].kind, ParseErrorKind::EmptyLine);
+        assert_eq!(session.rejected()[3].line_no, 6);
+        assert_eq!(
+            session.rejected()[3].kind,
+            ParseErrorKind::EmptyField("service")
+        );
+
+        let auth_events = session.query_by_service("auth");
+        assert_eq!(auth_events.len(), 1);
+        assert!(!auth_events[0].is_zero_copy());
+        assert_eq!(
+            auth_events[0].message.as_ref(),
+            "تسجيل دخول token=[REDACTED] مكتمل"
+        );
+
+        let info_events = session.query_by_level(Level::Info);
+        assert_eq!(info_events.len(), 1);
+        assert!(info_events[0].is_zero_copy());
+
+        // معاينة UTF-8 آمنة وسط حرف عربي دون panic!
+        let preview = session.render_preview(0, 5).expect("event 0 exists");
+        assert_eq!(preview, "طل");
+        assert_eq!(safe_utf8_preview("مرحبا🦀", 12), "مرحبا");
+
+        let metrics = session.metrics_snapshot();
+        assert_eq!(metrics.queries_executed, 2);
+        assert_eq!(metrics.previews_rendered, 1);
+        assert_eq!(metrics.zero_copy_events, 1);
+        assert_eq!(metrics.redacted_events, 1);
+    }
+}

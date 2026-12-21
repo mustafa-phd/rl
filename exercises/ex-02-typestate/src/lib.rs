@@ -99,23 +99,39 @@ impl Port {
     }
 }
 
-/// علامات الحالات صفرية الحجم (`Zero-Sized Types`).
-#[derive(Debug)]
-pub struct Disconnected;
-#[derive(Debug)]
-pub struct Connected;
-#[derive(Debug)]
-pub struct Authenticated;
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ `ConnectionState` لحالة مزوّرة.
+    pub trait Sealed {}
+}
 
-/// آلة حالة اتصال محروسة بالأنواع (`Typestate FSM`).
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `Connection<State>` في الحالات الشرعية فقط.
+pub trait ConnectionState: sealed::Sealed {}
+
+/// علامات الحالات صفرية الحجم (`Zero-Sized Types`) غير قابلة للإنشاء خارج الحزمة.
 #[derive(Debug)]
-pub struct Connection<State> {
+pub struct Disconnected(());
+#[derive(Debug)]
+pub struct Connected(());
+#[derive(Debug)]
+pub struct Authenticated(());
+
+impl sealed::Sealed for Disconnected {}
+impl sealed::Sealed for Connected {}
+impl sealed::Sealed for Authenticated {}
+
+impl ConnectionState for Disconnected {}
+impl ConnectionState for Connected {}
+impl ConnectionState for Authenticated {}
+
+/// آلة حالة اتصال محروسة بالأنواع (`Typestate FSM`) وسمة مختومة (`ConnectionState`) وحقول خاصة.
+#[derive(Debug)]
+pub struct Connection<State: ConnectionState> {
     host: String,
     port: Port,
     _state: PhantomData<fn() -> State>,
 }
 
-impl<State> Connection<State> {
+impl<State: ConnectionState> Connection<State> {
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -497,6 +513,14 @@ mod tests {
 
     #[test]
     fn phantom_state_is_zero_sized() {
+        fn assert_sealed<S: ConnectionState>() {}
+        assert_sealed::<Disconnected>();
+        assert_sealed::<Connected>();
+        assert_sealed::<Authenticated>();
+
+        assert_eq!(std::mem::size_of::<Disconnected>(), 0);
+        assert_eq!(std::mem::size_of::<Connected>(), 0);
+        assert_eq!(std::mem::size_of::<Authenticated>(), 0);
         assert_eq!(std::mem::size_of::<PhantomData<fn() -> Connected>>(), 0);
         assert_eq!(
             std::mem::size_of::<Connection<Disconnected>>(),

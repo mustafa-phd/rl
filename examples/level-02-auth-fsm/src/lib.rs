@@ -49,6 +49,37 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! # تحصين حدود الرؤية: استحالة تزوير `Session<Authenticated>` مباشرةً من خارج الحزمة
+//! ```compile_fail,E0451
+//! use std::cell::RefCell;
+//! use std::marker::PhantomData;
+//! use level_02_auth_fsm::{Authenticated, Role, Session, UserId};
+//!
+//! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+//!     let user = UserId::new(1)?;
+//!     // ❌ خطأ ترجمة E0451: حقول `Session` خاصة لا يمكن بناؤها مباشرةً لتجاوز المصادقة
+//!     let _forged: Session<Authenticated> = Session {
+//!         user_id: user,
+//!         username: String::from("root"),
+//!         role: Role::Admin,
+//!         audit_log: RefCell::new(Vec::new()),
+//!         _state: PhantomData,
+//!     };
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # تحصين السمة المختومة (`Sealed Trait`): استحالة اختراع حالة جلسة خارجية
+//! ```compile_fail,E0277
+//! use level_02_auth_fsm::SessionState;
+//!
+//! struct ForgedAdminState;
+//! // ❌ خطأ ترجمة E0277: `SessionState` مختومة عبر `mod sealed` الخاص ولا يمكن تنفيذها خارج الحزمة
+//! impl SessionState for ForgedAdminState {}
+//!
+//! fn main() {}
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -170,21 +201,38 @@ pub fn normalize_label(input: &str) -> Cow<'_, str> {
     }
 }
 
-/// علامة حالة فارغة (0 بايت): جلسة لم تُصادَق بعد.
-#[derive(Debug)]
-pub struct Unauthenticated;
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ `SessionState` لأنواع مصطنعة.
+    pub trait Sealed {}
+}
 
-/// علامة حالة فارغة (0 بايت): جلسة مصادَقة نشطة.
-#[derive(Debug)]
-pub struct Authenticated;
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `Session<State>` في الحالات الشرعية المعرّفة داخل الحزمة فقط.
+pub trait SessionState: sealed::Sealed {}
 
-/// علامة حالة فارغة (0 بايت): جلسة ملغاة نهائيًا.
+/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة لم تُصادَق بعد.
 #[derive(Debug)]
-pub struct Revoked;
+pub struct Unauthenticated(());
 
-/// جلسة مستخدم محكومة بآلة حالة وقت الترجمة (`Typestate`) مع سجل تدقيق داخلي عبر `RefCell`.
+/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة مصادَقة نشطة.
 #[derive(Debug)]
-pub struct Session<State> {
+pub struct Authenticated(());
+
+/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة ملغاة نهائيًا.
+#[derive(Debug)]
+pub struct Revoked(());
+
+impl sealed::Sealed for Unauthenticated {}
+impl sealed::Sealed for Authenticated {}
+impl sealed::Sealed for Revoked {}
+
+impl SessionState for Unauthenticated {}
+impl SessionState for Authenticated {}
+impl SessionState for Revoked {}
+
+/// جلسة مستخدم محكومة بآلة حالة وقت الترجمة (`Typestate`) وسمة مختومة (`SessionState`)
+/// مع حقول خاصة تمنع التزوير عبر حدود الحزم وسجل تدقيق داخلي عبر `RefCell`.
+#[derive(Debug)]
+pub struct Session<State: SessionState> {
     user_id: UserId,
     username: String,
     role: Role,

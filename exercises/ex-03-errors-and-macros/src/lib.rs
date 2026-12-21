@@ -152,6 +152,26 @@ macro_rules! sum_squared {
     }};
 }
 
+/// دالة مساعدة داخلية لقالب البداية لملتهم الرموز `kv_pairs!`.
+#[doc(hidden)]
+pub fn __kv_pairs_todo() -> Vec<(&'static str, String)> {
+    todo!(
+        "نفّذ ملتهم الرموز kv_pairs! بقواعد @munch لالتقاط `flag <ident>;` و `set <ident> = <expr>;`"
+    )
+}
+
+/// ماكرو تصريحي بنمط **TT-Muncher** يحلّل بنودًا غير متجانسة إلى `Vec<(&'static str, String)>`.
+///
+/// الصيغ المدعومة:
+/// - `flag <name>;` -> `(stringify!(<name>), "true".to_string())`
+/// - `set <name> = <expr>;` -> `(stringify!(<name>), (<expr>).to_string())`
+///
+/// تلميح: استخدم قاعدة داخلية `@munch $out:ident; $($rest:tt)*` تلتهم بندًا واحدًا في كل استدعاء عودي.
+#[macro_export]
+macro_rules! kv_pairs {
+    ( $($tokens:tt)* ) => {{ $crate::__kv_pairs_todo() }};
+}
+
 // ============================================================================
 // التمرين 5 (درس 3.1): حدود الرؤية (pub / pub(crate) / pub(super)) والميزات الإضافية
 // ============================================================================
@@ -484,6 +504,28 @@ mod tests {
         );
         assert_eq!(total, 999);
         assert_eq!(val, 777);
+    }
+
+    #[test]
+    fn kv_pairs_tt_muncher_parses_mixed_flags_and_assignments() {
+        let pairs = kv_pairs! {
+            flag strict_tls;
+            set port = 8443u16;
+            flag audit;
+            set mode = "enforcing";
+        };
+        assert_eq!(
+            pairs,
+            vec![
+                ("strict_tls", "true".to_string()),
+                ("port", "8443".to_string()),
+                ("audit", "true".to_string()),
+                ("mode", "enforcing".to_string()),
+            ]
+        );
+
+        let empty = kv_pairs! {};
+        assert!(empty.is_empty());
     }
 
     // ------------------------------------------------------------------------

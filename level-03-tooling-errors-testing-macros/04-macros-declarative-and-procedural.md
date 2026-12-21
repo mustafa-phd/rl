@@ -55,6 +55,7 @@ pub fn tag_value(v: u32) -> String {
     format!("v={v}")
 }
 
+#[macro_export]
 macro_rules! tagged {
     ($x:expr) => {
         // ✅ `$crate::` يشير دائمًا إلى جذر الحزمة المُعرِّفة مهما كان موضع الاستدعاء
@@ -91,7 +92,56 @@ mod caller {
 fn main() { let _ = caller::run(); }
 ```
 
-### 3. الماكرو الإجرائي (`#[derive]`) وتفكيك `ast.generics.split_for_impl()`
+### 3. ملتهم الرموز (`TT-Muncher`) في `macro_rules!` وحدّ العودية وتكلفة الترجمة
+
+عندما لا يكفي التكرار المنتظم `$(...)*` — مثل تحليل DSL ذات بنود **غير متجانسة** (`flag verbose;` بجانب `set timeout = 30;`) — نستخدم نمط **TT-Muncher** (التهام الرموز تدريجيًا عبر قواعد داخلية تبدأ بـ `@munch` وتلتقط الباقي في `$($rest:tt)*`):
+
+```rust
+macro_rules! kv_spec {
+    // 1) حالة الأساس: لم يبقَ أي رموز (قواعد @munch يجب أن تسبق القاعدة العامة $($tokens:tt)*!)
+    ( @munch $out:ident; ) => {};
+    // 2) راية منطقية `flag <ident>;`
+    ( @munch $out:ident; flag $name:ident; $($rest:tt)* ) => {
+        $out.push((stringify!($name), String::from("true")));
+        kv_spec!(@munch $out; $($rest)*);
+    };
+    // 3) تعيين قيمة `set <ident> = <expr>;`
+    ( @munch $out:ident; set $name:ident = $val:expr; $($rest:tt)* ) => {
+        $out.push((stringify!($name), ($val).to_string()));
+        kv_spec!(@munch $out; $($rest)*);
+    };
+    // 4) نقطة الدخول العامة: تُهيئ المتجه وتستدعي القاعدة الداخلية @munch
+    ( $($tokens:tt)* ) => {{
+        let mut entries: Vec<(&'static str, String)> = Vec::new();
+        kv_spec!(@munch entries; $($tokens)*);
+        entries
+    }};
+}
+
+fn main() {
+    let cfg = kv_spec! {
+        flag strict_tls;
+        set max_conns = 128u16;
+        flag audit_log;
+    };
+    assert_eq!(
+        cfg,
+        vec![
+            ("strict_tls", "true".to_string()),
+            ("max_conns", "128".to_string()),
+            ("audit_log", "true".to_string()),
+        ]
+    );
+    println!("parsed {} entries", cfg.len());
+}
+```
+
+- **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا للماكرو. كل خطوة في TT-Muncher تستهلك مستوى عودية؛ لذا إذا تجاوزت المدخلات 128 بندًا سيتوقف المترجم طالبًا رفع الحد (`#![recursion_limit = "256"]`).
+- **تكلفة الترجمة ($O(N^2)$):** لأن `$($rest:tt)*` يعيد تمرير بقية الرموز في كل استدعاء عودي، فإن معالجة $N$ رمزًا قد تكلّف نسخًا تربيعيًا $O(N^2)$ وقت الترجمة. استخدم التكرار المباشر `$(...)*` متى أمكن، واحجز TT-Muncher لقواعد صغيرة غير متجانسة أو انتقل إلى Proc Macro للغات DSL الكبيرة.
+
+### 4. الماكروز الإجرائية الثلاثة (`Derive`، `Attribute`، `Function-Like`) وتشخيصات `syn::Error::new_spanned`
+
+#### أ) ماكرو الاشتقاق (`#[proc_macro_derive]`) وتفكيك `ast.generics.split_for_impl()`
 
 في الماكرو الإجرائي الحقيقي، إذا كان الهيكل عامًا (`struct Boxed<'a, T: Clone>(&'a T) where T: Send`)، فإن كتابة `impl #name { ... }` مباشرةً ستفشل لأن معاملات الـ Generics وقيود `where` ستضيع! لذلك توفّر `syn` دالة **`ast.generics.split_for_impl()`** (كما في الحزمة المرفقة [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
@@ -99,11 +149,17 @@ fn main() { let _ = caller::run(); }
 // [خارجي: يتطلب حزمة مستقلة بـ proc-macro = true مع حزمتي syn و quote]
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, DeriveInput};
+use syn::{parse_macro_input, Data, DeriveInput};
 
 #[proc_macro_derive(TypeName)]
 pub fn derive_type_name(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
+    if let Data::Union(u) = &ast.data {
+        // تشخيص دقيق يشير مباشرةً إلى كلمة `union` في كود المستدعي بدل panic! مبهم
+        return syn::Error::new_spanned(u.union_token, "TypeName لا يدعم union")
+            .to_compile_error()
+            .into();
+    }
     let name = &ast.ident;
     let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
 
@@ -124,12 +180,145 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 | **`ty_generics`** | `<'a, T>` (أسماء المعاملات **بدون** قيود وبدون قيم افتراضية) | مباشرةً بعد اسم النوع `#name` |
 | **`where_clause`** | `where T: Send` (جملة القيود الإضافية إن وُجدت) | قبل قوس الكتلة `{` |
 
-> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة لماكرو `#[derive(TypeName)]` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختباراتها في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
+#### ب) ماكرو السمة (`#[proc_macro_attribute]`)
+
+يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يعيد العنصر بعد تحويله أو تغليف جسمه مع الحفاظ على الرؤية والتوقيع و `async` والـ Generics:
+
+```rust
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
+use proc_macro::TokenStream;
+use quote::quote;
+use syn::{parse_macro_input, ItemFn, LitStr};
+
+#[proc_macro_attribute]
+pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let tag = parse_macro_input!(attr as LitStr);
+    if tag.value().trim().is_empty() {
+        return syn::Error::new_spanned(&tag, "وسم audit_call لا يجوز أن يكون فارغًا")
+            .to_compile_error()
+            .into();
+    }
+    let func = parse_macro_input!(item as ItemFn);
+    let attrs = &func.attrs;
+    let vis = &func.vis;
+    let sig = &func.sig;
+    let block = &func.block;
+    let fn_name = &sig.ident;
+
+    quote! {
+        #(#attrs)*
+        #vis #sig {
+            let __audit_tag: &'static str = #tag;
+            let __audit_fn: &'static str = stringify!(#fn_name);
+            let _ = (__audit_tag, __audit_fn);
+            #block
+        }
+    }
+    .into()
+}
+```
+
+#### ج) الماكرو الدالّي (`#[proc_macro]` — Function-Like)
+
+يحلّل لغة DSL مخصصة بالكامل عبر تنفيذ `syn::parse::Parse` على بنية AST مخصصة، ويتحقق من القواعد الدلالية وقت الترجمة بـ `syn::Error::new_spanned`:
+
+```rust
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
+use proc_macro::TokenStream;
+use quote::quote;
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::{parse_macro_input, Ident, LitStr, Token};
+
+struct RouteEntry {
+    method: Ident,
+    path: LitStr,
+    handler: Ident,
+}
+
+impl Parse for RouteEntry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let method: Ident = input.parse()?;
+        let path: LitStr = input.parse()?;
+        input.parse::<Token![=>]>()?;
+        let handler: Ident = input.parse()?;
+        Ok(Self { method, path, handler })
+    }
+}
+
+struct RouteTable {
+    entries: Punctuated<RouteEntry, Token![;]>,
+}
+
+impl Parse for RouteTable {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self {
+            entries: Punctuated::parse_terminated(input)?,
+        })
+    }
+}
+
+#[proc_macro]
+pub fn route_table(input: TokenStream) -> TokenStream {
+    let table = parse_macro_input!(input as RouteTable);
+    let mut arms = Vec::new();
+    for entry in &table.entries {
+        let m = entry.method.to_string();
+        if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
+            return syn::Error::new_spanned(&entry.method, "طريقة HTTP غير مدعومة (استخدم GET/POST/PUT/DELETE)")
+                .to_compile_error()
+                .into();
+        }
+        if !entry.path.value().starts_with('/') {
+            return syn::Error::new_spanned(&entry.path, "مسار التوجيه يجب أن يبدأ بـ '/'")
+                .to_compile_error()
+                .into();
+        }
+        let path = &entry.path;
+        let handler = &entry.handler;
+        arms.push(quote! { (#m, #path) => Some(#handler()), });
+    }
+    quote! {
+        |method: &str, path: &str| match (method, path) {
+            #(#arms)*
+            _ => None,
+        }
+    }
+    .into()
+}
+```
+
+#### د) تشخيصات أخطاء دقيقة الموضع (`syn::Error::new_spanned` مقابل `panic!`)
+
+| الأسلوب | أين يضع `rustc` التسطير الأحمر؟ | الأثر على تجربة المطوّر |
+| --- | --- | --- |
+| **`panic!("bad path")`** | على اسم الماكرو نفسه فقط مع رسالة «proc-macro panicked» | سيئ جدًا؛ يخفي أي حقل أو رمز بالضبط سبب الخطأ |
+| **`syn::Error::new_spanned(&node, "...") .to_compile_error()`** | **تحت الرمز المخالف بدقة** (`&entry.path` أو `&tag`) مع رسالة عربية/إنجليزية واضحة | معيار الإنتاج (مثل `serde` و `clap` و `thiserror`)؛ يُولّد `compile_error!(...)` محفوظ الموضع (`Span`) |
+
+### 5. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
+
+- **رؤية الكود المُولَّد بـ `cargo expand`:** قبل مطاردة خطأ غامض في ماكرو، ثبّت `cargo-expand` (`cargo install cargo-expand`) وشغّله لعرض كود Rust النهائي بعد توسعة جميع الماكروز:
+  ```bash
+  cargo expand --manifest-path examples/Cargo.toml -p level-03-derive --test derive_type_name
+  ```
+- **اختبارات فشل الترجمة المرجعية بـ `trybuild`:** للتأكد من أن تشخيصات `syn::Error::new_spanned` ترفض المدخلات غير الصالحة وتُصدر رسالة الخطأ والموضع الدقيقين في كل تحديث، أضف `trybuild` تحت `[dev-dependencies]` واكتب اختبار UI يتحقق من ملفات `.stderr` الذهبية:
+  ```rust
+  // [خارجي: يتطلب trybuild تحت dev-dependencies وملفات tests/ui/*.rs + *.stderr]
+  #[test]
+  fn proc_macro_ui_diagnostics() {
+      let t = trybuild::TestCases::new();
+      t.pass("tests/ui/valid_routes.rs");
+      t.compile_fail("tests/ui/invalid_method.rs");
+      t.compile_fail("tests/ui/missing_leading_slash.rs");
+  }
+  ```
+
+> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة التي تطبق الأنواع الثلاثة (`#[derive(TypeName)]` و `#[audit_call]` و `route_table!`) مع تشخيصات `syn::Error::new_spanned` واختبارات `compile_fail` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختبارات التكامل في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` بنظافة نطاقية ومنع التقييم المزدوج في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` (منع التقييم المزدوج) وملتهم الرموز `kv_pairs!` (`TT-Muncher`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ### خطأ قريب (Near-Miss)
 

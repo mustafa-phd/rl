@@ -2,7 +2,7 @@
 
 بدل فحص صحة البيانات وترتيب العمليات والأبعاد وقت التشغيل بعبارات `if` متناثرة، ينقل **`Newtype`** و **`Typestate`** و**البرمجة على مستوى الأنواع (Type-Level Programming)** بدمج **`PhantomData`** و **`const generics`** قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `Newtype` و `Typestate` و `const N: usize`، ثم نفكّك من المبادئ الأولى لماذا يحتاج المترجم `PhantomData<T>` (`E0392`)، ثم نضبط **التباين (Variance)** ومنع تسرّب السمات التلقائية (`Send`/`Sync`) عبر `PhantomData<fn() -> State>`، ثم نتحقق من ضمانات التخطيط الثنائي بـ **`#[repr(transparent)]`**، وبعدها نفكّك **الانتقالات الخطية/الأفينية (Affine Transitions)** وقيود **`const N: usize`** وقت الترجمة.
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `Newtype` و `Typestate` و `const N: usize`، ثم نفكّك من المبادئ الأولى لماذا يحتاج المترجم `PhantomData<T>` (`E0392`)، ثم نضبط **التباين (Variance)** ومنع تسرّب السمات التلقائية (`Send`/`Sync`) عبر `PhantomData<fn() -> State>`، ثم نتحقق من ضمانات التخطيط الثنائي بـ **`#[repr(transparent)]`**، وبعدها نفكّك **الانتقالات الخطية/الأفينية (Affine Transitions)** وقيود **`const N: usize`**، ونختم بـ **تحصين حدود الرؤية (`Visibility Boundaries`) والسمات المختومة (`Sealed Traits`)** لمنع تزوير الحالات المميّزة عبر حدود الحزم.
 
 ## مثال عملي
 
@@ -225,6 +225,164 @@ fn main() {
 
 ---
 
+## حدود الرؤية (`Visibility Boundaries`) والسمات المختومة (`Sealed Traits`): منع تزوير حالات `Typestate`
+
+> **تحذير أمني ومعماري (Principal-Level):** نمط `Typestate` و `Newtype` **ينهار أمنيًا بالكامل** عبر حدود الوحدات والحزم (`Crates`) إذا تركت الحقول `pub` أو تركت سمة الحالة (`SessionState`) مفتوحة للتنفيذ الخارجي؛ لأن أي مستدعٍ خارجي يستطيع عندها **تزوير حالة `Authenticated` مباشرةً** أو اختراع حالة مخصّصة `ForgedAdmin` متجاوزًا آلة الحالة بالكامل!
+
+### أربع آليات إغلاق متكاملة لحدود الثقة
+
+| آلية التحصين | ما الذي تمنعه بالضبط؟ | النمط المحصَّن في Rust |
+| --- | --- | --- |
+| **حقول خاصة (Private Fields)** | منع بناء `Session<Authenticated> { user, _state: PhantomData }` أو `ValidPort(0)` مباشرةً من خارج الوحدة | عدم وضع `pub` على حقول الهيكل (بما فيها `_state: PhantomData<...>`) |
+| **مُنشئات خاصة ومقيّدة (`pub(crate)` / Entry-Only `pub fn new`)** | منع قفز المستدعي إلى حالة متقدمة دون المرور بالانتقالات الشرعية | توفير `pub fn new(...)` على الحالة الابتدائية `Session<Unauthenticated>` فقط، وحصر الدوال المساعدة بـ `pub(crate)` |
+| **علامات حالة غير قابلة للإنشاء خارجيًا** | منع المستدعي من تمرير قيم مصطنعة لعلامات الحالة | `pub struct Authenticated(());` (حقل وحدة خاص، يظل حجمه **0 بايت**) |
+| **السمات المختومة (`Sealed Traits`) عبر `mod sealed`** | منع أي حزمة خارجية من كتابة `impl SessionState for ForgedState {}` وحقن حالة غريبة في `Session<State: SessionState>` | `mod sealed { pub trait Sealed {} }` مع `pub trait SessionState: sealed::Sealed {}` |
+
+### ثغرة الانهيار بدون تحصين (كيف يُزوَّر `Typestate` عند وجود حقل `pub` أو سمة مفتوحة؟)
+
+في الكود التالي، يظن المطور أنه حمى الجلسة بـ `Typestate`، لكن حقلًا عامًا واحدًا (`pub`) وسمة حالة غير مختومة (`pub trait OpenState`) يسمحان لأي وحدة خارجية بتجاوز المصادقة بالكامل:
+
+```rust
+mod auth_vulnerable {
+    use std::marker::PhantomData;
+
+    pub trait OpenState {} // ⚠️ سمة مفتوحة: أي وحدة خارجية تستطيع تنفيذها!
+    pub struct Authenticated;
+    impl OpenState for Authenticated {}
+
+    pub struct Session<S: OpenState> {
+        pub user: String,                   // ⚠️ حقل عام يفتح التزوير المباشر!
+        pub _state: PhantomData<fn() -> S>, // ⚠️ يسمح ببناء Session<Authenticated> بلا مصادقة!
+    }
+
+    impl Session<Authenticated> {
+        pub fn read_secret(&self) -> String {
+            format!("secret:{}", self.user)
+        }
+    }
+}
+
+// ⚠️ ثغرة معمارية: مستدعٍ خارجي يزوّر Session<Authenticated> ويخترع حالة ForgedState!
+struct ForgedState;
+impl auth_vulnerable::OpenState for ForgedState {}
+
+fn main() {
+    let forged = auth_vulnerable::Session::<auth_vulnerable::Authenticated> {
+        user: "root".into(),
+        _state: std::marker::PhantomData,
+    };
+    let _custom: auth_vulnerable::Session<ForgedState> = auth_vulnerable::Session {
+        user: "attacker".into(),
+        _state: std::marker::PhantomData,
+    };
+    assert_eq!(forged.read_secret(), "secret:root"); // تم تجاوز المصادقة بالكامل!
+    println!("bypassed={}", forged.read_secret());
+}
+```
+
+### خطأ قريب (Near-Miss): التحصين بالحقول الخاصة و `mod sealed` يرفض التزوير وقت الترجمة
+
+```rust
+mod auth_hardened {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    // سمة عامة للقراءة/القيود فقط، لكن يستحيل تنفيذها خارج هذه الوحدة لأن sealed خاص
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+
+    pub struct Session<S: SessionState> {
+        user: String,
+        _state: PhantomData<fn() -> S>,
+    }
+
+    impl Session<Unauthenticated> {
+        pub fn new(user: &str) -> Self {
+            Self { user: user.into(), _state: PhantomData }
+        }
+    }
+}
+
+// ❌ محاولة تنفيذ السمة المختومة لنوع خارجي أو بناء Session<Authenticated> مباشرةً
+struct ForgedAdmin;
+impl auth_hardened::SessionState for ForgedAdmin {} // خطأ ترجمة E0277: `ForgedAdmin: Sealed` غير متحقق!
+
+fn main() {
+    let _forged = auth_hardened::Session::<auth_hardened::Authenticated> {
+        user: "root".into(),               // خطأ ترجمة E0451: الحقل `user` خاص!
+        _state: std::marker::PhantomData,  // خطأ ترجمة E0451: الحقل `_state` خاص!
+    };
+}
+```
+
+**لماذا يفشل؟** لأن `mod sealed` وحدة خاصة لا يمكن استيراد `sealed::Sealed` من خارجها، ولأن حقول `Session` خاصة، ولأن `Session::new` معرّفة فقط على `Session<Unauthenticated>`. بذلك يصبح المسار الشرعي الوحيد للوصول إلى `Session<Authenticated>` هو المرور عبر `authenticate(...)`!
+
+### النمط المحصَّن القابل للتشغيل (`Sealed Trait` + حقول ومُنشئات خاصة)
+
+```rust
+mod auth_hardened {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+
+    pub struct Session<S: SessionState> {
+        user: String,
+        _state: PhantomData<fn() -> S>,
+    }
+
+    impl Session<Unauthenticated> {
+        pub fn new(user: &str) -> Self {
+            Self { user: user.into(), _state: PhantomData }
+        }
+
+        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
+            if token == "s3cr3t" {
+                Ok(Session { user: self.user, _state: PhantomData })
+            } else {
+                Err("invalid token")
+            }
+        }
+    }
+
+    impl Session<Authenticated> {
+        pub fn read_secret(&self) -> String {
+            format!("secret:{}", self.user)
+        }
+    }
+}
+
+fn main() {
+    let authed = auth_hardened::Session::new("alice")
+        .authenticate("s3cr3t")
+        .expect("valid token");
+    assert_eq!(authed.read_secret(), "secret:alice");
+    assert_eq!(std::mem::size_of::<auth_hardened::Authenticated>(), 0);
+    println!("hardened={}", authed.read_secret());
+}
+```
+
+---
+
 ## مقارنة: التحقق وقت التشغيل مقابل `Newtype` / `Typestate`
 
 | المعيار | حقول خام + `if is_auth` | `Newtype` + `Typestate` |
@@ -292,6 +450,7 @@ fn main() {
 
 - `Newtype` مع `#[repr(transparent)]` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
 - `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت** دون تسرّب `!Send`/`!Sync`، وتستهلك الانتقالات الأفينية (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
-- اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- **تحصين حدود الرؤية إلزامي:** أبقِ حقول `Session<State>` ومُنشئاته خاصة، واغلق سمة الحالة بـ **Sealed Trait** (`mod sealed`) حتى يستحيل على أي حزمة خارجية تزوير `Session<Authenticated>` أو حقن حالة دخيلة.
+- اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا مع التحصين الكامل في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](01-structs-enums-and-adts.md) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
