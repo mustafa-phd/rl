@@ -13,9 +13,11 @@ use std::sync::atomic::AtomicU64;
 struct PaddedC { a: u8, b: u64, c: u8 } // 1 + (7 pad) + 8 + 1 + (7 pad) = 24 بايت
 
 // Rust الافتراضي (#[repr(Rust)]) يعيد ترتيب الحقول تلقائيًا لتقليل الحشو
+#[allow(dead_code)]
 struct AutoRust { a: u8, b: u64, c: u8 } // 8 + 1 + 1 + (6 pad) = 16 بايت
 
 // منع التشارك الزائف (False Sharing): كل عدّاد في سطر كاش مستقل (64 بايت)
+#[allow(dead_code)]
 #[repr(align(64))]
 struct CachePaddedCounter {
     val: AtomicU64,
