@@ -70,10 +70,10 @@ struct Report { matched: usize, status: String }
 ```rust
 use std::io::Write;
 
-// ❌ تجاهل Result الناتج عن flush/write أو استدعاء دالة Write دون استيراد السمة std::io::Write
+// ❌ تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
 fn write_header(buf: &mut Vec<u8>) {
-    // خطأ ترجمة E0599 لو لم تُستورد السمة، وهنا خطأ E0308 (mismatched types): تمرير &str بدل &[u8] إلى write_all
-    let _ = buf.write_all("HEADER"); // متوقع &[u8] ووُجد &str (استخدم b"HEADER" أو .as_bytes())
+    // خطأ ترجمة error[E0308] (mismatched types): الدالة write_all تتوقع &[u8] وليس &str
+    let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_bytes()
 }
 
 fn main() {}
