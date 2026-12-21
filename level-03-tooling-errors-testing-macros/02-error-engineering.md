@@ -261,4 +261,4 @@ fn main() {
 - في التطبيقات: استخدم `anyhow::Result` مع `.context(...)` لتتبّع سلسلة الفشل بوضوح.
 - اجعل `panic!` حكرًا على الأخطاء البرمجية المستحيلة منطقيًا، ولا تُبقِ `E` ضخمًا في مسارات الأداء الحرجة.
 
-**المصادر:** The Rust Programming Language (Ch. 9)، The Rust Reference (Trait object lifetime bounds)، Effective Rust (Item 4)، Rust for Rustaceans (Ch. 4) | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)
+**المصادر:** [The Rust Programming Language (Ch. 9)](https://doc.rust-lang.org/book/)، [The Rust Reference (Trait object lifetime bounds)](https://doc.rust-lang.org/reference/)، [Effective Rust (Item 4)](https://effective-rust.com/)، Rust for Rustaceans (Ch. 4) | **السابق:** [3.1 Cargo ومساحات العمل (`Workspaces`)](01-cargo-and-workspaces.md) | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)

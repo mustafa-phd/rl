@@ -141,4 +141,4 @@ fn main() {
 - استخدم `thread::scope` لاستعارة المتغيرات المحلية غير الساكنة (`non-'static`) بأمان دون `Arc`، و `sync_channel(n)` لتفادي استنزاف الذاكرة.
 - Rust تمنع Data Races لكنها لا تمنع Deadlocks — وحّد ترتيب الأقفال وقلّص مدة الإمساك بها.
 
-**المصادر:** Rust Atomics and Locks (Ch. 1)، The Rust Programming Language (Ch. 16) | **التالي:** [4.2 الذرّيات وترتيب الذاكرة](02-atomics-and-memory-ordering.md)
+**المصادر:** [Rust Atomics and Locks (Ch. 1)](https://mara.nl/atomics/foreword.html)، [The Rust Programming Language (Ch. 16)](https://doc.rust-lang.org/book/) | **السابق:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) | **التالي:** [4.2 الذرّيات وترتيب الذاكرة](02-atomics-and-memory-ordering.md)

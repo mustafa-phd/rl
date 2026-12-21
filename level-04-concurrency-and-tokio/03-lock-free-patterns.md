@@ -290,4 +290,4 @@ fn main() {
 - احذر من مشكلة **ABA** في الهياكل القائمة على المؤشرات (مثل Treiber Stack)، واستخدم عدّاد إصدار أو Epoch Reclamation / Hazard Pointers، واستفد من **`Seqlock`** للقراءة المتفائلة للبيانات الصغيرة `Copy`.
 - لا تستخدم `SpinLock` في User-space بدل `Mutex` إلا بعد قياس حقيقي؛ فالتنافس العالي أو Preemption يحرق المعالج.
 
-**المصادر:** Rust Atomics and Locks (Ch. 4، Ch. 6–7)، Rust for Rustaceans | **التالي:** [4.4 داخليات Future/Pin والمنفّذات](04-async-internals-pin-and-executors.md)
+**المصادر:** [Rust Atomics and Locks (Ch. 4، Ch. 6–7)](https://mara.nl/atomics/foreword.html)، Rust for Rustaceans | **السابق:** [4.2 الذرّيات وترتيب الذاكرة](02-atomics-and-memory-ordering.md) | **التالي:** [4.4 داخليات Future/Pin والمنفّذات](04-async-internals-pin-and-executors.md)

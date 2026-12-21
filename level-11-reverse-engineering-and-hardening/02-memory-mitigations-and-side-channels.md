@@ -217,4 +217,4 @@ fn main() {
 - افهم أن **Spectre v1/v2** يسرّب الأسرار عبر أثر أسطر الكاش (64B) بـ **Flush+Reload** و **Prime+Probe** حتى بعد التراجع المعماري؛ لا تعتمد على `black_box` كحاجز أمني.
 - استخدم `subtle::Choice` لمنع LLVM من إعادة توليد الفروع، واعتمد على `lfence`/`csdb` وتعليمات التشفير العتادية (`AES-NI`/`ARMv8 AES`) في المسارات التشفيرية الحساسة.
 
-**المصادر:** Rust Unstable Book (`cfi`, `kcfi`, `stack-protector`)، Spectre v1/v2 Papers، Intel CET & ARMv8.3 PAC/BTI Specs، `subtle` Docs | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md)
+**المصادر:** [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، Spectre v1/v2 Papers، Intel CET & ARMv8.3 PAC/BTI Specs، [`subtle` Docs](https://docs.rs/subtle/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md)

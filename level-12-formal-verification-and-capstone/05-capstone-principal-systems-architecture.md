@@ -319,4 +319,4 @@ fn main() {
 - فصل النواة النقية (`protocol` و `queue`) عن غلاف التشغيل غير المتزامن هو ما يجعل البرهان الصوري والـ Fuzzing عمليين وسريعين.
 - هذه الدورة **خارطة طريق منظّمة** وليست نهاية المطاف؛ لترسيخ الإتقان واصل القراءة في *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks* مع بناء أنظمة حقيقية واختبارها.
 
-**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani Docs، Tokio Docs، Writing an OS in Rust | **السابق:** [12.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)
+**المصادر:** [High Assurance Rust](https://highassurance.rs/)، Rust for Rustaceans، [Kani Docs](https://model-checking.github.io/kani/)، [Tokio Docs](https://tokio.rs/tokio/tutorial)، [Writing an OS in Rust](https://os.phil-opp.com/) | **السابق:** [12.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md)

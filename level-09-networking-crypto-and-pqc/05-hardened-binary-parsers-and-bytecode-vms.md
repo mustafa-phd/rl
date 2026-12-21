@@ -327,4 +327,4 @@ fn main() {
 - حصّن كل **آلة بايت كود (VM)** بـ 5 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **حسابات `checked_*`**، **صلاحيات Hostcall صريحة**، و**أخطاء مهيكلة بلا `panic!`**.
 - اربط محلّلات الملفات والـ VMs دائمًا باختبارات **`cargo-fuzz`** والاختبار التفاضلي لضمان ثابت `0 panics` قبل الإنتاج.
 
-**المصادر:** مواصفات ELF64 و Microsoft PE/COFF، High Assurance Rust، حزمتا `object` و `goblin` | **السابق:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md)
+**المصادر:** مواصفات ELF64 و Microsoft PE/COFF، [High Assurance Rust](https://highassurance.rs/)، حزمتا [`object`](https://docs.rs/object/) و [`goblin`](https://docs.rs/goblin/) | **السابق:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md)

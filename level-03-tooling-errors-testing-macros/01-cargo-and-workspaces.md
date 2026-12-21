@@ -235,4 +235,4 @@ fn main() {
 - Feature Flags يجب أن تكون **إضافية دائمًا** تحت `resolver = "2"`، ومع Edition 2024 يضيف **`resolver = "3"`** حلًا واعيًا بـ MSRV (`package.rust-version`).
 - تعامل مع `build.rs` ككود غير معزول وقت الترجمة (خاطر سلسلة توريد)، واضبط `cargo::rerun-if-changed` بدقة ولا تكتب أبدًا خارج `OUT_DIR`.
 
-**المصادر:** The Cargo Book (Workspaces, Build Scripts, Lints, Dependency Resolution / Resolver v3, Profiles)، Effective Rust (Item 25–27) | **التالي:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md)
+**المصادر:** [The Cargo Book (Workspaces, Build Scripts, Lints, Dependency Resolution / Resolver v3, Profiles)](https://doc.rust-lang.org/cargo/)، [Effective Rust (Item 25–27)](https://effective-rust.com/) | **السابق:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](../level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) | **التالي:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md)

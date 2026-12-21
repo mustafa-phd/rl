@@ -188,6 +188,6 @@ fn main() {
 - المتغيرات ثابتة افتراضيًا؛ استخدم `mut` لتعديل القيمة فقط، والتظليل لتغيير النوع، و `const` للتضمين وقت الترجمة، و `static` لعنوان ذاكرة ثابت وحيد.
 - استخدم صيغة Turbofish (`::<T>`) عندما لا يستطيع المترجم استنتاج المعامل النوعي من السياق (مثل `size_of::<u64>()` و `Vec::<u8>::new()`).
 - لا تثق بـ `as` عند التضييق أو تغيير الإشارة (يقتطع البتات بصمت)، واستخدم `checked_*` أو `saturating_*` لحسابات الأنظمة الحساسة.
-- ثبّت `Cargo.lock` داخل Git للتطبيقات التنفيذية لتحقيق بناء حتمي، واتركه خارج Git للمكتبات.
+- ثبّت `Cargo.lock` داخل Git للتطبيقات التنفيذية لتحقيق بناء حتمي، واتركه خارج Git للمكتبات؛ وطبّق أساسيات المستوى عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 1–3)](https://doc.rust-lang.org/book/)، [The Rust Reference (Items & Type Casts)](https://doc.rust-lang.org/reference/)، [The Cargo Book (Cargo.toml vs Cargo.lock)](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html) | **التالي:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md)

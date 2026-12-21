@@ -227,6 +227,6 @@ fn main() {
 
 - فرّق دائمًا بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**؛ فبايتات التكملة `10xxxxxx` هي ما يجعل `is_char_boundary` و`floor_char_boundary` تعمل بزمن `O(1)`.
 - على Windows تخزّن Rust النوع `OsStr`/`OsString` بترميز **`WTF-8`** الداخلي لحفظ الـ Unpaired Surrogates بلا فقدان، لذا تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
-- لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`.
+- لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`، وجرّب فحص `UTF-8` والمسارات الآمنة في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، توثيق [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، ومواصفة [WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md)

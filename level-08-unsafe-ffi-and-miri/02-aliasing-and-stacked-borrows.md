@@ -213,4 +213,4 @@ fn main() {
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
 - حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([8.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
-**المصادر:** The Rustonomicon (Aliasing)، `std::ptr` Strict Provenance Docs، Rust for Rustaceans (Ch. 9)، Stacked/Tree Borrows (Ralf Jung) | **السابق:** [8.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [8.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)
+**المصادر:** [The Rustonomicon (Aliasing)](https://doc.rust-lang.org/nomicon/)، [`std::ptr` Strict Provenance Docs](https://doc.rust-lang.org/std/ptr/index.html#strict-provenance)، Rust for Rustaceans (Ch. 9)، [Stacked Borrows](https://plv.mpi-sws.org/rustbelt/stacked-borrows/) / [Tree Borrows](https://perso.crans.org/vanille/treebor/) | **السابق:** [8.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [8.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)

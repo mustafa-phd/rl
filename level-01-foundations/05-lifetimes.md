@@ -297,6 +297,6 @@ fn main() {
 - `'a` معامل منطقة (Region) وقت الترجمة يربط عمر المخرج بالمدخلات ويُمحى تمامًا في الثنائي النهائي — ولا يُطيل عمر أي متغير.
 - قواعد Elision الثلاث (مدة مستقلة لكل مدخل، مدخل واحد ← المخرج، `&self` ← المخرج) تعفيك من كتابة `'a` إلا عند الغموض أو فصل عمر المخرج في `struct<'a>`.
 - `T: 'static` تعني خلوّ `T` من المراجع المؤقتة (لذا `String: 'static` صحيحة)، و`'a: 'b` تعني أن `'a` تعيش بقدر `'b` على الأقل.
-- **NLL** ينهي الاستعارة عند آخر استخدام فعلي لها في CFG، و**HRTB (`for<'a>`)** يتيح لتوقيع دالة قبول إغلاق يعمل مع أي مدة تختارها الدالة داخليًا.
+- **NLL** ينهي الاستعارة عند آخر استخدام فعلي لها في CFG، و**HRTB (`for<'a>`)** يتيح لتوقيع دالة قبول إغلاق يعمل مع أي مدة تختارها الدالة داخليًا؛ وجرّب الشرائح ومدد الصلاحية في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 10.3)](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)، [The Rustonomicon (Lifetimes & HRTBs)](https://doc.rust-lang.org/nomicon/lifetimes.html)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md) | **السابق:** [1.4 الاستعارة (`&T`/`&mut T`) والشرائح والسلاسل](04-borrowing-and-slices.md) | **التالي:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md)
