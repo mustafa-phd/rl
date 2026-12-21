@@ -49,6 +49,17 @@ async fn health() -> Json<HealthResponse> {
     })
 }
 
+async fn readyz(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, StatusCode> {
+    state
+        .db
+        .count_items()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(HealthResponse {
+        status: "ok".to_string(),
+    }))
+}
+
 async fn create_item(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateItemRequest>,
@@ -85,23 +96,35 @@ async fn get_item(
     Ok(Json(item))
 }
 
-async fn handle_middleware_error(_err: BoxError) -> StatusCode {
-    StatusCode::REQUEST_TIMEOUT
+async fn handle_middleware_error(err: BoxError) -> StatusCode {
+    if err.is::<tower::timeout::error::Elapsed>() {
+        StatusCode::REQUEST_TIMEOUT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+/// تطبيق طبقات وسيط `tower` (معالجة الأخطاء، المهلة الزمنية، وحدّ التزامن) على موجّه `Axum`.
+fn with_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
+    let middleware = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(handle_middleware_error))
+        .layer(TimeoutLayer::new(timeout))
+        .layer(ConcurrencyLimitLayer::new(max_concurrency));
+
+    router.with_state(()).layer(middleware)
 }
 
 /// بناء موجّه `Axum` مع طبقات `tower` للحماية بسقف زمني وحدّ تزامن (`Backpressure`).
 pub fn build_router(state: Arc<AppState>) -> Router {
-    let middleware = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(handle_middleware_error))
-        .layer(TimeoutLayer::new(Duration::from_secs(5)))
-        .layer(ConcurrencyLimitLayer::new(64));
-
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
+        .route("/healthz", get(health))
+        .route("/readyz", get(readyz))
         .route("/items", post(create_item))
         .route("/items/:id", get(get_item))
-        .with_state(state)
-        .layer(middleware)
+        .with_state(state);
+
+    with_middleware(router, Duration::from_secs(5), 64)
 }
 
 #[cfg(test)]
@@ -205,5 +228,179 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::CREATED);
         let count = state.db.count_items().await.unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn healthz_and_readyz_probes_return_ok() {
+        let app = build_router(AppState::in_memory().await.unwrap());
+
+        for path in ["/healthz", "/readyz"] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(resp.status(), StatusCode::OK, "probe {path} should succeed");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                body,
+                HealthResponse {
+                    status: "ok".to_string()
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn post_item_rejects_empty_name_or_role_with_bad_request() {
+        let state = AppState::in_memory().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+
+        let invalid_payloads = [
+            r#"{"name":"","role":"engineer"}"#,
+            r#"{"name":"   ","role":"engineer"}"#,
+            r#"{"name":"sara","role":""}"#,
+            r#"{"name":"sara","role":"   "}"#,
+        ];
+
+        for payload in invalid_payloads {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/items")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "payload {payload} should be rejected"
+            );
+        }
+
+        assert_eq!(state.db.count_items().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn timeout_layer_returns_request_timeout() {
+        let app = with_middleware(
+            Router::new().route("/slow", get(std::future::pending::<StatusCode>)),
+            Duration::from_millis(20),
+            4,
+        );
+
+        let resp = app
+            .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn non_timeout_middleware_error_returns_internal_server_error() {
+        let svc = ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(handle_middleware_error))
+            .service(tower::service_fn(|_req: Request<Body>| async {
+                Err::<axum::response::Response, BoxError>(
+                    std::io::Error::other("unexpected middleware failure").into(),
+                )
+            }));
+
+        let resp = svc
+            .oneshot(Request::builder().uri("/fail").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn concurrency_limit_layer_enforces_backpressure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        let router = Router::new().route(
+            "/gated",
+            get({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                let in_flight = Arc::clone(&in_flight);
+                let peak = Arc::clone(&peak);
+                move || {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    let in_flight = Arc::clone(&in_flight);
+                    let peak = Arc::clone(&peak);
+                    async move {
+                        let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(current, Ordering::SeqCst);
+                        entered.notify_one();
+                        release.notified().await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+
+        let app = with_middleware(router, Duration::from_secs(5), 1);
+
+        let app1 = app.clone();
+        let req1 = tokio::spawn(async move {
+            app1.oneshot(
+                Request::builder()
+                    .uri("/gated")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        });
+
+        // انتظر حتى يدخل الطلب الأول ويحجز التصريح الوحيد.
+        entered.notified().await;
+
+        let app2 = app.clone();
+        let req2 = tokio::spawn(async move {
+            app2.oneshot(
+                Request::builder()
+                    .uri("/gated")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        });
+
+        // اسمح لجدولة المهام بتمرير الطلب الثاني للتحقق من توقّفه عند حدّ التزامن.
+        tokio::task::yield_now().await;
+        assert_eq!(in_flight.load(Ordering::SeqCst), 1);
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+
+        // أطلق الطلب الأول فيدخل الثاني ثم أطلق الثاني.
+        release.notify_one();
+        entered.notified().await;
+        release.notify_one();
+
+        assert_eq!(req1.await.unwrap(), StatusCode::OK);
+        assert_eq!(req2.await.unwrap(), StatusCode::OK);
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
     }
 }
