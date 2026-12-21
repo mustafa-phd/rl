@@ -15,6 +15,7 @@ members = [
     "level-10-nostd",
     "level-11-security",
     "level-12-verification",
+    "token-primitives",
 ]
 
 [workspace.package]

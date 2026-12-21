@@ -7,32 +7,18 @@
 //! > في الأنظمة الإنتاجية استخدم دائمًا مكتبات معيارية مدقَّقة ومواكبة للمواصفات الكاملة
 //! > (مثل `jsonwebtoken` أو `pasetors` أو `oauth2`) مع توليد قيم `nonce` عشوائية تشفيريًا لكل رمز.
 
-use base64ct::{Base64UrlUnpadded, Encoding};
-use blake2::{Blake2b512, Digest as Blake2Digest};
-use chacha20poly1305::{
-    aead::{Aead, KeyInit, Payload},
-    XChaCha20Poly1305, XNonce,
-};
-use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// ترويسة الرمز المحلي بنمط `PASETO v4.local`.
-pub const PASETO_V4_LOCAL_HEADER: &str = "v4.local.";
-
-/// سياق فصل النطاق لاشتقاق مفتاح التشفير و `XNonce` داخل `v4.local` التعليمي.
-const PASETO_V4_LOCAL_KDF_DOMAIN: &[u8] = b"paseto-v4-local-style-xchacha20poly1305-v1";
-
-/// الحد الأدنى لطول `code_verifier` وفق RFC 7636 القسم 4.1.
-pub const PKCE_MIN_VERIFIER_LEN: usize = 43;
-
-/// الحد الأقصى لطول `code_verifier` وفق RFC 7636 القسم 4.1.
-pub const PKCE_MAX_VERIFIER_LEN: usize = 128;
+/// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
+pub use token_primitives::{
+    base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
+    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_pkce_verifier,
+    verify_pkce_s256, PasetoLocalKey, PrimitiveError, PASETO_V4_LOCAL_HEADER,
+    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+};
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -53,28 +39,6 @@ impl HmacSigningKey {
 impl fmt::Debug for HmacSigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("HmacSigningKey([REDACTED])")
-    }
-}
-
-/// مفتاح تشفير متماثل بطول 256-bit لرموز `v4.local` يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct PasetoLocalKey([u8; 32]);
-
-impl PasetoLocalKey {
-    /// ينشئ مفتاحًا محليًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
-    pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// يعير بايتات المفتاح لبدائيات الاشتقاق والتشفير دون نسخ.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for PasetoLocalKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PasetoLocalKey([REDACTED])")
     }
 }
 
@@ -178,14 +142,19 @@ impl fmt::Display for TokenError {
 
 impl std::error::Error for TokenError {}
 
-fn compute_hs256_mac(key: &HmacSigningKey, signing_input: &[u8]) -> [u8; 32] {
-    let mut mac =
-        HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC-SHA256 accepts keys of any length");
-    mac.update(signing_input);
-    let result = mac.finalize().into_bytes();
-    let mut tag = [0u8; 32];
-    tag.copy_from_slice(&result);
-    tag
+impl From<PrimitiveError> for TokenError {
+    fn from(err: PrimitiveError) -> Self {
+        match err {
+            PrimitiveError::MalformedToken => Self::MalformedToken,
+            PrimitiveError::InvalidBase64Url => Self::InvalidBase64Url,
+            PrimitiveError::InvalidPasetoHeader => Self::InvalidPasetoHeader,
+            PrimitiveError::PasetoPayloadTooShort => Self::PasetoPayloadTooShort,
+            PrimitiveError::PasetoEncryptionFailed => Self::PasetoEncryptionFailed,
+            PrimitiveError::PasetoDecryptionFailed => Self::PasetoDecryptionFailed,
+            PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
+            PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
+        }
+    }
 }
 
 /// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع تثبيت `alg = "HS256"` ومعرّف المفتاح `kid`.
@@ -203,12 +172,12 @@ pub fn sign_jws_hs256(
     let header_json = serde_json::to_vec(&header).map_err(|_| TokenError::InvalidJson)?;
     let claims_json = serde_json::to_vec(claims).map_err(|_| TokenError::InvalidJson)?;
 
-    let header_b64 = Base64UrlUnpadded::encode_string(&header_json);
-    let claims_b64 = Base64UrlUnpadded::encode_string(&claims_json);
+    let header_b64 = base64url_encode(&header_json);
+    let claims_b64 = base64url_encode(&claims_json);
 
     let signing_input = format!("{header_b64}.{claims_b64}");
-    let tag = compute_hs256_mac(key, signing_input.as_bytes());
-    let sig_b64 = Base64UrlUnpadded::encode_string(&tag);
+    let tag = compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
+    let sig_b64 = base64url_encode(&tag);
 
     Ok(format!("{signing_input}.{sig_b64}"))
 }
@@ -235,8 +204,7 @@ pub fn verify_jws_hs256(
         return Err(TokenError::MalformedToken);
     }
 
-    let header_bytes =
-        Base64UrlUnpadded::decode_vec(header_b64).map_err(|_| TokenError::InvalidBase64Url)?;
+    let header_bytes = base64url_decode(header_b64)?;
     let header: JwsHeader =
         serde_json::from_slice(&header_bytes).map_err(|_| TokenError::InvalidJson)?;
 
@@ -251,17 +219,15 @@ pub fn verify_jws_hs256(
         });
     }
 
-    let sig_bytes =
-        Base64UrlUnpadded::decode_vec(sig_b64).map_err(|_| TokenError::InvalidBase64Url)?;
+    let sig_bytes = base64url_decode(sig_b64)?;
     let signing_input = format!("{header_b64}.{claims_b64}");
-    let expected_mac = compute_hs256_mac(key, signing_input.as_bytes());
+    let expected_mac = compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
 
     if !bool::from(expected_mac.as_slice().ct_eq(&sig_bytes)) {
         return Err(TokenError::InvalidSignature);
     }
 
-    let claims_bytes =
-        Base64UrlUnpadded::decode_vec(claims_b64).map_err(|_| TokenError::InvalidBase64Url)?;
+    let claims_bytes = base64url_decode(claims_b64)?;
     let claims: JwtClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| TokenError::InvalidJson)?;
 
@@ -296,180 +262,6 @@ pub fn verify_jws_hs256(
     }
 
     Ok(claims)
-}
-
-/// ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO.
-///
-/// يكتب عدد القطع كـ `u64` بترتيب `Little-Endian`، ثم لكل قطعة يكتب طولها كـ `u64` (`LE`)
-/// متبوعًا ببايتات القطعة؛ مما يمنع غموض اللصق (`PAE(["ab", "c"]) != PAE(["a", "bc"])`).
-pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
-    let total_len = 8usize
-        .saturating_add(pieces.len().saturating_mul(8))
-        .saturating_add(pieces.iter().map(|p| p.len()).sum::<usize>());
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-    for piece in pieces {
-        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-        out.extend_from_slice(piece);
-    }
-    out
-}
-
-fn derive_paseto_subkey_and_nonce(
-    key: &PasetoLocalKey,
-    nonce: &[u8; 32],
-) -> (Zeroizing<[u8; 32]>, [u8; 24]) {
-    let mut hasher = Blake2b512::new();
-    hasher.update(PASETO_V4_LOCAL_KDF_DOMAIN);
-    hasher.update(nonce);
-    hasher.update(key.as_bytes());
-    let mut digest = Zeroizing::new([0u8; 64]);
-    digest.copy_from_slice(&hasher.finalize());
-
-    let mut enc_key = Zeroizing::new([0u8; 32]);
-    enc_key.copy_from_slice(&digest[..32]);
-
-    let mut xnonce = [0u8; 24];
-    xnonce.copy_from_slice(&digest[32..56]);
-
-    (enc_key, xnonce)
-}
-
-/// يشفّر حمولة في رمز محلي بنمط `PASETO v4.local` باستخدام `BLAKE2b` و `XChaCha20Poly1305` و `PAE`.
-///
-/// يصادق هذا البناء على الترويسة (`v4.local.`)، والـ `nonce` (32 بايت)، والنص المشفّر،
-/// والتذييل الاختياري (`footer`)، والادعاء الضمني (`implicit_assertion`) معًا دون السماح بأي عبث.
-///
-/// **قاعدة أمنية:** يجب تمرير `nonce` عشوائي تشفيريًا بطول 32 بايت لكل رمز في الإنتاج؛
-/// وتمريره كمعامل صريح هنا يتيح اختبارات حتمية بلا تقلّب.
-pub fn seal_paseto_v4_local(
-    key: &PasetoLocalKey,
-    nonce: &[u8; 32],
-    plaintext: &[u8],
-    footer: &[u8],
-    implicit_assertion: &[u8],
-) -> Result<String, TokenError> {
-    let (enc_key, xnonce_bytes) = derive_paseto_subkey_and_nonce(key, nonce);
-    let aad = pae_encode(&[
-        PASETO_V4_LOCAL_HEADER.as_bytes(),
-        nonce,
-        footer,
-        implicit_assertion,
-    ]);
-
-    let cipher = XChaCha20Poly1305::new(enc_key.as_ref().into());
-    let xnonce = XNonce::from_slice(&xnonce_bytes);
-    let ciphertext = cipher
-        .encrypt(
-            xnonce,
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| TokenError::PasetoEncryptionFailed)?;
-
-    let mut body = Vec::with_capacity(32 + ciphertext.len());
-    body.extend_from_slice(nonce);
-    body.extend_from_slice(&ciphertext);
-
-    let body_b64 = Base64UrlUnpadded::encode_string(&body);
-    if footer.is_empty() {
-        Ok(format!("{PASETO_V4_LOCAL_HEADER}{body_b64}"))
-    } else {
-        let footer_b64 = Base64UrlUnpadded::encode_string(footer);
-        Ok(format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.{footer_b64}"))
-    }
-}
-
-/// يفك تشفير رمز بنمط `PASETO v4.local` ويتحقق من مصادقة الحمولة والتذييل (`footer`) والادعاء الضمني.
-pub fn open_paseto_v4_local(
-    key: &PasetoLocalKey,
-    token: &str,
-    implicit_assertion: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), TokenError> {
-    let rest = token
-        .strip_prefix(PASETO_V4_LOCAL_HEADER)
-        .ok_or(TokenError::InvalidPasetoHeader)?;
-
-    let mut parts = rest.split('.');
-    let body_b64 = parts.next().ok_or(TokenError::MalformedToken)?;
-    let footer_b64 = parts.next();
-    if parts.next().is_some() || body_b64.is_empty() {
-        return Err(TokenError::MalformedToken);
-    }
-
-    let footer = match footer_b64 {
-        Some("") => return Err(TokenError::MalformedToken),
-        Some(encoded) => {
-            Base64UrlUnpadded::decode_vec(encoded).map_err(|_| TokenError::InvalidBase64Url)?
-        }
-        None => Vec::new(),
-    };
-
-    let body = Base64UrlUnpadded::decode_vec(body_b64).map_err(|_| TokenError::InvalidBase64Url)?;
-    // 32 بايت للـ nonce + 16 بايت لوسم Poly1305 كحد أدنى
-    if body.len() < 32 + 16 {
-        return Err(TokenError::PasetoPayloadTooShort);
-    }
-
-    let mut nonce = [0u8; 32];
-    nonce.copy_from_slice(&body[..32]);
-    let ciphertext = &body[32..];
-
-    let (enc_key, xnonce_bytes) = derive_paseto_subkey_and_nonce(key, &nonce);
-    let aad = pae_encode(&[
-        PASETO_V4_LOCAL_HEADER.as_bytes(),
-        &nonce,
-        &footer,
-        implicit_assertion,
-    ]);
-
-    let cipher = XChaCha20Poly1305::new(enc_key.as_ref().into());
-    let xnonce = XNonce::from_slice(&xnonce_bytes);
-    let plaintext = cipher
-        .decrypt(
-            xnonce,
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| TokenError::PasetoDecryptionFailed)?;
-
-    Ok((plaintext, footer))
-}
-
-/// يتحقق من مطابقة `code_verifier` لقيود RFC 7636 (الطول `43..=128` وأحرف `unreserved` فقط).
-pub fn validate_pkce_verifier(verifier: &str) -> Result<(), TokenError> {
-    let len = verifier.len();
-    if !(PKCE_MIN_VERIFIER_LEN..=PKCE_MAX_VERIFIER_LEN).contains(&len) {
-        return Err(TokenError::InvalidPkceVerifierLength(len));
-    }
-
-    for &byte in verifier.as_bytes() {
-        let allowed = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
-        if !allowed {
-            return Err(TokenError::InvalidPkceVerifierChar(byte));
-        }
-    }
-
-    Ok(())
-}
-
-/// يشتق تحدي `PKCE S256` (`BASE64URL-NO-PAD(SHA256(ASCII(code_verifier)))`) وفق RFC 7636.
-pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, TokenError> {
-    validate_pkce_verifier(verifier)?;
-    let digest = Sha256::digest(verifier.as_bytes());
-    Ok(Base64UrlUnpadded::encode_string(&digest))
-}
-
-/// يتحقق من مطابقة `code_verifier` لتحدي `PKCE S256` المتوقَّع باستخدام مقارنة ثابتة الزمن (`subtle`).
-pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<bool, TokenError> {
-    let computed = derive_pkce_s256_challenge(verifier)?;
-    Ok(bool::from(
-        computed.as_bytes().ct_eq(expected_challenge.as_bytes()),
-    ))
 }
 
 #[cfg(test)]
@@ -513,7 +305,7 @@ mod tests {
         let key = HmacSigningKey::new([0x5Au8; 32]);
         let policy = sample_policy();
         let claims = sample_claims();
-        let claims_b64 = Base64UrlUnpadded::encode_string(&serde_json::to_vec(&claims).unwrap());
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
 
         for bad_alg in ["none", "None", "RS256", "HS512"] {
             let forged_header = JwsHeader {
@@ -521,13 +313,12 @@ mod tests {
                 kid: policy.pinned_kid.clone(),
                 typ: Some("JWT".to_string()),
             };
-            let header_b64 =
-                Base64UrlUnpadded::encode_string(&serde_json::to_vec(&forged_header).unwrap());
+            let header_b64 = base64url_encode(&serde_json::to_vec(&forged_header).unwrap());
             let signing_input = format!("{header_b64}.{claims_b64}");
             let sig_b64 = if bad_alg.eq_ignore_ascii_case("none") {
                 String::new()
             } else {
-                Base64UrlUnpadded::encode_string(&compute_hs256_mac(&key, signing_input.as_bytes()))
+                base64url_encode(&compute_hs256_mac(key.as_bytes(), signing_input.as_bytes()))
             };
             let forged = format!("{signing_input}.{sig_b64}");
 
@@ -550,14 +341,9 @@ mod tests {
         assert_eq!(parts.len(), 3);
 
         // 1) تغيير بت واحد في التوقيع
-        let mut sig_bytes = Base64UrlUnpadded::decode_vec(parts[2]).unwrap();
+        let mut sig_bytes = base64url_decode(parts[2]).unwrap();
         sig_bytes[0] ^= 0x01;
-        let tampered_sig = format!(
-            "{}.{}.{}",
-            parts[0],
-            parts[1],
-            Base64UrlUnpadded::encode_string(&sig_bytes)
-        );
+        let tampered_sig = format!("{}.{}.{}", parts[0], parts[1], base64url_encode(&sig_bytes));
         assert_eq!(
             verify_jws_hs256(&tampered_sig, &key, &policy),
             Err(TokenError::InvalidSignature)
@@ -566,8 +352,7 @@ mod tests {
         // 2) استبدال الحمولة مع الإبقاء على التوقيع القديم
         let mut escalated = claims;
         escalated.sub = "admin".to_string();
-        let escalated_b64 =
-            Base64UrlUnpadded::encode_string(&serde_json::to_vec(&escalated).unwrap());
+        let escalated_b64 = base64url_encode(&serde_json::to_vec(&escalated).unwrap());
         let tampered_payload = format!("{}.{}.{}", parts[0], escalated_b64, parts[2]);
         assert_eq!(
             verify_jws_hs256(&tampered_payload, &key, &policy),
@@ -705,39 +490,39 @@ mod tests {
         let (body_b64, footer_b64) = rest.split_once('.').unwrap();
 
         // 1) العبث ببايت واحد في النص المشفّر (بعد الـ 32 بايت الخاصة بالـ nonce)
-        let mut body_bytes = Base64UrlUnpadded::decode_vec(body_b64).unwrap();
+        let mut body_bytes = base64url_decode(body_b64).unwrap();
         body_bytes[32] ^= 0x01;
         let tampered_payload = format!(
             "{PASETO_V4_LOCAL_HEADER}{}.{footer_b64}",
-            Base64UrlUnpadded::encode_string(&body_bytes)
+            base64url_encode(&body_bytes)
         );
         assert_eq!(
             open_paseto_v4_local(&key, &tampered_payload, implicit),
-            Err(TokenError::PasetoDecryptionFailed)
+            Err(PrimitiveError::PasetoDecryptionFailed)
         );
 
         // 2) العبث بالتذييل (footer)
-        let forged_footer = Base64UrlUnpadded::encode_string(b"kid=v4-attacker");
+        let forged_footer = base64url_encode(b"kid=v4-attacker");
         let tampered_footer = format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.{forged_footer}");
         assert_eq!(
             open_paseto_v4_local(&key, &tampered_footer, implicit),
-            Err(TokenError::PasetoDecryptionFailed)
+            Err(PrimitiveError::PasetoDecryptionFailed)
         );
 
         // 3) تغيير الادعاء الضمني (implicit assertion)
         assert_eq!(
             open_paseto_v4_local(&key, &token, b"tenant=other"),
-            Err(TokenError::PasetoDecryptionFailed)
+            Err(PrimitiveError::PasetoDecryptionFailed)
         );
 
         // 4) مفتاح خاطئ أو ترويسة خاطئة
         assert_eq!(
             open_paseto_v4_local(&wrong_key, &token, implicit),
-            Err(TokenError::PasetoDecryptionFailed)
+            Err(PrimitiveError::PasetoDecryptionFailed)
         );
         assert_eq!(
             open_paseto_v4_local(&key, "v2.local.abc", implicit),
-            Err(TokenError::InvalidPasetoHeader)
+            Err(PrimitiveError::InvalidPasetoHeader)
         );
     }
 
@@ -759,13 +544,13 @@ mod tests {
     fn pkce_s256_rejects_invalid_length_and_disallowed_chars() {
         assert_eq!(
             derive_pkce_s256_challenge("too-short"),
-            Err(TokenError::InvalidPkceVerifierLength(9))
+            Err(PrimitiveError::InvalidPkceVerifierLength(9))
         );
 
         let too_long = "a".repeat(PKCE_MAX_VERIFIER_LEN + 1);
         assert_eq!(
             derive_pkce_s256_challenge(&too_long),
-            Err(TokenError::InvalidPkceVerifierLength(
+            Err(PrimitiveError::InvalidPkceVerifierLength(
                 PKCE_MAX_VERIFIER_LEN + 1
             ))
         );
@@ -773,7 +558,7 @@ mod tests {
         let bad_char = format!("{}+", "a".repeat(PKCE_MIN_VERIFIER_LEN));
         assert_eq!(
             derive_pkce_s256_challenge(&bad_char),
-            Err(TokenError::InvalidPkceVerifierChar(b'+'))
+            Err(PrimitiveError::InvalidPkceVerifierChar(b'+'))
         );
     }
 

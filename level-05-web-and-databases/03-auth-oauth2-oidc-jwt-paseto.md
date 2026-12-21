@@ -2,7 +2,10 @@
 
 المصادقة (**Authentication — من أنت؟**) تثبت الهوية عبر **OpenID Connect (OIDC)** أو جلسة موقَّعة، بينما التفويض (**Authorization — ماذا يحق لك؟**) يفوّض الصلاحيات عبر **OAuth 2.0 Authorization Code + PKCE (`S256`)** ورموز وصول مقيَّدة (**JWT** مثبَّت الخوارزمية أو **PASETO v4**)، ويُفرض كلاهما معماريًا في **`Axum`** و**`Tower`** عبر مستخرجات **`FromRequestParts<S>`** وطبقات الوسيط مع علامات **`PhantomData` (Typestate)** بحيث يستحيل وصول رمز غير مُتحقَّق منه إلى أي معالج محمي وقت الترجمة.
 
-> **حدود هذا الدرس مع المستوى 6:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض في `Axum`/`Tower` (البروتوكولات، التحقق، التدوير، وتشريح التوقيعات)، بينما يغوص [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) في الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`).
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti`). أما البدائيات السلكية التشفيرية وتأطير `PAE` وبناء `PASETO v4.local` بـ `nonce` طوله 32 بايت فيغطّيها المرجع القياسي في [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)، بينما يغوص [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) في الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`).
+>
+> **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWT` مثبَّت الخوارزمية بـ `Typestate`
 

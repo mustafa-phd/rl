@@ -9,10 +9,11 @@
 //!   `Json`/`Path`/`State` ومستخرج `FromRequestParts` للرمز الحامل (`Bearer`) على `/me`،
 //!   سقف حجم الجسم (`DefaultBodyLimit`)، وطبقات `tower` (`LoadShedLayer` +
 //!   `ConcurrencyLimitLayer` + `TimeoutLayer`) مختبَرة مباشرة عبر `tower::ServiceExt::oneshot`.
-//! - [`auth`] (الدرس 5.3): بدائيات المصادقة الحتمية باستخدام الحزم المثبّتة في مساحة العمل:
-//!   تحدي `PKCE S256`، تحقق مطالبات `OIDC` (`state`/`nonce`/`iss`/`aud`/`exp`/`nbf`)،
-//!   توقيع وتحقق صارم لـ `JWT HS256`، تشفير مصادَق بنمط `PASETO v4.local` عبر
-//!   `chacha20poly1305`، وقائمة إلغاء `jti` في الذاكرة.
+//! - [`auth`] (الدرس 5.3): دمج المصادقة الحتمية مع `Axum` (تحقق مطالبات `OIDC` لـ
+//!   `state`/`nonce`/`iss`/`aud`/`exp`/`nbf`، سياسة `JwtValidationPolicy`، وقائمة إلغاء `jti`
+//!   في الذاكرة)، مع تفويض البدائيات السلكية التشفيرية (`PAE`، `PASETO v4.local` بـ `nonce`
+//!   طوله 32 بايت، `PKCE S256`، و`HMAC-SHA256`) إلى الحزمة المشتركة `token-primitives`
+//!   (التي يُعاد تصديرها قياسيًا عبر `level-09-crypto-pqc::tokens`).
 //! - [`libsql_store`] (الدرس 5.2): مخزن `libsql` مدمج في الذاكرة (`:memory:`) غير متزامن
 //!   (`params![]` ومعاملات `transaction`) يثبت مقاومة حقن SQL (`SQL Injection`).
 //! - [`kv_store`] (الدرس 5.2): مخزن مفاتيح-قيم B-Tree بـ Rust نقي ومعاملات ACID عبر

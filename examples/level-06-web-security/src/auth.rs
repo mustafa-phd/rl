@@ -7,15 +7,11 @@
 //! - [`AuthSession`]: آلة حالة `Typestate` باستخدام `PhantomData` تمنع تنفيذ العمليات الحساسة قبل `MFA`.
 //! - [`constant_time_eq`] و [`LoginRateLimiter`]: مقارنة ثابتة الزمن ومقاومة التخمين بالقوة الغاشمة.
 
-use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-
-type HmacSha256 = Hmac<Sha256>;
 
 const MIN_HMAC_SECRET_LEN: usize = 32;
 const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
@@ -263,9 +259,7 @@ pub fn sign_jwt_hs256(
         base64url_encode(&claims_json)
     );
 
-    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
-    mac.update(signing_input.as_bytes());
-    let tag = mac.finalize().into_bytes();
+    let tag = token_primitives::compute_hs256_mac(secret, signing_input.as_bytes());
 
     Ok(format!("{signing_input}.{}", base64url_encode(&tag)))
 }
@@ -298,9 +292,7 @@ pub fn validate_jwt_hs256(
 
     let provided_sig = base64url_decode(sig_b64)?;
     let signing_input = format!("{h_b64}.{c_b64}");
-    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
-    mac.update(signing_input.as_bytes());
-    let expected_sig = mac.finalize().into_bytes();
+    let expected_sig = token_primitives::compute_hs256_mac(secret, signing_input.as_bytes());
 
     if !constant_time_eq(&expected_sig, &provided_sig) {
         return Err(AuthError::InvalidSignature);
@@ -537,79 +529,18 @@ impl LoginRateLimiter {
 }
 
 // ----------------------------------------------------------------------------
-// Minimal Zero-Panic Base64url (RFC 4648 §5, no padding)
+// Base64url (RFC 4648 §5, no padding — delegated to `token-primitives`)
 // ----------------------------------------------------------------------------
 
-const B64URL_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 pub(crate) fn base64url_encode(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 {
-            u32::from(chunk[1])
-        } else {
-            0
-        };
-        let b2 = if chunk.len() > 2 {
-            u32::from(chunk[2])
-        } else {
-            0
-        };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(B64URL_ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(B64URL_ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(B64URL_ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(B64URL_ALPHABET[(triple & 0x3F) as usize] as char);
-        }
-    }
-    out
+    token_primitives::base64url_encode(input)
 }
 
 pub(crate) fn base64url_decode(input: &str) -> Result<Vec<u8>, AuthError> {
-    if input.is_empty() || input.len() % 4 == 1 {
+    if input.is_empty() {
         return Err(AuthError::InvalidBase64Url);
     }
-
-    let mut out = Vec::with_capacity((input.len() * 3) / 4);
-    let bytes = input.as_bytes();
-    for chunk in bytes.chunks(4) {
-        let mut vals = [0u32; 4];
-        for (i, &b) in chunk.iter().enumerate() {
-            vals[i] = decode_b64url_char(b).ok_or(AuthError::InvalidBase64Url)?;
-        }
-        if chunk.len() == 2 && (vals[1] & 0x0F) != 0 {
-            return Err(AuthError::InvalidBase64Url);
-        }
-        if chunk.len() == 3 && (vals[2] & 0x03) != 0 {
-            return Err(AuthError::InvalidBase64Url);
-        }
-        let triple = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
-        out.push(((triple >> 16) & 0xFF) as u8);
-        if chunk.len() >= 3 {
-            out.push(((triple >> 8) & 0xFF) as u8);
-        }
-        if chunk.len() == 4 {
-            out.push((triple & 0xFF) as u8);
-        }
-    }
-    Ok(out)
-}
-
-fn decode_b64url_char(b: u8) -> Option<u32> {
-    match b {
-        b'A'..=b'Z' => Some(u32::from(b - b'A')),
-        b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
-        b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
-        b'-' => Some(62),
-        b'_' => Some(63),
-        _ => None,
-    }
+    token_primitives::base64url_decode(input).map_err(|_| AuthError::InvalidBase64Url)
 }
 
 #[cfg(test)]
