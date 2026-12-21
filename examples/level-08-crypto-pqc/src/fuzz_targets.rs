@@ -56,31 +56,165 @@ pub fn fuzz_parse_raw(data: &[u8]) {
     let _ = framing::parse_tlv(data);
 }
 
-/// دالة هدف Fuzzing واعية بالبنية باستخدام `arbitrary::Unstructured`.
+/// دالة هدف Fuzzing واعية بالبنية باستخدام `arbitrary::Unstructured`
+/// تتحقق من كل ثوابت `handle_protocol_msg` بدل تجاهل نتيجتها.
 pub fn fuzz_protocol_msg(data: &[u8]) {
     let mut unstructured = Unstructured::new(data);
     if let Ok(msg) = ProtocolMsg::arbitrary(&mut unstructured) {
-        let _ = handle_protocol_msg(&msg);
+        let res = handle_protocol_msg(&msg);
+        if msg.payload.len() > usize::from(MAX_PAYLOAD) {
+            assert_eq!(res, Err(ProtocolError::PayloadTooLarge(msg.payload.len())));
+        } else {
+            match msg.op {
+                Opcode::Ping => assert_eq!(res, Ok(0)),
+                Opcode::Data => assert_eq!(res, Ok(msg.payload.len())),
+                Opcode::Close if !msg.payload.is_empty() => {
+                    assert_eq!(res, Err(ProtocolError::CloseWithNonEmptyPayload));
+                }
+                Opcode::Close => assert_eq!(res, Ok(0)),
+            }
+        }
     }
 }
 
-/// دالة هدف Fuzzing على بايتات خام `&[u8]` لمحلّلات الصيغ الثنائية (`ELF64` و `PE`).
+/// محلّل مرجعي مبسّط لترويسة `ELF64` للاختبار التفاضلي (`Differential Oracle`).
+fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
+    if raw.len() < binary_vm::ELF64_HEADER_LEN {
+        return None;
+    }
+    if &raw[0..4] != b"\x7fELF" || raw[4] != 2 || raw[6] != 1 {
+        return None;
+    }
+    let is_le = match raw[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let u16_at = |off: usize| {
+        let b = [raw[off], raw[off + 1]];
+        if is_le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    let u64_at = |off: usize| {
+        let b = [
+            raw[off],
+            raw[off + 1],
+            raw[off + 2],
+            raw[off + 3],
+            raw[off + 4],
+            raw[off + 5],
+            raw[off + 6],
+            raw[off + 7],
+        ];
+        if is_le {
+            u64::from_le_bytes(b)
+        } else {
+            u64::from_be_bytes(b)
+        }
+    };
+
+    let hdr = binary_vm::Elf64Header {
+        is_little_endian: is_le,
+        e_type: u16_at(16),
+        machine: u16_at(18),
+        entry_point: u64_at(24),
+        e_phoff: u64_at(32),
+        e_phentsize: u16_at(54),
+        e_phnum: u16_at(56),
+        e_shoff: u64_at(40),
+        e_shentsize: u16_at(58),
+        e_shnum: u16_at(60),
+    };
+
+    if hdr.e_phnum > 0 {
+        if hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE {
+            return None;
+        }
+        let ph_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
+        let ph_end = hdr.e_phoff.checked_add(ph_bytes)?;
+        let start = usize::try_from(hdr.e_phoff).ok()?;
+        let end = usize::try_from(ph_end).ok()?;
+        raw.get(start..end)?;
+    }
+
+    Some(hdr)
+}
+
+/// محلّل مرجعي مبسّط لترويسة `PE/COFF` للاختبار التفاضلي (`Differential Oracle`).
+fn pe_coff_oracle(raw: &[u8]) -> Option<binary_vm::PeCoffHeader> {
+    if raw.len() < binary_vm::PE_DOS_HEADER_MIN_LEN || &raw[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = usize::try_from(u32::from_le_bytes([raw[60], raw[61], raw[62], raw[63]])).ok()?;
+    let pe_end = pe_off.checked_add(4)?;
+    if raw.get(pe_off..pe_end)? != b"PE\0\0" {
+        return None;
+    }
+    let coff_end = pe_end.checked_add(binary_vm::PE_COFF_HEADER_LEN)?;
+    let coff = raw.get(pe_end..coff_end)?;
+    Some(binary_vm::PeCoffHeader {
+        pe_offset: pe_off,
+        machine: u16::from_le_bytes([coff[0], coff[1]]),
+        number_of_sections: u16::from_le_bytes([coff[2], coff[3]]),
+        size_of_optional_header: u16::from_le_bytes([coff[16], coff[17]]),
+    })
+}
+
+/// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
+/// بالمحلّل المرجعي المبسّط لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
+pub fn fuzz_differential_binary(data: &[u8]) {
+    assert_eq!(
+        binary_vm::parse_elf64_header(data).ok(),
+        elf64_header_oracle(data),
+        "ELF64 differential mismatch"
+    );
+    assert_eq!(
+        binary_vm::parse_pe_coff_header(data).ok(),
+        pe_coff_oracle(data),
+        "PE/COFF differential mismatch"
+    );
+}
+
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لمحلّلات الصيغ الثنائية (`ELF64` و `PE/COFF`).
 pub fn fuzz_parse_binary(data: &[u8]) {
     if let Ok(hdr) = binary_vm::parse_elf64_header(data) {
         assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
         assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
+        assert_eq!(data.get(6), Some(&1));
+        assert!(hdr.program_table(data).is_ok());
         let _ = hdr.section_table(data);
     }
     if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
         let pe_end = pe_off.checked_add(4).expect("validated PE offset");
         assert_eq!(data.get(pe_off..pe_end), Some(b"PE\0\0".as_slice()));
     }
+    if let Ok(coff) = binary_vm::parse_pe_coff_header(data) {
+        assert_eq!(binary_vm::parse_pe_signature(data), Ok(coff.pe_offset));
+        let min_end = coff
+            .pe_offset
+            .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
+            .expect("validated COFF end");
+        assert!(min_end <= data.len());
+    }
+    fuzz_differential_binary(data);
 }
 
-/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة.
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة
+/// تحت كل من غياب الصلاحيات (`0`) ومنح `CAP_EMIT`.
 pub fn fuzz_run_vm(data: &[u8]) {
     const FUZZ_VM_FUEL: u32 = 256;
-    let _ = binary_vm::run_vm(data, FUZZ_VM_FUEL);
+    let unprivileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, 0);
+    let privileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, binary_vm::CAP_EMIT);
+
+    // خاصية ثابتة: التشغيل بلا صلاحيات لا يمكن أن يصدر أي قيم مضيف،
+    // وإذا نجح بلا صلاحيات وجب أن يتطابق تمامًا مع التشغيل الممنوح الصلاحية.
+    if let Ok((val, emitted)) = unprivileged {
+        assert!(emitted.is_empty());
+        assert_eq!(privileged, Ok((val, Vec::new())));
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +264,19 @@ mod tests {
             binary_vm::OP_HALT,
         ],
         &[binary_vm::OP_PUSH_U8], // معامل مقطوع
+        &[
+            binary_vm::OP_PUSH_U8,
+            42,
+            binary_vm::OP_STORE,
+            0,
+            binary_vm::OP_LOAD,
+            0,
+            binary_vm::OP_HOST_EMIT,
+            binary_vm::OP_LOAD,
+            0,
+            binary_vm::OP_HALT,
+        ],
+        &[binary_vm::OP_LOAD, 200, binary_vm::OP_HALT], // خارج حدود MAX_MEM
     ];
 
     #[test]
@@ -141,6 +288,30 @@ mod tests {
             fuzz_parse_binary(sample);
             fuzz_run_vm(sample);
         }
+
+        // عينات ELF64 و PE/COFF صالحة ومشوَّهة للتأكد من تطابق الاختبار التفاضلي
+        let mut valid_elf = vec![0u8; 120];
+        valid_elf[0..4].copy_from_slice(b"\x7fELF");
+        valid_elf[4] = 2;
+        valid_elf[5] = 1;
+        valid_elf[6] = 1;
+        valid_elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        valid_elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        valid_elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        valid_elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+        fuzz_parse_binary(&valid_elf);
+
+        let mut bad_elf_ver = valid_elf.clone();
+        bad_elf_ver[6] = 0;
+        fuzz_parse_binary(&bad_elf_ver);
+
+        let mut valid_pe = vec![0u8; 128];
+        valid_pe[0..2].copy_from_slice(b"MZ");
+        valid_pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+        valid_pe[80..84].copy_from_slice(b"PE\0\0");
+        valid_pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+        fuzz_parse_binary(&valid_pe);
+        fuzz_parse_binary(&valid_pe[..96]); // ترويسة COFF مقطوعة
     }
 
     #[test]

@@ -36,6 +36,7 @@ impl fmt::Debug for SecretKey {
 pub enum AeadError {
     EncryptionFailed,
     AuthenticationFailed,
+    NonceOverflow,
 }
 
 impl fmt::Display for AeadError {
@@ -45,11 +46,56 @@ impl fmt::Display for AeadError {
             Self::AuthenticationFailed => {
                 f.write_str("AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)")
             }
+            Self::NonceOverflow => {
+                f.write_str("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")
+            }
         }
     }
 }
 
 impl std::error::Error for AeadError {}
+
+/// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
+/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى $2^{64}$ رسالة.
+pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
+    let mut nonce = *static_iv;
+    for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        *dst ^= src;
+    }
+    nonce
+}
+
+/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يرفض الالتفاف عند استنفاد `u64::MAX`.
+#[derive(Debug, Clone)]
+pub struct NonceSequence {
+    static_iv: [u8; 12],
+    next_seq: Option<u64>,
+}
+
+impl NonceSequence {
+    /// ينشئ مولّد `Nonce` يبدأ من رقم التسلسل `0` فوق `static_iv` فريد لكل جلسة واتجاه.
+    pub fn new(static_iv: [u8; 12]) -> Self {
+        Self {
+            static_iv,
+            next_seq: Some(0),
+        }
+    }
+
+    /// ينشئ مولّد `Nonce` يبدأ من رقم تسلسل محدد (مفيد لاختبار حدّ `u64::MAX`).
+    pub fn starting_at(static_iv: [u8; 12], start_seq: u64) -> Self {
+        Self {
+            static_iv,
+            next_seq: Some(start_seq),
+        }
+    }
+
+    /// ينتج `(nonce, seq)` التالي بشكل رتيب؛ ويرجع `Err(AeadError::NonceOverflow)` بعد `u64::MAX`.
+    pub fn next_nonce(&mut self) -> Result<([u8; 12], u64), AeadError> {
+        let seq = self.next_seq.ok_or(AeadError::NonceOverflow)?;
+        self.next_seq = seq.checked_add(1);
+        Ok((derive_nonce(&self.static_iv, seq), seq))
+    }
+}
 
 /// مقارنة ثابتة الزمن للأسرار ورموز المصادقة عبر `subtle::ConstantTimeEq`.
 ///
@@ -171,5 +217,30 @@ mod tests {
 
         key.zeroize();
         assert_eq!(key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn deterministic_nonce_sequence_xors_counter_and_rejects_u64_overflow() {
+        let iv = [
+            0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F,
+        ];
+        let mut seq_gen = NonceSequence::new(iv);
+
+        let (n0, s0) = seq_gen.next_nonce().unwrap();
+        let (n1, s1) = seq_gen.next_nonce().unwrap();
+        assert_eq!(s0, 0);
+        assert_eq!(s1, 1);
+        assert_eq!(n0, iv);
+        assert_eq!(&n1[0..4], &iv[0..4]);
+        assert_eq!(n1[11], 0x0F ^ 0x01);
+        assert_ne!(n0, n1);
+        assert_eq!(derive_nonce(&iv, 1), n1);
+
+        // عند الوصول إلى u64::MAX يُسمح باستخدامه مرة واحدة ثم يُرفض الالتفاف بـ NonceOverflow
+        let mut near_limit = NonceSequence::starting_at(iv, u64::MAX);
+        let (n_max, s_max) = near_limit.next_nonce().unwrap();
+        assert_eq!(s_max, u64::MAX);
+        assert_eq!(n_max, derive_nonce(&iv, u64::MAX));
+        assert_eq!(near_limit.next_nonce(), Err(AeadError::NonceOverflow));
     }
 }

@@ -6,29 +6,37 @@
 use level_08_crypto_pqc::{aead, framing, pqc};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1) تبادل مفتاح ما بعد كمّي (ML-KEM-768) + دمج هجين عبر HKDF-SHA256
-    let (pqc_shared, kem_ct_len) = pqc::ml_kem_768_roundtrip()?;
+    // 1) تبادل مفتاح ما بعد كمّي (ML-KEM-768) + دمج هجين مربوط بـ SuiteId والنص المغلّف عبر HKDF-SHA256
+    let (pqc_shared, kem_ct) = pqc::ml_kem_768_roundtrip()?;
     let classical_shared = [0x11u8; 32];
     let session_key = pqc::derive_hybrid_session_key(
+        pqc::SuiteId::X25519MlKem768,
         &classical_shared,
         pqc_shared.as_bytes(),
+        &kem_ct,
         b"X25519-MLKEM768-v1",
         b"level-08-session-key",
     )?;
-    println!("1) ML-KEM-768 ciphertext = {kem_ct_len} bytes; session key = {session_key:?}");
+    println!(
+        "1) ML-KEM-768 ciphertext = {} bytes; session key = {session_key:?}",
+        kem_ct.len()
+    );
 
-    // 2) تشفير مصادَق بـ AES-256-GCM مع AAD ثم تأطير ثنائي صفري النسخ
-    let nonce = [0x07u8; 12];
-    let aad = b"v1|flags=0x01";
+    // 2) تشفير مصادَق بـ AES-256-GCM مع Nonce حتمي (IV ^ seq_u64) و AAD ثم تأطير ثنائي صفري النسخ
+    let static_iv = [0x07u8; 12];
+    let mut nonces = aead::NonceSequence::new(static_iv);
+    let (nonce, seq) = nonces.next_nonce()?;
+    let aad = b"v1|flags=0x01|seq=0";
     let ciphertext = aead::seal_aes_256_gcm(&session_key, &nonce, aad, b"quantum-safe payload")?;
     let wire_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, &ciphertext)?;
 
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;
     assert!(tail.is_empty());
-    let decrypted = aead::open_aes_256_gcm(&session_key, &nonce, aad, parsed.payload)?;
+    let recv_nonce = aead::derive_nonce(&static_iv, seq);
+    let decrypted = aead::open_aes_256_gcm(&session_key, &recv_nonce, aad, parsed.payload)?;
     assert_eq!(decrypted, b"quantum-safe payload");
     println!(
-        "2) Framed + AES-256-GCM verified ({} wire bytes)",
+        "2) Framed + AES-256-GCM verified ({} wire bytes, seq={seq})",
         wire_frame.len()
     );
 

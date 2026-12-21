@@ -14,10 +14,21 @@ use sha2::Sha256;
 use std::fmt;
 use zeroize::Zeroizing;
 
+/// معرّف مجموعة التشفير الهجين (`Crypto-Agility`) يُربط داخل `HKDF` لمنع هجمات التخفيض والخلط.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum SuiteId {
+    /// `X25519 + ML-KEM-768` (المعرّف القياسي `0x11EC` في TLS 1.3).
+    X25519MlKem768 = 0x11EC,
+    /// `SecP256r1 + ML-KEM-768` (المعرّف القياسي `0x11EB` في TLS 1.3).
+    SecP256r1MlKem768 = 0x11EB,
+}
+
 /// أخطاء عمليات PQC واشتقاق المفاتيح الهجينة.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PqcError {
     EmptyDomainLabel,
+    EmptyCiphertext,
     InvalidContextLength,
     SharedSecretMismatch,
     HkdfExpandFailed,
@@ -27,6 +38,7 @@ impl fmt::Display for PqcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyDomainLabel => f.write_str("HKDF domain separation label must not be empty"),
+            Self::EmptyCiphertext => f.write_str("ML-KEM ciphertext binding must not be empty"),
             Self::InvalidContextLength => f.write_str("ML-DSA context must be at most 255 bytes"),
             Self::SharedSecretMismatch => f.write_str("ML-KEM shared secret mismatch"),
             Self::HkdfExpandFailed => f.write_str("HKDF-SHA256 expansion failed"),
@@ -37,8 +49,8 @@ impl fmt::Display for PqcError {
 impl std::error::Error for PqcError {}
 
 /// يُجري دورة تغليف وفك تغليف كاملة بـ `ML-KEM-768` (FIPS 203) ويتحقق بمقارنة ثابتة الزمن
-/// من تطابق السرّ المشترك بين المُرسِل والمستقبِل، ويعيد `(shared_secret, ciphertext_len)`.
-pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, usize), PqcError> {
+/// من تطابق السرّ المشترك بين المُرسِل والمستقبِل، ويعيد `(shared_secret, ciphertext_bytes)`.
+pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let receiver_ss = dk.decapsulate(&ct);
@@ -47,21 +59,27 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, usize), PqcError> {
         return Err(PqcError::SharedSecretMismatch);
     }
 
-    let mut shared = [0u8; 32];
+    let mut shared = Zeroizing::new([0u8; 32]);
     shared.copy_from_slice(sender_ss.as_slice());
-    Ok((SecretKey::new(shared), ct.len()))
+    Ok((SecretKey::new(*shared), ct.as_slice().to_vec()))
 }
 
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
-/// مع وسم فصل نطاق (`domain_label`) وسياق توسعة (`info`)، مع تصفير `IKM` تلقائيًا.
+/// مع ربط معرّف المجموعة (`SuiteId`) والنص المغلّف (`kem_ciphertext`) ووسم فصل النطاق (`domain_label`)
+/// وسياق التوسعة (`info`)، مع تصفير `IKM` و `OKM` المؤقت تلقائيًا عبر `Zeroizing`.
 pub fn derive_hybrid_session_key(
+    suite: SuiteId,
     classical_shared: &[u8; 32],
     pqc_shared: &[u8; 32],
+    kem_ciphertext: &[u8],
     domain_label: &[u8],
     info: &[u8],
 ) -> Result<SecretKey, PqcError> {
     if domain_label.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
+    }
+    if kem_ciphertext.is_empty() {
+        return Err(PqcError::EmptyCiphertext);
     }
 
     // Zeroizing يضمن تصفير مادة المفتاح المدمجة فور انتهاء الدالة حتى في حال الخطأ.
@@ -70,10 +88,18 @@ pub fn derive_hybrid_session_key(
     ikm[32..].copy_from_slice(pqc_shared);
 
     let hk = Hkdf::<Sha256>::new(Some(domain_label), &ikm[..]);
-    let mut okm = [0u8; 32];
-    hk.expand(info, &mut okm)
-        .map_err(|_| PqcError::HkdfExpandFailed)?;
-    Ok(SecretKey::new(okm))
+    let suite_be = (suite as u16).to_be_bytes();
+    let info_len_be = (info.len() as u64).to_be_bytes();
+    let ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
+
+    // تصفير المخزن الوسيط `okm` تلقائيًا عند انتهاء الدالة حتى بعد نسخه إلى `SecretKey`.
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand_multi_info(
+        &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
+        &mut *okm,
+    )
+    .map_err(|_| PqcError::HkdfExpandFailed)?;
+    Ok(SecretKey::new(*okm))
 }
 
 /// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204).
@@ -122,55 +148,120 @@ mod tests {
 
     #[test]
     fn ml_kem_768_encapsulation_roundtrip_matches_fips203_sizes() {
-        let (shared, ct_len) = ml_kem_768_roundtrip().unwrap();
-        assert_eq!(ct_len, 1088); // حجم النص المغلّف القياسي في FIPS 203 لـ ML-KEM-768
+        let (shared, ct) = ml_kem_768_roundtrip().unwrap();
+        assert_eq!(ct.len(), 1088); // حجم النص المغلّف القياسي في FIPS 203 لـ ML-KEM-768
         assert_eq!(shared.as_bytes().len(), 32);
     }
 
     #[test]
-    fn hybrid_hkdf_enforces_domain_separation() {
+    fn ml_kem_768_tampered_ciphertext_triggers_deterministic_implicit_rejection() {
+        let (dk, ek) = MlKem768::generate_keypair();
+        let (mut ct, sender_ss) = ek.encapsulate();
+
+        // تعديل بت واحد في النص المغلّف يفعّل الرفض الضمني (Fujisaki-Okamoto):
+        // يعيد سرًّا زائفًا حتميًا بطول 32 بايت يختلف عن سرّ المُرسِل دون كشف أوراكل خطأ.
+        ct[0] ^= 0x01;
+        let rejected_1 = dk.decapsulate(&ct);
+        let rejected_2 = dk.decapsulate(&ct);
+
+        assert_eq!(rejected_1.as_slice().len(), 32);
+        assert!(!constant_time_eq(sender_ss.as_slice(), rejected_1.as_slice()));
+        assert!(constant_time_eq(rejected_1.as_slice(), rejected_2.as_slice()));
+    }
+
+    #[test]
+    fn hybrid_hkdf_enforces_domain_suite_and_ciphertext_binding() {
         let classical = [0x11u8; 32];
-        let (pqc_ss, _) = ml_kem_768_roundtrip().unwrap();
+        let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
+        let mut altered_ct = kem_ct.clone();
+        altered_ct[0] ^= 0xFF;
 
         let k1 = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
             &classical,
             pqc_ss.as_bytes(),
+            &kem_ct,
             b"X25519-MLKEM768-v1",
             b"session-key",
         )
         .unwrap();
         let k1_repeat = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
             &classical,
             pqc_ss.as_bytes(),
+            &kem_ct,
+            b"X25519-MLKEM768-v1",
+            b"session-key",
+        )
+        .unwrap();
+        let k_other_suite = derive_hybrid_session_key(
+            SuiteId::SecP256r1MlKem768,
+            &classical,
+            pqc_ss.as_bytes(),
+            &kem_ct,
+            b"X25519-MLKEM768-v1",
+            b"session-key",
+        )
+        .unwrap();
+        let k_other_ct = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
+            &classical,
+            pqc_ss.as_bytes(),
+            &altered_ct,
             b"X25519-MLKEM768-v1",
             b"session-key",
         )
         .unwrap();
         let k_other_domain = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
             &classical,
             pqc_ss.as_bytes(),
+            &kem_ct,
             b"X25519-MLKEM768-v2",
             b"session-key",
         )
         .unwrap();
         let k_other_info = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
             &classical,
             pqc_ss.as_bytes(),
+            &kem_ct,
             b"X25519-MLKEM768-v1",
             b"exporter-key",
         )
         .unwrap();
 
         assert!(constant_time_eq(k1.as_bytes(), k1_repeat.as_bytes()));
+        assert!(!constant_time_eq(k1.as_bytes(), k_other_suite.as_bytes()));
+        assert!(!constant_time_eq(k1.as_bytes(), k_other_ct.as_bytes()));
         assert!(!constant_time_eq(k1.as_bytes(), k_other_domain.as_bytes()));
         assert!(!constant_time_eq(k1.as_bytes(), k_other_info.as_bytes()));
         assert!(!constant_time_eq(k1.as_bytes(), &classical));
         assert!(!constant_time_eq(k1.as_bytes(), pqc_ss.as_bytes()));
 
         assert_eq!(
-            derive_hybrid_session_key(&classical, pqc_ss.as_bytes(), b"", b"session-key")
-                .unwrap_err(),
+            derive_hybrid_session_key(
+                SuiteId::X25519MlKem768,
+                &classical,
+                pqc_ss.as_bytes(),
+                &kem_ct,
+                b"",
+                b"session-key"
+            )
+            .unwrap_err(),
             PqcError::EmptyDomainLabel
+        );
+        assert_eq!(
+            derive_hybrid_session_key(
+                SuiteId::X25519MlKem768,
+                &classical,
+                pqc_ss.as_bytes(),
+                b"",
+                b"X25519-MLKEM768-v1",
+                b"session-key"
+            )
+            .unwrap_err(),
+            PqcError::EmptyCiphertext
         );
     }
 
