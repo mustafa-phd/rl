@@ -120,6 +120,6 @@ fn main() {
 ---
 - `Newtype` (`struct T(Inner)`) يمنع خلط القيم المتشابهة؛ `type` مجرد اسم مستعار لا يحمي شيئًا.
 - `Typestate` والبرمجة على مستوى الأنواع (`PhantomData` + `const generics`) تفرض الترتيب والوحدات والأحجام وقت الترجمة بتكلفة **0 بايت**.
-- استخدمها للثوابت المعروفة وقت الترجمة، و `enum`/`Vec` للحالات والأحجام الديناميكية وقت التشغيل.
+- استخدمها للثوابت المعروفة وقت الترجمة، و `enum`/`Vec` للحالات والأحجام الديناميكية وقت التشغيل؛ وطبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
 
 **المصادر:** [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)

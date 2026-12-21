@@ -1,0 +1,682 @@
+//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) بصفر تبعيات خارجية (`std` فقط):
+//! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
+//! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
+//! - السمات والأنواع المرتبطة (`TaskRepository`) والمكررات الكسولة والدوال المغلقة.
+//! - التطبيع الصفري النسخ بـ `Cow<'a, str>` والتعديل الداخلي بـ `RefCell` لسجل التدقيق.
+//! - هياكل البيانات: `HashMap` مع `Entry API`، و `BTreeMap` للاستعلامات المرتّبة، و `BTreeSet` للوسوم الفريدة.
+//!
+//! # استحالة استدعاء عمليات المصادقة على جلسة غير مصادَقة
+//! ```compile_fail,E0599
+//! use level_02_auth_fsm::{Role, Session, TaskId, TaskIndex, UserId};
+//!
+//! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+//!     let user = UserId::new(1)?;
+//!     let task_id = TaskId::new(10)?;
+//!     let index = TaskIndex::new();
+//!     let session = Session::new(user, "alice", Role::Admin)?;
+//!     // ❌ خطأ ترجمة E0599: `read_task` غير معرّفة على `Session<Unauthenticated>`
+//!     let _ = session.read_task(&index, task_id);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # استحالة إعادة استخدام جلسة بعد إلغائها (`Revoked`)
+//! ```compile_fail,E0599
+//! use level_02_auth_fsm::{Role, Session, TaskId, TaskIndex, UserId};
+//!
+//! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+//!     let user = UserId::new(1)?;
+//!     let task_id = TaskId::new(10)?;
+//!     let index = TaskIndex::new();
+//!     let session = Session::new(user, "alice", Role::Admin)?
+//!         .authenticate("tok-secret", "tok-secret")?;
+//!     let revoked = session.revoke();
+//!     // ❌ خطأ ترجمة E0599: `read_task` غير معرّفة على `Session<Revoked>`
+//!     let _ = revoked.read_task(&index, task_id);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # حماية `Newtype` ضد خلط `UserId` مع `TaskId`
+//! ```compile_fail,E0308
+//! use level_02_auth_fsm::{TaskIndex, TaskRepository, UserId};
+//!
+//! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+//!     let user = UserId::new(7)?;
+//!     let index = TaskIndex::new();
+//!     // ❌ خطأ ترجمة E0308: الدالة تتوقع `TaskId` لا `UserId`
+//!     let _ = index.get(user);
+//!     Ok(())
+//! }
+//! ```
+
+#![forbid(unsafe_code)]
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::error::Error;
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::RangeBounds;
+
+/// معرّف مستخدم موجب (`Newtype` يمنع خلطه مع `TaskId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UserId(u64);
+
+impl UserId {
+    /// ينشئ معرّف مستخدم صالحًا (`id > 0`).
+    pub fn new(id: u64) -> Result<Self, AuthError> {
+        if id == 0 {
+            return Err(AuthError::InvalidId("user_id"));
+        }
+        Ok(Self(id))
+    }
+
+    /// يعيد القيمة الرقمية الداخلية للمعرّف.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// معرّف مهمة موجب (`Newtype` يمنع خلطه مع `UserId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaskId(u64);
+
+impl TaskId {
+    /// ينشئ معرّف مهمة صالحًا (`id > 0`).
+    pub fn new(id: u64) -> Result<Self, AuthError> {
+        if id == 0 {
+            return Err(AuthError::InvalidId("task_id"));
+        }
+        Ok(Self(id))
+    }
+
+    /// يعيد القيمة الرقمية الداخلية للمعرّف.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// صلاحية المستخدم مرتّبة تصاعديًا (`Viewer < Editor < Admin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    Viewer,
+    Editor,
+    Admin,
+}
+
+/// دورة حياة المهمة كنوع جبري (ADT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStatus {
+    Open,
+    InProgress,
+    Done,
+}
+
+/// أخطاء النطاق الصريحة للمكتبة دون أي `unwrap()` أو `panic!`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    /// معرّف رقمي غير صالح (مثل `0`).
+    InvalidId(&'static str),
+    /// حقل نصي فارغ بعد إزالة المسافات.
+    EmptyInput(&'static str),
+    /// فشل التحقق من رمز المصادقة.
+    InvalidCredentials,
+    /// صلاحية المستخدم أقل من المطلوب للعملية.
+    InsufficientRole { required: Role, actual: Role },
+    /// محاولة إدراج مهمة بمعرّف موجود مسبقًا.
+    DuplicateTask(TaskId),
+    /// المهمة المطلوبة غير موجودة في الفهرس.
+    TaskNotFound(TaskId),
+}
+
+impl fmt::Display for AuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidId(field) => write!(f, "معرّف غير صالح في الحقل: {field}"),
+            Self::EmptyInput(field) => write!(f, "قيمة فارغة غير مسموحة في الحقل: {field}"),
+            Self::InvalidCredentials => write!(f, "بيانات المصادقة غير صحيحة"),
+            Self::InsufficientRole { required, actual } => {
+                write!(
+                    f,
+                    "الصلاحية غير كافية: المطلوب {required:?} والحالي {actual:?}"
+                )
+            }
+            Self::DuplicateTask(id) => write!(f, "المهمة {} موجودة مسبقًا", id.get()),
+            Self::TaskNotFound(id) => write!(f, "المهمة {} غير موجودة", id.get()),
+        }
+    }
+}
+
+impl Error for AuthError {}
+
+/// يطبّع النص (إزالة المسافات وتحويله لأحرف صغيرة) دون تخصيص في الكومة إذا كان جاهزًا أصلًا.
+///
+/// # أمثلة
+/// ```
+/// use std::borrow::Cow;
+/// use level_02_auth_fsm::normalize_label;
+///
+/// assert!(matches!(normalize_label("backend"), Cow::Borrowed("backend")));
+/// assert!(matches!(normalize_label("  Security "), Cow::Owned(ref s) if s == "security"));
+/// ```
+pub fn normalize_label(input: &str) -> Cow<'_, str> {
+    let trimmed = input.trim();
+    if trimmed.len() == input.len() && trimmed.chars().all(|ch| !ch.is_uppercase()) {
+        Cow::Borrowed(input)
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
+}
+
+/// علامة حالة فارغة (0 بايت): جلسة لم تُصادَق بعد.
+#[derive(Debug)]
+pub struct Unauthenticated;
+
+/// علامة حالة فارغة (0 بايت): جلسة مصادَقة نشطة.
+#[derive(Debug)]
+pub struct Authenticated;
+
+/// علامة حالة فارغة (0 بايت): جلسة ملغاة نهائيًا.
+#[derive(Debug)]
+pub struct Revoked;
+
+/// جلسة مستخدم محكومة بآلة حالة وقت الترجمة (`Typestate`) مع سجل تدقيق داخلي عبر `RefCell`.
+#[derive(Debug)]
+pub struct Session<State> {
+    user_id: UserId,
+    username: String,
+    role: Role,
+    audit_log: RefCell<Vec<String>>,
+    _state: PhantomData<State>,
+}
+
+impl Session<Unauthenticated> {
+    /// ينشئ جلسة غير مصادَقة بعد التحقق من اسم المستخدم وتطبيعه عبر `Cow<'_, str>`.
+    pub fn new(user_id: UserId, raw_username: &str, role: Role) -> Result<Self, AuthError> {
+        let normalized = normalize_label(raw_username);
+        if normalized.is_empty() {
+            return Err(AuthError::EmptyInput("username"));
+        }
+        Ok(Self {
+            user_id,
+            username: normalized.into_owned(),
+            role,
+            audit_log: RefCell::new(vec![String::from("session:created")]),
+            _state: PhantomData,
+        })
+    }
+
+    /// يستهلك الجلسة غير المصادَقة وينقلها إلى `Session<Authenticated>` عند تطابق الرمز.
+    ///
+    /// # أمثلة
+    /// ```
+    /// use level_02_auth_fsm::{Role, Session, UserId};
+    ///
+    /// fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+    ///     let uid = UserId::new(42)?;
+    ///     let auth = Session::new(uid, " Alice ", Role::Editor)?
+    ///         .authenticate("secret-1", "secret-1")?;
+    ///     assert_eq!(auth.username(), "alice");
+    ///     assert_eq!(auth.audit_count(), 2);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn authenticate(
+        self,
+        token: &str,
+        expected_token: &str,
+    ) -> Result<Session<Authenticated>, AuthError> {
+        if token.trim().is_empty() || token != expected_token {
+            return Err(AuthError::InvalidCredentials);
+        }
+        self.audit_log
+            .borrow_mut()
+            .push(String::from("session:authenticated"));
+        Ok(Session {
+            user_id: self.user_id,
+            username: self.username,
+            role: self.role,
+            audit_log: self.audit_log,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl Session<Authenticated> {
+    /// يعيد معرّف المستخدم المرتبط بالجلسة.
+    pub fn user_id(&self) -> UserId {
+        self.user_id
+    }
+
+    /// يعيد اسم المستخدم المطبَّع.
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// يعيد صلاحية المستخدم.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// يقرأ مهمة من أي مستودع يطبّق `TaskRepository` ويسجّل الحدث داخليًا عبر `RefCell`.
+    pub fn read_task<'a, R>(&self, repo: &'a R, id: TaskId) -> Result<&'a Task, AuthError>
+    where
+        R: TaskRepository<Key = TaskId, Item = Task, Error = AuthError>,
+    {
+        let task = repo.get(id)?;
+        self.audit_log
+            .borrow_mut()
+            .push(format!("task:read:{}", id.get()));
+        Ok(task)
+    }
+
+    /// ينشئ مهمة جديدة في الفهرس إن كانت صلاحية الجلسة `Editor` على الأقل.
+    pub fn create_task(
+        &self,
+        index: &mut TaskIndex,
+        id: TaskId,
+        raw_title: &str,
+        priority: u8,
+        raw_tags: &[&str],
+    ) -> Result<(), AuthError> {
+        if self.role < Role::Editor {
+            return Err(AuthError::InsufficientRole {
+                required: Role::Editor,
+                actual: self.role,
+            });
+        }
+        let task = Task::new(id, self.user_id, raw_title, priority, raw_tags)?;
+        index.insert(task)?;
+        self.audit_log
+            .borrow_mut()
+            .push(format!("task:created:{}", id.get()));
+        Ok(())
+    }
+
+    /// يحدّث حالة مهمة قائمة إن كانت صلاحية الجلسة `Editor` على الأقل.
+    pub fn update_task_status(
+        &self,
+        index: &mut TaskIndex,
+        id: TaskId,
+        status: TaskStatus,
+    ) -> Result<(), AuthError> {
+        if self.role < Role::Editor {
+            return Err(AuthError::InsufficientRole {
+                required: Role::Editor,
+                actual: self.role,
+            });
+        }
+        index.update_status(id, status)?;
+        self.audit_log
+            .borrow_mut()
+            .push(format!("task:status:{}:{status:?}", id.get()));
+        Ok(())
+    }
+
+    /// يعيد عدد الأحداث المسجّلة في سجل التدقيق الداخلي.
+    pub fn audit_count(&self) -> usize {
+        self.audit_log.borrow().len()
+    }
+
+    /// يعيد نسخة مرتّبة زمنيًا من سجل التدقيق.
+    pub fn audit_entries(&self) -> Vec<String> {
+        self.audit_log.borrow().clone()
+    }
+
+    /// يستهلك الجلسة النشطة وينقلها نهائيًا إلى حالة `Revoked`.
+    pub fn revoke(self) -> Session<Revoked> {
+        self.audit_log
+            .borrow_mut()
+            .push(String::from("session:revoked"));
+        Session {
+            user_id: self.user_id,
+            username: self.username,
+            role: self.role,
+            audit_log: self.audit_log,
+            _state: PhantomData,
+        }
+    }
+}
+
+impl Session<Revoked> {
+    /// يعيد معرّف المستخدم للجلسة الملغاة لأغراض المراجعة فقط.
+    pub fn user_id(&self) -> UserId {
+        self.user_id
+    }
+
+    /// يعيد عدد الأحداث النهائي المسجّل قبل الإلغاء وبعده.
+    pub fn audit_count(&self) -> usize {
+        self.audit_log.borrow().len()
+    }
+
+    /// يعيد سجل التدقيق الكامل للجلسة الملغاة.
+    pub fn audit_entries(&self) -> Vec<String> {
+        self.audit_log.borrow().clone()
+    }
+}
+
+/// مهمة نطاقية محفوظة داخل الفهرس مع وسوم مرتّبة وفريدة (`BTreeSet`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: TaskId,
+    pub owner: UserId,
+    pub title: String,
+    pub priority: u8,
+    pub status: TaskStatus,
+    pub tags: BTreeSet<String>,
+}
+
+impl Task {
+    /// يبني مهمة جديدة مع تطبيع العنوان والوسوم عبر `Cow<'_, str>`.
+    pub fn new(
+        id: TaskId,
+        owner: UserId,
+        raw_title: &str,
+        priority: u8,
+        raw_tags: &[&str],
+    ) -> Result<Self, AuthError> {
+        let title = raw_title.trim();
+        if title.is_empty() {
+            return Err(AuthError::EmptyInput("title"));
+        }
+        let mut tags = BTreeSet::new();
+        for &raw in raw_tags {
+            let normalized = normalize_label(raw);
+            if !normalized.is_empty() {
+                tags.insert(normalized.into_owned());
+            }
+        }
+        Ok(Self {
+            id,
+            owner,
+            title: title.to_owned(),
+            priority,
+            status: TaskStatus::Open,
+            tags,
+        })
+    }
+}
+
+/// سمة مستودع عامة تستخدم الأنواع المرتبطة (`Associated Types`) لعزل التخزين عن منطق الجلسة.
+pub trait TaskRepository {
+    type Key;
+    type Item;
+    type Error;
+
+    /// يجلب عنصرًا بالمعرّف أو يعيد خطأ صريحًا.
+    fn get(&self, key: Self::Key) -> Result<&Self::Item, Self::Error>;
+
+    /// يعيد إجمالي عدد العناصر المخزّنة.
+    fn count(&self) -> usize;
+}
+
+/// فهرس مهام يجمع `BTreeMap` (ترتيب حتمي واستعلامات مجال)، و `HashMap` مع `Entry API` (عدّ لكل مستخدم)،
+/// و `BTreeSet` (وسوم مرتّبة وفريدة).
+#[derive(Debug, Default)]
+pub struct TaskIndex {
+    tasks: BTreeMap<TaskId, Task>,
+    counts_by_user: HashMap<UserId, usize>,
+    tags: BTreeSet<String>,
+}
+
+impl TaskIndex {
+    /// ينشئ فهرس مهام فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يدرج مهمة جديدة ويرفض التكرار، مع تحديث عدّاد المستخدم عبر `Entry API`.
+    pub fn insert(&mut self, task: Task) -> Result<(), AuthError> {
+        if self.tasks.contains_key(&task.id) {
+            return Err(AuthError::DuplicateTask(task.id));
+        }
+        let owner = task.owner;
+        for tag in &task.tags {
+            self.tags.insert(tag.clone());
+        }
+        self.tasks.insert(task.id, task);
+        *self.counts_by_user.entry(owner).or_insert(0) += 1;
+        Ok(())
+    }
+
+    /// يحدّث حالة مهمة موجودة في الفهرس.
+    pub fn update_status(&mut self, id: TaskId, status: TaskStatus) -> Result<(), AuthError> {
+        let task = self.tasks.get_mut(&id).ok_or(AuthError::TaskNotFound(id))?;
+        task.status = status;
+        Ok(())
+    }
+
+    /// يعيد عدد مهام مستخدم محدد بـ `O(1)` متوقّع عبر `HashMap`.
+    pub fn user_task_count(&self, user: UserId) -> usize {
+        self.counts_by_user.get(&user).copied().unwrap_or(0)
+    }
+
+    /// يعيد مكررًا كسولًا ومرتّبًا حتميًا للمهام ضمن مجال معرّفات عبر `BTreeMap::range`.
+    pub fn range_tasks<R>(&self, range: R) -> impl Iterator<Item = &Task>
+    where
+        R: RangeBounds<TaskId>,
+    {
+        self.tasks.range(range).map(|(_, task)| task)
+    }
+
+    /// يصفّي المهام بدالة مغلقة (`Closure`) دون تخصيص `Vec` وسيط.
+    pub fn filter_tasks<'a, F>(&'a self, predicate: F) -> impl Iterator<Item = &'a Task>
+    where
+        F: Fn(&Task) -> bool + 'a,
+    {
+        self.tasks.values().filter(move |task| predicate(task))
+    }
+
+    /// يعيد مكررًا للمهام المملوكة لمستخدم معيّن.
+    pub fn tasks_for_user(&self, user: UserId) -> impl Iterator<Item = &Task> {
+        self.filter_tasks(move |task| task.owner == user)
+    }
+
+    /// يعدّ المهام المطابقة لشرط محدّد باستخدام مكرر صفري التكلفة.
+    pub fn count_matching<F>(&self, predicate: F) -> usize
+    where
+        F: Fn(&Task) -> bool,
+    {
+        self.tasks.values().filter(|task| predicate(task)).count()
+    }
+
+    /// يعيد كل الوسوم الفريدة مرتّبة أبجديًا عبر `BTreeSet`.
+    pub fn all_tags(&self) -> impl Iterator<Item = &str> {
+        self.tags.iter().map(String::as_str)
+    }
+}
+
+impl TaskRepository for TaskIndex {
+    type Key = TaskId;
+    type Item = Task;
+    type Error = AuthError;
+
+    fn get(&self, key: Self::Key) -> Result<&Self::Item, Self::Error> {
+        self.tasks.get(&key).ok_or(AuthError::TaskNotFound(key))
+    }
+
+    fn count(&self) -> usize {
+        self.tasks.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_label_borrows_when_clean_and_allocates_only_when_needed() {
+        let clean = normalize_label("security-audit");
+        assert!(matches!(clean, Cow::Borrowed("security-audit")));
+
+        let dirty = normalize_label("  Auth_FSM ");
+        assert!(matches!(dirty, Cow::Owned(ref value) if value == "auth_fsm"));
+    }
+
+    #[test]
+    fn full_session_lifecycle_and_refcell_audit_log() -> Result<(), AuthError> {
+        let alice = UserId::new(1)?;
+        let t1 = TaskId::new(10)?;
+        let t2 = TaskId::new(20)?;
+        let mut index = TaskIndex::new();
+
+        let session = Session::new(alice, " Alice ", Role::Editor)?
+            .authenticate("s3cr3t-token", "s3cr3t-token")?;
+        assert_eq!(session.user_id(), alice);
+        assert_eq!(session.username(), "alice");
+        assert_eq!(session.role(), Role::Editor);
+
+        session.create_task(
+            &mut index,
+            t1,
+            "تطبيق Typestate",
+            9,
+            &["Rust", "security", "rust"],
+        )?;
+        session.create_task(&mut index, t2, "فهرسة BTreeMap", 5, &["collections"])?;
+        session.update_task_status(&mut index, t1, TaskStatus::InProgress)?;
+
+        let fetched = session.read_task(&index, t1)?;
+        assert_eq!(fetched.title, "تطبيق Typestate");
+        assert_eq!(fetched.status, TaskStatus::InProgress);
+        assert_eq!(
+            fetched.tags.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["rust", "security"]
+        );
+
+        let revoked = session.revoke();
+        assert_eq!(revoked.user_id(), alice);
+        assert_eq!(revoked.audit_count(), 7);
+        assert_eq!(
+            revoked.audit_entries(),
+            vec![
+                "session:created",
+                "session:authenticated",
+                "task:created:10",
+                "task:created:20",
+                "task:status:10:InProgress",
+                "task:read:10",
+                "session:revoked",
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collections_entry_api_range_queries_and_iterators() -> Result<(), AuthError> {
+        let alice = UserId::new(1)?;
+        let bob = UserId::new(2)?;
+        let mut index = TaskIndex::new();
+
+        let s_alice = Session::new(alice, "alice", Role::Admin)?.authenticate("a", "a")?;
+        let s_bob = Session::new(bob, "bob", Role::Editor)?.authenticate("b", "b")?;
+
+        s_alice.create_task(
+            &mut index,
+            TaskId::new(30)?,
+            "مراجعة الصلاحيات",
+            8,
+            &["auth", "sec"],
+        )?;
+        s_alice.create_task(&mut index, TaskId::new(10)?, "تهيئة الفهرس", 3, &["core"])?;
+        s_bob.create_task(
+            &mut index,
+            TaskId::new(20)?,
+            "كتابة الاختبارات",
+            9,
+            &["tests", "auth"],
+        )?;
+
+        assert_eq!(index.count(), 3);
+        assert_eq!(index.user_task_count(alice), 2);
+        assert_eq!(index.user_task_count(bob), 1);
+        assert_eq!(index.user_task_count(UserId::new(99)?), 0);
+
+        let ranged_ids: Vec<u64> = index
+            .range_tasks(TaskId::new(10)?..=TaskId::new(25)?)
+            .map(|task| task.id.get())
+            .collect();
+        assert_eq!(ranged_ids, vec![10, 20]);
+
+        let alice_ids: Vec<u64> = index.tasks_for_user(alice).map(|t| t.id.get()).collect();
+        assert_eq!(alice_ids, vec![10, 30]);
+
+        assert_eq!(index.count_matching(|task| task.priority >= 8), 2);
+        assert_eq!(
+            index.all_tags().collect::<Vec<_>>(),
+            vec!["auth", "core", "sec", "tests"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn error_paths_and_role_enforcement() -> Result<(), AuthError> {
+        assert_eq!(UserId::new(0), Err(AuthError::InvalidId("user_id")));
+        assert_eq!(TaskId::new(0), Err(AuthError::InvalidId("task_id")));
+
+        let uid = UserId::new(5)?;
+        assert_eq!(
+            Session::new(uid, "   ", Role::Viewer).unwrap_err(),
+            AuthError::EmptyInput("username")
+        );
+
+        let unauth = Session::new(uid, "viewer", Role::Viewer)?;
+        assert_eq!(
+            unauth.authenticate("wrong", "expected").unwrap_err(),
+            AuthError::InvalidCredentials
+        );
+
+        let viewer = Session::new(uid, "viewer", Role::Viewer)?.authenticate("ok", "ok")?;
+        let mut index = TaskIndex::new();
+        assert_eq!(
+            viewer.create_task(&mut index, TaskId::new(1)?, "ممنوع", 1, &[]),
+            Err(AuthError::InsufficientRole {
+                required: Role::Editor,
+                actual: Role::Viewer,
+            })
+        );
+        assert_eq!(
+            viewer.update_task_status(&mut index, TaskId::new(1)?, TaskStatus::Done),
+            Err(AuthError::InsufficientRole {
+                required: Role::Editor,
+                actual: Role::Viewer,
+            })
+        );
+
+        let admin = Session::new(uid, "admin", Role::Admin)?.authenticate("ok", "ok")?;
+        assert_eq!(
+            admin.create_task(&mut index, TaskId::new(1)?, "   ", 1, &[]),
+            Err(AuthError::EmptyInput("title"))
+        );
+        admin.create_task(&mut index, TaskId::new(1)?, "مهمة أولى", 4, &[])?;
+        assert_eq!(
+            admin.create_task(&mut index, TaskId::new(1)?, "مكررة", 4, &[]),
+            Err(AuthError::DuplicateTask(TaskId::new(1)?))
+        );
+        assert_eq!(
+            admin.read_task(&index, TaskId::new(999)?),
+            Err(AuthError::TaskNotFound(TaskId::new(999)?))
+        );
+
+        assert!(AuthError::InvalidCredentials
+            .to_string()
+            .contains("المصادقة"));
+        assert!(AuthError::DuplicateTask(TaskId::new(1)?)
+            .to_string()
+            .contains('1'));
+        Ok(())
+    }
+
+    #[test]
+    fn typestate_markers_have_zero_size_overhead() {
+        assert_eq!(std::mem::size_of::<Unauthenticated>(), 0);
+        assert_eq!(std::mem::size_of::<Authenticated>(), 0);
+        assert_eq!(std::mem::size_of::<Revoked>(), 0);
+        assert_eq!(
+            std::mem::size_of::<Session<Unauthenticated>>(),
+            std::mem::size_of::<Session<Authenticated>>()
+        );
+    }
+}

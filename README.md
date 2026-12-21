@@ -14,7 +14,7 @@
 | المرجع العالمي | كيف يُطبَّق في هذه الدورة (11 مستوى)؟ |
 | --- | --- |
 | **CS50** | نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
-| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (حزمة `examples/level-01-log-scanner` للمستوى 1، ومشروع Cargo مستقل للمستوى 2، وحزم `examples/level-*` للمستويات 3–11) بمعيار إنجاز قابل للقياس. |
+| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (حزم `examples/level-*` في مساحة العمل للمستويات 1–11) بمعيار إنجاز قابل للقياس. |
 | **CompTIA A+** | ربط Rust بالعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
 | **AWS Certified Cloud Practitioner** | جاهزية السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
@@ -46,8 +46,10 @@
 6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
 7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
-> **مشروع المرحلة 2 (Milestone Project):** أنشئ مكتبة Cargo مستقلة (`cargo new --lib auth-fsm`) تنمذج آلة حالة جلسة مستخدم بنمط `Typestate` + `Newtype` مع فهرس مهام يعتمد `HashMap`/`BTreeMap` و `Entry API` و `Cow<'a, str>`.
-> **معيار الإنجاز:** `cargo test && cargo clippy --all-targets -- -D warnings` (مع اختبار `compile_fail` في `rustdoc` يثبت استحالة الانتقال لحالة غير صالحة).
+> **حزمة عملية قابلة للتشغيل:** جرّب مكتبة آلة حالة المصادقة الصفرية التبعيات في [`examples/level-02-auth-fsm/`](examples/level-02-auth-fsm/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm`.
+>
+> **مشروع المرحلة 2 (Milestone Project):** وسّع [`examples/level-02-auth-fsm/`](examples/level-02-auth-fsm/) (التي تنمذج آلة حالة جلسة بنمط `Typestate` + `Newtype` مع فهرس مهام `HashMap`/`BTreeMap`/`BTreeSet` و `Entry API` و `Cow<'a, str>` و `RefCell`) بإضافة انتقال حالة جديد أو استعلام مكرر مخصّص.
+> **معيار الإنجاز:** `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm && cargo clippy --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings && cargo fmt --manifest-path examples/Cargo.toml -p level-02-auth-fsm -- --check` (مع اختبارات `compile_fail` في `rustdoc` تثبت استحالة الانتقال لحالة غير صالحة).
 
 ### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز (`level-03-tooling-errors-testing-macros/`)
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace

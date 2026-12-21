@@ -39,6 +39,12 @@ jobs:
       - name: Run Clippy on level-01-log-scanner
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings
 
+      - name: Test level-02-auth-fsm (unit and compile_fail doctests)
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-02-auth-fsm
+
+      - name: Run Clippy on level-02-auth-fsm
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings
+
       - name: Run Clippy on Level 3 crates
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
 
