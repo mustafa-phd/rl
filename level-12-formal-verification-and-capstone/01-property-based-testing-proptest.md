@@ -4,6 +4,8 @@
 
 **خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لخاصيتي `Roundtrip` و `Idempotence`، ثم نفكّك صياغة Rust من المبادئ الأولى (عامل Turbofish `::<T>`، و `impl Strategy<Value = T>` مقابل `BoxedStrategy<T>`)، ثم نصحّح الخرافة الشائعة حول تغطية `any::<u32>()` للقيم الحدية، ونغوص في مُركِّبات الاستراتيجيات (`prop_map`, `prop_flat_map`, `prop_filter`, `prop_oneof!`)، وبنية التقليص الداخلية `ValueTree`، وبذور التراجع `proptest-regressions/`، وأخيرًا **الاختبار الخصائصي ذو الحالة (`Stateful / Model-Based Testing`)**.
 
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**12.1**) فوق أساسيات اختبارات الوحدة والتكامل و`rustdoc` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) ليتخصص في **الاختبار الخصائصي (`proptest`)** وتوليد المدخلات وتقليص الأمثلة المضادة (`Shrinking`). أما الاختبار العشوائي الموجَّه بالتغطية على مستوى بايتات المحلّلات (`cargo-fuzz`/`AFL++`) ودمجه مع المعقّمات فمرجعه الأساسي في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+
 ## مثال عملي: التحقق من خاصية الرحلة الكاملة (`Roundtrip`) والاتساق (`Idempotence`)
 
 ```rust

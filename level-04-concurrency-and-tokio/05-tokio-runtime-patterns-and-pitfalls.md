@@ -2,6 +2,8 @@
 
 **Tokio** هو وقت التشغيل (Async Runtime) القياسي لخدمات الشبكة عالية الأداء في Rust؛ يجمع بين **مُجدوِل يسرق العمل (Work-Stealing)** و**مفاعل أحداث (`mio` فوق `epoll`/`kqueue`/`IOCP`)** مع `tokio::spawn` وأربع قنوات متخصصة و`tokio::select!` والإيقاف الآمن، وتجاوره خيارات مثل **`smol`** الخفيف، بينما يُعدّ **`async-std`** قديمًا ومتوقّفًا.
 
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**4.5**) هو المرجع الأساسي لمعمارية وقت تشغيل **`Tokio`** (مُجدوِل Work-Stealing، القنوات، `tokio::select!`، الضغط العكسي، والإيقاف الآمن). لبناء خدمات ويب إنتاجية فوق `Tokio` عبر `Axum`/`hyper`/`reqwest` راجع [5.1 واجهات الويب و HTTP](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)، ولبناء خدمات `gRPC` وطبقات الوسيط عبر `tonic` و `tower::Service` راجع [5.1ب خدمات gRPC وطبقات الوسيط](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
+
 ## مثال عملي: نمط خدمة Tokio الإنتاجية (Spawn + Channels + `select!` + Graceful Shutdown)
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util]

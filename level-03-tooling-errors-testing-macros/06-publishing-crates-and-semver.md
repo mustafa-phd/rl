@@ -2,6 +2,8 @@
 
 نشر مكتبة Rust على **`crates.io`** التزام دائم لا يُحذف (فقط يُعلَّق بـ `cargo yank`)؛ لذا يتطلب تجهيز بيانات **`Cargo.toml`** (`license`, `description`, `readme`, `docs.rs`)، والتحقق بـ **`cargo publish --dry-run`**، والالتزام بقواعد **الإصدارات الدلالية (`SemVer`)** لحماية مستخدمي حزمتك من الكسر المفاجئ.
 
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**3.6**) هو المرجع الأساسي لنشر الحزم على `crates.io` وقواعد التوافق الدلالي (`SemVer`، `#[non_exhaustive]`، و `Sealed Traits`). أما تحصين سلسلة التوريد وقت التطوير والبناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`) فمرجعه [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وتوثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`) فمرجعه [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+
 ## مثال عملي: واجهة قابلة للتطور بـ `#[non_exhaustive]` + فحص توافق `SemVer`
 
 ```rust
