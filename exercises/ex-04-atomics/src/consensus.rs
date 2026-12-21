@@ -24,9 +24,11 @@ pub fn raft_quorum(_nodes: usize) -> Option<(usize, usize)> {
 /// احسب `(quorum, max_byzantine_faults)` لنظام BFT من `_nodes` عقدة.
 ///
 /// - إذا كان `_nodes < 4`، أعد `None` (لا يمكن تحمّل أي عقدة بيزنطية بأقل من 4 عقد).
-/// - وإلا: `f = (nodes - 1) / 3` و `quorum = 2 * f + 1`، وأعد `Some((quorum, f))`.
+/// - وإلا: `f = (nodes - 1) / 3` و `quorum = nodes - f`، وأعد `Some((quorum, f))`.
+///   (تتطابق `nodes - f` مع `2 * f + 1` فقط عند `3 * f + 1`، وتضمن أمان تقاطع النصاب
+///   `2 * q - n >= f + 1` والحيوية لكل العناقيد غير المضاعفة مثل `n = 5` و `n = 6`.)
 pub fn bft_quorum(_nodes: usize) -> Option<(usize, usize)> {
-    todo!("أعد None إذا كان nodes < 4، وإلا احسب f = (nodes - 1) / 3 و quorum = 2 * f + 1")
+    todo!("أعد None إذا كان nodes < 4، وإلا احسب f = (nodes - 1) / 3 و quorum = nodes - f")
 }
 
 /// مولّد أرقام شبه عشوائية حتمي (`SplitMix64`) مخصّص للمحاكاة الحتمية (`DST`).
@@ -96,10 +98,12 @@ mod tests {
     }
 
     #[test]
-    fn bft_quorum_requires_four_nodes_and_computes_two_f_plus_one() {
+    fn bft_quorum_requires_four_nodes_and_computes_n_minus_f() {
         assert_eq!(bft_quorum(0), None);
         assert_eq!(bft_quorum(3), None);
         assert_eq!(bft_quorum(4), Some((3, 1)));
+        assert_eq!(bft_quorum(5), Some((4, 1)));
+        assert_eq!(bft_quorum(6), Some((5, 1)));
         assert_eq!(bft_quorum(7), Some((5, 2)));
         assert_eq!(bft_quorum(10), Some((7, 3)));
     }

@@ -326,7 +326,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `bft_quorum(n: usize) -> Option<(usize, usize)>` تحسب `(quorum, max_byzantine_faults)` لنظام BFT حيث `f = (n - 1) / 3` و `quorum = 2 * f + 1` (وتعيد `None` إذا كان `n < 4`)، ثم تحقّق في `main` من القيم لـ `n = 3, 4, 7, 10`.
+اكتب دالة `bft_quorum(n: usize) -> Option<(usize, usize)>` تحسب `(quorum, max_byzantine_faults)` لنظام BFT بالصيغة العامة (PBFT/HotStuff) حيث `f = (n - 1) / 3` و `quorum = n - f` (وتعيد `None` إذا كان `n < 4`)، ثم تحقّق في `main` من القيم لـ `n = 3, 4, 5, 6, 7, 10`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -335,18 +335,22 @@ fn main() {
 fn bft_quorum(n: usize) -> Option<(usize, usize)> {
     if n < 4 { return None; }
     let f = (n - 1) / 3;
-    let quorum = 2 * f + 1;
+    let quorum = n - f;
     Some((quorum, f))
 }
 
 fn main() {
     assert_eq!(bft_quorum(3), None);
     assert_eq!(bft_quorum(4), Some((3, 1)));
+    assert_eq!(bft_quorum(5), Some((4, 1)));
+    assert_eq!(bft_quorum(6), Some((5, 1)));
     assert_eq!(bft_quorum(7), Some((5, 2)));
     assert_eq!(bft_quorum(10), Some((7, 3)));
     println!("bft_quorum verified: n=7 -> {:?}", bft_quorum(7));
 }
 ```
+
+**لماذا `n - f` بدل `2 * f + 1`؟** تتطابق الصيغتان فقط عندما يكون `n = 3 * f + 1` (مثل `4, 7, 10`)، أما في غير ذلك (مثل `n = 5` و`n = 6` حيث `f = 1`) فيكسر `2 * f + 1 = 3` شرط تقاطع النصاب البيزنطي `2 * q - n >= f + 1`؛ بينما يضمن `quorum = n - f` تقاطع أي نصابين في عقدة صادقة واحدة على الأقل (`2 * q - n >= f + 1`) لكل `n >= 4`، ويحافظ في الوقت نفسه على الحيوية (`Liveness`) عند صمت `f` عقدة.
 
 </details>
 
