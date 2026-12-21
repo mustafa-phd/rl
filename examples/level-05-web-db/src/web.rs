@@ -21,7 +21,9 @@ use tower::{
     limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
 };
 
-use crate::auth::{verify_jwt_hs256, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList};
+use crate::auth::{
+    verify_jwt_hs256_with_revocation, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList,
+};
 use crate::libsql_store::{Item, LibsqlError, LibsqlStore};
 
 /// الوقت الافتراضي الحتمي لساعة التحقق في الاختبارات المحلية.
@@ -114,12 +116,9 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
             leeway_secs: 0,
         };
 
-        let claims = verify_jwt_hs256(token, &state.auth_key, &policy)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?;
-
-        if state.revocations.is_revoked(&claims.jti) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        let claims =
+            verify_jwt_hs256_with_revocation(token, &state.auth_key, &policy, &state.revocations)
+                .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
         Ok(Self(claims))
     }
@@ -695,8 +694,29 @@ mod tests {
             .unwrap();
         assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
 
-        // 5. رمز ملغى عبر jti -> 401 Unauthorized
-        state.revocations.revoke("jti-session-1");
+        // 5. رمز بـ jti فارغ -> 401 Unauthorized (فشل مغلق عند تفعيل فحص الإلغاء)
+        let empty_jti_claims = JwtClaims {
+            jti: "".to_string(),
+            ..valid_claims.clone()
+        };
+        let empty_jti_token = sign_jwt_hs256(&state.auth_key, &empty_jti_claims).unwrap();
+        let empty_jti_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {empty_jti_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_jti_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 6. رمز ملغى عبر jti -> 401 Unauthorized
+        state
+            .revocations
+            .revoke_until("jti-session-1", valid_claims.exp);
         let revoked_resp = app
             .oneshot(
                 Request::builder()
@@ -708,5 +728,149 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revoked_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn axum_jwks_extractor_supports_dynamic_key_rotation_and_cooldown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+
+        use crate::auth::{
+            sign_jwt_hs256_with_kid, AuthError, AuthToken, JwkEntry, JwksProvider, JwksVerifier,
+            Verified,
+        };
+
+        struct DynamicProvider {
+            fetches: AtomicUsize,
+            keys: Mutex<Vec<([u8; 32], String)>>,
+        }
+
+        impl JwksProvider for DynamicProvider {
+            fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                let guard = self.keys.lock().unwrap();
+                Ok(guard
+                    .iter()
+                    .map(|(b, kid)| JwkEntry::hs256(kid.clone(), Hs256Key::new(*b)))
+                    .collect())
+            }
+        }
+
+        struct JwksAppState {
+            verifier: JwksVerifier<DynamicProvider>,
+            revocations: RevocationList,
+            now_unix: AtomicU64,
+        }
+
+        struct JwksAuthUser(AuthToken<Verified>);
+
+        #[async_trait]
+        impl FromRequestParts<Arc<JwksAppState>> for JwksAuthUser {
+            type Rejection = StatusCode;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &Arc<JwksAppState>,
+            ) -> Result<Self, Self::Rejection> {
+                let raw = parts
+                    .headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .filter(|s| !s.is_empty())
+                    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+                let policy = JwtValidationPolicy {
+                    expected_iss: "https://auth.example.test".to_string(),
+                    expected_aud: "level-05-api".to_string(),
+                    now_unix: state.now_unix.load(Ordering::Relaxed),
+                    leeway_secs: 0,
+                };
+
+                let verified = AuthToken::from_raw(raw)
+                    .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
+                    .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+                Ok(Self(verified))
+            }
+        }
+
+        let k1 = [0xA1; 32];
+        let k2 = [0xB2; 32];
+        let state = Arc::new(JwksAppState {
+            verifier: JwksVerifier::new(
+                vec![JwkEntry::hs256("k1", Hs256Key::new(k1))],
+                60,
+                DynamicProvider {
+                    fetches: AtomicUsize::new(0),
+                    keys: Mutex::new(vec![(k1, "k1".to_string()), (k2, "k2".to_string())]),
+                },
+            ),
+            revocations: RevocationList::new(),
+            now_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
+        });
+
+        let app = Router::new()
+            .route(
+                "/secure",
+                get(|JwksAuthUser(tok): JwksAuthUser| async move { tok.claims().sub.clone() }),
+            )
+            .with_state(Arc::clone(&state));
+
+        let claims = JwtClaims {
+            sub: "bob-7".to_string(),
+            iss: "https://auth.example.test".to_string(),
+            aud: "level-05-api".to_string(),
+            jti: "jti-rot-1".to_string(),
+            iat: DEFAULT_AUTH_NOW_UNIX - 10,
+            exp: DEFAULT_AUTH_NOW_UNIX + 600,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+        };
+
+        // 1. مفتاح k2 غير موجود في الكاش الأولي -> تحديث واحد -> 200 OK
+        let tok_k2 = sign_jwt_hs256_with_kid(&Hs256Key::new(k2), "k2", &claims).unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_k2}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"bob-7");
+
+        // 2. إغراق kid مجهول أثناء فترة التبريد -> 401 دون تكرار التحديث
+        let tok_unknown = sign_jwt_hs256_with_kid(&Hs256Key::new(k2), "k-evil", &claims).unwrap();
+        let resp_unknown = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_unknown}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_unknown.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
+        state.revocations.revoke_until(&claims.jti, claims.exp);
+        let resp_revoked = app
+            .oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_k2}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_revoked.status(), StatusCode::UNAUTHORIZED);
     }
 }

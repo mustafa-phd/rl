@@ -9,7 +9,10 @@
 //! 5. **التمرين 5 (درس 5.2):** مجمّع اتصالات محدود السعة (`Pool::acquire` و `Pool::release`).
 //! 6. **التمرين 6 (درس 5.3 — المصادقة والرموز):** قواعد `PKCE S256` (`validate_pkce_verifier` و `verify_pkce_challenge_ct`)،
 //!    التحقق من `OIDC` (`validate_oidc_callback`)، حارس ترويسة `JWT` وتثبيت الخوارزمية (`guard_jwt_header`)،
-//!    وإلغاء/تدوير رموز التحديث مع كشف إعادة الاستخدام (`RefreshTokenStore`).
+//!    إلغاء/تدوير رموز التحديث مع كشف إعادة الاستخدام (`RefreshTokenStore`)،
+//!    قائمة إلغاء `jti` محدودة بـ `TTL` (`JtiRevocationStore`)،
+//!    تحديث `JWKS` الديناميكي مع حارس التبريد (`JwksCache`)،
+//!    ونمط `Typestate` المختوم (`AuthToken<State>`) بـ `PhantomData<fn() -> State>`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -19,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
 
 // ============================================================================
 // التمرين 1 (درس 5.1): استخراج المسار + الضغط العكسي + فحوصات الحياة والجاهزية
@@ -416,6 +420,184 @@ impl RefreshTokenStore {
     }
 }
 
+/// أخطاء فحص قائمة إلغاء `jti` المحدودة بـ `TTL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JtiRevocationError {
+    /// غياب معرّف `jti` أو كونه فارغًا/مسافات فقط (فشل مغلق عند تفعيل فحص الإلغاء).
+    MissingJti,
+    /// الرمز مُدرَج في قائمة الإلغاء ولم ينتهِ قيده بعد.
+    Revoked,
+}
+
+/// مخزن في الذاكرة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء (`TTL`) وتقليم دوري.
+#[derive(Debug, Default)]
+pub struct JtiRevocationStore {
+    /// الخريطة: `jti -> expires_at_unix`.
+    entries: HashMap<String, u64>,
+}
+
+impl JtiRevocationStore {
+    /// ينشئ مخزن إلغاء فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// عدد القيود المخزّنة حاليًا.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// يعيد `true` إذا كان المخزن فارغًا.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// يُلغي `jti` حتى لحظة `expires_at_unix` (إذا وُجد قيد سابق يُحتفَظ بوقت الانتهاء الأطول).
+    pub fn revoke_until(&mut self, _jti: &str, _expires_at_unix: u64) {
+        let _ = &self.entries;
+        todo!("سجّل jti مع expires_at_unix مع الاحتفاظ بالأطول عند التكرار")
+    }
+
+    /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` بفشل مغلق (`Fail-Closed`):
+    ///
+    /// 1. إذا كان `jti.trim().is_empty()`، أعد `Err(JtiRevocationError::MissingJti)`.
+    /// 2. إذا وُجد `jti` في `self.entries` وكان `now_unix < expires_at_unix`، أعد `Err(JtiRevocationError::Revoked)`.
+    /// 3. وإلا أعد `Ok(())`.
+    pub fn check_allowed(&self, _jti: &str, _now_unix: u64) -> Result<(), JtiRevocationError> {
+        let _ = &self.entries;
+        todo!("ارفض jti الفارغ بـ MissingJti والملغى الفعّال بـ Revoked وإلا Ok(())")
+    }
+
+    /// يقلّم القيود المنتهية (`expires_at_unix <= now_unix`) ويعيد عدد القيود المُزالة.
+    pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
+        let _ = &self.entries;
+        todo!("احذف القيود التي فيها expires_at_unix <= now_unix وأعد عدد المحذوفات")
+    }
+}
+
+/// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwksResolveError {
+    /// معرّف المفتاح `kid` غير موجود حتى بعد محاولة التحديث أو أثناء فترة التبريد.
+    UnknownKeyId,
+    /// خوارزمية الترويسة (`alg`) لا تطابق الخوارزمية المثبّتة للمفتاح داخل `JWKS`.
+    AlgorithmMismatch,
+    /// فشل جلب مفاتيح `JWKS` من المصدر.
+    RefreshFailed,
+}
+
+/// كاش مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
+/// لمنع تضخيم الحرمان من الخدمة (`DoS Amplification`) عند إغراق `kid` عشوائية.
+#[derive(Debug)]
+pub struct JwksCache {
+    keys: HashMap<String, String>,
+    cooldown_secs: u64,
+    last_refresh_unix: Option<u64>,
+}
+
+impl JwksCache {
+    /// ينشئ كاش `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني.
+    pub fn new(initial_keys: &[(&str, &str)], cooldown_secs: u64) -> Self {
+        let keys = initial_keys
+            .iter()
+            .map(|(kid, alg)| ((*kid).to_string(), (*alg).to_string()))
+            .collect();
+        Self {
+            keys,
+            cooldown_secs,
+            last_refresh_unix: None,
+        }
+    }
+
+    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد الخوارزمية المسجّلة في `JWKS`:
+    ///
+    /// 1. إن وُجد `kid` في `self.keys`: طابق `header_alg == pinned_alg` (وإلا `AlgorithmMismatch`)
+    ///    دون استدعاء `refresh`.
+    /// 2. إن غاب `kid`:
+    ///    - إن كان `last_refresh_unix` موجودًا و`now_unix.saturating_sub(last) < self.cooldown_secs`،
+    ///      لا تستدعِ `refresh` وأعد فورًا `Err(JwksResolveError::UnknownKeyId)`.
+    ///    - وإلا سجّل `self.last_refresh_unix = Some(now_unix)`، استدعِ `refresh()` مرة واحدة:
+    ///      إن أعاد `None` فأعد `Err(JwksResolveError::RefreshFailed)`؛ وإن أعاد `Some(new_keys)`
+    ///      فاستبدل `self.keys` وأعد البحث عن `kid` مرة واحدة (إن ظل غائبًا أعد `UnknownKeyId`،
+    ///      وإلا طابق `header_alg == pinned_alg`).
+    pub fn resolve_and_pin_alg<F>(
+        &mut self,
+        _kid: &str,
+        _header_alg: &str,
+        _now_unix: u64,
+        _refresh: F,
+    ) -> Result<(), JwksResolveError>
+    where
+        F: FnOnce() -> Option<Vec<(String, String)>>,
+    {
+        let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
+        todo!("ابحث في الكاش، وحدث مرة واحدة بعد التبريد عند الغياب، وثبّت الخوارزمية ضد المفتاح")
+    }
+}
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع تنفيذ `TokenState` خارج هذه الوحدة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `AuthToken<State>` في `Unverified` و `Verified` فقط.
+pub trait TokenState: sealed::Sealed {}
+
+/// علامة حالة الرمز الخام غير المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unverified(());
+
+/// علامة حالة الرمز المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Verified(());
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for Verified {}
+impl TokenState for Unverified {}
+impl TokenState for Verified {}
+
+/// غلاف `Typestate` محصّن يستخدم `PhantomData<fn() -> State>` غير المالِكة وحقولًا خاصة
+/// بحيث يستحيل اصطناع `AuthToken<Verified>` دون المرور بـ `verify`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthToken<State: TokenState> {
+    subject: String,
+    jti: String,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl AuthToken<Unverified> {
+    /// بوابة الدخول الوحيدة لبناء رمز خام غير مُتحقَّق منه.
+    pub fn from_raw(subject: &str, jti: &str) -> Self {
+        Self {
+            subject: subject.to_string(),
+            jti: jti.to_string(),
+            _state: PhantomData,
+        }
+    }
+
+    /// ينقل الرمز أفينيًا إلى `AuthToken<Verified>` فقط إذا نجح فحص `revocations.check_allowed`.
+    pub fn verify(
+        self,
+        _revocations: &JtiRevocationStore,
+        _now_unix: u64,
+    ) -> Result<AuthToken<Verified>, JtiRevocationError> {
+        let _ = (&self.subject, &self.jti, self._state);
+        todo!("تحقق من revocations.check_allowed(&self.jti, now_unix) ثم أعد AuthToken<Verified>")
+    }
+}
+
+impl AuthToken<Verified> {
+    /// يعيد معرّف المستخدم للرمز المُتحقَّق منه فقط.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// يعيد معرّف `jti` للرمز المُتحقَّق منه فقط.
+    pub fn jti(&self) -> &str {
+        &self.jti
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,6 +981,126 @@ mod tests {
         assert_eq!(
             store.rotate("unknown-jti", "rt-12"),
             Err(RotationError::UnknownToken)
+        );
+    }
+
+    #[test]
+    fn jti_revocation_store_rejects_empty_and_revoked_and_prunes_expired() {
+        let mut store = JtiRevocationStore::new();
+        assert!(store.is_empty());
+
+        // رمز غير ملغى ينجح
+        assert_eq!(store.check_allowed("jti-ok", 1_000), Ok(()));
+
+        // jti فارغ أو مسافات يُرفض بفشل مغلق
+        assert_eq!(
+            store.check_allowed("", 1_000),
+            Err(JtiRevocationError::MissingJti)
+        );
+        assert_eq!(
+            store.check_allowed("   ", 1_000),
+            Err(JtiRevocationError::MissingJti)
+        );
+
+        // إلغاء بـ TTL يُرفض قبل انتهاء الصلاحية ويُقلَّم بعدها
+        store.revoke_until("jti-1", 1_100);
+        store.revoke_until("jti-2", 1_500);
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            store.check_allowed("jti-1", 1_050),
+            Err(JtiRevocationError::Revoked)
+        );
+
+        assert_eq!(store.prune_expired(1_099), 0);
+        assert_eq!(store.prune_expired(1_100), 1);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.check_allowed("jti-1", 1_100), Ok(()));
+        assert_eq!(
+            store.check_allowed("jti-2", 1_499),
+            Err(JtiRevocationError::Revoked)
+        );
+    }
+
+    #[test]
+    fn jwks_cache_rotates_on_unknown_kid_suppresses_floods_and_pins_alg() {
+        let mut cache = JwksCache::new(&[("k1", "EdDSA")], 30);
+        let mut refresh_calls = 0usize;
+
+        // 1. kid معروف ينجح دون تحديث
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 1_000, || {
+                refresh_calls += 1;
+                None
+            }),
+            Ok(())
+        );
+        assert_eq!(refresh_calls, 0);
+
+        // 2. خوارزمية غير مطابقة للمفتاح المثبّت تُرفض
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "HS256", 1_000, || {
+                refresh_calls += 1;
+                None
+            }),
+            Err(JwksResolveError::AlgorithmMismatch)
+        );
+        assert_eq!(refresh_calls, 0);
+
+        // 3. kid جديد يُطلق تحديثًا واحدًا وينجح
+        assert_eq!(
+            cache.resolve_and_pin_alg("k2", "EdDSA", 1_000, || {
+                refresh_calls += 1;
+                Some(vec![
+                    ("k1".to_string(), "EdDSA".to_string()),
+                    ("k2".to_string(), "EdDSA".to_string()),
+                ])
+            }),
+            Ok(())
+        );
+        assert_eq!(refresh_calls, 1);
+
+        // 4. إغراق kid عشوائية أثناء التبريد (1000..1030) لا يستدعي refresh
+        for t in 1_005..1_010 {
+            assert_eq!(
+                cache.resolve_and_pin_alg("random-kid", "EdDSA", t, || {
+                    refresh_calls += 1;
+                    Some(vec![])
+                }),
+                Err(JwksResolveError::UnknownKeyId)
+            );
+        }
+        assert_eq!(refresh_calls, 1);
+
+        // 5. بعد التبريد: kid غير موجود حتى بعد التحديث يفشل مغلقًا
+        assert_eq!(
+            cache.resolve_and_pin_alg("still-missing", "EdDSA", 1_030, || {
+                refresh_calls += 1;
+                Some(vec![("k2".to_string(), "EdDSA".to_string())])
+            }),
+            Err(JwksResolveError::UnknownKeyId)
+        );
+        assert_eq!(refresh_calls, 2);
+    }
+
+    #[test]
+    fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<AuthToken<Unverified>>();
+        assert_send_sync::<AuthToken<Verified>>();
+        assert_eq!(std::mem::size_of::<Unverified>(), 0);
+        assert_eq!(std::mem::size_of::<Verified>(), 0);
+
+        let mut store = JtiRevocationStore::new();
+        let verified = AuthToken::from_raw("alice", "jti-good")
+            .verify(&store, 1_000)
+            .expect("valid unrevoked token must transition to Verified");
+        assert_eq!(verified.subject(), "alice");
+        assert_eq!(verified.jti(), "jti-good");
+
+        store.revoke_until("jti-revoked", 2_000);
+        assert_eq!(
+            AuthToken::from_raw("alice", "jti-revoked").verify(&store, 1_000),
+            Err(JtiRevocationError::Revoked)
         );
     }
 }
