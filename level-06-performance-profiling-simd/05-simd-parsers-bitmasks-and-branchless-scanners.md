@@ -95,8 +95,13 @@ unsafe fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
     let zero = _mm256_setzero_si256();
 
     let ptr = block.as_ptr();
-    let v0 = _mm256_loadu_si256(ptr as *const __m256i);
-    let v1 = _mm256_loadu_si256(ptr.add(32) as *const __m256i);
+    // SAFETY: `block` مصفوفة بطول 64 بايت بالضبط، والتحميل غير المحاذي (`loadu`) يقرأ `[0..32)` و `[32..64)` داخل حدودها.
+    let (v0, v1) = unsafe {
+        (
+            _mm256_loadu_si256(ptr as *const __m256i),
+            _mm256_loadu_si256(ptr.add(32) as *const __m256i),
+        )
+    };
 
     let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
     let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));

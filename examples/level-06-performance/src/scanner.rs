@@ -414,8 +414,12 @@ unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
         v_quote: __m256i,
     ) -> (u64, u64, u64) {
         // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
-        let v0 = _mm256_loadu_si256(ptr as *const __m256i);
-        let v1 = _mm256_loadu_si256(ptr.add(32) as *const __m256i);
+        let (v0, v1) = unsafe {
+            (
+                _mm256_loadu_si256(ptr as *const __m256i),
+                _mm256_loadu_si256(ptr.add(32) as *const __m256i),
+            )
+        };
 
         let bs0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, v_bs)) as u32 as u64;
         let bs1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, v_bs)) as u32 as u64;
@@ -443,15 +447,9 @@ unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        let (bs_mask, quote_mask, struct_mask) = classify_64(
-            chunk.as_ptr(),
-            lo_tbl,
-            hi_tbl,
-            mask_0f,
-            zero,
-            v_bs,
-            v_quote,
-        );
+        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let (bs_mask, quote_mask, struct_mask) =
+            unsafe { classify_64(chunk.as_ptr(), lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote) };
         state.process_masks(bs_mask, quote_mask, struct_mask, u64::MAX, idx * 64, input);
     }
 
@@ -460,15 +458,9 @@ unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
         let mut tail = [0u8; 64];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u64 << remainder.len()) - 1;
-        let (bs_mask, quote_mask, struct_mask) = classify_64(
-            tail.as_ptr(),
-            lo_tbl,
-            hi_tbl,
-            mask_0f,
-            zero,
-            v_bs,
-            v_quote,
-        );
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `avx2`.
+        let (bs_mask, quote_mask, struct_mask) =
+            unsafe { classify_64(tail.as_ptr(), lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote) };
         state.process_masks(
             bs_mask,
             quote_mask,
