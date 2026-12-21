@@ -156,7 +156,7 @@ impl DelimiterCarry {
         rbracket: u64,
         dash: u64,
     ) -> DelimiterMasks64 {
-        let lt_prev2 = (lt << 2) | (self.prev_lt & 0b11);
+        let lt_prev2 = (lt << 2) | ((self.prev_lt >> 1) & 0b11);
         let lt_prev3 = (lt << 3) | (self.prev_lt & 0b111);
         let bang_prev1 = (bang << 1) | ((self.prev_bang >> 1) & 0b1);
         let bang_prev2 = (bang << 2) | (self.prev_bang & 0b11);
@@ -785,6 +785,63 @@ mod tests {
         let d1 = carry.advance(m1.lt, m1.gt, m1.bang, m1.lbracket, m1.rbracket, m1.dash);
         assert_eq!(d0.cdata_end, 0);
         assert_eq!(d1.cdata_end, 1u64 << 0);
+    }
+
+    fn advance_two_blocks(buf: &[u8; 128]) -> (DelimiterMasks64, DelimiterMasks64) {
+        let b0: &[u8; 64] = buf[..64].try_into().unwrap();
+        let b1: &[u8; 64] = buf[64..].try_into().unwrap();
+        let m0 = classify_xml_64_portable(b0);
+        let m1 = classify_xml_64_portable(b1);
+
+        let mut carry = DelimiterCarry::default();
+        let d0 = carry.advance(m0.lt, m0.gt, m0.bang, m0.lbracket, m0.rbracket, m0.dash);
+        let d1 = carry.advance(m1.lt, m1.gt, m1.bang, m1.lbracket, m1.rbracket, m1.dash);
+        (d0, d1)
+    }
+
+    #[test]
+    fn delimiter_carry_detects_split_cdata_prefix_across_blocks() {
+        // `<` عند 62، `!` عند 63، `[` عند 64 -> البت 0 في الكتلة 1
+        let mut buf = [b'a'; 128];
+        buf[62..65].copy_from_slice(b"<![");
+        let (d0, d1) = advance_two_blocks(&buf);
+        assert_eq!(d0.cdata_prefix_end, 0);
+        assert_eq!(d1.cdata_prefix_end, 1u64 << 0);
+
+        // `<` عند 63، `!` عند 64، `[` عند 65 -> البت 1 في الكتلة 1
+        let mut buf = [b'a'; 128];
+        buf[63..66].copy_from_slice(b"<![");
+        let (d0, d1) = advance_two_blocks(&buf);
+        assert_eq!(d0.cdata_prefix_end, 0);
+        assert_eq!(d1.cdata_prefix_end, 1u64 << 1);
+
+        // حالة سلبية: فجوة بين `<` و `!` (`<` عند 61، `x` عند 62، `!` عند 63، `[` عند 64)
+        let mut buf = [b'a'; 128];
+        buf[61..65].copy_from_slice(b"<x![");
+        let (d0, d1) = advance_two_blocks(&buf);
+        assert_eq!(d0.cdata_prefix_end, 0);
+        assert_eq!(d1.cdata_prefix_end, 0);
+    }
+
+    #[test]
+    fn delimiter_carry_detects_split_comment_delimiters_across_blocks() {
+        // `<!--` مقسوم عبر الحدود 61..=64 و 62..=65 و 63..=66
+        for (start, expected_bit) in [(61usize, 0u32), (62, 1), (63, 2)] {
+            let mut buf = [b'a'; 128];
+            buf[start..start + 4].copy_from_slice(b"<!--");
+            let (d0, d1) = advance_two_blocks(&buf);
+            assert_eq!(d0.comment_start_end, 0);
+            assert_eq!(d1.comment_start_end, 1u64 << expected_bit);
+        }
+
+        // `-->` مقسوم عبر الحدود 62..=64 و 63..=65
+        for (start, expected_bit) in [(62usize, 0u32), (63, 1)] {
+            let mut buf = [b'a'; 128];
+            buf[start..start + 3].copy_from_slice(b"-->");
+            let (d0, d1) = advance_two_blocks(&buf);
+            assert_eq!(d0.comment_end, 0);
+            assert_eq!(d1.comment_end, 1u64 << expected_bit);
+        }
     }
 
     #[test]
