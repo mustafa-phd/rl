@@ -11,7 +11,7 @@
 | **`level-03-core-lib`** | المستوى 3 (دروس 3.1–3.3) | وراثة `[workspace.dependencies]`، ميزة `serde` الإضافية (`Additive Feature`)، أخطاء المكتبة بـ `thiserror::Error`، واختبارات الوحدة والتكامل (`tests/`) والتوثيق (`rustdoc`) | `cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features` |
 | **`level-03-derive`** | المستوى 3 (درس 3.4) | حزمة `proc-macro = true` باستخدام `syn` و `quote` لتوليد `#[derive(TypeName)]` وقت الترجمة | `cargo test --manifest-path examples/Cargo.toml -p level-03-derive` |
 | **`level-03-cli`** | المستوى 3 (درسا 3.2 و 3.5) | واجهة `clap` (`derive`)، سلسلة سياق الأخطاء بـ `anyhow`، تصفية التدفق بـ `BufReader`/`BufWriter`، `#[derive(TypeName)]`، وإخراج تقرير JSON بـ `serde_json` | `cargo test --manifest-path examples/Cargo.toml -p level-03-cli && cargo clippy --manifest-path examples/Cargo.toml -p level-03-cli --all-targets -- -D warnings` |
-| **`level-04-tokio`** | المستوى 4 (درسا 4.4 و 4.5) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `broadcast` (`RecvError::Lagged`) / `watch`، الضغط العكسي (`Backpressure`) بـ `Semaphore` (`acquire_owned`)، `tokio::select!`، والإيقاف الآمن (`CancellationToken` و `watch`) | `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` |
+| **`level-04-tokio`** | المستوى 4 (دروس 4.4، 4.5، و 4.6) | `tokio::spawn`، `spawn_blocking`، قنوات `mpsc` / `oneshot` / `broadcast` (`RecvError::Lagged`) / `watch`، الضغط العكسي (`Backpressure`) بـ `Semaphore` (`acquire_owned`)، `tokio::select!`، الإيقاف الآمن (`CancellationToken` و `watch`)، ووحدة محاكاة **Raft/DST** الحتمية (`raft_dst` بصفر تبعيات إضافية: `Clock`/`Network`/`Rng` و `BinaryHeap` وحقن الأعطال واختبارات الأمان متعددة البذور) | `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` |
 | **`level-05-web-db`** | المستوى 5 (دروس 5.1–5.2) | موجّه `Axum` بحالة مشتركة `Arc` وطبقات `tower` (`TimeoutLayer` + `ConcurrencyLimitLayer`) مختبَرة بـ `oneshot` (`web`)، استعلامات `libsql` غير المتزامنة المعلَّمة (`params![]`) ومعاملاتها ضد SQL Injection (`libsql_store`)، وتخزين `redb` ACID B-Tree بـ Rust نقي (`kv_store`) | `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db` |
 | **`level-06-performance`** | المستوى 6 (دروس 6.1–6.5) | مقارنة `AoS` مقابل `SoA`، إعادة استخدام المخازن بـ `String::clear`، قياس الأداء الإحصائي بـ `criterion` و `black_box`، `SIMD` المحمول على Rust المستقر عبر `wide::f32x8` مع `std::arch`، وماسح الأقنعة البتّية بنمط SWAR + شريط `Flat Tape` (`scanner`) مع ملف `[profile.profiling]` | `cargo test --manifest-path examples/Cargo.toml -p level-06-performance && cargo bench --manifest-path examples/Cargo.toml -p level-06-performance -- --test` |
 | **`level-07-unsafe-miri`** | المستوى 7 (دروس 7.1–7.5) | تهيئة `MaybeUninit`، التخصيص اليدوي (`ptr::write` / `ptr::drop_in_place`)، الترادف و `UnsafeCell`، فحص حدود شرائح FFI تحت **Miri**، مخصّص `GlobalAlloc` معزول (`counting_allocator`)، وتتبع JSON مهيكَل بـ `tracing` مع حجب الأسرار (`tracing_spans`) | `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib` |
@@ -65,11 +65,12 @@ cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
 printf 'INFO ok\nERROR disk full\nERROR timeout\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### 3. تشغيل أمثلة المستوى 4 (Tokio) القابلة للتنفيذ
+### 3. تشغيل أمثلة المستوى 4 (`Tokio` و `Raft/DST`) القابلة للتنفيذ
 
 ```bash
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 ```
 
 ### 4. تشغيل اختبارات المستوى 5 (`Axum` + `tower` + `libsql` + `redb`)

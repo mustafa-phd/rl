@@ -67,6 +67,9 @@ jobs:
       - name: Run level-04-tokio select_and_shutdown example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
 
+      - name: Run level-04-tokio raft_dst_sim example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
+
       - name: Run Clippy on level-05-web-db
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
 

@@ -1,0 +1,1150 @@
+//! محاكاة حتمية لخوارزمية الإجماع **Raft** مع حقن الأعطال (**DST**) بصفر تبعيات خارجية.
+//!
+//! تعتمد الوحدة بالكامل على هياكل بيانات حتمية من المكتبة القياسية (`BTreeMap` و `BTreeSet`
+//! و `BinaryHeap` و `Vec`) وعزل الوقت والشبكة والعشوائية خلف سمات (`Clock` و `Network` و `Rng`)
+//! لضمان إعادة إنتاج مطابقة بتًّا لبت داخل بيئة المحاكاة أحادية الخيط.
+
+#![forbid(unsafe_code)]
+
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+/// معرّف فريد لعقدة في عنقود Raft.
+pub type NodeId = usize;
+
+const ELECTION_TIMEOUT_MIN: u64 = 20;
+const ELECTION_TIMEOUT_MAX: u64 = 40;
+const HEARTBEAT_INTERVAL: u64 = 4;
+
+/// سمة الساعة الافتراضية لعزل الزمن الحقيقي (`SystemTime`/`Instant`).
+pub trait Clock {
+    fn now(&self) -> u64;
+}
+
+/// سمة مولّد الأرقام شبه العشوائية الحتمي.
+pub trait Rng {
+    fn next_u64(&mut self) -> u64;
+
+    fn gen_range(&mut self, low: u64, high: u64) -> u64 {
+        assert!(low < high, "gen_range requires low < high");
+        low + (self.next_u64() % (high - low))
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        (self.next_u64() % 100) < percent
+    }
+}
+
+/// سمة الشبكة لإرسال رسائل Raft RPC عبر وسيط قابل للمحاكاة وحقن الأعطال.
+pub trait Network {
+    fn send(&mut self, from: NodeId, to: NodeId, rpc: Rpc);
+}
+
+/// ساعة افتراضية أحادية الاتجاه مقاسة بالنبضات (`ticks`).
+#[derive(Debug, Clone, Default)]
+pub struct SimClock {
+    now: u64,
+}
+
+impl SimClock {
+    pub fn new() -> Self {
+        Self { now: 0 }
+    }
+
+    pub fn advance(&mut self, ticks: u64) {
+        self.now = self.now.saturating_add(ticks);
+    }
+}
+
+impl Clock for SimClock {
+    fn now(&self) -> u64 {
+        self.now
+    }
+}
+
+/// مولّد SplitMix64 حتمي تمامًا: نفس البذرة تنتج نفس السلسلة دائمًا.
+#[derive(Debug, Clone)]
+pub struct SimRng {
+    state: u64,
+}
+
+impl SimRng {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            state: seed ^ 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+}
+
+impl Rng for SimRng {
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// إعدادات حقن أعطال الشبكة: نسبة الإسقاط ونطاق التأخير (الذي يولّد إعادة الترتيب).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaultConfig {
+    pub drop_percent: u64,
+    pub min_delay: u64,
+    pub max_delay: u64,
+}
+
+impl Default for FaultConfig {
+    fn default() -> Self {
+        Self {
+            drop_percent: 10,
+            min_delay: 1,
+            max_delay: 5,
+        }
+    }
+}
+
+/// مدخل واحد في سجل Raft المنسوخ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub term: u64,
+    pub command: String,
+}
+
+/// دور العقدة في آلة حالات Raft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+/// رسائل Raft RPC الأساسية (الانتخاب ونسخ السجل وتسييج القراءة).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rpc {
+    RequestVote {
+        term: u64,
+        candidate_id: NodeId,
+        last_log_index: usize,
+        last_log_term: u64,
+    },
+    RequestVoteReply {
+        term: u64,
+        vote_granted: bool,
+    },
+    AppendEntries {
+        term: u64,
+        leader_id: NodeId,
+        prev_log_index: usize,
+        prev_log_term: u64,
+        entries: Vec<LogEntry>,
+        leader_commit: usize,
+        read_round: u64,
+    },
+    AppendEntriesReply {
+        term: u64,
+        success: bool,
+        match_index: usize,
+        read_round: u64,
+    },
+}
+
+/// حدث شبكة مُجدوَل في طابور `BinaryHeap` ومرتّب حتميًا حسب `(deliver_at, seq)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScheduledEvent {
+    deliver_at: u64,
+    seq: u64,
+    from: NodeId,
+    to: NodeId,
+    rpc: Rpc,
+}
+
+impl Ord for ScheduledEvent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.deliver_at, self.seq).cmp(&(other.deliver_at, other.seq))
+    }
+}
+
+impl PartialOrd for ScheduledEvent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// إحصاءات الشبكة المحاكاة.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetworkStats {
+    pub sent: u64,
+    pub dropped_fault: u64,
+    pub dropped_partition: u64,
+    pub delivered: u64,
+}
+
+/// شبكة محاكاة حتمية بطابور أولوية `BinaryHeap` ودعم الإسقاط والتأخير/إعادة الترتيب والانقسام.
+#[derive(Debug, Clone)]
+pub struct SimNetwork {
+    queue: BinaryHeap<Reverse<ScheduledEvent>>,
+    next_seq: u64,
+    now: u64,
+    rng: SimRng,
+    faults: FaultConfig,
+    blocked_links: BTreeSet<(NodeId, NodeId)>,
+    stats: NetworkStats,
+}
+
+impl SimNetwork {
+    pub fn new(seed: u64, faults: FaultConfig) -> Self {
+        assert!(
+            faults.min_delay >= 1 && faults.min_delay <= faults.max_delay,
+            "invalid delay bounds"
+        );
+        Self {
+            queue: BinaryHeap::new(),
+            next_seq: 0,
+            now: 0,
+            rng: SimRng::new(seed ^ 0xD1B5_4A32_D192_ED03),
+            faults,
+            blocked_links: BTreeSet::new(),
+            stats: NetworkStats::default(),
+        }
+    }
+
+    pub fn set_now(&mut self, now: u64) {
+        self.now = now;
+    }
+
+    pub fn partition(&mut self, group_a: &[NodeId], group_b: &[NodeId]) {
+        for &a in group_a {
+            for &b in group_b {
+                if a != b {
+                    self.blocked_links.insert((a, b));
+                    self.blocked_links.insert((b, a));
+                }
+            }
+        }
+    }
+
+    pub fn heal_partitions(&mut self) {
+        self.blocked_links.clear();
+    }
+
+    pub fn is_blocked(&self, from: NodeId, to: NodeId) -> bool {
+        self.blocked_links.contains(&(from, to))
+    }
+
+    pub fn stats(&self) -> NetworkStats {
+        self.stats
+    }
+
+    fn pop_ready(&mut self, now: u64) -> Vec<ScheduledEvent> {
+        let mut ready = Vec::new();
+        while let Some(Reverse(ev)) = self.queue.peek() {
+            if ev.deliver_at <= now {
+                if let Some(Reverse(popped)) = self.queue.pop() {
+                    if self.is_blocked(popped.from, popped.to) {
+                        self.stats.dropped_partition += 1;
+                    } else {
+                        self.stats.delivered += 1;
+                        ready.push(popped);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        ready
+    }
+}
+
+impl Network for SimNetwork {
+    fn send(&mut self, from: NodeId, to: NodeId, rpc: Rpc) {
+        self.stats.sent += 1;
+        if self.is_blocked(from, to) {
+            self.stats.dropped_partition += 1;
+            return;
+        }
+        if self.faults.drop_percent > 0 && self.rng.chance(self.faults.drop_percent) {
+            self.stats.dropped_fault += 1;
+            return;
+        }
+        let delay = if self.faults.min_delay == self.faults.max_delay {
+            self.faults.min_delay
+        } else {
+            self.rng
+                .gen_range(self.faults.min_delay, self.faults.max_delay + 1)
+        };
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.queue.push(Reverse(ScheduledEvent {
+            deliver_at: self.now.saturating_add(delay),
+            seq,
+            from,
+            to,
+            rpc,
+        }));
+    }
+}
+
+/// حدث مسجَّل في أثر المحاكاة للتحقق من المطابقة الحتمية بتًّا لبت.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceEvent {
+    ElectionStarted {
+        tick: u64,
+        node: NodeId,
+        term: u64,
+    },
+    LeaderElected {
+        tick: u64,
+        node: NodeId,
+        term: u64,
+    },
+    SteppedDown {
+        tick: u64,
+        node: NodeId,
+        old_term: u64,
+        new_term: u64,
+    },
+    Committed {
+        tick: u64,
+        node: NodeId,
+        index: usize,
+        term: u64,
+    },
+}
+
+/// عقدة Raft متكاملة (الانتخاب، نسخ السجل، قاعدة الالتزام §5.4.2، وتسييج القراءة).
+#[derive(Debug, Clone)]
+pub struct RaftNode {
+    pub id: NodeId,
+    peers: Vec<NodeId>,
+    cluster_size: usize,
+    pub current_term: u64,
+    pub voted_for: Option<NodeId>,
+    pub role: Role,
+    pub log: Vec<LogEntry>,
+    pub commit_index: usize,
+    pub last_applied: usize,
+    pub applied: Vec<LogEntry>,
+    votes_received: BTreeSet<NodeId>,
+    next_index: BTreeMap<NodeId, usize>,
+    match_index: BTreeMap<NodeId, usize>,
+    pub election_deadline: u64,
+    pub heartbeat_deadline: u64,
+    read_round: u64,
+    read_acks: BTreeSet<NodeId>,
+    read_confirmed_round: u64,
+}
+
+impl RaftNode {
+    pub fn new(id: NodeId, cluster_size: usize, clock: &impl Clock, rng: &mut impl Rng) -> Self {
+        let peers: Vec<NodeId> = (0..cluster_size).filter(|&p| p != id).collect();
+        let election_deadline =
+            clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+        Self {
+            id,
+            peers,
+            cluster_size,
+            current_term: 0,
+            voted_for: None,
+            role: Role::Follower,
+            log: Vec::new(),
+            commit_index: 0,
+            last_applied: 0,
+            applied: Vec::new(),
+            votes_received: BTreeSet::new(),
+            next_index: BTreeMap::new(),
+            match_index: BTreeMap::new(),
+            election_deadline,
+            heartbeat_deadline: u64::MAX,
+            read_round: 0,
+            read_acks: BTreeSet::new(),
+            read_confirmed_round: 0,
+        }
+    }
+
+    pub fn quorum(&self) -> usize {
+        self.cluster_size / 2 + 1
+    }
+
+    pub fn last_log_index(&self) -> usize {
+        self.log.len()
+    }
+
+    pub fn last_log_term(&self) -> u64 {
+        self.log.last().map_or(0, |e| e.term)
+    }
+
+    fn term_at(&self, index: usize) -> Option<u64> {
+        if index == 0 {
+            Some(0)
+        } else {
+            self.log.get(index - 1).map(|e| e.term)
+        }
+    }
+
+    fn reset_election_deadline(&mut self, clock: &impl Clock, rng: &mut impl Rng) {
+        self.election_deadline =
+            clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+    }
+
+    fn step_down(
+        &mut self,
+        new_term: u64,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        let old_term = self.current_term;
+        self.current_term = new_term;
+        self.role = Role::Follower;
+        self.voted_for = None;
+        self.votes_received.clear();
+        self.read_acks.clear();
+        self.heartbeat_deadline = u64::MAX;
+        self.reset_election_deadline(clock, rng);
+        trace.push(TraceEvent::SteppedDown {
+            tick: clock.now(),
+            node: self.id,
+            old_term,
+            new_term,
+        });
+    }
+
+    pub fn start_election(
+        &mut self,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+        net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        self.current_term += 1;
+        self.role = Role::Candidate;
+        self.voted_for = Some(self.id);
+        self.votes_received.clear();
+        self.votes_received.insert(self.id);
+        self.reset_election_deadline(clock, rng);
+
+        trace.push(TraceEvent::ElectionStarted {
+            tick: clock.now(),
+            node: self.id,
+            term: self.current_term,
+        });
+
+        let rpc = Rpc::RequestVote {
+            term: self.current_term,
+            candidate_id: self.id,
+            last_log_index: self.last_log_index(),
+            last_log_term: self.last_log_term(),
+        };
+        for &peer in &self.peers {
+            net.send(self.id, peer, rpc.clone());
+        }
+    }
+
+    fn become_leader(
+        &mut self,
+        clock: &impl Clock,
+        net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        self.role = Role::Leader;
+        self.next_index.clear();
+        self.match_index.clear();
+        let next = self.last_log_index() + 1;
+        for &peer in &self.peers {
+            self.next_index.insert(peer, next);
+            self.match_index.insert(peer, 0);
+        }
+        self.read_acks.clear();
+        self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+
+        trace.push(TraceEvent::LeaderElected {
+            tick: clock.now(),
+            node: self.id,
+            term: self.current_term,
+        });
+
+        self.broadcast_append_entries(clock, net);
+    }
+
+    pub fn append_client_command(
+        &mut self,
+        command: String,
+        clock: &impl Clock,
+        net: &mut impl Network,
+    ) -> Option<usize> {
+        if self.role != Role::Leader {
+            return None;
+        }
+        self.log.push(LogEntry {
+            term: self.current_term,
+            command,
+        });
+        let idx = self.last_log_index();
+        self.broadcast_append_entries(clock, net);
+        Some(idx)
+    }
+
+    /// يبدأ جولة تسييج قراءة خطّية (`ReadIndex`): لا تُؤكَّد القراءة إلا بعد ردود نصاب في نفس الدورة.
+    pub fn begin_read_fence(&mut self, clock: &impl Clock, net: &mut impl Network) -> Option<u64> {
+        if self.role != Role::Leader {
+            return None;
+        }
+        self.read_round += 1;
+        self.read_acks.clear();
+        self.read_acks.insert(self.id);
+        self.broadcast_append_entries(clock, net);
+        Some(self.read_round)
+    }
+
+    pub fn is_read_fence_confirmed(&self, round: u64) -> bool {
+        self.role == Role::Leader && self.read_confirmed_round >= round && round > 0
+    }
+
+    fn broadcast_append_entries(&mut self, clock: &impl Clock, net: &mut impl Network) {
+        if self.role != Role::Leader {
+            return;
+        }
+        self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+        for &peer in &self.peers {
+            let next_idx = *self.next_index.get(&peer).unwrap_or(&1);
+            let prev_log_index = next_idx.saturating_sub(1);
+            let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
+            let entries = if next_idx <= self.log.len() {
+                self.log[next_idx - 1..].to_vec()
+            } else {
+                Vec::new()
+            };
+            net.send(
+                self.id,
+                peer,
+                Rpc::AppendEntries {
+                    term: self.current_term,
+                    leader_id: self.id,
+                    prev_log_index,
+                    prev_log_term,
+                    entries,
+                    leader_commit: self.commit_index,
+                    read_round: self.read_round,
+                },
+            );
+        }
+    }
+
+    fn apply_committed(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
+        while self.last_applied < self.commit_index {
+            self.last_applied += 1;
+            let entry = self.log[self.last_applied - 1].clone();
+            let term = entry.term;
+            self.applied.push(entry);
+            trace.push(TraceEvent::Committed {
+                tick: clock.now(),
+                node: self.id,
+                index: self.last_applied,
+                term,
+            });
+        }
+    }
+
+    fn advance_leader_commit(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
+        if self.role != Role::Leader {
+            return;
+        }
+        let quorum = self.quorum();
+        for idx in (self.commit_index + 1..=self.log.len()).rev() {
+            // قاعدة Raft §5.4.2: لا يلتزم القائد مباشرةً إلا بمداخل من دورته الحالية
+            if self.log[idx - 1].term != self.current_term {
+                continue;
+            }
+            let replicated = 1 + self
+                .match_index
+                .values()
+                .filter(|&&matched| matched >= idx)
+                .count();
+            if replicated >= quorum {
+                self.commit_index = idx;
+                self.apply_committed(clock, trace);
+                break;
+            }
+        }
+    }
+
+    pub fn on_tick(
+        &mut self,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+        net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        let now = clock.now();
+        match self.role {
+            Role::Follower | Role::Candidate => {
+                if now >= self.election_deadline {
+                    self.start_election(clock, rng, net, trace);
+                }
+            }
+            Role::Leader => {
+                if now >= self.heartbeat_deadline {
+                    self.broadcast_append_entries(clock, net);
+                }
+            }
+        }
+    }
+
+    pub fn handle_rpc(
+        &mut self,
+        from: NodeId,
+        rpc: Rpc,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+        net: &mut impl Network,
+        trace: &mut Vec<TraceEvent>,
+    ) {
+        match rpc {
+            Rpc::RequestVote {
+                term,
+                candidate_id,
+                last_log_index,
+                last_log_term,
+            } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                }
+                let up_to_date =
+                    (last_log_term, last_log_index) >= (self.last_log_term(), self.last_log_index());
+                let can_vote = self.voted_for.is_none() || self.voted_for == Some(candidate_id);
+                let grant = term == self.current_term && can_vote && up_to_date;
+                if grant {
+                    self.voted_for = Some(candidate_id);
+                    self.reset_election_deadline(clock, rng);
+                }
+                net.send(
+                    self.id,
+                    from,
+                    Rpc::RequestVoteReply {
+                        term: self.current_term,
+                        vote_granted: grant,
+                    },
+                );
+            }
+            Rpc::RequestVoteReply { term, vote_granted } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                    return;
+                }
+                if self.role == Role::Candidate && term == self.current_term && vote_granted {
+                    self.votes_received.insert(from);
+                    if self.votes_received.len() >= self.quorum() {
+                        self.become_leader(clock, net, trace);
+                    }
+                }
+            }
+            Rpc::AppendEntries {
+                term,
+                leader_id: _,
+                prev_log_index,
+                prev_log_term,
+                entries,
+                leader_commit,
+                read_round,
+            } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                }
+                if term < self.current_term {
+                    net.send(
+                        self.id,
+                        from,
+                        Rpc::AppendEntriesReply {
+                            term: self.current_term,
+                            success: false,
+                            match_index: 0,
+                            read_round,
+                        },
+                    );
+                    return;
+                }
+                if self.role != Role::Follower {
+                    self.role = Role::Follower;
+                    self.votes_received.clear();
+                    self.read_acks.clear();
+                }
+                self.reset_election_deadline(clock, rng);
+
+                let log_ok = self.term_at(prev_log_index) == Some(prev_log_term);
+                if !log_ok {
+                    net.send(
+                        self.id,
+                        from,
+                        Rpc::AppendEntriesReply {
+                            term: self.current_term,
+                            success: false,
+                            match_index: 0,
+                            read_round,
+                        },
+                    );
+                    return;
+                }
+
+                // حذف أي مداخل متعارضة ثم إلحاق المداخل الجديدة
+                for (offset, entry) in entries.into_iter().enumerate() {
+                    let idx = prev_log_index + 1 + offset;
+                    if let Some(existing) = self.log.get(idx - 1) {
+                        if existing.term != entry.term {
+                            self.log.truncate(idx - 1);
+                            self.log.push(entry);
+                        }
+                    } else {
+                        self.log.push(entry);
+                    }
+                }
+
+                if leader_commit > self.commit_index {
+                    self.commit_index = leader_commit.min(self.last_log_index());
+                    self.apply_committed(clock, trace);
+                }
+
+                net.send(
+                    self.id,
+                    from,
+                    Rpc::AppendEntriesReply {
+                        term: self.current_term,
+                        success: true,
+                        match_index: self.last_log_index(),
+                        read_round,
+                    },
+                );
+            }
+            Rpc::AppendEntriesReply {
+                term,
+                success,
+                match_index,
+                read_round,
+            } => {
+                if term > self.current_term {
+                    self.step_down(term, clock, rng, trace);
+                    return;
+                }
+                if self.role != Role::Leader || term != self.current_term {
+                    return;
+                }
+                if success {
+                    let prev_match = *self.match_index.get(&from).unwrap_or(&0);
+                    let new_match = prev_match.max(match_index);
+                    self.match_index.insert(from, new_match);
+                    self.next_index.insert(from, new_match + 1);
+                    self.advance_leader_commit(clock, trace);
+
+                    if read_round > 0 && read_round == self.read_round {
+                        self.read_acks.insert(from);
+                        if self.read_acks.len() >= self.quorum() {
+                            self.read_confirmed_round = self.read_confirmed_round.max(read_round);
+                        }
+                    }
+                } else {
+                    let next = self.next_index.entry(from).or_insert(1);
+                    if *next > 1 {
+                        *next -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// منسّق المحاكاة الحتمية الكامل لعنقود Raft (خيط واحد + ساعة افتراضية + طابور `BinaryHeap`).
+#[derive(Debug, Clone)]
+pub struct SimCluster {
+    nodes: BTreeMap<NodeId, RaftNode>,
+    clock: SimClock,
+    rng: SimRng,
+    network: SimNetwork,
+    leaders_by_term: BTreeMap<u64, NodeId>,
+    trace: Vec<TraceEvent>,
+}
+
+impl SimCluster {
+    pub fn new(seed: u64, node_count: usize, faults: FaultConfig) -> Self {
+        assert!(node_count >= 3, "Raft cluster requires at least 3 nodes");
+        let clock = SimClock::new();
+        let mut rng = SimRng::new(seed);
+        let network = SimNetwork::new(seed, faults);
+        let mut nodes = BTreeMap::new();
+        for id in 0..node_count {
+            nodes.insert(id, RaftNode::new(id, node_count, &clock, &mut rng));
+        }
+        Self {
+            nodes,
+            clock,
+            rng,
+            network,
+            leaders_by_term: BTreeMap::new(),
+            trace: Vec::new(),
+        }
+    }
+
+    pub fn clock(&self) -> &SimClock {
+        &self.clock
+    }
+
+    pub fn nodes(&self) -> &BTreeMap<NodeId, RaftNode> {
+        &self.nodes
+    }
+
+    pub fn leaders_by_term(&self) -> &BTreeMap<u64, NodeId> {
+        &self.leaders_by_term
+    }
+
+    pub fn trace(&self) -> &[TraceEvent] {
+        &self.trace
+    }
+
+    pub fn network_stats(&self) -> NetworkStats {
+        self.network.stats()
+    }
+
+    pub fn partition(&mut self, group_a: &[NodeId], group_b: &[NodeId]) {
+        self.network.partition(group_a, group_b);
+    }
+
+    pub fn heal_partitions(&mut self) {
+        self.network.heal_partitions();
+    }
+
+    /// يُرجع معرّف القائد ذي أعلى دورة (`term`) حاليًا إن وُجد.
+    pub fn current_leader(&self) -> Option<NodeId> {
+        self.nodes
+            .values()
+            .filter(|n| n.role == Role::Leader)
+            .max_by_key(|n| (n.current_term, n.id))
+            .map(|n| n.id)
+    }
+
+    pub fn submit_command(&mut self, command: impl Into<String>) -> Option<(NodeId, usize)> {
+        let leader_id = self.current_leader()?;
+        let node = self.nodes.get_mut(&leader_id)?;
+        let idx = node.append_client_command(command.into(), &self.clock, &mut self.network)?;
+        Some((leader_id, idx))
+    }
+
+    pub fn begin_read_fence(&mut self, node_id: NodeId) -> Option<u64> {
+        let node = self.nodes.get_mut(&node_id)?;
+        node.begin_read_fence(&self.clock, &mut self.network)
+    }
+
+    pub fn is_read_fence_confirmed(&self, node_id: NodeId, round: u64) -> bool {
+        self.nodes
+            .get(&node_id)
+            .is_some_and(|n| n.is_read_fence_confirmed(round))
+    }
+
+    /// يفرض بدء انتخاب متزامن على مجموعة عقد (مفيد لاختبار التعافي من Split Vote حتميًا).
+    pub fn trigger_simultaneous_elections(&mut self, candidates: &[NodeId]) {
+        for &id in candidates {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.start_election(&self.clock, &mut self.rng, &mut self.network, &mut self.trace);
+            }
+        }
+    }
+
+    pub fn tick(&mut self) {
+        self.clock.advance(1);
+        let now = self.clock.now();
+        self.network.set_now(now);
+
+        let ready = self.network.pop_ready(now);
+        for ev in ready {
+            if let Some(node) = self.nodes.get_mut(&ev.to) {
+                node.handle_rpc(
+                    ev.from,
+                    ev.rpc,
+                    &self.clock,
+                    &mut self.rng,
+                    &mut self.network,
+                    &mut self.trace,
+                );
+            }
+        }
+
+        let node_ids: Vec<NodeId> = self.nodes.keys().copied().collect();
+        for id in node_ids {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.on_tick(&self.clock, &mut self.rng, &mut self.network, &mut self.trace);
+            }
+        }
+
+        for node in self.nodes.values() {
+            if node.role == Role::Leader {
+                if let Some(&existing) = self.leaders_by_term.get(&node.current_term) {
+                    assert_eq!(
+                        existing, node.id,
+                        "Election Safety violated in term {}: nodes {existing} and {}",
+                        node.current_term, node.id
+                    );
+                } else {
+                    self.leaders_by_term.insert(node.current_term, node.id);
+                }
+            }
+        }
+    }
+
+    pub fn run_ticks(&mut self, ticks: u64) {
+        for _ in 0..ticks {
+            self.tick();
+            self.verify_invariants();
+        }
+    }
+
+    /// يتحقق من ثوابت Raft الثلاثة: أمان الانتخاب، تطابق السجلات، وأمان آلة الحالات.
+    pub fn verify_invariants(&self) {
+        // 1) Election Safety: قائد واحد على الأكثر في كل دورة
+        let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
+        for node in self.nodes.values() {
+            if node.role == Role::Leader {
+                if let Some(prev) = active_leaders.insert(node.current_term, node.id) {
+                    panic!(
+                        "Election Safety violated: term {} has leaders {prev} and {}",
+                        node.current_term, node.id
+                    );
+                }
+            }
+        }
+
+        // 2) Log Matching: إذا تطابق (index, term) في عقدتين، تتطابق كل المداخل السابقة
+        let all_nodes: Vec<&RaftNode> = self.nodes.values().collect();
+        for i in 0..all_nodes.len() {
+            for j in (i + 1)..all_nodes.len() {
+                let a = all_nodes[i];
+                let b = all_nodes[j];
+                let shared_len = a.log.len().min(b.log.len());
+                for idx in (0..shared_len).rev() {
+                    if a.log[idx].term == b.log[idx].term {
+                        assert_eq!(
+                            a.log[..=idx],
+                            b.log[..=idx],
+                            "Log Matching violated between nodes {} and {} at index {}",
+                            a.id,
+                            b.id,
+                            idx + 1
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 3) State Machine Safety: كل العقد التي التزمت بنفس الفهرس تتفق على نفس الأمر والدورة
+        let mut committed: BTreeMap<usize, &LogEntry> = BTreeMap::new();
+        for node in self.nodes.values() {
+            assert!(
+                node.commit_index <= node.log.len(),
+                "node {} commit_index {} exceeds log len {}",
+                node.id,
+                node.commit_index,
+                node.log.len()
+            );
+            assert_eq!(node.applied.len(), node.last_applied);
+            for (i, entry) in node.applied.iter().enumerate() {
+                let raft_idx = i + 1;
+                if let Some(expected) = committed.get(&raft_idx) {
+                    assert_eq!(
+                        *expected, entry,
+                        "State Machine Safety violated at index {raft_idx} on node {}",
+                        node.id
+                    );
+                } else {
+                    committed.insert(raft_idx, entry);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_seed_raft_safety_under_drop_and_reorder() {
+        let faults = FaultConfig {
+            drop_percent: 15,
+            min_delay: 1,
+            max_delay: 6,
+        };
+        for seed in 1..=50 {
+            let mut cluster = SimCluster::new(seed, 5, faults);
+            cluster.run_ticks(120);
+            assert!(
+                cluster.current_leader().is_some(),
+                "seed {seed} failed to elect a leader"
+            );
+
+            for cmd_idx in 0..3 {
+                let _ = cluster.submit_command(format!("seed-{seed}-cmd-{cmd_idx}"));
+                cluster.run_ticks(30);
+            }
+
+            cluster.verify_invariants();
+            let max_committed = cluster
+                .nodes()
+                .values()
+                .map(|n| n.commit_index)
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_committed >= 1,
+                "seed {seed} should commit at least one entry"
+            );
+        }
+    }
+
+    #[test]
+    fn split_vote_recovers_in_subsequent_term() {
+        // 4 عقد مع ترشّح متزامن لعقدتين ينقسم فيها التصويت ثم يتعافى في دورة لاحقة
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(42, 4, faults);
+        cluster.trigger_simultaneous_elections(&[0, 1]);
+        cluster.run_ticks(150);
+
+        let leader = cluster
+            .current_leader()
+            .expect("cluster must recover from split vote and elect a leader");
+        assert!(
+            cluster.nodes()[&leader].current_term >= 1,
+            "elected leader must have a valid term"
+        );
+        cluster.verify_invariants();
+    }
+
+    #[test]
+    fn partition_heal_stale_leader_fencing_and_step_down() {
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(7, 5, faults);
+        cluster.run_ticks(80);
+
+        let old_leader = cluster.current_leader().expect("initial leader");
+        let old_term = cluster.nodes()[&old_leader].current_term;
+        assert!(cluster.submit_command("before-partition").is_some());
+        cluster.run_ticks(30);
+
+        // عزل القائد القديم في أقلية {old_leader} مقابل أغلبية من 4 عقد
+        let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+        cluster.partition(&[old_leader], &majority);
+
+        // القائد المعزول لا يستطيع تأكيد تسييج القراءة (ReadIndex) لغياب النصاب
+        let fence_round = cluster
+            .begin_read_fence(old_leader)
+            .expect("stale leader still thinks it is leader before heal");
+        cluster.run_ticks(90);
+        assert!(
+            !cluster.is_read_fence_confirmed(old_leader, fence_round),
+            "partitioned stale leader must NOT confirm linearizable read fence"
+        );
+
+        // الأغلبية تنتخب قائدًا جديدًا في دورة أعلى وتلتزم بأمر جديد
+        let new_leader = majority
+            .iter()
+            .copied()
+            .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+            .expect("majority partition must elect a new leader");
+        assert_ne!(new_leader, old_leader);
+        assert!(cluster.nodes()[&new_leader].current_term > old_term);
+
+        // إرسال أمر للقائد الجديد وتأكيد تسييج القراءة عليه
+        let new_fence = cluster
+            .begin_read_fence(new_leader)
+            .expect("new leader can start read fence");
+        assert!(cluster.submit_command("during-partition").is_some());
+        cluster.run_ticks(40);
+        assert!(
+            cluster.is_read_fence_confirmed(new_leader, new_fence),
+            "majority leader must confirm linearizable read fence"
+        );
+
+        // التئام الانقسام: القائد القديم يتنازل تلقائيًا ويلحق بسجل الأغلبية
+        cluster.heal_partitions();
+        cluster.run_ticks(60);
+
+        assert_eq!(cluster.nodes()[&old_leader].role, Role::Follower);
+        assert!(cluster.nodes()[&old_leader].current_term >= cluster.nodes()[&new_leader].current_term);
+        assert_eq!(
+            cluster.nodes()[&old_leader].applied,
+            cluster.nodes()[&new_leader].applied
+        );
+        cluster.verify_invariants();
+    }
+
+    #[test]
+    fn identical_seeds_produce_bit_for_bit_identical_traces() {
+        let faults = FaultConfig {
+            drop_percent: 20,
+            min_delay: 1,
+            max_delay: 7,
+        };
+        let run_once = |seed: u64| {
+            let mut c = SimCluster::new(seed, 5, faults);
+            c.run_ticks(70);
+            let _ = c.submit_command("tx-1");
+            c.partition(&[0, 1], &[2, 3, 4]);
+            c.run_ticks(70);
+            let _ = c.submit_command("tx-2");
+            c.heal_partitions();
+            c.run_ticks(70);
+            (c.trace().to_vec(), c.network_stats())
+        };
+
+        let (trace_a, stats_a) = run_once(2026);
+        let (trace_b, stats_b) = run_once(2026);
+        assert!(!trace_a.is_empty());
+        assert_eq!(trace_a, trace_b);
+        assert_eq!(stats_a, stats_b);
+    }
+
+    #[test]
+    fn request_vote_rejects_candidate_with_stale_log() {
+        let clock = SimClock::new();
+        let mut rng = SimRng::new(99);
+        let mut net = SimNetwork::new(
+            99,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        let mut voter = RaftNode::new(1, 3, &clock, &mut rng);
+        voter.current_term = 2;
+        voter.log.push(LogEntry {
+            term: 2,
+            command: "committed-op".into(),
+        });
+
+        // مرشح بدورة أعلى (3) لكن سجله فارغ (أقدم من سجل المصوّت)
+        voter.handle_rpc(
+            0,
+            Rpc::RequestVote {
+                term: 3,
+                candidate_id: 0,
+                last_log_index: 0,
+                last_log_term: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+
+        assert_eq!(voter.current_term, 3);
+        assert_eq!(voter.voted_for, None, "voter must reject stale-log candidate");
+    }
+}

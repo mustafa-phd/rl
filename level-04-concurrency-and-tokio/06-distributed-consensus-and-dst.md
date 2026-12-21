@@ -1,61 +1,230 @@
 # 4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)
 
-الأنظمة الموزَّعة تفشل بطرق نادرة يصعب تكرارها (انقسام شبكة، تأخير رسائل، انحراف ساعات)؛ لذلك تجمع هندسة النظم عالية الموثوقية بين **خوارزميات الإجماع** (**Raft** للأعطال غير الخبيثة و**BFT** للأعطال البيزنطية) و**اختبار المحاكاة الحتمية (`Deterministic Simulation Testing` - DST)** الذي يستبدل الشبكة والساعة والعشوائية بنسخٍ مُحاكاة تحكمها **بذرة رقمية واحدة (`seed`)**، فيُعيد إنتاج أعقد أخطاء التزامن بنسبة 100%.
+تفشل الأنظمة الموزَّعة بطرق نادرة يصعب تكرارها (انقسام شبكة، تأخير وإعادة ترتيب رسائل، توقّف عقد)؛ لذلك تجمع هندسة النظم عالية الموثوقية بين **خوارزميات الإجماع** (**Raft** للأعطال غير الخبيثة و**BFT** للأعطال البيزنطية) و**اختبار المحاكاة الحتمية (`Deterministic Simulation Testing` - DST)** الذي يعزل الساعة والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`) ويُشغّل النظام في **بيئة محاكاة أحادية الخيط** تحكمها بذرة واحدة (`seed`)، مما يضمن إعادة إنتاج حتمية داخل المحاكي.
 
-## مثال عملي: محاكاة حتمية لانتخاب قائد (`Raft Quorum`) مع بذرة قابلة لإعادة الإنتاج
+## مثال عملي: محاكاة **Raft** متعددة الدورات + ساعة افتراضية وطابور `BinaryHeap` (DST)
 
 ```rust
-// مولّد عشوائي حتمي بسيط (LCG) — نفس البذرة تنتج نفس سيناريو الأعطال دائمًا
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+trait Clock { fn now(&self) -> u64; }
+trait Rng {
+    fn next_u64(&mut self) -> u64;
+    fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + (self.next_u64() % (hi - lo)) }
+}
+trait Network { fn send(&mut self, from: usize, to: usize, rpc: Rpc); }
+
+struct SimClock(u64);
+impl Clock for SimClock { fn now(&self) -> u64 { self.0 } }
+
 struct SimRng(u64);
-impl SimRng {
+impl Rng for SimRng {
     fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
-        self.0
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
-    fn chance(&mut self, percent: u64) -> bool { (self.next_u64() % 100) < percent }
 }
 
-#[derive(Debug, Default)]
-struct Node { term: u64, voted_for: Option<usize>, is_leader: bool }
+#[derive(Clone, PartialEq, Eq)]
+struct Entry { term: u64, cmd: u64 }
 
-// محاكاة جولة انتخاب على شبكة غير موثوقة (قد تسقط 30% من الرسائل!)
-fn simulate_election(seed: u64, n_nodes: usize) -> usize {
-    let mut rng = SimRng(seed);
-    let mut nodes: Vec<Node> = (0..n_nodes).map(|_| Node::default()).collect();
-    let quorum = n_nodes / 2 + 1;
+#[derive(Clone)]
+enum Rpc {
+    VoteReq { term: u64, last_idx: usize, last_term: u64 },
+    VoteResp { term: u64, granted: bool },
+    AppendReq { term: u64, prev_idx: usize, prev_term: u64, entries: Vec<Entry>, commit: usize },
+    AppendResp { term: u64, ok: bool, matched: usize },
+}
 
-    for candidate in 0..n_nodes {
-        let term = 1;
-        let mut votes = 0;
-        for voter in 0..n_nodes {
-            // محاكاة سقوط الحزم (Packet Drop) بشكل حتمي حسب البذرة
-            if voter != candidate && rng.chance(30) { continue; }
-            if nodes[voter].voted_for.is_none() && nodes[voter].term <= term {
-                nodes[voter].term = term;
-                nodes[voter].voted_for = Some(candidate);
-                votes += 1;
-            }
-        }
-        if votes >= quorum {
-            nodes[candidate].is_leader = true;
+struct Event { at: u64, seq: u64, from: usize, to: usize, rpc: Rpc }
+impl PartialEq for Event { fn eq(&self, o: &Self) -> bool { (self.at, self.seq) == (o.at, o.seq) } }
+impl Eq for Event {}
+impl Ord for Event { fn cmp(&self, o: &Self) -> Ordering { (self.at, self.seq).cmp(&(o.at, o.seq)) } }
+impl PartialOrd for Event { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) } }
+
+struct SimNet {
+    q: BinaryHeap<Reverse<Event>>,
+    seq: u64,
+    now: u64,
+    rng: SimRng,
+    drop_pct: u64,
+}
+impl Network for SimNet {
+    fn send(&mut self, from: usize, to: usize, rpc: Rpc) {
+        if (self.rng.next_u64() % 100) < self.drop_pct { return; } // حقن إسقاط حزم
+        let delay = self.rng.range(1, 5); // تأخير متغيّر يولّد إعادة ترتيب (Reordering)
+        self.seq += 1;
+        self.q.push(Reverse(Event { at: self.now + delay, seq: self.seq, from, to, rpc }));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { Follower, Candidate, Leader }
+
+struct Node {
+    id: usize,
+    n: usize,
+    term: u64,
+    voted_for: Option<usize>,
+    role: Role,
+    log: Vec<Entry>,
+    commit: usize,
+    votes: BTreeSet<usize>,
+    matched: BTreeMap<usize, usize>,
+    deadline: u64,
+}
+
+impl Node {
+    fn new(id: usize, n: usize, clk: &impl Clock, rng: &mut impl Rng) -> Self {
+        Self {
+            id, n, term: 0, voted_for: None, role: Role::Follower, log: Vec::new(),
+            commit: 0, votes: BTreeSet::new(), matched: BTreeMap::new(),
+            deadline: clk.now() + rng.range(12, 28), // مهلة انتخاب عشوائية لكسر التعادل (Split Vote)
         }
     }
-    let leaders = nodes.iter().filter(|n| n.is_leader).count();
-    // ثابت أمان Raft (Election Safety): يستحيل وجود أكثر من قائد في نفس الدورة (Term)!
-    assert!(leaders <= 1, "انتهاك أمان الإجماع عند البذرة {seed}: leaders={leaders}");
-    leaders
+    fn last(&self) -> (u64, usize) { (self.log.last().map_or(0, |e| e.term), self.log.len()) }
+    fn term_at(&self, i: usize) -> Option<u64> {
+        if i == 0 { Some(0) } else { self.log.get(i - 1).map(|e| e.term) }
+    }
+    fn step_down(&mut self, term: u64, clk: &impl Clock, rng: &mut impl Rng) {
+        self.term = term;
+        self.role = Role::Follower;
+        self.voted_for = None;
+        self.votes.clear();
+        self.deadline = clk.now() + rng.range(12, 28);
+    }
+    fn broadcast_append(&self, net: &mut impl Network) {
+        for peer in (0..self.n).filter(|&p| p != self.id) {
+            net.send(self.id, peer, Rpc::AppendReq {
+                term: self.term, prev_idx: 0, prev_term: 0,
+                entries: self.log.clone(), commit: self.commit,
+            });
+        }
+    }
+    fn handle(&mut self, from: usize, rpc: Rpc, clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network) {
+        match rpc {
+            Rpc::VoteReq { term, last_idx, last_term } => {
+                if term > self.term { self.step_down(term, clk, rng); }
+                let fresh = (last_term, last_idx) >= self.last(); // شرط حداثة السجل §5.4.1
+                let granted = term == self.term && fresh && (self.voted_for.is_none() || self.voted_for == Some(from));
+                if granted { self.voted_for = Some(from); self.deadline = clk.now() + rng.range(12, 28); }
+                net.send(self.id, from, Rpc::VoteResp { term: self.term, granted });
+            }
+            Rpc::VoteResp { term, granted } => {
+                if term > self.term { self.step_down(term, clk, rng); return; }
+                if self.role == Role::Candidate && term == self.term && granted {
+                    self.votes.insert(from);
+                    if self.votes.len() >= self.n / 2 + 1 {
+                        self.role = Role::Leader;
+                        self.matched.clear();
+                        self.deadline = clk.now() + 4;
+                        self.broadcast_append(net);
+                    }
+                }
+            }
+            Rpc::AppendReq { term, prev_idx, prev_term, entries, commit } => {
+                if term > self.term { self.step_down(term, clk, rng); }
+                if term < self.term || self.term_at(prev_idx) != Some(prev_term) {
+                    net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 });
+                    return;
+                }
+                self.role = Role::Follower;
+                self.deadline = clk.now() + rng.range(12, 28);
+                self.log.truncate(prev_idx);
+                self.log.extend(entries);
+                self.commit = self.commit.max(commit.min(self.log.len()));
+                net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: true, matched: self.log.len() });
+            }
+            Rpc::AppendResp { term, ok, matched } => {
+                if term > self.term { self.step_down(term, clk, rng); return; }
+                if self.role == Role::Leader && term == self.term && ok {
+                    self.matched.insert(from, matched);
+                    for i in (self.commit + 1..=self.log.len()).rev() {
+                        // قاعدة Raft §5.4.2: لا يُلتزم إلا بمداخل الدورة الحالية عند تحقق النصاب
+                        if self.log[i - 1].term == self.term
+                            && 1 + self.matched.values().filter(|&&m| m >= i).count() >= self.n / 2 + 1
+                        {
+                            self.commit = i;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn simulate(seed: u64) -> usize {
+    let (mut clk, mut rng) = (SimClock(0), SimRng(seed));
+    let mut net = SimNet { q: BinaryHeap::new(), seq: 0, now: 0, rng: SimRng(seed ^ 99), drop_pct: 15 };
+    let mut nodes: BTreeMap<usize, Node> = (0..5).map(|id| (id, Node::new(id, 5, &clk, &mut rng))).collect();
+    let mut leaders_by_term: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut submitted = false;
+
+    for _ in 0..140 {
+        clk.0 += 1;
+        net.now = clk.0;
+        while let Some(Reverse(ev)) = net.q.peek() {
+            if ev.at > clk.0 { break; }
+            let Reverse(ev) = net.q.pop().unwrap();
+            nodes.get_mut(&ev.to).unwrap().handle(ev.from, ev.rpc, &clk, &mut rng, &mut net);
+        }
+        for id in 0..5 {
+            let node = nodes.get_mut(&id).unwrap();
+            if clk.0 >= node.deadline {
+                if node.role == Role::Leader {
+                    node.deadline = clk.0 + 4;
+                    node.broadcast_append(&mut net);
+                } else {
+                    node.term += 1;
+                    node.role = Role::Candidate;
+                    node.voted_for = Some(id);
+                    node.votes.clear();
+                    node.votes.insert(id);
+                    node.deadline = clk.0 + rng.range(12, 28);
+                    let (last_term, last_idx) = node.last();
+                    for peer in (0..5).filter(|&p| p != id) {
+                        net.send(id, peer, Rpc::VoteReq { term: node.term, last_idx, last_term });
+                    }
+                }
+            }
+        }
+        for node in nodes.values() {
+            if node.role == Role::Leader {
+                // Election Safety: قائد واحد على الأكثر في كل دورة (Term)
+                if let Some(&prev) = leaders_by_term.get(&node.term) {
+                    assert_eq!(prev, node.id, "انتهاك Election Safety في البذرة {seed}");
+                } else {
+                    leaders_by_term.insert(node.term, node.id);
+                }
+            }
+        }
+        if !submitted {
+            if let Some(leader) = nodes.values_mut().find(|n| n.role == Role::Leader) {
+                leader.log.push(Entry { term: leader.term, cmd: seed });
+                leader.broadcast_append(&mut net);
+                submitted = true;
+            }
+        }
+    }
+    // State Machine Safety: كل العقد الملتزمة تتفق على نفس الأمر في الفهرس 1
+    let committed: Vec<&Entry> = nodes.values().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
+    assert!(!committed.is_empty(), "فشل الالتزام في البذرة {seed}");
+    assert!(committed.windows(2).all(|w| w[0] == w[1]), "انتهاك State Machine Safety");
+    committed.len()
 }
 
 fn main() {
-    let mut elected_runs = 0;
-    for seed in 1..=200 {
-        elected_runs += simulate_election(seed, 5);
-    }
-    println!("DST verified 200 deterministic seeds | elected_runs={elected_runs}");
+    let total: usize = (1..=40).map(simulate).sum();
+    println!("DST verified 40 deterministic multi-term seeds | committed_replicas={total}");
 }
 ```
 
-### محاكاة شبكة ووقت في Tokio (`turmoil` / `madsim`)
+### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
 
 ```rust
 // [خارجي: يتطلب turmoil = "0.6" أو tokio مع ميزة test-util]
@@ -63,49 +232,67 @@ let mut sim = turmoil::Builder::new()
     .simulation_duration(Duration::from_secs(60))
     .fail_rate(0.1) // إسقاط 10% من الحزم أو عزل عقدة بـ sim.partition("node-a", "node-b")
     .build();
-// يعمل المحاكي في خيط واحد وبساعة افتراضية (Virtual Clock): ساعات من الزمن الحقيقي تُختبر في ملي ثوانٍ!
+// يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
 ```
+
+> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدة [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (تتضمّن الانقسام والالتئام وتسييج القراءة واختبارات 50 بذرة والمطابقة بتًّا لبت) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
-struct Node { id: usize }
+// ❌ [runtime] استخدام نصاب n / 2 بدل n / 2 + 1 يسمح بانقسام القيادة (Split-Brain) في نفس الدورة!
+fn main() {
+    let n_nodes = 4usize;
+    let broken_quorum = n_nodes / 2; // خطأ إجماع: 2 لا يضمن تقاطع الأغلبية في عنقود من 4 عقد!
+    // انقسام شبكة إلى نصفين متكافئين: [0, 1] و [2, 3]
+    let partitions = [vec![0usize, 1], vec![2, 3]];
+    let mut leaders_in_term_1 = 0;
 
-// ❌ محاولة استعارة عنصرين قابلين للتعديل من نفس المصفوفة في آنٍ واحد أثناء محاكاة إرسال رسالة
-fn send_msg(nodes: &mut [Node], from: usize, to: usize) {
-    let src = &mut nodes[from];
-    let dst = &mut nodes[to]; // خطأ ترجمة E0499: استعارتان &mut متزامنتان لـ `nodes`!
-    let _ = (src.id, dst.id);
+    for part in &partitions {
+        let votes = part.len(); // كل نصف يحصل على صوتين في نفس الدورة 1
+        if votes >= broken_quorum {
+            leaders_in_term_1 += 1;
+        }
+    }
+
+    // ينهار وقت التشغيل: قائدان في الدورة 1 (انتهاك Election Safety)!
+    assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 }
-
-fn main() {}
 ```
 
-**لماذا يفشل؟** المترجم لا يعلم إن كان `from == to`؛ لو تساويا لحصلت على مرجعين `&mut` لنفس العقدة (UB). في محاكيات DST نمرّر الرسائل عبر **طابور أحداث (`VecDeque<Event>`)** أو نستخدم `nodes.split_at_mut(...)` بدل تعديل عقدتين مباشرةً.
+**لماذا يفشل؟** يشترط أمان الإجماع تقاطع أي نصابين في عقدة واحدة على الأقل (`2 * quorum > n`)؛ عندما يكون النصاب `n / 2` في عنقود زوجي (`4 / 2 = 2`)، ينجح كل جانب من الانقسام في انتخاب قائد مستقل في نفس الدورة، فتنقسم الحالة (`Split-Brain`).
+
+## تسييج القراءات من القائد القديم (Stale-Leader Read Fencing)
+
+عند انقسام الشبكة، قد يظن **القائد القديم المعزول** أنه ما زال قائدًا بينما انتخبت الأغلبية قائدًا جديدًا والتزمت بكتابات أحدث؛ لو أجاب القائد القديم على طلبات القراءة من ذاكرته المحلية مباشرةً لخرق **الخطّية (Linearizability)** وأرجع بيانات متقادمة:
+
+- **تسييج النصاب (`ReadIndex`):** يرسل القائد نبضة `AppendEntries` خفيفة إلى العقد، ولا يخدم القراءة إلا بعد استلام ردّ نجاح من أغلبية في **نفس الدورة** — القائد المعزول لن يحصل على النصاب فيتوقف تلقائيًا.
+- **عقود التأجير (`Leader Leases`):** تتجنّب جولة الشبكة عبر نافذة زمنية محلية، لكنها تفترض **انحراف ساعة محدودًا (Bounded Clock Drift)**؛ أي توقف GC طويل أو قفزة ساعة قد يكسر أمانها.
 
 ## مقارنة: **Raft** مقابل **BFT** ودور **DST**
 
-| المعيار | **Raft** (مثل etcd / TiKV) | **BFT** (مثل Tendermint / HotStuff) |
+| المعيار | **Raft** (مثل etcd / TiKV) | **BFT** (مثل PBFT / HotStuff) |
 | --- | --- | --- |
-| **نموذج الأعطال** | **Crash-Fault Tolerant (CFT):** العقد قد تتعطل أو تنفصل لكنها لا تكذب | **Byzantine Fault Tolerant:** حتى العقد المخترَقة قد تزوّر رسائل متناقضة |
-| **الحد الأدنى للعقد لتحمّل `f` عطلًا** | **`2f + 1`** (مثلًا 3 عقد لتحمّل عطل 1، و5 لتحمّل 2) | **`3f + 1`** (مثلًا 4 عقد لتحمّل عقدة خبيثة واحدة) |
+| **نموذج الأعطال** | **Crash-Fault Tolerant (CFT):** العقد تتعطل أو تنفصل لكنها لا تزوّر الرسائل | **Byzantine Fault Tolerant:** العقد المخترَقة قد ترسل رسائل متناقضة أو مزوّرة |
+| **الحد الأدنى لتحمّل `f` عطلًا** | **`2f + 1`** (3 عقد لتحمّل عطل 1، و5 لتحمّل 2) | **`3f + 1`** (4 عقد لتحمّل عقدة خبيثة واحدة) |
 | **التكلفة والاستخدام** | أسرع وأبسط — قواعد البيانات وأنظمة التخزين الداخلية | جولات تواقيع تشفيرية أكثر — الشبكات المفتوحة وبيئات انعدام الثقة |
 
-- **قاعدة DST الذهبية (FoundationDB / TigerBeetle):** اعزل الإدخال/الإخراج والوقت والعشوائية خلف سمات (`trait Clock`, `trait Network`, `trait Rng`)؛ هكذا يشتغل **نفس كود الإنتاج** في المحاكي الحتمي بخيط واحد دون أي تعديل!
+- **قاعدة DST الذهبية (FoundationDB / TigerBeetle):** اعزل الوقت والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`)؛ هكذا يعمل **نفس كود آلة الحالات** في الإنتاج وفي محاكي أحادي الخيط دون تعديل.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا يتفوق DST على اختبارات التكامل التقليدية؟** اختبار شبكة حقيقي بطيء وغير قابل للتكرار؛ أما DST فيضغط **أيامًا من انقطاعات الشبكة وإعادة التشغيل** في ثوانٍ، وإذا فشل ثابت أمان (`assert!`) عند البذرة `seed=42917`، يمكنك تشغيل نفس البذرة مرارًا في المنقّح حتى تُصلح الخطأ جذريًا.
-- **ما الذي يكسر حتمية DST؟** استدعاء `SystemTime::now()` أو `HashMap` ببذرة عشوائية أو `thread::spawn` غير مُجدول؛ استبدل `HashMap` بـ **`BTreeMap`** (ترتيب حتمي دائمًا!) والوقت بـ **ساعة افتراضية (`u64` ticks)**.
+- **لماذا يتفوق DST على اختبارات التكامل بالشبكة الحقيقية؟** اختبار الشبكة الحقيقي بطيء وغير متكرر؛ أما DST فيضغط ساعات من الانقسامات وإعادة الترتيب في ملي ثوانٍ، وعند فشل ثابت أمان عند `seed=2026` تعيد تشغيل نفس البذرة حتميًا حتى إصلاح العلة.
+- **حدود الحتمية بصراحة:** تكون إعادة الإنتاج حتمية **فقط داخل بيئة المحاكاة أحادية الخيط**؛ تنكسر الحتمية فورًا إذا تسرّب أي مصدر عشوائية خارجي مثل `SystemTime::now()` أو `thread::spawn` غير المُجدوَل أو التكرار على **`HashMap`** (بسبب بذرة `SipHash` العشوائية في كل تشغيل) أو إدخال/إخراج حقيقي من نظام التشغيل.
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `HashMap` للتكرار على العقد داخل محاكي DST مع افتراض أن التشغيل حتمي.
-> **التصحيح:** `HashMap` في Rust يولّد بذرة عشوائية جديدة لـ `SipHash` في كل تشغيل، مما يغيّر ترتيب إرسال الرسائل ويكسر إعادة الإنتاج! استخدم **`BTreeMap`** أو `Vec` المفهرس في كل كود محاكاة حتمي.
+> **الخطأ:** استخدام `HashMap` للتكرار على العقد أو الرسائل داخل محاكي DST مع افتراض أن التشغيل سيبقى حتميًا.
+> **التصحيح:** يولّد `HashMap` في Rust بذرة `SipHash` عشوائية في كل تشغيل، مما يغيّر ترتيب إرسال الرسائل ويكسر مطابقة البذرة؛ استخدم **`BTreeMap`** و**`BTreeSet`** و**`BinaryHeap`** و**`Vec`** في كل كود محاكاة حتمي.
 
 ## توقّع النتيجة
 
-في نظام Raft مكوّن من **4 عقد**، ما حجم النصاب (`Quorum`) اللازم لانتخاب قائد، وما أقصى عدد عقد يمكن أن تتعطل دون توقف النظام؟
+في عنقود Raft مكوّن من **4 عقد**، ما حجم النصاب (`Quorum`) اللازم لانتخاب قائد، وما أقصى عدد عقد يمكن أن تتعطل دون توقف النظام؟
 
 ```rust
 fn raft_quorum(n: usize) -> (usize, usize) {
@@ -123,7 +310,7 @@ fn main() {
 <summary>تحقق من توقعك</summary>
 
 سيطبع: **`n=3 -> (2, 1) | n=4 -> (3, 1) | n=5 -> (3, 2)`**.
-لاحظ لماذا تكون عناقيد Raft **فردية دائمًا (3، 5، 7)**: عنقود من 4 عقد يتحمّل عطلًا واحدًا فقط مثل عنقود من 3 عقد، لكنه يحتاج 3 أصوات بدل 2 (أبطأ وأقل توفرًا)!
+لذلك تُبنى عناقيد Raft بعدد **فردي (3، 5، 7)**: عنقود من 4 عقد يتحمّل عطلًا واحدًا فقط مثل 3 عقد، لكنه يحتاج 3 أصوات بدل 2 (أبطأ وأقل توفرًا).
 
 </details>
 
@@ -155,8 +342,8 @@ fn main() {
 
 ---
 
-- اختر **Raft (`2f+1`)** للأنظمة الداخلية الموثوقة، و**BFT (`3f+1`)** عندما قد تكون بعض العقد خبيثة.
-- طبّق **DST** بعزل الساعة والشبكة والعشوائية خلف سمات (`traits`) والتحكم فيها ببذرة واحدة (`seed`) قابلة لإعادة الإنتاج.
-- استخدم **`BTreeMap`** بدل `HashMap` داخل المحاكي لضمان حتمية 100% في ترتيب الأحداث.
+- يضمن **Raft (`2f+1`)** سلامة الإجماع عبر تزايد الدورات (`term`)، وحداثة السجل في `RequestVote`، وقاعدة الالتزام في الدورة الحالية (§5.4.2)، وتسييج قراءات القائد (`ReadIndex`).
+- اختر **BFT (`3f+1`)** عندما لا تثق بصدق العقد المشاركة.
+- طبّق **DST** بعزل `Clock`/`Network`/`Rng` واستخدام `BinaryHeap` و`BTreeMap` داخل محاكي أحادي الخيط لإعادة إنتاج أعطال التزامن حتميًا ضمن حدود بيئة المحاكاة.
 
-**المصادر:** ورقة Raft (Ongaro & Ousterhout)، هندسة الاختبار في FoundationDB و TigerBeetle، توثيق `turmoil` و `madsim` | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)
+**المصادر:** [ورقة Raft (Ongaro & Ousterhout)](https://raft.github.io/raft.pdf)، [DDIA Ch. 8–9 (Kleppmann)](https://dataintensive.net/)، [ورقة PBFT (Castro & Liskov)](https://pmg.csail.mit.edu/papers/osdi99.pdf)، [Database Internals (Petrov)](https://www.databass.dev/)، [FoundationDB Simulation & Testing](https://apple.github.io/foundationdb/testing.html)، [TigerBeetle DST (VOPR)](https://docs.tigerbeetle.com/about/vopr/)، [توثيق `turmoil`](https://docs.rs/turmoil) | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)
