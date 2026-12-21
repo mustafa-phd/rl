@@ -218,6 +218,8 @@ hk.expand_multi_info(
 .expect("valid len");
 ```
 
+> **ملاحظة صياغية (`&mut *session_key` عبر `DerefMut`):** يمرّر `&mut *session_key` مرجعًا مباشرًا `&mut [u8]` إلى المصفوفة داخل `Zeroizing<[u8; 32]>` عبر `DerefMut` دون نقل أو نسخ السرّ، بحيث تبقى حماية التصفير التلقائي عند `Drop` فعّالة.
+
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
 
 ```rust
@@ -238,6 +240,8 @@ let sig = expanded.sign_deterministic(msg, ctx).expect("ctx <= 255 bytes");
 assert!(vk.verify_with_context(msg, ctx, &sig));
 assert!(!vk.verify_with_context(msg, b"other-context", &sig));
 ```
+
+> **ملاحظة صياغية (معامل النوع `::<MlDsa65>` — Turbofish):** نحدّد مجموعة المعاملات صراحةً بصيغة `::<MlDsa65>` لأن `generate()` لا تأخذ معاملات تكفي المترجم لاستنتاج ما إذا كان المطلوب `MlDsa44` أم `MlDsa65` أم `MlDsa87`.
 
 > **تطبيق عملي قابل للتشغيل:** نفّذ الكود الحقيقي والمترجَم لتغليف `ML-KEM-768` (FIPS 203) والدمج الهجين عبر `HKDF-SHA256` وتوقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc.rs`](../examples/level-08-crypto-pqc/src/pqc.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
@@ -354,4 +358,4 @@ fn main() {
 - افصل أولويات الهجرة وفق **HNDL**: انشر تبادل المفاتيح الهجين **`X25519 + ML-KEM-768` (FIPS 203)** اليوم، وخطّط لتوقيعات **`ML-DSA` (FIPS 204)** و **`SLH-DSA` (FIPS 205)** حسب عمر الشهادات والبرمجيات الثابتة.
 - اربط في مُجمِّع المفاتيح الهجين **كلا السرَّين + النصوص المشفّرة + معرّف المجموعة (`SuiteId`)** داخل **HKDF / KMAC** مع تصفير فوري (`zeroize`) ومراعاة ميزانية حزم TLS/QUIC.
 
-**المصادر:** معايير NIST (FIPS 203 / 204 / 205)، مسودة IETF `X25519MLKEM768`، RustCrypto (`ml-kem`, `ml-dsa`, `slh-dsa`)، توثيق `rustls` Hybrid PQC | **التالي:** [8.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md)
+**المصادر:** معايير NIST (FIPS 203 / 204 / 205)، مسودة IETF `X25519MLKEM768`، RustCrypto (`ml-kem`, `ml-dsa`, `slh-dsa`)، توثيق `rustls` Hybrid PQC | **السابق:** [8.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](02-classical-crypto-constant-time-and-zeroize.md) | **التالي:** [8.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md)

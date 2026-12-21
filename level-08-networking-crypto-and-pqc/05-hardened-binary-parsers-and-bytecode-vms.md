@@ -15,8 +15,11 @@
 | `24..32` | `e_entry` | `u64` | العنوان الافتراضي لنقطة الدخول (`Entry Point`) |
 | `32..40` | `e_phoff` | `u64` | إزاحة **جدول ترويسات البرنامج (`Program Headers`)** في الملف |
 | `40..48` | `e_shoff` | `u64` | إزاحة **جدول ترويسات المقاطع (`Section Headers`)** في الملف (قد يكون `0`!) |
+| `48..52` | `e_flags` | `u32` | أعلام خاصة بالمعمارية (`Processor-Specific Flags`؛ غالبًا `0` على `x86_64`) |
+| `52..54` | `e_ehsize` | `u16` | حجم ترويسة ELF نفسها بالبايت (`64` في ELF64) |
 | `54..58` | `e_phentsize`, `e_phnum` | `u16`, `u16` | حجم المدخل (`56` في ELF64) وعددها؛ افحص `e_phoff + e_phentsize * e_phnum` بـ `checked_*` |
 | `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عرضة لفيضان `u64` والتمويه |
+| `62..64` | `e_shstrndx` | `u16` | فهرس مقطع أسماء المقاطع (`.shstrtab`)؛ يجب التحقق أنه `< e_shnum` قبل الفهرسة |
 
 #### الفخ الأمني الأخطر: **رؤية المحمّل (`Program Headers`) مقابل رؤية الرابط (`Section Headers`)**
 - **نواة نظام التشغيل (`execve` / `ld.so`) لا تقرأ `Section Headers` إطلاقًا!** هي تعتمد حصريًا على **`Program Headers` (`PT_LOAD`)** لنسخ المقاطع إلى الذاكرة وتنفيذها.
@@ -110,12 +113,14 @@ enum VmErr {
     MemoryOutOfBounds,
     IntOverflow,
     CapabilityDenied,
+    OutputLimitExceeded,
     BadOpcode,
 }
 
 fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
     const MAX_STACK: usize = 64;
     const MAX_MEM: usize = 16;
+    const MAX_EMIT: usize = 16;
     let mut stack: Vec<i64> = Vec::new();
     let mut mem = [0i64; MAX_MEM];
     let mut emitted = Vec::new();
@@ -152,6 +157,7 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
             5 => {
                 if (caps & CAP_EMIT) == 0 { return Err(VmErr::CapabilityDenied); } // لا سلطة محيطة!
                 let val = stack.pop().ok_or(VmErr::StackUnderflow)?;
+                if emitted.len() >= MAX_EMIT { return Err(VmErr::OutputLimitExceeded); } // سدّ ضد تضخم المخرجات
                 emitted.push(val);
                 ip += 1;
             }
@@ -181,6 +187,14 @@ fn main() {
     let (val, log) = run_vm(&prog, 100, CAP_EMIT).expect("valid execution");
     assert_eq!((val, log), (42, vec![42]));
 
+    // فحص سقف المخرجات (MAX_EMIT): 17 عملية HostEmit تُرفض قبل تضخّم المتجه
+    let mut flood = Vec::new();
+    for _ in 0..17 {
+        flood.extend_from_slice(&[1, 7, 5]); // Push 7, HostEmit
+    }
+    flood.push(0); // Halt
+    assert_eq!(run_vm(&flood, 100, CAP_EMIT), Err(VmErr::OutputLimitExceeded));
+
     // فحص مصغّر لثابت "صفر انهيار" (0 Panics) على مدخلات مشوَّهة
     for malformed in [&[][..], &[1], &[3, 99], &[4, 200], &[255, 255]] {
         assert!(run_vm(malformed, 10, CAP_EMIT).is_err());
@@ -188,6 +202,8 @@ fn main() {
     println!("ELF={parsed:?} | VM=Ok({val})");
 }
 ```
+
+> **ملاحظة صياغية (`.try_into().ok()?`):** تحوّل الشريحة الديناميكية `&[u8]` إلى مصفوفة ثابتة الطول (`[u8; 2]` أو `[u8; 8]`) عبر `TryFrom` دون `panic!`، ثم تحوّل `.ok()?` أي فشل في الطول من `Result` إلى `Option::None` ليخرج المحلّل بأمان.
 
 > **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود المحصَّنة وأهداف التراجع العشوائي تحت `#![forbid(unsafe_code)]` في [`src/binary_vm.rs`](../examples/level-08-crypto-pqc/src/binary_vm.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
@@ -303,4 +319,4 @@ fn main() {
 - حصّن كل **آلة بايت كود (VM)** بـ 5 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **حسابات `checked_*`**، **صلاحيات Hostcall صريحة**، و**أخطاء مهيكلة بلا `panic!`**.
 - اربط محلّلات الملفات والـ VMs دائمًا باختبارات **`cargo-fuzz`** والاختبار التفاضلي لضمان ثابت `0 panics` قبل الإنتاج.
 
-**المصادر:** مواصفات ELF64 و Microsoft PE/COFF، High Assurance Rust، حزمتا `object` و `goblin` | **التالي:** [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-09-os-nostd-and-ebpf/01-no-std-and-alloc.md)
+**المصادر:** مواصفات ELF64 و Microsoft PE/COFF، High Assurance Rust، حزمتا `object` و `goblin` | **السابق:** [8.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-09-os-nostd-and-ebpf/01-no-std-and-alloc.md)
