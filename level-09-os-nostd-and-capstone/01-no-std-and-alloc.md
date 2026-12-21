@@ -1,6 +1,6 @@
 # 9.1 البرمجة بدون مكتبة قياسية (`#![no_std]`, `core` vs `alloc` vs `std`)
 
-عندما تكتب نواة نظام تشغيل أو متحكمًا دقيقًا (Embedded/Bare-Metal) أو وحدة WebAssembly خفيفة، لا يوجد نظام تشغيل تحته يوفر ملفات أو خيوطًا أو مخصّص Heap؛ لذلك تفصل Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا OS)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت `GlobalAlloc`)، ثم **`std`** (تضيف OS I/O والخيوط).
+عندما تكتب نواة نظام تشغيل أو مُحمّل إقلاع (Bootloader) أو متحكمًا دقيقًا (Embedded/Bare-Metal)، لا يوجد نظام تشغيل تحته يوفر ملفات أو خيوطًا أو مخصّص Heap؛ لذلك تفصل Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا OS)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت `GlobalAlloc`)، ثم **`std`** (تضيف OS I/O والخيوط).
 
 ## مثال عملي
 
@@ -72,18 +72,18 @@ fn main() { let _ = thread::current(); }
 | الطبقة | المتطلبات | ما الذي توفره؟ | أين تُستخدم؟ |
 | --- | --- | --- | --- |
 | **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
-| **`alloc`** | `#[global_allocator]` فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap` | نواة بعد تهيئة Heap، أو بيئات WASM |
+| **`alloc`** | `#[global_allocator]` فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap` | نواة نظام تشغيل بعد تهيئة Heap، أو برمجيات مدمجة (Firmware) بمخصّص ذاكرة |
 | **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | تطبيقات وخوادم User-space |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **قاعدة تصميم المكتبات عالية المستوى:** اجعل مكتبتك الأساسية تدعم `#![cfg_attr(not(feature = "std"), no_std)]` واستورد من `core::` بدل `std::`؛ هكذا تعمل مكتبتك بسلاسة على خوادم Linux و WebAssembly والمتحكمات الدقيقة ونوى أنظمة التشغيل معًا!
+- **قاعدة تصميم المكتبات عالية المستوى:** اجعل مكتبتك الأساسية تدعم `#![cfg_attr(not(feature = "std"), no_std)]` واستورد من `core::` بدل `std::`؛ هكذا تعمل مكتبتك بسلاسة على خوادم Linux ومُحمّلات الإقلاع (Bootloaders) والمتحكمات الدقيقة ونوى أنظمة التشغيل معًا!
 - **مكتبة `heapless`:** في بيئات `no_std` بلا مخصّص Heap، توفر حزمة `heapless` بدائل آمنة ذات سعة ثابتة على Stack (`heapless::Vec<T, N>`, `heapless::String<N>`, `heapless::spsc::Queue`).
 
 ## خطأ شائع
 
-> **الخطأ:** الظن بأن `#![no_std]` يمنعك من استخدام `format!` أو `Iterator` أو `Result` أو `AtomicUsize`.
-> **التصحيح:** كل قوة Rust اللغوية (`Option`, `Result`, `Iterator`, `core::fmt::Write`, `core::sync::atomic`) موجودة داخل **`core`** وتعمل في `#![no_std]` بصفر اعتماد على نظام التشغيل!
+> **الخطأ:** الظن بأن `#![no_std]` يمنعك من التنسيق النصي (`write!`) أو `Iterator` أو `Result` أو `AtomicUsize` — أو الظن بأن `format!` يعمل داخل `core` وحدها.
+> **التصحيح:** كل قوة Rust الأساسية (`Option`, `Result`, `Iterator`, `core::fmt::Write` مع `write!`, `core::sync::atomic`) موجودة داخل **`core`** وتعمل في `#![no_std]` بلا OS ولا Heap؛ أما `format!` فيُخصّص `String` على الـ Heap، لذا لا يتوفر في `core` بل يتطلب حزمة **`alloc`** (`alloc::format!`) مع مخصّص `GlobalAlloc`.
 
 ## توقّع النتيجة
 
