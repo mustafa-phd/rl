@@ -1,6 +1,6 @@
 # دورة هندسة الأنظمة والأمن بلغة Rust (10 مستويات)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **52 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **53 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -10,7 +10,7 @@
 
 ---
 
-## خريطة المستويات (10 مستويات — 52 درسًا)
+## خريطة المستويات (10 مستويات — 53 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -24,10 +24,11 @@
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
 2. [2.2 نمط الحالة بالأنواع (`Typestate`) و `Newtype`](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData`
-3. [2.3 التعميم والسمات](level-02-domain-and-abstractions/03-generics-and-traits.md) — `Monomorphization` (Static) مقابل `dyn Trait` و `vtable`، وقاعدة اليتيم
-4. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
-5. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
-6. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`BTreeMap`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
+3. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، الدوال الافتراضية، والتطبيقات الشاملة (`Blanket Impls`)
+4. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، `dyn Trait` و `vtable`، وقاعدة اليتيم
+5. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
+6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
+7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`BTreeMap`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
 ### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز (`level-03-tooling-errors-testing-macros/`)
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
