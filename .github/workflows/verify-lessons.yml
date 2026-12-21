@@ -106,6 +106,9 @@ jobs:
       - name: Run Clippy on level-11-verification
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings
 
+      - name: Verify starter exercises workspace compiles
+        run: cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
+
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 7 & Level 9 Crates)
     runs-on: ubuntu-latest

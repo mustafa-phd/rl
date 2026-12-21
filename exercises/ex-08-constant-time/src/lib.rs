@@ -1,0 +1,120 @@
+//! # مختبر المستوى 8: المقارنة ثابتة الزمن وتصفير الأسرار عند `Drop`
+//!
+//! الهدف: تطبيق ثلاث بدائيات أمنية أساسية دون تبعيات خارجية:
+//! 1. `ct_eq`: مقارنة بايتات ثابتة الزمن بلا خروج مبكر عند أول اختلاف.
+//! 2. `ct_select`: اختيار بايت بلا تفرّع شرطي (`Branchless`).
+//! 3. `zeroize_bytes` و `SecretBuf<N>`: مسح الأسرار بـ `write_volatile` وحاجز
+//!    مترجم `compiler_fence(Ordering::SeqCst)`، مع إخفاء المحتوى في `Debug`.
+//!
+//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! ```text
+//! cargo test -p ex-08-constant-time
+//! ```
+
+use std::fmt;
+use std::sync::atomic::Ordering;
+
+/// قارن شريحتي بايتات بزمن ثابت (دون خروج مبكر عند أول بايت مختلف).
+///
+/// - إذا اختلف الطولان، أعد `false`.
+/// - إذا تساوى الطولان، راكم `diff |= x ^ y` على جميع البايتات ثم أعد `diff == 0`.
+#[allow(unused_variables)]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    todo!("قارن جميع البايتات بتراكم XOR/OR دون خروج مبكر")
+}
+
+/// اختر `a` إذا كان `choice == true` وإلا `b` بدون تفرّع شرطي (`if`).
+///
+/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(u8::from(choice));`
+/// ثم أعد `(a & mask) | (b & !mask)`.
+#[allow(unused_variables)]
+pub fn ct_select(choice: bool, a: u8, b: u8) -> u8 {
+    todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي")
+}
+
+/// صفّر جميع بايتات المخزن بطريقة لا يستطيع المترجم حذفها (`Dead Store Elimination`).
+///
+/// تلميح: اكتب `0u8` في كل بايت عبر `core::ptr::write_volatile(byte, 0)`
+/// ثم أضف `core::sync::atomic::compiler_fence(Ordering::SeqCst)`.
+pub fn zeroize_bytes(buf: &mut [u8]) {
+    // ثابت مكسور عمدًا: لا يصفّر البايتات! أصلحه بـ write_volatile و compiler_fence.
+    let _ = (buf, Ordering::SeqCst);
+}
+
+/// مخزن أسرار ثابت الحجم يحجب محتواه في `Debug` ويصفّر ذاكرته تلقائيًا عند `Drop`.
+pub struct SecretBuf<const N: usize> {
+    bytes: [u8; N],
+}
+
+impl<const N: usize> SecretBuf<N> {
+    pub fn new(bytes: [u8; N]) -> Self {
+        Self { bytes }
+    }
+
+    pub fn as_bytes(&self) -> &[u8; N] {
+        &self.bytes
+    }
+
+    /// قارن سرّين بزمن ثابت باستخدام `ct_eq`.
+    pub fn constant_time_eq(&self, other: &Self) -> bool {
+        ct_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl<const N: usize> fmt::Debug for SecretBuf<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
+        // أصلحه ليكتب "SecretBuf([REDACTED])" بدل محتوى البايتات.
+        f.debug_tuple("SecretBuf").field(&self.bytes).finish()
+    }
+}
+
+impl<const N: usize> Drop for SecretBuf<N> {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_matches_standard_equality() {
+        assert!(ct_eq(b"", b""));
+        assert!(ct_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(!ct_eq(b"secret-token-123", b"Xecret-token-123"));
+        assert!(!ct_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!ct_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn ct_select_picks_without_branching() {
+        assert_eq!(ct_select(true, 0xAA, 0x55), 0xAA);
+        assert_eq!(ct_select(false, 0xAA, 0x55), 0x55);
+        assert_eq!(ct_select(true, 0, 255), 0);
+        assert_eq!(ct_select(false, 0, 255), 255);
+    }
+
+    #[test]
+    fn zeroize_bytes_wipes_entire_slice() {
+        let mut key = [0xDE, 0xAD, 0xBE, 0xEF, 0x42];
+        zeroize_bytes(&mut key);
+        assert_eq!(key, [0u8; 5]);
+    }
+
+    #[test]
+    fn secret_buf_redacts_debug_and_compares_in_constant_time() {
+        let s1 = SecretBuf::new([0x11, 0x22, 0x33, 0x44]);
+        let s2 = SecretBuf::new([0x11, 0x22, 0x33, 0x44]);
+        let s3 = SecretBuf::new([0x11, 0x22, 0x33, 0x99]);
+
+        assert_eq!(s1.as_bytes(), &[0x11, 0x22, 0x33, 0x44]);
+        assert!(s1.constant_time_eq(&s2));
+        assert!(!s1.constant_time_eq(&s3));
+
+        let dbg = format!("{s1:?}");
+        assert_eq!(dbg, "SecretBuf([REDACTED])");
+        assert!(!dbg.contains("17")); // 0x11 == 17 لا يجب أن يظهر في المخرج
+    }
+}

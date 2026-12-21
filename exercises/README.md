@@ -1,0 +1,59 @@
+# مختبرات البداية العملية (`exercises/`)
+
+مساحة عمل **Cargo Workspace** مستقلة بأسلوب **Rustlings** بصفر تبعيات خارجية: كل مختبر يُترجم بنظافة دون أخطاء، لكن اختبارات `cargo test` تفشل عمدًا عبر `todo!()` أو ثابت مكسور حتى تُصلحه بنفسك.
+
+## كيف تعمل المختبرات؟
+
+1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ تعليقات التوثيق داخل `src/lib.rs`.
+2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
+3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
+4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.
+
+## أوامر التشغيل السريع
+
+من داخل مجلد `exercises/`:
+
+```bash
+cd exercises
+
+# تشغيل مختبر واحد (مثال: المستوى 1)
+cargo test -p ex-01-ownership
+
+# التحقق من أن جميع المختبرات تترجم بنظافة دون تشغيل الاختبارات الفاشلة عمدًا
+cargo test --workspace --no-run
+
+# تشغيل جميع الاختبارات بعد إكمال حلولك
+cargo test --workspace
+
+# فحص جودة الكود والتحذيرات
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+أو مباشرة من جذر المستودع:
+
+```bash
+cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
+cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
+```
+
+## خريطة المختبرات
+
+| الحزمة | المستوى | المفهوم الأساسي | المطلوب إصلاحه | أمر الاختبار |
+| --- | --- | --- | --- | --- |
+| **`ex-01-ownership`** | المستوى 1 | الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ | `longest_slice`، `safe_utf8_prefix`، `split_key_value`، `append_without_cloning` | `cargo test -p ex-01-ownership` |
+| **`ex-02-typestate`** | المستوى 2 | نمط `Typestate` و `Newtype` وفرض الثوابت وقت الترجمة والتشغيل | `Port::new` وانتقالات `Connection<Disconnected -> Connected -> Authenticated>` | `cargo test -p ex-02-typestate` |
+| **`ex-04-atomics`** | المستوى 4 | الذرّيات وترتيب الذاكرة (`Acquire`/`Release`) وحلقة CAS | `BoundedCounter` (`compare_exchange_weak`)، `OnceSignal`، و `DropBarrier` | `cargo test -p ex-04-atomics` |
+| **`ex-07-unsafe-ffi`** | المستوى 7 | تغليف آمن فوق `MaybeUninit` و `NonNull` وحدود FFI دون UB | `init_array`، `safe_slice_from_ffi`، و `OwnedBox<T>` مع `Drop` | `cargo test -p ex-07-unsafe-ffi` |
+| **`ex-08-constant-time`** | المستوى 8 | المقارنة ثابتة الزمن، الاختيار بلا تفرّع، وتصفير الأسرار عند `Drop` | `ct_eq`، `ct_select`، `zeroize_bytes`، و `SecretBuf<N>` | `cargo test -p ex-08-constant-time` |
+
+## أخطاء شائعة تجنّبها
+
+- **تعديل الاختبارات بدل إصلاح الكود:** الاختبارات تمثّل المواصفة المطلوبة؛ أصلح الدوال فقط حتى تمرّ جميعها.
+- **الاستسلام للـ `clone()` أو `unwrap()`:** في `ex-01-ownership` و `ex-07-unsafe-ffi` الهدف هو العمل الصفري النسخ والتعامل الآمن مع الحدود دون `panic!`.
+- **إهمال ترتيب الذاكرة في `ex-04-atomics`:** استخدام `Ordering::Relaxed` بدل `Release`/`Acquire` قد يمرّ أحيانًا بالصدفة على x86 لكنه يكسر التزامن على ARM64 وتحت التحقق الصارم.
+
+---
+
+- هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
+- جميع المختبرات تعمل بصفر تبعيات خارجية وتُبنى في ثوانٍ دون اتصال بالإنترنت.
+- بعد نجاح `cargo test -p <crate>`، شغّل `cargo clippy -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test -p ex-07-unsafe-ffi` عند توفر Miri).
