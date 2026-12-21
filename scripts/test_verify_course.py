@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/verify_course.py."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import pathlib
+import sys
+import tempfile
+import unittest
+import urllib.parse
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import verify_course  # noqa: E402
+
+
+class TestHeadingSlugsAndAnchors(unittest.TestCase):
+    def test_arabic_heading_slug_and_diacritics(self) -> None:
+        text = (
+            "# دورة هندسة الأنظمة\n\n"
+            "## المصادر المعتمدة\n\n"
+            "## توقّع النتيجة\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "```markdown\n"
+            "## عنوان داخل كود لا يُحسب\n"
+            "```\n"
+        )
+        slugs = verify_course.extract_markdown_heading_slugs(text)
+        self.assertIn("المصادر-المعتمدة", slugs)
+        self.assertIn("توقّع-النتيجة", slugs)
+        self.assertIn("لماذا-يعمل-هكذا-ومتى-يتوقف", slugs)
+        self.assertNotIn("عنوان-داخل-كود-لا-يُحسب", slugs)
+
+    def test_duplicate_heading_slugs(self) -> None:
+        text = (
+            "## Overview\n\n"
+            "## Overview\n\n"
+            "## Overview\n\n"
+            "## مثال عملي\n\n"
+            "## مثال عملي\n"
+        )
+        slugs = verify_course.extract_markdown_heading_slugs(text)
+        self.assertIn("overview", slugs)
+        self.assertIn("overview-1", slugs)
+        self.assertIn("overview-2", slugs)
+        self.assertIn("مثال-عملي", slugs)
+        self.assertIn("مثال-عملي-1", slugs)
+
+    def test_same_file_and_cross_file_anchors_including_percent_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_md = root / "guide.md"
+            target_md.write_text(
+                "# Guide\n\n## Section\n\n## Section\n\n## المصادر المعتمدة\n",
+                encoding="utf-8",
+            )
+
+            encoded_arabic = urllib.parse.quote("المصادر-المعتمدة")
+            readme = root / "README.md"
+            readme.write_text(
+                "## المصادر المعتمدة\n\n"
+                "- [Arabic same-file](#المصادر-المعتمدة)\n"
+                f"- [Arabic percent-encoded](#{encoded_arabic})\n"
+                "- [Cross-file duplicate](guide.md#section-1)\n"
+                f"- [Cross-file Arabic encoded](guide.md#{encoded_arabic})\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            cache: dict[pathlib.Path, set[str]] = {}
+            verify_course.verify_relative_links(
+                readme,
+                readme.read_text(encoding="utf-8"),
+                root,
+                stats,
+                errors,
+                heading_cache=cache,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.links_checked, 4)
+            self.assertIn(readme.resolve(), cache)
+            self.assertIn(target_md.resolve(), cache)
+
+    def test_broken_same_file_and_cross_file_anchors_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            other = root / "other.md"
+            other.write_text("# Other\n\n## Real Heading\n", encoding="utf-8")
+
+            readme = root / "README.md"
+            readme.write_text(
+                "# Main\n\n"
+                "- [Missing same-file](#does-not-exist)\n"
+                "- [Missing cross-file](other.md#wrong-heading)\n"
+                "- [Empty fragment](#)\n"
+                "- [Missing file](missing.md#heading)\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            verify_course.verify_relative_links(
+                readme,
+                readme.read_text(encoding="utf-8"),
+                root,
+                stats,
+                errors,
+            )
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(any("broken anchor link '#does-not-exist'" in e for e in errors))
+            self.assertTrue(any("broken anchor link 'other.md#wrong-heading'" in e for e in errors))
+            self.assertTrue(any("broken anchor link '#'" in e for e in errors))
+            self.assertTrue(any("broken relative link 'missing.md#heading'" in e for e in errors))
+
+
+class TestUnclosedFencedBlocks(unittest.TestCase):
+    def test_extract_fenced_blocks_reports_unclosed_fence_with_start_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "README.md"
+            text = "# Title\n\nIntro line\n\n```rust\nfn main() {}\n"
+            errors: list[str] = []
+
+            blocks = verify_course.extract_fenced_blocks(md, text, errors=errors, repo_root=root)
+            self.assertEqual(blocks, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn("README.md:5: unclosed fenced code block", errors[0])
+
+    def test_main_fails_on_unclosed_fence_in_standard_and_miri_only_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text("# Title\n\n```rust\nfn main() {}\n", encoding="utf-8")
+
+            stdout_std, stderr_std = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_std), contextlib.redirect_stderr(stderr_std):
+                rc_standard = verify_course.main(["--root", str(root)])
+
+            stdout_miri, stderr_miri = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_miri), contextlib.redirect_stderr(stderr_miri):
+                rc_miri_only = verify_course.main(["--root", str(root), "--miri-only"])
+
+            self.assertEqual(rc_standard, 1)
+            self.assertEqual(rc_miri_only, 1)
+            self.assertIn("README.md:3: unclosed fenced code block", stderr_std.getvalue())
+            self.assertIn("README.md:3: unclosed fenced code block", stderr_miri.getvalue())
+
+
+class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
+    def test_collect_policy_extra_files_includes_rs_and_workflows_excludes_target_git(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text("- Source\n", encoding="utf-8")
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            (root / "examples" / "demo" / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (root / "examples" / "target" / "debug").mkdir(parents=True)
+            (root / "examples" / "target" / "debug" / "generated.rs").write_text("// target\n", encoding="utf-8")
+            (root / "exercises" / "ex1" / "src").mkdir(parents=True)
+            (root / "exercises" / "ex1" / "src" / "lib.rs").write_text("pub fn ex() {}\n", encoding="utf-8")
+            (root / "exercises" / ".git").mkdir(parents=True)
+            (root / "exercises" / ".git" / "ignored.rs").write_text("// git\n", encoding="utf-8")
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (root / ".github" / "workflows" / "extra.yaml").write_text("name: Extra\n", encoding="utf-8")
+
+            extra = verify_course.collect_policy_extra_files(root)
+            rels = {p.relative_to(root).as_posix() for p in extra}
+
+            self.assertIn("مصادر.txt", rels)
+            self.assertIn("examples/demo/Cargo.toml", rels)
+            self.assertIn("examples/demo/src/lib.rs", rels)
+            self.assertIn("exercises/ex1/src/lib.rs", rels)
+            self.assertIn(".github/workflows/ci.yml", rels)
+            self.assertIn(".github/workflows/extra.yaml", rels)
+            self.assertNotIn("examples/target/debug/generated.rs", rels)
+            self.assertNotIn("exercises/.git/ignored.rs", rels)
+
+    def test_rs_and_workflow_policy_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                '#[cfg(target_os = "wasi")]\n'
+                "pub fn bad_wasi() {}\n"
+                "// use bevy::prelude::*;\n",
+                encoding="utf-8",
+            )
+
+            wf_file = root / ".github" / "workflows" / "ci.yml"
+            wf_file.parent.mkdir(parents=True)
+            wf_file.write_text(
+                "steps:\n"
+                "  - run: rustup target add wasm32-wasi\n"
+                "  - run: cargo check -p wgpu\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                rs_file, rs_file.read_text(encoding="utf-8"), root, errors
+            )
+            verify_course.verify_course_exclusions(
+                wf_file, wf_file.read_text(encoding="utf-8"), root, errors
+            )
+
+            self.assertTrue(any("examples/demo/src/lib.rs:1" in e and "wasi" in e for e in errors))
+            self.assertTrue(any("examples/demo/src/lib.rs:3" in e and "bevy" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:2" in e and "wasm32" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:2" in e and "wasi" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:3" in e and "wgpu" in e for e in errors))
+
+    def test_benign_wasi_and_gamedev_substrings_do_not_trigger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                "pub fn check_benign() {\n"
+                "    let wasit_code = 1;\n"
+                "    let kawasi = wasit_code + 1;\n"
+                "    let swasiland_note = kawasi;\n"
+                "    let _bevyish = swasiland_note;\n"
+                "    let _wgpu_notes = _bevyish;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                rs_file, rs_file.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

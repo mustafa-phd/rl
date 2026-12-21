@@ -29,6 +29,9 @@ jobs:
           rustup component add rustfmt
           cargo fmt --version
 
+      - name: Run course verifier unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Run course verification
         run: python3 scripts/verify_course.py --strict-source-urls
 
@@ -39,7 +42,7 @@ jobs:
         run: cargo fmt --manifest-path exercises/Cargo.toml --all -- --check
 
       - name: Run Cargo workspace tests
-        run: cargo test --locked --manifest-path examples/Cargo.toml
+        run: cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features
 
       - name: Run Clippy on examples workspace
         run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings
