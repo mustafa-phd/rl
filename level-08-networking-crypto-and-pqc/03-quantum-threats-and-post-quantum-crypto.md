@@ -9,7 +9,7 @@
 - **تحليل الأعداد الصحيحة الكبيرة (Integer Factorization):** أساس **RSA**.
 - **اللوغاريتم المتقطع (Discrete Logarithm — DLP / ECDLP):** أساس **DH** و **ECDH (`X25519`/`P-256`)** و **ECDSA** و **Ed25519**.
 
-تستخدم خوارزمية شور **تحويل فورييه الكمّي (Quantum Fourier Transform — QFT)** لإيجاد دورة دالة دورية (**Period Finding**) بزمن متعدد الحدود $O((\log N)^3)$ بدل الزمن تحت الأسي أو الأسي كلاسيكيًا. النتيجة الهندسية الحاسمة: **مضاعفة طول مفتاح RSA (مثل 2048 → 4096 بت) لا تحمي من شور**؛ لأن التكلفة الكمّية تنمو خطيًا تقريبًا مع عدد البتات بينما تنفجر التكلفة الكلاسيكية للتشغيل. الحل الوحيد هو تغيير الأساس الرياضي بالكامل إلى مسائل لا تكسرها QFT (مثل الشبكات **Lattices** أو دوال التجزئة **Hash Functions**).
+تستخدم خوارزمية شور **تحويل فورييه الكمّي (Quantum Fourier Transform — QFT)** لإيجاد دورة دالة دورية (**Period Finding**) بـ $O(\log N)$ كيوبت منطقي و$O((\log N)^3)$ بوابة كمّية بدل الزمن تحت الأسي (GNFS) أو الأسي كلاسيكيًا. النتيجة الهندسية الحاسمة: **مضاعفة طول مفتاح RSA (مثل 2048 → 4096 بت) لا تمنح أمانًا ضد شور**؛ لأن كلًا من كسر شور ($O(\log N)$ كيوبت منطقي و$O((\log N)^3)$ بوابة) وعمليات RSA الكلاسيكية نفسها ينموان بشكل متعدد الحدود (Polynomial) مع عدد البتات — أي تزداد تكلفة الهجوم بعامل محدود فقط بدل النمو الأسي المطلوب دفاعيًا. الحل الوحيد هو تغيير الأساس الرياضي بالكامل إلى مسائل لا تكسرها QFT (مثل الشبكات **Lattices** أو دوال التجزئة **Hash Functions**).
 
 ### خوارزمية غروفر (`Grover's Algorithm`): التسريع التربيعي وحدوده العملية
 توفّر خوارزمية غروفر بحثًا في فضاء غير مهيكل حجمه $N = 2^k$ بتكلفة $O(\sqrt{N}) = O(2^{k/2})$ استعلامًا لدالة التشفير (Oracle):
@@ -205,13 +205,17 @@ let (dk, ek) = MlKem768::generate_keypair();
 let (ct, sender_ss) = ek.encapsulate();
 let receiver_ss = dk.decapsulate(&ct);
 
-// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع Domain Separation
+// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع ربط النص المشفّر والمفتاح العام وتصفير مفتاح الجلسة
 let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
 ikm[..32].copy_from_slice(x25519_shared.as_bytes());
 ikm[32..].copy_from_slice(sender_ss.as_slice());
 let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
-let mut session_key = [0u8; 32];
-hk.expand(b"session-key", &mut session_key).expect("valid len");
+let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
+hk.expand_multi_info(
+    &[b"session-key", ct.as_slice(), x25519_public.as_bytes()],
+    &mut *session_key,
+)
+.expect("valid len");
 ```
 
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
