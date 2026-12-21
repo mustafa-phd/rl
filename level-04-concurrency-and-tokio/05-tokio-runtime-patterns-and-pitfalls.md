@@ -22,6 +22,13 @@
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** شغّل أنماط Tokio الفعلية (قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، و `Semaphore`، و `select!` والإيقاف الآمن) في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-04-tokio
+> cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
+> cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+> ```
+
 ### محاكاة محلية (بـ `std` فقط) للضغط العكسي والإيقاف النظيف
 ```rust
 use std::sync::mpsc;
