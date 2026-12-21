@@ -55,6 +55,7 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 )
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
@@ -426,6 +427,25 @@ def verify_relative_links(
                 errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
 
 
+def verify_level1_source_urls(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-01") or rel.suffix != ".md":
+        return
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if "**المصادر:**" not in line:
+            continue
+        sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
+        if not HTTPS_MARKDOWN_LINK_RE.search(sources_segment):
+            errors.append(
+                f"{rel}:{line_no}: Level 1 '**المصادر:**' line must include at least one clickable https:// Markdown link before '|'"
+            )
+
+
 def verify_level10_wasm_exclusion(
     file_path: pathlib.Path,
     text: str,
@@ -475,6 +495,7 @@ def verify_len_structure(
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
+    verify_level1_source_urls(file_path, text, repo_root, errors)
     verify_level10_wasm_exclusion(file_path, text, repo_root, errors)
     verify_level11_exclusions(file_path, text, repo_root, errors)
 
