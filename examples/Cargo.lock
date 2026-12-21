@@ -1283,17 +1283,15 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64ct",
- "chacha20poly1305",
- "hmac",
  "http-body-util",
  "libsql",
  "redb",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
+ "token-primitives",
  "tokio",
  "tower",
  "zeroize",
@@ -1310,6 +1308,7 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
+ "token-primitives",
  "zeroize",
 ]
 
@@ -1346,6 +1345,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "subtle",
+ "token-primitives",
  "zeroize",
 ]
 
@@ -2297,6 +2297,19 @@ checksum = "be4d6b5f19ff7664e8c98d03e2139cb510db9b0a60b55f8e8709b689d939b6bc"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "token-primitives"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "chacha20poly1305",
+ "hmac",
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

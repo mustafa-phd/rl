@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 subtle = "2.6"
 thiserror = { workspace = true }
+token-primitives = { path = "../token-primitives" }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [lints]

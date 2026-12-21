@@ -4,7 +4,7 @@
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **البنية السلكية التشفيرية وبدائيات التحقق** (صيغ `JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` التشفيري، وتدوير `JWKS`). أما دمجها في وسطاء ومستخرجات `Axum`/`Tower` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي الاستغلال الهجومي للويب والاستيلاء على الحسابات (`OWASP`/`ATO`) [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
-> **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل لـ `JWS HS256` الصارم وتأطير `PAE` و`v4.local` (`XChaCha20-Poly1305` + `BLAKE2b`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
+> **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل لـ `JWS HS256` الصارم وتأطير `PAE` و`v4.local` (`XChaCha20-Poly1305` + `BLAKE2b`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (التي تُعيد تصدير البدائيات السلكية المشتركة من [`token-primitives`](../examples/token-primitives/) المستخدمة أيضًا في المستويين 5 و6) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >
 > وطبّق تمارين التحقق الصارم من الرموز وتأطير `PAE` والمقارنة ثابتة الزمن لـ `PKCE S256` في [`src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs) ضمن [`ex-09-constant-time`](../exercises/ex-09-constant-time/) عبر:

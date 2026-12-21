@@ -4,6 +4,11 @@
 
 **خريطة الدرس:** نبدأ بنمذجة خط أنابيب مصادقة بـ **`Typestate` و`PhantomData`** يجعل تخطّي `MFA` أو استخدام جلسة غير مُحقَّقة مستحيلًا وقت الترجمة، ثم نفكّك صياغة Rust الأمنية من المبادئ الأولى، ثم نشرح بدقة آلية الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT`، ثغرات `SAML` و`Okta` متعدد المستأجرين، الاستيلاء عبر إعادة التسجيل (`Pre-Hijacking`)، تسريب رموز `OAuth/OIDC`، التخمين (`Brute Force`)، وتثبيت الجلسة وتجاوز `MFA`.
 
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين). أما بناء وسطاء ومستخرجات `Axum`/`Tower` وتدفقات `OIDC` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي البنية السلكية التشفيرية المرجعية (`JWS`/`JWE`، تأطير `PAE`، `PASETO v4`، و`PKCE S256`) [الدرس 9.2ب: أمن الرموز التشفيرية](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+>
+> **الحزمة العملية المرافقة:** [`level-06-web-security`](../examples/level-06-web-security/) (`src/auth.rs` — تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+
 ## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
 
 ```rust
@@ -189,7 +194,7 @@ fn main() {
 - **تجاوز `redirect_uri`:** استخدام مطابقة جزئية (`starts_with` أو Regex رخو) يسمح بـ `https://app.example.com.evil.com/cb` أو `https://app.example.com/cb/../../open-redirect` لتسريب `code` أو `access_token` لخادم المهاجم.
 - **غياب `state` و`PKCE`:** غياب `state` يفتح **Login CSRF** (إجبار الضحية على ربط حسابه بحساب المهاجم)، وغياب `PKCE` (`S256` فقط، ليس `plain`) يسمح باعتراض `authorization code` واستبداله.
 - **تسريب عبر `Referer` و`URL Fragment`:** استخدام `Implicit Flow` (`response_type=token`) يضع الرمز في العنوان فيتسرب في سجل المتصفح ووكلاء الشبكة وعبر ترويسة `Referer` للروابط الخارجية.
-- **الدفاع المعماري:** استخدام **Authorization Code Flow + PKCE (`S256`)** حصرًا، مقارنة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة مسبقًا، ربط `state` عشوائي (256-bit) بالجلسة في `HttpOnly` Cookie، وتعيين `Referrer-Policy: no-referrer`. (لتعمّق تشفيري في `JWT` مقابل `PASETO` و`OAuth 2.0` راجع [9.2ب أمن الرموز التشفيرية (`JWT`, `PASETO`, `OAuth 2.0`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
+- **الدفاع المعماري:** استخدام **Authorization Code Flow + PKCE (`S256`)** حصرًا، مقارنة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة مسبقًا، ربط `state` عشوائي (256-bit) بالجلسة في `HttpOnly` Cookie، وتعيين `Referrer-Policy: no-referrer`.
 
 ### 6. التخمين (`Brute Force`)، بيانات الدخول الافتراضية، تثبيت الجلسة، وتجاوز `MFA`
 
