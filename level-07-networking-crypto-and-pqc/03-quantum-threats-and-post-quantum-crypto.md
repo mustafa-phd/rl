@@ -79,20 +79,24 @@ fn main() {
 ### تبادل مفاتيح هجين حقيقي في Rust (`X25519 + ML-KEM-768` + `HKDF-SHA256`)
 
 ```rust
-// [خارجي: يتطلب حزم ml-kem (FIPS 203) و x25519-dalek و hkdf و sha2]
-// use ml_kem::{KemCore, MlKem768, EncodedSizeUser};
+// [خارجي: يتطلب حزم ml-kem (0.3 مع ميزتي getrandom و zeroize — FIPS 203) و x25519-dalek و hkdf و sha2 و zeroize]
 // use hkdf::Hkdf;
+// use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
 // use sha2::Sha256;
+// use zeroize::Zeroizing;
 //
-// // الطرف المُرسِل يولّد سرًا كلاسيكيًا (X25519) + يُغلّف سرًا كميًا (ML-KEM-768)
-// // ثم يدمجهما عبر HKDF-SHA256 مع Domain Separation Label ("tls13-x25519-mlkem768"):
-// // let mut ikm = [0u8; 64];
-// // ikm[..32].copy_from_slice(x25519_shared.as_bytes());
-// // ikm[32..].copy_from_slice(mlkem_shared.as_slice());
-// // let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm);
-// // let mut session_key = [0u8; 32];
-// // hk.expand(b"session-key", &mut session_key).expect("valid len");
-// // ikm.zeroize(); // تصفير المدخل السري فورًا بعد الاشتقاق!
+// // 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
+// let (dk, ek) = MlKem768::generate_keypair();
+// let (ct, sender_ss) = ek.encapsulate();
+// let receiver_ss = dk.decapsulate(&ct);
+//
+// // 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع Domain Separation
+// let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
+// ikm[..32].copy_from_slice(x25519_shared.as_bytes());
+// ikm[32..].copy_from_slice(sender_ss.as_slice());
+// let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
+// let mut session_key = [0u8; 32];
+// hk.expand(b"session-key", &mut session_key).expect("valid len");
 ```
 
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
