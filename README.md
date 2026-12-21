@@ -1,6 +1,6 @@
-# دورة هندسة الأنظمة والأمن بلغة Rust (9 مستويات)
+# دورة هندسة الأنظمة والأمن بلغة Rust (10 مستويات)
 
-مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **48 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
+مسار هندسي متكامل بالعربية يأخذك من الصفر حتى مستوى **مهندس نظم وأمن رئيسي (Principal / Chief Systems & Security Engineer)** في **53 درسًا مختصرًا جدًا وواضحًا جدًا ("مفهوم جدا وقليل جدا")** — بلا حشو، كل درس يبدأ بالقاعدة المباشرة، ويقرن مثالًا صحيحًا بخطأ قريب (`// ❌`)، ويكشف خطأً شائعًا، ويختبر فهمك بسؤال توقّع وتحدٍ عملي مع حله.
 
 ## كيف تستخدم الدورة؟
 
@@ -10,7 +10,7 @@
 
 ---
 
-## خريطة المستويات (9 مستويات — 48 درسًا)
+## خريطة المستويات (10 مستويات — 53 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة (`level-01-foundations/`)
 1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
@@ -78,6 +78,13 @@
 4. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 5. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية
 
+### المستوى 10: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد (`level-10-reverse-engineering-and-hardening/`)
+1. [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md) — `objdump`/`cargo-asm`/Ghidra، اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`)، إطارات المكدس، وتحليل ثنائيات Rust المجرَّدة
+2. [10.2 دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](level-10-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md) — `ASLR`/`PIE`/`NX`/`Stack Canaries`/`CFI`/`Shadow Stack`، ومقاومة القنوات الجانبية وتوقيت الكاش
+3. [10.3 النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM` / `TPM` / `PKCS#11`)](level-10-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) — `rustls`، `quinn`، `snow`، وإبقاء المفاتيح الخاصة داخل العتاد عبر مقابض توقيع معتمة
+4. [10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](level-10-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) — حلقات الإدخال/الإخراج `SQ`/`CQ` فائقة الإنتاجية، وعزل الحاويات بـ `Namespaces` و `Cgroups v2` مع `seccomp`/Landlock
+5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
+
 ---
 
 ## المصادر المعتمدة
@@ -95,3 +102,4 @@
 | **المستوى 7** | High Assurance Rust، NIST PQC Standards (FIPS 203/204/205)، RustCrypto (`ml-kem`/`ml-dsa`/`subtle`/`zeroize`)، The Rust Fuzz Book، RustSec / `cargo-vet` / Reproducible Builds، ELF64 & PE/COFF Specs |
 | **المستوى 8** | Proptest Book، Kani Rust Verifier (AWS)، Verus Guide، Creusot & Prusti Documentation |
 | **المستوى 9** | Writing an OS in Rust (OSDev)، The Embedded Rust Book، Linux Seccomp & Landlock Docs، `rustix` / `cap-std`، Aya Book (`aya-rs.dev`) & Linux eBPF/XDP Docs |
+| **المستوى 10** | System V AMD64 & ARM64 AAPCS64 Specs، Ghidra & `cargo-show-asm`، Rust Unstable Book (`cfi`/`stack-protector`)، `rustls` / `quinn` / `snow` / `cryptoki`، Linux `io_uring` / `namespaces(7)` / `cgroups(7)`، `cargo-auditable` / SLSA / Sigstore / OpenTelemetry (`OTLP`) |

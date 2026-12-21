@@ -186,4 +186,4 @@ fn main() {
 - افصل النواة النقية (`core`-only + `#![forbid(unsafe_code)]`) داخل Cargo Workspace لتسهيل التحقق الصوري والاختبار العشوائي.
 - بهذا تكون قد أكملت مسار **مهندس النظم والأمن الرئيسي بلغة Rust** من الصفر حتى البرهان الرياضي وبناء النوى.
 
-**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani & Verus Docs، Writing an OS in Rust | **العودة إلى:** [خريطة الدورة الكاملة](../README.md)
+**المصادر:** High Assurance Rust، Rust for Rustaceans، Kani & Verus Docs، Writing an OS in Rust | **التالي:** [10.1 الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](../level-10-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)
