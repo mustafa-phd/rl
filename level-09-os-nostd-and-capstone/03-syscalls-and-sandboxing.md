@@ -32,7 +32,9 @@ impl SandboxPolicy {
 fn main() {
     let policy = SandboxPolicy::WORKER_STRICT;
     assert!(policy.check(Syscall::Read).is_ok());
+    assert!(policy.check(Syscall::OpenAt).is_err());
     assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
+    assert!(policy.check(Syscall::Socket).is_err());
     println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
 }
 ```
@@ -76,7 +78,7 @@ fn main() {}
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا **Allowlist (القائمة البيضاء)** وليست Blocklist؟** نواة Linux تحتوي أكثر من 400 Syscall (مثل `io_uring`, `openat2`, `execveat`)؛ حظر `execve` وحدها يترك بدائل كثيرة. اسمح فقط بما تحتاجه العملية فعلًا (`read`, `write`, `futex`, `exit_group`) واقتل العملية عند أي شيء آخر!
+- **لماذا Allowlist (القائمة البيضاء) وليست Blocklist؟** نواة Linux تحتوي أكثر من 400 Syscall (مثل `io_uring`, `openat2`, `execveat`)؛ حظر `execve` وحدها يترك بدائل كثيرة. اسمح فقط بما تحتاجه العملية فعلًا (`read`, `write`, `futex`, `exit_group`) واقتل العملية عند أي شيء آخر!
 - **توقيت تطبيق العزل:** افتح ملفات الإعدادات والمقابس أولًا عند الإقلاع، ثم طبّق `seccomp` + `Landlock` **قبل قراءة أول بايت غير موثوق من الشبكة**.
 
 ## خطأ شائع
