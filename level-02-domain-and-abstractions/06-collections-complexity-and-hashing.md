@@ -38,7 +38,7 @@ use std::collections::HashMap;
 // ❌ استخدام f64 كمفتاح في HashMap
 fn main() {
     let mut scores: HashMap<f64, &str> = HashMap::new();
-    scores.insert(9.5, "alice"); // خطأ ترجمة E0277: `f64` لا يطبّق `Eq` ولا `Hash` (بسبب NaN != NaN)
+    scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `Eq` ولا `Hash` (بسبب NaN != NaN)
 }
 ```
 **لماذا يفشل؟** مفاتيح `HashMap` تتطلب `Eq + Hash`؛ والعدد العشري `f64` يخرق الانعكاس لأن `NaN != NaN`، مما يفسد جدول التجزئة. استخدم أعدادًا صحيحة مُقاسة (مثل السنتات `u64`) أو غلافًا مرتّبًا للـ floats.
