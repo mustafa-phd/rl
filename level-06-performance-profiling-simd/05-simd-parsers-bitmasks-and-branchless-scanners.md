@@ -39,7 +39,7 @@ fn main() {
 }
 ```
 
-> **تطبيق عملي وقياس `criterion`:** [`scanner.rs`](../examples/level-06-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs) — شغّل: `cargo test --manifest-path examples/Cargo.toml -p level-06-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench scanner_benchmarks`
+> **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-06-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-06-performance/benches/scanner_benchmarks.rs) — شغّل: `cargo test --manifest-path examples/Cargo.toml -p level-06-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-06-performance --bench scanner_benchmarks`
 
 ### خطأ قريب (Near-Miss)
 
@@ -55,10 +55,15 @@ fn main() { let _ = load_tail(b"abc"); }
 
 | الركيزة | الآلية الأساسية | لماذا تتفوق على المحلّل التقليدي؟ |
 | --- | --- | --- |
-| **1. المرحلة 1 (`SIMD`/`SWAR`)** | تصنيف 8 بايت (`u64`) أو 64 بايت (`AVX2`/`NEON`) إلى قناع بتّي (`movemask`) | تلغي فروع `if/match` لكل بايت وتكسر إخفاق توقّع الفروع (`Branch Misprediction`) |
+| **1. المرحلة 1 (`SIMD`/`SWAR`)** | تصنيف 64 بايت بـ **AVX2** (جداول Nibble عبر `_mm256_shuffle_epi8` + `movemask`) أو 8 بايت بـ `SWAR` | تلغي فروع `if/match` لكل بايت وتكسر إخفاق توقّع الفروع (`Branch Misprediction`) |
 | **2. دوران الأقنعة بلا تفرّع** | `mask.trailing_zeros()` (`tzcnt`) ثم `mask &= mask - 1` (`blsr`) | تكلفة الحلقة تتناسب مع عدد الرموز الهيكلية فقط لا إجمالي البايتات |
-| **3. قناع النصوص + `Flat Tape`** | `prefix_xor` (`^` التراكمي / `CLMUL`) + `& !str_mask` ثم `Vec<Token>` متجاور | تجاهل الرموز داخل `"..."` بلا فروع، ومحلية كاش فائقة بدل شجرة AST مبعثرة (`Box`) |
+| **3. التهريب + قناع النصوص + `Flat Tape`** | حساب سلاسل `\` الزوجية/الفردية بلا تفرّع + `prefix_xor` (`& !str_mask`) ثم `Vec<Token>` متجاور | معالجة `\"` و `\\"` وتجاهل الرموز داخل `"..."` بلا فروع، ومحلية كاش فائقة بدل شجرة AST مبعثرة |
 | **4. صفر نسخ والمحاذاة (`&[u8]`)** | شرائح `&input[start..end]` + معالجة الذيل بقناع `valid` أو `loadu` | صفر تخصيصات `String`، وسلامة كاملة للأطوال غير المحاذية لـ 8/32/64 بايت |
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا تتفوق كتل 64 بايت (`AVX2`) وقناع التهريب بلا تفرّع على المسح بايتًا تلو الآخر؟** على المدخلات الكبيرة، تُصنّف المرحلة الأولى 64 بايت دفعة واحدة عبر جداول Nibble و `movemask`، ثم تحلّ سلاسل الشرطات المائلة (`\`) الزوجية والفردية و `prefix_xor` بحسابات بتّية خالصة بلا أي تفرّع، ليقفز المعالج بـ `trailing_zeros()` مباشرةً إلى الرموز الهيكلية النشطة فقط.
+- **متى يتقلّص المكسب أو ينعكس؟** على المدخلات القصيرة جدًا (`< 64` بايت) تبتلع تكلفة تهيئة المتجهات وتقنيع الذيل الفارق، كما أن الحمولات المزدحمة بالرموز الهيكلية أو التهريبات المتلاحقة تُثقل المرحلة الثانية وتقترب فيها السرعة من الحلقة التقليدية.
 
 ## خطأ شائع
 
