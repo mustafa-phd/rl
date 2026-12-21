@@ -109,7 +109,9 @@ fn main() {
 }
 ```
 
-### تشريح التطبيق الإنتاجي في Rust (`hmac` + `sha2` + `subtle` + `tower_http`)
+### تفكيك صياغة Rust (`'a` في `CsrfGuard<'a>`) والتطبيق الإنتاجي (`hmac` + `sha2` + `subtle` + `tower_http`)
+
+- **معامِل مدة الصلاحية `'a` في `struct CsrfGuard<'a>`:** يربط المرجعين المستعارين `server_secret: &'a [u8]` و`allowed_origin: &'a str` بعمر المصدر الأصلي دون نسخ (`Zero-Copy`)؛ ويضمن المترجم استحالة بقاء `CsrfGuard` حيًا بعد تحرير المفتاح السري أو سلسلة الأصل (منع المؤشرات المعلّقة وقت الترجمة).
 
 ```rust,ignore
 // [خارجي: يتطلب hmac, sha2, subtle, axum, tower_http]
@@ -258,9 +260,9 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `validate_ws_handshake(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين حاسمتين:
+اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين حاسمتين:
 1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site == Some("cross-site")` (منع **CSWSH** و**CSRF**).
-2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يبدأ بـ `"application/json"` (منع **`JSON CSRF`** عبر `text/plain`).
+2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (Media Type قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً (منع **`JSON CSRF`** عبر `text/plain` أو `application/json-evil`).
 تحقّق من الحالات الصالحة والهجمات في `main`.
 
 <details><summary>الحل المقترح</summary>
@@ -293,8 +295,9 @@ fn main() {
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), None, false).is_ok());
     // هجوم CSWSH من موقع خبيث
     assert!(validate_request(Some("https://evil.com"), Some("cross-site"), None, false).is_err());
-    // هجوم JSON CSRF عبر text/plain
+    // هجوم JSON CSRF عبر text/plain أو نوع وسائط مضلّل يبدأ بـ application/json
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("text/plain"), true).is_err());
+    assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json-evil"), true).is_err());
     // طلب JSON شرعي مع charset
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json; charset=utf-8"), true).is_ok());
     println!("CSRF/CSWSH/JSON-CSRF guard verified");

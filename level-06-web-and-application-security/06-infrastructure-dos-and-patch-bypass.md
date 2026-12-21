@@ -36,13 +36,52 @@ fn check_decompression_budget(
     Ok(())
 }
 
-// 3) تطبيع صارم قبل فحص التفويض (منع Patch Bypass عبر /admin;x أو //admin أو /Admin)
-fn canonical_first_segment(raw_path: &str) -> &str {
+// 3) تطبيع صارم قبل فحص التفويض (فك ترميز % آمن + حل . و .. + إزالة معاملات ;)
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_safe(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn canonical_first_segment(raw_path: &str) -> String {
     let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
-    let trimmed = without_query.trim_start_matches('/');
-    let first = trimmed.split('/').next().unwrap_or("");
+    let decoded = percent_decode_safe(without_query);
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in decoded.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop(); // يتجاهل التجاوز فوق الجذر مثل ../../../admin بلا panic
+            }
+            other => stack.push(other),
+        }
+    }
+    let first = stack.first().copied().unwrap_or("");
     // إزالة معاملات المسار (;jsessionid=...) التي تخدع مرشّحات الوكيل العكسي!
-    first.split(';').next().unwrap_or("")
+    first.split(';').next().unwrap_or("").to_string()
 }
 
 fn is_admin_path(raw_path: &str) -> bool {
@@ -59,10 +98,22 @@ fn main() {
     assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
     assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
 
-    // كل محاولات Patch Bypass تُكتشف كمسار إداري واحد!
-    for bypass in ["/admin", "//ADMIN/users", "/admin;v=1/panel", "/admin?x=1"] {
+    // كل محاولات Patch Bypass (بما فيها .. وترميز %) تُكتشف كمسار إداري واحد!
+    for bypass in [
+        "/admin",
+        "//ADMIN/users",
+        "/admin;v=1/panel",
+        "/admin?x=1",
+        "/public/../admin",
+        "/../../../admin",
+        "/%61dmin",
+        "/public/%2e%2e/admin;v=1",
+    ] {
         assert!(is_admin_path(bypass), "failed to catch {bypass}");
     }
+    // ترميز % مشوّه لا يسبب panic أبدًا
+    assert!(!is_admin_path("/%"));
+    assert!(!is_admin_path("/%ZZ/ok"));
     println!("No-panic parser, zip-bomb guard & path canonicalizer verified");
 }
 ```
@@ -131,7 +182,7 @@ fn main() {
 | متجه `DoS` | كيف يُسقط الخدمة؟ | الدفاع المعماري في Rust |
 | --- | --- | --- |
 | **الانهيار على مدخلات غير موثوقة (`Panics`)** | `unwrap()`, `expect()`, الفهرسة المباشرة `s[i]`, القسمة على صفر، أو فيضان حسابي في وضع Debug | حظر `unwrap`/`expect`/`indexing` في مسارات الشبكة عبر Clippy (`#![deny(clippy::unwrap_used, clippy::indexing_slicing)]`) واستخدام `.get()` و`checked_*` |
-| **`HashDoS`** | إرسال آلاف المفاتيح المصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n²)` وتجميد المعالج | **ميزة Rust المدمجة:** `std::collections::HashMap` يستخدم خوارزمية **`SipHash-1-3` ببذرة عشوائية** لكل عملية — مقاوم لـ `HashDoS` افتراضيًا! (لا تستبدله بـ `FxHashMap` أو `AHash` بدون بذرة عشوائية على مدخلات غير موثوقة) |
+| **`HashDoS`** | إرسال آلاف المفاتيح المصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n²)` وتجميد المعالج | **ميزة Rust المدمجة:** `std::collections::HashMap` يستخدم خوارزمية **`SipHash-1-3` ببذرة عشوائية** لكل عملية — مقاوم لـ `HashDoS` افتراضيًا! (لا تستبدله بدوال تجزئة غير تشفيرية مثل `FxHashMap` أو `AHash` أو `FoldHash` على مفاتيح غير موثوقة) |
 | **قنابل فك الضغط (`Zip / Gzip / Brotli Bombs`)** | ملف `gzip` بحجم 10 KiB يتمدد في الذاكرة إلى 10 GiB فيسقط الحاوية بـ `OOMKilled` | قراءة المخرج عبر `Read::take(MAX_DECOMPRESSED_BYTES)` + فحص نسبة التضخّم + تفعيل `RequestBodyLimitLayer` قبل فك الضغط |
 | **التخصيص غير المحدود (`Unbounded Allocations`)** | `Vec::with_capacity(user_len)` حيث `user_len = u32::MAX` (4 GiB) يسبب `OOM Abort` فورًا | فرض سقف `user_len.min(MAX_CAP)` قبل `with_capacity`، أو التخصيص التزايدي بحدّ أقصى |
 | **`Slowloris` / `Slow Read`** | فتح آلاف الاتصالات وإرسال بايت واحد كل 10 ثوانٍ لإشغال كل خيوط/مقابس الخادم | ضبط مهلات صارمة في `hyper`/`tower`: `header_read_timeout` و`TimeoutLayer` و`ConcurrencyLimitLayer` + وكيل عكسي أمامي (`Nginx`/`Envoy`) |
@@ -157,7 +208,7 @@ fn main() {
 ## خطأ شائع
 
 > **الخطأ:** استبدال `HashMap` الافتراضي بـ `FxHashMap` في خادم ويب عام «لتسريع الأداء» على مفاتيح قادمة من ترويسات أو JSON غير موثوق، أو كتابة ترقيع أمني بقائمة سوداء (`if path.contains("..")`) دون تطبيع مسبق أو اختبار تراجع.
-> **التصحيح:** أبقِ `SipHash` (أو `FoldHash`/`AHash` ببذرة عشوائية) لأي خريطة مفاتيحها من المستخدم، عالج الجذر المعماري في طبقة النطاق (`Domain Layer`)، وأضف لكل ثغرة مُصلَحة اختبار تراجع يفشل تلقائيًا إن عادت الثغرة.
+> **التصحيح:** أبقِ `SipHash` (المُدمَج افتراضيًا في `std::collections::HashMap`) لأي خريطة مفاتيحها من المستخدم لأنه مصمَّم تشفيريًا لمقاومة `HashDoS`، عالج الجذر المعماري في طبقة النطاق (`Domain Layer`)، وأضف لكل ثغرة مُصلَحة اختبار تراجع يفشل تلقائيًا إن عادت الثغرة.
 
 ## توقّع النتيجة
 
