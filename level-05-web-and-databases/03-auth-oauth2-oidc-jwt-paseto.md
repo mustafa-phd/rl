@@ -1,32 +1,20 @@
 # 5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`
 
-المصادقة (**Authentication — من أنت؟**) تثبت الهوية عبر **OpenID Connect (OIDC)** أو جلسة موقَّعة، بينما التفويض (**Authorization — ماذا يحق لك؟**) يفوّض الصلاحيات عبر **OAuth 2.0 Authorization Code + PKCE (`S256`)** ورموز وصول مقيَّدة (**JWT** مثبَّت الخوارزمية أو **PASETO v4**)، ويُفرض كلاهما معماريًا في **`Axum`** و**`Tower`** عبر مستخرجات **`FromRequestParts<S>`** وطبقات الوسيط مع علامات **`PhantomData` (Typestate)** بحيث يستحيل وصول رمز غير مُتحقَّق منه إلى أي معالج محمي وقت الترجمة.
+المصادقة (**Authentication — من أنت؟**) تثبت الهوية عبر **OpenID Connect (OIDC)** أو جلسة موقَّعة، بينما التفويض (**Authorization — ماذا يحق لك؟**) يفوّض الصلاحيات عبر **OAuth 2.0 Authorization Code + PKCE (`S256`)** ورموز وصول مقيَّدة (**JWT** مثبَّت الخوارزمية مع تحديث **JWKS** محمي بالتبريد وقائمة إلغاء **`jti`** محدودة بـ **TTL**، أو **PASETO v4**)، ويُفرض كلاهما معماريًا في **`Axum`** و**`Tower`** عبر مستخرجات **`FromRequestParts<S>`** مع نمط **`Typestate` المختوم (`mod sealed` + `PhantomData<fn() -> State>`)** بحيث يستحيل وصول أو تزوير رمز غير مُتحقَّق منه وقت الترجمة.
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti`). أما البدائيات السلكية التشفيرية وتأطير `PAE` وبناء `PASETO v4.local` بـ `nonce` طوله 32 بايت فيغطّيها المرجع القياسي في [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)، بينما يغوص [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) في الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`).
 >
 > **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
 
-## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWT` مثبَّت الخوارزمية بـ `Typestate`
+## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
 
 ```rust
-use std::collections::{HashMap, HashSet};
-use std::marker::PhantomData;
+use std::collections::HashMap;
 
-// علامات Typestate صفرية الحجم (ZST): فصل صارم بين الرمز الخام والرمز المُتحقَّق منه
-struct Unverified;
-struct Verified;
-
-struct Token<State> {
-    sub: String,
-    scope: String,
-    _state: PhantomData<State>,
-}
-
-impl Token<Unverified> {
-    fn from_raw(raw: &RawJwt) -> Self {
-        Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData }
-    }
+// دالة تجزئة تعليمية حتمية لنمذجة PKCE S256 وتوقيع المفاتيح (في الإنتاج: SHA-256 و Ed25519/RSA)
+fn demo_hash(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -46,9 +34,126 @@ struct RawJwt {
     sig_tag: u64,
 }
 
-// دالة تجزئة تعليمية حتمية لنمذجة PKCE S256 وتوقيع المفاتيح (في الإنتاج: SHA-256 و Ed25519/RSA)
-fn demo_hash(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+// مخزن إلغاء jti محدود بـ TTL: يمنع نمو الذاكرة بلا حد عبر تقليم القيود المنتهية
+#[derive(Default)]
+struct RevocationStore {
+    entries: HashMap<&'static str, u64>, // jti -> expires_at_unix
+}
+
+impl RevocationStore {
+    fn revoke_until(&mut self, jti: &'static str, expires_at_unix: u64) {
+        self.entries
+            .entry(jti)
+            .and_modify(|exp| *exp = (*exp).max(expires_at_unix))
+            .or_insert(expires_at_unix);
+    }
+
+    fn is_revoked_at(&self, jti: &str, now: u64) -> bool {
+        self.entries.get(jti).is_some_and(|&exp| now < exp)
+    }
+
+    fn prune_expired(&mut self, now: u64) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|_, exp| *exp > now);
+        before - self.entries.len()
+    }
+}
+
+// كاش JWKS ديناميكي مع تثبيت الخوارزمية لكل مفتاح وحارس تبريد (Cooldown) ضد DoS
+struct JwksCache {
+    keys: HashMap<&'static str, (Alg, u64)>, // kid -> (pinned_alg, key_material)
+    cooldown_secs: u64,
+    last_refresh_unix: Option<u64>,
+}
+
+impl JwksCache {
+    fn new(initial: Vec<(&'static str, Alg, u64)>, cooldown_secs: u64) -> Self {
+        let keys = initial.into_iter().map(|(k, a, v)| (k, (a, v))).collect();
+        Self { keys, cooldown_secs, last_refresh_unix: None }
+    }
+
+    fn resolve_with_refresh<F>(&mut self, kid: &str, now: u64, refresh: F) -> Result<(Alg, u64), &'static str>
+    where
+        F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
+    {
+        if let Some(&entry) = self.keys.get(kid) {
+            return Ok(entry);
+        }
+        // حارس التبريد: يمنع إغراق kid عشوائية من توليد عاصفة طلبات نحو مزوّد الهوية
+        if self.last_refresh_unix.is_some_and(|last| now.saturating_sub(last) < self.cooldown_secs) {
+            return Err("unknown kid (refresh cooldown active)");
+        }
+        self.last_refresh_unix = Some(now);
+        self.keys = refresh().into_iter().map(|(k, a, v)| (k, (a, v))).collect();
+        self.keys.get(kid).copied().ok_or("unknown kid after refresh")
+    }
+}
+
+// وحدة معزولة للـ Typestate المختوم: حقول خاصة + mod sealed + PhantomData<fn() -> State>
+mod auth_token {
+    use std::marker::PhantomData;
+    use super::{demo_hash, Alg, JwksCache, RawJwt, RevocationStore};
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait TokenState: sealed::Sealed {}
+
+    // علامات حالة صفرية الحجم (0 بايت) وغير قابلة للإنشاء خارج الوحدة
+    pub struct Unverified(());
+    pub struct Verified(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl TokenState for Unverified {}
+    impl TokenState for Verified {}
+
+    pub struct Token<State: TokenState> {
+        sub: String,
+        scope: String,
+        // PhantomData<fn() -> State>: علامة غير مالِكة (بلا Drop Check ولا تسرّب لـ !Send/!Sync)
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl Token<Unverified> {
+        pub fn from_raw(raw: &RawJwt) -> Self {
+            Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData }
+        }
+
+        pub fn verify<F>(
+            self,
+            raw: &RawJwt,
+            jwks: &mut JwksCache,
+            expected_nonce: &str,
+            now: u64,
+            revocations: &RevocationStore,
+            refresh_jwks: F,
+        ) -> Result<Token<Verified>, &'static str>
+        where
+            F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
+        {
+            // 1) رفض alg: none مبكرًا قبل أي استعلام JWKS
+            if raw.alg == Alg::None { return Err("alg:none rejected"); }
+            // 2) حلّ kid مع تحديث JWKS محمي بالتبريد، ثم تثبيت alg ضد المفتاح الموثوق
+            let (pinned_alg, key) = jwks.resolve_with_refresh(raw.kid, now, refresh_jwks)?;
+            if raw.alg != pinned_alg { return Err("disallowed algorithm"); }
+            let expected_sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, key).as_bytes());
+            if raw.sig_tag != expected_sig { return Err("invalid signature"); }
+            // 3) المطالبات القياسية + nonce + فحص jti الإلزامي بفشل مغلق
+            if raw.iss != "https://idp.example.com" || raw.aud != "api.example.com" { return Err("bad iss/aud"); }
+            if now < raw.nbf || now >= raw.exp { return Err("token not active or expired"); }
+            if raw.nonce != expected_nonce { return Err("oidc nonce mismatch"); }
+            if raw.jti.trim().is_empty() { return Err("missing jti"); }
+            if revocations.is_revoked_at(raw.jti, now) { return Err("token revoked"); }
+
+            Ok(Token { sub: self.sub, scope: self.scope, _state: PhantomData })
+        }
+    }
+
+    impl Token<Verified> {
+        pub fn sub(&self) -> &str { &self.sub }
+        pub fn scope(&self) -> &str { &self.scope }
+    }
 }
 
 fn verify_pkce_s256(code_verifier: &str, expected_challenge: u64) -> Result<(), &'static str> {
@@ -61,54 +166,61 @@ fn verify_pkce_s256(code_verifier: &str, expected_challenge: u64) -> Result<(), 
     Ok(())
 }
 
-fn verify_jwt(
-    unverified: Token<Unverified>,
-    raw: &RawJwt,
-    jwks: &HashMap<&'static str, u64>,
-    expected_nonce: &str,
-    now: u64,
-    revoked_jtis: &HashSet<&'static str>,
-) -> Result<Token<Verified>, &'static str> {
-    // 1) تثبيت الخوارزمية على الخادم: رفض alg:none وخلط RS256 -> HS256
-    if raw.alg != Alg::EdDsa { return Err("disallowed algorithm"); }
-    // 2) تثبيت kid ضد قائمة JWKS المحلية فقط (تجاهل jku/x5u)
-    let key = jwks.get(raw.kid).ok_or("unknown kid")?;
-    let expected_sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, key).as_bytes());
-    if raw.sig_tag != expected_sig { return Err("invalid signature"); }
-    // 3) التحقق من المطالبات القياسية (RFC 7519) + nonce (OIDC) + الإلغاء (jti)
-    if raw.iss != "https://idp.example.com" || raw.aud != "api.example.com" { return Err("bad iss/aud"); }
-    if now < raw.nbf || now >= raw.exp { return Err("token not active or expired"); }
-    if raw.nonce != expected_nonce { return Err("oidc nonce mismatch"); }
-    if revoked_jtis.contains(raw.jti) { return Err("token revoked"); }
-
-    Ok(Token { sub: unverified.sub, scope: unverified.scope, _state: PhantomData })
-}
-
-// المعالج المحمي يقبل Token<Verified> فقط — مستحيل تمرير Token<Unverified>!
-fn protected_handler(tok: &Token<Verified>) -> String {
-    format!("user={} scope={}", tok.sub, tok.scope)
+// المعالج المحمي يقبل Token<Verified> فقط — مستحيل تمرير Token<Unverified> أو تزويره!
+fn protected_handler(tok: &auth_token::Token<auth_token::Verified>) -> String {
+    format!("user={} scope={}", tok.sub(), tok.scope())
 }
 
 fn main() {
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
-    let challenge = demo_hash(verifier.as_bytes());
-    verify_pkce_s256(verifier, challenge).unwrap();
+    verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())).unwrap();
 
-    let jwks = HashMap::from([("key-2026-01", 9917u64)]);
-    let revoked = HashSet::from(["jti-old-1"]);
-    let sig = demo_hash(b"https://idp.example.com:usr_42:jti-900:9917");
+    let mut jwks = JwksCache::new(vec![("key-2026-01", Alg::EdDsa, 9917)], 30);
+    let mut revocations = RevocationStore::default();
+    revocations.revoke_until("jti-old-1", 1400);
+    let mut refresh_calls = 0usize;
+
+    // تدوير مفتاح جديد (key-2026-02) غير موجود في الكاش الأولي -> تحديث واحد ناجح
+    let sig_v2 = demo_hash(b"https://idp.example.com:usr_42:jti-900:4242");
     let jwt = RawJwt {
-        alg: Alg::EdDsa, kid: "key-2026-01", iss: "https://idp.example.com",
+        alg: Alg::EdDsa, kid: "key-2026-02", iss: "https://idp.example.com",
         aud: "api.example.com", sub: "usr_42", nonce: "n-77", scope: "orders:read",
-        exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: sig,
+        exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: sig_v2,
     };
 
-    let verified = verify_jwt(Token::from_raw(&jwt), &jwt, &jwks, "n-77", 1500, &revoked).unwrap();
+    let verified = auth_token::Token::from_raw(&jwt)
+        .verify(&jwt, &mut jwks, "n-77", 1500, &revocations, || {
+            refresh_calls += 1;
+            vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)]
+        })
+        .unwrap();
+    assert_eq!(refresh_calls, 1);
     assert_eq!(protected_handler(&verified), "user=usr_42 scope=orders:read");
+
+    // تثبيت الخوارزمية: رفض alg:none وخلط الخوارزميات (HS256 / RS256)
     for bad_alg in [Alg::None, Alg::Hs256, Alg::Rs256] {
         let bad = RawJwt { alg: bad_alg, ..jwt };
-        assert_eq!(verify_jwt(Token::from_raw(&bad), &bad, &jwks, "n-77", 1500, &revoked).err(), Some("disallowed algorithm"));
+        assert!(auth_token::Token::from_raw(&bad)
+            .verify(&bad, &mut jwks, "n-77", 1500, &revocations, Vec::new)
+            .is_err());
     }
+
+    // إغراق kid مجهول أثناء التبريد (1505 - 1500 < 30) لا يُشغّل التحديث
+    let flood = RawJwt { kid: "kid-attacker", ..jwt };
+    assert!(auth_token::Token::from_raw(&flood)
+        .verify(&flood, &mut jwks, "n-77", 1505, &revocations, || { refresh_calls += 1; vec![] })
+        .is_err());
+    assert_eq!(refresh_calls, 1);
+
+    // تقليم القيود المنتهية (1400 <= 1500) وإلغاء jti-900 فورًا
+    assert_eq!(revocations.prune_expired(1500), 1);
+    revocations.revoke_until("jti-900", 2000);
+    assert_eq!(
+        auth_token::Token::from_raw(&jwt)
+            .verify(&jwt, &mut jwks, "n-77", 1500, &revocations, Vec::new)
+            .err(),
+        Some("token revoked")
+    );
     println!("auth pipeline verified: {}", protected_handler(&verified));
 }
 ```
@@ -125,8 +237,24 @@ use openidconnect::Nonce;
 use pasetors::{claims::{Claims, ClaimsValidationRules}, keys::SymmetricKey, local, version4::V4, ImplicitAssertion};
 use std::{collections::HashMap, sync::Arc};
 
+struct JwksEntry {
+    alg: Algorithm,
+    key: DecodingKey,
+}
+
+struct JwksCacheState {
+    keys: HashMap<String, JwksEntry>,
+    last_refresh_unix: Option<u64>,
+}
+
+trait RevocationStore: Send + Sync {
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+}
+
 struct AuthState {
-    jwks_ed25519: HashMap<String, DecodingKey>, // خريطة kid -> مفتاح عام محلي مُدوَّر دوريًا
+    jwks: tokio::sync::RwLock<JwksCacheState>, // كاش JWKS محلي + حارس تبريد لمنع DoS
+    jwks_cooldown_secs: u64,
+    revocations: Arc<dyn RevocationStore>,     // مخزن إلغاء jti محدود بـ TTL
     paseto_key: SymmetricKey<V4>,
 }
 
@@ -145,17 +273,28 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
                 .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
         let header = decode_header(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        let kid = header.kid.ok_or(StatusCode::UNAUTHORIZED)?;
-        let key = state.jwks_ed25519.get(&kid).ok_or(StatusCode::UNAUTHORIZED)?;
+        let kid = header.kid.filter(|k| !k.is_empty()).ok_or(StatusCode::UNAUTHORIZED)?;
 
-        // تثبيت الخوارزمية (EdDSA فقط) والمطالبات الإلزامية لمنع alg:none وخلط المفاتيح
-        let mut val = Validation::new(Algorithm::EdDSA);
+        // البحث في الكاش المحلي أولًا، وعند غياب kid يُنفَّذ تحديث واحد فقط بعد انقضاء التبريد
+        let (pinned_alg, key) = {
+            let cache = state.jwks.read().await;
+            cache.keys.get(&kid).map(|e| (e.alg, e.key.clone()))
+        }
+        .ok_or(StatusCode::UNAUTHORIZED)?; // في الإنتاج: استدعِ refresh_jwks_if_cooldown_elapsed(&state) وأعد المحاولة مرة واحدة
+
+        // تثبيت الخوارزمية وفق المفتاح الموثوق في JWKS لا وفق header.alg غير الموثوق
+        let mut val = Validation::new(pinned_alg);
         val.set_issuer(&["https://idp.example.com"]);
         val.set_audience(&["api.example.com"]);
         val.validate_nbf = true;
         val.set_required_spec_claims(&["exp", "nbf", "iss", "aud", "sub", "jti"]);
 
-        let data = decode::<AccessClaims>(bearer.token(), key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let data = decode::<AccessClaims>(bearer.token(), &key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
+        // فحص إلغاء jti بفشل مغلق (رفض jti الفارغ والملغى)
+        if data.claims.jti.trim().is_empty() || state.revocations.is_revoked_at(&data.claims.jti, now_unix) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         Ok(VerifiedUser { sub: data.claims.sub })
     }
 }
@@ -183,27 +322,48 @@ fn build_auth_router(state: Arc<AuthState>) -> Router {
 
 > **حزمة عملية:** جرّب اختبارات `PKCE S256` و`OIDC` و`JWT` و`PASETO` في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع `src/auth.rs` ومسار `GET /me` في `src/web.rs`).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore` و`JtiRevocationStore` و`JwksCache` و`AuthToken<State>`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
-### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه (`Token<Unverified>`) إلى معالج محمي
+### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه أو تزوير حالة `Typestate` مختومة
 
 ```rust
-use std::marker::PhantomData;
+mod auth_token {
+    use std::marker::PhantomData;
 
-struct Unverified;
-struct Verified;
-struct Token<State> { _sub: String, _state: PhantomData<State> }
+    mod sealed {
+        pub trait Sealed {}
+    }
 
-fn delete_account(_tok: &Token<Verified>) {}
+    pub trait TokenState: sealed::Sealed {}
+    pub struct Unverified(());
+    pub struct Verified(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl TokenState for Unverified {}
+    impl TokenState for Verified {}
+
+    pub struct Token<State: TokenState> {
+        _sub: String,
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl Token<Unverified> {
+        pub fn from_raw(sub: &str) -> Self {
+            Self { _sub: sub.into(), _state: PhantomData }
+        }
+    }
+}
+
+fn delete_account(_tok: &auth_token::Token<auth_token::Verified>) {}
 
 fn main() {
-    let raw = Token::<Unverified> { _sub: "attacker".into(), _state: PhantomData };
+    let raw = auth_token::Token::from_raw("attacker");
     // ❌ تمرير رمز خام مباشرة دون المرور بدالة التحقق من التوقيع والمطالبات
     delete_account(&raw); // E0308: expected `&Token<Verified>`, found `&Token<Unverified>`
 }
 ```
 
-**لماذا يفشل؟** علامة **`PhantomData<State>`** تجعل `Token<Unverified>` و`Token<Verified>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة؛ وبإبقاء الحقول خاصة داخل وحدة `auth` يستحيل اصطناع `Token<Verified>` دون المرور بمستخرج التحقق.
+**لماذا يفشل؟** علامة **`PhantomData<fn() -> State>`** تجعل `Token<Unverified>` و`Token<Verified>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة ودون ادّعاء ملكية `State`؛ وبدمج الحقول الخاصة مع وحدة **`mod sealed { pub trait Sealed {} }`** وعلامات `Unverified(())`/`Verified(())`، يستحيل على أي وحدة خارجية اصطناع `Token<Verified>` أو تنفيذ `TokenState` لحالة مزوّرة.
 
 ---
 
@@ -292,6 +452,12 @@ fn main() { let _ = bad_extract(); }
 
 **لماذا يفشل؟** لأن `token` (`Rc<String>`) يعيش عبر نقطة `.await` فيصبح جزءًا من آلة حالة الـ `Future`، فيفقد الـ `Future` سمة `Send` ويرفضه المترجم برسالة غير مرقّمة `error: future cannot be sent between threads safely` (لأن `Rc<String>` لا يمكن إرساله بأمان بين الخيوط)؛ استخدم `Arc<String>` أو أَسقط `Rc` قبل `.await`.
 
+### 2. لماذا `PhantomData<fn() -> State>` و`mod sealed` وقيود `Send + Sync` في محقّق المصادقة؟
+
+- **`PhantomData<fn() -> State>` بدل `PhantomData<State>`:** كما فصّلنا في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)، صيغة `PhantomData<State>` تخبر المترجم أن الهيكل **يملك** قيمة من `State` فتفعّل فحص التدمير (**Drop Check**) وتسرّب `!Send`/`!Sync` من `State` إلى `Token<State>`؛ بينما **`PhantomData<fn() -> State>`** تعبّر عن علامة نوع غير مالِكة (متغيرة طرديًا / Covariant) بصفر بايت وبلا كود تدمير (`Drop Glue`) وتحافظ دائمًا على `Send + Sync` داخل مهام `Tokio`/`Axum`.
+- **السمات المختومة (`mod sealed { pub trait Sealed {} }`) والحقول الخاصة:** تمنع أي حزمة خارجية من كتابة `impl TokenState for ForgedAdmin {}` أو بناء `Token<Verified>` مباشرةً عبر البنية الحرفية، وتُحصر بوابة الدخول في `Token::<Unverified>::from_raw` والانتقال الأفيني الوحيد `verify(self, ...)`.
+- **قيود `RevocationStore: Send + Sync` و`JwksProvider: Send + Sync`:** لأن حالة `Axum` تُشارَك داخل `Arc<AppState>` عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`)، وتُحمى بياناتها المتغيرة بـ `RwLock` (مسار سريع للقراءة المتزامنة وقفل كتابة محصور بالتحديث).
+
 ---
 
 ## المعايير الأربعة للهوية والرموز (OAuth 2.0، OIDC، JWT، PASETO)
@@ -311,7 +477,10 @@ fn main() { let _ = bad_extract(); }
 - **حماية `state` و`nonce`:**
   - **`state`:** قيمة عشوائية (256-bit) مربوطة بجلسة المتصفح (`HttpOnly` + `SameSite=Lax` Cookie) لمنع **Login CSRF** وربط استجابة `/callback` بنفس المتصفح الذي بدأ الدخول.
   - **`nonce`:** قيمة عشوائية يُرسلها التطبيق في طلب `/authorize` ويوقّعها المزوّد داخل `ID Token` لمنع **Replay Attack** واستبدال `ID Token`.
-- **تدوير `JWKS` وتثبيت `kid`:** يجلب الخادم المفاتيح العامة من نقطة `jwks_uri` الموثوقة (المُكتشفة من `/.well-known/openid-configuration`) ويخزّنها مؤقتًا في الذاكرة (`Arc<RwLock<HashMap<String, DecodingKey>>>`)، وعند ورود `kid` جديد مجهول يعيد الجلب بمعدل مقيَّد (Rate-Limited Refresh) لدعم التدوير بلا توقف؛ **لا تثق أبدًا** بترويستي `jku` أو `x5u` داخل رأس الـ JWT.
+- **تدوير `JWKS` الديناميكي وحارس التبريد (`Anti-DoS Cooldown`):** يجلب الخادم المفاتيح العامة من نقطة `jwks_uri` الموثوقة (المُكتشفة من `/.well-known/openid-configuration`) ويخزّنها في كاش محلي (`RwLock<HashMap<String, JwkEntry>>`) يربط كل `kid` بخوارزميته المثبّتة. عند ورود `kid` مجهول:
+  1. يفحص المحقّق فترة التبريد (`now_unix - last_refresh_unix < cooldown_secs`): إن كانت نشطة يرفض فورًا بفشل مغلق دون الاتصال بمزوّد الهوية، مما يمنع مهاجمًا يضخ `kid` عشوائية من توليد **تضخيم الحرمان من الخدمة (`DoS Amplification`)** ضد الـ IdP.
+  2. إن انقضت فترة التبريد، يُسجّل وقت التحديث فورًا (حتى تلتزم الإخفاقات المتكررة بالتبريد)، يجلب الـ `JWKS` مرة واحدة، ويعيد البحث عن `kid` مرة واحدة فقط؛ وإن ظل غائبًا يرفض بفشل مغلق.
+  3. **لا تثق أبدًا** بحقول `jku`/`x5u` ولا بخوارزمية `header.alg` لاختيار خوارزمية التحقق؛ طابق `header.alg` بصرامة ضد `entry.alg` الموثوق في `JWKS`.
 
 ### 3. `JWT` (`RFC 7519`) مقابل `PASETO` (`v4.local` / `v4.public`) وتدوير `Refresh Token`
 
@@ -322,7 +491,7 @@ fn main() { let _ = bad_extract(); }
 | **الربط السياقي (`Implicit Assertions`)** | غير مدمج؛ أي ربط بمستأجر أو مسار يتطلب كتابته داخل الـ Payload | **`ImplicitAssertion`:** بيانات إضافية تدخل في المصادقة التشفيرية (`AAD`/توقيع) **دون إرسالها داخل الرمز** (مثل `tenant_id` أو `service_id`) |
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و**OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
 
-- **انضباط مطالبات `JWT` الإلزامية:** افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف)، `exp` (الانتهاء مع هامش ساعة ضيق ≤ 30 ثانية)، `nbf` (بداية الصلاحية)، و`jti` (معرّف فريد لقائمة الإلغاء عند الحاجة).
+- **انضباط مطالبات `JWT` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف)، `exp` (الانتهاء مع هامش ساعة ضيق ≤ 30 ثانية)، و`nbf` (بداية الصلاحية). عند تفعيل فحص الإلغاء (`RevocationStore`) ارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** حتى لو كان التوقيع والمطالبات سليمة، وخزّن كل قيد إلغاء مقرونًا بوقت انتهاء الرمز (`expires_at_unix = claims.exp`) مع تقليم دوري (`prune_expired(now_unix)`) حتى لا تنمو ذاكرة قائمة الرفض بلا حد.
 - **تدوير `Refresh Token` وكشف إعادة الاستخدام (`Reuse Detection`):** اجعل `Access Token` قصير العمر (5–15 دقيقة) و`Refresh Token` أحادي الاستخدام يُدوَّر مع كل تجديد ضمن **عائلة رموز (`token_family_id`)** في قاعدة البيانات (مثل `sqlx`/`libsql` من الدرس 5.2). إذا أُعيد تقديم `Refresh Token` سبق استهلاكه، فهذا مؤشر سرقة مؤكد -> **أبطِل العائلة كلها فورًا** وأجبر المستخدم على إعادة الدخول.
 
 ### 4. متى تستخدم `FromRequestParts` مقابل `tower::Layer` في `Axum`؟
@@ -429,8 +598,8 @@ fn main() {
 
 ---
 
-- اعتمد **OAuth 2.0 Authorization Code + PKCE (`S256`)** ومطابقة حرفية لـ `redirect_uri` مع **`state` + `nonce`** في **OIDC** وتدوير **JWKS** المثبَّت بـ `kid` دون الوثوق بـ `jku`/`x5u`.
-- ثبّت خوارزمية **`JWT`** صراحةً على الخادم مع `iss`/`aud`/`exp`/`nbf`/`jti` وتدوير **`Refresh Token`** بكشف إعادة الاستخدام، وفضّل **`PASETO v4`** مع **`ImplicitAssertion`** للرموز الداخلية لإلغاء ثغرات مرونة الخوارزمية جذريًا.
-- ادمج المصادقة في **`Axum`** و**`Tower`** عبر **`FromRequestParts<S>`** وعلامات **`PhantomData` (`Token<Verified>`)** مع احترام قيد **`Pin<Box<dyn Future + Send>>`** لضمان سلامة الخيوط ومنع وصول الرموز غير المُتحقَّق منها وقت الترجمة.
+- اعتمد **OAuth 2.0 Authorization Code + PKCE (`S256`)** ومطابقة حرفية لـ `redirect_uri` مع **`state` + `nonce`** في **OIDC** وتدوير **JWKS** الديناميكي المحمي بحارس التبريد (`Cooldown`) والمثبَّت بـ `kid` و`entry.alg` دون الوثوق بـ `jku`/`x5u`.
+- ثبّت خوارزمية **`JWT`** صراحةً على الخادم مع `iss`/`aud`/`exp`/`nbf` وفحص إلغاء **`jti`** بفشل مغلق مع تقليم **TTL** وتدوير **`Refresh Token`** بكشف إعادة الاستخدام، وفضّل **`PASETO v4`** مع **`ImplicitAssertion`** للرموز الداخلية لإلغاء ثغرات مرونة الخوارزمية جذريًا.
+- ادمج المصادقة في **`Axum`** و**`Tower`** عبر **`FromRequestParts<S>`** ونمط **`Typestate` المختوم (`mod sealed` + `PhantomData<fn() -> State>`)** مع احترام قيد **`Pin<Box<dyn Future + Send>>`** لضمان سلامة الخيوط ومنع وصول أو تزوير الرموز غير المُتحقَّق منها وقت الترجمة.
 
 **المصادر:** [RFC 6749 — OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [RFC 9700 — OAuth 2.0 Security BCP](https://datatracker.ietf.org/doc/html/rfc9700), [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), [RFC 7519 — JWT](https://datatracker.ietf.org/doc/html/rfc7519), [PASETO Specification](https://paseto.io/), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/pasetors`](https://docs.rs/pasetors/), [`docs.rs/oauth2`](https://docs.rs/oauth2/), [`docs.rs/openidconnect`](https://docs.rs/openidconnect/), [`docs.rs/axum-extra`](https://docs.rs/axum-extra/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)

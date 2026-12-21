@@ -91,7 +91,7 @@ fn main() { find_user("a@b.com"); }
 في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) نكتب:
 `pub const AUDIT_TABLE: TableDefinition<u64, &str> = TableDefinition::new("audit_log");`
 
-كيف يحفظ `TableDefinition` اسم الجدول فقط (`&'a str`) ومع ذلك يمنع المترجم إدراج مفتاح `&str` بدل `u64` في `audit_log`؟ الجواب هو **`PhantomData<(K, V)>`** — نوع صفري الحجم (**ZST**) لا يستهلك بايتًا واحدًا في الذاكرة لكنه يشهد للمترجم بنوعي المفتاح والقيمة المرتبطَين بالجدول:
+كيف يحفظ `TableDefinition` اسم الجدول فقط (`&'a str`) ومع ذلك يمنع المترجم إدراج مفتاح `&str` بدل `u64` في `audit_log`؟ الجواب هو **`PhantomData<fn() -> (K, V)>`** — علامة نوع صفرية الحجم (**ZST**) وغير مالِكة (بلا Drop Check ولا تسرّب لـ `!Send`/`!Sync` كما في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)) لا تستهلك بايتًا واحدًا في الذاكرة لكنها تشهد للمترجم بنوعي المفتاح والقيمة المرتبطَين بالجدول:
 
 ```rust
 use std::marker::PhantomData;
@@ -100,7 +100,7 @@ use std::mem::size_of;
 // محاكاة redb::TableDefinition<'a, K, V>: تحفظ اسم الجدول فقط وقت التشغيل وتشهد بالأنواع وقت الترجمة
 struct TableDef<'a, K, V> {
     name: &'a str,
-    _types: PhantomData<(K, V)>,
+    _types: PhantomData<fn() -> (K, V)>,
 }
 
 impl<'a, K, V> TableDef<'a, K, V> {
@@ -129,7 +129,7 @@ fn main() {
 
 ```rust
 use std::marker::PhantomData;
-struct TableDef<'a, K, V>(&'a str, PhantomData<(K, V)>);
+struct TableDef<'a, K, V>(&'a str, PhantomData<fn() -> (K, V)>);
 fn insert<K, V>(_t: TableDef<'_, K, V>, _k: K, _v: V) {}
 
 const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef("audit_log", PhantomData);
@@ -140,7 +140,7 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** `PhantomData<(u64, &str)>` يربط الثابت `AUDIT_TABLE` بنوع المفتاح `u64` وقت الترجمة (`E0308`)، فتستحيل أخطاء تبديل أنواع الجداول قبل تشغيل السطر الأول.
+**لماذا يفشل؟** `PhantomData<fn() -> (u64, &str)>` يربط الثابت `AUDIT_TABLE` بنوع المفتاح `u64` وقت الترجمة (`E0308`) دون ادّعاء ملكية، فتستحيل أخطاء تبديل أنواع الجداول قبل تشغيل السطر الأول.
 
 ### 2. القيود عالية الرتبة `for<'r>` (`HRTBs`) في `sqlx`
 

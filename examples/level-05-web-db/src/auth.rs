@@ -15,8 +15,9 @@
 //! > **تنبيه تعليمي:** هذا التنفيذ مخصّص للتعلّم وفهم الثوابت الأمنية محليًا؛ في الأنظمة الإنتاجية
 //! > استخدم مكتبات معيارية مدقَّقة ومواكبة للمواصفات مع مولّد عشوائي تشفيري (`CSPRNG`) للـ `nonce`.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,14 @@ pub enum AuthError {
     InvalidAudience { expected: String, actual: String },
     #[error("token jti '{0}' has been revoked")]
     TokenRevoked(String),
+    #[error("token jti claim is missing or empty")]
+    MissingJti,
+    #[error("JWT header is missing required 'kid'")]
+    MissingKeyId,
+    #[error("unknown JWT key id '{0}'")]
+    UnknownKeyId(String),
+    #[error("JWKS refresh failed: {0}")]
+    JwksRefreshFailed(String),
     #[error("invalid PASETO header (expected 'v4.local.')")]
     InvalidPasetoHeader,
     #[error("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")]
@@ -272,10 +281,27 @@ pub struct JwtValidationPolicy {
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة.
 pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<String, AuthError> {
+    sign_jwt_hs256_internal(key, None, claims)
+}
+
+/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع تضمين معرّف المفتاح `kid` في الترويسة.
+pub fn sign_jwt_hs256_with_kid(
+    key: &Hs256Key,
+    kid: impl Into<String>,
+    claims: &JwtClaims,
+) -> Result<String, AuthError> {
+    sign_jwt_hs256_internal(key, Some(kid.into()), claims)
+}
+
+fn sign_jwt_hs256_internal(
+    key: &Hs256Key,
+    kid: Option<String>,
+    claims: &JwtClaims,
+) -> Result<String, AuthError> {
     let header = JwtHeader {
         alg: "HS256".to_string(),
         typ: Some("JWT".to_string()),
-        kid: None,
+        kid,
     };
 
     let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
@@ -291,16 +317,7 @@ pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<String, Auth
     Ok(format!("{signing_input}.{sig_b64}"))
 }
 
-/// يتحقق بصرامة من رمز `JWT HS256`:
-/// 1. يشترط 3 مقاطع غير فارغة بالضبط (`header.payload.signature`).
-/// 2. يثبّت `alg == "HS256"` ويرفض `alg: none` وأي خوارزمية أخرى.
-/// 3. يتحقق من وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) قبل تحليل المطالبات.
-/// 4. يفحص `iss` و `aud` و `exp` و `nbf`.
-pub fn verify_jwt_hs256(
-    token: &str,
-    key: &Hs256Key,
-    policy: &JwtValidationPolicy,
-) -> Result<JwtClaims, AuthError> {
+fn split_jwt_parts(token: &str) -> Result<(&str, &str, &str), AuthError> {
     let mut parts = token.split('.');
     let (Some(header_b64), Some(claims_b64), Some(sig_b64), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -312,14 +329,21 @@ pub fn verify_jwt_hs256(
         return Err(AuthError::MalformedToken);
     }
 
+    Ok((header_b64, claims_b64, sig_b64))
+}
+
+fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
     let header_bytes = token_primitives::base64url_decode(header_b64)?;
-    let header: JwtHeader =
-        serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)?;
+    serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)
+}
 
-    if header.alg != "HS256" {
-        return Err(AuthError::UnsupportedAlgorithm(header.alg));
-    }
-
+fn verify_hs256_signature_and_claims(
+    header_b64: &str,
+    claims_b64: &str,
+    sig_b64: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy,
+) -> Result<JwtClaims, AuthError> {
     let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
     let signing_input = format!("{header_b64}.{claims_b64}");
     let expected_mac =
@@ -366,6 +390,53 @@ pub fn verify_jwt_hs256(
     Ok(claims)
 }
 
+/// يتحقق بصرامة من رمز `JWT HS256`:
+/// 1. يشترط 3 مقاطع غير فارغة بالضبط (`header.payload.signature`).
+/// 2. يثبّت `alg == "HS256"` ويرفض `alg: none` وأي خوارزمية أخرى.
+/// 3. يتحقق من وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) قبل تحليل المطالبات.
+/// 4. يفحص `iss` و `aud` و `exp` و `nbf`.
+pub fn verify_jwt_hs256(
+    token: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy,
+) -> Result<JwtClaims, AuthError> {
+    let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
+    let header = decode_jwt_header(header_b64)?;
+
+    if header.alg != "HS256" {
+        return Err(AuthError::UnsupportedAlgorithm(header.alg));
+    }
+
+    verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
+}
+
+/// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`):
+/// يرفض أي `jti` فارغ أو ملغًى حتى لو كان التوقيع والمطالبات الزمنية صحيحة.
+pub fn verify_jwt_hs256_with_revocation(
+    token: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy,
+    revocations: &dyn RevocationStore,
+) -> Result<JwtClaims, AuthError> {
+    let claims = verify_jwt_hs256(token, key, policy)?;
+    enforce_jti_revocation(&claims.jti, policy.now_unix, revocations)?;
+    Ok(claims)
+}
+
+fn enforce_jti_revocation(
+    jti: &str,
+    now_unix: u64,
+    revocations: &dyn RevocationStore,
+) -> Result<(), AuthError> {
+    if jti.trim().is_empty() {
+        return Err(AuthError::MissingJti);
+    }
+    if revocations.is_revoked_at(jti, now_unix) {
+        return Err(AuthError::TokenRevoked(jti.to_string()));
+    }
+    Ok(())
+}
+
 // ============================================================================
 // 4. Wire-Compatible PASETO v4.local (`v4.local.` — delegated to `token-primitives`)
 // ============================================================================
@@ -403,13 +474,21 @@ pub fn open_paseto_v4_local(
 }
 
 // ============================================================================
-// 5. In-Memory `jti` Revocation Denylist
+// 5. In-Memory Bounded/TTL-Aware `jti` Revocation Denylist (`RevocationStore`)
 // ============================================================================
 
-/// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` لإلغاء الجلسات والرموز فورًا.
+/// سمة تجريدية لمخزن إلغاء الرموز (`jti` Denylist) آمنة للمشاركة بين الخيوط (`Send + Sync`).
+pub trait RevocationStore: Send + Sync {
+    /// يعيد `true` إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`.
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+}
+
+/// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) وتقليم القيود المنتهية
+/// حتى لا تنمو الذاكرة بلا حد.
 #[derive(Debug, Default)]
 pub struct RevocationList {
-    revoked_jtis: RwLock<HashSet<String>>,
+    /// الخريطة: `jti -> Option<expires_at_unix>` (`None` تعني إلغاءً دائمًا بلا انتهاء).
+    revoked_jtis: RwLock<HashMap<String, Option<u64>>>,
 }
 
 impl RevocationList {
@@ -418,22 +497,69 @@ impl RevocationList {
         Self::default()
     }
 
-    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء.
+    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
     pub fn revoke(&self, jti: impl Into<String>) {
         let mut guard = self
             .revoked_jtis
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.insert(jti.into());
+        guard.insert(jti.into(), None);
     }
 
-    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى.
+    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى لحظة انتهاء صلاحية الرمز (`expires_at_unix`).
+    ///
+    /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت انتهاء سابق
+    /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
+    pub fn revoke_until(&self, jti: impl Into<String>, expires_at_unix: u64) {
+        let mut guard = self
+            .revoked_jtis
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entry(jti.into())
+            .and_modify(|existing| {
+                if let Some(current_exp) = existing {
+                    *current_exp = (*current_exp).max(expires_at_unix);
+                }
+            })
+            .or_insert(Some(expires_at_unix));
+    }
+
+    /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة).
     pub fn is_revoked(&self, jti: &str) -> bool {
         let guard = self
             .revoked_jtis
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.contains(jti)
+        guard.contains_key(jti)
+    }
+
+    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`.
+    pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+        let guard = self
+            .revoked_jtis
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.get(jti) {
+            Some(None) => true,
+            Some(Some(expires_at)) => now_unix < *expires_at,
+            None => false,
+        }
+    }
+
+    /// يقلّم جميع قيود الإلغاء المنتهية (`expires_at_unix <= now_unix`) لمنع نمو الذاكرة بلا حد،
+    /// ويعيد عدد القيود التي أُزيلت.
+    pub fn prune_expired(&self, now_unix: u64) -> usize {
+        let mut guard = self
+            .revoked_jtis
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = guard.len();
+        guard.retain(|_, expires_at| match expires_at {
+            None => true,
+            Some(exp) => *exp > now_unix,
+        });
+        before - guard.len()
     }
 
     /// عدد الرموز الملغاة المسجّلة حاليًا.
@@ -448,6 +574,295 @@ impl RevocationList {
     /// يعيد `true` إذا كانت القائمة فارغة.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+impl RevocationStore for RevocationList {
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+        RevocationList::is_revoked_at(self, jti, now_unix)
+    }
+}
+
+// ============================================================================
+// 6. Dynamic JWKS Refresh on Unknown `kid` (with Anti-DoS Cooldown)
+// ============================================================================
+
+/// الخوارزمية المثبّتة لمفتاح داخل مجموعة `JWKS` (تُقرأ من المفتاح الموثوق لا من ترويسة الرمز).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwkAlgorithm {
+    Hs256,
+}
+
+impl JwkAlgorithm {
+    /// الاسم القياسي للخوارزمية وفق سجل IANA JOSE.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hs256 => "HS256",
+        }
+    }
+}
+
+/// قيد مفتاح واحد داخل `JWKS` يربط `kid` بالخوارزمية المثبّتة والمفتاح السري المحمي بـ `ZeroizeOnDrop`.
+#[derive(Debug)]
+pub struct JwkEntry {
+    pub kid: String,
+    pub alg: JwkAlgorithm,
+    pub key: Hs256Key,
+}
+
+impl JwkEntry {
+    /// ينشئ قيد مفتاح `HS256` جديدًا داخل `JWKS`.
+    pub fn hs256(kid: impl Into<String>, key: Hs256Key) -> Self {
+        Self {
+            kid: kid.into(),
+            alg: JwkAlgorithm::Hs256,
+            key,
+        }
+    }
+}
+
+/// مزوّد `JWKS` تجريدي قابل للاختبار الحتمي دون شبكات حقيقية وآمن للمشاركة بين الخيوط (`Send + Sync`).
+pub trait JwksProvider: Send + Sync {
+    /// يجلب أحدث لقطة من مفاتيح `JWKS` الموثوقة.
+    fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError>;
+}
+
+#[derive(Debug)]
+struct JwksCacheState {
+    keys: HashMap<String, JwkEntry>,
+    last_refresh_unix: Option<u64>,
+}
+
+/// محقّق `JWT` يدعم تحديث `JWKS` ديناميكيًا عند ورود `kid` مجهول مع حارس تبريد (`Cooldown`)
+/// لمنع هجمات تضخيم الحرمان من الخدمة (`DoS Amplification`) عبر إغراق `kid` عشوائية.
+pub struct JwksVerifier<P: JwksProvider> {
+    state: RwLock<JwksCacheState>,
+    cooldown_secs: u64,
+    provider: P,
+}
+
+impl<P: JwksProvider> JwksVerifier<P> {
+    /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) بين كل تحديثَين متتاليَين.
+    pub fn new(initial_keys: Vec<JwkEntry>, cooldown_secs: u64, provider: P) -> Self {
+        let keys = initial_keys
+            .into_iter()
+            .map(|entry| (entry.kid.clone(), entry))
+            .collect();
+        Self {
+            state: RwLock::new(JwksCacheState {
+                keys,
+                last_refresh_unix: None,
+            }),
+            cooldown_secs,
+            provider,
+        }
+    }
+
+    /// يعيد عدد المفاتيح المخزَّنة حاليًا في الكاش.
+    pub fn cached_key_count(&self) -> usize {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.keys.len()
+    }
+
+    /// يتحقق من رمز `JWT` عبر:
+    /// 1. رفض `alg: none` (بأي حالة أحرف) مبكرًا قبل أي استعلام `JWKS`.
+    /// 2. استخراج `kid` غير الفارغ من الترويسة، والبحث في الكاش المحلي أولًا.
+    /// 3. عند غياب `kid`: تنفيذ تحديث واحد من `provider` إذا انتهت مدة التبريد (`cooldown_secs`)،
+    ///    ثم إعادة البحث مرة واحدة، وإلا الرفض بفشل مغلق (`UnknownKeyId`).
+    /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (عدم الوثوق بترويسة الرمز أبدًا).
+    /// 5. التحقق من التوقيع والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
+    pub fn verify_jwt(
+        &self,
+        token: &str,
+        policy: &JwtValidationPolicy,
+        revocations: Option<&dyn RevocationStore>,
+    ) -> Result<JwtClaims, AuthError> {
+        let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
+        let header = decode_jwt_header(header_b64)?;
+
+        if header.alg.eq_ignore_ascii_case("none") {
+            return Err(AuthError::UnsupportedAlgorithm(header.alg));
+        }
+
+        let kid = header
+            .kid
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .ok_or(AuthError::MissingKeyId)?;
+
+        // المسار السريع (قراءة متزامنة بلا قفل كتابة): المفتاح موجود في الكاش.
+        {
+            let guard = self
+                .state
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = guard.keys.get(kid) {
+                return Self::verify_with_entry(
+                    header_b64,
+                    claims_b64,
+                    sig_b64,
+                    &header,
+                    entry,
+                    policy,
+                    revocations,
+                );
+            }
+        }
+
+        // المسار البطيء (kid مجهول): قفل كتابة + إعادة فحص + حارس التبريد لمنع DoS.
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(entry) = guard.keys.get(kid) {
+            return Self::verify_with_entry(
+                header_b64,
+                claims_b64,
+                sig_b64,
+                &header,
+                entry,
+                policy,
+                revocations,
+            );
+        }
+
+        if let Some(last_refresh) = guard.last_refresh_unix {
+            if policy.now_unix.saturating_sub(last_refresh) < self.cooldown_secs {
+                return Err(AuthError::UnknownKeyId(kid.to_string()));
+            }
+        }
+
+        // نسجّل وقت التحديث قبل الاستدعاء حتى تلتزم الإخفاقات المتكررة أيضًا بمدة التبريد.
+        guard.last_refresh_unix = Some(policy.now_unix);
+        let refreshed = self.provider.fetch_jwks()?;
+        guard.keys = refreshed
+            .into_iter()
+            .map(|entry| (entry.kid.clone(), entry))
+            .collect();
+
+        let entry = guard
+            .keys
+            .get(kid)
+            .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
+
+        Self::verify_with_entry(
+            header_b64,
+            claims_b64,
+            sig_b64,
+            &header,
+            entry,
+            policy,
+            revocations,
+        )
+    }
+
+    fn verify_with_entry(
+        header_b64: &str,
+        claims_b64: &str,
+        sig_b64: &str,
+        header: &JwtHeader,
+        entry: &JwkEntry,
+        policy: &JwtValidationPolicy,
+        revocations: Option<&dyn RevocationStore>,
+    ) -> Result<JwtClaims, AuthError> {
+        // تثبيت الخوارزمية وفق المفتاح الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
+        if header.alg != entry.alg.as_str() {
+            return Err(AuthError::UnsupportedAlgorithm(header.alg.clone()));
+        }
+
+        let claims = match entry.alg {
+            JwkAlgorithm::Hs256 => verify_hs256_signature_and_claims(
+                header_b64, claims_b64, sig_b64, &entry.key, policy,
+            )?,
+        };
+
+        if let Some(store) = revocations {
+            enforce_jti_revocation(&claims.jti, policy.now_unix, store)?;
+        }
+
+        Ok(claims)
+    }
+}
+
+// ============================================================================
+// 7. Sealed Typestate (`AuthToken<State>`) with `PhantomData<fn() -> State>`
+// ============================================================================
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي وحدة خارجية من تنفيذ `TokenState` لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `AuthToken<State>` في الحالات الشرعية داخل هذه الوحدة.
+pub trait TokenState: sealed::Sealed {}
+
+/// علامة حالة الرمز الخام غير المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارج الوحدة).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unverified(());
+
+/// علامة حالة الرمز المُتحقَّق منه تشفيريًا وسياسيًا (0 بايت، غير قابلة للإنشاء خارج الوحدة).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Verified(());
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for Verified {}
+impl TokenState for Unverified {}
+impl TokenState for Verified {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TokenPayload {
+    Raw(String),
+    Verified(JwtClaims),
+}
+
+/// غلاف `Typestate` محصّن للرمز يحفظ الحقول خاصة ويستخدم `PhantomData<fn() -> State>`
+/// غير المالِكة حتى لا يفرض Drop Check ولا يسرّب `!Send`/`!Sync`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthToken<State: TokenState> {
+    payload: TokenPayload,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl AuthToken<Unverified> {
+    /// بوابة الدخول الوحيدة: تغليف رمز خام قادم من ترويسة `Authorization`.
+    pub fn from_raw(raw: impl Into<String>) -> Self {
+        Self {
+            payload: TokenPayload::Raw(raw.into()),
+            _state: PhantomData,
+        }
+    }
+
+    /// انتقال أفيني (`Affine Transition`) يستهلك `AuthToken<Unverified>` بالملكية
+    /// ولا ينتج `AuthToken<Verified>` إلا بعد نجاح التحقق الكامل عبر `JwksVerifier`.
+    pub fn verify_with_jwks<P: JwksProvider>(
+        self,
+        verifier: &JwksVerifier<P>,
+        policy: &JwtValidationPolicy,
+        revocations: Option<&dyn RevocationStore>,
+    ) -> Result<AuthToken<Verified>, AuthError> {
+        let raw = match self.payload {
+            TokenPayload::Raw(raw) => raw,
+            TokenPayload::Verified(_) => unreachable!("Unverified token always holds Raw payload"),
+        };
+        let claims = verifier.verify_jwt(&raw, policy, revocations)?;
+        Ok(AuthToken {
+            payload: TokenPayload::Verified(claims),
+            _state: PhantomData,
+        })
+    }
+}
+
+impl AuthToken<Verified> {
+    /// يعيد المطالبات الموثَّقة للرمز (متاحة فقط على `AuthToken<Verified>` وقت الترجمة).
+    pub fn claims(&self) -> &JwtClaims {
+        match &self.payload {
+            TokenPayload::Verified(claims) => claims,
+            TokenPayload::Raw(_) => unreachable!("Verified token always holds Verified claims"),
+        }
     }
 }
 
@@ -774,5 +1189,218 @@ mod tests {
         let paseto_key = PasetoLocalKey::new([0xBB; 32]);
         assert_eq!(format!("{hs_key:?}"), "Hs256Key([REDACTED])");
         assert_eq!(format!("{paseto_key:?}"), "PasetoLocalKey([REDACTED])");
+    }
+
+    #[test]
+    fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
+        let key = Hs256Key::new([0x33; 32]);
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+        let revocations = RevocationList::new();
+
+        // 1. رمز صالح بـ jti غير ملغى ينجح
+        let valid_token = sign_jwt_hs256(&key, &claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&valid_token, &key, &policy, &revocations),
+            Ok(claims.clone())
+        );
+
+        // 2. رمز بـ jti فارغ أو مسافات يُرفض بفشل مغلق رغم صحة التوقيع والمطالبات
+        for bad_jti in ["", "   "] {
+            let empty_jti_claims = JwtClaims {
+                jti: bad_jti.to_string(),
+                ..claims.clone()
+            };
+            let empty_jti_token = sign_jwt_hs256(&key, &empty_jti_claims).unwrap();
+            assert_eq!(
+                verify_jwt_hs256_with_revocation(&empty_jti_token, &key, &policy, &revocations),
+                Err(AuthError::MissingJti)
+            );
+        }
+
+        // 3. رمز ملغى بـ TTL يُرفض رغم صحة التوقيع و iss/aud/nbf/exp
+        revocations.revoke_until(&claims.jti, claims.exp);
+        revocations.revoke_until("jti-short-lived", 1_700_000_150);
+        revocations.revoke("jti-permanent");
+        assert_eq!(revocations.len(), 3);
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&valid_token, &key, &policy, &revocations),
+            Err(AuthError::TokenRevoked(claims.jti.clone()))
+        );
+
+        // 4. تقليم القيود المنتهية يزيل المنتهي فقط ويُبقي الفعّال والدائم
+        assert_eq!(revocations.prune_expired(1_700_000_149), 0);
+        assert_eq!(revocations.prune_expired(1_700_000_150), 1);
+        assert!(!revocations.is_revoked("jti-short-lived"));
+        assert!(revocations.is_revoked_at(&claims.jti, 1_700_000_150));
+        assert!(revocations.is_revoked_at("jti-permanent", 9_999_999_999));
+
+        // بعد انتهاء exp لقيد claims.jti يُقلَّم بنظافة ولا تنمو الذاكرة بلا حد
+        assert_eq!(revocations.prune_expired(claims.exp), 1);
+        assert_eq!(revocations.len(), 1);
+        assert!(revocations.is_revoked("jti-permanent"));
+    }
+
+    struct MockJwksProvider {
+        fetch_count: std::sync::atomic::AtomicUsize,
+        next_keys: std::sync::Mutex<Vec<([u8; 32], String)>>,
+    }
+
+    impl MockJwksProvider {
+        fn new(keys: Vec<([u8; 32], String)>) -> Self {
+            Self {
+                fetch_count: std::sync::atomic::AtomicUsize::new(0),
+                next_keys: std::sync::Mutex::new(keys),
+            }
+        }
+
+        fn set_keys(&self, keys: Vec<([u8; 32], String)>) {
+            *self.next_keys.lock().unwrap() = keys;
+        }
+
+        fn fetch_count(&self) -> usize {
+            self.fetch_count.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl JwksProvider for MockJwksProvider {
+        fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+            self.fetch_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let guard = self.next_keys.lock().unwrap();
+            Ok(guard
+                .iter()
+                .map(|(bytes, kid)| JwkEntry::hs256(kid.clone(), Hs256Key::new(*bytes)))
+                .collect())
+        }
+    }
+
+    #[test]
+    fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_pins_alg() {
+        let key_v1_bytes = [0x11; 32];
+        let key_v2_bytes = [0x22; 32];
+        let key_v3_bytes = [0x33; 32];
+
+        let provider = MockJwksProvider::new(vec![
+            (key_v1_bytes, "kid-v1".to_string()),
+            (key_v2_bytes, "kid-v2".to_string()),
+        ]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::hs256("kid-v1", Hs256Key::new(key_v1_bytes))],
+            30,
+            provider,
+        );
+        let revocations = RevocationList::new();
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        // 1. kid موجود في الكاش ينجح دون استدعاء upstream
+        let tok_v1 =
+            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v1_bytes), "kid-v1", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&tok_v1, &policy, Some(&revocations)),
+            Ok(claims.clone())
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 2. تدوير مفتاح جديد (kid-v2): يطلق تحديثًا واحدًا وينجح التحقق
+        let tok_v2 =
+            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v2_bytes), "kid-v2", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&tok_v2, &policy, Some(&revocations)),
+            Ok(claims.clone())
+        );
+        assert_eq!(verifier.provider.fetch_count(), 1);
+        assert_eq!(verifier.cached_key_count(), 2);
+
+        // 3. إغراق بـ kid عشوائية أثناء فترة التبريد (30 ثانية) لا يطلق أي تحديث إضافي (Anti-DoS)
+        for i in 0..5 {
+            let flood_tok = sign_jwt_hs256_with_kid(
+                &Hs256Key::new(key_v3_bytes),
+                format!("random-attacker-kid-{i}"),
+                &claims,
+            )
+            .unwrap();
+            let flood_policy = sample_jwt_policy(1_700_000_110 + i);
+            assert_eq!(
+                verifier.verify_jwt(&flood_tok, &flood_policy, Some(&revocations)),
+                Err(AuthError::UnknownKeyId(format!("random-attacker-kid-{i}")))
+            );
+        }
+        assert_eq!(verifier.provider.fetch_count(), 1);
+
+        // 4. بعد انقضاء التبريد: kid غير موجود حتى بعد التحديث يُرفض بفشل مغلق
+        let after_cooldown = sample_jwt_policy(1_700_000_130);
+        let missing_tok =
+            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v3_bytes), "kid-ghost", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&missing_tok, &after_cooldown, Some(&revocations)),
+            Err(AuthError::UnknownKeyId("kid-ghost".to_string()))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 2);
+
+        // 5. نشر kid-v3 وبعد انقضاء التبريد التالي ينجح التدوير
+        verifier.provider.set_keys(vec![
+            (key_v2_bytes, "kid-v2".to_string()),
+            (key_v3_bytes, "kid-v3".to_string()),
+        ]);
+        let tok_v3 =
+            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v3_bytes), "kid-v3", &claims).unwrap();
+        let next_window = sample_jwt_policy(1_700_000_160);
+        assert_eq!(
+            verifier.verify_jwt(&tok_v3, &next_window, Some(&revocations)),
+            Ok(claims.clone())
+        );
+        assert_eq!(verifier.provider.fetch_count(), 3);
+
+        // 6. تثبيت الخوارزمية: رفض RS256 و alg: none حتى لـ kid معروف
+        let rs256_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"RS256","typ":"JWT","kid":"kid-v3"}"#);
+        let payload_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let forged_alg = format!("{rs256_hdr}.{payload_b64}.sig");
+        assert_eq!(
+            verifier.verify_jwt(&forged_alg, &next_window, Some(&revocations)),
+            Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
+        );
+
+        let none_hdr = token_primitives::base64url_encode(
+            br#"{"alg":"None","typ":"JWT","kid":"kid-unknown"}"#,
+        );
+        let forged_none = format!("{none_hdr}.{payload_b64}.sig");
+        assert_eq!(
+            verifier.verify_jwt(&forged_none, &next_window, Some(&revocations)),
+            Err(AuthError::UnsupportedAlgorithm("None".to_string()))
+        );
+        // رفض alg: None مبكرًا لا يستهلك تحديث JWKS
+        assert_eq!(verifier.provider.fetch_count(), 3);
+    }
+
+    #[test]
+    fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<AuthToken<Unverified>>();
+        assert_send_sync::<AuthToken<Verified>>();
+        assert_eq!(std::mem::size_of::<Unverified>(), 0);
+        assert_eq!(std::mem::size_of::<Verified>(), 0);
+
+        let key_bytes = [0x77; 32];
+        let provider = MockJwksProvider::new(vec![(key_bytes, "kid-1".to_string())]);
+        let verifier = JwksVerifier::new(vec![], 15, provider);
+        let revocations = RevocationList::new();
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        let raw = sign_jwt_hs256_with_kid(&Hs256Key::new(key_bytes), "kid-1", &claims).unwrap();
+        let verified = AuthToken::from_raw(raw.clone())
+            .verify_with_jwks(&verifier, &policy, Some(&revocations))
+            .unwrap();
+        assert_eq!(verified.claims(), &claims);
+
+        // بعد إلغاء jti يفشل الانتقال إلى AuthToken<Verified>
+        revocations.revoke_until(&claims.jti, claims.exp);
+        let err = AuthToken::from_raw(raw)
+            .verify_with_jwks(&verifier, &policy, Some(&revocations))
+            .unwrap_err();
+        assert_eq!(err, AuthError::TokenRevoked(claims.jti));
     }
 }
