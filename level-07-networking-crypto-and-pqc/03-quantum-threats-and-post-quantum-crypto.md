@@ -95,6 +95,27 @@ fn main() {
 // // ikm.zeroize(); // تصفير المدخل السري فورًا بعد الاشتقاق!
 ```
 
+### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
+
+```rust
+// [خارجي: يتطلب حزمة ml-dsa (FIPS 204) مع ميزة getrandom]
+// use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
+//
+// // 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
+// let sk = SigningKey::<MlDsa65>::generate();
+// let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
+// let vk = expanded.verifying_key();
+//
+// // 2) التوقيع مع سياق فصل النطاق (FIPS 204 Context، حتى 255 بايت) لمنع إعادة استخدام التوقيع بين البروتوكولات
+// let msg = b"release-manifest-v1";
+// let ctx = b"firmware-sign-v1";
+// let sig = expanded.sign_deterministic(msg, ctx).expect("ctx <= 255 bytes");
+//
+// // 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
+// assert!(vk.verify_with_context(msg, ctx, &sig));
+// assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
@@ -171,10 +192,17 @@ impl HybridHandshake {
 }
 
 fn main() {
+    let none = HybridHandshake { x25519_ok: false, mlkem_ok: false };
     let classic_only = HybridHandshake { x25519_ok: true, mlkem_ok: false };
+    let pqc_only = HybridHandshake { x25519_ok: false, mlkem_ok: true };
     let hybrid = HybridHandshake { x25519_ok: true, mlkem_ok: true };
+
+    assert!(!none.is_quantum_safe());
+    assert!(!none.is_hybrid_complete());
     assert!(!classic_only.is_quantum_safe());
     assert!(!classic_only.is_hybrid_complete());
+    assert!(pqc_only.is_quantum_safe());
+    assert!(!pqc_only.is_hybrid_complete());
     assert!(hybrid.is_quantum_safe() && hybrid.is_hybrid_complete());
     println!("hybrid handshake policy verified");
 }
