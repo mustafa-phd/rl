@@ -76,7 +76,9 @@ fn canonical_first_segment(raw_path: &str) -> String {
     let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
     let decoded = percent_decode_safe(without_query);
     let mut stack: Vec<&str> = Vec::new();
-    for seg in decoded.split('/') {
+    for raw_seg in decoded.split('/') {
+        // إزالة معاملات المسار (;jsessionid=...) من كل مقطع قبل حلّ النقاط لمنع /public/..;/admin
+        let seg = raw_seg.split(';').next().unwrap_or("");
         match seg {
             "" | "." => {}
             ".." => {
@@ -85,9 +87,7 @@ fn canonical_first_segment(raw_path: &str) -> String {
             other => stack.push(other),
         }
     }
-    let first = stack.first().copied().unwrap_or("");
-    // إزالة معاملات المسار (;jsessionid=...) التي تخدع مرشّحات الوكيل العكسي!
-    first.split(';').next().unwrap_or("").to_string()
+    stack.first().copied().unwrap_or("").to_string()
 }
 
 fn is_admin_path(raw_path: &str) -> bool {
@@ -104,7 +104,7 @@ fn main() {
     assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
     assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
 
-    // كل محاولات Patch Bypass (بما فيها .. وترميز %) تُكتشف كمسار إداري واحد!
+    // كل محاولات Patch Bypass (بما فيها .. وترميز % ومعاملات ;) تُكتشف كمسار إداري واحد!
     for bypass in [
         "/admin",
         "//ADMIN/users",
@@ -114,6 +114,10 @@ fn main() {
         "/../../../admin",
         "/%61dmin",
         "/public/%2e%2e/admin;v=1",
+        "/public/..;/admin",
+        "/.;/admin",
+        "/;v=1/admin",
+        "/public/..%3b/admin",
     ] {
         assert!(is_admin_path(bypass), "failed to catch {bypass}");
     }
@@ -188,7 +192,7 @@ fn main() {
 | متجه `DoS` | كيف يُسقط الخدمة؟ | الدفاع المعماري في Rust |
 | --- | --- | --- |
 | **الانهيار على مدخلات غير موثوقة (`Panics`)** | `unwrap()`, `expect()`, الفهرسة المباشرة `s[i]`, القسمة على صفر، أو فيضان حسابي في وضع Debug | حظر `unwrap`/`expect`/`indexing` في مسارات الشبكة عبر Clippy (`#![deny(clippy::unwrap_used, clippy::indexing_slicing)]`) واستخدام `.get()` و`checked_*` |
-| **`HashDoS`** | إرسال آلاف المفاتيح المصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n²)` وتجميد المعالج | **ميزة Rust المدمجة:** `std::collections::HashMap` يستخدم خوارزمية **`SipHash-1-3` ببذرة عشوائية** لكل عملية — مقاوم لـ `HashDoS` افتراضيًا! (لا تستبدله بدوال تجزئة غير تشفيرية مثل `FxHashMap` أو `AHash` أو `FoldHash` على مفاتيح غير موثوقة) |
+| **`HashDoS`** | إرسال آلاف المفاتيح المصمَّمة للتصادم في جدول التجزئة لتحويل البحث من `O(1)` إلى `O(n²)` وتجميد المعالج | **ميزة Rust المدمجة:** `std::collections::HashMap` يستخدم خوارزمية **`SipHash-1-3` ببذرة عشوائية لكل نسخة `HashMap`/`RandomState`** (وليس بذرة واحدة لكل عملية) — مقاوم لـ `HashDoS` افتراضيًا! (لا تستبدله بدوال تجزئة غير تشفيرية مثل `FxHashMap` أو `AHash` أو `FoldHash` على مفاتيح غير موثوقة) |
 | **قنابل فك الضغط (`Zip / Gzip / Brotli Bombs`)** | ملف `gzip` بحجم 10 KiB يتمدد في الذاكرة إلى 10 GiB فيسقط الحاوية بـ `OOMKilled` | قراءة المخرج عبر `Read::take(MAX_DECOMPRESSED_BYTES)` + فحص نسبة التضخّم + تفعيل `RequestBodyLimitLayer` قبل فك الضغط |
 | **التخصيص غير المحدود (`Unbounded Allocations`)** | `Vec::with_capacity(user_len)` حيث `user_len = u32::MAX` (4 GiB) يسبب `OOM Abort` فورًا | فرض سقف `user_len.min(MAX_CAP)` قبل `with_capacity`، أو التخصيص التزايدي بحدّ أقصى |
 | **`Slowloris` / `Slow Read`** | فتح آلاف الاتصالات وإرسال بايت واحد كل 10 ثوانٍ لإشغال كل خيوط/مقابس الخادم | ضبط مهلات صارمة في `hyper`/`tower`: `header_read_timeout` و`TimeoutLayer` و`ConcurrencyLimitLayer` + وكيل عكسي أمامي (`Nginx`/`Envoy`) |

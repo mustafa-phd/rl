@@ -106,7 +106,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let safe_path = safe_join_relative_path(Path::new("/srv/uploads"), "avatars/u42.png")?;
     assert!(safe_join_relative_path(Path::new("/srv/uploads"), "../../etc/passwd").is_err());
     let escaped = escape_html("<img src=x onerror=alert(1)>");
-    let png_fmt = validate_image_upload(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 1024)?;
+    let minimal_png = [
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+        0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length=13
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+        0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
+        0x90, 0x77, 0x53, 0xDE, // IHDR CRC
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND length=0
+        0xAE, 0x42, 0x60, 0x82, // IEND CRC
+    ];
+    let png_fmt = validate_image_upload(&minimal_png, 1024)?;
     let synthetic_jpeg = [
         0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', b'S', b'!',
         0xFF, 0xD9,

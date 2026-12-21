@@ -475,14 +475,17 @@ impl LoginRateLimiter {
         if self
             .records
             .values()
-            .any(|s| !s.locked_until.is_some_and(|u| now_unix < u))
+            .any(|s| Self::is_expired(s, now_unix, self.window_secs))
         {
             return None;
         }
         let unlock_at = self
             .records
             .values()
-            .filter_map(|s| s.locked_until.filter(|&u| now_unix < u))
+            .map(|s| {
+                s.locked_until
+                    .unwrap_or_else(|| s.window_start.saturating_add(self.window_secs))
+            })
             .min()
             .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
         Some(unlock_at)
@@ -507,20 +510,9 @@ impl LoginRateLimiter {
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
         if !self.records.contains_key(key) && self.records.len() >= self.max_entries {
+            self.prune_expired(now_unix);
             if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
                 return Err(AuthError::AccountLocked { unlock_at });
-            }
-            self.prune_expired(now_unix);
-            if self.records.len() >= self.max_entries {
-                if let Some(evict_key) = self
-                    .records
-                    .iter()
-                    .filter(|(_, s)| !s.locked_until.is_some_and(|u| now_unix < u))
-                    .min_by_key(|(_, s)| s.window_start)
-                    .map(|(k, _)| k.clone())
-                {
-                    self.records.remove(&evict_key);
-                }
             }
         }
 
@@ -782,9 +774,21 @@ mod tests {
         assert!(limiter.record_failure("u3", 200).is_ok());
         assert_eq!(limiter.tracked_keys_len(), 1);
 
-        // Filling past cap while active still enforces max_entries == 2
+        // Filling past cap while all slots hold active windows fails closed (no eviction)
         assert!(limiter.record_failure("u4", 205).is_ok());
-        assert!(limiter.record_failure("u5", 210).is_ok());
+        assert_eq!(
+            limiter.check_allowed("u5", 210),
+            Err(AuthError::AccountLocked { unlock_at: 260 })
+        );
+        assert_eq!(
+            limiter.record_failure("u5", 210),
+            Err(AuthError::AccountLocked { unlock_at: 260 })
+        );
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // Once u3's window expires at t=260, pruning frees its slot for u5
+        assert!(limiter.check_allowed("u5", 260).is_ok());
+        assert!(limiter.record_failure("u5", 260).is_ok());
         assert_eq!(limiter.tracked_keys_len(), 2);
     }
 
@@ -837,14 +841,58 @@ mod tests {
             Err(AuthError::AccountLocked { unlock_at: 415 })
         );
 
-        // When one slot is unlocked and one is locked, check_allowed allows untracked keys
-        // and only the unlocked entry is evicted on record_failure
-        assert!(limiter.check_allowed("another", 406).is_ok());
-        assert!(limiter.record_failure("another", 406).is_ok());
+        // Now victim2 is locked until 415 and attacker has an active window until 465;
+        // untracked keys must fail closed with the earliest active expiry (415) without evicting attacker
+        assert_eq!(
+            limiter.check_allowed("another", 406),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+        assert_eq!(
+            limiter.record_failure("another", 406),
+            Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
         assert_eq!(limiter.tracked_keys_len(), 2);
         assert_eq!(
             limiter.check_allowed("victim2", 406),
             Err(AuthError::AccountLocked { unlock_at: 415 })
+        );
+
+        // Once victim2's lockout expires at t=415, another is admitted without evicting attacker
+        assert!(limiter.check_allowed("another", 415).is_ok());
+        assert!(limiter.record_failure("another", 415).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+    }
+
+    #[test]
+    fn login_rate_limiter_blocks_dummy_account_eviction_attack() {
+        let mut limiter = LoginRateLimiter::with_max_entries(3, 60, 300, 2);
+
+        // Attacker sends 2 failed logins for victim (just below lockout threshold)
+        assert!(limiter.record_failure("victim", 100).is_ok());
+        assert!(limiter.record_failure("victim", 105).is_ok());
+
+        // Attacker fills the remaining slot with dummy1, then tries dummy2 to evict victim
+        assert!(limiter.record_failure("dummy1", 110).is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+        assert_eq!(
+            limiter.check_allowed("dummy2", 115),
+            Err(AuthError::AccountLocked { unlock_at: 160 })
+        );
+        assert_eq!(
+            limiter.record_failure("dummy2", 115),
+            Err(AuthError::AccountLocked { unlock_at: 160 })
+        );
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // Victim is still tracked and locks out on the 3rd failure even while capacity is full
+        assert!(limiter.check_allowed("victim", 120).is_ok());
+        assert_eq!(
+            limiter.record_failure("victim", 120),
+            Err(AuthError::AccountLocked { unlock_at: 420 })
+        );
+        assert_eq!(
+            limiter.check_allowed("victim", 121),
+            Err(AuthError::AccountLocked { unlock_at: 420 })
         );
     }
 

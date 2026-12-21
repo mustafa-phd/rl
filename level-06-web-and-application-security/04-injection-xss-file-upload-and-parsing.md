@@ -32,13 +32,25 @@ impl SortColumn {
     }
 }
 
-// 2) منع Path Traversal و Zip Slip: رفض أي جذر أو بادئة أو مكوّن `..`
+// 2) منع Path Traversal و Zip Slip: رفض أحرف التحكم، الشرطات العكسية، المسارات المطلقة، وبادئات الأقراص (C:) و `..`
 fn safe_enclosed_join(base: &Path, untrusted_rel: &str) -> Result<PathBuf, &'static str> {
+    if untrusted_rel.is_empty()
+        || untrusted_rel.chars().any(char::is_control)
+        || untrusted_rel.contains('\\')
+        || untrusted_rel.starts_with('/')
+    {
+        return Err("path traversal / zip slip blocked");
+    }
     let rel = Path::new(untrusted_rel);
     let mut clean = PathBuf::new();
     for comp in rel.components() {
         match comp {
-            Component::Normal(part) => clean.push(part),
+            Component::Normal(part) => {
+                if part.to_string_lossy().contains(':') {
+                    return Err("drive prefix blocked");
+                }
+                clean.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err("path traversal / zip slip blocked");
@@ -51,7 +63,9 @@ fn safe_enclosed_join(base: &Path, untrusted_rel: &str) -> Result<PathBuf, &'sta
     Ok(base.join(clean))
 }
 
-// 3) التحقق من Magic Bytes بدل الوثوق بالامتداد أو Content-Type
+// 3) فحص أوّلي لـ Magic Bytes بدل الوثوق بالامتداد أو Content-Type
+// تنبيه: هذا الفحص وحده لا يمنع ملفات HTML Polyglot (مثل <img onerror=...>)؛
+// في الإنتاج يجب إعادة ترميز الصورة وتقديمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment.
 #[derive(Debug, PartialEq, Eq)]
 enum SafeImageKind { Png, Jpeg }
 
@@ -61,7 +75,7 @@ fn sniff_safe_image(bytes: &[u8]) -> Result<SafeImageKind, &'static str> {
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Ok(SafeImageKind::Jpeg)
     } else {
-        Err("unsupported or polyglot file rejected")
+        Err("unsupported magic bytes")
     }
 }
 
@@ -90,6 +104,9 @@ fn main() {
     assert_eq!(safe_enclosed_join(base, "avatars/u1.png").unwrap(), PathBuf::from("/var/app/uploads/avatars/u1.png"));
     assert!(safe_enclosed_join(base, "../../etc/passwd").is_err());
     assert!(safe_enclosed_join(base, "/etc/shadow").is_err());
+    assert!(safe_enclosed_join(base, "..\\..\\etc\\passwd").is_err());
+    assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
+    assert!(safe_enclosed_join(base, "pic\0.png").is_err());
 
     assert_eq!(sniff_safe_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Ok(SafeImageKind::Png));
     assert!(sniff_safe_image(b"<svg onload=alert(1)>").is_err());
@@ -244,8 +261,8 @@ fn main() {
 
 اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize) -> Result<(&'static str, &'static str), &'static str>` تتحقق من:
 1. حجم الملف لا يتجاوز `max_bytes` وليس فارغًا، واسم الملف خالٍ من فواصل المسار (`..`, `/`, `\`).
-2. فحص `Magic Bytes` لقبول `PNG` أو `JPEG` فقط، مع رفض الحمولات متعددة الأوجه (`Polyglot`) التي تُضمّن وسوم سكربت/SVG (مثل `<script` أو `<svg`) داخل بايتات الصورة حتى لو كان الامتداد `.png` (وفي الإنتاج يُضاف إعادة ترميز الصورة عبر حزمة `image`).
-3. إرجاع زوج `(safe_content_type, content_disposition)` حيث تكون `content_disposition` دائمًا `"attachment"` لمنع التنفيذ المباشر في المتصفح.
+2. فحص أوّلي لـ `Magic Bytes` لقبول `PNG` أو `JPEG` فقط، مع مرشّح تعليمي يرفض وسوم `<script` أو `<svg` (مع الانتباه أن `Magic Bytes` وقائمة الحظر النصية **لا توقفان** حمولات HTML Polyglot مثل `<img onerror=...>`: في الإنتاج **يجب** إعادة ترميز الصورة عبر حزمة `image` وتقديمها مع ترويستَي `X-Content-Type-Options: nosniff` و`Content-Disposition: attachment`).
+3. إرجاع زوج `(safe_content_type, content_disposition)` حيث تكون `content_disposition` دائمًا `"attachment"` لمنع التنفيذ المباشر في المتصفح (إلى جانب `X-Content-Type-Options: nosniff`).
 اختبر رفع PNG سليم، وملف SVG متخفٍ بامتداد `.png`، وملف PNG Polyglot يحوي `<script>`، وملف يتجاوز الحجم في `main`.
 
 <details><summary>الحل المقترح</summary>
@@ -268,12 +285,12 @@ fn validate_upload(
     if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
         return Err("invalid filename");
     }
-    // رفض الحمولات متعددة الأوجه (Polyglot) التي تُخفي وسوم <script> أو <svg> داخل بايتات الصورة
-    // (في الإنتاج: أعد ترميز الصورة عبر حزمة image لتدمير أي بيانات زائدة أو EXIF)
+    // فحص تعليمي أولي لوسوم <script> و <svg> فقط — لا يوقف وحده حمولات HTML Polyglot مثل <img onerror=...>؛
+    // في الإنتاج: أعد ترميز الصورة (مثلاً عبر حزمة image) وقدّمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment
     if contains_ascii_case_insensitive(bytes, b"<script")
         || contains_ascii_case_insensitive(bytes, b"<svg")
     {
-        return Err("polyglot payload rejected");
+        return Err("disallowed markup rejected");
     }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         Ok(("image/png", "attachment"))

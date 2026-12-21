@@ -265,42 +265,111 @@ impl PageLimit {
     fn get(&self) -> usize { self.0 }
 }
 
-// إزالة مقطع APP1 (EXIF: 0xFF 0xE1 <len_hi> <len_lo> <payload...>) من صورة JPEG مبسطة
+fn is_standalone_jpeg_marker(marker: u8) -> bool {
+    marker == 0x01 || (0xD0..=0xD7).contains(&marker)
+}
+
+fn scan_jpeg_entropy_data(data: &[u8], start: usize) -> Result<usize, &'static str> {
+    let mut pos = start;
+    while pos < data.len() {
+        if data[pos] != 0xFF {
+            pos += 1;
+            continue;
+        }
+        let ff_start = pos;
+        while pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= data.len() {
+            return Err("truncated JPEG scan");
+        }
+        let next_marker = data[pos];
+        // تجاوز البايتات المحشوة (0xFF 0x00) وعلامات إعادة التشغيل (RST0..RST7)
+        if next_marker == 0x00 || (0xD0..=0xD7).contains(&next_marker) {
+            pos += 1;
+            continue;
+        }
+        return Ok(ff_start);
+    }
+    Err("missing EOI after SOS")
+}
+
+// إزالة مقطع APP1 (EXIF) مع الحفاظ على بايتات الحشو 0xFF والعلامات المستقلة وبيانات المسح SOS حتى EOI
 fn strip_jpeg_exif_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return Err("not a JPEG");
     }
-    let mut out = vec![0xFF, 0xD8];
-    let mut i = 2;
-    while i + 2 <= data.len() && data[i] == 0xFF {
-        let marker = data[i + 1];
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&data[..2]);
+    let mut pos = 2;
+    while pos < data.len() {
+        let marker_start = pos;
+        if data[pos] != 0xFF {
+            return Err("corrupt JPEG marker");
+        }
+        while pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= data.len() {
+            return Err("truncated JPEG marker");
+        }
+        let marker = data[pos];
+        pos += 1;
+        if marker == 0x00 {
+            return Err("invalid 0xFF 0x00 outside scan");
+        }
         if marker == 0xD9 { // EOI
-            out.extend_from_slice(&data[i..i + 2]);
-            break;
+            out.extend_from_slice(&data[marker_start..pos]);
+            return Ok(out);
         }
-        if i + 4 > data.len() {
+        if is_standalone_jpeg_marker(marker) {
+            out.extend_from_slice(&data[marker_start..pos]);
+            continue;
+        }
+        if pos + 2 > data.len() {
             return Err("corrupt JPEG segment");
         }
-        let seg_len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
-        if seg_len < 2 || i + 2 + seg_len > data.len() {
+        let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > data.len() {
             return Err("corrupt JPEG segment");
+        }
+        let seg_end = pos + seg_len;
+        if marker == 0xDA { // SOS: نسخ ترويسة المسح وبيانات البكسلات حتى العلامة التالية
+            let next_marker_pos = scan_jpeg_entropy_data(data, seg_end)?;
+            out.extend_from_slice(&data[marker_start..next_marker_pos]);
+            pos = next_marker_pos;
+            continue;
         }
         if marker != 0xE1 { // تجاهل APP1 (EXIF/GPS) والاحتفاظ بباقي المقاطع
-            out.extend_from_slice(&data[i..i + 2 + seg_len]);
+            out.extend_from_slice(&data[marker_start..seg_end]);
         }
-        i += 2 + seg_len;
+        pos = seg_end;
     }
-    Ok(out)
+    Err("missing JPEG EOI")
 }
 
 fn main() {
     assert!(PageLimit::try_new(0).is_err());
     assert_eq!(PageLimit::try_new(10_000).unwrap().get(), 50);
 
-    // JPEG: SOI + APP1(EXIF "GPS") + APP0(JFIF "OK") + EOI
-    let jpeg = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S', 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
+    // JPEG: SOI + APP1(EXIF "GPS") + APP0(JFIF "OK") + SOS(header + scan مع 0xFF 0x00 و RST0) + EOI
+    let jpeg = [
+        0xFF, 0xD8,
+        0xFF, 0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S',
+        0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
+        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
+        0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+        0xFF, 0xD9,
+    ];
     let clean = strip_jpeg_exif_segments(&jpeg).unwrap();
-    assert_eq!(clean, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9]);
+    let expected = vec![
+        0xFF, 0xD8,
+        0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
+        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
+        0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+        0xFF, 0xD9,
+    ];
+    assert_eq!(clean, expected);
     println!("PageLimit & EXIF stripper verified");
 }
 ```

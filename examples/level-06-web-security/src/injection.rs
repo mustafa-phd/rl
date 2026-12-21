@@ -185,7 +185,7 @@ pub enum ImageFormat {
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_MAGIC: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 
-/// يتحقق من رفع صورة عبر Magic Bytes وسقف الحجم ورفض حمولات SVG/HTML المتنكّرة (Polyglots).
+/// يتحقق من رفع صورة عبر فحص البنية الثنائية لـ PNG/JPEG وسقف الحجم ورفض حمولات HTML/SVG المتنكّرة (Polyglots).
 pub fn validate_image_upload(
     bytes: &[u8],
     max_bytes: usize,
@@ -194,25 +194,191 @@ pub fn validate_image_upload(
         return Err(InjectionError::InvalidUploadSize);
     }
 
-    // فحص كامل المخزن المؤقت (حتى max_bytes) لملفات SVG/HTML/XML أو حمولات <script> المتنكّرة
+    // فحص كامل المخزن المؤقت (حتى max_bytes) لوسوم HTML/SVG/XML أو معالجات الأحداث المتنكّرة
+    if contains_html_polyglot(bytes) {
+        return Err(InjectionError::PolyglotRejected);
+    }
+
+    if bytes.starts_with(PNG_MAGIC) {
+        validate_png_framing(bytes)?;
+        Ok(ImageFormat::Png)
+    } else if bytes.starts_with(JPEG_MAGIC) {
+        validate_jpeg_framing(bytes)?;
+        Ok(ImageFormat::Jpeg)
+    } else {
+        Err(InjectionError::UnsupportedImageFormat)
+    }
+}
+
+fn contains_html_polyglot(bytes: &[u8]) -> bool {
     for needle in [
         b"<svg".as_slice(),
         b"<html".as_slice(),
         b"<script".as_slice(),
         b"<?xml".as_slice(),
+        b"<!doctype".as_slice(),
+        b"<img".as_slice(),
+        b"<body".as_slice(),
+        b"<iframe".as_slice(),
+        b"<object".as_slice(),
+        b"<embed".as_slice(),
+        b"<style".as_slice(),
+        b"javascript:".as_slice(),
     ] {
         if contains_ascii_case_insensitive(bytes, needle) {
-            return Err(InjectionError::PolyglotRejected);
+            return true;
         }
     }
+    contains_html_event_handler(bytes)
+}
 
-    if bytes.starts_with(PNG_MAGIC) {
-        Ok(ImageFormat::Png)
-    } else if bytes.starts_with(JPEG_MAGIC) {
-        Ok(ImageFormat::Jpeg)
-    } else {
-        Err(InjectionError::UnsupportedImageFormat)
+fn contains_html_event_handler(bytes: &[u8]) -> bool {
+    let Some(first_lt) = bytes.iter().position(|&b| b == b'<') else {
+        return false;
+    };
+    let tail = &bytes[first_lt + 1..];
+    let mut i = 0usize;
+    while i + 4 < tail.len() {
+        let is_attr_boundary =
+            tail[i].is_ascii_whitespace() || matches!(tail[i], b'/' | b'"' | b'\'');
+        if is_attr_boundary
+            && tail[i + 1].eq_ignore_ascii_case(&b'o')
+            && tail[i + 2].eq_ignore_ascii_case(&b'n')
+        {
+            let mut j = i + 3;
+            let mut alpha_len = 0usize;
+            while j < tail.len() && tail[j].is_ascii_alphabetic() && alpha_len < 32 {
+                j += 1;
+                alpha_len += 1;
+            }
+            if alpha_len >= 2 {
+                while j < tail.len() && tail[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if tail.get(j) == Some(&b'=') {
+                    return true;
+                }
+            }
+        }
+        i += 1;
     }
+    false
+}
+
+fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err(InjectionError::UnsupportedImageFormat);
+    }
+
+    let mut pos = PNG_MAGIC.len();
+    let mut seen_ihdr = false;
+
+    while pos < bytes.len() {
+        let header_end = pos
+            .checked_add(8)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
+        let header = bytes
+            .get(pos..header_end)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
+        let raw_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        if raw_len > i32::MAX as u32 {
+            return Err(InjectionError::UnsupportedImageFormat);
+        }
+        let data_len =
+            usize::try_from(raw_len).map_err(|_| InjectionError::UnsupportedImageFormat)?;
+        let chunk_type = &header[4..8];
+        if !chunk_type.iter().all(u8::is_ascii_alphabetic) {
+            return Err(InjectionError::UnsupportedImageFormat);
+        }
+
+        let data_end = header_end
+            .checked_add(data_len)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
+        let chunk_end = data_end
+            .checked_add(4)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
+        let data = bytes
+            .get(header_end..data_end)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
+        if chunk_end > bytes.len() {
+            return Err(InjectionError::UnsupportedImageFormat);
+        }
+
+        if !seen_ihdr {
+            if chunk_type != b"IHDR" || data_len != 13 {
+                return Err(InjectionError::UnsupportedImageFormat);
+            }
+            let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+            let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+            if width == 0 || height == 0 {
+                return Err(InjectionError::UnsupportedImageFormat);
+            }
+            seen_ihdr = true;
+        } else if chunk_type == b"IHDR" {
+            return Err(InjectionError::UnsupportedImageFormat);
+        } else if chunk_type == b"IEND" {
+            if data_len != 0 || chunk_end != bytes.len() {
+                return Err(InjectionError::UnsupportedImageFormat);
+            }
+            return Ok(());
+        }
+
+        pos = chunk_end;
+    }
+
+    Err(InjectionError::UnsupportedImageFormat)
+}
+
+fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err(InjectionError::MalformedJpeg);
+    }
+
+    let mut pos = 2usize;
+    while pos < bytes.len() {
+        if bytes[pos] != 0xFF {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0x00 {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        if marker == 0xD9 {
+            return if pos == bytes.len() {
+                Ok(())
+            } else {
+                Err(InjectionError::MalformedJpeg)
+            };
+        }
+        if is_standalone_jpeg_marker(marker) {
+            continue;
+        }
+        let len_end = pos.checked_add(2).ok_or(InjectionError::MalformedJpeg)?;
+        if len_end > bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        let seg_end = pos
+            .checked_add(seg_len)
+            .ok_or(InjectionError::MalformedJpeg)?;
+        if seg_len < 2 || seg_end > bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        if marker == 0xDA {
+            pos = scan_jpeg_entropy_data(bytes, seg_end)?;
+            continue;
+        }
+        pos = seg_end;
+    }
+
+    Err(InjectionError::MalformedJpeg)
 }
 
 fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -436,6 +602,19 @@ mod tests {
         }
     }
 
+    fn minimal_valid_png() -> Vec<u8> {
+        vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+            0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length=13
+            0x00, 0x00, 0x00, 0x01, // width=1
+            0x00, 0x00, 0x00, 0x01, // height=1
+            0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
+            0x90, 0x77, 0x53, 0xDE, // IHDR CRC
+            0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND length=0
+            0xAE, 0x42, 0x60, 0x82, // IEND CRC
+        ]
+    }
+
     #[test]
     fn html_escaping_and_magic_byte_validation() {
         assert_eq!(
@@ -443,8 +622,14 @@ mod tests {
             "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"
         );
 
-        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
-        assert_eq!(validate_image_upload(png, 1024).unwrap(), ImageFormat::Png);
+        let png = minimal_valid_png();
+        assert_eq!(validate_image_upload(&png, 1024).unwrap(), ImageFormat::Png);
+
+        let valid_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
+        assert_eq!(
+            validate_image_upload(&valid_jpeg, 1024).unwrap(),
+            ImageFormat::Jpeg
+        );
 
         let svg_disguised = b"<svg onload=alert(1)></svg>";
         assert_eq!(
@@ -465,6 +650,72 @@ mod tests {
         assert_eq!(
             validate_image_upload(&deep_polyglot, 2048),
             Err(InjectionError::PolyglotRejected)
+        );
+    }
+
+    #[test]
+    fn image_upload_rejects_html_event_polyglots_truncated_and_trailing_payloads() {
+        // HTML event-handler polyglots disguised with PNG or JPEG magic bytes
+        assert_eq!(
+            validate_image_upload(b"\x89PNG\r\n\x1a\n<img src=x onerror=alert(1)>", 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+        assert_eq!(
+            validate_image_upload(b"\xFF\xD8\xFF<body onload=alert(1)>", 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+        assert_eq!(
+            validate_image_upload(b"\x89PNG\r\n\x1a\n<div onmouseover = alert(1)>", 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        // Truncated PNG (missing IHDR payload and IEND)
+        let truncated_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        assert_eq!(
+            validate_image_upload(truncated_png, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // PNG with crafted huge length must fail cleanly without overflow or panic
+        let overflow_len_png = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // magic
+            0xFF, 0xFF, 0xFF, 0xFF, b'I', b'H', b'D', b'R', // u32::MAX chunk length
+        ];
+        assert_eq!(
+            validate_image_upload(&overflow_len_png, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // PNG with zero width in IHDR
+        let mut zero_dim_png = minimal_valid_png();
+        zero_dim_png[19] = 0; // width = 0
+        assert_eq!(
+            validate_image_upload(&zero_dim_png, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // PNG with trailing bytes after IEND
+        let mut trailing_png = minimal_valid_png();
+        trailing_png.extend_from_slice(b"TRAILING_DATA");
+        assert_eq!(
+            validate_image_upload(&trailing_png, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // Truncated JPEG missing EOI
+        let truncated_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K'];
+        assert_eq!(
+            validate_image_upload(&truncated_jpeg, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // JPEG with trailing bytes after EOI
+        let trailing_jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9, b'X', b'Y',
+        ];
+        assert_eq!(
+            validate_image_upload(&trailing_jpeg, 1024),
+            Err(InjectionError::MalformedJpeg)
         );
     }
 
