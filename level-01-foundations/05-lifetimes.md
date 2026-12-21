@@ -10,8 +10,8 @@ fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.len() >= b.len() { a } else { b }
 }
 
-// دالة تربط عمر الشريحة المُرجَعة بعمر مخزن البايتات المُدخَل
-fn packet_header<'a>(raw: &'a [u8], len: usize) -> &'a [u8] {
+// معامل مرجعي واحد فقط: يطبّق المترجم القاعدة 2 من الاستنتاج التلقائي (Elision) ويربط عمر الإرجاع بـ raw تلقائيًا
+fn packet_header(raw: &[u8], len: usize) -> &[u8] {
     &raw[..len]
 }
 

@@ -89,19 +89,19 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `trim_prefix<'a>(s: &'a str, prefix: &str) -> &'a str` تعيد شريحة من `s` دون البادئة إن وُجدت (باستخدام `strip_prefix` مع `unwrap_or(s)`) دون أي تخصيص Heap، واختبرها مع `"Bearer token123"` وبادئة `"Bearer "`.
+اكتب دالة `trim_bearer(s: &str) -> &str` تعيد شريحة من `s` دون البادئة `"Bearer "` إن وُجدت (باستخدام `strip_prefix("Bearer ")` مع `unwrap_or(s)`) دون أي تخصيص Heap، واختبرها مع `"Bearer token123"`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn trim_prefix<'a>(s: &'a str, prefix: &str) -> &'a str {
-    s.strip_prefix(prefix).unwrap_or(s)
+fn trim_bearer(s: &str) -> &str {
+    s.strip_prefix("Bearer ").unwrap_or(s)
 }
 
 fn main() {
     let header = String::from("Bearer token123");
-    let token = trim_prefix(&header, "Bearer ");
+    let token = trim_bearer(&header);
     println!("token={token}");
 }
 ```

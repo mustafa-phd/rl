@@ -61,10 +61,10 @@ fn main() {
 
 ## توقّع النتيجة
 
-هل ينجح هذا الكود بفصل مدة `'b` (الاستعارة المتغيرة) عن `'a` (العناصر)؟
+هل ينجح هذا الكود عندما يفصل المترجم تلقائيًا مدة الاستعارة المتغيرة (`&mut`) عن مدة العناصر (`'a`) عبر الاستنتاج التلقائي (Elision)؟
 
 ```rust
-fn push_item<'a, 'b>(list: &'b mut Vec<&'a str>, item: &'a str) { list.push(item); }
+fn push_item<'a>(list: &mut Vec<&'a str>, item: &'a str) { list.push(item); }
 fn main() {
     let mut items: Vec<&str> = Vec::new();
     let label = String::from("ok");
@@ -75,7 +75,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-**ينجح ويطبع `len=1`**؛ لأن `'b` تنتهي فور انتهاء `push_item`، فتبقى `items` متاحة للقراءة بعدها مع الحفاظ على ثبات `T = &'a str`.
+**ينجح ويطبع `len=1`**؛ لأن المترجم يستنتج تلقائيًا مدة صلاحية مستقلة للاستعارة المتغيرة (`&mut`) فتنتهي فور انتهاء `push_item`، وتبقى `items` متاحة للقراءة بعدها مع الحفاظ على ثبات `T = &'a str`.
 </details>
 
 ## تحدي
