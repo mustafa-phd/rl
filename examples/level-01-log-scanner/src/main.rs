@@ -97,3 +97,112 @@ fn main() {
     assert_eq!(owned_alert.chars().count(), 22);
     println!("level-01-log-scanner: all checks passed.");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_stats_counts_bytes_and_chars_for_empty_and_ascii() {
+        assert_eq!(text_stats(""), (0, 0));
+        assert_eq!(text_stats("INFO ok"), (7, 7));
+        assert_eq!(text_stats("a"), (1, 1));
+    }
+
+    #[test]
+    fn text_stats_counts_arabic_combining_diacritics_and_emoji() {
+        // Arabic letters: 2 bytes per UTF-8 scalar value
+        assert_eq!(text_stats("سلام"), (8, 4));
+        // Combining diacritic (fatha U+064E): 2 bytes, counted as its own `char`
+        assert_eq!(text_stats("مَ"), (4, 2));
+        assert_eq!(text_stats("مَرحبا"), (12, 6));
+        // 4-byte emoji and mixed Arabic + emoji
+        assert_eq!(text_stats("🦀"), (4, 1));
+        assert_eq!(text_stats("ع🦀"), (6, 2));
+    }
+
+    #[test]
+    fn safe_prefix_handles_ascii_zero_and_usize_max() {
+        assert_eq!(safe_prefix("", 0), "");
+        assert_eq!(safe_prefix("", 4), "");
+        assert_eq!(safe_prefix("", usize::MAX), "");
+
+        assert_eq!(safe_prefix("INFO ok", 0), "");
+        assert_eq!(safe_prefix("INFO ok", 4), "INFO");
+        assert_eq!(safe_prefix("INFO ok", 7), "INFO ok");
+        assert_eq!(safe_prefix("INFO ok", usize::MAX), "INFO ok");
+    }
+
+    #[test]
+    fn safe_prefix_respects_arabic_utf8_boundaries() {
+        let arabic = "سلام";
+        assert_eq!(safe_prefix(arabic, 0), "");
+        assert_eq!(safe_prefix(arabic, 1), "");
+        assert_eq!(safe_prefix(arabic, 2), "س");
+        assert_eq!(safe_prefix(arabic, 3), "س");
+        assert_eq!(safe_prefix(arabic, 4), "سل");
+        assert_eq!(safe_prefix(arabic, 7), "سلا");
+        assert_eq!(safe_prefix(arabic, 8), "سلام");
+        assert_eq!(safe_prefix(arabic, usize::MAX), "سلام");
+    }
+
+    #[test]
+    fn safe_prefix_respects_emoji_utf8_boundaries() {
+        let emoji_only = "🦀!";
+        assert_eq!(safe_prefix(emoji_only, 0), "");
+        assert_eq!(safe_prefix(emoji_only, 1), "");
+        assert_eq!(safe_prefix(emoji_only, 2), "");
+        assert_eq!(safe_prefix(emoji_only, 3), "");
+        assert_eq!(safe_prefix(emoji_only, 4), "🦀");
+        assert_eq!(safe_prefix(emoji_only, 5), "🦀!");
+
+        let mixed = "ع🦀!";
+        assert_eq!(safe_prefix(mixed, 0), "");
+        assert_eq!(safe_prefix(mixed, 1), "");
+        assert_eq!(safe_prefix(mixed, 2), "ع");
+        assert_eq!(safe_prefix(mixed, 3), "ع");
+        assert_eq!(safe_prefix(mixed, 5), "ع");
+        assert_eq!(safe_prefix(mixed, 6), "ع🦀");
+        assert_eq!(safe_prefix(mixed, 7), "ع🦀!");
+        assert_eq!(safe_prefix(mixed, usize::MAX), "ع🦀!");
+    }
+
+    #[test]
+    fn build_log_path_joins_absolute_relative_and_unicode_segments() {
+        let abs_base = Path::new("/var/log");
+        assert_eq!(
+            build_log_path(abs_base, "auth-svc", "app.log"),
+            PathBuf::from("/var/log").join("auth-svc").join("app.log")
+        );
+
+        let rel_base = Path::new("logs/dev");
+        assert_eq!(
+            build_log_path(rel_base, "scanner", "events.log"),
+            PathBuf::from("logs/dev").join("scanner").join("events.log")
+        );
+
+        assert_eq!(
+            build_log_path(abs_base, "خدمة-الأمن", "سجل-2026-🦀.log"),
+            PathBuf::from("/var/log")
+                .join("خدمة-الأمن")
+                .join("سجل-2026-🦀.log")
+        );
+    }
+
+    #[test]
+    fn scan_lines_handles_empty_slice() {
+        assert_eq!(scan_lines(&[], 0), (0, 0));
+        assert_eq!(scan_lines(&[], 8), (0, 0));
+        assert_eq!(scan_lines(&[], usize::MAX), (0, 0));
+    }
+
+    #[test]
+    fn scan_lines_aggregates_mixed_lines_across_preview_limits() {
+        let lines = ["INFO ok", "سلام 🦀 Rust", "مَرحبا", ""];
+        let expected = (37, 24);
+
+        for max_preview_bytes in [0, 1, 3, 7, 16, usize::MAX] {
+            assert_eq!(scan_lines(&lines, max_preview_bytes), expected);
+        }
+    }
+}
