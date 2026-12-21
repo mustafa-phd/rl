@@ -55,20 +55,36 @@ pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
             continue;
         }
         if text_start < i {
-            tape.push(XmlToken { kind: XmlTokenKind::Text, pos: text_start, slice: &input[text_start..i] });
+            tape.push(XmlToken {
+                kind: XmlTokenKind::Text,
+                pos: text_start,
+                slice: &input[text_start..i],
+            });
         }
 
         let open_pos = i;
         if input[i..].starts_with(b"<![CDATA[") {
             let content_start = i + 9;
-            let Some(end) = find_delim3(input, content_start, b"]]>") else { return tape; };
-            tape.push(XmlToken { kind: XmlTokenKind::CData, pos: open_pos, slice: &input[content_start..end] });
+            let Some(end) = find_delim3(input, content_start, b"]]>") else {
+                return tape;
+            };
+            tape.push(XmlToken {
+                kind: XmlTokenKind::CData,
+                pos: open_pos,
+                slice: &input[content_start..end],
+            });
             i = end + 3;
             text_start = i;
         } else if input[i..].starts_with(b"<!--") {
             let content_start = i + 4;
-            let Some(end) = find_delim3(input, content_start, b"-->") else { return tape; };
-            tape.push(XmlToken { kind: XmlTokenKind::Comment, pos: open_pos, slice: &input[content_start..end] });
+            let Some(end) = find_delim3(input, content_start, b"-->") else {
+                return tape;
+            };
+            tape.push(XmlToken {
+                kind: XmlTokenKind::Comment,
+                pos: open_pos,
+                slice: &input[content_start..end],
+            });
             i = end + 3;
             text_start = i;
         } else {
@@ -84,8 +100,16 @@ pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
                     None if b == b'"' || b == b'\'' => active_quote = Some(b),
                     None if b == b'>' => {
                         let slice_start = if is_end { open_pos + 2 } else { open_pos + 1 };
-                        let kind = if is_end { XmlTokenKind::EndTag } else { XmlTokenKind::StartTag };
-                        tape.push(XmlToken { kind, pos: open_pos, slice: &input[slice_start..j] });
+                        let kind = if is_end {
+                            XmlTokenKind::EndTag
+                        } else {
+                            XmlTokenKind::StartTag
+                        };
+                        tape.push(XmlToken {
+                            kind,
+                            pos: open_pos,
+                            slice: &input[slice_start..j],
+                        });
                         i = j + 1;
                         text_start = i;
                         closed = true;
@@ -102,7 +126,11 @@ pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
     }
 
     if text_start < len {
-        tape.push(XmlToken { kind: XmlTokenKind::Text, pos: text_start, slice: &input[text_start..len] });
+        tape.push(XmlToken {
+            kind: XmlTokenKind::Text,
+            pos: text_start,
+            slice: &input[text_start..len],
+        });
     }
     tape
 }
@@ -252,13 +280,7 @@ impl<'a> XmlScanState<'a> {
     }
 
     #[inline(always)]
-    fn process_block(
-        &mut self,
-        raw: XmlBlockMasks,
-        valid_mask: u64,
-        base: usize,
-        input: &'a [u8],
-    ) {
+    fn process_block(&mut self, raw: XmlBlockMasks, valid_mask: u64, base: usize, input: &'a [u8]) {
         let lt = raw.lt & valid_mask;
         let gt = raw.gt & valid_mask;
         let rbracket = raw.rbracket & valid_mask;
@@ -391,10 +413,28 @@ impl<'a> XmlScanState<'a> {
                     };
 
                     if single_quote_kind {
-                        let (q_mask, q_byte, init_in_q) = if active_quote == Some(b'\'') || (active_quote.is_none() && dq == 0 && sq != 0) {
-                            (sq, b'\'', if active_quote == Some(b'\'') { u64::MAX } else { 0 })
+                        let (q_mask, q_byte, init_in_q) = if active_quote == Some(b'\'')
+                            || (active_quote.is_none() && dq == 0 && sq != 0)
+                        {
+                            (
+                                sq,
+                                b'\'',
+                                if active_quote == Some(b'\'') {
+                                    u64::MAX
+                                } else {
+                                    0
+                                },
+                            )
                         } else {
-                            (dq, b'"', if active_quote == Some(b'"') { u64::MAX } else { 0 })
+                            (
+                                dq,
+                                b'"',
+                                if active_quote == Some(b'"') {
+                                    u64::MAX
+                                } else {
+                                    0
+                                },
+                            )
                         };
 
                         let in_quote = prefix_xor_u64(q_mask) ^ init_in_q;
@@ -435,7 +475,11 @@ impl<'a> XmlScanState<'a> {
                             }
                         }
                         if !closed {
-                            self.mode = ScanMode::Tag { open_pos, is_end, active_quote };
+                            self.mode = ScanMode::Tag {
+                                open_pos,
+                                is_end,
+                                active_quote,
+                            };
                             self.cursor = block_end;
                             break;
                         }
@@ -448,9 +492,19 @@ impl<'a> XmlScanState<'a> {
     #[inline]
     fn emit_tag(&mut self, open_pos: usize, close_pos: usize, is_end: bool, input: &'a [u8]) {
         let slice_start = if is_end { open_pos + 2 } else { open_pos + 1 };
-        let kind = if is_end { XmlTokenKind::EndTag } else { XmlTokenKind::StartTag };
-        self.tape.push(XmlToken { kind, pos: open_pos, slice: &input[slice_start..close_pos] });
-        self.mode = ScanMode::Text { text_start: close_pos + 1 };
+        let kind = if is_end {
+            XmlTokenKind::EndTag
+        } else {
+            XmlTokenKind::StartTag
+        };
+        self.tape.push(XmlToken {
+            kind,
+            pos: open_pos,
+            slice: &input[slice_start..close_pos],
+        });
+        self.mode = ScanMode::Text {
+            text_start: close_pos + 1,
+        };
         self.cursor = close_pos + 1;
     }
 
@@ -558,18 +612,72 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
 
     let tbl = Avx2Tables {
         lo_tbl: _mm256_setr_epi8(
-            LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4], LO_LANE[5], LO_LANE[6],
-            LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11], LO_LANE[12], LO_LANE[13],
-            LO_LANE[14], LO_LANE[15], LO_LANE[0], LO_LANE[1], LO_LANE[2], LO_LANE[3], LO_LANE[4],
-            LO_LANE[5], LO_LANE[6], LO_LANE[7], LO_LANE[8], LO_LANE[9], LO_LANE[10], LO_LANE[11],
-            LO_LANE[12], LO_LANE[13], LO_LANE[14], LO_LANE[15],
+            LO_LANE[0],
+            LO_LANE[1],
+            LO_LANE[2],
+            LO_LANE[3],
+            LO_LANE[4],
+            LO_LANE[5],
+            LO_LANE[6],
+            LO_LANE[7],
+            LO_LANE[8],
+            LO_LANE[9],
+            LO_LANE[10],
+            LO_LANE[11],
+            LO_LANE[12],
+            LO_LANE[13],
+            LO_LANE[14],
+            LO_LANE[15],
+            LO_LANE[0],
+            LO_LANE[1],
+            LO_LANE[2],
+            LO_LANE[3],
+            LO_LANE[4],
+            LO_LANE[5],
+            LO_LANE[6],
+            LO_LANE[7],
+            LO_LANE[8],
+            LO_LANE[9],
+            LO_LANE[10],
+            LO_LANE[11],
+            LO_LANE[12],
+            LO_LANE[13],
+            LO_LANE[14],
+            LO_LANE[15],
         ),
         hi_tbl: _mm256_setr_epi8(
-            HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4], HI_LANE[5], HI_LANE[6],
-            HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11], HI_LANE[12], HI_LANE[13],
-            HI_LANE[14], HI_LANE[15], HI_LANE[0], HI_LANE[1], HI_LANE[2], HI_LANE[3], HI_LANE[4],
-            HI_LANE[5], HI_LANE[6], HI_LANE[7], HI_LANE[8], HI_LANE[9], HI_LANE[10], HI_LANE[11],
-            HI_LANE[12], HI_LANE[13], HI_LANE[14], HI_LANE[15],
+            HI_LANE[0],
+            HI_LANE[1],
+            HI_LANE[2],
+            HI_LANE[3],
+            HI_LANE[4],
+            HI_LANE[5],
+            HI_LANE[6],
+            HI_LANE[7],
+            HI_LANE[8],
+            HI_LANE[9],
+            HI_LANE[10],
+            HI_LANE[11],
+            HI_LANE[12],
+            HI_LANE[13],
+            HI_LANE[14],
+            HI_LANE[15],
+            HI_LANE[0],
+            HI_LANE[1],
+            HI_LANE[2],
+            HI_LANE[3],
+            HI_LANE[4],
+            HI_LANE[5],
+            HI_LANE[6],
+            HI_LANE[7],
+            HI_LANE[8],
+            HI_LANE[9],
+            HI_LANE[10],
+            HI_LANE[11],
+            HI_LANE[12],
+            HI_LANE[13],
+            HI_LANE[14],
+            HI_LANE[15],
         ),
         mask_0f: _mm256_set1_epi8(0x0F),
         zero: _mm256_setzero_si256(),
@@ -601,18 +709,20 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
         };
 
         let lo0 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v0, t.mask_0f));
-        let hi0 =
-            _mm256_shuffle_epi8(t.hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), t.mask_0f));
-        let non_s0 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), t.zero)) as u32
-                as u64;
+        let hi0 = _mm256_shuffle_epi8(
+            t.hi_tbl,
+            _mm256_and_si256(_mm256_srli_epi16(v0, 4), t.mask_0f),
+        );
+        let non_s0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), t.zero))
+            as u32 as u64;
 
         let lo1 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v1, t.mask_0f));
-        let hi1 =
-            _mm256_shuffle_epi8(t.hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), t.mask_0f));
-        let non_s1 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), t.zero)) as u32
-                as u64;
+        let hi1 = _mm256_shuffle_epi8(
+            t.hi_tbl,
+            _mm256_and_si256(_mm256_srli_epi16(v1, 4), t.mask_0f),
+        );
+        let non_s1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), t.zero))
+            as u32 as u64;
 
         let structural = !(non_s0 | (non_s1 << 32));
         // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2")]`، و `eq_mask_64` تستخدم AVX2 فقط على سجلات قيَم.
@@ -684,7 +794,10 @@ mod tests {
         let simd = scan_xml_simd(input);
 
         let label = String::from_utf8_lossy(input);
-        assert_eq!(portable, naive, "scan_xml_simd_portable mismatch on {label}");
+        assert_eq!(
+            portable, naive,
+            "scan_xml_simd_portable mismatch on {label}"
+        );
         assert_eq!(simd, naive, "scan_xml_simd mismatch on {label}");
 
         #[cfg(target_arch = "x86_64")]

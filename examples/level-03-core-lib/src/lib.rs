@@ -165,11 +165,17 @@ mod tests {
     fn parse_port_variants_and_error_source() {
         assert_eq!(parse_port("8443").unwrap(), 8443);
         assert!(matches!(parse_port("   "), Err(ConfigError::EmptyInput)));
-        assert!(matches!(parse_port("443"), Err(ConfigError::OutOfRange(443))));
+        assert!(matches!(
+            parse_port("443"),
+            Err(ConfigError::OutOfRange(443))
+        ));
 
         let err = parse_port("abc").unwrap_err();
         assert!(matches!(err, ConfigError::InvalidPort(_)));
-        assert!(err.source().is_some(), "يجب أن يحافظ #[from] على Error::source()");
+        assert!(
+            err.source().is_some(),
+            "يجب أن يحافظ #[from] على Error::source()"
+        );
     }
 
     #[test]

@@ -265,7 +265,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<&str>(2);
         tx.try_send("req-1").unwrap();
         tx.try_send("req-2").unwrap();
-        assert!(matches!(tx.try_send("req-3"), Err(TrySendError::Full("req-3"))));
+        assert!(matches!(
+            tx.try_send("req-3"),
+            Err(TrySendError::Full("req-3"))
+        ));
 
         // بمجرد استهلاك عنصر واحد تُتاح خانة جديدة فورًا
         assert_eq!(rx.recv().await, Some("req-1"));

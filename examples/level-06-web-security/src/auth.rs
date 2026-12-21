@@ -232,8 +232,7 @@ pub fn sign_jwt_hs256(
         base64url_encode(&claims_json)
     );
 
-    let mut mac =
-        HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
+    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
     mac.update(signing_input.as_bytes());
     let tag = mac.finalize().into_bytes();
 
@@ -265,8 +264,7 @@ pub fn validate_jwt_hs256(
 
     let provided_sig = base64url_decode(sig_b64)?;
     let signing_input = format!("{h_b64}.{c_b64}");
-    let mut mac =
-        HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
+    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
     mac.update(signing_input.as_bytes());
     let expected_sig = mac.finalize().into_bytes();
 
@@ -324,7 +322,10 @@ impl AuthSession<Unauthenticated> {
     }
 
     /// ينقل الجلسة إلى حالة `PasswordVerified` فقط عند صحة كلمة المرور.
-    pub fn verify_password(self, password_ok: bool) -> Result<AuthSession<PasswordVerified>, AuthError> {
+    pub fn verify_password(
+        self,
+        password_ok: bool,
+    ) -> Result<AuthSession<PasswordVerified>, AuthError> {
         if !password_ok {
             return Err(AuthError::InvalidCredentials);
         }
@@ -415,14 +416,11 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
-        let entry = self
-            .records
-            .entry(key.to_string())
-            .or_insert(FailureState {
-                window_start: now_unix,
-                failures: 0,
-                locked_until: None,
-            });
+        let entry = self.records.entry(key.to_string()).or_insert(FailureState {
+            window_start: now_unix,
+            failures: 0,
+            locked_until: None,
+        });
 
         if let Some(unlock_at) = entry.locked_until {
             if now_unix < unlock_at {
@@ -465,8 +463,16 @@ pub(crate) fn base64url_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(B64URL_ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
@@ -527,10 +533,22 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.as_str(), "alice@company.com");
 
-        assert_eq!(CanonicalEmail::parse("no-at-sign.com"), Err(AuthError::InvalidEmail));
-        assert_eq!(CanonicalEmail::parse("a@b@c.com"), Err(AuthError::InvalidEmail));
-        assert_eq!(CanonicalEmail::parse("a@localhost"), Err(AuthError::InvalidEmail));
-        assert_eq!(CanonicalEmail::parse("a\r\n@company.com"), Err(AuthError::InvalidEmail));
+        assert_eq!(
+            CanonicalEmail::parse("no-at-sign.com"),
+            Err(AuthError::InvalidEmail)
+        );
+        assert_eq!(
+            CanonicalEmail::parse("a@b@c.com"),
+            Err(AuthError::InvalidEmail)
+        );
+        assert_eq!(
+            CanonicalEmail::parse("a@localhost"),
+            Err(AuthError::InvalidEmail)
+        );
+        assert_eq!(
+            CanonicalEmail::parse("a\r\n@company.com"),
+            Err(AuthError::InvalidEmail)
+        );
     }
 
     #[test]

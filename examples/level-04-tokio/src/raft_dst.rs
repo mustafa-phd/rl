@@ -687,8 +687,8 @@ impl RaftNode {
                 if term > self.current_term {
                     self.step_down(term, clock, rng, trace);
                 }
-                let up_to_date =
-                    (last_log_term, last_log_index) >= (self.last_log_term(), self.last_log_index());
+                let up_to_date = (last_log_term, last_log_index)
+                    >= (self.last_log_term(), self.last_log_index());
                 let can_vote = self.voted_for.is_none() || self.voted_for == Some(candidate_id);
                 let grant = term == self.current_term && can_vote && up_to_date;
                 if grant {
@@ -929,7 +929,12 @@ impl SimCluster {
     pub fn trigger_simultaneous_elections(&mut self, candidates: &[NodeId]) {
         for &id in candidates {
             if let Some(node) = self.nodes.get_mut(&id) {
-                node.start_election(&self.clock, &mut self.rng, &mut self.network, &mut self.trace);
+                node.start_election(
+                    &self.clock,
+                    &mut self.rng,
+                    &mut self.network,
+                    &mut self.trace,
+                );
             }
         }
     }
@@ -956,7 +961,12 @@ impl SimCluster {
         let node_ids: Vec<NodeId> = self.nodes.keys().copied().collect();
         for id in node_ids {
             if let Some(node) = self.nodes.get_mut(&id) {
-                node.on_tick(&self.clock, &mut self.rng, &mut self.network, &mut self.trace);
+                node.on_tick(
+                    &self.clock,
+                    &mut self.rng,
+                    &mut self.network,
+                    &mut self.trace,
+                );
             }
         }
 
@@ -1223,7 +1233,9 @@ mod tests {
         cluster.run_ticks(60);
 
         assert_eq!(cluster.nodes()[&old_leader].role, Role::Follower);
-        assert!(cluster.nodes()[&old_leader].current_term >= cluster.nodes()[&new_leader].current_term);
+        assert!(
+            cluster.nodes()[&old_leader].current_term >= cluster.nodes()[&new_leader].current_term
+        );
         assert_eq!(
             cluster.nodes()[&old_leader].applied,
             cluster.nodes()[&new_leader].applied
@@ -1291,7 +1303,10 @@ mod tests {
         );
 
         assert_eq!(voter.current_term, 3);
-        assert_eq!(voter.voted_for, None, "voter must reject stale-log candidate");
+        assert_eq!(
+            voter.voted_for, None,
+            "voter must reject stale-log candidate"
+        );
     }
 
     #[test]

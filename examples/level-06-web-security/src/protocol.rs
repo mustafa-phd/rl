@@ -263,7 +263,10 @@ impl IdempotentReservationGuard {
         idempotency_key: &str,
         amount: u64,
     ) -> Result<ReservationOutcome, ProtocolError> {
-        let mut guard = self.state.lock().map_err(|_| ProtocolError::StatePoisoned)?;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ProtocolError::StatePoisoned)?;
         if let Some(&prev_amount) = guard.seen_keys.get(idempotency_key) {
             if prev_amount != amount {
                 return Err(ProtocolError::IdempotencyConflict);
@@ -286,7 +289,10 @@ impl IdempotentReservationGuard {
 
     /// يعيد الرصيد المتبقي الحالي.
     pub fn remaining(&self) -> Result<u64, ProtocolError> {
-        let guard = self.state.lock().map_err(|_| ProtocolError::StatePoisoned)?;
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ProtocolError::StatePoisoned)?;
         Ok(guard.remaining)
     }
 }
@@ -321,7 +327,11 @@ mod tests {
             assert!(!is_safe_ssrf_ip(ip), "expected SSRF guard to block {raw}");
         }
 
-        let allowed = ["93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"];
+        let allowed = [
+            "93.184.216.34",
+            "1.1.1.1",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ];
         for raw in allowed {
             let ip = IpAddr::from_str(raw).unwrap();
             assert!(is_safe_ssrf_ip(ip), "expected SSRF guard to allow {raw}");

@@ -32,6 +32,12 @@ jobs:
       - name: Run course verification
         run: python3 scripts/verify_course.py
 
+      - name: Check examples workspace formatting
+        run: cargo fmt --manifest-path examples/Cargo.toml --all -- --check
+
+      - name: Check exercises workspace formatting
+        run: cargo fmt --manifest-path exercises/Cargo.toml --all -- --check
+
       - name: Run Cargo workspace tests
         run: cargo test --locked --manifest-path examples/Cargo.toml
 
@@ -114,9 +120,6 @@ jobs:
       - name: Run Clippy on level-10-nostd
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings
 
-      - name: Check level-10-nostd formatting
-        run: cargo fmt --manifest-path examples/Cargo.toml -p level-10-nostd -- --check
-
       - name: Run Clippy on level-11-security
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-11-security --all-targets -- -D warnings
 
@@ -128,9 +131,6 @@ jobs:
 
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
-
-      - name: Check ex-10-nostd-mmio formatting
-        run: cargo fmt --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio -- --check
 
       - name: Verify starter exercises workspace compiles
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run

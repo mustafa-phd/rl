@@ -395,8 +395,14 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
 /// assert_eq!(level_07_performance::cache_set_index(4160, 64, 64), 1);
 /// ```
 pub fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -> usize {
-    assert!(line_bytes.is_power_of_two(), "line_bytes must be a power of two");
-    assert!(num_sets.is_power_of_two(), "num_sets must be a power of two");
+    assert!(
+        line_bytes.is_power_of_two(),
+        "line_bytes must be a power of two"
+    );
+    assert!(
+        num_sets.is_power_of_two(),
+        "num_sets must be a power of two"
+    );
     (byte_offset >> line_bytes.trailing_zeros()) & (num_sets - 1)
 }
 
@@ -408,8 +414,14 @@ pub fn count_unique_cache_sets(
     line_bytes: usize,
     num_sets: usize,
 ) -> usize {
-    assert!(line_bytes.is_power_of_two(), "line_bytes must be a power of two");
-    assert!(num_sets.is_power_of_two(), "num_sets must be a power of two");
+    assert!(
+        line_bytes.is_power_of_two(),
+        "line_bytes must be a power of two"
+    );
+    assert!(
+        num_sets.is_power_of_two(),
+        "num_sets must be a power of two"
+    );
 
     let mut seen = vec![false; num_sets];
     let mut unique = 0usize;
@@ -500,7 +512,10 @@ mod tests {
             (&[1.0; 8], &[2.0; 8]),
             (&[1.0; 19], &[3.0; 19]),
             // أطوال غير متساوية للتأكد من استخدام min(len) بشكل متطابق
-            (&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0], &[2.0; 9]),
+            (
+                &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+                &[2.0; 9],
+            ),
         ];
 
         for &(a, b) in cases {
@@ -611,11 +626,19 @@ mod tests {
         let num_sets = 64;
 
         // خطوة 4096B (قوة للعدد 2) تسقط كل 64 وصولًا في مجموعة واحدة فقط (تصادم تام!)
-        assert_eq!(count_unique_cache_sets(0, 4096, 64, line_bytes, num_sets), 1);
+        assert_eq!(
+            count_unique_cache_sets(0, 4096, 64, line_bytes, num_sets),
+            1
+        );
         // خطوة 4160B (65 * 64B، أولي نسبيًا مع 64) تغطي جميع المجموعات الـ 64 بالتساوي
-        assert_eq!(count_unique_cache_sets(0, 4160, 64, line_bytes, num_sets), 64);
+        assert_eq!(
+            count_unique_cache_sets(0, 4160, 64, line_bytes, num_sets),
+            64
+        );
 
-        let buf: Vec<u64> = (0..16_384).map(|i| (i as u64).wrapping_mul(3) + 1).collect();
+        let buf: Vec<u64> = (0..16_384)
+            .map(|i| (i as u64).wrapping_mul(3) + 1)
+            .collect();
         assert_eq!(strided_sum_u64(&[], 512, 16), 0);
         assert_eq!(strided_sum_u64(&buf, 0, 16), 0);
         let s_pow2 = strided_sum_u64(&buf, 512, 64);
@@ -639,7 +662,10 @@ mod tests {
         let unpadded = UnpaddedCounters::new();
         let padded = CachePaddedCounters::new();
 
-        assert_eq!(increment_unpadded_counters(&unpadded, iters), (iters, iters));
+        assert_eq!(
+            increment_unpadded_counters(&unpadded, iters),
+            (iters, iters)
+        );
         assert_eq!(
             increment_cache_padded_counters(&padded, iters),
             (iters, iters)

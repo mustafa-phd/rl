@@ -168,6 +168,9 @@ mod tests {
         let distinct_traces: BTreeSet<Vec<(u64, usize)>> = (1..=8)
             .map(|seed| seeded_dst_election_trace(seed, 3, 12))
             .collect();
-        assert!(distinct_traces.len() > 1, "البذور المختلفة يجب أن تستكشف مسارات مختلفة");
+        assert!(
+            distinct_traces.len() > 1,
+            "البذور المختلفة يجب أن تستكشف مسارات مختلفة"
+        );
     }
 }

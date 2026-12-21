@@ -138,7 +138,10 @@ mod tests {
     #[test]
     fn ffi_guarded_div_catches_panics_and_writes_output() {
         // SAFETY: نختبر رفض المؤشر الصفري قبل الكتابة.
-        assert_eq!(unsafe { ffi_guarded_div(10, 2, std::ptr::null_mut()) }, FFI_ERR_NULL);
+        assert_eq!(
+            unsafe { ffi_guarded_div(10, 2, std::ptr::null_mut()) },
+            FFI_ERR_NULL
+        );
 
         let mut out: c_int = -999;
         // SAFETY: `&raw mut out` مؤشر محاذًى وصالح للكتابة.
@@ -147,7 +150,10 @@ mod tests {
 
         // القسمة على صفر وفيضان c_int::MIN / -1 يجب أن تُلتقط بـ catch_unwind وتعيد FFI_ERR_PANIC.
         // SAFETY: `&raw mut out` مؤشر صالح، والدالة تلتقط الـ panic ولا تكتب عند الفشل.
-        assert_eq!(unsafe { ffi_guarded_div(10, 0, &raw mut out) }, FFI_ERR_PANIC);
+        assert_eq!(
+            unsafe { ffi_guarded_div(10, 0, &raw mut out) },
+            FFI_ERR_PANIC
+        );
         assert_eq!(out, 7);
 
         // SAFETY: `&raw mut out` مؤشر صالح للكتابة.

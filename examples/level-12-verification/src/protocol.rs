@@ -66,32 +66,50 @@ impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TruncatedHeader { actual, expected } => {
-                write!(f, "truncated header: got {actual} bytes, expected at least {expected}")
+                write!(
+                    f,
+                    "truncated header: got {actual} bytes, expected at least {expected}"
+                )
             }
             Self::InvalidMagic { found } => {
-                write!(f, "invalid frame magic: 0x{found:04X} (expected 0x{MAGIC_U16:04X})")
+                write!(
+                    f,
+                    "invalid frame magic: 0x{found:04X} (expected 0x{MAGIC_U16:04X})"
+                )
             }
             Self::UnsupportedVersion { found } => {
-                write!(f, "unsupported protocol version: {found} (expected {PROTOCOL_VERSION})")
+                write!(
+                    f,
+                    "unsupported protocol version: {found} (expected {PROTOCOL_VERSION})"
+                )
             }
             Self::UnknownKind { found } => write!(f, "unknown frame kind: {found}"),
             Self::PayloadTooLarge { declared, max } => {
                 write!(f, "payload length {declared} exceeds max {max}")
             }
             Self::TruncatedPayload { declared, actual } => {
-                write!(f, "truncated payload: declared {declared} bytes, only {actual} available")
+                write!(
+                    f,
+                    "truncated payload: declared {declared} bytes, only {actual} available"
+                )
             }
             Self::TrailingBytes { trailing } => {
                 write!(f, "unexpected {trailing} trailing bytes after frame")
             }
             Self::ChecksumMismatch { expected, actual } => {
-                write!(f, "checksum mismatch: header=0x{expected:04X}, computed=0x{actual:04X}")
+                write!(
+                    f,
+                    "checksum mismatch: header=0x{expected:04X}, computed=0x{actual:04X}"
+                )
             }
             Self::BufferTooSmall {
                 required,
                 available,
             } => {
-                write!(f, "destination buffer too small: need {required} bytes, have {available}")
+                write!(
+                    f,
+                    "destination buffer too small: need {required} bytes, have {available}"
+                )
             }
         }
     }
@@ -304,14 +322,7 @@ pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError
             max: MAX_PAYLOAD_LEN,
         })?;
 
-    Ok((
-        FrameRef {
-            kind,
-            seq,
-            payload,
-        },
-        consumed,
-    ))
+    Ok((FrameRef { kind, seq, payload }, consumed))
 }
 
 /// فك ترميز إطار واحد بالضبط من الشريحة الكاملة مع رفض أي بايتات زائدة.
@@ -332,9 +343,13 @@ mod tests {
 
     #[test]
     fn roundtrip_all_kinds_and_boundary_payloads() {
-        for (idx, kind) in [FrameKind::Telemetry, FrameKind::Command, FrameKind::Heartbeat]
-            .into_iter()
-            .enumerate()
+        for (idx, kind) in [
+            FrameKind::Telemetry,
+            FrameKind::Command,
+            FrameKind::Heartbeat,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let payload = match idx {
                 0 => Vec::new(),

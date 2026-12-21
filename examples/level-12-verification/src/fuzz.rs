@@ -130,7 +130,8 @@ fn edge_case_seeds() -> Vec<Vec<u8>> {
         vec![b'R', b'L', 1, 1, 0, 0, 0, 1, 0xFF, 0xFF, 0, 0], // طول مبالغ فيه
     ];
 
-    if let Ok(f1) = Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).and_then(|f| f.encode())
+    if let Ok(f1) =
+        Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).and_then(|f| f.encode())
     {
         if let Ok(f2) =
             Frame::new(FrameKind::Command, 2, b"throttle".to_vec()).and_then(|f| f.encode())
@@ -232,7 +233,10 @@ mod tests {
             }
         }
 
-        let report = service.shutdown().await.expect("clean shutdown after fuzzing");
+        let report = service
+            .shutdown()
+            .await
+            .expect("clean shutdown after fuzzing");
         assert_eq!(report.frames_accepted, report.frames_processed);
         assert!(report.frames_accepted >= valid_submitted);
         assert!(report.frames_rejected_protocol > 0);

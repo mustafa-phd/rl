@@ -253,7 +253,12 @@ pub fn scan_swar(input: &[u8]) -> Tape<'_> {
         let mut tail = [0u8; 8];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u8 << remainder.len()) - 1;
-        state.process_word(u64::from_le_bytes(tail), chunks.len() * 8, valid_mask, input);
+        state.process_word(
+            u64::from_le_bytes(tail),
+            chunks.len() * 8,
+            valid_mask,
+            input,
+        );
     }
 
     state.tape

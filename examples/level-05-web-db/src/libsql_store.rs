@@ -144,20 +144,13 @@ mod tests {
         assert!(bypass.is_none());
 
         // محاولة إسقاط الجدول عبر حقن SQL
-        let drop_attempt = store
-            .find_by_name("'; DROP TABLE items; --")
-            .await
-            .unwrap();
+        let drop_attempt = store.find_by_name("'; DROP TABLE items; --").await.unwrap();
         assert!(drop_attempt.is_none());
 
         // الجدول ما زال سليمًا والبيانات محفوظة
         assert_eq!(store.count_items().await.unwrap(), 1);
         assert_eq!(
-            store
-                .find_by_name("admin")
-                .await
-                .unwrap()
-                .map(|i| i.role),
+            store.find_by_name("admin").await.unwrap().map(|i| i.role),
             Some("owner".into())
         );
     }
