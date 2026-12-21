@@ -1,18 +1,21 @@
 //! درسا 5.1 و 5.1ب: خادم `Axum` بحالة مشتركة `Arc` ومستخرجات مقيّدة بالأنواع
-//! (`Json`/`Path`/`State`) مع طبقات وسيط `tower` (`TimeoutLayer` و `ConcurrencyLimitLayer`).
+//! (`Json`/`Path`/`State`) مع سقف حجم الجسم (`DefaultBodyLimit`) وطبقات وسيط `tower`
+//! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
     error_handling::HandleErrorLayer,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     routing::{get, post},
     BoxError, Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder};
+use tower::{
+    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
+};
 
 use crate::libsql_store::{Item, LibsqlError, LibsqlStore};
 
@@ -97,7 +100,9 @@ async fn get_item(
 }
 
 async fn handle_middleware_error(err: BoxError) -> StatusCode {
-    if err.is::<tower::timeout::error::Elapsed>() {
+    if err.is::<tower::load_shed::error::Overloaded>() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if err.is::<tower::timeout::error::Elapsed>() {
         StatusCode::REQUEST_TIMEOUT
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -105,6 +110,7 @@ async fn handle_middleware_error(err: BoxError) -> StatusCode {
 }
 
 /// تطبيق طبقات وسيط `tower` (معالجة الأخطاء، المهلة الزمنية، وحدّ التزامن) على موجّه `Axum`.
+#[cfg(test)]
 fn with_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
     let middleware = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(handle_middleware_error))
@@ -114,7 +120,19 @@ fn with_middleware(router: Router, timeout: Duration, max_concurrency: usize) ->
     router.with_state(()).layer(middleware)
 }
 
-/// بناء موجّه `Axum` مع طبقات `tower` للحماية بسقف زمني وحدّ تزامن (`Backpressure`).
+/// تطبيق طبقات وسيط `tower` مع الرفض الفوري (`LoadShedLayer`) فوق حدّ التزامن والمهلة الزمنية.
+fn with_load_shed_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
+    let middleware = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(handle_middleware_error))
+        .layer(LoadShedLayer::new())
+        .layer(ConcurrencyLimitLayer::new(max_concurrency))
+        .layer(TimeoutLayer::new(timeout));
+
+    router.with_state(()).layer(middleware)
+}
+
+/// بناء موجّه `Axum` بسقف حجم الجسم (`DefaultBodyLimit`) وطبقات `tower` للرفض الفوري
+/// (`LoadShedLayer`) وحدّ التزامن والمهلة الزمنية.
 pub fn build_router(state: Arc<AppState>) -> Router {
     let router = Router::new()
         .route("/health", get(health))
@@ -122,9 +140,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/readyz", get(readyz))
         .route("/items", post(create_item))
         .route("/items/:id", get(get_item))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state);
 
-    with_middleware(router, Duration::from_secs(5), 64)
+    with_load_shed_middleware(router, Duration::from_secs(5), 64)
 }
 
 #[cfg(test)]
@@ -402,5 +421,90 @@ mod tests {
         assert_eq!(req2.await.unwrap(), StatusCode::OK);
         assert_eq!(peak.load(Ordering::SeqCst), 1);
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn post_item_rejects_body_over_64kib_with_payload_too_large() {
+        let state = AppState::in_memory().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+
+        let oversized_name = "a".repeat(64 * 1024);
+        let payload = format!(r#"{{"name":"{oversized_name}","role":"engineer"}}"#);
+        assert!(payload.len() > 64 * 1024);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/items")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(state.db.count_items().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn load_shed_layer_returns_service_unavailable_when_saturated() {
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let router = Router::new().route(
+            "/gated",
+            get({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move || {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+
+        let app = with_load_shed_middleware(router, Duration::from_secs(5), 1);
+
+        let app1 = app.clone();
+        let req1 = tokio::spawn(async move {
+            app1.oneshot(
+                Request::builder()
+                    .uri("/gated")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        });
+
+        // انتظر حتى يدخل الطلب الأول ويحجز التصريح الوحيد.
+        entered.notified().await;
+
+        // الطلب الثاني يُرفَض فورًا بـ 503 دون انتظار تحرير الطلب الأول.
+        let resp2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gated")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // أطلق الطلب الأول وتحقّق من نجاحه.
+        release.notify_one();
+        assert_eq!(req1.await.unwrap(), StatusCode::OK);
     }
 }
