@@ -7,7 +7,7 @@
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) وتطبيع الكاش و`Open Redirect` (`/%5cevil.com`) وأمن `GraphQL` (المقاطع الدائرية وتفويض الحقول) و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 3 و5 (`is_safe_ssrf_ip` و`validate_safe_redirect`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 1–4 (`is_safe_ssrf_ip`، `validate_safe_redirect`، `check_graphql_budget`، و`IdempotentReservationGuard`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) ومفتاح التكافؤ (`Idempotency`)
@@ -223,22 +223,56 @@ fn is_http_token(b: u8) -> bool {
 }
 
 fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
+    if raw_head.is_empty() || raw_head.contains('\0') {
+        return Err("empty or NUL header block rejected");
+    }
     if raw_head.bytes().enumerate().any(|(i, b)| {
         (b == b'\n' && (i == 0 || raw_head.as_bytes()[i - 1] != b'\r'))
             || (b == b'\r' && raw_head.as_bytes().get(i + 1) != Some(&b'\n'))
     }) {
         return Err("bare CR/LF smuggling rejected");
     }
-    let (mut has_cl, mut has_te) = (false, false);
-    for line in raw_head.split("\r\n").skip(1) {
-        if line.is_empty() { break; }
+    let header_block = raw_head
+        .strip_suffix("\r\n\r\n")
+        .ok_or("unterminated header block rejected")?;
+    if header_block.contains("\r\n\r\n") {
+        return Err("embedded smuggled header block rejected");
+    }
+    let mut lines = header_block.split("\r\n");
+    let request_line = lines.next().ok_or("missing request line")?;
+    let mut parts = request_line.split(' ');
+    let (method, target, version) = (
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+    );
+    if parts.next().is_some()
+        || method.is_empty()
+        || !method.bytes().all(is_http_token)
+        || target.is_empty()
+        || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || !matches!(version, "HTTP/1.1" | "HTTP/1.0")
+    {
+        return Err("invalid HTTP/1 request line rejected");
+    }
+    let (mut has_cl, mut has_te, mut host_count) = (false, false, 0usize);
+    for line in lines {
+        if line.is_empty() { return Err("unexpected empty header line"); }
         if line.starts_with([' ', '\t']) { return Err("obs-fold rejected"); }
         let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
         if name.is_empty() || !name.bytes().all(is_http_token) {
             return Err("invalid header name (e.g. space before colon)");
         }
+        if raw_val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err("control character in header value rejected");
+        }
         let val = raw_val.trim_matches([' ', '\t']);
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case("host") {
+            host_count += 1;
+            if host_count > 1 || val.is_empty() {
+                return Err("duplicate or empty Host header rejected");
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
             if has_cl
                 || val.is_empty()
                 || !val.bytes().all(|b| b.is_ascii_digit())
@@ -248,11 +282,14 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
             }
             has_cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if has_te || !val.eq_ignore_ascii_case("chunked") {
+            if version == "HTTP/1.0" || has_te || !val.eq_ignore_ascii_case("chunked") {
                 return Err("TE.TE obfuscation rejected");
             }
             has_te = true;
         }
+    }
+    if version == "HTTP/1.1" && host_count != 1 {
+        return Err("HTTP/1.1 requires exactly one Host header");
     }
     match (has_cl, has_te) {
         (true, true) => Err("CL.TE / TE.CL ambiguity rejected"),
@@ -318,6 +355,9 @@ fn main() {
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n").is_err());
     assert!(validate_http1_framing("POST / HTTP/1.1\r\nTransfer-Encoding:\r\n chunked\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\n\r\n").is_err()); // missing Host
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\nX-Test: bad\x07val\r\n\r\n").is_err());
     assert!(validate_h2_downgrade(&[("content-length", "0")], 19).is_err());
     assert!(validate_h2_downgrade(&[("content-length", "+5")], 5).is_err());
     assert!(validate_h2_downgrade(&[("content-length", "5"), ("content-length", "5")], 5).is_err());
@@ -394,7 +434,8 @@ fn canonical_cache_key(
     headers: &[(&str, &str)],
     allowed_params: &[&str],
 ) -> Result<String, &'static str> {
-    if matches!(method, "GET" | "HEAD") && body_len > 0 {
+    let method_upper = method.to_ascii_uppercase();
+    if matches!(method_upper.as_str(), "GET" | "HEAD") && body_len > 0 {
         return Err("Fat GET rejected");
     }
     for &(h, _) in headers {
@@ -415,9 +456,10 @@ fn canonical_cache_key(
         }
     }
     if !path.starts_with('/')
-        || path.contains(['\\', '#', '?'])
+        || path.contains(['\\', '#', '?', ';'])
         || path.contains("//")
-        || path.split('/').any(|s| s == "." || s == "..")
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || path.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
     {
         return Err("unsafe cache path rejected");
     }
@@ -426,9 +468,10 @@ fn canonical_cache_key(
         return Err("multi-layer percent encoding rejected");
     }
     if !decoded_path.starts_with('/')
-        || decoded_path.contains(['\\', '#', '?'])
+        || decoded_path.contains(['\\', '#', '?', ';'])
         || decoded_path.contains("//")
-        || decoded_path.split('/').any(|s| s == "." || s == "..")
+        || decoded_path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || decoded_path.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
     {
         return Err("unsafe decoded cache path rejected");
     }
@@ -443,8 +486,8 @@ fn canonical_cache_key(
     }
     let mut kept: BTreeMap<String, String> = BTreeMap::new();
     if let Some(q) = query {
-        if q.contains([';', '#']) {
-            return Err("Parameter Cloaking ';' rejected");
+        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Parameter Cloaking ';' or control byte rejected");
         }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
             let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -455,8 +498,12 @@ fn canonical_cache_key(
             {
                 return Err("multi-layer query encoding rejected");
             }
-            if k.contains([';', '#']) || v.contains([';', '#']) {
-                return Err("encoded Parameter Cloaking ';' rejected");
+            if k.contains([';', '#'])
+                || v.contains([';', '#'])
+                || k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || v.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err("encoded Parameter Cloaking ';' or control byte rejected");
             }
             if allowed_params.contains(&k.as_str()) && kept.insert(k, v).is_some() {
                 return Err("duplicate allowed query parameter (HPP) rejected");
@@ -479,6 +526,10 @@ fn canonical_cache_key(
 fn main() {
     assert_eq!(canonical_cache_key("GET", "/docs", Some("utm=1&lang=ar"), 0, &[], &["lang"]), Ok("/docs?lang=ar".into()));
     assert!(canonical_cache_key("GET", "/docs", None, 16, &[], &[]).is_err()); // Fat GET
+    assert!(canonical_cache_key("get", "/docs", None, 16, &[], &[]).is_err()); // lowercase Fat GET
+    assert!(canonical_cache_key("GET", "/docs/foo\x07bar", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/static/..;/account/settings/x.css", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/static/..%3b/account/settings/x.css", None, 0, &[], &[]).is_err());
     assert!(canonical_cache_key("GET", "/docs", None, 0, &[("X-Forwarded-Host", "evil.com")], &[]).is_err());
     assert!(canonical_cache_key("GET", "/docs", Some("utm=1;cb=evil"), 0, &[], &["cb"]).is_err());
     assert!(canonical_cache_key("GET", "/docs", Some("lang=ar&lang=en"), 0, &[], &["lang"]).is_err());

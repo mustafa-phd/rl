@@ -7,7 +7,7 @@
 > **تطبيق ومختبر عملي مرافق:** راجع الحزمة المرجعية الشاملة لضوابط `OWASP` في [`src/lib.rs`](../examples/level-06-web-security/src/lib.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مجموعة التمارين الستة الكاملة للمستوى 6 في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مجموعة التمارين العشرين الكاملة للمستوى 6 عبر الوحدات الثلاث ([`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs)) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: بوابة سياسة أمنية (`SecurityPolicyGate`) تربط مخاطر `OWASP` بفحص حتمي

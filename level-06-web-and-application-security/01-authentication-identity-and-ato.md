@@ -9,7 +9,7 @@
 > **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 2 (`constant_time_eq`) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، و`AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
