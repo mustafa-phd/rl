@@ -46,6 +46,15 @@ jobs:
           test -n "$output"
           printf '%s\n' "$output" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["matched"] == 2, f"unexpected report: {data}"'
 
+      - name: Run Clippy on level-04-tokio
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-04-tokio --all-targets -- -D warnings
+
+      - name: Run level-04-tokio tasks_and_channels example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
+
+      - name: Run level-04-tokio select_and_shutdown example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+
       - name: Run Clippy on level-05-web-db
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
 

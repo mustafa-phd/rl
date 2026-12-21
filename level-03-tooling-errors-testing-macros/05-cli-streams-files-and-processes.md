@@ -42,21 +42,21 @@ fn main() -> io::Result<()> {
 
 ```rust
 // [خارجي: يتطلب clap = { version = "4", features = ["derive"] } و serde = { version = "1", features = ["derive"] } و serde_json]
-// use clap::Parser;
-// use serde::{Deserialize, Serialize};
-//
-// #[derive(Parser)]
-// #[command(version, about = "أداة تحليل سجلات سريعة")]
-// struct Cli {
-//     #[arg(short, long)]
-//     input: std::path::PathBuf,
-//     #[arg(long, default_value_t = false)]
-//     json: bool,
-// }
-//
-// #[derive(Serialize, Deserialize)]
-// struct Report { matched: usize, status: String }
-// // نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو bincode::serialize(&r)
+use clap::Parser;
+use serde::{Deserialize, Serialize};
+
+#[derive(Parser)]
+#[command(version, about = "أداة تحليل سجلات سريعة")]
+struct Cli {
+    #[arg(short, long)]
+    input: std::path::PathBuf,
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Report { matched: usize, status: String }
+// نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو bincode::serialize(&r)
 ```
 
 > **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة بـ `clap` و `BufReader`/`BufWriter` و `serde_json` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
