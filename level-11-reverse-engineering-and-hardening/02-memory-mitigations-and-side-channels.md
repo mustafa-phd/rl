@@ -85,7 +85,7 @@ fn main() {
 - **لماذا لا يكفي القناع الحسابي وحده دون حاجز اعتمادية بيانات (`Data-Dependency Barrier`)؟**
   - في Rust الآمن (`#![forbid(unsafe_code)]`)، يؤدي `core::hint::black_box` دور `OPTIMIZER_HIDE_VAR` في نواة Linux: يمنع LLVM من استغلال الشرط السابق `if idx >= buf.len()` لإثبات أن `idx < buf.len()` واختزال القناع إلى `!0` (حذف الحماية تمامًا!).
   - في **الأنوية والإنتاج الحرج (`unsafe` + `core::arch::asm!`)**، يُستبدل الحساب البرمجي بتعليمات تفرض اعتمادية بيانات عتادية لا يستطيع LLVM تحويلها لفرع تخميني:
-    - على **`x86_64`** (`arch/x86/include/asm/barrier.h`): `cmp size, index; sbb mask, mask` (تولّد القناع من علم الاستدانة `CF` مباشرةً بلا فرع، أو `cmovae` لتصفير الفهرس).
+    - على **`x86_64`** (`arch/x86/include/asm/barrier.h`): `cmp index, size; sbb mask, mask` بصياغة **Intel** المتبعة في الدرس 11.1 (وتُكتب `cmp size, index; sbb mask, mask` بترتيب معاملات **AT&T** المطابق لنواة Linux) — تولّد القناع من علم الاستدانة `CF` مباشرةً بلا فرع، أو `cmovae` لتصفير الفهرس.
     - على **`AArch64`** (`arch/arm64/include/asm/barrier.h`): `cmp index, size; sbc mask, xzr, xzr` (أو `csel`) متبوعةً بتعليمة **`csdb`** (*Consumption of Speculative Data Barrier*) التي تمنع المعالج من استهلاك أي قيمة ناتجة عن اختيار شرطي تخمينيًا.
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8]`، و `E0594`)
@@ -136,7 +136,7 @@ fn main() { corrupt_rodata(b"CONST"); }
 | **`NX` / `DEP`** | **Stable** (افتراضي على Linux) | `-C link-arg=-Wl,-z,noexecstack` | بت `NX`/`XD` في جدول الصفحات | حقن وتنفيذ Shellcode على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** | `-C link-arg=-Wl,-z,relro,-z,now` | محمّل ديناميكي `ld.so` | اختطاف `GOT/PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع فقط، **0%** وقت التشغيل |
 | **Stack-Clash Probing** | **Stable** (افتراضي في LLVM لـ `x86_64`/`aarch64`) | مدمج تلقائيًا عبر LLVM inline stack probes (لمس كل صفحة `4 KiB`) | صفحة حراسة المكدس (`Guard Page`) في النواة | قفز إطار مكدس ضخم فوق صفحة الحراسة نحو الكومة (`Stack Clash`) | **~0%** للإطارات الصغيرة (تعليمة لمس لكل 4 KiB فقط للإطارات الكبيرة) |
-| **Spectre v2 (`Retpoline`)** | **Stable** (`x86_64`) | `-C target-feature=+retpoline` (أو `+retpoline-indirect-calls,+retpoline-indirect-branches`) | `x86_64` (بديل العتاد الحديث: **Intel eIBRS** / **ARM CSV2** + نواة `spectre_v2=on,spectre_bhi=on`) | تسميم `BTB` (`Branch Target Injection`)؛ بينما **BHI** يحتاج مسح `BHB` في النواة | ~5–15% في المسارات كثيفة الاستدعاءات غير المباشرة (أقل مع `eIBRS`) |
+| **Spectre v2 (`Retpoline`)** | **Nightly (`-Z`)** (`x86_64`) | `-Z retpoline` (خيار `-C target-feature=+retpoline*` يُصدر تحذير عدم استقرار/إهمال في `rustc` ويجري التخلص منه لصالح `-Z retpoline` — `rust-lang/rust#162235`) | `x86_64` (بديل العتاد الحديث: **Intel eIBRS** / **ARM CSV2** + نواة `spectre_v2=on,spectre_bhi=on`) | تسميم `BTB` (`Branch Target Injection`)؛ بينما **BHI** يحتاج مسح `BHB` في النواة | ~5–15% في المسارات كثيفة الاستدعاءات غير المباشرة (أقل مع `eIBRS`) |
 | **`Stack Canaries`** | **Nightly (`-Z`)** | `-Z stack-protector=strong` (أو `all`) | `TLS` (`fs:0x28` على `x86_64`) + `__stack_chk_fail` | فيضان المكدس الخطي قبل `ret` | ~0.5–1% مع `strong`؛ ~2–5% مع `all` |
 | **Forward-Edge `CFI`** | **Nightly (`-Z`)** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | أي CPU مدعوم (يتطلب LTO كامل و `-Z build-std`) | اختطاف الاستدعاءات غير المباشرة و Vtables (`JOP`/`COP`) | ~1–3% |
 | **Kernel `KCFI`** | **Nightly (`-Z`)** | `-Z sanitizer=kcfi -C panic=abort` | أي CPU مدعوم (**لا يتطلب LTO**، ويشترط `-C panic=abort`) | اختطاف الاستدعاءات غير المباشرة في النوى والوحدات المنفصلة | ~1–2% |
@@ -157,11 +157,11 @@ fn main() { corrupt_rodata(b"CONST"); }
 ### 3. أوامر البناء (Stable مقابل Nightly) وأوامر التحقق الثنائي (`readelf`, `checksec`, `objdump`)
 
 ```bash
-# [Stable] تحصين ثنائي قياسي على x86_64 (PIE + Full RELRO + NX + Retpoline عند الحاجة ضد Spectre v2):
+# [Stable] تحصين ثنائي قياسي على x86_64 (PIE + Full RELRO + NX):
 RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack" \
   cargo build --release
 
-# [Nightly - x86_64] تفعيل Stack Protector + CFI + Intel CET (يتطلب مكوّن rust-src لـ -Z build-std):
+# [Nightly - x86_64] تفعيل Stack Protector + CFI + Intel CET (ويمكن إضافة -Z retpoline عند الحاجة ضد Spectre v2؛ يتطلب مكوّن rust-src لـ -Z build-std):
 RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -Z cf-protection=full \
   -C lto -C embed-bitcode=yes -C codegen-units=1 -C link-arg=-Wl,-z,relro,-z,now" \
   cargo +nightly build --release -Z build-std --target x86_64-unknown-linux-gnu
@@ -173,7 +173,7 @@ RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=kcfi -C panic=abort -Z branch-
 
 # التحقق الفعلي من الثنائي الناتج (لا تخمّن — افحص ELF مباشرةً):
 readelf -h target/release/my_app | grep Type                 # PIE -> Type: DYN (Position-Independent Executable)
-readelf -l target/release/my_app | grep -E "GNU_STACK|RELRO" # NX -> GNU_STACK ... RW (بلا E) + GNU_RELRO موجود
+readelf -lW target/release/my_app | grep -E "GNU_STACK|RELRO" # -W يُبقي ترويسات 64-بت في سطر واحد: NX -> GNU_STACK ... RW (بلا E) + GNU_RELRO موجود
 readelf -d target/release/my_app | grep BIND_NOW             # Full RELRO -> وجود (BIND_NOW) مع GNU_RELRO
 readelf -n target/release/my_app                             # Intel CET -> x86 feature: IBT, SHSTK | ARM64 -> BTI, PAC
 objdump -d target/release/my_app | grep -m5 -E "endbr64|paciasp|bti" # تعليمات CET / PAC+BTI الفعلية
@@ -197,7 +197,7 @@ checksec --file=target/release/my_app                        # تقرير موح
 
 ### 2. **Spectre v2** (`Branch Target Injection`) و **BHI**
 
-يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**). تُقاوم بـ **`-C target-feature=+retpoline`** برمجيًا (على `x86_64`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
+يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**). تُقاوم برمجيًا على `x86_64` بعلم Nightly **`-Z retpoline`** (إذ يُصدر `-C target-feature=+retpoline*` تحذير عدم استقرار/إهمال في `rustc` ويجري التخلص منه لصالح `-Z retpoline` وفق `rust-lang/rust#162235`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -208,7 +208,7 @@ checksec --file=target/release/my_app                        # تقرير موح
 ## خطأ شائع
 
 > **الخطأ:** كتابة قناع Spectre بحساب `!((size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1))` دون `index |`، أو تمرير أعلام `-Z` على سلسلة أدوات `stable`.
-> **التصحيح:** حذف `index |` يُسقط الحماية تمامًا عند `index == usize::MAX` (لأن `size - 1 - usize::MAX == size` بموجب `MSB == 0` فيعطي القناع `!0` بدل `0`!)؛ كما أن أعلام `-Z` (`cfi`, `kcfi`, `cf-protection`, `branch-protection`, `stack-protector`) حصرية لـ `nightly` بينما `PIE`, `NX`, `Full RELRO`, و `retpoline` تعمل على `stable`.
+> **التصحيح:** حذف `index |` يُسقط الحماية تمامًا عند `index == usize::MAX` (لأن `size - 1 - usize::MAX == size` بموجب `MSB == 0` فيعطي القناع `!0` بدل `0`!)؛ كما أن أعلام `-Z` (`cfi`, `kcfi`, `cf-protection`, `branch-protection`, `stack-protector`, و `retpoline`) حصرية لـ `nightly` (مع إهمال `-C target-feature=+retpoline*` لصالح `-Z retpoline`) بينما `PIE`, `NX`, و `Full RELRO` تعمل على `stable`.
 
 ## توقّع النتيجة
 
@@ -254,7 +254,7 @@ fn main() {
 ---
 
 - استعمل خوارزمية نواة Linux الكاملة `array_index_mask_nospec` (مع فحص `buf.is_empty()` وحاجز اعتمادية بيانات `black_box` / `sbb` / `csdb`) لحماية أي شريحة `&[u8]` ضد **Spectre v1**، وتذكّر أن `index |` هو ما يغلق ثغرة التفاف `usize::MAX`.
-- ميّز بين أعلام التحصين المستقرة (`PIE`, `NX`, `Full RELRO`, Stack-Clash probing الافتراضي, و `retpoline`) وأعلام `nightly` (`-Z stack-protector`, `-Z sanitizer=cfi/kcfi`, `-Z cf-protection=full`, `-Z branch-protection=bti,pac-ret`)، وتحقّق من الثنائي الناتج فعليًا بـ `readelf` و `objdump` و `checksec`.
+- ميّز بين أعلام التحصين المستقرة (`PIE`, `NX`, `Full RELRO`, و Stack-Clash probing الافتراضي) وأعلام `nightly` (`-Z retpoline`, `-Z stack-protector`, `-Z sanitizer=cfi/kcfi`, `-Z cf-protection=full`, `-Z branch-protection=bti,pac-ret`)، وتحقّق من الثنائي الناتج فعليًا بـ `readelf` (مع `-lW`) و `objdump` و `checksec`.
 - تذكّر أن دفاعات تدفق التحكم لا توقف **Data-Only Attacks**، وأن المسارات التشفيرية الحساسة تتطلب `subtle` وتعليمات العتاد (`AES-NI`/`ARMv8 AES`) لا `black_box` وحده.
 
 **المصادر:** [Linux Kernel `nospec.h` & Spectre Mitigation](https://docs.kernel.org/admin-guide/hw-vuln/spectre.html)، [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`, `cf-protection`, `branch-protection`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI Design](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [ARMv8.3-A PAC & ARMv8.5-A BTI in Linux](https://docs.kernel.org/arch/arm64/pointer-authentication.html)، [Intel CET Shadow Stack in Linux](https://docs.kernel.org/arch/x86/shstk.html)، [`subtle` Docs](https://docs.rs/subtle/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md)
