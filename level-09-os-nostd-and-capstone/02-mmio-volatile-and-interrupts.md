@@ -5,26 +5,28 @@
 ## مثال عملي
 
 ```rust
+use core::cell::UnsafeCell;
 use core::ptr;
 
-// محاكاة سجل عتاد MMIO آمن التغليف (نفس النمط المستخدم في HAL و embedded-rust)
+// محاكاة سجل MMIO في الذاكرة (RAM) عبر UnsafeCell<T> لمنع افتراض ثبات القيمة خلف &self
 #[repr(transparent)]
-struct VolatileReg<T>(T);
+struct VolatileReg<T>(UnsafeCell<T>);
 
 impl<T: Copy> VolatileReg<T> {
-    fn new(init: T) -> Self { Self(init) }
+    fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
 
     // read_volatile يمنع المترجم من افتراض أن قيمة السجل لم تتغير خارجيًا بواسطة العتاد!
     fn read(&self) -> T {
-        let addr: *const T = &self.0;
-        // SAFETY: `addr` محاذى وصالح للقراءة؛ السجل قد يتغير من طرف العتاد في أي لحظة.
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>`، مما يجيز القراءة
+        // لـ `T: Copy` حتى مع تغيّر السجل داخليًا أو خارجيًا أثناء وجود `&self`.
         unsafe { ptr::read_volatile(addr) }
     }
 
     // write_volatile يمنع المترجم من حذف الكتابة المكررة (مثل إرسال بايتين متتاليين لـ UART)
     fn write(&mut self, val: T) {
-        let addr: *mut T = &mut self.0;
-        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومحاذى للسجل.
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
         unsafe { ptr::write_volatile(addr, val); }
     }
 }
@@ -46,26 +48,27 @@ fn main() {
 ```rust
 #![no_std]
 
+use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ptr;
 
 #[repr(transparent)]
-pub struct VolatileReg<T>(T);
+pub struct VolatileReg<T>(UnsafeCell<T>);
 
 impl<T: Copy> VolatileReg<T> {
     pub const fn new(init: T) -> Self {
-        Self(init)
+        Self(UnsafeCell::new(init))
     }
 
     pub fn read(&self) -> T {
-        let addr: *const T = &self.0;
-        // SAFETY: `addr` محاذى وصالح للقراءة لـ `T: Copy` طوال مدة `&self`.
+        let addr: *const T = self.0.get();
+        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
         unsafe { ptr::read_volatile(addr) }
     }
 
     pub fn write(&mut self, val: T) {
-        let addr: *mut T = &mut self.0;
-        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومحاذى للسجل.
+        let addr: *mut T = self.0.get();
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
         unsafe { ptr::write_volatile(addr, val) };
     }
 
@@ -103,6 +106,15 @@ fn main() { let x = 0u32; write_reg(&x, 1); }
 ```
 
 **لماذا يفشل؟** الكتابة عبر مرجع قراءة `&u32` (دون `UnsafeCell`) تخرق قواعد الترادف؛ لسجل MMIO قابل للتعديل يجب استخدام `&mut` أو `UnsafeCell<T>` أو عنوان خام `*mut T` من مخطط العتاد.
+
+#### حدّ المحاكاة: سجل RAM محاكى (`UnsafeCell<T>`) مقابل MMIO حقيقي على العتاد (`*mut T` / `VolatilePtr`)
+
+تغليف `VolatileReg<T>(UnsafeCell<T>)` مخصّص **لمحاكاة السجلات في الذاكرة (RAM)** والاختبارات؛ أما على العتاد الحقيقي (Bare-Metal) فيُفضَّل الاحتفاظ بعنوان خام `*mut T` أو غلاف `VolatilePtr` دون بناء مراجع Rust (`&T` / `&mut T`) مباشرةً على عنوان عتاد.
+
+| البُعد | سجل RAM محاكى (`VolatileReg<T>(UnsafeCell<T>)`) | عتاد MMIO حقيقي (`*mut T` / `VolatilePtr`) |
+| --- | --- | --- |
+| **لماذا يعمل؟** | `UnsafeCell<T>` يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا لمنع المشاركة غير المتزامنة مع الخيوط أو المقاطعات | يتجنّب إنشاء `&T`/`&mut T` على عنوان عتاد، فلا يفترض LLVM إمكانية القراءة التخمينية أو غياب الآثار الجانبية للعتاد |
+| **متى تستخدمه؟** | اختبارات الوحدة ومحاكاة السجلات في ذاكرة RAM عادية | برامج تشغيل العتاد الفعلية عند عناوين فيزيائية ثابتة (مثل `0x4000_0000 as *mut u32`) |
 
 ## مقارنة: `volatile` مقابل `Atomic` والمقاطعات (Interrupts)
 
@@ -154,13 +166,14 @@ fn main() {
 <summary>الحل المقترح</summary>
 
 ```rust
+use core::cell::UnsafeCell;
 use core::ptr;
 
 #[repr(transparent)]
-struct VolatileReg<T>(T);
+struct VolatileReg<T>(UnsafeCell<T>);
 impl<T: Copy> VolatileReg<T> {
-    fn new(v: T) -> Self { Self(v) }
-    fn read(&self) -> T { unsafe { ptr::read_volatile(&self.0) } }
+    fn new(v: T) -> Self { Self(UnsafeCell::new(v)) }
+    fn read(&self) -> T { unsafe { ptr::read_volatile(self.0.get()) } }
 }
 
 fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
