@@ -56,14 +56,17 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ محاولة تمرير متغيرين مختلفَي النوع إلى assert_eq! أثناء فحص خاصية
+// ❌ [runtime] خلط ترتيب البايتات يكسر خاصية Roundtrip؛ ينجح الصفر ويفشل أصغر مثال مضاد (1)
+fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
+fn decode_u32_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian بدل Big-Endian!
+
 fn main() {
-    let encoded: [u8; 4] = 42u32.to_be_bytes();
-    assert_eq!(encoded, 42u32); // خطأ ترجمة E0277: can't compare `[u8; 4]` with `u32`
+    assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // مثال ساذج ينجح لأن [0, 0, 0, 0] متماثل!
+    assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغيل: يعيد 16_777_216 بدل 1
 }
 ```
 
-**لماذا يفشل؟** `assert_eq!` (وكذلك `prop_assert_eq!`) يشترط تحقق `PartialEq` بين الطرفين؛ الخاصية الصحيحة تقارن **`decode_u32(encoded)`** (من نوع `u32`) مع **`42u32`**.
+**لماذا يفشل؟** المزج بين `to_be_bytes` و `from_le_bytes` يكسر خاصية الرحلة الكاملة (`decode(encode(x)) == x`). الاختبار الساذج عند `0` ينجح لأن بايتاته متماثلة، لكن `proptest` يكتشف الكسر فورًا ويُقلّص أي مدخل فاشل إلى أصغر مثال مضاد **`1`** (الذي يُفك ترميزه إلى `0x0100_0000`).
 
 ## أشهر 4 خصائص رياضية تصمم بها اختبارات `proptest`
 
