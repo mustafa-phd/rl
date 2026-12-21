@@ -65,6 +65,8 @@ struct Report { matched: usize, status: String }
 > printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 > ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `filter_lines` مع `flush()` و `emit_report` لفصل `stdout`/`stderr` وإرجاع `ExitCode` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

@@ -11,6 +11,10 @@ name = "ex-02-typestate"
 version = "0.1.0"
 
 [[package]]
+name = "ex-03-errors-and-macros"
+version = "0.1.0"
+
+[[package]]
 name = "ex-04-atomics"
 version = "0.1.0"
 

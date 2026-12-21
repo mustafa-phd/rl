@@ -42,6 +42,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | --- | --- | --- | --- | --- |
 | **`ex-01-ownership`** | المستوى 1 | الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ | `longest_slice`، `safe_utf8_prefix`، `split_key_value`، `append_without_cloning` | `cargo test -p ex-01-ownership` |
 | **`ex-02-typestate`** | المستوى 2 | نمط `Typestate` و `Newtype` وفرض الثوابت وقت الترجمة والتشغيل | `Port::new` وانتقالات `Connection<Disconnected -> Connected -> Authenticated>` | `cargo test -p ex-02-typestate` |
+| **`ex-03-errors-and-macros`** | المستوى 3 | هندسة الأخطاء، المحاكاة عبر `Trait`، تدفقات `BufRead`/`Write`، والماكروز التصريحية | `ConfigError`/`parse_port`، `is_expired` مع `Clock`، `filter_lines`/`emit_report`، و `sum_squared!` | `cargo test -p ex-03-errors-and-macros` |
 | **`ex-04-atomics`** | المستوى 4 | الذرّيات وترتيب الذاكرة (`Acquire`/`Release`) وحلقة CAS | `BoundedCounter` (`compare_exchange_weak`)، `OnceSignal`، و `DropBarrier` | `cargo test -p ex-04-atomics` |
 | **`ex-06-perf-swar`** | المستوى 6 | تخطيط الذاكرة، محاذاة سطر الكاش، المسار الصفري التخصيص، وأقنعة `SWAR` البتّية | `CompactRecord`، `CachePaddedSlot`، `append_csv_reuse`، `sanitize_tabs`، `eq_mask_u64`، `prefix_xor`، و `count_structural_commas` | `cargo test -p ex-06-perf-swar` |
 | **`ex-07-unsafe-ffi`** | المستوى 7 | تغليف آمن فوق `MaybeUninit` و `NonNull` وحدود FFI دون UB | `init_array`، `safe_slice_from_ffi`، و `OwnedBox<T>` مع `Drop` | `cargo test -p ex-07-unsafe-ffi` |
