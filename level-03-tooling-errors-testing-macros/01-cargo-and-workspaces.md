@@ -68,7 +68,7 @@ mod internal {
     struct SecretKey(u64); // خاص بالوحدة internal فقط (بدون pub)
 
     pub fn create_key() -> SecretKey {
-        // ❌ خطأ ترجمة E0446: دالة عامة تُرجع نوعًا خاصًا غير مرئي للمستدعي!
+        // ❌ تحذير private_interfaces وخطأ ترجمة (type SecretKey is private): دالة عامة تُرجع نوعًا خاصًا غير مرئي للمستدعي!
         SecretKey(42)
     }
 }
