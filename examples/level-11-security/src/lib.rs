@@ -21,9 +21,9 @@
 //!
 //! // 2) مصافحة Noise_XX كاملة وتشفير/فك تشفير متبادل في الذاكرة
 //! let (mut initiator, mut responder) = noise_transport::establish_xx_session_pair().unwrap();
-//! let ct = initiator.encrypt(b"level-10-noise").unwrap();
+//! let ct = initiator.encrypt(b"level-11-noise").unwrap();
 //! let pt = responder.decrypt(&ct).unwrap();
-//! assert_eq!(pt, b"level-10-noise");
+//! assert_eq!(pt, b"level-11-noise");
 //!
 //! // 3) التحقق من سياسة عزل Linux الأساسية
 //! let iso = policy::IsolationPolicy::hardened_default();
