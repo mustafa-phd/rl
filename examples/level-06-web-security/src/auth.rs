@@ -1,0 +1,644 @@
+//! دفاعات المصادقة والهوية ومنع الاستيلاء على الحسابات (الدرس 6.1).
+//!
+//! يضمّ هذا النموذج:
+//! - [`CanonicalEmail`]: تطبيع البريد لمنع هجمات Pre-Hijacking وإعادة التسجيل الملتبسة.
+//! - [`validate_jwt_hs256`] و [`JwtPolicy`]: تحقق صارم من ترويسة ومطالبات JWT ضد `alg: none`،
+//!   الخلط بين الخوارزميات، اجتياز المسار عبر `kid`، وروابط `jku`/`x5u` غير الموثوقة.
+//! - [`AuthSession`]: آلة حالة `Typestate` باستخدام `PhantomData` تمنع تنفيذ العمليات الحساسة قبل `MFA`.
+//! - [`constant_time_eq`] و [`LoginRateLimiter`]: مقارنة ثابتة الزمن ومقاومة التخمين بالقوة الغاشمة.
+
+use hmac::{Hmac, KeyInit, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::marker::PhantomData;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// أخطاء المصادقة والهوية والتحقق من JWT.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    #[error("invalid email address")]
+    InvalidEmail,
+    #[error("malformed JWT structure")]
+    MalformedJwt,
+    #[error("invalid base64url encoding")]
+    InvalidBase64Url,
+    #[error("invalid JSON in JWT segment")]
+    InvalidJson,
+    #[error("algorithm 'none' is explicitly forbidden")]
+    AlgNoneForbidden,
+    #[error("JWT algorithm '{0}' is not in the expected allowlist")]
+    DisallowedAlgorithm(String),
+    #[error("unsafe JWT kid header value")]
+    UnsafeKid,
+    #[error("untrusted JWT jku/x5u URL")]
+    UntrustedKeyUrl,
+    #[error("JWT signature verification failed")]
+    InvalidSignature,
+    #[error("JWT token has expired")]
+    TokenExpired,
+    #[error("JWT token is not yet valid (nbf)")]
+    TokenNotYetValid,
+    #[error("JWT issuer mismatch")]
+    InvalidIssuer,
+    #[error("JWT audience mismatch")]
+    InvalidAudience,
+    #[error("invalid credentials")]
+    InvalidCredentials,
+    #[error("invalid MFA code")]
+    InvalidMfaCode,
+    #[error("account temporarily locked until unix timestamp {unlock_at}")]
+    AccountLocked { unlock_at: u64 },
+}
+
+/// بريد إلكتروني مطبَّع بشكل حتمي لمنع ازدواجية الحسابات وهجمات Pre-Hijacking.
+///
+/// يزيل المسافات الطرفية، يحوّل الأحرف اللاتينية إلى صغيرة، يرفض أحرف التحكم
+/// والمسافات الداخلية، ويتحقق من وجود `@` واحدة ونطاق يحتوي على نقطة صالحة.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CanonicalEmail(String);
+
+impl CanonicalEmail {
+    /// يحلّل البريد ويطبّعه؛ يرفض أي صيغة مشبوهة أو أحرف تحكم.
+    pub fn parse(raw: &str) -> Result<Self, AuthError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 254 {
+            return Err(AuthError::InvalidEmail);
+        }
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(AuthError::InvalidEmail);
+        }
+
+        let mut parts = trimmed.split('@');
+        let local = parts.next().ok_or(AuthError::InvalidEmail)?;
+        let domain = parts.next().ok_or(AuthError::InvalidEmail)?;
+        if parts.next().is_some() {
+            return Err(AuthError::InvalidEmail);
+        }
+        if local.is_empty() || local.len() > 64 || domain.is_empty() {
+            return Err(AuthError::InvalidEmail);
+        }
+        if !domain.contains('.')
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || domain.contains("..")
+        {
+            return Err(AuthError::InvalidEmail);
+        }
+
+        let canonical = format!(
+            "{}@{}",
+            local.to_ascii_lowercase(),
+            domain.to_ascii_lowercase()
+        );
+        Ok(Self(canonical))
+    }
+
+    /// يعيد التمثيل النصي المطبَّع للبريد.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// الخوارزميات المسموح بها صراحةً في سياسة التحقق من JWT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwtAlgorithm {
+    Hs256,
+    Rs256,
+    EdDsa,
+}
+
+impl JwtAlgorithm {
+    /// الاسم المعياري للخوارزمية في ترويسة JWT.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hs256 => "HS256",
+            Self::Rs256 => "RS256",
+            Self::EdDsa => "EdDSA",
+        }
+    }
+}
+
+/// ترويسة JWT المفكّكة.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct JwtHeader {
+    pub alg: String,
+    #[serde(default)]
+    pub typ: Option<String>,
+    #[serde(default)]
+    pub kid: Option<String>,
+    #[serde(default)]
+    pub jku: Option<String>,
+    #[serde(default)]
+    pub x5u: Option<String>,
+}
+
+/// مطالبات JWT القياسية.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct JwtClaims {
+    pub sub: String,
+    pub iss: String,
+    pub aud: String,
+    pub exp: u64,
+    #[serde(default)]
+    pub nbf: Option<u64>,
+}
+
+/// سياسة التحقق الصارمة لـ JWT (قائمة سماح للخوارزميات، المُصدِر، الجمهور، ومضيفي `jku`).
+#[derive(Debug, Clone)]
+pub struct JwtPolicy {
+    pub allowed_algorithms: Vec<JwtAlgorithm>,
+    pub expected_issuer: String,
+    pub expected_audience: String,
+    pub allowed_jku_hosts: Vec<String>,
+}
+
+impl JwtPolicy {
+    /// سياسة HS256 قياسية لا تسمح بأي روابط مفاتيح خارجية `jku`/`x5u`.
+    pub fn strict_hs256(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
+        Self {
+            allowed_algorithms: vec![JwtAlgorithm::Hs256],
+            expected_issuer: issuer.into(),
+            expected_audience: audience.into(),
+            allowed_jku_hosts: Vec::new(),
+        }
+    }
+}
+
+/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات، `kid` traversal، و `jku`/`x5u`.
+pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(), AuthError> {
+    if header.alg.eq_ignore_ascii_case("none") {
+        return Err(AuthError::AlgNoneForbidden);
+    }
+
+    let alg_allowed = policy
+        .allowed_algorithms
+        .iter()
+        .any(|alg| alg.as_str() == header.alg);
+    if !alg_allowed {
+        return Err(AuthError::DisallowedAlgorithm(header.alg.clone()));
+    }
+
+    if let Some(kid) = &header.kid {
+        if kid.is_empty()
+            || kid.len() > 128
+            || kid.contains("..")
+            || kid.contains('/')
+            || kid.contains('\\')
+            || kid.contains('\0')
+            || !kid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(AuthError::UnsafeKid);
+        }
+    }
+
+    for url in [&header.jku, &header.x5u].into_iter().flatten() {
+        if !is_allowed_https_url(url, &policy.allowed_jku_hosts) {
+            return Err(AuthError::UntrustedKeyUrl);
+        }
+    }
+
+    Ok(())
+}
+
+fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
+        return false;
+    }
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    !host.is_empty() && allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+}
+
+/// ينشئ JWT موقَّعًا بـ HS256 (مفيد للاختبارات والتجارب المرجعية).
+pub fn sign_jwt_hs256(
+    header: &JwtHeader,
+    claims: &JwtClaims,
+    secret: &[u8],
+) -> Result<String, AuthError> {
+    let header_json = serde_json::to_vec(header).map_err(|_| AuthError::InvalidJson)?;
+    let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
+    let signing_input = format!(
+        "{}.{}",
+        base64url_encode(&header_json),
+        base64url_encode(&claims_json)
+    );
+
+    let mut mac =
+        HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
+    mac.update(signing_input.as_bytes());
+    let tag = mac.finalize().into_bytes();
+
+    Ok(format!("{signing_input}.{}", base64url_encode(&tag)))
+}
+
+/// يتحقق بشكل صارم من JWT موقَّع بـ HS256 (الترويسة، التوقيع بزمن ثابت، `exp`/`nbf`/`iss`/`aud`).
+pub fn validate_jwt_hs256(
+    token: &str,
+    secret: &[u8],
+    policy: &JwtPolicy,
+    now_unix: u64,
+) -> Result<JwtClaims, AuthError> {
+    let mut parts = token.split('.');
+    let h_b64 = parts.next().ok_or(AuthError::MalformedJwt)?;
+    let c_b64 = parts.next().ok_or(AuthError::MalformedJwt)?;
+    let sig_b64 = parts.next().ok_or(AuthError::MalformedJwt)?;
+    if parts.next().is_some() || h_b64.is_empty() || c_b64.is_empty() || sig_b64.is_empty() {
+        return Err(AuthError::MalformedJwt);
+    }
+
+    let header_bytes = base64url_decode(h_b64)?;
+    let header: JwtHeader =
+        serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)?;
+    validate_jwt_header(&header, policy)?;
+    if header.alg != JwtAlgorithm::Hs256.as_str() {
+        return Err(AuthError::DisallowedAlgorithm(header.alg));
+    }
+
+    let provided_sig = base64url_decode(sig_b64)?;
+    let signing_input = format!("{h_b64}.{c_b64}");
+    let mut mac =
+        HmacSha256::new_from_slice(secret).map_err(|_| AuthError::InvalidSignature)?;
+    mac.update(signing_input.as_bytes());
+    let expected_sig = mac.finalize().into_bytes();
+
+    if !constant_time_eq(&expected_sig, &provided_sig) {
+        return Err(AuthError::InvalidSignature);
+    }
+
+    let claims_bytes = base64url_decode(c_b64)?;
+    let claims: JwtClaims =
+        serde_json::from_slice(&claims_bytes).map_err(|_| AuthError::InvalidJson)?;
+
+    if claims.exp <= now_unix {
+        return Err(AuthError::TokenExpired);
+    }
+    if let Some(nbf) = claims.nbf {
+        if now_unix < nbf {
+            return Err(AuthError::TokenNotYetValid);
+        }
+    }
+    if claims.iss != policy.expected_issuer {
+        return Err(AuthError::InvalidIssuer);
+    }
+    if claims.aud != policy.expected_audience {
+        return Err(AuthError::InvalidAudience);
+    }
+
+    Ok(claims)
+}
+
+// ----------------------------------------------------------------------------
+// Typestate Session / MFA Guard (Unauthenticated -> PasswordVerified -> MfaVerified)
+// ----------------------------------------------------------------------------
+
+/// حالة جلسة غير مصادَق عليها بعد.
+pub struct Unauthenticated;
+/// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز `MFA`.
+pub struct PasswordVerified;
+/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل.
+pub struct MfaVerified;
+
+/// جلسة مصادقة بنمط `Typestate` تضمن وقت الترجمة عدم تجاوز خطوة `MFA`.
+#[derive(Debug)]
+pub struct AuthSession<State> {
+    session_id: String,
+    _state: PhantomData<State>,
+}
+
+impl AuthSession<Unauthenticated> {
+    /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها.
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            _state: PhantomData,
+        }
+    }
+
+    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط عند صحة كلمة المرور.
+    pub fn verify_password(self, password_ok: bool) -> Result<AuthSession<PasswordVerified>, AuthError> {
+        if !password_ok {
+            return Err(AuthError::InvalidCredentials);
+        }
+        Ok(AuthSession {
+            session_id: self.session_id,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl AuthSession<PasswordVerified> {
+    /// ينقل الجلسة إلى `MfaVerified` فقط عند نجاح التحقق متعدد العوامل.
+    pub fn verify_mfa(self, mfa_ok: bool) -> Result<AuthSession<MfaVerified>, AuthError> {
+        if !mfa_ok {
+            return Err(AuthError::InvalidMfaCode);
+        }
+        Ok(AuthSession {
+            session_id: self.session_id,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl AuthSession<MfaVerified> {
+    /// عملية حساسة متاحة **فقط** لجلسة اجتازت `MFA` بالكامل.
+    pub fn perform_privileged_action(&self, action: &str) -> String {
+        format!("{}:{action}", self.session_id)
+    }
+
+    /// يعيد معرّف الجلسة الموثَّقة.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Constant-Time Comparison & Brute-Force Lockout Window
+// ----------------------------------------------------------------------------
+
+/// مقارنة ثابتة الزمن للأسرار ورموز OTP والتوقيعات عبر `subtle::ConstantTimeEq`.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.ct_eq(b).into()
+}
+
+/// التحقق من رمز OTP بزمن ثابت.
+pub fn verify_otp_constant_time(expected: &str, provided: &str) -> bool {
+    constant_time_eq(expected.as_bytes(), provided.as_bytes())
+}
+
+#[derive(Debug, Clone)]
+struct FailureState {
+    window_start: u64,
+    failures: u32,
+    locked_until: Option<u64>,
+}
+
+/// محدِّد محاولات الدخول مع نافذة قفل زمني ضد هجمات التخمين (Brute Force).
+#[derive(Debug, Clone)]
+pub struct LoginRateLimiter {
+    max_failures: u32,
+    window_secs: u64,
+    lockout_secs: u64,
+    records: HashMap<String, FailureState>,
+}
+
+impl LoginRateLimiter {
+    /// ينشئ محدِّدًا جديدًا بسقف محاولات ونافذة عدّ ومدة قفل بالثواني.
+    pub fn new(max_failures: u32, window_secs: u64, lockout_secs: u64) -> Self {
+        Self {
+            max_failures: max_failures.max(1),
+            window_secs: window_secs.max(1),
+            lockout_secs: lockout_secs.max(1),
+            records: HashMap::new(),
+        }
+    }
+
+    /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
+    pub fn check_allowed(&self, key: &str, now_unix: u64) -> Result<(), AuthError> {
+        if let Some(state) = self.records.get(key) {
+            if let Some(unlock_at) = state.locked_until {
+                if now_unix < unlock_at {
+                    return Err(AuthError::AccountLocked { unlock_at });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
+    pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
+        let entry = self
+            .records
+            .entry(key.to_string())
+            .or_insert(FailureState {
+                window_start: now_unix,
+                failures: 0,
+                locked_until: None,
+            });
+
+        if let Some(unlock_at) = entry.locked_until {
+            if now_unix < unlock_at {
+                return Err(AuthError::AccountLocked { unlock_at });
+            }
+            entry.locked_until = None;
+            entry.failures = 0;
+            entry.window_start = now_unix;
+        }
+
+        if now_unix.saturating_sub(entry.window_start) >= self.window_secs {
+            entry.window_start = now_unix;
+            entry.failures = 0;
+        }
+
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= self.max_failures {
+            let unlock_at = now_unix.saturating_add(self.lockout_secs);
+            entry.locked_until = Some(unlock_at);
+            return Err(AuthError::AccountLocked { unlock_at });
+        }
+
+        Ok(())
+    }
+
+    /// يصفر عدّاد الإخفاقات بعد تسجيل دخول ناجح.
+    pub fn record_success(&mut self, key: &str) {
+        self.records.remove(key);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Minimal Zero-Panic Base64url (RFC 4648 §5, no padding)
+// ----------------------------------------------------------------------------
+
+const B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+pub(crate) fn base64url_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(B64URL_ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(B64URL_ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64URL_ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL_ALPHABET[(triple & 0x3F) as usize] as char);
+        }
+    }
+    out
+}
+
+pub(crate) fn base64url_decode(input: &str) -> Result<Vec<u8>, AuthError> {
+    if input.is_empty() || input.len() % 4 == 1 {
+        return Err(AuthError::InvalidBase64Url);
+    }
+
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let bytes = input.as_bytes();
+    for chunk in bytes.chunks(4) {
+        let mut vals = [0u32; 4];
+        for (i, &b) in chunk.iter().enumerate() {
+            vals[i] = decode_b64url_char(b).ok_or(AuthError::InvalidBase64Url)?;
+        }
+        let triple = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if chunk.len() >= 3 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if chunk.len() == 4 {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_b64url_char(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
+        b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_email_prevents_case_and_whitespace_prehijacking() {
+        let a = CanonicalEmail::parse("  Alice@Company.COM ").unwrap();
+        let b = CanonicalEmail::parse("alice@company.com").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.as_str(), "alice@company.com");
+
+        assert_eq!(CanonicalEmail::parse("no-at-sign.com"), Err(AuthError::InvalidEmail));
+        assert_eq!(CanonicalEmail::parse("a@b@c.com"), Err(AuthError::InvalidEmail));
+        assert_eq!(CanonicalEmail::parse("a@localhost"), Err(AuthError::InvalidEmail));
+        assert_eq!(CanonicalEmail::parse("a\r\n@company.com"), Err(AuthError::InvalidEmail));
+    }
+
+    #[test]
+    fn jwt_validates_happy_path_and_rejects_attacks() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: Some("key-2026-01".into()),
+            jku: None,
+            x5u: None,
+        };
+        let claims = JwtClaims {
+            sub: "user-42".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 2_000,
+            nbf: Some(1_000),
+        };
+
+        let token = sign_jwt_hs256(&header, &claims, secret).unwrap();
+        let verified = validate_jwt_hs256(&token, secret, &policy, 1_500).unwrap();
+        assert_eq!(verified.sub, "user-42");
+
+        // Expired token
+        assert_eq!(
+            validate_jwt_hs256(&token, secret, &policy, 2_000),
+            Err(AuthError::TokenExpired)
+        );
+        // Not yet valid
+        assert_eq!(
+            validate_jwt_hs256(&token, secret, &policy, 999),
+            Err(AuthError::TokenNotYetValid)
+        );
+        // Wrong secret
+        assert_eq!(
+            validate_jwt_hs256(&token, b"wrong-secret", &policy, 1_500),
+            Err(AuthError::InvalidSignature)
+        );
+
+        // alg: none attack
+        let alg_none = JwtHeader {
+            alg: "None".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+        };
+        assert_eq!(
+            validate_jwt_header(&alg_none, &policy),
+            Err(AuthError::AlgNoneForbidden)
+        );
+
+        // kid path traversal
+        let bad_kid = JwtHeader {
+            alg: "HS256".into(),
+            typ: None,
+            kid: Some("../../etc/passwd".into()),
+            jku: None,
+            x5u: None,
+        };
+        assert_eq!(
+            validate_jwt_header(&bad_kid, &policy),
+            Err(AuthError::UnsafeKid)
+        );
+
+        // untrusted jku URL
+        let bad_jku = JwtHeader {
+            alg: "HS256".into(),
+            typ: None,
+            kid: None,
+            jku: Some("https://evil.example/jwks.json".into()),
+            x5u: None,
+        };
+        assert_eq!(
+            validate_jwt_header(&bad_jku, &policy),
+            Err(AuthError::UntrustedKeyUrl)
+        );
+    }
+
+    #[test]
+    fn typestate_mfa_guard_and_rate_limiter_work() {
+        assert!(AuthSession::new("s1").verify_password(false).is_err());
+        let pwd_ok = AuthSession::new("s1").verify_password(true).unwrap();
+        assert!(pwd_ok.verify_mfa(false).is_err());
+
+        let mfa_ok = AuthSession::new("s2")
+            .verify_password(true)
+            .unwrap()
+            .verify_mfa(true)
+            .unwrap();
+        assert_eq!(mfa_ok.perform_privileged_action("export"), "s2:export");
+
+        assert!(verify_otp_constant_time("482910", "482910"));
+        assert!(!verify_otp_constant_time("482910", "482911"));
+
+        let mut limiter = LoginRateLimiter::new(3, 60, 300);
+        assert!(limiter.record_failure("alice", 100).is_ok());
+        assert!(limiter.record_failure("alice", 110).is_ok());
+        assert_eq!(
+            limiter.record_failure("alice", 120),
+            Err(AuthError::AccountLocked { unlock_at: 420 })
+        );
+        assert_eq!(
+            limiter.check_allowed("alice", 200),
+            Err(AuthError::AccountLocked { unlock_at: 420 })
+        );
+        assert!(limiter.check_allowed("alice", 420).is_ok());
+    }
+}

@@ -1,0 +1,246 @@
+//! # مختبر المستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (`Web & AppSec`)
+//!
+//! الهدف: تطبيق 6 ثوابت أمنية جوهرية من المستوى 6 بصفر تبعيات خارجية (`std` فقط) وتحت `#![forbid(unsafe_code)]`:
+//! 1. **التمرين 1 (درس 6.3):** سياسة `Fetch Metadata` لمقاومة CSRF (`verify_fetch_metadata`).
+//! 2. **التمرين 2 (درسا 6.1 و 6.3):** المقارنة ثابتة الزمن لرموز CSRF/HMAC (`constant_time_eq`).
+//! 3. **التمرين 3 (درس 6.5):** حارس SSRF لمنع الشبكات الخاصة و `169.254.169.254` و IPv4-mapped IPv6 (`is_safe_ssrf_ip`).
+//! 4. **التمرين 4 (درس 6.4):** حلّ المسارات الآمن ضد Path Traversal و Zip Slip (`safe_join_relative_path`).
+//! 5. **التمرين 5 (درس 6.5):** التحقق من إعادة التوجيه الآمن ضد Open Redirect (`validate_safe_redirect`).
+//! 6. **التمرين 6 (درس 6.2):** التحقق من عزل المستأجرين وملكية المورد ضد BOLA/IDOR (`authorize_tenant_resource`).
+//!
+//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! ```text
+//! cargo test -p ex-06-web-security
+//! ```
+
+#![forbid(unsafe_code)]
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+// ============================================================================
+// التمرين 1 (درس 6.3): سياسة Fetch Metadata لمقاومة CSRF
+// ============================================================================
+
+/// قيّم ما إذا كان الطلب مسموحًا به وفق ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`).
+///
+/// القواعد المطلوبة:
+/// - اسمح دائمًا إذا كان `sec_fetch_site` هو `Some("same-origin")` أو `Some("none")`.
+/// - إذا كان `sec_fetch_site` هو `Some("cross-site")` أو `Some("same-site")`:
+///   اسمح **فقط** إذا كانت الطريقة آمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`) وكان
+///   `sec_fetch_mode == Some("navigate")`.
+/// - إذا كان `sec_fetch_site` غائبًا (`None`): اسمح بالطرق الآمنة فقط (`GET`/`HEAD`/`OPTIONS`)
+///   وارفض الطرق المغيِّرة للحالة (`POST`/`PUT`/`DELETE`/`PATCH`).
+/// - أي قيمة أخرى غير معروفة لـ `sec_fetch_site` تُرفض (`false`).
+pub fn verify_fetch_metadata(
+    _method: &str,
+    _sec_fetch_site: Option<&str>,
+    _sec_fetch_mode: Option<&str>,
+) -> bool {
+    todo!("طبّق سياسة Sec-Fetch-Site و Sec-Fetch-Mode لمنع الطلبات العابرة للمواقع المغيِّرة للحالة")
+}
+
+// ============================================================================
+// التمرين 2 (درسا 6.1 و 6.3): المقارنة ثابتة الزمن لرموز CSRF و HMAC
+// ============================================================================
+
+/// قارن شريحتَي بايتات بزمن ثابت لمنع تسريب توقيت التوقيعات ورموز CSRF/OTP.
+///
+/// القواعد المطلوبة:
+/// - إذا اختلف الطولان (`a.len() != b.len()`), أعد `false`.
+/// - عند تساوي الطولين، اجمع الفروق عبر عملية `XOR` و `OR` التراكمي (`diff |= x ^ y`)
+///   دون أي توقّف مبكر (`return false` داخل الحلقة)، ثم أعد `diff == 0`.
+pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
+    todo!("قارن كل البايتات بتراكم diff |= x ^ y دون توقف مبكر وأعد diff == 0")
+}
+
+// ============================================================================
+// التمرين 3 (درس 6.5): حارس SSRF (بما يشمل IMDS و IPv4-mapped IPv6)
+// ============================================================================
+
+/// أعد `true` فقط إذا كان عنوان `IpAddr` عامًا وآمنًا لطلبات الخادم الصادرة (منع SSRF).
+///
+/// يجب رفض (`false`):
+/// - IPv4: العنوان الحلقي (`127.0.0.0/8`)، الخاص RFC1918 (`10/8`, `172.16/12`, `192.168/16`)،
+///   المحلي للوصلة / سحابة IMDS (`169.254.0.0/16` بما فيها `169.254.169.254`)،
+///   المشترك CGNAT (`100.64.0.0/10`)، غير المحدد (`0.0.0.0/8`)، البث (`255.255.255.255`)،
+///   والمتعدد (`224.0.0.0/4`).
+/// - IPv6: العنوان الحلقي (`::1`)، غير المحدد (`::`)، ULA (`fc00::/7`)،
+///   المحلي للوصلة (`fe80::/10`)، المتعدد (`ff00::/8`)،
+///   وعناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254` و `::ffff:127.0.0.1` عبر `v6.to_ipv4_mapped()`).
+pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
+    todo!("ارفض عناوين Loopback و RFC1918 و IMDS 169.254.169.254 و IPv6 ULA/Link-Local و IPv4-mapped IPv6")
+}
+
+// ============================================================================
+// التمرين 4 (درس 6.4): حلّ المسارات الآمن ضد Path Traversal و Zip Slip
+// ============================================================================
+
+/// ادمج مسارًا نسبيًا غير موثوق داخل `base_root` مع منع Path Traversal و Zip Slip.
+///
+/// القواعد المطلوبة:
+/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على `\0` أو `\` أو يبدأ بـ `/`.
+/// - افحص مكوّنات المسار عبر `Path::new(untrusted_rel).components()`:
+///   اقبل `Component::Normal` (بعد التأكد من عدم وجود `:` كبادئة قرص) وتجاهل `Component::CurDir`،
+///   وارفض (`None`) أي `Component::ParentDir` (`..`) أو `RootDir` أو `Prefix`.
+/// - إذا لم يبقَ أي مكوّن عادي، أعد `None`.
+/// - أعد `Some(base_root.join(clean_rel))` بعد التأكد من أن الناتج يبدأ بـ `base_root`.
+pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
+    todo!("نظّف المكوّنات وارفض .. و / و \\ و \\0 ثم أعد Some(base_root.join(clean_rel))")
+}
+
+// ============================================================================
+// التمرين 5 (درس 6.5): حارس Open Redirect
+// ============================================================================
+
+/// تحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو رابط `https://` لمضيف في قائمة السماح.
+///
+/// القواعد المطلوبة:
+/// - ارفض (`false`) الهدف الفارغ، أو المحتوي على أحرف تحكم/مسافات، أو المحتوي على `\`.
+/// - إذا بدأ بـ `/`: اقبل فقط إذا لم يبدأ بـ `//` (مثال مرفوض: `//evil.com` أو `/\evil.com`).
+/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@`، وكان اسم المضيف
+///   (قبل `/` و `:`) مطابقًا لأحد المضيفين في `allowed_hosts` (دون حساسية لحالة الأحرف).
+/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://`.
+pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
+    todo!("اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و javascript:")
+}
+
+// ============================================================================
+// التمرين 6 (درس 6.2): تفويض عزل المستأجرين ضد BOLA / IDOR
+// ============================================================================
+
+/// دور المستخدم داخل المستأجر.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Member,
+    Admin,
+}
+
+/// فحص عزل المستأجر وملكية المورد لمنع BOLA / IDOR.
+///
+/// القواعد المطلوبة:
+/// - يجب أن يتطابق `actor_tenant_id == resource_tenant_id` دائمًا (حتى للمشرف `Role::Admin`!).
+/// - داخل نفس المستأجر: اسمح (`true`) فقط إذا كان `actor_user_id == resource_owner_id`
+///   أو `actor_role == Role::Admin`.
+pub fn authorize_tenant_resource(
+    _actor_tenant_id: u64,
+    _actor_user_id: u64,
+    _actor_role: Role,
+    _resource_tenant_id: u64,
+    _resource_owner_id: u64,
+) -> bool {
+    todo!("تحقق من تطابق tenant_id أولًا ثم ملكية المورد أو Role::Admin")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn test_verify_fetch_metadata() {
+        assert!(verify_fetch_metadata(
+            "POST",
+            Some("same-origin"),
+            Some("cors")
+        ));
+        assert!(verify_fetch_metadata("GET", Some("none"), Some("navigate")));
+        assert!(verify_fetch_metadata(
+            "GET",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata(
+            "POST",
+            Some("cross-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "DELETE",
+            Some("same-site"),
+            Some("cors")
+        ));
+        assert!(!verify_fetch_metadata("POST", None, None));
+        assert!(verify_fetch_metadata("GET", None, None));
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1234"));
+        assert!(!constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1235"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn test_is_safe_ssrf_ip() {
+        let blocked = [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:169.254.169.254",
+            "::ffff:127.0.0.1",
+        ];
+        for raw in blocked {
+            let ip = IpAddr::from_str(raw).expect("valid test IP");
+            assert!(!is_safe_ssrf_ip(ip), "must block {raw}");
+        }
+
+        let allowed = ["93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"];
+        for raw in allowed {
+            let ip = IpAddr::from_str(raw).expect("valid test IP");
+            assert!(is_safe_ssrf_ip(ip), "must allow {raw}");
+        }
+    }
+
+    #[test]
+    fn test_safe_join_relative_path() {
+        let base = Path::new("/srv/uploads");
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/photo.png"),
+            Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        );
+        assert_eq!(safe_join_relative_path(base, "../../etc/passwd"), None);
+        assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
+        assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
+        assert_eq!(safe_join_relative_path(base, "pic.png\0.txt"), None);
+        assert_eq!(safe_join_relative_path(base, ""), None);
+    }
+
+    #[test]
+    fn test_validate_safe_redirect() {
+        let allowed = ["app.example.com", "docs.example.com"];
+        assert!(validate_safe_redirect("/dashboard?tab=1", &allowed));
+        assert!(validate_safe_redirect(
+            "https://docs.example.com/security",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect("//evil.com", &allowed));
+        assert!(!validate_safe_redirect("/\\evil.com", &allowed));
+        assert!(!validate_safe_redirect("javascript:alert(1)", &allowed));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com@evil.com",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect("https://evil.com/login", &allowed));
+    }
+
+    #[test]
+    fn test_authorize_tenant_resource() {
+        // Owner in same tenant
+        assert!(authorize_tenant_resource(10, 42, Role::Member, 10, 42));
+        // Admin in same tenant
+        assert!(authorize_tenant_resource(10, 99, Role::Admin, 10, 42));
+        // Another member in same tenant (BOLA)
+        assert!(!authorize_tenant_resource(10, 43, Role::Member, 10, 42));
+        // Admin from another tenant (cross-tenant isolation)
+        assert!(!authorize_tenant_resource(20, 99, Role::Admin, 10, 42));
+    }
+}

@@ -1,0 +1,52 @@
+#![forbid(unsafe_code)]
+
+//! التطبيق العملي المرجعي للمستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (الدروس 6.1–6.7).
+//!
+//! حزمة محصَّنة بـ `#![forbid(unsafe_code)]` ومصمَّمة بلا أي `panic!` على المدخلات غير الموثوقة،
+//! وتغطي خمسة محاور دفاعية متكاملة:
+//!
+//! - [`auth`] (الدرس 6.1): تطبيع البريد `CanonicalEmail`، مدقّق JWT صارم ضد `alg: none`
+//!   و `kid` traversal و `jku` غير الموثوق، آلة حالة `Typestate` لـ `MFA` (`Unauthenticated` ->
+//!   `PasswordVerified` -> `MfaVerified`)، مقارنة ثابتة الزمن، ومحدِّد محاولات مع قفل زمني.
+//! - [`access`] (الدرس 6.2): عزل المستأجرين `TenantScoped<T>` ضد BOLA/IDOR، غلاف `Secret<T>`
+//!   يحجب الأسرار في `Debug`/`Display` ويصفّرها عند الإسقاط، تعقيم حقن صيغ CSV، وسقف ترقيم الصفحات.
+//! - [`csrf`] (الدرس 6.3): رموز Double-Submit Cookie موقّعة بـ HMAC-SHA256 ومربوطة بالجلسة،
+//!   التحقق من `Fetch Metadata`، قائمة سماح صارمة لـ `Origin`/`Referer` و `CORS`، فرض
+//!   `Content-Type: application/json`، وترويسات الحماية ضد Clickjacking.
+//! - [`injection`] (الدرس 6.4): قوائم سماح `enum` لـ SQL `ORDER BY`، حلّ مسارات آمن ضد
+//!   Path Traversal و Zip Slip، ترميز HTML، التحقق من Magic Bytes للصور، وتجريد بيانات EXIF.
+//! - [`protocol`] (الدرسان 6.5 و 6.6): حارس SSRF (بما يشمل `169.254.169.254` و IPv4-mapped IPv6)،
+//!   حارس Open Redirect، ميزانية عمق وأسماء مستعارة لـ GraphQL، وحارس حجز ذرّي متكافئ ضد
+//!   تجاوز الحدود وسباقات التزامن.
+//!
+//! # مثال سريع
+//!
+//! ```
+//! use level_06_web_security::auth::{AuthSession, CanonicalEmail};
+//!
+//! let email = CanonicalEmail::parse("  Alice@Company.COM ").unwrap();
+//! assert_eq!(email.as_str(), "alice@company.com");
+//!
+//! let session = AuthSession::new("sess-101")
+//!     .verify_password(true)
+//!     .unwrap()
+//!     .verify_mfa(true)
+//!     .unwrap();
+//! assert_eq!(session.perform_privileged_action("rotate_keys"), "sess-101:rotate_keys");
+//! ```
+//!
+//! التحقق وقت الترجمة من استحالة استدعاء عملية حساسة قبل إتمام `MFA`:
+//!
+//! ```compile_fail
+//! use level_06_web_security::auth::AuthSession;
+//!
+//! let password_only = AuthSession::new("sess-102").verify_password(true).unwrap();
+//! // ❌ لا يُترجم: الدالة perform_privileged_action متاحة فقط لـ AuthSession<MfaVerified>
+//! let _ = password_only.perform_privileged_action("delete_tenant");
+//! ```
+
+pub mod access;
+pub mod auth;
+pub mod csrf;
+pub mod injection;
+pub mod protocol;

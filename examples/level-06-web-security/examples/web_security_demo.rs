@@ -1,0 +1,144 @@
+#![forbid(unsafe_code)]
+
+//! مثال تنفيذي شامل للمستوى 6: بوابة أمن تطبيقات ويب متعددة الطبقات بلغة Rust.
+//!
+//! يوضح الدمج العملي للوحدات الخمس (`auth`, `access`, `csrf`, `injection`, `protocol`)
+//! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
+
+use level_06_web_security::access::{
+    sanitize_csv_cell, Actor, PageRequest, Role, Secret, TenantScoped,
+};
+use level_06_web_security::auth::{
+    sign_jwt_hs256, validate_jwt_hs256, AuthSession, CanonicalEmail, JwtClaims, JwtHeader,
+    JwtPolicy, LoginRateLimiter,
+};
+use level_06_web_security::csrf::{
+    require_json_content_type, validate_origin_or_referer, verify_fetch_metadata, CsrfTokenManager,
+    SecurityHeaders,
+};
+use level_06_web_security::injection::{
+    escape_html, safe_join_relative_path, strip_jpeg_exif_metadata, validate_image_upload,
+    OrderByClause,
+};
+use level_06_web_security::protocol::{
+    check_graphql_budget, is_safe_ssrf_ip, validate_safe_redirect, GraphQlLimits,
+    IdempotentReservationGuard,
+};
+use std::net::IpAddr;
+use std::path::Path;
+use std::str::FromStr;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 1) Auth & Identity (6.1)
+    let email = CanonicalEmail::parse("  SecOps@Company.COM ")?;
+    let jwt_secret = Secret::new(b"demo-jwt-hmac-secret-32-bytes-ok".to_vec());
+    let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+    let header = JwtHeader {
+        alg: "HS256".into(),
+        typ: Some("JWT".into()),
+        kid: Some("k-2026-01".into()),
+        jku: None,
+        x5u: None,
+    };
+    let claims = JwtClaims {
+        sub: email.as_str().into(),
+        iss: "https://auth.example.com".into(),
+        aud: "api.example.com".into(),
+        exp: 2_000,
+        nbf: Some(1_000),
+    };
+    let token = sign_jwt_hs256(&header, &claims, jwt_secret.expose_secret())?;
+    let verified = validate_jwt_hs256(&token, jwt_secret.expose_secret(), &policy, 1_500)?;
+    let session = AuthSession::new("sess-06")
+        .verify_password(true)?
+        .verify_mfa(true)?;
+    let limiter = LoginRateLimiter::new(3, 60, 300);
+    limiter.check_allowed(email.as_str(), 1_500)?;
+    println!(
+        "1) Auth: email={}, jwt.sub={}, mfa_action={}, secret={jwt_secret}",
+        email.as_str(),
+        verified.sub,
+        session.perform_privileged_action("rotate_api_key")
+    );
+
+    // 2) Access Control & Data Exposure (6.2)
+    let record = TenantScoped::new(10, 42, "invoice-9901");
+    let owner = Actor {
+        tenant_id: 10,
+        user_id: 42,
+        role: Role::Member,
+    };
+    let cross_tenant = Actor {
+        tenant_id: 99,
+        user_id: 42,
+        role: Role::Admin,
+    };
+    let invoice = record.access(&owner)?;
+    assert!(record.access(&cross_tenant).is_err());
+    let safe_csv = sanitize_csv_cell("=HYPERLINK(\"http://evil\")");
+    let page = PageRequest::clamped(1, 500);
+    println!(
+        "2) Access: tenant_record={invoice}, cross_tenant=DENIED, csv={safe_csv}, clamped_per_page={}",
+        page.per_page()
+    );
+
+    // 3) Deep CSRF, Fetch Metadata, Origin & Clickjacking Headers (6.3)
+    let csrf = CsrfTokenManager::new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec());
+    let csrf_token = csrf.issue_token(session.session_id())?;
+    csrf.verify_double_submit(session.session_id(), &csrf_token, &csrf_token)?;
+    verify_fetch_metadata("POST", Some("same-origin"), Some("cors"))?;
+    validate_origin_or_referer(
+        Some("https://app.example.com"),
+        None,
+        &["https://app.example.com"],
+    )?;
+    require_json_content_type(Some("application/json; charset=utf-8"))?;
+    let sec_headers = SecurityHeaders::strict_default();
+    println!(
+        "3) CSRF: double-submit=OK, fetch-metadata=OK, security_headers={}",
+        sec_headers.as_slice().len()
+    );
+
+    // 4) Injection, Zip Slip, XSS, Magic Bytes & EXIF Strip (6.4)
+    let order = OrderByClause::parse("created_at", "desc")?;
+    let safe_path = safe_join_relative_path(Path::new("/srv/uploads"), "avatars/u42.png")?;
+    assert!(safe_join_relative_path(Path::new("/srv/uploads"), "../../etc/passwd").is_err());
+    let escaped = escape_html("<img src=x onerror=alert(1)>");
+    let png_fmt = validate_image_upload(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 1024)?;
+    let synthetic_jpeg = [
+        0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', b'S', b'!',
+        0xFF, 0xD9,
+    ];
+    let stripped_jpeg = strip_jpeg_exif_metadata(&synthetic_jpeg)?;
+    println!(
+        "4) Injection: sql='{}', path={}, html='{}', upload={png_fmt:?}, jpeg_exif_stripped={}B",
+        order.to_sql(),
+        safe_path.display(),
+        escaped,
+        stripped_jpeg.len()
+    );
+
+    // 5) Protocol, SSRF, Open Redirect, GraphQL & Idempotency (6.5 & 6.6)
+    let imds_v6 = IpAddr::from_str("::ffff:169.254.169.254")?;
+    let public_ip = IpAddr::from_str("93.184.216.34")?;
+    assert!(!is_safe_ssrf_ip(imds_v6));
+    assert!(is_safe_ssrf_ip(public_ip));
+    let redirect = validate_safe_redirect("/settings", &["app.example.com"])?;
+    assert!(validate_safe_redirect("/\\evil.com", &["app.example.com"]).is_err());
+    let gql = check_graphql_budget(
+        "query { viewer { id email } }",
+        GraphQlLimits {
+            max_depth: 4,
+            max_aliases: 3,
+        },
+    )?;
+    let guard = IdempotentReservationGuard::new(100);
+    let r1 = guard.reserve("idem-001", 40)?;
+    let r2 = guard.reserve("idem-001", 40)?;
+    println!(
+        "5) Protocol: imds_v6_blocked=true, redirect={redirect}, gql_depth={}, reserve={r1:?} -> replay={r2:?}",
+        gql.max_depth_seen
+    );
+
+    Ok(())
+}
