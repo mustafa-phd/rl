@@ -131,8 +131,10 @@ fn main() { let _ = thread::current(); }
 | **`.text`** | `Flash` | `Flash` | تعليمات المعالج القابلة للتنفيذ وجدول المتجهات | يُنفَّذ مباشرةً من Flash (XiP — Execute in Place) دون نسخ |
 | **`.rodata`** | `Flash` | `Flash` | الثوابت النصية وجداول البحث (`static` غير القابلة للتعديل) | يُقرأ مباشرةً من Flash لتوفير RAM الثمينة |
 | **`.data`** | `Flash` | **`RAM`** | المتغيرات الساكنة المهيّأة بقيمة غير صفرية (`static mut X: u32 = 42`) | **ينسخها** من `Flash` إلى `RAM` بايتًا ببايت قبل أول سطر Rust |
-| **`.bss`** | لا يشغل مساحة في `Flash` | **`RAM`** | المتغيرات الساكنة المهيّأة بصفر (`static BUF: [u8; 4096] = [0; 4096]`) | **يصفّرها** بالكامل في `RAM` قبل `_start` (وإلا حوت قمامة عشوائية!) |
+| **`.bss`** | لا يشغل مساحة في `Flash` | **`RAM`** | المتغيرات الساكنة القابلة للتعديل أو ذات التعديل الداخلي المهيّأة بصفر (`static mut BUF: [u8; 4096] = [0; 4096]` أو `static COUNTER: AtomicUsize = AtomicUsize::new(0)`) | **يصفّرها** بالكامل في `RAM` قبل `_start` (وإلا حوت قمامة عشوائية!) |
 | **المكدّس (`Stack`)** | — | أعلى **`RAM`** (ينمو للأسفل) | إطارات الدوال والمتغيرات المحلية مثل `FixedBuf<N>` | يضبط سجل `SP` على `_stack_start`؛ تجاوزه يصطدم بـ `.bss`/`.data` |
+
+> **تنبيه ELF مهم:** المتغيّر الساكن غير القابل للتعديل والمُهيّأ بصفر **دون تعديل داخلي** (مثل `static BUF: [u8; 4096] = [0; 4096]`) يضعه `rustc` في قسم **`.rodata`** (`PROGBITS` في `Flash`) لا في **`.bss`** (`NOBITS` في `RAM`)؛ ولا ينتقل إلى `.bss` إلا إذا كان `static mut` أو يحوي `UnsafeCell` (مثل `Atomic*`).
 
 > **تشبيه وحدوده:** تخيّل ملف الرابط (`memory.x` + `link.x`) كـ **مخطط معماري صارم لبناء من طابقين**: `Flash` خزانة صخرية لا تُكتب بسهولة لكنها تحفظ التعليمات بعد انقطاع الكهرباء، و`RAM` طاولة عمل سريعة تُمسح عند انقطاع الطاقة. **أين ينكسر التشبيه؟** في العتاد الحقيقي لا توجد «حماية جدران» افتراضية بين المكدّس و`.bss` دون تفعيل وحدة حماية الذاكرة (**MPU**): إذا نما المكدّس أكثر مما يتسع (Stack Overflow)، فإنه يكتب صامتًا فوق `.bss` ويدمّر متغيراتك الساكنة — لذلك تستخدم أنظمة مثل `flip-link` قلب التخطيط بوضع المكدّس أسفل RAM ليتحول الفيضان إلى خطأ عتادي فوري (`HardFault`) بدل تلف صامت!
 
@@ -149,7 +151,37 @@ MEMORY
 }
 ```
 
-الخطوة الحرجة أمنيًا: إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**) تكسر جميع ثوابت Rust قبل تنفيذ سطر واحد.
+الخطوة الحرجة أمنيًا: إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**) تكسر جميع ثوابت Rust قبل تنفيذ سطر واحد. يوضح معالج الإقلاع (**Reset Handler**) التالي كيفية استيراد رموز الرابط عبر `unsafe extern "C"` واستخدام `core::ptr::addr_of!` / `addr_of_mut!` لنسخ `.data` وتصفير `.bss` دون إنشاء أي مرجع Rust (`&mut`) لذاكرة غير مهيّأة:
+
+```rust
+// [no_std: معالج إقلاع Bare-Metal ينسخ .data من Flash إلى RAM ويصفّر .bss قبل _start]
+#![no_std]
+#![no_main]
+
+use core::ptr::{self, addr_of, addr_of_mut};
+
+unsafe extern "C" {
+    static _sidata: u8;     // بداية قيم .data الأولية في Flash (LMA)
+    static mut _sdata: u8;  // بداية .data في RAM (VMA)
+    static mut _edata: u8;  // نهاية .data في RAM
+    static mut _sbss: u8;   // بداية .bss في RAM
+    static mut _ebss: u8;   // نهاية .bss في RAM
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Reset() -> ! {
+    // SAFETY: يضمن ملف الرابط محاذاة الحدود وعدم تداخل Flash مع RAM؛ استخدام addr_of/addr_of_mut
+    // يتفادى إنشاء مراجع Rust إلى ذاكرة غير مهيّأة قبل اكتمال النسخ والتصفير.
+    unsafe {
+        let data_len = addr_of_mut!(_edata).offset_from(addr_of_mut!(_sdata)) as usize;
+        ptr::copy_nonoverlapping(addr_of!(_sidata), addr_of_mut!(_sdata), data_len);
+
+        let bss_len = addr_of_mut!(_ebss).offset_from(addr_of_mut!(_sbss)) as usize;
+        ptr::write_bytes(addr_of_mut!(_sbss), 0, bss_len);
+    }
+    loop {} // في المشروع الحقيقي: استدعِ دالة الإقلاع `main()` بعد تهيئة .data و.bss
+}
+```
 
 ## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 
@@ -161,29 +193,78 @@ MEMORY
 
 ### تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
 
-لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`:
+لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`. ومنذ **Rust 1.68**، لم تعد حزم `#![no_std]` بحاجة إلى السمة الليلية `#![feature(alloc_error_handler)]`؛ إذ يوفّر المترجم معالج أخطاء تخصيص افتراضيًا مستقرًا يحوّل فشل التخصيص (OOM) مباشرةً إلى `#[panic_handler]` الخاص بحزمتك:
 
 ```rust
-// [no_std: نموذج ربط alloc بمخصّص Heap ساكن في بيئة bare-metal]
+// [no_std: نموذج ربط alloc بمخصّص BumpAlloc ذرّي محاذى في بيئة bare-metal]
 #![no_std]
 extern crate alloc;
 
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
+use core::cell::UnsafeCell;
+use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
-struct BumpAlloc; // في الإنتاج: linked_list_allocator أو embedded-alloc (TlsfHeap)
+const HEAP_SIZE: usize = 64 * 1024;
 
-// SAFETY: المخصّص الإنتاجي يضمن محاذاة Layout وعدم تداخل الكتل والتزامن الآمن
+#[repr(align(16))]
+struct BumpAlloc {
+    heap: UnsafeCell<[u8; HEAP_SIZE]>,
+    next: AtomicUsize,
+}
+
+// SAFETY: التحديث الذرّي عبر compare_exchange_weak يمنع تداخل الكتل المخصّصة بين الخيوط أو المقاطعات.
+unsafe impl Sync for BumpAlloc {}
+
+impl BumpAlloc {
+    const fn new() -> Self {
+        Self {
+            heap: UnsafeCell::new([0; HEAP_SIZE]),
+            next: AtomicUsize::new(0),
+        }
+    }
+}
+
+// SAFETY: نُحاذي العنوان الفعلي وفق layout.align() مع فحص الفيضان والسقف، ونشتق المؤشر من base_ptr للحفاظ على أصل المؤشر (Provenance).
 unsafe impl GlobalAlloc for BumpAlloc {
-    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 { core::ptr::null_mut() }
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let base_ptr = self.heap.get().cast::<u8>();
+        let base = base_ptr as usize;
+        let mask = layout.align() - 1; // layout.align() مضمون كقوة للعدد 2
+        loop {
+            let cur = self.next.load(Ordering::Relaxed);
+            let Some(raw) = base.checked_add(cur) else { return ptr::null_mut(); };
+            let Some(aligned) = raw.checked_add(mask).map(|a| a & !mask) else {
+                return ptr::null_mut();
+            };
+            let offset = aligned - base;
+            let Some(new_next) = offset.checked_add(layout.size()) else {
+                return ptr::null_mut();
+            };
+            if new_next > HEAP_SIZE {
+                return ptr::null_mut(); // OOM: يتعامل معه try_reserve أو معالج OOM الافتراضي
+            }
+            if self
+                .next
+                .compare_exchange_weak(cur, new_next, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return unsafe { base_ptr.add(offset) };
+            }
+        }
+    }
+
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
+        // BumpAlloc لا يستعيد الكتل الفردية؛ في الإنتاج استخدم linked_list_allocator أو embedded-alloc (TlsfHeap)
+    }
 }
 
 #[global_allocator]
-static ALLOCATOR: BumpAlloc = BumpAlloc;
+static ALLOCATOR: BumpAlloc = BumpAlloc::new();
 
 pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), alloc::collections::TryReserveError> {
-    // في النوى والأنظمة الحرجة: افحص التخصيص بـ try_reserve بدل abort فوري عند OOM
+    // في النوى والأنظمة الحرجة: افحص التخصيص بـ try_reserve بدل abort/panic فوري عند OOM
     buf.try_reserve(chunk.len())?;
     buf.extend_from_slice(chunk);
     Ok(())

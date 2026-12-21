@@ -118,6 +118,42 @@ fn main() { let x = 0u32; write_reg(&x, 1); }
 | **لماذا يعمل؟** | `UnsafeCell<T>` يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا لمنع المشاركة غير المتزامنة مع الخيوط أو المقاطعات | يتجنّب إنشاء `&T`/`&mut T` على عنوان عتاد، فلا يفترض LLVM إمكانية القراءة التخمينية أو غياب الآثار الجانبية للعتاد |
 | **متى تستخدمه؟** | اختبارات الوحدة ومحاكاة السجلات في ذاكرة RAM عادية | برامج تشغيل العتاد الفعلية عند عناوين فيزيائية ثابتة (مثل `0x4000_0000 as *mut u32`) |
 
+**لماذا يُعدّ بناء `&mut T` (أو `&T`) مباشرةً على عنوان MMIO سلوكًا غير معرّف (`UB`)؟** يفرض نموذج الترادف في Rust (`noalias` و`dereferenceable`) أن الذاكرة خلف `&mut T` حصرية للبرنامج وخلف `&T` ثابتة لا تتبدل خارجيًا، ما يبيح لـ LLVM القراءة التخمينية أو إعادة الترتيب مع آثار جانبية عتادية (مثل سجل UART تُمسح حالته بمجرد قراءته). لذلك نحتفظ بمؤشر خام `*mut T` داخل غلاف **`MmioReg<T>`** دون بناء أي مرجع إلى العنوان الفيزيائي:
+
+```rust
+#![no_std]
+
+use core::ptr;
+
+#[repr(transparent)]
+pub struct MmioReg<T> {
+    ptr: *mut T,
+}
+
+impl<T: Copy> MmioReg<T> {
+    /// # Safety
+    /// يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذى لـ `T` وحصري الملكية لهذا الغلاف.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
+        Self { ptr: addr as *mut T }
+    }
+
+    pub fn read(&self) -> T {
+        // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.ptr`؛ نصل إليه كمؤشر خام بلا `&T`.
+        unsafe { ptr::read_volatile(self.ptr) }
+    }
+
+    pub fn write(&mut self, val: T) {
+        // SAFETY: `&mut self` يمنع التداخل البرمجي، والكتابة تتم عبر `*mut T` لا `&mut T`.
+        unsafe { ptr::write_volatile(self.ptr, val) }
+    }
+
+    pub fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.read());
+        self.write(next);
+    }
+}
+```
+
 ## طبقة وصول المحيطيات المولَّدة (`PAC` عبر `svd2rust`) مقابل المؤشرات الخام
 
 كتابة عناوين سحرية (`0x4001_100C as *mut u32`) وأقنعة بتّات يدويًا مصدر خصب لثغرات إتلاف العتاد. في منظومة Embedded Rust، تولّد أداة **`svd2rust`** حزمة **PAC** (مثل `stm32f4` أو `nrf52840-pac`) تلقائيًا من ملف **CMSIS-SVD XML** الرسمي للشريحة، فتوفر ثلاث ضمانات وقت الترجمة بصفر كلفة:
@@ -180,10 +216,10 @@ struct SpscRing<const N: usize> {
 }
 
 impl<const N: usize> SpscRing<N> {
-    fn new() -> Self {
+    const fn new() -> Self {
         assert!(N.is_power_of_two(), "السعة يجب أن تكون قوة للعدد 2");
         Self {
-            buf: core::array::from_fn(|_| AtomicU8::new(0)),
+            buf: [const { AtomicU8::new(0) }; N],
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
         }
@@ -214,21 +250,25 @@ impl<const N: usize> SpscRing<N> {
     }
 }
 
+// بفضل `const fn` مع `[const { AtomicU8::new(0) }; N]` يُخصّص الطابور ساكنًا في `.bss` لمشاركته مع ISR!
+static RX_QUEUE: SpscRing<4> = SpscRing::new();
+
 fn main() {
-    let rx_queue = SpscRing::<4>::new();
     for &b in b"UART" {
-        assert_eq!(rx_queue.push_from_isr(b), Ok(()));
+        assert_eq!(RX_QUEUE.push_from_isr(b), Ok(()));
     }
-    assert_eq!(rx_queue.push_from_isr(b'!'), Err(b'!')); // حماية حتمية من الامتلاء
+    assert_eq!(RX_QUEUE.push_from_isr(b'!'), Err(b'!')); // حماية حتمية من الامتلاء
     let mut out = [0u8; 4];
     for slot in &mut out {
-        *slot = rx_queue.pop_in_main().unwrap();
+        *slot = RX_QUEUE.pop_in_main().unwrap();
     }
     assert_eq!(&out, b"UART");
-    assert_eq!(rx_queue.pop_in_main(), None);
+    assert_eq!(RX_QUEUE.pop_in_main(), None);
     println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
 }
 ```
+
+- **فرض قيد منتِج واحد ومستهلِك واحد وقت الترجمة (`split() -> (Producer, Consumer)`):** في المثال المبسط أعلاه تعتمد سلامة SPSC على انضباط المبرمج بألّا يستدعي `push_from_isr` إلا من منتِج واحد. أما في حزم الإنتاج مثل `heapless::spsc::Queue`، فتوفّر دالة `queue.split() -> (Producer<'_, T, N>, Consumer<'_, T, N>)` تقسّم الملكية الحصرية `&mut self` إلى مقبضين غير قابلين للنسخ (`!Clone`)؛ فيمنع مدقّق الاستعارة (Borrow Checker) إنشاء منتِجين أو مستهلِكين في آن واحد **وقت الترجمة**.
 
 ## تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 

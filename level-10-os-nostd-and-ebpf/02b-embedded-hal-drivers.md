@@ -31,6 +31,8 @@ fn main() {
 }
 ```
 
+> **ملاحظة معمارية (`embedded-hal` 1.0):** في المثال التعليمي المبسط أعلاه وضعنا `type Error;` مباشرةً داخل `OutputPin` و`SpiDevice` للإيجاز؛ أما في حزمة **`embedded-hal` 1.0** الحقيقية فيُعرَّف `type Error` في السمة العليا **`ErrorType`** (`digital::ErrorType` و`spi::ErrorType` و`i2c::ErrorType`) التي ترثها كل سمة (مثل `pub trait OutputPin: ErrorType`) — لذلك عند تطبيق HAL حقيقي يجب تنفيذ `impl ErrorType for MyPin` منفصلًا لتفادي خطأ الترجمة **`E0437`**. كما يفرض كل نوع خطأ دالة **`Error::kind(&self) -> ErrorKind`** (مثل `i2c::ErrorKind::NoAcknowledge`) للتعافي المحمول من أعطال الناقل دون محو دلالة الخطأ.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و `pulse_reset` فوق سمتَي `OutputPin` و `SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### الاستخدام الحقيقي مع `embedded-hal` (الإصدار 1.0) في `#![no_std]`
@@ -196,7 +198,7 @@ spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايت
 
 | التركيب | ماذا يعني؟ | لماذا اختارته `embedded-hal`؟ |
 | --- | --- | --- |
-| **الأنواع المرتبطة (`type Error;`) مقابل المعمّمات (`Trait<E>`)** | `type Error;` يحدّد نوع خطأ **واحدًا فقط** لكل تطبيق للسمة (مثل `nrf_hal::spi::Error`)، بينما `Trait<E>` يسمح لنفس النوع بتطبيق السمة عدة مرات لأنواع `E` مختلفة (مثل `From<u8>` و`From<u16>`) | لكل دبوس أو وحدة SPI نوع خطأ عتادي واحد بطبيعته؛ استخدام `type Error;` يجنّبك تلويث كل دالة بـ `<P: OutputPin<E>, E>` ويُبقي توقيع المشغّل نظيفًا |
+| **الأنواع المرتبطة عبر `ErrorType` (`type Error;`) و`Error::kind()`** | بدل تعريف `type Error;` مباشرةً على كل سمة كما في النموذج التعليمي المبسط، تضعه `embedded-hal` 1.0 في السمة العليا **`ErrorType`** (`digital::ErrorType`, `spi::ErrorType`, `i2c::ErrorType`) التي ترثها `OutputPin`/`SpiDevice`/`I2c` (لتفادي `E0437` عند تطبيق HAL حقيقي)، وتقيّده بسمة `Error` توفّر **`Error::kind(&self) -> ErrorKind`** | يوحّد نوع الخطأ بين سمات المجال الواحد (مثل `InputPin` و`OutputPin`) دون تلويث التواقيع بـ `<P: OutputPin<E>, E>`، وتتيح `Error::kind()` (مثل `i2c::ErrorKind::NoAcknowledge`) التعافي المحمول من أعطال الناقل (كإعادة المحاولة عند انشغال المستشعر) دون الارتباط بنوع خطأ شريحة بعينها |
 | **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
 | **`impl<SPI: SpiDevice, LED: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct TempSensor<SPI, LED>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
 | **التخصيص الساكن (`Monomorphization`) مقابل الإرسال الديناميكي (`dyn Trait`)** | مع `<SPI: SpiDevice>` يولّد المترجم كودًا مخصّصًا لكل زوج عتادي ويدمج استدعاءات السجلات (**Zero-Cost**)؛ أما `&mut dyn SpiDevice` فيمرّ عبر `vtable` ويمنع الدمج ويصعب معه تفاوت `type Error` | في `no_std` بلا Heap، التخصيص الساكن يعطي أصغر تأخير وأعلى أمان، لكن انتبه لـ **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات (الحل حينها عزل المنطق غير المرتبط بالعتاد في دوال غير معمّمة) |

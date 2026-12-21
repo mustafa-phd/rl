@@ -46,7 +46,7 @@ fn main() {
 ### استدعاء نظام Linux مباشر (عبر `rustix` و `seccompiler`)
 
 ```rust
-// [خارجي: يتطلب هدف Linux + حزمة `rustix` أو `seccompiler`]
+// [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
 use std::collections::BTreeMap;
 use rustix::io::write;
 use rustix::stdio::stdout;
@@ -202,7 +202,34 @@ fn main() {
 2. **`landlock_add_rule`**: يربط واصف مجلد مفتوح (`O_PATH`) بمجموعة الصلاحيات المسموحة تحته فقط (مثل السماح بـ `READ_FILE` داخل `/srv/pub` فقط).
 3. **`landlock_restrict_self`**: يفرض القواعد على الخيط الحالي وأبنائه بشكل غير قابل للتراجع.
 
-- **التراجع التدريجي حسب إصدار ABI (Best-Effort Fallback):** يتطور Landlock عبر إصدارات متوافقة رجعيًا (ABI v1 في نواة 5.13 حتى v5+ مع دعم `truncate` والشبكة و`ioctl`). في الأنظمة المحمولة، نستعلم عن أعلى ABI مدعوم بتمرير العلم `LANDLOCK_CREATE_RULESET_VERSION`، ثم نُخفّض قناع الحقوق تلقائيًا إلى ما تدعمه نواة الخادم (مع تسجيل تحذير أو إيقاف التشغيل إن كانت السياسة الأمنية تفرض عزلًا صارمًا لا يقبل التنازل).
+- **التراجع التدريجي حسب إصدار ABI (Best-Effort Fallback):** يتطور Landlock عبر إصدارات متوافقة رجعيًا (ABI v1 في نواة 5.13 حتى v5+ مع دعم `truncate` والشبكة و`ioctl`). في الأنظمة المحمولة، نستعلم عن أعلى ABI مدعوم بتمرير العلم `LANDLOCK_CREATE_RULESET_VERSION`، ثم نُخفّض قناع الحقوق تلقائيًا إلى ما تدعمه نواة الخادم (مع تسجيل تحذير أو إيقاف التشغيل إن كانت السياسة الأمنية تفرض عزلًا صارمًا لا يقبل التنازل):
+
+```rust
+// [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
+use landlock::{
+    Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
+    RulesetStatus, ABI,
+};
+
+fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let abi = ABI::V5;
+    let status = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))?
+        .create()?
+        .add_rule(PathBeneath::new(PathFd::new(pub_dir)?, AccessFs::from_read(abi)))?
+        .restrict_self()?;
+
+    match status.ruleset {
+        RulesetStatus::FullyEnforced => Ok(()),
+        RulesetStatus::PartiallyEnforced => {
+            // تراجع تدريجي (Best-Effort): نواة أقدم تدعم ABI أدنى؛ سجّل تحذيرًا أو ارفض إذا كانت السياسة صارمة
+            eprintln!("warning: landlock partially enforced (older kernel ABI)");
+            Ok(())
+        }
+        RulesetStatus::NotEnforced => Err("landlock disabled or unsupported by kernel".into()),
+    }
+}
+```
 
 ### 2. هزيمة هجمات Symlink و TOCTOU عبر `openat2` + `RESOLVE_BENEATH` (`cap-std`)
 

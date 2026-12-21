@@ -417,13 +417,15 @@ fn main() {}
 | **`XDP`** (`eXpress Data Path`) | أقرب نقطة لبطاقة الشبكة (قبل `sk_buff`) | صدّ هجمات DDoS وجدران حماية فائقة السرعة (`XDP_DROP` بملايين الحزم/ثانية) |
 | **`TC`** (`Traffic Control`) | طبقة الشبكة (دخول وخروج `Ingress/Egress`) | تعديل الحزم، تقييد السرعة (Rate Limiting)، ومراقبة الاتصالات الصادرة |
 | **`Tracepoint` / `Kprobe`** | استدعاءات النظام (`sys_enter_execve`, `openat`) | كشف الاختراق (**IDS/EDR**): تسجيل كل عملية مشبوهة فور تنفيذها وإرسالها عبر `RingBuf` |
+| **`Uprobe` / `Uretprobe`** | دوال فضاء المستخدم في الثنائيات والمكتبات المشتركة (مثل `SSL_write` / `SSL_read`) | فحص حمولة TLS غير المشفّرة قبل التشفير (Plaintext TLS Inspection) وتتبع تطبيقات الإنتاج بلا إعادة ترجمة |
 | **`LSM`** (`BPF_LSM`) | خطّافات أمن Linux (Linux Security Modules) | فرض سياسات منع نشطة داخل النواة (مثل إرجاع `-EPERM` لحظر `execve` من `/tmp`) |
 
-## مراقبة الأمن وبناء وكيل EDR/IDS (`Tracepoints` و `Kprobes` و `BPF_LSM`)
+## مراقبة الأمن وبناء وكيل EDR/IDS (`Tracepoints` و `Kprobes` و `Uprobes` و `BPF_LSM`)
 
-عند بناء وكيل كشف استجابة لنقاط النهاية (**EDR/IDS**) لمراقبة `execve` و `openat`:
+عند بناء وكيل كشف استجابة لنقاط النهاية (**EDR/IDS**) لمراقبة `execve` و `openat` وحركة التطبيقات الحساسة:
 - **فضّل `Tracepoints` على `Kprobes` كلما أمكن:** نقاط التتبع مثل `syscalls/sys_enter_execve` و `syscalls/sys_enter_openat` توفّر واجهة مستقرة عبر إصدارات النواة، بينما تربط `Kprobes` نفسها بأسماء دوال نواة داخلية قد تتغيّر أو تُضمَّن (`inlined`) بين الإصدارات.
-- **الانتقال من الكشف إلى المنع عبر `BPF_LSM`:** خطّافات `Tracepoint`/`Kprobe` للمراقبة فقط؛ أما لمنع تنفيذ ملفات مشبوهة (مثل حظر تشغيل أي ثنائية من `/tmp` أو `/dev/shm`) فنربط خطّاف **`lsm/bprm_check_security`** الذي يستطيع إرجاع `-EPERM` لإيقاف التنفيذ داخل النواة قبل أن يبدأ!
+- **تتبّع فضاء المستخدم عبر `uprobe` / `uretprobe`:** عند الحاجة لرصد بيانات التطبيق قبل تشفيرها (مثل `libssl.so::SSL_write`/`SSL_read` أو أوامر الصدفة `bash::readline`)، يربط **`uprobe`** دخول الدالة و**`uretprobe`** عودتها دون تعديل الثنائية المستهدفة؛ لكن لأن كل استدعاء يُطلق فخّ نقطة توقّف برمجية (`int3`/`brk`) نحو النواة، اقصرها على الدوال الحساسة منخفضة التردد لتفادي استنزاف المعالج.
+- **الانتقال من الكشف إلى المنع عبر `BPF_LSM`:** خطّافات `Tracepoint`/`Kprobe`/`Uprobe` للمراقبة فقط؛ أما لمنع تنفيذ ملفات مشبوهة (مثل حظر تشغيل أي ثنائية من `/tmp` أو `/dev/shm`) فنربط خطّاف **`lsm/bprm_check_security`** الذي يستطيع إرجاع `-EPERM` لإيقاف التنفيذ داخل النواة قبل أن يبدأ!
 
 ```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد استدعاء execve وإرسال الحدث عبر RingBuf]
@@ -457,6 +459,33 @@ pub fn trace_execve(_ctx: TracePointContext) -> u32 {
         entry.submit(0);
     }
     0
+}
+```
+
+وفي محمّل `aya` بفضاء المستخدم (باستخدام نفس نمط `AsyncFd<RingBuf>` و`tokio::select!` الموضَّح في محمّل XDP أعلاه)، نربط نقطة التتبع ونستهلك أحداث `ExecEvent` بقراءة آمنة للبايتات دون اشتراط محاذاة المؤشّر:
+
+```rust,ignore
+// [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم الموضَّح أعلاه]
+use aya::{maps::RingBuf, programs::TracePoint, Ebpf};
+
+fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::error::Error>> {
+    let tp: &mut TracePoint = ebpf
+        .program_mut("trace_execve")
+        .ok_or("program trace_execve not found")?
+        .try_into()?;
+    tp.load()?;
+    tp.attach("syscalls", "sys_enter_execve")?;
+
+    let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("ringbuf not found")?)?;
+    // في الإنتاج: غلّف `ring` بـ AsyncFd داخل حلقة tokio::select! كما في محمّل XDP أعلاه
+    while let Some(item) = ring.next() {
+        if item.len() >= 8 {
+            let pid = u32::from_ne_bytes(item[0..4].try_into()?);
+            let tid = u32::from_ne_bytes(item[4..8].try_into()?);
+            eprintln!("EXEC pid={pid} tid={tid}");
+        }
+    }
+    Ok(())
 }
 ```
 
