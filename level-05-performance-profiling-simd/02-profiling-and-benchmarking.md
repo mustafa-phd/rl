@@ -52,6 +52,12 @@ cargo flamegraph --profile profiling --bin my-service
 perf stat -e cycles,instructions,cache-misses,branch-misses ./target/profiling/my-service
 ```
 
+> **تطبيق عملي قابل للتشغيل:** جرّب قياسات `criterion` الجاهزة في [`layout_and_hot_path.rs`](../examples/level-05-performance/benches/layout_and_hot_path.rs) ومثال التحليل في [`profiling_workload.rs`](../examples/level-05-performance/examples/profiling_workload.rs) عبر حزمة [`level-05-performance`](../examples/level-05-performance/Cargo.toml):
+> ```bash
+> cargo bench --manifest-path examples/Cargo.toml -p level-05-performance
+> cargo build --manifest-path examples/Cargo.toml -p level-05-performance --examples --profile profiling
+> ```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

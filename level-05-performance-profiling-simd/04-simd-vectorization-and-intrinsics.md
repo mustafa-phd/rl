@@ -42,6 +42,12 @@ fn main() {
 // }
 ```
 
+> **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `chunks_exact(8)` و **`wide::f32x8`** في [`lib.rs`](../examples/level-05-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-05-performance/benches/simd_benchmarks.rs):
+> ```bash
+> cargo test --manifest-path examples/Cargo.toml -p level-05-performance
+> cargo bench --manifest-path examples/Cargo.toml -p level-05-performance --bench simd_benchmarks
+> ```
+
 ```rust
 // استدعاء تعليمات AVX2 بأمان عبر فحص العتاد وقت التشغيل (Runtime Feature Detection)
 #[cfg(target_arch = "x86_64")]
