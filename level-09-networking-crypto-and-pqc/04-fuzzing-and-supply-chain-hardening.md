@@ -27,6 +27,8 @@
 
 ## 2. تحصين سلسلة التوريد بمستوى مهندس أمن رئيسي (`Principal Supply-Chain Hardening`)
 
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**9.4**) هو المرجع الأساسي للاختبار العشوائي (`cargo-fuzz`/`AFL++`/`Arbitrary`) ونظافة سلسلة التوريد **أثناء التطوير والبناء** (`Cargo.lock`/`--locked`، نموذج تهديد `build.rs`/`proc-macro`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج). أما توثيق الإصدارات **بعد البناء** (`SLSA Levels 1–3` و `in-toto`، التوقيع بلا مفاتيح عبر `Sigstore`/`Fulcio`/`Rekor`، صيغ `SBOM` `CycloneDX`/`SPDX` وقسم `.dep-v0` في `cargo-auditable`) والمراقبة الموزَّعة (`OpenTelemetry`/`OTLP`) فمرجعها الأساسي في [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+
 ### نموذج التهديد الأخطر في منظومة Cargo: `build.rs` و `proc-macro`
 كثير من المطورين يظن أن مجرد تشغيل `cargo check` أو `cargo build` آمن طالما لم يشغّل الثنائي الناتج. **هذا خطأ قاتل!**
 - كل حزمة تحتوي **`build.rs`** أو **`proc-macro`** تُترجَم وتُنفَّذ **أثناء الترجمة** بصلاحيات المستخدم أو خادم CI الكاملة (**Arbitrary Code Execution at Compile Time**).

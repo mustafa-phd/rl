@@ -4,6 +4,8 @@
 
 **خريطة الدرس:** سنبدأ بمثال عملي قابل للتشغيل لـ `ct_lookup` و `spectre_safe_get`، ثم نفكّك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8; 8]` مقابل `&[u8]`، و `E0594`)، ثم نغوص في دفاعات الاستغلال الثنائية والعتادية وحدودها أمام هجمات البيانات فقط (**Data-Only Attacks**)، وأخيرًا نشرح ميكانيكا القنوات الجانبية الدقيقة (**Spectre v1/v2**، **Flush+Reload**، **Prime+Probe**، وإعادة توليد الفروع في LLVM).
 
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات التشفير ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) المشروحة بمرجعية كاملة في [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا حصريًا على **دفاعات المترجم والرابط والعتاد** (`PIE`/`ASLR`, `NX`, `Full RELRO`, `Stack Canaries`, `CFI`/`KCFI`, `Intel CET`/`ARM PAC+BTI`) و**القنوات الجانبية المعمارية الدقيقة** (`Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
+
 ## مثال عملي: بحث في جدول بزمن وكاش ثابتين + قناع حدود ضد Spectre v1
 
 ```rust
@@ -69,9 +71,9 @@ fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fa
 }
 ```
 
-> **حزمة عملية:** جرّب تمارين المقارنة ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) في `hardening.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
+> **حزمة عملية:** جرّب دفاعات المستوى 11 (`spectre_safe_get`، و `ct_lookup` بـ `subtle`، والتحقق من البصمة المثبّتة، وحاوية `SecretMaterial` المبنية على `zeroize::Zeroizing`) في `hardening.rs` داخل [`examples/level-11-security`](../examples/level-11-security) (بينما توجد بدائيات التشفير الأساسية `SecretKey` و `constant_time_eq` في [`examples/level-09-crypto-pqc`](../examples/level-09-crypto-pqc)).
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `spectre_safe_get` و `SecretBuf` (حجب `Debug` وتصفير عند `Drop`) من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `spectre_safe_get` وحارس الشريحة المستعار `SecretBuf<'a>` (حجب `Debug` وتصفير عند `Drop` بلا `unsafe`) من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -151,14 +153,10 @@ fn main() { corrupt_rodata(b"CONST"); }
 
 بخلاف v1 الذي يستهدف الفروع الشرطية (`if`)، يُسمّم **Spectre v2** ذاكرة أهداف التفرّع غير المباشر (**Branch Target Buffer — BTB**) لتوجيه استدعاءات غير مباشرة (مثل استدعاء دالة عبر `&dyn Trait` أو مؤشر دالة) تخمينيًا نحو أداة تسريب (**Disclosure Gadget**) داخل مساحة عنوان الضحية. تُقاوم هذه الفئة بـ **Retpoline** في المترجم أو بآليات العتاد الحديثة (**Intel `IBRS`/`eIBRS`** و **ARM `CSV2`**).
 
-### 3. لماذا `black_box` ليس حاجزًا أمنيًا، وكيف يكسر LLVM الكود ثابت الزمن؟
+### 3. لماذا `black_box` ليس حاجزًا أمنيًا، وحدود التحسين المعماري
 
-- **إعادة توليد التفرّع في LLVM (`Branch Synthesis`):** حتى لو كتبت قناعًا بتّيًا بلا `if` (مثل `0u8.wrapping_sub(cond as u8)`), قد يستنتج محسّن LLVM أن القيمة أصلها `bool` (`0` أو `1`) فيُعيد تحويل القناع إلى فرع شرطي `je`/`jne` أسرع على بعض المعماريات، مما يعيد فتح قناة التوقيت!
-- **حدود `std::hint::black_box`:** مجرد تلميح بأفضل جهد (**best-effort**) لقياس الأداء (`criterion`)؛ لا يضمن إصدار تعليمة `lfence` (على `x86_64`) أو `csdb` (على `ARM64`)، ولا يمنع تحويلات المترجم على كل الأهداف.
-- **الحل الإنتاجي المعتمد:**
-  1. **`subtle::Choice`** (يغلف القيمة بحاجز تحسين يمنع LLVM من معاملتها كـ `bool` وتوليد فروع).
-  2. **حواجز العتاد ضد التخمين** (`core::arch::x86_64::_mm_lfence()` أو `csdb` على ARM64) في المسارات الحدودية فائقة الحساسية (مثل حدود العزل بين المستأجرين).
-  3. **تعليمات التشفير العتادية (`AES-NI` / `ARMv8 AES`)** أو خوارزميات **ARX** مثل **ChaCha20-Poly1305** التي لا تستخدم جداول بحث في الذاكرة أصلًا.
+- **حدود `std::hint::black_box` وإعادة توليد الفروع في LLVM:** كما فصّلنا في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، قد يُعيد LLVM تحويل الأقنعة البتّية اليدوية إلى فروع شرطية (`Branch Synthesis`)، كما أن `black_box` مجرد تلميح بأفضل جهد (**best-effort**) لقياس الأداء لا يُصدر حواجز تخمين عتادية.
+- **الحل الإنتاجي على مستوى المعالج:** اجمع بين `subtle::Choice` (للبدائيات التشفيرية)، و**حواجز العتاد ضد التخمين** (`core::arch::x86_64::_mm_lfence()` أو `csdb` على ARM64) عند حدود العزل الحساسة، وتعليمات التشفير العتادية (`AES-NI` / `ARMv8 AES`) أو خوارزميات `ARX` (`ChaCha20-Poly1305`) الخالية من جداول البحث.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

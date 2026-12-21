@@ -33,6 +33,8 @@
 
 ## 2. عزل العمليات والحاويات العميق (`Namespaces` + `Cgroups v2` + `Capabilities`)
 
+> **حدود الملكية والترابط المنهجي:** يمتلك [10.3 استدعاءات النظام وعزل العمليات](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) المرجع الأساسي لتقييد العملية على مستوى الـ Syscall (`seccomp-bpf`، فحص `AUDIT_ARCH`، و `PR_SET_NO_NEW_PRIVS`) ونظام الملفات (`Landlock LSM` و `openat2`/`cap-std`) وفصل الامتيازات. يبني هذا الدرس (**11.4**) فوق تلك الطبقة ليتخصص في **`io_uring`** (`tokio-uring`) وعزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط **`Capabilities`**).
+
 ### مساحات الأسماء الثمانية في Linux (`8 Namespaces`) و `pivot_root` مقابل `chroot`
 الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **8 مساحات أسماء (`Namespaces`)**:
 
@@ -59,7 +61,7 @@
 
 ### صلاحيات Linux (`Capabilities`)، راية `PR_SET_NO_NEW_PRIVS`، وجذر القراءة فقط
 - **تقسيم صلاحية الجذر (`Capabilities`):** بدل منح `root` كامل، يجزّئ Linux الصلاحيات: مثلًا **`CAP_NET_BIND_SERVICE`** تسمح فقط بالربط على المنافذ `< 1024` (محدودة الأثر)، بينما **`CAP_SYS_ADMIN`** تشمل التركيب والـ BPF وإدارة النواة وتُعدّ فعليًا **مكافئة لصلاحية `root` الكاملة**! القاعدة الذهبية: **أسقط جميع الـ Capabilities (`drop_all_caps = true`)** ولا تُبقِ إلا ما لا غنى عنه.
-- **`PR_SET_NO_NEW_PRIVS` (`prctl`):** راية أحادية الاتجاه لا يمكن التراجع عنها بعد تفعيلها؛ تمنع العملية وأبناءها من اكتساب أي صلاحيات جديدة عبر `execve` (تُبطل بتّات `setuid`/`setgid` و File Capabilities)، وهي شرط إلزامي لتحميل مرشّح `seccomp` دون صلاحيات جذر.
+- **`PR_SET_NO_NEW_PRIVS` (`prctl`):** راية أحادية الاتجاه تبطل `setuid`/`setgid` و File Capabilities وتمهّد لتحميل `seccomp` بلا جذر (آليتها وتفاصيلها الكاملة في [درس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)).
 - **نظام ملفات جذري للقراءة فقط (`Read-Only Rootfs`):** يمنع المهاجم (حتى لو اخترق التطبيق) من تعديل الثنائيات أو زرع ملفات دائمة؛ وتُخصَّص فقط مجلدات مؤقتة محدودة الحجم (`tmpfs` مع `noexec,nosuid,nodev`) عند الحاجة.
 
 ---
@@ -172,7 +174,7 @@ fn main() {
 | **`Namespaces` (8)** + **`pivot_root`** | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا؛ `USER NS` يتيح جذرًا بلا صلاحيات مضيف، و `pivot_root` يمنع هروب `chroot` |
 | **`Cgroups v2`** (`/sys/fs/cgroup/`) | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة و Fork Bombs وتفرض حصص المعالج والقرص |
 | **`Capabilities` + `NO_NEW_PRIVS` + `RO rootfs`** | إسقاط `CAP_SYS_ADMIN` وكل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتمنع تعديل الثنائيات على القرص |
-| **`seccomp` + `Landlock`** (درس 10.3) | قائمة بيضاء للـ Syscalls وتقييد المسارات | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` و `ptrace` للحاويات غير الموثوقة!) |
+| **`seccomp` + `Landlock`** ([درس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)) | قائمة بيضاء للـ Syscalls وتقييد المسارات | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` و `ptrace` للحاويات غير الموثوقة!) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

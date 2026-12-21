@@ -3,8 +3,10 @@
 //! التطبيق العملي الموحّد للمستوى 11: تحصين الذاكرة والأسرار، النقل الآمن ببروتوكول
 //! Noise (`snow`)، وسياسات عزل Linux وأمن سلسلة التوريد (`SBOM` / `SLSA`).
 //!
-//! - [`hardening`] (الدرس 11.2): مقارنة ثابتة الزمن بـ `subtle`، تصفير الأسرار بـ `zeroize`
-//!   (`ZeroizeOnDrop`)، وحجب الأسرار في `fmt::Debug`.
+//! - [`hardening`] (الدرس 11.2): البحث ثابت الزمن في الجداول (`ct_lookup`) وقناع حدود
+//!   Spectre v1 (`spectre_safe_get`)، التحقق من البصمات المثبّتة (`verify_pinned_fingerprint`)،
+//!   وحاوية الأسرار متغيرة الطول (`SecretMaterial` المبنية على `zeroize::Zeroizing`)؛ بينما تعيش
+//!   بدائيات التشفير الأساسية (`SecretKey` و `constant_time_eq`) في `examples/level-09-crypto-pqc`.
 //! - [`noise_transport`] (الدرس 11.3): مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` في الذاكرة
 //!   ونقل رسائل مشفّرة ومصادَق عليها عبر `snow` دون الحاجة إلى شبكة أو HSM عتادي.
 //! - [`policy`] (درسا 11.4 و 11.5): التحقق من سياسة عزل Linux (قائمة Syscalls المسموحة،

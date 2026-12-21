@@ -2,6 +2,8 @@
 
 البرنامج في فضاء المستخدم (User-space / Ring 3) لا يملك أي وصول مباشر إلى القرص أو الشبكة أو العمليات الأخرى؛ كل تفاعل مع العالم الخارجي يعبر بوابة عتادية صارمة تُسمّى **استدعاء النظام (Syscall)** نحو النواة (Ring 0). ولتحقيق **مبدأ أقل صلاحية (Least Privilege)** في الأنظمة الإنتاجية عالية الأمان، لا نكتفي بأمان الذاكرة في Rust، بل نحاصر العملية بعدة طبقات متعامدة: تقييد قائمة استدعاءات النظام بقائمة بيضاء (**`seccomp-bpf`**)، وتقييد الوصول لنظام الملفات (**Landlock LSM** و **`openat2` + `RESOLVE_BENEATH`**)، و**فصل الامتيازات (Privilege Separation)** مع فرض أمان واصفات الملفات وقت الترجمة (**I/O Safety**).
 
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**10.3**) هو المرجع الأساسي لواجهة استدعاءات النظام (`x86_64`/`ARM64` و `vDSO` و `rustix`)، وأمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، وتقييد العملية بـ **`seccomp-bpf`** (بما فيها `AUDIT_ARCH` و `PR_SET_NO_NEW_PRIVS`) و **Landlock LSM** و `openat2`/`cap-std` وفصل الامتيازات. أما عزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط `Capabilities`) وإدخال/إخراج **`io_uring`** (`tokio-uring`) فمرجعها الأساسي في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+
 ## مثال عملي
 
 يوضح المثال التالي نموذجًا صافيًا لسياسة عزل بقائمة بيضاء (**Default-Deny Allowlist**) تحاكي سلوك `seccomp-bpf` بعد انتهاء مرحلة التهيئة:
