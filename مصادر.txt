@@ -44,3 +44,9 @@ https://rust-for-linux.com/
 https://docs.kernel.org/userspace-api/seccomp_filter.html
 https://docs.kernel.org/userspace-api/landlock.html
 https://rust-lang.github.io/rfcs/3128-io-safety.html
+https://github.com/rustls/rustls
+https://github.com/quinn-rs/quinn
+https://noiseprotocol.org/
+https://kernel.dk/io_uring.pdf
+https://slsa.dev/
+https://opentelemetry.io/docs/languages/rust/
