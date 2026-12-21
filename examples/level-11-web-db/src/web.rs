@@ -1,7 +1,7 @@
 //! درسا 11.1 و 11.1ب: خادم `Axum` بحالة مشتركة `Arc` ومستخرجات مقيّدة بالأنواع
 //! (`Json`/`Path`/`State`) مع طبقات وسيط `tower` (`TimeoutLayer` و `ConcurrencyLimitLayer`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -14,18 +14,18 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tower::{limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, ServiceBuilder};
 
-use crate::sqlite_store::{Item, SqliteStore};
+use crate::libsql_store::{Item, LibsqlError, LibsqlStore};
 
 /// حالة التطبيق المشتركة عبر `State<Arc<AppState>>`.
 pub struct AppState {
-    pub db: Mutex<SqliteStore>,
+    pub db: LibsqlStore,
 }
 
 impl AppState {
-    /// إنشاء حالة جديدة بقاعدة بيانات SQLite في الذاكرة.
-    pub fn in_memory() -> Result<Arc<Self>, crate::sqlite_store::SqliteError> {
+    /// إنشاء حالة جديدة بقاعدة بيانات `libsql` محلية في الذاكرة.
+    pub async fn in_memory() -> Result<Arc<Self>, LibsqlError> {
         Ok(Arc::new(Self {
-            db: Mutex::new(SqliteStore::open_in_memory()?),
+            db: LibsqlStore::open_in_memory().await?,
         }))
     }
 }
@@ -57,15 +57,15 @@ async fn create_item(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let db = state
+    let id = state
         .db
-        .lock()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let id = db
         .insert_item(&payload.name, &payload.role)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let item = db
+    let item = state
+        .db
         .get_by_id(id)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
@@ -76,12 +76,10 @@ async fn get_item(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<Json<Item>, StatusCode> {
-    let db = state
+    let item = state
         .db
-        .lock()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let item = db
         .get_by_id(id)
+        .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(item))
@@ -116,7 +114,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_endpoint_returns_ok_via_oneshot() {
-        let app = build_router(AppState::in_memory().unwrap());
+        let app = build_router(AppState::in_memory().await.unwrap());
 
         let resp = app
             .oneshot(
@@ -141,7 +139,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_and_get_item_roundtrip_and_404() {
-        let state = AppState::in_memory().unwrap();
+        let state = AppState::in_memory().await.unwrap();
         let app = build_router(state);
 
         let create_req = Request::builder()
@@ -187,7 +185,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_item_handles_sqli_payload_safely() {
-        let state = AppState::in_memory().unwrap();
+        let state = AppState::in_memory().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
         let resp = app
@@ -205,7 +203,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let count = state.db.lock().unwrap().count_items().unwrap();
+        let count = state.db.count_items().await.unwrap();
         assert_eq!(count, 1);
     }
 }

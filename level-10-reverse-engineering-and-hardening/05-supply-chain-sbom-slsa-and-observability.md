@@ -120,4 +120,4 @@ fn main() {
 - وقّع الثنائيات وأثبت مصدر بنائها عبر **`SLSA` + `Sigstore` (`cosign`)** وتحقّق منها قبل النشر.
 - اربط الخدمات الموزَّعة بـ **`tracing` + `OpenTelemetry` (`OTLP`)** عبر `traceparent` مع حجب الأسرار وتطبيق Sampling.
 
-**المصادر:** `cargo-auditable`، CycloneDX & SPDX Specs، SLSA (`slsa.dev`) & Sigstore، `tracing-opentelemetry` & W3C Trace Context | **السابق:** [10.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-11-web-databases-and-gui/01-web-apis-axum-hyper-reqwest.md)
+**المصادر:** `cargo-auditable`، CycloneDX & SPDX Specs، SLSA (`slsa.dev`) & Sigstore، `tracing-opentelemetry` & W3C Trace Context | **السابق:** [10.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-11-web-and-databases/01-web-apis-axum-hyper-reqwest.md)
