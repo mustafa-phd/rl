@@ -36,6 +36,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`impl fmt::Display`، `checked_add?`، و `#[tracing::instrument]`)
+
+- **`fields: impl fmt::Display` في `Span::event`:** معامل عام مختصر يقبل أي نوع يطبّق `Display` (سواء كان `&str` مثل `"offset=1 len=2"` أو `String` من `format!(...)`) عبر إرسال ثابت بلا تخصيص `Box<dyn Display>`.
+- **`struct Span<'a>` و `impl<'a> Span<'a>`:** يربط العمر `'a` حقل `name: &'a str` بعمر النص المستعار؛ ويمكن الاستعاضة عن تكراره بتوقيع `Span<'_>` متى لم يحتج الناتج لإرجاع `'a`.
+- **`let end = offset.checked_add(len)?;` + `buf.get(offset..end)`:** تُرجع `checked_add` القيمة `None` عند فيضان `usize` بدل الالتفاف الصامت، ثم تفحص `buf.get(offset..end)` حدود الشريحة وتُرجع `Option<&[u8]>` بلا `panic!`.
+- **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`:** ماكرو سمة يلفّ الدالة بـ `Span` تلقائيًا؛ تحجب `skip(...)` المعاملات الحساسة عن السجلات، والبادئة **`%`** قبل `id` تفرض تنسيقه عبر سمة **`Display`** (بينما **`?`** تستخدم **`Debug`**).
+
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا
 
 ```bash

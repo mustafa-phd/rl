@@ -43,6 +43,14 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`Vec<(usize, &[u8])>`، `chunks(8)`، و `#[target_feature]`)
+
+- **`fn scan_structural(input: &[u8]) -> Vec<(usize, &[u8])>`:** وفق قواعد حذف مدد الصلاحية (Lifetime Elision)، يربط المترجم عمر الشرائح داخل المتجه المرجَع بعمر `input` نفسه (`fn scan_structural<'a>(input: &'a [u8]) -> Vec<(usize, &'a [u8])>`)؛ فلا يُنسخ أي بايت من النص الأصلي.
+- **`((str_mask as i8) >> 7) as u8` (الإزاحة الحسابية لتمديد الإشارة):** التحويل إلى `i8` يجعل الإزاحة اليمينية `>> 7` **حسابية (Arithmetic Shift)** تنسخ البت 7 إلى كل البتات الثمانية: إمّا `0x00` (خارج النص) أو `0xFF` (داخل النص) لترحيل الحالة للكتلة التالية بلا `if`.
+- **`active.trailing_zeros()` و `active &= active - 1`:** تُترجم `trailing_zeros()` إلى تعليمة `tzcnt`/`ctz` العتادية لمعرفة موقع أدنى بت مضاء في دورة واحدة، ويمسح `active &= active - 1` (تعليمة `blsr` على BMI1) ذلك البت فقط دون تفرّع.
+- **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
+- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]` + `unsafe fn`:** تُصرّف الدالة فقط على `x86_64` وتُفعّل تعليمات AVX2 داخلها، وتُعلَن `unsafe fn` لأن استدعاءها على معالج بلا AVX2 يسبّب تعليمة غير قانونية (`SIGILL`) ما لم يسبقه فحص `is_x86_feature_detected!("avx2")`.
+
 > **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-07-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-07-performance/benches/scanner_benchmarks.rs) — شغّل: `cargo test --manifest-path examples/Cargo.toml -p level-07-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-07-performance --bench scanner_benchmarks`
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و `prefix_xor` و `count_structural_commas` من الصفر في [`ex-07-perf-swar`](../exercises/ex-07-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-perf-swar`.

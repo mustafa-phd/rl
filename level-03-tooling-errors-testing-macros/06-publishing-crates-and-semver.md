@@ -31,6 +31,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`#[non_exhaustive]`، `Self`، و `pub trait HashAlg: private::Sealed`)
+
+- **`#[non_exhaustive]` على `pub enum` أو `pub struct`:** تُجبر المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match` (للتعدادات) وتمنع البناء الحرفي `Config { ... }` (للهياكل)، ما يجعل إضافة حالات أو حقول جديدة تغيير `MINOR` غير كاسر لـ `SemVer`.
+- **`fn compatible(self, next: Self) -> bool` مع `#[derive(Clone, Copy)]`:** لأن `SemVer` يطبّق `Copy`، تمرير `self` بالقيمة ينسخ الـ 12 بايت على المكدّس دون نقل ملكية؛ والاسم **`Self`** يشير دائمًا إلى النوع الحالي (`SemVer`).
+- **مقارنة الصفوف `(next.minor, next.patch) >= (self.minor, self.patch)`:** تُقارن العناصر معجميًا (Lexicographical Order): تُقارَن `minor` أولًا، وعند التساوي تُقارَن `patch` تلقائيًا دون كتابة شروط `||` متداخلة.
+- **`pub trait HashAlg: private::Sealed` (السمة العليا المختومة — Supertrait):** النقطتان `:` تعنيان «لا يمكن لأي نوع تطبيق `HashAlg` ما لم يطبّق `private::Sealed` أولًا»؛ ولأن `mod private` خاص، يستحيل تطبيقها خارج الحزمة مع بقاء `HashAlg` عامة للاستدعاء والقيود.
+
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 
 ```toml

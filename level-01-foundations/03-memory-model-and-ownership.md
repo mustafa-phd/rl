@@ -33,6 +33,13 @@ fn main() {
 } // ترتيب التحرير العكسي (LIFO): يُحرّر s3، ثم تنتهي قيم Stack الباقية بترتيب عكسي لتعريفها
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`fn consume(buf: String)`، `vec![0u8; 1024]`، و `std::mem::drop`)
+
+- **`fn consume(buf: String)` (تمرير بالملكية — Pass by Value):** غياب `&` قبل `String` يعني أن استدعاء `consume(s2)` ينقل الملكية (`Move`) إلى داخل الدالة؛ لذا يُبطَل `s2` في `main` فورًا وتتحرّر ذاكرته عند قوس الإغلاق `}` في `consume`.
+- **`let s3 = s2.clone();`:** بخلاف اللغات التي تنسخ المراجع ضمنيًا، تفرض Rust استدعاء `.clone()` صراحةً لكل نسخ عميق على الـ Heap حتى تكون تكلفة التخصيص مرئية في الكود.
+- **`vec![0u8; 1024]` (ماكرو التكرار):** الصيغة `[value; count]` داخل ماكرو `vec!` تخصّص متجهًا بطول `1024` مملوءًا بالبايت `0u8` (تتطلب أن يكون نوع القيمة `Clone`).
+- **`std::mem::drop(temp_buf)` مقابل `v.drop()`:** توقيع الدالة الحرة `pub fn drop<T>(_x: T) {}` يأخذ الملكية بالقيمة فيُنهي عمر `temp_buf` ويُبطل اسمه فورًا؛ بينما `Drop::drop(&mut self)` لا ينقل الملكية فيمنعه المترجم (`E0040`) لتفادي Double Free.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): استخدام قيمة بعد نقل ملكيتها (`E0382`)

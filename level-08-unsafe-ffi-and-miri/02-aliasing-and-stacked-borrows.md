@@ -42,6 +42,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`UnsafeCell::get`، `ptr::from_ref`، `map_addr`، و `&raw mut`)
+
+- **`self.val.get() -> *mut u64` داخل `fn inc(&self)`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
+- **`arr.as_mut_ptr()` مقابل `&mut arr[0] as *mut i32`:** الأوّل يشتق مؤشّرًا يحمل **Provenance لكامل المصفوفة** `[10, 20]` (فيسمح بـ `base.add(1)` بأمان)، بينما الثاني يحصر الـ Provenance في العنصر `0` وحده فيُعدّ الوصول لـ `arr[1]` منه UB تحت Miri.
+- **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
+- **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.
+
 > **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و `TaggedPtr` (بواجهات Strict Provenance) واختباراتهما تحت Miri في [`level-08-unsafe-miri`](../examples/level-08-unsafe-miri/src/lib.rs):
 > `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-08-unsafe-miri`
 

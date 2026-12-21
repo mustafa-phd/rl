@@ -37,6 +37,13 @@ fn main() {
 }
 ```
 
+### تفكيك صياغة Rust من المبادئ الأولى (`&str`، `&mut Vec<u8>`، `&text[..i]`، و `&*r`)
+
+- **`fn first_word(text: &str) -> &str`:** استلام `&str` بدل `&String` يقبل كليهما عبر **تطويع `Deref` (`Deref Coercion`)**؛ و `&text[..i]` ينشئ شريحة `(ptr, i)` تشير مباشرةً إلى نفس بايتات `text` دون تخصيص Heap.
+- **`fn push_byte(buf: &mut Vec<u8>, b: u8)`:** العلامة `&mut` تعني استعارة حصرية قابلة للتعديل؛ وعند تمرير `pkt_ref` إليها، يدرج المترجم **إعادة استعارة (`&mut *pkt_ref`)** تلقائيًا حتى لا يُنقل `pkt_ref` نفسه.
+- **`&packet[..2]` و `b' '`:** النطاق `..2` يعني `0..2` (أول بايتين فقط) ويرجع شريحة `&[u8]`؛ والحرف الحرفي البايتي `b' '` نوعه `u8` (قيمة ASCII للفراغ `0x20`) لا `char`.
+- **`let ro: &Vec<usize> = &*r;`:** يفكّ `*r` المرجع الحصري `&mut Vec<usize>` ثم يأخذ `&` مرجع قراءة مؤقتًا منه، فيُجمّد `r` حتى آخر استخدام لـ `ro` ثم يعود للتعديل بأمان.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `split_key_value` (تحليل صفري النسخ لشرائح `&str`) و `append_without_cloning` (استعارة `&mut String` دون نسخ) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): التشارك والتعديل معًا (`E0502`)

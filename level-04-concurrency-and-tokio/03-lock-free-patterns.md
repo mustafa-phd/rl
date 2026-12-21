@@ -108,6 +108,13 @@ fn main() {
 
 > **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فإن احتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بمشاركة `&T` عبر `Deref` بين خيطين وحدوث سباق بيانات في Rust آمن. إضافة `PhantomData<&'a mut T>` تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
 
+### تفكيك صياغة Rust من المبادئ الأولى (`unsafe impl Sync`، `UnsafeCell<T>`، و `SpinGuard<'_, T>`)
+
+- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
+- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
+- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
+- **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
