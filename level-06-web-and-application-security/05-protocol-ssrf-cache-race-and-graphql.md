@@ -371,6 +371,21 @@ fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
     Ok((decoded, changed))
 }
 
+fn percent_encode_query_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
 fn canonical_cache_key(
     method: &str,
     path: &str,
@@ -400,7 +415,7 @@ fn canonical_cache_key(
         }
     }
     if !path.starts_with('/')
-        || path.contains(['\\', '#'])
+        || path.contains(['\\', '#', '?'])
         || path.contains("//")
         || path.split('/').any(|s| s == "." || s == "..")
     {
@@ -411,7 +426,7 @@ fn canonical_cache_key(
         return Err("multi-layer percent encoding rejected");
     }
     if !decoded_path.starts_with('/')
-        || decoded_path.contains(['\\', '#'])
+        || decoded_path.contains(['\\', '#', '?'])
         || decoded_path.contains("//")
         || decoded_path.split('/').any(|s| s == "." || s == "..")
     {
@@ -448,7 +463,16 @@ fn canonical_cache_key(
             }
         }
     }
-    let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let qs: Vec<String> = kept
+        .into_iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                percent_encode_query_component(&k),
+                percent_encode_query_component(&v)
+            )
+        })
+        .collect();
     Ok(if qs.is_empty() { decoded_path } else { format!("{decoded_path}?{}", qs.join("&")) })
 }
 
@@ -459,8 +483,14 @@ fn main() {
     assert!(canonical_cache_key("GET", "/docs", Some("utm=1;cb=evil"), 0, &[], &["cb"]).is_err());
     assert!(canonical_cache_key("GET", "/docs", Some("lang=ar&lang=en"), 0, &[], &["lang"]).is_err());
     assert!(canonical_cache_key("GET", "/account/settings/nonexistent.css", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/account/settings/nonexistent.css%3fv=1", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/docs%3flang=ar", None, 0, &[], &["lang"]).is_err());
     assert!(canonical_cache_key("GET", "/account/settings%3bv=1.js", None, 0, &[], &[]).is_err());
     assert!(canonical_cache_key("GET", "/%61ccount/settings/x.css", None, 0, &[], &[]).is_err());
+    let encoded_delim = canonical_cache_key("GET", "/docs", Some("lang=ar%26page%3d2"), 0, &[], &["lang", "page"]).unwrap();
+    let separate_params = canonical_cache_key("GET", "/docs", Some("lang=ar&page=2"), 0, &[], &["lang", "page"]).unwrap();
+    assert_eq!(encoded_delim, "/docs?lang=ar%26page%3D2");
+    assert_ne!(encoded_delim, separate_params);
     println!("Cache key canonicalizer & deception guard verified");
 }
 ```

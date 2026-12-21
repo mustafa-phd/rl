@@ -590,6 +590,21 @@ const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
     ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".map",
 ];
 
+fn percent_encode_query_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
 /// يبني مفتاح كاش معياريًا ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
 /// 1. يرفض **Fat GET** (طلب `GET`/`HEAD` يحمل جسمًا غير فارغ).
 /// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
@@ -619,6 +634,7 @@ pub fn canonicalize_cache_key(
     if !req.path.starts_with('/')
         || req.path.contains('\\')
         || req.path.contains('#')
+        || req.path.contains('?')
         || req.path.contains("//")
         || req.path.bytes().any(|b| b < 0x20 || b == 0x7f)
         || req.path.split('/').any(|seg| seg == "." || seg == "..")
@@ -639,6 +655,7 @@ pub fn canonicalize_cache_key(
     if !decoded_path.starts_with('/')
         || decoded_path.contains('\\')
         || decoded_path.contains('#')
+        || decoded_path.contains('?')
         || decoded_path.contains("//")
         || decoded_path.bytes().any(|b| b < 0x20 || b == 0x7f)
         || decoded_path.split('/').any(|seg| seg == "." || seg == "..")
@@ -717,7 +734,13 @@ pub fn canonicalize_cache_key(
     } else {
         let query_str = canonical_params
             .into_iter()
-            .map(|(k, v)| format!("{k}={v}"))
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    percent_encode_query_component(&k),
+                    percent_encode_query_component(&v)
+                )
+            })
             .collect::<Vec<_>>()
             .join("&");
         Ok(format!("{scheme}://{host}{decoded_path}?{query_str}"))
@@ -2334,6 +2357,11 @@ mod tests {
             "//account/settings/x.css",
             "/account/settings/x.css/",
             "/account/settings/x.css#frag",
+            "/account/settings/nonexistent.css?v=1",
+            "/account/settings/nonexistent.css%3fv=1",
+            "/docs?lang=ar",
+            "/docs%3flang=ar",
+            "/docs%3futm=1%3bcallback=evil",
             "/account/settings/x%252ecss",
             "/account/settings%3bv=1.js",
             "/%61ccount/settings/x.css",
@@ -2360,15 +2388,36 @@ mod tests {
             "https://app.example.com/docs?lang=en"
         );
 
-        // Legitimate single-encoded query value is preserved
+        // Legitimate single-encoded query value is preserved in RFC 3986 percent-encoded form
         let single_enc_val = CacheKeyRequest {
             query: Some("lang=en%20US"),
             ..base_req
         };
         assert_eq!(
             canonicalize_cache_key(&single_enc_val, &policy).unwrap(),
-            "https://app.example.com/docs?lang=en US"
+            "https://app.example.com/docs?lang=en%20US"
         );
+
+        // Encoded query delimiters (`%26`, `%3d`) are re-encoded and never collide with real params
+        let encoded_delims = CacheKeyRequest {
+            query: Some("lang=ar%26page%3d2"),
+            ..base_req
+        };
+        let separate_params = CacheKeyRequest {
+            query: Some("lang=ar&page=2"),
+            ..base_req
+        };
+        let encoded_delims_key = canonicalize_cache_key(&encoded_delims, &policy).unwrap();
+        let separate_params_key = canonicalize_cache_key(&separate_params, &policy).unwrap();
+        assert_eq!(
+            encoded_delims_key,
+            "https://app.example.com/docs?lang=ar%26page%3D2"
+        );
+        assert_eq!(
+            separate_params_key,
+            "https://app.example.com/docs?lang=ar&page=2"
+        );
+        assert_ne!(encoded_delims_key, separate_params_key);
 
         // Duplicate decoded key (`lang=ar&%6cang=en`) and `%3b` cloaking rejected
         for bad_query in [
