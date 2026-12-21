@@ -5,21 +5,21 @@
 ## مثال عملي: نمط خدمة Tokio الإنتاجية (Spawn + Channels + `select!` + Graceful Shutdown)
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util]
-// #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128); // قناة محدودة للضغط العكسي
-//     let cancel = tokio_util::sync::CancellationToken::new();
-//     let w_cancel = cancel.clone();
-//     let handle = tokio::spawn(async move { // تتطلب Send + 'static للانتقال بين خيوط Work-Stealing
-//         loop { tokio::select! {
-//             _ = w_cancel.cancelled() => break,
-//             Some(msg) = rx.recv() => println!("معالجة: {msg}"),
-//             else => break,
-//         }}
-//     });
-//     tx.send("طلب-1".into()).await?;
-//     tokio::signal::ctrl_c().await?; cancel.cancel(); handle.await?; Ok(())
-// }
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128); // قناة محدودة للضغط العكسي
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let w_cancel = cancel.clone();
+    let handle = tokio::spawn(async move { // تتطلب Send + 'static للانتقال بين خيوط Work-Stealing
+        loop { tokio::select! {
+            _ = w_cancel.cancelled() => break,
+            Some(msg) = rx.recv() => println!("معالجة: {msg}"),
+            else => break,
+        }}
+    });
+    tx.send("طلب-1".into()).await?;
+    tokio::signal::ctrl_c().await?; cancel.cancel(); handle.await?; Ok(())
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** شغّل أنماط Tokio الفعلية (قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، و `Semaphore`، و `select!` والإيقاف الآمن) في حزمة [`level-04-tokio`](../examples/level-04-tokio/):

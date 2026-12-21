@@ -59,11 +59,11 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب turmoil = "0.6" أو tokio مع ميزة test-util]
-// let mut sim = turmoil::Builder::new()
-//     .simulation_duration(Duration::from_secs(60))
-//     .fail_rate(0.1) // إسقاط 10% من الحزم أو عزل عقدة بـ sim.partition("node-a", "node-b")
-//     .build();
-// // يعمل المحاكي في خيط واحد وبساعة افتراضية (Virtual Clock): ساعات من الزمن الحقيقي تُختبر في ملي ثوانٍ!
+let mut sim = turmoil::Builder::new()
+    .simulation_duration(Duration::from_secs(60))
+    .fail_rate(0.1) // إسقاط 10% من الحزم أو عزل عقدة بـ sim.partition("node-a", "node-b")
+    .build();
+// يعمل المحاكي في خيط واحد وبساعة افتراضية (Virtual Clock): ساعات من الزمن الحقيقي تُختبر في ملي ثوانٍ!
 ```
 
 ### خطأ قريب (Near-Miss)
