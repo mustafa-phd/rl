@@ -7,7 +7,7 @@
 //!
 //! - [`fixed_buf`] (الدرس 9.1): مخزن ثابت السعة على المكدس (`FixedBuf<N>`) يطبّق `core::fmt::Write` بلا Heap.
 //! - [`mmio`] (الدرس 9.2): غلاف سجلات عتاد `VolatileReg<T>` باستخدام `read_volatile`/`write_volatile` وحاجز DMA.
-//! - [`frame`] (الدرس 11.5 — `level-11-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md`): نواة `SecureFrame` صفريّة النسخ بنمط `Typestate` ووسم XOR تعليمي (في الإنتاج: AEAD/HMAC مع `subtle::ConstantTimeEq`) بـ `#![forbid(unsafe_code)]`.
+//! - [`frame`] (وحدة التأطير في المستوى 9): نواة `SecureFrame` صفريّة النسخ في `#![no_std]` بنمط `Typestate` ووسم XOR تعليمي (في الإنتاج: AEAD/HMAC مع `subtle::ConstantTimeEq`) بـ `#![forbid(unsafe_code)]`.
 //!
 //! ```
 //! use core::fmt::Write;

@@ -1,13 +1,14 @@
 #![cfg_attr(not(test), no_std)]
 
-//! # مختبر المستوى 9: برمجة `#![no_std]`، سجلات `MMIO`، تجريد `embedded-hal`، وترشيح `XDP`
+//! # مختبر المستوى 9: برمجة `#![no_std]`، سجلات `MMIO`، تجريد `embedded-hal`، عزل `seccomp`/`Landlock`، وترشيح `XDP`
 //!
-//! الهدف: إتقان الركائز الأربع لبرمجة الأنظمة المنخفضة في Rust دون أي تبعيات خارجية
+//! الهدف: إتقان الركائز الخمس لبرمجة الأنظمة المنخفضة في Rust دون أي تبعيات خارجية
 //! وببناء `#![no_std]` نقي يعتمد على `core` فقط:
 //! 1. **التمرين 1 (درس 9.1):** مخزن المكدس الثابت `FixedBuf<N>` مع `core::fmt::Write` وحماية الفيضان بلا Heap.
 //! 2. **التمرين 2 (درس 9.2):** سجل العتاد المحاكى `VolatileReg<u32>` (`set_bits` و `clear_bits` و `wait_ready`) عبر `read_volatile`/`write_volatile`.
 //! 3. **التمرين 3 (درس 9.2ب):** مشغّل محمول عام فوق سمتَي `OutputPin` و `SpiDevice` مع اختبار Mock حتمي.
 //! 4. **التمرين 4 (درس 9.4):** مرشّح حزم `xdp_filter_packet` بفحوصات حدود صريحة (Ethernet/IPv4/IHL و TCP/UDP) بلا `panic!`.
+//! 5. **التمرين 5 (درس 9.3):** مرشّح `seccomp-bpf` (`eval_seccomp_filter` مع فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب Landlock (`validate_landlock_rel_path`).
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -286,6 +287,83 @@ pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     todo!("نفّذ فحوصات Ethernet و IPv4/IHL و TCP/UDP ومنفذ الوجهة بلا panic!")
 }
 
+// ============================================================================
+// التمرين 5 (درس 9.3): عزل `seccomp-bpf` (فحص `AUDIT_ARCH` أولًا) واحتواء مسارات Landlock
+// ============================================================================
+
+/// معمارية استدعاء النظام المسجّلة في `seccomp_data.arch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditArch {
+    X86_64,
+    I386Compat,
+    Aarch64,
+}
+
+/// قرار مرشّح `seccomp-bpf` عند فحص استدعاء نظام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeccompVerdict {
+    Allow,
+    Errno(i32),
+    KillProcess,
+}
+
+/// بيانات استدعاء النظام التي يفحصها مرشّح `seccomp-bpf` (`arch` و `nr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeccompData {
+    pub arch: AuditArch,
+    pub nr: u32,
+}
+
+/// البتّ المميِّز لاستدعاءات واجهة `x32` على معمارية `x86_64` (`__X32_SYSCALL_BIT`).
+pub const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+/// رمز الخطأ `ENOSYS` للسماح بمسار بديل آمن لاستدعاءات اختيارية مثل `statx`.
+pub const ENOSYS: i32 = 38;
+/// رقم استدعاء النظام `statx` على `x86_64`.
+pub const SYS_STATX: u32 = 332;
+/// القائمة البيضاء لاستدعاءات العامل المعزول على `x86_64`: `read(0)`, `write(1)`, `munmap(11)`, `exit_group(231)`.
+pub const WORKER_ALLOWED_SYSCALLS: [u32; 4] = [0, 1, 11, 231];
+
+/// قيّم استدعاء نظام عبر مرشّح `seccomp-bpf` بقائمة بيضاء صارمة (`Default-Deny`).
+///
+/// القواعد المطلوبة بالترتيب:
+/// 1. تحقّق **أولًا** من `data.arch == AuditArch::X86_64`؛ أي معمارية أخرى (مثل `I386Compat`
+///    عبر `int 0x80` حيث الرقم 11 هو `execve`!) تُعاد لها `SeccompVerdict::KillProcess` فورًا.
+/// 2. ارفض أي استدعاء يحمل بتّ `X32_SYSCALL_BIT` (`(data.nr & X32_SYSCALL_BIT) != 0`) بـ `KillProcess`.
+/// 3. إذا طابق `data.nr` أحد أرقام `WORKER_ALLOWED_SYSCALLS` فأعد `SeccompVerdict::Allow`.
+/// 4. إذا كان `data.nr == SYS_STATX` فأعد `SeccompVerdict::Errno(ENOSYS)`.
+/// 5. أي استدعاء آخر (مثل `execve=59` أو `socket=41`) يُقابل افتراضيًا بـ `SeccompVerdict::KillProcess`.
+#[allow(unused_variables)]
+pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
+    todo!("تحقّق أولًا من AuditArch::X86_64 وغياب X32_SYSCALL_BIT ثم افحص القائمة البيضاء وإلا أعد KillProcess")
+}
+
+/// أخطاء التحقق من احتواء المسار النسبي بأسلوب Landlock / `RESOLVE_BENEATH`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathError {
+    /// المسار فارغ تمامًا.
+    Empty,
+    /// المسار يحتوي على بايت صفري `NUL` (`\0`).
+    NulByte,
+    /// المسار مطلق (يبدأ بـ `/` أو `\`).
+    AbsolutePath,
+    /// المسار يحتوي على مكوّن صعود `..` لمحاولة الخروج من المجلد الأساسي.
+    ParentTraversal,
+}
+
+/// تحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب Landlock (`#![no_std]` نقي).
+///
+/// القواعد المطلوبة بالترتيب:
+/// 1. إذا كان `path.is_empty()` فأعد `Err(PathError::Empty)`.
+/// 2. إذا احتوى `path.as_bytes()` على بايت صفري `0` (`\0`) فأعد `Err(PathError::NulByte)`.
+/// 3. إذا بدأ `path` بـ `'/'` أو `'\\'` فأعد `Err(PathError::AbsolutePath)`.
+/// 4. قسّم المسار عند `'/'` و `'\\'` (`path.split(['/', '\\'])`)؛ إذا كان أي مكوّن يساوي `".."`
+///    فأعد `Err(PathError::ParentTraversal)` (مع السماح بأسماء ملفات عادية تحوي نقطتين مثل `"report..v1.txt"`).
+/// 5. وإلا أعد `Ok(path)`.
+#[allow(unused_variables)]
+pub fn validate_landlock_rel_path(path: &str) -> Result<&str, PathError> {
+    todo!("ارفض المسار الفارغ وبايتات NUL والمسارات المطلقة ومكوّنات .. ثم أعد Ok(path)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,6 +531,11 @@ mod tests {
         assert_eq!(hot.spi.last_tx, [0x01, 0x00]);
         assert_eq!(hot.alert_led.states(), &[true]);
 
+        // التحقق من الحدّ الدقيق: rx[1] == limit (75 >= 75) يجب أن يفعّل set_high()
+        let mut at_limit = TempSensor::new(MockSpi::new(75), MockPin::new());
+        assert_eq!(at_limit.poll_and_alert(75), Ok(75));
+        assert_eq!(at_limit.alert_led.states(), &[true]);
+
         let mut cool = TempSensor::new(MockSpi::new(60), MockPin::new());
         assert_eq!(cool.poll_and_alert(75), Ok(60));
         assert_eq!(cool.alert_led.states(), &[false]);
@@ -535,5 +618,114 @@ mod tests {
         // بروتوكول ICMP (1) وليس TCP/UDP رغم وجود القيمة 23 في موضع المنفذ
         let icmp = build_ipv4_packet(5, 1, 23);
         assert_eq!(xdp_filter_packet(&icmp[..38]), XdpAction::Pass);
+    }
+
+    // --- اختبارات التمرين 5: seccomp-bpf و Landlock ---
+
+    #[test]
+    fn seccomp_filter_checks_audit_arch_before_nr_and_defaults_to_kill() {
+        // الاستدعاءات المسموحة على x86_64: read(0), write(1), munmap(11), exit_group(231)
+        for nr in WORKER_ALLOWED_SYSCALLS {
+            assert_eq!(
+                eval_seccomp_filter(SeccompData {
+                    arch: AuditArch::X86_64,
+                    nr,
+                }),
+                SeccompVerdict::Allow
+            );
+        }
+
+        // statx(332) يعيد ENOSYS للسماح بمسار بديل آمن
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::X86_64,
+                nr: SYS_STATX,
+            }),
+            SeccompVerdict::Errno(ENOSYS)
+        );
+
+        // إغلاق ثغرة Compat-ABI (int 0x80): الرقم 11 على i386 هو execve ويجب قتله فورًا
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::I386Compat,
+                nr: 11,
+            }),
+            SeccompVerdict::KillProcess
+        );
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::Aarch64,
+                nr: 0,
+            }),
+            SeccompVerdict::KillProcess
+        );
+
+        // حظر واجهة x32 التي تحمل بتّ __X32_SYSCALL_BIT حتى مع AuditArch::X86_64
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::X86_64,
+                nr: 11 | X32_SYSCALL_BIT,
+            }),
+            SeccompVerdict::KillProcess
+        );
+
+        // الافتراضي KillProcess لأي استدعاء خارج القائمة البيضاء (execve=59, socket=41)
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::X86_64,
+                nr: 59,
+            }),
+            SeccompVerdict::KillProcess
+        );
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::X86_64,
+                nr: 41,
+            }),
+            SeccompVerdict::KillProcess
+        );
+    }
+
+    #[test]
+    fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
+        assert_eq!(validate_landlock_rel_path("a.txt"), Ok("a.txt"));
+        assert_eq!(
+            validate_landlock_rel_path("pub/docs/readme.md"),
+            Ok("pub/docs/readme.md")
+        );
+        assert_eq!(
+            validate_landlock_rel_path("report..v1.txt"),
+            Ok("report..v1.txt")
+        );
+
+        assert_eq!(validate_landlock_rel_path(""), Err(PathError::Empty));
+        assert_eq!(
+            validate_landlock_rel_path("/etc/passwd"),
+            Err(PathError::AbsolutePath)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("\\Windows\\System32"),
+            Err(PathError::AbsolutePath)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("../etc/passwd"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("pub/../../etc/shadow"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path(".."),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("pub/ok.txt\0.jpg"),
+            Err(PathError::NulByte)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("/etc/passwd\0"),
+            Err(PathError::NulByte)
+        );
     }
 }
