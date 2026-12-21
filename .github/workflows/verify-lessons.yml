@@ -33,6 +33,19 @@ jobs:
       - name: Run Cargo workspace tests
         run: cargo test --manifest-path examples/Cargo.toml
 
+      - name: Run Clippy on Level 3 crates
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
+
+      - name: Test level-03-core-lib without default features
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
+
+      - name: Run level-03-cli JSON smoke test
+        run: |
+          set -euo pipefail
+          output=$(printf 'INFO ok\nERROR disk full\nERROR timeout\n' | cargo run --locked --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json)
+          test -n "$output"
+          printf '%s\n' "$output" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["matched"] == 2, f"unexpected report: {data}"'
+
       - name: Run Clippy on level-06-unsafe-miri
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --all-targets -- -D warnings
 

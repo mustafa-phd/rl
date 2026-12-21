@@ -99,11 +99,7 @@ pub fn build_token(user: &str) -> String {
 /// assert_eq!(percent(1, 0), None);
 /// ```
 pub fn percent(part: u64, total: u64) -> Option<u64> {
-    if total == 0 {
-        None
-    } else {
-        Some((part.saturating_mul(100)) / total)
-    }
+    part.saturating_mul(100).checked_div(total)
 }
 
 /// سمة لعزل مصدر الوقت في الاختبارات (Trait-based Mocking).
