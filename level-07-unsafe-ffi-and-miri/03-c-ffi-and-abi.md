@@ -83,8 +83,8 @@ fn main() {
 في الأنظمة الإنتاجية، تتكرر خمس ثغرات **UB** صامتة على حدود FFI رغم صحة `#[repr(C)]`:
 
 1. **فك ترميز التعدادات (`enum`) و`bool` بدل قبولها مباشرةً:** استقبال `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث **UB فوريًا** عند دخول الدالة إذا مرّر كود C قيمة مميّز (`discriminant`) خارج النطاق أو بايتًا غير `0`/`1`. استقبل دائمًا عددًا خامًا (`c_int` أو `u8`) ثم حوّله بـ **`TryFrom`** للتعدادات وبـ **`raw != 0`** لـ `bool`.
-2. **قاعدة الشريحة الفارغة `(NULL, 0)` في `slice::from_raw_parts`:** تشترط `std::slice::from_raw_parts(ptr, len)` مؤشرًا **غير صفري ومحاذًى حتى عندما يكون `len == 0`**، بينما تُمرّر مكتبات C الزوج `(NULL, 0)` لتمثيل مخزن فارغ. افحص `if len == 0 { return Ok(&[]); }` قبل `ptr.is_null()` وقبل `len > isize::MAX as usize` — وهو العقد نفسه المطلوب في تمرين `safe_slice_from_ffi` داخل [`exercises/ex-07-unsafe-ffi/src/lib.rs`](../exercises/ex-07-unsafe-ffi/src/lib.rs).
-3. **المقابض المعتمة (`Opaque Handles`) وغلاف `#[repr(transparent)]`:** لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct Ctx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري، `!Send`/`!Sync`/`!Unpin` فيمنع إنشاءه أو نقله بالقيمة)، ثم غلّف مؤشره في نوع جديد `#[repr(transparent)] struct Handle(*mut Ctx)` لضمان تطابق ABI بصفر تكلفة.
+2. **قاعدة الشريحة الفارغة `(NULL, 0)` وعقد `slice::from_raw_parts` الكامل:** تشترط `std::slice::from_raw_parts(ptr, len)` مؤشرًا **غير صفري ومحاذًى حتى عندما يكون `len == 0`**، بينما تُمرّر مكتبات C الزوج `(NULL, 0)` لتمثيل مخزن فارغ. افحص `if len == 0 { return Ok(&[]); }` قبل `ptr.is_null()` وقبل `len > isize::MAX as usize` — وهو العقد نفسه المطلوب في تمرين `safe_slice_from_ffi` داخل [`exercises/ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs). **ملاحظة للنوع العام `*const T`:** مع `u8` المحاذاة تساوي `1` وحجم العنصر `1` بايت، أما لأي `*const T` عام فيلزم أيضًا فحص المحاذاة (`ptr.is_aligned()`) وحساب الحجم الكلي بالبايت عبر `len.checked_mul(size_of::<T>())` بحيث لا يتجاوز `isize::MAX as usize`.
+3. **المقابض المعتمة (`Opaque Handles`) بغلاف RAII (`NonNull` + `Drop` + `#[repr(transparent)]`):** لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct OpaqueCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري مع إلغاء `Send`/`Sync`/`Unpin`)، ثم غلّف مؤشره في غلاف ملكية **`#[repr(transparent)] struct CtxHandle(NonNull<OpaqueCtx>)`** مع **`Drop`** لتحرير المورد تلقائيًا؛ وبفضل `NonNull` يمنحك تحسين المؤشر الصفري (**NPO**) حجمًا مطابقًا تمامًا لـ `*mut OpaqueCtx` للنوع **`Option<CtxHandle>`** (`None` ↔ `NULL`).
 4. **ردود النداء القابلة للفراغ عبر `Option<extern "C" fn(...)>`:** يضمن تحسين المؤشر الصفري (**NPO**) أن يكون حجم وABI النوع `Option<extern "C" fn(...)>` مطابقًا تمامًا لمؤشر دالة C قابل للفراغ (`NULL` ↔ `None`)، مما يمنع UB استدعاء مؤشر دالة صفري.
 5. **إشارة `c_char` المحمولة عبر المعماريات:** `c_char` يساوي `i8` على `x86_64` Linux لكنه `u8` على `aarch64` Linux؛ كتابة `*const i8` أو `*const u8` في تواقيع FFI يكسر البناء المتقاطع — استخدم **`std::ffi::c_char`** دائمًا وحوّل صراحةً عند الحاجة.
 
@@ -92,7 +92,7 @@ fn main() {
 use std::ffi::{c_char, c_int};
 use std::marker::{PhantomData, PhantomPinned};
 use std::mem::size_of;
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::slice;
 
 #[repr(i32)]
@@ -107,20 +107,49 @@ impl TryFrom<c_int> for Status {
 }
 
 /// # Safety
-/// إذا كان `len > 0`، يجب أن يشير `ptr` إلى `len` بايت مهيأ وصالح للقراءة طوال `'a`.
+/// إذا كان `len > 0`، يجب أن يضمن المستدعي جميع الشروط الآتية:
+/// - يشير `ptr` إلى **كائن مخصَّص واحد متصل** (`single allocated object`) يحوي `len` بايت مهيأً وصالحًا للقراءة.
+/// - تبقى هذه الذاكرة **غير معدَّلة (ثابتة)** عبر أي مؤشر آخر طوال مدة الصلاحية `'a`.
+/// - (لأي نوع عام `*const T`: يجب أيضًا تحقق `ptr.is_aligned()` وأن يكون `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`).
 unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
     if len == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
     if ptr.is_null() { return Err("null"); }
     if len > isize::MAX as usize { return Err("overflow"); }
-    // SAFETY: `len > 0` و`ptr` غير صفري وضمن حد `isize::MAX` ويضمن المستدعي صلاحية الذاكرة.
+    // SAFETY: `len > 0` و`ptr` غير صفري وضمن حد `isize::MAX`؛ ويضمن عقد `# Safety` تخصيصًا واحدًا متصلًا ومهيّأً وثابتًا طوال `'a`.
     Ok(unsafe { slice::from_raw_parts(ptr, len) })
 }
 
 #[repr(C)]
 struct OpaqueCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }
 
+// محاكاة دالتي إنشاء وتحرير C لمقبض معتم (في الإنتاج تأتيان عبر `unsafe extern "C"`)
+extern "C" fn fake_c_ctx_create() -> *mut OpaqueCtx {
+    Box::into_raw(Box::new(0u8)) as *mut OpaqueCtx
+}
+unsafe extern "C" fn fake_c_ctx_destroy(ptr: *mut OpaqueCtx) {
+    if !ptr.is_null() {
+        // SAFETY: `ptr` أُنشئ عبر `fake_c_ctx_create` ويُحرّر مرة واحدة فقط.
+        unsafe { drop(Box::from_raw(ptr as *mut u8)); }
+    }
+}
+
 #[repr(transparent)]
-struct CtxHandle(*mut OpaqueCtx);
+struct CtxHandle(NonNull<OpaqueCtx>);
+
+impl CtxHandle {
+    /// # Safety
+    /// إذا لم يكن `ptr` صفريًا، يجب أن يكون مقبضًا مملوكًا وحصريًا أُنشئ عبر `fake_c_ctx_create`.
+    unsafe fn from_raw(ptr: *mut OpaqueCtx) -> Option<Self> {
+        NonNull::new(ptr).map(Self)
+    }
+}
+
+impl Drop for CtxHandle {
+    fn drop(&mut self) {
+        // SAFETY: `CtxHandle` يملك المقبض حصريًا ويحرّره مرة واحدة عند خروجه من النطاق (RAII).
+        unsafe { fake_c_ctx_destroy(self.0.as_ptr()); }
+    }
+}
 
 type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
 extern "C" fn inc(x: c_int) -> c_int { x + 1 }
@@ -131,8 +160,14 @@ fn main() {
     let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
     // SAFETY: (NULL, 0) يُعاد كشريحة فارغة قبل استدعاء from_raw_parts.
     assert_eq!(unsafe { slice_from_c(ptr::null(), 0) }, Ok(&[][..]));
-    let handle = CtxHandle(ptr::null_mut());
-    assert!(handle.0.is_null());
+
+    // تحسين المؤشر الصفري (NPO): Option<CtxHandle> يطابق حجم *mut OpaqueCtx بالضبط
+    assert_eq!(size_of::<Option<CtxHandle>>(), size_of::<*mut OpaqueCtx>());
+    // SAFETY: تمرير null آمن ويعيد None دون استدعاء Drop.
+    assert!(unsafe { CtxHandle::from_raw(ptr::null_mut()) }.is_none());
+    // SAFETY: `fake_c_ctx_create` يعيد مقبضًا مملوكًا جديدًا سيُحرَّر تلقائيًا عبر Drop.
+    let _handle: CtxHandle = unsafe { CtxHandle::from_raw(fake_c_ctx_create()) }.expect("non-null");
+
     assert_eq!(size_of::<NullableCb>(), size_of::<usize>());
     let cb: NullableCb = Some(inc);
     let _portable_ch: c_char = b'A' as c_char;
@@ -144,11 +179,10 @@ fn main() {
 
 ثلاثة تفاصيل في المثال أعلاه تحمي حدود FFI من أخطاء صامتة على مستوى نظام الأنواع:
 
-- **تفكيك `PhantomData<(*mut u8, PhantomPinned)>`:** نوع بحجم `0` بايت لا يغيّر تخطيط الهيكل في الذاكرة، لكنه يُبلغ المترجم بأربع خصائص حاسمة للأنواع المعتمة (`OpaqueCtx`):
-  - **التغاير (`Variance`) وفحص الإسقاط (`dropck`):** وجود `*mut u8` يجعل النوع غير متغاير (`Invariant`) ويُبقي فحص الإسقاط محافظًا دون ادّعاء امتلاك قيمة Rust تُسقَط عند `Drop`.
-  - **`!Send` و `!Sync`:** المؤشر الخام `*mut u8` يزيل تلقائيًا `Send` و`Sync`، فيمنع نقل أو مشاركة مقبض C مجهول التزامن بين الخيوط دون إثبات يدوي.
-  - **`!Unpin`:** وجود `PhantomPinned` يزيل سمة `Unpin`، فيمنع تحريك بنية C ذاتية الإشارة (`self-referential`) في الذاكرة عبر `mem::swap` أو `Pin::get_mut`.
-- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]`:** تضمن هذه السمة تطابق التخطيط والـ ABI تمامًا مع الحقل الداخلي (فيُمرَّر `CtxHandle(*mut OpaqueCtx)` إلى C كأنه `*mut OpaqueCtx` بصفر تكلفة). **الشرط الصارم:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`). **فخ قريب:** إضافة حقل ثانٍ غير صفري مثل `struct Bad(*mut OpaqueCtx, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
+- **تفكيك `PhantomData<(*mut u8, PhantomPinned)>` على `OpaqueCtx` غير العام مقابل `PhantomData<*mut T>` العام:** نوع بحجم `0` بايت لا يغيّر تخطيط الهيكل في الذاكرة، لكن يجب التمييز بدقة بين حالتين:
+  - **على نوع غير عام مثل `OpaqueCtx` (إلغاء السمات التلقائية فقط — Auto-Trait Opt-Out):** لأن `OpaqueCtx` لا يحمل أي معامل نوع `T` أو مدة صلاحية `'a`، فلا معنى هنا للتغاير (`Variance`) أو `dropck`؛ كل ما يفعله **`*mut u8`** هو إزالة **`Send` و `Sync`** تلقائيًا (لمنع نقل أو مشاركة مقبض C مجهول التزامن بين الخيوط دون إثبات يدوي)، وكل ما يفعله **`PhantomPinned`** هو إزالة **`Unpin`** (لمنع تحريك بنية C ذاتية الإشارة في الذاكرة عبر `mem::swap` أو `Pin::get_mut`).
+  - **على غلاف عام `Wrapper<T>` (التغاير `Variance` و `dropck`):** عندما يكون الهيكل عامًا على `T`، فإن إضافة **`PhantomData<*mut T>`** هي ما تفرض **عدم التغاير (`Invariant`)** على `T` (فتمنع تقليص/توسيع مدد صلاحية داخل مؤشر قابل للكتابة) **دون** ادّعاء ملكية لمدقق الإسقاط (`dropck`)؛ أما لإعلان الملكية الفعلية لـ `dropck` فنستخدم `PhantomData<T>` كما في الدرس [7.4](04-custom-allocators-and-miri.md).
+- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]` و NPO في `CtxHandle`:** تضمن السمة تطابق التخطيط والـ ABI تمامًا مع الحقل الداخلي (فيُمرَّر `CtxHandle(NonNull<OpaqueCtx>)` إلى C كأنه `*mut OpaqueCtx` بصفر تكلفة، بينما يطابق `Option<CtxHandle>` حجم `*mut OpaqueCtx` بفضل NPO ويتكفّل `Drop` بالتحرير الحتمي RAII). **الشرط الصارم:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`). **فخ قريب:** إضافة حقل ثانٍ غير صفري مثل `struct Bad(NonNull<OpaqueCtx>, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
 - **فخ مدة الصلاحية غير المقيدة `'a` (Unbounded Lifetime) في `slice_from_c<'a>`:** في التوقيع `unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str>` يظهر `'a` في **الإرجاع فقط** ولا يرتبط بأي مرجع مُدخل؛ لذا يسمح المترجم للمستدعي باختيار **أي** مدة صلاحية بما فيها **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيتحرّر فورًا، مُنتجًا **Use-After-Free** صامتًا! **القاعدة:** لا تُعرّض `'a` غير مقيدة إلا في `unsafe fn` مع عقد `# Safety` صريح يُلزم المستدعي بتقييد `'a` بعمر التخصيص الفعلي، أو غلّفها في دالة آمنة تربط `'a` بمرجع مالك مثل `fn as_bytes<'a>(&'a self) -> &'a [u8]`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -228,7 +262,7 @@ fn main() {
 ---
 
 - واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
-- مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` و`#[repr(transparent)]`، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
+- مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` (لإلغاء `Send`/`Sync`/`Unpin` فقط على النوع غير العام) وغلّفها بـ `#[repr(transparent)] struct CtxHandle(NonNull<OpaqueCtx>)` مع `Drop` (RAII) و`Option<CtxHandle>` (NPO)، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
 - حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، واستخدم `bindgen`/`cbindgen` لتوليد التواقيع آليًا.
 
 **المصادر:** The Rustonomicon (FFI)، The Rust Reference (ABI)، High Assurance Rust | **السابق:** [7.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md) | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md)

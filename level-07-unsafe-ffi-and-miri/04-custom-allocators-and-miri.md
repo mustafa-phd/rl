@@ -69,9 +69,11 @@ fn main() {
 
   | خيار `MIRIFLAGS` | ماذا يفحص؟ | متى تستخدمه؟ |
   | --- | --- | --- |
-  | **`-Zmiri-tree-borrows`** | يبدّل نموذج الترادف من Stacked Borrows إلى **Tree Borrows** | التحقق من توافق كود `unsafe` مع النموذج الأحدث المعتمد في CI |
+  | **`-Zmiri-tree-borrows`** | يبدّل نموذج الترادف من Stacked Borrows (الافتراضي في Miri) إلى **Tree Borrows** بوصفه **نموذجًا تجريبيًا اختياريًا (`experimental opt-in`)** | اختبار توافق كود `unsafe` مع نموذج الترادف التجريبي الأحدث بجانب التشغيل الافتراضي |
   | **`-Zmiri-strict-provenance`** | يمنع تحويل الأعداد الصحيحة إلى مؤشرات (`as *const T` و`with_exposed_provenance`) | فرض واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`) في كل المؤشرات الموسومة |
-  | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
+  | **`-Zmiri-symbolic-alignment-check`** | يفحص محاذاة المؤشرات **رمزيًا** بناءً على محاذاة التخصيص نفسه بدل العنوان العددي المصادف في الذاكرة | كشف أخطاء محاذاة خفية قد تصدف نجاحها عدديًا على عنوان محاذى بالصدفة |
+  | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | زيادة فرص كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
+  | **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي في Miri ليسمح بالوصول المؤقت لنظام الملفات أو الساعة الحقيقية أو متغيرات البيئة | اختبارات تحتاج I/O أو وقتًا حقيقيًا (مع تذكّر أنه يكسر حتمية الاختبار) |
 
 - **تطبيق عملي جاهز في المستودع:** جرّب مخصّص `GlobalAlloc` الكامل في [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs) واختبارات `MaybeUninit`/`RawBox`/`MiniCell`/`TaggedPtr` ومساعدات سلامة FFI تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
   ```bash
@@ -97,10 +99,104 @@ fn main() {
   - **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.
   - **فخ قريب:** كتابة `unsafe impl<T> Send for RawBox<T>` دون قيد `T: Send` تسمح بنقل `RawBox<Rc<u32>>` بين الخيوط وتسبّب سباق بيانات (**UB**) على عدّاد المراجع غير الذرّي!
 
+## التهيئة الآمنة ضد الانهيار (`InitGuard`) وفحص الإسقاط (`PhantomData<T>` و `dropck`)
+
+هناك عقدان حرجان لا يفرضهما المترجم تلقائيًا عند بناء هياكل منخفضة المستوى حول `MaybeUninit<T>` و`NonNull<T>`:
+
+1. **تنظيف `MaybeUninit<T>` الجزئي عند `panic!` (`InitGuard` + `assume_init_drop` + `mem::forget`):** لأن `MaybeUninit<T>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة العنصر `k` من `[MaybeUninit<T>; N]` يسرّب العناصر `0..k` المهيأة مسبقًا. الحل هو حارس `Drop` محلي (`InitGuard`) يتتبع `initialized` ويستدعي **`assume_init_drop()`** على `0..self.initialized` فقط عند الانهيار، ثم نُعطّله بـ **`std::mem::forget(guard)`** فور اكتمال جميع العناصر `N` قبل استدعاء `assume_init()`.
+2. **إبلاغ مدقق الإسقاط (`dropck`) بالملكية عبر `PhantomData<T>` على أغلفة `NonNull<T>`:** المؤشر الخام `NonNull<T>` لا يخبر **`dropck`** أن الهيكل (مثل `OwnedBox<T>`) **يملك `T`** وسيُشغّل `Drop::drop` عليه عند التحرير؛ دون `_marker: PhantomData<T>` قد يسمح المترجم لقيمة داخل `T` بحمل مرجع ينتهي عمره قبل تشغيل `Drop` (ثغرة Use-After-Free عند الإسقاط). لاحظ الفرق: **`PhantomData<T>`** يعلن الملكية لـ `dropck` (مع بقاء التغاير مشتركًا)، بينما **`PhantomData<*mut T>`** يفرض عدم التغاير (`Invariant`) دون إعلان ملكية `dropck`.
+
+```rust
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::mem::{self, MaybeUninit};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr::NonNull;
+
+// 1) حارس Drop لتنظيف الخانات المهيأة جزئيًا فقط عند حدوث panic
+struct InitGuard<'a, T, const N: usize> {
+    buf: &'a mut [MaybeUninit<T>; N],
+    initialized: usize,
+}
+
+impl<T, const N: usize> Drop for InitGuard<'_, T, N> {
+    fn drop(&mut self) {
+        for slot in &mut self.buf[..self.initialized] {
+            // SAFETY: الخانات `0..self.initialized` كُتبت فيها قيم `T` صالحة قبل الانهيار.
+            unsafe { slot.assume_init_drop(); }
+        }
+    }
+}
+
+fn try_init_array<T, const N: usize>(mut init: impl FnMut(usize) -> T) -> [T; N] {
+    let mut buf: [MaybeUninit<T>; N] = [const { MaybeUninit::uninit() }; N];
+    let mut guard = InitGuard { buf: &mut buf, initialized: 0 };
+    for i in 0..N {
+        guard.buf[i].write(init(i));
+        guard.initialized += 1;
+    }
+    mem::forget(guard); // نجاح كامل: عطّل الحارس حتى لا يسقط العناصر المهيأة
+    // SAFETY: جميع الخانات الـ `N` مهيأة بالكامل بعد انتهاء الحلقة دون panic.
+    buf.map(|slot| unsafe { slot.assume_init() })
+}
+
+// 2) غلاف مالك حول NonNull<T> مع PhantomData<T> لإبلاغ dropck بالملكية
+struct OwnedBox<T> {
+    ptr: NonNull<T>,
+    _marker: PhantomData<T>,
+}
+
+impl<T> OwnedBox<T> {
+    fn new(value: T) -> Self {
+        // SAFETY: `Box::into_raw` يعيد دائمًا مؤشرًا غير صفري ومحاذًى.
+        let ptr = unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(value))) };
+        Self { ptr, _marker: PhantomData }
+    }
+    fn get(&self) -> &T {
+        // SAFETY: `self.ptr` مملوك حصريًا وصالح طوال عمر `&self`.
+        unsafe { self.ptr.as_ref() }
+    }
+}
+
+impl<T> Drop for OwnedBox<T> {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` أُنشئ عبر `Box::into_raw` ويُحرّر هنا مرة واحدة فقط.
+        unsafe { drop(Box::from_raw(self.ptr.as_ptr())); }
+    }
+}
+
+struct DropCount<'a>(&'a Cell<usize>);
+impl Drop for DropCount<'_> {
+    fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+}
+
+fn main() {
+    let drops = Cell::new(0usize);
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let _arr: [DropCount<'_>; 4] = try_init_array(|i| {
+            assert!(i != 2, "فشل متعمد عند العنصر 2");
+            DropCount(&drops)
+        });
+    }));
+    assert!(res.is_err());
+    assert_eq!(drops.get(), 2); // نُظّف العنصران 0 و 1 فقط دون تسريب أو إسقاط غير مهيأ
+
+    let boxed = OwnedBox::new(42u32);
+    assert_eq!(*boxed.get(), 42);
+    println!("partial_drops={}, boxed={}", drops.get(), boxed.get());
+}
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **عقد `GlobalAlloc` الصارم:** تمرير `Layout` بحجم `0` إلى `alloc` هو **UB**؛ كما أن استدعاء `dealloc` بـ `Layout` مختلف عن الذي استُخدم في `alloc` هو **UB**؛ ولا يجوز لـ `GlobalAlloc::alloc` استدعاء `println!` (لأنه قد يخصّص ذاكرة فيدخل في استدعاء لا نهائي!).
-- **حدود Miri:** Miri ممتاز لكل كود Rust + `unsafe`، لكنه **لا ينفّذ دوال C الخارجية (`extern "C"`)**؛ لذا اعزل كود FFI في طبقة رقيقة واختبر المنطق الخام بـ Miri.
+- **تفكيك عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها):**
+  - **شرط `Sync` (`pub unsafe trait GlobalAlloc: Sync`):** يُخزَّن المخصّص العام في `static` مشترَك بين جميع الخيوط دون قفل خارجي، لذا يجب أن يكون آمنًا للاستدعاء المتزامن (باستخدام ذرّيات أو مزامنة محصّنة ضد إعادة الدخول).
+  - **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لأي دالة في `GlobalAlloc` أن تُفرّغ `panic!` خارجها (إجهاض/UB)، وتمرير `Layout` بحجم `0` إلى `alloc` هو **UB**، كما أن تمرير `Layout` مختلف إلى `dealloc` هو **UB**.
+  - **تدهور الدوال الافتراضية (`alloc_zeroed` و `realloc`):** يوفّر `GlobalAlloc` تنفيذًا افتراضيًا لكلٍ من `alloc_zeroed` (يستدعي `alloc` ثم يصفر البايتات يدويًا بدل صفحات الصفر من نظام التشغيل/`calloc`) و`realloc` (يستدعي `alloc` ثم `copy_nonoverlapping` ثم `dealloc` بدل التوسيع في المكان/`mremap`). عند تغليف `System` (مثل `CountingAllocator`)، أعد تطبيق `alloc_zeroed` و`realloc` بالتفويض المباشر إلى `System` لتجنب التدهور الصامت في الأداء ودقة العدّادات.
+  - **مخاطر إعادة الدخول في التخصيص والأقفال (`Allocation & Lock Re-entrancy`):** ليس `println!` وحده الممنوع داخل `alloc`/`dealloc` — بل **أي** عملية قد تخصّص ذاكرة (`Vec`، `String`، `Box`، `format!`، `eprintln!`، تهيئة `backtrace`، أو تنسيق `tracing`) أو تستحوذ على قفل غير قابل لإعادة الدخول يحمله الخيط نفسه أثناء التخصيص ستؤدي فورًا إلى استدعاء لا نهائي (Stack Overflow) أو جمود (Deadlock)!
+- **حدود Miri (ما لا يغطيه):**
+  - **لا ينفّذ دوال C الخارجية (`extern "C"`) ولا التجميع المضمّن (`asm!`):** اعزل حدود FFI و`asm!` في طبقة رقيقة واختبر المنطق الخام تحت Miri (واستخدم معقّمات LLVM في [7.5](05-sanitizers-tracing-and-core-dumps.md) لحدود C).
+  - **محاكاة استكشافية لمسار واحد في التزامن مقابل `Loom`:** ينفّذ Miri مسارًا واحدًا في كل تشغيل ويستخدم محاكاة استكشافية لترتيب الذاكرة الضعيف (`weak-memory emulation`) مع `-Zmiri-preemption-rate`، لكنه **لا يفحص جميع تداخلات الخيوط الممكنة**؛ للتحقق الشامل من تداخلات التزامن الذرّي (`Relaxed`/`Acquire`/`Release`) استخدم أداة فحص النماذج **`loom`** بجانب Miri.
 
 ## خطأ شائع
 
