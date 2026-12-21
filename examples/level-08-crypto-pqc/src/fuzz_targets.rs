@@ -2,6 +2,7 @@
 //! مع اختبارات تراجع حتمية (Corpus Regression Tests) تعمل تحت `cargo test` على Rust المستقر
 //! دون الحاجة إلى `libfuzzer-sys` أو Nightly.
 
+use crate::binary_vm;
 use crate::framing::{self, MAX_PAYLOAD};
 use arbitrary::{Arbitrary, Unstructured};
 
@@ -63,6 +64,25 @@ pub fn fuzz_protocol_msg(data: &[u8]) {
     }
 }
 
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لمحلّلات الصيغ الثنائية (`ELF64` و `PE`).
+pub fn fuzz_parse_binary(data: &[u8]) {
+    if let Ok(hdr) = binary_vm::parse_elf64_header(data) {
+        assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
+        assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
+        let _ = hdr.section_table(data);
+    }
+    if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
+        let pe_end = pe_off.checked_add(4).expect("validated PE offset");
+        assert_eq!(data.get(pe_off..pe_end), Some(b"PE\0\0".as_slice()));
+    }
+}
+
+/// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة.
+pub fn fuzz_run_vm(data: &[u8]) {
+    const FUZZ_VM_FUEL: u32 = 256;
+    let _ = binary_vm::run_vm(data, FUZZ_VM_FUEL);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,10 +99,47 @@ mod tests {
         &[0x0A, 0x02, 0xCA, 0xFE],
     ];
 
+    /// عينات حدودية لمحلّلات ELF64/PE وآلة البايت كود (تشمل الحلقات اللانهائية والفيضان).
+    const BINARY_AND_VM_CORPUS: &[&[u8]] = &[
+        &[],
+        b"\x7fELF",
+        b"MZ\x00\x00",
+        &[binary_vm::OP_HALT],
+        &[binary_vm::OP_JMP, 0], // حلقة لا نهائية يوقفها سقف الوقود
+        &[
+            binary_vm::OP_PUSH_U8,
+            10,
+            binary_vm::OP_PUSH_U8,
+            32,
+            binary_vm::OP_ADD,
+            binary_vm::OP_HALT,
+        ],
+        &[
+            binary_vm::OP_PUSH_I64,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0xFF,
+            0x7F,
+            binary_vm::OP_PUSH_U8,
+            1,
+            binary_vm::OP_ADD,
+            binary_vm::OP_HALT,
+        ],
+        &[binary_vm::OP_PUSH_U8], // معامل مقطوع
+    ];
+
     #[test]
     fn raw_corpus_regression_never_panics() {
         for sample in RAW_REGRESSION_CORPUS {
             fuzz_parse_raw(sample);
+        }
+        for sample in BINARY_AND_VM_CORPUS {
+            fuzz_parse_binary(sample);
+            fuzz_run_vm(sample);
         }
     }
 
@@ -90,7 +147,7 @@ mod tests {
     fn structured_arbitrary_corpus_regression_is_deterministic_and_panic_free() {
         // توليد حتمي لـ 256 عينة بايتات (xorshift64 ثابت البذرة) لتشغيلها في cargo test العادي
         let mut seed: u64 = 0x5EED_CAFE_1234_5678;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; 128];
 
         for case in 0..256usize {
             let len = case % buf.len();
@@ -102,6 +159,8 @@ mod tests {
             }
             fuzz_parse_raw(&buf[..len]);
             fuzz_protocol_msg(&buf[..len]);
+            fuzz_parse_binary(&buf[..len]);
+            fuzz_run_vm(&buf[..len]);
         }
     }
 

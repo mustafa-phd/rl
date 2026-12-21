@@ -71,6 +71,9 @@ fn main() {
 }
 ```
 
+> **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود المحصَّنة وأهداف التراجع العشوائي تحت `#![forbid(unsafe_code)]` في [`src/binary_vm.rs`](../examples/level-08-crypto-pqc/src/binary_vm.rs) ضمن حزمة [`level-08-crypto-pqc`](../examples/level-08-crypto-pqc/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-08-crypto-pqc`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
