@@ -30,7 +30,7 @@ jobs:
           cargo fmt --version
 
       - name: Run course verification
-        run: python3 scripts/verify_course.py
+        run: python3 scripts/verify_course.py --strict-source-urls
 
       - name: Check examples workspace formatting
         run: cargo fmt --manifest-path examples/Cargo.toml --all -- --check
@@ -41,20 +41,11 @@ jobs:
       - name: Run Cargo workspace tests
         run: cargo test --locked --manifest-path examples/Cargo.toml
 
+      - name: Run Clippy on examples workspace
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings
+
       - name: Run level-01-log-scanner milestone binary
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner
-
-      - name: Run Clippy on level-01-log-scanner
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings
-
-      - name: Test level-02-auth-fsm (unit and compile_fail doctests)
-        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-02-auth-fsm
-
-      - name: Run Clippy on level-02-auth-fsm
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings
-
-      - name: Run Clippy on Level 3 crates
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
 
       - name: Test level-03-core-lib without default features
         run: cargo test --locked --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
@@ -66,9 +57,6 @@ jobs:
           test -n "$output"
           printf '%s\n' "$output" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["matched"] == 2, f"unexpected report: {data}"'
 
-      - name: Run Clippy on level-04-tokio
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-04-tokio --all-targets -- -D warnings
-
       - name: Run level-04-tokio tasks_and_channels example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 
@@ -78,29 +66,14 @@ jobs:
       - name: Run level-04-tokio raft_dst_sim example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 
-      - name: Run Clippy on level-05-web-db
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
-
-      - name: Run Clippy on level-06-web-security
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings
-
-      - name: Test level-06-web-security
-        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-06-web-security
-
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
-
-      - name: Run Clippy on level-07-performance
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-07-performance --all-targets -- -D warnings
 
       - name: Test level-07-performance benchmark targets
         run: cargo test --locked --manifest-path examples/Cargo.toml -p level-07-performance --benches
 
       - name: Run level-07-performance profiling_workload example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-performance --profile profiling --example profiling_workload
-
-      - name: Run Clippy on level-08-unsafe-miri
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --all-targets -- -D warnings
 
       - name: Run level-08-unsafe-miri counting_allocator example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --example counting_allocator
@@ -111,32 +84,14 @@ jobs:
       - name: Run level-08-unsafe-miri c_ffi_boundary example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --example c_ffi_boundary
 
-      - name: Run Clippy on level-09-crypto-pqc
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
-
       - name: Run level-09-crypto-pqc secure_session example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
-      - name: Run Clippy on level-10-nostd
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings
-
-      - name: Run Clippy on level-11-security
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-11-security --all-targets -- -D warnings
-
-      - name: Run Clippy on level-12-verification
-        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-12-verification --all-targets -- -D warnings
-
       - name: Run level-12-verification capstone_system example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
-
-      - name: Verify ex-06-web-security compiles
-        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-06-web-security --no-run
-
-      - name: Run Clippy on ex-06-web-security
-        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-06-web-security --all-targets -- -D warnings
 
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
@@ -144,8 +99,11 @@ jobs:
       - name: Verify starter exercises workspace compiles
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run
 
+      - name: Verify starter exercises workspace compiles (all features)
+        run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
+
       - name: Run Clippy on starter exercises workspace
-        run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings
 
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 8 & Level 10 Crates)
