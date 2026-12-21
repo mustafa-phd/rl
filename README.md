@@ -14,7 +14,7 @@
 | المرجع العالمي | كيف يُطبَّق في هذه الدورة (11 مستوى)؟ |
 | --- | --- |
 | **CS50** | نماذج ذهنية من المبادئ الأولى (الذاكرة، البايتات، المكدّس/الكومة، الشبكة)، أمثلة مقارنة (`// ❌`)، وأسئلة **توقّع النتيجة** قبل الكشف عن الحل. |
-| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (مشاريع Cargo مستقلة للمستويين 1–2 وحزم `examples/level-*` للمستويات 3–11) بمعيار إنجاز قابل للقياس. |
+| **The Odin Project** | **11 مشروع مرحلة (Milestone Projects)** قابلة للبناء والتشغيل (حزمة `examples/level-01-log-scanner` للمستوى 1، ومشروع Cargo مستقل للمستوى 2، وحزم `examples/level-*` للمستويات 3–11) بمعيار إنجاز قابل للقياس. |
 | **CompTIA A+** | ربط Rust بالعتاد ونظام التشغيل والشبكات واستكشاف الأعطال: هرمية الكاش/الذاكرة، أنظمة ملفات Linux/Windows، `stdin`/`stdout`/`stderr` ورموز الخروج، ومكدّس الشبكة. |
 | **AWS Certified Cloud Practitioner** | جاهزية السحابة الإنتاجية: `/healthz`/`/readyz`، خدمات Stateless، **IAM وأقل صلاحية**، قواعد بيانات مُدارة وطرفية (`libsql`/Turso)، **المسؤولية المشتركة**، وركائز المراقبة الثلاث (`OTLP`). |
 
@@ -32,8 +32,10 @@
 7. [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](level-01-foundations/07-day-one-tooling-and-debugging.md) — قراءة أخطاء `rustc`، `clippy`، `rustfmt`، `dbg!`، `RUST_BACKTRACE`، و `lldb`/`gdb`
 8. [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](level-01-foundations/08-lifetime-variance.md) — `Covariant` و `Contravariant` و `Invariant` ولماذا `&'a mut T` ثابت في `T`
 
-> **مشروع المرحلة 1 (Milestone Project):** أنشئ حزمة Cargo مستقلة (`cargo new log-scanner`) تقرأ سطور نص وتطبع إحصاءات البايتات/الحروف (`UTF-8`) وتبني مسارات آمنة عبر `PathBuf` دون أي `unwrap()` على مدخلات المستخدم.
-> **معيار الإنجاز:** `cargo test && cargo clippy --all-targets -- -D warnings` (صفر تحذيرات وصفر `panic!` على نصوص عربية ومسارات مختلطة).
+> **حزمة عملية قابلة للتشغيل:** شغّل ماسح السجلات الصفري التبعيات في [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner`.
+>
+> **مشروع المرحلة 1 (Milestone Project):** وسّع [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) (أو أنشئ حزمة مستقلة عبر `cargo new log-scanner`) لفحص شرائح نصوص عربية وإيموجي بـ `UTF-8` (`len()` و `chars().count()` و `char_indices()` و `is_char_boundary()`) وبناء مسارات آمنة عبر `PathBuf::join` و `Path::display()` مع التحقق بـ `assert_eq!` داخل `main()` دون أي `unwrap()`.
+> **معيار الإنجاز:** `cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner --all-targets -- -D warnings && cargo fmt --manifest-path examples/Cargo.toml -p level-01-log-scanner -- --check` (صفر تحذيرات وصفر `panic!` على نصوص عربية وإيموجي ومسارات مختلطة).
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
