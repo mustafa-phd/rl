@@ -38,6 +38,8 @@ async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> Json<St
 // العميل: أنشئ reqwest::Client::builder().timeout(Duration::from_secs(3)).build()? مرة واحدة وشاركه!
 ```
 
+> **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-11-web-db`](../examples/level-11-web-db).
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

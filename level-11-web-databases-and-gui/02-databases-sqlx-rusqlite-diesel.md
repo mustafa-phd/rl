@@ -36,6 +36,8 @@ fn main() {
 //    let tx = db.begin_write()?; { tx.open_table(T)?.insert(uid, "ali")?; } tx.commit()?;
 ```
 
+> **حزمة عملية:** جرّب استعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db`](../examples/level-11-web-db).
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

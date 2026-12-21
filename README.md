@@ -94,11 +94,15 @@
 4. [10.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](level-10-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) — حلقات الإدخال/الإخراج `SQ`/`CQ` فائقة الإنتاجية، وعزل الحاويات بـ `Namespaces` و `Cgroups v2` مع `seccomp`/Landlock
 5. [10.5 أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](level-10-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) — `cargo-auditable`، قوائم CycloneDX/SPDX، إثبات مصدر `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP`
 
+> **حزمة عملية قابلة للتشغيل:** جرّب التحصين ومقارنة `subtle`/تصفير `zeroize` ومصافحة `Noise_XX` (`snow`) ومدقّق سياسات العزل و`SLSA`/`SBOM` في [`examples/level-10-security/`](examples/level-10-security/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-10-security`.
+
 ### المستوى 11: واجهات الويب، `gRPC`، قواعد البيانات، وتطبيقات سطح المكتب (`level-11-web-databases-and-gui/`)
 1. [11.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](level-11-web-databases-and-gui/01-web-apis-axum-hyper-reqwest.md) — التوجيه غير المتزامن، المستخرجات والحالة المشتركة (`Arc`)، أنماط الخادم/العميل، و Timeouts/Backpressure
 2. [11.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-11-web-databases-and-gui/01b-grpc-tonic-and-tower-middleware.md) — Protobuf فوق HTTP/2 بـ `tonic`، وتكوين طبقات Rate Limiting و Timeout و Retry و Tracing عبر `tower`
 3. [11.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `rusqlite`, `Diesel`, `redb`](level-11-web-databases-and-gui/02-databases-sqlx-rusqlite-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل SQLite مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
 4. [11.3 واجهات سطح المكتب: `Tauri`, `gtk-rs`, `relm`](level-11-web-databases-and-gui/03-desktop-gui-tauri-gtk-relm.md) — معمارية سطح المكتب في Rust: حدود أوامر `IPC` في Tauri، وشجرة عناصر `gtk-rs` التفاعلية بنمط Elm في `relm`
+
+> **حزمة عملية قابلة للتشغيل:** جرّب موجّه `Axum` + طبقات `tower` (`oneshot`) واستعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db/`](examples/level-11-web-db/) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-11-web-db`.
 
 ---
 

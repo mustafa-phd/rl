@@ -32,37 +32,22 @@ fn main() {
 ```
 
 ### خطّ سلسلة التوريد (`cargo-auditable`, `cosign`) وتتبّع `OpenTelemetry` (`tracing`)
-
 ```bash
-# 1) بناء ثنائي يحمل SBOM مضغوطة للتبعيات ثم فحص الثنائي المنشور ضد RustSec:
-cargo auditable build --release --locked
-cargo audit bin target/release/edge-gw
-
-# 2) التحقق من إثبات مصدر البناء (SLSA Provenance) الموقَّع بـ Sigstore قبل النشر:
-cosign verify-attestation --type slsaprovenance \
-  --certificate-identity-regexp 'github\.com/org/repo' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  target/release/edge-gw
+cargo auditable build --release --locked && cargo audit bin target/release/edge-gw
+cosign verify-attestation --type slsaprovenance --certificate-oidc-issuer https://token.actions.githubusercontent.com target/release/edge-gw
 ```
-
 ```rust
 // [خارجي: يتطلب tracing و tracing-subscriber و tracing-opentelemetry و opentelemetry-otlp]
 use tracing::instrument;
 use tracing_subscriber::prelude::*;
-
-// ربط طبقة OpenTelemetry بـ tracing لتصدير المقاطع عبر OTLP
 fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
-    let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-    tracing_subscriber::registry().with(otel_layer).init();
+    tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer)).init();
 }
-
-// skip(secret) يحجب السر تمامًا من حقول Span المُصدَّرة إلى Jaeger/Tempo!
-#[instrument(skip(secret), fields(artifact = %name))]
-fn deploy_release(name: &str, secret: &str) {
-    let _ = secret; // يُستخدم داخليًا دون تسجيله في OTLP
-    tracing::info!("verified SLSA provenance; deploying artifact");
-}
+#[instrument(skip(secret), fields(artifact = %name))] // skip(secret) يحجب السر من OTLP!
+fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SLSA verified; deploying"); }
 ```
+
+> **حزمة عملية:** جرّب التحقق من بصمة `SHA-256` و`SLSA`/`SBOM` وسياسات العزل في [`examples/level-10-security`](../examples/level-10-security).
 
 ### خطأ قريب (Near-Miss)
 
@@ -97,9 +82,7 @@ fn main() { deploy(&Artifact::<Unverified> { _s: PhantomData }); } // E0308: mis
 > **التصحيح:** ولّد الـ SBOM وإثبات **SLSA** تلقائيًا في CI معزول واربطهما ببصمة SHA-256، واحجب الأسرار في `tracing` عبر `#[instrument(skip(secret))]`.
 
 ## توقّع النتيجة
-
 في ترويسة **W3C `traceparent`** (`00-<trace_id>-<span_id>-01`) بين خدمتين، ما الذي يتطابق وما الذي يتغير؟
-
 ```rust
 fn main() {
     let parent = "00-4bf92f35-00f067aa-01";
@@ -107,18 +90,14 @@ fn main() {
     println!("{parent}\n{child}");
 }
 ```
-
 <details><summary>تحقق من توقعك</summary>
 
 يتطابق **`trace_id`** (`4bf92f35`) لربط الرحلة كاملة في Jaeger/Tempo، بينما يتغير **`span_id`** (`00f067aa` -> `b7ad6b71`) لتمييز كل خطوة فرعية مع تسجيل الأب `parent_id`.
 </details>
 
 ## تحدي
-
 اكتب `parse_traceparent(hdr: &str) -> Option<(&str, &str)>` تتحقق من 4 أجزاء مفصولة بـ `'-'` وتبدأ بـ `"00"` وتعيد `(trace_id, span_id)` بلا `panic!`، واختبر حالة صالحة وفاسدة في `main`.
-
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 fn parse_traceparent(hdr: &str) -> Option<(&str, &str)> {
@@ -133,7 +112,6 @@ fn main() {
     println!("W3C traceparent parser verified");
 }
 ```
-
 </details>
 
 ---
