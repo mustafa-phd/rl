@@ -42,6 +42,7 @@ fn property_monotonic_expiration() {
 ///
 /// # أمثلة (Doc-Test)
 /// ```
+/// use my_crate::percent; // يترجم rustdoc كل اختبار توثيق كحزمة خارجية مستقلة
 /// assert_eq!(percent(25, 100), Some(25));
 /// assert_eq!(percent(1, 0), None);
 /// ```
@@ -55,6 +56,8 @@ fn main() {
     println!("doc-test logic ok");
 }
 ````
+
+> **ملاحظة:** عند نسخ المثال إلى حزمة مكتبة (`src/lib.rs`)، استبدل `my_crate` باسم حزمتك في `Cargo.toml` (مع استبدال الشرطات `-` بشرطات سفلية `_` إن وُجدت).
 
 ### خطأ قريب (Near-Miss)
 
