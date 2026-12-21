@@ -112,6 +112,9 @@ jobs:
       - name: Run Clippy on level-11-verification
         run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-11-verification --all-targets -- -D warnings
 
+      - name: Check ex-09-nostd-mmio pure no_std build
+        run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-09-nostd-mmio
+
       - name: Verify starter exercises workspace compiles
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run
 
@@ -144,4 +147,9 @@ jobs:
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 
       - name: Run Miri on level-09-nostd
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-09-nostd
+
+      - name: Run Miri on level-09-nostd (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-09-nostd
