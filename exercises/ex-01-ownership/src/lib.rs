@@ -1,7 +1,7 @@
 //! # مختبر المستوى 1: الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ
 //!
-//! الهدف: إكمال الدوال الأربع أدناه دون تخصيصات زائدة ودون `panic!` على نصوص `UTF-8`
-//! (بما في ذلك العربية والإيموجي).
+//! الهدف: إكمال الدوال الست أدناه دون تخصيصات زائدة ودون `panic!` على نصوص `UTF-8`
+//! (بما في ذلك العربية والإيموجي) ومسارات نظام التشغيل.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -9,6 +9,9 @@
 //! ```
 
 #![forbid(unsafe_code)]
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// أعد الشريحة الأطول بالبايتات (`len()`) دون أي نسخ (`Zero-Copy`).
 ///
@@ -49,6 +52,23 @@ pub fn append_without_cloning(dst: &mut String, src: &str) -> usize {
     todo!("استخدم push_str على dst وأعد dst.len()")
 }
 
+/// ادفع مرجعًا نصيًا `item` بعمر `'a` داخل `buf` المستعار تعديليًا بعمر منفصل `'b`.
+///
+/// فصل `'b` عن `'a` يمنع تجميد `buf` طوال عمر العناصر المخزّنة فيه (درس 1.8).
+///
+/// تلميح: استدعِ `buf.push(item)`.
+#[allow(clippy::needless_lifetimes)]
+pub fn push_ref<'a, 'b>(_buf: &'b mut Vec<&'a str>, _item: &'a str) {
+    todo!("أضف _item إلى _buf دون تقييد عمر الاستعارة المتغيرة بعمر العناصر")
+}
+
+/// اضمُم المقطع `_segment` إلى المسار الأساسي `_base` دون أي افتراض بكون المسار `UTF-8` صالحًا.
+///
+/// تلميح: استخدم `Path::join` مباشرةً بدل تحويل المسار إلى `&str`.
+pub fn safe_join(_base: &Path, _segment: &OsStr) -> PathBuf {
+    todo!("استخدم _base.join(_segment) للحفاظ على ترميز نظام التشغيل الخام")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,6 +78,8 @@ mod tests {
         assert_eq!(longest_slice("rust", "systems"), "systems");
         assert_eq!(longest_slice("alpha", "gamma"), "alpha");
         assert_eq!(longest_slice("مرحبا", "hi"), "مرحبا");
+        // "أب" = 4 بايتات UTF-8 (حرفان) مقابل "abc" = 3 بايتات ASCII (3 أحرف).
+        assert_eq!(longest_slice("أب", "abc"), "أب");
     }
 
     #[test]
@@ -87,15 +109,48 @@ mod tests {
         assert!((base..=end).contains(&(k.as_ptr() as usize)));
         assert!((base..=end).contains(&(v.as_ptr() as usize)));
 
+        assert_eq!(split_key_value("key="), Some(("key", "")));
+        assert_eq!(split_key_value("key=   "), Some(("key", "")));
+        assert_eq!(split_key_value(""), None);
         assert_eq!(split_key_value("no_equals_here"), None);
         assert_eq!(split_key_value("   =value"), None);
     }
 
     #[test]
     fn append_without_cloning_mutates_in_place() {
-        let mut buf = String::from("Rust");
+        let mut buf = String::with_capacity(16);
+        buf.push_str("Rust");
+        let ptr_before = buf.as_ptr();
         let new_len = append_without_cloning(&mut buf, " 2024");
         assert_eq!(buf, "Rust 2024");
         assert_eq!(new_len, 9);
+        // التحقق من عدم إعادة التخصيص أو استبدال المخزن في الذاكرة.
+        assert_eq!(buf.as_ptr(), ptr_before);
+    }
+
+    #[test]
+    fn push_ref_keeps_borrow_lifetime_separate_from_items() {
+        let first = String::from("rust");
+        let second = String::from("systems");
+        let mut refs: Vec<&str> = Vec::new();
+
+        push_ref(&mut refs, &first);
+        push_ref(&mut refs, &second);
+
+        assert_eq!(refs, vec!["rust", "systems"]);
+    }
+
+    #[test]
+    fn safe_join_preserves_os_path_without_utf8_assumptions() {
+        let joined = safe_join(Path::new("var"), OsStr::new("تقرير.log"));
+        assert_eq!(joined, Path::new("var").join("تقرير.log"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = OsStr::from_bytes(b"raw-\xff-segment");
+            let joined_raw = safe_join(Path::new("/tmp"), raw);
+            assert_eq!(joined_raw, Path::new("/tmp").join(raw));
+        }
     }
 }
