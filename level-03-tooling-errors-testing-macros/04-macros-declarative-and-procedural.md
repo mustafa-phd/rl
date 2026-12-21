@@ -1,100 +1,81 @@
-# 3.4 الماكروز التصريحية والإجرائية (`macro_rules!` & Proc Macros)
+# 3.4 الماكروز التصريحية والإجرائية (`macro_rules!`، `DSLs`، و Proc Macros)
 
-الماكرو في Rust ليس استبدال نصوص أعمى كما في `#define` بلغة C؛ هو **توليد شجرة كود (Token Tree / AST) وقت الترجمة** يُفحص كاملًا بنظام الأنواع والملكية بعد التوسيع — ويأتي بصورتين: **ماكرو تصريحي (`macro_rules!`)** لمطابقة الأنماط، و**ماكرو إجرائي (Procedural Macro)** يعالج الكود كدالة Rust كاملة.
+الماكرو في Rust ليس استبدال نصوص أعمى كما في `#define` بلغة C؛ هو **توليد شجرة كود (Token Tree / AST) وقت الترجمة** يُفحص كاملًا بنظام الأنواع والملكية — ويأتي بصورتين: **ماكرو تصريحي (`macro_rules!`)** لمطابقة الأنماط وبناء **لغات خاصة بالمجال (DSLs)**، و**ماكرو إجرائي (Procedural Macro)** يعالج الكود كدالة Rust كاملة.
 
-## مثال عملي: `macro_rules!` مع التكرار (`$(...)*`) والنظافة النطاقية (Hygiene)
-
+## مثال عملي: `macro_rules!` مع التكرار (`$(...)*`)، النظافة النطاقية، ولغة مصغّرة (`DSL`)
 ```rust
-// ماكرو تصريحي يبني HashMap بعدد متغير من الأزواج (مع فاصلة اختيارية في النهاية)
+// 1) ماكرو تصريحي يبني HashMap بنظافة نطاقية (Hygiene) تمنع تصادم المتغيرات
 macro_rules! str_map {
     ( $( $k:expr => $v:expr ),* $(,)? ) => {{
-        let mut map = std::collections::HashMap::new(); // متغير داخلي نظيف (Hygienic)
-        $(
-            map.insert($k, $v);
-        )*
+        let mut map = std::collections::HashMap::new();
+        $( map.insert($k, $v); )*
         map
     }};
 }
 
+// 2) لغة خاصة بالمجال (DSL) عبر macro_rules!: قواعد صلاحيات تُترجَم إلى match صفري التكلفة
+macro_rules! policy {
+    ( $( allow $role:literal => $action:literal );* $(;)? ) => {
+        |role: &str, action: &str| match (role, action) {
+            $( ($role, $action) => true, )*
+            _ => false,
+        }
+    };
+}
+
 fn main() {
     let map = "لا يتصادم مع المتغير الداخلي للماكرو!";
-    let ports = str_map! {
-        "http" => 80u16,
-        "https" => 443u16,
-    };
-    assert_eq!(ports["https"], 443);
-    println!("{map} | https={}", ports["https"]);
+    let ports = str_map! { "http" => 80u16, "https" => 443u16, };
+    let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
+    assert!(ports["https"] == 443 && allow("admin", "write") && !allow("guest", "write"));
+    println!("{map} | https={} | guest_read={}", ports["https"], allow("guest", "read"));
 }
 ```
 
 ### الماكرو الإجرائي (Procedural Macro) — `#[derive]` و Attribute و Function-Like
-
 ```rust
 // [خارجي: يتطلب حزمة مستقلة بـ proc-macro = true مع حزمتي syn و quote]
-// use proc_macro::TokenStream;
-// use quote::quote;
-// use syn::{parse_macro_input, DeriveInput};
-//
-// // 1) Derive Macro: #[derive(TypeName)]
+// use proc_macro::TokenStream; use quote::quote; use syn::{parse_macro_input, DeriveInput};
 // #[proc_macro_derive(TypeName)]
 // pub fn derive_type_name(input: TokenStream) -> TokenStream {
-//     let ast = parse_macro_input!(input as DeriveInput);
-//     let name = &ast.ident;
-//     quote! {
-//         impl #name {
-//             pub fn type_name() -> &'static str { stringify!(#name) }
-//         }
-//     }.into()
+//     let name = &parse_macro_input!(input as DeriveInput).ident;
+//     quote! { impl #name { pub fn type_name() -> &'static str { stringify!(#name) } } }.into()
 // }
 ```
 
 ### خطأ قريب (Near-Miss)
-
 ```rust
 macro_rules! make_fn {
     // ❌ استخدام محدد خاطئ: اسم الدالة يجب أن يكون `ident` وليس `expr`!
-    ($name:expr) => {
-        fn $name() -> u32 { 1 }
-    };
+    ($name:expr) => { fn $name() -> u32 { 1 } };
 }
-
 make_fn!(hello); // خطأ ترجمة: expected identifier, found expression
-
 fn main() {}
 ```
-
-**لماذا يفشل؟** المحدّد `$name:expr` يُعامل كـ تعبير رياضي/قيمي لا كمُعرّف اسمي؛ لتوليد اسم دالة أو متغير أو هيكل يجب استخدام **`$name:ident`**.
+**لماذا يفشل؟** المحدّد `$name:expr` يُعامل كتعبير قيمي لا كمُعرّف اسمي؛ لتوليد اسم دالة أو متغير أو هيكل استخدم **`$name:ident`**.
 
 ## مقارنة أنواع الماكروز في Rust
-
 | النوع | الصيغة | أين يُعرَّف؟ | أبرز استخداماته |
 | --- | --- | --- | --- |
-| **Declarative (`macro_rules!`)** | `vec![1, 2]` / `str_map!{...}` | في أي ملف داخل الحزمة | تقليل التكرار، تنفيذ Trait لعدة أنواع عددية، DSL خفيف |
+| **Declarative (`macro_rules!`)** | `vec![1, 2]` / `policy!{...}` | في أي ملف داخل الحزمة | تقليل التكرار، تنفيذ Trait لعدة أنواع، **بناء DSLs صفرية التكلفة** |
 | **Derive Proc Macro** | `#[derive(Serialize, Debug)]` | حزمة `proc-macro = true` مستقلة | توليد تنفيذ تلقائي لـ Traits على `struct`/`enum` |
 | **Attribute Proc Macro** | `#[tokio::main]` / `#[get("/")]` | حزمة `proc-macro = true` مستقلة | تحويل أو تغليف دالة/هيكل كامل بسمة مخصصة |
-| **Function-like Proc Macro** | `sql!("SELECT ...")` | حزمة `proc-macro = true` مستقلة | تحليل لغة مصغّرة (DSL) والتحقق منها وقت الترجمة |
+| **Function-like Proc Macro** | `sql!("SELECT ...")` | حزمة `proc-macro = true` مستقلة | تحليل DSL معقّدة والتحقق منها وقت الترجمة |
 
-- **محدّدات الأجزاء (Fragment Specifiers) الأشهر في `macro_rules!`:** `ident` (مُعرّف)، `expr` (تعبير)، `ty` (نوع)، `pat` (نمط)، `stmt` (عبارة)، `block` (كتلة `{}`), `tt` (أي Token Tree مرن).
+- **محدّدات الأجزاء (Fragment Specifiers):** `ident` (مُعرّف)، `expr` (تعبير)، `literal` (ثابت نصي/عددي)، `ty` (نوع)، `pat` (نمط)، `stmt` (عبارة)، `block` (كتلة `{}`), `tt` (أي Token Tree مرن).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-
-- **ما معنى النظافة النطاقية (Hygiene)؟** المتغيرات المحلية المنشأة داخل `macro_rules!` (مثل `let mut map` أعلاه) لا تتصادم مع متغير يحمل نفس الاسم في كود المستدعي — عكس ماكروز C الخطيرة!
+- **النظافة النطاقية (Hygiene) ولغات DSL:** المتغيرات المنشأة داخل `macro_rules!` (مثل `map`) لا تتصادم مع كود المستدعي؛ وبما أن الماكرو يتوسّع إلى كود Rust قياسي (`match` مثلًا)، فإن الـ DSL تمنحك صياغة واضحة لقواعد التوجيه أو الصلاحيات أو انتقالات الحالة بـ **صفر تكلفة وقت تشغيل**.
 - **متى تتجنب الماكروز؟** إذا كانت دالة عامة (`fn f<T: Trait>`) أو Trait يؤدي الغرض، فاخترها دائمًا؛ الماكروز تصعّب القراءة، تبطّئ الترجمة (خصوصًا Proc Macros مع `syn`)، وتُعقّد رسائل الخطأ.
 
 ## خطأ شائع
-
-> **الخطأ:** اللجوء إلى `proc-macro` مع `syn`/`quote` لمهمة بسيطة يمكن حلها بـ 5 أسطر من `macro_rules!` أو بدالة Generic.
-> **التصحيح:** ابدأ بالترتيب: **دالة/Generic أولًا** → **`macro_rules!` ثانيًا** → **Proc Macro أخيرًا** فقط عندما تحتاج تحليل بنية `struct`/`enum` أو حقولها وقت الترجمة.
+> **الخطأ:** اللجوء إلى `proc-macro` مع `syn`/`quote` لمهمة بسيطة أو DSL خفيفة يمكن حلها بـ 5 أسطر من `macro_rules!` أو بدالة Generic.
+> **التصحيح:** ابدأ بالترتيب: **دالة/Generic أولًا** → **`macro_rules!` ثانيًا** → **Proc Macro أخيرًا** فقط عندما تحتاج تحليل بنية `struct`/`enum` أو قواعد نحوية معقدة وقت الترجمة.
 
 ## توقّع النتيجة
-
 كم مرة تُقيَّم الدالة `inc()` عند تمريرها إلى هذا الماكرو؟
-
 ```rust
-macro_rules! twice_sum {
-    ($x:expr) => { $x + $x };
-}
-
+macro_rules! twice_sum { ($x:expr) => { $x + $x }; }
 fn main() {
     let mut n = 0;
     let mut inc = || { n += 1; n };
@@ -102,45 +83,34 @@ fn main() {
     println!("res={res}, n={n}");
 }
 ```
-
-<details>
-<summary>تحقق من توقعك</summary>
+<details><summary>تحقق من توقعك</summary>
 
 سيطبع **`res=3, n=2`**؛ لأن `$x` يُستبدل بالتعبير `inc()` مرتين (`inc() + inc()` = `1 + 2 = 3`). لتجنب التقييم المزدوج، اربط القيمة أولًا بـ `{ let v = $x; v + v }`.
-
 </details>
 
 ## تحدي
-
 اكتب ماكرو تصريحي `sum_all!` يستقبل عددًا متغيرًا من التعبيرات العددية (`u64`) ويحسب مجموعها دون تقييم أي تعبير أكثر من مرة (مع دعم حالة عدم وجود معاملات بإرجاع `0u64`).
-
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 macro_rules! sum_all {
     () => { 0u64 };
     ( $( $x:expr ),+ $(,)? ) => {{
         let mut total = 0u64;
-        $(
-            total += $x;
-        )+
+        $( total += $x; )+
         total
     }};
 }
-
 fn main() {
     assert_eq!(sum_all!(), 0);
     assert_eq!(sum_all!(10, 20, 30,), 60);
     println!("sum={}", sum_all!(1, 2, 3, 4));
 }
 ```
-
 </details>
 
 ---
-
-- `macro_rules!` يطابق Token Trees بنظافة نطاقية (Hygiene) تمنع تصادم المتغيرات، وتُستخدم المحدّدات (`ident`, `expr`, `ty`, `tt`) بدقة.
+- `macro_rules!` يطابق Token Trees بنظافة نطاقية (Hygiene)، ويمكّنك من بناء **DSLs** واضحة (توجيه/صلاحيات/حالات) تُترجَم إلى Rust صفري التكلفة.
 - الماكروز الإجرائية (`Derive`, `Attribute`, `Function-like`) تعيش في حزمة `proc-macro = true` وتستخدم `syn` و `quote`.
 - فضّل الدوال والـ Generics دائمًا قبل الماكروز، واحذر من التقييم المزدوج لـ `$x:expr`.
 

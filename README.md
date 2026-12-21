@@ -24,18 +24,18 @@
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (`level-02-domain-and-abstractions/`)
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
-2. [2.2 نمط الحالة بالأنواع (`Typestate`) و `Newtype`](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData`
+2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData` و `const generics`
 3. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، الدوال الافتراضية، والتطبيقات الشاملة (`Blanket Impls`)
 4. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، `dyn Trait` و `vtable`، وقاعدة اليتيم
 5. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
 6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Box`، `Rc`/`Weak`، `RefCell`، و `Cow<'a, T>`
-7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`BTreeMap`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
+7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
 ### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز (`level-03-tooling-errors-testing-macros/`)
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
 2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
 3. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
-4. [3.4 الماكروز التصريحية والإجرائية](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene والأنماط) و Proc Macros (`Derive`, Attribute, Function-Like)
+4. [3.4 الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene وبناء `DSLs`) و Proc Macros (`Derive`, Attribute, Function-Like)
 5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
 6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
@@ -44,7 +44,7 @@
 2. [4.2 الذرّيات وترتيب الذاكرة](level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md) — `Atomic*`، و `Relaxed` / `Acquire` / `Release` / `SeqCst`
 3. [4.3 الأنماط الخالية من الأقفال (Lock-Free)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — `compare_exchange_weak`، `fetch_update`، Spinlock، ومشكلة ABA
 4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
-5. [4.5 وقت تشغيل **Tokio**: المعمارية، القنوات، الإيقاف الآمن، والمزالق](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — Work-Stealing vs `current_thread`، `tokio::spawn`، `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، `CancellationToken`، Backpressure، ومزالق Async
+5. [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — `Tokio` vs `smol` vs `async-std`، Work-Stealing، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، Backpressure، ومزالق Async
 6. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — تحمّل الأعطال، الساعات والشبكات المُحاكاة، وإعادة إنتاج أخطاء التزامن ببذرة حتمية
 
 ### المستوى 5: الأداء، التحليل (`Profiling`)، و **SIMD** (`level-05-performance-profiling-simd/`)
@@ -76,7 +76,7 @@
 ### المستوى 9: أنظمة التشغيل، `no_std`، **eBPF**، ومشروع التخرج المعماري (`level-09-os-nostd-and-capstone/`)
 1. [9.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-09-os-nostd-and-capstone/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`
 2. [9.2 العتاد، MMIO، والمقاطعات](level-09-os-nostd-and-capstone/02-mmio-volatile-and-interrupts.md) — `read_volatile`/`write_volatile`، DMA Fences، والأقسام الحرجة للمقاطعات
-3. [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-09-os-nostd-and-capstone/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لكتابة مشغّلات `no_std` محمولة واختبارها بـ Mock
+3. [9.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-09-os-nostd-and-capstone/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لمشغّلات محمولة عبر `nrf-hal` و `rppal` واختبارها بـ Mock
 4. [9.3 استدعاءات النظام والعزل الأمني](level-09-os-nostd-and-capstone/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
 5. [9.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-09-os-nostd-and-capstone/04-ebpf-kernel-observability-aya.md) — فحص الحزم (XDP/TC)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 6. [9.5 مشروع التخرج المعماري (`Principal Systems & Security Capstone`)](level-09-os-nostd-and-capstone/05-capstone-principal-systems-architecture.md) — دمج المستويات التسعة في نواة بروتوكول وطابور حلقي عالي الموثوقية

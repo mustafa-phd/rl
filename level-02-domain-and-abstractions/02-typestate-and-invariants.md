@@ -1,6 +1,6 @@
-# 2.2 نمط الحالة بالأنواع (`Typestate`) و `Newtype`
+# 2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، والبرمجة على مستوى الأنواع
 
-بدل فحص صحة البيانات وترتيب العمليات وقت التشغيل بعبارات `if` متناثرة، ينقل نمطا **`Newtype`** و **`Typestate`** قواعد النطاق والأمن إلى **نظام الأنواع** بحيث تصبح الحالات غير الصالحة **مستحيلة الترجمة** وبصفر تكلفة زمنية.
+بدل فحص صحة البيانات وترتيب العمليات والأبعاد وقت التشغيل بعبارات `if` متناثرة، ينقل **`Newtype`** و **`Typestate`** و**البرمجة على مستوى الأنواع (Type-Level Programming)** بدمج **`PhantomData`** و **`const generics`** قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية.
 
 ## مثال عملي
 ```rust
@@ -14,14 +14,12 @@ impl ValidPort {
     fn get(self) -> u16 { self.0 }
 }
 
-// 2) Typestate: حالات فارغة بحجم 0 بايت تتحكم في العمليات المسموحة
+// 2) Typestate: حالات فارغة (0 بايت) تتحكم في العمليات المسموحة وقت الترجمة
 struct Unauthenticated;
 struct Authenticated;
-struct Session<State> { user: String, _state: PhantomData<State> } // 0 بايت في الذاكرة
-
+struct Session<State> { user: String, _state: PhantomData<State> }
 impl Session<Unauthenticated> {
     fn new(user: &str) -> Self { Self { user: user.into(), _state: PhantomData } }
-    // يستهلك self (Move) فلا يمكن إعادة استخدام الجلسة غير المصادَق عليها!
     fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
         if token == "s3cr3t" { Ok(Session { user: self.user, _state: PhantomData }) }
         else { Err("رمز غير صالح") }
@@ -31,10 +29,19 @@ impl Session<Authenticated> {
     fn read_secret(&self) -> String { format!("بيانات حساسة للمستخدم {}", self.user) }
 }
 
+// 3) Type-Level Programming: دمج PhantomData (وحدة/بُعد) مع const generics (حجم ثابت) بصفر تكلفة
+struct Meters;
+struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<Unit> }
+impl<Unit, const N: usize> VecN<Unit, N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+    fn add(self, rhs: Self) -> Self { Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i])) }
+}
+
 fn main() {
     let port = ValidPort::new(8080).unwrap();
     let sess = Session::new("alice").authenticate("s3cr3t").unwrap();
-    println!("port={} | {}", port.get(), sess.read_secret());
+    let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+    println!("port={} | {} | d={:?}", port.get(), sess.read_secret(), d.vals);
 }
 ```
 
@@ -58,11 +65,11 @@ fn main() {
 | --- | --- | --- |
 | وقت اكتشاف الخطأ | وقت التشغيل (وقد يُنسى في فرع نادر) | **وقت الترجمة (حتمي 100%)** |
 | التكلفة في الذاكرة/المعالج | فحوصات متكررة + حقل `bool` | **صفر بايت وصفر تعليمات إضافية** (`PhantomData` = ZST) |
-| خلط المعاملات (`UserId` vs `OrderId`) | ممكن بسهولة إذا كانا `u64` | **مستحيل**؛ لكل منهما نوع مستقل |
+| خلط الوحدات والأبعاد (`Meters` vs `Seconds`, `N=2` vs `3`) | ممكن بصمت مع `Vec<f64>` أو `u64` | **مستحيل** عبر `PhantomData<Unit>` + `const N: usize` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
-- **قاعدة "حلّل ولا تتحقق فقط" (Parse, don't validate):** بدل فحص `port >= 1024` في 10 دوال، أنشئ `ValidPort` مرة واحدة عند مدخل النظام؛ بعدها كل دالة تستلم `ValidPort` تضمن صحته رياضيًا.
-- **متى يتوقف `Typestate` عن كونه مثاليًا؟** عندما تتحدد الحالة **ديناميكيًا وقت التشغيل** (مثل مصفوفة جلسات مختلطة `Vec<...>` أو حالة قادمة من قاعدة بيانات). عندها استخدم `enum` بدل `Typestate`.
+- **قاعدة "حلّل ولا تتحقق فقط" (Parse, don't validate):** أنشئ `ValidPort` مرة واحدة عند مدخل النظام؛ بعدها كل دالة تضمن صحته رياضيًا. وبدمج **`PhantomData`** مع **`const generics`** (`VecN<Unit, const N: usize>`) يرفض المترجم جمع وحدات أو أطوال مختلفة بصفر تكلفة.
+- **متى يتوقف؟** عندما تتحدد الحالة أو الحجم **ديناميكيًا وقت التشغيل** (مثل مصفوفة جلسات مختلطة أو طول قادم من الشبكة)؛ عندها استخدم `enum` أو `Vec`/شرائح.
 
 ## خطأ شائع
 > **الخطأ:** استخدام `type UserId = u64;` ظنًا أنه يمنع خلطه مع `OrderId`.
@@ -73,32 +80,27 @@ fn main() {
 ```rust
 use std::marker::PhantomData;
 use std::mem::size_of_val;
-
 struct Authenticated;
 struct Session<S> { user: String, _s: PhantomData<S> }
-
 fn main() {
     let s: Session<Authenticated> = Session { user: "alice".into(), _s: PhantomData };
     println!("String={} | Session={}", size_of_val(&s.user), size_of_val(&s));
 }
 ```
-<details>
-<summary>تحقق من توقعك</summary>
+<details><summary>تحقق من توقعك</summary>
 
 الحجمان **متطابقان تمامًا** (`24` بايت على معمارية 64 بت). لأن `PhantomData<S>` نوع صفري الحجم (**ZST — Zero-Sized Type**)، يُزال كليًا بعد فحص الأنواع وقت الترجمة.
 </details>
 
 ## تحدي
 طبّق نمط `Typestate` لبروتوكول ملف بحالتين `Closed` و `Open`: `FileHandle<Closed>` يملك `open(self) -> FileHandle<Open>`، و `FileHandle<Open>` يملك `write(&mut self, msg: &str)` و `close(self) -> FileHandle<Closed>`، واختبر دورة فتح → كتابة → إغلاق في `main`.
-<details>
-<summary>الحل المقترح</summary>
+<details><summary>الحل المقترح</summary>
 
 ```rust
 use std::marker::PhantomData;
 struct Closed;
 struct Open;
 struct FileHandle<S> { buf: String, _state: PhantomData<S> }
-
 impl FileHandle<Closed> {
     fn new() -> Self { Self { buf: String::new(), _state: PhantomData } }
     fn open(self) -> FileHandle<Open> { FileHandle { buf: self.buf, _state: PhantomData } }
@@ -107,7 +109,6 @@ impl FileHandle<Open> {
     fn write(&mut self, msg: &str) { self.buf.push_str(msg); }
     fn close(self) -> FileHandle<Closed> { FileHandle { buf: self.buf, _state: PhantomData } }
 }
-
 fn main() {
     let mut f = FileHandle::new().open();
     f.write("OK");
@@ -117,8 +118,8 @@ fn main() {
 </details>
 
 ---
-- `Newtype` (`struct T(Inner)`) يمنع خلط القيم المتشابهة ويفرض الثوابت مرة واحدة عند الحدود؛ `type` مجرد اسم مستعار لا يحمي شيئًا.
-- `Typestate` + `PhantomData` يمنعان استدعاء العمليات بترتيب خاطئ وقت الترجمة بتكلفة **0 بايت**.
-- استخدم `Typestate` للانتقالات المعروفة وقت الترجمة، و `enum` للحالات الديناميكية وقت التشغيل.
+- `Newtype` (`struct T(Inner)`) يمنع خلط القيم المتشابهة؛ `type` مجرد اسم مستعار لا يحمي شيئًا.
+- `Typestate` والبرمجة على مستوى الأنواع (`PhantomData` + `const generics`) تفرض الترتيب والوحدات والأحجام وقت الترجمة بتكلفة **0 بايت**.
+- استخدمها للثوابت المعروفة وقت الترجمة، و `enum`/`Vec` للحالات والأحجام الديناميكية وقت التشغيل.
 
 **المصادر:** Rust Design Patterns، Effective Rust، High Assurance Rust | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)
