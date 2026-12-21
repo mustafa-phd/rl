@@ -1,6 +1,8 @@
 # 1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)
 
-كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية.
+كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية وثغرات اجتياز المسارات.
+
+في هذا الدرس نغوص في بنية البتّات لترميز **UTF-8** ولماذا تعمل `is_char_boundary` بزمن **`O(1)`**، ونستخدم `str::floor_char_boundary` بجانب الفحص اليدوي، ثم نكشف التمثيل الداخلي **`WTF-8`** على Windows وفخّ الأمان الشهير في **`Path::join("/etc/passwd")`** مع طريقة التحقق الآمن عبر `Path::components()`.
 
 ## مثال عملي
 
@@ -44,6 +46,47 @@ fn main() {
 
 **لماذا يفشل؟** الفهرسة بـ `word[0]` غامضة في UTF-8: هل تريد البايت الأول (`0xD9` غير صالح كحرف)، أم حرفًا عند موضع محدد (حيث يتطلب الوصول إلى حرف عشوائي بالفهرس زمن `O(n)` لعدم ثبات طول الحرف)؟ ترفضها Rust وقت الترجمة وتُجبرك على اختيار `.as_bytes()[0]` للبايت أو `.chars().next()` للحرف الأول.
 
+## بنية بتّات `UTF-8` ولماذا تعمل `is_char_boundary` بزمن `O(1)`؟
+
+صُمّم ترميز **UTF-8** ليكون **ذاتي المزامنة (Self-Synchronizing)**؛ أي أن البتّات العليا لكل بايت تخبرك فورًا هل هذا البايت بداية حرف جديد أم بايت تكملة (**Continuation Byte**) داخل حرف متعدد البايتات:
+
+| طول الحرف | نطاق Unicode | نمط البتّات (البادئة) | بتّات القيمة | مثال |
+| --- | --- | --- | --- | --- |
+| **1 بايت** | `U+0000..=U+007F` (ASCII) | `0xxxxxxx` | 7 بتّات | `'A'` (`0x41`) |
+| **2 بايت** | `U+0080..=U+07FF` (العربية واللاتينية الموسّعة) | `110xxxxx 10xxxxxx` | 11 بتًّا | `'ع'` (`0xD8 0xB9`) |
+| **3 بايتات** | `U+0800..=U+FFFF` (معظم لغات العالم والرموز) | `1110xxxx 10xxxxxx 10xxxxxx` | 16 بتًّا | `'€'` (`0xE2 0x82 0xAC`) |
+| **4 بايتات** | `U+10000..=U+10FFFF` (الإيموجي والرموز التكميلية) | `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx` | 21 بتًّا | `'🦀'` (`0xF0 0x9F 0xA6 0x80`) |
+
+- **سرّ `O(1)` في `s.is_char_boundary(i)`:** لاحظ أن **كل بايت تكملة يبدأ حتمًا بالبادئة `10xxxxxx`** (`(byte & 0b1100_0000) == 0b1000_0000`، أي `0x80..=0xBF`)، بينما **لا يبدأ أي بايت أول لحرف بـ `10` أبدًا**. لذلك تفحص `is_char_boundary(i)` **بايتًا واحدًا فقط** عند الفهرس `i` (أو تتحقق من `i == s.len()`) دون الحاجة لمسح السلسلة من بدايتها!
+- **الاقتطاع الآمن الحديث (`str::floor_char_boundary`):** استقرّت الدالة `s.floor_char_boundary(index)` في Rust الحديث (ابتداءً من **Rust 1.91**) لإرجاع أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (تتراجع 3 بايتات على الأكثر). وللتوافق مع مترجمات أقدم، يبقى الفحص العكسي بـ `is_char_boundary` مكافئًا تمامًا لها.
+
+```rust
+fn manual_floor_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut i = max_bytes.min(s.len());
+    // نتراجع 3 بايتات على الأكثر حتى نخرج من بايتات التكملة (10xxxxxx)
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn main() {
+    let text = "Aع€🦀"; // 1 + 2 + 3 + 4 = 10 بايتات
+    // التحقق من البادئة الثنائية: بايت التكملة يبدأ دائمًا بـ 10xxxxxx
+    let bytes = text.as_bytes();
+    assert_eq!(bytes[0] >> 7, 0);          // 'A' : 0xxxxxxx
+    assert_eq!(bytes[1] >> 5, 0b110);      // 'ع' : 110xxxxx (بداية حرف)
+    assert_eq!(bytes[2] & 0xC0, 0x80);     // 'ع' : 10xxxxxx (بايت تكملة)
+    assert!(!text.is_char_boundary(2));    // O(1): فحص بايت واحد فقط!
+
+    // floor_char_boundary (مستقرة منذ Rust 1.91) تتطابق مع الحلقة اليدوية
+    let cut_std = text.floor_char_boundary(5);
+    let cut_manual = manual_floor_boundary(text, 5);
+    assert_eq!(cut_std, cut_manual);
+    println!("cut={cut_std} | prefix='{}'", &text[..cut_std]);
+}
+```
+
 ## مقارنة: وحدات النص وأنواع سلاسل النظام
 
 | النوع / العرض | ماذا يمثّل؟ | التكلفة | متى تستخدمه؟ |
@@ -54,21 +97,71 @@ fn main() {
 | **`OsString` / `&OsStr`** | سلسلة بترميز نظام التشغيل الخام | بدون نسخ عند الاستعارة | وسيطات `std::env::args_os()` ومتغيرات البيئة |
 | **`PathBuf` / `&Path`** | غلاف دلالي فوق `OsString`/`OsStr` للمسارات | Zero-cost wrapper | كل عمليات الملفات (`join`, `parent`, `extension`) |
 
-## أنظمة الملفات عبر الأنظمة
+## أنظمة الملفات عبر الأنظمة وتمثيل `WTF-8` على Windows
 
-- **Linux / POSIX (`ext4`, `xfs`):** المسار بايتات خام (عدا `0x00` و `/`)، الفاصل **`/`**، و**حساس لحالة الأحرف** (`App` ≠ `app`).
-- **Windows (`NTFS`):** المسار بترميز **WTF-16**، الفاصل **`\`** مع بادئة القرص (`C:\`)، و**غير حساس افتراضيًا** (`App` == `app`).
-- **الخلاصة:** لا تبنِ مسارات بـ `format!("{dir}/{file}")`؛ اترك `Path::join` يختار الفاصل ويحافظ على الترميز الخام.
+- **Linux / POSIX (`ext4`, `xfs`):** المسار تسلسل بايتات خام (عدا `0x00` و `/`) دون إلزام بـ UTF-8، الفاصل **`/`**، و**حساس لحالة الأحرف** (`App` ≠ `app`).
+- **macOS (`APFS` / `HFS+`):** يفرض ترميز UTF-8 صالحًا لأسماء الملفات، الفاصل **`/`**، وغير حساس لحالة الأحرف افتراضيًا.
+- **Windows (`NTFS`) وتمثيل `WTF-8`:** واجهات Windows تقبل سلاسل **UTF-16** قد تحوي أزواجًا بديلة غير مقترنة (**Unpaired Surrogates** في النطاق `0xD800..=0xDFFF`، ويُسمّى هذا الترميز **WTF-16**)، وهي غير صالحة في UTF-8 القياسي. لتحقيق كفاءة قصوى دون فقدان أي بايت عند العودة لنداءات النظام، تخزّن Rust النوع **`OsString`/`&OsStr`** داخليًا على Windows بترميز **`WTF-8`** (*Wobbly Transformation Format – 8-bit*):
+  - وهو امتداد فائق لـ UTF-8 يُرمّز الـ Unpaired Surrogates بـ 3 بايتات دون المساس بأي نص UTF-8 صالح، فيجعل التحويل بين `OsStr` و `&str` **بلا نسخ (Zero-Copy)** عندما يكون الاسم UTF-8 صالحًا، مع الحفاظ التام على الأسماء الغريبة عند تمريرها مجددًا لـ Windows API.
+  - **حدود `WTF-8`:** هو تمثيل **داخلي** للمكتبة القياسية فقط؛ لا ترسله أبدًا عبر الشبكة أو تحفظه في ملف JSON كـ UTF-8 قياسي.
+- **الخلاصة:** لا تبنِ مسارات بـ `format!("{dir}/{file}")`؛ اترك `Path::join` يختار الفاصل ويحافظ على الترميز الخام — مع الانتباه لفخّ المسار المطلق أدناه!
+
+## فخّ الأمان في `Path::join`: استبدال المسار الأساسي صامتًا
+
+أحد أخطر أخطاء الأمان (**Path Traversal**) في تطبيقات Rust يقع عند تمرير مُدخَل مستخدم غير موثوق مباشرةً إلى `Path::join`:
+- وفق مواصفة `std::path::Path::join`، **إذا كان المسار الأيمن مطلقًا** (يبدأ بـ `/` على Unix أو بادئة قرص مثل `C:\` على Windows)، فإن `join` **تتخلّص بالكامل من المسار الأساسي (`base`) وتستبدله بالمسار الأيمن صامتًا**!
+- كذلك يسمح المسار النسبي الذي يحوي `..` (`Component::ParentDir`) بالهروب خارج المجلد المسموح (`uploads/../../etc/passwd`).
+
+```rust
+use std::path::{Component, Path, PathBuf};
+
+/// يضم مسارًا غير موثوق إلى `base` بأمان: يقبل فقط المقاطع الطبيعية (`Component::Normal`)
+/// ويرفض المسارات المطلقة (`/etc/passwd`) أو بادئات Windows أو الصعود للأعلى (`..`).
+fn safe_join(base: &Path, untrusted: &Path) -> Option<PathBuf> {
+    let mut out = base.to_path_buf();
+    for comp in untrusted.components() {
+        match comp {
+            Component::Normal(seg) => out.push(seg),
+            Component::CurDir => {} // تجاهل `.` غير الضار
+            // رفض أي جذر `/` أو بادئة قرص `C:` أو صعود `..`
+            Component::RootDir | Component::Prefix(_) | Component::ParentDir => return None,
+        }
+    }
+    Some(out)
+}
+
+fn main() {
+    let base = Path::new("/var/app/uploads");
+    let untrusted_abs = Path::new("/etc/passwd");
+
+    // ⚠️ الفخّ: عند قدوم مسار مطلق من مدخلات التشغيل، تستبدل join المسار الأساسي بالكامل!
+    let trapped = base.join(untrusted_abs);
+    assert_eq!(trapped, Path::new("/etc/passwd"));
+
+    // ✅ التحقق الآمن يرفض الاستبدال المطلق ويرفض الصعود بـ `..`
+    assert_eq!(safe_join(base, untrusted_abs), None);
+    assert_eq!(safe_join(base, Path::new("../secrets.env")), None);
+    assert_eq!(
+        safe_join(base, Path::new("avatars/user1.png")),
+        Some(PathBuf::from("/var/app/uploads/avatars/user1.png"))
+    );
+    println!("trapped={} | safe_join verified", trapped.display());
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا ينهار اقتطاع الشرائح `&s[0..1]` على النص العربي؟** لأن `&s[start..end]` يعمل **بالبايتات** ويستدعي `panic!` وقت التشغيل إذا وقع الحد في منتصف حرف UTF-8. استخدم `s.get(0..1)` (تعيد `Option`) أو `s.is_char_boundary(i)`.
+- **لماذا ينهار اقتطاع الشرائح `&s[0..1]` على النص العربي؟** لأن `&s[start..end]` يعمل **بالبايتات** ويستدعي `panic!` وقت التشغيل إذا وقع الحد في منتصف حرف UTF-8 (عند بايت تكملة `10xxxxxx`). استخدم `s.get(0..1)` (تعيد `Option`) أو `s.floor_char_boundary(i)`.
 - **متى لا تكفي `.chars()`؟** الحرف العربي المشكَّل مثل `"مَ"` يتكون من قيمتَي `char` (`'م'` + الفتحة `'َ'`)، وإيموجي الأعلام يتكون من قيمتين أيضًا؛ إذا قطعت على `chars()` فقد تفصل التشكيل عن الحرف — هنا نحتاج **Grapheme Clusters**.
+- **متى لا يكفي `safe_join` وحده؟** فحص `components()` يمنع الهروب المنطقي (`/` و `..`)، لكنه لا يفحص **الروابط الرمزية (Symlinks)** الموجودة فعليًا على القرص؛ في الخوادم الحساسة تحقّق بعد `std::fs::canonicalize` من أن المسار النهائي يبدأ بـ `base_canon` عبر `starts_with`.
 
 ## خطأ شائع
 
-> **الخطأ:** تحويل المسار إلى `&str` عبر `path.to_str().unwrap()` لتمريره أو طباعته.
-> **التصحيح:** على Linux/Windows قد يحتوي اسم الملف على تسلسل غير صالح كـ UTF-8 (بايتات خام على Linux أو ترميز WTF-16 غير مقترن على Windows، بينما يفرض APFS/HFS+ على macOS ترميز UTF-8 صالحًا) فتنهار `.unwrap()` بـ `panic!`. استخدم `path.display()` للطباعة، و`&Path`/`&OsStr` للتمرير، و`to_string_lossy()` عند الحاجة لنص عرض آمن.
+> **الخطأ 1:** تحويل المسار إلى `&str` عبر `path.to_str().unwrap()` لتمريره أو طباعته.
+> **التصحيح:** على Linux/Windows قد يحتوي اسم الملف على تسلسل غير صالح كـ UTF-8 (بايتات خام على Linux أو ترميز WTF-16 غير مقترن على Windows) فتنهار `.unwrap()` بـ `panic!`. استخدم `path.display()` للطباعة، و`&Path`/`&OsStr` للتمرير، و`to_string_lossy()` عند الحاجة لنص عرض آمن.
+>
+> **الخطأ 2:** تمرير اسم ملف قادم من مستخدم مباشرةً إلى `base_dir.join(user_path)` مع افتراض أنه سيبقى داخل `base_dir`.
+> **التصحيح:** إذا أرسل المهاجم `"/etc/passwd"` فإن `join` تستبدل `base_dir` بالكامل! افحص دائمًا `Path::components()` لقبول `Component::Normal` فقط.
 
 ## توقّع النتيجة
 
@@ -88,7 +181,7 @@ fn main() {
 سيطبع:
 `bytes=4 | chars=2`
 `slice=None`
-لأن `'م'` يأخذ بايتين والفتحة `'َ'` تأخذ بايتين (المجموع 4 بايتات وقيمتا `char`)، والحد `1` يقع في منتصف حرف `'م'`، لذا أعادت `s.get(0..1)` القيمة **`None`** بأمان بدل `panic!`.
+لأن `'م'` يأخذ بايتين والفتحة `'َ'` تأخذ بايتين (المجموع 4 بايتات وقيمتا `char`)، والحد `1` يقع على بايت تكملة (`10xxxxxx`) في منتصف حرف `'م'`، لذا أعادت `s.get(0..1)` القيمة **`None`** بأمان بدل `panic!`.
 
 </details>
 
@@ -123,8 +216,8 @@ fn main() {
 
 ---
 
-- فرّق دائمًا بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**.
-- لا تقتطع `&str` عشوائيًا بـ `&s[..n]`؛ استخدم `.get(..n)` أو تحقق بـ `is_char_boundary(n)`.
-- تعامل مع المسارات عبر `Path`/`PathBuf` و `OsStr`/`OsString` وتجنب `path.to_str().unwrap()`.
+- فرّق دائمًا بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**؛ فبايتات التكملة `10xxxxxx` هي ما يجعل `is_char_boundary` و`floor_char_boundary` تعمل بزمن `O(1)`.
+- على Windows تخزّن Rust النوع `OsStr`/`OsString` بترميز **`WTF-8`** الداخلي لحفظ الـ Unpaired Surrogates بلا فقدان، لذا تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
+- لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`.
 
-**المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path`](https://doc.rust-lang.org/std/path/index.html) و [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md)
+**المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، توثيق [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، ومواصفة [WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md)
