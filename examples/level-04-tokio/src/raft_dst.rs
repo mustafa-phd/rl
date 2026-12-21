@@ -104,11 +104,46 @@ impl Default for FaultConfig {
     }
 }
 
+/// محتوى مدخل سجل Raft: إما مدخل داخلي فارغ (`NoOp`) يُضاف عند انتخاب القائد لتثبيت الدورة،
+/// أو أمر عميل يُطبَّق على آلة الحالات.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogPayload {
+    NoOp,
+    Command(String),
+}
+
 /// مدخل واحد في سجل Raft المنسوخ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
     pub term: u64,
-    pub command: String,
+    pub payload: LogPayload,
+}
+
+impl LogEntry {
+    pub fn noop(term: u64) -> Self {
+        Self {
+            term,
+            payload: LogPayload::NoOp,
+        }
+    }
+
+    pub fn command(term: u64, command: impl Into<String>) -> Self {
+        Self {
+            term,
+            payload: LogPayload::Command(command.into()),
+        }
+    }
+
+    pub fn is_noop(&self) -> bool {
+        matches!(self.payload, LogPayload::NoOp)
+    }
+
+    pub fn client_command(&self) -> Option<&str> {
+        match &self.payload {
+            LogPayload::Command(cmd) => Some(cmd.as_str()),
+            LogPayload::NoOp => None,
+        }
+    }
 }
 
 /// دور العقدة في آلة حالات Raft.
@@ -333,6 +368,8 @@ pub struct RaftNode {
     read_round: u64,
     read_acks: BTreeSet<NodeId>,
     read_confirmed_round: u64,
+    read_confirmed_term: u64,
+    read_index: usize,
 }
 
 impl RaftNode {
@@ -359,6 +396,8 @@ impl RaftNode {
             read_round: 0,
             read_acks: BTreeSet::new(),
             read_confirmed_round: 0,
+            read_confirmed_term: 0,
+            read_index: 0,
         }
     }
 
@@ -372,6 +411,35 @@ impl RaftNode {
 
     pub fn last_log_term(&self) -> u64 {
         self.log.last().map_or(0, |e| e.term)
+    }
+
+    /// يُرجع أوامر العملاء المطبَّقة فقط على آلة الحالات دون مداخل `NoOp` الداخلية.
+    pub fn applied_commands(&self) -> Vec<&str> {
+        self.applied
+            .iter()
+            .filter_map(LogEntry::client_command)
+            .collect()
+    }
+
+    /// يتحقق مما إذا كانت العقدة قد التزمت بمدخل واحد على الأقل في دورتها الحالية (قاعدة Raft §8).
+    pub fn has_committed_in_current_term(&self) -> bool {
+        self.commit_index > 0 && self.term_at(self.commit_index) == Some(self.current_term)
+    }
+
+    pub fn read_index(&self) -> usize {
+        self.read_index
+    }
+
+    pub fn read_confirmed_term(&self) -> u64 {
+        self.read_confirmed_term
+    }
+
+    fn clear_read_state(&mut self) {
+        self.read_round = 0;
+        self.read_acks.clear();
+        self.read_confirmed_round = 0;
+        self.read_confirmed_term = 0;
+        self.read_index = 0;
     }
 
     fn term_at(&self, index: usize) -> Option<u64> {
@@ -399,7 +467,7 @@ impl RaftNode {
         self.role = Role::Follower;
         self.voted_for = None;
         self.votes_received.clear();
-        self.read_acks.clear();
+        self.clear_read_state();
         self.heartbeat_deadline = u64::MAX;
         self.reset_election_deadline(clock, rng);
         trace.push(TraceEvent::SteppedDown {
@@ -455,7 +523,10 @@ impl RaftNode {
             self.next_index.insert(peer, next);
             self.match_index.insert(peer, 0);
         }
-        self.read_acks.clear();
+        // قاعدة Raft §8: إلحاق مدخل No-Op داخلي بدورة القائد الحالية قبل بث AppendEntries
+        // لتثبيت commit_index والمداخل السابقة دون انتظار كتابة عميل جديدة
+        self.log.push(LogEntry::noop(self.current_term));
+        self.clear_read_state();
         self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
 
         trace.push(TraceEvent::LeaderElected {
@@ -476,21 +547,20 @@ impl RaftNode {
         if self.role != Role::Leader {
             return None;
         }
-        self.log.push(LogEntry {
-            term: self.current_term,
-            command,
-        });
+        self.log.push(LogEntry::command(self.current_term, command));
         let idx = self.last_log_index();
         self.broadcast_append_entries(clock, net);
         Some(idx)
     }
 
-    /// يبدأ جولة تسييج قراءة خطّية (`ReadIndex`): لا تُؤكَّد القراءة إلا بعد ردود نصاب في نفس الدورة.
+    /// يبدأ جولة تسييج قراءة خطّية (`ReadIndex`): لا تُؤكَّد القراءة إلا بعد التزام الدورة الحالية
+    /// وتأكيد نصاب في نفس الدورة وتطبيق المداخل حتى `read_index`.
     pub fn begin_read_fence(&mut self, clock: &impl Clock, net: &mut impl Network) -> Option<u64> {
         if self.role != Role::Leader {
             return None;
         }
         self.read_round += 1;
+        self.read_index = self.commit_index;
         self.read_acks.clear();
         self.read_acks.insert(self.id);
         self.broadcast_append_entries(clock, net);
@@ -498,7 +568,12 @@ impl RaftNode {
     }
 
     pub fn is_read_fence_confirmed(&self, round: u64) -> bool {
-        self.role == Role::Leader && self.read_confirmed_round >= round && round > 0
+        self.role == Role::Leader
+            && round > 0
+            && self.has_committed_in_current_term()
+            && self.read_confirmed_term == self.current_term
+            && self.read_confirmed_round >= round
+            && self.last_applied >= self.read_index
     }
 
     fn broadcast_append_entries(&mut self, clock: &impl Clock, net: &mut impl Network) {
@@ -667,7 +742,8 @@ impl RaftNode {
                 if self.role != Role::Follower {
                     self.role = Role::Follower;
                     self.votes_received.clear();
-                    self.read_acks.clear();
+                    self.clear_read_state();
+                    self.heartbeat_deadline = u64::MAX;
                 }
                 self.reset_election_deadline(clock, rng);
 
@@ -739,7 +815,11 @@ impl RaftNode {
 
                     if read_round > 0 && read_round == self.read_round {
                         self.read_acks.insert(from);
-                        if self.read_acks.len() >= self.quorum() {
+                        if self.read_acks.len() >= self.quorum()
+                            && self.has_committed_in_current_term()
+                        {
+                            self.read_index = self.read_index.max(self.commit_index);
+                            self.read_confirmed_term = self.current_term;
                             self.read_confirmed_round = self.read_confirmed_round.max(read_round);
                         }
                     }
@@ -935,7 +1015,7 @@ impl SimCluster {
             }
         }
 
-        // 3) State Machine Safety: كل العقد التي التزمت بنفس الفهرس تتفق على نفس الأمر والدورة
+        // 3) State Machine Safety & Log-to-Applied Consistency
         let mut committed: BTreeMap<usize, &LogEntry> = BTreeMap::new();
         for node in self.nodes.values() {
             assert!(
@@ -945,7 +1025,20 @@ impl SimCluster {
                 node.commit_index,
                 node.log.len()
             );
+            assert!(
+                node.last_applied <= node.commit_index,
+                "node {} last_applied {} exceeds commit_index {}",
+                node.id,
+                node.last_applied,
+                node.commit_index
+            );
             assert_eq!(node.applied.len(), node.last_applied);
+            assert_eq!(
+                node.applied.as_slice(),
+                &node.log[..node.last_applied],
+                "applied entries diverged from log prefix on node {}",
+                node.id
+            );
             for (i, entry) in node.applied.iter().enumerate() {
                 let raft_idx = i + 1;
                 if let Some(expected) = committed.get(&raft_idx) {
@@ -957,6 +1050,55 @@ impl SimCluster {
                 } else {
                     committed.insert(raft_idx, entry);
                 }
+            }
+
+            // 4) ReadIndex Linearizability: أي سياج قراءة مؤكَّد يجب أن يكون لقائد ملتزم في دورته الحالية
+            // مع تطبيق محلي حتى read_index على الأقل، وتُصفَّر حالة التأكيد لغير القادة.
+            if node.read_confirmed_round > 0 {
+                assert_eq!(
+                    node.role,
+                    Role::Leader,
+                    "non-leader node {} retains confirmed read round {}",
+                    node.id,
+                    node.read_confirmed_round
+                );
+                assert_eq!(
+                    node.read_confirmed_term, node.current_term,
+                    "node {} confirmed read term {} does not match current term {}",
+                    node.id, node.read_confirmed_term, node.current_term
+                );
+                assert!(
+                    node.has_committed_in_current_term(),
+                    "node {} confirmed read round {} without committing an entry in term {}",
+                    node.id,
+                    node.read_confirmed_round,
+                    node.current_term
+                );
+                assert!(
+                    node.last_applied >= node.read_index,
+                    "node {} confirmed read round {} with last_applied {} < read_index {}",
+                    node.id,
+                    node.read_confirmed_round,
+                    node.last_applied,
+                    node.read_index
+                );
+                assert!(
+                    node.is_read_fence_confirmed(node.read_confirmed_round),
+                    "node {} confirmed read round {} failed is_read_fence_confirmed",
+                    node.id,
+                    node.read_confirmed_round
+                );
+            } else if node.role != Role::Leader {
+                assert_eq!(
+                    node.read_confirmed_term, 0,
+                    "non-leader node {} must clear read_confirmed_term",
+                    node.id
+                );
+                assert_eq!(
+                    node.read_index, 0,
+                    "non-leader node {} must clear read_index",
+                    node.id
+                );
             }
         }
     }
@@ -1126,10 +1268,7 @@ mod tests {
 
         let mut voter = RaftNode::new(1, 3, &clock, &mut rng);
         voter.current_term = 2;
-        voter.log.push(LogEntry {
-            term: 2,
-            command: "committed-op".into(),
-        });
+        voter.log.push(LogEntry::command(2, "committed-op"));
 
         // مرشح بدورة أعلى (3) لكن سجله فارغ (أقدم من سجل المصوّت)
         voter.handle_rpc(
@@ -1166,10 +1305,7 @@ mod tests {
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
         follower.current_term = 1;
-        follower.log.push(LogEntry {
-            term: 1,
-            command: "T1:STALE".into(),
-        });
+        follower.log.push(LogEntry::command(1, "T1:STALE"));
 
         // نبضة فارغة من قائد دورة أحدث مع leader_commit=1 يجب ألا تلتزم بلاحقة متقادمة غير مؤكَّدة
         follower.handle_rpc(
@@ -1220,10 +1356,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: vec![LogEntry {
-                    term: 2,
-                    command: "T2:REAL".into(),
-                }],
+                entries: vec![LogEntry::command(2, "T2:REAL")],
                 leader_commit: 1,
                 read_round: 0,
             },
@@ -1234,13 +1367,7 @@ mod tests {
         );
 
         assert_eq!(follower.commit_index, 1);
-        assert_eq!(
-            follower.applied,
-            vec![LogEntry {
-                term: 2,
-                command: "T2:REAL".into(),
-            }]
-        );
+        assert_eq!(follower.applied, vec![LogEntry::command(2, "T2:REAL")]);
         clock.advance(1);
         net.set_now(clock.now());
         let replies = net.pop_ready(clock.now());
@@ -1273,14 +1400,8 @@ mod tests {
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
         follower.current_term = 2;
 
-        let e1 = LogEntry {
-            term: 2,
-            command: "cmd-1".into(),
-        };
-        let e2 = LogEntry {
-            term: 2,
-            command: "cmd-2".into(),
-        };
+        let e1 = LogEntry::command(2, "cmd-1");
+        let e2 = LogEntry::command(2, "cmd-2");
 
         // استلام رسائل أحدث أولًا والالتزام حتى الفهرس 2
         follower.handle_rpc(
@@ -1397,15 +1518,20 @@ mod tests {
         let old_term = cluster.nodes()[&old_leader].current_term;
         let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
 
-        // عزل القائد القديم وإلحاق أمر متقادم غير ملتزَم به في سجله قبل انتخاب قائد للأغلبية
+        // عزل القائد القديم وإلحاق أمر متقادم غير ملتزَم به في سجله بعد مدخل No-Op للانتخاب
         cluster.partition(&[old_leader], &majority);
+        let expected_stale_idx = cluster.nodes()[&old_leader].last_log_index() + 1;
+        assert!(
+            expected_stale_idx >= 2,
+            "initial leader must have appended a no-op entry at index 1"
+        );
         let (submitted_to, stale_idx) = cluster
             .submit_command("T1:STALE")
             .expect("isolated old leader accepts uncommitted stale entry");
         assert_eq!(submitted_to, old_leader);
-        assert_eq!(stale_idx, 1);
+        assert_eq!(stale_idx, expected_stale_idx);
 
-        // الأغلبية تنتخب قائدًا جديدًا في دورة أعلى وتلتزم بأمر حقيقي عند نفس الفهرس 1
+        // الأغلبية تنتخب قائدًا جديدًا في دورة أعلى وتلتزم بمدخل No-Op ثم بالأمر الحقيقي T2:REAL
         cluster.run_ticks(80);
         let new_leader = majority
             .iter()
@@ -1419,10 +1545,10 @@ mod tests {
             .submit_command("T2:REAL")
             .expect("majority leader accepts real entry");
         assert_eq!(real_leader, new_leader);
-        assert_eq!(real_idx, 1);
+        assert!(real_idx >= 2);
         cluster.run_ticks(60);
         assert!(
-            cluster.nodes()[&new_leader].commit_index >= 1,
+            cluster.nodes()[&new_leader].commit_index >= real_idx,
             "majority leader must commit T2:REAL before partition heal"
         );
 
@@ -1436,6 +1562,218 @@ mod tests {
             cluster.nodes()[&old_leader].applied,
             cluster.nodes()[&new_leader].applied
         );
-        assert_eq!(cluster.nodes()[&old_leader].applied[0].command, "T2:REAL");
+        assert_eq!(
+            cluster.nodes()[&old_leader].applied_commands(),
+            vec!["T2:REAL"]
+        );
+    }
+
+    #[test]
+    fn bug_a_new_leader_rejects_read_fence_before_current_term_noop_commits() {
+        let mut clock = SimClock::new();
+        let mut rng = SimRng::new(301);
+        let mut net = SimNetwork::new(
+            301,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
+        let mut leader = RaftNode::new(1, 3, &clock, &mut rng);
+        leader.current_term = 2;
+        leader.log.push(LogEntry::command(1, "set x=1"));
+        leader.become_leader(&clock, &mut net, &mut trace);
+
+        assert_eq!(leader.log.len(), 2);
+        assert!(leader.log[1].is_noop());
+        assert_eq!(leader.log[1].term, 2);
+        assert_eq!(leader.commit_index, 0);
+        assert!(!leader.has_committed_in_current_term());
+
+        let round = leader
+            .begin_read_fence(&clock, &mut net)
+            .expect("leader can start read fence");
+
+        // رد نبضة ناجح من تابع في الدورة 2 دون نسخ مدخل No-Op بعد (match_index=0) لا يجوز أن يؤكد القراءة
+        leader.handle_rpc(
+            2,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 0,
+                read_round: round,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert!(
+            !leader.is_read_fence_confirmed(round),
+            "Bug A: term-2 leader must NOT confirm read before committing its term-2 no-op"
+        );
+        assert!(leader.applied_commands().is_empty());
+
+        // بمجرد نسخ مدخل No-Op للدورة 2 على نصاب يُلتزَم بـ "set x=1" والـ No-Op وتُؤكَّد القراءة
+        clock.advance(1);
+        leader.handle_rpc(
+            2,
+            Rpc::AppendEntriesReply {
+                term: 2,
+                success: true,
+                match_index: 2,
+                read_round: round,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert!(leader.has_committed_in_current_term());
+        assert_eq!(leader.commit_index, 2);
+        assert_eq!(leader.last_applied, 2);
+        assert_eq!(leader.applied_commands(), vec!["set x=1"]);
+        assert!(
+            leader.is_read_fence_confirmed(round),
+            "term-2 leader must confirm read once term-2 no-op commits and applies prior entries"
+        );
+    }
+
+    #[test]
+    fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
+        let mut clock = SimClock::new();
+        let mut rng = SimRng::new(302);
+        let mut net = SimNetwork::new(
+            302,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        // العقدة 0 تصبح قائدًا في الدورة 1 وتلتزم بمدخل No-Op وتؤكد جولة القراءة 1
+        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        node.current_term = 1;
+        node.become_leader(&clock, &mut net, &mut trace);
+        let round_t1 = node
+            .begin_read_fence(&clock, &mut net)
+            .expect("term-1 leader starts read fence");
+        assert_eq!(round_t1, 1);
+
+        node.handle_rpc(
+            1,
+            Rpc::AppendEntriesReply {
+                term: 1,
+                success: true,
+                match_index: 1,
+                read_round: round_t1,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert!(node.is_read_fence_confirmed(1));
+
+        // تتنازل العقدة في الدورة 2 ثم يُعاد انتخابها قائدًا في الدورة 3
+        clock.advance(1);
+        node.step_down(2, &clock, &mut rng, &mut trace);
+        assert!(!node.is_read_fence_confirmed(1));
+
+        node.current_term = 3;
+        node.become_leader(&clock, &mut net, &mut trace);
+        // حتى بعد التزام No-Op للدورة 3، يجب أن تبقى جولة الدورة 1 مرفوضة حتى يؤكد نصاب الدورة 3 جولة جديدة
+        node.handle_rpc(
+            1,
+            Rpc::AppendEntriesReply {
+                term: 3,
+                success: true,
+                match_index: node.last_log_index(),
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert!(node.has_committed_in_current_term());
+        assert!(
+            !node.is_read_fence_confirmed(1),
+            "Bug B: re-elected term-3 leader must NOT confirm stale read_round=1 from term 1"
+        );
+
+        let round_t3 = node
+            .begin_read_fence(&clock, &mut net)
+            .expect("term-3 leader starts new read fence");
+        assert!(!node.is_read_fence_confirmed(round_t3));
+
+        node.handle_rpc(
+            1,
+            Rpc::AppendEntriesReply {
+                term: 3,
+                success: true,
+                match_index: node.last_log_index(),
+                read_round: round_t3,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert!(
+            node.is_read_fence_confirmed(round_t3),
+            "term-3 leader must confirm read once a term-3 quorum acknowledges the new round"
+        );
+    }
+
+    #[test]
+    fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(11, 5, faults);
+        cluster.run_ticks(80);
+
+        let old_leader = cluster.current_leader().expect("initial leader");
+        let old_term = cluster.nodes()[&old_leader].current_term;
+        assert!(cluster.submit_command("set x=1").is_some());
+        cluster.run_ticks(30);
+
+        // عزل القائد القديم لانتخاب قائد جديد في الأغلبية دون أي كتابة عميل جديدة
+        let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+        cluster.partition(&[old_leader], &majority);
+        cluster.run_ticks(90);
+
+        let new_leader = majority
+            .iter()
+            .copied()
+            .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+            .expect("majority must elect a new leader");
+        assert_ne!(new_leader, old_leader);
+        assert!(cluster.nodes()[&new_leader].current_term > old_term);
+
+        // القائد الجديد يؤكد القراءة الخطّية عبر مدخل No-Op التلقائي دون انتظار كتابة عميل
+        let round = cluster
+            .begin_read_fence(new_leader)
+            .expect("idle new leader starts read fence");
+        cluster.run_ticks(20);
+
+        assert!(
+            cluster.is_read_fence_confirmed(new_leader, round),
+            "newly elected leader must confirm linearizable read via no-op on an idle cluster"
+        );
+        assert_eq!(
+            cluster.nodes()[&new_leader].applied_commands(),
+            vec!["set x=1"]
+        );
+        cluster.verify_invariants();
     }
 }

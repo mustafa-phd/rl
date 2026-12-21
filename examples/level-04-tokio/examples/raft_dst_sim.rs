@@ -44,11 +44,15 @@ fn main() {
     assert_eq!(cluster.nodes()[&initial_leader].role, Role::Follower);
     let stats = cluster.network_stats();
     let final_leader = cluster.current_leader().expect("final leader");
-    let committed = cluster.nodes()[&final_leader].applied.len();
+    let leader_node = &cluster.nodes()[&final_leader];
+    let committed_log_entries = leader_node.applied.len();
+    let applied_commands = leader_node.applied_commands();
+    assert_eq!(applied_commands, vec!["set x=1", "set x=2"]);
 
     println!(
-        "Raft DST seed={seed} OK | terms_with_leader={} | final_leader={final_leader} | applied_entries={committed} | rpcs(sent={}, delivered={}, dropped_fault={}, dropped_partition={})",
+        "Raft DST seed={seed} OK | terms_with_leader={} | final_leader={final_leader} | applied_commands={} | committed_log_entries={committed_log_entries} | rpcs(sent={}, delivered={}, dropped_fault={}, dropped_partition={})",
         cluster.leaders_by_term().len(),
+        applied_commands.len(),
         stats.sent,
         stats.delivered,
         stats.dropped_fault,
