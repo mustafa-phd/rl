@@ -235,6 +235,8 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 
 فحص السلاسل النصية (`!path.contains("..")`) في فضاء المستخدم **غير كافٍ أمنيًا**؛ فإذا وُجد رابط رمزي (Symlink) داخل `/srv/pub/link -> /etc/passwd` أو قام مهاجم بتبديل مجلد برابط رمزي لحظة الفتح (TOCTOU)، يخترق المسار العزل. استدعاء **`openat2`** (Linux `>= 5.6`) مع العلم **`RESOLVE_BENEATH`** (ومكملاته `RESOLVE_NO_SYMLINKS` و `RESOLVE_NO_MAGICLINKS`) يفرض داخل طبقة VFS في النواة أن يظل **كل مكون من المسار** محصورًا أسفل واصف المجلد الأساسي (`dirfd`) — وهو بالضبط ما تغلّفه مكتبة **`cap-std::fs::Dir`** بواجهة Rust آمنة.
 
+> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+
 > **مختبر بداية عملي (`Starter Lab`):** طبّق **التمرين 5** لمرشّح `seccomp-bpf` (`eval_seccomp_filter` مع فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب Landlock (`validate_landlock_rel_path`) في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### 3. معمارية فصل الامتيازات (**Privilege Separation** — نموذج OpenSSH)
