@@ -31,6 +31,20 @@ fn main() {
 }
 ```
 
+### فحص التجميع الفعلي وتقليص البصمة الثنائية (`cargo asm`, `objdump`, `RUSTFLAGS`)
+
+```bash
+# 1) فك تجميع دالة واحدة بتحسينات الإصدار (يتطلب cargo-show-asm):
+cargo asm --release my_crate::fast_xor
+
+# 2) فك تجميع الثنائي مع فك تشويه أسماء Rust (Demangle):
+objdump -dC target/release/my_app | grep -A 20 "<fast_xor>:"
+
+# 3) إزالة مسارات الجهاز والمشروع وتجريد الرموز (مع strip = true و panic = "abort" في [profile.release]):
+RUSTFLAGS="-C strip=symbols -C panic=abort --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" \
+  cargo build --release
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

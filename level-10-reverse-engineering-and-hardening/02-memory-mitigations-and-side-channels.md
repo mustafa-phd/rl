@@ -31,6 +31,29 @@ fn main() {
 }
 ```
 
+### تفعيل دفاعات المترجم (`RUSTFLAGS`) والمقارنة ثابتة الزمن (`subtle`)
+
+```bash
+# 1) تفعيل Full RELRO و PIE على الإصدار المستقر (يمنع تعديل جدول GOT):
+RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now" cargo build --release
+
+# 2) تفعيل حراس المكدس و CFI (على Nightly مع LTO خصوصًا عند الربط بـ C/FFI):
+RUSTFLAGS="-Z stack-protector=strong -Z sanitizer=cfi -C lto=thin" \
+  cargo +nightly build --release -Z build-std
+```
+
+```rust
+// [خارجي: يتطلب حزمة subtle = "2"]
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+
+// مقارنة وسم مصادقة (MAC/HMAC) بزمن ثابت بلا تفرّع مبكر يسرّب عدد البايتات المتطابقة
+fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fallback: u32) -> (Choice, u32) {
+    let is_valid: Choice = expected.ct_eq(actual);              // مقارنة ثابتة الزمن لكل البايتات
+    let out = u32::conditional_select(&fallback, &secret, is_valid); // اختيار بلا فرع شرطي
+    (is_valid, out)
+}
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust

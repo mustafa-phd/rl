@@ -36,6 +36,36 @@ fn main() {
 }
 ```
 
+### قراءة بنقل الملكية بـ `tokio-uring` وعزل العملية بـ `unshare` و `Cgroups v2`
+
+```rust
+// [خارجي: يتطلب هدف Linux + حزمة tokio-uring]
+use tokio_uring::fs::File;
+
+fn read_with_uring() -> std::io::Result<()> {
+    tokio_uring::start(async {
+        let file = File::open("/etc/hostname").await?;
+        let buf = vec![0u8; 4096];
+        // نقل ملكية المخزن للنواة واستعادته مع عدد البايتات بعد إتمام حدث CQ
+        let (res, buf) = file.read_at(buf, 0).await;
+        let n = res?;
+        println!("read {n} bytes: {:?}", &buf[..n]);
+        Ok(())
+    })
+}
+```
+
+```bash
+# 1) فرض سقوف الموارد عبر Cgroups v2 (سقف 64 MiB للذاكرة و 16 عملية ضد Fork Bombs):
+sudo mkdir -p /sys/fs/cgroup/sandbox_app
+echo 67108864 | sudo tee /sys/fs/cgroup/sandbox_app/memory.max
+echo 16       | sudo tee /sys/fs/cgroup/sandbox_app/pids.max
+echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
+
+# 2) إطلاق الخدمة داخل Namespaces معزولة (User/PID/Net/Mount) بلا صلاحيات مضيف:
+unshare --user --map-root-user --pid --fork --net --mount ./my_app
+```
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
