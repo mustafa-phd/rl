@@ -116,6 +116,9 @@ fn main() {
 // assert!(!vk.verify_with_context(msg, b"other-context", &sig));
 ```
 
+> **تطبيق عملي قابل للتشغيل:** نفّذ الكود الحقيقي والمترجَم لتغليف `ML-KEM-768` (FIPS 203) والدمج الهجين عبر `HKDF-SHA256` وتوقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc.rs`](../examples/level-07-crypto-pqc/src/pqc.rs) ضمن حزمة [`level-07-crypto-pqc`](../examples/level-07-crypto-pqc/) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-07-crypto-pqc`
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
