@@ -232,6 +232,8 @@ def verify_rust_block(
 
     edition = "2024" if "edition2024" in block.info_tokens else "2021"
     cmd = ["rustc", "--edition", edition, str(src_path), "-o", str(out_path)]
+    if expectation in ("positive", "positive_norun"):
+        cmd.extend(["-D", "warnings"])
     if compile_mode == "test":
         cmd.append("--test")
     elif compile_mode == "nostd_lib":
@@ -305,11 +307,14 @@ def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
         return False, None
 
     expectation, compile_mode = classify_block(block)
-    if expectation != "positive":
-        return False, None
-
     code_no_comments = strip_line_comments(block.body)
     if not UNSAFE_CODE_RE.search(code_no_comments):
+        return False, None
+
+    if compile_mode == "nostd_lib" and expectation in ("positive", "positive_norun"):
+        return False, "no_std library block"
+
+    if expectation != "positive":
         return False, None
 
     if "miri-skip" in block.body:
@@ -324,8 +329,6 @@ def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
         return False, "target-specific arch/SIMD intrinsics"
     if INLINE_ASM_RE.search(code_no_comments):
         return False, "inline assembly"
-    if compile_mode == "nostd_lib":
-        return False, "no_std library block"
 
     return True, None
 

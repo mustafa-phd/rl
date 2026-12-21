@@ -64,8 +64,14 @@ jobs:
       - name: Run level-06-unsafe-miri tracing_spans example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri --example tracing_spans
 
+      - name: Check level-09-nostd pure no_std build
+        run: cargo check --locked --manifest-path examples/Cargo.toml -p level-09-nostd
+
+      - name: Run Clippy on level-09-nostd
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml -p level-09-nostd --all-targets -- -D warnings
+
   miri-unsafe-check:
-    name: Miri Check (Unsafe Blocks & Level 6 Crate)
+    name: Miri Check (Unsafe Blocks, Level 6 & Level 9 Crates)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -83,3 +89,6 @@ jobs:
 
       - name: Run Miri on level-06-unsafe-miri
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-06-unsafe-miri
+
+      - name: Run Miri on level-09-nostd
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-09-nostd
