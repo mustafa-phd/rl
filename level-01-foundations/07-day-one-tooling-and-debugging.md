@@ -36,7 +36,7 @@ rust-lldb target/debug/my_app             # أو rust-gdb: تنقيح تفاعل
 ```rust
 // ❌ محاولة طباعة مصفوفة بمحدّد Display `{}` بدلًا من Debug `{:?}`
 fn main() {
-    let ports = [80, 443, 8080];
+    let ports: [i32; 3] = [80, 443, 8080];
     println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
 }
 ```
@@ -89,6 +89,8 @@ fn main() {
 أحد أكثر أخطاء أدوات CLI خفاءً هو استدعاء `std::process::exit(1)` لإرجاع رمز خطأ لنظام التشغيل:
 - **`std::process::exit(code)`** يُنهي العملية **فورًا على مستوى نظام التشغيل** دون تفكيك المكدّس (**No Stack Unwinding**) — أي **لا يُستدعى أي `Drop`** للمتغيرات المحلية! النتيجة: مخازن الكتابة (`BufWriter`) لا تُفرَّغ للقرص، والملفات المؤقتة لا تُحذَف، وأقفال الموارد لا تُحرَّر.
 - **`fn main() -> std::process::ExitCode`** تُرجع رمز الخروج (`ExitCode::SUCCESS` أو `ExitCode::FAILURE` أو `ExitCode::from(code)`) **كقيمة عائدة طبيعية**، فيضمن المترجم تنفيذ كل دوال `Drop` بترتيبها العكسي قبل إنهاء العملية.
+
+> **ملاحظة:** نستخدم هنا `struct` و`impl` (إلى جانب `match` و`Option` في دروس المستوى الثاني) كسقالة مبسّطة لتوضيح `Drop`؛ راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
 
 ```rust
 use std::process::ExitCode;

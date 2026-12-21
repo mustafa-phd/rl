@@ -112,6 +112,8 @@ fn main() {
 - وفق مواصفة `std::path::Path::join`، **إذا كان المسار الأيمن مطلقًا** (يبدأ بـ `/` على Unix أو بادئة قرص مثل `C:\` على Windows)، فإن `join` **تتخلّص بالكامل من المسار الأساسي (`base`) وتستبدله بالمسار الأيمن صامتًا**!
 - كذلك يسمح المسار النسبي الذي يحوي `..` (`Component::ParentDir`) بالهروب خارج المجلد المسموح (`uploads/../../etc/passwd`).
 
+> **ملاحظة:** نستخدم هنا `Option` و`match` (وسائر صيغ `struct` و`impl` التي تدرسها رسميًا في المستوى الثاني) كسقالة مبسّطة؛ راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
+
 ```rust
 use std::path::{Component, Path, PathBuf};
 

@@ -109,6 +109,8 @@ fn main() {
 | **`PhantomData<*const T>`** | — | **Covariant** | تباين طردي بلا ملكية Drop Check (لكن يلغي `Send`/`Sync`) |
 | **`PhantomData<*mut T>`** | — | **Invariant** | تباين ثابت بلا ملكية Drop Check (ويلغي `Send`/`Sync`) |
 
+> **ملاحظة:** نستخدم هنا `struct` و`impl` (مثلما تدرس `struct` و`impl` و`match` و`Option` رسميًا في المستوى الثاني) كسقالة مبسّطة لتوضيح التباين و`Drop`؛ راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
+
 ```rust
 use std::marker::PhantomData;
 

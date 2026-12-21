@@ -81,6 +81,8 @@ fn main() {
 - `fn remaining(&self) -> &str` تطبق **القاعدة 3** فتعيد مرجعًا مرتبطًا بعمر `&self` (يقفّل `self` طالما المخرج حيّ).
 - `fn take_word(&mut self) -> &'a str` تربط المخرج صراحةً بـ **`'a`** (عمر النص الأصلي لا عمر `&mut self`)، فتنتهي الاستعارة المتغيرة `&mut self` فور عودة الدالة وتظل الكلمة المُعادة صالحة!
 
+> **ملاحظة:** نستخدم هنا صيغ `struct` و`impl` و`match` و`Option` كسقالة مبسّطة لتوضيح مدد الصلاحية، وسنتناولها بالتفصيل في [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
+
 ```rust
 struct Parser<'a> {
     input: &'a str,
