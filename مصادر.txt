@@ -6,6 +6,7 @@
 - Comprehensive Rust (Google) — https://google.github.io/comprehensive-rust/
 - High Assurance Rust — https://highassurance.rs/
 - Rust By Practice — https://practice-rust.beatai.org/
+- خارطة طريق مطوّر Rust البصرية (ملف محلي في المستودع) — rust.pdf (خارطة طريق بصرية لمطوّر Rust تعمل دون اتصال بالإنترنت)
 
 ## المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة
 - The Rust Programming Language (The Book) — https://doc.rust-lang.org/book/

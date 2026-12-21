@@ -217,6 +217,8 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية السبعين في هذا المستودع.
+
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
 | **المستوى 1** | [The Rust Programming Language](https://doc.rust-lang.org/book/)، [Brown University Rust Book](https://rust-book.cs.brown.edu/)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md)، [Clippy](https://doc.rust-lang.org/clippy/) & [Rustc Diagnostics Docs](https://doc.rust-lang.org/rustc/)، [Rustlings](https://rustlings.rust-lang.org/)، [The Rustonomicon](https://doc.rust-lang.org/nomicon/)، [The Rust Reference](https://doc.rust-lang.org/reference/) |
