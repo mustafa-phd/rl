@@ -45,7 +45,9 @@ fn main() {
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`Vec<(usize, &[u8])>`، `chunks(8)`، و `#[target_feature]`)
 
-- **`fn scan_structural(input: &[u8]) -> Vec<(usize, &[u8])>`:** وفق قواعد حذف مدد الصلاحية (Lifetime Elision)، يربط المترجم عمر الشرائح داخل المتجه المرجَع بعمر `input` نفسه (`fn scan_structural<'a>(input: &'a [u8]) -> Vec<(usize, &'a [u8])>`)؛ فلا يُنسخ أي بايت من النص الأصلي.
+- **`fn scan_structural(input: &[u8]) -> Vec<(usize, &[u8])>` وبنية `Token<'a>` / `Tape<'a>`:**
+  - وفق قواعد حذف مدد الصلاحية (Lifetime Elision)، يربط المترجم عمر الشرائح داخل المتجه المرجَع بعمر `input` نفسه (`fn scan_structural<'a>(input: &'a [u8]) -> Vec<(usize, &'a [u8])>`)؛ فلا يُنسخ أي بايت من النص الأصلي.
+  - في [`scanner.rs`](../examples/level-07-performance/src/scanner.rs) نُصرّح بهذا العقد في النوع نفسه عبر **`pub struct Token<'a> { pub kind: TokenKind, pub pos: usize, pub slice: &'a [u8] }`** و **`pub type Tape<'a> = Vec<Token<'a>>`**. معامل العمر **`'a`** يُخبر مدقّق الاستعارة أن كل شريحة `slice` داخل الشريط المسطّح مستعارة من مخزن المدخل `input: &'a [u8]`، فيمنع وقت الترجمة إسقاط `input` أو تعديله طالما بقيت `Tape<'a>` حية (أمان صفري النسخ بلا أي `unsafe` ولا `Dangling Pointer`).
 - **`((str_mask as i8) >> 7) as u8` (الإزاحة الحسابية لتمديد الإشارة):** التحويل إلى `i8` يجعل الإزاحة اليمينية `>> 7` **حسابية (Arithmetic Shift)** تنسخ البت 7 إلى كل البتات الثمانية: إمّا `0x00` (خارج النص) أو `0xFF` (داخل النص) لترحيل الحالة للكتلة التالية بلا `if`.
 - **`active.trailing_zeros()` و `active &= active - 1`:** تُترجم `trailing_zeros()` إلى تعليمة `tzcnt`/`ctz` العتادية لمعرفة موقع أدنى بت مضاء في دورة واحدة، ويمسح `active &= active - 1` (تعليمة `blsr` على BMI1) ذلك البت فقط دون تفرّع.
 - **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
@@ -453,6 +455,80 @@ fn main() {
 
 > **التطبيق الكامل واختبارات حدود 64 بايت:** راجع [`gigatoken.rs`](../examples/level-07-performance/src/gigatoken.rs) (جدولَي Nibble للفئات الأربع مع ترحيل عبر الكتل ومقارنة بايتًا لبايت ضد `tokenize_naive`) وقياسات الإنتاجية في [`scanner_benchmarks.rs`](../examples/level-07-performance/benches/scanner_benchmarks.rs).
 
+### أ.2 الأساس الأمني قبل التقطيع: التحقق المتجهي من UTF-8 بخوارزمية Keiser & Lemire (`3-LUT vpshufb`)
+
+قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**؛ أما على مدخلات غير موثوقة، فقبول بايتات UTF-8 مشوّهة يفتح ثغرات تجاوز مرشّحات (مثل ترميزات **Overlong** لـ `/` أو `NUL`) أو خرق ثوابت `&str` في Rust! تحلّ خوارزمية **Keiser & Lemire** (المعتمدة في `simdjson` و `simdutf`) التحقق بأقل من تعليمة واحدة للبايت عبر **مسار سريع لـ ASCII (`movemask == 0`)** وثلاثة جداول بحث 16-بايت (`vpshufb` / 3-LUT):
+
+- **الجداول الثلاثة:**
+  1. `BYTE_1_HIGH[prev1 >> 4]` و `BYTE_1_LOW[prev1 & 0x0F]` و `BYTE_2_HIGH[curr >> 4]`: تقاطعها بـ `AND` يكشف دفعة واحدة **الترميزات المفرطة الطول** (`C0`/`C1`، `E0 80..9F`، `F0 80..8F`)، **بدائل UTF-16 غير القانونية** (`ED A0..BF` أي `U+D800..=U+DFFF`)، **النقاط فوق `U+10FFFF`** (`F4 90..BF` و `F5..FF`)، وبداية غير متبوعة ببايت استمرار (`TOO_SHORT`) أو بايت استمرار يتيم (`TOO_LONG`).
+  2. **التحقق من بايتات الاستمرار للرموز 3 و 4 بايت وعبر حدود الكتل:** يُسحب `prev2` و `prev3` (عبر `_mm256_alignr_epi8` في AVX2) ويُحسب القناع `must23 = (prev2 >= 0xE0 || prev3 >= 0xF0) ? 0x80 : 0x00` ثم يُدمج عبر `^ must23`؛ فيلغي بتّ `TWO_CONTS` (`0x80`) عند التطابق الصحيح ويكشف أي استمرار زائد أو تسلسل مبتور عبر حدود 32/64 بايت!
+
+```rust
+// ✅ نواة Keiser-Lemire 3-LUT للتحقق من UTF-8 (تطابق utf8.rs وتكشف Overlong و Surrogates و >U+10FFFF)
+const TOO_SHORT: u8 = 1 << 0;
+const TOO_LONG: u8 = 1 << 1;
+const OVERLONG_3: u8 = 1 << 2;
+const TOO_LARGE: u8 = 1 << 3;
+const SURROGATE: u8 = 1 << 4;
+const OVERLONG_2: u8 = 1 << 5;
+const OVERLONG_4_OR_TOO_LARGE_1000: u8 = 1 << 6;
+const TWO_CONTS: u8 = 1 << 7;
+const CARRY: u8 = TOO_SHORT | TOO_LONG | TWO_CONTS;
+
+const B1H: [u8; 16] = [
+    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
+    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
+    TOO_SHORT | OVERLONG_2, TOO_SHORT, TOO_SHORT | OVERLONG_3 | SURROGATE,
+    TOO_SHORT | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+];
+const B1L: [u8; 16] = [
+    CARRY | OVERLONG_2 | OVERLONG_3 | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | OVERLONG_2,
+    CARRY, CARRY, CARRY | TOO_LARGE,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000 | SURROGATE,
+    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+];
+const B2H: [u8; 16] = [
+    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | OVERLONG_4_OR_TOO_LARGE_1000,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
+    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
+];
+
+fn validate_utf8_3lut(input: &[u8]) -> bool {
+    let (mut p1, mut p2, mut p3, mut err) = (0u8, 0u8, 0u8, 0u8);
+    for &curr in input {
+        let must23 = u8::from(p2 >= 0xE0 || p3 >= 0xF0) << 7;
+        err |= (B1H[(p1 >> 4) as usize] & B1L[(p1 & 0x0F) as usize] & B2H[(curr >> 4) as usize]) ^ must23;
+        (p3, p2, p1) = (p2, p1, curr);
+    }
+    err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0
+}
+
+fn main() {
+    assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
+    assert!(!validate_utf8_3lut(&[0xC0, 0x80]));             // Overlong 2-byte
+    assert!(!validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));       // Overlong 3-byte
+    assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
+    assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
+    assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
+    println!("keiser_lemire_3lut_utf8_ok");
+}
+```
+
+> **التطبيق الكامل بمسار `AVX2` واختبارات حدود 32/64 بايت:** راجع [`utf8.rs`](../examples/level-07-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق الشامل مع `std::str::from_utf8`).
+
+### أ.3 معمارية المرحلة 2 في `simdjson`: شريط `u64` المفهرَس للقفز و `On-Demand`
+
+بينما يُنتج الماسح التعليمي `Tape<'a> = Vec<Token<'a>>` شرائح مسطّحة، ترتقي `simdjson` الإنتاجية بالمرحلة 2 عبر تصميمين متقدمين:
+- **الشريط المفهرَس للقفز (`8-Byte Tagged u64 Jump-Indexed Tape`):** كل عنصر في الشريط كلمة `u64` واحدة (البايت الأعلى = النوع مثل `'{'`/`'}'`/`'['`/`']'`/`'"'`، والـ 56 بتًا السفلى = الحمولة أو الفهرس). عند فتح `{` أو `[` يُخزَّن في حمولته **فهرس القوس المُغلق المقابل**، ما يتيح **القفز فوق شجرة فرعية كاملة بـ `O(1)`** دون قراءة محتواها!
+- **التحليل عند الطلب (`On-Demand Stage 2`):** بدل بناء شريط كامل للمستند كله عندما لا يحتاج التطبيق إلا حقلًا واحدًا من مستند 10 MiB، تُبقي `simdjson On-Demand` فقط فهرس البتات الهيكلية من المرحلة 1 (`u32` offsets) وتحلّل الأرقام والنصوص كسولًا عند الحقل المطلوب وحده، فتقلّص استهلاك الذاكرة وتضاعف السرعة.
+
 ### ب. معمارية `simdxml` (أقنعة الوسوم و `CDATA` على شريط مسطّح من مرحلتين)
 - **المرحلة 1 (تصنيف الوسوم والمقاطع متعددة البايتات):**
   1. يُصنّف جدول Nibble مع `cmpeq` المحارف الهيكلية (`<`, `>`, `/`, `!`, `?`, `[`, `]`, `=`, `"`, `'`, `-`) إلى أقنعة 64-بت.
@@ -497,6 +573,8 @@ fn main() {
 ```
 
 > **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-07-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل قياسات الماسحات الثلاثة في [`scanner_benchmarks.rs`](../examples/level-07-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-07-performance --bench scanner_benchmarks`.
+>
+> **القاعدة الأمنية لـ `simdxml` ضد `XXE` و `Billion-Laughs`:** تتعمّد المرحلة 1 في `simdxml` **تجاهل توسعة `DTD` والكيانات (`<!ENTITY ...>`) بالكامل** ومعاملة البيانات كشرائح خام صفرية النسخ؛ هذا القرار المعماري يُلغي فئتَي ثغرات **XXE (قراءة ملفات/SSRF عبر كيانات خارجية)** و **Billion-Laughs (`XML Bomb` — تضخيم الذاكرة أسيًا عبر كيانات متداخلة)** بالبنية نفسها دون أي تكلفة إضافية (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
@@ -525,8 +603,8 @@ fn main() {
 > **الخطأ 1 (قناع الذيل):** حشو الذيل بأصفار `[0u8; 64]` ثم نسيان تقنيع النتائج بـ `& valid` (فتُطابق الأصفار الوهمية أو تفسد ترحيل `prev_in_string`).
 > **التصحيح:** قنّع دائمًا نتائج الذيل بـ `valid = (1u64 << rem.len()) - 1` حتى لا تتسرب أي بتات خارج طول المدخل الفعلي.
 >
-> **الخطأ 2 (التهريب خارج النصوص في الماسح المرجعي):** تطبيق حالة `escaped` في الماسح التقليدي (`scan_naive`) حتى عندما تكون `in_string == false`؛ فيسقط الرمز `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة البتّية لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
-> **التصحيح:** احصر معالجة `\` داخل حالة `in_string == true` فقط، واختبر تطابق `Tape` التام بين الماسح المرجعي و `SWAR` و `AVX2` على المدخلات المشوّهة وحدود 64 بايت.
+> **الخطأ 2 (التهريب خارج النصوص والحد الدقيق لحالة `\"` المشوّهة):** تطبيق حالة `escaped` في الماسح التقليدي (`scan_naive`) حتى عندما تكون `in_string == false` يُسقط الرمز `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة البتّية لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
+> **التصحيح والحد المعماري للمرحلة 1:** احصر معالجة `\` داخل `in_string == true` في الماسح المرجعي، واعلم أن هناك **تباينًا معروفًا وموثّقًا في المرحلة 1** عند ورود **`\"` خارج أي نص** (مثل `[b'\\', b'"', b'{']` الموثّق في اختبارات [`scanner.rs`](../examples/level-07-performance/src/scanner.rs)): لأن المرحلة 1 تحسب `escaped_mask` بلا تفرّع قبل معرفة `in_string`، فإنها تعتبر `"` مُهرَّبة وتُصدر `{` بينما يرى `scan_naive` أن `"` فتحت نصًا! هذا لا يؤثر على أي JSON صالح (لأن `\` غير قانونية خارج النصوص وتُرفَض في المرحلة 2) ويُشكّل حدًّا أمنيًا واضحًا: **لا تعتمد على مخرجات المرحلة 1 وحدها دون تحقق المرحلة 2 على مدخلات غير موثوقة**.
 >
 > **الخطأ 3 (صيغة Mycroft في `eq_mask_u64` دون حماية الاستلاف):** استخدام `x.wrapping_sub(LO) & !x & HI` لتوليد قناع لكل بايت؛ فيُضيء استلاف البايت المطابق بتًا كاذبًا على `target ^ 1` المجاور (مثل `-` بعد `,` في `[1,-2]` أو `#` بعد `"` في `{"a":"#{"}`).
 > **التصحيح:** استخدم الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`، وأعد التحقق من البايت الفعلي في المرحلة 2 (`Option<TokenKind>`) كخط دفاع ثانٍ.

@@ -289,6 +289,11 @@ mod tests {
         let zero_word = u64::from_le_bytes([0, 1, 0, 255, 0, 0, 2, 0]);
         assert_eq!(eq_mask_u64(zero_word, 0x00), 0b1011_0101);
         assert_eq!(eq_mask_u64(zero_word, 0xFF), 0b0000_1000);
+
+        // اختبار تراجع فخّ استلاف Mycroft: `','` (0x2C) متبوعة بـ `'-'` (0x2D == ',' ^ 1)
+        // صيغة Mycroft تُضيء البت 3 كذبًا (0b0000_1100)، بينما الصيغة الخالية من الاستلاف تضيء البت 2 فقط
+        let mycroft_trap = u64::from_le_bytes(*b"[1,-2]  ");
+        assert_eq!(eq_mask_u64(mycroft_trap, b','), 0b0000_0100);
     }
 
     #[test]
@@ -326,5 +331,8 @@ mod tests {
         // اقتباس غير مغلق يمتد إلى الذيل (< 8 بايت)
         let unterminated = b"a,b,\"c,d,e,f,g";
         assert_eq!(count_structural_commas(unterminated), 2);
+
+        // اختبار تراجع فخّ استلاف Mycroft: `"#` (`0x22`, `0x23`) في الكتلة 0 و `,-` (`0x2C`, `0x2D`) في الكتلة 1
+        assert_eq!(count_structural_commas(br##"{"a":"#{,}"},-1,-2"##), 2);
     }
 }

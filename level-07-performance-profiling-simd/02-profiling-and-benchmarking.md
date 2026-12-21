@@ -35,6 +35,9 @@ fn main() {
   - **`FnOnce` (`self` بالملكية):** يستهلك الإغلاق نفسه؛ يلتقط المتغير بالملكية (`Move`) فلا يمكن استدعاؤه إلا **مرة واحدة** (مثل إغلاق ينقل `Vec` إلى `drop` أو دالة مستهلِكة).
   - **`FnMut` (`&mut self`):** يلتقط المتغير باستعارة حصرية `&mut T` (أو يعدّل حالة داخلية)؛ يمكن استدعاؤه **مرات عديدة متتالية** كما تفعل حلقة القياس `b.iter(...)`، لكنه يمنع نقل ملكية متغير ملتقَط (`E0507`) لأن التكرار الثاني سيجده مُستهلكًا!
   - **`Fn` (`&self`):** يلتقط المتغيرات باستعارة مشتركة `&T` فقط؛ يمكن استدعاؤه مرارًا وحتى بالتوازي عبر خيوط متعددة.
+- **لماذا `fn run_bench<F: FnMut() -> u64>(mut f: F)` بالتعميم الساكن بدل `&mut dyn FnMut()`؟**
+  - تمرير **`mut f: F`** يُفعّل **الإرسال الساكن والتخصيص الأحادي (`Static Dispatch & Monomorphization`)**: يولّد المترجم نسخة مخصّصة من `run_bench` لنوع الإغلاق المحدد ويستطيع **تضمين جسم الإغلاق (`Inlining`)** مباشرةً داخل الحلقة بلا أي تكلفة استدعاء.
+  - أما **`&mut dyn FnMut() -> u64`** فيفرض **إرسالًا ديناميكيًا عبر جدول دوال (`vtable Indirect Call`)** يمنع التضمين ويُضيف عبء قفزة غير مباشرة وتنبؤ تفرّع في كل تكرار، وهو عبء كافٍ لتشويه قياس ميكروي لعمليات تستغرق بضع نانوثوانٍ!
 - **دلالات `std::hint::black_box::<T>(dummy: T) -> T` (وحدود التشبيه):** هي دالة محايدة تُدخل حاجز تحسين مبهم (`Optimization Barrier`) يخبر LLVM: «افترض أن أي كود خارجي قد يقرأ/يكتب هذه القيمة»، فتمنع **Constant Folding** و **Dead-Code Elimination** ورفع الحساب خارج الحلقة (**LICM**).
   - **أين ينكسر التشبيه؟** `black_box` **ليست** حاجز ذاكرة للمعالج (`Memory Fence` مثل `fence(SeqCst)` أو `mfence`)، و**لا تُفرّغ الكاش**، و**لا تمنع إعادة ترتيب التعليمات داخل المعالج** (`Out-of-Order Execution`)؛ أثرها محصور في محسّن المترجم فقط.
 
@@ -164,11 +167,88 @@ fn main() {
 
 | الأداة / الميزة | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
 | --- | --- | --- |
-| **`cargo flamegraph` (`perf`)** | استهلاك المعالج (CPU Hotspots) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
+| **`cargo flamegraph` (`perf`)** | استهلاك المعالج (On-CPU Hotspots) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
 | **`perf stat`** | اختناقات العتاد (`TMA`, `IPC`, `cache-misses`, `branch-misses`) | `IPC < 1` + `LLC-load-misses` مرتفع = **Memory Bound**؛ `branch-misses` مرتفع = **Bad Speculation** |
+| **`perf record` + `perf annotate` (`PEBS`/`LBR`)** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
+| **`offcputime` (eBPF) / `perf sched`** | زمن الانتظار خارج المعالج (`Off-CPU`: `futex`، I/O، جدولة) | يكشف لماذا يبلغ الكمون 200ms بينما استهلاك CPU لا يتجاوز 5% |
 | **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` (مع `Throughput::Bytes`) ويعزل زمن التهيئة عبر `iter_batched` |
 | **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / IR) | يتحقق فعليًا هل نجح الـ Inlining أو Auto-Vectorization دون تخمين |
-| **`dhat` / `heaptrack`** | عدد وحجم التخصيصات في الـ Heap | يكشف الدوال التي تخصّص `String`/`Vec` داخل الحلقات الساخنة |
+| **`dhat-rs` / `heaptrack`** | عدد وحجم التخصيصات في الـ Heap وذروتها | يكشف الدوال التي تخصّص `String`/`Vec` داخل الحلقات الساخنة (`t-gmax` و `t-end`) |
+
+## التحليل المتقدم للإنتاج: `Off-CPU`، `PEBS`/`LBR`، `dhat-rs`، كمون الذيل، و `PGO` + `BOLT`
+
+### 1. التحليل خارج المعالج (`Off-CPU Profiling`)
+
+محلّل On-CPU التقليدي لا يأخذ عينات إلا من الخيوط الجارية على نواة؛ إذا توقّفت خدمة عن الاستجابة بسبب **تنازع قفل (`futex` / `Mutex`)** أو **انتظار إدخال/إخراج (`epoll`/`read`)** أو **طابور المجدوِل (`Scheduler Runqueue`)** فستظهر Flamegraph شبه فارغة!
+
+```bash
+# تتبّع أين تنام الخيوط خارج المعالج بـ eBPF (حزمة bcc / bpftrace):
+sudo offcputime-bpfcc -df -p $(pgrep my-service) 10 | flamegraph.pl --color=io --title="Off-CPU" > offcpu.svg
+
+# أو عبر perf sched لقياس تأخير المجدوِل (Scheduler Wait Latency) دون eBPF:
+sudo perf sched record -p $(pgrep my-service) -- sleep 10
+sudo perf sched latency
+```
+
+### 2. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
+
+في أخذ العينات العادي، يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الكاش للسطر التالي خطأً! الحل هو تفعيل **PEBS** (أخذ عينات دقيق على Intel عبر `:pp` أو `:ppp`) و **LBR** (سجل آخر الفروع العتادي `-b` / `--call-graph lbr` لتسجيل مكدس الاستدعاءات بتكلفة شبه صفرية):
+
+```bash
+# تسجيل عينات دقيقة (PEBS :ppp) مع سجل الفروع الأخير (LBR):
+perf record -e cycles:ppp,LLC-load-misses:pp --call-graph lbr ./target/profiling/my-service
+
+# عرض نسب الإخفاق ملتصقة مباشرةً بكل تعليمة تجميع وسطر Rust:
+perf annotate --stdio -s sum_squares
+```
+
+### 3. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
+
+لمعرفة **عدد** التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ **`dhat`** خلف ميزة اختيارية (`--features dhat-heap`) ثم افتح ملف `dhat-heap.json` الناتج في عارض DHAT:
+
+```rust
+// [خارجي: يتطلب حزمة dhat في Cargo.toml تحت ميزة اختيارية مثل dhat-heap]
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
+fn main() {
+    #[cfg(feature = "dhat-heap")]
+    let _profiler = dhat::Profiler::new_heap();
+
+    let mut out = Vec::new();
+    for i in 0..10_000u32 {
+        out.push(format!("req-{i}")); // سيُظهر dhat هنا 10,000 تخصيص Heap بدقة السطر!
+    }
+    std::hint::black_box(&out);
+}
+```
+
+### 4. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
+
+في الخوادم الإنتاجية، متوسط الزمن (`Mean`) عديم الفائدة: إذا كان 99% من الطلبات يستغرق `1ms` و 1% يستغرق `500ms` (بسبب توقّف `fsync` أو تنازع قفل)، فالمتوسط يبدو مقبولًا (`~6ms`) بينما **`p99 = 500ms`** يدمّر تجربة المستخدم!
+
+- **فخّ الإغفال المنسّق (`Coordinated Omission`):** يحدث عندما يستخدم مولّد الحمل **حلقة مغلقة (`Closed-Loop`)** لا تُرسل الطلب التالي إلا بعد وصول رد الطلب السابق. إذا تجمّد الخادم لثانية واحدة، يتوقف مولّد الحمل أيضًا عن الإرسال، فيُسجّل **طلبًا واحدًا بطيئًا فقط** بدل مئات الطلبات التي كانت ستنتظر في الطابور في الواقع — فتُخفي الأداة أسوأ انقطاعات `p999`!
+- **الحل الهندسي:** استخدم **جدول وصول مفتوح الحلقة (`Open-Loop Arrival Schedule`)** يقيس زمن الاستجابة بدءًا من **موعد الإرسال المجدوَل** لا موعد البدء الفعلي، وسجّل التوزيع داخل **`HdrHistogram`** لحساب `p50`/`p99`/`p999`/`p9999` بدقة ثابتة وذاكرة محدودة.
+
+### 5. التحسين الموجَّه بالملف الشخصي (`PGO`) وإعادة التخطيط بعد الربط (`BOLT`)
+
+بعد استنفاد تحسينات الخوارزميات والذاكرة، يرفع **`PGO`** و **`BOLT`** أداء الثنائيات الضخمة (المحلّلات، المترجمات، قواعد البيانات) بنسبة **10%–25%** عبر تحسين `L1 I-Cache` و `iTLB` ومتنبّئ التفرعات:
+
+```bash
+# 1) PGO (Profile-Guided Optimization): بناء مُراقَب -> تشغيل حمل واقعي -> دمج -> إعادة بناء
+RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data" cargo build --release
+./target/release/my-service --realistic-workload
+llvm-profdata merge -o /tmp/pgo-data/merged.profdata /tmp/pgo-data
+RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata" cargo build --release
+
+# 2) BOLT (Post-Link Binary Layout Optimization): إعادة ترتيب الكتل الأساسية على الثنائي النهائي باستخدام LBR
+RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata -Clink-arg=-Wl,--emit-relocs" cargo build --release
+perf record -e cycles:u -j any,u -o /tmp/perf.data -- ./target/release/my-service --realistic-workload
+perf2bolt -p /tmp/perf.data -o /tmp/perf.fdata ./target/release/my-service
+llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
+  -data=/tmp/perf.fdata -reorder-blocks=ext-tsp -reorder-functions=hfsort -split-functions
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

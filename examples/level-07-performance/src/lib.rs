@@ -5,6 +5,7 @@
 pub mod gigatoken;
 pub mod scanner;
 pub mod simdxml;
+pub mod utf8;
 
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
