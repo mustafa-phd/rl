@@ -29,6 +29,8 @@ pub enum ProtocolError {
     GraphQlMalformed,
     #[error("insufficient balance or quota for reservation")]
     LimitOverrun,
+    #[error("reservation requires a non-empty idempotency key and amount > 0")]
+    InvalidReservation,
     #[error("idempotency key reused with a different amount")]
     IdempotencyConflict,
     #[error("reservation state lock poisoned")]
@@ -77,43 +79,28 @@ fn is_safe_ipv6(v6: Ipv6Addr) -> bool {
     }
 
     let segs = v6.segments();
-    let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
-    let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
-    let is_nat64_well_known = segs[0] == 0x0064
-        && segs[1] == 0xff9b
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0;
-    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
-    // Deprecated IPv4-compatible IPv6 (::/96)
-    let is_ipv4_compatible = segs[0] == 0
-        && segs[1] == 0
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0;
-    // 6to4 (2002::/16), Teredo (2001::/32), Discard-Only (100::/64)
-    let is_6to4 = segs[0] == 0x2002;
-    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
-    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    // Global Unicast allowlist: require 2000::/3 so non-global space (loopback, unspecified,
+    // ULA, link-local, site-local, multicast, NAT64, discard, IPv4-compatible, and SIIT
+    // ::ffff:0:0/96) fails closed.
+    if (segs[0] & 0xe000) != 0x2000 {
+        return false;
+    }
 
-    !(v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || is_ula
-        || is_link_local
-        || is_site_local
-        || is_documentation
-        || is_nat64_well_known
-        || is_nat64_local
-        || is_ipv4_compatible
-        || is_6to4
-        || is_teredo
-        || is_discard)
+    // Exclude reserved/special-purpose sub-ranges inside 2000::/3:
+    // - 2001::/32 (Teredo)
+    // - 2001:2::/48 (benchmarking)
+    // - 2001:10::/28 & 2001:20::/28 (ORCHID / ORCHIDv2)
+    // - 2001:db8::/32 & 3fff::/20 (documentation)
+    // - 2002::/16 (6to4)
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_benchmarking = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+    let is_orchid =
+        segs[0] == 0x2001 && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020);
+    let is_documentation = (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000);
+    let is_6to4 = segs[0] == 0x2002;
+
+    !(is_teredo || is_benchmarking || is_orchid || is_documentation || is_6to4)
 }
 
 /// يتحقق من أن `SocketAddr` المثبَّت بعد حل DNS يشير إلى عنوان عام آمن.
@@ -199,6 +186,11 @@ pub struct GraphQlStats {
 }
 
 /// يفحص استعلام GraphQL للتحقق من عدم تجاوز عمق التداخل أو عدد الأسماء المستعارة (`alias: field`).
+///
+/// ملاحظة معمارية: يعمل هذا الحارس كمرشّح معجمي قبل المحلّل (pre-parser lexical guard) ويفرض
+/// سقف `limits.max_depth` على كلٍّ من عمق التحديدات (`selection sets`) وعمق كائنات الإدخال
+/// (`input objects`) داخل الوسائط؛ وفي الإنتاج يجب إقرانه بالتحقق على مستوى شجرة AST بعد توسعة
+/// المقاطع (`fragment expansion`) لمنع التفافات التداخل عبر المقاطع الدائرية أو المتداخلة.
 pub fn check_graphql_budget(
     query: &str,
     limits: GraphQlLimits,
@@ -272,6 +264,11 @@ pub fn check_graphql_budget(
             b'{' => {
                 if paren_depth > 0 {
                     input_obj_depth = input_obj_depth.saturating_add(1);
+                    if input_obj_depth > limits.max_depth {
+                        return Err(ProtocolError::GraphQlDepthExceeded {
+                            max_depth: limits.max_depth,
+                        });
+                    }
                 } else {
                     depth = depth.saturating_add(1);
                     if depth > max_depth_seen {
@@ -368,6 +365,9 @@ impl IdempotentReservationGuard {
         idempotency_key: &str,
         amount: u64,
     ) -> Result<ReservationOutcome, ProtocolError> {
+        if idempotency_key.is_empty() || amount == 0 {
+            return Err(ProtocolError::InvalidReservation);
+        }
         let mut guard = self
             .state
             .lock()
@@ -453,6 +453,11 @@ mod tests {
             "::ffff:169.254.169.254",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.5",
+            "::ffff:0:169.254.169.254",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "3fff::1",
         ];
         for raw in blocked {
             let ip = IpAddr::from_str(raw).unwrap();
@@ -545,11 +550,18 @@ mod tests {
         assert_eq!(block_stats.max_depth_seen, 2);
         assert_eq!(block_stats.aliases_seen, 0);
 
-        // Input object braces inside (...) do not count toward selection depth
-        let input_obj_ok = "query { user(filter: { a: { b: { c: { d: 1 } } } }) { name } }";
+        // Bounded input object within limits.max_depth does not inflate selection depth
+        let input_obj_ok = "query { user(filter: { a: { b: { c: 1 } } }) { name } }";
         let input_stats = check_graphql_budget(input_obj_ok, limits).unwrap();
         assert_eq!(input_stats.max_depth_seen, 2);
         assert_eq!(input_stats.aliases_seen, 0);
+
+        // Over-deep input object exceeding limits.max_depth is rejected
+        let input_obj_too_deep = "query { user(filter: { a: { b: { c: { d: 1 } } } }) { name } }";
+        assert_eq!(
+            check_graphql_budget(input_obj_too_deep, limits),
+            Err(ProtocolError::GraphQlDepthExceeded { max_depth: 3 })
+        );
 
         // Unclosed block string rejected
         let unclosed_block = r#"query { user(bio: """unclosed) { id } }"#;
@@ -627,6 +639,46 @@ mod tests {
         assert_eq!(
             guard.reserve("k-4", 10).unwrap(),
             ReservationOutcome::Replayed { remaining: 50 }
+        );
+    }
+
+    #[test]
+    fn idempotent_reservation_rejects_zero_amount_and_empty_key_without_eviction() {
+        let guard = IdempotentReservationGuard::with_max_keys(100, 2);
+        assert_eq!(
+            guard.reserve("k-1", 40).unwrap(),
+            ReservationOutcome::Reserved { remaining: 60 }
+        );
+        assert_eq!(
+            guard.reserve("k-2", 60).unwrap(),
+            ReservationOutcome::Reserved { remaining: 0 }
+        );
+
+        // Zero-amount and empty-key attempts fail without mutating seen_keys/key_order
+        assert_eq!(
+            guard.reserve("zero-1", 0),
+            Err(ProtocolError::InvalidReservation)
+        );
+        assert_eq!(
+            guard.reserve("zero-2", 0),
+            Err(ProtocolError::InvalidReservation)
+        );
+        assert_eq!(
+            guard.reserve("", 10),
+            Err(ProtocolError::InvalidReservation)
+        );
+        assert_eq!(guard.reserve("", 0), Err(ProtocolError::InvalidReservation));
+
+        // Earlier keys remain intact and still replay cleanly
+        assert_eq!(guard.tracked_keys_len().unwrap(), 2);
+        assert_eq!(guard.remaining().unwrap(), 0);
+        assert_eq!(
+            guard.reserve("k-1", 40).unwrap(),
+            ReservationOutcome::Replayed { remaining: 0 }
+        );
+        assert_eq!(
+            guard.reserve("k-2", 60).unwrap(),
+            ReservationOutcome::Replayed { remaining: 0 }
         );
     }
 }

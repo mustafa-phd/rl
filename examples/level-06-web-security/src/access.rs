@@ -114,11 +114,15 @@ impl<T: Zeroize> fmt::Display for Secret<T> {
 
 /// يعقّم خلية CSV لمنع حقن الصيغ (CSV / Formula Injection) في Excel و LibreOffice.
 ///
-/// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`) تُسبَق بعلامة `'`.
+/// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`) أو بمسافات تسبق
+/// بادئة صيغة (`=`, `+`, `-`, `@`) تُسبَق بعلامة `'`.
 pub fn sanitize_csv_cell(cell: &str) -> String {
     let needs_prefix = matches!(
         cell.chars().next(),
-        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
+    ) || matches!(
+        cell.trim_start().chars().next(),
+        Some('=' | '+' | '-' | '@')
     );
     if needs_prefix {
         format!("'{cell}")
@@ -228,6 +232,11 @@ mod tests {
         assert_eq!(sanitize_csv_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
         assert_eq!(sanitize_csv_cell("\t=1+1"), "'\t=1+1");
         assert_eq!(sanitize_csv_cell("\r=1+1"), "'\r=1+1");
+        assert_eq!(sanitize_csv_cell("\n=1+1"), "'\n=1+1");
+        assert_eq!(sanitize_csv_cell("\t+cmd"), "'\t+cmd");
+        assert_eq!(sanitize_csv_cell(" =1+1"), "' =1+1");
+        assert_eq!(sanitize_csv_cell("   -2+3"), "'   -2+3");
+        assert_eq!(sanitize_csv_cell(" normal"), " normal");
         assert_eq!(sanitize_csv_cell("normal value"), "normal value");
         assert_eq!(sanitize_csv_cell(""), "");
     }

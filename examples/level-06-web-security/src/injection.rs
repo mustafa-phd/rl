@@ -123,7 +123,7 @@ pub fn safe_join_relative_path(
     untrusted_rel: &str,
 ) -> Result<PathBuf, InjectionError> {
     if untrusted_rel.is_empty()
-        || untrusted_rel.contains('\0')
+        || untrusted_rel.chars().any(char::is_control)
         || untrusted_rel.contains('\\')
         || untrusted_rel.starts_with('/')
     {
@@ -244,6 +244,30 @@ fn is_jpeg_metadata_segment(marker: u8, payload: &[u8]) -> bool {
     }
 }
 
+fn scan_jpeg_entropy_data(bytes: &[u8], start: usize) -> Result<usize, InjectionError> {
+    let mut scan_pos = start;
+    while scan_pos < bytes.len() {
+        if bytes[scan_pos] != 0xFF {
+            scan_pos += 1;
+            continue;
+        }
+        let ff_start = scan_pos;
+        while scan_pos < bytes.len() && bytes[scan_pos] == 0xFF {
+            scan_pos += 1;
+        }
+        if scan_pos >= bytes.len() {
+            return Err(InjectionError::MalformedJpeg);
+        }
+        let next_marker = bytes[scan_pos];
+        if next_marker == 0x00 || (0xD0..=0xD7).contains(&next_marker) {
+            scan_pos += 1;
+            continue;
+        }
+        return Ok(ff_start);
+    }
+    Err(InjectionError::MalformedJpeg)
+}
+
 /// يتحقق مما إذا كانت صورة JPEG تحتوي على مقاطع بيانات وصفية (`Exif`/`XMP` في `APP1`،
 /// أو `IPTC` في `APP13`، أو تعليقات `COM`).
 pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
@@ -267,8 +291,8 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
         if marker == 0x00 {
             return Err(InjectionError::MalformedJpeg);
         }
-        // SOS (0xDA) أو EOI (0xD9): نهاية ترويسات المقاطع
-        if marker == 0xDA || marker == 0xD9 {
+        // EOI (0xD9): نهاية صورة JPEG
+        if marker == 0xD9 {
             return Ok(false);
         }
         // علامات مستقلة بدون حقل طول (TEM 0x01 و RST0..RST7 0xD0..=0xD7)
@@ -283,13 +307,17 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
             return Err(InjectionError::MalformedJpeg);
         }
         let seg_end = pos + seg_len;
+        if marker == 0xDA {
+            pos = scan_jpeg_entropy_data(bytes, seg_end)?;
+            continue;
+        }
         let payload = &bytes[pos + 2..seg_end];
         if is_jpeg_metadata_segment(marker, payload) {
             return Ok(true);
         }
         pos = seg_end;
     }
-    Ok(false)
+    Err(InjectionError::MalformedJpeg)
 }
 
 /// يجرّد مقاطع البيانات الوصفية (`Exif`/`XMP` في `APP1`، `IPTC` في `APP13`، وتعليقات `COM`)
@@ -319,8 +347,8 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
         if marker == 0x00 {
             return Err(InjectionError::MalformedJpeg);
         }
-        if marker == 0xDA || marker == 0xD9 {
-            out.extend_from_slice(&bytes[marker_start..]);
+        if marker == 0xD9 {
+            out.extend_from_slice(&bytes[marker_start..pos]);
             return Ok(out);
         }
         if is_standalone_jpeg_marker(marker) {
@@ -335,6 +363,12 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
             return Err(InjectionError::MalformedJpeg);
         }
         let seg_end = pos + seg_len;
+        if marker == 0xDA {
+            let next_marker_pos = scan_jpeg_entropy_data(bytes, seg_end)?;
+            out.extend_from_slice(&bytes[marker_start..next_marker_pos]);
+            pos = next_marker_pos;
+            continue;
+        }
         let payload = &bytes[pos + 2..seg_end];
         if !is_jpeg_metadata_segment(marker, payload) {
             out.extend_from_slice(&bytes[marker_start..seg_end]);
@@ -342,7 +376,7 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
         pos = seg_end;
     }
 
-    Ok(out)
+    Err(InjectionError::MalformedJpeg)
 }
 
 #[cfg(test)]
@@ -387,6 +421,19 @@ mod tests {
             safe_join_relative_path(base, "file.png\0.txt"),
             Err(InjectionError::UnsafePath)
         );
+        for ctrl in [
+            "avatars/u1/pic\n.png",
+            "avatars/u1/pic\r.png",
+            "avatars/u1/\tpic.png",
+            "avatars/u1/pic\x1b.png",
+            "avatars/u1/pic\x7f.png",
+        ] {
+            assert_eq!(
+                safe_join_relative_path(base, ctrl),
+                Err(InjectionError::UnsafePath),
+                "expected control character path to be rejected: {ctrl:?}"
+            );
+        }
     }
 
     #[test]
@@ -472,5 +519,88 @@ mod tests {
         push_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
         expected.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(stripped, expected);
+    }
+
+    #[test]
+    fn jpeg_scans_past_sos_handles_byte_stuffing_strips_post_eoi_and_rejects_truncated() {
+        fn push_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
+            for _ in 0..fill_count {
+                buf.push(0xFF);
+            }
+            buf.push(marker);
+            let len = (payload.len() + 2) as u16;
+            buf.extend_from_slice(&len.to_be_bytes());
+            buf.extend_from_slice(payload);
+        }
+
+        // Progressive / multi-scan JPEG with stuffed 0xFF 0x00, RST0..RST1, post-SOS metadata,
+        // and trailing polyglot bytes after EOI.
+        let sos_header = [0x01, 0x01, 0x00, 0x00, 0x3F, 0x00];
+        let entropy_scan_1 = [
+            0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD1, 0x78,
+        ];
+        let entropy_scan_2 = [0xAB, 0xFF, 0x00, 0xCD];
+
+        let mut jpeg = vec![0xFF, 0xD8];
+        push_segment(&mut jpeg, 1, 0xDA, &sos_header);
+        jpeg.extend_from_slice(&entropy_scan_1);
+        // Post-SOS EXIF, XMP, IPTC, and COM segments
+        push_segment(&mut jpeg, 2, 0xE1, b"Exif\0\0GPS:secret");
+        push_segment(&mut jpeg, 1, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
+        push_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
+        push_segment(&mut jpeg, 1, 0xFE, b"hidden-after-sos");
+        // Second scan
+        push_segment(&mut jpeg, 1, 0xDA, &sos_header);
+        jpeg.extend_from_slice(&entropy_scan_2);
+        // EOI + trailing polyglot bytes
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg.extend_from_slice(b"TRAILING_POLYGLOT_PAYLOAD");
+
+        assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
+        let stripped = strip_jpeg_exif_metadata(&jpeg).unwrap();
+        assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
+
+        let mut expected = vec![0xFF, 0xD8];
+        push_segment(&mut expected, 1, 0xDA, &sos_header);
+        expected.extend_from_slice(&entropy_scan_1);
+        push_segment(&mut expected, 1, 0xDA, &sos_header);
+        expected.extend_from_slice(&entropy_scan_2);
+        expected.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(stripped, expected);
+
+        // Truncated streams missing EOI must fail with MalformedJpeg in both functions
+        let truncated_no_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x01, 0x02];
+        assert_eq!(
+            has_jpeg_exif_metadata(&truncated_no_eoi),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&truncated_no_eoi),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        let mut truncated_in_scan = vec![0xFF, 0xD8];
+        push_segment(&mut truncated_in_scan, 1, 0xDA, &sos_header);
+        truncated_in_scan.extend_from_slice(&[0x12, 0xFF, 0x00, 0x34]);
+        assert_eq!(
+            has_jpeg_exif_metadata(&truncated_in_scan),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&truncated_in_scan),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        let mut truncated_at_ff = vec![0xFF, 0xD8];
+        push_segment(&mut truncated_at_ff, 1, 0xDA, &sos_header);
+        truncated_at_ff.extend_from_slice(&[0x12, 0xFF, 0xFF]);
+        assert_eq!(
+            has_jpeg_exif_metadata(&truncated_at_ff),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&truncated_at_ff),
+            Err(InjectionError::MalformedJpeg)
+        );
     }
 }
