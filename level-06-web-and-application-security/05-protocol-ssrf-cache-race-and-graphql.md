@@ -10,10 +10,14 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-// التحقق الصارم من أن العنوان عام (Public) وليس داخليًا أو سحابيًا (169.254.169.254)
+// التحقق الصارم من أن العنوان عام (Public) وليس داخليًا أو محجوزًا أو سحابيًا (169.254.169.254)
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
+    let [a, b, c, _] = ip.octets();
+    let is_this_network = a == 0;                       // 0.0.0.0/8
     let is_cgnat = a == 100 && (64..=127).contains(&b); // 100.64.0.0/10
+    let is_ietf_protocol = a == 192 && b == 0 && c == 0; // 192.0.0.0/24
+    let is_benchmarking = a == 198 && (b == 18 || b == 19); // 198.18.0.0/15
+    let is_reserved = a >= 240;                         // 240.0.0.0/4 (يشمل 255.255.255.255)
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local() // يحظر 169.254.169.254 (AWS/GCP/Azure IMDS!)
@@ -21,7 +25,11 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_documentation()
         || ip.is_unspecified()
         || ip.is_multicast()
-        || is_cgnat)
+        || is_this_network
+        || is_cgnat
+        || is_ietf_protocol
+        || is_benchmarking
+        || is_reserved)
 }
 
 fn is_public_ip(ip: IpAddr) -> bool {
@@ -32,10 +40,30 @@ fn is_public_ip(ip: IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_public_ipv4(mapped);
             }
-            let seg0 = v6.segments()[0];
-            let is_unique_local = (seg0 & 0xfe00) == 0xfc00; // fc00::/7
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;   // fe80::/10
-            !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_unique_local || is_link_local)
+            let segs = v6.segments();
+            let is_unique_local = (segs[0] & 0xfe00) == 0xfc00; // fc00::/7
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;   // fe80::/10
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;   // fec0::/10
+            let is_ipv4_compat = segs[0..6] == [0, 0, 0, 0, 0, 0]; // ::/96
+            let is_nat64_well_known = segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]; // 64:ff9b::/96
+            let is_nat64_local = segs[0..3] == [0x0064, 0xff9b, 0x0001]; // 64:ff9b:1::/48
+            let is_6to4 = segs[0] == 0x2002;                    // 2002::/16
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000; // 2001::/32
+            let is_documentation = segs[0] == 0x2001 && segs[1] == 0x0db8; // 2001:db8::/32
+            let is_discard = segs[0..4] == [0x0100, 0, 0, 0];   // 100::/64
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_unique_local
+                || is_link_local
+                || is_site_local
+                || is_ipv4_compat
+                || is_nat64_well_known
+                || is_nat64_local
+                || is_6to4
+                || is_teredo
+                || is_documentation
+                || is_discard)
         }
     }
 }
@@ -81,6 +109,27 @@ fn main() {
 
     assert!(PinnedPublicEndpoint::from_resolved("meta", SocketAddr::new(imds, 80)).is_err());
     assert!(PinnedPublicEndpoint::from_resolved("meta6", SocketAddr::new(mapped_imds, 80)).is_err());
+    // النطاقات المحجوزة الإضافية في IPv4 و IPv6 (NAT64 / 6to4 / Teredo / Site-Local / Discard / IPv4-compat)
+    for blocked in [
+        "0.1.2.3",
+        "198.18.0.1",
+        "192.0.0.1",
+        "240.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b:1::1",
+        "2002:a9fe:a9fe::1",
+        "2001::1",
+        "2001:db8::1",
+        "fec0::1",
+        "100::1",
+        "::169.254.169.254",
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(!is_public_ip(ip), "expected {blocked} to be blocked");
+    }
+    let public_v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+    assert!(is_public_ip(public_v6));
+
     let ep = PinnedPublicEndpoint::from_resolved("example.com", SocketAddr::new(public_ip, 443)).unwrap();
     assert_eq!(ep.host, "example.com");
     assert_eq!(ep.addr.port(), 443);
@@ -99,15 +148,31 @@ fn main() {
 use reqwest::{redirect::Policy, Client};
 use std::net::SocketAddr;
 
-// ✅ Resolve-Once + Pinning: نحل DNS مرة واحدة، نفحص كل IP، ونثبّته في العميل مع تعطيل Redirects
-async fn fetch_webhook_safely(host: &str, pinned: SocketAddr, path: &str) -> Result<String, reqwest::Error> {
+// ✅ Resolve-Once + Pinning: نحل DNS مرة واحدة، نفحص كل IP، نتحقق من المسار، ونثبّته مع تعطيل Redirects
+async fn fetch_webhook_safely(
+    host: &str,
+    pinned: SocketAddr,
+    path: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    // منع اختطاف المضيف (Authority Injection) مثل path = ".evil.com/" أو "@169.254.169.254/" أو "//evil.com"
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['@', '\\'])
+        || path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return Err("invalid webhook path".into());
+    }
+    let parsed = reqwest::Url::parse(&format!("https://{host}{path}"))?;
+    if parsed.host_str() != Some(host) {
+        return Err("parsed URL host mismatch".into());
+    }
+
     let client = Client::builder()
         .resolve(host, pinned) // تثبيت SocketAddr يمنع DNS Rebinding تمامًا!
         .redirect(Policy::none()) // منع تحويل 302 نحو http://169.254.169.254/
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
-    let url = format!("https://{host}{path}");
-    client.get(url).send().await?.text().await
+    Ok(client.get(parsed).send().await?.text().await?)
 }
 ```
 

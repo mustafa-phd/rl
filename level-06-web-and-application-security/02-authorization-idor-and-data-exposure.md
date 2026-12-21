@@ -35,22 +35,38 @@ impl<T> fmt::Display for Secret<T> {
     }
 }
 
+// غلاف عزل المستأجر: لا يكشف المورد الداخلي إلا عند مطابقة TenantId الموثَّق
+struct TenantScoped<T> {
+    tenant_id: TenantId,
+    inner: T,
+}
+
+impl<T> TenantScoped<T> {
+    fn new(tenant_id: TenantId, inner: T) -> Self {
+        Self { tenant_id, inner }
+    }
+
+    fn get_for(&self, actor_tenant: TenantId) -> Option<&T> {
+        (self.tenant_id == actor_tenant).then_some(&self.inner)
+    }
+}
+
 struct Invoice {
     id: u64,
-    tenant_id: TenantId,
     owner_id: UserId,
     memo: String,
 }
 
-// عزل متعدد المستأجرين: الاستعلام يفرض مطابقة tenant_id و owner_id معًا (منع IDOR/BOLA)
+// عزل متعدد المستأجرين: الاستعلام يمر عبر TenantScoped::get_for ثم يتحقق من owner_id (منع IDOR/BOLA)
 fn fetch_invoice<'a>(
-    store: &'a [Invoice],
+    store: &'a [TenantScoped<Invoice>],
     actor_tenant: TenantId,
     actor_user: UserId,
     invoice_id: u64,
 ) -> Option<&'a Invoice> {
-    store.iter().find(|inv| {
-        inv.id == invoice_id && inv.tenant_id == actor_tenant && inv.owner_id == actor_user
+    store.iter().find_map(|scoped| {
+        let inv = scoped.get_for(actor_tenant)?;
+        (inv.id == invoice_id && inv.owner_id == actor_user).then_some(inv)
     })
 }
 
@@ -73,16 +89,17 @@ fn main() {
     assert_eq!(api_key.expose(), &"sk_live_99887766");
 
     let db = [
-        Invoice { id: 101, tenant_id: TenantId(1), owner_id: UserId(10), memo: "=CMD|' /C calc'!A0".into() },
-        Invoice { id: 102, tenant_id: TenantId(2), owner_id: UserId(20), memo: "Q4 Hosting".into() },
+        TenantScoped::new(TenantId(1), Invoice { id: 101, owner_id: UserId(10), memo: "=CMD|' /C calc'!A0".into() }),
+        TenantScoped::new(TenantId(2), Invoice { id: 102, owner_id: UserId(20), memo: "Q4 Hosting".into() }),
     ];
 
-    // محاولة مستخدم في Tenant 1 قراءة فاتورة Tenant 2 (IDOR) -> None
+    // محاولة مستخدم في Tenant 1 قراءة فاتورة Tenant 2 عبر TenantScoped (IDOR) -> None
+    assert!(db[1].get_for(TenantId(1)).is_none());
     assert!(fetch_invoice(&db, TenantId(1), UserId(10), 102).is_none());
     let own = fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap();
     let safe_cell = sanitize_csv_cell(&own.memo);
     assert_eq!(safe_cell, "\"'=CMD|' /C calc'!A0\"");
-    println!("BOLA blocked | CSV neutralized: {safe_cell}");
+    println!("TenantScoped BOLA blocked | CSV neutralized: {safe_cell}");
 }
 ```
 

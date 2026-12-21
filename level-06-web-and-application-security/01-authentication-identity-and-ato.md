@@ -154,7 +154,8 @@ fn main() {
 ### 1. تجاوز نموذج التسجيل والتلاعب بالاستجابة (`Registration Bypass & Response Manipulation`)
 
 - **تجاوز التسجيل (`Registration Form Auth Bypass`):** عند السماح بالتسجيل ببريد موجود أو تمرير حقول إضافية مثل `is_verified: true` أو `role: "admin"`، أو عند دمج الحسابات تلقائيًا دون التحقق من ملكية البريد الأصلي، يحصل المهاجم على جلسة صالحة لحساب آخر.
-- **التلاعب باستجابة التسجيل/الدخول (`Registration Response Manipulation / Login Denial`):** عندما يعتمد العميل (SPA/Mobile) على حقل JSON في الاستجابة مثل `{"authenticated": false, "mfa_required": true}` ليقرر السماح بالدخول، يقوم المهاجم عبر وكيل اعتراض (`Burp Suite`) بتعديل الاستجابة إلى `{"authenticated": true, "mfa_required": false}` لفتح الواجهة!
+- **التلاعب باستجابة التسجيل/الدخول (`Registration Response Manipulation`):** عندما يعتمد العميل (SPA/Mobile) على حقل JSON في الاستجابة مثل `{"authenticated": false, "mfa_required": true}` ليقرر السماح بالدخول، يعدّل المهاجم الاستجابة عبر وكيل اعتراض (`Burp Suite`) إلى `{"authenticated": true, "mfa_required": false}` لفتح الواجهة!
+- **منع تسجيل الدخول (`Login Denial`):** هجوم حجب وصول يستهدف قفل حساب الضحية ومنعه من الدخول عبر استغلال سياسات قفل الحساب الدائم بعد عدد محدود من المحاولات الفاشلة، أو عبر تجميد تدفق التسجيل/التحقق؛ يُعالَج بتدرّج التأخير الأسي (`Exponential Backoff`) وقفل مؤقت قصير مع إشعار المالك وقناة استرداد آمنة بدل القفل الدائم بلا مهلة.
 - **الدفاع المعماري:** قرار التفويض وبناء الجلسة يحدث **حصرًا على الخادم**؛ لا تصدر الجلسة الفعّالة (`Set-Cookie` أو `JWT`) إلا بعد اكتمال التحقق على الخادم، وتُرفض أي حقول زائدة في جسم التسجيل عبر `#[serde(deny_unknown_fields)]`.
 
 ### 2. تجاوز المصادقة في `JWT` (الهجمات الأربعة القاتلة)
@@ -188,17 +189,19 @@ fn main() {
 - **تجاوز `redirect_uri`:** استخدام مطابقة جزئية (`starts_with` أو Regex رخو) يسمح بـ `https://app.example.com.evil.com/cb` أو `https://app.example.com/cb/../../open-redirect` لتسريب `code` أو `access_token` لخادم المهاجم.
 - **غياب `state` و`PKCE`:** غياب `state` يفتح **Login CSRF** (إجبار الضحية على ربط حسابه بحساب المهاجم)، وغياب `PKCE` (`S256` فقط، ليس `plain`) يسمح باعتراض `authorization code` واستبداله.
 - **تسريب عبر `Referer` و`URL Fragment`:** استخدام `Implicit Flow` (`response_type=token`) يضع الرمز في العنوان فيتسرب في سجل المتصفح ووكلاء الشبكة وعبر ترويسة `Referer` للروابط الخارجية.
-- **الدفاع المعماري:** استخدام **Authorization Code Flow + PKCE (`S256`)** حصرًا، مقارنة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة مسبقًا، ربط `state` عشوائي (256-bit) بالجلسة في `HttpOnly` Cookie، وتعيين `Referrer-Policy: no-referrer`.
+- **الدفاع المعماري:** استخدام **Authorization Code Flow + PKCE (`S256`)** حصرًا، مقارنة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة مسبقًا، ربط `state` عشوائي (256-bit) بالجلسة في `HttpOnly` Cookie، وتعيين `Referrer-Policy: no-referrer`. (لتعمّق تشفيري في `JWT` مقابل `PASETO` و`OAuth 2.0` راجع [9.2ب أمن الرموز التشفيرية (`JWT`, `PASETO`, `OAuth 2.0`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 
 ### 6. التخمين (`Brute Force`)، بيانات الدخول الافتراضية، تثبيت الجلسة، وتجاوز `MFA`
 
 - **تخمين رموز التحقق (`OTP` / إعادة تعيين كلمة المرور):** رمز مكوّن من 4–6 أرقام يملك 10,000–1,000,000 احتمال فقط؛ بلا حدّ معدل لكل حساب ولكل IP وبلا إبطال الرمز بعد 5 محاولات خاطئة، يُكسر خلال ثوانٍ (ولا سيما عند غياب تقييد التزامن — راجع هجمات السباق في الدرس 6.5).
 - **بيانات الدخول الافتراضية (`Default Credentials`):** ترك `admin/admin` أو مفاتيح تهيئة ثابتة في صور الحاويات؛ الحل في Rust هو إلزام قراءة سرّ التهيئة من متغيّر بيئة غير فارغ عند الإقلاع مع رفض القيم الافتراضية والفشل الصريح (`Fail-Closed`).
 - **تثبيت الجلسة (`Session Fixation`):** إبقاء نفس معرّف الجلسة قبل وبعد تسجيل الدخول؛ الحل الإلزامي هو **تدوير معرّف الجلسة (`Session Regeneration`)** عند كل تغيير في مستوى الامتياز (تسجيل الدخول، `MFA`، تغيير كلمة المرور).
+- **دورة حياة الجلسة (الإنتروبيا، المهلات، والإبطال الخادمي):** ولّد معرّفات الجلسة عبر `CSPRNG` (`OsRng`) بإنتروبيا لا تقل عن **128 بت** (ويُفضَّل **256 بت** / 32 بايت)، وافرض **مهلة خمول (`Idle Timeout`)** (مثل 15–30 دقيقة للجلسات الحساسة) مع **مهلة مطلقة (`Absolute Timeout`)** (مثل 8–24 ساعة بغض النظر عن النشاط)، إلى جانب **الإبطال الخادمي الفوري (`Server-Side Revocation`)** عند تسجيل الخروج أو تغيير كلمة المرور أو الاشتباه بالاختراق (بحذف السجل من مخزن الجلسات مثل `Redis`/`redb` أو تدوير `session_version`).
 - **تجاوز `MFA`:**
   1. **تخطّي الخطوة (`Step Skipping`):** معالجة بنمط `Typestate` كما في المثال العملي.
   2. **التلاعب بالاستجابة (`Response Tampering`):** لا تمنح الجلسة النهائية إلا بعد التحقق على الخادم.
   3. **إعادة استخدام الرمز (`OTP Reuse`) أو ربط الرمز بمستخدم آخر:** إتلاف `OTP` فور أول استخدام ناجح وربطه بمعرّف المستخدم ومعرّف تحدّي الجلسة (`(user_id, challenge_id)`).
+- **مسارات `ATO` عبر ثغرات أخرى:** قد يقع الاستيلاء على الحساب أيضًا عبر تفويض معطوب (`IDOR → ATO` — راجع [6.2 التفويض والتحكم بالوصول](02-authorization-idor-and-data-exposure.md)) أو عبر تزوير الطلبات (`CSRF → ATO` — راجع [6.3 تزوير الطلبات عبر المواقع](03-csrf-clickjacking-cors-and-cswsh.md)).
 
 ---
 
@@ -234,7 +237,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`naive=true strict=false`**؛ لأن `starts_with` يسمح بنطاق فرعي خبيث (`callback.evil.com` أو `https://app.example.com.evil.com`) أو اجتياز مسار (`/callback/../open-redirect`)، مما يُسرّب رمز `OAuth` للمهاجم. المطابقة الحرفية التامة ضد قائمة مسجّلة مسبقًا هي القاعدة الإلزامية في RFC 6749 / OAuth 2.1.
+سيطبع **`naive=true strict=false`**؛ لأن `starts_with` يقبل مقطع مسار إضافيًا على نفس المضيف (`/callback.evil.com/steal`) أو اجتياز مسار (`/callback/../open-redirect`) — كما يسمح بنطاق فرعي خبيث مثل `https://app.example.com.evil.com` إذا أُهمل المسار — مما قد يُسرّب رمز `OAuth` للمهاجم. المطابقة الحرفية التامة ضد قائمة مسجّلة مسبقًا هي القاعدة الإلزامية في RFC 6749 / OAuth 2.1.
 </details>
 
 ## تحدي
@@ -263,11 +266,12 @@ impl OtpGuard {
         if self.consumed || self.failed_attempts >= self.max_attempts {
             return VerifyResult::LockedOrConsumed;
         }
-        let mut diff = (self.secret.len() ^ candidate.len()) as u8;
+        let same_len = self.secret.len() == candidate.len();
+        let mut diff = 0u8;
         for (&a, &b) in self.secret.iter().zip(candidate.iter()) {
             diff |= a ^ b;
         }
-        if diff == 0 {
+        if same_len && diff == 0 {
             self.consumed = true; // منع إعادة استخدام الرمز
             VerifyResult::Accepted
         } else {
@@ -287,6 +291,12 @@ fn main() {
         assert_eq!(g2.verify(b"000000"), VerifyResult::Invalid);
     }
     assert_eq!(g2.verify(b"930174"), VerifyResult::LockedOrConsumed);
+
+    // منع تجاوز اقتطاع الطول إلى u8: طول 262 بايت (6 ^ 262 == 256 -> 0 كـ u8) يبدأ بالرمز الصحيح يجب أن يُرفض!
+    let mut long_candidate = vec![b'0'; 262];
+    long_candidate[..6].copy_from_slice(b"930174");
+    let mut g3 = OtpGuard::new(*b"930174", 3);
+    assert_eq!(g3.verify(&long_candidate), VerifyResult::Invalid);
     println!("OtpGuard verified");
 }
 ```
