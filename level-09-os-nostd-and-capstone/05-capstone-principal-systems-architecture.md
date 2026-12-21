@@ -9,7 +9,7 @@
 
 use core::marker::PhantomData;
 
-// نموذج مصغّر يجمع: Typestate (L2) + Zero-Alloc/Zero-Copy (L5/L7) + Constant-Time (L7) + core-only (L9)
+// نموذج مصغّر يجمع: Typestate (L2) + Zero-Alloc/Zero-Copy (L5/L7) + تحقق وسم تعليمي (L7) + core-only (L9)
 struct Unverified;
 struct Verified;
 
@@ -34,7 +34,9 @@ impl<'a> SecureFrame<'a, Unverified> {
         Ok(Self { suite_id, seq, payload: rest, _state: PhantomData })
     }
 
-    // ترقية الحالة إلى Verified بعد تحقق ثابت الزمن (يستهلك Unverified نهائيًا)
+    // ترقية الحالة إلى Verified (تستهلك Unverified نهائيًا).
+    // تنبيه: XOR لبايت واحد + core::hint::black_box بديل تعليمي بـ core فقط (ليس MAC ولا يضمن زمنًا ثابتًا)؛
+    // في الإنتاج استخدم AEAD أو HMAC مع subtle::ConstantTimeEq.
     fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
         let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
         if core::hint::black_box(actual ^ expected_xor) == 0 {
@@ -106,6 +108,8 @@ impl<'a> SecureFrame<'a, Unverified> {
         Ok(Self { suite_id, seq, payload: rest, _state: PhantomData })
     }
 
+    // بديل تعليمي بـ core فقط: XOR لبايت واحد + core::hint::black_box ليس MAC ولا يضمن زمنًا ثابتًا؛
+    // في الإنتاج استخدم AEAD أو HMAC مع subtle::ConstantTimeEq.
     pub fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
         let actual = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
         if black_box(actual ^ expected_xor) == 0 {

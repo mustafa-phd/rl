@@ -12,19 +12,23 @@
 enum XdpAction { Pass, Drop }
 
 const ETH_HLEN: usize = 14;
+const IPV4_HLEN: usize = 20; // ترويسة IPv4 القياسية بدون خيارات (IHL=5)
 const ETH_P_IPV4: u16 = 0x0800;
 const BLOCKED_PORTS: [u16; 2] = [23, 2323]; // حظر Telnet فورًا عند بطاقة الشبكة
 
 fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    // فحص طول ترويسة Ethernet + 4 بايتات أولى من IPv4/Port (محاكاة فحص data_end في eBPF)
-    if pkt.len() < ETH_HLEN + 4 {
+    // فحص طول Ethernet (14B) + ترويسة IPv4 قياسية بلا خيارات (20B، IHL=5) + أول 4 بايتات نقل (38B؛ وإلا Pass)
+    if pkt.len() < ETH_HLEN + IPV4_HLEN + 4 {
         return XdpAction::Pass;
     }
     let ethertype = u16::from_be_bytes([pkt[12], pkt[13]]);
     if ethertype != ETH_P_IPV4 {
         return XdpAction::Pass;
     }
-    let dst_port = u16::from_be_bytes([pkt[ETH_HLEN + 2], pkt[ETH_HLEN + 3]]);
+    let dst_port = u16::from_be_bytes([
+        pkt[ETH_HLEN + IPV4_HLEN + 2],
+        pkt[ETH_HLEN + IPV4_HLEN + 3],
+    ]);
 
     // حلقة محدودة الطول (2 تكرارات فقط) — يقبلها مدقّق eBPF لأنها مضمونة التوقف
     for &blocked in &BLOCKED_PORTS {
@@ -36,12 +40,13 @@ fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
 }
 
 fn main() {
-    let mut telnet_pkt = [0u8; 18];
+    let mut telnet_pkt = [0u8; 38];
     telnet_pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    telnet_pkt[16..18].copy_from_slice(&23u16.to_be_bytes());
+    telnet_pkt[14] = 0x45; // IPv4 + IHL=5 (ترويسة 20 بايت بلا خيارات)
+    telnet_pkt[36..38].copy_from_slice(&23u16.to_be_bytes());
 
     let mut https_pkt = telnet_pkt;
-    https_pkt[16..18].copy_from_slice(&443u16.to_be_bytes());
+    https_pkt[36..38].copy_from_slice(&443u16.to_be_bytes());
 
     assert_eq!(xdp_filter_packet(&telnet_pkt), XdpAction::Drop);
     assert_eq!(xdp_filter_packet(&https_pkt), XdpAction::Pass);
