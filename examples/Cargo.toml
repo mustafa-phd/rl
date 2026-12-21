@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "level-04-tokio",
+    "level-08-verification",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+# يسمح بسمة #[cfg(kani)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
