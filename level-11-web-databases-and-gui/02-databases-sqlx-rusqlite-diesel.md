@@ -29,11 +29,27 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب sqlx / rusqlite / diesel / redb حسب اختيار المشروع]
-// 1) sqlx (async + فحص SQL وقت الترجمة): sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(&pool).await?;
-// 2) rusqlite (SQLite/SQL مدمجة بـ C libsqlite3): conn.query_row("SELECT name FROM users WHERE id = ?1", rusqlite::params![uid], |r| r.get::<_, String>(0))?;
-// 3) Diesel (ORM وباني استعلامات مقيّد بـ schema.rs): users::table.filter(users::id.eq(uid)).select(users::name).first::<String>(&mut conn)?;
-// 4) redb (Rust نقي، B-Tree + ACID، صفر تبعيات C): const T: redb::TableDefinition<u64, &str> = redb::TableDefinition::new("users");
-//    let tx = db.begin_write()?; { tx.open_table(T)?.insert(uid, "ali")?; } tx.commit()?;
+async fn fetch_sqlx(pool: &sqlx::PgPool, uid: i64) -> Result<String, sqlx::Error> {
+    let row = sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(pool).await?;
+    Ok(row.name)
+}
+
+fn fetch_sqlite(conn: &rusqlite::Connection, uid: i64) -> rusqlite::Result<String> {
+    conn.query_row("SELECT name FROM users WHERE id = ?1", rusqlite::params![uid], |r| r.get(0))
+}
+
+fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResult<String> {
+    use diesel::prelude::*;
+    users::table.filter(users::id.eq(uid)).select(users::name).first(conn)
+}
+
+const USERS_KV: redb::TableDefinition<u64, &str> = redb::TableDefinition::new("users");
+fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error> {
+    let tx = db.begin_write()?;
+    { tx.open_table(USERS_KV)?.insert(uid, name)?; }
+    tx.commit()?;
+    Ok(())
+}
 ```
 
 > **حزمة عملية:** جرّب استعلامات `rusqlite` المعلَّمة ومعاملات `redb` ACID في [`examples/level-11-web-db`](../examples/level-11-web-db).
