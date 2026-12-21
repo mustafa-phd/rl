@@ -46,7 +46,7 @@ pub fn rotl32(_x: u32, _n: u32) -> u32 {
 pub enum ManglingScheme {
     /// التشويه التقليدي (`legacy`) المشتق من Itanium C++ بالبادئة `_ZN`.
     Legacy,
-    /// التشويه الحديث (`v0`) بالبادئة `_RNv`.
+    /// التشويه الحديث (`v0`، RFC 2603) بالبادئة `_R` متبوعةً بوسم المسار (مثل `_RNv` أو `_RINv` أو `_RNC`).
     V0,
     /// رمز غير مشوّه أو لا يتبع بادئتي Rust القياسيتين.
     Unknown,
@@ -55,10 +55,10 @@ pub enum ManglingScheme {
 /// صنّف اسم رمز ثنائي حسب بادئة تشويه رموز Rust.
 ///
 /// - إذا بدأ الرمز بـ `"_ZN"` أعد `ManglingScheme::Legacy`.
-/// - إذا بدأ الرمز بـ `"_RNv"` أعد `ManglingScheme::V0`.
+/// - إذا بدأ الرمز بـ `"_R"` أعد `ManglingScheme::V0` (وفق RFC 2603: مثل `_RNv`، `_RINv`، و `_RNC`).
 /// - خلاف ذلك أعد `ManglingScheme::Unknown`.
 pub fn classify_rust_symbol(_symbol: &str) -> ManglingScheme {
-    todo!("افحص البادئتين _ZN و _RNv عبر starts_with وأعد ManglingScheme المناسب")
+    todo!("افحص البادئتين _ZN و _R عبر starts_with وأعد ManglingScheme المناسب")
 }
 
 /// ترويسة جدول الدوال الافتراضية (`Vtable Header`) على معمارية 64-بت (أول 24 بايت في `.data.rel.ro`).
@@ -405,14 +405,23 @@ mod tests {
             classify_rust_symbol("_ZN4core3fmt5write17h1234567890abcdefE"),
             ManglingScheme::Legacy
         );
+        assert_eq!(classify_rust_symbol("_ZN"), ManglingScheme::Legacy);
         assert_eq!(
             classify_rust_symbol("_RNvCs1234_7mycrate8fast_xor"),
             ManglingScheme::V0
         );
-        assert_eq!(classify_rust_symbol("_ZN"), ManglingScheme::Legacy);
-        assert_eq!(classify_rust_symbol("_RNv"), ManglingScheme::V0);
+        assert_eq!(
+            classify_rust_symbol("_RINvCs1234_7mycrate7genericmE"),
+            ManglingScheme::V0
+        );
+        assert_eq!(
+            classify_rust_symbol("_RNCNvCs1234_7mycrate4main0"),
+            ManglingScheme::V0
+        );
+        assert_eq!(classify_rust_symbol("_R"), ManglingScheme::V0);
         assert_eq!(classify_rust_symbol("fast_xor"), ManglingScheme::Unknown);
-        assert_eq!(classify_rust_symbol("_RN"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_Z3fooi"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol(""), ManglingScheme::Unknown);
     }
 
