@@ -50,6 +50,8 @@ fn main() {
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (Representation Invariant)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
 > **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-11-verification`](../examples/level-11-verification/) ([`src/lib.rs`](../examples/level-11-verification/src/lib.rs)) أساسًا قابلًا للتشغيل بأداتي `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`) وليس كود **Verus** أو **Creusot**؛ شغّلها عبر `cargo test --manifest-path examples/Cargo.toml -p level-11-verification`.
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_midpoint` و `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` من اختبارات فاشلة دون تبعيات خارجية في [`ex-11-invariants`](../exercises/ex-11-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-invariants`.
 
 ## هرم الثقة الهندسي (Assurance Pyramid): أي أداة تختار لأي طبقة؟
 
