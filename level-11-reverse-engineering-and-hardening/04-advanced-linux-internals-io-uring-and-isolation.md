@@ -130,7 +130,7 @@ echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
 unshare --user --map-root-user --pid --fork --net --mount ./my_app
 ```
 
-> **حزمة عملية:** جرّب فحوصات سياسة عزل Linux (قائمة `seccomp` البيضاء، `drop_all_caps`، `read_only_rootfs`، وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
+> **حزمة عملية:** جرّب `CgroupV2::try_admit` في `cgroup.rs` وفحوصات سياسة عزل Linux (قائمة `seccomp` البيضاء، `drop_all_caps`، `read_only_rootfs`، وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
