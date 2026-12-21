@@ -7,7 +7,7 @@
 ```rust
 #![forbid(unsafe_code)]
 
-// 1) محلّل صفري النسخ لترويسة ELF64 (64 بايت) — يتحقق من Magic والنسخة والحدود دون أي نسخ أو panic
+// 1) محلّل صفري النسخ لترويسة ELF64 (64 بايت) — يتحقق من Magic وClass (64-bit) وEndianness والحدود دون أي نسخ أو panic
 #[derive(Debug, PartialEq, Eq)]
 struct Elf64Header {
     is_little_endian: bool,
@@ -27,7 +27,7 @@ fn parse_elf64_header(raw: &[u8]) -> Option<Elf64Header> {
     Some(Elf64Header { is_little_endian: is_le, machine, entry_point })
 }
 
-// 2) آلة بايت كود محصَّنة: Push(i64) = 1, Add = 2, Halt = 0
+// 2) آلة بايت كود محصَّنة: PushU8 = 1, Add = 2, Halt = 0
 #[derive(Debug, PartialEq, Eq)]
 enum VmErr { OutOfFuel, StackOverflow, StackUnderflow, IntOverflow, BadOpcode }
 
@@ -93,7 +93,7 @@ fn main() {}
 | المكوّن | التوقيع السحري (Magic) والخطر الأكبر | التحصين الإجباري في Rust |
 | --- | --- | --- |
 | **ELF (Linux/Unix)** | `\x7FELF`؛ جداول المقاطع (`e_shoff + e_shentsize * e_shnum`) عرضة لفيضان `u64` | `checked_mul` + `checked_add` + `usize::try_from` + `slice.get()` |
-| **PE (Windows)** | `MZ` ثم مؤشر `e_lfanew` إلى `PE\0\0`؛ إزاحة `e_lfanew` قد تشير خارج الملف | فحص `e_lfanew` بـ `get(off..off+4)` دون أي فهرسة مباشرة |
+| **PE (Windows)** | `MZ` ثم مؤشر `e_lfanew` إلى `PE\0\0`؛ إزاحة `e_lfanew` قد تشير خارج الملف | فحص `e_lfanew` بـ `checked_add(4)` ثم `get(off..end)` دون أي فهرسة مباشرة |
 | **آلة البايت كود (VM)** | حلقات لا نهائية، تعمّق المكدس، قفزات لعناوين خاطئة، وفيضان حسابي | **`fuel` (عداد خطوات)** + **`MAX_STACK`** + `checked_add/sub/mul` + `code.get(ip)` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
