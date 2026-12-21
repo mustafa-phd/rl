@@ -1,4 +1,26 @@
-//! وحدة التأطير الصفري النسخ في المستوى 10: نواة تحليل وتوثيق إطارات أمان (`SecureFrame`) بنمط `Typestate` صالحة لـ `#![no_std]` وبلا `unsafe`.
+//! وحدة التأطير الصفري النسخ في المستوى 10: نواة تحليل وتوثيق إطارات أمان (`SecureFrame`) بنمط `Typestate` مختوم (`Sealed Trait`) و`PhantomData<fn() -> State>` صالحة لـ `#![no_std]` وبلا `unsafe`.
+//!
+//! يثبت اختبار `compile_fail` استحالة تزوير حالة موثّقة عبر حزمة خارجية:
+//!
+//! ```compile_fail
+//! use level_10_nostd::{FrameState, SecureFrame};
+//!
+//! struct ForgedVerified;
+//! // ❌ خطأ ترجمة E0277: `FrameState` مختومة عبر `mod sealed` الخاص ولا يمكن تنفيذها خارج الحزمة
+//! impl FrameState for ForgedVerified {}
+//! let _ = core::mem::size_of::<SecureFrame<'_, ForgedVerified>>();
+//! ```
+//!
+//! كما يثبت استحالة استدعاء `payload()` على إطار غير موثّق:
+//!
+//! ```compile_fail
+//! use level_10_nostd::SecureFrame;
+//!
+//! let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x07, 0x10, 0x20];
+//! let unverified = SecureFrame::parse(&wire).unwrap();
+//! // ❌ خطأ ترجمة E0599: `payload()` غير متاحة إلا على `SecureFrame<'a, Verified>`
+//! let _ = unverified.payload();
+//! ```
 
 use core::hint::black_box;
 use core::marker::PhantomData;
@@ -6,13 +28,27 @@ use core::marker::PhantomData;
 /// معرّف حزمة التشفير الهجينة المعتمدة (`X25519 + ML-KEM-768`).
 pub const HYBRID_PQC_SUITE_ID: u16 = 0x0101;
 
-/// حالة ابتدائية لإطار مُحلَّل لم يُوثَّق وسمه بعد.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unverified;
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من حقن حالة مصطنعة في `SecureFrame<State>`.
+    pub trait Sealed {}
+}
 
-/// حالة موثَّقة تسمح بالوصول إلى بيانات الإطار وحمولته.
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `SecureFrame` في الحالتين الشرعيتين فقط.
+pub trait FrameState: sealed::Sealed {}
+
+/// حالة ابتدائية لإطار مُحلَّل لم يُوثَّق وسمه بعد (صفر بايت، غير قابلة للإنشاء خارج الحزمة).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Verified;
+pub struct Unverified(());
+
+/// حالة موثَّقة تسمح بالوصول إلى بيانات الإطار وحمولته (صفر بايت، غير قابلة للإنشاء خارج الحزمة).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verified(());
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for Verified {}
+
+impl FrameState for Unverified {}
+impl FrameState for Verified {}
 
 /// أخطاء نواة التحليل والتوثيق دون أي `panic!` أو تخصيص Heap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,13 +61,16 @@ pub enum KernelErr {
     BadTag,
 }
 
-/// إطار شبكة صفري النسخ محمي بنمط `Typestate` لمنع استخدام الحمولة قبل التوثيق.
+/// إطار شبكة صفري النسخ محمي بنمط `Typestate` مختوم لمنع استخدام الحمولة قبل التوثيق.
+///
+/// استخدام `PhantomData<fn() -> State>` بدل `PhantomData<State>` يفصل علامة الحالة عن الملكية
+/// فلا يسرّب سمات `!Send`/`!Sync` أو `Drop`، مع إبقاء الحجم الإضافي صفر بايت.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SecureFrame<'a, State> {
+pub struct SecureFrame<'a, State: FrameState> {
     suite_id: u16,
     seq: u32,
     payload: &'a [u8],
-    _state: PhantomData<State>,
+    _state: PhantomData<fn() -> State>,
 }
 
 /// يحسب وسم XOR التعليمي لحمولة معيّنة (في الإنتاج يُستبدل بـ AEAD/HMAC).
@@ -139,5 +178,14 @@ mod tests {
         let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x09, 0x10, 0x20];
         let unverified = SecureFrame::parse(&wire).unwrap();
         assert_eq!(unverified.verify_tag(0x31), Err(KernelErr::BadTag));
+    }
+
+    #[test]
+    fn sealed_typestate_marker_is_zero_sized_and_preserves_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SecureFrame<'_, Unverified>>();
+        assert_send_sync::<SecureFrame<'_, Verified>>();
+        assert_eq!(core::mem::size_of::<PhantomData<fn() -> Verified>>(), 0);
+        assert_eq!(core::mem::size_of::<Verified>(), 0);
     }
 }
