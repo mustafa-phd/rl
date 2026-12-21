@@ -59,7 +59,11 @@ impl<'a> SecureFrame<'a, Unverified> {
         })
     }
 
-    /// يرقّي الإطار إلى `Verified` بعد مقارنة ثابتة الزمن بـ `core::hint::black_box` ويستهلك `Unverified`.
+    /// يرقّي الإطار إلى `Verified` ويستهلك `Unverified`.
+    ///
+    /// تنبيه: وسم XOR لبايت واحد مع `core::hint::black_box` بديل تعليمي يعتمد على `core` فقط،
+    /// وليس MAC حقيقيًا ولا يضمن تنفيذًا ثابت الزمن؛ في الإنتاج استخدم AEAD أو HMAC
+    /// مع `subtle::ConstantTimeEq`.
     pub fn verify_tag(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, KernelErr> {
         let actual = compute_xor_tag(self.payload);
         if black_box(actual ^ expected_xor) == 0 {
