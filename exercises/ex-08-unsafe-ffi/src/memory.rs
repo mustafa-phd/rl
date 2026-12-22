@@ -39,6 +39,11 @@ pub fn try_init_array_panic_safe<T, const N: usize>(mut init: impl FnMut(usize) 
 /// المؤشر الخام `NonNull<T>` لا يخبر مدقق الإسقاط (`dropck`) بأن هذا الهيكل **يملك** قيمة
 /// من النوع `T` وسيشغّل `Drop` عليها لاحقًا؛ إضافة `_marker: PhantomData<T>` بصفر بايت
 /// تُعلم المترجم بعلاقة الملكية الدقيقة وتفرض قواعد Drop Check السليمة.
+///
+/// ملاحظة تصميمية:
+/// - لا يلزم إضافة `#[repr(transparent)]` على `OwnedBox<T>` ما لم يعبر حدود FFI.
+/// - يغفل `OwnedBox<T>` هنا تطبيق `Send`/`Sync` عمدًا (فيبقى `!Send + !Sync` تلقائيًا
+///   بسبب `NonNull<T>`) حتى تُثبت شروط التزامن وتُطبَّق يدويًا.
 pub struct OwnedBox<T> {
     // أزل #[allow(dead_code)] بعد استخدام ptr في get/get_mut/Drop.
     #[allow(dead_code)]

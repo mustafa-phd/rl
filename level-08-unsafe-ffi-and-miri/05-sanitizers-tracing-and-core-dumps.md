@@ -70,8 +70,11 @@ CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
 
 # 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging على Linux):
 ulimit -c unlimited
-RUSTFLAGS="-C debuginfo=2" cargo build --release
-coredumpctl list                               # سرد تفريغات systemd-coredump المسجّلة
+# للإنتاج: تجنّب شحن debuginfo=2 داخل الثنائي المنشور عبر فصله بـ split-debuginfo = "packed"
+# أو فصل الرموز بـ objcopy --only-keep-debug والاحتفاظ بملف الرموز لتحليل Core Dump لاحقًا:
+RUSTFLAGS="-C debuginfo=2 -C split-debuginfo=packed" cargo build --release
+# أو يدويًا على Linux: objcopy --only-keep-debug target/release/my_app my_app.debug && strip --strip-debug target/release/my_app
+coredumpctl list                               # سرد تفريغات systemd-coredump (يتحكم بها kernel.core_pattern على المضيف)
 coredumpctl debug <PID>                        # فتح التفريغ مباشرة؛ وفي GDB نفّذ: thread apply all bt
 rust-gdb target/release/my_app core.12345 -ex "thread apply all bt" -batch
 rust-lldb target/release/my_app -c core.12345  # داخل lldb: نفّذ `bt all` لعرض كل الخيوط!
@@ -137,7 +140,7 @@ fn main() {
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!
 - **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`. أما **`UBSan`** فيُكمّل فحوص `debug_assertions` و Miri ولا يغني عنها؛ قيمته العظمى تظهر عند ترجمة جهة C بـ `-fsanitize=undefined -fno-sanitize-recover=all` حتى يفشل الاختبار فورًا عند أول UB في كود C بدل الاستمرار بصمت.
-- **أمان Core Dumps وتعطيلها في الإنتاج:** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة. للخدمات الحساسة، عطّل التفريغ بـ `ulimit -c 0` (أو `LimitCORE=0` في systemd) وداخل العملية عبر `prctl(PR_SET_DUMPABLE, 0)` لمنع التفريغ وإلحاق `ptrace` غير المخوّل.
+- **أمان Core Dumps وفصل رموز التنقيح وتوجيهها (`split-debuginfo` و `kernel.core_pattern`):** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة. للخدمات الحساسة، عطّل التفريغ بـ `ulimit -c 0` (أو `LimitCORE=0` في systemd) وداخل العملية عبر `prctl(PR_SET_DUMPABLE, 0)` لمنع التفريغ وإلحاق `ptrace` غير المخوّل. وعند الاحتياج للتحليل اللاحق دون تضخيم ثنائي الإنتاج بـ `debuginfo=2`، افصل الرموز عبر **`split-debuginfo`** (في Cargo/rustc) أو **`objcopy --only-keep-debug`** واحفظ ملف الرموز في مخزن خاص. وتذكّر أن معامل النواة **`kernel.core_pattern`** هو الذي يوجّه تفريغات النواة على **مستوى المضيف (Host)** في بيئات `systemd` والحاويات (Containers)، فلا يكفي تعديل إعدادات الحاوية وحدها دون مراعاته.
 - **مراقبة الحاويات والسحابة:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` ليلتقطها مجمّع السجلات تلقائيًا، واحجب الحقول الحساسة دائمًا بـ `skip(...)`.
 
 ## خطأ شائع
@@ -184,6 +187,9 @@ struct AuditSpan<'a> {
 
 impl<'a> AuditSpan<'a> {
     fn record(&self, ok: bool, detail: &str) -> String {
+        // تنبيه أمني: بناء JSON عبر `format!` هنا للتبسيط التعليمي بصفر تبعيات فقط،
+        // وهو عرضة لحقن JSON / السجلات (JSON / Log Injection) إذا حوى `detail` المحارف `"` أو `\` أو `\n`؛
+        // في الإنتاج استخدم `serde_json` أو `tracing-subscriber` لتهريب المحارف بأمان.
         format!("{{\"op\":\"{}\",\"id\":{},\"ok\":{},\"detail\":\"{}\"}}", self.op, self.id, ok, detail)
     }
 }
