@@ -61,8 +61,8 @@ pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
 /// - إذا بدأ بـ `/`: اقبل فقط إذا نجح في فحوصات البادئة والترميز أعلاه.
 /// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@` (خامًا أو مشفّرًا في السلطة)،
 ///   وبعد تقسيم السلطة على `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts`
-///   (دون حساسية لحالة الأحرف)، وإذا وُجد منفذ بعد `:` فيجب أن يكون رقميًا صالحًا ضمن `1..=65535`.
-/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير الصالحة.
+///   (دون حساسية لحالة الأحرف)، وإذا وُجد منفذ بعد `:` فيجب أن يكون `443` فقط (قائمة سماح منافذ HTTPS).
+/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير المسموحة (`:80`, `:8080`, `:8443`).
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
     todo!(
         "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و /%5cevil.com والترميز المزدوج و javascript:"
@@ -188,6 +188,9 @@ struct GuardState {
 ///   - بمبلغ مختلف -> أعد `Err(ProtocolError::IdempotencyConflict)`.
 /// - إذا كان `amount > remaining` -> أعد `Err(ProtocolError::LimitOverrun)`.
 /// - التزم بسقف `max_keys` (الحد الأدنى 1) عبر إخراج أقدم مفتاح من `key_order` عند الامتلاء لمنع نمو الذاكرة بلا حد.
+/// - **قيد FIFO في الإنتاج:** إخلاء المفاتيح القديمة عند امتلاء `max_keys` قد يسمح بخصم مزدوج عند
+///   إعادة محاولة متأخرة؛ في الإنتاج يجب حفظ مفاتيح التكافؤ في قاعدة بيانات بقيد `UNIQUE` مع `TTL`
+///   أطول من نافذة إعادة المحاولة للعميل.
 #[derive(Debug)]
 pub struct IdempotentReservationGuard {
     #[allow(dead_code)]
@@ -457,6 +460,14 @@ mod tests {
         ));
         assert!(!validate_safe_redirect(
             "https://app.example.com:0/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:8080/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:8443/login",
             &allowed
         ));
         assert!(!validate_safe_redirect(

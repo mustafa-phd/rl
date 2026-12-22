@@ -122,8 +122,11 @@ impl CsrfTokenManager {
         }
         let mut mac =
             HmacSha256::new_from_slice(&self.secret).map_err(|_| CsrfError::InvalidSignature)?;
+        // ترميز مسبوق بالطول (Length-Prefixed) قبل كل حقل وفق الدرس 6.3 لمنع التباس الحدود تمامًا:
+        // len(session_id) || session_id || len(nonce_hex) || nonce_hex
+        mac.update(&(session_id.len() as u64).to_be_bytes());
         mac.update(session_id.as_bytes());
-        mac.update(b":");
+        mac.update(&(nonce_hex.len() as u64).to_be_bytes());
         mac.update(nonce_hex.as_bytes());
         let bytes = mac.finalize().into_bytes();
         let mut out = [0u8; 32];
@@ -135,8 +138,12 @@ impl CsrfTokenManager {
 /// يتحقق من ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`) للطلبات الواردة.
 ///
 /// - يسمح دائمًا بـ `same-origin` و `none` (دخول مباشر من شريط العنوان).
-/// - يسمح بالتنقل الآمن عبر المواقع (`GET`/`HEAD` مع `Sec-Fetch-Mode: navigate`).
+/// - يسمح بالتنقل الآمن عبر المواقع (`GET`/`HEAD`/`OPTIONS` مع `Sec-Fetch-Mode: navigate`).
 /// - يرفض الطلبات المغيِّرة للحالة القادمة من `cross-site` أو `same-site` غير الموثوق.
+/// - **عند غياب `Sec-Fetch-Site` (`None`) على طلبات مغيِّرة للحالة مصادَق عليها بالكعكات:**
+///   يفشل بشكل مغلق (`Err(CsrfError::FetchMetadataBlocked)`). إذا كنت تدعم عملاء/متصفحات قديمة
+///   لا ترسل `Sec-Fetch-Site` فاستخدم [`verify_fetch_metadata_or_origin`] التي تُلزم التحقق الصارم
+///   من `Origin`/`Referer` بديلًا.
 pub fn verify_fetch_metadata(
     method: &str,
     sec_fetch_site: Option<&str>,
@@ -144,7 +151,7 @@ pub fn verify_fetch_metadata(
 ) -> Result<(), CsrfError> {
     let is_safe_method = matches!(method, "GET" | "HEAD" | "OPTIONS");
     let Some(site) = sec_fetch_site else {
-        // عند غياب الترويسة في متصفح قديم: اسمح بالطرق الآمنة فقط واطلب دفاعات CSRF الأخرى للمغيِّرة.
+        // عند غياب الترويسة في متصفح قديم: اسمح بالطرق الآمنة فقط واطلب Origin/CSRF للمغيِّرة.
         return if is_safe_method {
             Ok(())
         } else {
@@ -163,6 +170,30 @@ pub fn verify_fetch_metadata(
         }
         _ => Err(CsrfError::FetchMetadataBlocked),
     }
+}
+
+/// يوحّد التحقق بين `Fetch Metadata` و `Origin`/`Referer` للطلبات المغيِّرة للحالة:
+///
+/// - إذا كانت `Sec-Fetch-Site` موجودة: تُطبَّق قواعد [`verify_fetch_metadata`] بصرامة.
+/// - إذا كانت `Sec-Fetch-Site` غائبة (`None`):
+///   - يُسمح بالطرق الآمنة (`GET`/`HEAD`/`OPTIONS`).
+///   - تُوجَّه الطرق المغيِّرة للحالة (`POST`/`PUT`/`PATCH`/`DELETE`) إلزاميًا إلى
+///     [`validate_origin_or_referer`] مقابل قائمة السماح `allowed_origins`.
+pub fn verify_fetch_metadata_or_origin(
+    method: &str,
+    sec_fetch_site: Option<&str>,
+    sec_fetch_mode: Option<&str>,
+    origin: Option<&str>,
+    referer: Option<&str>,
+    allowed_origins: &[&str],
+) -> Result<(), CsrfError> {
+    if sec_fetch_site.is_some() {
+        return verify_fetch_metadata(method, sec_fetch_site, sec_fetch_mode);
+    }
+    if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        return Ok(());
+    }
+    validate_origin_or_referer(origin, referer, allowed_origins)
 }
 
 /// يتحقق من ترويسة `Origin` (أو `Referer` احتياطيًا) مقابل قائمة سماح صارمة.
@@ -291,16 +322,17 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
+#[allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
-    if !hex.len().is_multiple_of(2) {
+    // نستخدم `% 2 != 0` و `chunks_exact(2)` للحفاظ على قابلية النقل عبر إصدارات Rust المستقرة
+    if hex.len() % 2 != 0 {
         return None;
     }
     let bytes = hex.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    let (chunks, _) = bytes.as_chunks::<2>();
-    for &[hi_b, lo_b] in chunks {
-        let hi = from_hex_digit(hi_b)?;
-        let lo = from_hex_digit(lo_b)?;
+    for pair in bytes.chunks_exact(2) {
+        let hi = from_hex_digit(pair[0])?;
+        let lo = from_hex_digit(pair[1])?;
         out.push((hi << 4) | lo);
     }
     Some(out)
@@ -502,5 +534,69 @@ mod tests {
         }
         assert!(validate_cors_policy("*", false).is_ok());
         assert!(validate_cors_policy("https://app.example.com", false).is_ok());
+    }
+
+    #[test]
+    fn length_prefixed_hmac_prevents_boundary_confusion() {
+        let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+        let nonce = [0xAB; 16];
+        let tok_a = mgr.issue_token_with_nonce("sess:1", &nonce).unwrap();
+        let tok_b = mgr.issue_token_with_nonce("sess", &nonce).unwrap();
+        assert_ne!(tok_a, tok_b);
+        assert!(mgr.verify_double_submit("sess:1", &tok_a, &tok_a).is_ok());
+        assert_eq!(
+            mgr.verify_double_submit("sess", &tok_a, &tok_a),
+            Err(CsrfError::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn missing_sec_fetch_site_on_post_requires_origin_fallback() {
+        let allowed = ["https://app.example.com"];
+
+        // Raw verify_fetch_metadata fails closed on POST when Sec-Fetch-Site is absent
+        assert_eq!(
+            verify_fetch_metadata("POST", None, None),
+            Err(CsrfError::FetchMetadataBlocked)
+        );
+        assert!(verify_fetch_metadata("GET", None, None).is_ok());
+
+        // Fallback helper routes missing Sec-Fetch-Site on POST to strict Origin verification
+        assert!(verify_fetch_metadata_or_origin(
+            "POST",
+            None,
+            None,
+            Some("https://app.example.com"),
+            None,
+            &allowed
+        )
+        .is_ok());
+        assert_eq!(
+            verify_fetch_metadata_or_origin("POST", None, None, None, None, &allowed),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        assert_eq!(
+            verify_fetch_metadata_or_origin(
+                "POST",
+                None,
+                None,
+                Some("https://evil.example"),
+                None,
+                &allowed
+            ),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        // Present cross-site Sec-Fetch-Site is always blocked even if Origin header is supplied
+        assert_eq!(
+            verify_fetch_metadata_or_origin(
+                "POST",
+                Some("cross-site"),
+                Some("cors"),
+                Some("https://app.example.com"),
+                None,
+                &allowed
+            ),
+            Err(CsrfError::FetchMetadataBlocked)
+        );
     }
 }

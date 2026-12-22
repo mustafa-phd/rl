@@ -25,6 +25,8 @@ pub enum InjectionError {
     PolyglotRejected,
     #[error("uploaded file magic bytes do not match an allowed image format")]
     UnsupportedImageFormat,
+    #[error("uploaded image dimensions exceed maximum allowed pixel budget (Pixel Flood)")]
+    ImageDimensionsExceeded,
     #[error("malformed JPEG stream")]
     MalformedJpeg,
 }
@@ -118,6 +120,14 @@ impl OrderByClause {
 /// - المسارات الفارغة أو التي تحتوي على بايت صفري `\0` أو شرطة مائلة عكسية `\`
 /// - المسارات المطلقة (`/etc/passwd`) أو بادئات الأقراص (`C:\...`)
 /// - أي مكوّن `..` يحاول الهروب من `base_root`.
+///
+/// # تحذير أمني مهم (حدود التطبيع المعجمي فقط)
+/// هذا الفحص يجري **تطبيعًا معجميًا (Lexical Normalization)** للسلسلة فقط ولا يتواصل مع نظام
+/// الملفات؛ لذلك فهو **لا** يمنع وحده:
+/// - **الروابط الرمزية على القرص (On-Disk Symlinks):** رابط رمزي داخل `base_root` يشير إلى خارجها.
+/// - **سباقات TOCTOU** بين فحص المسار وفتح الملف (`check-then-open`). في الإنتاج يجب فتح الملف
+///   بمقبض دليل مقفول عبر `openat2(RESOLVE_BENEATH)` على Linux أو حزمة `cap-std`.
+/// - **أسماء الأجهزة المحجوزة في Windows** (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
 pub fn safe_join_relative_path(
     base_root: &Path,
     untrusted_rel: &str,
@@ -185,7 +195,19 @@ pub enum ImageFormat {
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_MAGIC: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 
-/// يتحقق من رفع صورة عبر فحص البنية الثنائية لـ PNG/JPEG وسقف الحجم ورفض حمولات HTML/SVG المتنكّرة (Polyglots).
+/// السقف الأقصى لأي بُعد مفرد (عرض أو ارتفاع) بالبكسل لمنع هجمات Pixel Flood.
+pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
+
+/// السقف الأقصى لإجمالي عدد البكسلات (`width * height`) لمنع استنزاف الذاكرة (`OOM`) عند فك الترميز.
+pub const MAX_IMAGE_PIXELS: u64 = 25_000_000;
+
+/// يتحقق من رفع صورة عبر فحص البنية الثنائية لـ PNG/JPEG وسقف الحجم والأبعاد (ضد Pixel Flood)
+/// ورفض حمولات HTML/SVG المتنكّرة (Polyglots).
+///
+/// **ملاحظة إنتاجية:** فحص البايتات الخام عبر `contains_html_polyglot` قد يسبّب إيجابيات كاذبة
+/// (False Positives) على البايتات المضغوطة العشوائية؛ في الإنتاج يجب إجراء **فك ترميز كامل مقيَّد
+/// بالأبعاد وإعادة ترميز الصورة (`decode + re-encode`)** وتقديم المرفوعات من **أصل معزول
+/// (`Isolated Origin`)** مع ترويسة `X-Content-Type-Options: nosniff`.
 pub fn validate_image_upload(
     bytes: &[u8],
     max_bytes: usize,
@@ -210,6 +232,16 @@ pub fn validate_image_upload(
     }
 }
 
+/// فحص استرشادي لوسوم HTML/SVG/XML ومعالجات الأحداث داخل بايتات الملف المرفوع.
+///
+/// **تحذير مهم حول الإيجابيات الكاذبة (False Positives):**
+/// البحث عن سلاسل فرعية داخل بايتات مضغوطة عشوائية (مثل دفق `DEFLATE`/`zlib` في PNG أو دفق
+/// الإنتروبيا في JPEG) قد يُنتج إيجابيات كاذبة أحيانًا عند مصادفة تسلسلات مثل `<img` أو `onXX=`.
+/// في أنظمة الإنتاج، لا يُعتمد على المسح النصي وحده؛ بل يجب:
+/// 1. فحص الأبعاد (`width * height`) قبل الفك لمنع `Pixel Flood` / `OOM`.
+/// 2. فك ترميز الصورة بالكامل وإعادة ترميزها (`dimension-bounded decode + re-encode`).
+/// 3. تقديم ملفات المستخدمين من **أصل معزول (`Isolated Origin`)** مع ترويسة
+///    `X-Content-Type-Options: nosniff`.
 fn contains_html_polyglot(bytes: &[u8]) -> bool {
     for needle in [
         b"<svg".as_slice(),
@@ -265,6 +297,18 @@ fn contains_html_event_handler(bytes: &[u8]) -> bool {
     false
 }
 
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+        }
+    }
+    !crc
+}
+
 fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
     if !bytes.starts_with(PNG_MAGIC) {
         return Err(InjectionError::UnsupportedImageFormat);
@@ -300,18 +344,32 @@ fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
         let data = bytes
             .get(header_end..data_end)
             .ok_or(InjectionError::UnsupportedImageFormat)?;
-        if chunk_end > bytes.len() {
-            return Err(InjectionError::UnsupportedImageFormat);
-        }
+        let crc_bytes = bytes
+            .get(data_end..chunk_end)
+            .ok_or(InjectionError::UnsupportedImageFormat)?;
 
         if !seen_ihdr {
             if chunk_type != b"IHDR" || data_len != 13 {
+                return Err(InjectionError::UnsupportedImageFormat);
+            }
+            // التحقق من IHDR CRC-32 (IEEE 802.3) على (chunk_type || data)
+            let expected_crc = crc32_ieee(&bytes[pos + 4..data_end]);
+            let provided_crc =
+                u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
+            if expected_crc != provided_crc {
                 return Err(InjectionError::UnsupportedImageFormat);
             }
             let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
             let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
             if width == 0 || height == 0 {
                 return Err(InjectionError::UnsupportedImageFormat);
+            }
+            let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+            if width > MAX_IMAGE_DIMENSION
+                || height > MAX_IMAGE_DIMENSION
+                || total_pixels > MAX_IMAGE_PIXELS
+            {
+                return Err(InjectionError::ImageDimensionsExceeded);
             }
             seen_ihdr = true;
         } else if chunk_type == b"IHDR" {
@@ -852,6 +910,68 @@ mod tests {
         assert_eq!(
             strip_jpeg_exif_metadata(&truncated_at_ff),
             Err(InjectionError::MalformedJpeg)
+        );
+    }
+
+    fn build_png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Vec::from(PNG_MAGIC.as_slice());
+        // IHDR length = 13
+        png.extend_from_slice(&13u32.to_be_bytes());
+        let crc_start = png.len();
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        let crc = crc32_ieee(&png[crc_start..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+        // IEND
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+        png
+    }
+
+    #[test]
+    fn png_framing_rejects_zero_dimensions_pixel_flood_and_bad_ihdr_crc() {
+        // Zero width and zero height (even with valid CRC-32) are rejected
+        let zero_w = build_png_with_dimensions(0, 100);
+        assert_eq!(
+            validate_image_upload(&zero_w, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+        let zero_h = build_png_with_dimensions(100, 0);
+        assert_eq!(
+            validate_image_upload(&zero_h, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // Pixel Flood: 65535 x 65535 (~4.29B pixels = ~16 GiB RGBA OOM) with valid CRC-32
+        let pixel_flood = build_png_with_dimensions(65_535, 65_535);
+        assert_eq!(
+            validate_image_upload(&pixel_flood, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+
+        // Exceeds total pixel ceiling even though each side <= MAX_IMAGE_DIMENSION (10000 x 10000 = 100M > 25M)
+        let pixel_cap_exceeded = build_png_with_dimensions(10_000, 10_000);
+        assert_eq!(
+            validate_image_upload(&pixel_cap_exceeded, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+
+        // Valid bounded dimensions pass
+        let ok_png = build_png_with_dimensions(1920, 1080);
+        assert_eq!(
+            validate_image_upload(&ok_png, 1024).unwrap(),
+            ImageFormat::Png
+        );
+
+        // Corrupted IHDR CRC-32 is rejected
+        let mut bad_crc = build_png_with_dimensions(100, 100);
+        bad_crc[29] ^= 0xFF;
+        assert_eq!(
+            validate_image_upload(&bad_crc, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
         );
     }
 }
