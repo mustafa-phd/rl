@@ -2,6 +2,8 @@
 //! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، الإيقاف الآمن، ومحاكاة Raft الحتمية).
 
 pub mod bft_dst;
+pub mod blocking_isolation;
+pub mod durable_queue;
 pub mod raft_dst;
 
 use std::future::Future;

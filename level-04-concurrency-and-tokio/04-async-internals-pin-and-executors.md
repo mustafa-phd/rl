@@ -186,6 +186,8 @@ tokio::spawn(async move {
 
 > **تطبيق عملي قابل للتشغيل:** جرّب ضغط `tokio::sync::Semaphore` العكسي بـ `acquire_owned` مع اختبار حتمي يتحقق من عدم تجاوز سقف التزامن في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
+>
+> **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يغطّي الدرس 4.5 بالتفصيل تقييد `spawn_blocking` بـ `Semaphore` وعزل حسابات المعالج في `rayon::ThreadPool` + `oneshot` ومخاطر `block_in_place`، إضافةً إلى **طوابير المهام الدائمة (Durable Job Queues)** ونمط **Transactional Outbox** وعقود الإيجار (`SKIP LOCKED` / `libsql` WAL) و `DLQ` لأن قنوات `mpsc` في الذاكرة تفقد مهامها عند `OOMKill`/`SIGKILL`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

@@ -34,11 +34,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **`tokio::spawn(async move { ... })` و `let _permit = permit;`:** تنقل `move` ملكية `rx` و `w_cancel` (أو `OwnedSemaphorePermit`) إلى آلة حالات الـ `Future`؛ وتُبقي `let _permit = permit;` التصريح حيًا حتى نهاية الكتلة (خلافًا لـ `let _ = permit;` التي تُسقطه فورًا في نفس السطر!).
 - **`tokio::select! { pat = fut => body, ... }`:** ماكرو يستطلع عدة `Future`s متزامنًا على نفس المهمة، يربط ناتج أول فرع مكتمل بالنمط `pat`، ثم يُسقط (`drop`) بقية الفروع فورًا.
 
-> **تطبيق عملي قابل للتشغيل:** شغّل أنماط Tokio الفعلية (قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، و `Semaphore`، و `select!` والإيقاف الآمن) في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
+> **تطبيق عملي قابل للتشغيل:** شغّل أنماط Tokio الفعلية (قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، و `Semaphore`، و `select!` والإيقاف الآمن، وتقييد `spawn_blocking` وطابور المهام الدائم) في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-04-tokio
 > cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 > cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+> cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
 > ```
 
 ### محاكاة محلية (بـ `std` فقط) للضغط العكسي والإيقاف النظيف
@@ -141,6 +142,281 @@ async fn shutdown_and_drain(tx: mpsc::Sender<String>, mut rx: mpsc::Receiver<Str
 }
 ```
 
+## عزل المهام الحاجبة الثقيلة (`spawn_blocking`، مجمّع `rayon`، ومخاطر `block_in_place`)
+
+**القاعدة الهندسية المباشرة:** لا تُطلق `tokio::task::spawn_blocking` بلا سقف أبدًا؛ قَيِّده صراحةً بـ `Arc<Semaphore>` (مع `acquire_owned()` للضغط العكسي أو `try_acquire_owned()` لإسقاط الحمل بـ `HTTP 429/503`) لعمليات I/O المتزامنة و FFI، وافصل الحسابات الكثيفة على المعالج (CPU-bound) في مجمّع **`rayon::ThreadPool`** ثابت بحجم أنوية الحاوية يتواصل عبر **`tokio::sync::oneshot`**.
+
+### 1. ميكانيكا مجمّع الحجب في Tokio ولماذا ينهار `spawn_blocking` غير المقيّد
+
+يدير Tokio مجمّع خيوط نظام تشغيل منفصلًا لمهام `spawn_blocking` بضبطَين حاسمَين في `tokio::runtime::Builder`:
+- **`max_blocking_threads(512)` (الافتراضي 512 خيطًا):** يُنشئ Tokio خيوط OS عند الطلب حتى هذا السقف؛ وبعد بلوغه تتراكم المهام الإضافية في **طابور FIFO غير محدود في الذاكرة**.
+- **`thread_keep_alive(Duration::from_secs(10))` (الافتراضي 10 ثوانٍ):** تبقى الخيوط الخاملة حيةً لهذه المدة قبل إغلاقها، ثم يُعاد إنشاؤها عند الذروة التالية.
+- **التكلفة الحقيقية لكل خيط حاجب:** كل خيط OS يستهلك مكدّسًا افتراضيًا (~2 MiB على Linux) + بنية `task_struct` في النواة + واصفات ملفات (FDs) أو اتصالات قاعدة بيانات متزامنة. تحت موجة طلبات، يسبّب `spawn_blocking` غير المقيّد **انفجار خيوط (Thread Explosion)** حتى 512 خيطًا متزامنًا، ما يؤدّي إلى استنزاف الذاكرة و FDs، وتدافع مُجدوِل النواة (**Context-Switch Thrashing**)، وتصاعد متسلسل لزمن الاستجابة (**Cascading Tail Latency**) يضرب حتى خيوط I/O غير المتزامنة على نفس الجهاز.
+
+### 2. مقارنة خيارات العزل: متى تستخدم كل أداة؟
+
+| الأداة / النمط | طبيعة العمل المناسبة | التخصيص والجدولة | الخطر الرئيسي عند سوء الاستخدام |
+| --- | --- | --- | --- |
+| **`tokio::spawn`** | I/O غير متزامن خالص وحسابات قصيرة (< 10–100 µs) | خيوط Work-Stealing بعدد أنوية CPU | أي حجب متزامن يجمّد عامل Tokio ويعطّل مئات الاتصالات |
+| **`spawn_blocking` مقيّد بـ `Semaphore`** | استدعاءات نظام حاجبة، نظام الملفات المتزامن، FFI، ومشغّلات DB المتزامنة | خيوط OS تنام معظم وقتها في النواة انتظارًا لـ I/O | بلا `Semaphore` ينفجر حتى 512 خيطًا + طابور غير محدود |
+| **`rayon::ThreadPool` + `oneshot`** | حسابات CPU كثيفة (ضغط `zstd`/`gzip`، تجزئة `Argon2`/`bcrypt`، معالجة صور/PDF) | عدد ثابت من الخيوط مطابق لأنوية/حصة `cgroup` CPU | تشغيل CPU-bound في `spawn_blocking` يُشبع الأنوية ويُبطئ مفاعِل Tokio |
+| **`tokio::task::block_in_place`** | استدعاء حاجب نادر يحتاج استعارة مراجع غير `'static` على `multi_thread` فقط | يحوّل العامل الحالي مؤقتًا إلى خيط حاجب ويهجّر طابوره | **ينهار بـ `panic!`** على `current_thread` ويجمّد الفروع الشقيقة في `select!` |
+
+### 3. تقييد `spawn_blocking` بـ `Arc<Semaphore>` وعزل `rayon::ThreadPool` عبر `oneshot`
+
+```rust
+// [خارجي: يتطلب حزم tokio و rayon] تقييد spawn_blocking بـ Semaphore + عزل CPU في rayon
+use std::sync::Arc;
+use tokio::sync::{oneshot, Semaphore, TryAcquireError};
+
+pub async fn run_bounded_blocking<F, R>(
+    sem: Arc<Semaphore>,
+    shed_load: bool,
+    f: F,
+) -> Result<R, &'static str>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let permit = if shed_load {
+        // إسقاط حمل فوري (Fast Load Shedding -> HTTP 429/503) عند امتلاء السقف
+        sem.try_acquire_owned().map_err(|e| match e {
+            TryAcquireError::NoPermits => "overloaded_503",
+            TryAcquireError::Closed => "pool_closed",
+        })?
+    } else {
+        // ضغط عكسي مقيّد (Bounded Backpressure)
+        sem.acquire_owned().await.map_err(|_| "pool_closed")?
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit; // يبقى التصريح حيًا طوال التنفيذ ويتحرر عبر RAII عند العودة أو panic!
+        f()
+    })
+    .await
+    .map_err(|_| "blocking_task_panicked")
+}
+
+pub async fn offload_cpu_to_rayon<F, R>(pool: &rayon::ThreadPool, f: F) -> Result<R, &'static str>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let (tx, rx) = oneshot::channel();
+    pool.spawn(move || {
+        let _ = tx.send(f()); // إرسال النتيجة إلى عالم Tokio دون حجب أي عامل I/O
+    });
+    rx.await.map_err(|_| "cpu_worker_panicked")
+}
+```
+
+#### تفكيك الصياغة من المبادئ الأولى (`OwnedSemaphorePermit` و `FnOnce() -> R + Send + 'static`)
+
+- **`OwnedSemaphorePermit` مقابل `SemaphorePermit<'_>`:** التصريح العادي `acquire().await` يحمل مرجعًا مستعارًا `&Semaphore` (غير `'static`) فلا يمكن نقله إلى `spawn_blocking`؛ أمّا **`acquire_owned()` / `try_acquire_owned()`** فينتج `OwnedSemaphorePermit` يمتلك `Arc<Semaphore>` داخليًا فيحقّق `Send + 'static` ويُحرر المقعد تلقائيًا عند `Drop` حتى لو حدث `panic!`.
+- **`F: FnOnce() -> R + Send + 'static` و `R: Send + 'static`:** يُنقل الإغلاق `f` عبر حدود خيوط نظام التشغيل إلى خيط الحجب (`Send + 'static`) وتُعاد قيمته `R` عبر قناة داخلية إلى المهمة المستدعية، لذلك يشترط `spawn_blocking` كلا القيدين صراحةً.
+- **الفارق القاتل بين `let _permit = permit;` و `let _ = permit;`:** الربط باسمٍ (`_permit`) يبقي القيمة حيةً حتى نهاية النطاق، أمّا النمط المهمل `_` فيُسقط التصريح **فورًا عند الفاصلة المنقوطة** قبل بدء العمل الحاجب أصلًا!
+
+#### مخاطر `tokio::task::block_in_place` الثلاثة
+
+1. **انهيار فوري (`panic!`) على `current_thread`:** يفترض `block_in_place` وجود خيوط عمّال أخرى لسرقة المهام المعلّقة؛ تشغيله داخل `#[tokio::test]` (الذي يستخدم `current_thread` افتراضيًا) أو خدمة خيط واحد يُطلق `panic!` وقت التشغيل.
+2. **تجميد الفروع الشقيقة داخل `tokio::select!` و `FuturesUnordered`:** يحجب `block_in_place` **كامل المهمة الحالية** حتى ينتهي الإغلاق؛ أي مستقبلات أخرى مدمجة على نفس المهمة داخل `select!` أو `join!` أو `FuturesUnordered` تتوقف تمامًا ولا تُستطلع طوال مدة الحجب.
+3. **تدهور استغلال العمّال (Core-Thread Churn):** الإفراط في استخدامه يضطر Tokio لإنشاء خيوط بديلة متكررة للحفاظ على عدد عمّال الـ `multi_thread`، ما يهدر الذاكرة ويزيد تبديل السياق؛ احصره في الحالات النادرة جدًا والتزم بـ `spawn_blocking` المقيّد أو `rayon`.
+
+### خطأ قريب (Near-Miss): إسقاط التصريح (`let _ = permit;`) قبل بدء العمل الحاجب يكسر سقف التزامن
+
+```rust
+// ❌ [runtime] استخدام `let _ = permit;` يُسقط التصريح فورًا قبل التنفيذ الحاجب فيتجاوز التزامن السقف المحدّد!
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
+
+struct Permit {
+    active: Arc<AtomicUsize>,
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn acquire(active: &Arc<AtomicUsize>, peak: &AtomicUsize) -> Permit {
+    let cur = active.fetch_add(1, Ordering::AcqRel) + 1;
+    peak.fetch_max(cur, Ordering::AcqRel);
+    Permit { active: Arc::clone(active) }
+}
+
+fn main() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak_inside_work = Arc::new(AtomicUsize::new(0));
+    let real_inside = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+
+    for _ in 0..2 {
+        let permit = acquire(&active, &AtomicUsize::new(0));
+        let real_inside = Arc::clone(&real_inside);
+        let peak_inside_work = Arc::clone(&peak_inside_work);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let _ = permit; // ❌ سقط التصريح هنا فورًا قبل الدخول إلى العمل الحاجب!
+            let cur = real_inside.fetch_add(1, Ordering::AcqRel) + 1;
+            peak_inside_work.fetch_max(cur, Ordering::AcqRel);
+            barrier.wait(); // كلا الخيطين ينفّذان العمل الحاجب معًا رغم نية تقييد السقف بـ 1
+            real_inside.fetch_sub(1, Ordering::AcqRel);
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert!(
+        peak_inside_work.load(Ordering::Acquire) <= 1,
+        "تجاوز سقف التزامن: {} > 1 بسبب إسقاط التصريح قبل بدء العمل!",
+        peak_inside_work.load(Ordering::Acquire)
+    );
+}
+```
+
+**لماذا يفشل وقت التشغيل؟** النمط `let _ = permit;` لا ينشئ متغيرًا حيًا؛ بل ينقل `permit` ويُسقطه فورًا في نفس السطر قبل بدء العمل الحاجب، فتتحرّر الخانة للطلب التالي فورًا ويقفز التزامن الفعلي فوق السقف. التصحيح هو `let _permit = permit;` (ومثاله الكامل مع اختبارات `Semaphore` و `DedicatedCpuPool` في [`examples/level-04-tokio/src/blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs)).
+
+---
+
+## طوابير المهام الدائمة (Durable Job Queues) ونمط صندوق الصادر (Transactional Outbox)
+
+**القاعدة الهندسية المباشرة:** قنوات **`tokio::sync::mpsc`** هي مخازن مؤقتة متطايرة في الذاكرة (Volatile RAM) **وليست طوابير مهام دائمة**؛ أي `OOMKill` أو `SIGKILL` أو تجاوز مهلة `SIGTERM` أو سقوط عقدة يمسح كل المهام المنتظرة في القناة إلى الأبد ويُنتج تضارب **الكتابة المزدوجة (Dual-Write)** بين قاعدة البيانات والطابور.
+
+### 1. لماذا تفشل الكتابة المزدوجة وكيف يحلّها نمط صندوق الصادر (`Transactional Outbox`)؟
+
+إذا نفّذ معالج HTTP عمليتين منفصلتين: (1) `INSERT INTO orders ...` في قاعدة البيانات، ثم (2) `tx.send(job)` إلى قناة `mpsc` أو وسيط رسائل خارجي، فانهيار العملية بين الخطوتين يترك طلبًا مؤكدًا في قاعدة البيانات بلا مهمة إرسال فاتورة/بريد أبدًا.
+
+**الحل الإنتاجي — Transactional Outbox:** اكتب حالة المجال (`orders`) وصفّ المهمة (`outbox_jobs`) داخل **نفس معاملة ACID الواحدة**: إمّا أن يُثبَّت الاثنان معًا على القرص (`COMMIT`) أو يتراجعا معًا (`ROLLBACK`).
+
+### 2. ميكانيكا الطوابير المدعومة بقاعدة البيانات: PostgreSQL مقابل SQLite/`libsql`
+
+- **PostgreSQL (`SELECT ... FOR UPDATE SKIP LOCKED`):** يتجاوز كل عامل الصفوف المقفولة حاليًا لدى عمّال آخرين دون انتظار القفل (**Zero Lock Contention**)، ويسحب عقد إيجار ذرّيًا مع زيادة `attempts` وتحديد `locked_until`:
+
+```sql
+WITH claimed AS (
+    SELECT id
+    FROM outbox_jobs
+    WHERE (status = 'queued' AND run_at <= now())
+       OR (status = 'leased' AND locked_until <= now())
+    ORDER BY run_at ASC, id ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+UPDATE outbox_jobs j
+SET status = 'leased',
+    lease_owner = $1,
+    lease_token = j.lease_token + 1,
+    locked_until = now() + ($2 || ' seconds')::interval,
+    attempts = j.attempts + 1
+FROM claimed
+WHERE j.id = claimed.id
+RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts, j.max_attempts;
+```
+
+- **SQLite / `libsql` (Turso) بوضع WAL و `BEGIN IMMEDIATE`:** لأن SQLite/`libsql` يعتمد كاتبًا واحدًا متسلسلًا (`Single-Writer`)، فعّل `PRAGMA journal_mode = WAL;` و `PRAGMA busy_timeout = 5000;` وابدأ معاملة السحب بـ **`BEGIN IMMEDIATE`** (لحيازة قفل الكتابة `RESERVED` منذ البداية وتفادي جمود الترقية `SQLITE_BUSY`) ثم نفّذ تحديثًا ذرّيًا (`UPDATE outbox_jobs SET ... WHERE id = (SELECT id FROM outbox_jobs WHERE ... LIMIT 1) RETURNING *`).
+
+| آلية الطابور | الديمومة بعد `SIGKILL`/`OOMKill` | ذرّية مع حالة DB (Outbox) | سحب متوازٍ بلا تزاحم أقفال | أنسب استخدام إنتاجي |
+| --- | --- | --- | --- | --- |
+| **`tokio::sync::mpsc`** | **لا (تُفقد فورًا)** | لا (خطر Dual-Write) | نعم (في الذاكرة فقط) | ضغط عكسي داخلي لمهام قابلة للاستغناء أو إعادة التوليد |
+| **PostgreSQL `SKIP LOCKED`** | **نعم (ACID WAL)** | **نعم (نفس المعاملة)** | **نعم (`SKIP LOCKED`)** | الأغلبية العظمى من خوادم الويب حتى آلاف المهام/ثانية |
+| **SQLite / `libsql` (`WAL` + `BEGIN IMMEDIATE`)** | **نعم (WAL محلي/موزّع)** | **نعم (نفس المعاملة)** | متسلسل بكفاءة (Single-Writer) | خدمات عقدة واحدة، الحافة (Edge)، أو قواعد `libsql`/Turso المدمجة |
+| **وسيط مخصّص (NATS JetStream / Kafka)** | **نعم (مُكرَّر/موزَّع)** | يتطلب Outbox Relay | **نعم (تجزئة أفقية)** | معدلات تدفق ضخمة جدًا أو بث أحداث بين عشرات الخدمات |
+
+### 3. ضمانات التسليم ومعالجة الأعطال (العقود الإنتاجية الأربعة)
+
+1. **التسليم مرة واحدة على الأقل (`At-Least-Once`) + مفاتيح عدم التكرار (`Idempotency Keys`):** التسليم «مرة واحدة بالضبط» عبر الشبكة مستحيل نظريًا عند سقوط العقد بعد تنفيذ الأثر الجانبي وقبل وصول `ACK`. لذلك يضمن الطابور **At-Least-Once** وتُحقِّق الخدمة أثرًا جانبيًا **فعليًا مرة واحدة (`Effectively-Once`)** عبر مفتاح عدم تكرار حتمي محمي بقيد **`UNIQUE`** (مثل `UNIQUE(idempotency_key)` في جدول الفواتير أو المدفوعات).
+2. **عقد الإيجار (`Lease` / `locked_until`) + تمديد دوري (`Heartbeat`) + رمز تسييج (`lease_token`):**
+   - لا تحذف المهمة عند السحب؛ بل احجزها بعقد إيجار ينتهي عند `locked_until`. إذا قُتل العامل بـ `SIGKILL`/`OOMKill` ينتهي الإيجار ويستردّها عامل آخر تلقائيًا.
+   - للمهام البطيئة المشروعة، تشغّل مهمة خلفية **نبض قلب (`Heartbeat`)** يمدّد `locked_until` دوريًا بشرط تطابق `lease_token` (التسييج). إذا تجمّد عامل قديم (GC/توقّف شبكة) ثم استيقظ متأخرًا (**Zombie Worker**)، يرفض الطابور تجديده أو تأكيده لأن `lease_token` لم يعد يطابق العقد الجديد — فلا تتلف النتيجة ولا يتكرّر الالتزام.
+3. **التراجع الأُسّي مع التشتيت الكامل (`Exponential Backoff + Full Jitter`):** عند خطأ مؤقت (مثل `503` من خدمة خارجية)، أعد الجدولة بمهلة عشوائية في النطاق $[0, \min(\text{cap}, \text{base} \cdot 2^{\text{attempt}-1})]$ لمنع عاصفة المحاولات المتزامنة (**Thundering Herd**) عند تعافي الخدمة المستهدفة.
+4. **طابور الرسائل الميتة (`Dead-Letter Queue — DLQ`) للرسائل السامة (`Poison Pills`):** إذا بلغت المهمة `attempts >= max_attempts` (أو فشلت بخطأ دائم كبيانات تالفة)، انقلها إلى حالة `dead` (أو جدول `dead_letter_jobs`) مع حفظ `last_error` للتشخيص اليدوي حتى لا تستنزف الرسائل السامة العمّال وتُجوّع المهام السليمة.
+
+### 4. مجمّع العمّال المحدود والإيقاف الآمن (`Semaphore` + `JoinSet` + `CancellationToken`)
+
+```rust
+// [خارجي: يتطلب حزم tokio و tokio-util] مجمّع عمّال محدود لطابور دائم مع إيقاف آمن
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shutdown_grace: Duration) {
+    let sem = Arc::new(Semaphore::new(max_workers));
+    let mut join_set: JoinSet<()> = JoinSet::new();
+
+    loop {
+        while join_set.try_join_next().is_some() {} // تنظيف المهام المكتملة لمنع نمو JoinSet
+
+        // 1) احجز تصريح Semaphore *قبل* سحب عقد إيجار من قاعدة البيانات
+        let permit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break, // إشارة SIGTERM: توقف فورًا عن سحب عقود جديدة
+            Ok(p) = Arc::clone(&sem).acquire_owned() => p,
+            else => break,
+        };
+
+        // 2) اسحب عقد إيجار من DB (SKIP LOCKED / BEGIN IMMEDIATE)؛ لو فارغ حرّر التصريح وانتظر
+        let worker_cancel = cancel.clone();
+        join_set.spawn(async move {
+            let _permit = permit;
+            // نفّذ المهمة مع مهمة Heartbeat لتمديد locked_until؛
+            // عند النجاح -> ACK بعد الحفظ؛ عند إلغاء مبكر أثناء shutdown -> release_lease() فورًا
+            let _ = worker_cancel.is_cancelled();
+        });
+    }
+
+    // 3) تصريف المهام الجارية ضمن مهلة الإيقاف الآمن دون فقدان صامت
+    let _ = tokio::time::timeout(shutdown_grace, async {
+        while join_set.join_next().await.is_some() {}
+    })
+    .await;
+    join_set.abort_all(); // أي مهمة تجاوزت المهلة سينتهي عقد إيجارها وتُسترد تلقائيًا
+}
+```
+
+#### تفكيك الصياغة (`JoinSet<T>` و `CancellationToken`)
+
+- **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
+- **`CancellationToken` (من `tokio-util`):** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()` دون إغلاق القنوات بعشوائية، ويُمرَّر للعمّال ليقرّروا إمّا إكمال عملهم القصير أو استدعاء `release_lease()` لتحرير العقد فورًا لعقدة أخرى.
+
+### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
+
+```rust
+// ❌ [runtime] حذف المهمة فور سحبها قبل حفظ الأثر الجانبي يُضيعها نهائيًا عند سقوط العامل!
+use std::collections::VecDeque;
+
+fn main() {
+    let mut queue = VecDeque::from(["charge-order-101", "charge-order-102"]);
+    let mut committed_orders = Vec::new();
+
+    // العامل يسحب المهمة الأولى ويحذفها من الطابور قبل التنفيذ (ACK-before-commit)
+    let job1 = queue.pop_front().unwrap();
+    let worker_crashed_before_commit = true;
+    if !worker_crashed_before_commit {
+        committed_orders.push(job1);
+    }
+    // بعد إعادة التشغيل يكمل عامل جديد ما تبقى في الطابور فقط
+    while let Some(job) = queue.pop_front() {
+        committed_orders.push(job);
+    }
+
+    // ❌ يفشل وقت التشغيل: "charge-order-101" اختفت للأبد ولم تُنفَّذ!
+    assert_eq!(
+        committed_orders.len(),
+        2,
+        "فقدان صامت للمهمة: نُفّذت {} من أصل 2 فقط!",
+        committed_orders.len()
+    );
+}
+```
+
+**لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة. الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
+
+---
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 - **لا تخلط أوقات التشغيل (Never Mix Runtimes):** تشغيل I/O أو مؤقّت من `Tokio` داخل منفّذ `smol` (أو العكس) يسبّب **Panic** فوريًا (`no reactor running`) أو **تعليقًا صامتًا (Hang)** لأن كل Runtime يربط مهامّه بمفاعله (`Reactor`) الخاص؛ اختر وقت تشغيل واحدًا للتطبيق.
 - **مزالق Tokio الكلاسيكية الثلاثة:**
@@ -198,6 +474,7 @@ fn main() {
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.
 - اختر القناة بدقة: `mpsc` للضغط العكسي، `oneshot` لرد واحد، `broadcast` للأحداث، و`watch` لآخر حالة وإشارات الإيقاف.
-- تجنّب المزالق الثلاثة: لا تحجب المنفّذ (`spawn_blocking`)، حرّر `std::sync::Mutex` قبل `.await`، وتحقّق من **Cancel Safety** في `select!`.
+- قَيِّد **`spawn_blocking`** بـ `Arc<Semaphore>` (`acquire_owned` / `try_acquire_owned` مع `let _permit = permit;`) لعمليات I/O المتزامنة و FFI، واعزل الحسابات الثقيلة في **`rayon::ThreadPool` + `oneshot`**، وتجنّب `block_in_place` على `current_thread` أو داخل `select!`.
+- لا تعتمد على `mpsc` كطابور مهام دائم: استخدم **Transactional Outbox** (`SKIP LOCKED` في PostgreSQL أو `WAL` + `BEGIN IMMEDIATE` في SQLite/`libsql`) مع **مفاتيح عدم التكرار (`Idempotency Keys`)**، **عقود إيجار + `Heartbeat` + تسييج**، **تراجع أُسّي مع Full Jitter**، **`DLQ`**، وإيقاف آمن بـ `Semaphore` + `JoinSet` + `CancellationToken`.
 
-**المصادر:** [Tokio Tutorial (`tokio.rs`)](https://tokio.rs/tokio/tutorial)، [`docs.rs/smol`](https://docs.rs/smol/)، [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/) | **السابق:** [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](04-async-internals-pin-and-executors.md) | **التالي:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](06-distributed-consensus-and-dst.md)
+**المصادر:** [Tokio Tutorial (`tokio.rs`)](https://tokio.rs/tokio/tutorial)، [Tokio `Builder::max_blocking_threads`](https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html#method.max_blocking_threads)، [Tokio `task::spawn_blocking`](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)، [Tokio `task::block_in_place`](https://docs.rs/tokio/latest/tokio/task/fn.block_in_place.html)، [PostgreSQL `SELECT FOR UPDATE SKIP LOCKED`](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE)، [AWS Architecture Blog — Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)، [`docs.rs/smol`](https://docs.rs/smol/)، [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/) | **السابق:** [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](04-async-internals-pin-and-executors.md) | **التالي:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](06-distributed-consensus-and-dst.md)

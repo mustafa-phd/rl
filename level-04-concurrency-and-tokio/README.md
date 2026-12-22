@@ -30,7 +30,7 @@
 | 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
 | 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock`، ومشكلة `ABA` والتحقق بـ `loom`. |
 | 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تحويل الدوال غير المتزامنة إلى آلات حالة، دور `Poll`/`Waker`، ولماذا يمنع `Pin` تحريك المراجع الذاتية. |
-| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، الضغط العكسي، ومزالق `Cancellation Safety`. |
+| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، تقييد `spawn_blocking` وعزل `rayon`، وطوابير المهام الدائمة (`Outbox`/`Leases`/`DLQ`). |
 | 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، `AppendEntries`، تسييج القراءة، وبناء محاكاة حتمية قابلة لإعادة الإنتاج ببذرة ثابتة. |
 
 ---
@@ -50,6 +50,7 @@ RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples
 cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 ```
 

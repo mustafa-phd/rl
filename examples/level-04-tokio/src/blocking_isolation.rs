@@ -1,0 +1,314 @@
+//! عزل المهام الحاجبة الثقيلة (`spawn_blocking`) ومجمّع أنوية المعالج المخصّص (`DedicatedCpuPool`).
+//!
+//! يوضح هذا الوحدة نمطَين إنتاجيَّين أساسيين في خوادم Tokio:
+//! 1. **تقييد `spawn_blocking` بـ `Arc<Semaphore>`**: منع انفجار الخيوط (`max_blocking_threads = 512`)
+//!    عبر `acquire_owned()` للضغط العكسي أو `try_acquire_owned()` لإسقاط الحمل الفوري (`Load Shedding` — HTTP 429/503)،
+//!    مع تحرير تلقائي للتصريح عبر RAII حتى عند حدوث `panic!`.
+//! 2. **مجمّع أنوية معالج ثابت (`DedicatedCpuPool`) مع `tokio::sync::oneshot`**: عزل الحسابات الكثيفة
+//!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة المفاعِل (`Reactor`) واستنزاف خيوط الحجب.
+
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::thread;
+use tokio::sync::{oneshot, Semaphore, TryAcquireError};
+
+/// أخطاء تنفيذ المهام الحاجبة أو الحسابية المعزولة.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BlockingError {
+    /// جميع التصاريح أو خانات الطابور مشغولة — يُترجم في خوادم الويب إلى HTTP 429 أو 503.
+    Overloaded,
+    /// تم إغلاق المجمّع أو الـ `Semaphore` ولم يعد يقبل مهامًا جديدة.
+    Closed,
+    /// انهار التنفيذ داخل الخيط العامل (`panic!`) أو انقطع المرسِل قبل إرسال النتيجة.
+    WorkerPanicked,
+}
+
+impl fmt::Display for BlockingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overloaded => write!(f, "blocking/CPU pool is overloaded (load shed)"),
+            Self::Closed => write!(f, "blocking/CPU pool is closed"),
+            Self::WorkerPanicked => write!(f, "blocking/CPU worker panicked"),
+        }
+    }
+}
+
+impl std::error::Error for BlockingError {}
+
+/// حارس RAII يتتبع عدد المهام الحاجبة النشطة والذروة القصوى، ويضمن إنقاص العدّاد عند أي خروج أو `panic!`.
+struct ActiveSlotGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl ActiveSlotGuard {
+    fn enter(active: Arc<AtomicUsize>, peak: &AtomicUsize) -> Self {
+        let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+        peak.fetch_max(now, Ordering::AcqRel);
+        Self { active }
+    }
+}
+
+impl Drop for ActiveSlotGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// غلاف إنتاجي فوق `tokio::task::spawn_blocking` يفرض سقف تزامن صارم عبر `Arc<Semaphore>`.
+#[derive(Clone)]
+pub struct BoundedBlockingPool {
+    semaphore: Arc<Semaphore>,
+    active: Arc<AtomicUsize>,
+    peak_active: Arc<AtomicUsize>,
+}
+
+impl BoundedBlockingPool {
+    /// إنشاء مجمّع حاجب محدود بسقف `max_concurrent` مهمة متزامنة.
+    pub fn new(max_concurrent: usize) -> Self {
+        assert!(max_concurrent > 0, "max_concurrent must be greater than 0");
+        Self {
+            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            active: Arc::new(AtomicUsize::new(0)),
+            peak_active: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// تشغيل إغلاق حاجب مع انتظار تصريح (`Backpressure`)؛ يُنقل `OwnedSemaphorePermit` إلى داخل الخيط الحاجب.
+    pub async fn run_blocking<F, R>(&self, f: F) -> Result<R, BlockingError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let permit = Arc::clone(&self.semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|_| BlockingError::Closed)?;
+        self.execute_with_permit(permit, f).await
+    }
+
+    /// محاولة فورية دون انتظار (`Load Shedding`): تعيد `Err(BlockingError::Overloaded)` إذا كان المجمّع ممتلئًا.
+    pub async fn try_run_blocking<F, R>(&self, f: F) -> Result<R, BlockingError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let permit = match Arc::clone(&self.semaphore).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::NoPermits) => return Err(BlockingError::Overloaded),
+            Err(TryAcquireError::Closed) => return Err(BlockingError::Closed),
+        };
+        self.execute_with_permit(permit, f).await
+    }
+
+    async fn execute_with_permit<F, R>(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        f: F,
+    ) -> Result<R, BlockingError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let active = Arc::clone(&self.active);
+        let peak = Arc::clone(&self.peak_active);
+
+        tokio::task::spawn_blocking(move || {
+            // إبقاء التصريح حيًا طوال مدة التنفيذ الحاجب (وليس `let _ = permit;` الذي يُسقطه فورًا!)
+            let _permit = permit;
+            let _slot = ActiveSlotGuard::enter(active, &peak);
+            f()
+        })
+        .await
+        .map_err(|_| BlockingError::WorkerPanicked)
+    }
+
+    /// عدد المهام الحاجبة النشطة حاليًا.
+    pub fn active_count(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// أعلى تزامن فعلي تم رصده عبر عمر المجمّع.
+    pub fn peak_active(&self) -> usize {
+        self.peak_active.load(Ordering::Acquire)
+    }
+
+    /// عدد التصاريح المتاحة حاليًا.
+    pub fn available_permits(&self) -> usize {
+        self.semaphore.available_permits()
+    }
+}
+
+type CpuJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// مجمّع خيوط CPU مخصّص ثابت الحجم (يمثّل معمارية `rayon::ThreadPool` + `tokio::sync::oneshot` بلا تبعيات إضافية).
+///
+/// يفصل الحسابات الكثيفة على المعالج عن خيوط Tokio وخيوط `spawn_blocking`، ويفرض ضغطًا عكسيًا عبر طابور محدود.
+pub struct DedicatedCpuPool {
+    tx: Option<std_mpsc::SyncSender<CpuJob>>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl DedicatedCpuPool {
+    /// إنشاء مجمّع بعدد ثابت من خيوط المعالج `num_threads` وسعة طابور محدودة `queue_capacity`.
+    pub fn new(num_threads: usize, queue_capacity: usize) -> Self {
+        assert!(num_threads > 0, "num_threads must be greater than 0");
+        assert!(queue_capacity > 0, "queue_capacity must be greater than 0");
+
+        let (tx, rx) = std_mpsc::sync_channel::<CpuJob>(queue_capacity);
+        let shared_rx = Arc::new(Mutex::new(rx));
+        let mut workers = Vec::with_capacity(num_threads);
+
+        for idx in 0..num_threads {
+            let rx = Arc::clone(&shared_rx);
+            let handle = thread::Builder::new()
+                .name(format!("dedicated-cpu-{idx}"))
+                .spawn(move || loop {
+                    let next_job = {
+                        let guard = rx.lock().expect("cpu pool receiver mutex poisoned");
+                        guard.recv()
+                    };
+                    match next_job {
+                        Ok(job) => job(),
+                        Err(_) => break, // إغلاق المرسِل ينهي خيط المعالج بنظافة
+                    }
+                })
+                .expect("failed to spawn dedicated CPU worker thread");
+            workers.push(handle);
+        }
+
+        Self {
+            tx: Some(tx),
+            workers,
+        }
+    }
+
+    /// إرسال مهمة حسابية إلى مجمّع المعالج المخصّص واستلام النتيجة عبر `tokio::sync::oneshot`.
+    ///
+    /// يعيد `Err(BlockingError::Overloaded)` فورًا عند امتلاء الطابور المحدود (سريع دون حجب عامل Tokio).
+    pub async fn try_compute<F, R>(&self, f: F) -> Result<R, BlockingError>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let tx = self.tx.as_ref().ok_or(BlockingError::Closed)?;
+        let (reply_tx, reply_rx) = oneshot::channel::<R>();
+
+        let job: CpuJob = Box::new(move || {
+            let output = f();
+            let _ = reply_tx.send(output);
+        });
+
+        match tx.try_send(job) {
+            Ok(()) => reply_rx.await.map_err(|_| BlockingError::WorkerPanicked),
+            Err(std_mpsc::TrySendError::Full(_)) => Err(BlockingError::Overloaded),
+            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(BlockingError::Closed),
+        }
+    }
+}
+
+impl Drop for DedicatedCpuPool {
+    fn drop(&mut self) {
+        // إسقاط المرسل أولًا لإغلاق القناة ثم انتظار انتهاء كل خيوط المعالج بنظافة
+        self.tx.take();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bounded_spawn_blocking_respects_cap_and_releases_on_panic() {
+        let cap = 2;
+        let pool = BoundedBlockingPool::new(cap);
+        let barrier = Arc::new(Barrier::new(cap));
+
+        // 1) تشغيل 4 مهام حاجبة مع حاجز ثنائي يثبت تزامن مهمتين فعليًا دون تجاوز السقف 2
+        let mut handles = Vec::new();
+        for idx in 0..4u64 {
+            let pool = pool.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                pool.run_blocking(move || {
+                    barrier.wait();
+                    idx * 10
+                })
+                .await
+            }));
+        }
+
+        let mut results = Vec::new();
+        for handle in handles {
+            results.push(handle.await.unwrap().unwrap());
+        }
+        assert_eq!(results, vec![0, 10, 20, 30]);
+        assert_eq!(pool.peak_active(), cap);
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.available_permits(), cap);
+
+        // 2) التحقق من تحرير التصريح عبر RAII حتى عند حدوث panic داخل الإغلاق الحاجب
+        let panicked = pool
+            .run_blocking(|| -> u64 { panic!("simulated blocking FFI panic") })
+            .await;
+        assert_eq!(panicked, Err(BlockingError::WorkerPanicked));
+        assert_eq!(pool.active_count(), 0);
+        assert_eq!(pool.available_permits(), cap);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn try_run_blocking_sheds_load_when_saturated() {
+        let pool = BoundedBlockingPool::new(1);
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let p1 = pool.clone();
+        let entered_clone = Arc::clone(&entered);
+        let release_clone = Arc::clone(&release);
+        let first = tokio::spawn(async move {
+            p1.try_run_blocking(move || {
+                entered_clone.wait();
+                release_clone.wait();
+                77u32
+            })
+            .await
+        });
+
+        // انتظار دخول المهمة الأولى فعليًا إلى الخيط الحاجب
+        entered.wait();
+        assert_eq!(pool.available_permits(), 0);
+
+        // الطلب الثاني يُرفض فورًا بـ Overloaded (HTTP 429/503) دون طابور غير محدود
+        let shed = pool.try_run_blocking(|| 99u32).await;
+        assert_eq!(shed, Err(BlockingError::Overloaded));
+
+        // تحرير المهمة الأولى ثم التحقق من استعادة التصريح
+        release.wait();
+        assert_eq!(first.await.unwrap(), Ok(77));
+        assert_eq!(pool.available_permits(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dedicated_cpu_pool_isolates_compute_and_returns_via_oneshot() {
+        let cpu_pool = DedicatedCpuPool::new(2, 4);
+
+        let (thread_name, checksum) = cpu_pool
+            .try_compute(|| {
+                let name = thread::current().name().unwrap_or("unnamed").to_string();
+                let sum: u64 = (1..=1_000).sum();
+                (name, sum)
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            thread_name.starts_with("dedicated-cpu-"),
+            "expected dedicated CPU thread, got: {thread_name}"
+        );
+        assert_eq!(checksum, 500_500);
+    }
+}
