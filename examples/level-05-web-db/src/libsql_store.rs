@@ -125,17 +125,17 @@ impl LibsqlStore {
     }
 
     /// فتح قاعدة بيانات `libsql` على ملف محلي مع تفعيل:
-    /// - `PRAGMA journal_mode = WAL`
+    /// - `PRAGMA busy_timeout = 5000`
     /// - `PRAGMA foreign_keys = ON`
     /// - `PRAGMA synchronous = NORMAL`
-    /// - `PRAGMA busy_timeout = 5000`
+    /// - `PRAGMA journal_mode = WAL`
     pub async fn open_file(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
         let db = Builder::new_local(path.as_ref()).build().await?;
         {
             let conn = db.connect()?;
+            Self::apply_connection_pragmas(&conn).await?;
             let mut wal_rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
             let _ = wal_rows.next().await?;
-            Self::apply_connection_pragmas(&conn).await?;
             Self::init_schema(&conn).await?;
         }
         Ok(Self {
@@ -696,5 +696,51 @@ mod tests {
         // 3. Zero lost acknowledged insert_item writes on concurrent batch rollback
         let store3 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
         assert_acknowledged_inserts_survive_concurrent_rollbacks(store3).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_file_waits_for_concurrent_write_lock_instead_of_sqlite_busy() {
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("level05_open_file_busy_timeout.db");
+
+        let initial_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let writer_conn = initial_store.open_connection().await.unwrap();
+
+        let (lock_acquired_tx, lock_acquired_rx) = oneshot::channel();
+        let writer_handle = tokio::spawn(async move {
+            let tx = writer_conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await
+                .unwrap();
+            tx.execute(
+                "INSERT INTO items (name, role) VALUES (?1, ?2)",
+                params!["concurrent_writer_row", "maintainer"],
+            )
+            .await
+            .unwrap();
+            lock_acquired_tx.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            tx.commit().await.unwrap();
+        });
+
+        lock_acquired_rx.await.unwrap();
+
+        let reopened = LibsqlStore::open_file(&db_path)
+            .await
+            .expect("open_file must wait for active write lock via busy_timeout instead of failing with SQLITE_BUSY");
+        writer_handle.await.unwrap();
+
+        assert_eq!(reopened.journal_mode().await.unwrap().to_lowercase(), "wal");
+        assert_eq!(reopened.busy_timeout_ms().await.unwrap(), 5000);
+        assert!(reopened.foreign_keys_enabled().await.unwrap());
+        let item = reopened
+            .find_by_name("concurrent_writer_row")
+            .await
+            .unwrap()
+            .expect("committed row from concurrent writer must be visible");
+        assert_eq!(item.role, "maintainer");
     }
 }
