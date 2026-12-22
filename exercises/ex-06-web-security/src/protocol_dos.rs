@@ -500,16 +500,40 @@ mod tests {
             Err(ProtocolError::GraphQlDepthExceeded { max_depth: 3 })
         );
 
+        let too_deep_input_obj = "{ search(filter: { a: { b: { c: { d: 1 } } } }) { id } }";
+        assert_eq!(
+            check_graphql_budget(too_deep_input_obj, limits),
+            Err(ProtocolError::GraphQlDepthExceeded { max_depth: 3 })
+        );
+
+        let block_string_query = r#"{ post(body: """hello \""" {{{ : }}} world""") { id } }"#;
+        assert_eq!(
+            check_graphql_budget(block_string_query, limits),
+            Ok(GraphQlStats {
+                max_depth_seen: 2,
+                aliases_seen: 0,
+            })
+        );
+
         let too_many_aliases = "{ a: login b: login c: login }";
         assert_eq!(
             check_graphql_budget(too_many_aliases, limits),
             Err(ProtocolError::GraphQlAliasLimitExceeded { max_aliases: 2 })
         );
 
-        assert_eq!(
-            check_graphql_budget("{ a { b }", limits),
-            Err(ProtocolError::GraphQlMalformed)
-        );
+        for malformed in [
+            "{ a { b }",
+            "{ user(id: 1 { name } }",
+            "{ user(id: 1)) { name } }",
+            r#"{ user(name: "unterminated) { id } }"#,
+            r#"{ user(bio: """unterminated) { id } }"#,
+        ] {
+            assert_eq!(
+                check_graphql_budget(malformed, limits),
+                Err(ProtocolError::GraphQlMalformed),
+                "must reject malformed query: {malformed}"
+            );
+        }
     }
 
     #[test]
@@ -562,12 +586,71 @@ mod tests {
         }
         assert_eq!(successes, 1);
         assert_eq!(guard.remaining(), Ok(0));
+
+        // FIFO max_keys eviction: oldest key is evicted when capacity is exceeded
+        let fifo = IdempotentReservationGuard::with_max_keys(100, 2);
+        assert_eq!(
+            fifo.reserve("k1", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 90 })
+        );
+        assert_eq!(
+            fifo.reserve("k2", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 80 })
+        );
+        assert_eq!(
+            fifo.reserve("k3", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 70 })
+        );
+        // k2 is still tracked; k1 was evicted so re-submitting it reserves again
+        assert_eq!(
+            fifo.reserve("k2", 10),
+            Ok(ReservationOutcome::Replayed { remaining: 70 })
+        );
+        assert_eq!(
+            fifo.reserve("k1", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 60 })
+        );
+
+        // max_keys == 0 must clamp to 1
+        let clamped = IdempotentReservationGuard::with_max_keys(100, 0);
+        assert_eq!(
+            clamped.reserve("a", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 90 })
+        );
+        assert_eq!(
+            clamped.reserve("a", 10),
+            Ok(ReservationOutcome::Replayed { remaining: 90 })
+        );
+        assert_eq!(
+            clamped.reserve("b", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 80 })
+        );
+        assert_eq!(
+            clamped.reserve("a", 10),
+            Ok(ReservationOutcome::Reserved { remaining: 70 })
+        );
+
+        // Default constructor IdempotentReservationGuard::new
+        let default_guard = IdempotentReservationGuard::new(50);
+        assert_eq!(
+            default_guard.reserve("d1", 20),
+            Ok(ReservationOutcome::Reserved { remaining: 30 })
+        );
+        assert_eq!(
+            default_guard.reserve("d1", 20),
+            Ok(ReservationOutcome::Replayed { remaining: 30 })
+        );
+        assert_eq!(default_guard.remaining(), Ok(30));
     }
 
     #[test]
     fn test_parse_bounded_header() {
         assert_eq!(
             parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64),
+            Ok((7, b"OK".as_slice()))
+        );
+        assert_eq!(
+            parse_bounded_header(&[0, 7, 0, 2, b'O', b'K', b'E', b'X', b'T', b'R', b'A'], 64),
             Ok((7, b"OK".as_slice()))
         );
         assert_eq!(

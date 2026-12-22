@@ -223,8 +223,34 @@ mod tests {
             Some("cors")
         ));
         assert!(verify_fetch_metadata("GET", Some("none"), Some("navigate")));
+        assert!(verify_fetch_metadata("POST", Some("none"), None));
         assert!(verify_fetch_metadata(
             "GET",
+            Some("same-site"),
+            Some("navigate")
+        ));
+        assert!(verify_fetch_metadata(
+            "HEAD",
+            Some("same-site"),
+            Some("navigate")
+        ));
+        assert!(verify_fetch_metadata(
+            "OPTIONS",
+            Some("same-site"),
+            Some("navigate")
+        ));
+        assert!(verify_fetch_metadata(
+            "GET",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(verify_fetch_metadata(
+            "HEAD",
+            Some("cross-site"),
+            Some("navigate")
+        ));
+        assert!(verify_fetch_metadata(
+            "OPTIONS",
             Some("cross-site"),
             Some("navigate")
         ));
@@ -255,6 +281,8 @@ mod tests {
         ));
         assert!(!verify_fetch_metadata("POST", None, None));
         assert!(verify_fetch_metadata("GET", None, None));
+        assert!(verify_fetch_metadata("HEAD", None, None));
+        assert!(verify_fetch_metadata("OPTIONS", None, None));
     }
 
     #[test]
@@ -308,6 +336,12 @@ mod tests {
         let ok2 = OrderByClause::parse("invoice_total", "ASC").expect("valid order by");
         assert_eq!(ok2.to_sql(), "ORDER BY invoice_total ASC");
 
+        let ok3 = OrderByClause::parse("updated_at", "asc").expect("valid order by");
+        assert_eq!(ok3.to_sql(), "ORDER BY updated_at ASC");
+
+        let ok4 = OrderByClause::parse("email", "DESC").expect("valid order by");
+        assert_eq!(ok4.to_sql(), "ORDER BY email DESC");
+
         assert_eq!(
             OrderByClause::parse("created_at; DROP TABLE users--", "asc"),
             Err(InjectionError::DisallowedSortColumn)
@@ -359,6 +393,20 @@ mod tests {
         deep_polyglot.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
         assert_eq!(
             validate_image_magic_bytes(&deep_polyglot, 2048),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        let mut html_polyglot = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+        html_polyglot.extend_from_slice(b"<html><body>polyglot</body></html>");
+        assert_eq!(
+            validate_image_magic_bytes(&html_polyglot, 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        let mut xml_polyglot = Vec::from([0xFF, 0xD8, 0xFF, 0xE0].as_slice());
+        xml_polyglot.extend_from_slice(b"<?xml version=\"1.0\"?>");
+        assert_eq!(
+            validate_image_magic_bytes(&xml_polyglot, 1024),
             Err(InjectionError::PolyglotRejected)
         );
 

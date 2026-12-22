@@ -280,6 +280,22 @@ mod tests {
             CanonicalEmail::parse(&too_long_local),
             Err(AuthError::InvalidEmail)
         );
+
+        let max_len_email = format!("{}@{}.com", "a".repeat(64), "b".repeat(185));
+        assert_eq!(max_len_email.len(), 254);
+        assert_eq!(
+            CanonicalEmail::parse(&max_len_email)
+                .expect("254-byte email should be accepted")
+                .as_str(),
+            max_len_email
+        );
+
+        let too_long_total = format!("{}@{}.com", "a".repeat(64), "b".repeat(186));
+        assert_eq!(too_long_total.len(), 255);
+        assert_eq!(
+            CanonicalEmail::parse(&too_long_total),
+            Err(AuthError::InvalidEmail)
+        );
     }
 
     #[test]
@@ -316,6 +332,9 @@ mod tests {
         assert!(!authorize_tenant_resource(10, 43, Role::Member, 10, 42));
         // Admin from another tenant (cross-tenant isolation)
         assert!(!authorize_tenant_resource(20, 99, Role::Admin, 10, 42));
+        // Same user ID across different tenants must still be rejected
+        assert!(!authorize_tenant_resource(20, 42, Role::Member, 10, 42));
+        assert!(!authorize_tenant_resource(20, 42, Role::Admin, 10, 42));
     }
 
     #[test]
@@ -338,6 +357,9 @@ mod tests {
         assert_eq!(sanitize_csv_cell("\t=1+1"), "'\t=1+1");
         assert_eq!(sanitize_csv_cell("\r=1+1"), "'\r=1+1");
         assert_eq!(sanitize_csv_cell("\n=1+1"), "'\n=1+1");
+        assert_eq!(sanitize_csv_cell("\tnormal"), "'\tnormal");
+        assert_eq!(sanitize_csv_cell("\rnormal"), "'\rnormal");
+        assert_eq!(sanitize_csv_cell("\nnormal"), "'\nnormal");
         assert_eq!(sanitize_csv_cell(" =1+1"), "' =1+1");
         assert_eq!(sanitize_csv_cell("   -2+3"), "'   -2+3");
         assert_eq!(sanitize_csv_cell(" normal"), " normal");

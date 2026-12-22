@@ -81,10 +81,12 @@ fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
     if changed && percent_decode_once(&decoded).1 {
         return Err("multi-layer percent encoding rejected");
     }
-    // إعادة تجريد ? و # بعد فك الترميز لإغلاق /admin%3fx=1 و /admin%23frag
-    let decoded_path = decoded.split(['?', '#']).next().unwrap_or("");
+    // فشل مغلق عند ظهور ? أو # أو أي حرف تحكم ASCII بعد فك الترميز لمنع /%3f/../admin و /%23/../admin و /admin%00
+    if decoded.contains(['?', '#']) || decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("decoded delimiter or control character rejected");
+    }
     let mut stack: Vec<&str> = Vec::new();
-    for raw_seg in decoded_path.split(['/', '\\']) {
+    for raw_seg in decoded.split(['/', '\\']) {
         // إزالة معاملات المسار (;jsessionid=...) من كل مقطع قبل حلّ النقاط لمنع /public/..;/admin
         let seg = raw_seg.split(';').next().unwrap_or("");
         match seg {
@@ -120,6 +122,9 @@ fn main() {
         "/admin;v=1/panel",
         "/admin?x=1",
         "/admin%3fx=1",
+        "/%3f/../admin",
+        "/%23/../admin",
+        "/admin%00",
         "/%2561dmin",
         r"/admin\users",
         "/public/../admin",
