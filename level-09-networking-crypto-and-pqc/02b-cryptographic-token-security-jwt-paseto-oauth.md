@@ -265,7 +265,7 @@ fn main() {
 
 ### الثوابت التشفيرية الإلزامية للتحقق من `JOSE` (`RFC 8725` و`RFC 7515 §4.1.11`)
 
-> **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الأربعة القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
+> **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الخمس القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
 
 - **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية (`Validation::new(Algorithm::EdDSA)` أو `JwtHeaderPolicy` عبر `AlgorithmPolicy::AllowList` الذي يرفض القائمة الفارغة بفشل مغلق، أو `AlgorithmPolicy::DeferredToKeyEntry` عند تأجيل التثبيت لقيد `JWKS` مع إبقاء رفض `alg: none` أولًا دائمًا)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
 - **رفض `null` الصريح و`crit` وتثبيت منفذ `jku`/`x5u`:** افرض `#[serde(deny_unknown_fields)]`، وارفض القيمة الصريحة `null` في حقول الترويسة الاختيارية (`deserialize_non_null_string` لـ `typ`/`kid`/`jku`/`x5u`، و`deserialize_non_null_crit` لـ `crit: null` بجانب رفض `crit: []` وأي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**)، وحصّر قيود المضيف في `jku`/`x5u` بالمنفذ `443` (أو `host:port` صريحًا) مع رفض المنافذ ذات الأصفار البادئة مثل `:000443`.

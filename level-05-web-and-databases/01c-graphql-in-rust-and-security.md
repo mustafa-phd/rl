@@ -101,7 +101,7 @@ fn main() {
 // [خارجي: يتطلب async-graphql = "7" و async-trait]
 use async_graphql::{
     extensions::{Extension, ExtensionFactory},
-    parser::types::SelectionSet,
+    parser::types::{Selection, SelectionSet},
     ServerError, ServerResult,
 };
 use std::sync::Arc;
@@ -162,7 +162,7 @@ fn check_limits(stats: SelectionStats, limits: QueryLimits) -> ServerResult<()> 
 
 #### 2) اجتياز AST والمقاطع تكراريًا بالتخزين المؤقت (`O(V + E)` بلا استدعاء عودي)
 
-تُقيّم الدالة `evaluate_iterative` شجرة الاختيارات والمقاطع باستخدام مكدس `Vec<EvalFrame>` في الكومة، ومجموعة `visiting` لكشف الدورات الفوري، وخريطة `memo` لكبح قنابل المقاطع الماسية بزمن خطي (يطابق منطق [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)):
+تُقيّم الدالة `evaluate_iterative` شجرة الاختيارات والمقاطع باستخدام مكدس `Vec<EvalFrame>` في الكومة، ومجموعة `visiting` لكشف الدورات الفوري، وخريطة `memo` لكبح قنابل المقاطع الماسية بزمن خطي (يطابق منطق [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs))؛ وتشارك المقاطع (1) و(2) و(3) نطاق الاستيراد نفسه (`Selection` و`SelectionSet` و`ExecutableDocument` و`HashMap` و`HashSet`):
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]

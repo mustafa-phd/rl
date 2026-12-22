@@ -983,5 +983,154 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             self.assertEqual(rc_disabled, 0)
 
 
+class TestSecurityDriftGuardrails(unittest.TestCase):
+    def _make_block(
+        self,
+        root: pathlib.Path,
+        body: str,
+        info: str = "rust,ignore",
+        rel_path: str = "level-06-web-and-application-security/01-auth.md",
+        start_line: int = 20,
+    ) -> verify_course.CodeBlock:
+        lesson = root / rel_path
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=lesson,
+            line_no=start_line,
+            fence_len=3,
+            info=info,
+            body=body,
+        )
+
+    def test_hardened_jwt_and_iterative_graphql_blocks_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jwt_block = self._make_block(
+                root,
+                """
+let header = decode_header(token)?;
+let norm = header.typ.as_deref().and_then(|t| t.strip_prefix("application/").or(Some(t)));
+if !norm.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) { return Err(err); }
+let mut val = Validation::new(Algorithm::RS256);
+val.leeway = 30;
+val.validate_nbf = true;
+""",
+            )
+            gql_block = self._make_block(
+                root,
+                """
+fn validate_fragment_graph<'a>(root: &'a str) -> Result<usize, &'static str> {
+    enum Frame<'a> { Enter(&'a str), Exit(&'a str) }
+    let mut stack = vec![Frame::Enter(root)];
+    let _ = stack.pop();
+    Ok(1)
+}
+""",
+                info="rust",
+                rel_path="level-06-web-and-application-security/05b-graphql.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(jwt_block, root, errors)
+            verify_course.verify_security_drift_guardrails(gql_block, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_missing_leeway_and_validate_nbf_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+let mut validation = Validation::new(Algorithm::RS256);
+validation.validate_exp = true;
+""",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("leeway" in e for e in errors))
+            self.assertTrue(any("validate_nbf" in e for e in errors))
+
+    def test_excessive_leeway_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+let mut validation = Validation::new(Algorithm::RS256);
+validation.leeway = 60;
+validation.validate_nbf = true;
+""",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("60", errors[0])
+            self.assertIn("30s", errors[0])
+
+    def test_case_sensitive_header_typ_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+if header.typ.as_deref() != Some("at+jwt") {
+    return Err(StatusCode::UNAUTHORIZED);
+}
+""",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("header.typ", errors[0])
+
+    def test_recursive_dfs_inside_validate_fragment_graph_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+fn validate_fragment_graph<'a>(root: &'a str) -> Result<usize, &'static str> {
+    fn dfs<'a>(name: &'a str) -> Result<usize, &'static str> {
+        dfs(name)
+    }
+    dfs(root)
+}
+""",
+                info="rust",
+                rel_path="level-06-web-and-application-security/05b-graphql.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("validate_fragment_graph", errors[0])
+            self.assertIn("fn dfs", errors[0])
+
+    def test_nearmiss_blocks_are_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cross_mark_block = self._make_block(
+                root,
+                """
+// ❌ intentionally weak demo
+if header.typ.as_deref() != Some("at+jwt") {}
+let _v = Validation::new(Algorithm::RS256);
+fn validate_fragment_graph() { fn dfs() {} }
+""",
+            )
+            compile_fail_block = self._make_block(
+                root,
+                """
+if header.typ.as_deref() != Some("at+jwt") {}
+let _v = Validation::new(Algorithm::RS256);
+fn validate_fragment_graph() { fn dfs() {} }
+""",
+                info="rust,compile_fail",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(cross_mark_block, root, errors)
+            verify_course.verify_security_drift_guardrails(compile_fail_block, root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

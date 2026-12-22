@@ -315,7 +315,7 @@ fn parse_authority_host(authority: &str) -> Option<(&str, u16)> {
 
 /// يطبّع قيمة `typ` وفق RFC 7515 §4.1.9 و RFC 9068 §§2.1/4 بإزالة بادئة `application/`
 /// غير الحساسة لحالة الأحرف عندما لا يحتوي النوع الفرعي المتبقي على `/`.
-fn normalize_jwt_typ(typ: &str) -> Option<&str> {
+pub fn normalize_jwt_typ(typ: &str) -> Option<&str> {
     if typ.is_empty() {
         return None;
     }
@@ -687,5 +687,30 @@ mod tests {
         assert_eq!(minimal.jku, None);
         assert_eq!(minimal.x5u, None);
         assert_eq!(minimal.crit, None);
+    }
+
+    #[test]
+    fn normalize_jwt_typ_strips_application_prefix_and_rejects_malformed_values() {
+        assert_eq!(normalize_jwt_typ("at+jwt"), Some("at+jwt"));
+        assert_eq!(normalize_jwt_typ("AT+JWT"), Some("AT+JWT"));
+        assert_eq!(normalize_jwt_typ("application/at+jwt"), Some("at+jwt"));
+        assert_eq!(normalize_jwt_typ("APPLICATION/AT+JWT"), Some("AT+JWT"));
+        assert_eq!(normalize_jwt_typ("Application/jwt"), Some("jwt"));
+
+        for invalid in [
+            "",
+            "application/",
+            "APPLICATION/",
+            "application/a/b",
+            "text/at+jwt",
+            "/at+jwt",
+            "/",
+        ] {
+            assert_eq!(
+                normalize_jwt_typ(invalid),
+                None,
+                "expected malformed typ '{invalid}' to return None"
+            );
+        }
     }
 }

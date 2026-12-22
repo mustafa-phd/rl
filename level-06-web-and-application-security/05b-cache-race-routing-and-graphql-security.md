@@ -387,38 +387,53 @@ fn validate_fragment_graph<'a>(
     graph: &HashMap<&'a str, Vec<&'a str>>,
     max_expanded_nodes: usize,
 ) -> Result<usize, &'static str> {
-    fn dfs<'a>(
-        name: &'a str,
-        graph: &HashMap<&'a str, Vec<&'a str>>,
-        max_expanded_nodes: usize,
-        visiting: &mut HashSet<&'a str>,
-        memo: &mut HashMap<&'a str, usize>,
-    ) -> Result<usize, &'static str> {
-        if let Some(&cached) = memo.get(name) {
-            return Ok(cached);
-        }
-        if !visiting.insert(name) {
-            return Err("GraphQL cyclic fragment detected");
-        }
-        let mut expanded = 1usize;
-        if let Some(children) = graph.get(name) {
-            for &child in children {
-                let child_count = dfs(child, graph, max_expanded_nodes, visiting, memo)?;
-                expanded = expanded.saturating_add(child_count);
-                if expanded > max_expanded_nodes {
-                    visiting.remove(name);
-                    return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
+    enum Frame<'a> {
+        Enter(&'a str),
+        Exit(&'a str),
+    }
+
+    let (mut visiting, mut memo) = (HashSet::<&'a str>::new(), HashMap::<&'a str, usize>::new());
+    let mut stack = vec![Frame::Enter(root)];
+
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Enter(node) => {
+                if memo.contains_key(node) {
+                    continue;
+                }
+                if !visiting.insert(node) {
+                    return Err("GraphQL cyclic fragment detected");
+                }
+                stack.push(Frame::Exit(node));
+                if let Some(children) = graph.get(node) {
+                    for &child in children.iter().rev() {
+                        if !memo.contains_key(child) {
+                            stack.push(Frame::Enter(child));
+                        }
+                    }
                 }
             }
+            Frame::Exit(node) => {
+                visiting.remove(node);
+                let mut expanded = 1usize;
+                if let Some(children) = graph.get(node) {
+                    for &child in children {
+                        if let Some(&child_count) = memo.get(child) {
+                            expanded = expanded.saturating_add(child_count);
+                            if expanded > max_expanded_nodes {
+                                return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
+                            }
+                        }
+                    }
+                }
+                if expanded > max_expanded_nodes {
+                    return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
+                }
+                memo.insert(node, expanded);
+            }
         }
-        visiting.remove(name);
-        if expanded > max_expanded_nodes {
-            return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
-        }
-        memo.insert(name, expanded);
-        Ok(expanded)
     }
-    dfs(root, graph, max_expanded_nodes, &mut HashSet::new(), &mut HashMap::new())
+    Ok(*memo.get(root).unwrap_or(&0))
 }
 
 fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool) -> Result<(), &'static str> {
@@ -458,6 +473,24 @@ fn main() {
         ("F9", vec!["F10", "F10"]), ("F10", vec!["F11", "F11"]), ("F11", vec![]),
     ]);
     assert!(validate_fragment_graph("F0", &diamond_bomb, 128).is_err());
+
+    // سلسلة خطية عميقة (20,000 مقطع) داخل خيط بمكدس 512 KiB لإثبات انعدام الاستدعاء العودي (O(1) stack)
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            const CHAIN_LEN: usize = 20_000;
+            let names: Vec<String> = (0..CHAIN_LEN).map(|i| format!("C{i}")).collect();
+            let mut deep_chain: HashMap<&str, Vec<&str>> = HashMap::with_capacity(CHAIN_LEN);
+            for i in 0..CHAIN_LEN {
+                let next = if i + 1 < CHAIN_LEN { vec![names[i + 1].as_str()] } else { vec![] };
+                deep_chain.insert(names[i].as_str(), next);
+            }
+            assert_eq!(validate_fragment_graph("C0", &deep_chain, CHAIN_LEN), Ok(CHAIN_LEN));
+            assert!(validate_fragment_graph("C0", &deep_chain, 1_000).is_err());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 
     assert!(authorize_field("User", "name", false, false).is_ok());
     assert!(authorize_field("User", "salary", false, true).is_ok());

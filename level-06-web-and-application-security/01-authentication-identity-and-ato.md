@@ -194,7 +194,7 @@ fn main() {
 
 ```rust,ignore
 // [خارجي: يتطلب jsonwebtoken و subtle]
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, decode_header, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use subtle::ConstantTimeEq;
 
 #[derive(serde::Deserialize)]
@@ -203,16 +203,37 @@ struct Claims {
     iss: String,
     aud: String,
     exp: usize,
+    nbf: usize,
     tenant_id: String,
 }
 
 fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
+    // ✅ تطبيع header.typ (إزالة بادئة application/ اختياريًا) ومقارنة غير حساسة لحالة الأحرف (RFC 9068)
+    let header = decode_header(token)?;
+    let normalized_typ = header.typ.as_deref().and_then(|t| match t.split_once('/') {
+        Some((prefix, sub))
+            if prefix.eq_ignore_ascii_case("application")
+                && !sub.is_empty()
+                && !sub.contains('/') =>
+        {
+            Some(sub)
+        }
+        Some(_) => None,
+        None if !t.is_empty() => Some(t),
+        None => None,
+    });
+    if !normalized_typ.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+    }
+
     // ✅ تثبيت الخوارزمية صراحةً (RS256) يمنع هجوم alg:none وخلط RS256->HS256
     let mut validation = Validation::new(Algorithm::RS256);
+    validation.leeway = 30; // ضبط صريح ≤ 30s (افتراضي jsonwebtoken هو 60s)
     validation.set_issuer(&["https://auth.example.com"]);
     validation.set_audience(&["api.example.com"]);
     validation.validate_exp = true;
-    validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    validation.validate_nbf = true;
+    validation.set_required_spec_claims(&["exp", "nbf", "iss", "aud", "sub"]);
 
     let key = DecodingKey::from_rsa_pem(rsa_pub_pem)?;
     let data = decode::<Claims>(token, &key, &validation)?;

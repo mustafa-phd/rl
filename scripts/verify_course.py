@@ -102,6 +102,17 @@ ZST_STRUCT_DECL_RE = re.compile(
 )
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
 PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
+MAX_JWT_LEEWAY_SECS = 30
+JWT_VALIDATION_NEW_RE = re.compile(r"\bValidation::new\s*\(")
+JWT_LEEWAY_ASSIGN_RE = re.compile(r"\.\s*leeway\s*=\s*(\d[\d_]*)(?:_?(?:u64|usize))?\b")
+JWT_VALIDATE_NBF_RE = re.compile(r"\.\s*validate_nbf\s*=\s*true\b")
+JWT_CASE_SENSITIVE_TYP_RE = re.compile(
+    r'(?:\bheader\.typ\b[^\n;]*?(?:==|!=)\s*(?:Some\s*\(\s*)?"at\+jwt"|'
+    r'(?:Some\s*\(\s*)?"at\+jwt"\s*\)?\s*(?:==|!=)\s*header\.typ\b)',
+    re.I,
+)
+GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE = re.compile(r"\bfn\s+validate_fragment_graph\b")
+GRAPHQL_RECURSIVE_DFS_RE = re.compile(r"\bfn\s+dfs\s*(?:<[^>]*>)?\s*\(")
 
 
 @dataclasses.dataclass
@@ -594,6 +605,59 @@ def verify_typestate_compliance(
                         f"{loc}: typestate target struct '{dst}' must not expose `pub` fields "
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
+
+
+def verify_security_drift_guardrails(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject known auth/JWT and GraphQL security regressions in positive lesson blocks.
+
+    Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
+    are exempt.
+    """
+    if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+        return
+
+    rel = block.file_path.relative_to(repo_root)
+    loc = f"{rel}:{block.line_no}"
+    code = strip_line_comments(block.body)
+
+    if JWT_VALIDATION_NEW_RE.search(code):
+        leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(code))
+        if not leeway_matches:
+            errors.append(
+                f"{loc}: security-drift lint: Validation::new(...) must explicitly set "
+                f"`.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s "
+                "(jsonwebtoken defaults to 60s)"
+            )
+        else:
+            for lm in leeway_matches:
+                leeway_val = int(lm.group(1).replace("_", ""))
+                if leeway_val > MAX_JWT_LEEWAY_SECS:
+                    errors.append(
+                        f"{loc}: security-drift lint: Validation::new(...) sets "
+                        f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
+                    )
+        if not JWT_VALIDATE_NBF_RE.search(code):
+            errors.append(
+                f"{loc}: security-drift lint: Validation::new(...) must enable "
+                "`.validate_nbf = true`"
+            )
+
+    if JWT_CASE_SENSITIVE_TYP_RE.search(code):
+        errors.append(
+            f'{loc}: security-drift lint: header.typ must not be compared case-sensitively '
+            'against "at+jwt"; normalize optional "application/" prefix and compare with '
+            "`eq_ignore_ascii_case`"
+        )
+
+    if GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE.search(code) and GRAPHQL_RECURSIVE_DFS_RE.search(code):
+        errors.append(
+            f"{loc}: security-drift lint: `validate_fragment_graph` must not define recursive "
+            "`fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames"
+        )
 
 
 def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
@@ -1191,6 +1255,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             max_lines=args.max_rust_block_lines,
                         )
                         verify_typestate_compliance(block, repo_root, errors)
+                        verify_security_drift_guardrails(block, repo_root, errors)
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
