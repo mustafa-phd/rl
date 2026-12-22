@@ -15,10 +15,10 @@
 //!    ونمط `Typestate` المختوم (`AuthToken<State>`) بـ `PhantomData<fn() -> State>`.
 //! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر مع كشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة (`IdempotencyStore`)،
 //!    وفحص `ETag` بوعي علامات الاقتباس وبايتات RFC 9110 `etagc` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
-//! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحارس الحجم والتحقق الصارم من مفاتيح `tchar` وقيم التذييلات،
+//! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحدود `GrpcWebDecodeLimits` (`max_frame_bytes` و`max_frames` و`max_total_bytes`) والتحقق الصارم من مفاتيح `tchar` وقيم التذييلات،
 //!    وفحص `Content-Type` وسياسة `CORS` الكاملة (`allow_methods` و`allow_headers` و`expose_headers` ومنع `*` مع بيانات الاعتماد).
 //! 9. **التمرين 9 (درس 5.1ج — `graphql_guard`):** حارس `GraphQL` للعمق والأسماء المستعارة والتعقيد الموزون (ورقة: `cost * mult`؛ غير ورقة: `cost + children_cost * mult`) وحجب `Introspection` (مع السماح بـ `__typename`)،
-//!    وكشف المقاطع الدائرية مقابل المخططات الماسية، وتفويض الحقول، ومحمّل `DataLoader` (`RequestBatchLoader`).
+//!    وكشف المقاطع الدائرية وحارس قنابل المقاطع الماسية وسلامة المكدس (`validate_fragment_graph`)، وتفويض الحقول، ومحمّل `DataLoader` (`RequestBatchLoader`).
 //! 10. **التمرين 10 (درس 5.3 — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وأحرف `key_id` وطول السرّ، وبصمة `PAE` المرتبطة بالبادئة،
 //!     والتحقق **MAC-first** بزمن ثابت مع خطأ معتم (`InvalidKey`)، وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
 //!
@@ -44,11 +44,12 @@ pub use api_keys::{
 };
 pub use graphql_guard::{
     GraphqlGuardError, QueryGuardConfig, RequestBatchLoader, SelectionNode,
-    detect_cyclic_fragments, require_field_scope, validate_selection_tree,
+    detect_cyclic_fragments, require_field_scope, validate_fragment_graph, validate_selection_tree,
 };
 pub use grpc_web::{
-    GRPC_WEB_DATA_FLAG, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebError,
-    GrpcWebFrame, decode_grpc_web_frames, encode_grpc_web_frames, validate_grpc_web_cors,
+    GRPC_WEB_DATA_FLAG, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,
+    GrpcWebDecodeLimits, GrpcWebError, GrpcWebFrame, decode_grpc_web_frames,
+    encode_grpc_web_frames, validate_grpc_web_cors,
 };
 pub use rest_patterns::{
     CachedResponse, CursorPage, EntityTag, IdempotencyDecision, IdempotencyLease, IdempotencyStore,

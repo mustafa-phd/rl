@@ -1,5 +1,6 @@
 //! التمرين 8 (درس 5.1ب): ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات و`0x80` للتذييلات الطرفية)
-//! مع حارس حجم الإطار الأقصى والتحقق الصارم من مفاتيح وقيم التذييلات وسياسة `CORS` الكاملة (`Preflight` و`Expose-Headers`).
+//! مع حدود فك الترميز الثلاثية (`GrpcWebDecodeLimits`: `max_frame_bytes` و`max_frames` و`max_total_bytes`)
+//! والتحقق الصارم من مفاتيح وقيم التذييلات وسياسة `CORS` الكاملة (`Preflight` و`Expose-Headers`).
 
 #![forbid(unsafe_code)]
 
@@ -8,6 +9,38 @@ pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
 
 /// علم إطار التذييلات (`Trailers`) الطرفي غير المضغوط في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_TRAILER_FLAG: u8 = 0x80;
+
+/// حدود فك ترميز إطارات `gRPC-Web` لمنع استنزاف الذاكرة أو المعالج عبر إغراق الإطارات الصغيرة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrpcWebDecodeLimits {
+    /// الحد الأقصى لطول حمولة إطار واحد بالبايت.
+    pub max_frame_bytes: usize,
+    /// الحد الأقصى لعدد الإطارات في تدفق واحد.
+    pub max_frames: usize,
+    /// الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
+    pub max_total_bytes: usize,
+}
+
+impl GrpcWebDecodeLimits {
+    /// يُنشئ حدودًا صريحة لفك ترميز إطارات `gRPC-Web`.
+    pub const fn new(max_frame_bytes: usize, max_frames: usize, max_total_bytes: usize) -> Self {
+        Self {
+            max_frame_bytes,
+            max_frames,
+            max_total_bytes,
+        }
+    }
+}
+
+impl Default for GrpcWebDecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: 64 * 1024,
+            max_frames: 64,
+            max_total_bytes: 256 * 1024,
+        }
+    }
+}
 
 /// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من `Content-Type` وسياسة `CORS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +55,10 @@ pub enum GrpcWebError {
     FrameTooLarge { len: usize, max: usize },
     /// تجاوز طول حمولة الإطار الحد الأقصى للترميز السلكي (`u32::MAX`).
     FrameLengthOverflow { len: usize },
+    /// تجاوز عدد الإطارات في التدفق السقف الأقصى المسموح (`max_frames`).
+    TooManyFrames { max: usize },
+    /// تجاوز إجمالي البايتات السلكية السقف الأقصى المسموح (`max_total_bytes`).
+    TotalBytesExceeded { total: usize, max: usize },
     /// وُجد إطار بيانات بعد إطار التذييلات الطرفي `0x80`.
     FrameAfterTrailers,
     /// تكرار إطار التذييلات الطرفي `0x80` (يُسمح بإطار تذييلات ختامي واحد على الأكثر).
@@ -95,23 +132,27 @@ pub fn encode_grpc_web_frames(_frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcW
     )
 }
 
-/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض سقف `max_frame_bytes` وقواعد التذييلات الطرفية:
+/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية:
 ///
-/// 1. اقتطع ترويسة 5 بايت (`split_at_checked(5)` -> `TruncatedHeader`) واقرأ `flag` و `len` (`u32::from_be_bytes`).
-/// 2. إذا كان `len > max_frame_bytes`، أعد `Err(GrpcWebError::FrameTooLarge { len, max: max_frame_bytes })`.
-/// 3. اقتطع الحمولة (`split_at_checked(len)` -> `TruncatedPayload`).
-/// 4. لعلم `0x00`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::FrameAfterTrailers)`؛ وإلا أضف `GrpcWebFrame::Data(payload.to_vec())`.
-/// 5. لعلم `0x80`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::DuplicateTrailers)`؛ وإلا تحقّق من `UTF-8` (`InvalidTrailersUtf8`)،
+/// 1. **قبل أي تخصيص:** إذا كان `input.len() > limits.max_total_bytes`، أعد فورًا
+///    `Err(GrpcWebError::TotalBytesExceeded { total: input.len(), max: limits.max_total_bytes })`.
+/// 2. داخل الحلقة: إذا كان `frames.len() >= limits.max_frames`، أعد
+///    `Err(GrpcWebError::TooManyFrames { max: limits.max_frames })`.
+/// 3. اقتطع ترويسة 5 بايت (`split_at_checked(5)` -> `TruncatedHeader`) واقرأ `flag` و `len` (`u32::from_be_bytes`).
+/// 4. إذا كان `len > limits.max_frame_bytes`، أعد `Err(GrpcWebError::FrameTooLarge { len, max: limits.max_frame_bytes })`.
+/// 5. اقتطع الحمولة (`split_at_checked(len)` -> `TruncatedPayload`).
+/// 6. لعلم `0x00`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::FrameAfterTrailers)`؛ وإلا أضف `GrpcWebFrame::Data(payload.to_vec())`.
+/// 7. لعلم `0x80`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::DuplicateTrailers)`؛ وإلا تحقّق من `UTF-8` (`InvalidTrailersUtf8`)،
 ///    وقسّم النص غير الفارغ بعد `strip_suffix("\r\n")` على `"\r\n"`؛ ارفض الأسطر الفارغة أو المحتوية على `\r`/`\n` منفرد
 ///    أو الفاقدة لـ `':'` بـ `MalformedTrailerLine`، وتحقق من `tchar` للمفتاح (`InvalidTrailerKey`)
 ///    وعدم وجود `\r`/`\n`/`\0`/محارف تحكم في القيمة بعد قصّ `' '`/`'\t'` (`InvalidTrailerValue`)، وطبّع الاسم لأحرف صغيرة.
-/// 6. أي علم آخر -> `Err(GrpcWebError::UnsupportedFlag(other))`.
+/// 8. أي علم آخر -> `Err(GrpcWebError::UnsupportedFlag(other))`.
 pub fn decode_grpc_web_frames(
     _input: &[u8],
-    _max_frame_bytes: usize,
+    _limits: GrpcWebDecodeLimits,
 ) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
     todo!(
-        "فك الإطارات مع فحص max_frame_bytes والأعلام والتذييل الطرفي (FrameAfterTrailers/DuplicateTrailers) وصحة مفاتيح وقيم التذييلات"
+        "فك الإطارات مع فحص max_total_bytes و max_frames و max_frame_bytes والأعلام والتذييل الطرفي (FrameAfterTrailers/DuplicateTrailers) وصحة مفاتيح وقيم التذييلات"
     )
 }
 
@@ -145,6 +186,10 @@ pub fn validate_grpc_web_cors(_policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWeb
 mod tests {
     use super::*;
 
+    fn default_test_limits() -> GrpcWebDecodeLimits {
+        GrpcWebDecodeLimits::new(1024, 16, 4096)
+    }
+
     #[test]
     fn grpc_web_roundtrip_data_and_terminal_trailers_frames() {
         let frames = vec![
@@ -157,7 +202,7 @@ mod tests {
 
         let wire = encode_grpc_web_frames(&frames).unwrap();
         assert_eq!(wire[0], GRPC_WEB_DATA_FLAG);
-        let decoded = decode_grpc_web_frames(&wire, 1024).unwrap();
+        let decoded = decode_grpc_web_frames(&wire, GrpcWebDecodeLimits::default()).unwrap();
         assert_eq!(decoded, frames);
     }
 
@@ -207,7 +252,7 @@ mod tests {
         let mut wire_after = encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap();
         wire_after.extend_from_slice(&encode_grpc_web_frames(std::slice::from_ref(&data)).unwrap());
         assert_eq!(
-            decode_grpc_web_frames(&wire_after, 1024),
+            decode_grpc_web_frames(&wire_after, default_test_limits()),
             Err(GrpcWebError::FrameAfterTrailers)
         );
 
@@ -215,7 +260,7 @@ mod tests {
         wire_dup
             .extend_from_slice(&encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap());
         assert_eq!(
-            decode_grpc_web_frames(&wire_dup, 1024),
+            decode_grpc_web_frames(&wire_dup, default_test_limits()),
             Err(GrpcWebError::DuplicateTrailers)
         );
     }
@@ -225,18 +270,35 @@ mod tests {
         // 1) تجاوز السقف الأقصى لحجم الإطار
         let oversized = encode_grpc_web_frames(&[GrpcWebFrame::Data(vec![0u8; 128])]).unwrap();
         assert_eq!(
-            decode_grpc_web_frames(&oversized, 64),
+            decode_grpc_web_frames(&oversized, GrpcWebDecodeLimits::new(64, 16, 1024)),
             Err(GrpcWebError::FrameTooLarge { len: 128, max: 64 })
         );
 
         // 2) علم غير مدعوم
         let bad_flag = [0x01, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(
-            decode_grpc_web_frames(&bad_flag, 64),
+            decode_grpc_web_frames(&bad_flag, GrpcWebDecodeLimits::new(64, 16, 1024)),
             Err(GrpcWebError::UnsupportedFlag(0x01))
         );
 
-        // 3) رفض أسطر ومفاتيح وقيم التذييلات الفاسدة أثناء فك الترميز
+        // 3) إغراق إطارات صغيرة يتجاوز max_frames
+        let many_small = vec![GrpcWebFrame::Data(vec![1]); 5];
+        let flood_wire = encode_grpc_web_frames(&many_small).unwrap();
+        assert_eq!(
+            decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(64, 4, 1024)),
+            Err(GrpcWebError::TooManyFrames { max: 4 })
+        );
+
+        // 4) تجاوز الميزانية الكلية max_total_bytes
+        assert_eq!(
+            decode_grpc_web_frames(&flood_wire, GrpcWebDecodeLimits::new(64, 16, 16)),
+            Err(GrpcWebError::TotalBytesExceeded {
+                total: flood_wire.len(),
+                max: 16,
+            })
+        );
+
+        // 5) رفض أسطر ومفاتيح وقيم التذييلات الفاسدة أثناء فك الترميز
         let raw_trailer = |payload: &[u8]| -> Vec<u8> {
             let mut buf = vec![GRPC_WEB_TRAILER_FLAG];
             buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -245,19 +307,22 @@ mod tests {
         };
 
         assert!(matches!(
-            decode_grpc_web_frames(&raw_trailer(b"grpc-status: 0\ngrpc-message: ok\n"), 1024),
+            decode_grpc_web_frames(
+                &raw_trailer(b"grpc-status: 0\ngrpc-message: ok\n"),
+                default_test_limits()
+            ),
             Err(GrpcWebError::MalformedTrailerLine(_))
         ));
         assert_eq!(
-            decode_grpc_web_frames(&raw_trailer(b": missing-name\r\n"), 1024),
+            decode_grpc_web_frames(&raw_trailer(b": missing-name\r\n"), default_test_limits()),
             Err(GrpcWebError::InvalidTrailerKey(String::new()))
         );
         assert_eq!(
-            decode_grpc_web_frames(&raw_trailer(b"bad key: 0\r\n"), 1024),
+            decode_grpc_web_frames(&raw_trailer(b"bad key: 0\r\n"), default_test_limits()),
             Err(GrpcWebError::InvalidTrailerKey("bad key".into()))
         );
         assert_eq!(
-            decode_grpc_web_frames(&raw_trailer(b"grpc-status: 0\0\r\n"), 1024),
+            decode_grpc_web_frames(&raw_trailer(b"grpc-status: 0\0\r\n"), default_test_limits()),
             Err(GrpcWebError::InvalidTrailerValue("grpc-status".into()))
         );
     }

@@ -442,7 +442,7 @@ fn main() {
 | **مضاعف قوائم القيم البدائية (`Leaf Scalar Lists`)** | للعقد الورقية بلا أبناء (مثل `tags(first: 1000)`) تُحتسَب التكلفة كـ **`cost × list_multiplier`**، بينما تحتفظ قوائم الكائنات المتداخلة بـ **`cost + children_cost × list_multiplier`**. | ضرب `children_cost` وحده يُنتج `0` عند غياب الأبناء، فيسمح للمهاجم بطلب قوائم نصية/رقمية ضخمة دون استهلاك ميزانية التعقيد. |
 | **قنابل المقاطع الماسية وسلاسل المكدس (`Fragment Bombs & Stack DoS`)** | يجمع **`validate_fragment_graph`** بين **مكدس عمل تكراري على الكومة (`Vec`)** لثبات مكدس الخيط `O(1)`، وكشف الدورات (`CyclicFragment`)، و**التخزين المؤقت (`memoization`) + الجمع المُشبَع (`saturating_add`)** بزمن خطي `O(V + E)`. | فحص الدورات وحده يمرّر مخططًا ماسيًا بلا دورات (`F1 -> [F2, F2]` حتى `F20 -> [F21, F21]`) يتضخم إلى **`2^21 - 1` عقدة**، بينما الاستدعاء العودي على سلسلة خطية عميقة (`20,000` مقطع) يُسقط الخادم بـ **Stack Overflow** قبل التحقق. |
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
