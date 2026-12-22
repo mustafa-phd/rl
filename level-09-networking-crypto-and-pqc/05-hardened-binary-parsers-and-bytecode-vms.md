@@ -67,12 +67,17 @@
 
 ---
 
-## مثال عملي: محلّل `ELF64` صفري النسخ (ترويسة + جدول `Program Headers`) + آلة بايت كود بصلاحيات وذاكرة محدودة
+## مثال عملي متدرّج: محلّل `ELF64` صفري النسخ وآلة البايت كود المحصَّنة في 3 خطوات
+
+نفصل التطبيق العملي إلى ثلاث وحدات مستقلة قابلة للتشغيل تحت `#![forbid(unsafe_code)]`: محلّل ترويسة `ELF64`، ومدقّق أهداف القفز السكوني، ثم حلقة تنفيذ آلة البايت كود المحصَّنة.
+
+### الخطوة 1: محلّل `ELF64` صفري النسخ (الترويسة + حدود جدول `Program Headers`)
+
+يتحقّق هذا المحلّل من البايتات السحرية، ومعمارية `64-bit`، وترتيب البايتات، و`e_version == 1`، و`e_ehsize == 64`، ثم يفحص حدود جدول `Program Headers` بـ `checked_mul`/`checked_add` و`usize::try_from` دون أي نسخ أو `panic!`:
 
 ```rust
 #![forbid(unsafe_code)]
 
-// 1) محلّل صفري النسخ لترويسة ELF64 (64 بايت) — يتحقق من Magic وClass (64-bit) وEndianness والحدود دون أي نسخ أو panic
 #[derive(Debug, PartialEq, Eq)]
 struct Elf64Header {
     is_little_endian: bool,
@@ -97,56 +102,67 @@ fn parse_elf64_header(raw: &[u8]) -> Option<Elf64Header> {
 
     let e_type = read_u16(hdr[16..18].try_into().ok()?);
     let machine = read_u16(hdr[18..20].try_into().ok()?);
-    let e_version = read_u32(hdr[20..24].try_into().ok()?);
-    if e_version != 1 { return None; }                 // e_version = EV_CURRENT (1)
+    if read_u32(hdr[20..24].try_into().ok()?) != 1 { return None; } // e_version = EV_CURRENT
     let entry_point = read_u64(hdr[24..32].try_into().ok()?);
     let phoff = read_u64(hdr[32..40].try_into().ok()?);
-    let e_ehsize = read_u16(hdr[52..54].try_into().ok()?);
-    if e_ehsize != 64 { return None; }                 // حجم ترويسة ELF64 الثابت = 64 بايت
+    if read_u16(hdr[52..54].try_into().ok()?) != 64 { return None; } // e_ehsize = 64
     let phentsize = read_u16(hdr[54..56].try_into().ok()?);
     let phnum = read_u16(hdr[56..58].try_into().ok()?);
 
     // التحقق من حدود جدول Program Headers بحسابات checked_* لمنع فيضان u64 واقتطاع usize
     if phnum > 0 {
-        if phentsize < 56 { return None; }             // حجم مدخل Program Header في ELF64 = 56 بايت
+        if phentsize < 56 { return None; }
         let table_size = u64::from(phentsize).checked_mul(u64::from(phnum))?;
         let table_end = phoff.checked_add(table_size)?;
         let start = usize::try_from(phoff).ok()?;
         let end = usize::try_from(table_end).ok()?;
-        raw.get(start..end)?;                          // يضمن أن الجدول كله داخل حدود الملف
+        raw.get(start..end)?; // يضمن أن الجدول كله داخل حدود الملف
     }
-
     Some(Elf64Header { is_little_endian: is_le, e_type, machine, entry_point, phoff, phentsize, phnum })
 }
 
-// 2) آلة بايت كود محصَّنة بتعليمات تدفق تحكم (JMP/JZ/JNZ) وسدّ وقود (fuel):
-// Halt = 0, PushU8 = 1, Add = 2, Store(slot) = 3, Load(slot) = 4, HostEmit = 5 (يتطلب CAP_EMIT),
-// Sub = 6, Jmp(target) = 7, Jz(target) = 8, Jnz(target) = 9
-const CAP_EMIT: u32 = 1 << 0;
-const OP_HALT: u8 = 0;
-const OP_PUSH_U8: u8 = 1;
-const OP_ADD: u8 = 2;
-const OP_STORE: u8 = 3;
-const OP_LOAD: u8 = 4;
-const OP_HOST_EMIT: u8 = 5;
-const OP_SUB: u8 = 6;
-const OP_JMP: u8 = 7;
-const OP_JZ: u8 = 8;
-const OP_JNZ: u8 = 9;
+fn main() {
+    let mut elf = [0u8; 120];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2; elf[5] = 1; elf[6] = 1; // 64-bit Little-Endian v1
+    elf[16..18].copy_from_slice(&3u16.to_le_bytes());    // ET_DYN (PIE)
+    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());    // e_version = 1
+    elf[24..32].copy_from_slice(&0x401000u64.to_le_bytes());
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes());   // e_phoff = 64
+    elf[52..54].copy_from_slice(&64u16.to_le_bytes());   // e_ehsize = 64
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes());   // e_phentsize = 56
+    elf[56..58].copy_from_slice(&1u16.to_le_bytes());    // e_phnum = 1
+
+    let parsed = parse_elf64_header(&elf).expect("valid ELF64");
+    assert_eq!((parsed.is_little_endian, parsed.e_type, parsed.machine, parsed.entry_point), (true, 3, 0x3E, 0x401000));
+    assert_eq!((parsed.phoff, parsed.phentsize, parsed.phnum), (64, 56, 1));
+    assert_eq!(parse_elf64_header(&elf[..100]), None); // جدول Program Headers مبتور يُرفض بأمان
+    println!("ELF64 verified: {parsed:?}");
+}
+```
+
+### تفكيك صياغة Rust في محلّل `ELF64` (`get(..64)?`، `try_into().ok()?`، و `usize::try_from`)
+
+- **`let hdr = raw.get(..64)?;`:** الفهرسة عبر `raw[..64]` تُحدث `panic!` إذا كان الملف أقصر من 64 بايت؛ أما `get(..64)` فتُرجع `Option<&[u8]>` ويُنهي `?` الدالة بـ `None` بأمان.
+- **`hdr[16..18].try_into().ok()?`:** المترجم يستنتج النوع المستهدف `[u8; 2]` من معامل `read_u16`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتحوّل `.ok()` خطأ `Result` إلى `Option` ليوافق نوع إرجاع الدالة دون `panic!`.
+- **`u64::from(phentsize).checked_mul(...)` + `usize::try_from(table_end).ok()?`:** التحويل `as usize` يقتطع البتّات العليا صامتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
+
+### الخطوة 2: المدقّق السكوني لحدود أهداف القفز (`verify_jump_targets`)
+
+قبل تشغيل أي بايت كود، يمسح المدقّق البرنامج مرة واحدة لجمع بدايات التعليمات الصالحة ويرفض أي تعليمة مبتورة أو هدف قفز يهبط وسط معامل تعليمة أخرى:
+
+```rust
+#![forbid(unsafe_code)]
+
+const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2;
+const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4; const OP_HOST_EMIT: u8 = 5;
+const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u8 = 9;
 
 #[derive(Debug, PartialEq, Eq)]
-enum VmErr {
-    OutOfFuel,
-    StackOverflow,
-    StackUnderflow,
-    MemoryOutOfBounds,
-    IntOverflow,
-    CapabilityDenied,
-    OutputLimitExceeded,
-    BadOpcode,
-}
+enum VerifyErr { BadOpcode, InvalidJumpTarget }
 
-fn verify_jump_targets(code: &[u8]) -> Result<(), VmErr> {
+fn verify_jump_targets(code: &[u8]) -> Result<(), VerifyErr> {
     let mut valid_offsets = vec![false; code.len()];
     let mut jumps = Vec::new();
     let mut ip = 0usize;
@@ -157,38 +173,57 @@ fn verify_jump_targets(code: &[u8]) -> Result<(), VmErr> {
             OP_HALT | OP_ADD | OP_SUB | OP_HOST_EMIT => 1,
             OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
             OP_JMP | OP_JZ | OP_JNZ => {
-                let target_idx = ip.checked_add(1).ok_or(VmErr::BadOpcode)?;
-                let target = usize::from(*code.get(target_idx).ok_or(VmErr::BadOpcode)?);
+                let target_idx = ip.checked_add(1).ok_or(VerifyErr::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VerifyErr::BadOpcode)?);
                 jumps.push(target);
                 2
             }
-            _ => return Err(VmErr::BadOpcode),
+            _ => return Err(VerifyErr::BadOpcode),
         };
-        let next = ip.checked_add(width).ok_or(VmErr::BadOpcode)?;
-        if next > code.len() {
-            return Err(VmErr::BadOpcode);
-        }
+        let next = ip.checked_add(width).ok_or(VerifyErr::BadOpcode)?;
+        if next > code.len() { return Err(VerifyErr::BadOpcode); }
         ip = next;
     }
 
     for target in jumps {
         if !valid_offsets.get(target).copied().unwrap_or(false) {
-            return Err(VmErr::BadOpcode);
+            return Err(VerifyErr::InvalidJumpTarget);
         }
     }
     Ok(())
 }
 
-fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
-    verify_jump_targets(code)?;
+fn main() {
+    assert_eq!(verify_jump_targets(&[OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT]), Ok(()));
+    assert_eq!(verify_jump_targets(&[OP_JMP, 99]), Err(VerifyErr::InvalidJumpTarget));
+    // رفض القفز إلى الإزاحة 1 لأنها بايت المعامل داخل OP_PUSH_U8 وليست بداية تعليمة!
+    assert_eq!(verify_jump_targets(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VerifyErr::InvalidJumpTarget));
+    assert_eq!(verify_jump_targets(&[OP_PUSH_U8]), Err(VerifyErr::BadOpcode));
+    println!("static jump-target verifier passed");
+}
+```
 
-    const MAX_STACK: usize = 64;
-    const MAX_MEM: usize = 16;
-    const MAX_EMIT: usize = 16;
-    let mut stack: Vec<i64> = Vec::new();
-    let mut mem = [0i64; MAX_MEM];
-    let mut emitted = Vec::new();
-    let mut ip = 0usize;
+### الخطوة 3: حلقة تنفيذ آلة البايت كود المحصَّنة (`run_vm`: الوقود، السقوف، الصلاحيات، وصفر انهيار)
+
+تجمع حلقة التنفيذ السدود الخمسة معًا: خصم الوقود قبل كل تعليمة، فحص سقف المكدس والذاكرة والمخرجات (`MAX_STACK`/`MAX_MEM`/`MAX_EMIT`)، اشتراط قناع الصلاحية `CAP_EMIT` لاستدعاء المضيف، وحسابات `checked_add`/`checked_sub` بلا أي `panic!`:
+
+```rust
+#![forbid(unsafe_code)]
+
+const CAP_EMIT: u32 = 1 << 0;
+const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2;
+const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4; const OP_HOST_EMIT: u8 = 5;
+const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u8 = 9;
+
+#[derive(Debug, PartialEq, Eq)]
+enum VmErr {
+    OutOfFuel, StackOverflow, StackUnderflow, MemoryOutOfBounds,
+    IntOverflow, CapabilityDenied, OutputLimitExceeded, BadOpcode,
+}
+
+fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
+    const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const MAX_EMIT: usize = 16;
+    let (mut stack, mut mem, mut emitted, mut ip) = (Vec::<i64>::new(), [0i64; MAX_MEM], Vec::new(), 0usize);
 
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or(VmErr::OutOfFuel)?; // سدّ ضد DoS بالحلقات اللانهائية
@@ -197,39 +232,28 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
             OP_PUSH_U8 => {
                 let imm = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as i64;
                 if stack.len() >= MAX_STACK { return Err(VmErr::StackOverflow); }
-                stack.push(imm);
-                ip += 2;
+                stack.push(imm); ip += 2;
             }
-            OP_ADD => {
-                let b = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                let a = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                stack.push(a.checked_add(b).ok_or(VmErr::IntOverflow)?); // سدّ ضد فيضان الأعداد
-                ip += 1;
+            OP_ADD | OP_SUB => {
+                let (b, a) = (stack.pop().ok_or(VmErr::StackUnderflow)?, stack.pop().ok_or(VmErr::StackUnderflow)?);
+                let res = if op == OP_ADD { a.checked_add(b) } else { a.checked_sub(b) };
+                stack.push(res.ok_or(VmErr::IntOverflow)?); ip += 1;
             }
             OP_STORE => {
                 let slot = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
                 let val = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                *mem.get_mut(slot).ok_or(VmErr::MemoryOutOfBounds)? = val;
-                ip += 2;
+                *mem.get_mut(slot).ok_or(VmErr::MemoryOutOfBounds)? = val; ip += 2;
             }
             OP_LOAD => {
                 let slot = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
                 if stack.len() >= MAX_STACK { return Err(VmErr::StackOverflow); }
-                stack.push(*mem.get(slot).ok_or(VmErr::MemoryOutOfBounds)?);
-                ip += 2;
+                stack.push(*mem.get(slot).ok_or(VmErr::MemoryOutOfBounds)?); ip += 2;
             }
             OP_HOST_EMIT => {
-                if (caps & CAP_EMIT) == 0 { return Err(VmErr::CapabilityDenied); } // لا سلطة محيطة!
+                if (caps & CAP_EMIT) == 0 { return Err(VmErr::CapabilityDenied); } // لا سلطة محيطة
                 let val = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                if emitted.len() >= MAX_EMIT { return Err(VmErr::OutputLimitExceeded); } // سدّ ضد تضخم المخرجات
-                emitted.push(val);
-                ip += 1;
-            }
-            OP_SUB => {
-                let b = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                let a = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                stack.push(a.checked_sub(b).ok_or(VmErr::IntOverflow)?);
-                ip += 1;
+                if emitted.len() >= MAX_EMIT { return Err(VmErr::OutputLimitExceeded); }
+                emitted.push(val); ip += 1;
             }
             OP_JMP => {
                 let target = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
@@ -240,8 +264,7 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
                 let target = *code.get(ip + 1).ok_or(VmErr::BadOpcode)? as usize;
                 if target >= code.len() { return Err(VmErr::BadOpcode); }
                 let cond = stack.pop().ok_or(VmErr::StackUnderflow)?;
-                let take_jump = if op == OP_JZ { cond == 0 } else { cond != 0 };
-                ip = if take_jump { target } else { ip + 2 };
+                ip = if (op == OP_JZ && cond == 0) || (op == OP_JNZ && cond != 0) { target } else { ip + 2 };
             }
             _ => return Err(VmErr::BadOpcode),
         }
@@ -250,72 +273,36 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
 }
 
 fn main() {
-    // ELF64 صالح مع جدول Program Header واحد (64 + 56 = 120 بايت)
-    let mut elf = [0u8; 120];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; elf[5] = 1; elf[6] = 1; // 64-bit Little-Endian v1
-    elf[16..18].copy_from_slice(&3u16.to_le_bytes());      // ET_DYN (PIE)
-    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());   // x86_64
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());      // e_version = 1
-    elf[24..32].copy_from_slice(&0x401000u64.to_le_bytes());
-    elf[32..40].copy_from_slice(&64u64.to_le_bytes());     // e_phoff = 64
-    elf[52..54].copy_from_slice(&64u16.to_le_bytes());     // e_ehsize = 64
-    elf[54..56].copy_from_slice(&56u16.to_le_bytes());     // e_phentsize = 56
-    elf[56..58].copy_from_slice(&1u16.to_le_bytes());      // e_phnum = 1
-    let parsed = parse_elf64_header(&elf).expect("valid ELF64");
-    assert_eq!(parsed.phnum, 1);
-
-    // برنامج 1: حساب وذاكرة واستدعاء مضيف مقيَّد بالصلاحية => (42, [42])
+    // 1) صلاحيات HostCall: رفض بدون CAP_EMIT ونجاح مع CAP_EMIT
     let prog = [OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_STORE, 0, OP_LOAD, 0, OP_HOST_EMIT, OP_LOAD, 0, OP_HALT];
-    assert_eq!(run_vm(&prog, 100, 0), Err(VmErr::CapabilityDenied)); // بدون صلاحية => رفض فوري
-    let (val, log) = run_vm(&prog, 100, CAP_EMIT).expect("valid execution");
-    assert_eq!((val, log), (42, vec![42]));
+    assert_eq!(run_vm(&prog, 100, 0), Err(VmErr::CapabilityDenied));
+    assert_eq!(run_vm(&prog, 100, CAP_EMIT), Ok((42, vec![42])));
 
-    // برنامج 2: قفز غير مشروط (JMP) + حلقة عدّ تنازلي بـ JNZ لحساب 5+4+3+2+1 = 15 + تفرّع JZ
-    let jmp_skip = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT];
-    assert_eq!(run_vm(&jmp_skip, 10, 0), Ok((42, vec![])));
-    let jz_branch = [OP_PUSH_U8, 0, OP_JZ, 6, OP_PUSH_U8, 1, OP_PUSH_U8, 7, OP_HALT];
-    assert_eq!(run_vm(&jz_branch, 10, 0), Ok((7, vec![])));
+    // 2) تدفق التحكم (JMP / JZ / حلقة عدّ تنازلي JNZ لحساب 5+4+3+2+1 = 15)
+    assert_eq!(run_vm(&[OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT], 10, 0), Ok((42, vec![])));
+    assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JZ, 6, OP_PUSH_U8, 1, OP_PUSH_U8, 7, OP_HALT], 10, 0), Ok((7, vec![])));
     let loop_sum = [
-        OP_PUSH_U8, 5, OP_STORE, 0, // mem[0] = n = 5
-        OP_PUSH_U8, 0, OP_STORE, 1, // mem[1] = sum = 0
-        // loop (ip = 8):
-        OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, // sum += n
-        OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, // n -= 1
-        OP_LOAD, 0, OP_JNZ, 8, // إذا n != 0 اقفز إلى 8
-        OP_LOAD, 1, OP_HALT,
+        OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1,
+        OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1,
+        OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0,
+        OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT,
     ];
     assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
 
-    // سدّ الوقود يوقف الحلقات اللانهائية، والتحقق السكوني يرفض أهداف القفز الخارجة عن البايت كود أو وسط تعليمة
+    // 3) سدّ الوقود + سقف المخرجات (MAX_EMIT) + ثابت "صفر انهيار" على مدخلات مشوَّهة
     assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmErr::OutOfFuel));
-    assert_eq!(run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 0], 50, 0), Err(VmErr::OutOfFuel));
-    assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmErr::BadOpcode));
-    assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0), Err(VmErr::BadOpcode));
-
-    // فحص سقف المخرجات (MAX_EMIT): 17 عملية HostEmit تُرفض قبل تضخّم المتجه
-    let mut flood = Vec::new();
-    for _ in 0..17 {
-        flood.extend_from_slice(&[OP_PUSH_U8, 7, OP_HOST_EMIT]);
-    }
+    let mut flood: Vec<u8> = (0..17).flat_map(|_| [OP_PUSH_U8, 7, OP_HOST_EMIT]).collect();
     flood.push(OP_HALT);
     assert_eq!(run_vm(&flood, 100, CAP_EMIT), Err(VmErr::OutputLimitExceeded));
-
-    // فحص مصغّر لثابت "صفر انهيار" (0 Panics) على مدخلات مشوَّهة
     for malformed in [&[][..], &[1], &[3, 99], &[4, 200], &[255, 255]] {
         assert!(run_vm(malformed, 10, CAP_EMIT).is_err());
     }
-    println!("ELF={parsed:?} | VM=Ok({val}) | loop_sum=15");
+    println!("VM verified: Ok(42), loop_sum=15, all traps enforced");
 }
 ```
 
-> **ملاحظة صياغية (`.try_into().ok()?`):** تحوّل الشريحة الديناميكية `&[u8]` إلى مصفوفة ثابتة الطول (`[u8; 2]` أو `[u8; 8]`) عبر `TryFrom` دون `panic!`، ثم تحوّل `.ok()?` أي فشل في الطول من `Result` إلى `Option::None` ليخرج المحلّل بأمان.
+### تفكيك صياغة Rust في آلة البايت كود (`while let Some(&op)` و `*mem.get_mut(slot)`)
 
-### تفكيك صياغة Rust من المبادئ الأولى (`try_into().ok()?`، `usize::try_from`، و `while let Some(&op)`)
-
-- **`let hdr = raw.get(..64)?;`:** الفهرسة عبر `raw[..64]` تُحدث `panic!` إذا كان الملف أقصر من 64 بايت؛ أما `get(..64)` فتُرجع `Option<&[u8]>` ويُنهي `?` الدالة بـ `None` بأمان.
-- **`hdr[16..18].try_into().ok()?`:** المترجم يستنتج النوع المستهدف `[u8; 2]` من معامل `read_u16`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتحوّل `.ok()` خطأ `Result` إلى `Option` ليوافق نوع إرجاع الدالة.
-- **`u64::from(phentsize).checked_mul(...)` + `usize::try_from(table_end).ok()?`:** التحويل `as usize` يقتطع البتّات العليا صامتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
 - **`while let Some(&op) = code.get(ip)`:** حلقة مطابقة نمط تخرج نظيفًا عند وصول `ip` لنهاية البايت كود دون فحص `ip < code.len()` ثم فهرسة مزدوجة، ويفك `&op` المرجع `&u8` إلى بايت `u8`.
 - **`*mem.get_mut(slot).ok_or(VmErr::MemoryOutOfBounds)? = val;`:** يُرجع `get_mut(slot)` القيمة `Option<&mut i64>`؛ بعد تحويل `None` إلى خطأ مهيكل عبر `ok_or(...)?`، يكتب `*` القيمة الجديدة مباشرةً في الخانة المفحوصة بلا أي `unsafe`.
 

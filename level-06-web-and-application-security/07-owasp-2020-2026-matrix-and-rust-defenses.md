@@ -358,9 +358,9 @@ fn main() {
 
 | المعيار | دوره العملي في دورة التطوير | خريطة الربط المباشرة بدروس المستوى 6 |
 | --- | --- | --- |
-| **[`OWASP ASVS 5.0`](https://owasp.org/www-project-application-security-verification-standard/)** | معيار التحقق الهندسي من متطلبات الأمن (L1/L2/L3) قبل الإطلاق | المصادقة والجلسات (`6.1`، `6.1ب`)، التفويض (`6.2`)، أمن المتصفح و`CSRF`/`CORS` (`6.3`)، التحقق ورفع الملفات (`6.4`)، البروتوكولات و`API`/`GraphQL` (`6.5`)، التهيئة والخطأ المغلق (`6.6`–`6.7`) |
-| **[`MITRE CWE Top 25`](https://cwe.mitre.org/top25/)** | تصنيف أخطر 25 ضعفًا برمجيًا واقعيًا وفق بيانات CVEs الفعلية | `CWE-79` (XSS) و`CWE-89` (SQLi) و`CWE-78` (OS Cmd) و`CWE-22` (Path Traversal) و`CWE-434` (File Upload) في `6.4`؛ `CWE-352` (CSRF) في `6.3`؛ `CWE-862`/`CWE-863` (Authz) في `6.2`؛ `CWE-918` (SSRF) في `6.5` |
-| **[`OWASP WSTG`](https://owasp.org/www-project-web-security-testing-guide/)** | دليل الاختبار الاختراقي المنهجي للتحقق العملي من كل ضابط أمني | `WSTG-ATHN`/`WSTG-SESS` (`6.1`، `6.1ب`)، `WSTG-ATHZ` (`6.2`)، `WSTG-CLNT` (`6.3`–`6.4`)، `WSTG-INPV` (`6.4`)، `WSTG-APIT` (`6.5`)، `WSTG-CONF` (`6.6`) |
+| **[`OWASP ASVS 5.0`](https://owasp.org/www-project-application-security-verification-standard/)** | معيار التحقق الهندسي من متطلبات الأمن (L1/L2/L3) قبل الإطلاق | المصادقة والجلسات (`6.1`، `6.1ب`)، التفويض (`6.2`)، أمن المتصفح و`CSRF`/`CORS` (`6.3`)، التحقق ورفع الملفات (`6.4`)، البروتوكولات و`API`/`GraphQL` (`6.5`، `6.5ب`)، التهيئة والخطأ المغلق (`6.6`–`6.7`) |
+| **[`MITRE CWE Top 25`](https://cwe.mitre.org/top25/)** | تصنيف أخطر 25 ضعفًا برمجيًا واقعيًا وفق بيانات CVEs الفعلية | `CWE-79` (XSS) و`CWE-89` (SQLi) و`CWE-78` (OS Cmd) و`CWE-22` (Path Traversal) و`CWE-434` (File Upload) في `6.4`؛ `CWE-352` (CSRF) في `6.3`؛ `CWE-862`/`CWE-863` (Authz) في `6.2`؛ `CWE-918` (SSRF) في `6.5` وسباقات التزامن في `6.5ب` |
+| **[`OWASP WSTG`](https://owasp.org/www-project-web-security-testing-guide/)** | دليل الاختبار الاختراقي المنهجي للتحقق العملي من كل ضابط أمني | `WSTG-ATHN`/`WSTG-SESS` (`6.1`، `6.1ب`)، `WSTG-ATHZ` (`6.2`)، `WSTG-CLNT` (`6.3`–`6.4`)، `WSTG-INPV` (`6.4`)، `WSTG-APIT` (`6.5`، `6.5ب`)، `WSTG-CONF` (`6.6`) |
 
 ---
 

@@ -9,32 +9,63 @@
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
 
-```rust
-use std::collections::HashMap;
+نبني خط أنابيب المصادقة على ثلاث مراحل مستقلة وقابلة للتشغيل (تجد التكامل الكامل في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)):
 
-// دالة تجزئة تعليمية حتمية لنمذجة PKCE S256 وتوقيع المفاتيح (في الإنتاج: SHA-256 و Ed25519/RSA)
+### 1) تحقق `PKCE S256` وحارس `OIDC` (`state` و`nonce`)
+
+قبل إصدار أي رمز وصول، يفرض `RFC 7636` طول `code_verifier` بين `43..=128` محرفًا ومطابقة التحدّي (`S256`) مع ربط `state` (ضد CSRF) و`nonce` (ضد إعادة تشغيل `ID Token`):
+
+```rust
+// دالة تجزئة تعليمية حتمية لنمذجة PKCE S256 (في الإنتاج: SHA-256 + Base64URL بدون حشو)
 fn demo_hash(data: &[u8]) -> u64 {
     data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Alg { EdDsa, Rs256, Hs256, None }
-
-struct RawJwt {
-    alg: Alg,
-    kid: &'static str,
-    iss: &'static str,
-    aud: &'static str,
-    sub: &'static str,
-    nonce: &'static str,
-    scope: &'static str,
-    exp: u64,
-    nbf: u64,
-    jti: &'static str,
-    sig_tag: u64,
+fn verify_pkce_s256(code_verifier: &str, expected_challenge: u64) -> Result<(), &'static str> {
+    if code_verifier.len() < 43 || code_verifier.len() > 128 {
+        return Err("invalid verifier length (RFC 7636 requires 43..=128)");
+    }
+    if demo_hash(code_verifier.as_bytes()) != expected_challenge {
+        return Err("pkce challenge mismatch");
+    }
+    Ok(())
 }
 
-// مخزن إلغاء jti محدود بـ TTL: يمنع نمو الذاكرة بلا حد عبر تقليم القيود المنتهية
+fn verify_oidc_callback(
+    expected_state: &str,
+    got_state: &str,
+    expected_nonce: &str,
+    got_nonce: &str,
+) -> Result<(), &'static str> {
+    if expected_state.is_empty() || got_state != expected_state {
+        return Err("oidc state mismatch (possible Login CSRF)");
+    }
+    if expected_nonce.is_empty() || got_nonce != expected_nonce {
+        return Err("oidc nonce mismatch (possible ID token replay)");
+    }
+    Ok(())
+}
+
+fn main() {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
+    assert_eq!(verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())), Ok(()));
+    assert!(verify_pkce_s256("too-short", 0).is_err());
+    assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
+    assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
+    println!("PKCE S256 & OIDC state/nonce guard verified");
+}
+```
+
+### 2) تدوير `JWKS` محمي بالتبريد ومخزن إلغاء `jti` محدود بـ `TTL`
+
+عند ظهور `kid` جديد أثناء تدوير المفاتيح، يحدّث `JwksCache` اللقطة مرةً واحدةً فقط مع حارس تبريد (`cooldown_secs`) يمنع إغراق مزوّد الهوية بطلبات `kid` عشوائية، بينما يقلّم `RevocationStore` قيود `jti` المنتهية لمنع تسرب الذاكرة:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Alg { EdDsa }
+
 #[derive(Default)]
 struct RevocationStore {
     entries: HashMap<&'static str, u64>, // jti -> expires_at_unix
@@ -59,7 +90,6 @@ impl RevocationStore {
     }
 }
 
-// كاش JWKS ديناميكي مع تثبيت الخوارزمية، رفض القوائم الفارغة/kid المكرر، وحارس تبريد (في الإنتاج: ساعة رتيبة Instant)
 struct JwksCache {
     keys: HashMap<&'static str, (Alg, u64)>, // kid -> (pinned_alg, key_material)
     cooldown_secs: u64,
@@ -68,30 +98,22 @@ struct JwksCache {
 
 impl JwksCache {
     fn new(initial: Vec<(&'static str, Alg, u64)>, cooldown_secs: u64) -> Self {
-        let keys = initial.into_iter().map(|(k, a, v)| (k, (a, v))).collect();
-        Self { keys, cooldown_secs, last_refresh_tick: None }
+        Self { keys: initial.into_iter().map(|(k, a, v)| (k, (a, v))).collect(), cooldown_secs, last_refresh_tick: None }
     }
 
     fn resolve_with_refresh<F>(&mut self, kid: &str, now_tick: u64, refresh: F) -> Result<(Alg, u64), &'static str>
     where
         F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
     {
-        if let Some(&entry) = self.keys.get(kid) {
-            return Ok(entry);
-        }
-        // حارس التبريد: يمنع إغراق kid عشوائية من توليد عاصفة طلبات نحو مزوّد الهوية
+        if let Some(&entry) = self.keys.get(kid) { return Ok(entry); }
         if self.last_refresh_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
             return Err("unknown kid (refresh cooldown active)");
         }
         let fetched = refresh();
-        if fetched.is_empty() {
-            return Err("empty jwks rejected (keeping previous snapshot)");
-        }
+        if fetched.is_empty() { return Err("empty jwks rejected"); }
         let mut next = HashMap::with_capacity(fetched.len());
         for (k, a, v) in fetched {
-            if next.insert(k, (a, v)).is_some() {
-                return Err("duplicate kid in jwks rejected (keeping previous snapshot)");
-            }
+            if next.insert(k, (a, v)).is_some() { return Err("duplicate kid in jwks rejected"); }
         }
         // تسجيل وقت التحديث فقط بعد نجاح الجلب والتحقق (آمن ضد الإلغاء والفشل)
         self.last_refresh_tick = Some(now_tick);
@@ -100,18 +122,51 @@ impl JwksCache {
     }
 }
 
-// وحدة معزولة للـ Typestate المختوم: حقول خاصة + mod sealed + PhantomData<fn() -> State>
+fn main() {
+    let mut jwks = JwksCache::new(vec![("key-2026-01", Alg::EdDsa, 9917)], 30);
+    let mut refresh_calls = 0usize;
+    let entry = jwks.resolve_with_refresh("key-2026-02", 1500, || {
+        refresh_calls += 1;
+        vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)]
+    }).unwrap();
+    assert_eq!((entry, refresh_calls), ((Alg::EdDsa, 4242), 1));
+    // إغراق kid مجهول أثناء التبريد (1505 - 1500 < 30) لا يُشغّل التحديث
+    assert!(jwks.resolve_with_refresh("kid-attacker", 1505, || { refresh_calls += 1; vec![] }).is_err());
+    assert_eq!(refresh_calls, 1);
+
+    let mut rev = RevocationStore::default();
+    rev.revoke_until("jti-old-1", 1400);
+    rev.revoke_until("jti-900", 2000);
+    assert_eq!(rev.prune_expired(1500), 1);
+    assert!(rev.is_revoked_at("jti-900", 1500));
+    println!("JWKS cooldown rotation & jti TTL revocation verified");
+}
+```
+
+### 3) خط أنابيب الرمز بـ `Typestate` المختوم (`Token<Unverified>` ← `Token<Verified>`)
+
+يفرض `mod auth_token` مع `mod sealed` و`PhantomData<fn() -> State>` أن المعالجات المحمية لا تقبل إلا `Token<Verified>` بعد تثبيت الخوارزمية والتحقق من التوقيع والمطالبات و`jti`:
+
+```rust
+fn demo_hash(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Alg { EdDsa, Rs256, Hs256, None }
+
+struct RawJwt {
+    alg: Alg, iss: &'static str, aud: &'static str, sub: &'static str,
+    nonce: &'static str, scope: &'static str, exp: u64, nbf: u64, jti: &'static str, sig_tag: u64,
+}
+
 mod auth_token {
     use std::marker::PhantomData;
-    use super::{demo_hash, Alg, JwksCache, RawJwt, RevocationStore};
+    use super::{demo_hash, Alg, RawJwt};
 
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait TokenState: sealed::Sealed {}
 
-    // علامات حالة صفرية الحجم (0 بايت) وغير قابلة للإنشاء خارج الوحدة
     pub struct Unverified(());
     pub struct Verified(());
     impl sealed::Sealed for Unverified {}
@@ -131,32 +186,22 @@ mod auth_token {
             Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData }
         }
 
-        pub fn verify<F>(
+        pub fn verify(
             self,
             raw: &RawJwt,
-            jwks: &mut JwksCache,
+            pinned_key: (Alg, u64),
             expected_nonce: &str,
             now: u64,
-            revocations: &RevocationStore,
-            refresh_jwks: F,
-        ) -> Result<Token<Verified>, &'static str>
-        where
-            F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
-        {
-            // 1) رفض alg: none مبكرًا قبل أي استعلام JWKS
+            revoked_jti: &[&str],
+        ) -> Result<Token<Verified>, &'static str> {
             if raw.alg == Alg::None { return Err("alg:none rejected"); }
-            // 2) حلّ kid مع تحديث JWKS محمي بالتبريد، ثم تثبيت alg ضد المفتاح الموثوق
-            let (pinned_alg, key) = jwks.resolve_with_refresh(raw.kid, now, refresh_jwks)?;
-            if raw.alg != pinned_alg { return Err("disallowed algorithm"); }
-            let expected_sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, key).as_bytes());
+            if raw.alg != pinned_key.0 { return Err("disallowed algorithm"); }
+            let expected_sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, pinned_key.1).as_bytes());
             if raw.sig_tag != expected_sig { return Err("invalid signature"); }
-            // 3) المطالبات القياسية + nonce + فحص jti الإلزامي بفشل مغلق
             if raw.iss != "https://idp.example.com" || raw.aud != "api.example.com" { return Err("bad iss/aud"); }
             if now < raw.nbf || now >= raw.exp { return Err("token not active or expired"); }
             if raw.nonce != expected_nonce { return Err("oidc nonce mismatch"); }
-            if raw.jti.trim().is_empty() { return Err("missing jti"); }
-            if revocations.is_revoked_at(raw.jti, now) { return Err("token revoked"); }
-
+            if raw.jti.trim().is_empty() || revoked_jti.contains(&raw.jti) { return Err("token revoked"); }
             Ok(Token { sub: self.sub, scope: self.scope, _state: PhantomData })
         }
     }
@@ -167,76 +212,36 @@ mod auth_token {
     }
 }
 
-fn verify_pkce_s256(code_verifier: &str, expected_challenge: u64) -> Result<(), &'static str> {
-    if code_verifier.len() < 43 || code_verifier.len() > 128 {
-        return Err("invalid verifier length (RFC 7636 requires 43..=128)");
-    }
-    if demo_hash(code_verifier.as_bytes()) != expected_challenge {
-        return Err("pkce challenge mismatch");
-    }
-    Ok(())
-}
-
-// المعالج المحمي يقبل Token<Verified> فقط — مستحيل تمرير Token<Unverified> أو تزويره!
 fn protected_handler(tok: &auth_token::Token<auth_token::Verified>) -> String {
     format!("user={} scope={}", tok.sub(), tok.scope())
 }
 
 fn main() {
-    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
-    verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())).unwrap();
-
-    let mut jwks = JwksCache::new(vec![("key-2026-01", Alg::EdDsa, 9917)], 30);
-    let mut revocations = RevocationStore::default();
-    revocations.revoke_until("jti-old-1", 1400);
-    let mut refresh_calls = 0usize;
-
-    // تدوير مفتاح جديد (key-2026-02) غير موجود في الكاش الأولي -> تحديث واحد ناجح
     let sig_v2 = demo_hash(b"https://idp.example.com:usr_42:jti-900:4242");
     let jwt = RawJwt {
-        alg: Alg::EdDsa, kid: "key-2026-02", iss: "https://idp.example.com",
-        aud: "api.example.com", sub: "usr_42", nonce: "n-77", scope: "orders:read",
-        exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: sig_v2,
+        alg: Alg::EdDsa, iss: "https://idp.example.com", aud: "api.example.com", sub: "usr_42",
+        nonce: "n-77", scope: "orders:read", exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: sig_v2,
     };
-
     let verified = auth_token::Token::from_raw(&jwt)
-        .verify(&jwt, &mut jwks, "n-77", 1500, &revocations, || {
-            refresh_calls += 1;
-            vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)]
-        })
+        .verify(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &[])
         .unwrap();
-    assert_eq!(refresh_calls, 1);
     assert_eq!(protected_handler(&verified), "user=usr_42 scope=orders:read");
 
-    // تثبيت الخوارزمية: رفض alg:none وخلط الخوارزميات (HS256 / RS256)
     for bad_alg in [Alg::None, Alg::Hs256, Alg::Rs256] {
         let bad = RawJwt { alg: bad_alg, ..jwt };
-        assert!(auth_token::Token::from_raw(&bad)
-            .verify(&bad, &mut jwks, "n-77", 1500, &revocations, Vec::new)
-            .is_err());
+        assert!(auth_token::Token::from_raw(&bad).verify(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
     }
-
-    // إغراق kid مجهول أثناء التبريد (1505 - 1500 < 30) لا يُشغّل التحديث
-    let flood = RawJwt { kid: "kid-attacker", ..jwt };
-    assert!(auth_token::Token::from_raw(&flood)
-        .verify(&flood, &mut jwks, "n-77", 1505, &revocations, || { refresh_calls += 1; vec![] })
-        .is_err());
-    assert_eq!(refresh_calls, 1);
-
-    // تقليم القيود المنتهية (1400 <= 1500) وإلغاء jti-900 فورًا
-    assert_eq!(revocations.prune_expired(1500), 1);
-    revocations.revoke_until("jti-900", 2000);
     assert_eq!(
-        auth_token::Token::from_raw(&jwt)
-            .verify(&jwt, &mut jwks, "n-77", 1500, &revocations, Vec::new)
-            .err(),
+        auth_token::Token::from_raw(&jwt).verify(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(),
         Some("token revoked")
     );
-    println!("auth pipeline verified: {}", protected_handler(&verified));
+    println!("sealed typestate auth pipeline verified: {}", protected_handler(&verified));
 }
 ```
 
 ### التكامل الإنتاجي في `Axum` + `Tower` مع `jsonwebtoken` و`pasetors` و`oauth2`/`openidconnect`
+
+يربط المستخرج `FromRequestParts<Arc<AuthState>>` لقطة `JWKS` الخالية من الأقفال (`tokio::sync::watch`) بحارس التبريد (`refresh_gate`) وفحص `typ == "at+jwt"` و`exp - iat <= 900s` وفحص إلغاء `jti` قبل تسليم `VerifiedUser` لأي معالج `Axum`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و axum_extra و tower و jsonwebtoken و pasetors و oauth2 و openidconnect]

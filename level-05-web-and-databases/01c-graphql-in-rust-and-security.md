@@ -2,7 +2,7 @@
 
 يقدّم **`GraphQL`** نموذج **رسم بياني واحد مقيّد بالأنواع (Single Typed Graph)** فوق نقطة نهاية `HTTP` واحدة حيث يحدّد العميل الحقول المطلوبة بالضبط؛ وفي Rust يُبنى الإنتاجي منه عادةً بنهج **Code-First** عبر **`async-graphql`** فوق **`Axum`** مع **`DataLoader`** على نطاق الطلب للقضاء على مشكلة **`N+1`**، ومصفوفة تحصين إلزامية ضد هجمات طبقة الاستعلام (**حدود العمق والتعقيد والأسماء المستعارة والمقاطع الدائرية، الاستعلامات المثبَّتة `Persisted Queries`، التفويض على مستوى الحقل داخل الـ Resolver، وتعطيل `Introspection` و`GraphiQL` في الإنتاج**).
 
-> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md). أما الاستغلال الهجومي المتقدم (Batching/Introspection Recon/SSRF/Race) من منظور الفريق الأحمر فمرجعه الأساسي في [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](../level-06-web-and-application-security/05-protocol-ssrf-cache-race-and-graphql.md).
+> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md). أما الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race) من منظور الفريق الأحمر فمرجعه الأساسي في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتوجيه وأمن `GraphQL`](../level-06-web-and-application-security/05b-cache-race-routing-and-graphql-security.md).
 >
 > **الحزمة العملية المرافقة:** راجع وحدة [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) ضمن [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
@@ -93,99 +93,51 @@ fn main() {
 
 يعمل امتداد `AliasLimitExtension::parse_query` **قبل** مرحلة التحقق في `async-graphql` (بما فيها `.limit_depth(6)`). لذلك لا يجوز اجتياز شجرة الاستعلام أو المقاطع باستدعاء عودي على مكدس الخيط (`Call Stack`)؛ فاستعلام خطي عميق قد يستنزف مكدس عامل `Tokio` (2 MiB افتراضيًا) ويُسقط الخادم بهجوم **Stack-Overflow DoS** قبل وصوله إلى قواعد التحقق. الحل الجذري هو اجتياز تكراري على **مكدس عمل صريح في الكومة (`Vec`)** يفرض **سقف العمق (`max_depth`) والأسماء المستعارة (`max_aliases`) ورفض الدورات (`visiting`) وميزانية العقد الموسَّعة (`max_expanded_nodes`)** مع **التخزين المؤقت (`memoization`)** بزمن خطي `O(V + E)`.
 
+#### 1) مصنع الامتداد `AliasLimit` وإطارات التقييم التكراري على الكومة (`EvalFrame`)
+
+نعرّف أولًا حدود الاستعلام (`QueryLimits`) وهياكل الإحصاء وإطارات مكدس العمل الصريح (`EvalFrame`) مع دالة التحقق الفوري `check_limits` التي تُوقف الاستعلام بمجرد تجاوز العمق أو الأسماء المستعارة أو العقد الموسَّعة:
+
 ```rust
-// [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-graphql-axum = "7" و async-trait و axum = "0.8" و tokio]
+// [خارجي: يتطلب async-graphql = "7" و async-trait]
 use async_graphql::{
-    dataloader::{DataLoader, Loader},
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
-    parser::types::{ExecutableDocument, Selection, SelectionSet},
-    Context, EmptyMutation, EmptySubscription, Guard, InputObject, Object, Result, Schema,
-    ServerError, ServerResult, SimpleObject, Variables,
+    extensions::{Extension, ExtensionFactory},
+    parser::types::SelectionSet,
+    ServerError, ServerResult,
 };
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::{extract::State, http::HeaderMap, routing::post, Router};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 const MAX_DEPTH: usize = 6;
 const MAX_ALIASES: usize = 10;
 const MAX_EXPANDED_NODES: usize = 1_000;
 
 #[derive(Clone, Copy)]
-struct QueryLimits {
-    max_depth: usize,
-    max_aliases: usize,
-    max_expanded_nodes: usize,
-}
+struct QueryLimits { max_depth: usize, max_aliases: usize, max_expanded_nodes: usize }
 
 // امتداد async-graphql لفرض حدود العمق والأسماء المستعارة وتوسّع المقاطع تكراريًا على الكومة بزمن O(V + E)
-struct AliasLimit {
-    limits: QueryLimits,
-}
-
+struct AliasLimit { limits: QueryLimits }
 impl AliasLimit {
     fn new(max_depth: usize, max_aliases: usize, max_expanded_nodes: usize) -> Self {
-        Self {
-            limits: QueryLimits {
-                max_depth,
-                max_aliases,
-                max_expanded_nodes,
-            },
-        }
+        Self { limits: QueryLimits { max_depth, max_aliases, max_expanded_nodes } }
     }
 }
-
 impl ExtensionFactory for AliasLimit {
-    fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(AliasLimitExtension {
-            limits: self.limits,
-        })
-    }
+    fn create(&self) -> Arc<dyn Extension> { Arc::new(AliasLimitExtension { limits: self.limits }) }
 }
 
-struct AliasLimitExtension {
-    limits: QueryLimits,
-}
+struct AliasLimitExtension { limits: QueryLimits }
 
 #[derive(Clone, Copy, Default)]
-struct SelectionStats {
-    aliases: usize,
-    expanded_nodes: usize,
-    max_depth: usize,
-}
+struct SelectionStats { aliases: usize, expanded_nodes: usize, max_depth: usize }
 
 enum EvalFrame<'a> {
-    EnterSelectionSet {
-        set: &'a SelectionSet,
-        depth: usize,
-        add_alias: bool,
-        add_node: bool,
-        is_field: bool,
-    },
-    ExitSelectionSet {
-        item_count: usize,
-        add_alias: bool,
-        add_node: bool,
-        is_field: bool,
-    },
-    EnterFragment {
-        name: &'a str,
-        caller_depth: usize,
-    },
-    ExitFragment {
-        name: &'a str,
-        caller_depth: usize,
-        has_body: bool,
-    },
+    EnterSelectionSet { set: &'a SelectionSet, depth: usize, add_alias: bool, add_node: bool, is_field: bool },
+    ExitSelectionSet { item_count: usize, add_alias: bool, add_node: bool, is_field: bool },
+    EnterFragment { name: &'a str, caller_depth: usize },
+    ExitFragment { name: &'a str, caller_depth: usize, has_body: bool },
 }
 
 fn depth_error(depth: usize, max_depth: usize) -> ServerError {
-    ServerError::new(
-        format!("query depth ({depth}) exceeds maximum allowed ({max_depth})"),
-        None,
-    )
+    ServerError::new(format!("query depth ({depth}) exceeds maximum allowed ({max_depth})"), None)
 }
 
 fn check_limits(stats: SelectionStats, limits: QueryLimits) -> ServerResult<()> {
@@ -194,25 +146,26 @@ fn check_limits(stats: SelectionStats, limits: QueryLimits) -> ServerResult<()> 
     }
     if stats.expanded_nodes > limits.max_expanded_nodes {
         return Err(ServerError::new(
-            format!(
-                "expanded selection count ({}) exceeds maximum allowed ({})",
-                stats.expanded_nodes, limits.max_expanded_nodes
-            ),
+            format!("expanded selection count ({}) exceeds maximum allowed ({})", stats.expanded_nodes, limits.max_expanded_nodes),
             None,
         ));
     }
     if stats.aliases > limits.max_aliases {
         return Err(ServerError::new(
-            format!(
-                "alias count ({}) exceeds maximum allowed ({})",
-                stats.aliases, limits.max_aliases
-            ),
+            format!("alias count ({}) exceeds maximum allowed ({})", stats.aliases, limits.max_aliases),
             None,
         ));
     }
     Ok(())
 }
+```
 
+#### 2) اجتياز AST والمقاطع تكراريًا بالتخزين المؤقت (`O(V + E)` بلا استدعاء عودي)
+
+تُقيّم الدالة `evaluate_iterative` شجرة الاختيارات والمقاطع باستخدام مكدس `Vec<EvalFrame>` في الكومة، ومجموعة `visiting` لكشف الدورات الفوري، وخريطة `memo` لكبح قنابل المقاطع الماسية بزمن خطي (يطابق منطق [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)):
+
+```rust
+// [خارجي: يتطلب async-graphql = "7"]
 // اجتياز تكراري خالص على مكدس عمل في الكومة (صفر استدعاءات عودية -> عمق مكدس خيط ثابت O(1))
 fn evaluate_iterative<'a>(
     root: EvalFrame<'a>,
@@ -221,66 +174,33 @@ fn evaluate_iterative<'a>(
     memo: &mut HashMap<&'a str, SelectionStats>,
     limits: QueryLimits,
 ) -> ServerResult<SelectionStats> {
-    let mut stack = vec![root];
-    let mut results: Vec<SelectionStats> = Vec::new();
+    let (mut stack, mut results) = (vec![root], Vec::<SelectionStats>::new());
 
     while let Some(frame) = stack.pop() {
         match frame {
-            EvalFrame::EnterSelectionSet {
-                set,
-                depth,
-                add_alias,
-                add_node,
-                is_field,
-            } => {
-                if depth > limits.max_depth {
-                    return Err(depth_error(depth, limits.max_depth));
-                }
-                stack.push(EvalFrame::ExitSelectionSet {
-                    item_count: set.items.len(),
-                    add_alias,
-                    add_node,
-                    is_field,
-                });
+            EvalFrame::EnterSelectionSet { set, depth, add_alias, add_node, is_field } => {
+                if depth > limits.max_depth { return Err(depth_error(depth, limits.max_depth)); }
+                stack.push(EvalFrame::ExitSelectionSet { item_count: set.items.len(), add_alias, add_node, is_field });
                 for item in set.items.iter().rev() {
                     match &item.node {
                         Selection::Field(field) => {
                             let next_depth = depth.saturating_add(1);
-                            if next_depth > limits.max_depth {
-                                return Err(depth_error(next_depth, limits.max_depth));
-                            }
+                            if next_depth > limits.max_depth { return Err(depth_error(next_depth, limits.max_depth)); }
                             stack.push(EvalFrame::EnterSelectionSet {
-                                set: &field.node.selection_set.node,
-                                depth: next_depth,
-                                add_alias: field.node.alias.is_some(),
-                                add_node: true,
-                                is_field: true,
+                                set: &field.node.selection_set.node, depth: next_depth,
+                                add_alias: field.node.alias.is_some(), add_node: true, is_field: true,
                             });
                         }
-                        Selection::InlineFragment(inline) => {
-                            stack.push(EvalFrame::EnterSelectionSet {
-                                set: &inline.node.selection_set.node,
-                                depth,
-                                add_alias: false,
-                                add_node: true,
-                                is_field: false,
-                            });
-                        }
-                        Selection::FragmentSpread(spread) => {
-                            stack.push(EvalFrame::EnterFragment {
-                                name: spread.node.fragment_name.node.as_str(),
-                                caller_depth: depth,
-                            });
-                        }
+                        Selection::InlineFragment(inline) => stack.push(EvalFrame::EnterSelectionSet {
+                            set: &inline.node.selection_set.node, depth, add_alias: false, add_node: true, is_field: false,
+                        }),
+                        Selection::FragmentSpread(spread) => stack.push(EvalFrame::EnterFragment {
+                            name: spread.node.fragment_name.node.as_str(), caller_depth: depth,
+                        }),
                     }
                 }
             }
-            EvalFrame::ExitSelectionSet {
-                item_count,
-                add_alias,
-                add_node,
-                is_field,
-            } => {
+            EvalFrame::ExitSelectionSet { item_count, add_alias, add_node, is_field } => {
                 let mut stats = SelectionStats::default();
                 for _ in 0..item_count {
                     let child = results.pop().unwrap_or_default();
@@ -289,79 +209,61 @@ fn evaluate_iterative<'a>(
                     stats.max_depth = stats.max_depth.max(child.max_depth);
                     check_limits(stats, limits)?;
                 }
-                if add_alias {
-                    stats.aliases = stats.aliases.saturating_add(1);
-                }
-                if add_node {
-                    stats.expanded_nodes = stats.expanded_nodes.saturating_add(1);
-                }
-                if is_field {
-                    stats.max_depth = stats.max_depth.saturating_add(1);
-                }
+                if add_alias { stats.aliases = stats.aliases.saturating_add(1); }
+                if add_node { stats.expanded_nodes = stats.expanded_nodes.saturating_add(1); }
+                if is_field { stats.max_depth = stats.max_depth.saturating_add(1); }
                 check_limits(stats, limits)?;
                 results.push(stats);
             }
             EvalFrame::EnterFragment { name, caller_depth } => {
                 if let Some(&cached) = memo.get(name) {
                     let total_depth = caller_depth.saturating_add(cached.max_depth);
-                    if total_depth > limits.max_depth {
-                        return Err(depth_error(total_depth, limits.max_depth));
-                    }
+                    if total_depth > limits.max_depth { return Err(depth_error(total_depth, limits.max_depth)); }
                     results.push(cached);
                     continue;
                 }
                 if !visiting.insert(name) {
-                    return Err(ServerError::new(
-                        format!("cyclic fragment spread detected involving '{name}'"),
-                        None,
-                    ));
+                    return Err(ServerError::new(format!("cyclic fragment spread detected involving '{name}'"), None));
                 }
                 if let Some(frag) = doc.fragments.get(name) {
-                    stack.push(EvalFrame::ExitFragment {
-                        name,
-                        caller_depth,
-                        has_body: true,
-                    });
+                    stack.push(EvalFrame::ExitFragment { name, caller_depth, has_body: true });
                     stack.push(EvalFrame::EnterSelectionSet {
-                        set: &frag.node.selection_set.node,
-                        depth: caller_depth,
-                        add_alias: false,
-                        add_node: false,
-                        is_field: false,
+                        set: &frag.node.selection_set.node, depth: caller_depth,
+                        add_alias: false, add_node: false, is_field: false,
                     });
                 } else {
-                    stack.push(EvalFrame::ExitFragment {
-                        name,
-                        caller_depth,
-                        has_body: false,
-                    });
+                    stack.push(EvalFrame::ExitFragment { name, caller_depth, has_body: false });
                 }
             }
-            EvalFrame::ExitFragment {
-                name,
-                caller_depth,
-                has_body,
-            } => {
+            EvalFrame::ExitFragment { name, caller_depth, has_body } => {
                 visiting.remove(name);
-                let mut stats = if has_body {
-                    results.pop().unwrap_or_default()
-                } else {
-                    SelectionStats::default()
-                };
+                let mut stats = if has_body { results.pop().unwrap_or_default() } else { SelectionStats::default() };
                 stats.expanded_nodes = stats.expanded_nodes.saturating_add(1);
                 check_limits(stats, limits)?;
                 let total_depth = caller_depth.saturating_add(stats.max_depth);
-                if total_depth > limits.max_depth {
-                    return Err(depth_error(total_depth, limits.max_depth));
-                }
+                if total_depth > limits.max_depth { return Err(depth_error(total_depth, limits.max_depth)); }
                 memo.insert(name, stats);
                 results.push(stats);
             }
         }
     }
-
     Ok(results.pop().unwrap_or_default())
 }
+```
+
+#### 3) ربط `parse_query` وتجميع `DataLoader` على نطاق الطلب
+
+يستدعي امتداد `parse_query` الدالة التكرارية على كل عملية ومقطع قبل التنفيذ، بينما يجمع `AuthorLoader` معرّفات المؤلفين داخل طلب واحد في استعلام دفعي واحد:
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-trait]
+use async_graphql::{
+    dataloader::Loader,
+    extensions::{Extension, ExtensionContext, NextParseQuery},
+    parser::types::ExecutableDocument,
+    ServerResult, Variables,
+};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 #[async_trait::async_trait]
 impl Extension for AliasLimitExtension {
@@ -373,22 +275,14 @@ impl Extension for AliasLimitExtension {
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
         let doc = next.run(ctx, query, variables).await?;
-        let mut total = SelectionStats::default();
-        let mut visiting = HashSet::new();
-        let mut memo = HashMap::new();
+        let (mut total, mut visiting, mut memo) = (SelectionStats::default(), HashSet::new(), HashMap::new());
         for (_, op) in doc.operations.iter() {
             let op_stats = evaluate_iterative(
                 EvalFrame::EnterSelectionSet {
-                    set: &op.node.selection_set.node,
-                    depth: 0,
-                    add_alias: false,
-                    add_node: false,
-                    is_field: false,
+                    set: &op.node.selection_set.node, depth: 0,
+                    add_alias: false, add_node: false, is_field: false,
                 },
-                &doc,
-                &mut visiting,
-                &mut memo,
-                self.limits,
+                &doc, &mut visiting, &mut memo, self.limits,
             )?;
             total.aliases = total.aliases.saturating_add(op_stats.aliases);
             total.expanded_nodes = total.expanded_nodes.saturating_add(op_stats.expanded_nodes);
@@ -397,19 +291,36 @@ impl Extension for AliasLimitExtension {
         }
         for (name, _) in &doc.fragments {
             evaluate_iterative(
-                EvalFrame::EnterFragment {
-                    name: name.as_str(),
-                    caller_depth: 0,
-                },
-                &doc,
-                &mut visiting,
-                &mut memo,
-                self.limits,
+                EvalFrame::EnterFragment { name: name.as_str(), caller_depth: 0 },
+                &doc, &mut visiting, &mut memo, self.limits,
             )?;
         }
         Ok(doc)
     }
 }
+
+struct AuthorLoader;
+impl Loader<u64> for AuthorLoader {
+    type Value = String;
+    type Error = Arc<String>;
+    async fn load(&self, keys: &[u64]) -> std::result::Result<HashMap<u64, Self::Value>, Self::Error> {
+        Ok(keys.iter().map(|&id| (id, format!("author-{id}"))).collect())
+    }
+}
+```
+
+#### 4) حارس التفويض الحقلي (`Guard`) وبناء المخطط وموجّه `Axum`
+
+أخيرًا، نربط حارس التفويض `ScopeGuard` على مستوى الحقل داخل `#[Object]`، ونبني المخطط المحصَّن (`limit_depth` + `limit_complexity` + `AliasLimit` + `disable_introspection`)، ونُنشئ مثيل `DataLoader` جديدًا لكل طلب داخل `graphql_handler` لمنع تسريب البيانات بين المستأجرين:
+
+```rust
+// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio]
+use async_graphql::{
+    dataloader::DataLoader, Context, EmptyMutation, EmptySubscription, Guard,
+    InputObject, Object, Result, Schema, SimpleObject,
+};
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use axum::{extract::State, http::HeaderMap, routing::post, Router};
 
 #[derive(SimpleObject)]
 struct OrderDto { id: u64, total_cents: u64 }
@@ -425,15 +336,6 @@ impl Guard for ScopeGuard {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         let scopes = ctx.data_opt::<CallerScopes>().ok_or("unauthorized")?;
         if scopes.0.iter().any(|s| s == self.0) { Ok(()) } else { Err("forbidden".into()) }
-    }
-}
-
-struct AuthorLoader;
-impl Loader<u64> for AuthorLoader {
-    type Value = String;
-    type Error = Arc<String>;
-    async fn load(&self, keys: &[u64]) -> std::result::Result<HashMap<u64, Self::Value>, Self::Error> {
-        Ok(keys.iter().map(|&id| (id, format!("author-{id}"))).collect())
     }
 }
 
@@ -454,8 +356,8 @@ fn build_hardened_schema() -> AppSchema {
         .limit_depth(MAX_DEPTH)                 // منع الاستعلامات المتداخلة العميقة
         .limit_complexity(250)                  // ميزانية تكلفة قصوى لكل استعلام
         .limit_recursive_depth(2)               // تقييد الاستدعاءات المتكررة للمقاطع
-        .extension(AliasLimit::new(MAX_DEPTH, MAX_ALIASES, MAX_EXPANDED_NODES)) // فرض العمق والأسماء المستعارة وتوسّع المقاطع تكراريًا بزمن O(V + E)
-        .disable_introspection()                // تعطيل __schema/__type في الإنتاج مع إبقاء __typename متاحًا
+        .extension(AliasLimit::new(MAX_DEPTH, MAX_ALIASES, MAX_EXPANDED_NODES))
+        .disable_introspection()                // تعطيل __schema/__type مع إبقاء __typename
         .finish()
 }
 
@@ -481,9 +383,7 @@ async fn graphql_handler(
 }
 
 fn graphql_router(schema: AppSchema) -> Router {
-    Router::new()
-        .route("/graphql", post(graphql_handler))
-        .with_state(schema)
+    Router::new().route("/graphql", post(graphql_handler)).with_state(schema)
 }
 ```
 

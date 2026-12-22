@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **73 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
+**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **74 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
 
 > **المنهجية المرجعية الصريحة:** صُمِّم هذا المستودع بوصفه **بديلًا مرجعيًا تامًا ومستقلًا (Standalone Principal-Caliber Reference)** يغطي المبادئ الأولى، الآليات الداخلية للمترجم والنواة والعتاد، أنماط التحصين الأمني، الشيفرات القابلة للتشغيل والتحقق الآلي (`rustc` و `clippy` و `Miri`)، والمختبرات العملية متعددة الوحدات دون فجوات تفرض عليك التنقل بين مصادر متفرقة. وتُدرَج المراجع الأولية الرسمية (مثل *The Rust Reference* و *The Rustonomicon* و *Rust Atomics and Locks* و *The Linux Programming Interface* ومواصفات `RFC`/`NIST`) في ذيل كل درس بوصفها **مراسي توثيق وتحقق (Verification & Citation Anchors)** للرجوع إلى النص المعياري عند الحاجة.
 
@@ -33,7 +33,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 73 درسًا)
+## خريطة المستويات (12 مستوى — 74 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -97,9 +97,10 @@
 3. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR`/`BOLA`/`BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد `EXIF`
 4. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
 5. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`/`XPath`، `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، كل أنواع `XSS` (`SVG`/`.docx`/CSP/WAF)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
-6. [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](level-06-web-and-application-security/05-protocol-ssrf-cache-race-and-graphql.md) — `SSRF` (`IMDSv2` و`DNS Rebinding` مع `SocketAddr` مثبَّت)، `HTTP Request Smuggling` (`hyper`)، `Cache Poisoning/Deception`، `Single-Packet Race Conditions`، `Host Header Injection`، وأمن `GraphQL`
-7. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
-8. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
+6. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — `SSRF` (`IMDSv2` و`DNS Rebinding` مع `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`/`HTTP/3` وصرامة `RFC 9112/9113`)
+7. [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتوجيه وأمن `GraphQL`](level-06-web-and-application-security/05b-cache-race-routing-and-graphql-security.md) — `Cache Poisoning/Deception` وتدافع الكاش، `Single-Packet Race Conditions` و`Idempotency`، `Host Header Injection` و`Open Redirect` (`/%5cevil.com`) و`Webhooks`، والسطح الهجومي لـ `GraphQL`
+8. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
+9. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرس 6.1ب) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`)
 
@@ -165,7 +166,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 73 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 74 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |

@@ -783,5 +783,70 @@ class TestCompanionCrateLinks(unittest.TestCase):
             self.assertIn("outside fenced code blocks", errors[0])
 
 
+class TestRustBlockLengthGuardrail(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, lines: list[str], start_line: int = 10) -> verify_course.CodeBlock:
+        lesson = root / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=lesson,
+            line_no=start_line,
+            fence_len=3,
+            info="rust",
+            body="\n".join(lines),
+        )
+
+    def test_block_at_exact_limit_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES)]
+            block = self._make_block(root, lines)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_block_exceeding_limit_fails_with_file_and_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1)]
+            block = self._make_block(root, lines, start_line=42)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
+            self.assertIn("201 lines", errors[0])
+            self.assertIn("200 lines", errors[0])
+
+    def test_external_skipped_block_also_enforced_by_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            big_external = "\n".join(
+                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(205)]
+            )
+            lesson.write_text(
+                "# 5.99\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                f"```rust\n{big_external}\n```\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            rc_disabled = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
+            self.assertEqual(rc_disabled, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
