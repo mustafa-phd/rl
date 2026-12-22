@@ -51,8 +51,9 @@ pub use grpc_web::{
     GrpcWebFrame, decode_grpc_web_frames, encode_grpc_web_frames, validate_grpc_web_cors,
 };
 pub use rest_patterns::{
-    CachedResponse, CursorPage, EntityTag, IdempotencyDecision, IdempotencyStore, KeysetCursor,
-    RestPatternError, TimelineEvent, enforce_if_match, is_not_modified, paginate_keyset,
+    CachedResponse, CursorPage, EntityTag, IdempotencyDecision, IdempotencyLease, IdempotencyStore,
+    KeysetCursor, RestPatternError, TimelineEvent, enforce_if_match, is_not_modified,
+    paginate_keyset,
 };
 
 use std::collections::{HashMap, HashSet};

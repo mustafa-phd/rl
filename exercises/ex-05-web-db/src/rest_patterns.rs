@@ -23,10 +23,20 @@ pub enum RestPatternError {
     CapacityExceeded,
     /// محاولة إكمال مفتاح غير محجوز في المخزن.
     UnknownIdempotencyKey,
+    /// تذكرة الملكية منتهية الجيل أو مكتملة مسبقًا أو لم تعد في حالة `InFlight`.
+    StaleLease,
     /// فشل الشرط المسبق في `If-Match` (`412 Precondition Failed`).
     PreconditionFailed,
     /// صيغة مؤشر الترقيم غير صالحة.
     InvalidCursor,
+}
+
+/// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد من `begin` وتُستهلك في `complete` أو `abort`
+/// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IdempotencyLease {
+    scoped_key: (String, String),
+    generation: u64,
 }
 
 /// استجابة HTTP مخزّنة لإعادتها عند تكرار نفس `Idempotency-Key` لنفس المستأجر والحمولة.
@@ -37,10 +47,10 @@ pub struct CachedResponse {
 }
 
 /// قرار فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum IdempotencyDecision {
-    /// حُجز المفتاح ذرّيًا: نفّذ العملية ثم استدعِ `complete` (أو `abort` عند فشل عابر).
-    Proceed,
+    /// حُجز المفتاح ذرّيًا: نفّذ العملية ثم استهلك التذكرة في `complete` (أو `abort` عند فشل عابر).
+    Proceed(IdempotencyLease),
     /// وُجدت استجابة مكتملة لنفس المستأجر والمفتاح والحمولة: أعدها فورًا دون إعادة التنفيذ.
     Replay(CachedResponse),
 }
@@ -55,15 +65,18 @@ enum EntryState {
 struct IdempotencyRecord {
     canonical_request: Vec<u8>,
     expires_at_unix: u64,
+    generation: u64,
     state: EntryState,
 }
 
-/// مخزن `Idempotency-Key` معزول بالمستأجر (`(tenant_id, key)`) بمهلة انتهاء `TTL` وسقف سعة.
+/// مخزن `Idempotency-Key` معزول بالمستأجر (`(tenant_id, key)`) ومسيّج بتذكرة ملكية (`IdempotencyLease`)
+/// بمهلة انتهاء `TTL` وسقف سعة.
 #[derive(Debug)]
 pub struct IdempotencyStore {
     ttl_secs: u64,
     max_entries: usize,
     entries: HashMap<(String, String), IdempotencyRecord>,
+    next_generation: u64,
 }
 
 impl IdempotencyStore {
@@ -73,6 +86,7 @@ impl IdempotencyStore {
             ttl_secs,
             max_entries,
             entries: HashMap::new(),
+            next_generation: 0,
         }
     }
 
@@ -106,9 +120,12 @@ impl IdempotencyStore {
     ///    - إن كانت حالته `InFlight` -> `Err(RestPatternError::InFlightConflict)`.
     ///    - إن كانت حالته `Completed(resp)` -> `Ok(IdempotencyDecision::Replay(resp.clone()))`.
     /// 4. إن لم يوجد سجل وبلغ المخزن السقف (`entries.len() >= self.max_entries`) -> `Err(RestPatternError::CapacityExceeded)`.
-    /// 5. أدرج سجلًا بحالة `InFlight` وانتهاء `now_unix.saturating_add(self.ttl_secs)` وأعد `Ok(IdempotencyDecision::Proceed)`.
+    /// 5. زد `self.next_generation = self.next_generation.wrapping_add(1)`، أدرج سجلًا بحالة `InFlight`
+    ///    وجيل `generation` وانتهاء `now_unix.saturating_add(self.ttl_secs)`، وأعد
+    ///    `Ok(IdempotencyDecision::Proceed(IdempotencyLease { scoped_key, generation }))`.
     ///
-    /// تلميح: استخدم `self.entries.retain(|_, rec| rec.expires_at_unix > now_unix);` للتقليم قبل فحص السعة.
+    /// تلميح: استخدم `self.entries.retain(|_, rec| rec.expires_at_unix > now_unix);` للتقليم قبل فحص السعة
+    /// حتى تُخلى السجلات المنتهية مبكرًا حتى بعد تراجع ساعة النظام.
     pub fn begin(
         &mut self,
         _tenant_id: &str,
@@ -118,12 +135,15 @@ impl IdempotencyStore {
         _body: &[u8],
         _now_unix: u64,
     ) -> Result<IdempotencyDecision, RestPatternError> {
-        let _ = (self.ttl_secs, self.max_entries);
-        let _ = self
-            .entries
-            .values()
-            .next()
-            .map(|rec| (rec.canonical_request.len(), rec.expires_at_unix, &rec.state));
+        let _ = (self.ttl_secs, self.max_entries, self.next_generation);
+        let _ = self.entries.values().next().map(|rec| {
+            (
+                rec.canonical_request.len(),
+                rec.expires_at_unix,
+                rec.generation,
+                &rec.state,
+            )
+        });
         let _ = (
             EntryState::InFlight,
             EntryState::Completed(CachedResponse {
@@ -132,23 +152,30 @@ impl IdempotencyStore {
             }),
         );
         todo!(
-            "تحقق من tenant_id و key، قلّم السجلات المنتهية، افحص التطابق/التعارض/الإعادة، ثم احجز ضمن السعة"
+            "تحقق من tenant_id و key، قلّم السجلات المنتهية، افحص التطابق/التعارض/الإعادة، ثم احجز ضمن السعة وأعد Proceed(IdempotencyLease)"
         )
     }
 
-    /// يحفظ الاستجابة النهائية لسجل محجوز للمستأجر والمفتاح المحدّدين؛ وإلا يعيد `UnknownIdempotencyKey`.
+    /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `lease.scoped_key` وطابق `lease.generation`
+    /// وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
     pub fn complete(
         &mut self,
-        _tenant_id: &str,
-        _key: &str,
+        _lease: IdempotencyLease,
         _response: CachedResponse,
     ) -> Result<(), RestPatternError> {
-        todo!("حدّث حالة السجل المطابق لـ (tenant_id.trim(), key.trim()) إلى Completed(response)")
+        let _ = (&_lease.scoped_key, _lease.generation);
+        todo!(
+            "تحقق من وجود السجل وتطابق generation وحالة EntryState::InFlight ثم حدّثه إلى Completed(response) وإلا أعد Err(RestPatternError::StaleLease)"
+        )
     }
 
-    /// يحرّر الحجز عند فشل عابر قبل تنفيذ الأثر الجانبي للسماح للعميل بإعادة المحاولة.
-    pub fn abort(&mut self, _tenant_id: &str, _key: &str) {
-        todo!("احذف السجل المطابق لـ (tenant_id.trim(), key.trim()) من self.entries")
+    /// يحرّر الحجز عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `lease.scoped_key`
+    /// وطابق `lease.generation` وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)`.
+    pub fn abort(&mut self, _lease: IdempotencyLease) -> Result<(), RestPatternError> {
+        let _ = (&_lease.scoped_key, _lease.generation);
+        todo!(
+            "تحقق من وجود السجل وتطابق generation وحالة EntryState::InFlight ثم احذفه وأعد Ok(()) وإلا أعد Err(RestPatternError::StaleLease)"
+        )
     }
 }
 
@@ -287,6 +314,13 @@ pub fn paginate_keyset(
 mod tests {
     use super::*;
 
+    fn expect_proceed(decision: Result<IdempotencyDecision, RestPatternError>) -> IdempotencyLease {
+        match decision {
+            Ok(IdempotencyDecision::Proceed(lease)) => lease,
+            other => panic!("expected Ok(IdempotencyDecision::Proceed(_)), got {other:?}"),
+        }
+    }
+
     #[test]
     fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
         let mut store = IdempotencyStore::new(600, 2);
@@ -302,11 +336,9 @@ mod tests {
             Err(RestPatternError::EmptyIdempotencyKey)
         );
 
-        // 2) الحجز الأول ينجح، والمتزامن يعيد InFlightConflict، واختلاف الحمولة يعيد PayloadMismatch
-        assert_eq!(
-            store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_000),
-            Ok(IdempotencyDecision::Proceed)
-        );
+        // 2) الحجز الأول ينجح ويعيد تذكرة ملكية، والمتزامن يعيد InFlightConflict، واختلاف الحمولة يعيد PayloadMismatch
+        let lease_a =
+            expect_proceed(store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_000));
         assert_eq!(
             store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_001),
             Err(RestPatternError::InFlightConflict)
@@ -324,10 +356,8 @@ mod tests {
         );
 
         // 3) عزل المستأجرين: نفس المفتاح لمستأجر آخر يُعامل كحجز مستقل تمامًا
-        assert_eq!(
-            store.begin("tenant-b", "idem-1", "POST", "/payments", body, 1_002),
-            Ok(IdempotencyDecision::Proceed)
-        );
+        let lease_b =
+            expect_proceed(store.begin("tenant-b", "idem-1", "POST", "/payments", body, 1_002));
         assert_eq!(store.len(), 2);
 
         // 4) بلوغ السعة القصوى (max_entries = 2) يرفض مفتاحًا جديدًا قبل انتهاء TTL
@@ -341,23 +371,115 @@ mod tests {
             status: 201,
             body: br#"{"payment_id":"pay_42"}"#.to_vec(),
         };
-        store
-            .complete("tenant-a", "idem-1", cached.clone())
-            .unwrap();
+        store.complete(lease_a, cached.clone()).unwrap();
         assert_eq!(
             store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_005),
             Ok(IdempotencyDecision::Replay(cached))
         );
 
         // 6) تحرير حجز عبر abort يفتح مكانًا في السعة
-        store.abort("tenant-b", "idem-1");
+        assert_eq!(store.abort(lease_b), Ok(()));
         assert_eq!(store.len(), 1);
 
         // 7) بعد انتهاء TTL (1000 + 600 = 1600): يُقلَّم السجل القديم ويسمح بحجز جديد
+        let _lease_a2 =
+            expect_proceed(store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_600));
+    }
+
+    #[test]
+    fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
+        let mut store = IdempotencyStore::new(600, 4);
+        let body = br#"{"amount":250}"#;
+
+        // العامل A يحجز pay-1 ويتعثر إلى ما بعد انتهاء TTL
+        let lease_a1 =
+            expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_000));
+        // العامل B يستولي على pay-1 ويكمله
+        let lease_b1 =
+            expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_601));
+        let resp_b1 = CachedResponse {
+            status: 201,
+            body: br#"{"payment_id":"pay_b1"}"#.to_vec(),
+        };
+        assert_eq!(store.complete(lease_b1, resp_b1.clone()), Ok(()));
+
+        // complete المتأخر من العامل A يُرفض بـ StaleLease ولا يبدّل استجابة B
         assert_eq!(
-            store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_600),
-            Ok(IdempotencyDecision::Proceed)
+            store.complete(
+                lease_a1,
+                CachedResponse {
+                    status: 500,
+                    body: b"stale".to_vec(),
+                },
+            ),
+            Err(RestPatternError::StaleLease)
         );
+        assert_eq!(
+            store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_602),
+            Ok(IdempotencyDecision::Replay(resp_b1))
+        );
+
+        // العامل A يحجز pay-2 ويتعثر، ثم يستولي العامل B عليه؛ abort من A يُرفض دون حذف حجز B
+        let lease_a2 =
+            expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_000));
+        let lease_b2 =
+            expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_601));
+        assert_eq!(store.abort(lease_a2), Err(RestPatternError::StaleLease));
+        assert_eq!(
+            store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_602),
+            Err(RestPatternError::InFlightConflict)
+        );
+        let resp_b2 = CachedResponse {
+            status: 201,
+            body: br#"{"payment_id":"pay_b2"}"#.to_vec(),
+        };
+        assert_eq!(store.complete(lease_b2, resp_b2.clone()), Ok(()));
+        assert_eq!(
+            store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_603),
+            Ok(IdempotencyDecision::Replay(resp_b2))
+        );
+    }
+
+    #[test]
+    fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_step() {
+        let mut store = IdempotencyStore::new(600, 2);
+        let body = br#"{"amount":100}"#;
+
+        // 1) الإكمال المكرر بنفس الجيل يُرفض بـ StaleLease ويُبقي الاستجابة الأولى
+        let lease_k1 =
+            expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_000));
+        let duplicate_lease_k1 = IdempotencyLease {
+            scoped_key: lease_k1.scoped_key.clone(),
+            generation: lease_k1.generation,
+        };
+        let resp_k1 = CachedResponse {
+            status: 201,
+            body: b"resp-k1".to_vec(),
+        };
+        assert_eq!(store.complete(lease_k1, resp_k1.clone()), Ok(()));
+        assert_eq!(
+            store.complete(
+                duplicate_lease_k1,
+                CachedResponse {
+                    status: 201,
+                    body: b"overwrite".to_vec(),
+                },
+            ),
+            Err(RestPatternError::StaleLease)
+        );
+
+        // 2) تراجع ساعة النظام إلى t=1500 (k2 ينتهي عند 2100 قبل k1 الذي ينتهي عند 2600)
+        let _lease_k2 =
+            expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1_500));
+
+        // عند t=2200 يُقلم k2 المنتهي وتُفتح خانة لـ k3 مع بقاء k1 حيًّا
+        let lease_k3 =
+            expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2_200));
+        assert_eq!(
+            store.begin("tenant-a", "k1", "POST", "/payments", body, 2_200),
+            Ok(IdempotencyDecision::Replay(resp_k1))
+        );
+        assert_eq!(store.abort(lease_k3), Ok(()));
     }
 
     #[test]
