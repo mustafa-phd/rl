@@ -6,8 +6,8 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.5**) فوق قواعد النشر والتوافق الدلالي في [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، وأساسيات نظافة التبعيات وقت التطوير والبناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) التي يمتلك مرجعها الأساسي [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، كما يمتدّ فوق تأسيس **`tracing`** المحلي ومعقّمات LLVM في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md). ويتخصص هذا الدرس في **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`OpenTelemetry`/`OTLP` و `W3C Trace Context`).
 
-### مستويات `SLSA v1.2` (`Build Track` و `Source Track` `L1`–`L3`) وبيانات `in-toto`
-إطار **SLSA** (Supply-chain Levels for Software Artifacts) وصل في **`SLSA v1.2`** (نوفمبر 2025) إلى مسارين متكاملين: **`Build Track` (`L1`–`L3`)** لحماية البناء وإثبات المصدر، و **`Source Track` (`L1`–`L3`)** المضاف حديثًا لتوثيق نزاهة المستودع المصدري وحماية الفروع والمراجعة قبل البناء. ويقيس مسار البناء مدى صعوبة تزوير الثنائي بين المستودع المصدري وبيئة الإنتاج:
+### مستويات `SLSA v1.2` (`Build Track` `L1`–`L3` و `Source Track` `L1`–`L4`) وبيانات `in-toto`
+إطار **SLSA** (Supply-chain Levels for Software Artifacts) وصل في **`SLSA v1.2`** (نوفمبر 2025) إلى مسارين متكاملين: **`Build Track` (`L1`–`L3`)** لحماية البناء وإثبات المصدر، و **`Source Track` (`L1`–`L4`)** المضاف حديثًا لتوثيق نزاهة المستودع المصدري وحماية الفروع وصولًا إلى المراجعة الثنائية للتغييرات (**Two-Party Change Review**) عند **`L4`**. ويقيس مسار البناء مدى صعوبة تزوير الثنائي بين المستودع المصدري وبيئة الإنتاج:
 
 | مستوى SLSA (`Build Track`) | ما الضمان الفعلي الذي يقدّمه؟ | ماذا يمنع وما حدوده؟ |
 | --- | --- | --- |
