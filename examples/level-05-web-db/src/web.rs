@@ -69,6 +69,7 @@ impl AppState {
 
 /// حمولة إنشاء عنصر جديد (`POST /items`).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateItemRequest {
     pub name: String,
     pub role: String,
@@ -1225,5 +1226,28 @@ mod tests {
                 "scheme '{scheme}' must be accepted per RFC 9110"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn post_item_rejects_unknown_json_fields_with_unprocessable_entity() {
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/items")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"name":"sara","role":"security","is_admin":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.db.count_items().await.unwrap(), 0);
     }
 }
