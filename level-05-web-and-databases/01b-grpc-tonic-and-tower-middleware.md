@@ -411,14 +411,17 @@ fn main() {
 **كيف يحل `gRPC-Web` و`tonic-web` (`GrpcWebLayer`) هذه الفجوة؟**
 1. **إدماج التذييلات داخل جسم الاستجابة (`Length-Prefixed Framing`):** بدل إرسال التذييلات كإطار HTTP/2 منفصل، يُرسل `gRPC-Web` كل الرسائل والتذييلات داخل الجسم نفسه بترويسة موحّدة من **5 بايتات**: `[1-byte flag][4-byte big-endian length][payload]`:
    - **`0x00` (إطار بيانات Data Frame):** يحمل بايتات رسالة Protobuf غير مضغوطة (و`0x01` للمضغوطة).
-   - **`0x80` (إطار تذييلات Trailer Frame):** يحمل التذييلات النصية بصيغة HTTP/1 (`grpc-status: 0\r\ngrpc-message: ok\r\n`) في نهاية الجسم، فيقرؤها عميل المتصفح فوق **HTTP/1.1 أو HTTP/2** بسلاسة.
+   - **`0x80` (إطار تذييلات ختامي Trailer Frame):** يحمل التذييلات النصية بصيغة HTTP/1 (`grpc-status: 0\r\ngrpc-message: ok\r\n`) في **نهاية الجسم فقط**، فيقرؤها عميل المتصفح فوق **HTTP/1.1 أو HTTP/2** بسلاسة.
+   - **قاعدة الإغلاق الصارمة وحدود فك الترميز:** يُسمح بصفر أو أكثر من إطارات `0x00` يتبعها **إطار `0x80` واحد على الأكثر**؛ أي إطار بعد `0x80` أو تكرار `0x80` يُرفض فورًا. كما يجب فرض 3 حدود صريحة (`max_frame_bytes` و`max_frames` و`max_total_bytes`) لمنع استنزاف الذاكرة أو المعالج بإغراق الإطارات الصغيرة.
+   - **الدفاع ضد حقن التذييلات (`Trailer CRLF Injection`):** لأن التذييلات تُفصل بـ `\r\n`، يجب التحقق قبل الترميز من أن كل مفتاح يتكون من محارف رمز HTTP صالحة فقط (رفض `:` والمسافات و`\r` و`\n` ومحارف التحكم)، وأن القيم خالية من `\r` و`\n` و`NUL` حتى لا يهرّب المهاجم سطر `grpc-status: 0` مزيفًا — وعند فك الترميز يُرفض أي `\r` أو `\n` منفرد أو مفتاح غير صالح.
 2. **نوعا المحتوى (`Content-Type`):**
    - **`application/grpc-web+proto`:** نقل ثنائي مباشر (أصغر حجمًا وأسرع؛ مناسب لـ Unary وServer Streaming في المتصفحات الحديثة).
-   - **`application/grpc-web-text`:** ترميز Base64 فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`).
-   - *تنبيه:* `gRPC-Web` يدعم **Unary** و**Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
-3. **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). يجب على الخادم (`tower_http::cors::CorsLayer` مع `tonic_web::GrpcWebLayer` أو وكيل **Envoy**) السماح بـ `x-grpc-web` و`x-user-agent` و`content-type` و`grpc-timeout`، والأهم كشف ترويسات الحالة للمتصفح عبر:
-   `Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`
-   وإلا سيرفض المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
+   - **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و**Envoy**.
+   - *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و**Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
+3. **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). يجب على الخادم (`tower_http::cors::CorsLayer` مع `tonic_web::GrpcWebLayer` أو وكيل **Envoy**) ضبط الثلاثية كاملةً:
+   - **`Access-Control-Allow-Methods: POST`** (كل نداءات `gRPC-Web` تُرسل بـ `POST`).
+   - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
+   - **`Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`** وإلا سيحجب المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
 
 ### 4. تحصين `gRPC` الإنتاجي (`Hardening`)
 
