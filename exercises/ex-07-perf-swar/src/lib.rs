@@ -7,6 +7,7 @@
 //! 4. **التمرين 4 (درس 7.4):** الضرب النقطي الصديق للتحويل التلقائي `dot_product_auto_simd` عبر `as_chunks::<8>()` و 8 مجمّعات.
 //! 5. **التمرين 5 (درس 7.5):** بدائيات `SWAR` المحمولة `eq_mask_u64` و `prefix_xor`.
 //! 6. **التمرين 6 (درس 7.5):** عدّ الفواصل الهيكلية `count_structural_commas` مع ترحيل حالة الاقتباس وقناع الذيل `valid`.
+//! 7. **التمرين 7 (اختياري/تكميلي — درس 7.5):** قناع التهريب بلا تفرّع عبر حدود 64 بايت (`compute_escaped_mask_u64`).
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -155,6 +156,28 @@ pub fn count_structural_commas(input: &[u8]) -> usize {
     todo!("ادمج eq_mask_u64 و prefix_xor وترحيل in_str وتقنيع الذيل valid")
 }
 
+// ============================================================================
+// التمرين 7 (اختياري/تكميلي — درس 7.5): قناع التهريب بلا تفرّع عبر حدود 64 بايت
+// ============================================================================
+
+/// احسب قناع البايتات المُهرَّبة بعد `\` بلا تفرّع على كتلة 64 بايت مع ترحيل الحالة عبر الحدود
+/// (`simdjson` odd/even run algorithm — مطابق لدرس 7.5 و `scanner.rs`).
+///
+/// المطلوب:
+/// - `bs_mask`: قناع بتّي لمواضع الشرطة المائلة `\` داخل كتلة 64 بايت.
+/// - `prev_escaped`: يحمل `0` أو `1` من الكتلة السابقة (`1` يعني أن الكتلة السابقة انتهت بسلسلة `\`
+///   فردية الطول، وبالتالي فالبت `0` من الكتلة الحالية مُهرَّب).
+/// - حيّد البت 0 المرحَّل: `let bs = bs_mask & !prev;`، ثم اعزل بدايات السلاسل `starts = bs & !(bs << 1)`.
+/// - افصل البدايات الزوجية (`EVEN_BITS = 0x5555_5555_5555_5555`) والفردية (`ODD_BITS = 0xAAAA_AAAA_AAAA_AAAA`)،
+///   واستخدم `wrapping_add` / `overflowing_add` لإشعال سلاسل الحمل وتحديث `*prev_escaped = u64::from(odd_overflow)`.
+/// - أعد `(((even_carries ^ bs) & ODD_BITS) | ((odd_carries ^ bs) & EVEN_BITS)) | prev`.
+#[allow(unused_variables)]
+pub fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
+    todo!(
+        "نفّذ خوارزمية simdjson لسلاسل الشرطات المائلة الزوجية/الفردية عبر overflowing_add وترحيل prev_escaped"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +263,9 @@ mod tests {
 
     #[test]
     fn dot_product_auto_simd_handles_empty_chunks_tails_and_mismatched_lengths() {
+        // ملاحظة: استخدام `assert_eq!` هنا آمن لأن مدخلات الاختبار قوى دقيقة للعدد `2` في معيار
+        // IEEE-754 (تمثيل ثنائي بلا تقريب)، أما الكسور العشرية الاعتباطية فقد تختلف في آخر بت (ULP)
+        // عند تغيّر ترتيب الجمع بين المسار القياسي والمجمّعات المتجهية.
         // شرائح فارغة
         assert_eq!(dot_product_auto_simd(&[], &[]), 0.0);
         assert_eq!(dot_product_auto_simd(&[], &[1.0, 2.0, 3.0]), 0.0);
@@ -334,5 +360,56 @@ mod tests {
 
         // اختبار تراجع فخّ استلاف Mycroft: `"#` (`0x22`, `0x23`) في الكتلة 0 و `,-` (`0x2C`, `0x2D`) في الكتلة 1
         assert_eq!(count_structural_commas(br##"{"a":"#{,}"},-1,-2"##), 2);
+    }
+
+    #[test]
+    fn compute_escaped_mask_u64_handles_escaped_quotes_runs_and_64_byte_carry() {
+        // 1) اقتباس مُهرَّب `\"`: الشرطة عند البت 0 تُهرِّب الاقتباس عند البت 1
+        let mut prev = 0u64;
+        let bs_single = 1u64 << 0;
+        let quote_after_single = 1u64 << 1;
+        let esc_single = compute_escaped_mask_u64(bs_single, &mut prev);
+        assert_eq!(esc_single, 1u64 << 1);
+        assert_eq!(quote_after_single & !esc_single, 0);
+        assert_eq!(prev, 0);
+
+        // 2) شرطتان متتاليتان `\\"`: الأولى تُهرِّب الثانية (بت 5)، ولا تُهرِّب الاقتباس (بت 6)
+        //    وثلاث شرطات `\\\"` عند 10..=12 تُهرِّب بت 11 وبت 13 (الاقتباس)
+        let mut prev_runs = 0u64;
+        let bs_runs = (0b11u64 << 4) | (0b111u64 << 10);
+        let esc_runs = compute_escaped_mask_u64(bs_runs, &mut prev_runs);
+        assert_eq!(esc_runs, (1u64 << 5) | (1u64 << 11) | (1u64 << 13));
+        assert_eq!((1u64 << 6) & !esc_runs, 1u64 << 6); // الاقتباس بعد `\\` غير مُهرَّب
+        assert_eq!((1u64 << 13) & !esc_runs, 0); // الاقتباس بعد `\\\` مُهرَّب
+        assert_eq!(prev_runs, 0);
+
+        // 3) عبور حد 64 بايت بسلسلة فردية: 3 شرطات `\\\` عند البتات 61..=63 ترحّل prev=1 للكتلة التالية
+        let mut carry = 0u64;
+        let esc_block0 = compute_escaped_mask_u64(0b111u64 << 61, &mut carry);
+        assert_eq!(esc_block0, 1u64 << 62);
+        assert_eq!(carry, 1);
+
+        // الكتلة التالية تبدأ بـ `\"` (بت 0 = `\` وبت 1 = `"`): البت 0 مُهرَّب بواسطة carry=1 فلا يهرّب البت 1!
+        let esc_block1 = compute_escaped_mask_u64(1u64 << 0, &mut carry);
+        assert_eq!(esc_block1, 1u64 << 0);
+        assert_eq!((1u64 << 1) & !esc_block1, 1u64 << 1);
+        assert_eq!(carry, 0);
+
+        // 4) عبور حد 64 بايت بسلسلة زوجية (`\\` عند 62..=63): لا يرحّل carry للكتلة التالية
+        let mut even_carry = 0u64;
+        let esc_even_end = compute_escaped_mask_u64(0b11u64 << 62, &mut even_carry);
+        assert_eq!(esc_even_end, 1u64 << 63);
+        assert_eq!(even_carry, 0);
+
+        // 5) كتلة كاملة من 64 شرطة مائلة (`u64::MAX`): طول 64 زوجي مع prev=0، وفردي فعليًا (63) مع prev=1
+        let mut all_bs_carry = 0u64;
+        let esc_all_even = compute_escaped_mask_u64(u64::MAX, &mut all_bs_carry);
+        assert_eq!(esc_all_even, 0xAAAA_AAAA_AAAA_AAAA);
+        assert_eq!(all_bs_carry, 0);
+
+        let mut all_bs_with_prev = 1u64;
+        let esc_all_odd = compute_escaped_mask_u64(u64::MAX, &mut all_bs_with_prev);
+        assert_eq!(esc_all_odd, 0x5555_5555_5555_5555);
+        assert_eq!(all_bs_with_prev, 1);
     }
 }
