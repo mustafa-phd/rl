@@ -45,13 +45,13 @@ fn main() {
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
 
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و timeout) و tower-http و axum = "0.8" و prost]
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و retry و timeout) و tower-http و http و axum = "0.8" و prost]
 use std::{net::SocketAddr, time::Duration};
 use tonic::transport::{Channel, Error, Server};
 use tower::{
     limit::ConcurrencyLimitLayer,
     load_shed::LoadShedLayer,
-    retry::{Retry, RetryLayer},
+    retry::RetryLayer,
     timeout::TimeoutLayer,
     BoxError, ServiceBuilder,
 };
@@ -72,7 +72,17 @@ async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<()
         .await
 }
 
-fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> impl tower::Service<http::Request<tonic::body::BoxBody>> {
+fn build_retry_client<P>(
+    channel: Channel,
+    policy: P,
+) -> impl tower::Service<http::Request<tonic::body::BoxBody>>
+where
+    P: tower::retry::Policy<
+            http::Request<tonic::body::BoxBody>,
+            http::Response<tonic::body::BoxBody>,
+            BoxError,
+        > + Clone,
+{
     ServiceBuilder::new()
         .layer(TimeoutLayer::new(Duration::from_secs(5))) // ميزانية المهلة الكلية للطلب (خارج Retry)
         .layer(RetryLayer::new(policy))                   // للطلبات المتكافئة (Idempotent) فقط

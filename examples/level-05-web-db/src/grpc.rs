@@ -471,4 +471,88 @@ mod tests {
         assert!(!db_err.message().contains("items"));
         assert!(!db_err.message().contains("no such table"));
     }
+
+    #[tokio::test]
+    async fn build_retry_client_stack_compiles_and_retries_idempotent_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tower::retry::{Policy, RetryLayer};
+        use tower::ServiceExt;
+
+        #[derive(Clone)]
+        struct RetryOncePolicy {
+            remaining: usize,
+        }
+
+        impl Policy<http::Request<BoxBody>, http::Response<BoxBody>, BoxError> for RetryOncePolicy {
+            type Future = std::future::Ready<()>;
+
+            fn retry(
+                &mut self,
+                _req: &mut http::Request<BoxBody>,
+                result: &mut Result<http::Response<BoxBody>, BoxError>,
+            ) -> Option<Self::Future> {
+                if result.is_err() && self.remaining > 0 {
+                    self.remaining -= 1;
+                    Some(std::future::ready(()))
+                } else {
+                    None
+                }
+            }
+
+            fn clone_request(
+                &mut self,
+                req: &http::Request<BoxBody>,
+            ) -> Option<http::Request<BoxBody>> {
+                let mut cloned = http::Request::builder()
+                    .method(req.method().clone())
+                    .uri(req.uri().clone())
+                    .body(tonic::body::empty_body())
+                    .ok()?;
+                *cloned.headers_mut() = req.headers().clone();
+                Some(cloned)
+            }
+        }
+
+        fn build_retry_client<S, P>(
+            channel: S,
+            policy: P,
+        ) -> impl Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = BoxError>
+        where
+            S: Service<http::Request<BoxBody>, Response = http::Response<BoxBody>> + Clone,
+            S::Error: Into<BoxError>,
+            P: Policy<http::Request<BoxBody>, http::Response<BoxBody>, BoxError> + Clone,
+        {
+            ServiceBuilder::new()
+                .layer(TimeoutLayer::new(Duration::from_secs(5)))
+                .layer(RetryLayer::new(policy))
+                .layer(TimeoutLayer::new(Duration::from_secs(1)))
+                .service(channel)
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let flaky_channel = tower::service_fn({
+            let attempts = Arc::clone(&attempts);
+            move |_req: http::Request<BoxBody>| {
+                let n = attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        Err::<http::Response<BoxBody>, std::io::Error>(std::io::Error::other(
+                            "transient transport error",
+                        ))
+                    } else {
+                        Ok(http::Response::new(tonic::body::empty_body()))
+                    }
+                }
+            }
+        });
+
+        let mut client = build_retry_client(flaky_channel, RetryOncePolicy { remaining: 1 });
+        let req = http::Request::builder()
+            .uri(GET_ITEM_PATH)
+            .body(tonic::body::empty_body())
+            .unwrap();
+        let resp = client.ready().await.unwrap().call(req).await.unwrap();
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
 }

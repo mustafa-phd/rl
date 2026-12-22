@@ -161,7 +161,7 @@ fn main() {
 
 ```rust,ignore
 // [خارجي: يتطلب axum, tower, tower_http]
-use axum::{routing::post, Router};
+use axum::{http::StatusCode, routing::post, Router};
 use std::time::Duration;
 use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
@@ -174,7 +174,10 @@ fn hardened_router() -> Router {
                 // 1) منع استنفاد الذاكرة عبر أجسام طلبات ضخمة (1 MiB حد أقصى)
                 .layer(RequestBodyLimitLayer::new(1024 * 1024))
                 // 2) منع Slowloris والاتصالات المعلّقة بمهلة صارمة
-                .layer(TimeoutLayer::new(Duration::from_secs(10)))
+                .layer(TimeoutLayer::with_status_code(
+                    StatusCode::REQUEST_TIMEOUT,
+                    Duration::from_secs(10),
+                ))
                 // 3) ضغط عكسي (Backpressure) لمنع إغراق المعالج والـ Pool
                 .layer(ConcurrencyLimitLayer::new(256)),
         )
