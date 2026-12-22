@@ -25,6 +25,8 @@
 - Rust Design Patterns — https://rust-unofficial.github.io/patterns/
 - Learn Rust With Entirely Too Many Linked Lists — https://rust-unofficial.github.io/too-many-lists/index.html
 - Rust std::collections Documentation — https://doc.rust-lang.org/std/collections/index.html
+- Rust std::sync::LazyLock Documentation — https://doc.rust-lang.org/std/sync/struct.LazyLock.html
+- Rust std::sync::OnceLock Documentation — https://doc.rust-lang.org/std/sync/struct.OnceLock.html
 - Exercism (مسار Rust بالعربية) — https://exercism.org/ar/tracks/rust/exercises
 
 ## المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز
@@ -44,12 +46,16 @@
 - In Search of an Understandable Consensus Algorithm (Raft Paper) — https://raft.github.io/raft.pdf
 - turmoil (Deterministic Simulation Testing for Distributed Systems) — https://docs.rs/turmoil
 
-## المستوى 5: واجهات الويب، gRPC، وقواعد البيانات
+## المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات
 - Axum Web Framework Documentation — https://docs.rs/axum/
 - Hyper (HTTP Implementation for Rust) — https://hyper.rs/
 - reqwest (HTTP Client for Rust) — https://docs.rs/reqwest/
 - Tonic (gRPC over HTTP/2 for Rust) — https://docs.rs/tonic/
 - Tower (Networking Services & Middleware) — https://docs.rs/tower/
+- GraphQL Specification — https://spec.graphql.org/
+- async-graphql (GraphQL Server & DataLoader with Depth & Complexity Limits in Rust) — https://docs.rs/async-graphql/
+- OWASP GraphQL Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html
+- Apollo Persisted Queries — https://www.apollographql.com/docs/apollo-server/performance/apq/
 - SQLx (Async Rust SQL Toolkit) — https://github.com/launchbadge/sqlx
 - libsql (Async Rust SQLite/Turso Engine) — https://docs.rs/libsql
 - Turso (libSQL Database Engine & Sync) — https://github.com/tursodatabase/turso
@@ -92,21 +98,17 @@
 - W3C Content Security Policy Level 3 — https://www.w3.org/TR/CSP3/
 - argon2 (Argon2id Password Hashing in Rust) — https://docs.rs/argon2/
 - webauthn-rs (WebAuthn / FIDO2 / Passkeys Server Library in Rust) — https://docs.rs/webauthn-rs/
-- subtle (Constant-Time Cryptographic Comparisons in Rust) — https://docs.rs/subtle/
 - hmac (Generic-Array HMAC Implementation in Rust) — https://docs.rs/hmac/
 - secrecy (Secret-Keeping Wrapper Types in Rust) — https://docs.rs/secrecy/
 - ammonia (HTML Sanitization in Rust) — https://docs.rs/ammonia/
 - askama (Type-Safe Compile-Time Templates for Rust) — https://docs.rs/askama/
 - regex (Linear-Time NFA/DFA Regular Expressions in Rust) — https://docs.rs/regex/
 - tower-http (HTTP Middleware: Body Limits, CORS, Timeouts) — https://docs.rs/tower-http/
-- async-graphql (GraphQL Server with Depth & Complexity Limits) — https://docs.rs/async-graphql/
 
 ## المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات
 - The Rustonomicon — https://doc.rust-lang.org/nomicon/
 - Miri (Undefined Behavior Interpreter for Rust) — https://github.com/rust-lang/miri
 - The Rust 2024 Edition Guide — https://doc.rust-lang.org/edition-guide/rust-2024/
-- Rust std::sync::LazyLock Documentation — https://doc.rust-lang.org/std/sync/struct.LazyLock.html
-- Rust std::sync::OnceLock Documentation — https://doc.rust-lang.org/std/sync/struct.OnceLock.html
 - Stacked Borrows (Aliasing Model for Rust) — https://plv.mpi-sws.org/rustbelt/stacked-borrows/
 - Tree Borrows (Aliasing Model for Rust) — https://perso.crans.org/vanille/treebor/
 - Rust std::ptr Documentation (Strict Provenance) — https://doc.rust-lang.org/std/ptr/index.html#strict-provenance
@@ -141,6 +143,7 @@
 - chacha20poly1305 (XChaCha20-Poly1305 AEAD in Rust) — https://docs.rs/chacha20poly1305/
 - blake2 (BLAKE2b/BLAKE2s Cryptographic Hashing in Rust) — https://docs.rs/blake2/
 - base64ct (Constant-Time Base64/Base64URL Encoding in Rust) — https://docs.rs/base64ct/
+- subtle (Constant-Time Cryptographic Comparisons in Rust) — https://docs.rs/subtle/
 - zeroize (Secure Memory Zeroing in Rust) — https://docs.rs/zeroize/
 - RustCrypto Organization — https://github.com/RustCrypto
 - The Rust Fuzz Book — https://rust-fuzz.github.io/book/
