@@ -101,8 +101,7 @@ enum Rpc {
 
 struct Node {
     id: usize, n: usize, term: u64, role: Role, log: Vec<Entry>, commit: usize,
-    votes: BTreeSet<usize>, next_index: BTreeMap<usize, usize>, matched: BTreeMap<usize, usize>,
-    deadline: u64,
+    votes: BTreeSet<usize>, next_index: BTreeMap<usize, usize>, matched: BTreeMap<usize, usize>, deadline: u64,
 }
 
 impl Node {
@@ -123,9 +122,7 @@ impl Node {
                     return;
                 }
                 if term > self.term { self.term = term; }
-                self.role = Role::Follower;
-                self.votes.clear();
-                self.deadline = now + 15; // تصفير المهلة في نفس الدورة حتى قبل فحص prev_idx (Raft Fig.2)
+                self.role = Role::Follower; self.votes.clear(); self.deadline = now + 15; // Raft Fig.2
                 if self.term_at(prev_idx) != Some(prev_term) {
                     out.push((from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 }));
                     return;
@@ -151,14 +148,13 @@ impl Node {
                         if self.log[i - 1].term == self.term
                             && 1 + self.matched.values().filter(|&&m| m >= i).count() >= self.n / 2 + 1
                         {
-                            self.commit = i;
-                            break;
+                            self.commit = i; break;
                         }
                     }
                 } else {
                     let floor = self.matched.get(&from).copied().unwrap_or(0) + 1;
                     let next = self.next_index.entry(from).or_insert(floor);
-                    if *next > floor { *next -= 1; } else { *next = floor; }
+                    *next = (*next).saturating_sub(1).max(floor);
                 }
             }
         }
@@ -169,23 +165,20 @@ fn main() {
     let mut out = Vec::new();
     let mut cand = Node::new(1, 5, 50);
     cand.term = 3; cand.role = Role::Candidate; cand.votes.insert(1);
-    // 1) دورة أقدم (term=2) تُرفض دون إسقاط الترشّح أو تعديل المهلة
     cand.handle(0, Rpc::AppendReq { term: 2, prev_idx: 0, prev_term: 0, entries: vec![], commit: 0 }, 50, &mut out);
     assert!(cand.role == Role::Candidate && cand.votes.contains(&1) && cand.deadline == 50);
     assert_eq!(out.pop(), Some((0, Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
-    // 2) اختبار انحدار Fig.2: تعارض prev_idx في نفس الدورة يحوّل Candidate إلى Follower ويصفّر المهلة
+    // اختبار انحدار Fig.2: تعارض prev_idx في نفس الدورة يحوّل Candidate إلى Follower ويصفّر المهلة
     cand.handle(0, Rpc::AppendReq { term: 3, prev_idx: 2, prev_term: 3, entries: vec![], commit: 0 }, 50, &mut out);
     assert!(cand.role == Role::Follower && cand.votes.is_empty() && cand.deadline > 50);
     assert_eq!(out.pop(), Some((0, Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
-    // 3) تحقق §5.4.2: التزام القائد عند بلوغ نصاب 3 من 5 عقد (القائد + تابعين)
+    // تحقق §5.4.2: التزام القائد عند بلوغ نصاب 3 من 5 عقد (القائد + تابعين)
     let mut leader = Node::new(0, 5, 10);
-    leader.term = 4; leader.role = Role::Leader;
-    leader.log.push(Entry { term: 4, cmd: 99 });
+    leader.term = 4; leader.role = Role::Leader; leader.log.push(Entry { term: 4, cmd: 99 });
     leader.handle(1, Rpc::AppendResp { term: 4, ok: true, matched: 1 }, 10, &mut out);
-    assert_eq!(leader.commit, 0); // 2/5 لم يبلغ النصاب بعد
+    assert_eq!(leader.commit, 0);
     leader.handle(2, Rpc::AppendResp { term: 4, ok: true, matched: 1 }, 10, &mut out);
-    assert_eq!(leader.commit, 1); // 3/5 تحقّق النصاب والتُزم المدخل
-    assert_eq!(leader.id, 0);
+    assert_eq!((leader.commit, leader.id), (1, 0));
     println!("Raft Fig.2 & §5.4.2 invariants verified");
 }
 ```
@@ -210,14 +203,11 @@ impl Rng {
     }
     fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + (self.next() % (hi - lo)) }
 }
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry { term: u64, cmd: u64 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { Follower, Candidate, Leader }
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)] struct Entry { term: u64, cmd: u64 }
+#[derive(Clone, Copy, PartialEq, Eq)] enum Role { Follower, Candidate, Leader }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Rpc { VoteReq(u64, usize, u64), VoteResp(u64, bool), AppendReq(u64, Vec<Entry>, usize), AppendResp(u64, bool, usize) }
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Ev { at: u64, seq: u64, from: usize, to: usize, rpc: Rpc }
+#[derive(PartialEq, Eq, PartialOrd, Ord)] struct Ev { at: u64, seq: u64, from: usize, to: usize, rpc: Rpc }
 struct Net { q: BinaryHeap<Reverse<Ev>>, seq: u64, now: u64, rng: Rng, drop_pct: u64 }
 impl Net {
     fn send(&mut self, from: usize, to: usize, rpc: Rpc) {
@@ -234,8 +224,7 @@ struct Node {
 impl Node {
     fn last(&self) -> (u64, usize) { (self.log.last().map_or(0, |e| e.term), self.log.len()) }
     fn step_down(&mut self, term: u64, now: u64, rng: &mut Rng) {
-        self.term = term; self.role = Role::Follower; self.voted_for = None;
-        self.votes.clear(); self.deadline = now + rng.range(12, 28);
+        self.term = term; self.role = Role::Follower; self.voted_for = None; self.votes.clear(); self.deadline = now + rng.range(12, 28);
     }
     fn bcast(&self, net: &mut Net) {
         for p in (0..5).filter(|&p| p != self.id) { net.send(self.id, p, Rpc::AppendReq(self.term, self.log.clone(), self.commit)); }
@@ -266,13 +255,11 @@ impl Node {
                 self.commit = self.commit.max(commit.min(n));
                 net.send(self.id, from, Rpc::AppendResp(self.term, true, n));
             }
-            Rpc::AppendResp(term, ok, matched) => {
+            Rpc::AppendResp(term, ok, m) => {
                 if term > self.term { self.step_down(term, now, rng); return; }
                 if self.role != Role::Leader || term != self.term || !ok { return; }
-                self.matched.insert(from, self.matched.get(&from).copied().unwrap_or(0).max(matched));
-                if let Some(i) = (self.commit + 1..=self.log.len()).rev().find(|&i| {
-                    self.log[i - 1].term == self.term && 1 + self.matched.values().filter(|&&v| v >= i).count() >= 3
-                }) { self.commit = i; }
+                self.matched.insert(from, self.matched.get(&from).copied().unwrap_or(0).max(m));
+                if let Some(i) = (self.commit + 1..=self.log.len()).rev().find(|&i| self.log[i - 1].term == self.term && 1 + self.matched.values().filter(|&&v| v >= i).count() >= 3) { self.commit = i; }
             }
         }
     }
@@ -280,40 +267,24 @@ impl Node {
 fn simulate(seed: u64) -> usize {
     let (mut now, mut rng) = (0u64, Rng(seed));
     let mut net = Net { q: BinaryHeap::new(), seq: 0, now: 0, rng: Rng(seed ^ 99), drop_pct: 15 };
-    let mut nodes: Vec<Node> = (0..5).map(|id| Node {
-        id, term: 0, voted_for: None, role: Role::Follower, log: vec![], commit: 0,
-        votes: BTreeSet::new(), matched: BTreeMap::new(), deadline: rng.range(12, 28),
-    }).collect();
+    let mut nodes: Vec<Node> = (0..5).map(|id| Node { id, term: 0, voted_for: None, role: Role::Follower, log: vec![], commit: 0, votes: BTreeSet::new(), matched: BTreeMap::new(), deadline: rng.range(12, 28) }).collect();
     let (mut leaders, mut submitted) = (BTreeMap::new(), false);
     for _ in 0..140 {
         now += 1; net.now = now;
-        while net.q.peek().is_some_and(|Reverse(e)| e.at <= now) {
-            let Reverse(ev) = net.q.pop().unwrap();
-            nodes[ev.to].handle(ev.from, ev.rpc, now, &mut rng, &mut net);
-        }
+        while net.q.peek().is_some_and(|Reverse(e)| e.at <= now) { let Reverse(ev) = net.q.pop().unwrap(); nodes[ev.to].handle(ev.from, ev.rpc, now, &mut rng, &mut net); }
         for id in 0..5 {
             if now < nodes[id].deadline { continue; }
-            if nodes[id].role == Role::Leader { nodes[id].deadline = now + 4; nodes[id].bcast(&mut net); }
-            else {
-                let n = &mut nodes[id];
-                n.term += 1; n.role = Role::Candidate; n.voted_for = Some(id);
-                n.votes = BTreeSet::from([id]); n.deadline = now + rng.range(12, 28);
-                let (lt, li) = n.last();
+            if nodes[id].role == Role::Leader { nodes[id].deadline = now + 4; nodes[id].bcast(&mut net); } else {
+                let n = &mut nodes[id]; n.term += 1; n.role = Role::Candidate; n.voted_for = Some(id);
+                n.votes = BTreeSet::from([id]); n.deadline = now + rng.range(12, 28); let (lt, li) = n.last();
                 for p in (0..5).filter(|&p| p != id) { net.send(id, p, Rpc::VoteReq(n.term, li, lt)); }
             }
         }
-        for n in nodes.iter().filter(|n| n.role == Role::Leader) {
-            assert_eq!(*leaders.entry(n.term).or_insert(n.id), n.id, "انتهاك Election Safety في {seed}");
-        }
-        if !submitted {
-            if let Some(l) = nodes.iter_mut().find(|n| n.role == Role::Leader) {
-                l.log.push(Entry { term: l.term, cmd: seed }); l.bcast(&mut net); submitted = true;
-            }
-        }
+        for n in nodes.iter().filter(|n| n.role == Role::Leader) { assert_eq!(*leaders.entry(n.term).or_insert(n.id), n.id, "Election Safety {seed}"); }
+        if !submitted { if let Some(l) = nodes.iter_mut().find(|n| n.role == Role::Leader) { l.log.push(Entry { term: l.term, cmd: seed }); l.bcast(&mut net); submitted = true; } }
     }
     let c: Vec<&Entry> = nodes.iter().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
-    assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "انتهاك State Machine Safety");
-    c.len()
+    assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "State Machine Safety"); c.len()
 }
 fn main() { println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>()); }
 ```

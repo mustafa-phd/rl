@@ -1,0 +1,372 @@
+# 6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ (`Web Cache Poisoning`, `Race Conditions` & `Idempotency`)
+
+تستغل هجمات الذاكرة المخبأة وشروط السباق **تفاوت التفسير بين الـ CDN والخادم (`Cache Poisoning/Deception`)** و**نوافذ التزامن بالميكروثانية (`TOCTOU` و`Single-Packet Attack`)**؛ فلا تنفع فحوصات التطبيق السطحية إلا بتطبيع صارم لمفتاح الكاش وعمليات ذرّية (`CAS` / `UPDATE ... WHERE`) ومفاتيح تكافؤ (`Idempotency Keys`) مقترنة بقيد `UNIQUE`.
+
+**خريطة الدرس:** نبدأ بحارس مسار وترويسات الكاش وتطبيع الاستعلام ضد `Cache Poisoning/Deception`، ثم نعرض خطأ قريبًا لتخزين `Set-Cookie`، ثم نعالج شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و`Idempotency`.
+
+> **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
+>
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق `IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+
+## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
+
+يخزّن الـ CDN الاستجابة بمفتاح كاش (`Cache Key`) يشمل عادةً `Host + Path` فقط، متجاهلًا مدخلات تؤثر في الاستجابة (**Unkeyed Inputs**):
+1. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إرسال `X-Forwarded-Host: evil.com` أو `X-Original-URL: /admin` أو `X-Forwarded-Scheme: http`؛ إذا عكس التطبيق `X-Forwarded-Host` داخل `<script src="https://evil.com/app.js">` تُخزَّن الصفحة المسمومة لكل الزوار.
+2. **`Fat GET`:** إرسال طلب `GET /api/data` يحمل جسمًا (`body: "callback=evil"`)؛ الـ CDN يتجاهل جسم `GET` في مفتاح الكاش بينما يقرأه التطبيق ويعكسه!
+3. **`Parameter Cloaking`:** إرسال `/js/app?utm_content=1;callback=evil`؛ الـ CDN يفصل المعاملات بـ `&` فقط فيستبعد `utm_content` بالكامل، بينما يفصل الخادم الخلفي بـ `;` وينفّذ `callback=evil`!
+4. **`Web Cache Deception` (خداع الكاش):** يرسل المهاجم للضحية رابطًا مثل `https://app.example.com/account/settings/nonexistent.css` (أو `/account/settings;v=1.js`). الخادم يعالج `/account/settings` ويرجع بيانات الضحية، بينما يرى الـ CDN الامتداد `.css` فيُخزّن الرد الخاص في الكاش العام!
+5. **تدافع الكاش (`Cache Stampede` / Thundering Herd) ومخاطر تخزين `Set-Cookie`:**
+   - **`Cache Stampede`:** عند انتهاء صلاحية مفتاح كاش ساخن، تضرب آلاف الطلبات المتزامنة قاعدة البيانات دفعة واحدة (`Self-Inflicted DoS`). **الدفاع:** دمج الطلبات المتماثلة (**`Singleflight` / Request Coalescing**) بحيث تحسب مهمة واحدة النتيجة وتنتظرها البقية، مع **عشوائية مهلة الصلاحية (`Jittered TTL`)** وتحديث خلفي (**`Stale-While-Revalidate`**).
+   - **مخاطر تخزين `Set-Cookie` و`Authorization` و`Cookie`:** إذا خزّن CDN استجابةً تحوي **`Set-Cookie: session=...`** فسيحصل **كل زائر تالٍ** على جلسة الضحية (**استيلاء فوري على الحساب!**). وبالمثل، تخزين ردود تعتمد على `Authorization` أو `Cookie` دون `Cache-Control: private, no-store` يسرّب بيانات المستخدمين عبر الكاش المشترك؛ جرّد `Set-Cookie` دائمًا من المسارات القابلة للتخزين المؤقت وافرض **`Cache-Control: no-store, private`** وترويسة **`Vary`** لكل ترويسة مؤثرة.
+
+### الجزء 1: فك الترميز الصارم وحارس مسار وترويسات الكاش (`Fat GET` و`Unkeyed Headers` و`Cache Deception`)
+
+```rust
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
+    let bytes = input.as_bytes();
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1).ok_or("malformed %")?).ok_or("malformed %")?;
+            let lo = hex_nibble(*bytes.get(i + 2).ok_or("malformed %")?).ok_or("malformed %")?;
+            out.push((hi << 4) | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
+}
+
+fn validate_cache_request_path(
+    method: &str,
+    path: &str,
+    body_len: usize,
+    headers: &[(&str, &str)],
+) -> Result<String, &'static str> {
+    let method_upper = method.to_ascii_uppercase();
+    if method_upper != "GET" && method_upper != "HEAD" {
+        return Err("non-cacheable HTTP method rejected");
+    }
+    if body_len > 0 {
+        return Err("Fat GET/HEAD rejected");
+    }
+    for &(h, _) in headers {
+        if matches!(
+            h.to_ascii_lowercase().as_str(),
+            "forwarded" | "x-forwarded-host" | "x-forwarded-proto" | "x-forwarded-port"
+                | "x-original-url" | "x-rewrite-url" | "x-forwarded-scheme"
+                | "x-host" | "x-http-method-override" | "x-method-override"
+        ) {
+            return Err("unkeyed poison header rejected");
+        }
+    }
+    let bad_path = |p: &str| {
+        !p.starts_with('/')
+            || p.contains(['\\', '#', '?', ';'])
+            || p.contains("//")
+            || p.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || p.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
+    };
+    if bad_path(path) || path.to_ascii_lowercase().contains("%2f") {
+        return Err("unsafe or encoded-slash cache path rejected");
+    }
+    let (decoded, changed) = percent_decode_once(path)?;
+    if (changed && percent_decode_once(&decoded)?.1) || bad_path(&decoded) {
+        return Err("multi-layer or unsafe decoded cache path rejected");
+    }
+    let lower = decoded.to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    if (trimmed == "/account" || trimmed.starts_with("/account/"))
+        && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
+    {
+        return Err("Web Cache Deception path confusion rejected");
+    }
+    Ok(format!("{method_upper} {decoded}"))
+}
+
+fn main() {
+    assert!(validate_cache_request_path("POST", "/docs", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/docs", 16, &[]).is_err());
+    assert!(validate_cache_request_path("get", "/docs", 16, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/docs", 0, &[("X-Forwarded-Host", "evil.com")]).is_err());
+    assert!(validate_cache_request_path("GET", "/static/..;/account/settings/x.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account/settings/nonexistent.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account/settings/x.css%20", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account/settings%3bv=1.js", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/%61ccount/settings/x.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/files/a%2Fb", 0, &[]).is_err());
+    assert_eq!(validate_cache_request_path("GET", "/accountant/logo.css", 0, &[]), Ok("GET /accountant/logo.css".into()));
+    assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));
+    assert_eq!(validate_cache_request_path("HEAD", "/docs", 0, &[]), Ok("HEAD /docs".into()));
+    println!("Cache path & poison-header guard verified");
+}
+```
+
+### الجزء 2: تطبيع معاملات الاستعلام (`Parameter Cloaking` و`HPP` وإعادة الترميز القياسي)
+
+بعد قبول المسار، نُطبّع معاملات الاستعلام بقائمة سماح (`allowed_params`) ونرفض `;` (صدّ `Parameter Cloaking`) وتكرار المفاتيح (`HPP`) والترميز متعدد الطبقات، ثم نعيد ترميز كل مفتاح وقيمة لمنع تصادم `lang=ar%26page%3d2` مع `lang=ar&page=2`:
+
+```rust
+use std::collections::BTreeMap;
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
+    let bytes = input.as_bytes();
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1).ok_or("malformed %")?).ok_or("malformed %")?;
+            let lo = hex_nibble(*bytes.get(i + 2).ok_or("malformed %")?).ok_or("malformed %")?;
+            out.push((hi << 4) | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
+}
+
+fn percent_encode_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.extend(['%', HEX[(b >> 4) as usize] as char, HEX[(b & 0x0f) as usize] as char]);
+        }
+    }
+    out
+}
+
+fn canonicalize_query(path: &str, query: Option<&str>, allowed: &[&str]) -> Result<String, &'static str> {
+    let mut kept = BTreeMap::new();
+    if let Some(q) = query {
+        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Parameter Cloaking ';' or control byte rejected");
+        }
+        for pair in q.split('&').filter(|s| !s.is_empty()) {
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let (k, kc) = percent_decode_once(raw_k)?;
+            let (v, vc) = percent_decode_once(raw_v)?;
+            if (kc && percent_decode_once(&k)?.1) || (vc && percent_decode_once(&v)?.1) {
+                return Err("multi-layer query encoding rejected");
+            }
+            if k.contains([';', '#']) || v.contains([';', '#'])
+                || k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || v.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err("encoded Parameter Cloaking rejected");
+            }
+            if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() {
+                return Err("duplicate allowed query parameter (HPP) rejected");
+            }
+        }
+    }
+    let qs: Vec<String> = kept
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", percent_encode_component(&k), percent_encode_component(&v)))
+        .collect();
+    Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
+}
+
+fn main() {
+    assert_eq!(canonicalize_query("/docs", Some("utm=1&lang=ar"), &["lang"]), Ok("/docs?lang=ar".into()));
+    assert!(canonicalize_query("/docs", Some("utm=1;cb=evil"), &["cb"]).is_err());
+    assert!(canonicalize_query("/docs", Some("lang=ar&lang=en"), &["lang"]).is_err());
+    let encoded_delim = canonicalize_query("/docs", Some("lang=ar%26page%3d2"), &["lang", "page"]).unwrap();
+    let separate_params = canonicalize_query("/docs", Some("lang=ar&page=2"), &["lang", "page"]).unwrap();
+    assert_eq!(encoded_delim, "/docs?lang=ar%26page%3D2");
+    assert_ne!(encoded_delim, separate_params);
+    println!("Cache query canonicalizer verified");
+}
+```
+
+### خطأ قريب (Near-Miss): كاش `Set-Cookie` أو تجاهل التحقق من `Cache-Control: private`
+
+```rust
+// ❌ [runtime] السماح للـ CDN بتخزين استجابة مصادَق عليها تحمل Set-Cookie يُسرّب الجلسة لكل الزوار!
+fn may_store_in_shared_cdn(has_set_cookie: bool, is_authenticated: bool) -> bool {
+    let _ = (has_set_cookie, is_authenticated);
+    true // خطأ فادح: يخزّن استجابة خاصة في الكاش المشترك!
+}
+
+fn main() {
+    assert!(
+        !may_store_in_shared_cdn(true, true),
+        "Shared CDN stored authenticated Set-Cookie response!"
+    );
+}
+```
+
+**لماذا يفشل؟** أي استجابة مصادَق عليها أو تحمل `Set-Cookie` يجب أن تُوسم بـ `Cache-Control: no-store, private` وتُستثنى كليًا من الكاش المشترك؛ وإلا تحوّل الـ CDN إلى أداة توزيع جماعي لجلسات الضحايا.
+
+---
+
+## شروط السباق والتكافؤ (`Race Conditions`: `TOCTOU`, `Single-Packet Attack` & `Idempotency`)
+
+- **نموذج الفشل (`TOCTOU` + `Single-Packet Attack`):** قراءة الرصيد (`SELECT balance`)، ثم التحقق في التطبيق (`if balance >= 30`)، ثم الخصم (`UPDATE balance = balance - 30`). في هجوم **الحزمة الواحدة (`Single-Packet Attack` فوق HTTP/2)** يجمع المهاجم 20 طلبًا داخل **حزمة TCP واحدة** بإرسال البايت الأخير من كل تيار معًا، فيلغي تباين زمن الشبكة (`Jitter`) وتدخل الطلبات كلها نافذة الفحص في الميكروثانية نفسها!
+- **الدفاع المعماري في Rust + قاعدة البيانات:**
+  1. **التحديث الذرّي بـ CAS (`AtomicU64::compare_exchange_weak`)** في الذاكرة المحلية، أو **`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`** في قاعدة البيانات (عملية ذرّية واحدة بلا نافذة TOCTOU).
+  2. **مفاتيح التكافؤ (`Idempotency Keys`) وحدود الإخلاء بالذاكرة (`IdempotentReservationGuard`):** عمود `UNIQUE(tenant_id, idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة أو الإرسال المتوازي. **تنبيه معماري حاسم:** حارس الذاكرة المحدود بإخلاء **`FIFO`** (مثل `IdempotentReservationGuard` في المختبر) مناسب للتوضيح المحلي فقط؛ إذ لو تسبّبت ذروة مرور في إخلاء مفتاح قبل انتهاء نافذة إعادة المحاولة (`Retry Window`) فستنجح إعادة الإرسال في خصم الرصيد مرتين! في الإنتاج اربط التكافؤ بقيد **`DB UNIQUE`** (أو `Redis SET NX EX`) بـ **`TTL` أطول صراحةً من نافذة إعادة المحاولة** (مثل 24–72 ساعة).
+  3. **تفكيك صياغة `compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)`:** تقارن القيمة الذرّية الحالية بـ `current` وتستبدلها بـ `next` في تعليمة عتاد واحدة (مثل `LOCK CMPXCHG` على x86)؛ إن سبقها خيط آخر تعيد `Err(observed)` فتعيد الحلقة الفحص على القيمة الجديدة دون أي تجاوز للحد!
+
+```rust
+use std::collections::HashSet;
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Barrier};
+use std::thread;
+
+fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
+    let mut cur = balance.load(Ordering::Acquire);
+    loop {
+        let next = cur.checked_sub(amount).ok_or("limit overrun")?;
+        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(next),
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+struct CouponLedger {
+    used_keys: HashSet<String>,
+    remaining: u32,
+}
+
+impl CouponLedger {
+    fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
+        if !self.used_keys.insert(idempotency_key.to_string()) {
+            return Err("duplicate request (idempotent replay blocked)");
+        }
+        if self.remaining == 0 {
+            return Err("coupon exhausted");
+        }
+        self.remaining -= 1;
+        Ok(self.remaining)
+    }
+}
+
+fn main() {
+    let threads = 10;
+    let balance = Arc::new(AtomicU64::new(100));
+    let barrier = Arc::new(Barrier::new(threads)); // محاكاة Single-Packet Attack متزامن
+    let handles: Vec<_> = (0..threads).map(|_| {
+        let (bal, bar) = (Arc::clone(&balance), Arc::clone(&barrier));
+        thread::spawn(move || { bar.wait(); try_atomic_debit(&bal, 30).is_ok() })
+    }).collect();
+    let winners = handles.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+    assert_eq!(winners, 3); // 3 * 30 = 90 <= 100 فقط، ولا تجاوز أبدًا!
+    assert_eq!(balance.load(Ordering::Acquire), 10);
+
+    let mut ledger = CouponLedger { used_keys: HashSet::new(), remaining: 1 };
+    assert_eq!(ledger.redeem("req-uuid-1"), Ok(0));
+    assert!(ledger.redeem("req-uuid-1").is_err());
+    println!("Barrier CAS burst & idempotency verified: winners={winners}, remaining=10");
+}
+```
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا ينجح `Web Cache Deception` حتى مع مصادقة صحيحة؟** لأن الـ CDN يقرر قابلية التخزين بناءً على امتداد المسار (`.css`/`.js`) بينما يتجاهل الخادم اللاحقة ويعيد ردًا خاصًا؛ فرض `Cache-Control: no-store, private` على كل مسار مصادَق عليه ورفض اللواحق الوهمية يغلق التفاوت بين الطبقتين.
+- **أين يتوقف `AtomicU64` / `Mutex` المحلي في Rust ضد `Race Conditions`؟** الذرّية في الذاكرة تحمي نسخة واحدة فقط من الخادم؛ في النشر الأفقي (عدة حاويات خلف Load Balancer) لا تتشارك الحاويات نفس الذاكرة، ولذلك يجب أن يكون قفل السباق في **قاعدة البيانات** (`UPDATE ... WHERE balance >= $1` أو `FOR UPDATE` + عمود `UNIQUE(tenant_id, idempotency_key)`).
+
+## خطأ شائع
+
+> **الخطأ:** السماح للـ CDN بتخزين ردود تحمل `Set-Cookie` أو الاعتماد على مخزن `Idempotency` في الذاكرة بـ `FIFO` قصير العمر مع نشر متعدد النسخ.
+> **التصحيح:** افرض `Cache-Control: no-store, private` على الردود الخاصة وجرّد `Set-Cookie` من المسارات القابلة للتخزين المؤقت، واربط مفاتيح التكافؤ بقيد `DB UNIQUE` أو `Redis SET NX EX` بـ `TTL` أطول من نافذة إعادة المحاولة.
+
+## توقّع النتيجة
+
+إذا انطلقت 8 خيوط متزامنة عبر `Barrier` لسحب `40` من رصيد ابتدائي قدره `100` باستخدام `try_atomic_debit` (`compare_exchange_weak`)، كم خيطًا سينجح وما الرصيد النهائي؟
+
+```rust
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Barrier};
+use std::thread;
+
+fn debit(balance: &AtomicU64, amount: u64) -> bool {
+    let mut cur = balance.load(Ordering::Acquire);
+    loop {
+        let Some(next) = cur.checked_sub(amount) else { return false; };
+        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(obs) => cur = obs,
+        }
+    }
+}
+
+fn main() {
+    let balance = Arc::new(AtomicU64::new(100));
+    let bar = Arc::new(Barrier::new(8));
+    let hs: Vec<_> = (0..8).map(|_| {
+        let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
+        thread::spawn(move || { br.wait(); debit(&b, 40) })
+    }).collect();
+    let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+    println!("winners={ok}, final_balance={}", balance.load(Ordering::Acquire));
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع دائمًا **`winners=2, final_balance=20`**؛ لأن كل سحب ناجح يُنفَّذ بتعليمة CAS ذرّية (`100 -> 60 -> 20`)، وبعدها يفشل `20u64.checked_sub(40)` فيعيد `None` لجميع الخيوط المتبقية دون أي تجاوز للحد (`Limit Overrun`).
+</details>
+
+## تحدي
+
+اكتب دالة `atomic_withdraw(balance: &mut u64, amount: u64) -> Result<u64, &'static str>` ترفض المبلغ الصفري وتستخدم `checked_sub` لمنع السحب بأكثر من الرصيد أو الفيضان السالب، واختبرها مع حالة نجاح وحالة رصيد غير كافٍ في `main`.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+fn atomic_withdraw(balance: &mut u64, amount: u64) -> Result<u64, &'static str> {
+    if amount == 0 {
+        return Err("amount must be positive");
+    }
+    let next = balance.checked_sub(amount).ok_or("insufficient funds")?;
+    *balance = next;
+    Ok(next)
+}
+
+fn main() {
+    let mut bal = 100u64;
+    assert_eq!(atomic_withdraw(&mut bal, 0), Err("amount must be positive"));
+    assert_eq!(atomic_withdraw(&mut bal, 60), Ok(40));
+    assert_eq!(atomic_withdraw(&mut bal, 60), Err("insufficient funds"));
+    assert_eq!(bal, 40);
+    println!("Atomic withdraw guard verified");
+}
+```
+
+</details>
+
+---
+
+- طبّع مفتاح الكاش بقائمة سماح وارفض الترويسات غير المفهرَسة (`X-Forwarded-Host`) و`Fat GET` و`Parameter Cloaking` (`;`) وافرض **`Cache-Control: no-store, private`** ضد **Cache Poisoning/Deception** وتخزين `Set-Cookie`.
+- احمِ الأنظمة من **تدافع الكاش (`Cache Stampede`)** بـ `Singleflight` و`Jittered TTL` و`Stale-While-Revalidate`.
+- أغلق **شروط السباق (`Single-Packet Attack`)** بـ `AtomicU64` CAS / التحديثات الذرّية في قاعدة البيانات (`UPDATE ... WHERE balance >= $1`) ومفاتيح `Idempotency` المربوطة بقيد `UNIQUE`.
+
+**المصادر:** [PortSwigger Web Cache Poisoning & Deception Labs](https://portswigger.net/web-security/web-cache-poisoning), [PortSwigger Race Conditions & Single-Packet Attack](https://portswigger.net/web-security/race-conditions), [RFC 9111 — HTTP Caching](https://datatracker.ietf.org/doc/html/rfc9111), [OWASP Web Security Testing Guide](https://owasp.org/www-project-web-security-testing-guide/) | **السابق:** [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](05-protocol-ssrf-and-request-smuggling.md) | **التالي:** [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL` (`Open Redirect`, `Webhooks` & `GraphQL`)](05c-routing-webhooks-and-graphql-security.md)

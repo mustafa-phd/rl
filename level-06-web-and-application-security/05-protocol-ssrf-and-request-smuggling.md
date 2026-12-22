@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** نبدأ بحارس **`SSRF`** في Rust يحظر جميع نطاقات `IPv4`/`IPv6` غير العامة ويفكّ تغليف `IPv4-mapped IPv6` ويطبّق **تثبيت العنوان المحلول (`PinnedPublicEndpoint` — Resolve-Once)** لمنع `DNS Rebinding`، ثم نعرض تطبيق التثبيت وتعطيل إعادة التوجيه في `reqwest` وقاعدة **`IMDSv2`**؛ وبعدها نفكّك **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مدقّقَي تأطير قابلَين للتشغيل وفق **`RFC 9112/9113`**.
 
-> **الدرس المكمِّل:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتوجيه وأمن `GraphQL`](05b-cache-race-routing-and-graphql-security.md) (تسميم وخداع الكاش، سباقات `Single-Packet`/`TOCTOU`، حقن `Host` و`Open Redirect` و`Webhooks`، والسطح الهجومي لـ `GraphQL`).
+> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ](05b-cache-poisoning-and-race-conditions.md) (تسميم وخداع الكاش وسباقات `Single-Packet`/`TOCTOU` و`Idempotency`) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) (حقن `Host` و`Open Redirect` و`Webhooks` وأمن `GraphQL`).
 >
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -185,16 +185,12 @@ fn main() {
 | **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113/9110` بحظر `transfer-encoding`/`connection` ورفض **جميع أحرف التحكم المحظورة `(b < 0x20 && b != b'\t') \|\| b == 0x7f`** ومطابقة `content-length` للطول الفعلي |
 | **`HTTP/3 (QUIC)` Smuggling / Downgrade** | وكيل حافة ينهي `HTTP/3` (ترويسات `QPACK` فوق `QUIC`) ويخفضه إلى `HTTP/1.1` أو `HTTP/2` داخليًا؛ فتظهر تباينات بين `:authority` و`Host` أو ترويسات `hop-by-hop` أو أطوال جسم متعارضة (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف، وفرض قواعد **`RFC 9114`** الصارمة عند أي تخفيض (رفض `:authority` المتعارض مع `Host`، رفض أحرف التحكم، وتطابق `content-length`) |
 
-#### أ. مدقّق تأطير `HTTP/1.1` (`RFC 9112`) لصدّ `CL.TE` و`TE.CL` و`TE.TE`
+#### أ. التحقق القياسي من ترويسة `Host` والمنفذ (`RFC 9110`)
 
-يفحص المدقّق التالي ترويسات `HTTP/1.1` الخام ويرفض فوريًا أي `Bare CR/LF` أو `obs-fold` أو مسافة قبل `:` أو تكرار `Host`/`Content-Length` أو اجتماع `CL` مع `TE`:
+قبل فحص تأطير `HTTP/1.1` أو تخفيض `HTTP/2`، نضبط مدقّق `Host` (`uri-host [ ":" port ]`) مرة واحدة لرفض `userinfo@` والشرطات وأحرف التحكم والمنافذ ذات الأصفار البادئة (`:0443`، `:00080`) أو الإشارات (`:+443`):
 
 ```rust
 use std::net::Ipv6Addr;
-
-fn is_http_token(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
 
 fn is_valid_http_port(port_str: &str) -> bool {
     !port_str.is_empty()
@@ -203,7 +199,7 @@ fn is_valid_http_port(port_str: &str) -> bool {
         && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
 }
 
-// RFC 9110 `uri-host [ ":" port ]`: يرفض المسافات وأحرف التحكم و@ والشرطات والمنافذ غير الصالحة
+// RFC 9110 `uri-host [ ":" port ]`: يرفض المسافات وأحرف التحكم و@ والشرطات والمنافذ غير القياسية
 fn is_valid_http_host_header(val: &str) -> bool {
     if val.is_empty()
         || !val.is_ascii()
@@ -239,6 +235,29 @@ fn is_valid_http_host_header(val: &str) -> bool {
                 && !label.ends_with('-')
                 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
+}
+
+fn main() {
+    assert!(is_valid_http_host_header("api.example.com:443"));
+    assert!(is_valid_http_host_header("[::1]:8080"));
+    assert!(!is_valid_http_host_header("evil.com@good.com"));
+    assert!(!is_valid_http_host_header("a/b"));
+    assert!(!is_valid_http_host_header("a:0"));
+    assert!(!is_valid_http_host_header("api.example.com:99999"));
+    assert!(!is_valid_http_host_header("app.example.com:0443"));
+    assert!(!is_valid_http_host_header("[::1]:00080"));
+    assert!(!is_valid_http_host_header("api.example.com:+443"));
+    println!("RFC 9110 Host & canonical port validator verified");
+}
+```
+
+#### ب. مدقّق تأطير `HTTP/1.1` (`RFC 9112`) لصدّ `CL.TE` و`TE.CL` و`TE.TE`
+
+يفحص المدقّق التالي ترويسات `HTTP/1.1` الخام ويرفض فوريًا أي `Bare CR/LF` أو `obs-fold` أو مسافة قبل `:` أو تكرار `Host`/`Content-Length` أو اجتماع `CL` مع `TE` (بفرض وجود `Host` واحد صالح التحقق عبر المدقّق القياسي أعلاه):
+
+```rust
+fn is_http_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
@@ -288,7 +307,7 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
         let val = raw_val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("host") {
             host_count += 1;
-            if host_count > 1 || !is_valid_http_host_header(val) {
+            if host_count > 1 || val.is_empty() || val.contains(['@', '/', '\\']) {
                 return Err("duplicate or invalid Host header rejected");
             }
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -324,78 +343,22 @@ fn main() {
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\nX-Test: bad\x07val\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: evil.com@good.com\r\n\r\n").is_err());
-    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n").is_err());
-    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a:0\r\n\r\n").is_err());
-    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: app.example.com:0443\r\n\r\n").is_err());
-    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:00080\r\n\r\n").is_err());
     assert_eq!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"), Ok("no-body"));
     println!("RFC 9112 HTTP/1.1 framing invariants verified");
 }
 ```
 
-#### ب. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — `H2.CL` و`H2.TE`)
+#### ج. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — `H2.CL` و`H2.TE`)
 
-عندما يضطر وكيل حافة لتخفيض `HTTP/2` إلى `HTTP/1.1`، يجب التحقق من الأحرف الصغيرة في أسماء الترويسات، ومنع ترويسات `hop-by-hop` وأحرف التحكم، ومطابقة `content-length` للطول الفعلي لجسم الإطارات:
+عندما يضطر وكيل حافة لتخفيض `HTTP/2` إلى `HTTP/1.1`، يجب التحقق من الأحرف الصغيرة في أسماء الترويسات، ومنع ترويسات `hop-by-hop` وأحرف التحكم، ومطابقة `content-length` للطول الفعلي لجسم الإطارات (مع تمرير قيمة `host` إلى `is_valid_http_host_header` في الفقرة أ):
 
 ```rust
-use std::net::Ipv6Addr;
-
-fn is_http_token(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
-
-fn is_valid_http_port(port_str: &str) -> bool {
-    !port_str.is_empty()
-        && !port_str.starts_with('0')
-        && port_str.bytes().all(|b| b.is_ascii_digit())
-        && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
-}
-
-fn is_valid_http_host_header(val: &str) -> bool {
-    if val.is_empty()
-        || !val.is_ascii()
-        || val.bytes().any(|b| {
-            b.is_ascii_control()
-                || b.is_ascii_whitespace()
-                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
-        })
-    {
-        return false;
-    }
-    if val.starts_with('[') {
-        let Some(close) = val.find(']') else { return false; };
-        if val[1..close].parse::<Ipv6Addr>().is_err() { return false; }
-        let rest = &val[close + 1..];
-        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port);
-    }
-    let host = if let Some((h, port_str)) = val.split_once(':') {
-        if !is_valid_http_port(port_str) { return false; }
-        h
-    } else {
-        val
-    };
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !host.contains("..")
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
+    let is_token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let mut declared_cl: Option<usize> = None;
     let mut host_seen = false;
     for &(name, val) in headers {
-        if name.is_empty()
-            || name.bytes().any(|b| b.is_ascii_uppercase())
-            || !name.bytes().all(is_http_token)
-        {
+        if name.is_empty() || name.bytes().any(|b| b.is_ascii_uppercase()) || !name.bytes().all(is_token) {
             return Err("H2 invalid header name rejected");
         }
         if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
@@ -412,28 +375,22 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
                 return Err("H2.TE non-trailers TE header rejected");
             }
             "host" => {
-                if host_seen || !is_valid_http_host_header(val) {
+                if host_seen || val.is_empty() || val.contains(['@', '/', '\\']) {
                     return Err("H2 duplicate or invalid host header rejected");
                 }
                 host_seen = true;
             }
             "content-length" => {
-                if declared_cl.is_some()
-                    || val.is_empty()
-                    || !val.bytes().all(|b| b.is_ascii_digit())
-                {
+                if declared_cl.is_some() || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
                     return Err("H2.CL duplicate or invalid Content-Length");
                 }
-                let parsed = val.parse::<usize>().map_err(|_| "H2.CL overflow")?;
-                declared_cl = Some(parsed);
+                declared_cl = Some(val.parse::<usize>().map_err(|_| "H2.CL overflow")?);
             }
             _ => {}
         }
     }
-    if let Some(cl) = declared_cl {
-        if cl != actual_body_len {
-            return Err("H2.CL length mismatch");
-        }
+    if declared_cl.is_some_and(|cl| cl != actual_body_len) {
+        return Err("H2.CL length mismatch");
     }
     Ok(())
 }
@@ -449,9 +406,6 @@ fn main() {
     assert!(validate_h2_downgrade(&[("x-hdr", "bad\x7fval")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "ok\tval")], 0).is_ok());
     assert!(validate_h2_downgrade(&[("host", "evil.com@good.com")], 0).is_err());
-    assert!(validate_h2_downgrade(&[("host", "api.example.com:99999")], 0).is_err());
-    assert!(validate_h2_downgrade(&[("host", "api.example.com:0443")], 0).is_err());
-    assert!(validate_h2_downgrade(&[("host", "[::1]:00080")], 0).is_err());
     assert!(validate_h2_downgrade(&[("host", "api.example.com:443"), ("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9113 H2 downgrade smuggling invariants verified");
 }
@@ -550,4 +504,4 @@ fn main() {
 - اهزم **`SSRF` و`DNS Rebinding`** بنمط **Resolve-Once + فحص `IpAddr` (مع `to_ipv4_mapped` وقائمة سماح `2000::/3`) + تثبيت `SocketAddr`** وتعطيل `Redirects` مع تفعيل **`IMDSv2`** في السحابة.
 - اعتمد **`HTTP/2` أو `HTTP/3` من الطرف إلى الطرف** وصرامة **`RFC 9112/9113/9114`** لرفض أي غموض تأطير (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`) وأحرف التحكم وترويسات `hop-by-hop` فورًا.
 
-**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [PortSwigger SSRF & Request Smuggling Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113), [RFC 9114 — HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114), [`docs.rs/hyper`](https://docs.rs/hyper/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتوجيه وأمن `GraphQL`](05b-cache-race-routing-and-graphql-security.md)
+**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [PortSwigger SSRF & Request Smuggling Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113), [RFC 9114 — HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114), [`docs.rs/hyper`](https://docs.rs/hyper/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ (`Cache`, `Race` & `Idempotency`)](05b-cache-poisoning-and-race-conditions.md)

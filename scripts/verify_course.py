@@ -64,7 +64,10 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
-DEFAULT_MAX_RUST_BLOCK_LINES = 150
+DEFAULT_MAX_RUST_BLOCK_LINES = 100
+DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
+README_TABLE_ROW_GUARDRAIL_PATHS = frozenset({"README.md", "examples/README.md", "exercises/README.md"})
+OPENING_META_ANNOUNCEMENT_RE = re.compile(r"^\s*في هذا الدرس\b", re.M)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
@@ -1132,6 +1135,41 @@ def verify_rust_block_length(
         )
 
 
+def verify_readme_table_row_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
+) -> None:
+    """Enforce the len table-row width ceiling on top-level/workspace README files."""
+    if max_chars <= 0:
+        return
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    if rel_posix not in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.lstrip()
+        if not in_fence:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                fence_char = stripped[0]
+                fence_len = len(stripped) - len(stripped.lstrip(fence_char))
+                in_fence = True
+                continue
+        else:
+            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+                in_fence = False
+            continue
+        if stripped.startswith("|") and len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: README table row has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); condense cell content"
+            )
+
+
 def verify_len_structure(
     file_path: pathlib.Path,
     text: str,
@@ -1144,6 +1182,17 @@ def verify_len_structure(
     for label, pattern in REQUIRED_LEN_PATTERNS:
         if not pattern.search(text):
             errors.append(f"{rel}: missing required len section '{label}'")
+    roadmap_idx = text.find("**خريطة الدرس:**")
+    if roadmap_idx != -1:
+        opening_preamble = text[:roadmap_idx]
+    else:
+        first_h2 = re.search(r"^##\s+", text, re.M)
+        opening_preamble = text[: first_h2.start()] if first_h2 else text
+    if OPENING_META_ANNOUNCEMENT_RE.search(opening_preamble):
+        errors.append(
+            f"{rel}: opening meta-announcement 'في هذا الدرس' before lesson roadmap "
+            "violates len direct-entry rule; start directly with the core concept or roadmap"
+        )
     verify_source_urls(
         file_path,
         text,
@@ -1264,6 +1313,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-readme-table-row-chars",
+        type=int,
+        default=DEFAULT_MAX_README_TABLE_ROW_CHARS,
+        help=(
+            "Maximum allowed characters per Markdown table row in README.md, examples/README.md, "
+            f"and exercises/README.md (default: {DEFAULT_MAX_README_TABLE_ROW_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -1319,6 +1377,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                         source_url_levels=source_url_levels,
                     )
                     verify_companion_crate_links(md_file, text, repo_root, errors)
+                else:
+                    verify_readme_table_row_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_readme_table_row_chars,
+                    )
 
             for block in extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root):
                 tokens = block.info_tokens

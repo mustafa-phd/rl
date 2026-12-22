@@ -1,0 +1,348 @@
+# 6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ScopedToken` & `Enterprise M2M`)
+
+أقوى طبقة مصادقة (`Passkeys`/`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط نطاق الرموز (`Token Purpose Confusion`)** أو **ربط الهويات المؤسسية (`mTLS`/`DPoP`/`SCIM`/`Remember-Me`/`(iss, sub)`)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة الصالحة.
+
+**خريطة الدرس:** نبدأ بنموذج `ScopedToken<S>` بسمة مغلقة لمنع خلط نطاق رموز الاسترداد، ثم نفصّل استرداد الحساب والروابط السحرية (`POST` و`CVE-2026-55075`)، ثم أنماط الهوية المؤسسية و`M2M` (`mTLS`، `DPoP`، `RFC 9207`، `Remember-Me`، `SCIM`، و`(iss, sub)`).
+
+> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**. أما بناء مستخرجات `Axum`/`Tower` وتدفقات `OIDC` الأساسية فيغطّيه [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، وتغطّي معمارية مفاتيح API ومصفوفة أساليب الوصول السبعة [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي البنية السلكية التشفيرية لـ `JOSE`/`PASETO`/`PKCE` [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+>
+> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (`ScopedToken<S>` + `RecoveryService`، `RememberMeStore`، و`OAuthMixUpGuard` وفق `RFC 9207`)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) ضمن `ex-06-web-security` عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`
+
+## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ScopedToken<S>`) وإبطال الجلسات
+
+نغلق ثغرة خلط غرض الرمز (`Token Purpose Confusion`) وقت الترجمة عبر `ScopedToken<S: TokenScope>` داخل وحدة مغلقة (`mod sealed`)، ونبطل الرمز النشط السابق فور إصدار رمز أحدث مع رفع `session_version` عند إتمام إعادة تعيين كلمة المرور:
+
+```rust
+mod recovery_auth {
+    use std::collections::{HashMap, HashSet};
+    use std::marker::PhantomData;
+
+    mod sealed { pub trait Sealed {} }
+    pub trait TokenScope: sealed::Sealed {}
+
+    pub struct EmailVerifyScope;
+    pub struct PasswordResetScope;
+    impl sealed::Sealed for EmailVerifyScope {}
+    impl sealed::Sealed for PasswordResetScope {}
+    impl TokenScope for EmailVerifyScope {}
+    impl TokenScope for PasswordResetScope {}
+
+    // رمز استرداد مقترن بغرضه وقت الترجمة لمنع Token Purpose Confusion
+    pub struct ScopedToken<S: TokenScope> {
+        user_id: u64,
+        token_id: String,
+        _scope: PhantomData<fn() -> S>,
+    }
+    impl<S: TokenScope> ScopedToken<S> {
+        pub fn user_id(&self) -> u64 { self.user_id }
+        pub fn token_id(&self) -> &str { &self.token_id }
+    }
+
+    pub struct RecoveryService {
+        used: HashSet<String>,
+        active_ev: HashMap<u64, String>,
+        active_pr: HashMap<u64, String>,
+        session_versions: HashMap<u64, u64>,
+    }
+
+    impl RecoveryService {
+        pub fn new() -> Self {
+            Self { used: HashSet::new(), active_ev: HashMap::new(), active_pr: HashMap::new(), session_versions: HashMap::new() }
+        }
+
+        fn issue<S: TokenScope>(
+            used: &mut HashSet<String>, active: &mut HashMap<u64, String>, prefix: &str, uid: u64, id: &str,
+        ) -> Result<ScopedToken<S>, &'static str> {
+            let trimmed = id.trim();
+            if trimmed.is_empty() { return Err("token id must not be empty"); }
+            let token_id = format!("{prefix}:{uid}:{trimmed}");
+            if used.contains(&token_id) { return Err("token already consumed"); }
+            if active.get(&uid).is_some_and(|a| a == &token_id) { return Err("duplicate active recovery token"); }
+            if let Some(prev) = active.insert(uid, token_id.clone()) { used.insert(prev); } // إبطال السابق
+            Ok(ScopedToken { user_id: uid, token_id, _scope: PhantomData })
+        }
+
+        pub fn issue_email_verify(&mut self, uid: u64, id: &str) -> Result<ScopedToken<EmailVerifyScope>, &'static str> {
+            Self::issue(&mut self.used, &mut self.active_ev, "ev", uid, id)
+        }
+        pub fn issue_password_reset(&mut self, uid: u64, id: &str) -> Result<ScopedToken<PasswordResetScope>, &'static str> {
+            Self::issue(&mut self.used, &mut self.active_pr, "pr", uid, id)
+        }
+
+        pub fn complete_email_verify(&mut self, tok: ScopedToken<EmailVerifyScope>) -> Result<u64, &'static str> {
+            if !self.active_ev.get(&tok.user_id).is_some_and(|a| a == &tok.token_id) {
+                return Err("token revoked, superseded, or unknown");
+            }
+            self.active_ev.remove(&tok.user_id);
+            if !self.used.insert(tok.token_id) { return Err("token already consumed"); }
+            Ok(tok.user_id)
+        }
+
+        pub fn complete_password_reset(&mut self, tok: ScopedToken<PasswordResetScope>) -> Result<u64, &'static str> {
+            if !self.active_pr.get(&tok.user_id).is_some_and(|a| a == &tok.token_id) {
+                return Err("token revoked, superseded, or unknown");
+            }
+            self.active_pr.remove(&tok.user_id);
+            if !self.used.insert(tok.token_id) { return Err("token already consumed"); }
+            let ver = self.session_versions.entry(tok.user_id).or_insert(1);
+            *ver = ver.saturating_add(1);
+            Ok(*ver)
+        }
+    }
+}
+
+fn main() {
+    let mut svc = recovery_auth::RecoveryService::new();
+    assert_eq!(svc.issue_email_verify(7, " ").err(), Some("token id must not be empty"));
+    let ev = svc.issue_email_verify(7, "ev-1").ok().unwrap();
+    assert_eq!((ev.user_id(), ev.token_id().starts_with("ev:")), (7, true));
+    assert_eq!(svc.issue_email_verify(7, "ev-1").err(), Some("duplicate active recovery token"));
+    assert_eq!(svc.complete_email_verify(ev), Ok(7));
+    let old_pr = svc.issue_password_reset(7, "pr-1").ok().unwrap();
+    let new_pr = svc.issue_password_reset(7, "pr-2").ok().unwrap();
+    assert_eq!(svc.complete_password_reset(old_pr), Err("token revoked, superseded, or unknown"));
+    assert_eq!(svc.complete_password_reset(new_pr), Ok(2));
+    let foreign = recovery_auth::RecoveryService::new().issue_password_reset(7, "pr-9").ok().unwrap();
+    assert_eq!(svc.complete_password_reset(foreign), Err("token revoked, superseded, or unknown"));
+    println!("Scoped recovery token & session invalidation verified");
+}
+```
+
+- **تفكيك الصياغة (`ScopedToken<S: TokenScope>` + `mod sealed` + `active_*` superseding):** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`) مع استهلاك الرمز بالقيمة، بينما ترفض الخدمة قبل تعديل حالتها أي معرّف فارغ أو مستهلَك سابقًا أو مكرّرًا نشطًا، وتُبطل أي رمز نشط سابق فور إصدار رمز أحدث، وترفض الرموز المستبدَلة أو الصادرة عن نسخة خدمة أخرى، وترفع `session_version` عند إتمام إعادة تعيين كلمة المرور.
+
+### خطأ قريب (Near-Miss): خلط نطاق رموز الاسترداد (`Token Purpose Confusion`)
+
+```rust
+mod recovery {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait TokenScope: sealed::Sealed {}
+
+    pub struct EmailVerifyScope;
+    pub struct PasswordResetScope;
+    impl sealed::Sealed for EmailVerifyScope {}
+    impl sealed::Sealed for PasswordResetScope {}
+    impl TokenScope for EmailVerifyScope {}
+    impl TokenScope for PasswordResetScope {}
+
+    pub struct ScopedToken<S: TokenScope> {
+        _user_id: u64,
+        _scope: PhantomData<fn() -> S>,
+    }
+
+    pub fn issue_email_verify(user_id: u64) -> ScopedToken<EmailVerifyScope> {
+        ScopedToken { _user_id: user_id, _scope: PhantomData }
+    }
+
+    pub fn complete_password_reset(_token: ScopedToken<PasswordResetScope>) {}
+}
+
+fn main() {
+    let email_token = recovery::issue_email_verify(42);
+    // ❌ محاولة استغلال رمز تفعيل البريد الإلكتروني لتنفيذ إعادة تعيين كلمة المرور!
+    recovery::complete_password_reset(email_token); // E0308: expected `ScopedToken<PasswordResetScope>`, found `ScopedToken<EmailVerifyScope>`
+}
+```
+
+**لماذا يفشل؟** المترجم يرفض الكود بـ `E0308`؛ في الأنظمة التي تولّد رموزًا عشوائية أو `JWT` موحّدة وتخزّنها في جدول واحد دون حقل `purpose` مقيَّد صراحةً (أو دون فصل مفاتيح التوقيع لكل غرض)، يستطيع المهاجم أخذ رمز `Email Verification` أو `Magic Link` وتمريره إلى نقطة `/reset-password` لتغيير كلمة مرور الضحية.
+
+---
+
+## تشريح استرداد الحسابات والروابط السحرية والهوية المؤسسية (`M2M`)
+
+### 1. استرداد الحساب وإعادة تعيين كلمة المرور (`Account Recovery`)
+
+- **تسميم ترويسة `Host` / `X-Forwarded-Host` (`Host Header Poisoning`):** عند توليد رابط الاسترداد ديناميكيًا من ترويسة الطلب (`format!("https://{host}/reset?token={tok}")`)، يرسل المهاجم `Host: attacker.example` لبريد الضحية؛ فور نقر الضحية، يُرسل الرمز السري مباشرة إلى خادم المهاجم. **الدفاع:** بناء الروابط حصرًا من ثابت إعدادات (`CANONICAL_PUBLIC_ORIGIN`) وتجاهل `Host`/`X-Forwarded-Host` تمامًا.
+- **رموز غير أحادية الاستخدام أو طويلة العمر:** رمز استرداد يبقى صالحًا 24 ساعة أو لا يُبطل بعد الاستخدام يوسّع نافذة الاستيلاء. **الدفاع:** إنتروبيا `256-bit` (`CSPRNG`)، تخزين تجزئة `SHA-256` للرمز في القاعدة لا النص الخام، TTL قصير (10–15 دقيقة)، إبطال فوري عند أول استخدام أو عند طلب رمز جديد.
+- **إغفال إبطال الجلسات ورموز التحديث (`Session & Refresh Token Invalidation`):** إذا غيّر الضحية كلمة مروره بعد اختراق، وبقيت جلسات المهاجم و`Refresh Tokens` صالحة، يظل المهاجم داخل الحساب! **الدفاع:** رفع `session_version` للمستخدم وإبطال كافة `Refresh Tokens` وجلسات الأجهزة النشطة ذرّيًا داخل نفس معاملة تحديث كلمة المرور.
+- **خلط غرض الرمز (`Token Purpose / Domain Confusion`):** استخدام نفس مولّد الرموز أو نفس مفتاح توقيع `JWT` لـ `email_verify` و`magic_link` و`password_reset`. **الدفاع:** فصل نطاق صريح (`purpose` / `aud` + بادئة نوعية ومفاتيح مشتقة منفصلة بـ `HKDF` + فرض `Typestate` كما في المثال العملي).
+
+### 2. الروابط السحرية، التحقق من البريد، والدعوات (`Magic Links`, `Email Verification` & `Invites`)
+
+- **استهلاك الماسحات الأمنية لروابط `GET` (`Email Scanner Pre-fetching`):** بوابات أمن البريد (Microsoft Defender Safe Links، Proofpoint، Mimecast) تزور الروابط داخل الرسائل تلقائيًا بطلب `GET` لفحصها؛ إذا كان الرابط السحري أو رابط التفعيل يُنفّذ تسجيل الدخول أو يستهلك الرمز على `GET`، يُبطل الماسح الرابط قبل أن يفتحه المستخدم (أو يفتح جلسة داخل صندوق فحص). **الدفاع:** صفحة `GET` تعرض زر تأكيد فقط ولا تغيّر الحالة، وتنفيذ الاستهلاك وإنشاء الجلسة يحدث حصرًا عبر طلب **`POST`** محمي برمز `CSRF` (نموذج التفعيل ثنائي الخطوات).
+- **خطأ تفسير `email_verified` كسلسلة نصية صادقة (`CVE-2026-55075`):** عند استقبال حقل `email_verified` من مزوّد هوية خارجي أو مدخل JSON ضعيف التنميط كسلسلة `"false"` بدل `bool`، فإن التحويل المتساهل (`truthy` في لغات ديناميكية أو محلّل مخصّص) يُقيّم أي سلسلة غير فارغة — بما فيها `"false"` — على أنها `true`! **الدفاع في Rust:** تنميط صارم (`email_verified: bool` مع `serde` بدون محوّل string-to-bool، ورفض أي نوع غير `bool` صريحًا).
+- **سباق تبديل البريد الإلكتروني (`Email Swap / Race Condition`):** يبدأ المهاجم تغيير البريد إلى بريد الضحية أو يرسل طلبين متزامنين لتبديل البريد والتحقق منه فيرتبط رمز التحقق بالبريد الجديد غير المُثبت. **الدفاع:** تخزين `(pending_email, token_hash, expires_at)` مقترنًا بالبريد المستهدَف بالذات داخل معاملة `SERIALIZABLE` أو قفل صف `SELECT ... FOR UPDATE`، وإلغاء أي رمز معلّق عند بدء طلب تغيير جديد.
+- **اختطاف الدعوات (`Invite Hijacking`):**
+  1. تسجيل مسبق لبريد غير موثّق (`victim@corp.com`) قبل وصول دعوة المنظمة، ثم قبول الدعوة تلقائيًا للحساب الذي يتحكم به المهاجم.
+  2. تسريب رمز دعوة قابل للتخمين أو غير مقترن ببريد المدعو، مما يسمح لأي حساب آخر بقبولها والانضمام للمنظمة.
+  - **الدفاع:** ربط رمز الدعوة تشفيريًا بـ `CanonicalEmail` المدعو و`tenant_id` والدور، واشتراط إثبات ملكية البريد (أو مصادقة `OIDC/SAML` موثّقة) قبل تفعيل العضوية.
+
+### 3. أنماط الهوية المؤسسية و`M2M` (`Enterprise & Machine-to-Machine Identity`)
+
+- **تصميم مفاتيح `API Keys` الاحترافي** (المعمارية الكاملة بست ركائز وتنفيذها في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)):
+  1. **بادئة وهيكلة ثلاثية (`sk_live_<key_id>_<secret>`):** تمكّن الماسحات الآلية (`GitHub Secret Scanning` / `gitleaks`) من كشف التسريب وإبطاله تلقائيًا، وتتيح البحث المفهرس بـ `key_id` دون كشف السرّ.
+  2. **إنتروبيا عالية:** `>= 256` بت من `CSPRNG`؛ يُعرض المفتاح الخام للمستخدم **مرة واحدة فقط عند الإنشاء**.
+  3. **تخزين مفتاحي مؤطَّر والتحقق `MAC-First`:** لا تخزّن السرّ الخام ولا تكتفِ بـ `SHA-256` عارٍ؛ خزّن **`HMAC-SHA256(server_pepper, PAE([env_prefix, key_id, secret]))`** داخل `Zeroizing<Vec<u8>>` لمنع غموض اللصق، وتحقّق من الـ **`MAC` أولًا بزمن ثابت (`subtle::ConstantTimeEq`) قبل** فحص `revoked` أو `expires_at` أو `scopes` لمنع كاشف الحالة (`State Oracle`).
+  4. **أقل صلاحية والتدوير:** ربط كل مفتاح بـ **Scopes** دقيقة وتاريخ انتهاء (`expires_at`) مع نافذة تداخل (`Dual-Active Rotation`) للتدوير بلا توقّف.
+- **رموز مقترنة بالمرسِل (`Sender-Constrained Tokens`: `mTLS` و`DPoP — RFC 9449`)** (راجع تشريح البنية السلكية والتحقق الكامل في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) ومصفوفة المقارنة والتكامل في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)):
+  - **`mTLS` (`RFC 8705`):** ربط الرمز ببصمة شهادة العميل `cnf.x5t#S256` على مستوى TLS لاتصالات خدمة-لخدمة (`M2M`).
+  - **`DPoP` (`RFC 9449`):** إثبات حيازة مفتاح خاص غير قابل للتصدير (`WebCrypto`/`TPM`) عبر ترويسة `DPoP` الموقَّعة وربطها ببصمة `cnf.jkt` داخل رمز الوصول، فلا يعمل الرمز المسروق دون المفتاح الخاص.
+- **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A`، فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! وبالمثل، دون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`). **الدفاع (كما في `OAuthMixUpGuard`):** ربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer`، واستهلاك `state` ذرّيًا لمرة واحدة **حتى عند فشل التحقق**، ثم مقارنة `session_id` **بزمن ثابت (`Constant-Time`)** لصد `Login CSRF`، ثم التحقق الحرفي الصارم من معرّف المصدِر `iss` (`RFC 9207`) أو تخصيص `redirect_uri` مستقل لكل `IdP`.
+- **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
+  - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
+  - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.
+  - **كشف السرقة (`Theft Detection`):** إذا تطابق `selector` لكن `validator` لم يطابق (لأن المهاجم أو الضحية دوّره مسبقًا)، نعتبر السلسلة مخترَقة فنُبطل **كافة** جلسات «تذكّرني» لهذا المستخدم وننبهه فورًا.
+- **أمن التزويد المؤسسي (`SCIM 2.0`):**
+  - **تأخّر إلغاء التزويد (`Deprovisioning Lag`):** بقاء جلسات الموظف المقال أو مفاتيح API الخاصة به نشطة ساعات أو أيامًا بعد تعطيله في `Okta`/`Entra ID`. **الدفاع:** معالجة `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات و`Refresh Tokens` و`API Keys` الشخصية.
+  - **تصعيد الصلاحيات عبر `SCIM`:** ثقة عمياء بحقول `roles`/`groups` أو السماح لمفتاح `SCIM` لمستأجر بتعديل مستخدمي مستأجر آخر. **الدفاع:** عزل `tenant_id` صارم لكل رمز `SCIM` ومنع `SCIM` من منح صلاحية `Platform Super-Admin`.
+- **انتحال المدير (`Admin Impersonation / Login-As`):** لدعم العملاء بأمان دون كسر المساءلة:
+  1. **سجل تدقيق ثنائي الفاعل (`Dual-Principal Audit Trail`):** تسجيل `(actor_admin_id, subject_user_id, ticket_id, reason)` في كل عملية (تُقابل `act` claim في `RFC 8693`).
+  2. **عمر قصير جدًا (`Short TTL`):** 15–30 دقيقة بلا تجديد تلقائي.
+  3. **منع تصعيد الصلاحيات (`No Privilege Escalation`):** لا يُسمح لموظف دعم بانتحال `Super-Admin` أو تعديل إعدادات `MFA`/كلمة المرور/مفاتيح API الخاصة بالضحية.
+  4. **إعادة مصادقة `MFA` حديثة (`Step-Up Auth`):** إلزام المدير بإثبات `WebAuthn/UV` حديث قبل بدء الانتحال، مع شريط مرئي واضح وزر خروج فوري.
+- **مخاطر أدلّة الهوية المؤسسية (`Kerberos`, `LDAP`, `NTLM`):**
+  - **`NTLM` (`Pass-the-Hash` و`NTLM Relay`):** `NTLM` يعتمد على تحدّي-استجابة بتجزئة `NT Hash` غير المملَّحة؛ سرقة التجزئة تكفي للمصادقة مباشرة (`Pass-the-Hash`)، وغياب توقيع القناة يسمح بإعادة توجيه المصادقة إلى خوادم أخرى (`NTLM Relay` نحو `LDAP`/`SMB`/`ADCS`). **الدفاع:** تعطيل `NTLM` لصالح `Kerberos`، وفرض `SMB Signing` و`LDAP Signing + Channel Binding (EPA)`.
+  - **`Kerberos` (`Kerberoasting` و`Golden/Silver Ticket`):** استخراج تذاكر `TGS` لحسابات خدمات ذات كلمات مرور ضعيفة وكسرها دون اتصال (`Kerberoasting`). **الدفاع:** استخدام `gMSA` (حسابات خدمات مدارة بكلمات مرور 240 بايت تدور تلقائيًا)، وتفعيل `AES-256` فقط وتعطيل `RC4`، وحماية حساب `krbtgt` وتدويره دوريًا.
+  - **`LDAP`:** فرض `LDAPS` (`TLS 1.3`) أو `StartTLS` مع التحقق من الشهادة، ورفض `Anonymous Bind` و`Unauthenticated Bind` (كلمة مرور فارغة)، وتمرير معاملات البحث عبر تهريب `RFC 4515` لمنع `LDAP Injection`.
+- **ربط الحسابات (`Account Linking`) عبر `(iss, sub)` فقط** (كما فصّلناه في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)): معرّف الهوية الوحيد الثابت في `OIDC` هو الثنائية **`(iss, sub)`** (لأن `sub` فريد داخل `iss` واحد فقط). لا تربط حسابات المستخدمين أبدًا بناءً على `email` غير موثّق أو قابل لإعادة التخصيص في المؤسسات (عند استقالة موظف وإعادة منح بريده لموظف جديد، يرث الجديد حساب القديم إذا كان الربط بالبريد!).
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا ينهار الأمن عند ترك مسار استرداد ضعيف؟** لأن أمان المصادقة يتبع قاعدة **الحلقة الأضعف (Weakest-Link Principle)**؛ وجود `Passkeys` بأعلى معايير `FIDO2` لا يمنع الاستيلاء على الحساب إذا كان رابط إعادة تعيين كلمة المرور يسمح بـ `Host Header Poisoning` أو يستهلك الرمز على `GET` أو لا يُبطل الجلسات القائمة بعد التغيير.
+- **أين تتوقف ضمانات `Typestate` في Rust؟** تضمن Rust استحالة خلط `ScopedToken<EmailVerifyScope>` مع `ScopedToken<PasswordResetScope>` داخل الذاكرة، لكنها **لا تمنع** تسريب الرمز إذا سُجّل في `tracing`/Access Logs عبر معامل استعلام `GET ?token=...` أو أُرسل عبر قناة غير مشفّرة.
+
+## خطأ شائع
+
+> **الخطأ:** تخزين رمز `Remember-Me` و`API Key` كنص خام في قاعدة البيانات والبحث عنه بالمساواة النصية في SQL، أو ربط حسابات `OIDC` بالبريد الإلكتروني بدل الثنائية `(iss, sub)`.
+> **التصحيح:** استخدم نمط **`Selector + Hashed Validator`** مع مقارنة ثابتة الزمن وتدوير فوري وكشف سرقة لـ `Remember-Me`، وخزّن مفاتيح API ببصمة **`HMAC-SHA256(pepper, PAE(...))`** مع تحقق **`MAC-First`**، واربط الهويات المؤسسية حصرًا بثنائية `(iss, sub)`.
+
+## توقّع النتيجة
+
+ماذا سيحدث عند تمرير حقل `email_verified` بقيمة `"false"` (سلسلة نصية كما في `CVE-2026-55075`) إلى محلّل متساهل (`truthy`) مقابل محلّل صارم يقبل القيم المنطقية `bool` فقط؟
+
+```rust
+enum JsonVal<'a> {
+    Bool(bool),
+    Str(&'a str),
+}
+
+fn is_verified_naive(val: &JsonVal<'_>) -> bool {
+    match val {
+        JsonVal::Bool(b) => *b,
+        // سلوك شبيه بالتقييم المتساهل (truthy): أي سلسلة غير فارغة تُعامل كـ true!
+        JsonVal::Str(s) => !s.is_empty(),
+    }
+}
+
+fn is_verified_strict(val: &JsonVal<'_>) -> bool {
+    matches!(val, JsonVal::Bool(true))
+}
+
+fn main() {
+    let str_false = JsonVal::Str("false");
+    let bool_true = JsonVal::Bool(true);
+    println!(
+        "str_false: naive={} strict={} | bool_true: strict={}",
+        is_verified_naive(&str_false),
+        is_verified_strict(&str_false),
+        is_verified_strict(&bool_true),
+    );
+}
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`str_false: naive=true strict=false | bool_true: strict=true`**؛ لأن السلسلة `"false"` غير فارغة، فتُعامل كقيمة صادقة (`truthy`) في التحليل المتساهل، مما يسمح بربط حساب أو تجاوز التحقق من البريد لبريد غير موثّق (`CVE-2026-55075`). التحليل الصارم بـ `matches!(val, JsonVal::Bool(true))` (أو حقل `email_verified: bool` في `serde`) يرفض أي تمثيل نصي ويغلق الثغرة جذريًا.
+</details>
+
+## تحدي
+
+ابنِ هيكل `RememberMeStore` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
+1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E`).
+2. يرفض في `issue` أي مكون مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
+3. في `authenticate`: يرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq)]
+enum AuthOutcome { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
+
+// تجزئة ومقارنة تعليميتان بصفر تبعيات (في الإنتاج: SHA-256/HMAC + subtle::ConstantTimeEq)
+fn toy_hash(input: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in input { acc = (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3); }
+    for (i, slot) in out.iter_mut().enumerate() {
+        acc = (acc ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .wrapping_mul(0x0100_0000_01b3).rotate_left(13);
+        *slot = (acc ^ (acc >> 32)) as u8;
+    }
+    out
+}
+
+fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+}
+
+// RFC 6265 §4.1.1 cookie-octet باستثناء `:` (0x3A)
+fn is_valid_cookie_component(part: &str) -> bool {
+    !part.is_empty()
+        && part.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
+}
+
+struct RememberMeStore { entries: HashMap<String, (u64, [u8; 32])> }
+
+impl RememberMeStore {
+    fn new() -> Self { Self { entries: HashMap::new() } }
+
+    fn issue(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
+        if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) {
+            return Err("malformed remember-me cookie component");
+        }
+        if self.entries.contains_key(sel) { return Err("duplicate remember-me selector"); }
+        self.entries.insert(sel.into(), (uid, toy_hash(val.as_bytes())));
+        Ok(())
+    }
+
+    fn authenticate(&mut self, sel: &str, val: &str, next: &str) -> AuthOutcome {
+        if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) || !is_valid_cookie_component(next) {
+            return AuthOutcome::Invalid;
+        }
+        let cand = toy_hash(val.as_bytes());
+        let Some((uid, stored_hash)) = self.entries.get_mut(sel) else { return AuthOutcome::Invalid };
+        if ct_eq(stored_hash, &cand) {
+            let next_hash = toy_hash(next.as_bytes());
+            if ct_eq(stored_hash, &next_hash) { return AuthOutcome::ValidatorReused; }
+            *stored_hash = next_hash;
+            AuthOutcome::Authenticated(*uid)
+        } else {
+            let victim = *uid;
+            self.entries.retain(|_, (u, _)| *u != victim);
+            AuthOutcome::TheftDetected(victim)
+        }
+    }
+}
+
+fn main() {
+    let mut store = RememberMeStore::new();
+    assert_eq!(store.issue(42, "bad:sel", "val-1"), Err("malformed remember-me cookie component"));
+    assert_eq!(store.issue(42, "sel-ok", "val;1"), Err("malformed remember-me cookie component"));
+    assert_eq!(store.issue(42, "sel-laptop", "val-1"), Ok(()));
+    assert_eq!(store.issue(42, "sel-laptop", "val-dup"), Err("duplicate remember-me selector"));
+    assert_eq!(store.issue(42, "sel-phone", "val-phone-1"), Ok(()));
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-1"), AuthOutcome::ValidatorReused);
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-2"), AuthOutcome::Authenticated(42));
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-evil"), AuthOutcome::TheftDetected(42));
+    assert_eq!(store.authenticate("sel-phone", "val-phone-1", "val-phone-2"), AuthOutcome::Invalid);
+    println!("RememberMeStore theft detection verified");
+}
+```
+
+</details>
+
+---
+
+- افصل نطاق رموز الاسترداد بالأنواع (`ScopedToken<S>`) مع إبطال أي رمز نشط سابق عند إعادة الإصدار ورفض المعرّفات المكرّرة أو المستهلَكة أو الأجنبية، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات و`Refresh Tokens` عند تغيير كلمة المرور.
+- استخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`، وربط الدعوات بـ `CanonicalEmail` و`tenant_id`.
+- اربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` (وربط `state` بـ `session_id` بزمن ثابت لصد `Login CSRF`)، و`Remember-Me` بقائمة سماح `cookie-octet` وكشف السرقة، وتدقيق ثنائي الفاعل لانتحال المدير (`RFC 8693`).
+
+**المصادر:** [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html), [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/), [RFC 6265 — HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/rfc6265), [RFC 8693 — OAuth 2.0 Token Exchange](https://datatracker.ietf.org/doc/html/rfc8693), [RFC 8705 — OAuth 2.0 Mutual-TLS](https://datatracker.ietf.org/doc/html/rfc8705), [RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207), [RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://datatracker.ietf.org/doc/html/rfc9449), [CWE Top 25](https://cwe.mitre.org/top25/) | **السابق:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md)

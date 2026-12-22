@@ -6,14 +6,15 @@
 
 ## مثال عملي
 
+### 1) تحديث خالٍ من الأقفال عبر حلقة `CAS` (`atomic_max`)
+
+نبدأ بتحديث **Lock-Free** حقيقي لحساب أكبر قيمة متزامنة عبر `compare_exchange_weak`:
+
 ```rust
-use std::cell::UnsafeCell;
-use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-// 1) تحديث خالٍ من الأقفال (Lock-Free) لحساب "أكبر قيمة" عبر حلقة CAS (fetch_max يدويًا للتوضيح)
+// تحديث خالٍ من الأقفال (Lock-Free) لحساب "أكبر قيمة" عبر حلقة CAS (fetch_max يدويًا للتوضيح)
 fn atomic_max(target: &AtomicU64, candidate: u64) {
     let mut cur = target.load(Ordering::Relaxed);
     while candidate > cur {
@@ -30,8 +31,31 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
     }
 }
 
-// 2) SpinLock بنمط TTAS (Test-and-Test-and-Set) مع حارس RAII (Drop) آمن ضد panic!
-// تنبيه: SpinLock خوارزمية حاجزة (Blocking) وليست Lock-Free رغم استخدامها للذرّيات.
+fn main() {
+    static PEAK: AtomicU64 = AtomicU64::new(0);
+    thread::scope(|s| {
+        for v in [15u64, 92, 41, 77] {
+            s.spawn(move || atomic_max(&PEAK, v));
+        }
+    });
+    assert_eq!(PEAK.load(Ordering::Relaxed), 92);
+    println!("peak={}", PEAK.load(Ordering::Relaxed));
+}
+```
+
+- **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
+
+### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (`SpinLock<T>`)
+
+على خلاف `atomic_max`، يُعدّ **`SpinLock<T>`** خوارزمية **حاجزة (Blocking)** رغم استخدامه للذرّيات، ويعتمد على الدوران بقراءة `Relaxed` لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل حتى عند `panic!`:
+
+```rust
+use std::cell::UnsafeCell;
+use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
 struct SpinLock<T> {
     locked: AtomicBool,
     value: UnsafeCell<T>,
@@ -90,21 +114,16 @@ impl<T> Drop for SpinGuard<'_, T> {
 }
 
 fn main() {
-    static PEAK: AtomicU64 = AtomicU64::new(0);
     let total = SpinLock::new(0u64);
     thread::scope(|s| {
         for v in [15u64, 92, 41, 77] {
             let total_ref = &total;
-            s.spawn(move || {
-                atomic_max(&PEAK, v);
-                *total_ref.lock() += v; // يتحرر الحارس تلقائيًا في نهاية السطر
-            });
+            s.spawn(move || { *total_ref.lock() += v; });
         }
     });
     let sum = *total.lock();
-    assert_eq!(PEAK.load(Ordering::Relaxed), 92);
     assert_eq!(sum, 225);
-    println!("peak={}, sum={sum}", PEAK.load(Ordering::Relaxed));
+    println!("sum={sum}");
 }
 ```
 
@@ -115,7 +134,6 @@ fn main() {
 - **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
 - **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
 - **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
-- **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
 
 ### خطأ قريب (Near-Miss)
 
