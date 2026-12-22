@@ -62,7 +62,7 @@
 4. **تصنيف أخطاء مهيكل (`Structured Trap Taxonomy`):** كل فشل (نفاد وقود، فيضان مكدس أو عدد صحيح، قسمة على صفر، تجاوز ذاكرة، صلاحية مرفوضة، تعليمة مجهولة) يعود كـ `Err(VmErr::...)` — **ممنوع تمامًا حدوث `panic!`** على أي تيار بايتات غير موثوق.
 5. **اختبار ثابت الصفر انهيار (`0 Panics` بالـ Fuzzing والتفاضل):** تمرير ملايين تيارات البايتات العشوائية إلى `run_vm` عبر `cargo-fuzz` للتحقق من أنها لا تنهار أبدًا، مع مقارنة ناتجها بمفسّر مرجعي بسيط عند إضافة تحسينات.
 6. **التحقق من حدود تعليمات أهداف القفز وفخ القسمة `i64::MIN / -1`:**
-   - **حدود التعليمات (`Jump Target Verification`) وسقف معامل القفز `u8`:** فحص `target < code.len()` وحده لا يمنع القفز إلى **منتصف تعليمة متعددة البايتات** (مثل بايت المعامل المباشر بعد `OP_PUSH_U8` لتفسيره كـ Opcode خبيث)؛ يجب تشغيل مرور تحقق مسبق (`verify_jump_targets`) يجمع بدايات التعليمات الصالحة ويرفض أي هدف قفز خارجها. كما يُلاحظ في `run_vm` أدناه أن استخدام معامل قفز بحجم **`u8`** يقيّد أهداف القفز بأول **`256` بايت** فقط من البرنامج (`target <= 255`)؛ للبرامج الأكبر يلزم توسيع معامل القفز إلى **`u16`** (عنوان مطلق) أو **`i32`** (إزاحة نسبية مفحوصة بـ `checked_add_signed`).
+   - **حدود التعليمات (`Jump Target Verification`) ومنع استنزاف ما قبل الوقود (`Pre-Fuel DoS`):** فحص `target < code.len()` وحده لا يمنع القفز إلى **منتصف تعليمة متعددة البايتات** (مثل بايت المعامل المباشر بعد `OP_PUSH_U8` لتفسيره كـ Opcode خبيث)؛ لذا نشغّل مرور تحقق مسبق (`verify_jump_targets`) قبل حلقة التنفيذ. ولأن هذا المرور يعمل **قبل خصم الوقود (`fuel`)**، فإن تخصيص `Vec` بحجم المدخل أو مسح شريحة غير مقيَّدة يتيح هجوم DoS بتضخيم الذاكرة حتى عند `fuel == 0`. **الحل الجذري:** نفرض سقفًا صريحًا **`MAX_CODE_LEN = 4096`** في بداية التحقق (`CodeTooLarge`)، ونستبدل متجهات الكومة بمصفوفتي مكدس ثابتتين **`[bool; 256]`** بصفر تخصيصات لأن معامل القفز `u8` يقع حتمًا ضمن `0..=255` (مع الاستمرار في فحص عرض التعليمات والبتر عبر كامل الشريحة حتى `MAX_CODE_LEN`). وللبرامج التي تحتاج أهداف قفز أبعد من `255` يلزم توسيع معامل القفز إلى **`u16`** (عنوان مطلق) أو **`i32`** (إزاحة نسبية مفحوصة بـ `checked_add_signed`).
    - **فخ `i64::MIN / -1` (`#DE` / `SIGFPE`):** على معماريات `x86_64`، تُطلق تعليمة العتاد `idiv` استثناء **`#DE` (`SIGFPE`)** ليس عند القسمة على `0` فحسب، بل أيضًا عند `i64::MIN / -1` لأن الناتج `+2^63` يفيض عن `i64::MAX`! وفي Rust تُحدث `a / b` انهيار `panic!`؛ لذا نفصل الحالتين صراحةً: `if b == 0 { return Err(VmErr::DivisionByZero); }` ثم `a.checked_div(b).ok_or(VmErr::IntOverflow)?` (مُطبَّقان بالكامل في `examples/level-09-crypto-pqc/src/binary_vm.rs`).
 
 ---
@@ -148,57 +148,60 @@ fn main() {
 - **`hdr[16..18].try_into().ok()?`:** المترجم يستنتج النوع المستهدف `[u8; 2]` من معامل `read_u16`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتحوّل `.ok()` خطأ `Result` إلى `Option` ليوافق نوع إرجاع الدالة دون `panic!`.
 - **`u64::from(phentsize).checked_mul(...)` + `usize::try_from(table_end).ok()?`:** التحويل `as usize` يقتطع البتّات العليا صامتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
 
-### الخطوة 2: المدقّق السكوني لحدود أهداف القفز (`verify_jump_targets`)
+### الخطوة 2: المدقّق السكوني لحدود أهداف القفز (`verify_jump_targets`) بصفر تخصيصات
 
-قبل تشغيل أي بايت كود، يمسح المدقّق البرنامج مرة واحدة لجمع بدايات التعليمات الصالحة ويرفض أي تعليمة مبتورة أو هدف قفز يهبط وسط معامل تعليمة أخرى:
+قبل تشغيل أي بايت كود (وقبل احتساب الوقود)، يفرض المدقّق سقف **`MAX_CODE_LEN = 4096`** أولًا ثم يمسح البرنامج مرة واحدة باستخدام مصفوفتي مكدس **`[bool; 256]`** فقط — بلا أي تخصيص على الكومة — لرفض البرامج الضخمة أو التعليمات المبتورة أو أهداف القفز التي تهبط وسط معامل تعليمة أخرى:
 
 ```rust
 #![forbid(unsafe_code)]
 
+const MAX_CODE_LEN: usize = 4096;
 const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2;
 const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4; const OP_HOST_EMIT: u8 = 5;
 const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u8 = 9;
 
 #[derive(Debug, PartialEq, Eq)]
-enum VerifyErr { BadOpcode, InvalidJumpTarget }
+enum VmErr { CodeTooLarge, BadOpcode, InvalidJumpTarget }
 
-fn verify_jump_targets(code: &[u8]) -> Result<(), VerifyErr> {
-    let mut valid_offsets = vec![false; code.len()];
-    let mut jumps = Vec::new();
+fn verify_jump_targets(code: &[u8]) -> Result<(), VmErr> {
+    if code.len() > MAX_CODE_LEN { return Err(VmErr::CodeTooLarge); }
+    let mut valid_offsets = [false; 256];
+    let mut jump_targets = [false; 256];
     let mut ip = 0usize;
 
     while let Some(&op) = code.get(ip) {
-        valid_offsets[ip] = true;
+        if let Some(slot) = valid_offsets.get_mut(ip) { *slot = true; }
         let width = match op {
             OP_HALT | OP_ADD | OP_SUB | OP_HOST_EMIT => 1,
             OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
             OP_JMP | OP_JZ | OP_JNZ => {
-                let target_idx = ip.checked_add(1).ok_or(VerifyErr::BadOpcode)?;
-                let target = usize::from(*code.get(target_idx).ok_or(VerifyErr::BadOpcode)?);
-                jumps.push(target);
+                let target_idx = ip.checked_add(1).ok_or(VmErr::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmErr::BadOpcode)?);
+                jump_targets[target] = true;
                 2
             }
-            _ => return Err(VerifyErr::BadOpcode),
+            _ => return Err(VmErr::BadOpcode),
         };
-        let next = ip.checked_add(width).ok_or(VerifyErr::BadOpcode)?;
-        if next > code.len() { return Err(VerifyErr::BadOpcode); }
+        let next = ip.checked_add(width).ok_or(VmErr::BadOpcode)?;
+        if next > code.len() { return Err(VmErr::BadOpcode); }
         ip = next;
     }
 
-    for target in jumps {
-        if !valid_offsets.get(target).copied().unwrap_or(false) {
-            return Err(VerifyErr::InvalidJumpTarget);
-        }
+    for (target, &referenced) in jump_targets.iter().enumerate() {
+        if referenced && !valid_offsets[target] { return Err(VmErr::InvalidJumpTarget); }
     }
     Ok(())
 }
 
 fn main() {
     assert_eq!(verify_jump_targets(&[OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT]), Ok(()));
-    assert_eq!(verify_jump_targets(&[OP_JMP, 99]), Err(VerifyErr::InvalidJumpTarget));
+    assert_eq!(verify_jump_targets(&[OP_JMP, 99]), Err(VmErr::InvalidJumpTarget));
     // رفض القفز إلى الإزاحة 1 لأنها بايت المعامل داخل OP_PUSH_U8 وليست بداية تعليمة!
-    assert_eq!(verify_jump_targets(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VerifyErr::InvalidJumpTarget));
-    assert_eq!(verify_jump_targets(&[OP_PUSH_U8]), Err(VerifyErr::BadOpcode));
+    assert_eq!(verify_jump_targets(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VmErr::InvalidJumpTarget));
+    assert_eq!(verify_jump_targets(&[OP_PUSH_U8]), Err(VmErr::BadOpcode));
+    // سدّ ما قبل الوقود: رفض أي برنامج يتجاوز MAX_CODE_LEN فورًا وبصفر تخصيصات
+    assert_eq!(verify_jump_targets(&vec![OP_HALT; MAX_CODE_LEN]), Ok(()));
+    assert_eq!(verify_jump_targets(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmErr::CodeTooLarge));
     println!("static jump-target verifier passed");
 }
 ```
@@ -210,6 +213,7 @@ fn main() {
 ```rust
 #![forbid(unsafe_code)]
 
+const MAX_CODE_LEN: usize = 4096;
 const CAP_EMIT: u32 = 1 << 0;
 const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2;
 const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4; const OP_HOST_EMIT: u8 = 5;
@@ -217,11 +221,12 @@ const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u
 
 #[derive(Debug, PartialEq, Eq)]
 enum VmErr {
-    OutOfFuel, StackOverflow, StackUnderflow, MemoryOutOfBounds,
+    CodeTooLarge, OutOfFuel, StackOverflow, StackUnderflow, MemoryOutOfBounds,
     IntOverflow, CapabilityDenied, OutputLimitExceeded, BadOpcode,
 }
 
 fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
+    if code.len() > MAX_CODE_LEN { return Err(VmErr::CodeTooLarge); }
     const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const MAX_EMIT: usize = 16;
     let (mut stack, mut mem, mut emitted, mut ip) = (Vec::<i64>::new(), [0i64; MAX_MEM], Vec::new(), 0usize);
 
@@ -289,7 +294,8 @@ fn main() {
     ];
     assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
 
-    // 3) سدّ الوقود + سقف المخرجات (MAX_EMIT) + ثابت "صفر انهيار" على مدخلات مشوَّهة
+    // 3) سدّ طول البايت كود + سدّ الوقود + سقف المخرجات (MAX_EMIT) + ثابت "صفر انهيار"
+    assert_eq!(run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), Err(VmErr::CodeTooLarge));
     assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmErr::OutOfFuel));
     let mut flood: Vec<u8> = (0..17).flat_map(|_| [OP_PUSH_U8, 7, OP_HOST_EMIT]).collect();
     flood.push(OP_HALT);
