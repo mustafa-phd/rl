@@ -48,9 +48,21 @@ fn main() {
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
 use std::collections::BTreeMap;
-use rustix::io::write;
+use std::os::fd::AsFd;
+use rustix::io::{retry_on_intr, write, Errno};
 use rustix::stdio::stdout;
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+
+fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
+    while !buf.is_empty() {
+        // retry_on_intr يعيد المحاولة تلقائيًا عند مقاطعة الإشارة (EINTR)
+        match retry_on_intr(|| write(fd.as_fd(), buf))? {
+            0 => return Err(Errno::IO), // منع حلقة لا نهائية عند كتابة 0 بايت أو إغلاق الأنبوب
+            n => buf = &buf[n..],       // التقدّم في الشريحة لمعالجة الكتابة الجزئية (Short Write)
+        }
+    }
+    Ok(())
+}
 
 fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
     // قائمة بيضاء لاستدعاءات النظام على x86_64: read(0), write(1), exit_group(231) فقط
@@ -63,13 +75,17 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
     )?
     .try_into()?;
 
+    // يقيّد الخيط الحالي فقط؛ في البيئات متعددة الخيوط (مثل Tokio) استخدم:
+    // seccompiler::apply_filter_all_threads(&filter)?; // يفعّل SECCOMP_FILTER_FLAG_TSYNC
     seccompiler::apply_filter(&filter)?;
     // بعد هذا السطر: أي محاولة لاستدعاء `execve` أو `socket` تقتل العملية فورًا من النواة!
-    // وتوفّر `rustix` استدعاءات نظام آمنة النوع (عبر BorrowedFd) بلا غلاف C ABI غير ضروري:
-    write(stdout(), b"sandboxed worker active\n")?;
+    // وتوفّر `rustix` استدعاءات نظام آمنة النوع (عبر AsFd / BorrowedFd) بلا غلاف C ABI غير ضروري:
+    write_all(stdout(), b"sandboxed worker active\n")?;
     Ok(())
 }
 ```
+
+> **مزامنة الخيوط في `seccompiler` (`apply_filter` مقابل `apply_filter_all_threads`):** الدالة **`seccompiler::apply_filter(&filter)`** تطبّق المرشّح على **الخيط المستدعي فقط** (وخيوطه الأبناء اللاحقة)؛ لذا في بيئات التشغيل متعددة الخيوط مثل **Tokio** تبقى خيوط العاملين الأخرى غير محصّنة ما لم تستخدم **`seccompiler::apply_filter_all_threads(&filter)`** التي تمرّر العلم **`SECCOMP_FILTER_FLAG_TSYNC`** للنواة لمزامنة المرشّح ذريًا عبر جميع خيوط العملية. كما أن استدعاء `write` الخام قد يعيد كتابة جزئية أو يفشل بـ `EINTR`، لذا تضمن حلقة `write_all` مع `rustix::io::retry_on_intr` إتمام الكتابة أو إنهاءها بخطأ `Errno::IO` عند `Ok(0)`.
 
 > **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة المصغّرة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ في ثنائية Linux حقيقية مربوطة بـ `glibc` أو `std` ستحتاج العملية عادةً استدعاءات إضافية (مثل استدعاءات التخصيص `brk`/`mmap`/`munmap`، و`futex`، و`rt_sigreturn`). استخرج القائمة الفعلية بدقة باستخدام **`strace -f`** ثم اختبر المرشّح أولًا بوضع التسجيل **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`** في الإنتاج.
 
@@ -98,6 +114,7 @@ fn main() {}
 - **`OwnedFd` مقابل `BorrowedFd<'a>` (أمان الإدخال/الإخراج — RFC 3128):**
   - **`OwnedFd`**: يمتلك واصف الملف حصريًا، لا يطبّق `Copy`، ويستدعي `close(fd)` مرة واحدة حتمًا داخل `Drop`. يستحيل إغلاقه مرتين أو تسريبه عن طريق النسخ العشوائي.
   - **`BorrowedFd<'a>`**: استعارة مؤقتة للواصف مقيدة بالعمر **`'a`** للمالك الأصلي (مثل `stdout()` التي تعيد `BorrowedFd<'static>`). يضمن المترجم ألّا يُستعمل الواصف بعد إغلاقه (**Use-After-Close** مستحيل في الكود الآمن!).
+  - **`std::os::fd::AsFd` (`impl AsFd`)**: السمة المعيارية التي تجسّر بين الملكية والاستعارة؛ تقبل دوال النظام الحديثة مثل **`rustix::io::write`** و **`landlock::PathBeneath::new`** وسيطًا من النوع `impl AsFd`، فتعمل بتعددية الأشكال (Polymorphically) مع كل من `OwnedFd` (و`File` و`PathFd`) و `BorrowedFd<'a>` دون النزول إلى `RawFd` (`i32`) أبدًا.
   - **لماذا تُعدّ `FromRawFd::from_raw_fd(raw: RawFd)` دالة `unsafe`؟** لأن `RawFd` مجرد عدد صحيح `i32` لا يحمل أي إثبات للملكية أو الصلاحية؛ تمرير رقم مغلق أو مملوك لكائن آخر يؤدي إلى **إغلاق مزدوج (Double-Close)** أو تدمير مقبس لخيط آخر (خلل أمان I/O خطير يعادل Use-After-Free على موارد النواة).
 - **`Box<dyn std::error::Error>` (كائن سمة موحّد للأخطاء):** في `lock_down_worker` قد يُعيد معامل `?` خطأ من نوع `seccompiler::Error` أو `seccompiler::BackendError` أو `rustix::io::Errno`. وضع السمة خلف **`Box<dyn std::error::Error>`** يُخفي النوع الملموس خلف مؤشّر على الكومة مع جدول دوال افتراضي (`vtable`) لتوحيد أنواع الأخطاء المتعددة في توقيع دالة واحد.
 - **الانتقال أحادي الاتجاه بنمط Typestate (`BootstrapPolicy::drop_privileges(self) -> WorkerPolicy`):** أخذ **`self` بالقيمة (By-Value Move)** بدل `&self` أو `&mut self` يستهلك كائن الصلاحيات العليا ويمنع إعادة استخدامه عبر خطأ الترجمة (`E0382`)، بينما يُرمّز إرجاع نوع مختلف (**`WorkerPolicy`**) حالة الصلاحيات في نظام الأنواع فلا تقبل دوال العامل مثل `run_worker(&WorkerPolicy)` أي كائن `BootstrapPolicy` قبل إسقاط الامتيازات.
@@ -134,11 +151,11 @@ fn main() {}
 1. **فرض `PR_SET_NO_NEW_PRIVS` عبر `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`:** خطوة إلزامية لأي عملية غير مميزة (`non-root`) قبل تحميل مرشّح `seccomp`. **لماذا؟** لأن المهاجم دون هذا القيد قد يطبّق مرشّحًا يفشّل استدعاءً معينًا ثم يشغّل برنامج `setuid-root` (مثل `sudo` أو `su`) ليخدعه في مسار معالجة خطأ لم يتوقعه (ثغرة **Sendmail Capabilities** الكلاسيكية). تفعيل `NO_NEW_PRIVS` يضمن أن `execve` لن يمنح أي امتيازات `SUID`/`SGID`/File-Capabilities جديدة أبدًا.
 2. **تحميل المرشّح عبر `seccomp(SECCOMP_SET_MODE_FILTER, flags, &prog)`:** تستلم النواة مصفوفة تعليمات cBPF التي تفحص البنية **`struct seccomp_data`** (`nr`, `arch`, `instruction_pointer`, `args[6]`).
 
-### قاعدة أمنية حرجة: فحص `AUDIT_ARCH_X86_64` لمنع تجاوز Compat-ABI!
+### قاعدة أمنية حرجة: فحص `AUDIT_ARCH_X86_64` و `AUDIT_ARCH_AARCH64` لمنع تجاوز Compat-ABI!
 
-> **تحذير أمني من الدرجة الأولى:** أرقام استدعاءات النظام **ليست ثابتة بين معماريات التشغيل (`ABI`)**! على معالج `x86_64` تدعم النواة افتراضيًا استدعاءات 32-بت عبر تعليمة **`int 0x80`** (حيث `arch == AUDIT_ARCH_I386`)، كما تشترك واجهة **`x32`** في نفس قيمة **`AUDIT_ARCH_X86_64`** مع `x86_64` الأصلية لكن مع ضبط البت **`0x4000_0000`** (`__X32_SYSCALL_BIT`) على رقم الـ Syscall.
-> - في `x86_64`: الرقم `11` هو `munmap` (غير خطير)، بينما في `i386` عبر `int 0x80` الرقم `11` هو **`execve`**!
-> - أي مرشّح `seccomp-bpf` يفحص `seccomp_data.nr` **دون التحقق أولًا من `seccomp_data.arch == AUDIT_ARCH_X86_64`** قابل للاختراق بالكامل بتعليمة `int 0x80` واحدة! ومع أن هذا الفحص يصدّ `i386` (`int 0x80`)، فإنه **لا يكفي وحده** لحجب `x32` لأنها تحمل نفس `AUDIT_ARCH_X86_64`؛ لذا يجب على قوائم المنع (Blocklists) أو مرشّحات النطاقات رفض أي Syscall يحمل البت `0x4000_0000` (`__X32_SYSCALL_BIT`) صراحةً (أما القوائم البيضاء الدقيقة فتصدّه تلقائيًا، ومكتبة `seccompiler` تضيف فحص المعمارية تلقائيًا عند تمرير `TargetArch::x86_64`).
+> **تحذير أمني من الدرجة الأولى:** أرقام استدعاءات النظام **ليست ثابتة بين معماريات التشغيل (`ABI`)**! على معالج `x86_64` تدعم النواة افتراضيًا استدعاءات 32-بت عبر تعليمة **`int 0x80`** (حيث `arch == AUDIT_ARCH_I386`)، كما تشترك واجهة **`x32`** في نفس قيمة **`AUDIT_ARCH_X86_64`** مع `x86_64` الأصلية لكن مع ضبط البت **`0x4000_0000`** (`__X32_SYSCALL_BIT`) على رقم الـ Syscall. وبالمثل على معمارية **`ARM64` (`AArch64`)**، تسمح أنوية Linux المبنية بالخيار **`CONFIG_COMPAT=y`** بتنفيذ استدعاءات 32-بت بواجهة **`AUDIT_ARCH_ARM`** (بجدول أرقام مختلف تمامًا عن جدول `AArch64`!).
+> - في `x86_64`: الرقم `11` هو `munmap` (غير خطير)، بينما في `i386` عبر `int 0x80` الرقم `11` هو **`execve`**! وفي `ARM64` مع `CONFIG_COMPAT=y`: يختلف ترقيم `AUDIT_ARCH_ARM` عن `AUDIT_ARCH_AARCH64`، فيمكن لمهاجم تمرير استدعاء 32-بت محظور إذا أهمل المرشّح التحقق من `AUDIT_ARCH_AARCH64`.
+> - أي مرشّح `seccomp-bpf` يفحص `seccomp_data.nr` **دون التحقق أولًا من `seccomp_data.arch == AUDIT_ARCH_X86_64`** (على `x86_64`) أو **`seccomp_data.arch == AUDIT_ARCH_AARCH64`** (على `ARM64`) قابل للاختراق بالكامل عبر طبقة التوافق 32-بت! ومع أن هذا الفحص يصدّ `i386` و `AUDIT_ARCH_ARM`، فإنه على `x86_64` **لا يكفي وحده** لحجب `x32` لأنها تحمل نفس `AUDIT_ARCH_X86_64`؛ لذا يجب على قوائم المنع (Blocklists) أو مرشّحات النطاقات رفض أي Syscall يحمل البت `0x4000_0000` (`__X32_SYSCALL_BIT`) صراحةً (أما القوائم البيضاء الدقيقة فتصدّه تلقائيًا، ومكتبة `seccompiler` تضيف فحص المعمارية تلقائيًا عند تمرير `TargetArch::x86_64` أو `TargetArch::aarch64`).
 
 ### مقارنة إجراءات `seccomp-bpf` عند مخالفة السياسة
 
@@ -247,6 +264,19 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 
 فحص السلاسل النصية (`!path.contains("..")`) في فضاء المستخدم **غير كافٍ أمنيًا**؛ فإذا وُجد رابط رمزي (Symlink) داخل `/srv/pub/link -> /etc/passwd` أو قام مهاجم بتبديل مجلد برابط رمزي لحظة الفتح (TOCTOU)، يخترق المسار العزل. استدعاء **`openat2`** (Linux `>= 5.6`) مع العلم **`RESOLVE_BENEATH`** (ومكملاته `RESOLVE_NO_SYMLINKS` و `RESOLVE_NO_MAGICLINKS`) يفرض داخل طبقة VFS في النواة أن يظل **كل مكون من المسار** محصورًا أسفل واصف المجلد الأساسي (`dirfd`) — وهو بالضبط ما تغلّفه مكتبة **`cap-std::fs::Dir`** بواجهة Rust آمنة.
 
+```rust,ignore
+use std::io;
+use std::path::Path;
+
+fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> {
+    // فتح المجلد الجذري بصلاحية محيطة صريحة مرة واحدة فقط عند التهيئة
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    // النواة تفرض داخل طبقة VFS عبر openat2(RESOLVE_BENEATH) بقاء المسار داخل `dir`
+    // مع منع هروب الروابط الرمزية (Symlinks) وسباقات TOCTOU جذريًا
+    dir.open(rel_path)
+}
+```
+
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 > **حدود `validate_landlock_rel_path`:** تقبل الدالة المسار النسبي `"pub/./a.txt"` (طبيعي تمامًا على Linux)، وتفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:` كما في تمارين `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا داخل طبقة VFS في النواة.
 
@@ -257,9 +287,11 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 > **تشبيه وحدوده:** فكّر في معمارية فصل الامتيازات كـ **صندوق بريد مقفل داخل غرفة معزولة**: المحلّل غير الموثوق (`Worker`) يعمل بلا صلاحيات ولا يستطيع فتح أي باب أو نافذة، بينما الحارس المميز (`Monitor`) يفتح له الملف المطلوب فقط ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix، الحارس لا ينسخ محتوى الملف للغرفة بالضرورة، بل يمرّر **واصف الملف المفتوح نفسه (`OwnedFd`)** عبر النواة فلا يدفع كلفة نسخ إضافية ويبقي صلاحية `openat` محظورة كليًا على العامل!
 
 في تصميم الإنتاج (مثل `sshd` و متصفح Chromium وخوادم الشبكة الصلبة):
-1. تبدأ عملية **المراقب (`Monitor`)** صغيرة وبسيطة الكود (بلا محلّلات معقّدة)، وتنشئ قناة محلية عبر **`socketpair(AF_UNIX, SOCK_STREAM)`**.
+1. تبدأ عملية **المراقب (`Monitor`)** صغيرة وبسيطة الكود (بلا محلّلات معقّدة)، وتنشئ قناة محلية عبر **`socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)`**.
 2. تتفرّع عملية **العامل (`Worker`)** المسؤولة عن تحليل المدخلات غير الموثوقة (JSON، TLS، بروتوكولات ثنائية)، فتُسقِط صلاحياتها وتطبّق **`Landlock` + `seccomp-bpf`** بحيث لا يبقى لها سوى `read` و `write` و `recvmsg` و `exit_group`.
 3. عندما يحتاج العامل إلى ملف محدد أو مقبس جديد، يرسل طلبًا منظمًا للمراقب؛ يتحقق المراقب من السياسة الأمنية ويفتح المورد عبر `cap-std`/`openat2` ثم يمرّر واصف الملف المفتوح عبر بيانات التحكم المساعدة **`SCM_RIGHTS`** (`sendmsg`/`recvmsg`). حتى لو اخترق المهاجم العامل بالكامل، لن يملك أي قدرة على استدعاء `openat` أو `socket` أو `execve`.
+
+- **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر **`execve()`**، مما قد يمنح عملية غير موثوقة وصولًا مباشرًا لمقبس المراقب أو ملف أسرار مفتوح! تضبط مكتبة Rust القياسية (`std`) العلم **`O_CLOEXEC`** افتراضيًا عند فتح الملفات والمقابس، لكن استدعاءات النظام الخام ونداءات **FFI** لا تفعّله تلقائيًا؛ لذا مرّر **`O_CLOEXEC`** لـ `openat`/`openat2` و **`SOCK_CLOEXEC`** لـ `socket`/`socketpair` (أو اضبط **`FD_CLOEXEC`** ذريًا عند الاستلام عبر `MSG_CMSG_CLOEXEC` في `recvmsg`).
 
 ## طبقات العزل الأمني في الأنظمة الإنتاجية (Defense in Depth)
 
@@ -278,7 +310,7 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 
 ## خطأ شائع
 
-> **الخطأ:** الاعتقاد بأن كتابة الخادم بلغة Rust يُغني عن العزل بـ `seccomp` و Landlock وحماية `cap-std`، أو كتابة مرشّح `seccomp` دون فحص `AUDIT_ARCH_X86_64`.
+> **الخطأ:** الاعتقاد بأن كتابة الخادم بلغة Rust يُغني عن العزل بـ `seccomp` و Landlock وحماية `cap-std`، أو كتابة مرشّح `seccomp` دون فحص `AUDIT_ARCH_X86_64` / `AUDIT_ARCH_AARCH64`.
 > **التصحيح:** Rust تحمي من ثغرات الذاكرة، لكنها لا تمنع ثغرات المنطق (مثل Path Traversal أو SSRF) ولا ثغرات مكتبات C المربوطة عبر FFI؛ العزل متعدد الطبقات (**Defense in Depth**) مع التحقق الصارم من المعمارية إلزامي لمهندس الأمن الرئيسي.
 
 ## توقّع النتيجة
