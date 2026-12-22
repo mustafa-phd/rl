@@ -11,18 +11,23 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 struct AppState { in_flight: AtomicUsize, max_concurrent: usize } // نمط State<Arc<AppState>>
 
+struct InFlightGuard<'a>(&'a AtomicUsize); // حارس RAII يضمن fetch_sub حتى عند حدوث panic!
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+}
+
 fn handle(state: &Arc<AppState>, method: &str, path: &str) -> (u16, &'static str) {
     let prev = state.in_flight.fetch_add(1, Ordering::AcqRel);
-    let resp = if prev >= state.max_concurrent { (503, "Service Unavailable") }
-    else { match (method, path) { ("GET", "/health") => (200, "ok"), ("GET", "/items") => (200, "[]"), _ => (404, "not found") } };
-    state.in_flight.fetch_sub(1, Ordering::AcqRel);
-    resp
+    let _guard = InFlightGuard(&state.in_flight);
+    if prev >= state.max_concurrent { return (503, "Service Unavailable"); }
+    match (method, path) { ("GET", "/health") => (200, "ok"), ("GET", "/items") => (200, "[]"), _ => (404, "not found") }
 }
 
 fn main() {
     let st = Arc::new(AppState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
     assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
     assert_eq!(handle(&st, "POST", "/x").0, 404);
+    assert_eq!(st.in_flight.load(Ordering::Acquire), 0);
     println!("router & backpressure verified");
 }
 ```
@@ -73,12 +78,19 @@ fn build_router(db: Arc<String>) -> Router {
         .layer(ConcurrencyLimitLayer::new(256))    // سقف الطلبات النشطة داخل الخادم
         .layer(TimeoutLayer::new(Duration::from_secs(5)));
 
-    Router::new()
+    // عزل مسارات فحص SRE (/healthz و/readyz) خارج LoadShedLayer وConcurrencyLimitLayer عبر Router::merge
+    let probes = Router::new()
+        .route("/healthz", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(|| async { StatusCode::OK }));
+
+    let api = Router::new()
         .route("/users/:id", get(get_user))
         .route("/notes", post(create_note))
         .layer(DefaultBodyLimit::max(64 * 1024))   // سقف 64 KiB للجسم ضد هجمات OOM DoS
         .layer(backpressure)
-        .with_state(db)
+        .with_state(db);
+
+    probes.merge(api)
 }
 
 async fn serve_with_drain(app: Router, listener: tokio::net::TcpListener) -> std::io::Result<()> {
@@ -97,6 +109,8 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder().timeout(Duration::from_secs(3)).build() // يُنشأ مرة واحدة ويُشارك
 }
 ```
+
+> **تغيير صيغة المسارات (`Axum 0.7` → `Axum 0.8+`):** يستخدم المثال أعلاه صيغة `axum = "0.7"` (`/users/:id`)، بينما تغيّرت صيغة معاملات المسار في **`Axum 0.8+`** (المُشار إليه في الدرس `5.3`) إلى **`/users/{id}`** وفق `matchit` v0.8.
 
 > **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
@@ -183,6 +197,8 @@ fn main() {
     assert_eq!((uid, tok.as_str(), body.as_str()), (7, "tok_abc", r#"{"role":"admin"}"#));
 }
 ```
+
+> **ملاحظة بروتوكول (`RFC 9110`):** عند استخراج ترويسة `Authorization` يدويًا، طابِق مخطط المصادقة **`Bearer`** بصورة **غير حساسة لحالة الأحرف** (`bearer` / `Bearer` عبر `eq_ignore_ascii_case("bearer")`) وفق معيار RFC 9110 بدل المطابقة الحرفية `strip_prefix("Bearer ")`.
 
 #### خطأ قريب: استهلاك جسم الطلب مرتين (`FromRequest` قبل مستخرج آخر)
 
@@ -350,8 +366,8 @@ fn main() {
 
 الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
 
-- **`/healthz` (Liveness) مقابل `/readyz` (Readiness):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها).
-- **Stateless + IAM وأقل صلاحية:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager بدل كتابتها في الكود.
+- **`/healthz` (Liveness) مقابل `/readyz` (Readiness) وعزل المسابير (`SRE Probe Isolation`):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها). **اعزل `/healthz` (و`/readyz`) دائمًا خارج `LoadShedLayer` و`ConcurrencyLimitLayer`** باستخدام `Router::merge` أو `Router::nest` حتى لا تعيد مسابير الصحة `503` تحت الضغط العالي فتُطلق **عاصفة إعادة تشغيل في Kubernetes (`CrashLoop Storm`)**.
+- **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager بدل كتابتها في الكود. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust
