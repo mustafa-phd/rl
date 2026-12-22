@@ -114,7 +114,7 @@ impl TryFrom<c_int> for Status {
 /// إذا كان `len > 0`، يجب أن يضمن المستدعي جميع الشروط الآتية:
 /// - يشير `ptr` إلى **كائن مخصَّص واحد متصل** (`single allocated object`) يحوي `len` بايت مهيأً وصالحًا للقراءة.
 /// - تبقى هذه الذاكرة **غير معدَّلة (ثابتة)** عبر أي مؤشر آخر طوال مدة الصلاحية `'a`.
-/// - (لأي نوع عام `*const T`: يجب أيضًا تحقق `ptr.is_aligned()` وأن يكون `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`).
+/// - (لأي نوع عام `*const T`: يجب أيضًا تحقق `ptr.is_aligned()` وأن يكون `len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`).
 unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
     if len == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
     if ptr.is_null() { return Err("null"); }
@@ -178,6 +178,8 @@ fn main() {
     println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(41)));
 }
 ```
+
+> **تحذير `Option::Ord` عند فحص فيضان الشرائح (`checked_mul`):** لا تقارن ناتج `checked_mul` أو `checked_add` أو `checked_sub` بـ `<= Some(...)` أو `< Some(...)`! لأن `Option<T>` يشتق `Ord` بترتيب **`None < Some(_)`**، فعند حدوث فيضان (مثل `len = usize::MAX` مع `T = u64`) يعيد `checked_mul` القيمة **`None`** فتتحقق المقارنة `None <= Some(isize::MAX as usize)` بوصفها **`true`** وتُمرِّر طولًا فائضًا إلى `slice::from_raw_parts` (**UB فوري**). استخدم دائمًا **`len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`** كي يُرفض `None` صراحةً بوصفه `false`.
 
 ## تفكيك التواقيع: `PhantomData` و `#[repr(transparent)]` وفخ `'a` غير المقيدة
 
