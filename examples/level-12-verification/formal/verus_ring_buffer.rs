@@ -115,15 +115,21 @@ impl BoundedRingBuffer {
         // لذا يستحيل تطابق باقيهما عند القسمة على c.
         assert(0 < l - i < c);
         if h + i < c && h + l < c {
-            assert((h + i) % c == h + i);
-            assert((h + l) % c == h + l);
+            assert((h + i) % c == h + i) by (nonlinear_arith)
+                requires 0 <= h + i < c;
+            assert((h + l) % c == h + l) by (nonlinear_arith)
+                requires 0 <= h + l < c;
         } else if h + i < c && h + l >= c {
-            assert((h + i) % c == h + i);
-            assert((h + l) % c == h + l - c);
+            assert((h + i) % c == h + i) by (nonlinear_arith)
+                requires 0 <= h + i < c;
+            assert((h + l) % c == h + l - c) by (nonlinear_arith)
+                requires c <= h + l < 2 * c;
             assert(h + l - c < h + i);
         } else {
-            assert((h + i) % c == h + i - c);
-            assert((h + l) % c == h + l - c);
+            assert((h + i) % c == h + i - c) by (nonlinear_arith)
+                requires c <= h + i < 2 * c;
+            assert((h + l) % c == h + l - c) by (nonlinear_arith)
+                requires c <= h + l < 2 * c;
         }
     }
 
@@ -190,18 +196,18 @@ impl BoundedRingBuffer {
             old(self).well_formed(),
             permit.channel_id == old(self).channel_spec(),
         ensures
-            self.well_formed(),
-            self.cap_spec() == old(self).cap_spec(),
-            self.channel_spec() == old(self).channel_spec(),
-            self.next_seq_spec() == old(self).next_seq_spec(),
+            final(self).well_formed(),
+            final(self).cap_spec() == old(self).cap_spec(),
+            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).next_seq_spec() == old(self).next_seq_spec(),
             match res {
                 Ok(()) => {
                     &&& old(self).view().len() < old(self).cap_spec() as int
-                    &&& self.view() == old(self).view().push(value)
+                    &&& final(self).view() == old(self).view().push(value)
                 }
                 Err(returned) => {
                     &&& old(self).view().len() == old(self).cap_spec() as int
-                    &&& self.view() == old(self).view()
+                    &&& final(self).view() == old(self).view()
                     &&& returned == value
                 }
             },
@@ -219,6 +225,15 @@ impl BoundedRingBuffer {
         };
 
         proof {
+            let h = self.head as int;
+            let c = self.cap as int;
+            let l = self.len as int;
+            let t = tail as int;
+            assert((h + l) % c == t) by (nonlinear_arith)
+                requires
+                    0 <= h < c,
+                    0 <= l < c,
+                    (l < c - h && t == h + l) || (l >= c - h && t == l - (c - h));
             assert(tail as int == self.slot_index(self.len as int));
             self.lemma_slot_in_bounds(self.len as int);
         }
@@ -252,19 +267,19 @@ impl BoundedRingBuffer {
         requires
             old(self).well_formed(),
         ensures
-            self.well_formed(),
-            self.cap_spec() == old(self).cap_spec(),
-            self.channel_spec() == old(self).channel_spec(),
-            self.next_seq_spec() == old(self).next_seq_spec(),
+            final(self).well_formed(),
+            final(self).cap_spec() == old(self).cap_spec(),
+            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).next_seq_spec() == old(self).next_seq_spec(),
             match res {
                 Some(v) => {
                     &&& old(self).view().len() > 0
                     &&& v == old(self).view()[0]
-                    &&& self.view() == old(self).view().skip(1)
+                    &&& final(self).view() == old(self).view().skip(1)
                 }
                 None => {
                     &&& old(self).view().len() == 0
-                    &&& self.view() == old(self).view()
+                    &&& final(self).view() == old(self).view()
                 }
             },
     {
@@ -285,12 +300,22 @@ impl BoundedRingBuffer {
         self.model = Ghost(self.model@.skip(1));
 
         proof {
+            let old_h = old_self.head as int;
+            let new_h = self.head as int;
+            let c = old_self.cap as int;
+            assert((old_h + 0) % c == old_h) by (nonlinear_arith)
+                requires 0 <= old_h < c;
             assert(old_self.slot_index(0) == old_self.head as int);
             assert(value == old_self.model@[0]);
             assert forall|i: int| 0 <= i < self.len as int implies
                 #[trigger] self.model@[i] == self.buf@[self.slot_index(i)] by
             {
                 assert(self.model@[i] == old_self.model@[i + 1]);
+                assert((new_h + i) % c == (old_h + (i + 1)) % c) by (nonlinear_arith)
+                    requires
+                        0 <= old_h < c,
+                        0 <= i < c,
+                        (old_h + 1 == c && new_h == 0) || (old_h + 1 < c && new_h == old_h + 1);
                 assert(self.slot_index(i) == old_self.slot_index(i + 1));
             };
         }
@@ -304,16 +329,18 @@ impl BoundedRingBuffer {
             old(self).well_formed(),
             permit.channel_id == old(self).channel_spec(),
         ensures
-            self.well_formed(),
-            self.view() == old(self).view(),
+            final(self).well_formed(),
+            final(self).cap_spec() == old(self).cap_spec(),
+            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).view() == old(self).view(),
             match res {
                 Some(seq) => {
                     &&& seq as nat == old(self).next_seq_spec()
-                    &&& self.next_seq_spec() == old(self).next_seq_spec() + 1
+                    &&& final(self).next_seq_spec() == old(self).next_seq_spec() + 1
                 }
                 None => {
                     &&& old(self).next_seq_spec() == u64::MAX as nat
-                    &&& self.next_seq_spec() == old(self).next_seq_spec()
+                    &&& final(self).next_seq_spec() == old(self).next_seq_spec()
                 }
             },
     {
@@ -344,9 +371,14 @@ pub fn verified_roundtrip_demo() {
     assert(p1 == Some(10u64));
     let r4 = rb.try_push(30, Tracked(&permit));
     assert(r4.is_ok());
-    assert(rb.try_pop() == Some(20u64));
-    assert(rb.try_pop() == Some(30u64));
-    assert(rb.try_pop().is_none());
+    let p2 = rb.try_pop();
+    assert(p2 == Some(20u64));
+    let p3 = rb.try_pop();
+    assert(p3 == Some(30u64));
+    let p4 = rb.try_pop();
+    assert(p4.is_none());
 }
+
+pub fn main() {}
 
 } // verus!
