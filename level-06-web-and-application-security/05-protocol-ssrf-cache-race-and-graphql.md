@@ -470,6 +470,9 @@ fn canonical_cache_key(
     {
         return Err("unsafe cache path rejected");
     }
+    if path.to_ascii_lowercase().contains("%2f") {
+        return Err("encoded slash in cache path rejected");
+    }
     let (decoded_path, changed) = percent_decode_once(path)?;
     if changed && percent_decode_once(&decoded_path)?.1 {
         return Err("multi-layer percent encoding rejected");
@@ -549,6 +552,8 @@ fn main() {
     let separate_params = canonical_cache_key("GET", "/docs", Some("lang=ar&page=2"), 0, &[], &["lang", "page"]).unwrap();
     assert_eq!(encoded_delim, "/docs?lang=ar%26page%3D2");
     assert_ne!(encoded_delim, separate_params);
+    assert!(canonical_cache_key("GET", "/files/a%2Fb", None, 0, &[], &[]).is_err());
+    assert!(canonical_cache_key("GET", "/files/a%2fb", None, 0, &[], &[]).is_err());
     println!("Cache key canonicalizer & deception guard verified");
 }
 ```

@@ -219,7 +219,7 @@ fn main() {
 | --- | --- | --- | --- |
 | **1. `Synchronizer Token Pattern`** | يولّد الخادم رمزًا عشوائيًا (`CSPRNG` 256-bit) ويخزّنه داخل **حالة الجلسة على الخادم**، ويرسله في حقل مخفي أو ترويسة `X-CSRF-Token` | يتطلب تخزين حالة على الخادم (`Stateful Session` / Redis) | **الأقوى** للتطبيقات ذات الجلسات الخادمية (SSR أو BFF) |
 | **2. `Naive Double-Submit Cookie`** | يضع الخادم رمزًا عشوائيًا في Cookie غير `HttpOnly` ويطلب من JS إرسال القيمة نفسها في `X-CSRF-Token` | **ينهار أمام `Subdomain Cookie Tossing`:** إذا سيطر مهاجم على `blog.example.com` (XSS أو Subdomain Takeover) يمكنه زرع `Set-Cookie: csrf=ATTACKER_VAL; Domain=.example.com` وإرسال طلب `Form CSRF` بالقيمة نفسها! | **لا تستخدمه ساذجًا** في الإنتاج إذا وُجدت نطاقات فرعية أو HTTP قديم |
-| **3. `HMAC-Signed Session-Bound Double-Submit` (توصية OWASP)** | الرمز هو `nonce || HMAC(server_secret, session_id || nonce)`؛ يطابق الخادم الكوكي مع الرأس **ويتحقق من التوقيع وربطه بالجلسة** | لا توجد نقطة ضعف Subdomain Tossing لأن المهاجم لا يملك `server_secret` ولا `session_id` الخاص بالضحية؛ أضف بادئة `__Host-` للكوكي (`__Host-csrf=...; Secure; Path=/` بلا `Domain`) | **الأمثل** للخدمات عديمة الحالة (`Stateless` / Microservices) |
+| **3. `HMAC-Signed Session-Bound Double-Submit` (توصية OWASP)** | الرمز هو `nonce \|\| HMAC(server_secret, session_id \|\| nonce)`؛ يطابق الخادم الكوكي مع الرأس **ويتحقق من التوقيع وربطه بالجلسة** | لا توجد نقطة ضعف Subdomain Tossing لأن المهاجم لا يملك `server_secret` ولا `session_id` الخاص بالضحية؛ أضف بادئة `__Host-` للكوكي (`__Host-csrf=...; Secure; Path=/` بلا `Domain`) | **الأمثل** للخدمات عديمة الحالة (`Stateless` / Microservices) |
 
 ### مفاضلات تخزين الرموز وتدويرها (`Token Rotation & Storage`)
 
