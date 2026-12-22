@@ -61,10 +61,21 @@ fn main() {
 
 | المستوى | ماذا يضمن؟ | متى تستخدمه؟ |
 | --- | --- | --- |
-| **`Relaxed`** | ذرّية العملية فقط؛ لا ترتيب مع متغيرات أخرى | عدّادات إحصائية مستقلة (`metrics`, `req_count`) |
+| **`Relaxed`** | ذرّية العملية + **ترتيب تعديل واحد متّسق (`Modification Order` / Coherence) لكل متغير ذرّي على حدة** (لا يرى أي خيط قيم نفس المتغير تتراجع للخلف)؛ لكن **بلا أي ترتيب مع متغيرات أخرى** | عدّادات إحصائية مستقلة (`metrics`, `req_count`) |
 | **`Release`** (للكتابة) + **`Acquire`** (للقراءة) | علاقة **Happens-Before** بين خيط كاتب وخيط قارئ | **الافتراضي للأقفال والقنوات** ونشر البيانات (مثل مثالنا) |
 | **`AcqRel`** | يجمع `Acquire` + `Release` في عملية Read-Modify-Write | عمليات RMW أحادية الترتيب (`swap`، `fetch_*`)، و**ترتيب النجاح فقط (`success`)** في `compare_exchange` / `compare_exchange_weak` (غير صالح لترتيب الفشل) |
 | **`SeqCst`** | ترتيب كلي واحد عبر **جميع عمليات `SeqCst`** في كل الخيوط (الأقوى والأبطأ على ARM) | خوارزميات معقدة تتطلب ترتيبًا عالميًا بين عدة ذرّيات (مثل خوارزمية Dekker) |
+
+### اختبار Store Buffering (`SB` Litmus Test): لماذا لا يكفي `Release`/`Acquire` لخوارزمية Dekker؟
+
+```text
+// الحالة الأولية: X = 0, Y = 0
+الخيط 1:  X.store(1, Release);   r1 = Y.load(Acquire);
+الخيط 2:  Y.store(1, Release);   r2 = X.load(Acquire);
+// النتيجة المسموح بها مع Release/Acquire (وحتى على x86-64 TSO!): r1 == 0 && r2 == 0
+```
+
+**لماذا يحدث `r1 == 0 && r2 == 0` رغم وجود `Release`/`Acquire`؟** يمنع `Release` انتقال العمليات *السابقة* إلى ما بعد الكتابة، ويمنع `Acquire` انتقال العمليات *اللاحقة* إلى ما قبل القراءة — لكن **لا أحد منهما يمنع إعادة ترتيب `Store` متبوعًا بـ `Load` على عنوان مختلف** (عبر مخزن الكتابات العتادي **Store Buffer** حتى على معالجات x86-64). لذلك قد يقرأ الخيطان `0` معًا وتنكسر حصريّة خوارزمية **Dekker**. وحده **`Ordering::SeqCst`** يفرض ترتيبًا كليًا عالميًا واحدًا على كل عمليات `SeqCst` (عبر حاجز كامل مثل `MFENCE`/`LOCK` على x86-64 أو دلالات `STLR`/`LDAR` على ARM64)، فيستحيل معه `r1 == 0 && r2 == 0`.
 
 ## حلقات المقارنة والاستبدال (`compare_exchange` و `compare_exchange_weak`)
 
@@ -158,16 +169,23 @@ fn main() {
 
 ## نشر ذاكرة غير ذرّية عبر `UnsafeCell<T>` و `Release`/`Acquire`
 
-المثال الأول في هذا الدرس زامَن `AtomicU64` واحدًا فقط، لكن القوة الحقيقية لزوج **`Release`/`Acquire`** هي نشر بيانات **غير ذرّية كاملة** (مثل `String` أو هيكل متعدد الحقول) مخزّنة داخل **`UnsafeCell<T>`** بحيث لا يحتاج القارئ سوى عملية ذرّية واحدة على العلم `AtomicBool`.
+المثال الأول في هذا الدرس زامَن `AtomicU64` واحدًا فقط، لكن القوة الحقيقية لزوج **`Release`/`Acquire`** هي نشر بيانات **غير ذرّية كاملة** (مثل `String` أو هيكل متعدد الحقول) مخزّنة داخل **`UnsafeCell<T>`** مع آلة حالات ذرّية صغيرة (`EMPTY` / `READY` / `CLOSED`) تضمن عدم دخول المستقبِل في **تعليق حيّ (Livelock)** إذا أُسقِط `Sender` قبل استدعاء `send()`:
 
 ```rust
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
+
+const EMPTY: u8 = 0;
+const READY: u8 = 1;
+const CLOSED: u8 = 2;
+
+#[derive(Debug, PartialEq, Eq)]
+struct RecvError;
 
 struct OneShotSlot<T> {
     data: UnsafeCell<Option<T>>,
-    ready: AtomicBool,
+    state: AtomicU8,
 }
 
 // SAFETY: يكتب `Sender` مرة واحدة قبل `Release` ويأخذ `Receiver` مرة واحدة بعد `Acquire`؛
@@ -181,7 +199,7 @@ impl<T> OneShotSlot<T> {
     fn new() -> Self {
         Self {
             data: UnsafeCell::new(None),
-            ready: AtomicBool::new(false),
+            state: AtomicU8::new(EMPTY),
         }
     }
 
@@ -193,22 +211,41 @@ impl<T> OneShotSlot<T> {
 impl<T> Sender<'_, T> {
     fn send(self, value: T) {
         // SAFETY: `split(&mut self)` أنشأ `Sender` واحدًا فقط و`send(self)` تستهلكه بالقيمة،
-        // ولا يلمس `Receiver` الحقل `data` قبل رؤية `ready == true`.
+        // ولا يلمس `Receiver` الحقل `data` قبل رؤية `state == READY`.
         unsafe {
             *self.0.data.get() = Some(value);
         }
-        self.0.ready.store(true, Ordering::Release);
+        self.0.state.store(READY, Ordering::Release);
+    }
+}
+
+impl<T> Drop for Sender<'_, T> {
+    fn drop(&mut self) {
+        // إذا أُسقِط `Sender` دون استدعاء `send()`، ننقل الحالة من `EMPTY` إلى `CLOSED`
+        // حتى لا يدخل `Receiver::recv()` في حلقة انتظار لا نهائية (Livelock).
+        let _ = self.0.state.compare_exchange(
+            EMPTY,
+            CLOSED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
     }
 }
 
 impl<T> Receiver<'_, T> {
-    fn recv(self) -> T {
-        while !self.0.ready.load(Ordering::Acquire) {
-            std::hint::spin_loop();
+    fn recv(self) -> Result<T, RecvError> {
+        loop {
+            match self.0.state.load(Ordering::Acquire) {
+                READY => {
+                    // SAFETY: `Acquire` أسّس علاقة Happens-Before بعد `Release` في `Sender::send`،
+                    // و`recv(self)` تستهلك `Receiver` فتضمن قراءة/أخذًا حصريًا لمرة واحدة.
+                    let val = unsafe { (*self.0.data.get()).take().expect("payload must be initialized") };
+                    return Ok(val);
+                }
+                CLOSED => return Err(RecvError),
+                _ => std::hint::spin_loop(),
+            }
         }
-        // SAFETY: `Acquire` أسّس علاقة Happens-Before بعد `Release` في `Sender::send`،
-        // و`recv(self)` تستهلك `Receiver` فتضمن قراءة/أخذًا حصريًا لمرة واحدة.
-        unsafe { (*self.0.data.get()).take().expect("payload must be initialized") }
     }
 }
 
@@ -220,13 +257,20 @@ fn main() {
         s.spawn(move || {
             tx.send(String::from("بيانات غير ذرّية منشورة بـ Release/Acquire"));
         });
-        let received = s.spawn(move || rx.recv()).join().unwrap();
+        let received = s.spawn(move || rx.recv()).join().unwrap().unwrap();
         assert_eq!(received, "بيانات غير ذرّية منشورة بـ Release/Acquire");
         println!("تم استلام الحمولة: {received}");
     });
+
+    // عقد الإغلاق (CLOSED / RecvError): إسقاط `Sender` دون إرسال يُعيد `Err(RecvError)` بدل التعليق الحيّ
+    let mut closed_slot = OneShotSlot::<String>::new();
+    let (tx2, rx2) = closed_slot.split();
+    drop(tx2);
+    assert_eq!(rx2.recv(), Err(RecvError));
 }
 ```
 
+- **عقد الحالة `CLOSED` و `RecvError` في `OneShotSlot`:** الاكتفاء بعلم `AtomicBool` (`ready`) يخلق ثغرة **Livelock** إذا أُسقِط `Sender` بسبب خروج مبكر أو `panic!` دون استدعاء `send()`. استخدام `AtomicU8` بثلاث حالات (`EMPTY` → `READY` عند الإرسال، أو `EMPTY` → `CLOSED` في `Drop for Sender` عبر `compare_exchange`) يضمن أن يعود `Receiver::recv()` فورًا بـ `Err(RecvError)` دون تجميد الخيط.
 - **لماذا `UnsafeCell<T>` إلزامية حتى مع وجود تزامن ذرّي؟** يفترض المترجم (`LLVM noalias`) أن أي قيمة خلف مرجع مشترك `&T` غير قابلة للتعديل ما لم تكن داخل `UnsafeCell<T>`؛ لذا فإن تحويل `&T` إلى `*mut T` والكتابة فيه دون `UnsafeCell` يسبّب **سلوكًا غير معرّف (UB)** فورًا (يلتقطه **Miri** تحت Stacked/Tree Borrows) حتى لو استعملت `Ordering::SeqCst`!
 - **لماذا `T: Send` وليس `T: Sync` في `unsafe impl<T: Send> Sync for OneShotSlot<T>`؟** لأن `OneShotSlot<T>` ينقل ملكية `T` كاملة من خيط إلى آخر (`send` ثم `recv` بالاستهلاك) دون مشاركة `&T` بين خيطين في آنٍ واحد. أما لو أتاح `Receiver` استعارة `&T` لعدة خيوط معًا لوجب تشديد القيد إلى `T: Send + Sync`.
 
@@ -270,6 +314,7 @@ fn loom_catches_relaxed_publication_bug() {
 }
 ```
 
+- **مصدر الدالة `d.with_mut(...)`:** الدالة `with_mut` **ليست** جزءًا من `std::cell::UnsafeCell` القياسية (التي توفر `.get() -> *mut T` فقط)، بل هي واجهة **`loom::cell::UnsafeCell`** التي تُحيط كل قراءة وكتابة بتعقّب سببي لاكتشاف سباقات البيانات حتميًا. وفي [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) نُغلّف `std::cell::UnsafeCell` بغلاف رقيق `sync::UnsafeCell` يوفر `with_mut` نفسها عند البناء خارج `cfg(loom)` ليبقى الكود واحدًا في الوضعين.
 - **لماذا نُفرِد حزمة مستقلة لـ `loom` (`examples/level-04-loom`)؟** لأن حزمًا مثل `tokio` تضم بوابات داخلية `#[cfg(loom)]` تغيّر بناءها عند تمرير `RUSTFLAGS="--cfg loom"` على مستوى مساحة العمل؛ لذلك نعزل نماذج الذرّيات في [`examples/level-04-loom`](../examples/level-04-loom/src/lib.rs) ونشغّلها مباشرةً بالأمر:
 
 ```bash

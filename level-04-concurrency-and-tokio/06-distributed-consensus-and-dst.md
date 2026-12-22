@@ -268,7 +268,7 @@ let mut sim = turmoil::Builder::new()
 // يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
 ```
 
-> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`Pre-Vote`، وضغط السجل `InstallSnapshot`، وتسييج القراءة `ReadIndex`، واختبارات 50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (إجماع **HotStuff** ثنائي المرحلة وكشف الازدواجية) عبر:
+> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`Pre-Vote`، وضغط السجل `InstallSnapshot`، وتسييج القراءة `ReadIndex`، واختبارات 50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (محاكي تعليمي مبسّط ثنائي المرحلة مستوحًى من **HotStuff** وكشف الازدواجية) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
 
 ### خطأ قريب (Near-Miss)
@@ -324,7 +324,9 @@ fn main() {
 - **الفهرسة المُزاحة (`Offset-Aware Indexing`):** تحتفظ العقدة بحدّ اللقطة **`(snapshot_index, snapshot_term)`** مع لقطة حالة آلة الحالات؛ فيصبح الفهرس الفعلي في المتجه `local_idx = raft_index - snapshot_index - 1`، ويُحسب `last_log_index() = snapshot_index + log.len()`. عند استدعاء **`compact_log(up_to_index)`** تُزال المداخل المطبَّقة `..=up_to_index` من `log` وتُحفظ في `snapshot_data`.
 - **التحويل التلقائي إلى `InstallSnapshot`:** في `broadcast_append_entries`، إذا تراجع **`next_index[peer] <= snapshot_index`** (لأن التابع معزول منذ ما قبل الضغط)، يُرسل القائد **`Rpc::InstallSnapshot`** ببيانات اللقطة دفعة واحدة؛ فيُحدِّث التابع حالته (`snapshot_index` و`commit_index` و`last_applied`) ويردّ بـ `InstallSnapshotReply` ليواصل القائد بعدها نسخ المداخل اللاحقة بـ `AppendEntries` المعتاد دون خرق **Log Matching** أو **State Machine Safety**.
 
-## الإجماع البيزنطي بأسلوب **HotStuff** ذي المرحلتين وكشف الازدواجية (`Equivocation`)
+## الإجماع البيزنطي بأسلوب **HotStuff** المبسّط (ذي المرحلتين) وكشف الازدواجية (`Equivocation`)
+
+> **تنبيه معماري دقيق (3 مراحل في الورقة الأصلية مقابل مرحلتين في المحاكي):** بروتوكول **HotStuff الأساسي** في الورقة الأصلية (Yin et al., PODC 2019) هو بروتوكول **ثلاثي المراحل (`Prepare` ← `Pre-Commit` ← `Commit` ثم `Decide`)** لتحقيق الاستجابة الخطّية ($O(n)$) عند تبديل القائد (`View Change`). أمّا المحاكي في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) فهو **نسخة تعليمية مبسّطة ثنائية المرحلة (`Prepare` ← `Commit`)** مُصمَّمة خصيصًا لتوضيح القفل العابر للجولات (`locked_qc`)، وقاعدة **`safeNode`**، وتقاطع النصاب البيزنطي (`2q - n >= f + 1`).
 
 في نموذج **BFT** قد يرسل قائد خبيث كتلتين متعارضتين (`block_a` و`block_b`) إلى مجموعتين من النسخ الصادقة في نفس الجولة (`View`) أو يحاول في جولة أعلى الكتابة فوق كتلة مقفولة، بينما تصوّت النسخ البيزنطية لكلا الكتلتين معًا (**Equivocation**). يعالج محاكي [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) هذا الهجوم عبر ثلاث ركائز:
 
@@ -383,6 +385,7 @@ fn main() {
 
 - **لماذا يتفوق DST على اختبارات التكامل بالشبكة الحقيقية؟** اختبار الشبكة الحقيقي بطيء وغير متكرر؛ أما DST فيضغط ساعات من الانقسامات وإعادة الترتيب في ملي ثوانٍ، وعند فشل ثابت أمان عند `seed=2026` تعيد تشغيل نفس البذرة حتميًا حتى إصلاح العلة.
 - **حدود الحتمية بصراحة:** تكون إعادة الإنتاج حتمية **فقط داخل بيئة المحاكاة أحادية الخيط**؛ تنكسر الحتمية فورًا إذا تسرّب أي مصدر عشوائية خارجي مثل `SystemTime::now()` أو `thread::spawn` غير المُجدوَل أو التكرار على **`HashMap`** (بسبب بذرة `SipHash` العشوائية في كل تشغيل) أو إدخال/إخراج حقيقي من نظام التشغيل.
+- **غياب محاكاة الانهيار وإعادة التشغيل والقرص الدائم (`Crash / Restart` و `fsync`) في `raft_dst.rs`:** يحاكي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) إسقاط الحزم وتأخيرها وإعادة ترتيبها وانقسامات الشبكة في الذاكرة فقط، **لكنه لا يحاكي انهيار العقدة وإعادة تشغيلها مع نموذج قرص دائم مقابل ذاكرة متطايرة (`fsync`)**. في أنظمة Raft الحقيقية (كما كشفت تقارير **Jepsen** الكلاسيكية مرارًا)، نسيان استدعاء **`fsync`** لحفظ `current_term` و **`voted_for`** (ومداخل السجل) على القرص قبل إرسال رد `RequestVote` يسمح لعقدة منهارة بعد إعادة التشغيل بنسيان صوتها السابق والتصويت لمرشّح ثانٍ في **نفس الدورة (`term`)** — مما يكسر **Election Safety** ويسبّب **Split-Brain**! لذلك تتطلب محاكيات DST الإنتاجية (مثل FoundationDB و TigerBeetle) حقن أعطال قرص وإعادة تشغيل وحذف للكتابة غير المُزامَنة بـ `fsync`.
 
 ## خطأ شائع
 
