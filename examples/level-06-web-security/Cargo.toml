@@ -17,7 +17,7 @@ token-primitives = { path = "../token-primitives" }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [dev-dependencies]
-axum = "0.7"
+axum = "0.8"
 http-body-util = "0.1"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }

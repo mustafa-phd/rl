@@ -1,6 +1,6 @@
 # 5.1 واجهات الويب و `HTTP`: `Axum` و `hyper` و `reqwest`
 
-في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و**`LoadShedLayer`** و**`ConcurrencyLimitLayer`** و**`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
+في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و **`LoadShedLayer`** و **`ConcurrencyLimitLayer`** و **`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق وقت التشغيل غير المتزامن ومزالق حجب الخيوط والإيقاف الآمن المشروحة بمرجعية كاملة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md). أما تشريح `tower::Service` و `poll_ready` وطبقات الوسيط وبناء خدمات `gRPC` عبر `tonic` فمرجعها الأساسي في [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
 
@@ -35,7 +35,7 @@ fn main() {
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
 
 ```rust
-// [خارجي: يتطلب axum = "0.7" (مع ميزة macros) و hyper = "1" و tower و reqwest = "0.12" و tokio]
+// [خارجي: يتطلب axum = "0.8" (مع ميزة macros) و hyper = "1" و tower و reqwest = "0.12" و tokio]
 use axum::{
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, Path, State},
@@ -84,7 +84,7 @@ fn build_router(db: Arc<String>) -> Router {
         .route("/readyz", get(|| async { StatusCode::OK }));
 
     let api = Router::new()
-        .route("/users/:id", get(get_user))
+        .route("/users/{id}", get(get_user))
         .route("/notes", post(create_note))
         .layer(DefaultBodyLimit::max(64 * 1024))   // سقف 64 KiB للجسم ضد هجمات OOM DoS
         .layer(backpressure)
@@ -110,7 +110,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 ```
 
-> **تغيير صيغة المسارات (`Axum 0.7` → `Axum 0.8+`):** يستخدم المثال أعلاه صيغة `axum = "0.7"` (`/users/:id`)، بينما تغيّرت صيغة معاملات المسار في **`Axum 0.8+`** (المُشار إليه في الدرس `5.3`) إلى **`/users/{id}`** وفق `matchit` v0.8.
+> **تحديثات `Axum 0.8` (`matchit` v0.8 و RPITIT):** تعتمد مسارات **`Axum 0.8`** صيغة الأقواس المعقوفة **`/users/{id}`** وللمسارات الباقية **`/files/{*rest}`** (بدلًا من صيغة `Axum 0.7` القديمة `:id` و `*rest`)، كما أُلغيت الحاجة إلى الماكرو `#[async_trait]` عند تطبيق `FromRequestParts` و `FromRequest` بفضل دعم `async fn` الأصلي في السمات.
 
 > **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-05-web-db`](../examples/level-05-web-db) (بما فيها وحدة [`src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) لمخزن `Idempotency-Key` و`ETag`/`If-Match` وترقيم المؤشر المعتم `KeysetCursor`).
 
@@ -214,7 +214,7 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** أول مستخرج `FromRequest` ينقل ملكية `Request` (`Move`) ويستهلك دفق البايتات، فيستحيل استدعاء أي مستخرج لاحق يقرأ من `req` (`E0382`). إن أردت فحص التوقيع الخام **و**تحليل JSON معًا، اكتب مستخرجًا واحدًا يقرأ `Bytes` ثم يتحقق من HMAC ويفك `serde_json::from_slice`.
+**لماذا يفشل؟** أول مستخرج `FromRequest` ينقل ملكية `Request` (`Move`) ويستهلك دفق البايتات، فيستحيل استدعاء أي مستخرج لاحق يقرأ من `req` (`E0382`). إن أردت فحص التوقيع الخام **و** تحليل JSON معًا، اكتب مستخرجًا واحدًا يقرأ `Bytes` ثم يتحقق من HMAC ويفك `serde_json::from_slice`.
 
 ### 2. `impl IntoResponse` (التوحيد الساكن للأنواع مقابل فخ تفرّع `if`/`else`)
 
@@ -500,21 +500,47 @@ fn main() {
 الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
 
 - **`/healthz` (Liveness) مقابل `/readyz` (Readiness) وعزل المسابير (`SRE Probe Isolation`):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها). **اعزل `/healthz` (و`/readyz`) دائمًا خارج `LoadShedLayer` و`ConcurrencyLimitLayer`** باستخدام `Router::merge` أو `Router::nest` حتى لا تعيد مسابير الصحة `503` تحت الضغط العالي فتُطلق **عاصفة إعادة تشغيل في Kubernetes (`CrashLoop Storm`)**.
-- **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager بدل كتابتها في الكود. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
+- **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار (`Fail-Closed`):** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط. **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة حرجة (**CWE-798: Hardcoded Credentials**) وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust
-// ✅ حقن الأسرار من البيئة/Secret Manager عبر نوع مخصّص يمنع الخلط بالنصوص الثابتة
+// ✅ فشل مغلق (Fail-Closed): يرفض بدء التشغيل إذا كان متغير البيئة مفقودًا أو فارغًا/مسافات فقط
+#[derive(Debug, PartialEq, Eq)]
+enum SecretError { Missing(&'static str), Empty(&'static str) }
+
 struct EnvSecret(String);
 impl EnvSecret {
-    fn from_env_or(name: &str, fallback: &str) -> Self {
-        Self(std::env::var(name).unwrap_or_else(|_| fallback.to_string()))
+    fn parse(var: &'static str, raw: Result<String, std::env::VarError>) -> Result<Self, SecretError> {
+        let val = raw.map_err(|_| SecretError::Missing(var))?;
+        if val.trim().is_empty() { return Err(SecretError::Empty(var)); }
+        Ok(Self(val))
     }
-    fn is_non_empty(&self) -> bool { !self.0.is_empty() }
+
+    fn from_env(var: &'static str) -> Result<Self, SecretError> {
+        Self::parse(var, std::env::var(var))
+    }
+
+    fn len(&self) -> usize { self.0.len() }
+}
+
+fn main() {
+    assert_eq!(EnvSecret::from_env("UNSET_APP_API_KEY_DEMO").err(), Some(SecretError::Missing("UNSET_APP_API_KEY_DEMO")));
+    assert_eq!(EnvSecret::parse("APP_API_KEY", Ok("   ".into())).err(), Some(SecretError::Empty("APP_API_KEY")));
+    let secret = EnvSecret::parse("APP_API_KEY", Ok("sk_live_injected_token".into())).ok().unwrap();
+    assert_eq!(secret.len(), 22);
+}
+```
+
+#### خطأ قريب (Near-Miss): قيمة احتياطية ثابتة (`from_env_or("dev-secret")`) أو تمرير نص خام
+
+```rust
+// ❌ [runtime] فشل مفتوح (Fail-Open / CWE-798): غياب المتغير يُشغّل الإنتاج بسر ثابت قابل للتخمين!
+fn from_env_or(var: &str, fallback: &str) -> String {
+    std::env::var(var).unwrap_or_else(|_| fallback.to_string())
 }
 fn main() {
-    let secret = EnvSecret::from_env_or("APP_API_KEY", "injected-by-secret-manager");
-    assert!(secret.is_non_empty());
+    let secret = from_env_or("MISSING_PROD_JWT_SECRET", "dev-secret");
+    assert_ne!(secret, "dev-secret", "CWE-798: missing env var silently fell back to hardcoded secret!");
 }
 ```
 
@@ -575,7 +601,7 @@ fn main() {
 
 - **`FromRequestParts`** يستعير `&mut Parts` ويُكرَّر بأي ترتيب، بينما **`FromRequest`** يستهلك الجسم بالملكية فيأتي أخيرًا؛ واستعن بـ **`#[axum::debug_handler]`** لتفكيك أخطاء `Handler` فورًا.
 - **`impl IntoResponse`** يتطلب نوعًا ملموسًا واحدًا لكل فروع المعالج؛ وحّد الاستجابات عبر `Result<T, AppError>`.
-- حصّن الإنتاج بأربعة سدود متكاملة: **`DefaultBodyLimit`** (ضد OOM)، **`LoadShedLayer`** فوق **`ConcurrencyLimitLayer`** (رفض فوري `503` بلا تضخم طوابير)، **`TimeoutLayer`**، و**`with_graceful_shutdown`** لتصريف `SIGTERM`.
+- حصّن الإنتاج بأربعة سدود متكاملة: **`DefaultBodyLimit`** (ضد OOM)، **`LoadShedLayer`** فوق **`ConcurrencyLimitLayer`** (رفض فوري `503` بلا تضخم طوابير)، **`TimeoutLayer`**، و **`with_graceful_shutdown`** لتصريف `SIGTERM`.
 - شارك **`reqwest::Client`** واحدًا للاستفادة من Connection Pooling، واضبط **Timeouts** لكل اتصال خارجي.
 
 **المصادر:** [`docs.rs/axum`](https://docs.rs/axum), [`hyper.rs`](https://hyper.rs), [`docs.rs/reqwest`](https://docs.rs/reqwest), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http), [RFC 9110 — HTTP Semantics](https://datatracker.ietf.org/doc/html/rfc9110), [RFC 9457 — Problem Details](https://datatracker.ietf.org/doc/html/rfc9457), [`docs.rs/utoipa`](https://docs.rs/utoipa) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)

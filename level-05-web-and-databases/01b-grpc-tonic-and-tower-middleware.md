@@ -1,6 +1,6 @@
 # 5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)
 
-لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**؛ حيث ترتكز منظومة الوسيط بأكملها على سمة **`tower::Service<Request>`** بثلاثة أنواع مرتبطة (**`Response`**, **`Error`**, **`Future`**)، وعقد الضغط العكسي ثنائي الطور **`poll_ready(&mut self, cx: &mut Context<'_>)`**، ومحو الأنواع عبر **`BoxError`** و**`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وتكييف الأخطاء لـ `Axum` عبر **`HandleErrorLayer`**.
+لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**؛ حيث ترتكز منظومة الوسيط بأكملها على سمة **`tower::Service<Request>`** بثلاثة أنواع مرتبطة (**`Response`**, **`Error`**, **`Future`**)، وعقد الضغط العكسي ثنائي الطور **`poll_ready(&mut self, cx: &mut Context<'_>)`**، ومحو الأنواع عبر **`BoxError`** و **`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وتكييف الأخطاء لـ `Axum` عبر **`HandleErrorLayer`**.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1ب**) خدمات **`gRPC`** (`tonic`) وطبقات **`tower::Service`** فوق أساسيات وقت تشغيل `Tokio` (القنوات و `select!` والإيقاف الآمن) المشروحة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)، ويكمّل توجيه `HTTP` ومستخرجات `Axum` وعميل `reqwest` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md).
 
@@ -45,7 +45,7 @@ fn main() {
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
 
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و timeout) و tower-http و axum = "0.7" و prost]
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و timeout) و tower-http و axum = "0.8" و prost]
 use std::{net::SocketAddr, time::Duration};
 use tonic::transport::{Channel, Error, Server};
 use tower::{
@@ -416,8 +416,8 @@ fn main() {
    - **الدفاع ضد حقن التذييلات (`Trailer CRLF Injection`):** لأن التذييلات تُفصل بـ `\r\n`، يجب التحقق قبل الترميز من أن كل مفتاح يتكون من محارف رمز HTTP صالحة فقط (رفض `:` والمسافات و`\r` و`\n` ومحارف التحكم)، وأن القيم خالية من `\r` و`\n` و`NUL` حتى لا يهرّب المهاجم سطر `grpc-status: 0` مزيفًا — وعند فك الترميز يُرفض أي `\r` أو `\n` منفرد أو مفتاح غير صالح.
 2. **نوعا المحتوى (`Content-Type`):**
    - **`application/grpc-web+proto`:** نقل ثنائي مباشر (أصغر حجمًا وأسرع؛ مناسب لـ Unary وServer Streaming في المتصفحات الحديثة).
-   - **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و**Envoy**.
-   - *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و**Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
+   - **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و **Envoy**.
+   - *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و **Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
 3. **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). يجب على الخادم (`tower_http::cors::CorsLayer` مع `tonic_web::GrpcWebLayer` أو وكيل **Envoy**) ضبط الثلاثية كاملةً:
    - **`Access-Control-Allow-Methods: POST`** (كل نداءات `gRPC-Web` تُرسل بـ `POST`).
    - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
@@ -496,7 +496,7 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ترتيب `ServiceBuilder` وفصل مهلة الميزانية الكلية عن مهلة المحاولة:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`. وعند استخدام `Retry`، ميّز صراحةً بين **مهلة الميزانية الكلية للطلب (`Total Request Budget Timeout`)** عبر وضع `TimeoutLayer` **خارج** `Retry`، و**مهلة المحاولة الواحدة (`Per-Attempt Timeout`)** عبر وضع `TimeoutLayer` ثانٍ **داخل** `Retry` حتى لا تبتلع محاولة بطيئة واحدة الميزانية الكلية وتُفشل فرص الإعادة.
+- **ترتيب `ServiceBuilder` وفصل مهلة الميزانية الكلية عن مهلة المحاولة:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`. وعند استخدام `Retry`، ميّز صراحةً بين **مهلة الميزانية الكلية للطلب (`Total Request Budget Timeout`)** عبر وضع `TimeoutLayer` **خارج** `Retry`، و **مهلة المحاولة الواحدة (`Per-Attempt Timeout`)** عبر وضع `TimeoutLayer` ثانٍ **داخل** `Retry` حتى لا تبتلع محاولة بطيئة واحدة الميزانية الكلية وتُفشل فرص الإعادة.
 - **مطب `Service::clone` مع `poll_ready`:** عند استدعاء `let mut ready = svc.clone();` داخل معالج، لا تستنسخ خدمةً بعد أن نجحت `poll_ready` على النسخة الأصلية ثم تستدعي `call` على النسخة المستنسخة؛ النسخة المستنسخة لم تحجز تصريحًا! النمط الصحيح هو `std::mem::replace` بعد `poll_ready` (أو استخدام `tower::ServiceExt::oneshot`).
 - **توحيد المنظومة:** لأن **`Axum`** و **`tonic`** و **`hyper`** تتشارك `tower::Service`، يُعاد استخدام نفس `Layer` الأمني في REST و gRPC معًا.
 
