@@ -1,4 +1,13 @@
 //! الدرس 11.3: النقل الآمن ببروتوكول Noise (`Noise_XX_25519_ChaChaPoly_SHA256`) عبر `snow`.
+//!
+//! **تنبيهات الإنتاج عند استخدام النقل فوق الشبكة:**
+//! - **تأطير الطول عبر TCP:** رسائل Noise هي حزم محدّدة الطول (بحدّ أقصى 65,535 بايت) وليست دفق بايتات؛
+//!   اقرن كل `Vec<u8>` ناتج بترويسة طول `u16` بترتيب **Big-Endian** (كما في الدرس `9.1`) قبل الإرسال عبر TCP.
+//! - **تصفير النص الصريح الحساس:** عند فك تشفير بيانات سرية، غلّف الـ `plaintext` المُعاد داخل
+//!   `zeroize::Zeroizing<Vec<u8>>` لضمان مسح الذاكرة عند `Drop`.
+//! - **تثبيت الهوية بعد المصافحة:** فور اكتمال مصافحة `Noise_XX` وقبل الوثوق بأي رسالة، تحقّق من
+//!   [`NoiseSession::remote_static_public_key`] بزمن ثابت عبر `subtle::ConstantTimeEq`
+//!   (كما في [`crate::hardening::verify_pinned_fingerprint`]).
 
 use thiserror::Error;
 
@@ -25,6 +34,9 @@ pub struct NoiseSession {
 
 impl NoiseSession {
     /// تشفير رسالة صريحة وإرجاع النص المشفّر مع وسم المصادقة (ChaCha20-Poly1305).
+    ///
+    /// **تأطير TCP:** أرسل طول الـ `Vec<u8>` المُعاد كبادئة `u16` بترتيب Big-Endian (الدرس `9.1`)
+    /// قبل كتابة النص المشفّر على دفق TCP.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, NoiseError> {
         let max_plaintext = MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN;
         if plaintext.len() > max_plaintext {
@@ -37,6 +49,9 @@ impl NoiseSession {
     }
 
     /// فك تشفير والتحقق من سلامة رسالة مشفّرة واردة من الطرف الآخر.
+    ///
+    /// **نظافة الذاكرة:** للبيانات الحساسة، غلّف الـ `plaintext` المُعاد فورًا بـ
+    /// `zeroize::Zeroizing<Vec<u8>>` لضمان تصفيره تلقائيًا عند انتهاء النطاق.
     pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, NoiseError> {
         if ciphertext.len() > MAX_NOISE_MESSAGE_LEN {
             return Err(NoiseError::PayloadTooLarge {
@@ -50,6 +65,10 @@ impl NoiseSession {
     }
 
     /// المفتاح العام الثابت للطرف المقابل بعد إتمام المصافحة.
+    ///
+    /// **تثبيت المفتاح (Key Pinning):** فور اكتمال مصافحة `Noise_XX`، قارن هذه القيمة بالمفتاح
+    /// المثبّت بزمن ثابت عبر `subtle::ConstantTimeEq` (مثل [`crate::hardening::verify_pinned_fingerprint`])
+    /// لمنع هجمات الوسيط (MITM).
     pub fn remote_static_public_key(&self) -> Option<&[u8]> {
         self.transport.get_remote_static()
     }

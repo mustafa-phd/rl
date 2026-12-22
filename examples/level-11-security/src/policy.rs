@@ -26,6 +26,8 @@ pub enum PolicyViolation {
     DeniedSyscall(String),
     #[error("untrusted SLSA builder: expected '{expected}', got '{actual}'")]
     UntrustedBuilder { expected: String, actual: String },
+    #[error("SLSA artifact name mismatch: expected '{expected}', got '{actual}'")]
+    ArtifactNameMismatch { expected: String, actual: String },
     #[error("SLSA artifact SHA-256 digest mismatch")]
     DigestMismatch,
     #[error("SBOM must include at least one audited component")]
@@ -218,13 +220,20 @@ impl Artifact<Unverified> {
         }
     }
 
-    /// يستهلك الثنائي غير المتحقق منه ويفوّض التحقق إلى [`verify_artifact_provenance`]
+    /// يستهلك الثنائي غير المتحقق منه ويتحقق من تطابق `provenance.artifact_name` مع `self.name`
+    /// ثم يفوّض التحقق من الباني والبصمة و `SBOM` إلى [`verify_artifact_provenance`]
     /// للانتقال إلى `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
         builder_id: &str,
         provenance: &SlsaProvenance,
     ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation> {
+        if self.name != provenance.artifact_name {
+            return Err(PolicyViolation::ArtifactNameMismatch {
+                expected: provenance.artifact_name.clone(),
+                actual: self.name,
+            });
+        }
         verify_artifact_provenance(&self.bytes, builder_id, provenance)?;
         Ok(Artifact {
             name: self.name,
@@ -370,6 +379,31 @@ mod tests {
         assert_eq!(
             no_sbom.verify("https://github.com/actions/runner", &empty_sbom),
             Err(PolicyViolation::EmptySbom)
+        );
+    }
+
+    #[test]
+    fn artifact_verify_rejects_mismatched_artifact_name_even_when_digest_matches() {
+        let binary = b"\x7fELF-mock-release-binary-v1";
+        let expected_sha = compute_sha256_hex(binary);
+        let prov = SlsaProvenance {
+            artifact_name: "edge-gateway".into(),
+            expected_sha256_hex: expected_sha.clone(),
+            trusted_builder: "https://github.com/actions/runner".into(),
+            sbom: vec![SbomComponent {
+                name: "snow".into(),
+                version: "0.9".into(),
+                sha256_hex: expected_sha,
+            }],
+        };
+
+        let mismatched = Artifact::new("other-service", binary.to_vec());
+        assert_eq!(
+            mismatched.verify("https://github.com/actions/runner", &prov),
+            Err(PolicyViolation::ArtifactNameMismatch {
+                expected: "edge-gateway".into(),
+                actual: "other-service".into(),
+            })
         );
     }
 }
