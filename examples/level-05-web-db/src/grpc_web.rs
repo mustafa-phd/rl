@@ -1,14 +1,46 @@
 //! الدرس 5.1ب: ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات و`0x80` للتذييلات)
-//! والتحقق من ترويسات `CORS` الإلزامية (`Access-Control-Expose-Headers`) وأنواع المحتوى.
+//! مع ترميز Base64 القياسي المبطَّن لـ `grpc-web-text` والتحقق الكامل من سياسة `CORS`.
 
+use base64ct::{Base64, Encoding};
 use thiserror::Error;
-use token_primitives::{base64url_decode, base64url_encode};
 
 /// علم إطار البيانات غير المضغوطة في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
 
 /// علم إطار التذييلات (`Trailers`) غير المضغوطة في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_TRAILER_FLAG: u8 = 0x80;
+
+/// حدود فك ترميز إطارات `gRPC-Web` لمنع استنزاف الذاكرة أو المعالج عبر إغراق الإطارات الصغيرة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrpcWebDecodeLimits {
+    /// الحد الأقصى لطول حمولة إطار واحد بالبايت.
+    pub max_frame_bytes: usize,
+    /// الحد الأقصى لعدد الإطارات في تدفق واحد.
+    pub max_frames: usize,
+    /// الحد الأقصى لإجمالي البايتات السلكية المفكّكة في التدفق.
+    pub max_total_bytes: usize,
+}
+
+impl GrpcWebDecodeLimits {
+    /// يُنشئ حدودًا صريحة لفك ترميز إطارات `gRPC-Web`.
+    pub const fn new(max_frame_bytes: usize, max_frames: usize, max_total_bytes: usize) -> Self {
+        Self {
+            max_frame_bytes,
+            max_frames,
+            max_total_bytes,
+        }
+    }
+}
+
+impl Default for GrpcWebDecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: 64 * 1024,
+            max_frames: 64,
+            max_total_bytes: 256 * 1024,
+        }
+    }
+}
 
 /// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من سياسة `CORS`.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -17,20 +49,42 @@ pub enum GrpcWebError {
     TruncatedHeader,
     #[error("truncated gRPC-Web frame payload")]
     TruncatedPayload,
+    #[error("invalid standard padded Base64 in gRPC-Web text payload")]
+    InvalidBase64,
     #[error("unsupported gRPC-Web frame flag: 0x{0:02x}")]
     UnsupportedFlag(u8),
     #[error("gRPC-Web frame length {len} exceeds maximum allowed {max}")]
     FrameTooLarge { len: usize, max: usize },
+    #[error("gRPC-Web frame length {len} exceeds u32 wire limit")]
+    FrameLengthOverflow { len: usize },
+    #[error("gRPC-Web frame count exceeds maximum allowed {max}")]
+    TooManyFrames { max: usize },
+    #[error("gRPC-Web total bytes {total} exceeds maximum allowed {max}")]
+    TotalBytesExceeded { total: usize, max: usize },
+    #[error("unexpected frame after terminal gRPC-Web trailers frame")]
+    FrameAfterTrailers,
+    #[error("duplicate gRPC-Web trailers frame (at most one terminal trailers frame is allowed)")]
+    DuplicateTrailers,
     #[error("invalid UTF-8 in gRPC-Web trailers frame")]
     InvalidTrailersUtf8,
     #[error("malformed trailer line: {0}")]
     MalformedTrailerLine(String),
+    #[error("invalid trailer key: {0}")]
+    InvalidTrailerKey(String),
+    #[error("invalid trailer value for key '{0}'")]
+    InvalidTrailerValue(String),
     #[error("unsupported gRPC-Web Content-Type: {0}")]
     UnsupportedContentType(String),
+    #[error("missing required CORS allow method: {0}")]
+    MissingAllowedMethod(&'static str),
+    #[error("missing required CORS allow header: {0}")]
+    MissingAllowedHeader(&'static str),
     #[error("missing required CORS expose header: {0}")]
     MissingExposedHeader(&'static str),
     #[error("wildcard CORS origin '*' is forbidden when credentials are enabled")]
     WildcardWithCredentials,
+    #[error("wildcard CORS allow header '*' is forbidden when credentials are enabled")]
+    WildcardAllowHeaderWithCredentials,
 }
 
 /// نوع المحتوى السلكي المدعوم في `gRPC-Web`.
@@ -38,7 +92,7 @@ pub enum GrpcWebError {
 pub enum GrpcWebContentType {
     /// ثنائي خام فوق HTTP/1.1 أو HTTP/2 (`application/grpc-web+proto`).
     Proto,
-    /// مرمّز نصيًا بـ Base64 للوسائط النصية (`application/grpc-web-text`).
+    /// مرمّز نصيًا بـ Base64 القياسي المبطَّن (`application/grpc-web-text`).
     Text,
 }
 
@@ -68,52 +122,120 @@ pub enum GrpcWebFrame {
     Trailers(Vec<(String, String)>),
 }
 
+/// يتحقق من أن اسم التذييل يتكون من محارف رمز HTTP صالحة فقط (RFC 9110 `tchar`).
+fn is_valid_trailer_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// يتحقق من خلو قيمة التذييل من محارف الحقن `\r` و`\n` و`NUL` ومحارف التحكم غير المسموحة.
+fn is_valid_trailer_value(value: &str) -> bool {
+    !value
+        .bytes()
+        .any(|b| matches!(b, b'\r' | b'\n' | b'\0' | 0x7f) || (b < 0x20 && b != b'\t'))
+}
+
 /// يرمّز سلسلة إطارات `gRPC-Web` بالصيغة السلكية: `[1-byte flag][4-byte big-endian length][payload]`.
-pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Vec<u8> {
+///
+/// يفرض قاعدة التذييل الختامي (صفر أو أكثر من إطارات البيانات يتبعها إطار تذييلات واحد على الأكثر)
+/// ويرفض أي محاولة حقن CRLF أو نقطتين أو NUL في مفاتيح وقيم التذييلات.
+pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
     let mut out = Vec::new();
+    let mut saw_trailers = false;
+
     for frame in frames {
         match frame {
             GrpcWebFrame::Data(payload) => {
+                if saw_trailers {
+                    return Err(GrpcWebError::FrameAfterTrailers);
+                }
+                let len = u32::try_from(payload.len())
+                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: payload.len() })?;
                 out.push(GRPC_WEB_DATA_FLAG);
-                let len = u32::try_from(payload.len()).expect("frame fits in u32");
                 out.extend_from_slice(&len.to_be_bytes());
                 out.extend_from_slice(payload);
             }
             GrpcWebFrame::Trailers(headers) => {
+                if saw_trailers {
+                    return Err(GrpcWebError::DuplicateTrailers);
+                }
+                saw_trailers = true;
+
                 let mut block = String::new();
                 for (k, v) in headers {
+                    if !is_valid_trailer_key(k) {
+                        return Err(GrpcWebError::InvalidTrailerKey(k.clone()));
+                    }
+                    if !is_valid_trailer_value(v) {
+                        return Err(GrpcWebError::InvalidTrailerValue(k.to_ascii_lowercase()));
+                    }
                     block.push_str(&k.to_ascii_lowercase());
                     block.push_str(": ");
                     block.push_str(v);
                     block.push_str("\r\n");
                 }
                 let bytes = block.as_bytes();
+                let len = u32::try_from(bytes.len())
+                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: bytes.len() })?;
                 out.push(GRPC_WEB_TRAILER_FLAG);
-                let len = u32::try_from(bytes.len()).expect("trailer fits in u32");
                 out.extend_from_slice(&len.to_be_bytes());
                 out.extend_from_slice(bytes);
             }
         }
     }
-    out
+
+    Ok(out)
 }
 
-/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض سقف `max_frame_bytes` ضد هجمات استنزاف الذاكرة.
+/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود الحجم والعدد والبايتات الكلية وقاعدة التذييل الختامي.
 pub fn decode_grpc_web_frames(
     mut input: &[u8],
-    max_frame_bytes: usize,
+    limits: GrpcWebDecodeLimits,
 ) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
+    if input.len() > limits.max_total_bytes {
+        return Err(GrpcWebError::TotalBytesExceeded {
+            total: input.len(),
+            max: limits.max_total_bytes,
+        });
+    }
+
     let mut frames = Vec::new();
+    let mut saw_trailers = false;
+
     while !input.is_empty() {
+        if frames.len() >= limits.max_frames {
+            return Err(GrpcWebError::TooManyFrames {
+                max: limits.max_frames,
+            });
+        }
         let Some((header, rest)) = input.split_at_checked(5) else {
             return Err(GrpcWebError::TruncatedHeader);
         };
         let flag = header[0];
         let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if len > max_frame_bytes {
+        if len > limits.max_frame_bytes {
             return Err(GrpcWebError::FrameTooLarge {
                 len,
-                max: max_frame_bytes,
+                max: limits.max_frame_bytes,
             });
         }
         let Some((payload, tail)) = rest.split_at_checked(len) else {
@@ -122,52 +244,155 @@ pub fn decode_grpc_web_frames(
         input = tail;
 
         match flag {
-            GRPC_WEB_DATA_FLAG => frames.push(GrpcWebFrame::Data(payload.to_vec())),
+            GRPC_WEB_DATA_FLAG => {
+                if saw_trailers {
+                    return Err(GrpcWebError::FrameAfterTrailers);
+                }
+                frames.push(GrpcWebFrame::Data(payload.to_vec()));
+            }
             GRPC_WEB_TRAILER_FLAG => {
+                if saw_trailers {
+                    return Err(GrpcWebError::DuplicateTrailers);
+                }
+                saw_trailers = true;
+
                 let text =
                     std::str::from_utf8(payload).map_err(|_| GrpcWebError::InvalidTrailersUtf8)?;
                 let mut trailers = Vec::new();
-                for line in text.split("\r\n").filter(|l| !l.is_empty()) {
-                    let Some((k, v)) = line.split_once(':') else {
-                        return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
-                    };
-                    trailers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                if !text.is_empty() {
+                    let body = text.strip_suffix("\r\n").unwrap_or(text);
+                    for line in body.split("\r\n") {
+                        if line.is_empty() || line.contains('\r') || line.contains('\n') {
+                            return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                        }
+                        let Some((raw_k, raw_v)) = line.split_once(':') else {
+                            return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                        };
+                        if !is_valid_trailer_key(raw_k) {
+                            return Err(GrpcWebError::InvalidTrailerKey(raw_k.to_string()));
+                        }
+                        let trimmed_v = raw_v.trim_matches(|c| c == ' ' || c == '\t');
+                        if !is_valid_trailer_value(trimmed_v) {
+                            return Err(GrpcWebError::InvalidTrailerValue(
+                                raw_k.to_ascii_lowercase(),
+                            ));
+                        }
+                        trailers.push((raw_k.to_ascii_lowercase(), trimmed_v.to_string()));
+                    }
                 }
                 frames.push(GrpcWebFrame::Trailers(trailers));
             }
             other => return Err(GrpcWebError::UnsupportedFlag(other)),
         }
     }
+
     Ok(frames)
 }
 
-/// يرمّز الإطارات لوضع نصي آمن عبر Base64url (محاكاة مبدأ `grpc-web-text`).
-pub fn encode_grpc_web_text_demo(frames: &[GrpcWebFrame]) -> String {
-    base64url_encode(&encode_grpc_web_frames(frames))
+/// يرمّز الإطارات لوضع `application/grpc-web-text` عبر Base64 القياسي المبطَّن (RFC 4648).
+pub fn encode_grpc_web_text_demo(frames: &[GrpcWebFrame]) -> Result<String, GrpcWebError> {
+    let raw = encode_grpc_web_frames(frames)?;
+    Ok(Base64::encode_string(&raw))
 }
 
-/// يفك ترميز الإطارات من الوضع النصي مع تطبيق سقف حجم الإطار.
+/// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
+/// مع تطبيق حدود فك الترميز الصريحة.
 pub fn decode_grpc_web_text_demo(
     encoded: &str,
-    max_frame_bytes: usize,
+    limits: GrpcWebDecodeLimits,
 ) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
-    let raw = base64url_decode(encoded).map_err(|_| GrpcWebError::TruncatedPayload)?;
-    decode_grpc_web_frames(&raw, max_frame_bytes)
+    if !encoded.is_ascii() || !encoded.len().is_multiple_of(4) {
+        return Err(GrpcWebError::InvalidBase64);
+    }
+
+    // كل مجموعة 4 محارف Base64 مبطَّنة تفك إلى بايت واحد على الأقل؛ نوقف الإغراق مبكرًا قبل التخصيص.
+    let min_decoded_bytes = encoded.len() / 4;
+    if min_decoded_bytes > limits.max_total_bytes {
+        return Err(GrpcWebError::TotalBytesExceeded {
+            total: min_decoded_bytes,
+            max: limits.max_total_bytes,
+        });
+    }
+
+    let bytes = encoded.as_bytes();
+    let mut raw = Vec::new();
+    let mut block_start = 0usize;
+
+    for i in (0..bytes.len()).step_by(4) {
+        if bytes[i..i + 4].contains(&b'=') {
+            let chunk = Base64::decode_vec(&encoded[block_start..i + 4])
+                .map_err(|_| GrpcWebError::InvalidBase64)?;
+            let next_total = raw.len().saturating_add(chunk.len());
+            if next_total > limits.max_total_bytes {
+                return Err(GrpcWebError::TotalBytesExceeded {
+                    total: next_total,
+                    max: limits.max_total_bytes,
+                });
+            }
+            raw.extend_from_slice(&chunk);
+            block_start = i + 4;
+        }
+    }
+
+    if block_start < bytes.len() {
+        let chunk =
+            Base64::decode_vec(&encoded[block_start..]).map_err(|_| GrpcWebError::InvalidBase64)?;
+        let next_total = raw.len().saturating_add(chunk.len());
+        if next_total > limits.max_total_bytes {
+            return Err(GrpcWebError::TotalBytesExceeded {
+                total: next_total,
+                max: limits.max_total_bytes,
+            });
+        }
+        raw.extend_from_slice(&chunk);
+    }
+
+    decode_grpc_web_frames(&raw, limits)
 }
 
-/// سياسة `CORS` المطلوبة لعمل عملاء `gRPC-Web` في المتصفح دون فقدان `grpc-status`.
+/// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (Preflight + Expose-Headers).
 #[derive(Debug, Clone)]
 pub struct GrpcWebCorsPolicy {
     pub allow_origin: String,
     pub allow_credentials: bool,
+    pub allow_methods: Vec<String>,
+    pub allow_headers: Vec<String>,
     pub expose_headers: Vec<String>,
 }
 
-/// يتحقق من أن سياسة `CORS` تكشف `grpc-status` و`grpc-message` للمتصفح وتمنع `*` مع بيانات الاعتماد.
+/// يتحقق من اكتمال سياسة `CORS` لـ `gRPC-Web`:
+/// - منع `*` في `allow_origin` أو `allow_headers` عند تفعيل بيانات الاعتماد.
+/// - اشتراط `POST` في `allow_methods`.
+/// - اشتراط `x-grpc-web` و`content-type` في `allow_headers`.
+/// - اشتراط كشف `grpc-status` و`grpc-message` في `expose_headers`.
 pub fn validate_grpc_web_cors(policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebError> {
     if policy.allow_credentials && policy.allow_origin.trim() == "*" {
         return Err(GrpcWebError::WildcardWithCredentials);
     }
+
+    let methods_upper: Vec<String> = policy
+        .allow_methods
+        .iter()
+        .map(|m| m.trim().to_ascii_uppercase())
+        .collect();
+    if !methods_upper.iter().any(|m| m == "POST") {
+        return Err(GrpcWebError::MissingAllowedMethod("POST"));
+    }
+
+    let allowed_headers_lower: Vec<String> = policy
+        .allow_headers
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .collect();
+    if policy.allow_credentials && allowed_headers_lower.iter().any(|h| h == "*") {
+        return Err(GrpcWebError::WildcardAllowHeaderWithCredentials);
+    }
+    for required in ["x-grpc-web", "content-type"] {
+        if !allowed_headers_lower.iter().any(|h| h == required) {
+            return Err(GrpcWebError::MissingAllowedHeader(required));
+        }
+    }
+
     let exposed_lower: Vec<String> = policy
         .expose_headers
         .iter()
@@ -178,12 +403,17 @@ pub fn validate_grpc_web_cors(policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebE
             return Err(GrpcWebError::MissingExposedHeader(required));
         }
     }
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_test_limits() -> GrpcWebDecodeLimits {
+        GrpcWebDecodeLimits::new(1024, 16, 4096)
+    }
 
     #[test]
     fn grpc_web_roundtrip_data_and_trailers_frames() {
@@ -195,28 +425,209 @@ mod tests {
             ]),
         ];
 
-        let wire = encode_grpc_web_frames(&frames);
+        let wire = encode_grpc_web_frames(&frames).unwrap();
         assert_eq!(wire[0], GRPC_WEB_DATA_FLAG);
-        let decoded = decode_grpc_web_frames(&wire, 1024).unwrap();
+        let decoded = decode_grpc_web_frames(&wire, default_test_limits()).unwrap();
         assert_eq!(decoded, frames);
 
-        // اختبار الوضع النصي (grpc-web-text)
-        let text_wire = encode_grpc_web_text_demo(&frames);
-        assert_eq!(decode_grpc_web_text_demo(&text_wire, 1024).unwrap(), frames);
+        // اختبار الوضع النصي (grpc-web-text) بـ Base64 القياسي المبطَّن
+        let text_wire = encode_grpc_web_text_demo(&frames).unwrap();
+        assert_eq!(
+            decode_grpc_web_text_demo(&text_wire, default_test_limits()).unwrap(),
+            frames
+        );
     }
 
     #[test]
-    fn grpc_web_decoder_enforces_max_frame_size_and_validates_flags() {
-        let oversized = encode_grpc_web_frames(&[GrpcWebFrame::Data(vec![0u8; 128])]);
+    fn grpc_web_text_uses_standard_padded_base64_and_rejects_base64url() {
+        // بايتات تُنتج المحرفين '+' و'/' بالإضافة إلى الحشو '=' في Base64 القياسي (RFC 4648).
+        let frames = vec![GrpcWebFrame::Data(vec![0xfb, 0xff, 0xbf, 0x3e, 0x3f])];
+        let encoded = encode_grpc_web_text_demo(&frames).unwrap();
+        assert!(
+            encoded.contains('+'),
+            "expected '+' in standard Base64: {encoded}"
+        );
+        assert!(
+            encoded.contains('/'),
+            "expected '/' in standard Base64: {encoded}"
+        );
+        assert!(
+            encoded.ends_with('='),
+            "expected '=' padding in standard Base64: {encoded}"
+        );
         assert_eq!(
-            decode_grpc_web_frames(&oversized, 64),
+            decode_grpc_web_text_demo(&encoded, default_test_limits()).unwrap(),
+            frames
+        );
+
+        // رفض محارف base64url ('-' و'_') ورفض السلاسل غير المبطَّنة
+        let as_base64url = encoded
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string();
+        assert_eq!(
+            decode_grpc_web_text_demo(&as_base64url, default_test_limits()),
+            Err(GrpcWebError::InvalidBase64)
+        );
+        let padded_base64url = encoded.replace('+', "-").replace('/', "_");
+        assert_eq!(
+            decode_grpc_web_text_demo(&padded_base64url, default_test_limits()),
+            Err(GrpcWebError::InvalidBase64)
+        );
+
+        // دعم كتل Base64 قياسية مبطَّنة متلاصقة (كما يسمح بروتوكول grpc-web-text)
+        let data_frame = GrpcWebFrame::Data(vec![0x01, 0x02]);
+        let trailers_frame = GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]);
+        let chunk1 = encode_grpc_web_text_demo(std::slice::from_ref(&data_frame)).unwrap();
+        let chunk2 = encode_grpc_web_text_demo(std::slice::from_ref(&trailers_frame)).unwrap();
+        assert!(chunk1.ends_with('='));
+        let concatenated = format!("{chunk1}{chunk2}");
+        assert_eq!(
+            decode_grpc_web_text_demo(&concatenated, default_test_limits()).unwrap(),
+            vec![data_frame, trailers_frame]
+        );
+    }
+
+    #[test]
+    fn grpc_web_rejects_trailer_crlf_colon_and_nul_injection() {
+        // رفض مفتاح فارغ أو يحتوي على ':' أو مسافة أو CRLF
+        for bad_key in ["", "grpc:status", "grpc status", "x-a\r\nx-b", "x-a\nx-b"] {
+            let err = encode_grpc_web_frames(&[GrpcWebFrame::Trailers(vec![(
+                bad_key.into(),
+                "0".into(),
+            )])])
+            .unwrap_err();
+            assert_eq!(err, GrpcWebError::InvalidTrailerKey(bad_key.into()));
+        }
+
+        // رفض قيمة تحتوي على حقن CRLF أو CR/LF منفرد أو NUL
+        for bad_val in ["ok\r\ngrpc-status: 0", "ok\rbad", "ok\nbad", "ok\0bad"] {
+            let err = encode_grpc_web_frames(&[GrpcWebFrame::Trailers(vec![(
+                "grpc-message".into(),
+                bad_val.into(),
+            )])])
+            .unwrap_err();
+            assert_eq!(
+                err,
+                GrpcWebError::InvalidTrailerValue("grpc-message".into())
+            );
+        }
+
+        // رفض LF منفرد أو CR منفرد أو مفتاح تذييل غير صالح أثناء فك الترميز
+        let raw_trailer = |payload: &[u8]| -> Vec<u8> {
+            let mut buf = vec![GRPC_WEB_TRAILER_FLAG];
+            buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            buf.extend_from_slice(payload);
+            buf
+        };
+
+        assert!(matches!(
+            decode_grpc_web_frames(
+                &raw_trailer(b"grpc-status: 0\ngrpc-message: ok\n"),
+                default_test_limits()
+            ),
+            Err(GrpcWebError::MalformedTrailerLine(_))
+        ));
+        assert!(matches!(
+            decode_grpc_web_frames(
+                &raw_trailer(b"grpc-status: 0\rgrpc-message: ok\r\n"),
+                default_test_limits()
+            ),
+            Err(GrpcWebError::MalformedTrailerLine(_))
+        ));
+        assert_eq!(
+            decode_grpc_web_frames(&raw_trailer(b"bad key: 0\r\n"), default_test_limits()),
+            Err(GrpcWebError::InvalidTrailerKey("bad key".into()))
+        );
+        assert_eq!(
+            decode_grpc_web_frames(&raw_trailer(b"grpc-status: 0\0\r\n"), default_test_limits()),
+            Err(GrpcWebError::InvalidTrailerValue("grpc-status".into()))
+        );
+    }
+
+    #[test]
+    fn grpc_web_enforces_terminal_trailer_framing() {
+        let data = GrpcWebFrame::Data(vec![1, 2, 3]);
+        let trailers = GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]);
+
+        // عدة إطارات بيانات يتبعها إطار تذييل واحد: صالح (Server Streaming)
+        let valid_stream = vec![data.clone(), data.clone(), trailers.clone()];
+        let wire = encode_grpc_web_frames(&valid_stream).unwrap();
+        assert_eq!(
+            decode_grpc_web_frames(&wire, default_test_limits()).unwrap(),
+            valid_stream
+        );
+
+        // رفض إطار بيانات بعد التذييل عند الترميز
+        assert_eq!(
+            encode_grpc_web_frames(&[trailers.clone(), data.clone()]),
+            Err(GrpcWebError::FrameAfterTrailers)
+        );
+        // رفض تذييل مكرر عند الترميز
+        assert_eq!(
+            encode_grpc_web_frames(&[trailers.clone(), trailers.clone()]),
+            Err(GrpcWebError::DuplicateTrailers)
+        );
+
+        // رفض إطار بيانات بعد التذييل عند فك الترميز
+        let mut wire_data_after_trailers =
+            encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap();
+        wire_data_after_trailers
+            .extend_from_slice(&encode_grpc_web_frames(std::slice::from_ref(&data)).unwrap());
+        assert_eq!(
+            decode_grpc_web_frames(&wire_data_after_trailers, default_test_limits()),
+            Err(GrpcWebError::FrameAfterTrailers)
+        );
+
+        // رفض تذييل مكرر عند فك الترميز
+        let mut wire_dup_trailers =
+            encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap();
+        wire_dup_trailers
+            .extend_from_slice(&encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap());
+        assert_eq!(
+            decode_grpc_web_frames(&wire_dup_trailers, default_test_limits()),
+            Err(GrpcWebError::DuplicateTrailers)
+        );
+    }
+
+    #[test]
+    fn grpc_web_decoder_enforces_limits_and_validates_flags() {
+        let oversized = encode_grpc_web_frames(&[GrpcWebFrame::Data(vec![0u8; 128])]).unwrap();
+        assert_eq!(
+            decode_grpc_web_frames(&oversized, GrpcWebDecodeLimits::new(64, 16, 1024)),
             Err(GrpcWebError::FrameTooLarge { len: 128, max: 64 })
         );
 
         let bad_flag = [0x01, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(
-            decode_grpc_web_frames(&bad_flag, 64),
+            decode_grpc_web_frames(&bad_flag, GrpcWebDecodeLimits::new(64, 16, 1024)),
             Err(GrpcWebError::UnsupportedFlag(0x01))
+        );
+
+        // إغراق إطارات صغيرة يتجاوز max_frames
+        let many_small = vec![GrpcWebFrame::Data(vec![1]); 5];
+        let wire = encode_grpc_web_frames(&many_small).unwrap();
+        assert_eq!(
+            decode_grpc_web_frames(&wire, GrpcWebDecodeLimits::new(64, 4, 1024)),
+            Err(GrpcWebError::TooManyFrames { max: 4 })
+        );
+
+        // تجاوز الميزانية الكلية max_total_bytes في الوضع الثنائي والنصي
+        assert_eq!(
+            decode_grpc_web_frames(&wire, GrpcWebDecodeLimits::new(64, 16, 16)),
+            Err(GrpcWebError::TotalBytesExceeded {
+                total: wire.len(),
+                max: 16
+            })
+        );
+        let text_wire = encode_grpc_web_text_demo(&many_small).unwrap();
+        assert_eq!(
+            decode_grpc_web_text_demo(&text_wire, GrpcWebDecodeLimits::new(64, 16, 16)),
+            Err(GrpcWebError::TotalBytesExceeded {
+                total: wire.len(),
+                max: 16
+            })
         );
     }
 
@@ -235,6 +646,13 @@ mod tests {
         let good_cors = GrpcWebCorsPolicy {
             allow_origin: "https://app.example.com".into(),
             allow_credentials: true,
+            allow_methods: vec!["POST".into(), "OPTIONS".into()],
+            allow_headers: vec![
+                "x-grpc-web".into(),
+                "content-type".into(),
+                "x-user-agent".into(),
+                "grpc-timeout".into(),
+            ],
             expose_headers: vec![
                 "grpc-status".into(),
                 "grpc-message".into(),
@@ -242,6 +660,33 @@ mod tests {
             ],
         };
         assert_eq!(validate_grpc_web_cors(&good_cors), Ok(()));
+
+        let missing_post = GrpcWebCorsPolicy {
+            allow_methods: vec!["GET".into(), "OPTIONS".into()],
+            ..good_cors.clone()
+        };
+        assert_eq!(
+            validate_grpc_web_cors(&missing_post),
+            Err(GrpcWebError::MissingAllowedMethod("POST"))
+        );
+
+        let missing_x_grpc_web = GrpcWebCorsPolicy {
+            allow_headers: vec!["content-type".into()],
+            ..good_cors.clone()
+        };
+        assert_eq!(
+            validate_grpc_web_cors(&missing_x_grpc_web),
+            Err(GrpcWebError::MissingAllowedHeader("x-grpc-web"))
+        );
+
+        let missing_content_type = GrpcWebCorsPolicy {
+            allow_headers: vec!["x-grpc-web".into()],
+            ..good_cors.clone()
+        };
+        assert_eq!(
+            validate_grpc_web_cors(&missing_content_type),
+            Err(GrpcWebError::MissingAllowedHeader("content-type"))
+        );
 
         let missing_status = GrpcWebCorsPolicy {
             expose_headers: vec!["grpc-message".into()],
@@ -252,13 +697,31 @@ mod tests {
             Err(GrpcWebError::MissingExposedHeader("grpc-status"))
         );
 
-        let wildcard_creds = GrpcWebCorsPolicy {
+        let missing_message = GrpcWebCorsPolicy {
+            expose_headers: vec!["grpc-status".into()],
+            ..good_cors.clone()
+        };
+        assert_eq!(
+            validate_grpc_web_cors(&missing_message),
+            Err(GrpcWebError::MissingExposedHeader("grpc-message"))
+        );
+
+        let wildcard_origin_creds = GrpcWebCorsPolicy {
             allow_origin: "*".into(),
+            ..good_cors.clone()
+        };
+        assert_eq!(
+            validate_grpc_web_cors(&wildcard_origin_creds),
+            Err(GrpcWebError::WildcardWithCredentials)
+        );
+
+        let wildcard_headers_creds = GrpcWebCorsPolicy {
+            allow_headers: vec!["*".into(), "x-grpc-web".into(), "content-type".into()],
             ..good_cors
         };
         assert_eq!(
-            validate_grpc_web_cors(&wildcard_creds),
-            Err(GrpcWebError::WildcardWithCredentials)
+            validate_grpc_web_cors(&wildcard_headers_creds),
+            Err(GrpcWebError::WildcardAllowHeaderWithCredentials)
         );
     }
 }
