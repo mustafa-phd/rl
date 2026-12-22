@@ -1,4 +1,4 @@
-//! # مختبر المستوى 5: واجهات الويب ووسيط `tower` وقواعد البيانات الآمنة (`Web & DB`)
+//! # مختبر المستوى 5: واجهات الويب ووسيط `tower` و`gRPC-Web` و`GraphQL` وقواعد البيانات الآمنة (`Web & DB`)
 //!
 //! الهدف: بناء نواة نقية خالية من `unsafe` وبصفر تبعيات خارجية تُجسّد مبادئ المستوى 5:
 //! 1. **التمرين 1 (درس 5.1):** استخراج المعرّف بالأنواع (`parse_user_id`)، الضغط العكسي (`admit_request`)،
@@ -13,13 +13,47 @@
 //!    قائمة إلغاء `jti` محدودة بـ `TTL` (`JtiRevocationStore`)،
 //!    تحديث `JWKS` الديناميكي مع حارس التبريد (`JwksCache`)،
 //!    ونمط `Typestate` المختوم (`AuthToken<State>`) بـ `PhantomData<fn() -> State>`.
+//! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر مع كشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة (`IdempotencyStore`)،
+//!    وفحص `ETag` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
+//! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحارس الحجم والتحقق من التذييلات،
+//!    وفحص `Content-Type` و`CORS` (`Access-Control-Expose-Headers` ومنع `*` مع بيانات الاعتماد).
+//! 9. **التمرين 9 (درس 5.1ج — `graphql_guard`):** حارس `GraphQL` للعمق والأسماء المستعارة والتعقيد الموزون وحجب `Introspection` (مع السماح بـ `__typename`)،
+//!    وكشف المقاطع الدائرية مقابل المخططات الماسية، وتفويض الحقول، ومحمّل `DataLoader` (`RequestBatchLoader`).
+//! 10. **التمرين 10 (درس 5.3 — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وطول السرّ، والتحقق **MAC-first** بزمن ثابت،
+//!     وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
 //!
-//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
 //! ```text
 //! cargo test -p ex-05-web-db
+//! cargo test -p ex-05-web-db rest_patterns
+//! cargo test -p ex-05-web-db grpc_web
+//! cargo test -p ex-05-web-db graphql_guard
+//! cargo test -p ex-05-web-db api_keys
 //! ```
 
 #![forbid(unsafe_code)]
+
+pub mod api_keys;
+pub mod graphql_guard;
+pub mod grpc_web;
+pub mod rest_patterns;
+
+pub use api_keys::{
+    ApiKeyError, ApiKeyRecord, ApiKeyStore, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey,
+    ct_digest_eq, educational_keyed_digest,
+};
+pub use graphql_guard::{
+    GraphqlGuardError, QueryGuardConfig, RequestBatchLoader, SelectionNode,
+    detect_cyclic_fragments, require_field_scope, validate_selection_tree,
+};
+pub use grpc_web::{
+    GRPC_WEB_DATA_FLAG, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebError,
+    GrpcWebFrame, decode_grpc_web_frames, encode_grpc_web_frames, validate_grpc_web_cors,
+};
+pub use rest_patterns::{
+    CachedResponse, CursorPage, EntityTag, IdempotencyDecision, IdempotencyStore, KeysetCursor,
+    RestPatternError, TimelineEvent, enforce_if_match, is_not_modified, paginate_keyset,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
