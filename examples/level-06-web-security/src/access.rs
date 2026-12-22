@@ -134,23 +134,34 @@ impl<T: Zeroize> fmt::Display for Secret<T> {
     }
 }
 
+fn is_csv_ignorable_leading_char(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
+        )
+}
+
 /// يعقّم خلية CSV لمنع حقن الصيغ (CSV / Formula Injection) في Excel و LibreOffice.
 ///
-/// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`) أو بمسافات تسبق
-/// بادئة صيغة (`=`, `+`, `-`, `@`) تُسبَق بعلامة `'`.
+/// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`) أو بمسافات أو
+/// محارف تحكم/تنسيق خفية (`\u{FEFF}` BOM، `\u{200B}` ZWSP، `\u{200C}`، `\u{200D}`، `\u{2060}`،
+/// أو `char::is_control()`) تسبق بادئة صيغة (`=`, `+`, `-`, `@`) تُسبَق بعلامة `'`.
 ///
 /// # افتراض التصدير (RFC 4180)
 /// تفترض هذه الدالة أن مخرجاتها ستُمرَّر لاحقًا إلى مُسلسِل CSV متوافق مع **RFC 4180**
 /// (مثل حزمة `csv`) يتولّى إحاطة الحقول بعلامات الاقتباس `"` وهروب الفواصل وعلامات الاقتباس
 /// والأسطر الجديدة؛ فهي لا تقوم بالتنصيص أو الهروب البنيوي لـ CSV بنفسها.
 pub fn sanitize_csv_cell(cell: &str) -> String {
+    let first_significant = cell
+        .trim_start_matches(is_csv_ignorable_leading_char)
+        .chars()
+        .next();
     let needs_prefix = matches!(
         cell.chars().next(),
         Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
-    ) || matches!(
-        cell.trim_start().chars().next(),
-        Some('=' | '+' | '-' | '@')
-    );
+    ) || matches!(first_significant, Some('=' | '+' | '-' | '@'));
     if needs_prefix {
         format!("'{cell}")
     } else {
@@ -266,6 +277,26 @@ mod tests {
         assert_eq!(sanitize_csv_cell(" normal"), " normal");
         assert_eq!(sanitize_csv_cell("normal value"), "normal value");
         assert_eq!(sanitize_csv_cell(""), "");
+
+        // Invisible format/control prefixes (BOM, ZWSP, ZWNJ, ZWJ, WJ, NUL, C0 controls) before formulas
+        for bypassed in [
+            "\u{FEFF}=1+1",
+            "\u{200B}+1+1",
+            "\u{200C}-2+3",
+            "\u{200D}@SUM(A1:A2)",
+            "\u{2060}=HYPERLINK(\"http://evil\")",
+            "\0=CMD|' /C calc'!A0",
+            "\x01\x02 =1+1",
+            "\u{FEFF}\u{200B}  =1+1",
+        ] {
+            assert_eq!(
+                sanitize_csv_cell(bypassed),
+                format!("'{bypassed}"),
+                "expected invisible/control prefix before formula to be neutralized: {bypassed:?}"
+            );
+        }
+        // Benign text with BOM/ZWSP and no formula prefix remains unchanged
+        assert_eq!(sanitize_csv_cell("\u{FEFF}hello"), "\u{FEFF}hello");
     }
 
     #[test]

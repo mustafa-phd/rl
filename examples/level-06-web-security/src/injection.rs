@@ -255,6 +255,10 @@ fn contains_html_polyglot(bytes: &[u8]) -> bool {
         b"<object".as_slice(),
         b"<embed".as_slice(),
         b"<style".as_slice(),
+        b"<meta".as_slice(),
+        b"<base".as_slice(),
+        b"<form".as_slice(),
+        b"<link".as_slice(),
         b"javascript:".as_slice(),
     ] {
         if contains_ascii_case_insensitive(bytes, needle) {
@@ -348,15 +352,16 @@ fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
             .get(data_end..chunk_end)
             .ok_or(InjectionError::UnsupportedImageFormat)?;
 
+        // التحقق من CRC-32 (IEEE 802.3) على (chunk_type || data) لكل مقطع PNG
+        let expected_crc = crc32_ieee(&bytes[pos + 4..data_end]);
+        let provided_crc =
+            u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
+        if expected_crc != provided_crc {
+            return Err(InjectionError::UnsupportedImageFormat);
+        }
+
         if !seen_ihdr {
             if chunk_type != b"IHDR" || data_len != 13 {
-                return Err(InjectionError::UnsupportedImageFormat);
-            }
-            // التحقق من IHDR CRC-32 (IEEE 802.3) على (chunk_type || data)
-            let expected_crc = crc32_ieee(&bytes[pos + 4..data_end]);
-            let provided_crc =
-                u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
-            if expected_crc != provided_crc {
                 return Err(InjectionError::UnsupportedImageFormat);
             }
             let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
@@ -406,7 +411,7 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
         }
         let marker = bytes[pos];
         pos += 1;
-        if marker == 0x00 {
+        if marker == 0x00 || marker == 0xD8 {
             return Err(InjectionError::MalformedJpeg);
         }
         if marker == 0xD9 {
@@ -541,7 +546,7 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
         }
         let marker = bytes[pos];
         pos += 1;
-        if marker == 0x00 {
+        if marker == 0x00 || marker == 0xD8 {
             return Err(InjectionError::MalformedJpeg);
         }
         // EOI (0xD9): نهاية صورة JPEG
@@ -597,7 +602,7 @@ pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError>
         }
         let marker = bytes[pos];
         pos += 1;
-        if marker == 0x00 {
+        if marker == 0x00 || marker == 0xD8 {
             return Err(InjectionError::MalformedJpeg);
         }
         if marker == 0xD9 {
@@ -1100,5 +1105,168 @@ mod tests {
             validate_image_upload(&sos_before_sof, 1024),
             Err(InjectionError::MalformedJpeg)
         );
+    }
+
+    #[test]
+    fn jpeg_rejects_nested_soi_exif_smuggling_while_preserving_fill_and_restart_markers() {
+        // Nested SOI (0xFF 0xD8) crafted to smuggle an APP1 Exif segment inside the fake length
+        let exif_payload = b"Exif\0\0GPS:24.7136,46.6753";
+        let app1_len = (exif_payload.len() + 2) as u16;
+        let mut smuggled_app1 = vec![0xFF, 0xE1];
+        smuggled_app1.extend_from_slice(&app1_len.to_be_bytes());
+        smuggled_app1.extend_from_slice(exif_payload);
+
+        let fake_soi_len = (smuggled_app1.len() + 2) as u16;
+        let mut nested_soi_jpeg = vec![0xFF, 0xD8]; // Initial SOI
+        nested_soi_jpeg.extend_from_slice(&[0xFF, 0xD8]); // Nested SOI
+        nested_soi_jpeg.extend_from_slice(&fake_soi_len.to_be_bytes());
+        nested_soi_jpeg.extend_from_slice(&smuggled_app1);
+        // Valid 1x1 SOF0 + EOI
+        nested_soi_jpeg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
+            0xD9,
+        ]);
+
+        assert_eq!(
+            validate_image_upload(&nested_soi_jpeg, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            has_jpeg_exif_metadata(&nested_soi_jpeg),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&nested_soi_jpeg),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // Nested SOI preceded by 0xFF fill bytes is also rejected
+        let nested_soi_filled = [
+            0xFF, 0xD8, 0xFF, 0xFF, 0xD8, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+            0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(
+            validate_image_upload(&nested_soi_filled, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            has_jpeg_exif_metadata(&nested_soi_filled),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&nested_soi_filled),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // Valid 0xFF fill bytes + restart markers (0xD0..=0xD7) remain accepted
+        let valid_with_fill_and_rst = [
+            0xFF, 0xD8, 0xFF, 0xFF, 0xD0, 0xFF, 0xD7, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+            0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(
+            validate_image_upload(&valid_with_fill_and_rst, 1024).unwrap(),
+            ImageFormat::Jpeg
+        );
+        assert!(!has_jpeg_exif_metadata(&valid_with_fill_and_rst).unwrap());
+        assert_eq!(
+            strip_jpeg_exif_metadata(&valid_with_fill_and_rst).unwrap(),
+            valid_with_fill_and_rst
+        );
+    }
+
+    #[test]
+    fn png_framing_verifies_crc32_on_all_chunks_and_blocks_extended_html_polyglots() {
+        fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+            buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let crc_start = buf.len();
+            buf.extend_from_slice(chunk_type);
+            buf.extend_from_slice(data);
+            let crc = crc32_ieee(&buf[crc_start..]);
+            buf.extend_from_slice(&crc.to_be_bytes());
+        }
+
+        // Valid PNG with IHDR + IDAT + tEXt + IEND passes
+        let mut valid_png = Vec::from(PNG_MAGIC.as_slice());
+        append_png_chunk(
+            &mut valid_png,
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        );
+        append_png_chunk(
+            &mut valid_png,
+            b"IDAT",
+            b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01",
+        );
+        append_png_chunk(&mut valid_png, b"tEXt", b"Comment\0safe");
+        append_png_chunk(&mut valid_png, b"IEND", &[]);
+        assert_eq!(
+            validate_image_upload(&valid_png, 1024).unwrap(),
+            ImageFormat::Png
+        );
+
+        // Corrupted IEND CRC-32 must be rejected
+        let mut bad_iend_crc = minimal_valid_png();
+        let last_idx = bad_iend_crc.len() - 1;
+        bad_iend_crc[last_idx] ^= 0x01;
+        assert_eq!(
+            validate_image_upload(&bad_iend_crc, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // Corrupted IDAT CRC-32 must be rejected
+        let mut bad_idat_crc = Vec::from(PNG_MAGIC.as_slice());
+        append_png_chunk(
+            &mut bad_idat_crc,
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        );
+        append_png_chunk(&mut bad_idat_crc, b"IDAT", b"pixeldata");
+        let idat_crc_idx = bad_idat_crc.len() - 1;
+        bad_idat_crc[idat_crc_idx] ^= 0xFF;
+        append_png_chunk(&mut bad_idat_crc, b"IEND", &[]);
+        assert_eq!(
+            validate_image_upload(&bad_idat_crc, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // Corrupted tEXt CRC-32 must be rejected
+        let mut bad_text_crc = Vec::from(PNG_MAGIC.as_slice());
+        append_png_chunk(
+            &mut bad_text_crc,
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        );
+        append_png_chunk(&mut bad_text_crc, b"tEXt", b"Author\0alice");
+        let text_crc_idx = bad_text_crc.len() - 1;
+        bad_text_crc[text_crc_idx] ^= 0xFF;
+        append_png_chunk(&mut bad_text_crc, b"IEND", &[]);
+        assert_eq!(
+            validate_image_upload(&bad_text_crc, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
+        );
+
+        // Extended HTML polyglot tags (<meta, <base, <form, <link) inside valid PNG tEXt chunks
+        for payload in [
+            b"Comment\0<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\">"
+                .as_slice(),
+            b"Comment\0<BASE href=\"https://evil.example/\">".as_slice(),
+            b"Comment\0<form action=\"https://evil.example/steal\"></form>".as_slice(),
+            b"Comment\0<link rel=\"stylesheet\" href=\"https://evil.example/x.css\">".as_slice(),
+        ] {
+            let mut polyglot_png = Vec::from(PNG_MAGIC.as_slice());
+            append_png_chunk(
+                &mut polyglot_png,
+                b"IHDR",
+                &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+            );
+            append_png_chunk(&mut polyglot_png, b"tEXt", payload);
+            append_png_chunk(&mut polyglot_png, b"IEND", &[]);
+            assert_eq!(
+                validate_image_upload(&polyglot_png, 2048),
+                Err(InjectionError::PolyglotRejected),
+                "expected polyglot rejection for payload {:?}",
+                String::from_utf8_lossy(payload)
+            );
+        }
     }
 }

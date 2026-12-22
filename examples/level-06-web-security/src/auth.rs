@@ -124,13 +124,31 @@ impl CanonicalEmail {
         if parts.next().is_some() {
             return Err(AuthError::InvalidEmail);
         }
-        if local.is_empty() || local.len() > 64 || domain.is_empty() {
+        if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
+            return Err(AuthError::InvalidEmail);
+        }
+        if local.starts_with('.')
+            || local.ends_with('.')
+            || local.contains("..")
+            || !local
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
+        {
             return Err(AuthError::InvalidEmail);
         }
         if !domain.contains('.')
             || domain.starts_with('.')
             || domain.ends_with('.')
             || domain.contains("..")
+            || !domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
         {
             return Err(AuthError::InvalidEmail);
         }
@@ -248,9 +266,59 @@ impl JwtPolicy {
     }
 }
 
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم
+/// وعلى المنفذ القياسي `443` فقط (ضمنيًا أو `:443` صراحةً؛ لتخصيص المنافذ استخدم [`is_allowed_https_url_with_ports`]).
+pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
+    is_allowed_https_url_with_ports(url, allowed_hosts, &[443])
+}
+
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين والمنافذ المصرّح بهم.
+pub fn is_allowed_https_url_with_ports(
+    url: &str,
+    allowed_hosts: &[String],
+    allowed_ports: &[u16],
+) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((host, explicit_port)) = parse_jku_authority_host_port(authority) else {
+        return false;
+    };
+    let effective_port = explicit_port.unwrap_or(443);
+    if !allowed_ports.contains(&effective_port) {
+        return false;
+    }
+    allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+}
+
+fn parse_jku_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some((host, Some(port)))
+    } else {
+        Some((authority, None))
+    }
+}
+
 /// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات، `crit` غير المدعومة
-/// (RFC 7515 §4.1.11)، `kid` traversal، روابط `jku`/`x5u` غير الموثوقة، وتطابق `typ`
-/// عبر التفويض المباشر إلى `token-primitives`.
+/// (RFC 7515 §4.1.11)، `kid` traversal، روابط `jku`/`x5u` غير الموثوقة (ومحصورة بالمنفذ `443`)،
+/// وتطابق `typ` عبر التفويض إلى `token-primitives` مع تشديد فحص منفذ `jku`/`x5u`.
 pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(), AuthError> {
     let allowed_algs: Vec<&str> = policy
         .allowed_algorithms
@@ -263,16 +331,28 @@ pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(),
         }
         return Err(AuthError::DisallowedAlgorithm(header.alg.clone()));
     }
-    let shared_policy = JwtHeaderPolicy {
+    // نفحص الخوارزمية و crit و kid و jku/x5u أولًا قبل typ للحفاظ على أولوية الأخطاء
+    let shared_pre_typ = JwtHeaderPolicy {
+        allowed_algorithms: &allowed_algs,
+        expected_typ: None,
+        allowed_jku_hosts: &policy.allowed_jku_hosts,
+        validate_kid_chars: true,
+    };
+    token_primitives::validate_jwt_header(header, &shared_pre_typ)?;
+
+    for url in [&header.jku, &header.x5u].into_iter().flatten() {
+        if !is_allowed_https_url(url, &policy.allowed_jku_hosts) {
+            return Err(AuthError::UntrustedKeyUrl);
+        }
+    }
+
+    let shared_full = JwtHeaderPolicy {
         allowed_algorithms: &allowed_algs,
         expected_typ: policy.expected_typ.as_deref(),
         allowed_jku_hosts: &policy.allowed_jku_hosts,
         validate_kid_chars: true,
     };
-    Ok(token_primitives::validate_jwt_header(
-        header,
-        &shared_policy,
-    )?)
+    Ok(token_primitives::validate_jwt_header(header, &shared_full)?)
 }
 
 /// ينشئ JWT موقَّعًا بـ HS256 (مفيد للاختبارات والتجارب المرجعية).
@@ -336,7 +416,7 @@ pub fn validate_jwt_hs256(
         }
     }
     if let Some(iat) = claims.iat {
-        if iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
+        if iat > claims.exp || iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
             return Err(AuthError::InvalidIssuedAt);
         }
         if let Some(max_age) = policy.max_token_age_secs {
@@ -1043,18 +1123,26 @@ mod tests {
     #[test]
     fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
         let allowed = vec!["auth.example.com".to_string()];
-        assert!(token_primitives::is_allowed_https_url(
+        assert!(is_allowed_https_url(
             "https://auth.example.com:443/jwks.json",
             &allowed
         ));
-        assert!(token_primitives::is_allowed_https_url(
+        assert!(is_allowed_https_url(
             "https://auth.example.com?v=1",
             &allowed
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://auth.example.com:8443/jwks.json",
+            &allowed,
+            &[443, 8443]
         ));
 
         for bad in [
             "https://evil.com?auth.example.com",
             "https://evil.com#auth.example.com",
+            "https://auth.example.com:6379/jwks.json",
+            "https://auth.example.com:8443/jwks.json",
+            "https://auth.example.com:80/jwks.json",
             "https://auth.example.com:notaport/jwks.json",
             "https://auth.example.com:99999/jwks.json",
             "https://auth.example.com:0/jwks.json",
@@ -1064,10 +1152,31 @@ mod tests {
             "https://auth.example.com /jwks.json",
         ] {
             assert!(
-                !token_primitives::is_allowed_https_url(bad, &allowed),
+                !is_allowed_https_url(bad, &allowed),
                 "expected jku URL to be rejected: {bad}"
             );
         }
+
+        // validate_jwt_header rejects non-443 ports on allowlisted jku/x5u hosts
+        let mut policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        policy.allowed_jku_hosts = allowed;
+        let bad_port_header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: Some("https://auth.example.com:6379/jwks.json".into()),
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            validate_jwt_header(&bad_port_header, &policy),
+            Err(AuthError::UntrustedKeyUrl)
+        );
+        let ok_port_header = JwtHeader {
+            jku: Some("https://auth.example.com:443/jwks.json".into()),
+            ..bad_port_header
+        };
+        assert!(validate_jwt_header(&ok_port_header, &policy).is_ok());
     }
 
     #[test]
@@ -1205,12 +1314,38 @@ mod tests {
 
     #[test]
     fn canonical_email_rejects_invisible_unicode_and_non_ascii_letters() {
+        // Valid RFC-safe local-part and DNS labels succeed
+        for valid in [
+            "alice+alerts@sub-1.company.com",
+            "first.last_01%tag@example.co.uk",
+        ] {
+            assert!(
+                CanonicalEmail::parse(valid).is_ok(),
+                "expected valid email for {valid:?}"
+            );
+        }
+
         for bad in [
             "alice\u{200B}@company.com",
             "\u{FEFF}alice@company.com",
             "ali\u{200D}ce@company.com",
             "Älice@company.com",
             "alice@compäny.com",
+            // Malformed local-part characters and dot placement
+            "alice/admin@company.com",
+            "alice:pass@company.com",
+            "alice?x=1@company.com",
+            "alice<script>@company.com",
+            "alice;drop@company.com",
+            ".alice@company.com",
+            "alice.@company.com",
+            "a..b@company.com",
+            // Malformed DNS domain labels
+            "alice@-company.com",
+            "alice@company-.com",
+            "alice@comp_any.com",
+            "alice@company.com/evil",
+            "alice@company.com:443",
         ] {
             assert_eq!(
                 CanonicalEmail::parse(bad),
@@ -1440,12 +1575,24 @@ mod tests {
         let excessive_lifetime = JwtClaims {
             exp: 87_900,
             iat: Some(1_500),
-            ..within_skew
+            ..within_skew.clone()
         };
         let t_long = sign_jwt_hs256(&header, &excessive_lifetime, secret).unwrap();
         assert_eq!(
             validate_jwt_hs256(&t_long, secret, &policy, 1_501),
             Err(AuthError::TokenTooOld)
+        );
+
+        // Inverted lifetime where iat > exp (even within clock skew) must be rejected
+        let iat_after_exp = JwtClaims {
+            exp: 1_510,
+            iat: Some(1_520),
+            ..within_skew
+        };
+        let t_inverted = sign_jwt_hs256(&header, &iat_after_exp, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&t_inverted, secret, &policy, 1_500),
+            Err(AuthError::InvalidIssuedAt)
         );
     }
 
