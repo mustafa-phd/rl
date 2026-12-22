@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_compute(|| (0..50_000u64).fold(0u64, |acc, x| acc.wrapping_mul(31).wrapping_add(x)))
         .await?;
     println!("Dedicated CPU pool (oneshot): digest={hash_like:#x}");
+    cpu_pool.shutdown().await;
 
     // 3) طابور مهام دائم (Idempotency + Leases + Heartbeat + DLQ + Graceful Shutdown)
     let store = DurableJobStore::new();
