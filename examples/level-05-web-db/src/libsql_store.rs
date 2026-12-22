@@ -2,11 +2,13 @@
 //! أو على القرص بوضع `WAL` و`BEGIN IMMEDIATE` باستعلامات معلَّمة (`params![]`)
 //! ومعاملات ذرّية تمنع حقن SQL (`SQL Injection`).
 
+use std::ops::Deref;
 use std::path::Path;
 
-use libsql::{params, Builder, Connection, Database, TransactionBehavior};
+use libsql::{params, Builder, Connection, Database, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::{Mutex, MutexGuard};
 
 /// سجل عنصر مخزّن في جدول `items`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,12 +23,41 @@ pub struct Item {
 pub enum LibsqlError {
     #[error("libsql error: {0}")]
     Db(#[from] libsql::Error),
+    #[error(
+        "cannot open an additional connection on an in-memory (:memory:) store; each :memory: connect() creates a separate empty database"
+    )]
+    InMemoryAdditionalConnectionUnsupported,
 }
 
-/// مخزن `libsql` محلي غير متزامن يفرض المعاملات المربوطة في كل استعلام.
+/// الواجهة الخلفية الداخلية للمخزن لفصل اتصالات الملفات المعزولة عن اتصال الذاكرة المتسلسل.
+enum StoreBackend {
+    /// قاعدة على القرص: تُفتح لها وصلة `Connection` معزولة وتُطبَّق `PRAGMA` لكل عملية.
+    File(Database),
+    /// قاعدة `:memory:` في الذاكرة: يُسلسَل الوصول إليها عبر `tokio::sync::Mutex` طوال عمر كل عملية ومعاملة.
+    InMemory(Mutex<Connection>),
+}
+
+/// حارس داخلي يعيد إما اتصالًا جديدًا مملوكًا (`File`) أو قفلًا حيًا على اتصال الذاكرة (`InMemory`).
+enum ConnectionGuard<'a> {
+    Owned(Connection),
+    Locked(MutexGuard<'a, Connection>),
+}
+
+impl Deref for ConnectionGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(conn) => conn,
+            Self::Locked(guard) => guard,
+        }
+    }
+}
+
+/// مخزن `libsql` محلي غير متزامن يفرض المعاملات المربوطة ويعزل كل عملية على اتصال مستقل
+/// في وضع الملفات أو تحت `tokio::sync::Mutex` في وضع الذاكرة.
 pub struct LibsqlStore {
-    db: Database,
-    conn: Connection,
+    backend: StoreBackend,
 }
 
 impl LibsqlStore {
@@ -44,10 +75,41 @@ impl LibsqlStore {
     }
 
     async fn apply_connection_pragmas(conn: &Connection) -> Result<(), LibsqlError> {
-        conn.execute("PRAGMA foreign_keys = ON", ()).await?;
-        conn.execute("PRAGMA synchronous = NORMAL", ()).await?;
         let mut timeout_rows = conn.query("PRAGMA busy_timeout = 5000", ()).await?;
         let _ = timeout_rows.next().await?;
+        conn.execute("PRAGMA foreign_keys = ON", ()).await?;
+        conn.execute("PRAGMA synchronous = NORMAL", ()).await?;
+        Ok(())
+    }
+
+    async fn acquire_connection(&self) -> Result<ConnectionGuard<'_>, LibsqlError> {
+        match &self.backend {
+            StoreBackend::File(db) => {
+                let conn = db.connect()?;
+                Self::apply_connection_pragmas(&conn).await?;
+                Ok(ConnectionGuard::Owned(conn))
+            }
+            StoreBackend::InMemory(mutex) => Ok(ConnectionGuard::Locked(mutex.lock().await)),
+        }
+    }
+
+    async fn execute_batch_in_tx(
+        tx: Transaction,
+        items: &[(&str, &str)],
+    ) -> Result<(), LibsqlError> {
+        for (name, role) in items {
+            if let Err(err) = tx
+                .execute(
+                    "INSERT INTO items (name, role) VALUES (?1, ?2)",
+                    params![*name, *role],
+                )
+                .await
+            {
+                let _ = tx.rollback().await;
+                return Err(err.into());
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -57,7 +119,9 @@ impl LibsqlStore {
         let conn = db.connect()?;
         Self::apply_connection_pragmas(&conn).await?;
         Self::init_schema(&conn).await?;
-        Ok(Self { db, conn })
+        Ok(Self {
+            backend: StoreBackend::InMemory(Mutex::new(conn)),
+        })
     }
 
     /// فتح قاعدة بيانات `libsql` على ملف محلي مع تفعيل:
@@ -67,24 +131,37 @@ impl LibsqlStore {
     /// - `PRAGMA busy_timeout = 5000`
     pub async fn open_file(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
         let db = Builder::new_local(path.as_ref()).build().await?;
-        let conn = db.connect()?;
-        let mut wal_rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
-        let _ = wal_rows.next().await?;
-        Self::apply_connection_pragmas(&conn).await?;
-        Self::init_schema(&conn).await?;
-        Ok(Self { db, conn })
+        {
+            let conn = db.connect()?;
+            let mut wal_rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
+            let _ = wal_rows.next().await?;
+            Self::apply_connection_pragmas(&conn).await?;
+            Self::init_schema(&conn).await?;
+        }
+        Ok(Self {
+            backend: StoreBackend::File(db),
+        })
     }
 
-    /// فتح اتصال إضافي على نفس قاعدة البيانات مع تطبيق `foreign_keys = ON` و `synchronous = NORMAL` و `busy_timeout = 5000`.
+    /// فتح اتصال إضافي على نفس قاعدة البيانات في وضع الملفات مع تطبيق `foreign_keys = ON`
+    /// و `synchronous = NORMAL` و `busy_timeout = 5000`.
+    ///
+    /// يُعيد خطأً صريحًا عند استدعائه على مخزن `:memory:` لأن كل اتصال جديد ينشئ قاعدة فارغة منفصلة.
     pub async fn open_connection(&self) -> Result<Connection, LibsqlError> {
-        let conn = self.db.connect()?;
-        Self::apply_connection_pragmas(&conn).await?;
-        Ok(conn)
+        match &self.backend {
+            StoreBackend::File(db) => {
+                let conn = db.connect()?;
+                Self::apply_connection_pragmas(&conn).await?;
+                Ok(conn)
+            }
+            StoreBackend::InMemory(_) => Err(LibsqlError::InMemoryAdditionalConnectionUnsupported),
+        }
     }
 
     /// يعيد `true` إذا كان فرض المفاتيح الأجنبية (`PRAGMA foreign_keys`) مفعّلًا (`1`) على الاتصال.
     pub async fn foreign_keys_enabled(&self) -> Result<bool, LibsqlError> {
-        let mut rows = self.conn.query("PRAGMA foreign_keys", ()).await?;
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn.query("PRAGMA foreign_keys", ()).await?;
         match rows.next().await? {
             Some(row) => Ok(row.get::<i64>(0)? == 1),
             None => Ok(false),
@@ -93,7 +170,8 @@ impl LibsqlStore {
 
     /// يعيد نمط اليومية النشط (`journal_mode`) مثل `"wal"` أو `"memory"`.
     pub async fn journal_mode(&self) -> Result<String, LibsqlError> {
-        let mut rows = self.conn.query("PRAGMA journal_mode", ()).await?;
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn.query("PRAGMA journal_mode", ()).await?;
         match rows.next().await? {
             Some(row) => Ok(row.get(0)?),
             None => Ok(String::new()),
@@ -102,7 +180,8 @@ impl LibsqlStore {
 
     /// يعيد مهلة الانتظار عند تزاحم الأقفال (`busy_timeout`) بالمللي ثانية.
     pub async fn busy_timeout_ms(&self) -> Result<i64, LibsqlError> {
-        let mut rows = self.conn.query("PRAGMA busy_timeout", ()).await?;
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn.query("PRAGMA busy_timeout", ()).await?;
         match rows.next().await? {
             Some(row) => Ok(row.get(0)?),
             None => Ok(0),
@@ -110,10 +189,10 @@ impl LibsqlStore {
     }
 
     /// إدراج عنصر جديد ذرّيًا باستخدام `INSERT ... RETURNING id` ومعاملات مربوطة (`?1`, `?2`)
-    /// لتفادي تداخل `last_insert_rowid()` عبر نقاط `.await` على اتصال مشترك.
+    /// على اتصال معزول لكل عملية.
     pub async fn insert_item(&self, name: &str, role: &str) -> Result<i64, LibsqlError> {
-        let mut rows = self
-            .conn
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn
             .query(
                 "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id",
                 params![name, role],
@@ -126,42 +205,27 @@ impl LibsqlStore {
         Ok(row.get(0)?)
     }
 
-    /// إدراج دفعة عناصر داخل معاملة ذرّية واحدة (تتراجع بالكامل عند أي خرق للقيد).
+    /// إدراج دفعة عناصر داخل معاملة ذرّية واحدة معزولة (تتراجع بالكامل عند أي خرق للقيد).
     pub async fn insert_batch_atomic(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let tx = self.conn.transaction().await?;
-        for (name, role) in items {
-            tx.execute(
-                "INSERT INTO items (name, role) VALUES (?1, ?2)",
-                params![*name, *role],
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        let conn = self.acquire_connection().await?;
+        let tx = conn.transaction().await?;
+        Self::execute_batch_in_tx(tx, items).await
     }
 
-    /// إدراج دفعة عناصر داخل معاملة كتابة فورية (`BEGIN IMMEDIATE`) تحجز قفل الكتابة منذ البداية
-    /// لمنع اختناق الترقية (`Write-Upgrade Deadlock`) وتتراجع ذرّيًا عند أي خطأ.
+    /// إدراج دفعة عناصر داخل معاملة كتابة فورية (`BEGIN IMMEDIATE`) معزولة تحجز قفل الكتابة
+    /// منذ البداية لمنع اختناق الترقية (`Write-Upgrade Deadlock`) وتتراجع ذرّيًا عند أي خطأ.
     pub async fn insert_batch_immediate(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let tx = self
-            .conn
+        let conn = self.acquire_connection().await?;
+        let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        for (name, role) in items {
-            tx.execute(
-                "INSERT INTO items (name, role) VALUES (?1, ?2)",
-                params![*name, *role],
-            )
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        Self::execute_batch_in_tx(tx, items).await
     }
 
     /// جلب عنصر بالمعرّف باستخدام استعلام معلَّم.
     pub async fn get_by_id(&self, id: i64) -> Result<Option<Item>, LibsqlError> {
-        let mut rows = self
-            .conn
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn
             .query(
                 "SELECT id, name, role FROM items WHERE id = ?1",
                 params![id],
@@ -179,8 +243,8 @@ impl LibsqlStore {
 
     /// البحث بالاسم باستخدام استعلام معلَّم آمن ضد حقن SQL.
     pub async fn find_by_name(&self, name: &str) -> Result<Option<Item>, LibsqlError> {
-        let mut rows = self
-            .conn
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn
             .query(
                 "SELECT id, name, role FROM items WHERE name = ?1",
                 params![name],
@@ -198,7 +262,8 @@ impl LibsqlStore {
 
     /// عدد الصفوف الحالية في جدول `items`.
     pub async fn count_items(&self) -> Result<i64, LibsqlError> {
-        let mut rows = self.conn.query("SELECT COUNT(*) FROM items", ()).await?;
+        let conn = self.acquire_connection().await?;
+        let mut rows = conn.query("SELECT COUNT(*) FROM items", ()).await?;
         let row = rows.next().await?;
         match row {
             Some(r) => Ok(r.get(0)?),
@@ -365,5 +430,271 @@ mod tests {
         let mut rows = extra_conn.query("PRAGMA foreign_keys", ()).await.unwrap();
         let fk_val: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(fk_val, 1);
+    }
+
+    #[tokio::test]
+    async fn open_connection_on_in_memory_returns_explicit_error() {
+        let mem_store = LibsqlStore::open_in_memory().await.unwrap();
+        let err = mem_store.open_connection().await.unwrap_err();
+        assert!(
+            matches!(err, LibsqlError::InMemoryAdditionalConnectionUnsupported),
+            "expected explicit InMemoryAdditionalConnectionUnsupported error, got: {err:?}"
+        );
+        assert!(err.to_string().contains(":memory:"));
+    }
+
+    async fn assert_concurrent_batches_have_zero_nested_begin_errors(
+        store: std::sync::Arc<LibsqlStore>,
+    ) {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        const TASKS: usize = 12;
+        const ITEMS_PER_BATCH: usize = 5;
+
+        let barrier = Arc::new(Barrier::new(TASKS));
+        let mut handles = Vec::with_capacity(TASKS);
+
+        for task_idx in 0..TASKS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(tokio::spawn(async move {
+                let owned: Vec<(String, String)> = (0..ITEMS_PER_BATCH)
+                    .map(|item_idx| {
+                        (
+                            format!("batch_t{task_idx}_i{item_idx}"),
+                            format!("role_{task_idx}"),
+                        )
+                    })
+                    .collect();
+                let refs: Vec<(&str, &str)> = owned
+                    .iter()
+                    .map(|(n, r)| (n.as_str(), r.as_str()))
+                    .collect();
+
+                barrier.wait().await;
+                if task_idx % 2 == 0 {
+                    store.insert_batch_immediate(&refs).await
+                } else {
+                    store.insert_batch_atomic(&refs).await
+                }
+            }));
+        }
+
+        for handle in handles {
+            let result = handle.await.unwrap();
+            assert!(
+                result.is_ok(),
+                "concurrent batch failed unexpectedly: {result:?}"
+            );
+        }
+
+        assert_eq!(
+            store.count_items().await.unwrap(),
+            (TASKS * ITEMS_PER_BATCH) as i64
+        );
+    }
+
+    async fn assert_zero_dirty_reads_during_failing_batches(store: std::sync::Arc<LibsqlStore>) {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::sync::Barrier;
+
+        store.insert_item("seed_row", "owner").await.unwrap();
+
+        const WRITERS: usize = 4;
+        const READERS: usize = 4;
+        const ROUNDS: usize = 8;
+
+        let barrier = Arc::new(Barrier::new(WRITERS + READERS));
+        let done = Arc::new(AtomicBool::new(false));
+        let dirty_reads = Arc::new(AtomicUsize::new(0));
+
+        let mut writer_handles = Vec::with_capacity(WRITERS);
+        for w in 0..WRITERS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            writer_handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                for round in 0..ROUNDS {
+                    let mut owned: Vec<(String, String)> = (0..12)
+                        .map(|i| {
+                            (
+                                format!("uncommitted_w{w}_r{round}_i{i}"),
+                                "temp".to_string(),
+                            )
+                        })
+                        .collect();
+                    owned.push(("seed_row".to_string(), "duplicate".to_string()));
+                    let refs: Vec<(&str, &str)> = owned
+                        .iter()
+                        .map(|(n, r)| (n.as_str(), r.as_str()))
+                        .collect();
+
+                    let res = if (w + round) % 2 == 0 {
+                        store.insert_batch_immediate(&refs).await
+                    } else {
+                        store.insert_batch_atomic(&refs).await
+                    };
+                    assert!(res.is_err(), "failing batch must roll back on UNIQUE clash");
+                }
+            }));
+        }
+
+        let mut reader_handles = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            let done = Arc::clone(&done);
+            let dirty_reads = Arc::clone(&dirty_reads);
+            reader_handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                while !done.load(Ordering::Acquire) {
+                    let count = store.count_items().await.unwrap();
+                    if count != 1 {
+                        dirty_reads.fetch_add(1, Ordering::Relaxed);
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        for h in writer_handles {
+            h.await.unwrap();
+        }
+        done.store(true, Ordering::Release);
+        for h in reader_handles {
+            h.await.unwrap();
+        }
+
+        assert_eq!(dirty_reads.load(Ordering::Relaxed), 0);
+        assert_eq!(store.count_items().await.unwrap(), 1);
+    }
+
+    async fn assert_acknowledged_inserts_survive_concurrent_rollbacks(
+        store: std::sync::Arc<LibsqlStore>,
+    ) {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        store.insert_item("conflict_anchor", "owner").await.unwrap();
+
+        const INSERTERS: usize = 24;
+        const ROLLBACK_WORKERS: usize = 6;
+        const ROLLBACK_ROUNDS: usize = 8;
+
+        let barrier = Arc::new(Barrier::new(INSERTERS + ROLLBACK_WORKERS));
+        let mut insert_handles = Vec::with_capacity(INSERTERS);
+        let mut rollback_handles = Vec::with_capacity(ROLLBACK_WORKERS);
+
+        for idx in 0..INSERTERS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            insert_handles.push(tokio::spawn(async move {
+                let name = format!("ack_item_{idx}");
+                barrier.wait().await;
+                let id = store.insert_item(&name, "writer").await.unwrap();
+                (id, name)
+            }));
+        }
+
+        for w in 0..ROLLBACK_WORKERS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            rollback_handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                for round in 0..ROLLBACK_ROUNDS {
+                    let mut owned: Vec<(String, String)> = (0..10)
+                        .map(|i| (format!("rb_w{w}_r{round}_i{i}"), "ephemeral".to_string()))
+                        .collect();
+                    owned.push(("conflict_anchor".to_string(), "duplicate".to_string()));
+                    let refs: Vec<(&str, &str)> = owned
+                        .iter()
+                        .map(|(n, r)| (n.as_str(), r.as_str()))
+                        .collect();
+
+                    let res = if (w + round) % 2 == 0 {
+                        store.insert_batch_immediate(&refs).await
+                    } else {
+                        store.insert_batch_atomic(&refs).await
+                    };
+                    assert!(res.is_err(), "batch with duplicate anchor must fail");
+                }
+            }));
+        }
+
+        let mut acknowledged = Vec::with_capacity(INSERTERS);
+        for h in insert_handles {
+            acknowledged.push(h.await.unwrap());
+        }
+        for h in rollback_handles {
+            h.await.unwrap();
+        }
+
+        assert_eq!(store.count_items().await.unwrap(), (1 + INSERTERS) as i64);
+        for (id, name) in acknowledged {
+            let item = store.find_by_name(&name).await.unwrap();
+            assert!(
+                item.is_some(),
+                "acknowledged insert '{name}' (id={id}) was lost after concurrent rollback"
+            );
+            assert_eq!(item.unwrap().id, id);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn file_store_concurrent_transactions_are_isolated() {
+        use std::sync::Arc;
+
+        // 1. Concurrent batches with zero nested-BEGIN errors + active WAL/FK/busy_timeout
+        let dir1 = tempfile::tempdir().unwrap();
+        let store1 = Arc::new(
+            LibsqlStore::open_file(dir1.path().join("batches.db"))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(store1.journal_mode().await.unwrap().to_lowercase(), "wal");
+        assert!(store1.foreign_keys_enabled().await.unwrap());
+        assert_eq!(store1.busy_timeout_ms().await.unwrap(), 5000);
+        assert_concurrent_batches_have_zero_nested_begin_errors(store1).await;
+
+        // 2. Zero dirty reads during failing write batches
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Arc::new(
+            LibsqlStore::open_file(dir2.path().join("dirty_reads.db"))
+                .await
+                .unwrap(),
+        );
+        assert_zero_dirty_reads_during_failing_batches(store2).await;
+
+        // 3. Zero lost acknowledged insert_item writes on concurrent batch rollback
+        let dir3 = tempfile::tempdir().unwrap();
+        let store3 = Arc::new(
+            LibsqlStore::open_file(dir3.path().join("rollback_loss.db"))
+                .await
+                .unwrap(),
+        );
+        assert_acknowledged_inserts_survive_concurrent_rollbacks(store3).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn in_memory_store_concurrent_transactions_are_serialized() {
+        use std::sync::Arc;
+
+        // 1. Concurrent batches with zero nested-BEGIN errors
+        let store1 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        assert!(store1.foreign_keys_enabled().await.unwrap());
+        assert_eq!(store1.busy_timeout_ms().await.unwrap(), 5000);
+        assert_concurrent_batches_have_zero_nested_begin_errors(store1).await;
+
+        // 2. Zero dirty reads during failing write batches
+        let store2 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        assert_zero_dirty_reads_during_failing_batches(store2).await;
+
+        // 3. Zero lost acknowledged insert_item writes on concurrent batch rollback
+        let store3 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        assert_acknowledged_inserts_survive_concurrent_rollbacks(store3).await;
     }
 }

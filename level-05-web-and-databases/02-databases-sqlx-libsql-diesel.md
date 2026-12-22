@@ -51,7 +51,7 @@ async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Opt
 }
 
 async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -> libsql::Result<i64> {
-    // ذرّي (Atomic): RETURNING id يتفادى تداخل conn.last_insert_rowid() عبر نقاط .await على اتصال مشترك
+    // ذرّي لجملة واحدة: RETURNING id يتفادى تداخل last_insert_rowid()، لكنه لا يغني عن عزل الاتصال لكل عملية
     let mut rows = conn
         .query("INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id", libsql::params![name, role])
         .await?;
@@ -73,7 +73,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`، مع تفعيل **`PRAGMA foreign_keys = ON;`** لكل اتصال جديد في الإنتاج) و **`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
+> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000` و`PRAGMA foreign_keys = ON`) و **`BEGIN IMMEDIATE`** مع **عزل كل عملية على اتصال مستقل للملفات** وتسلسل الوصول بـ **`tokio::sync::Mutex`** لـ `:memory:` في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -225,8 +225,25 @@ fn main() { let _ = bad_fetch::<Row>(b"x"); }
 - **`PRAGMA synchronous = NORMAL;`** (مع WAL): يقلل نداءات `fsync` لكل معاملة ويحافظ على سلامة قاعدة البيانات عند انهيار التطبيق مع مضاعفة الإنتاجية.
 - **`PRAGMA busy_timeout = 5000;`:** يجعل الاتصال ينتظر حتى 5 ثوانٍ عند تزاحم الكتابة بدل الفشل الفوري بـ `SQLITE_BUSY`.
 - **`PRAGMA foreign_keys = ON;`:** إلزامي على **كل اتصال جديد** لأن SQLite يعطّل فحص المفاتيح الأجنبية افتراضيًا لكل اتصال منفصل.
-- **معرّف الإدراج الذرّي (`RETURNING id`):** استخدم دائمًا `INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id` بدل `conn.execute(...)` متبوعًا بـ `conn.last_insert_rowid()`؛ لأن `last_insert_rowid()` قد يتداخل بين مهام `async` عبر نقاط `.await` على اتصال مشترك.
+- **معرّف الإدراج الذرّي (`RETURNING id`):** استخدم `INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id` بدل `execute` متبوعًا بـ `last_insert_rowid()` لتفادي تداخل المعرّف داخل الجملة نفسها؛ لكن انتبه: **`RETURNING id` وحده لا يعزل المعاملات المتزامنة** على اتصال مشترك.
 - **حدّ مهم في WAL:** المعاملات القارئة الطويلة تُمسك لقطة قديمة وتمنع الـ **Checkpoint** من تفريغ ملف `-wal`، فيتضخم حجمه على القرص؛ اجعل معاملات القراءة قصيرة دائمًا.
+
+#### لماذا تفشل مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async`؟
+
+**السبب الجذري:** كائن `libsql::Connection` (حتى عند استنساخه) يغلّف مقبضًا خامًا واحدًا **`*mut ffi::sqlite3`** بلا قفل للمعاملات. تطبيق `Send + Sync` فيه يعتمد على `SQLITE_THREADSAFE=1` الذي يحمي استدعاءات C المتزامنة من تلف الذاكرة فقط، **لا من تداخل المعاملات عبر نقاط `.await`**.
+
+عند مشاركة اتصال واحد غير مقفول خلف `Arc<AppState>` أو خدمة `gRPC` متزامنة، تقع ثلاثة أعطال حتمية:
+1. **أخطاء المعاملات المتداخلة (`cannot start a transaction within a transaction`):** تبدأ المهمة `T1` بـ `BEGIN` ثم تتوقف عند `.await`، فتبدأ `T2` أمر `BEGIN` آخر على المقبض نفسه قبل انتهاء `T1`.
+2. **القراءات الوسخة (`Dirty Reads`):** أي `SELECT` من مهمة أخرى على نفس `sqlite3` يقرأ صفوف `T1` غير المعتمدة بعد، لأنها تنتمي للمعاملة المفتوحة نفسها.
+3. **فقدان كتابات مُقرَّة عند التراجع (`Rollback Loss`):** إذا نجح `INSERT ... RETURNING id` من مهمة `T2` أثناء معاملة `T1` المفتوحة، ثم فشلت `T1` وأسقطت `Transaction` (فنفّذت `ROLLBACK` على المقبض المشترك)، تُمحى كتابة `T2` رغم إرجاع `Ok(id)` للمتصل! لذلك لا يكفي `RETURNING id` وحده لحماية التزامن.
+
+**الحل الجذري في [`LibsqlStore`](../examples/level-05-web-db/src/libsql_store.rs):** فصل الواجهة الخلفية داخليًا إلى مسارين صريحين بدل تخزين اتصال مشترك واحد:
+
+| النمط | الآلية | سلوك التزامن والعزل |
+| --- | --- | --- |
+| **اتصال مشترك بلا قفل (خاطئ)** | حقل `conn: Connection` واحد خلف `Arc` | تداخل `BEGIN`، قراءات وسخة، ومحو كتابات مُقرَّة عند أي `ROLLBACK` |
+| **قاعدة ملف (`File(Database)`)** | فتح `db.connect()` وتطبيق `PRAGMA` (`busy_timeout`، `foreign_keys`، `synchronous`) لكل عملية | عزل `WAL` حقيقي: قراءات على لقطات معتمدة، و`BEGIN IMMEDIATE` ينتظر بنظام، والتراجع معزول تمامًا |
+| **قاعدة ذاكرة (`InMemory(tokio::sync::Mutex<Connection>)`)** | قفل `tokio::sync::Mutex` طوال عمر كل استعلام أو كتابة أو معاملة | تسلسل حتمي عبر نقاط `.await` بلا تداخل؛ ويُرفَض `open_connection()` بخطأ صريح لأن كل `connect()` جديد على `:memory:` يفتح قاعدة فارغة منفصلة بلا جدول `items` |
 
 #### لماذا **`BEGIN IMMEDIATE`** يمنع اختناق الترقية (`Write-Upgrade Deadlock`)؟
 
@@ -308,8 +325,8 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أسماء أعمدة/اتجاه `ORDER BY` من المستخدم دون `allowlist`، أو الاعتماد على `conn.last_insert_rowid()` بعد `execute` عبر `.await`، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id`، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
+> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أسماء أعمدة/اتجاه `ORDER BY` من المستخدم دون `allowlist`، أو مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async` والظن أن `WAL` أو `RETURNING id` يعزلان معاملاته، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
+> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id` مع **اتصال معزول لكل عملية** على الملفات (أو `tokio::sync::Mutex<Connection>` لـ `:memory:`)، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 
@@ -357,7 +374,7 @@ fn main() {
 
 - **`PhantomData`** في `redb::TableDefinition` يفرض سلامة أنواع الجداول بصفر كلفة تشغيلية، و **`for<'r>` (HRTBs)** في `sqlx` يمكّن فك الصفوف المستعارة محليًا داخل دوال الجلب العامة.
 - استخدم **`cargo sqlx prepare`** مع `SQLX_OFFLINE=true` في CI/Docker للحفاظ على فحص SQL وقت الترجمة دون قاعدة حيّة.
-- في SQLite / `libsql` فعّل **`WAL`** وابدأ معاملات الكتابة بـ **`BEGIN IMMEDIATE`** لمنع `SQLITE_BUSY` الفوري، وافهم دورة **`db.sync()`** في **Turso Embedded Replicas**.
+- في SQLite / `libsql` اعزل كل عملية ملف على `Connection` مستقل (وسلسِل `:memory:` بـ `tokio::sync::Mutex`)، فعّل **`WAL`** وابدأ معاملات الكتابة بـ **`BEGIN IMMEDIATE`** لمنع `SQLITE_BUSY` الفوري، وافهم دورة **`db.sync()`** في **Turso Embedded Replicas**.
 - نفّذ تغييرات المخطط الإنتاجية بنمط **`Expand-and-Contract`** على ثلاث مراحل لضمان صفر توقف أثناء Rolling Deployments.
 
 **المصادر:** [`docs.rs/sqlx`](https://docs.rs/sqlx), [`docs.rs/libsql`](https://docs.rs/libsql), [Turso](https://github.com/tursodatabase/turso), [`diesel.rs`](https://diesel.rs), [`docs.rs/redb`](https://docs.rs/redb), [SQLite WAL Docs](https://www.sqlite.org/wal.html) | **السابق:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **التالي:** [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](03-auth-oauth2-oidc-jwt-paseto.md)
