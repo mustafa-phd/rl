@@ -25,7 +25,11 @@ fn only_legitimate_transitions_produce_authenticated_session() -> Result<(), Aut
     let session = Session::new(uid, "secops", Role::Admin)?.authenticate("tok-prod", "tok-prod")?;
     session.create_task(&mut index, tid, "تدقيق حدود الرؤية", 10, &["security"])?;
     let task = session.read_task(&index, tid)?;
-    assert_eq!(task.title, "تدقيق حدود الرؤية");
+    assert_eq!(task.id(), tid);
+    assert_eq!(task.owner(), uid);
+    assert_eq!(task.title(), "تدقيق حدود الرؤية");
+    assert_eq!(task.priority(), 10);
+    assert!(task.tags().contains("security"));
 
     let revoked = session.revoke();
     assert_eq!(revoked.user_id(), uid);

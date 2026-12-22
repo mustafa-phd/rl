@@ -18,6 +18,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::marker::PhantomData;
 use std::num::ParseIntError;
 use std::rc::{Rc, Weak};
@@ -83,6 +84,7 @@ pub enum ConnError {
 }
 
 /// نوع مغلّف (`Newtype`) يضمن أن رقم المنفذ غير صفري (`1..=65535`).
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port(u16);
 
@@ -124,11 +126,19 @@ impl ConnectionState for Connected {}
 impl ConnectionState for Authenticated {}
 
 /// آلة حالة اتصال محروسة بالأنواع (`Typestate FSM`) وسمة مختومة (`ConnectionState`) وحقول خاصة.
-#[derive(Debug)]
 pub struct Connection<State: ConnectionState> {
     host: String,
     port: Port,
     _state: PhantomData<fn() -> State>,
+}
+
+impl<State: ConnectionState> fmt::Debug for Connection<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish()
+    }
 }
 
 impl<State: ConnectionState> Connection<State> {
@@ -165,7 +175,7 @@ impl Connection<Connected> {
     ///
     /// - يجب أن يبدأ `token` بالبادئة `"tok_"` وألا يكون فارغًا بعدها (`token.len() > 4`).
     /// - وإلا أعد `Err(ConnError::InvalidToken)`.
-    #[allow(unused_variables)]
+    #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn authenticate(self, token: &str) -> Result<Connection<Authenticated>, ConnError> {
         todo!("تحقق من صلاحية token ثم أعد Connection<Authenticated>")
     }
@@ -176,7 +186,7 @@ impl Connection<Authenticated> {
     ///
     /// - ارفض الأمر الفارغ (بعد `trim()`) بـ `Err(ConnError::EmptyCommand)`.
     /// - أعد `Ok(format!("{}:{}> {}", self.host, self.port.get(), cmd.trim()))`.
-    #[allow(unused_variables)]
+    #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn send_command(&self, cmd: &str) -> Result<String, ConnError> {
         todo!("تحقق من الأمر وأعد الصيغة المطلوبة")
     }
@@ -379,7 +389,7 @@ impl AuditBuffer {
 #[derive(Debug)]
 pub struct TreeNode {
     pub name: &'static str,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "يُستخدم بعد حل add_child و parent_name")]
     parent: RefCell<Weak<TreeNode>>,
     children: RefCell<Vec<Rc<TreeNode>>>,
 }
@@ -529,6 +539,25 @@ mod tests {
     }
 
     #[test]
+    fn connection_is_send_and_debug_even_with_non_send_non_debug_state() {
+        fn assert_send<T: Send>() {}
+        fn assert_debug<T: fmt::Debug>() {}
+
+        assert_send::<Connection<Disconnected>>();
+        assert_send::<Connection<Connected>>();
+        assert_send::<Connection<Authenticated>>();
+
+        // علامة حالة `!Send` و `!Debug`: يضمن `PhantomData<fn() -> State>` عدم وراثة `!Send`،
+        // كما يضمن التنفيذ اليدوي لـ `Debug` عدم فرض قيد `State: Debug`.
+        struct NonSendNonDebugState(#[expect(dead_code, reason = "علامة اختبار فقط")] Rc<()>);
+        impl sealed::Sealed for NonSendNonDebugState {}
+        impl ConnectionState for NonSendNonDebugState {}
+
+        assert_send::<Connection<NonSendNonDebugState>>();
+        assert_debug::<Connection<NonSendNonDebugState>>();
+    }
+
+    #[test]
     fn valid_typestate_lifecycle_succeeds() {
         let port = Port::new(443).unwrap();
         let conn = Connection::new("api.internal", port);
@@ -637,7 +666,17 @@ mod tests {
             parse_all_ports(&[" 80", "443 ", "8080"]).unwrap(),
             vec![80, 443, 8080]
         );
-        assert!(parse_all_ports(&["80", "bad", "443"]).is_err());
+        // التحقق من قصر الدائرة: التوقف عند أول خطأ وإرجاع نوعه بدقة لا الخطأ اللاحق
+        let err_invalid_first = parse_all_ports(&["80", "bad", "99999"]).unwrap_err();
+        assert_eq!(
+            *err_invalid_first.kind(),
+            std::num::IntErrorKind::InvalidDigit
+        );
+        let err_overflow_first = parse_all_ports(&["80", "99999", "bad"]).unwrap_err();
+        assert_eq!(
+            *err_overflow_first.kind(),
+            std::num::IntErrorKind::PosOverflow
+        );
     }
 
     #[test]
