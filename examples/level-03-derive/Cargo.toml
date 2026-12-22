@@ -13,7 +13,7 @@ quote = { workspace = true }
 syn = { workspace = true, features = ["full"] }
 
 [dev-dependencies]
-trybuild = "1"
+trybuild = { workspace = true }
 
 [lints]
 workspace = true

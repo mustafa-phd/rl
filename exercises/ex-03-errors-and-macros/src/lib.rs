@@ -559,6 +559,12 @@ mod tests {
             resolve_additive_features(&["json", "sync-only"], &allowed),
             Err("sync-only")
         );
+
+        // ميزة مكرّرة صالحة قبل ميزة غير معروفة يجب أن ترفض الميزة غير المعروفة بحتمية.
+        assert_eq!(
+            resolve_additive_features(&["json", "json", "unknown-feat", "also-unknown"], &allowed),
+            Err("unknown-feat")
+        );
     }
 
     #[cfg(feature = "audit-tags")]

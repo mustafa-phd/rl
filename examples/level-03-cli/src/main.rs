@@ -69,45 +69,69 @@ fn build_report<R: BufRead, W: Write>(
     })
 }
 
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn run_stream<R: BufRead, W: Write>(
+    reader: R,
+    mut out: BufWriter<W>,
+    pattern: &str,
+    port: &str,
+    json_mode: bool,
+) -> Result<()> {
+    let result: Result<()> = (|| {
+        if json_mode {
+            let report = build_report(reader, io::sink(), pattern, port)?;
+            let json =
+                serde_json::to_string_pretty(&report).context("فشل تحويل التقرير إلى JSON")?;
+            writeln!(out, "{json}")?;
+        } else {
+            let report = build_report(reader, &mut out, pattern, port)?;
+            writeln!(
+                out,
+                "[{}] port={} pattern='{}' matched={} status={}",
+                report.report_type,
+                report.service.port,
+                report.pattern,
+                report.matched,
+                report.status
+            )?;
+        }
+        out.flush().context("فشل تفريغ مخزن الإخراج القياسي")?;
+        Ok(())
+    })();
+
+    match result {
+        Err(err) if is_broken_pipe(&err) => Ok(()),
+        other => other,
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
-    let mut matched_lines = Vec::new();
-    let report = match cli.input {
+    let stdout = io::stdout();
+    let out = BufWriter::new(stdout.lock());
+    match cli.input {
         Some(path) => {
             let file = File::open(&path)
                 .with_context(|| format!("تعذّر فتح ملف السجل '{}'", path.display()))?;
-            build_report(
-                BufReader::new(file),
-                BufWriter::new(&mut matched_lines),
-                &cli.pattern,
-                &cli.port,
-            )?
+            run_stream(BufReader::new(file), out, &cli.pattern, &cli.port, cli.json)
         }
         None => {
             let stdin = io::stdin();
-            build_report(
+            run_stream(
                 BufReader::new(stdin.lock()),
-                BufWriter::new(&mut matched_lines),
+                out,
                 &cli.pattern,
                 &cli.port,
-            )?
+                cli.json,
+            )
         }
-    };
-
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
-    if cli.json {
-        let json = serde_json::to_string_pretty(&report).context("فشل تحويل التقرير إلى JSON")?;
-        writeln!(out, "{json}")?;
-    } else {
-        out.write_all(&matched_lines)?;
-        writeln!(
-            out,
-            "[{}] port={} pattern='{}' matched={} status={}",
-            report.report_type, report.service.port, report.pattern, report.matched, report.status
-        )?;
     }
-    out.flush().context("فشل تفريغ مخزن الإخراج القياسي")?;
-    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -182,5 +206,71 @@ mod tests {
         let full_chain = format!("{err:#}");
         assert!(full_chain.contains("فشل التحقق من المنفذ '80'"));
         assert!(full_chain.contains("خارج النطاق المسموح"));
+    }
+
+    struct BrokenPipeWriter;
+
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+        }
+    }
+
+    #[test]
+    fn run_stream_discards_matched_lines_in_json_mode_and_streams_plain_text() {
+        let sample = b"INFO ok\nERROR disk full\nERROR timeout\n";
+
+        let mut json_out = Vec::new();
+        run_stream(
+            BufReader::new(&sample[..]),
+            BufWriter::new(&mut json_out),
+            "ERROR",
+            "8080",
+            true,
+        )
+        .expect("تشغيل وضع JSON");
+        let parsed: Report =
+            serde_json::from_slice(&json_out).expect("إخراج JSON صالح بدون أسطر خام");
+        assert_eq!(parsed.matched, 2);
+        assert_eq!(parsed.status, "matched");
+
+        let mut text_out = Vec::new();
+        run_stream(
+            BufReader::new(&sample[..]),
+            BufWriter::new(&mut text_out),
+            "ERROR",
+            "8080",
+            false,
+        )
+        .expect("تشغيل الوضع النصي");
+        let text = String::from_utf8(text_out).unwrap();
+        assert!(text.starts_with("ERROR disk full\nERROR timeout\n"));
+        assert!(text.contains("[Report] port=8080 pattern='ERROR' matched=2 status=matched"));
+    }
+
+    #[test]
+    fn run_stream_exits_cleanly_on_broken_pipe() {
+        let sample = b"ERROR one\nERROR two\n";
+        run_stream(
+            BufReader::new(&sample[..]),
+            BufWriter::new(BrokenPipeWriter),
+            "ERROR",
+            "8080",
+            false,
+        )
+        .expect("يجب التعامل مع BrokenPipe كخروج نظيف في الوضع النصي");
+
+        run_stream(
+            BufReader::new(&sample[..]),
+            BufWriter::new(BrokenPipeWriter),
+            "ERROR",
+            "8080",
+            true,
+        )
+        .expect("يجب التعامل مع BrokenPipe كخروج نظيف في وضع JSON");
     }
 }
