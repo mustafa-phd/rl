@@ -2,6 +2,10 @@
 //! يكتشف الترميزات المفرطة الطول (`Overlong`)، البدائل غير القانونية (`UTF-16 Surrogates` `U+D800..=U+DFFF`)،
 //! النقاط فوق `U+10FFFF`، بايتات الاستمرار اليتيمة، وال sequences المبتورة عبر حدود الكتل،
 //! مع مسار سريع لكتل ASCII النقية وتوجيه تلقائي وقت التشغيل إلى **AVX2** ومسار محمول مطابق.
+//!
+//! > **ملاحظة معمارية (`aarch64`):** على `aarch64` (`Apple Silicon` / `AWS Graviton`) يعود `utf8.rs`
+//! > إلى المسار المحمول (`validate_utf8_portable`)، بينما يوفّر [`crate::scanner`] و [`crate::gigatoken`]
+//! > مسارَي **ARM64 NEON** أصليين (ويمثّل نقل 3-LUT إلى `vqtbl1q_u8` على NEON تمرينًا توسعيًا ممتازًا للمتعلّمين).
 
 // بتّات الأخطاء الثمانية في خوارزمية Keiser-Lemire 3-LUT:
 const TOO_SHORT: u8 = 1 << 0; // 0x01: بايت بادئ لم يتبعه بايت استمرار (10xxxxxx)
@@ -224,9 +228,13 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
         // SAFETY: `chunk` مصفوفة صالحة بطول 32 بايت بالضبط، و `loadu` لا يشترط محاذاة 32B.
         let curr = unsafe { _mm256_loadu_si256(chunk.as_ptr() as *const __m256i) };
 
-        if _mm256_movemask_epi8(curr) == 0 {
+        // ملاحظة تحسين إنتاجي: تجمّع مكتبة `simdutf` كتلتَين (`64` بايتًا) عبر OR متجهي قبل فحص
+        // `movemask == 0` لمضاعفة إنتاجية المسار السريع على نصوص ASCII النقية.
+        let is_ascii = _mm256_movemask_epi8(curr) == 0;
+        if is_ascii {
             // مسار ASCII السريع: كل البايتات < 0x80، نتحقق فقط من عدم وجود تسلسل مبتور من الكتلة السابقة
             error = _mm256_or_si256(error, prev_incomplete);
+            prev_incomplete = zero;
         } else {
             // SAFETY: داخل `#[target_feature(enable = "avx2")]`
             let (p1, p2, p3) = unsafe {
@@ -258,9 +266,6 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
             prev_incomplete = _mm256_subs_epu8(curr, incomplete_limits);
         }
 
-        if _mm256_movemask_epi8(curr) == 0 {
-            prev_incomplete = zero;
-        }
         prev_input = curr;
     }
 
@@ -284,6 +289,9 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
 
 /// التحقق السريع من صلاحية UTF-8 مع توجيه تلقائي وقت التشغيل إلى **AVX2** (Keiser-Lemire 3-LUT)
 /// ومسار احتياطي محمول مطابق لجميع المعماريات.
+///
+/// ملاحظة: على `aarch64` (`Apple Silicon` / `AWS Graviton`) يعود هذا المسار إلى [`validate_utf8_portable`]،
+/// بعكس [`crate::scanner`] و [`crate::gigatoken`] اللذين يوفّران مسارَي `ARM64 NEON` أصليين.
 pub fn validate_utf8_simd(input: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
