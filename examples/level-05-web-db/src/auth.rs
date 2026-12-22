@@ -7,7 +7,10 @@
 //! - **PKCE S256** (RFC 7636): التحقق من `code_verifier`، اشتقاق `code_challenge`، والمقارنة ثابتة الزمن.
 //! - **OIDC**: التحقق من `state` و `nonce` بزمن ثابت، وفحص `iss` و `aud` و `exp` و `nbf`.
 //! - **JWT HS256 الصارم**: تثبيت الخوارزمية `"HS256"` ورفض `alg: none` وأي خوارزمية مغايرة،
-//!   والتحقق ثابت الزمن من توقيع `HMAC-SHA256` قبل الوثوق بالمطالبات.
+//!   والتحقق ثابت الزمن من توقيع `HMAC-SHA256` قبل الوثوق بالمطالبات (مستقل عن `JWKS`).
+//! - **JWKS غير المتماثل (`Ed25519`/`EdDSA`) والتحديث غير الحاجب**: تخزين المفاتيح العامة فقط
+//!   في لقطات قراءة حرة من القفل (`tokio::sync::watch<Arc<HashMap<...>>>`) مع تحديث غير متزامن
+//!   أحادي الرحلة (`tokio::sync::Mutex`) وحارس تبريد (`cooldown_secs`) لمنع حجب خيوط `Tokio`.
 //! - **PASETO v4 (`v4.local.`)**: التشفير المصادَق المتوافق سلكيًا بـ `nonce` طوله 32 بايت
 //!   مع اشتقاق `BLAKE2b` المفتاحي و `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE`.
 //! - **إلغاء الرموز (`RevocationList`)**: قائمة رفض في الذاكرة مفهرسة بـ `jti` وآمنة للتزامن.
@@ -17,15 +20,19 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
+use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::PrimitiveError;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
     pae_encode, PasetoLocalKey, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
     PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
@@ -79,7 +86,7 @@ pub enum AuthError {
     InvalidBase64Url,
     #[error("invalid JSON header or payload")]
     InvalidJson,
-    #[error("unsupported JWT algorithm '{0}' (expected 'HS256')")]
+    #[error("unsupported JWT algorithm '{0}'")]
     UnsupportedAlgorithm(String),
     #[error("JWT signature verification failed")]
     InvalidSignature,
@@ -337,22 +344,10 @@ fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
     serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)
 }
 
-fn verify_hs256_signature_and_claims(
-    header_b64: &str,
+fn decode_and_validate_jwt_claims(
     claims_b64: &str,
-    sig_b64: &str,
-    key: &Hs256Key,
     policy: &JwtValidationPolicy,
 ) -> Result<JwtClaims, AuthError> {
-    let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let expected_mac =
-        token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
-
-    if !bool::from(expected_mac.as_slice().ct_eq(&sig_bytes)) {
-        return Err(AuthError::InvalidSignature);
-    }
-
     let claims_bytes = token_primitives::base64url_decode(claims_b64)?;
     let claims: JwtClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| AuthError::InvalidJson)?;
@@ -388,6 +383,84 @@ fn verify_hs256_signature_and_claims(
     }
 
     Ok(claims)
+}
+
+fn verify_hs256_signature_and_claims(
+    header_b64: &str,
+    claims_b64: &str,
+    sig_b64: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy,
+) -> Result<JwtClaims, AuthError> {
+    let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let expected_mac =
+        token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
+
+    if !bool::from(expected_mac.as_slice().ct_eq(&sig_bytes)) {
+        return Err(AuthError::InvalidSignature);
+    }
+
+    decode_and_validate_jwt_claims(claims_b64, policy)
+}
+
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة.
+pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<String, AuthError> {
+    sign_jwt_eddsa_internal(key, None, claims)
+}
+
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة.
+pub fn sign_jwt_eddsa_with_kid(
+    key: &SigningKey,
+    kid: impl Into<String>,
+    claims: &JwtClaims,
+) -> Result<String, AuthError> {
+    sign_jwt_eddsa_internal(key, Some(kid.into()), claims)
+}
+
+fn sign_jwt_eddsa_internal(
+    key: &SigningKey,
+    kid: Option<String>,
+    claims: &JwtClaims,
+) -> Result<String, AuthError> {
+    let header = JwtHeader {
+        alg: "EdDSA".to_string(),
+        typ: Some("JWT".to_string()),
+        kid,
+    };
+
+    let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
+    let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
+
+    let header_b64 = token_primitives::base64url_encode(&header_json);
+    let claims_b64 = token_primitives::base64url_encode(&claims_json);
+
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let signature = key.sign(signing_input.as_bytes());
+    let sig_b64 = token_primitives::base64url_encode(&signature.to_bytes());
+
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+fn verify_eddsa_signature_and_claims(
+    header_b64: &str,
+    claims_b64: &str,
+    sig_b64: &str,
+    verifying_key: &VerifyingKey,
+    policy: &JwtValidationPolicy,
+) -> Result<JwtClaims, AuthError> {
+    let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
+    let sig_array: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| AuthError::InvalidSignature)?;
+    let signature = Ed25519Signature::from_bytes(&sig_array);
+    let signing_input = format!("{header_b64}.{claims_b64}");
+
+    verifying_key
+        .verify_strict(signing_input.as_bytes(), &signature)
+        .map_err(|_| AuthError::InvalidSignature)?;
+
+    decode_and_validate_jwt_claims(claims_b64, policy)
 }
 
 /// يتحقق بصرامة من رمز `JWT HS256`:
@@ -584,59 +657,55 @@ impl RevocationStore for RevocationList {
 }
 
 // ============================================================================
-// 6. Dynamic JWKS Refresh on Unknown `kid` (with Anti-DoS Cooldown)
+// 6. Asymmetric Ed25519 JWKS with Lock-Free Snapshots & Non-Blocking Refresh
 // ============================================================================
 
-/// الخوارزمية المثبّتة لمفتاح داخل مجموعة `JWKS` (تُقرأ من المفتاح الموثوق لا من ترويسة الرمز).
+/// الخوارزمية غير المتماثلة المثبّتة لمفتاح داخل مجموعة `JWKS` (تُقرأ من المفتاح الموثوق لا من ترويسة الرمز).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwkAlgorithm {
-    Hs256,
+    EdDsa,
 }
 
 impl JwkAlgorithm {
     /// الاسم القياسي للخوارزمية وفق سجل IANA JOSE.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Hs256 => "HS256",
+            Self::EdDsa => "EdDSA",
         }
     }
 }
 
-/// قيد مفتاح واحد داخل `JWKS` يربط `kid` بالخوارزمية المثبّتة والمفتاح السري المحمي بـ `ZeroizeOnDrop`.
-#[derive(Debug)]
+/// قيد مفتاح عام واحد داخل `JWKS` يربط `kid` بالخوارزمية المثبّتة ومفتاح التحقق العام `Ed25519` فقط.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwkEntry {
     pub kid: String,
     pub alg: JwkAlgorithm,
-    pub key: Hs256Key,
+    pub verifying_key: VerifyingKey,
 }
 
 impl JwkEntry {
-    /// ينشئ قيد مفتاح `HS256` جديدًا داخل `JWKS`.
-    pub fn hs256(kid: impl Into<String>, key: Hs256Key) -> Self {
+    /// ينشئ قيد مفتاح عام `Ed25519` (`EdDSA`) جديدًا داخل `JWKS`.
+    pub fn ed25519(kid: impl Into<String>, verifying_key: VerifyingKey) -> Self {
         Self {
             kid: kid.into(),
-            alg: JwkAlgorithm::Hs256,
-            key,
+            alg: JwkAlgorithm::EdDsa,
+            verifying_key,
         }
     }
 }
 
-/// مزوّد `JWKS` تجريدي قابل للاختبار الحتمي دون شبكات حقيقية وآمن للمشاركة بين الخيوط (`Send + Sync`).
+/// مزوّد `JWKS` غير متزامن قابل للاختبار الحتمي دون شبكات حقيقية وآمن للمشاركة بين الخيوط (`Send + Sync`).
 pub trait JwksProvider: Send + Sync {
-    /// يجلب أحدث لقطة من مفاتيح `JWKS` الموثوقة.
-    fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError>;
+    /// يجلب أحدث لقطة من مفاتيح `JWKS` العامة الموثوقة دون حجب خيوط `Tokio`.
+    fn fetch_jwks(&self) -> impl Future<Output = Result<Vec<JwkEntry>, AuthError>> + Send;
 }
 
-#[derive(Debug)]
-struct JwksCacheState {
-    keys: HashMap<String, JwkEntry>,
-    last_refresh_unix: Option<u64>,
-}
-
-/// محقّق `JWT` يدعم تحديث `JWKS` ديناميكيًا عند ورود `kid` مجهول مع حارس تبريد (`Cooldown`)
-/// لمنع هجمات تضخيم الحرمان من الخدمة (`DoS Amplification`) عبر إغراق `kid` عشوائية.
+/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
+/// (`Arc<HashMap<String, JwkEntry>>`) حتى لا تنتظر القراءات المخزَّنة أثناء التحديث،
+/// ويسلسل التحديث البطيء عبر `tokio::sync::Mutex<Option<u64>>` مع إعادة الفحص وحارس تبريد (`cooldown_secs`).
 pub struct JwksVerifier<P: JwksProvider> {
-    state: RwLock<JwksCacheState>,
+    keys_tx: watch::Sender<Arc<HashMap<String, JwkEntry>>>,
+    refresh_gate: AsyncMutex<Option<u64>>,
     cooldown_secs: u64,
     provider: P,
 }
@@ -644,37 +713,33 @@ pub struct JwksVerifier<P: JwksProvider> {
 impl<P: JwksProvider> JwksVerifier<P> {
     /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) بين كل تحديثَين متتاليَين.
     pub fn new(initial_keys: Vec<JwkEntry>, cooldown_secs: u64, provider: P) -> Self {
-        let keys = initial_keys
+        let keys: HashMap<String, JwkEntry> = initial_keys
             .into_iter()
             .map(|entry| (entry.kid.clone(), entry))
             .collect();
+        let (keys_tx, _keys_rx) = watch::channel(Arc::new(keys));
         Self {
-            state: RwLock::new(JwksCacheState {
-                keys,
-                last_refresh_unix: None,
-            }),
+            keys_tx,
+            refresh_gate: AsyncMutex::new(None),
             cooldown_secs,
             provider,
         }
     }
 
-    /// يعيد عدد المفاتيح المخزَّنة حاليًا في الكاش.
+    /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة كاش.
     pub fn cached_key_count(&self) -> usize {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.keys.len()
+        self.keys_tx.borrow().len()
     }
 
-    /// يتحقق من رمز `JWT` عبر:
+    /// يتحقق من رمز `JWT` غير متزامنًا عبر:
     /// 1. رفض `alg: none` (بأي حالة أحرف) مبكرًا قبل أي استعلام `JWKS`.
-    /// 2. استخراج `kid` غير الفارغ من الترويسة، والبحث في الكاش المحلي أولًا.
-    /// 3. عند غياب `kid`: تنفيذ تحديث واحد من `provider` إذا انتهت مدة التبريد (`cooldown_secs`)،
-    ///    ثم إعادة البحث مرة واحدة، وإلا الرفض بفشل مغلق (`UnknownKeyId`).
-    /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (عدم الوثوق بترويسة الرمز أبدًا).
-    /// 5. التحقق من التوقيع والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
-    pub fn verify_jwt(
+    /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
+    /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
+    ///    إعادة فحص اللقطة، تطبيق حارس التبريد `cooldown_secs`، جلب `fetch_jwks().await` مرة واحدة،
+    ///    ونشر اللقطة الجديدة عبر `send_replace`.
+    /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (يرفض `HS256` حتى لو وُقّع ببايتات المفتاح العام).
+    /// 5. التحقق من توقيع `Ed25519` والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
+    pub async fn verify_jwt(
         &self,
         token: &str,
         policy: &JwtValidationPolicy,
@@ -693,32 +758,9 @@ impl<P: JwksProvider> JwksVerifier<P> {
             .filter(|k| !k.is_empty())
             .ok_or(AuthError::MissingKeyId)?;
 
-        // المسار السريع (قراءة متزامنة بلا قفل كتابة): المفتاح موجود في الكاش.
-        {
-            let guard = self
-                .state
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = guard.keys.get(kid) {
-                return Self::verify_with_entry(
-                    header_b64,
-                    claims_b64,
-                    sig_b64,
-                    &header,
-                    entry,
-                    policy,
-                    revocations,
-                );
-            }
-        }
-
-        // المسار البطيء (kid مجهول): قفل كتابة + إعادة فحص + حارس التبريد لمنع DoS.
-        let mut guard = self
-            .state
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(entry) = guard.keys.get(kid) {
+        // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
+        let snapshot = Arc::clone(&*self.keys_tx.borrow());
+        if let Some(entry) = snapshot.get(kid) {
             return Self::verify_with_entry(
                 header_b64,
                 claims_b64,
@@ -730,22 +772,42 @@ impl<P: JwksProvider> JwksVerifier<P> {
             );
         }
 
-        if let Some(last_refresh) = guard.last_refresh_unix {
-            if policy.now_unix.saturating_sub(last_refresh) < self.cooldown_secs {
+        // المسار البطيء (kid مجهول): تسلسل أحادي الرحلة عبر tokio::sync::Mutex دون حجب القارئين.
+        let mut last_refresh = self.refresh_gate.lock().await;
+
+        let latest = Arc::clone(&*self.keys_tx.borrow());
+        if let Some(entry) = latest.get(kid) {
+            drop(last_refresh);
+            return Self::verify_with_entry(
+                header_b64,
+                claims_b64,
+                sig_b64,
+                &header,
+                entry,
+                policy,
+                revocations,
+            );
+        }
+
+        if let Some(last_ts) = *last_refresh {
+            if policy.now_unix.saturating_sub(last_ts) < self.cooldown_secs {
                 return Err(AuthError::UnknownKeyId(kid.to_string()));
             }
         }
 
         // نسجّل وقت التحديث قبل الاستدعاء حتى تلتزم الإخفاقات المتكررة أيضًا بمدة التبريد.
-        guard.last_refresh_unix = Some(policy.now_unix);
-        let refreshed = self.provider.fetch_jwks()?;
-        guard.keys = refreshed
-            .into_iter()
-            .map(|entry| (entry.kid.clone(), entry))
-            .collect();
+        *last_refresh = Some(policy.now_unix);
+        let refreshed = self.provider.fetch_jwks().await?;
+        let new_snapshot: Arc<HashMap<String, JwkEntry>> = Arc::new(
+            refreshed
+                .into_iter()
+                .map(|entry| (entry.kid.clone(), entry))
+                .collect(),
+        );
+        self.keys_tx.send_replace(Arc::clone(&new_snapshot));
+        drop(last_refresh);
 
-        let entry = guard
-            .keys
+        let entry = new_snapshot
             .get(kid)
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
@@ -769,14 +831,18 @@ impl<P: JwksProvider> JwksVerifier<P> {
         policy: &JwtValidationPolicy,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<JwtClaims, AuthError> {
-        // تثبيت الخوارزمية وفق المفتاح الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
+        // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
         if header.alg != entry.alg.as_str() {
             return Err(AuthError::UnsupportedAlgorithm(header.alg.clone()));
         }
 
         let claims = match entry.alg {
-            JwkAlgorithm::Hs256 => verify_hs256_signature_and_claims(
-                header_b64, claims_b64, sig_b64, &entry.key, policy,
+            JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
+                header_b64,
+                claims_b64,
+                sig_b64,
+                &entry.verifying_key,
+                policy,
             )?,
         };
 
@@ -838,7 +904,7 @@ impl AuthToken<Unverified> {
 
     /// انتقال أفيني (`Affine Transition`) يستهلك `AuthToken<Unverified>` بالملكية
     /// ولا ينتج `AuthToken<Verified>` إلا بعد نجاح التحقق الكامل عبر `JwksVerifier`.
-    pub fn verify_with_jwks<P: JwksProvider>(
+    pub async fn verify_with_jwks<P: JwksProvider>(
         self,
         verifier: &JwksVerifier<P>,
         policy: &JwtValidationPolicy,
@@ -848,7 +914,7 @@ impl AuthToken<Unverified> {
             TokenPayload::Raw(raw) => raw,
             TokenPayload::Verified(_) => unreachable!("Unverified token always holds Raw payload"),
         };
-        let claims = verifier.verify_jwt(&raw, policy, revocations)?;
+        let claims = verifier.verify_jwt(&raw, policy, revocations).await?;
         Ok(AuthToken {
             payload: TokenPayload::Verified(claims),
             _state: PhantomData,
@@ -1243,18 +1309,18 @@ mod tests {
 
     struct MockJwksProvider {
         fetch_count: std::sync::atomic::AtomicUsize,
-        next_keys: std::sync::Mutex<Vec<([u8; 32], String)>>,
+        next_keys: std::sync::Mutex<Vec<(VerifyingKey, String)>>,
     }
 
     impl MockJwksProvider {
-        fn new(keys: Vec<([u8; 32], String)>) -> Self {
+        fn new(keys: Vec<(VerifyingKey, String)>) -> Self {
             Self {
                 fetch_count: std::sync::atomic::AtomicUsize::new(0),
                 next_keys: std::sync::Mutex::new(keys),
             }
         }
 
-        fn set_keys(&self, keys: Vec<([u8; 32], String)>) {
+        fn set_keys(&self, keys: Vec<(VerifyingKey, String)>) {
             *self.next_keys.lock().unwrap() = keys;
         }
 
@@ -1264,29 +1330,32 @@ mod tests {
     }
 
     impl JwksProvider for MockJwksProvider {
-        fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+        async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
             self.fetch_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let guard = self.next_keys.lock().unwrap();
-            Ok(guard
+            let entries = self
+                .next_keys
+                .lock()
+                .unwrap()
                 .iter()
-                .map(|(bytes, kid)| JwkEntry::hs256(kid.clone(), Hs256Key::new(*bytes)))
-                .collect())
+                .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                .collect();
+            Ok(entries)
         }
     }
 
-    #[test]
-    fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_pins_alg() {
-        let key_v1_bytes = [0x11; 32];
-        let key_v2_bytes = [0x22; 32];
-        let key_v3_bytes = [0x33; 32];
+    #[tokio::test]
+    async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_confusion() {
+        let sk_v1 = SigningKey::from_bytes(&[0x11; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x22; 32]);
+        let sk_v3 = SigningKey::from_bytes(&[0x33; 32]);
 
         let provider = MockJwksProvider::new(vec![
-            (key_v1_bytes, "kid-v1".to_string()),
-            (key_v2_bytes, "kid-v2".to_string()),
+            (sk_v1.verifying_key(), "kid-v1".to_string()),
+            (sk_v2.verifying_key(), "kid-v2".to_string()),
         ]);
         let verifier = JwksVerifier::new(
-            vec![JwkEntry::hs256("kid-v1", Hs256Key::new(key_v1_bytes))],
+            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
             30,
             provider,
         );
@@ -1295,19 +1364,21 @@ mod tests {
         let policy = sample_jwt_policy(1_700_000_100);
 
         // 1. kid موجود في الكاش ينجح دون استدعاء upstream
-        let tok_v1 =
-            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v1_bytes), "kid-v1", &claims).unwrap();
+        let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
         assert_eq!(
-            verifier.verify_jwt(&tok_v1, &policy, Some(&revocations)),
+            verifier
+                .verify_jwt(&tok_v1, &policy, Some(&revocations))
+                .await,
             Ok(claims.clone())
         );
         assert_eq!(verifier.provider.fetch_count(), 0);
 
         // 2. تدوير مفتاح جديد (kid-v2): يطلق تحديثًا واحدًا وينجح التحقق
-        let tok_v2 =
-            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v2_bytes), "kid-v2", &claims).unwrap();
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
         assert_eq!(
-            verifier.verify_jwt(&tok_v2, &policy, Some(&revocations)),
+            verifier
+                .verify_jwt(&tok_v2, &policy, Some(&revocations))
+                .await,
             Ok(claims.clone())
         );
         assert_eq!(verifier.provider.fetch_count(), 1);
@@ -1315,15 +1386,14 @@ mod tests {
 
         // 3. إغراق بـ kid عشوائية أثناء فترة التبريد (30 ثانية) لا يطلق أي تحديث إضافي (Anti-DoS)
         for i in 0..5 {
-            let flood_tok = sign_jwt_hs256_with_kid(
-                &Hs256Key::new(key_v3_bytes),
-                format!("random-attacker-kid-{i}"),
-                &claims,
-            )
-            .unwrap();
+            let flood_tok =
+                sign_jwt_eddsa_with_kid(&sk_v3, format!("random-attacker-kid-{i}"), &claims)
+                    .unwrap();
             let flood_policy = sample_jwt_policy(1_700_000_110 + i);
             assert_eq!(
-                verifier.verify_jwt(&flood_tok, &flood_policy, Some(&revocations)),
+                verifier
+                    .verify_jwt(&flood_tok, &flood_policy, Some(&revocations))
+                    .await,
                 Err(AuthError::UnknownKeyId(format!("random-attacker-kid-{i}")))
             );
         }
@@ -1331,35 +1401,50 @@ mod tests {
 
         // 4. بعد انقضاء التبريد: kid غير موجود حتى بعد التحديث يُرفض بفشل مغلق
         let after_cooldown = sample_jwt_policy(1_700_000_130);
-        let missing_tok =
-            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v3_bytes), "kid-ghost", &claims).unwrap();
+        let missing_tok = sign_jwt_eddsa_with_kid(&sk_v3, "kid-ghost", &claims).unwrap();
         assert_eq!(
-            verifier.verify_jwt(&missing_tok, &after_cooldown, Some(&revocations)),
+            verifier
+                .verify_jwt(&missing_tok, &after_cooldown, Some(&revocations))
+                .await,
             Err(AuthError::UnknownKeyId("kid-ghost".to_string()))
         );
         assert_eq!(verifier.provider.fetch_count(), 2);
 
         // 5. نشر kid-v3 وبعد انقضاء التبريد التالي ينجح التدوير
         verifier.provider.set_keys(vec![
-            (key_v2_bytes, "kid-v2".to_string()),
-            (key_v3_bytes, "kid-v3".to_string()),
+            (sk_v2.verifying_key(), "kid-v2".to_string()),
+            (sk_v3.verifying_key(), "kid-v3".to_string()),
         ]);
-        let tok_v3 =
-            sign_jwt_hs256_with_kid(&Hs256Key::new(key_v3_bytes), "kid-v3", &claims).unwrap();
+        let tok_v3 = sign_jwt_eddsa_with_kid(&sk_v3, "kid-v3", &claims).unwrap();
         let next_window = sample_jwt_policy(1_700_000_160);
         assert_eq!(
-            verifier.verify_jwt(&tok_v3, &next_window, Some(&revocations)),
+            verifier
+                .verify_jwt(&tok_v3, &next_window, Some(&revocations))
+                .await,
             Ok(claims.clone())
         );
         assert_eq!(verifier.provider.fetch_count(), 3);
 
-        // 6. تثبيت الخوارزمية: رفض RS256 و alg: none حتى لـ kid معروف
+        // 6. رفض هجوم خلط الخوارزميات EdDSA -> HS256 (توقيع HS256 باستخدام بايتات المفتاح العام Ed25519)
+        let confused_hs_key = Hs256Key::new(sk_v3.verifying_key().to_bytes());
+        let confused_hs_token =
+            sign_jwt_hs256_with_kid(&confused_hs_key, "kid-v3", &claims).unwrap();
+        assert_eq!(
+            verifier
+                .verify_jwt(&confused_hs_token, &next_window, Some(&revocations))
+                .await,
+            Err(AuthError::UnsupportedAlgorithm("HS256".to_string()))
+        );
+
+        // 7. تثبيت الخوارزمية: رفض RS256 و alg: none حتى لـ kid معروف
         let rs256_hdr =
             token_primitives::base64url_encode(br#"{"alg":"RS256","typ":"JWT","kid":"kid-v3"}"#);
         let payload_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
         let forged_alg = format!("{rs256_hdr}.{payload_b64}.sig");
         assert_eq!(
-            verifier.verify_jwt(&forged_alg, &next_window, Some(&revocations)),
+            verifier
+                .verify_jwt(&forged_alg, &next_window, Some(&revocations))
+                .await,
             Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
         );
 
@@ -1368,31 +1453,114 @@ mod tests {
         );
         let forged_none = format!("{none_hdr}.{payload_b64}.sig");
         assert_eq!(
-            verifier.verify_jwt(&forged_none, &next_window, Some(&revocations)),
+            verifier
+                .verify_jwt(&forged_none, &next_window, Some(&revocations))
+                .await,
             Err(AuthError::UnsupportedAlgorithm("None".to_string()))
         );
         // رفض alg: None مبكرًا لا يستهلك تحديث JWKS
         assert_eq!(verifier.provider.fetch_count(), 3);
     }
 
-    #[test]
-    fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
+    #[tokio::test]
+    async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct SlowGatedJwksProvider {
+            fetch_count: AtomicUsize,
+            fetch_started: Arc<Notify>,
+            release_fetch: Arc<Notify>,
+            keys: Vec<(VerifyingKey, String)>,
+        }
+
+        impl JwksProvider for SlowGatedJwksProvider {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+                self.fetch_count.fetch_add(1, Ordering::SeqCst);
+                self.fetch_started.notify_one();
+                self.release_fetch.notified().await;
+                Ok(self
+                    .keys
+                    .iter()
+                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .collect())
+            }
+        }
+
+        let sk_v1 = SigningKey::from_bytes(&[0x41; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x42; 32]);
+        let fetch_started = Arc::new(Notify::new());
+        let release_fetch = Arc::new(Notify::new());
+
+        let verifier = Arc::new(JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            30,
+            SlowGatedJwksProvider {
+                fetch_count: AtomicUsize::new(0),
+                fetch_started: Arc::clone(&fetch_started),
+                release_fetch: Arc::clone(&release_fetch),
+                keys: vec![
+                    (sk_v1.verifying_key(), "kid-v1".to_string()),
+                    (sk_v2.verifying_key(), "kid-v2".to_string()),
+                ],
+            },
+        ));
+
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+        let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+
+        // مهمتان متزامنتان تطلبان المفتاح المدوَّر kid-v2 غير الموجود بعد في الكاش.
+        let v_a = Arc::clone(&verifier);
+        let t_a = tok_v2.clone();
+        let p_a = policy.clone();
+        let miss_a = tokio::spawn(async move { v_a.verify_jwt(&t_a, &p_a, None).await });
+
+        // انتظر حتى تبدأ عملية الجلب البطيئة وتبقى معلّقة على release_fetch.
+        fetch_started.notified().await;
+
+        let v_b = Arc::clone(&verifier);
+        let t_b = tok_v2.clone();
+        let p_b = policy.clone();
+        let miss_b = tokio::spawn(async move { v_b.verify_jwt(&t_b, &p_b, None).await });
+        tokio::task::yield_now().await;
+
+        // أثناء تعليق الجلب البطيء، يجب أن يكتمل التحقق من المفتاح المخزَّن kid-v1 فورًا دون انتظار!
+        let cached_result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            verifier.verify_jwt(&tok_v1, &policy, None),
+        )
+        .await
+        .expect("cached key read must not block while refresh is in-flight");
+        assert_eq!(cached_result, Ok(claims.clone()));
+
+        // أطلق الجلب البطيء وتحقّق من نجاح المهمتَين معًا بعد استدعاء fetch_jwks مرة واحدة فقط.
+        release_fetch.notify_one();
+        assert_eq!(miss_a.await.unwrap(), Ok(claims.clone()));
+        assert_eq!(miss_b.await.unwrap(), Ok(claims));
+        assert_eq!(verifier.provider.fetch_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<AuthToken<Unverified>>();
         assert_send_sync::<AuthToken<Verified>>();
         assert_eq!(std::mem::size_of::<Unverified>(), 0);
         assert_eq!(std::mem::size_of::<Verified>(), 0);
 
-        let key_bytes = [0x77; 32];
-        let provider = MockJwksProvider::new(vec![(key_bytes, "kid-1".to_string())]);
+        let sk = SigningKey::from_bytes(&[0x77; 32]);
+        let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-1".to_string())]);
         let verifier = JwksVerifier::new(vec![], 15, provider);
         let revocations = RevocationList::new();
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
 
-        let raw = sign_jwt_hs256_with_kid(&Hs256Key::new(key_bytes), "kid-1", &claims).unwrap();
+        let raw = sign_jwt_eddsa_with_kid(&sk, "kid-1", &claims).unwrap();
         let verified = AuthToken::from_raw(raw.clone())
             .verify_with_jwks(&verifier, &policy, Some(&revocations))
+            .await
             .unwrap();
         assert_eq!(verified.claims(), &claims);
 
@@ -1400,6 +1568,7 @@ mod tests {
         revocations.revoke_until(&claims.jti, claims.exp);
         let err = AuthToken::from_raw(raw)
             .verify_with_jwks(&verifier, &policy, Some(&revocations))
+            .await
             .unwrap_err();
         assert_eq!(err, AuthError::TokenRevoked(claims.jti));
     }

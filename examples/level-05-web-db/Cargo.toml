@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.7"
+ed25519-dalek = "2"
 libsql = { version = "0.10", default-features = false, features = ["core"] }
+prost = "0.13"
 redb = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -15,6 +17,7 @@ subtle = "2.6"
 thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tonic = { version = "0.12", default-features = false, features = ["codegen", "prost"] }
 tower = { version = "0.5", features = ["limit", "load-shed", "timeout", "util"] }
 zeroize = { version = "1.9", features = ["derive"] }
 
