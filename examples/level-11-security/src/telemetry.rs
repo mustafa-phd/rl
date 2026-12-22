@@ -94,12 +94,35 @@ mod tests {
             ctx.child_traceparent("b7ad6b7169203331").as_deref(),
             Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01")
         );
-        // رفض معرّف مقطع فرعي صفري أو بأحرف كبيرة أو بطول خاطئ
+
+        // ترويسة غير مأخوذة كعينة (flags = "00") صالحة وتُحافظ على "00" عند النشر
+        let unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+        let unsampled_ctx =
+            parse_traceparent(unsampled).expect("ترويسة W3C غير مأخوذة كعينة صالحة");
+        assert_eq!(unsampled_ctx.flags, "00");
+        assert_eq!(
+            unsampled_ctx
+                .child_traceparent("b7ad6b7169203331")
+                .as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-00")
+        );
+
+        // رفض معرّف مقطع فرعي صفري أو بأحرف كبيرة أو غير ست عشرية أو بطول خاطئ
         assert_eq!(ctx.child_traceparent("0000000000000000"), None);
         assert_eq!(ctx.child_traceparent("B7AD6B7169203331"), None);
+        assert_eq!(ctx.child_traceparent("b7ad6b716920333g"), None);
         assert_eq!(ctx.child_traceparent("short"), None);
 
         // حالات مرفوضة وفق W3C Trace Context Level 1
+        assert_eq!(parse_traceparent(""), None);
+        assert_eq!(
+            parse_traceparent(" 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 "),
+            None
+        );
         assert_eq!(
             parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
             None
@@ -114,6 +137,10 @@ mod tests {
         );
         assert_eq!(
             parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00F067AA0BA902B7-01"),
             None
         );
         assert_eq!(

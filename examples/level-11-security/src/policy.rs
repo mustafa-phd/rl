@@ -136,7 +136,7 @@ pub fn verify_artifact_provenance(
     if provenance.sbom.is_empty() {
         return Err(PolicyViolation::EmptySbom);
     }
-    if builder_id != provenance.trusted_builder {
+    if provenance.trusted_builder.is_empty() || builder_id != provenance.trusted_builder {
         return Err(PolicyViolation::UntrustedBuilder {
             expected: provenance.trusted_builder.clone(),
             actual: builder_id.to_string(),
@@ -284,11 +284,32 @@ mod tests {
             Err(PolicyViolation::CapabilitiesNotDropped)
         );
 
+        let mut writable = IsolationPolicy::hardened_default();
+        writable.read_only_rootfs = false;
+        assert_eq!(
+            writable.validate_baseline(),
+            Err(PolicyViolation::WritableRootfs)
+        );
+
         let mut unbounded_mem = IsolationPolicy::hardened_default();
         unbounded_mem.memory_limit_bytes = 0;
         assert_eq!(
             unbounded_mem.validate_baseline(),
             Err(PolicyViolation::UnboundedMemory)
+        );
+
+        let mut unbounded_pids = IsolationPolicy::hardened_default();
+        unbounded_pids.pids_limit = 0;
+        assert_eq!(
+            unbounded_pids.validate_baseline(),
+            Err(PolicyViolation::UnboundedPids)
+        );
+
+        let mut empty_seccomp = IsolationPolicy::hardened_default();
+        empty_seccomp.allowed_syscalls.clear();
+        assert_eq!(
+            empty_seccomp.validate_baseline(),
+            Err(PolicyViolation::EmptySyscallAllowlist)
         );
     }
 
@@ -311,6 +332,19 @@ mod tests {
             verify_artifact_provenance(binary, "https://github.com/actions/runner", &prov),
             Ok(())
         );
+
+        let mut uppercase_digest = prov.clone();
+        uppercase_digest.expected_sha256_hex =
+            uppercase_digest.expected_sha256_hex.to_ascii_uppercase();
+        assert_eq!(
+            verify_artifact_provenance(
+                binary,
+                "https://github.com/actions/runner",
+                &uppercase_digest
+            ),
+            Ok(())
+        );
+
         assert_eq!(
             verify_artifact_provenance(
                 b"tampered-binary",
@@ -323,6 +357,16 @@ mod tests {
             verify_artifact_provenance(binary, "https://evil.example/ci", &prov),
             Err(PolicyViolation::UntrustedBuilder { .. })
         ));
+
+        let mut empty_builder = prov.clone();
+        empty_builder.trusted_builder.clear();
+        assert_eq!(
+            verify_artifact_provenance(binary, "", &empty_builder),
+            Err(PolicyViolation::UntrustedBuilder {
+                expected: String::new(),
+                actual: String::new(),
+            })
+        );
 
         let mut empty_sbom = prov;
         empty_sbom.sbom.clear();
