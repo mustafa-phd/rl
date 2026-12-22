@@ -1,0 +1,193 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::{
+    body::Body,
+    http::{header, Request, StatusCode},
+};
+use http_body_util::BodyExt as _;
+use level_05_web_db::{
+    auth::{sign_jwt_hs256, Audience, Hs256Key, JwtClaims, RevocationList},
+    libsql_store::LibsqlStore,
+    web::{build_router, AppState, HealthResponse, MeResponse, DEFAULT_AUTH_NOW_UNIX},
+};
+use tower::ServiceExt as _;
+
+#[tokio::test]
+async fn public_app_state_new_uses_system_clock_with_health_and_me() {
+    let state = Arc::new(AppState::new(
+        LibsqlStore::open_in_memory().await.unwrap(),
+        Hs256Key::new([0x3C; 32]),
+        "https://issuer.public.test",
+        "public-api",
+        RevocationList::new(),
+    ));
+    let app = build_router(Arc::clone(&state));
+
+    // التحقق من عمل مسار /health عبر الواجهة العامة.
+    let health_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health_bytes = health_resp.into_body().collect().await.unwrap().to_bytes();
+    let health_body: HealthResponse = serde_json::from_slice(&health_bytes).unwrap();
+    assert_eq!(
+        health_body,
+        HealthResponse {
+            status: "ok".to_string()
+        }
+    );
+
+    // التحقق من قراءة ساعة النظام الحقيقية وعدم تأثرها بـ set_now_unix.
+    let system_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let observed_now = state.now_unix();
+    assert!(observed_now >= system_now.saturating_sub(5));
+    state.set_now_unix(1);
+    assert!(state.now_unix() >= observed_now);
+
+    // رمز JWT صالح نسبةً لساعة النظام الحقيقية -> 200 OK.
+    let valid_claims = JwtClaims {
+        sub: "external-user-1".to_string(),
+        iss: state.auth_issuer.clone(),
+        aud: Audience::Single(state.auth_audience.clone()),
+        jti: "jti-public-valid".to_string(),
+        iat: observed_now.saturating_sub(30),
+        exp: observed_now.saturating_add(300),
+        nbf: Some(observed_now.saturating_sub(30)),
+    };
+    let valid_token = sign_jwt_hs256(&state.auth_key, &valid_claims).unwrap();
+
+    let me_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/me")
+                .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_ok.status(), StatusCode::OK);
+    let me_bytes = me_ok.into_body().collect().await.unwrap().to_bytes();
+    let me_body: MeResponse = serde_json::from_slice(&me_bytes).unwrap();
+    assert_eq!(
+        me_body,
+        MeResponse {
+            sub: "external-user-1".to_string(),
+            iss: "https://issuer.public.test".to_string(),
+            aud: "public-api".to_string(),
+            jti: "jti-public-valid".to_string(),
+        }
+    );
+
+    // رمز JWT منتهي الصلاحية نسبةً لساعة النظام الحقيقية -> 401 Unauthorized.
+    let expired_claims = JwtClaims {
+        jti: "jti-public-expired".to_string(),
+        iat: observed_now.saturating_sub(600),
+        exp: observed_now.saturating_sub(10),
+        nbf: Some(observed_now.saturating_sub(600)),
+        ..valid_claims
+    };
+    let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+
+    let me_expired = app
+        .oneshot(
+            Request::builder()
+                .uri("/me")
+                .header(header::AUTHORIZATION, format!("Bearer {expired_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_expired.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
+    let state = Arc::new(AppState::with_fixed_clock(
+        LibsqlStore::open_in_memory().await.unwrap(),
+        Hs256Key::new([0x4D; 32]),
+        "https://issuer.fixed.test",
+        "fixed-api",
+        RevocationList::new(),
+        DEFAULT_AUTH_NOW_UNIX,
+    ));
+    let app = build_router(Arc::clone(&state));
+
+    // التحقق من عمل /health مع الساعة الثابتة.
+    let health_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+
+    let claims = JwtClaims {
+        sub: "fixed-user-7".to_string(),
+        iss: state.auth_issuer.clone(),
+        aud: Audience::Single(state.auth_audience.clone()),
+        jti: "jti-fixed-1".to_string(),
+        iat: DEFAULT_AUTH_NOW_UNIX - 20,
+        exp: DEFAULT_AUTH_NOW_UNIX + 120,
+        nbf: Some(DEFAULT_AUTH_NOW_UNIX - 20),
+    };
+    let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+
+    // مقبول قبل انتهاء الصلاحية -> 200 OK.
+    let valid_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(valid_resp.status(), StatusCode::OK);
+    let me_bytes = valid_resp.into_body().collect().await.unwrap().to_bytes();
+    let me_body: MeResponse = serde_json::from_slice(&me_bytes).unwrap();
+    assert_eq!(
+        me_body,
+        MeResponse {
+            sub: "fixed-user-7".to_string(),
+            iss: "https://issuer.fixed.test".to_string(),
+            aud: "fixed-api".to_string(),
+            jti: "jti-fixed-1".to_string(),
+        }
+    );
+
+    // تقديم الساعة الحتمية إلى حدّ الانتهاء الدقيق (now == exp) -> 401 Unauthorized.
+    state.set_now_unix(claims.exp);
+    assert_eq!(state.now_unix(), claims.exp);
+
+    let expired_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/me")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+}

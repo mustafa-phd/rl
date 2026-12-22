@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     error_handling::HandleErrorLayer,
@@ -30,6 +30,22 @@ use crate::libsql_store::{Item, LibsqlStore};
 /// الوقت الافتراضي الحتمي لساعة التحقق في الاختبارات المحلية.
 pub const DEFAULT_AUTH_NOW_UNIX: u64 = 1_700_000_100;
 
+/// مصدر الوقت الداخلي للتحقق من صلاحية الرموز (`exp`/`nbf`).
+enum AuthClock {
+    /// ساعة النظام الحقيقية (`SystemTime::now()`) لبيئات الإنتاج.
+    System,
+    /// ساعة حتمية قابلة للضبط في الاختبارات عبر [`AppState::with_fixed_clock`].
+    Fixed(AtomicU64),
+}
+
+/// يحوّل طابع [`SystemTime`] إلى ثوانٍ منذ `UNIX_EPOCH` بفشل مغلق (`u64::MAX`)
+/// إذا كانت ساعة المضيف تسبق عام 1970 حتى تُرفَض الرموز المنتهية بدل قبولها عند `0`.
+fn system_time_to_unix_fail_closed(now: SystemTime) -> u64 {
+    now.duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(u64::MAX)
+}
+
 /// حالة التطبيق المشتركة عبر `State<Arc<AppState>>`.
 pub struct AppState {
     pub db: LibsqlStore,
@@ -37,32 +53,75 @@ pub struct AppState {
     pub auth_issuer: String,
     pub auth_audience: String,
     pub revocations: RevocationList,
-    clock_unix: AtomicU64,
+    clock: AuthClock,
 }
 
 impl AppState {
+    /// إنشاء حالة تطبيق إنتاجية بساعة نظام حقيقية (`SystemTime::now()`).
+    pub fn new(
+        db: LibsqlStore,
+        auth_key: Hs256Key,
+        auth_issuer: impl Into<String>,
+        auth_audience: impl Into<String>,
+        revocations: RevocationList,
+    ) -> Self {
+        Self {
+            db,
+            auth_key,
+            auth_issuer: auth_issuer.into(),
+            auth_audience: auth_audience.into(),
+            revocations,
+            clock: AuthClock::System,
+        }
+    }
+
+    /// إنشاء حالة تطبيق بساعة حتمية ثابتة (`now_unix`) للاختبارات القابلة لإعادة الإنتاج.
+    pub fn with_fixed_clock(
+        db: LibsqlStore,
+        auth_key: Hs256Key,
+        auth_issuer: impl Into<String>,
+        auth_audience: impl Into<String>,
+        revocations: RevocationList,
+        now_unix: u64,
+    ) -> Self {
+        Self {
+            db,
+            auth_key,
+            auth_issuer: auth_issuer.into(),
+            auth_audience: auth_audience.into(),
+            revocations,
+            clock: AuthClock::Fixed(AtomicU64::new(now_unix)),
+        }
+    }
+
     /// إنشاء حالة اختبارية فقط بقاعدة بيانات `libsql` محلية في الذاكرة ومفتاح حتمي
     /// (`[0x5A; 32]`) محصور داخل `#[cfg(test)]` حتى لا يُستخدم أبدًا في الإنتاج.
     #[cfg(test)]
     pub async fn in_memory_for_tests() -> Result<Arc<Self>, LibsqlError> {
-        Ok(Arc::new(Self {
-            db: LibsqlStore::open_in_memory().await?,
-            auth_key: Hs256Key::new([0x5A; 32]),
-            auth_issuer: "https://auth.example.test".to_string(),
-            auth_audience: "level-05-api".to_string(),
-            revocations: RevocationList::new(),
-            clock_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
-        }))
+        Ok(Arc::new(Self::with_fixed_clock(
+            LibsqlStore::open_in_memory().await?,
+            Hs256Key::new([0x5A; 32]),
+            "https://auth.example.test",
+            "level-05-api",
+            RevocationList::new(),
+            DEFAULT_AUTH_NOW_UNIX,
+        )))
     }
 
     /// يعيد الوقت الحالي المعتمد للتحقق من صلاحية الرموز (`exp`/`nbf`).
     pub fn now_unix(&self) -> u64 {
-        self.clock_unix.load(Ordering::Relaxed)
+        match &self.clock {
+            AuthClock::System => system_time_to_unix_fail_closed(SystemTime::now()),
+            AuthClock::Fixed(clock) => clock.load(Ordering::Relaxed),
+        }
     }
 
-    /// يضبط ساعة التحقق الحتمية للاختبارات المحلية.
+    /// يضبط ساعة التحقق الحتمية عند استخدام [`AppState::with_fixed_clock`] فقط،
+    /// ولا يعدّل حالة الساعة الإنتاجية (`SystemTime`).
     pub fn set_now_unix(&self, now_unix: u64) {
-        self.clock_unix.store(now_unix, Ordering::Relaxed);
+        if let AuthClock::Fixed(clock) = &self.clock {
+            clock.store(now_unix, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1245,5 +1304,47 @@ mod tests {
 
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(state.db.count_items().await.unwrap(), 0);
+    }
+
+    #[test]
+    fn system_time_conversion_fails_closed_before_unix_epoch() {
+        let post_epoch = UNIX_EPOCH + Duration::from_secs(DEFAULT_AUTH_NOW_UNIX);
+        assert_eq!(
+            system_time_to_unix_fail_closed(post_epoch),
+            DEFAULT_AUTH_NOW_UNIX
+        );
+
+        if let Some(pre_epoch) = UNIX_EPOCH.checked_sub(Duration::from_secs(1)) {
+            assert_eq!(system_time_to_unix_fail_closed(pre_epoch), u64::MAX);
+        }
+    }
+
+    #[tokio::test]
+    async fn set_now_unix_mutates_only_fixed_clock_and_not_system_clock() {
+        let fixed_state = AppState::with_fixed_clock(
+            LibsqlStore::open_in_memory().await.unwrap(),
+            Hs256Key::new([0x5A; 32]),
+            "https://auth.example.test",
+            "level-05-api",
+            RevocationList::new(),
+            DEFAULT_AUTH_NOW_UNIX,
+        );
+        assert_eq!(fixed_state.now_unix(), DEFAULT_AUTH_NOW_UNIX);
+        fixed_state.set_now_unix(DEFAULT_AUTH_NOW_UNIX + 42);
+        assert_eq!(fixed_state.now_unix(), DEFAULT_AUTH_NOW_UNIX + 42);
+
+        let system_state = AppState::new(
+            LibsqlStore::open_in_memory().await.unwrap(),
+            Hs256Key::new([0x5A; 32]),
+            "https://auth.example.test",
+            "level-05-api",
+            RevocationList::new(),
+        );
+        let before = system_state.now_unix();
+        assert!(before > 0);
+        system_state.set_now_unix(123);
+        let after = system_state.now_unix();
+        assert_ne!(after, 123);
+        assert!(after >= before);
     }
 }
