@@ -15,7 +15,7 @@
 //!    Path Traversal و Zip Slip (`safe_join_relative_path`)، قائمة سماح `ORDER BY` (`SortColumn`,
 //!    `SortDirection`, `OrderByClause`)، ترميز HTML ضد XSS (`escape_html`)، والتحقق من `Magic Bytes`
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
-//! 4. **درسا 6.5 و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
+//! 4. **دروس 6.5 و 6.5ب و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
 //!    (`IdempotentReservationGuard`)، محلّل الترويسات المحدود بلا `panic!` (`parse_bounded_header`)،
 //!    حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
