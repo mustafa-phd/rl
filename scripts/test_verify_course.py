@@ -1168,6 +1168,102 @@ unsafe fn slice_from_c(ptr: *const u8, len: usize) -> *const u8 {
                 self.assertEqual(len(errors), 1, f"expected 1 error for {expr!r}, got {errors}")
                 self.assertIn("is_some_and", errors[0])
 
+    def test_revocation_store_requires_retention_leeway_secs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good_block = self._make_block(
+                root,
+                """
+trait RevocationStore: Send + Sync {
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+    fn retention_leeway_secs(&self) -> u64;
+}
+""",
+            )
+            bad_block = self._make_block(
+                root,
+                """
+trait RevocationStore: Send + Sync {
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+}
+""",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(good_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(bad_block, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("retention_leeway_secs", bad_errors[0])
+
+    def test_jwt_claims_rejects_string_aud_and_usize_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good_block = self._make_block(
+                root,
+                """
+#[serde(untagged)]
+enum Audience { One(String), Many(Vec<String>) }
+struct Claims {
+    sub: String,
+    iss: String,
+    aud: Audience,
+    iat: u64,
+    exp: u64,
+    nbf: u64,
+}
+""",
+                rel_path="level-09-networking-crypto-and-pqc/02b-tokens.md",
+            )
+            bad_block = self._make_block(
+                root,
+                """
+struct Claims {
+    sub: String,
+    iss: String,
+    aud: String,
+    iat: usize,
+    exp: usize,
+    nbf: usize,
+}
+""",
+                rel_path="level-09-networking-crypto-and-pqc/02b-tokens.md",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(good_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(bad_block, root, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+            self.assertTrue(any("Audience" in e for e in bad_errors))
+            self.assertTrue(any("u64" in e for e in bad_errors))
+
+    def test_exercise_cors_canonical_port_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+
+            csrf_file.write_text(
+                'let bad = [":0443", ":00080", ":+443"];\n',
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            csrf_file.write_text(
+                'let bad = [":0443"];\n',
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn(":00080", bad_errors[0])
+            self.assertIn(":+443", bad_errors[0])
+
     def test_nearmiss_blocks_are_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1180,6 +1276,8 @@ let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }
 /// `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`
 let _bad = len.checked_add(1) < Some(limit);
+trait RevocationStore { fn is_revoked_at(&self, jti: &str, now: u64) -> bool; }
+struct Claims { sub: String, aud: String, exp: usize, nbf: usize }
 """,
             )
             compile_fail_block = self._make_block(
@@ -1190,6 +1288,8 @@ let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }
 /// `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`
 let _bad = len.checked_sub(1) <= Some(limit);
+trait RevocationStore { fn is_revoked_at(&self, jti: &str, now: u64) -> bool; }
+struct Claims { sub: String, aud: String, exp: usize, nbf: usize }
 """,
                 info="rust,compile_fail",
             )

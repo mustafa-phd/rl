@@ -116,6 +116,13 @@ GRAPHQL_RECURSIVE_DFS_RE = re.compile(r"\bfn\s+dfs\s*(?:<[^>]*>)?\s*\(")
 CHECKED_ARITH_OPTION_ORD_RE = re.compile(
     r"(?:\.|::)\s*checked_(?:mul|add|sub)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\s*<=?\s*Some\s*\("
 )
+REVOCATION_STORE_TRAIT_RE = re.compile(r"\btrait\s+RevocationStore\b[^{]*\{")
+RETENTION_LEEWAY_FN_RE = re.compile(r"\bfn\s+retention_leeway_secs\s*\(")
+JWT_CLAIMS_STRUCT_RE = re.compile(r"\bstruct\s+\w*Claims\w*\s*(?:<[^>]*>)?\s*\{")
+JWT_CLAIMS_FIELD_RE = re.compile(r"\b(?:sub|iss|aud|exp|iat|nbf)\s*:")
+JWT_AUD_STRING_RE = re.compile(r"\baud\s*:\s*String\b")
+JWT_TIMESTAMP_USIZE_RE = re.compile(r"\b(exp|iat|nbf)\s*:\s*usize\b")
+CANONICAL_PORT_REJECTION_VECTORS = (":0443", ":00080", ":+443")
 
 
 @dataclasses.dataclass
@@ -667,6 +674,68 @@ def verify_security_drift_guardrails(
             f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/"
             "`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` "
             "(`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
+        )
+
+    for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
+        body = _extract_brace_body(code, tm.end() - 1)
+        if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
+            errors.append(
+                f"{loc}: security-drift lint: `trait RevocationStore` must declare "
+                "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
+            )
+
+    for cm in JWT_CLAIMS_STRUCT_RE.finditer(code):
+        body = _extract_brace_body(code, cm.end() - 1)
+        if body is None:
+            continue
+        if len(set(JWT_CLAIMS_FIELD_RE.findall(body))) < 2:
+            continue
+        if JWT_AUD_STRING_RE.search(body):
+            errors.append(
+                f"{loc}: security-drift lint: JWT `Claims` struct must model `aud` as an "
+                "RFC 7519 `Audience` enum (`One(String)` / `Many(Vec<String>)`), not `aud: String`"
+            )
+        usize_ts = sorted({m.group(1) for m in JWT_TIMESTAMP_USIZE_RE.finditer(body)})
+        if usize_ts:
+            fields = ", ".join(f"`{f}: usize`" for f in usize_ts)
+            errors.append(
+                f"{loc}: security-drift lint: JWT `Claims` struct must use `u64` for "
+                f"Unix timestamps instead of {fields}"
+            )
+
+
+def _extract_brace_body(code: str, open_brace_idx: int) -> Optional[str]:
+    """Return the substring inside balanced `{ ... }` starting at `open_brace_idx`."""
+    if open_brace_idx < 0 or open_brace_idx >= len(code) or code[open_brace_idx] != "{":
+        return None
+    depth = 0
+    for idx in range(open_brace_idx, len(code)):
+        ch = code[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return code[open_brace_idx + 1 : idx]
+    return None
+
+
+def verify_exercise_security_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify starter exercises keep parity with hardened companion-crate security vectors."""
+    ex_csrf = repo_root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+    if not ex_csrf.is_file():
+        return
+    text = ex_csrf.read_text(encoding="utf-8")
+    missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in text]
+    if missing:
+        rel = ex_csrf.relative_to(repo_root)
+        joined = ", ".join(missing)
+        errors.append(
+            f"{rel}: security-parity lint: missing canonical decimal port rejection test "
+            f"vector(s): {joined}"
         )
 
 
@@ -1273,6 +1342,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             for extra_file in policy_extra_files:
                 extra_text = extra_file.read_text(encoding="utf-8")
                 verify_course_exclusions(extra_file, extra_text, repo_root, errors)
+            verify_exercise_security_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")

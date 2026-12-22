@@ -281,6 +281,7 @@ struct JwksEntry {
 
 trait RevocationStore: Send + Sync {
     fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+    fn retention_leeway_secs(&self) -> u64;
 }
 
 struct AuthState {
@@ -354,7 +355,11 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        // فحص إلغاء jti بفشل مغلق مع إزاحة خلفية بمقدار val.leeway لمنع بعث الرمز الملغى أثناء نافذة هامش الساعة
+        // فحص تطابق هامش الاحتفاظ بفشل مغلق قبل الاستعلام عن الإلغاء لمنع بعث الرموز الملغاة
+        if state.revocations.retention_leeway_secs() < val.leeway {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        // فحص إلغاء jti بفشل مغلق مع إزاحة خلفية بمقدار val.leeway طوال نافذة هامش الساعة
         if data.claims.jti.trim().is_empty()
             || state
                 .revocations
@@ -563,9 +568,10 @@ fn main() { let _ = bad_extract(); }
 - **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (لجدول هجمات `JWT` الكامل راجع المرجع القياسي في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)، ولتفاصيل السلك التشفيري لـ `JWS`/`JWE`/`PAE` و`DPoP`/`mTLS` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
   - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf`، و **سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة.
   - تحقّق صراحةً من **`header.typ`** (بمقارنة غير حساسة لحالة الأحرف مثل `AT+JWT` مقابل `at+jwt` وفق RFC 7515 / RFC 9068) لمنع خلط أنواع الرموز بين **`at+jwt`** و **`id_token`** و **`logout+jwt`**، وارفض أي امتدادات **`header.crit`** (بما فيها `crit: null` و`crit: []`) وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
-  - **إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`) ومنع بعث الرموز الملغاة:** يظل رمز `JWT` مقبولًا لدى المحقّق حتى `claims.exp + leeway`؛ لذلك فإن **الخطأ الشائع** بتخزين قيد الإلغاء حتى `claims.exp` فقط أو تقليمه عند `claims.exp` يُعيد بعث الرمز الملغى حيًّا طوال نافذة `[claims.exp, claims.exp + leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إذا تُرك افتراضي `jsonwebtoken` دون ضبط `val.leeway = 30`). أغلق هذه الفجوة بطبقتين متكاملتين:
-    1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`.
-    2. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** عبر استعلام `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))` — حتى لو كان مخزن الإلغاء الخارجي يخزّن `claims.exp` الخام.
+  - **إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`) ومنع بعث الرموز الملغاة:** يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إذا تُرك افتراضي `jsonwebtoken` دون ضبط `val.leeway = 30`). **لماذا يُبعَث الرمز الملغى حيًّا عند قصر هامش الاحتفاظ؟** لأن المخزن الذي يُقلّم قيد الإلغاء عند `claims.exp` أو يحتفظ به بهامش أصغر من `val.leeway` يحذف القيد بينما لا يزال المحقّق يقبل الرمز خلال `[exp, exp + val.leeway)` — ولا تستطيع الإزاحة الخلفية وحدها إنقاذ قيد حُذف فعلًا من المخزن! أغلق هذه الفجوة بثلاث خطوات متكاملة (مطابقة لـ `examples/level-05-web-db/src/auth.rs`):
+    1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`، مع التصريح بهامش المخزن عبر `RevocationStore::retention_leeway_secs()`.
+    2. **فحص تطابق الهامش بفشل مغلق قبل الاستعلام:** إذا كان `revocations.retention_leeway_secs() < val.leeway`، ارفض الطلب فورًا بـ **`RevocationLeewayMismatch`** (أو `500 Internal Server Error` في المستخرج) **قبل** استدعاء `is_revoked_at`؛ فكل مخزن خارجي يجب أن يضمن الاحتفاظ حتى `claims.exp + leeway` أو يفشل مغلقًا.
+    3. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى بفشل مغلق عبر `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))`.
     **تنبيه تعدّد النسخ (`Multi-Replica`):** قائمة `RevocationList` في الذاكرة المحلية لا تتشارك بين نسخ الخدمة المتعددة (Pods/Replicas)؛ في الإنتاج متعدد النسخ انقلها إلى مخزن مشترك سريع (مثل Redis بـ TTL لا يقل عن `claims.exp + max_leeway_secs`) أو زامنها عبر بث أحداث (`Pub/Sub`).
 - **ملاحظات إنتاجية متقدمة (`DPoP`/`mTLS` و`Footer` في `pasetors`):** في الأنظمة الحساسة (المالية/الإدارية) لا تكفي رموز `Bearer` وحدها لأن سرقة الرمز تتيح إعادة استخدامه؛ قيّد الرمز بالمُرسِل عبر **`DPoP` (RFC 9449)** أو **`mTLS`**. وعند استخدام **`Footer`** في **`pasetors`** (مثل تمرير `kid` أو بيانات وصفية غير مشفّرة)، مرّر كائن **`Footer`** صراحةً للتحقق التشفيري منه لأن الـ `Footer` يدخل في مصادقة `PAE`.
 - **تدوير `Refresh Token` وكشف إعادة الاستخدام (`Reuse Detection`):** اجعل `Access Token` قصير العمر (5–15 دقيقة) و`Refresh Token` أحادي الاستخدام يُدوَّر مع كل تجديد ضمن **عائلة رموز (`token_family_id`)** في قاعدة البيانات (مثل `sqlx`/`libsql` من الدرس 5.2). إذا أُعيد تقديم `Refresh Token` سبق استهلاكه، فهذا مؤشر سرقة مؤكد -> **أبطِل العائلة كلها فورًا** وأجبر المستخدم على إعادة الدخول.

@@ -279,12 +279,19 @@ use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
 struct Claims {
     sub: String,
     iss: String,
-    aud: String,
-    exp: usize,
-    nbf: usize,
+    aud: Audience,
+    exp: u64,
+    nbf: u64,
 }
 
 fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
