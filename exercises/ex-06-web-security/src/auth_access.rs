@@ -252,6 +252,8 @@ mod tests {
     fn test_constant_time_eq() {
         assert!(constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1234"));
         assert!(!constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1235"));
+        assert!(!constant_time_eq(b"Xmac-tag-1234", b"hmac-tag-1234"));
+        assert!(!constant_time_eq(b"hmac-Xag-1234", b"hmac-tag-1234"));
         assert!(!constant_time_eq(b"short", b"longer"));
         assert!(constant_time_eq(b"", b""));
     }
