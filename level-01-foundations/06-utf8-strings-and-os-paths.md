@@ -38,7 +38,7 @@ fn main() {
 - **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً لأن مسار النظام قد يحوي بايتات غير UTF-8؛ لذا يُرجع `.display()` غلافًا يطبّق `Display` بأمان، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` (ولذا تُطبع بـ `{:?}`).
 - **`0b110` و `0xC0` و `&text[..cut_std]`:** البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات UTF-8 بالبتّات، والقطع `&text[..cut_std]` آمن بلا `panic!` فقط لأن `cut_std` مضمون كحدّ حرف عبر `floor_char_boundary` / `is_char_boundary`.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path`/`OsStr` دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss)
 
