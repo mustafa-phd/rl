@@ -383,23 +383,57 @@ fn make_user_jwt(state: &AppState, email: &str) -> String {
 
 #[tokio::test]
 async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
-    let (app, _) = build_app();
-    // Crafted alg:none unsigned JWT
+    let (app, state) = build_app();
+    // Crafted alg:none unsigned JWT (empty signature -> MalformedJwt + HTTP 401)
     let alg_none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
     let claims_json = format!(
         r#"{{"sub":"alice@example.com","iss":"https://auth.example.com","aud":"api.example.com","exp":{}}}"#,
         NOW_UNIX + 600
     );
     let claims_b64 = token_primitives::base64url_encode(claims_json.as_bytes());
-    let forged_token = format!("{alg_none_header}.{claims_b64}.");
+    let empty_sig_token = format!("{alg_none_header}.{claims_b64}.");
 
+    assert_eq!(
+        validate_jwt_hs256(
+            &empty_sig_token,
+            state.jwt_secret.expose_secret(),
+            &state.jwt_policy,
+            NOW_UNIX,
+        ),
+        Err(AuthError::MalformedJwt)
+    );
     let req = Request::builder()
         .uri("/invoices/9001")
-        .header(header::AUTHORIZATION, format!("Bearer {forged_token}"))
+        .header(header::AUTHORIZATION, format!("Bearer {empty_sig_token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Crafted alg:none JWT with non-empty signature -> must reach validate_jwt_header
+    // and return AuthError::AlgNoneForbidden alongside HTTP 401
+    let dummy_sig = token_primitives::base64url_encode(b"forged-signature");
+    let non_empty_sig_token = format!("{alg_none_header}.{claims_b64}.{dummy_sig}");
+
+    assert_eq!(
+        validate_jwt_hs256(
+            &non_empty_sig_token,
+            state.jwt_secret.expose_secret(),
+            &state.jwt_policy,
+            NOW_UNIX,
+        ),
+        Err(AuthError::AlgNoneForbidden)
+    );
+    let req_non_empty = Request::builder()
+        .uri("/invoices/9001")
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {non_empty_sig_token}"),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let resp_non_empty = app.oneshot(req_non_empty).await.unwrap();
+    assert_eq!(resp_non_empty.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

@@ -703,6 +703,8 @@ impl LoginRateLimiter {
                         return Err(AuthError::AccountLocked { unlock_at });
                     }
                 }
+            } else if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+                return Err(AuthError::AccountLocked { unlock_at });
             }
         }
         Ok(())
@@ -769,10 +771,10 @@ impl LoginRateLimiter {
         Ok(())
     }
 
-    /// يصفر عدّاد الإخفاقات بعد تسجيل دخول ناجح (يمسح سجل الحساب وسجل IP).
-    pub fn record_login_success(&mut self, client_ip: &str, account: &str) {
+    /// يصفر عدّاد الإخفاقات للحساب بعد تسجيل دخول ناجح مع الإبقاء على عدّاد `IP`
+    /// لمنع المهاجم من تصفير عدّاد IP عبر تسجيل دخول ناجح لحساب يملكه.
+    pub fn record_login_success(&mut self, _client_ip: &str, account: &str) {
         self.records.remove(account);
-        self.ip_records.remove(client_ip);
     }
 
     fn increment_failure_state(
@@ -1499,5 +1501,94 @@ mod tests {
         }
         assert!(ip_blocked);
         assert_eq!(limiter.tracked_keys_len(), 1);
+    }
+
+    #[test]
+    fn login_rate_limiter_preserves_ip_counter_across_valid_logins() {
+        let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+            3,   // account max failures
+            60,  // account window
+            300, // account lockout
+            10,  // account max entries
+            4,   // IP max failures
+            60,  // IP window
+            300, // IP lockout
+            10,  // IP max entries
+        );
+        let attacker_ip = "203.0.113.50";
+
+        // Attacker accumulates 3 failed attempts from attacker_ip across multiple accounts
+        assert!(limiter
+            .record_login_failure(attacker_ip, "victim1@example.com", true, 1_000)
+            .is_ok());
+        assert!(limiter
+            .record_login_failure(attacker_ip, "victim2@example.com", true, 1_001)
+            .is_ok());
+        assert!(limiter
+            .record_login_failure(attacker_ip, "attacker@example.com", true, 1_002)
+            .is_ok());
+
+        // Attacker performs a valid login on their own account; account record resets, IP counter MUST NOT reset
+        limiter.record_login_success(attacker_ip, "attacker@example.com");
+        assert_eq!(limiter.tracked_keys_len(), 2);
+        assert_eq!(limiter.tracked_ip_keys_len(), 1);
+
+        // Next failure from the same IP hits ip_max_failures (4) and locks the IP
+        assert_eq!(
+            limiter.record_login_failure(attacker_ip, "victim3@example.com", true, 1_003),
+            Err(AuthError::IpRateLimited { unlock_at: 1_303 })
+        );
+        assert_eq!(
+            limiter.check_login_allowed(attacker_ip, "victim4@example.com", true, 1_004),
+            Err(AuthError::IpRateLimited { unlock_at: 1_303 })
+        );
+    }
+
+    #[test]
+    fn login_rate_limiter_fails_closed_for_untracked_existing_accounts_when_saturated() {
+        let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+            3,   // account max failures
+            60,  // account window
+            300, // account lockout
+            2,   // small account table capacity
+            10,  // IP max failures
+            60,  // IP window
+            300, // IP lockout
+            10,  // IP max entries
+        );
+
+        // Saturate the account table with 2 active existing accounts
+        assert!(limiter
+            .record_login_failure("203.0.113.10", "acct1@example.com", true, 1_000)
+            .is_ok());
+        assert!(limiter
+            .record_login_failure("203.0.113.11", "acct2@example.com", true, 1_005)
+            .is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // Untracked existing account fails closed with AccountLocked while table is saturated
+        assert_eq!(
+            limiter.check_login_allowed("203.0.113.99", "acct3@example.com", true, 1_010),
+            Err(AuthError::AccountLocked { unlock_at: 1_060 })
+        );
+
+        // Non-existent account is never tracked in records and does not trigger AccountLocked
+        assert!(limiter
+            .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_010)
+            .is_ok());
+        assert!(limiter
+            .record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010)
+            .is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 2);
+
+        // Already-tracked unlocked existing account remains allowed
+        assert!(limiter
+            .check_login_allowed("203.0.113.10", "acct1@example.com", true, 1_010)
+            .is_ok());
+
+        // Once the oldest window expires at t=1060, untracked existing account is admitted again
+        assert!(limiter
+            .check_login_allowed("203.0.113.99", "acct3@example.com", true, 1_060)
+            .is_ok());
     }
 }
