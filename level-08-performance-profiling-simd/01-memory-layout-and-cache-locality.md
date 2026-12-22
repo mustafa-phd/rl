@@ -54,7 +54,7 @@ fn main() {
 - **`#[repr(C)]`:** يُلزم المترجم بترتيب الحقول في الذاكرة **بنفس ترتيب كتابتها** وإدراج حشو (`Padding`) لمحاذاة كل حقل وفق قواعد C ABI؛ ضروري لـ FFI وتخطيطات الشبكة/العتاد الثابتة، لكنه قد يُضخّم الهيكل إن لم تُرتّب حقوله من الأكبر محاذاة إلى الأصغر.
 - **`#[repr(align(N))]` والتركيب `#[repr(C, align(64))]`:** يرفع `align(N)` الحد الأدنى لمحاذاة النوع إلى `N` بايت (يجب أن يكون `N` قوة للعدد 2 مثل `64` أو `128`)، ويُقرّب `size_of::<T>()` تلقائيًا إلى مضاعف `N` كي تبقى عناصر المصفوفة `[T; K]` محاذيةً جميعها. وعند دمج **`#[repr(C, align(64))]`** تحصل في آنٍ واحد على ترتيب حقول حتمي متوافق مع C/DMA وعلى محاذاة سطر كاش كاملة (64 بايت)، وهو النمط القياسي لموصّفات الحلقات (`Ring Descriptors`) في الشبكات وعتاد PCIe.
 - **`#[repr(u8)]` (أو `#[repr(C, u8)]`) للتعدادات:** يُجبر المميّز (`Discriminant`) في `enum` على أخذ عرض بايت واحد (`u8`) بالضبط بدل العرض الافتراضي الذي يختاره المترجم، فيُقلّص حجم التعدادات الصغرى ويضمن تطابق القيم الرقمية عبر حدود FFI والبروتوكولات الثنائية.
-- **`#[repr(packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع Rust عادي `&s.field` على حقل غير محاذًى لأن مراجع Rust تحمل شرط محاذاة صارمًا (إخلاله سلوك غير معرّف `UB`، ويمنعه المترجم بالخطأ `E0793`). لاستخراج مؤشر خام قانوني إلى الحقل استخدم **`&raw const s.field`** / **`&raw mut s.field`** (أو `std::ptr::addr_of!` / `addr_of_mut!`) كما فصّلنا في [7.2 الترادف ونموذج Stacked/Tree Borrows](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md).
+- **`#[repr(packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع Rust عادي `&s.field` على حقل غير محاذًى لأن مراجع Rust تحمل شرط محاذاة صارمًا (إخلاله سلوك غير معرّف `UB`، ويمنعه المترجم بالخطأ `E0793`)، لذا استخرج مؤشرًا خامًا عبر `&raw const` / `&raw mut` كما في البند التالي.
 - **`#[repr(transparent)]`:** يُطبّق فقط على `struct` أو `enum` ذي متغير واحد يحوي **حقلًا واحدًا غير صفري الحجم** (وأي عدد من الحقول صفرية الحجم ذات المحاذاة `1` أي `1-ZST` مثل `PhantomData`)؛ يضمن أن الغلاف (`Newtype`) يمتلك نفس الحجم والمحاذاة و **اتفاقية التمرير في السجلات (ABI)** تمامًا كالحقل الداخلي، فيمنح أمان أنواع صفري التكلفة حتى عبر حدود FFI.
 - **عامل Turbofish (`::<T>`):** في `size_of::<PaddedC>()` و `align_of::<CachePaddedCounter>()` لا توجد معاملات للدالة كي يستنتج المترجم النوع `T`، فنمرّره صراحةً عبر `::<T>`. يُقيّم المترجم القيمتين وقت الترجمة ويضعهما كثوابت فورية (`Immediate Constants`) في كود الآلة بلا أي تكلفة تشغيلية.
 - **`&raw const place` / `&raw mut place` و `std::ptr::addr_of!(place)`:** يولّدان مؤشرًا خامًا `*const Field` أو `*mut Field` مباشرةً إلى عنوان الحقل **دون إنشاء مرجع وسيط `&Field` أو `&mut Field`**؛ وتُعدّ صيغة `&raw const`/`&raw mut` (المستقرّة منذ Rust 1.82 والأساسية في Edition 2024 — راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)) البديل اللغوي المباشر لـ `std::ptr::addr_of!` / `addr_of_mut!` قبل تمرير المؤشر إلى `std::ptr::read_unaligned`.
@@ -211,7 +211,7 @@ fn main() {
 - **خطر `#[repr(packed)]` والقراءة الآمنة غير المحاذاة:** لقراءة حقل داخل هيكل `#[repr(packed)]` دون UB، استخرج عنوانه بمؤشر خام مباشرةً عبر `&raw const hdr.len` (أو `std::ptr::addr_of!(hdr.len)`) ثم اقرأه بـ `std::ptr::read_unaligned` (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)):
 
 ```rust
-use std::ptr::{addr_of, read_unaligned};
+use std::ptr::read_unaligned;
 
 #[repr(packed)]
 struct WireHeader { tag: u8, len: u32 }
@@ -219,7 +219,7 @@ struct WireHeader { tag: u8, len: u32 }
 fn main() {
     let hdr = WireHeader { tag: 1, len: 1024 };
     // SAFETY: المؤشر يشير إلى حقل `len` الصالح والمهيّأ داخل `hdr`، و read_unaligned لا يشترط محاذاة 4B.
-    let len = unsafe { read_unaligned(addr_of!(hdr.len)) };
+    let len = unsafe { read_unaligned(&raw const hdr.len) };
     assert_eq!(hdr.tag, 1);
     assert_eq!(len, 1024);
     assert_eq!(std::mem::size_of::<WireHeader>(), 5);
