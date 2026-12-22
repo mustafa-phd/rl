@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 
 /// يُعيد إحصاءات السطر النصي: (عدد البايتات، عدد قيم Unicode `char`).
 fn text_stats(line: &str) -> (usize, usize) {
@@ -25,9 +26,26 @@ fn print_char_boundaries(s: &str) {
     }
 }
 
-/// يبني مسار ملف سجل آمن عبر `PathBuf::join` دون تحويل خساري أو افتراض UTF-8.
-fn build_log_path(base: &Path, service: &str, file_name: &str) -> PathBuf {
-    base.join(service).join(file_name)
+/// يتحقق من أن المقطع يمثّل اسمًا مفردًا آمنًا عبر `Path::components()` ويرفض المقاطع الفارغة والمطلقة و `..`.
+fn validate_segment(segment: &str) -> Option<&OsStr> {
+    if segment.is_empty() || segment.contains(['/', '\\']) {
+        return None;
+    }
+    let mut components = Path::new(segment).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(part)), None) => Some(part),
+        _ => None,
+    }
+}
+
+/// يبني مسار ملف سجل آمن بعد التحقق من مقطعي `service` و `file_name` عبر `Path::components()`.
+fn build_log_path(base: &Path, service: &str, file_name: &str) -> Option<PathBuf> {
+    let service = validate_segment(service)?;
+    let file_name = validate_segment(file_name)?;
+    let mut path = base.to_path_buf();
+    path.push(service);
+    path.push(file_name);
+    Some(path)
 }
 
 /// يفحص شريحة سطور سجل ويطبع إحصاءات UTF-8 وبادئة آمنة لكل سطر، ثم يعيد (مجموع البايتات، مجموع الأحرف).
@@ -86,11 +104,13 @@ fn main() {
     assert_eq!(safe_prefix(mixed, 6), "ع🦀");
     assert_eq!(safe_prefix(mixed, 7), "ع🦀!");
 
-    // 4. بناء مسار آمن عبر PathBuf::join وعرضه بـ Path::display()
+    // 4. بناء مسار آمن عبر التحقق من المقاطع بـ Path::components() وعرضه بـ Path::display()
     let base_dir = PathBuf::from("/var/log");
     let expected_path = base_dir.join("auth-svc").join("سجل-2026.log");
-    let built_path = build_log_path(&base_dir, "auth-svc", "سجل-2026.log");
+    let built_path =
+        build_log_path(&base_dir, "auth-svc", "سجل-2026.log").expect("مقاطع مسار صالحة");
     assert_eq!(built_path, expected_path);
+    assert!(build_log_path(&base_dir, "../etc", "passwd").is_none());
     println!("log_path={}", built_path.display());
 
     // 5. التحقق من بقاء السلسلة المملوكة صالحة بعد الاستعارة في dbg! و scan_lines
@@ -172,21 +192,52 @@ mod tests {
         let abs_base = Path::new("/var/log");
         assert_eq!(
             build_log_path(abs_base, "auth-svc", "app.log"),
-            PathBuf::from("/var/log").join("auth-svc").join("app.log")
+            Some(PathBuf::from("/var/log").join("auth-svc").join("app.log"))
         );
 
         let rel_base = Path::new("logs/dev");
         assert_eq!(
             build_log_path(rel_base, "scanner", "events.log"),
-            PathBuf::from("logs/dev").join("scanner").join("events.log")
+            Some(PathBuf::from("logs/dev").join("scanner").join("events.log"))
         );
 
         assert_eq!(
             build_log_path(abs_base, "خدمة-الأمن", "سجل-2026-🦀.log"),
-            PathBuf::from("/var/log")
-                .join("خدمة-الأمن")
-                .join("سجل-2026-🦀.log")
+            Some(
+                PathBuf::from("/var/log")
+                    .join("خدمة-الأمن")
+                    .join("سجل-2026-🦀.log")
+            )
         );
+    }
+
+    #[test]
+    fn build_log_path_rejects_traversal_absolute_and_invalid_segments() {
+        let base = Path::new("/var/log");
+
+        // Empty segments
+        assert_eq!(build_log_path(base, "", "app.log"), None);
+        assert_eq!(build_log_path(base, "auth-svc", ""), None);
+
+        // ParentDir traversal (single and multi-segment)
+        assert_eq!(build_log_path(base, "..", "app.log"), None);
+        assert_eq!(build_log_path(base, "auth-svc", ".."), None);
+        assert_eq!(build_log_path(base, "../etc", "passwd"), None);
+        assert_eq!(build_log_path(base, "auth-svc", "../../etc/passwd"), None);
+        assert_eq!(build_log_path(base, "a/../b", "app.log"), None);
+
+        // RootDir / absolute paths
+        assert_eq!(build_log_path(base, "/etc", "passwd"), None);
+        assert_eq!(build_log_path(base, "auth-svc", "/etc/passwd"), None);
+        assert_eq!(build_log_path(base, "/", "app.log"), None);
+
+        // CurDir and nested/trailing separators
+        assert_eq!(build_log_path(base, ".", "app.log"), None);
+        assert_eq!(build_log_path(base, "auth-svc", "."), None);
+        assert_eq!(build_log_path(base, "nested/svc", "app.log"), None);
+        assert_eq!(build_log_path(base, "auth-svc", "sub/app.log"), None);
+        assert_eq!(build_log_path(base, "auth-svc/", "app.log"), None);
+        assert_eq!(build_log_path(base, r"C:\Windows", "app.log"), None);
     }
 
     #[test]
