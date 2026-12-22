@@ -2,7 +2,7 @@
 //!
 //! الهدف: إتقان جميع محاور المستوى الثاني بصفر تبعيات خارجية تحت `#![forbid(unsafe_code)]`:
 //! 1. **درس 2.1 (ADTs و Pattern Matching):** نمذجة `AccessEvent`، مطابقة شاملة (`match` + guard)، `if let` (`extract_admin_id`)، و `let...else` (`parse_endpoint`).
-//! 2. **درس 2.2 (`Typestate` و `Newtype`):** منع منفذ صفري (`Port::new`) ونقل جلسة `Connection<State>` عبر `Disconnected -> Connected -> Authenticated -> Disconnected`.
+//! 2. **درسا 2.2 و 2.2ب (`Typestate` و `Newtype` والتحصين):** منع منفذ صفري (`Port::new`) ونقل جلسة `Connection<State>` عبر `Disconnected -> Connected -> Authenticated -> Disconnected`.
 //! 3. **درسا 2.3أ و 2.3ب (Generics والأنواع المرتبطة و `dyn Trait`):** قيود السمات `where` (`Metric` / `max_metric_value`)، الأنواع المرتبطة (`Decoder::Output` / `run_decoder`)، والتوزيع الديناميكي (`sum_dynamic_metrics`).
 //! 4. **درس 2.4 (المكررات والدوال المغلقة):** سلاسل `Iterator` الكسولة (`sum_err_payload_lens`)، التجميع بقصر الدائرة (`parse_all_ports`)، وسمات `Fn`/`FnMut`/`FnOnce` (`call_twice_fn` / `apply_threshold_counter` / `run_once_with_prefix`).
 //! 5. **درس 2.5 (المؤشرات الذكية والتعديل الداخلي):** صفر نسخ عند عدم التعديل (`normalize_slashes` بـ `Cow<'a, str>`)، التعديل الداخلي (`AuditBuffer` بـ `RefCell`)، وكسر الحلقات المرجعية (`TreeNode` بـ `Rc`/`Weak`).
@@ -71,7 +71,7 @@ pub fn parse_endpoint(_raw: &str) -> Option<(&str, u16)> {
 }
 
 // ============================================================================
-// التمرين 2 (درس 2.2): نمط Typestate و Newtype وفرض الثوابت وقت الترجمة والتشغيل
+// التمرين 2 (درسا 2.2 و 2.2ب): نمط Typestate و Newtype والتحصين وفرض الثوابت وقت الترجمة والتشغيل
 // ============================================================================
 
 /// أخطاء التحقق في آلة حالة الاتصال.

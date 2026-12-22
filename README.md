@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **72 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
+**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **73 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
 
 > **المنهجية المرجعية الصريحة:** صُمِّم هذا المستودع بوصفه **بديلًا مرجعيًا تامًا ومستقلًا (Standalone Principal-Caliber Reference)** يغطي المبادئ الأولى، الآليات الداخلية للمترجم والنواة والعتاد، أنماط التحصين الأمني، الشيفرات القابلة للتشغيل والتحقق الآلي (`rustc` و `clippy` و `Miri`)، والمختبرات العملية متعددة الوحدات دون فجوات تفرض عليك التنقل بين مصادر متفرقة. وتُدرَج المراجع الأولية الرسمية (مثل *The Rust Reference* و *The Rustonomicon* و *Rust Atomics and Locks* و *The Linux Programming Interface* ومواصفات `RFC`/`NIST`) في ذيل كل درس بوصفها **مراسي توثيق وتحقق (Verification & Citation Anchors)** للرجوع إلى النص المعياري عند الحاجة.
 
@@ -33,7 +33,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 72 درسًا)
+## خريطة المستويات (12 مستوى — 73 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -57,12 +57,13 @@
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة ([`level-02-domain-and-abstractions/`](level-02-domain-and-abstractions/README.md))
 1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
-2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — جعل الحالات غير الصالحة مستحيلة وقت الترجمة بـ `PhantomData` و `const generics`
-3. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، `impl Trait`، Turbofish `::<T>`، الدوال الافتراضية، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم
-4. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، و `dyn Trait` و `vtable`
-5. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
-6. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Deref`، `Box`، `Rc`/`Weak`، `Cell`/`RefCell`، `UnsafeCell`، و `Cow<'a, T>`
-7. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
+2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — `Parse, don't validate`، `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، `#[repr(transparent)]`، والانتقالات الأفينية
+3. [2.2ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md) — حدود الرؤية و `mod sealed`، `Typestate Builder`، `const generics`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس)
+4. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، `impl Trait`، Turbofish `::<T>`، الدوال الافتراضية، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم
+5. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، و `dyn Trait` و `vtable`
+6. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
+7. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Deref`، `Box`، `Rc`/`Weak`، `Cell`/`RefCell`، `UnsafeCell`، و `Cow<'a, T>`
+8. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
 > **حزمة عملية قابلة للتشغيل:** جرّب مكتبة آلة حالة المصادقة الصفرية التبعيات في [`examples/level-02-auth-fsm/`](examples/level-02-auth-fsm/) (راجع [`examples/README.md`](examples/README.md)) عبر: `cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm`.
 >
@@ -226,7 +227,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 72 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 73 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
