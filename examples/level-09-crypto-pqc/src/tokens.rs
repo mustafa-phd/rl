@@ -42,13 +42,16 @@ impl fmt::Debug for HmacSigningKey {
     }
 }
 
-/// ترويسة `JWS` (RFC 7515) تتطلب تثبيت الخوارزمية ومعرّف المفتاح `kid`.
+/// ترويسة `JWS` (RFC 7515) تتطلب تثبيت الخوارزمية ومعرّف المفتاح `kid`،
+/// وتلتقط الحقل الحرج `crit` (RFC 7515 §4.1.11) لرفض أي امتدادات غير مدعومة.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwsHeader {
     pub alg: String,
     pub kid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typ: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crit: Option<Vec<String>>,
 }
 
 /// مطالبات `JWT` القياسية (RFC 7519).
@@ -80,12 +83,32 @@ pub enum TokenError {
     InvalidBase64Url,
     InvalidJson,
     UnsupportedAlgorithm(String),
-    UnpinnedKeyId { expected: String, actual: String },
+    UnsupportedCriticalHeader(Vec<String>),
+    InvalidTokenType {
+        expected: String,
+        actual: Option<String>,
+    },
+    UnpinnedKeyId {
+        expected: String,
+        actual: String,
+    },
     InvalidSignature,
-    TokenExpired { exp: u64, now: u64 },
-    TokenNotYetValid { nbf: u64, now: u64 },
-    InvalidIssuer { expected: String, actual: String },
-    InvalidAudience { expected: String, actual: String },
+    TokenExpired {
+        exp: u64,
+        now: u64,
+    },
+    TokenNotYetValid {
+        nbf: u64,
+        now: u64,
+    },
+    InvalidIssuer {
+        expected: String,
+        actual: String,
+    },
+    InvalidAudience {
+        expected: String,
+        actual: String,
+    },
     InvalidPasetoHeader,
     PasetoPayloadTooShort,
     PasetoEncryptionFailed,
@@ -102,6 +125,15 @@ impl fmt::Display for TokenError {
             Self::InvalidJson => f.write_str("invalid JSON payload or header"),
             Self::UnsupportedAlgorithm(alg) => {
                 write!(f, "unsupported JWS algorithm '{alg}' (expected 'HS256')")
+            }
+            Self::UnsupportedCriticalHeader(crit) => {
+                write!(f, "unsupported JWS critical header extensions: {crit:?}")
+            }
+            Self::InvalidTokenType { expected, actual } => {
+                write!(
+                    f,
+                    "invalid JWS typ header: got {actual:?}, expected '{expected}'"
+                )
             }
             Self::UnpinnedKeyId { expected, actual } => {
                 write!(f, "unpinned JWS kid '{actual}' (expected '{expected}')")
@@ -157,16 +189,29 @@ impl From<PrimitiveError> for TokenError {
     }
 }
 
-/// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع تثبيت `alg = "HS256"` ومعرّف المفتاح `kid`.
+/// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع تثبيت `alg = "HS256"` ومعرّف المفتاح `kid`
+/// وترويسة `typ` الافتراضية `"JWT"`.
 pub fn sign_jws_hs256(
     key: &HmacSigningKey,
     kid: &str,
     claims: &JwtClaims,
 ) -> Result<String, TokenError> {
+    sign_jws_hs256_with_typ(key, kid, Some("JWT"), claims)
+}
+
+/// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع إمكانية تحديد نوع الرمز الصريح `typ`
+/// (مثل `"at+jwt"` لرموز الوصول وفق RFC 9068 لمنع خلط أنواع الرموز).
+pub fn sign_jws_hs256_with_typ(
+    key: &HmacSigningKey,
+    kid: &str,
+    typ: Option<&str>,
+    claims: &JwtClaims,
+) -> Result<String, TokenError> {
     let header = JwsHeader {
         alg: "HS256".to_string(),
         kid: kid.to_string(),
-        typ: Some("JWT".to_string()),
+        typ: typ.map(str::to_string),
+        crit: None,
     };
 
     let header_json = serde_json::to_vec(&header).map_err(|_| TokenError::InvalidJson)?;
@@ -182,16 +227,41 @@ pub fn sign_jws_hs256(
     Ok(format!("{signing_input}.{sig_b64}"))
 }
 
-/// يتحقق بصرامة من رمز `JWS HS256`:
+/// يتحقق بصرامة من رمز `JWS HS256` دون تقييد حقل `header.typ`
+/// (لتثبيت نوع رمز محدد مثل `"at+jwt"` استدعِ [`verify_jws_hs256_with_typ`]):
 /// 1. يرفض أي بنية لا تتكوّن من 3 أجزاء بالضبط (`header.payload.signature`).
-/// 2. يرفض `alg: none` أو أي خوارزمية غير `"HS256"` صراحةً.
-/// 3. يرفض أي معرّف مفتاح `kid` لا يطابق `policy.pinned_kid`.
-/// 4. يتحقق من وسم `HMAC-SHA256` عبر مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) قبل الوثوق بالمطالبات.
-/// 5. يتحقق من `iss` و `aud` و `exp` و `nbf` وفق `policy`.
+/// 2. يرفض أي حقل `crit` غير مدعوم وفق RFC 7515 §4.1.11.
+/// 3. يرفض `alg: none` أو أي خوارزمية غير `"HS256"` صراحةً.
+/// 4. يرفض أي معرّف مفتاح `kid` لا يطابق `policy.pinned_kid`.
+/// 5. يتحقق من وسم `HMAC-SHA256` عبر مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) قبل الوثوق بالمطالبات.
+/// 6. يتحقق من `iss` و `aud` و `exp` و `nbf` وفق `policy`.
+///
+/// **تحذيرات أمنية مهمة للإنتاج:**
+/// - **مفاتيح JSON المكررة (`Duplicate Keys`):** محلّل `serde_json` يقبل افتراضيًا كائنات JSON
+///   بمفاتيح مكررة مثل `{"alg":"HS256","alg":"none"}` وفق قاعدة «آخر مفتاح يفوز»، وهو ما قد يُحدث
+///   تباينًا خطيرًا بين بوابة API والمخدّم الخلفي؛ في الإنتاج استخدم محلّلًا يرفض المفاتيح المكررة.
+/// - **توقيعات `Ed25519` (`EdDSA`):** عند التحقق من رموز `JWT` الموقّعة بـ `Ed25519` (مثل `ed25519-dalek`)
+///   استخدم دائمًا `VerifyingKey::verify_strict` بدل `verify` لمنع قابلية تطويع التوقيع (malleability)
+///   وغموض الزمر الجزئية الصغيرة (small-subgroup / cofactor ambiguity).
 pub fn verify_jws_hs256(
     token: &str,
     key: &HmacSigningKey,
     policy: &JwsValidationPolicy,
+) -> Result<JwtClaims, TokenError> {
+    verify_jws_hs256_with_typ(token, key, policy, None)
+}
+
+/// يتحقق بصرامة من رمز `JWS HS256` مع دعم التحقق الاختياري من ترويسة `header.typ`
+/// (مثل `Some("at+jwt")` وفق RFC 9068 لمنع الخلط بين `Access Token` و `ID Token`)،
+/// مع رفض أي امتداد `crit` غير مدعوم (RFC 7515 §4.1.11).
+///
+/// **تحذيرات أمنية:** راجع ملاحظات [`verify_jws_hs256`] حول قبول `serde_json` لمفاتيح JSON المكررة
+/// ووجوب استخدام `verify_strict` عند التحقق من توقيعات `Ed25519`.
+pub fn verify_jws_hs256_with_typ(
+    token: &str,
+    key: &HmacSigningKey,
+    policy: &JwsValidationPolicy,
+    expected_typ: Option<&str>,
 ) -> Result<JwtClaims, TokenError> {
     let mut parts = token.split('.');
     let (Some(header_b64), Some(claims_b64), Some(sig_b64), None) =
@@ -207,6 +277,20 @@ pub fn verify_jws_hs256(
     let header_bytes = base64url_decode(header_b64)?;
     let header: JwsHeader =
         serde_json::from_slice(&header_bytes).map_err(|_| TokenError::InvalidJson)?;
+
+    // RFC 7515 §4.1.11: يجب رفض أي ترويسة تحتوي على `crit` غير مدعوم (أو مصفوفة فارغة).
+    if let Some(crit) = header.crit {
+        return Err(TokenError::UnsupportedCriticalHeader(crit));
+    }
+
+    if let Some(expected) = expected_typ {
+        if header.typ.as_deref() != Some(expected) {
+            return Err(TokenError::InvalidTokenType {
+                expected: expected.to_string(),
+                actual: header.typ,
+            });
+        }
+    }
 
     if header.alg != "HS256" {
         return Err(TokenError::UnsupportedAlgorithm(header.alg));
@@ -312,6 +396,7 @@ mod tests {
                 alg: bad_alg.to_string(),
                 kid: policy.pinned_kid.clone(),
                 typ: Some("JWT".to_string()),
+                crit: None,
             };
             let header_b64 = base64url_encode(&serde_json::to_vec(&forged_header).unwrap());
             let signing_input = format!("{header_b64}.{claims_b64}");
@@ -594,5 +679,74 @@ mod tests {
         assert_eq!(format!("{paseto_key:?}"), "PasetoLocalKey([REDACTED])");
         paseto_key.zeroize();
         assert_eq!(paseto_key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn jws_hs256_rejects_unsupported_crit_header() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let claims = sample_claims();
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+
+        for crit_list in [vec!["b64".to_string()], vec!["exp".to_string()], vec![]] {
+            let hdr = JwsHeader {
+                alg: "HS256".to_string(),
+                kid: policy.pinned_kid.clone(),
+                typ: Some("JWT".to_string()),
+                crit: Some(crit_list.clone()),
+            };
+            let header_b64 = base64url_encode(&serde_json::to_vec(&hdr).unwrap());
+            let signing_input = format!("{header_b64}.{claims_b64}");
+            let sig_b64 =
+                base64url_encode(&compute_hs256_mac(key.as_bytes(), signing_input.as_bytes()));
+            let token = format!("{signing_input}.{sig_b64}");
+
+            assert_eq!(
+                verify_jws_hs256(&token, &key, &policy),
+                Err(TokenError::UnsupportedCriticalHeader(crit_list))
+            );
+        }
+    }
+
+    #[test]
+    fn jws_hs256_with_typ_validates_matching_and_rejects_mismatching_or_missing_typ() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let claims = sample_claims();
+
+        // رمز وصول بنوع صريح "at+jwt"
+        let at_token =
+            sign_jws_hs256_with_typ(&key, &policy.pinned_kid, Some("at+jwt"), &claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&at_token, &key, &policy, Some("at+jwt")),
+            Ok(claims.clone())
+        );
+
+        // رفض رمز بنوع "JWT" عندما تتطلب السياسة "at+jwt"
+        let jwt_token = sign_jws_hs256(&key, &policy.pinned_kid, &claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&jwt_token, &key, &policy, Some("at+jwt")),
+            Err(TokenError::InvalidTokenType {
+                expected: "at+jwt".to_string(),
+                actual: Some("JWT".to_string()),
+            })
+        );
+
+        // رفض رمز بلا حقل typ عندما تتطلب السياسة "at+jwt"
+        let no_typ_token =
+            sign_jws_hs256_with_typ(&key, &policy.pinned_kid, None, &claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&no_typ_token, &key, &policy, Some("at+jwt")),
+            Err(TokenError::InvalidTokenType {
+                expected: "at+jwt".to_string(),
+                actual: None,
+            })
+        );
+
+        // قبول الرمز بلا تقييد typ عند تمرير expected_typ = None
+        assert_eq!(
+            verify_jws_hs256_with_typ(&no_typ_token, &key, &policy, None),
+            Ok(claims)
+        );
     }
 }

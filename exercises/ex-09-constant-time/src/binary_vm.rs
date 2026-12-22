@@ -44,6 +44,10 @@ pub enum ElfError {
     UnsupportedEndianness(u8),
     /// حقل `EI_VERSION` (`hdr[6]`) ليس `1`.
     UnsupportedVersion(u8),
+    /// حقل `e_version` (`hdr[20..24]`) ليس `1` (`EV_CURRENT`).
+    UnsupportedHeaderVersion(u32),
+    /// حقل `e_ehsize` (`hdr[52..54]`) لا يساوي `64` (حجم ترويسة `ELF64`).
+    InvalidHeaderSize(u16),
     /// جدول `Program Headers` يفيض حسابيًا أو يخرج عن حدود الملف أو `phentsize < 56`.
     InvalidProgramHeaderTable,
 }
@@ -56,9 +60,12 @@ pub enum ElfError {
 /// 3. تحقّق من `hdr[4] == 2` وإلا `Err(ElfError::UnsupportedClass(hdr[4]))`.
 /// 4. اقرأ `hdr[5]`: `1 => Endianness::Little`، `2 => Endianness::Big`، غير ذلك `Err(ElfError::UnsupportedEndianness(hdr[5]))`.
 /// 5. تحقّق من `hdr[6] == 1` وإلا `Err(ElfError::UnsupportedVersion(hdr[6]))`.
-/// 6. اقرأ `e_type` (`16..18`) و `machine` (`18..20`) و `entry_point` (`24..32`)
+/// 6. اقرأ `e_version` (`20..24`) و `e_ehsize` (`52..54`) بترتيب البايتات الصحيح:
+///    - اشترط `e_version == 1` وإلا `Err(ElfError::UnsupportedHeaderVersion(e_version))`.
+///    - اشترط `e_ehsize == 64` وإلا `Err(ElfError::InvalidHeaderSize(e_ehsize))`.
+/// 7. اقرأ `e_type` (`16..18`) و `machine` (`18..20`) و `entry_point` (`24..32`)
 ///    و `phoff` (`32..40`) و `phentsize` (`54..56`) و `phnum` (`56..58`) بترتيب البايتات الصحيح.
-/// 7. إذا كان `phnum > 0`:
+/// 8. إذا كان `phnum > 0`:
 ///    - اشترط `phentsize >= 56`.
 ///    - احسب `table_size = u64::from(phentsize).checked_mul(u64::from(phnum))`
 ///      و `table_end = phoff.checked_add(table_size)`.
@@ -67,7 +74,7 @@ pub enum ElfError {
 #[allow(unused_variables)]
 pub fn parse_elf64_magic_and_class(raw: &[u8]) -> Result<Elf64Summary, ElfError> {
     todo!(
-        "تحقق من Magic/Class/Endianness/Version واقرأ الحقول وافحص حدود Program Headers بـ checked_*"
+        "تحقق من Magic/Class/Endianness/EI_VERSION و e_version==1 و e_ehsize==64 واقرأ الحقول وافحص حدود Program Headers بـ checked_*"
     )
 }
 
@@ -245,6 +252,25 @@ mod tests {
         assert_eq!(
             parse_elf64_magic_and_class(&bad_ver),
             Err(ElfError::UnsupportedVersion(2))
+        );
+
+        let mut bad_e_version = sample_elf64(true, 0, 0, 0, 64);
+        bad_e_version[20..24].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(
+            parse_elf64_magic_and_class(&bad_e_version),
+            Err(ElfError::UnsupportedHeaderVersion(0))
+        );
+        bad_e_version[20..24].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            parse_elf64_magic_and_class(&bad_e_version),
+            Err(ElfError::UnsupportedHeaderVersion(2))
+        );
+
+        let mut bad_ehsize = sample_elf64(true, 0, 0, 0, 64);
+        bad_ehsize[52..54].copy_from_slice(&52u16.to_le_bytes());
+        assert_eq!(
+            parse_elf64_magic_and_class(&bad_ehsize),
+            Err(ElfError::InvalidHeaderSize(52))
         );
 
         // فيضان u64 في phoff + phentsize * phnum

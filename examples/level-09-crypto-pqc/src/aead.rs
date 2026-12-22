@@ -31,12 +31,17 @@ impl fmt::Debug for SecretKey {
     }
 }
 
+/// السقف الافتراضي لعدد الرسائل المشفَّرة بمفتاح `AES-256-GCM` واحد قبل وجوب إعادة توليد المفتاح
+/// (`2^23` رسالة وفق RFC 9001 §6.6 للحد من احتمالية تصادم وسم المصادقة وتآكل حدود أمان GCM).
+pub const DEFAULT_MAX_MESSAGES: u64 = 1 << 23;
+
 /// أخطاء التشفير وفك التشفير المصادَق (AEAD).
 #[derive(Debug, PartialEq, Eq)]
 pub enum AeadError {
     EncryptionFailed,
     AuthenticationFailed,
     NonceOverflow,
+    RekeyRequired,
 }
 
 impl fmt::Display for AeadError {
@@ -49,6 +54,9 @@ impl fmt::Display for AeadError {
             Self::NonceOverflow => {
                 f.write_str("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")
             }
+            Self::RekeyRequired => f.write_str(
+                "AEAD key usage limit reached; rekeying required before encrypting more messages",
+            ),
         }
     }
 }
@@ -65,7 +73,9 @@ pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
     nonce
 }
 
-/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يرفض الالتفاف عند استنفاد `u64::MAX`.
+/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يفرض حدًّا أقصى لعدد الرسائل قبل إعادة توليد المفتاح
+/// (`max_messages`، الافتراضي [`DEFAULT_MAX_MESSAGES`] = `2^23` وفق RFC 9001 §6.6)
+/// ويرفض الالتفاف عند استنفاد `u64::MAX`.
 ///
 /// لا يطبّق `Clone` عمدًا؛ لأن نسخ `(static_iv, next_seq)` يسمح بإصدار نفس الـ `Nonce`
 /// مرتين تحت نفس المفتاح، وهو ما يكسر سرية ومصادقة `AES-256-GCM`.
@@ -81,29 +91,57 @@ pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
 pub struct NonceSequence {
     static_iv: [u8; 12],
     next_seq: Option<u64>,
+    emitted: u64,
+    max_messages: u64,
 }
 
 impl NonceSequence {
-    /// ينشئ مولّد `Nonce` يبدأ من رقم التسلسل `0` فوق `static_iv` فريد لكل جلسة واتجاه.
+    /// ينشئ مولّد `Nonce` يبدأ من رقم التسلسل `0` فوق `static_iv` فريد لكل جلسة واتجاه
+    /// مع سقف إعادة توليد المفتاح الافتراضي [`DEFAULT_MAX_MESSAGES`] (`1 << 23`).
     pub fn new(static_iv: [u8; 12]) -> Self {
+        Self::with_limit(static_iv, DEFAULT_MAX_MESSAGES)
+    }
+
+    /// ينشئ مولّد `Nonce` يبدأ من `0` مع سقف رسائل مخصّص (`max_messages`) يفرض إعادة توليد المفتاح عند بلوغه.
+    pub fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
         Self {
             static_iv,
             next_seq: Some(0),
+            emitted: 0,
+            max_messages,
         }
     }
 
-    /// ينشئ مولّد `Nonce` يبدأ من رقم تسلسل محدد (مفيد لاختبار حدّ `u64::MAX`).
+    /// ينشئ مولّد `Nonce` يبدأ من رقم تسلسل محدد (مفيد لاختبار حدّ `u64::MAX`)
+    /// مع الإبقاء على سقف [`DEFAULT_MAX_MESSAGES`].
     pub fn starting_at(static_iv: [u8; 12], start_seq: u64) -> Self {
         Self {
             static_iv,
             next_seq: Some(start_seq),
+            emitted: 0,
+            max_messages: DEFAULT_MAX_MESSAGES,
         }
     }
 
-    /// ينتج `(nonce, seq)` التالي بشكل رتيب؛ ويرجع `Err(AeadError::NonceOverflow)` بعد `u64::MAX`.
+    /// يعيد الحد الأقصى لعدد الرسائل المسموح بتشفيرها قبل وجوب إعادة توليد المفتاح.
+    pub fn max_messages(&self) -> u64 {
+        self.max_messages
+    }
+
+    /// يعيد عدد قيم `Nonce` الصادرة حتى الآن تحت هذا المفتاح.
+    pub fn emitted(&self) -> u64 {
+        self.emitted
+    }
+
+    /// ينتج `(nonce, seq)` التالي بشكل رتيب؛ ويرجع `Err(AeadError::RekeyRequired)` عند بلوغ `max_messages`
+    /// أو `Err(AeadError::NonceOverflow)` بعد استنفاد `u64::MAX`.
     pub fn next_nonce(&mut self) -> Result<([u8; 12], u64), AeadError> {
+        if self.emitted >= self.max_messages {
+            return Err(AeadError::RekeyRequired);
+        }
         let seq = self.next_seq.ok_or(AeadError::NonceOverflow)?;
         self.next_seq = seq.checked_add(1);
+        self.emitted += 1;
         Ok((derive_nonce(&self.static_iv, seq), seq))
     }
 }
@@ -138,6 +176,12 @@ pub fn seal_aes_256_gcm(
 }
 
 /// يفك تشفير نص مشفّر بـ `AES-256-GCM` ويتحقق من وسم المصادقة والـ `AAD`.
+///
+/// **ملاحظات أمنية للمستدعي:**
+/// - المتجه المُعاد `Vec<u8>` **لا يُصفَّر تلقائيًا** عند التحرير؛ إذا كان النص الواضح يحتوي على
+///   بيانات حساسة (مفاتيح جلسة، رموز، بيانات اعتماد) فغلّفه فورًا بـ `zeroize::Zeroizing::new(...)`.
+/// - للمدخلات غير الموثوقة، افحص طول `ciphertext` مقابل سقف صريح (`MAX_PLAINTEXT + 16`)
+///   **قبل** استدعاء فك التشفير لمنع تخصيص ذاكرة غير محدود (OOM DoS).
 pub fn open_aes_256_gcm(
     key: &SecretKey,
     nonce: &[u8; 12],
@@ -253,5 +297,29 @@ mod tests {
         assert_eq!(s_max, u64::MAX);
         assert_eq!(n_max, derive_nonce(&iv, u64::MAX));
         assert_eq!(near_limit.next_nonce(), Err(AeadError::NonceOverflow));
+    }
+
+    #[test]
+    fn nonce_sequence_enforces_rekeying_limit() {
+        let iv = [0xAAu8; 12];
+
+        // السقف الافتراضي مطابق لـ RFC 9001 §6.6 (2^23 رسالة)
+        let default_seq = NonceSequence::new(iv);
+        assert_eq!(default_seq.max_messages(), DEFAULT_MAX_MESSAGES);
+        assert_eq!(default_seq.max_messages(), 1 << 23);
+        assert_eq!(default_seq.emitted(), 0);
+
+        // فرض سقف مخصّص عبر with_limit
+        let mut limited = NonceSequence::with_limit(iv, 3);
+        assert_eq!(limited.next_nonce().unwrap().1, 0);
+        assert_eq!(limited.next_nonce().unwrap().1, 1);
+        assert_eq!(limited.next_nonce().unwrap().1, 2);
+        assert_eq!(limited.emitted(), 3);
+        assert_eq!(limited.next_nonce(), Err(AeadError::RekeyRequired));
+        assert_eq!(limited.next_nonce(), Err(AeadError::RekeyRequired));
+
+        // سقف صفري يرفض التشفير فورًا ويطلب إعادة توليد المفتاح
+        let mut zero_limit = NonceSequence::with_limit(iv, 0);
+        assert_eq!(zero_limit.next_nonce(), Err(AeadError::RekeyRequired));
     }
 }

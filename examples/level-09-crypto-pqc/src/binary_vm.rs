@@ -19,6 +19,18 @@ pub const PE_DOS_HEADER_MIN_LEN: usize = 64;
 /// الطول الثابت لترويسة `COFF` التالية مباشرةً بعد توقيع `PE\0\0`.
 pub const PE_COFF_HEADER_LEN: usize = 20;
 
+/// السقف العملي لعدد المقاطع في محمّل Windows (`NumberOfSections <= 96`).
+pub const PE_MAX_SECTIONS: u16 = 96;
+
+/// الطول الثابت لمدخل جدول المقاطع (`IMAGE_SECTION_HEADER`) في ملفات `PE/COFF`.
+pub const PE_SECTION_HEADER_LEN: usize = 40;
+
+/// القيمة السحرية لترويسة `OptionalHeader` لملفات `PE32` (32-bit).
+pub const PE32_OPTIONAL_MAGIC: u16 = 0x010B;
+
+/// القيمة السحرية لترويسة `OptionalHeader` لملفات `PE32+` (64-bit).
+pub const PE32_PLUS_OPTIONAL_MAGIC: u16 = 0x020B;
+
 /// السقف الأقصى لعمق مكدس آلة البايت كود لمنع استنزاف الذاكرة أو فيضان المكدس.
 pub const MAX_STACK: usize = 64;
 
@@ -100,6 +112,10 @@ pub enum BinaryParseError {
     InvalidHeaderSize(u16),
     InvalidProgramHeaderSize(u16),
     InvalidSectionHeaderSize(u16),
+    InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
+    TooManySections(u16),
+    InvalidOptionalHeaderMagic(u16),
+    OverlappingHeaderRegion,
     OffsetOverflow,
     OutOfBounds,
 }
@@ -133,6 +149,27 @@ impl fmt::Display for BinaryParseError {
                     "invalid ELF64 section header entry size {sz} (minimum {ELF64_SHDR_MIN_SIZE})"
                 )
             }
+            Self::InvalidSectionStringIndex { shstrndx, shnum } => {
+                write!(
+                    f,
+                    "invalid ELF64 e_shstrndx {shstrndx} (must be < e_shnum {shnum})"
+                )
+            }
+            Self::TooManySections(count) => {
+                write!(
+                    f,
+                    "PE/COFF NumberOfSections {count} exceeds practical Windows Loader cap ({PE_MAX_SECTIONS})"
+                )
+            }
+            Self::InvalidOptionalHeaderMagic(magic) => {
+                write!(
+                    f,
+                    "unsupported PE OptionalHeader magic 0x{magic:04x} (expected PE32 0x010b or PE32+ 0x020b)"
+                )
+            }
+            Self::OverlappingHeaderRegion => {
+                f.write_str("PE/COFF header or section table overlaps DOS/PE header region")
+            }
             Self::OffsetOverflow => f.write_str("binary offset or size arithmetic overflow"),
             Self::OutOfBounds => f.write_str("binary offset or region out of bounds"),
         }
@@ -154,6 +191,7 @@ pub struct Elf64Header {
     pub e_shoff: u64,
     pub e_shentsize: u16,
     pub e_shnum: u16,
+    pub e_shstrndx: u16,
 }
 
 impl Elf64Header {
@@ -291,7 +329,15 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         e_shoff: read_u64(40..48)?,
         e_shentsize: read_u16(58..60)?,
         e_shnum: read_u16(60..62)?,
+        e_shstrndx: read_u16(62..64)?,
     };
+
+    if parsed.e_shnum > 0 && parsed.e_shstrndx >= parsed.e_shnum {
+        return Err(BinaryParseError::InvalidSectionStringIndex {
+            shstrndx: parsed.e_shstrndx,
+            shnum: parsed.e_shnum,
+        });
+    }
 
     // التحقق الإجباري من حدود جدول Program Headers (رؤية المحمّل الفعلية في النواة)
     let _ = parsed.program_table(raw)?;
@@ -334,6 +380,19 @@ pub enum PhdrError {
     SegmentOutOfBounds {
         index: usize,
     },
+    VirtualAddressOverflow {
+        index: usize,
+    },
+    InvalidLoadAlignment {
+        index: usize,
+        p_offset: u64,
+        p_vaddr: u64,
+        p_align: u64,
+    },
+    OverlappingLoadSegments {
+        first_index: usize,
+        second_index: usize,
+    },
 }
 
 impl fmt::Display for PhdrError {
@@ -355,16 +414,38 @@ impl fmt::Display for PhdrError {
             Self::SegmentOutOfBounds { index } => {
                 write!(f, "ELF64 phdr[{index}] file range out of bounds")
             }
+            Self::VirtualAddressOverflow { index } => {
+                write!(f, "ELF64 phdr[{index}] p_vaddr + p_memsz overflows u64")
+            }
+            Self::InvalidLoadAlignment {
+                index,
+                p_offset,
+                p_vaddr,
+                p_align,
+            } => write!(
+                f,
+                "ELF64 PT_LOAD phdr[{index}] violates p_offset ({p_offset}) % p_align ({p_align}) == p_vaddr ({p_vaddr}) % p_align"
+            ),
+            Self::OverlappingLoadSegments {
+                first_index,
+                second_index,
+            } => write!(
+                f,
+                "ELF64 PT_LOAD phdr[{first_index}] and phdr[{second_index}] overlap in virtual memory"
+            ),
         }
     }
 }
 
 impl std::error::Error for PhdrError {}
 
-/// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من ثلاثة ثوابت أمنية:
+/// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من الثوابت الأمنية التالية:
 /// 1) `p_filesz <= p_memsz`،
-/// 2) أن نطاق الملف `p_offset..p_offset + p_filesz` يقع بالكامل داخل `raw` بلا فيضان،
-/// 3) رفض أي شريحة تنتهك سياسة `W^X` (`PF_W | PF_X` معًا، سواء في `PT_LOAD` أو `PT_GNU_STACK`).
+/// 2) عدم فيضان `p_vaddr.checked_add(p_memsz)`،
+/// 3) محاذاة `PT_LOAD` (`p_offset % p_align == p_vaddr % p_align` عند `p_align > 1`)،
+/// 4) عدم تداخل شرائح `PT_LOAD` في الفضاء الافتراضي،
+/// 5) أن نطاق الملف `p_offset..p_offset + p_filesz` يقع بالكامل داخل `raw` بلا فيضان،
+/// 6) رفض أي شريحة تنتهك سياسة `W^X` (`PF_W | PF_X` معًا، سواء في `PT_LOAD` أو `PT_GNU_STACK`).
 pub fn parse_elf64_program_headers(
     raw: &[u8],
     hdr: &Elf64Header,
@@ -403,6 +484,7 @@ pub fn parse_elf64_program_headers(
     };
 
     let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
+    let mut load_ranges: Vec<(usize, u64, u64)> = Vec::new();
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
             p_type: read_u32(entry, 0)?,
@@ -422,6 +504,33 @@ pub fn parse_elf64_program_headers(
                 memsz: phdr.p_memsz,
             });
         }
+        let vaddr_end = phdr
+            .p_vaddr
+            .checked_add(phdr.p_memsz)
+            .ok_or(PhdrError::VirtualAddressOverflow { index })?;
+
+        if phdr.p_type == PT_LOAD {
+            if phdr.p_align > 1 && (phdr.p_offset % phdr.p_align) != (phdr.p_vaddr % phdr.p_align) {
+                return Err(PhdrError::InvalidLoadAlignment {
+                    index,
+                    p_offset: phdr.p_offset,
+                    p_vaddr: phdr.p_vaddr,
+                    p_align: phdr.p_align,
+                });
+            }
+            if phdr.p_memsz > 0 {
+                for &(prev_idx, prev_start, prev_end) in &load_ranges {
+                    if phdr.p_vaddr < prev_end && prev_start < vaddr_end {
+                        return Err(PhdrError::OverlappingLoadSegments {
+                            first_index: prev_idx,
+                            second_index: index,
+                        });
+                    }
+                }
+                load_ranges.push((index, phdr.p_vaddr, vaddr_end));
+            }
+        }
+
         if phdr.is_rwx() {
             return Err(PhdrError::WritableExecutableSegment {
                 index,
@@ -446,6 +555,15 @@ pub fn parse_elf64_program_headers(
     Ok(out)
 }
 
+/// صيغة الترويسة الاختيارية لملف `PE`: `PE32` (32-bit) مقابل `PE32+` (64-bit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeFormat {
+    /// `PE32` (`OptionalHeader.Magic == 0x010B`).
+    Pe32,
+    /// `PE32+` (`OptionalHeader.Magic == 0x020B`).
+    Pe32Plus,
+}
+
 /// حقول ترويسة `COFF` (20 بايت) التالية مباشرةً بعد توقيع `PE\0\0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeCoffHeader {
@@ -453,6 +571,68 @@ pub struct PeCoffHeader {
     pub machine: u16,
     pub number_of_sections: u16,
     pub size_of_optional_header: u16,
+}
+
+impl PeCoffHeader {
+    /// يميّز بين `PE32` (`0x010B`) و `PE32+` (`0x020B`) من حقل `Magic` في بداية `OptionalHeader`
+    /// بعد التحقق من عدم تداخل الترويسات ومن حدود الملف.
+    pub fn optional_header_format(&self, raw: &[u8]) -> Result<PeFormat, BinaryParseError> {
+        if self.pe_offset < PE_DOS_HEADER_MIN_LEN {
+            return Err(BinaryParseError::OverlappingHeaderRegion);
+        }
+        let opt_start = self
+            .pe_offset
+            .checked_add(4)
+            .and_then(|v| v.checked_add(PE_COFF_HEADER_LEN))
+            .ok_or(BinaryParseError::OffsetOverflow)?;
+        let opt_len = usize::from(self.size_of_optional_header);
+        if opt_len < 2 {
+            return Err(BinaryParseError::Truncated);
+        }
+        let opt_end = opt_start
+            .checked_add(opt_len)
+            .ok_or(BinaryParseError::OffsetOverflow)?;
+        let opt = raw
+            .get(opt_start..opt_end)
+            .ok_or(BinaryParseError::OutOfBounds)?;
+        let magic = u16::from_le_bytes([opt[0], opt[1]]);
+        match magic {
+            PE32_OPTIONAL_MAGIC => Ok(PeFormat::Pe32),
+            PE32_PLUS_OPTIONAL_MAGIC => Ok(PeFormat::Pe32Plus),
+            other => Err(BinaryParseError::InvalidOptionalHeaderMagic(other)),
+        }
+    }
+
+    /// يقتطع شريحة جدول المقاطع (`Section Table`، 40 بايت لكل مدخل) صفري النسخ بعد التحقق من:
+    /// 1) عدم تداخل `e_lfanew` مع ترويسة DOS (`pe_offset >= 64`)،
+    /// 2) سقف محمّل Windows العملي (`number_of_sections <= PE_MAX_SECTIONS` = 96)،
+    /// 3) أن `OptionalHeader` وجدول المقاطع يقعان بالكامل داخل `raw` بلا فيضان أو تداخل مع الترويسات.
+    pub fn section_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
+        if self.pe_offset < PE_DOS_HEADER_MIN_LEN {
+            return Err(BinaryParseError::OverlappingHeaderRegion);
+        }
+        if self.number_of_sections > PE_MAX_SECTIONS {
+            return Err(BinaryParseError::TooManySections(self.number_of_sections));
+        }
+        let headers_end = self
+            .pe_offset
+            .checked_add(4)
+            .and_then(|v| v.checked_add(PE_COFF_HEADER_LEN))
+            .and_then(|v| v.checked_add(usize::from(self.size_of_optional_header)))
+            .ok_or(BinaryParseError::OffsetOverflow)?;
+        if raw.get(..headers_end).is_none() {
+            return Err(BinaryParseError::OutOfBounds);
+        }
+        if self.number_of_sections == 0 {
+            return Ok(&[]);
+        }
+        slice_checked_region(
+            raw,
+            headers_end as u64,
+            u64::from(self.number_of_sections),
+            PE_SECTION_HEADER_LEN as u64,
+        )
+    }
 }
 
 /// يتحقق من توقيع ملف `PE` (`MZ` ثم إزاحة `e_lfanew` عند `60..64` تشير إلى `PE\0\0`)
@@ -507,6 +687,9 @@ pub fn parse_pe_coff_header(raw: &[u8]) -> Result<PeCoffHeader, BinaryParseError
             .try_into()
             .map_err(|_| BinaryParseError::Truncated)?,
     );
+    if number_of_sections > PE_MAX_SECTIONS {
+        return Err(BinaryParseError::TooManySections(number_of_sections));
+    }
     let size_of_optional_header = u16::from_le_bytes(
         coff.get(16..18)
             .ok_or(BinaryParseError::Truncated)?
@@ -603,6 +786,10 @@ pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
 /// وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية المحدودة (`MAX_MEM`)،
 /// وسقف مخرجات المضيف (`MAX_EMIT`)، واستدعاءات المضيف المقيَّدة بالصلاحيات (`caps`)،
 /// والحسابات المحمية (`checked_*`).
+///
+/// **ملاحظة معمارية (مدى القفز):** معامل القفز في `OP_JMP`/`OP_JZ`/`OP_JNZ` من النوع `u8`،
+/// مما يقيّد أهداف القفز بأول `256` بايت فقط (`<= 255`)؛ للبرامج الأكبر يلزم استخدام معامل
+/// أوسع مثل `u16` (عنوان مطلق) أو `i32` (إزاحة نسبية).
 ///
 /// يعيد `(top_of_stack, emitted_values)` عند الوصول إلى `OP_HALT`.
 pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
@@ -767,6 +954,7 @@ mod tests {
                 e_shoff: 120,
                 e_shentsize: 64,
                 e_shnum: 2,
+                e_shstrndx: 0,
             }
         );
         assert_eq!(parsed.program_table(&elf_le).unwrap().len(), 56);
@@ -1288,5 +1476,184 @@ mod tests {
 
         let mid_instruction_jnz = [OP_PUSH_U8, 1, OP_JNZ, 5, OP_PUSH_U8, OP_HALT];
         assert_eq!(run_vm(&mid_instruction_jnz, 20, 0), Err(VmError::BadOpcode));
+    }
+
+    #[test]
+    fn elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap() {
+        // 1) e_shstrndx >= e_shnum عند وجود مقاطع (e_shnum == 2) يُرفض
+        let mut bad_shstrndx = sample_elf64_le();
+        bad_shstrndx[62..64].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(
+            parse_elf64_header(&bad_shstrndx),
+            Err(BinaryParseError::InvalidSectionStringIndex {
+                shstrndx: 2,
+                shnum: 2,
+            })
+        );
+
+        // بناء ملف ELF64 بشريحتين PT_LOAD للتحقق من المحاذاة والفيضان والتداخل
+        let make_two_load_elf = |s0: (u64, u64, u64, u64, u64), s1: (u64, u64, u64, u64, u64)| {
+            let mut elf = vec![0u8; 4096];
+            elf[0..4].copy_from_slice(b"\x7fELF");
+            elf[4] = 2;
+            elf[5] = 1;
+            elf[6] = 1;
+            elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+            elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+            elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+            elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+            elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes());
+            elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+            elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+            for (idx, (p_offset, p_vaddr, p_filesz, p_memsz, p_align)) in
+                [s0, s1].into_iter().enumerate()
+            {
+                let base = 64 + idx * 56;
+                elf[base..base + 4].copy_from_slice(&PT_LOAD.to_le_bytes());
+                elf[base + 4..base + 8].copy_from_slice(&PF_R.to_le_bytes());
+                elf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+                elf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+                elf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+                elf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+                elf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+            }
+            elf
+        };
+
+        // 2) شريحتان PT_LOAD متوافقتا المحاذاة وغير متداخلتين تنجحان
+        let valid_two = make_two_load_elf(
+            (0x200, 0x40_0200, 64, 64, 0x1000),
+            (0x400, 0x40_1400, 64, 128, 0x1000),
+        );
+        let hdr = parse_elf64_header(&valid_two).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&valid_two, &hdr).unwrap().len(),
+            2
+        );
+
+        // 3) مخالفة محاذاة PT_LOAD (p_offset % p_align != p_vaddr % p_align)
+        let bad_align = make_two_load_elf(
+            (0x200, 0x40_0201, 64, 64, 0x1000),
+            (0x400, 0x40_1400, 64, 128, 0x1000),
+        );
+        let hdr = parse_elf64_header(&bad_align).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&bad_align, &hdr),
+            Err(PhdrError::InvalidLoadAlignment {
+                index: 0,
+                p_offset: 0x200,
+                p_vaddr: 0x40_0201,
+                p_align: 0x1000,
+            })
+        );
+
+        // 4) فيضان p_vaddr + p_memsz
+        let vaddr_overflow = make_two_load_elf(
+            (0x200, u64::MAX - 15, 0, 32, 0),
+            (0x400, 0x40_1400, 64, 128, 0x1000),
+        );
+        let hdr = parse_elf64_header(&vaddr_overflow).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&vaddr_overflow, &hdr),
+            Err(PhdrError::VirtualAddressOverflow { index: 0 })
+        );
+
+        // 5) تداخل شريحتين PT_LOAD في الذاكرة الافتراضية
+        let overlapping = make_two_load_elf(
+            (0x200, 0x40_0200, 64, 0x300, 0x1000),
+            (0x400, 0x40_0400, 64, 0x200, 0x1000),
+        );
+        let hdr = parse_elf64_header(&overlapping).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&overlapping, &hdr),
+            Err(PhdrError::OverlappingLoadSegments {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn pe_coff_enforces_section_cap_header_overlap_section_bounds_and_pe32_vs_pe32_plus() {
+        let build_pe = |pe_offset: usize,
+                        num_sections: u16,
+                        opt_size: u16,
+                        opt_magic: u16,
+                        total_len: usize| {
+            let mut pe = vec![0u8; total_len];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[60..64].copy_from_slice(&(pe_offset as u32).to_le_bytes());
+            pe[pe_offset..pe_offset + 4].copy_from_slice(b"PE\0\0");
+            pe[pe_offset + 4..pe_offset + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+            pe[pe_offset + 6..pe_offset + 8].copy_from_slice(&num_sections.to_le_bytes());
+            pe[pe_offset + 20..pe_offset + 22].copy_from_slice(&opt_size.to_le_bytes());
+            let opt_start = pe_offset + 4 + PE_COFF_HEADER_LEN;
+            if opt_size >= 2 && opt_start + 2 <= pe.len() {
+                pe[opt_start..opt_start + 2].copy_from_slice(&opt_magic.to_le_bytes());
+            }
+            pe
+        };
+
+        // 1) PE32 (0x010B) و PE32+ (0x020B) صالحان مع جدول مقاطع ضمن الحدود
+        let pe32 = build_pe(64, 2, 224, PE32_OPTIONAL_MAGIC, 64 + 4 + 20 + 224 + 2 * 40);
+        let hdr32 = parse_pe_coff_header(&pe32).unwrap();
+        assert_eq!(hdr32.optional_header_format(&pe32), Ok(PeFormat::Pe32));
+        assert_eq!(hdr32.section_table(&pe32).unwrap().len(), 80);
+
+        let pe32_plus = build_pe(
+            80,
+            3,
+            240,
+            PE32_PLUS_OPTIONAL_MAGIC,
+            80 + 4 + 20 + 240 + 3 * 40,
+        );
+        let hdr64 = parse_pe_coff_header(&pe32_plus).unwrap();
+        assert_eq!(
+            hdr64.optional_header_format(&pe32_plus),
+            Ok(PeFormat::Pe32Plus)
+        );
+        assert_eq!(hdr64.section_table(&pe32_plus).unwrap().len(), 120);
+
+        // 2) سحر OptionalHeader غير معروف يُرفض
+        let bad_magic = build_pe(64, 1, 224, 0x0107, 64 + 4 + 20 + 224 + 40);
+        let hdr_bad = parse_pe_coff_header(&bad_magic).unwrap();
+        assert_eq!(
+            hdr_bad.optional_header_format(&bad_magic),
+            Err(BinaryParseError::InvalidOptionalHeaderMagic(0x0107))
+        );
+
+        // 3) تجاوز سقف محمّل Windows العملي (NumberOfSections > 96) يُرفض
+        let too_many = build_pe(64, PE_MAX_SECTIONS + 1, 0, 0, 128);
+        assert_eq!(
+            parse_pe_coff_header(&too_many),
+            Err(BinaryParseError::TooManySections(PE_MAX_SECTIONS + 1))
+        );
+
+        // 4) تداخل e_lfanew مع ترويسة DOS (< 64) يُرفض عند فحص الترويسة الاختيارية وجدول المقاطع
+        let mut overlapping_dos = vec![0u8; 256];
+        overlapping_dos[0..2].copy_from_slice(b"MZ");
+        overlapping_dos[60..64].copy_from_slice(&16u32.to_le_bytes());
+        overlapping_dos[16..20].copy_from_slice(b"PE\0\0");
+        overlapping_dos[22..24].copy_from_slice(&1u16.to_le_bytes());
+        overlapping_dos[36..38].copy_from_slice(&16u16.to_le_bytes());
+        let overlap_hdr = parse_pe_coff_header(&overlapping_dos).unwrap();
+        assert_eq!(
+            overlap_hdr.section_table(&overlapping_dos),
+            Err(BinaryParseError::OverlappingHeaderRegion)
+        );
+        assert_eq!(
+            overlap_hdr.optional_header_format(&overlapping_dos),
+            Err(BinaryParseError::OverlappingHeaderRegion)
+        );
+
+        // 5) جدول مقاطع يمتد خارج حدود الملف يُرفض بـ OutOfBounds
+        let truncated_sections =
+            build_pe(64, 3, 240, PE32_PLUS_OPTIONAL_MAGIC, 64 + 4 + 20 + 240 + 40);
+        let hdr_trunc = parse_pe_coff_header(&truncated_sections).unwrap();
+        assert_eq!(
+            hdr_trunc.section_table(&truncated_sections),
+            Err(BinaryParseError::OutOfBounds)
+        );
     }
 }

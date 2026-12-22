@@ -73,6 +73,11 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
 /// مع ربط معرّف المجموعة (`SuiteId`) والنص المغلّف (`kem_ciphertext`) ووسم فصل النطاق (`domain_label`)
 /// وسياق التوسعة (`info`)، مع تصفير `IKM` و `OKM` المؤقت تلقائيًا عبر `Zeroizing`.
+///
+/// **مطلب أمني حرج (التوافق مع `X-Wing`):**
+/// يجب على المستدعي تضمين المفتاحين العامّين لـ `X25519` لكلا الطرفين (`pk_X` و `ct_X`)
+/// أو بصمة سجل المصافحة الكامل (`transcript_hash`) داخل المعامل `info` لمنع هجمات استبدال
+/// المفتاح العام وإعادة التغليف، بما يتوافق مع مُجمِّع `X-Wing` الهجين.
 pub fn derive_hybrid_session_key(
     suite: SuiteId,
     classical_shared: &[u8; 32],
@@ -99,6 +104,7 @@ pub fn derive_hybrid_session_key(
     let ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
 
     // تصفير المخزن الوسيط `okm` تلقائيًا عند انتهاء الدالة حتى بعد نسخه إلى `SecretKey`.
+    // للتوافق مع X-Wing يجب أن يتضمن `info` كلا المفتاحين العامّين لـ X25519 (pk_X/ct_X) أو transcript_hash.
     let mut okm = Zeroizing::new([0u8; 32]);
     hk.expand_multi_info(
         &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
