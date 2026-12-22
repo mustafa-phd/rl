@@ -194,6 +194,9 @@ pub enum CgroupError {
 }
 
 /// نموذج ضبط موارد `Cgroups v2` بسقفين صارمين للذاكرة والعمليات.
+///
+/// > **ملاحظة وحدات Linux:** في واجهة نواة Linux الحقيقية (`cgroupfs`) يُقاس `memory.max`
+/// > بـ **البايت (bytes)** وليس بالكيلوبايت (`KiB`) كما في هذا المحاكي التعليمي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CgroupV2 {
     mem_max_kb: u64,
@@ -213,7 +216,7 @@ impl CgroupV2 {
         }
     }
 
-    /// سقف الذاكرة المسموح به بالكيلوبايت.
+    /// سقف الذاكرة المسموح به بالكيلوبايت (`KiB`) في هذا المحاكي (`memory.max` في نواة Linux `cgroupfs` يُقاس بـ **البايت**).
     pub const fn mem_max_kb(&self) -> u64 {
         self.mem_max_kb
     }
@@ -340,6 +343,8 @@ impl ArtifactState for ProvenanceVerified {}
 /// خطأ التحقق من إثبات مصدر `SLSA`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProvenanceError {
+    /// اسم الثنائي لا يطابق الاسم المثبَّت في إثبات المصدر (منع استبدال الإثبات `Provenance Substitution`).
+    ArtifactNameMismatch,
     /// الباني (Builder) لا يطابق الهوية الموثوقة في الإثبات.
     UntrustedBuilder,
     /// بصمة الثنائي لا تطابق البصمة المتوقعة أو أنها فارغة.
@@ -349,6 +354,7 @@ pub enum ProvenanceError {
 /// إثبات مصدر بناء مبسّط (`SLSA Attestation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlsaAttestation {
+    pub artifact_name: &'static str,
     pub expected_sha256: &'static str,
     pub trusted_builder: &'static str,
 }
@@ -371,8 +377,10 @@ impl Artifact<Unverified> {
         }
     }
 
-    /// تحقّق من الباني الموثوق وبصمة الثنائي للانتقال إلى `Artifact<ProvenanceVerified>`.
+    /// تحقّق من تطابق اسم الثنائي والباني الموثوق وبصمة الثنائي للانتقال إلى `Artifact<ProvenanceVerified>`.
     ///
+    /// - إن كان `self.name != att.artifact_name` أعد `Err(ProvenanceError::ArtifactNameMismatch)`
+    ///   (يمنع استبدال إثبات مصدر `Provenance Substitution` بين ثنائيين مختلفين).
     /// - إن كان `builder != att.trusted_builder` أعد `Err(ProvenanceError::UntrustedBuilder)`.
     /// - إن كانت البصمة فارغة أو لم تطابق `att.expected_sha256` عبر `verify_pinned_fingerprint`
     ///   أعد `Err(ProvenanceError::DigestMismatch)`.
@@ -382,7 +390,9 @@ impl Artifact<Unverified> {
         _att: &SlsaAttestation,
         _builder: &str,
     ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-        todo!("تحقق من الباني الموثوق ثم قارن البصمتين بـ verify_pinned_fingerprint وانقل الحالة")
+        todo!(
+            "تحقق من self.name == att.artifact_name ثم الباني الموثوق ثم قارن البصمتين بـ verify_pinned_fingerprint وانقل الحالة"
+        )
     }
 }
 
@@ -476,6 +486,10 @@ mod tests {
             ManglingScheme::V0
         );
         assert_eq!(classify_rust_symbol("_RC7mycrate"), ManglingScheme::V0);
+        assert_eq!(
+            classify_rust_symbol("_RMCs1234_7mycrate3Foo"),
+            ManglingScheme::V0
+        );
         // رموز C تبدأ بـ `_R` أو بادئات ناقصة لا يجوز تصنيفها خطأً كـ `V0`
         assert_eq!(classify_rust_symbol("_READ"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_RESET"), ManglingScheme::Unknown);
@@ -483,8 +497,10 @@ mod tests {
             classify_rust_symbol("_RUNTIME_INIT"),
             ManglingScheme::Unknown
         );
+        assert_eq!(classify_rust_symbol("_RINIT"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_RC_INIT"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_R"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RN"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("fast_xor"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_Z3fooi"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_"), ManglingScheme::Unknown);
@@ -703,9 +719,16 @@ mod tests {
         assert_send_sync::<Artifact<ProvenanceVerified>>();
 
         let att = SlsaAttestation {
+            artifact_name: "edge-gw",
             expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
             trusted_builder: "github-actions-slsa3",
         };
+
+        let wrong_name = Artifact::new("other-service", "e3b0c44298fc1c149afbf4c8996fb924");
+        assert_eq!(
+            wrong_name.verify(&att, "github-actions-slsa3").unwrap_err(),
+            ProvenanceError::ArtifactNameMismatch
+        );
 
         let bad_builder = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
         assert_eq!(
@@ -720,6 +743,7 @@ mod tests {
         );
 
         let empty_att = SlsaAttestation {
+            artifact_name: "edge-gw",
             expected_sha256: "",
             trusted_builder: "github-actions-slsa3",
         };
@@ -734,7 +758,7 @@ mod tests {
         let raw = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
         let verified = raw
             .verify(&att, "github-actions-slsa3")
-            .expect("يجب أن ينجح التحقق عند تطابق الباني والبصمة");
+            .expect("يجب أن ينجح التحقق عند تطابق اسم الثنائي والباني والبصمة");
         assert_eq!(verified.sha256(), "e3b0c44298fc1c149afbf4c8996fb924");
         assert_eq!(deploy_verified(&verified), "edge-gw");
     }
