@@ -66,6 +66,7 @@
 - IETF RFC 9700 — Best Current Practice for OAuth 2.0 Security — https://datatracker.ietf.org/doc/html/rfc9700
 - OpenID Connect Core 1.0 Specification — https://openid.net/specs/openid-connect-core-1_0.html
 - IETF RFC 7519 — JSON Web Token (JWT) — https://datatracker.ietf.org/doc/html/rfc7519
+- IETF RFC 9068 — JSON Web Token (JWT) Profile for OAuth 2.0 Access Tokens — https://datatracker.ietf.org/doc/html/rfc9068
 - PASETO (Platform-Agnostic Security Tokens) — https://paseto.io/
 - jsonwebtoken (JWT Creation & Validation in Rust) — https://docs.rs/jsonwebtoken/
 - pasetors (PASETO v2/v3/v4 Implementation in Rust) — https://docs.rs/pasetors/
@@ -149,6 +150,11 @@
 - zeroize (Secure Memory Zeroing in Rust) — https://docs.rs/zeroize/
 - RustCrypto Organization — https://github.com/RustCrypto
 - The Rust Fuzz Book — https://rust-fuzz.github.io/book/
+- RustSec Advisory Database — https://rustsec.org/
+- cargo-deny (Cargo Dependency Auditing & Policy Enforcement) — https://embarkstudios.github.io/cargo-deny/
+- cargo-vet (Supply-Chain Audit Verification for Rust Dependencies) — https://mozilla.github.io/cargo-vet/
+- cargo-auditable (Embed Dependency Trees into Compiled Rust Binaries) — https://github.com/rust-secure-code/cargo-auditable
+- Reproducible Builds — https://reproducible-builds.org/
 - object (Unified ELF/PE/Mach-O Binary Parsing in Rust) — https://docs.rs/object/
 - goblin (ELF, Mach-O, and PE Binary Parser in Rust) — https://docs.rs/goblin/
 
