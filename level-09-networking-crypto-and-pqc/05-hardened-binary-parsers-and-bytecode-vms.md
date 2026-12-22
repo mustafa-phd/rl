@@ -34,7 +34,7 @@
   1. **فهرس جدول أسماء المقاطع:** التحقق من **`e_shstrndx < e_shnum`** (عند وجود مقاطع `e_shnum > 0` وغياب `SHN_UNDEF`) قبل فهرسة `.shstrtab`.
   2. **تطابق محاذاة `PT_LOAD`:** عند كون `p_align > 1` (وقوة للعدد 2)، التحقق من **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية تعيين الصفحات (`mmap`) بلا تعارض.
   3. **فيضان العناوين الافتراضية:** فحص **`p_vaddr.checked_add(p_memsz)`** لمنع التفاف نطاق الذاكرة الافتراضية للمقطع.
-  4. **رفض تداخل مقاطع `PT_LOAD`:** فرز نطاقات `[p_vaddr, p_vaddr + p_memsz)` والتأكد من عدم تداخل مقطعين في الفضاء الافتراضي (منع التلاعب بصلاحيات الصفحات وتجاوز `W^X`).
+  4. **رفض تداخل صفحات `PT_LOAD` وتداخل الترويسة:** تقريب كل نطاق `PT_LOAD` غير فارغ إلى حدود الصفحات `[page_start, page_end)` باستخدام `page_size = p_align.max(0x1000)` (مع فحص فيضان التقريب للأعلى) وفرزها لرفض أي تداخل صفحي (لمنع تجاور `PF_R|PF_X` و`PF_R|PF_W` على الصفحة نفسها وكسر `W^X`)، مع رفض `e_phoff < 64` عند `e_phnum > 0` و`e_shoff < 64` عند `e_shnum > 0`.
 
 ### ب. تشريح `PE/COFF` (Windows) وحماية الإزاحات المتسلسلة
 يتكوّن ملف **PE** من سلسلة مؤشرات إزاحة متتابعة؛ أي كسر أو فيضان في حلقة واحدة يفتح ثغرة قراءة خارج الحدود أو هجوم **ملفات متعددة الوجوه (Polyglot Binaries)**:
@@ -111,9 +111,9 @@ fn parse_elf64_header(raw: &[u8]) -> Option<Elf64Header> {
     let phentsize = read_u16(hdr[54..56].try_into().ok()?);
     let phnum = read_u16(hdr[56..58].try_into().ok()?);
 
-    // التحقق من حدود جدول Program Headers بحسابات checked_* لمنع فيضان u64 واقتطاع usize
+    // التحقق من عدم تداخل جدول Program Headers مع الترويسة ومن حدوده بحسابات checked_*
     if phnum > 0 {
-        if phentsize < 56 { return None; }
+        if phoff < 64 || phentsize < 56 { return None; }
         let table_size = u64::from(phentsize).checked_mul(u64::from(phnum))?;
         let table_end = phoff.checked_add(table_size)?;
         let start = usize::try_from(phoff).ok()?;
@@ -140,6 +140,9 @@ fn main() {
     assert_eq!((parsed.is_little_endian, parsed.e_type, parsed.machine, parsed.entry_point), (true, 3, 0x3E, 0x401000));
     assert_eq!((parsed.phoff, parsed.phentsize, parsed.phnum), (64, 56, 1));
     assert_eq!(parse_elf64_header(&elf[..100]), None); // جدول Program Headers مبتور يُرفض بأمان
+    let mut overlap = elf;
+    overlap[32..40].copy_from_slice(&8u64.to_le_bytes()); // e_phoff < 64 يتداخل مع الترويسة
+    assert_eq!(parse_elf64_header(&overlap), None);
     println!("ELF64 verified: {parsed:?}");
 }
 ```
