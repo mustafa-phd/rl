@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 70 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 71 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -74,13 +74,24 @@
 - OWASP Kubernetes Top 10 — https://owasp.org/www-project-kubernetes-top-ten/
 - OWASP API Security Top 10:2023 — https://owasp.org/API-Security/editions/2023/en/0x11-t10/
 - OWASP Top 10 for LLM Applications — https://genai.owasp.org/llm-top-10/
+- OWASP Top 10 for Agentic Applications (2026) — https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/
+- OWASP ASVS 5.0 (Application Security Verification Standard) — https://owasp.org/www-project-application-security-verification-standard/
 - OWASP Cheat Sheet Series (Auth, Authz, CSRF, XSS, SSRF, DoS, GraphQL) — https://cheatsheetseries.owasp.org/
 - OWASP Web Security Testing Guide (WSTG) — https://owasp.org/www-project-web-security-testing-guide/
+- MITRE CWE Top 25 Most Dangerous Software Weaknesses — https://cwe.mitre.org/top25/
 - PortSwigger Web Security Academy — https://portswigger.net/web-security
+- W3C WebAuthn Level 2 Specification (Web Authentication / Passkeys) — https://www.w3.org/TR/webauthn-2/
+- FIDO2 Specifications (FIDO Alliance) — https://fidoalliance.org/specifications/
+- Have I Been Pwned (HIBP) Pwned Passwords API (k-Anonymity) — https://haveibeenpwned.com/API/v3#PwnedPasswords
+- IETF RFC 8628 — OAuth 2.0 Device Authorization Grant — https://datatracker.ietf.org/doc/html/rfc8628
 - IETF RFC 8725 — JSON Web Token Best Current Practices — https://datatracker.ietf.org/doc/html/rfc8725
 - IETF RFC 9112 — HTTP/1.1 Message Syntax and Routing — https://datatracker.ietf.org/doc/html/rfc9112
+- IETF RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification — https://datatracker.ietf.org/doc/html/rfc9207
+- IETF RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP) — https://datatracker.ietf.org/doc/html/rfc9449
 - W3C Fetch Metadata Request Headers — https://w3c.github.io/webappsec-fetch-metadata/
 - W3C Content Security Policy Level 3 — https://www.w3.org/TR/CSP3/
+- argon2 (Argon2id Password Hashing in Rust) — https://docs.rs/argon2/
+- webauthn-rs (WebAuthn / FIDO2 / Passkeys Server Library in Rust) — https://docs.rs/webauthn-rs/
 - subtle (Constant-Time Cryptographic Comparisons in Rust) — https://docs.rs/subtle/
 - hmac (Generic-Array HMAC Implementation in Rust) — https://docs.rs/hmac/
 - secrecy (Secret-Keeping Wrapper Types in Rust) — https://docs.rs/secrecy/
