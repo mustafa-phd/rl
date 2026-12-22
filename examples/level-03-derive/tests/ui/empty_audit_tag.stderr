@@ -1,0 +1,5 @@
+error: وسم audit_call لا يجوز أن يكون فارغًا
+ --> tests/ui/empty_audit_tag.rs:3:14
+  |
+3 | #[audit_call("")]
+  |              ^^

@@ -1,0 +1,5 @@
+error: طريقة HTTP غير مدعومة (المسموح: GET, POST, PUT, DELETE)
+ --> tests/ui/invalid_method.rs:9:9
+  |
+9 |         TRACE "/health" => ok;
+  |         ^^^^^

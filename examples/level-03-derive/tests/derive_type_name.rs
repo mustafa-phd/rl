@@ -14,6 +14,24 @@ enum LogLevel {
 #[derive(TypeName)]
 struct Envelope<T>(#[allow(dead_code)] T);
 
+#[derive(TypeName)]
+struct BorrowedEnvelope<'a, T>
+where
+    T: Clone,
+{
+    #[allow(dead_code)]
+    item: &'a T,
+}
+
+#[derive(TypeName)]
+enum BorrowedEvent<'a, T>
+where
+    T: std::fmt::Debug,
+{
+    Payload(#[allow(dead_code)] &'a T),
+    Empty,
+}
+
 #[audit_call("auth.login")]
 fn verify_token(token: &str) -> bool {
     token == "s3cr3t"
@@ -32,15 +50,27 @@ fn derives_type_name_for_struct_enum_and_generic() {
     assert_eq!(AuditReport::type_name(), "AuditReport");
     assert_eq!(LogLevel::type_name(), "LogLevel");
     assert_eq!(Envelope::<u32>::type_name(), "Envelope");
+    assert_eq!(
+        BorrowedEnvelope::<'_, String>::type_name(),
+        "BorrowedEnvelope"
+    );
+    assert_eq!(BorrowedEvent::<'_, u32>::type_name(), "BorrowedEvent");
 
     let _levels = [LogLevel::Info, LogLevel::Error];
     let _wrapped = Envelope(42u32);
+    let label = String::from("ok");
+    let _borrowed = BorrowedEnvelope { item: &label };
+    let code = 200u32;
+    let _events = [BorrowedEvent::Payload(&code), BorrowedEvent::Empty];
 }
 
 #[test]
-fn audit_call_attribute_preserves_signature_and_behavior() {
+fn audit_call_attribute_preserves_signature_and_records_tag_and_count() {
+    assert_eq!(verify_token_audit_info(), ("auth.login", 0));
     assert!(verify_token("s3cr3t"));
+    assert_eq!(verify_token_audit_info(), ("auth.login", 1));
     assert!(!verify_token("wrong"));
+    assert_eq!(verify_token_audit_info(), ("auth.login", 2));
 }
 
 #[test]

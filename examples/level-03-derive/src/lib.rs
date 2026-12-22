@@ -1,6 +1,6 @@
 //! حزمة الماكروز الإجرائية (`proc-macro = true`) للمستوى 3 (درس 3.4):
 //! - `#[derive(TypeName)]`: ماكرو اشتقاق يحافظ على الـ Generics عبر `split_for_impl()` ويرفض `union` بـ `syn::Error::new_spanned`.
-//! - `#[audit_call("tag")]`: ماكرو سمة (`#[proc_macro_attribute]`) يتحقق من الوسم بـ `syn::Error::new_spanned` ويغلّف الدالة.
+//! - `#[audit_call("tag")]`: ماكرو سمة (`#[proc_macro_attribute]`) يتحقق من الوسم بـ `syn::Error::new_spanned` ويزوّد الدالة بعدّاد ذري (`AtomicUsize`) ودالة استعلام مرافقة `<fn>_audit_info()`.
 //! - `route_table! { ... }`: ماكرو دالّي (`#[proc_macro]`) بمحلّل `syn::parse::Parse` مخصّص يولّد موجّه `match` صفري التكلفة.
 //!
 //! # رفض وسم فارغ في `#[audit_call]` بتشخيص دقيق الموضع
@@ -39,7 +39,7 @@
 //! ```
 
 use proc_macro::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{parse_macro_input, Data, DeriveInput, Ident, ItemFn, LitStr, Token};
@@ -67,7 +67,8 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// ماكرو سمة (`#[proc_macro_attribute]`) يوثّق الدالة بوسم تدقيق غير فارغ مع الحفاظ على توقيعها الكامل.
+/// ماكرو سمة (`#[proc_macro_attribute]`) يزوّد الدالة بعدّاد استدعاءات ذري (`AtomicUsize`)
+/// ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع الحفاظ على توقيع الدالة الكامل.
 #[proc_macro_attribute]
 pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let tag = parse_macro_input!(attr as LitStr);
@@ -83,13 +84,31 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let sig = &func.sig;
     let block = &func.block;
     let fn_name = &sig.ident;
+    let counter_ident = format_ident!(
+        "__AUDIT_CALL_COUNT_{}",
+        fn_name
+            .to_string()
+            .trim_start_matches("r#")
+            .to_ascii_uppercase()
+    );
+    let info_fn = format_ident!("{}_audit_info", fn_name);
 
     quote! {
+        #[doc(hidden)]
+        static #counter_ident: ::std::sync::atomic::AtomicUsize =
+            ::std::sync::atomic::AtomicUsize::new(0);
+
+        #[allow(dead_code)]
+        #vis fn #info_fn() -> (&'static str, usize) {
+            (
+                #tag,
+                #counter_ident.load(::std::sync::atomic::Ordering::Relaxed),
+            )
+        }
+
         #(#attrs)*
         #vis #sig {
-            let __audit_tag: &'static str = #tag;
-            let __audit_fn: &'static str = stringify!(#fn_name);
-            let _ = (__audit_tag, __audit_fn);
+            #counter_ident.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
             #block
         }
     }
