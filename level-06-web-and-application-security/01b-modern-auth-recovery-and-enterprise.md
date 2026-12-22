@@ -19,7 +19,7 @@
 ### 1) محقّق تأكيدات `WebAuthn` (الأصل، `rpIdHash`، التحدّي لمرة واحدة، `UP`/`UV`، وكشف الاستنساخ)
 
 ```rust
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
 const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
@@ -37,8 +37,15 @@ struct StoredPasskey {
     owner_user_id: u64,
     last_sign_count: u32,
     is_synced_passkey: bool,
+    frozen: bool,
 }
 
+struct PendingChallenge {
+    expected_user_id: u64,
+    require_uv: bool,
+}
+
+// مدخلات العميل فقط؛ سياسة الخادم (require_uv و expected_user_id) لا تُقرأ من العميل أبدًا
 struct AssertionInput<'a> {
     claimed_user_id: u64,
     credential_id: &'a str,
@@ -47,13 +54,12 @@ struct AssertionInput<'a> {
     challenge: &'a str,
     flags: u8,
     sign_count: u32,
-    require_uv: bool,
 }
 
 struct WebAuthnVerifier {
     expected_origin: String,
     expected_rp_id_hash: [u8; 32],
-    pending_challenges: HashSet<String>,
+    pending_challenges: HashMap<String, PendingChallenge>,
     credentials: HashMap<String, StoredPasskey>,
 }
 
@@ -62,23 +68,37 @@ impl WebAuthnVerifier {
         Self {
             expected_origin: expected_origin.to_string(),
             expected_rp_id_hash,
-            pending_challenges: HashSet::new(),
+            pending_challenges: HashMap::new(),
             credentials: HashMap::new(),
         }
     }
 
+    fn issue_challenge(&mut self, challenge: &str, expected_user_id: u64, require_uv: bool) {
+        self.pending_challenges.insert(
+            challenge.to_string(),
+            PendingChallenge { expected_user_id, require_uv },
+        );
+    }
+
     fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), &'static str> {
+        // 1. استهلاك التحدّي ذرّيًا أولًا (قبل origin/rpIdHash) لمنع Replay وإحراقه عند أي فشل
+        let pending = self
+            .pending_challenges
+            .remove(input.challenge)
+            .ok_or("unknown or replayed challenge")?;
         if input.origin != self.expected_origin { return Err("origin mismatch"); }
         if !ct_eq_32(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err("rpIdHash mismatch"); }
-        // استهلاك التحدّي ذرّيًا لمرة واحدة قبل متابعة التحقق لمنع Replay
-        if !self.pending_challenges.remove(input.challenge) {
-            return Err("unknown or replayed challenge");
-        }
         if (input.flags & FLAG_UP) == 0 { return Err("user presence (UP) flag missing"); }
-        if input.require_uv && (input.flags & FLAG_UV) == 0 { return Err("user verification (UV) required"); }
+        if pending.require_uv && (input.flags & FLAG_UV) == 0 {
+            return Err("user verification (UV) required");
+        }
+        if input.claimed_user_id != pending.expected_user_id {
+            return Err("credential does not belong to claimed account");
+        }
 
         let stored = self.credentials.get_mut(input.credential_id).ok_or("unknown credential")?;
-        if stored.owner_user_id != input.claimed_user_id {
+        if stored.frozen { return Err("credential is frozen due to suspected cloning"); }
+        if stored.owner_user_id != pending.expected_user_id {
             return Err("credential does not belong to claimed account");
         }
         // استثناء مفاتيح Passkeys المتزامنة التي تُبقي signCount == 0 دائمًا
@@ -86,6 +106,7 @@ impl WebAuthnVerifier {
             return Ok(());
         }
         if input.sign_count <= stored.last_sign_count {
+            stored.frozen = true; // تجميد المفتاح فورًا عند اشتباه الاستنساخ
             return Err("cloned authenticator suspected (signCount did not advance)");
         }
         stored.last_sign_count = input.sign_count;
@@ -98,23 +119,36 @@ fn main() {
     let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
     verifier.credentials.insert(
         "cred-hw-1".into(),
-        StoredPasskey { owner_user_id: 7, last_sign_count: 10, is_synced_passkey: false },
+        StoredPasskey { owner_user_id: 7, last_sign_count: 10, is_synced_passkey: false, frozen: false },
     );
-    verifier.pending_challenges.insert("ch-991".into());
 
+    verifier.issue_challenge("ch-1", 7, true);
     let valid = AssertionInput {
         claimed_user_id: 7, credential_id: "cred-hw-1", origin: "https://auth.example.com",
-        rp_id_hash: rp_hash, challenge: "ch-991", flags: FLAG_UP | FLAG_UV, sign_count: 11, require_uv: true,
+        rp_id_hash: rp_hash, challenge: "ch-1", flags: FLAG_UP | FLAG_UV, sign_count: 11,
     };
     assert_eq!(verifier.verify_assertion(&valid), Ok(()));
     assert_eq!(verifier.verify_assertion(&valid), Err("unknown or replayed challenge"));
-    let bad_rp = AssertionInput { rp_id_hash: [0xCD; 32], ..valid };
-    assert_eq!(verifier.verify_assertion(&bad_rp), Err("rpIdHash mismatch"));
+
+    // فشل origin يُحرق التحدّي فورًا فلا يُعاد استخدامه لاحقًا
+    verifier.issue_challenge("ch-2", 7, true);
+    let bad_origin = AssertionInput { origin: "https://evil.example", challenge: "ch-2", sign_count: 12, ..valid };
+    assert_eq!(verifier.verify_assertion(&bad_origin), Err("origin mismatch"));
+    let retry_burned = AssertionInput { challenge: "ch-2", sign_count: 12, ..valid };
+    assert_eq!(verifier.verify_assertion(&retry_burned), Err("unknown or replayed challenge"));
+
+    // عدم تقدّم signCount يجمّد المفتاح نهائيًا حتى لو جاء تأكيد لاحق بعدّاد أعلى
+    verifier.issue_challenge("ch-3", 7, true);
+    let cloned = AssertionInput { challenge: "ch-3", sign_count: 11, ..valid };
+    assert_eq!(verifier.verify_assertion(&cloned), Err("cloned authenticator suspected (signCount did not advance)"));
+    verifier.issue_challenge("ch-4", 7, true);
+    let after_freeze = AssertionInput { challenge: "ch-4", sign_count: 12, ..valid };
+    assert_eq!(verifier.verify_assertion(&after_freeze), Err("credential is frozen due to suspected cloning"));
     println!("WebAuthn assertion verifier passed");
 }
 ```
 
-- **تفكيك الصياغة (`pending_challenges.remove`):** حذف التحدّي ذرّيًا قبل إتمام بقية الفحوص (في الإنتاج عبر `GETDEL` في Redis أو معاملة `DELETE ... RETURNING` في قاعدة البيانات) يمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`).
+- **تفكيك الصياغة (`pending_challenges.remove` + `PendingChallenge` + `stored.frozen`):** حذف التحدّي ذرّيًا **أولًا** قبل فحص `origin` و`rpIdHash` (في الإنتاج عبر `GETDEL` في Redis أو `DELETE ... RETURNING` في قاعدة البيانات) يحرقه فور أول محاولة ويمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`)، كما يُبقي `expected_user_id` وسياسة `require_uv` على الخادم بدل الثقة بمدخلات العميل، بينما يجمّد `stored.frozen = true` المفتاح نهائيًا عند أول شذوذ في `signCount`.
 
 ### 2) رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ScopedToken<S>`) وإبطال الجلسات
 
@@ -147,30 +181,70 @@ mod recovery_auth {
 
     pub struct RecoveryService {
         used_tokens: HashSet<String>,
+        active_email_verifies: HashMap<u64, String>,
+        active_password_resets: HashMap<u64, String>,
         session_versions: HashMap<u64, u64>,
     }
 
     impl RecoveryService {
         pub fn new() -> Self {
-            Self { used_tokens: HashSet::new(), session_versions: HashMap::new() }
-        }
-
-        pub fn issue_email_verify(&self, user_id: u64, id: &str) -> ScopedToken<EmailVerifyScope> {
-            ScopedToken { user_id, token_id: format!("ev:{user_id}:{id}"), _scope: PhantomData }
-        }
-
-        pub fn issue_password_reset(&self, user_id: u64, id: &str) -> ScopedToken<PasswordResetScope> {
-            ScopedToken { user_id, token_id: format!("pr:{user_id}:{id}"), _scope: PhantomData }
-        }
-
-        // يستهلك PasswordResetScope فقط، ويبطل الرمز فورًا، ويرفع session_version لإبطال كل الجلسات النشطة
-        pub fn complete_password_reset(
-            &mut self,
-            token: ScopedToken<PasswordResetScope>,
-        ) -> Result<u64, &'static str> {
-            if !self.used_tokens.insert(token.token_id) {
-                return Err("reset token already consumed");
+            Self {
+                used_tokens: HashSet::new(),
+                active_email_verifies: HashMap::new(),
+                active_password_resets: HashMap::new(),
+                session_versions: HashMap::new(),
             }
+        }
+
+        fn issue_scoped<S: TokenScope>(
+            used: &mut HashSet<String>,
+            active: &mut HashMap<u64, String>,
+            prefix: &str,
+            user_id: u64,
+            id: &str,
+        ) -> Result<ScopedToken<S>, &'static str> {
+            let trimmed = id.trim();
+            if trimmed.is_empty() { return Err("token id must not be empty"); }
+            let token_id = format!("{prefix}:{user_id}:{trimmed}");
+            // رفض المعرّف المستهلَك أو النشط المكرّر قبل أي تعديل لحماية الرمز الحي
+            if used.contains(&token_id) { return Err("token already consumed"); }
+            if active.get(&user_id).is_some_and(|a| a == &token_id) {
+                return Err("duplicate active recovery token");
+            }
+            if let Some(prev) = active.insert(user_id, token_id.clone()) {
+                used.insert(prev); // إبطال الرمز النشط السابق فور إصدار رمز أحدث
+            }
+            Ok(ScopedToken { user_id, token_id, _scope: PhantomData })
+        }
+
+        pub fn issue_email_verify(
+            &mut self, user_id: u64, id: &str,
+        ) -> Result<ScopedToken<EmailVerifyScope>, &'static str> {
+            Self::issue_scoped(&mut self.used_tokens, &mut self.active_email_verifies, "ev", user_id, id)
+        }
+
+        pub fn issue_password_reset(
+            &mut self, user_id: u64, id: &str,
+        ) -> Result<ScopedToken<PasswordResetScope>, &'static str> {
+            Self::issue_scoped(&mut self.used_tokens, &mut self.active_password_resets, "pr", user_id, id)
+        }
+
+        pub fn complete_email_verify(&mut self, token: ScopedToken<EmailVerifyScope>) -> Result<u64, &'static str> {
+            if !self.active_email_verifies.get(&token.user_id).is_some_and(|a| a == &token.token_id) {
+                return Err("token revoked, superseded, or unknown");
+            }
+            self.active_email_verifies.remove(&token.user_id);
+            if !self.used_tokens.insert(token.token_id) { return Err("token already consumed"); }
+            Ok(token.user_id)
+        }
+
+        // يستهلك PasswordResetScope النشط فقط، ويبطله فورًا، ويرفع session_version لإبطال كل الجلسات
+        pub fn complete_password_reset(&mut self, token: ScopedToken<PasswordResetScope>) -> Result<u64, &'static str> {
+            if !self.active_password_resets.get(&token.user_id).is_some_and(|a| a == &token.token_id) {
+                return Err("token revoked, superseded, or unknown");
+            }
+            self.active_password_resets.remove(&token.user_id);
+            if !self.used_tokens.insert(token.token_id) { return Err("token already consumed"); }
             let ver = self.session_versions.entry(token.user_id).or_insert(1);
             *ver = ver.saturating_add(1);
             Ok(*ver)
@@ -180,20 +254,32 @@ mod recovery_auth {
 
 fn main() {
     let mut recovery = recovery_auth::RecoveryService::new();
-    let email_tok = recovery.issue_email_verify(7, "abc");
+    assert_eq!(recovery.issue_email_verify(7, " ").err(), Some("token id must not be empty"));
+
+    // رفض تكرار المعرّف النشط دون إفساد الرمز الحي
+    let email_tok = recovery.issue_email_verify(7, "ev-1").ok().unwrap();
     assert_eq!(email_tok.user_id(), 7);
     assert!(email_tok.token_id().starts_with("ev:"));
+    assert_eq!(recovery.issue_email_verify(7, "ev-1").err(), Some("duplicate active recovery token"));
+    assert_eq!(recovery.complete_email_verify(email_tok), Ok(7));
+    assert_eq!(recovery.issue_email_verify(7, "ev-1").err(), Some("token already consumed"));
 
-    let reset_tok = recovery.issue_password_reset(7, "xyz");
-    let new_ver = recovery.complete_password_reset(reset_tok).unwrap();
-    assert_eq!(new_ver, 2);
-    println!("Scoped recovery token & session invalidation verified (ver={new_ver})");
+    // إصدار رمز أحدث يُبطل الرمز السابق، والرمز الأجنبي من نسخة خدمة أخرى يُرفض
+    let old_reset = recovery.issue_password_reset(7, "pr-1").ok().unwrap();
+    let new_reset = recovery.issue_password_reset(7, "pr-2").ok().unwrap();
+    assert_eq!(recovery.complete_password_reset(old_reset), Err("token revoked, superseded, or unknown"));
+    assert_eq!(recovery.complete_password_reset(new_reset), Ok(2));
+
+    let mut other = recovery_auth::RecoveryService::new();
+    let foreign = other.issue_password_reset(7, "pr-9").ok().unwrap();
+    assert_eq!(recovery.complete_password_reset(foreign), Err("token revoked, superseded, or unknown"));
+    println!("Scoped recovery token & session invalidation verified");
 }
 ```
 
-- **تفكيك الصياغة (`ScopedToken<S: TokenScope>` + `mod sealed` + `PhantomData<fn() -> S>`):** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`)؛ يستحيل تمرير رمز تفعيل بريد إلكتروني إلى دالة إعادة تعيين كلمة المرور، مع استهلاك الرمز بالقيمة (`token`) بحيث لا يمكن إعادة استخدامه في الشيفرة، إلى جانب `used_tokens` على الخادم ورفع `session_version` لإبطال كل الجلسات النشطة فورًا.
+- **تفكيك الصياغة (`ScopedToken<S: TokenScope>` + `mod sealed` + `active_*` superseding):** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`) مع استهلاك الرمز بالقيمة، بينما ترفض الخدمة قبل تعديل حالتها أي معرّف فارغ أو مستهلَك سابقًا أو مكرّرًا نشطًا، وتُبطل أي رمز نشط سابق فور إصدار رمز أحدث، وترفض الرموز المستبدَلة أو الصادرة عن نسخة خدمة أخرى، وترفع `session_version` عند إتمام إعادة تعيين كلمة المرور.
 
-### 3) حارس منع إعادة استخدام `TOTP` داخل نافذة الـ 30 ثانية نفسها
+### 3) حارس منع إعادة استخدام `TOTP` وتقييد نافذة انحراف الساعة
 
 ```rust
 use std::collections::HashMap;
@@ -205,7 +291,18 @@ struct TotpReplayGuard {
 impl TotpReplayGuard {
     fn new() -> Self { Self { last_accepted_step: HashMap::new() } }
 
-    fn accept_step(&mut self, user_id: u64, time_step: u64) -> Result<(), &'static str> {
+    fn accept_step(
+        &mut self,
+        user_id: u64,
+        time_step: u64,
+        current_step: u64,
+        max_skew: u64,
+    ) -> Result<(), &'static str> {
+        let min_step = current_step.saturating_sub(max_skew);
+        let max_step = current_step.saturating_add(max_skew);
+        if time_step < min_step || time_step > max_step {
+            return Err("TOTP step outside allowed skew window");
+        }
         if let Some(&prev) = self.last_accepted_step.get(&user_id) {
             if time_step <= prev {
                 return Err("TOTP replay within same or older 30s window");
@@ -218,12 +315,17 @@ impl TotpReplayGuard {
 
 fn main() {
     let mut totp = TotpReplayGuard::new();
-    assert_eq!(totp.accept_step(7, 58_000_100), Ok(()));
+    assert_eq!(totp.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
     assert_eq!(
-        totp.accept_step(7, 58_000_100),
+        totp.accept_step(7, 58_000_100, 58_000_100, 1),
         Err("TOTP replay within same or older 30s window")
     );
-    assert_eq!(totp.accept_step(7, 58_000_101), Ok(()));
+    // رفض خطوة مستقبلية بعيدة يمنع تسميم last_accepted_step وقفل حساب الضحية
+    assert_eq!(
+        totp.accept_step(7, 58_000_110, 58_000_100, 1),
+        Err("TOTP step outside allowed skew window")
+    );
+    assert_eq!(totp.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
     println!("TOTP replay guard verified");
 }
 ```
@@ -370,7 +472,7 @@ fn main() {
 
 ### 6. مزالق `MFA` الحديثة والدفاعات (`TOTP`, `Backup Codes`, `Push Bombing`, `SMS`, `RFC 8628`)
 
-- **إعادة استخدام `TOTP` داخل نافذة الـ 30 ثانية:** رمز `TOTP` (`RFC 6238`) مشتق من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا رياضيًا طوال 30 ثانية (وأكثر عند السماح بانحراف ساعة `±1 step`). إذا التقط مهاجم الرمز، يمكنه استخدامه فورًا لفتح جلسة ثانية! **الدفاع:** تخزين `last_accepted_step` لكل مستخدم ورفض أي رمز بخطوة `<= last_accepted_step` (كما في `TotpReplayGuard`).
+- **إعادة استخدام `TOTP` وتسميم الخطوة المستقبلية داخل نافذة الـ 30 ثانية:** رمز `TOTP` (`RFC 6238`) مشتق من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا رياضيًا طوال 30 ثانية (وأكثر عند السماح بانحراف ساعة `±1 step`). إذا التقط مهاجم الرمز، يمكنه استخدامه فورًا لفتح جلسة ثانية، كما أن قبول خطوة مستقبلية غير مقيَّدة يسمح بتسميم `last_accepted_step` وقفل حساب الضحية. **الدفاع:** حصر `time_step` أولًا داخل نافذة مشبَعة `[current_step - max_skew, current_step + max_skew]` (بـ `saturating_sub`/`saturating_add`)، ثم تخزين `last_accepted_step` لكل مستخدم ورفض أي رمز بخطوة `<= last_accepted_step` (كما في `TotpReplayGuard`).
 - **رموز النسخ الاحتياطي (`Backup Codes`):** تُولَّد بإنتروبيا عالية (`>= 80` بت، مثل 10 رموز من 8–10 أحرف أبجدية رقمية غير ملتبسة)، **تُخزَّن مجزّأةً (`SHA-256`/`Argon2id`) لا نصًا خامًا**، يُستهلك كل رمز **لمرة واحدة فقط**، وإعادة توليد مجموعة جديدة تُبطل كل الرموز السابقة فورًا.
 - **إرهاق المصادقة (`MFA Fatigue / Push Bombing`):** إرسال عشرات إشعارات الموافقة (`Approve / Deny`) إلى هاتف الضحية ليلًا حتى يضغط «موافقة» بالخطأ أو للتخلص من الإزعاج. **الدفاع:** استبدال زر الموافقة البسيط بـ **مطابقة الرقم (`Number Matching`)** (يعرض المتصفح رقمًا من خانتين ويجب إدخاله في تطبيق الهاتف) + عرض **اسم التطبيق، الموقع الجغرافي، ونوع الجهاز** + سقف معدل لإرسال إشعارات Push.
 - **ضعف `SMS` و`SIM Swapping`:** رسائل `SMS` غير مشفرة ومعرّضة لهندسة اجتماعية لدى شركات الاتصالات (`SIM Swapping`) وهجمات `SS7`/`Diameter` وتصيّد الوكيل العكسي؛ لا تُعدّ مصادقة قوية للحسابات الحساسة ويجب استبدالها بـ `Passkeys`/`WebAuthn` أو على الأقل `TOTP`/تطبيق مصادقة مع `Number Matching`.
@@ -388,7 +490,7 @@ fn main() {
 - **رموز مقترنة بالمرسِل (`Sender-Constrained Tokens`: `mTLS` و`DPoP — RFC 9449`)** (راجع تشريح البنية السلكية والتحقق الكامل في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) ومصفوفة المقارنة والتكامل في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)):
   - **`mTLS` (`RFC 8705`):** ربط الرمز ببصمة شهادة العميل `cnf.x5t#S256` على مستوى TLS لاتصالات خدمة-لخدمة (`M2M`).
   - **`DPoP` (`RFC 9449`):** إثبات حيازة مفتاح خاص غير قابل للتصدير (`WebCrypto`/`TPM`) عبر ترويسة `DPoP` الموقَّعة وربطها ببصمة `cnf.jkt` داخل رمز الوصول، فلا يعمل الرمز المسروق دون المفتاح الخاص.
-- **هجوم خلط مزوّدي `OAuth` (`OAuth Mix-Up` و`RFC 9207`):** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A`، فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! **الدفاع:** تفعيل **معرّف المصدِر `iss` (`RFC 9207`)** في استجابة `redirect_uri` والتحقق من تطابقه الحرفي مع `issuer` المحفوظ في جلسة التدفق، أو تخصيص `redirect_uri` مستقل لكل `IdP`.
+- **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A`، فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! وبالمثل، دون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`). **الدفاع (كما في `OAuthMixUpGuard`):** ربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer`، واستهلاك `state` ذرّيًا لمرة واحدة **حتى عند فشل التحقق**، ثم مقارنة `session_id` **بزمن ثابت (`Constant-Time`)** لصد `Login CSRF`، ثم التحقق الحرفي الصارم من معرّف المصدِر `iss` (`RFC 9207`) أو تخصيص `redirect_uri` مستقل لكل `IdP`.
 - **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
   - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
   - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.
@@ -463,13 +565,14 @@ fn main() {
 
 ## تحدي
 
-ابنِ هيكل `RememberMeStore` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)**:
-1. يقبل `issue(user_id, selector, validator)` ويخزّن بصمة (`hash_validator`) للـ `validator` فقط لا النص الخام.
-2. عند استدعاء `authenticate(selector, validator, next_validator)`:
-   - إن لم يوجد `selector`: يُعيد `AuthOutcome::Invalid`.
-   - إن تطابق `selector` وتطابقت بصمة `validator` بمقارنة ثابتة الزمن: يُدوّر البصمة فورًا إلى `hash_validator(next_validator)` ويُعيد `AuthOutcome::Authenticated(user_id)`.
+ابنِ هيكل `RememberMeStore` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
+1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E`).
+2. يقبل `issue(user_id, selector, validator) -> Result<(), &'static str>`، ويرفض أي مكون مخالف لقائمة السماح، ويرفض تكرار `selector` بدل الكتابة فوقه، ويخزّن بصمة (`toy_hash`) للـ `validator` فقط لا النص الخام.
+3. عند استدعاء `authenticate(selector, validator, next_validator)`:
+   - إن كان أي مكون مخالفًا لقائمة السماح أو لم يوجد `selector`: يُعيد `AuthOutcome::Invalid`.
+   - إن تطابق `selector` وتطابقت بصمة `validator` بمقارنة ثابتة الزمن: يرفض **التدوير الذاتي** (`AuthOutcome::ValidatorReused`) إذا طابقت بصمة `next_validator` البصمة الحالية، وإلا يُدوّر البصمة فورًا إلى `toy_hash(next_validator)` ويُعيد `AuthOutcome::Authenticated(user_id)`.
    - إن تطابق `selector` **وفشلت** مطابقة `validator`: يكتشف سرقة الكوكي، **يُبطل جميع جلسات هذا المستخدم**، ويُعيد `AuthOutcome::TheftDetected(user_id)`.
-3. أثبت السيناريوهات الثلاثة (الدخول + التدوير، وكشف السرقة + إبطال كل جلسات المستخدم، ورفض الجلسة الأخرى بعد الإبطال) في `main` باستخدام `assert_eq!`.
+4. أثبت كل السيناريوهات (الدخول + التدوير، رفض المكونات غير الصالحة وفق `RFC 6265`، رفض تكرار `selector`، رفض التدوير الذاتي، وكشف السرقة + إبطال كل جلسات المستخدم) في `main` باستخدام `assert_eq!`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -479,6 +582,7 @@ use std::collections::HashMap;
 #[derive(Debug, PartialEq, Eq)]
 enum AuthOutcome {
     Authenticated(u64),
+    ValidatorReused,
     TheftDetected(u64),
     Invalid,
 }
@@ -500,13 +604,20 @@ fn toy_hash(input: &[u8]) -> [u8; 32] {
 }
 
 // تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-// لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
 fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+// RFC 6265 §4.1.1 cookie-octet باستثناء `:` (0x3A) الفاصل بين selector و validator
+fn is_valid_cookie_component(part: &str) -> bool {
+    !part.is_empty()
+        && part
+            .bytes()
+            .all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
 }
 
 struct RememberEntry {
@@ -520,35 +631,42 @@ struct RememberMeStore {
 
 impl RememberMeStore {
     fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-        }
+        Self { entries: HashMap::new() }
     }
 
-    fn issue(&mut self, user_id: u64, selector: &str, validator: &[u8]) {
+    fn issue(&mut self, user_id: u64, selector: &str, validator: &str) -> Result<(), &'static str> {
+        if !is_valid_cookie_component(selector) || !is_valid_cookie_component(validator) {
+            return Err("malformed remember-me cookie component");
+        }
+        if self.entries.contains_key(selector) {
+            return Err("duplicate remember-me selector");
+        }
         self.entries.insert(
             selector.to_string(),
-            RememberEntry {
-                user_id,
-                validator_hash: toy_hash(validator),
-            },
+            RememberEntry { user_id, validator_hash: toy_hash(validator.as_bytes()) },
         );
+        Ok(())
     }
 
-    fn authenticate(
-        &mut self,
-        selector: &str,
-        validator: &[u8],
-        next_validator: &[u8],
-    ) -> AuthOutcome {
-        let candidate_hash = toy_hash(validator);
+    fn authenticate(&mut self, selector: &str, validator: &str, next_validator: &str) -> AuthOutcome {
+        if !is_valid_cookie_component(selector)
+            || !is_valid_cookie_component(validator)
+            || !is_valid_cookie_component(next_validator)
+        {
+            return AuthOutcome::Invalid;
+        }
+        let candidate_hash = toy_hash(validator.as_bytes());
         let Some(entry) = self.entries.get_mut(selector) else {
             return AuthOutcome::Invalid;
         };
 
         if ct_eq(&entry.validator_hash, &candidate_hash) {
+            let next_hash = toy_hash(next_validator.as_bytes());
+            if ct_eq(&entry.validator_hash, &next_hash) {
+                return AuthOutcome::ValidatorReused; // رفض التدوير الذاتي
+            }
             let uid = entry.user_id;
-            entry.validator_hash = toy_hash(next_validator); // تدوير فوري للـ validator
+            entry.validator_hash = next_hash; // تدوير فوري للـ validator
             AuthOutcome::Authenticated(uid)
         } else {
             let victim_uid = entry.user_id;
@@ -561,26 +679,26 @@ impl RememberMeStore {
 
 fn main() {
     let mut store = RememberMeStore::new();
-    store.issue(42, "sel-laptop", b"val-1");
-    store.issue(42, "sel-phone", b"val-phone-1");
+    // رفض بايتات خارج قائمة سماح RFC 6265 cookie-octet (مثل : و ; والمسافات و \r\n)
+    assert_eq!(store.issue(42, "bad:sel", "val-1"), Err("malformed remember-me cookie component"));
+    assert_eq!(store.issue(42, "sel-ok", "val;1"), Err("malformed remember-me cookie component"));
+    assert_eq!(store.issue(42, "sel-ok", "val 1\r\n"), Err("malformed remember-me cookie component"));
+
+    assert_eq!(store.issue(42, "sel-laptop", "val-1"), Ok(()));
+    assert_eq!(store.issue(42, "sel-laptop", "val-dup"), Err("duplicate remember-me selector"));
+    assert_eq!(store.issue(42, "sel-phone", "val-phone-1"), Ok(()));
+
+    // رفض التدوير الذاتي عندما يطابق next_validator البصمة الحالية
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-1"), AuthOutcome::ValidatorReused);
 
     // 1. دخول شرعي يُدوّر validator من val-1 إلى val-2
-    assert_eq!(
-        store.authenticate("sel-laptop", b"val-1", b"val-2"),
-        AuthOutcome::Authenticated(42)
-    );
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-2"), AuthOutcome::Authenticated(42));
 
     // 2. إعادة استخدام الكوكي المسروق القديم val-1 تكشف السرقة وتبطل كل جلسات المستخدم 42
-    assert_eq!(
-        store.authenticate("sel-laptop", b"val-1", b"val-evil"),
-        AuthOutcome::TheftDetected(42)
-    );
+    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-evil"), AuthOutcome::TheftDetected(42));
 
     // 3. حتى جلسة الهاتف أُبطلت احترازيًا
-    assert_eq!(
-        store.authenticate("sel-phone", b"val-phone-1", b"val-phone-2"),
-        AuthOutcome::Invalid
-    );
+    assert_eq!(store.authenticate("sel-phone", "val-phone-1", "val-phone-2"), AuthOutcome::Invalid);
     println!("RememberMeStore theft detection verified");
 }
 ```
@@ -589,8 +707,8 @@ fn main() {
 
 ---
 
-- احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (`origin`، `rpIdHash`، استهلاك `challenge` لمرة واحدة، التمييز بين `UP`/`UV`، كشف استنساخ `signCount` مع استثناء Passkeys المتزامنة، وربط المفتاح بالمالك)، ولا تترك مسار `Fallback` أو `Device Code` يُضعفها.
-- افصل نطاق رموز الاسترداد بالأنواع (`ScopedToken<S>`)، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات و`Refresh Tokens` عند تغيير كلمة المرور، واستخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool`.
-- خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash`، واربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` و`Selector + Hashed Validator` وتدقيق ثنائي الفاعل لانتحال المدير.
+- احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (استهلاك `challenge` ذرّيًا **أولًا** قبل فحص `origin` و`rpIdHash`، تخزين `expected_user_id` و`require_uv` على الخادم، التمييز بين `UP`/`UV`، كشف استنساخ `signCount` وتجميد المفتاح مع استثناء Passkeys المتزامنة، وربط المفتاح بالمالك)، ولا تترك مسار `Fallback` أو `Device Code` يُضعفها.
+- افصل نطاق رموز الاسترداد بالأنواع (`ScopedToken<S>`) مع إبطال أي رمز نشط سابق عند إعادة الإصدار ورفض المعرّفات المكرّرة أو المستهلَكة أو الأجنبية، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات و`Refresh Tokens` عند تغيير كلمة المرور، وقيّد `TOTP` بنافذة انحراف مشبَعة `current_step ± max_skew` فوق `last_accepted_step`، واستخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية وتنميطًا صارمًا لـ `email_verified: bool`.
+- خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash`، واربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` (مع ربط `state` بـ `session_id` بمقارنة ثابتة الزمن لصد `Login CSRF` واستهلاك `state` حتى عند الفشل) و`Remember-Me` بقائمة سماح `cookie-octet` ورفض تكرار `selector` والتدوير الذاتي، وتدقيق ثنائي الفاعل لانتحال المدير.
 
 **المصادر:** [W3C WebAuthn Specification](https://www.w3.org/TR/webauthn-2/), [FIDO2 Specifications](https://fidoalliance.org/specifications/), [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html), [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/), [HIBP Pwned Passwords k-Anonymity API](https://haveibeenpwned.com/API/v3#PwnedPasswords), [RFC 8628 — OAuth 2.0 Device Authorization Grant](https://datatracker.ietf.org/doc/html/rfc8628), [RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207), [RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://datatracker.ietf.org/doc/html/rfc9449), [CWE Top 25](https://cwe.mitre.org/top25/) | **السابق:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](01-authentication-identity-and-ato.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md)
