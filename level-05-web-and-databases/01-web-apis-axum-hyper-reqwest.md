@@ -378,9 +378,9 @@ fn main() {
 | **`PATCH`** | لا | **حسب التصميم** (ضبط قيمة ثابتة متكافئ؛ `+1` غير متكافئ) | لا |
 
 **كيف تصمّم `Idempotency-Key` إنتاجيًا لعمليات `POST` الحساسة (كالدفع والطلبات)؟**
-1. **ربط المفتاح ببصمة الطلب (`Request Hash Binding`):** احفظ `(idempotency_key, HMAC/SHA-256(method || path || body))`؛ إن أعاد العميل استخدام نفس المفتاح بحمولة مختلفة (مثل تغيير المبلغ)، ارفضه فورًا بـ **`409 Conflict` / `422 Unprocessable Content`** ولا تُعِد الاستجابة القديمة!
-2. **قفل ذرّي لمنع سباق التزامن (`Atomic Lock / In-Flight State`):** أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` قبل تنفيذ الأثر الجانبي؛ أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` (أو ينتظر قصيرًا) بدل تنفيذ عمليتَي خصم متوازيتين.
-3. **إعادة الاستجابة المخزّنة و`TTL`:** عند الاكتمال، احفظ رمز الحالة وجسم الاستجابة وأعدهما في كل محاولة مكررة مطابقة البصمة حتى انتهاء المهلة (`24h` مثلًا)، مع تحرير القفل عند فشل عابر قبل وقوع الأثر الجانبي.
+1. **عزل المستأجر وربط البصمة (`Tenant Scoping + Request Hash Binding`):** قيّد كل سجل بزوج غير فارغ **`(tenant_id, idempotency_key)`** (وارفض أي `tenant_id` فارغ فورًا)، وضمّن `tenant_id` داخل بصمة `HMAC-SHA256(tenant_id || method || path || body)` حتى لا يرى مستأجر استجابة مستأجر آخر أو خطأ `PayloadMismatch` عند تشابه المفاتيح. إن أعاد نفس المستأجر المفتاح بحمولة مختلفة، ارفضه فورًا بـ **`409 Conflict` / `422 Unprocessable Content`**.
+2. **قفل ذرّي لمنع سباق التزامن (`Atomic Lock / In-Flight State`):** أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` قبل تنفيذ الأثر الجانبي؛ أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` بدل تنفيذ عمليتَي خصم متوازيتين.
+3. **سعة مقيّدة وطابور انتهاء (`Bounded Capacity + Expiry Queue`):** في المخازن داخل الذاكرة، اضبط حدًا أقصى صارمًا (**`max_entries`**) وقلّم السجلات المنتهية عبر طابور انتهاء (**`VecDeque`**) بزمن مجمّع `O(1)` بدل مسح الخريطة كاملة في كل طلب. عند بلوغ `max_entries` بسجلات نشطة غير منتهية، أعد خطأ سعة صريحًا (`503`) **ولا تطرد** سجلات `InFlight` أو `Completed` الحيّة صمتًا لأن ذلك يكسر ضمان التكافؤ؛ وحرّر القفل فقط عند فشل عابر قبل وقوع الأثر الجانبي.
 
 ### 3. استراتيجيات إصدار الواجهات (`Versioning`) ومنع انجراف العقد (`OpenAPI` / `utoipa`)
 
@@ -396,6 +396,7 @@ fn main() {
 ### 5. الطلبات الشرطية والتخزين المؤقت (`ETag`, `If-None-Match`, `If-Match`, `Cache-Control`)
 
 - **`ETag` قوي (`"v42"`) مقابل ضعيف (`W/"v42"`):** الوسم القوي يعني تطابقًا بايت-لبايت، بينما الضعيف يعني تكافؤًا دلاليًا (مثل اختلاف ضغط `gzip`).
+- **تحليل قوائم `RFC 9110 §8.8.3` بوعي علامات الاقتباس (`Quote-Aware Parsing`):** لا تقسّم ترويسات `If-None-Match` و`If-Match` بـ `split(',')` الخام؛ فوسم قياسي مثل **`"v1,a", W/"v2,b"`** يحتوي فواصل مشروعة داخل الاقتباس. قسّم على الفواصل **خارج** علامات الاقتباس فقط، وتحقّق من كل بايت داخل الوسم وفق قواعد **`etagc`** (`0x21` و`0x23..=0x7E` و`0x80..=0xFF`) مع رفض علامات الاقتباس الداخلية ومحارف التحكم (`ASCII control bytes`).
 - **`If-None-Match` (مقارنة ضعيفة → `304 Not Modified`):** يوفّر عرض النطاق وزمن التسلسل عند القراءة (`GET`)؛ أقرنه بـ `Cache-Control: private, max-age=60, must-revalidate` (أو `no-store` للبيانات المالية/الشخصية الحساسة).
 - **`If-Match` (مقارنة قوية → `412 Precondition Failed`):** يمنع مشكلة **الكتابة المفقودة (`Lost Update`)** في التحديثات المتزامنة (`PUT`/`PATCH`) عبر التحكم بالتزامن التفاؤلي (**Optimistic Concurrency Control**): لا يقبل الخادم التحديث إلا إذا طابق `If-Match` الـ `ETag` القوي الحالي.
 
@@ -409,39 +410,64 @@ fn main() {
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
-enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch }
+enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch, CapacityExceeded }
 
-fn fnv64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+fn fnv64(tenant: &str, body: &[u8]) -> u64 {
+    tenant.as_bytes().iter().chain(std::iter::once(&0u8)).chain(body.iter())
+        .fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
 }
 
-struct MiniIdemStore { map: HashMap<&'static str, (u64, u16, &'static str)> }
+struct MiniIdemStore {
+    max_entries: usize,
+    map: HashMap<(&'static str, &'static str), (u64, u16, &'static str)>,
+}
+
 impl MiniIdemStore {
-    fn check_or_store(&mut self, key: &'static str, body: &[u8], status: u16, resp: &'static str) -> IdemOutcome {
-        let fp = fnv64(body);
-        if let Some(&(saved_fp, s, r)) = self.map.get(key) {
+    fn check_or_store(&mut self, tenant: &'static str, key: &'static str, body: &[u8], status: u16, resp: &'static str) -> IdemOutcome {
+        let fp = fnv64(tenant, body);
+        if let Some(&(saved_fp, s, r)) = self.map.get(&(tenant, key)) {
             return if saved_fp == fp { IdemOutcome::Replay(s, r) } else { IdemOutcome::ConflictPayloadMismatch };
         }
-        self.map.insert(key, (fp, status, resp));
+        if self.map.len() >= self.max_entries { return IdemOutcome::CapacityExceeded; } // بلا طرد صامت
+        self.map.insert((tenant, key), (fp, status, resp));
         IdemOutcome::Proceed
     }
 }
 
-// مقارنة ETag القوية لـ If-Match (تمنع Lost Update بـ 412)
+// تقسيم قائمة ETag مع احترام علامات الاقتباس وفق RFC 9110 §8.8.3
+fn split_etag_list(header: &str) -> Vec<&str> {
+    let (mut out, mut in_quotes, mut start) = (Vec::new(), false, 0);
+    for (i, b) in header.bytes().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => { out.push(header[start..i].trim()); start = i + 1; }
+            _ => {}
+        }
+    }
+    out.push(header[start..].trim());
+    out
+}
+
+// مقارنة ETag القوية لـ If-Match (تمنع Lost Update بـ 412 وتحافظ على الفواصل داخل الاقتباس)
 fn check_if_match(if_match: &str, current_strong_etag: &str) -> Result<(), u16> {
-    if if_match.starts_with("W/") || if_match != current_strong_etag { Err(412) } else { Ok(()) }
+    let matched = split_etag_list(if_match)
+        .into_iter()
+        .any(|tag| !tag.starts_with("W/") && tag == current_strong_etag);
+    if matched { Ok(()) } else { Err(412) }
 }
 
 fn main() {
-    let mut store = MiniIdemStore { map: HashMap::new() };
-    assert_eq!(store.check_or_store("k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
-    assert_eq!(store.check_or_store("k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
-    assert_eq!(store.check_or_store("k1", br#"{"amt":999}"#, 201, "pay_2"), IdemOutcome::ConflictPayloadMismatch);
+    let mut store = MiniIdemStore { max_entries: 2, map: HashMap::new() };
+    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
+    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
+    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);
+    // مستأجر مختلف بنفس المفتاح "k1" معزول تمامًا عن t1
+    assert_eq!(store.check_or_store("t2", "k1", br#"{"amt":50}"#, 201, "pay_2"), IdemOutcome::Proceed);
+    assert_eq!(store.check_or_store("t2", "k2", br#"{"amt":10}"#, 201, "pay_3"), IdemOutcome::CapacityExceeded);
 
-    assert_eq!(check_if_match("\"v2\"", "\"v2\""), Ok(()));
-    assert_eq!(check_if_match("W/\"v2\"", "\"v2\""), Err(412)); // If-Match يرفض ETag الضعيف!
-    assert_eq!(check_if_match("\"v1\"", "\"v2\""), Err(412));   // تعارض نسخة -> 412 Precondition Failed
-    println!("REST idempotency & If-Match verified");
+    assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v1,a""#), Ok(()));
+    assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v2,b""#), Err(412)); // If-Match يرفض ETag الضعيف!
+    println!("REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified");
 }
 ```
 
