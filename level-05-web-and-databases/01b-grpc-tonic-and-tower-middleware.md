@@ -103,7 +103,7 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 > - **لماذا يبقى `LoadShedLayer` خارج `.buffer(1024)`:** وضعه خارجًا يرفض الطلبات الزائدة فور امتلاء سعة المخزن المؤقت؛ أما وضعه داخله فيؤخر الرفض إلى ما بعد دخول الطلبات إلى طابور `Buffer`.
 > - **بديل بلا `Buffer`:** إذا أردت سقفًا لعدد الطلبات المتزامنة لا معدل الطلبات في الثانية، فإن `ConcurrencyLimitLayer` يطبّق `Clone` مباشرةً ولا يحتاج `.buffer(...)`.
 
-> **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs)، و`GrpcStatusErrorLayer` المخصّصة في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، مع `TimeoutLayer` و`ConcurrencyLimitLayer` و`LoadShedLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db).
+> **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs)، و`GrpcStatusErrorLayer` المخصّصة في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، وتأطير `gRPC-Web` و`CORS` في [`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)) في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -378,6 +378,107 @@ fn main() {
 
 ---
 
+## الصيغة السلكية لـ `Protobuf` وتطور المخطط وأنماط `gRPC` الأربعة و`gRPC-Web`
+
+### 1. الصيغة السلكية الثنائية لـ `Protobuf` وقواعد التطور الصارمة (`Schema Evolution`)
+
+لا يرسل `Protobuf` أسماء الحقول على الشبكة إطلاقًا؛ بل يرسل **وسم الحقل (`Tag`)** يتبعه التمثيل الثنائي:
+- **حساب الوسم:** `tag = (field_number << 3) | wire_type` (حيث `wire_type = 0` للأعداد بترميز **`Varint`** مثل `int32`/`int64`/`bool`، و`wire_type = 2` للحقول مسبوقة الطول **`Length-Delimited`** مثل `string`/`bytes`/الرسائل المتداخلة، و`1`/`5` لـ `fixed64`/`fixed32`).
+- **ترميز `Varint` (Base-128):** كل بايت يحمل 7 بتات بيانات والبت الأعلى (`0x80`) يعني "يوجد بايت لاحق"، بترتيب Little-Endian لمجموعات الـ 7 بت؛ الأرقام الصغيرة تستهلك بايتًا واحدًا فقط (مع `ZigZag` للأعداد السالبة `sint32`/`sint64`).
+
+**قواعد التطور للخلف وللأمام (`Backward & Forward Compatibility`) غير القابلة للتفاوض:**
+1. **لا تُعِد استخدام رقم حقل محذوف أبدًا:** أضِف `reserved 4, 9 to 11;` و`reserved "legacy_email";` حتى لا يفسّر عميل قديم بايتات الحقل الجديد كنوع قديم مختلف ويفسد البيانات بصمت.
+2. **لا تغيّر `wire_type` لحقل قائم** (مثل تحويل `int32` إلى `string`).
+3. **`optional` مقابل `oneof`:** في `proto3` استخدم `optional` عندما تحتاج التمييز الصريح بين "غير مُرسَل" و"القيمة الصفرية" (`Option<T>` في `prost`)، واستخدم `oneof` للاتحادات المتنافية (تولّد `enum` في Rust) — وتذكّر أن نقل حقل قائم داخل `oneof` جديد قد يكسر التوافق الدلالي مع العملاء القدامى.
+
+### 2. أنماط `gRPC` الأربعة وتمرير المهل والبيانات الوصفية (`Deadlines`, `Metadata`, `Interceptors`)
+
+| النمط | توقيع `.proto` | التدفق | الاستخدام الأمثل |
+| --- | --- | --- | --- |
+| **Unary** | `rpc GetItem(Req) returns (Res)` | طلب واحد ← استجابة واحدة | أغلب نداءات CRUD والاستعلامات |
+| **Server Streaming** | `rpc Watch(Req) returns (stream Event)` | طلب واحد ← تدفق استجابات | تغذيات الأسعار، السجلات الحية، التصدير |
+| **Client Streaming** | `rpc Upload(stream Chunk) returns (Summary)` | تدفق طلبات ← استجابة واحدة | رفع ملفات/قياسات IoT مجمّعة |
+| **Bidirectional Streaming** | `rpc Chat(stream Msg) returns (stream Msg)` | تدفقان مستقلان متزامنان فوق تيار HTTP/2 واحد | محادثة، مزامنة حالة فورية، بروكسي ثنائي الاتجاه |
+
+- **نشر المهل والإلغاء (`grpc-timeout` Deadline Propagation):** يترجم `tonic` مهلة العميل (`request.set_timeout(...)`) إلى ترويسة `grpc-timeout`؛ عند انتهاء المهلة في الخدمة A يجب تمرير **المهلة المتبقية** للخدمة الخلفية B وإلغاء الـ `Future` فورًا لمنع العمل اليتيم (**Orphaned Work**).
+- **`Metadata` و`Interceptors`:** تُمرَّر رموز المصادقة ومعرّفات التتبع (`traceparent`) في `tonic::metadata::MetadataMap` (ترويسات ASCII أو ثنائية تنتهي بـ `-bin`)، ويُنفَّذ فحص المصادقة لكل RPC عبر `tonic::service::Interceptor` (للتحقق السريع المتزامن) أو عبر طبقة `tower::Layer` (للتحقق غير المتزامن كاستعلام `JWKS`).
+
+### 3. بروتوكول `gRPC-Web` بالتفصيل (جسر المتصفحات)
+
+**لماذا تعجز المتصفحات عن التحدث بـ `gRPC` الخام مباشرةً؟**
+يعتمد `gRPC` الخام على **إطارات تذييل HTTP/2 (`HTTP/2 Trailers`)** لإرسال `grpc-status` و`grpc-message` **بعد** انتهاء جسم الاستجابة، مع تحكم منخفض المستوى في إطارات HTTP/2 — بينما واجهات المتصفح (`Fetch API` و`XMLHttpRequest`) لا تكشف تذييلات HTTP/2 لـ JavaScript ولا تسمح بفرض HTTP/2 خام عبر كل الوكلاء والشبكات.
+
+**كيف يحل `gRPC-Web` و`tonic-web` (`GrpcWebLayer`) هذه الفجوة؟**
+1. **إدماج التذييلات داخل جسم الاستجابة (`Length-Prefixed Framing`):** بدل إرسال التذييلات كإطار HTTP/2 منفصل، يُرسل `gRPC-Web` كل الرسائل والتذييلات داخل الجسم نفسه بترويسة موحّدة من **5 بايتات**: `[1-byte flag][4-byte big-endian length][payload]`:
+   - **`0x00` (إطار بيانات Data Frame):** يحمل بايتات رسالة Protobuf غير مضغوطة (و`0x01` للمضغوطة).
+   - **`0x80` (إطار تذييلات Trailer Frame):** يحمل التذييلات النصية بصيغة HTTP/1 (`grpc-status: 0\r\ngrpc-message: ok\r\n`) في نهاية الجسم، فيقرؤها عميل المتصفح فوق **HTTP/1.1 أو HTTP/2** بسلاسة.
+2. **نوعا المحتوى (`Content-Type`):**
+   - **`application/grpc-web+proto`:** نقل ثنائي مباشر (أصغر حجمًا وأسرع؛ مناسب لـ Unary وServer Streaming في المتصفحات الحديثة).
+   - **`application/grpc-web-text`:** ترميز Base64 فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`).
+   - *تنبيه:* `gRPC-Web` يدعم **Unary** و**Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
+3. **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). يجب على الخادم (`tower_http::cors::CorsLayer` مع `tonic_web::GrpcWebLayer` أو وكيل **Envoy**) السماح بـ `x-grpc-web` و`x-user-agent` و`content-type` و`grpc-timeout`، والأهم كشف ترويسات الحالة للمتصفح عبر:
+   `Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`
+   وإلا سيرفض المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
+
+### 4. تحصين `gRPC` الإنتاجي (`Hardening`)
+
+- **التشفير والمصادقة المتبادلة (`mTLS`):** في شبكات الخدمات الداخلية (Service-to-Service)، فعّل `ServerTlsConfig::new().client_ca_root(...)` للتحقق من شهادة العميل X.509 على مستوى طبقة النقل.
+- **مصادقة لكل RPC (`Per-RPC Auth`):** اربط `MetadataMap` بمستخرج `Authorization: Bearer ...` داخل `tower::Layer` أو `Interceptor` مع فحص الصلاحيات لكل طريقة (لا تكتفِ بأمان الشبكة فقط).
+- **سقف حجم الرسائل:** اضبط `.max_decoding_message_size(...)` (مثل `64 KiB`–`1 MiB`) بدل ترك الافتراضي `4 MiB` مكشوفًا لهجمات OOM.
+- **تعطيل انعكاس الخادم (`Server Reflection`) في الإنتاج:** خدمة `tonic-reflection` مفيدة في التطوير مع `grpcurl`، لكنها في الإنتاج تكشف كامل المخطط وأسماء الطرق الداخلية للمهاجمين — احصرها في بيئة التطوير فقط.
+
+```rust
+// ترميز Protobuf Varint + تأطير gRPC-Web السلكي (0x00 للبيانات، 0x80 للتذييلات) بـ std فقط
+fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 { byte |= 0x80; }
+        out.push(byte);
+        if v == 0 { break; }
+    }
+}
+
+fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(5 + payload.len());
+    frame.push(flag);
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn main() {
+    // حقل Protobuf رقم 1 (wire_type=0 varint) بقيمة 150 -> tag=(1<<3)|0 = 0x08, varint(150) = [0x96, 0x01]
+    let mut proto_msg = vec![(1 << 3) | 0];
+    encode_varint(150, &mut proto_msg);
+    assert_eq!(proto_msg, [0x08, 0x96, 0x01]);
+
+    // تغليف الرسالة (0x00) وتذييلات gRPC-Web (0x80)
+    let mut wire = encode_grpc_web_frame(0x00, &proto_msg);
+    wire.extend_from_slice(&encode_grpc_web_frame(0x80, b"grpc-status: 0\r\n"));
+    assert_eq!(wire[0], 0x00);
+    assert_eq!(wire[5 + proto_msg.len()], 0x80);
+    println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
+}
+```
+
+#### خطأ قريب 3: نسيان كشف `grpc-status` في `Access-Control-Expose-Headers` لـ `gRPC-Web`
+
+```rust
+// ❌ [runtime] المتصفح يحجب قراءة grpc-status إن لم تكن مُعلَنة في Access-Control-Expose-Headers
+fn cors_exposes_grpc_status(exposed_headers: &[&str]) -> bool {
+    exposed_headers.iter().any(|h| h.eq_ignore_ascii_case("grpc-status"))
+}
+fn main() {
+    let misconfigured = ["content-type", "x-request-id"];
+    assert!(cors_exposes_grpc_status(&misconfigured), "browser cannot read grpc-status without CORS expose");
+}
+```
+
+**لماذا يفشل؟** حتى لو أرجع خادم `tonic-web` ترويسة `grpc-status: 7` (`PERMISSION_DENIED`)، سيُخفيها المتصفح عن عميل JavaScript ما لم يدرجها الخادم في `Access-Control-Expose-Headers`.
+
+---
+
 ## مقارنة أدوار `tonic` و `tower::Layer`
 
 | المكوّن | الوظيفة | متى تستخدمه؟ |
@@ -444,4 +545,4 @@ fn main() {
 - ركّب طبقات **`tower::ServiceBuilder`** بالترتيب الواعي: **`Tracing -> HandleError -> LoadShed -> Timeout -> RateLimit/ConcurrencyLimit -> Retry`**.
 - لا تُعِد محاولة أي طلب غير متكافئ (Non-Idempotent)، وقيّد الإعادات بـ **Exponential Backoff** وسقف زمني.
 
-**المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http), [`docs.rs/axum`](https://docs.rs/axum), [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md)
+**المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic), [`docs.rs/tonic-web`](https://docs.rs/tonic-web), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http), [`docs.rs/axum`](https://docs.rs/axum), [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/), [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md), [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md)

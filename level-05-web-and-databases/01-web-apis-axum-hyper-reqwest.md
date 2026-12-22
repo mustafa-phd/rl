@@ -112,7 +112,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 
 > **تغيير صيغة المسارات (`Axum 0.7` → `Axum 0.8+`):** يستخدم المثال أعلاه صيغة `axum = "0.7"` (`/users/:id`)، بينما تغيّرت صيغة معاملات المسار في **`Axum 0.8+`** (المُشار إليه في الدرس `5.3`) إلى **`/users/{id}`** وفق `matchit` v0.8.
 
-> **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-05-web-db`](../examples/level-05-web-db).
+> **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-05-web-db`](../examples/level-05-web-db) (بما فيها وحدة [`src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) لمخزن `Idempotency-Key` و`ETag`/`If-Match` وترقيم المؤشر المعتم `KeysetCursor`).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_user_id` و `admit_request` و `probe_status` و `EnvSecret::from_non_empty` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -354,6 +354,113 @@ fn main() {
 }
 ```
 
+## هندسة واجهات `REST` / `RESTful` الإنتاجية (Architecture, Semantics & Hardening)
+
+بناء واجهة `HTTP` صالحة في الإنتاج لا يعني فقط إرجاع `JSON` عبر `Axum`؛ بل يعني الالتزام بدلالات البروتوكول (**RFC 9110**)، منع الأثر المكرّر في عمليات الدفع، استقرار الترقيم تحت الكتابات المتزامنة، ومنع تباعد العقد بين الخادم والعميل.
+
+### 1. نموذج نضج ريتشاردسون (`Richardson Maturity Model`: المستويات 0–3) ومتى تتفوّق الواقعية؟
+
+| المستوى | الاسم | السمة المميّزة | متى يقف التصميم الإنتاجي عنده؟ |
+| --- | --- | --- | --- |
+| **Level 0** | The Swamp of POX | نقطة نهاية واحدة (`POST /api`) تنفّذ كل العمليات (شبيه بـ RPC الخام) | لا يُوصى به لواجهات الويب العامة |
+| **Level 1** | Resources | مسارات مستقلة للموارد (`/orders/42`) لكنها ما زالت تستخدم `POST` لكل شيء | غير كافٍ لأنه يفقد دلالات التخزين المؤقت والتكافؤ في HTTP |
+| **Level 2** | HTTP Verbs & Status Codes | موارد واضحة + أفعال HTTP القياسية (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`) + رموز حالة دقيقة (`201`/`204`/`409`/`412`) | **المعيار الذهبي الواقعي لـ 95% من APIs الإنتاجية** مع عقد **OpenAPI** |
+| **Level 3** | Hypermedia (`HATEOAS`) | الاستجابة تضمّن روابط الإجراءات الممكنة (`_links`: `next`, `cancel`, `pay`) | مفيد **عمليًا** لروابط الترقيم والانتقالات الديناميكية لحالة المورد (مثل إظهار رابط `cancel` فقط قبل الشحن)، لكن التشدّد الأعمى يضيف تعقيدًا بلا عائد حين يعتمد العميل على SDK مولَّد من OpenAPI |
+
+### 2. دلالات أفعال `HTTP` وتصميم `Idempotency-Key` الإنتاجي
+
+| الفعل | آمن (`Safe`: بلا أثر جانبي) | متكافئ (`Idempotent`: تكراره يعطي نفس الحالة) | قابل للتخزين المؤقت (`Cacheable`) |
+| --- | --- | --- | --- |
+| **`GET` / `HEAD`** | نعم | نعم | نعم (بـ `Cache-Control`/`ETag`) |
+| **`PUT`** | لا | نعم (استبدال كامل للمورد) | لا |
+| **`DELETE`** | لا | نعم (حذف نفس المورد مرتين يتركه محذوفًا) | لا |
+| **`POST`** | لا | **لا** (كل استدعاء ينشئ موردًا أو خصمًا جديدًا) | نادرًا |
+| **`PATCH`** | لا | **حسب التصميم** (ضبط قيمة ثابتة متكافئ؛ `+1` غير متكافئ) | لا |
+
+**كيف تصمّم `Idempotency-Key` إنتاجيًا لعمليات `POST` الحساسة (كالدفع والطلبات)؟**
+1. **ربط المفتاح ببصمة الطلب (`Request Hash Binding`):** احفظ `(idempotency_key, HMAC/SHA-256(method || path || body))`؛ إن أعاد العميل استخدام نفس المفتاح بحمولة مختلفة (مثل تغيير المبلغ)، ارفضه فورًا بـ **`409 Conflict` / `422 Unprocessable Content`** ولا تُعِد الاستجابة القديمة!
+2. **قفل ذرّي لمنع سباق التزامن (`Atomic Lock / In-Flight State`):** أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` قبل تنفيذ الأثر الجانبي؛ أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` (أو ينتظر قصيرًا) بدل تنفيذ عمليتَي خصم متوازيتين.
+3. **إعادة الاستجابة المخزّنة و`TTL`:** عند الاكتمال، احفظ رمز الحالة وجسم الاستجابة وأعدهما في كل محاولة مكررة مطابقة البصمة حتى انتهاء المهلة (`24h` مثلًا)، مع تحرير القفل عند فشل عابر قبل وقوع الأثر الجانبي.
+
+### 3. استراتيجيات إصدار الواجهات (`Versioning`) ومنع انجراف العقد (`OpenAPI` / `utoipa`)
+
+- **إصدار عبر المسار (`/v1/orders`):** واضح في السجلات والـ CDN وأدوات `curl`، وهو الأكثر شيوعًا في REST.
+- **إصدار عبر الترويسة أو نوع الوسيط (`Accept: application/vnd.acme.v2+json` أو `API-Version: 2026-01-01`):** يُبقي URI ثابتًا للمورد ويتناسب مع التغييرات التدريجية، لكنه أصعب في الاختبار السريع ويتطلب ترويسة `Vary: Accept` للكاش.
+- **منع انجراف المخطط (`Schema Drift`) بـ `OpenAPI` + `utoipa`:** في Rust يمكنك العمل بنمط **Contract-First** (توليد الأنواع من `openapi.yaml`) أو **Code-First مُتحقَّق منه في CI** عبر `utoipa` (`#[derive(ToSchema)]` و`#[utoipa::path]`) مع اختبار CI يُفشل البناء عند أي كسر غير متوافق للخلف (**Breaking Change**).
+
+### 4. ترقيم الصفحات بالمؤشر (`Keyset / Cursor Pagination`) مقابل الإزاحة (`OFFSET`)
+
+- **لماذا ينهار `OFFSET` في الإنتاج؟** أولًا: `OFFSET 100000 LIMIT 20` يُجبر قاعدة البيانات على مسح وتجاهل 100,000 صف (`O(N)`). ثانيًا: **انزلاق الصفوف تحت الكتابات المتزامنة** — إذا أُدرج صف جديد في المقدمة أثناء تصفح العميل للصفحة 1، فإن الصفحة 2 بـ `OFFSET` ستكرّر آخر صف من الصفحة 1!
+- **الحل الإنتاجي (`Keyset Cursor` المعتم):** رتّب بمفتاح حتمي فريد مثل `(created_at DESC, id DESC)` واطلب `WHERE (created_at, id) < ($1, $2) LIMIT N + 1` (تعقيد `O(log N)` عبر الفهرس)، ثم رمّز آخر `(created_at, id)` داخل مؤشر معتم (`Base64url`) لا يعتمد العميل على بنيته الداخلية.
+
+### 5. الطلبات الشرطية والتخزين المؤقت (`ETag`, `If-None-Match`, `If-Match`, `Cache-Control`)
+
+- **`ETag` قوي (`"v42"`) مقابل ضعيف (`W/"v42"`):** الوسم القوي يعني تطابقًا بايت-لبايت، بينما الضعيف يعني تكافؤًا دلاليًا (مثل اختلاف ضغط `gzip`).
+- **`If-None-Match` (مقارنة ضعيفة → `304 Not Modified`):** يوفّر عرض النطاق وزمن التسلسل عند القراءة (`GET`)؛ أقرنه بـ `Cache-Control: private, max-age=60, must-revalidate` (أو `no-store` للبيانات المالية/الشخصية الحساسة).
+- **`If-Match` (مقارنة قوية → `412 Precondition Failed`):** يمنع مشكلة **الكتابة المفقودة (`Lost Update`)** في التحديثات المتزامنة (`PUT`/`PATCH`) عبر التحكم بالتزامن التفاؤلي (**Optimistic Concurrency Control**): لا يقبل الخادم التحديث إلا إذا طابق `If-Match` الـ `ETag` القوي الحالي.
+
+### 6. التفاوض على المحتوى (`Accept`/`Content-Type`) وأخطاء `RFC 9457` والأمن الأساسي لـ `REST`
+
+- **تفاوض المحتوى و`Problem Details` (`RFC 9457`):** تحقّق من `Content-Type` للطلبات الواردة (ارفض غير `application/json` بـ `415 Unsupported Media Type`) واحترم `Accept` للاستجابة. وحّد أخطاء API بصيغة `application/problem+json` (`type`, `title`, `status`, `detail`, `instance`) دون تسريب تتبع مكدس أو أخطاء SQL.
+- **منع `Mass Assignment` بـ DTOs صريحة:** لا تفك تسلسل جسم HTTP مباشرةً إلى نموذج قاعدة البيانات! أنشئ هيكل إدخال منفصل (`CreateOrderDto`) محصَّنًا بـ **`#[serde(deny_unknown_fields)]`** حتى يرفض المترجم/المحلّل حقولًا غير مصرح بها مثل `is_admin` أو `role` أو `balance`.
+- **أساسيات الأمن الأخرى:** سقف حجم الجسم (`DefaultBodyLimit`)، تقييد المعدل (`Rate Limiting`) لكل مفتاح/مستأجر، وتحقق صارم من طول السلاسل ونطاق الأرقام قبل بلوغ طبقة التخزين.
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch }
+
+fn fnv64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+}
+
+struct MiniIdemStore { map: HashMap<&'static str, (u64, u16, &'static str)> }
+impl MiniIdemStore {
+    fn check_or_store(&mut self, key: &'static str, body: &[u8], status: u16, resp: &'static str) -> IdemOutcome {
+        let fp = fnv64(body);
+        if let Some(&(saved_fp, s, r)) = self.map.get(key) {
+            return if saved_fp == fp { IdemOutcome::Replay(s, r) } else { IdemOutcome::ConflictPayloadMismatch };
+        }
+        self.map.insert(key, (fp, status, resp));
+        IdemOutcome::Proceed
+    }
+}
+
+// مقارنة ETag القوية لـ If-Match (تمنع Lost Update بـ 412)
+fn check_if_match(if_match: &str, current_strong_etag: &str) -> Result<(), u16> {
+    if if_match.starts_with("W/") || if_match != current_strong_etag { Err(412) } else { Ok(()) }
+}
+
+fn main() {
+    let mut store = MiniIdemStore { map: HashMap::new() };
+    assert_eq!(store.check_or_store("k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
+    assert_eq!(store.check_or_store("k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
+    assert_eq!(store.check_or_store("k1", br#"{"amt":999}"#, 201, "pay_2"), IdemOutcome::ConflictPayloadMismatch);
+
+    assert_eq!(check_if_match("\"v2\"", "\"v2\""), Ok(()));
+    assert_eq!(check_if_match("W/\"v2\"", "\"v2\""), Err(412)); // If-Match يرفض ETag الضعيف!
+    assert_eq!(check_if_match("\"v1\"", "\"v2\""), Err(412));   // تعارض نسخة -> 412 Precondition Failed
+    println!("REST idempotency & If-Match verified");
+}
+```
+
+#### خطأ قريب: السماح لـ `If-Match` بقبول `ETag` ضعيف أو تجاهل اختلاف حمولة `Idempotency-Key`
+
+```rust
+// ❌ [runtime] قبول W/"v2" في If-Match يكسر التزامن التفاؤلي القوي (RFC 9110 §8.8.3.2)
+fn buggy_if_match(header: &str, current: &str) -> bool {
+    header.trim_start_matches("W/") == current // خطأ: المقارنة الضعيفة لا تصلح لـ If-Match!
+}
+fn main() {
+    assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags with 412");
+}
+```
+
+**لماذا يفشل؟** معيار **RFC 9110** يشترط **المقارنة القوية** لـ `If-Match` (يرفض `W/"..."` بـ `412`) لأن وسمًا ضعيفًا لا يضمن تطابق البايتات، بينما يستخدم **المقارنة الضعيفة** في `If-None-Match` (`304`) فقط.
+
+---
+
 ## مقارنة ركائز HTTP في Rust
 
 | الحزمة | الدور | متى تختارها؟ |
@@ -445,4 +552,4 @@ fn main() {
 - حصّن الإنتاج بأربعة سدود متكاملة: **`DefaultBodyLimit`** (ضد OOM)، **`LoadShedLayer`** فوق **`ConcurrencyLimitLayer`** (رفض فوري `503` بلا تضخم طوابير)، **`TimeoutLayer`**، و**`with_graceful_shutdown`** لتصريف `SIGTERM`.
 - شارك **`reqwest::Client`** واحدًا للاستفادة من Connection Pooling، واضبط **Timeouts** لكل اتصال خارجي.
 
-**المصادر:** [`docs.rs/axum`](https://docs.rs/axum), [`hyper.rs`](https://hyper.rs), [`docs.rs/reqwest`](https://docs.rs/reqwest), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)
+**المصادر:** [`docs.rs/axum`](https://docs.rs/axum), [`hyper.rs`](https://hyper.rs), [`docs.rs/reqwest`](https://docs.rs/reqwest), [`docs.rs/tower`](https://docs.rs/tower), [`docs.rs/tower-http`](https://docs.rs/tower-http), [RFC 9110 — HTTP Semantics](https://datatracker.ietf.org/doc/html/rfc9110), [RFC 9457 — Problem Details](https://datatracker.ietf.org/doc/html/rfc9457), [`docs.rs/utoipa`](https://docs.rs/utoipa) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md)
