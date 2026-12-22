@@ -1,6 +1,8 @@
 # 3.2 هندسة الأخطاء ومعماريتها (`Result`, `thiserror`, `anyhow`)
 
-في Rust لا توجد استثناءات خفية (Exceptions)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بـ **`Result<T, E>`** ويُمرَّر للأعلى بعامل **`?`**، والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية**.
+في Rust لا توجد استثناءات خفية (Exceptions)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بـ **`Result<T, E>`** ويُمرَّر للأعلى بعامل **`?`**، والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية** — مع حصر **`catch_unwind`** في حدود العزل الحتمية (FFI/الخيوط/الطلبات) وتجهيز مسار التشخيص الإنتاجي بـ **`Backtrace`** و **`set_hook`** و **`SpanTrace`**.
+
+> **خريطة الدرس:** (1) بناء هرمية `std::error::Error` و `source()` و `From` وتفكيك صياغة `+ 'static`، (2) فصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، (3) احتواء الذعر عبر `catch_unwind` و `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind`، (4) أدوات التشخيص المتقدمة (`Backtrace`، `set_hook`/`take_hook`، `miette`/`ariadne`، و `color-eyre` + `tracing-error`).
 
 ## مثال عملي: هرمية أخطاء مكتبة نقية بـ `std::error::Error` و `From`
 
@@ -185,6 +187,329 @@ fn main() {
 | **`anyhow::Result<T>`** | **التطبيقات النهائية (Binaries / CLIs / Services)** | لا حاجة لمطابقة كل نوع خطأ؛ يكفي تسجيل السلسلة الكاملة بالسياق `.context(...)` |
 | **`panic!` / `expect`** | **فقط** عند خرق ثابت داخلي (Bug مستحيل منطقيًا) | مع `panic = "unwind"` يُنهي **الخيط الحالي فقط** (ويشغّل `Drop`)، ومع `panic = "abort"` يُنهي **العملية بأكملها فورًا**؛ لا تستخدمه أبدًا مع مدخلات مستخدم أو شبكة! |
 
+## 1. احتواء الذعر وحدود العزل (`catch_unwind`، `UnwindSafe` / `AssertUnwindSafe`، و `resume_unwind`)
+
+الدالة **`std::panic::catch_unwind`** هي **حاجز عزل طارئ للذعر عند حدود النظام** (FFI، الخيوط، أو الطلبات)، **وليست** آلية `try`/`catch` لمعالجة الأخطاء المتوقعة.
+
+### أ) الحدود المشروعة لاستخدام `catch_unwind`
+
+| الحد المعماري | لماذا `catch_unwind` ضروري هنا؟ | ما الذي يحدث بدونه؟ |
+| --- | --- | --- |
+| **حدود FFI (`extern "C"`)** | منع تفكيك مكدّس Rust من العبور إلى إطارات لغة C وتحويل الذعر إلى رمز خطأ عددي (`-1`) أو مؤشر فارغ | في Rust الحديث يؤدي عبور الذعر لـ `extern "C"` إلى **إجهاض فوري للعملية (`abort`)** (أو **سلوك غير معرَّف `UB`** عند العبور فوق إطارات C غير متوافقة مع ABI التفكيك) |
+| **عزل الخيوط ومجمّعات العمال (`Worker Pools`)** | التقاط ذعر مهمة معيبة، تسجيل الحادثة، ثم إعادة تشغيل العامل أو إبلاغ المشرف (`std::thread::spawn` يغلّف جسم الخيط تلقائيًا بـ `catch_unwind` ويُرجعه عبر `JoinHandle::join`) | يموت الخيط العامل بصمت أو تتوقف مجموعة العمال تدريجيًا حتى استنزاف القدرة |
+| **حدود طلبات HTTP / RPC** | تغليف كل معالج طلب بوسيط عزل (مثل `tower_http::catch_panic::CatchPanicLayer`) لتحويل ذعر معالج معيب إلى استجابة `HTTP 500` مُعقَّمة مع تتبّع داخلي | طلب واحد يضرب ثغرة `index out of bounds` يُسقط خيط العامل أو الخدمة كاملةً لبقية العملاء |
+
+### ب) لماذا `catch_unwind` **ليست** آلية `try`/`catch`؟
+
+1. **لا تلتقط `panic = "abort"` إطلاقًا:** إذا بُني الثنائي بإعداد `panic = "abort"` في `Cargo.toml` (شائع في إصدارات الإنتاج المُحصَّنة والأنظمة المضمَّنة)، فإن `catch_unwind` **لا تعيد `Err` أبدًا** بل تُجهض العملية فورًا؛ كما لا تلتقط أخطاء نفاد الذاكرة المجهِضة أو تجاوز المكدّس (`Stack Overflow`) أو `std::process::abort()`.
+2. **تسميم الأقفال (`Mutex` / `RwLock` Poisoning):** إذا حدث `panic!` أثناء حيازة `MutexGuard` أو `RwLockWriteGuard`، تقوم دالة `Drop` للحارس بوسم القفل كـ **مسموم (`Poisoned`)**؛ فيحصل كل خيط لاحق يستدعي `.lock()` على `Err(PoisonError)` كإنذار صريح بأن البيانات المحمية قد تكون في حالة غير متسقة.
+3. **تمزّق الثوابت الداخلية (`Torn Invariants`):** تفكيك المكدّس يوقف التنفيذ في منتصف عملية متعددة الخطوات (مثل خصم رصيد من حساب قبل إضافته للآخر). حتى لو التقطت الذعر، تبقى الحالة المعدَّلة جزئيًا فاسدة ما لم تُرمَ أو تُعَد لحالة متسقة.
+4. **أمان الاستثناءات في `Drop` (الذعر المزدوج يجهض العملية):** إذا أطلقت دالة `Drop::drop` ذعرًا جديدًا **أثناء تفكيك المكدّس** من ذعر سابق، تُجهض Rust **العملية بأكملها فورًا** (`panic in a destructor during cleanup`) ولا تستطيع `catch_unwind` إنقاذها. في الدوال الحساسة داخل `Drop`، تحقّق من **`std::thread::panicking()`** لتجنّب إطلاق ذعر ثانٍ أثناء التنظيف.
+
+### ج) تفكيك الصياغة والسمات من المبادئ الأولى: `UnwindSafe` و `RefUnwindSafe` و `AssertUnwindSafe` و `resume_unwind`
+
+توقيع الدالة القياسية هو:
+
+```rust
+// [خارجي: توقيع مرجعي من std::panic للتوضيح النحوي]
+pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> std::thread::Result<R>
+// حيث std::thread::Result<R> = Result<R, Box<dyn Any + Send + 'static>>
+```
+
+| العنصر / القيد | المعنى الدقيق من المبادئ الأولى | لماذا صُمِّم هكذا، وما عقده الدقيق؟ |
+| --- | --- | --- |
+| **`UnwindSafe`** | سمة تلقائية (Auto-Trait) تعني أن القيمة **لا تتيح ملاحظة حالة متمزقة** بعد عبور حاجز `catch_unwind` | **مطبّ أمان منطقي (Lint) لا سمة `unsafe` لسلامة الذاكرة**؛ الأنواع المرجعية القابلة للتعديل **`&mut T`** هي **`!UnwindSafe`** لأن الإغلاق قد يعدّل `*r` جزئيًا ثم يذعر ويبقى المرجع `r` حيًا لدى المستدعي |
+| **`RefUnwindSafe`** | سمة تلقائية تعني أن المرجع المشترك **`&T`** آمن عبر حاجز الذعر (`&T: UnwindSafe` فقط إذا كان `T: RefUnwindSafe`) | أنواع التعديل الداخلي بلا تسميم مثل **`Cell<T>`** و **`RefCell<T>`** و **`UnsafeCell<T>`** هي **`!RefUnwindSafe`**؛ أما **`Mutex<T>`** و **`RwLock<T>`** فهي **`RefUnwindSafe`** لأن آلية التسميم تعترض القراءات اللاحقة تلقائيًا |
+| **`AssertUnwindSafe<T>`** | غلاف صفري التكلفة (`struct AssertUnwindSafe<T>(pub T)`) يطبّق `UnwindSafe` و `RefUnwindSafe` بلا شروط | كود آمن (`safe Rust`) لا يسبّب UB بمفرده، لكنه **ينقل مسؤولية الثوابت المنطقية إليك**: عند عودة `Err` يجب أن **تتلف الكائن** أو **تعيده لحالة متسقة** أو تسمّمه، ولا تواصل استخدامه وكأن شيئًا لم يحدث |
+| **`std::panic::resume_unwind`** | يستأنف تفكيك المكدّس بالحمولة الملتقطة `Box<dyn Any + Send>` (`-> !`) | **لا يُعيد استدعاء `panic_hook` مرة ثانية** (بخلاف `panic!()`)؛ مثالي عندما تلتقط الذعر لتسجيل قياس أو تنظيف مورد عند حدٍّ وسيط ثم تريد تمرير الذعر الأصلي نظيفًا للحد الأعلى |
+
+### د) مثال عملي: `catch_unwind`، تسميم `Mutex`، واستئناف الذعر عبر `resume_unwind`
+
+```rust
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn extract_panic_msg(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<حمولة ذعر غير نصية>".to_string()
+    }
+}
+
+fn main() {
+    // 1) تسميم Mutex تلقائيًا عند الذعر أثناء حيازة القفل
+    let shared = Arc::new(Mutex::new(vec![10u32, 20]));
+    let shared_ref = Arc::clone(&shared);
+    let caught = panic::catch_unwind(move || {
+        let mut guard = shared_ref.lock().expect("القفل سليم قبل الذعر");
+        guard.push(30);
+        panic!("فشل أثناء تحديث السجل");
+    });
+    assert!(caught.is_err());
+    assert!(shared.is_poisoned());
+    // استدعاء lock() الآن يُعيد Err(PoisonError) تحذيرًا من احتمال تمزّق الثوابت
+    assert!(shared.lock().is_err());
+
+    // 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد ثم إعادة إطلاقه نظيفًا بـ resume_unwind
+    let panic_counter = AtomicUsize::new(0);
+    let outer = panic::catch_unwind(AssertUnwindSafe(|| {
+        let inner: std::thread::Result<()> = panic::catch_unwind(|| {
+            panic!("خطأ معالج طلب");
+        });
+        if let Err(payload) = inner {
+            panic_counter.fetch_add(1, Ordering::Relaxed);
+            // لا يُعيد تشغيل panic hook كما يفعل panic!()
+            panic::resume_unwind(payload);
+        }
+    }));
+
+    let err_payload = outer.expect_err("يجب أن يصل الذعر المُستأنف إلى الحد الخارجي");
+    assert_eq!(panic_counter.load(Ordering::Relaxed), 1);
+    assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
+    println!("catch_unwind + poisoning + resume_unwind ok");
+}
+```
+
+### هـ) أخطاء قريبة (`Near-Miss`) مع `UnwindSafe` و `AssertUnwindSafe`
+
+```rust
+// ❌ خطأ قريب (ترجمة): تمرير `&mut Vec<u32>` مباشرةً إلى `catch_unwind` يفشل لأن `&mut T` ليس `UnwindSafe`
+use std::panic;
+
+fn main() {
+    let mut items = vec![1u32, 2];
+    let _ = panic::catch_unwind(|| {
+        items.push(3); // خطأ ترجمة E0277: `&mut Vec<u32>` may not be safely transferred across an unwind boundary
+    });
+}
+```
+
+**لماذا يفشل؟** المترجم يمنع التقاط `&mut items` داخل `catch_unwind` تلقائيًا لأن الذعر في منتصف التعديل قد يترك `items` في حالة غير متسقة بعد عودة التحكم إلى `main`.
+
+```rust
+// ❌ [runtime] خطأ قريب (وقت التشغيل): إساءة استخدام `AssertUnwindSafe` لإسكات المترجم فوق ثابت مقترن (Coupled Invariant)
+use std::panic::{self, AssertUnwindSafe};
+
+struct Ledger {
+    from_balance: u64,
+    to_balance: u64,
+    expected_total: u64,
+}
+
+fn main() {
+    let mut ledger = Ledger {
+        from_balance: 100,
+        to_balance: 50,
+        expected_total: 150,
+    };
+
+    // إسكات تحذير UnwindSafe عبر AssertUnwindSafe دون خطة استرداد/تراجع للثابت!
+    let res = panic::catch_unwind(AssertUnwindSafe(|| {
+        ledger.from_balance -= 40; // الخطوة 1: خُصم المبلغ
+        panic!("انقطاع قبل إتمام الإيداع"); // ذعر قبل الخطوة 2!
+        #[allow(unreachable_code)]
+        {
+            ledger.to_balance += 40;
+        }
+    }));
+    assert!(res.is_err());
+
+    // الكارثة الصامتة: المتغير ما زال مستخدمًا لكن الثابت المحاسبي (150 == 60 + 50) تمزّق!
+    assert_eq!(
+        ledger.from_balance + ledger.to_balance,
+        ledger.expected_total,
+        "تمزّق الثابت المحاسبي بعد AssertUnwindSafe!"
+    );
+}
+```
+
+**لماذا يفشل وقت التشغيل؟** غلاف `AssertUnwindSafe` **لا يوفّر تراجعًا تلقائيًا (Rollback)**؛ كل ما فعله هو إسكات فحص المترجم، فخُصم `40` من `from_balance` ولم يُضف إلى `to_balance`. القاعدة الصارمة: بعد `Err` من `catch_unwind(AssertUnwindSafe(...))`، **أتلف الكائن أو أعد بناءه من لقطة متسقة (Snapshot/WAL)** ولا تفترض سلامة ثوابته أبدًا.
+
+---
+
+## 2. أدوات التشخيص المتقدمة للأخطاء والانهيارات (`Backtrace`، `set_hook`، `miette`/`ariadne`، و `SpanTrace`)
+
+معرفة «حدوث خطأ» لا تكفي في أنظمة الإنتاج؛ مهندس الأنظمة يحتاج **سلسلة الأسباب البرمجية (`Error::source`)**، و**تتبّع المكدّس أو الشجرة غير المتزامنة**، و**تشخيصات نصية دقيقة الموضع** دون تدمير الأداء.
+
+### أ) `std::backtrace::Backtrace` والتحكّم بالتكلفة الإنتاجية
+
+- **`Backtrace::capture()` مقابل `Backtrace::force_capture()`:**
+  - **`capture()`** يلتقط المكدّس **فقط** عند تفعيل متغيّر البيئة **`RUST_BACKTRACE`** (`1` لإطار مختصر يرشّح إطارات وقت التشغيل، أو `full` لكل الإطارات) أو **`RUST_LIB_BACKTRACE`** (يضبط سلوك `Backtrace::capture()` داخل المكتبات والأخطاء **بمعزل** عن `RUST_BACKTRACE` الخاص بالذعر؛ مثال عملي: `RUST_BACKTRACE=1 RUST_LIB_BACKTRACE=0` لتصوير ذعر غير متوقع مع تعطيل التقاط المكدّس المكلف في أخطاء `Result` العادية).
+  - **`force_capture()`** يلتقط المكدّس دائمًا بغضّ النظر عن متغيرات البيئة.
+- **تكلفة الإنتاج (تحذير DoS ذاتي):** التقاط `Backtrace` وتحويل عناوينه إلى رموز (Symbolization) يقرأ جداول تفكيك DWARF ويخصّص ذاكرة (من عشرات الميكروثواني إلى عدة مللي ثوانٍ لكل التقاط). **لا تستدعِ `force_capture()` أبدًا في مسارات الأخطاء المتوقعة وعالية التكرار** (مثل `404`/`401` أو أخطاء التحقق من مدخلات المستخدم)، وإلا أصبحت معالجة الأخطاء نفسها نقطة تضخيم CPU تُسقط خدمتك.
+
+### ب) `std::panic::set_hook` و `std::panic::take_hook` لقياس الانهيارات المُهيكل
+
+- تتيح `set_hook` تسجيل دالة عالمية على مستوى العملية تُنفَّذ قبل تفكيك المكدّس لإرسال قياس انهيار مهيكل (ملف/سطر `info.location()`، نص الحمولة، اسم الخيط، و`Backtrace`).
+- **نمط السلسلة (`Chaining`):** استدعِ `let prev = panic::take_hook();` أولًا ثم استدعِ `prev(info)` داخل الخطّاف الجديد حتى لا تُلغي تنسيق Rust الافتراضي أو خطّافات مكتبات المراقبة المثبّتة مسبقًا.
+- **قواعد السلامة داخل الـ Panic Hook:**
+  1. **لا تُطلق `panic!` داخل panic hook أبدًا** (قد يؤدي إلى ذعر متداخل وإجهاض فوري للعملية).
+  2. **لا تحاول حجز أقفال `Mutex` قد يكون الخيط المذعور يحوزها أصلًا** (توقف دائم / Deadlock؛ استخدم قنوات غير حاجزة أو `try_lock` أو `stderr` المباشر).
+  3. لأن الـ hook **حالة عالمية مشتركة بين كل الخيوط**، لا تعدّله عشوائيًا داخل اختبارات `cargo test` المتوازية دون عزل.
+
+### ج) مثال عملي: المشي على سلسلة `Error::source()` + `Backtrace::capture()` + ربط `take_hook`/`set_hook`
+
+```rust
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::error::Error;
+use std::fmt;
+use std::panic;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug)]
+struct DbError(&'static str);
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
+}
+impl Error for DbError {}
+
+#[derive(Debug)]
+struct ServiceError {
+    context: &'static str,
+    source: DbError,
+    backtrace: Backtrace,
+}
+impl fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.context) }
+}
+impl Error for ServiceError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.source) }
+}
+
+// 1) السير برمجيًا على سلسلة الأسباب كاملةً (مناسب لسجلات JSON المهيكلة)
+fn collect_error_chain(err: &dyn Error) -> Vec<String> {
+    let mut chain = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(cause) = current {
+        chain.push(cause.to_string());
+        current = cause.source();
+    }
+    chain
+}
+
+fn main() {
+    let err = ServiceError {
+        context: "فشل تحميل ملف تعريف المستأجر",
+        source: DbError("انقطع الاتصال بقاعدة البيانات"),
+        backtrace: Backtrace::capture(), // يحترم RUST_BACKTRACE و RUST_LIB_BACKTRACE
+    };
+    let chain = collect_error_chain(&err);
+    assert_eq!(
+        chain,
+        vec![
+            "فشل تحميل ملف تعريف المستأجر",
+            "انقطع الاتصال بقاعدة البيانات",
+        ]
+    );
+    let bt_state = match err.backtrace.status() {
+        BacktraceStatus::Captured => "captured",
+        BacktraceStatus::Disabled => "disabled",
+        BacktraceStatus::Unsupported => "unsupported",
+        _ => "other",
+    };
+
+    // 2) خطّاف ذعر مُسلسَل (Chained Panic Hook) يسجّل الموقع والحمولة دون استدعاء unwrap() داخله
+    let prev_hook = panic::take_hook();
+    let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&telemetry);
+
+    panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .unwrap_or("<non-str>");
+        // try_lock يتجنب التوقف الدائم (Deadlock) لو كان الخيط المذعور يحوز القفل نفسه
+        if let Ok(mut guard) = sink.try_lock() {
+            guard.push(format!("{loc} | {msg}"));
+        }
+        // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي (معلّق هنا لتفادي ضجيج stderr)
+        let _ = &prev_hook;
+    }));
+
+    let caught = panic::catch_unwind(|| panic!("فشل فحص التوقيع"));
+    assert!(caught.is_err());
+
+    let records = telemetry.lock().expect("القفل سليم");
+    assert_eq!(records.len(), 1);
+    assert!(records[0].contains("فشل فحص التوقيع"));
+    println!("chain={} | backtrace={bt_state} | hook={}", chain.len(), records[0]);
+}
+```
+
+### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)
+
+عندما تبني **محلّل إعدادات، محرّك سياسات، أو مترجم لغة DSL**، فإن رسالة نصية مسطّحة مثل `"invalid port at byte 14"` سيئة التجربة. هنا ننتقل من `Display` البسيط إلى تشخيصات بصرية محدَّدة النطاق (`Source Spans`):
+
+- **`miette`:** مبنية على سمة `#[derive(Diagnostic)]` فوق `thiserror`؛ تربط كل خطأ برمز تشخيصي فريد (`code`)، ورسالة مساعدة (`help`)، ومقطع نص مصدري (`#[source_code] NamedSource`)، وتسميات تشير بدقة لموقع الرمز المخطئ (`#[label] SourceSpan`).
+- **`ariadne`:** محرّك عرض تشخيصات منخفض المستوى وعالي المرونة، مثالي عندما تحتاج نطاقات متداخلة عبر عدة ملفات، أو ألوانًا وتنسيقات مخصصة (شائع جدًا مع محلّلات مثل `chumsky`).
+
+```rust
+// [خارجي: يتطلب حزمتي miette (مع ميزة fancy) و thiserror]
+use miette::{Diagnostic, NamedSource, SourceSpan};
+use thiserror::Error;
+
+#[derive(Debug, Error, Diagnostic)]
+#[error("منفذ غير صالح في ملف السياسة")]
+#[diagnostic(
+    code(policy::invalid_port),
+    help("استخدم رقم منفذ غير مقيّد ضمن النطاق 1024..=65535")
+)]
+struct PolicyPortError {
+    #[source_code]
+    src: NamedSource<String>,
+    #[label("القيمة هنا خارج النطاق المسموح")]
+    bad_span: SourceSpan,
+}
+```
+
+### هـ) التشخيص في الأنظمة غير المتزامنة والموزَّعة (`eyre` / `color-eyre` + `tracing-error` `SpanTrace`)
+
+- **لماذا يفشل `std::backtrace::Backtrace` وحده في كود `async`؟** عندما تتوقف دالة `async fn` عند `.await`، يُفرَّغ إطارها من مكدّس الخيط الفيزيائي ويُحفظ داخل آلة حالة `Future` على الكومة (`Heap`). عند استئنافها لاحقًا وحدوث فشل داخل `Tokio`، يُظهر الـ OS `Backtrace` حلقة المُجدوِل (`tokio::runtime::task::raw::poll`) **ولا يُظهر سلسلة الاستدعاءات المنطقية** (`handle_request` ← `load_tenant` ← `query_db`).
+- **الحل الهندسي (`tracing-error::SpanTrace` + `color-eyre`):**
+  - يلتقط **`SpanTrace`** شجرة الـ Spans النشطة من `tracing` (المعلَّمة بـ `#[tracing::instrument]`) عبر نقاط `.await` وتنقّل المهمة بين الخيوط، محافِظًا على المسار المنطقي الكامل مع الحقول المهيكلة (`request_id`, `tenant_id`).
+  - توفّر **`eyre` / `color-eyre`** بديلًا قابلًا للتخصيص لـ `anyhow` يدمج تلقائيًا **`Backtrace` + `SpanTrace` + `panic hook`** مع مقترحات إصلاح (`.suggestion(...)`) في تقرير تشخيصي موحّد.
+
+```rust
+// [خارجي: يتطلب حزم color-eyre و tracing و tracing-subscriber و tracing-error]
+use color_eyre::eyre::{Result, WrapErr};
+use tracing_error::ErrorLayer;
+use tracing_subscriber::prelude::*;
+
+fn init_diagnostics() -> Result<()> {
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(ErrorLayer::default()) // يلتقط SpanTrace تلقائيًا عبر نقاط .await
+        .init();
+    color_eyre::install()?; // يثبّت منسّق التقارير وخطّاف الذعر مع Backtrace + SpanTrace
+    Ok(())
+}
+
+#[tracing::instrument(fields(tenant_id = %tenant))]
+async fn load_policy(tenant: &str) -> Result<String> {
+    std::fs::read_to_string("policy.toml")
+        .wrap_err("تعذّر قراءة ملف السياسة")
+}
+```
+
+### و) مقارنة أدوات التشخيص المتقدمة في Rust
+
+| الأداة / الآلية | ما الذي تلتقطه؟ | متى تستخدمها؟ | القيد أو التكلفة الأبرز |
+| --- | --- | --- | --- |
+| **`Error::source()`** | سلسلة الأسباب المهيكلة برمجيًا | **دائمًا** في كل مكتبة وخدمة إنتاجية | لا تحمل أرقام أسطر أو إطارات مكدّس تلقائيًا |
+| **`std::backtrace::Backtrace`** | إطارات مكدّس الخيط الفيزيائي (OS Stack) | أخطاء البنية التحتية النادرة والانهيارات المتزامنة | مكلفة (`DWARF` + تخصيص) وتفقد السياق المنطقي عبر `.await` |
+| **`panic::set_hook` / `take_hook`** | موقع الذعر، الحمولة، والخيط عند لحظة الانهيار | تسجيل قياسات الانهيار (Crash Telemetry) قبل الخروج | حالة عالمية؛ ممنوع الذعر أو Deadlock داخلها |
+| **`miette` / `ariadne`** | نطاقات مصدرية ملوَّنة (`SourceSpan`) + `code` + `help` | المترجمات، محلّلات الإعدادات، ومحركات السياسات والـ DSL | مصمّمة لتقارير المستخدم/المطوّر لا لسجلات الـ RPC الداخلية |
+| **`color-eyre` + `tracing-error`** | `Backtrace` + **`SpanTrace`** المنطقي عبر `.await` | خدمات `async`/Tokio والتطبيقات الموزَّعة و CLI | تتطلب تهيئة `tracing_subscriber` + `ErrorLayer` |
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نُميّز بين خطأ المكتبة وخطأ التطبيق؟** لو أرجعت مكتبتك `anyhow::Error`، فستفقد المستدعي القدرة على التمييز البرمجي بين `RateLimited` و `InvalidToken` إلا بتحليل نص الرسالة الهش.
@@ -195,8 +520,11 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `.unwrap()` في كود الإنتاج لقراءة ملفات أو تحليل JSON أو شبكة.
+> **الخطأ 1:** استخدام `.unwrap()` في كود الإنتاج لقراءة ملفات أو تحليل JSON أو شبكة.
 > **التصحيح:** أي إدخال خارجي سيفشل حتمًا في الإنتاج وسيُسقط خدمتك (DoS)؛ مرّر الخطأ بـ `?` أو عالجه بـ `match`/`unwrap_or_else`، واحصر `.expect("سبب استحالة الفشل")` في الثوابت المضمونة فقط.
+
+> **الخطأ 2:** معاملة `std::panic::catch_unwind` كبديل لـ `try`/`catch` في Java/Python، أو تغليف كل خطأ بـ `AssertUnwindSafe` لإسكات المترجم.
+> **التصحيح:** `catch_unwind` يفشل تمامًا مع `panic = "abort"` ويترك ثوابت البيانات الممزّقة والأقفال المسمومة خلفه؛ استخدم `Result` للأخطاء المتوقعة، واحصر `catch_unwind` في حدود FFI والخيوط والطلبات مع التخلّص من الحالة المشتبه بتمزّقها.
 
 ## توقّع النتيجة
 
@@ -269,8 +597,9 @@ fn main() {
 
 ---
 
-- في المكتبات: صمّم هرمية أخطاء مُنمَّطة ومالكة لبياناتها (`'static`) بـ `enum` + `thiserror` مع تطبيق `Error::source()` و `From`.
-- في التطبيقات: استخدم `anyhow::Result` مع `.context(...)` لتتبّع سلسلة الفشل بوضوح.
-- اجعل `panic!` حكرًا على الأخطاء البرمجية المستحيلة منطقيًا، ولا تُبقِ `E` ضخمًا في مسارات الأداء الحرجة.
+- في المكتبات: صمّم هرمية أخطاء مُنمَّطة ومالكة لبياناتها (`Send + Sync + 'static`) بـ `enum` + `thiserror` مع تطبيق `Error::source()` و `From`.
+- في التطبيقات: استخدم `anyhow::Result` (أو `color-eyre` مع `tracing-error::SpanTrace` للخدمات غير المتزامنة) مع `.context(...)`، وافصل السجل التشخيصي الداخلي عن رسالة العميل المُعقَّمة.
+- احصر `std::panic::catch_unwind` في حدود FFI والخيوط والطلبات، واحترم عقد `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind` دون تحويله إلى `try`/`catch`.
+- لا تستدعِ `Backtrace::force_capture()` في مسارات الأخطاء الساخنة، واستخدم `take_hook`/`set_hook` بحذر لتسجيل الانهيارات و `miette`/`ariadne` لتشخيص النطاقات المصدرية.
 
-**المصادر:** [The Rust Programming Language (Ch. 9)](https://doc.rust-lang.org/book/)، [The Rust Reference (Trait object lifetime bounds)](https://doc.rust-lang.org/reference/)، [Effective Rust (Item 4)](https://effective-rust.com/)، Rust for Rustaceans (Ch. 4) | **السابق:** [3.1 Cargo ومساحات العمل (`Workspaces`)](01-cargo-and-workspaces.md) | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)
+**المصادر:** [The Rust Programming Language (Ch. 9)](https://doc.rust-lang.org/book/)، [The Rust Reference (Trait object lifetime bounds)](https://doc.rust-lang.org/reference/)، [`std::panic` (`catch_unwind`, `UnwindSafe`, `set_hook`)](https://doc.rust-lang.org/std/panic/index.html)، [`std::backtrace::Backtrace`](https://doc.rust-lang.org/std/backtrace/struct.Backtrace.html)، [`miette` Docs](https://docs.rs/miette/latest/miette/)، [`ariadne` Docs](https://docs.rs/ariadne/latest/ariadne/)، [`color-eyre` & `tracing-error` Docs](https://docs.rs/color-eyre/latest/color_eyre/)، [Effective Rust (Item 4)](https://effective-rust.com/)، Rust for Rustaceans (Ch. 4) | **السابق:** [3.1 Cargo ومساحات العمل (`Workspaces`)](01-cargo-and-workspaces.md) | **التالي:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md)
