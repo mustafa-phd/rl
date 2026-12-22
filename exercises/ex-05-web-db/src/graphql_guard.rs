@@ -1,7 +1,8 @@
 //! التمرين 9 (درس 5.1ج): تحصين `GraphQL` ومحمّل الدفعات `DataLoader` بصفر تبعيات خارجية:
 //! - حارس شجرة الاختيار: العمق، عدد الأسماء المستعارة (`Aliases`)، التعقيد الموزون مع مضاعف القوائم
 //!   (بما في ذلك القوائم السلمية)، وحجب الاستكشاف `Introspection` مع استثناء `__typename` (GraphQL Spec §4.1).
-//! - كشف المقاطع الدائرية (`Cyclic Fragments`) مقابل المخططات الماسية الصالحة (`Diamond DAG`).
+//! - كشف المقاطع الدائرية (`Cyclic Fragments`) وحارس تضخّم المقاطع الماسية اللا دائرية (`validate_fragment_graph`)
+//!   بزمن خطي `O(V + E)` على مكدس عمل صريح في الكومة (`Vec`) آمن ضد تجاوز المكدس.
 //! - تفويض على مستوى الحقل (`require_field_scope`) ومحمّل `DataLoader` على نطاق الطلب (`RequestBatchLoader`).
 
 #![forbid(unsafe_code)]
@@ -22,6 +23,8 @@ pub enum GraphqlGuardError {
     ComplexityExceeded { cost: usize, max: usize },
     /// اكتشاف دورة في انتشار المقاطع (`Fragment Spreads`).
     CyclicFragment(String),
+    /// تجاوز عدد العقد المتوسّعة من انتشار المقاطع الماسية السقف الأقصى (`max_expanded_nodes`).
+    FragmentExpansionExceeded { expanded: usize, max: usize },
     /// الحقل يتطلب نطاق صلاحية غير متوفر لدى المستدعي.
     FieldUnauthorized {
         field: String,
@@ -111,19 +114,41 @@ pub fn validate_selection_tree(
     )
 }
 
+/// يفحص مخطط انتشار المقاطع (`Fragment Spreads`) ضد الدورات (`CyclicFragment`)
+/// وضد قنابل المقاطع الماسية اللا دائرية (`FragmentExpansionExceeded`) بزمن خطي `O(V + E)`
+/// عبر مكدس عمل صريح على الكومة (`Vec`) دون أي استدعاء عودي يهدّد بتجاوز مكدس الخيط:
+///
+/// 1. استخدم مكدس عمل صريحًا `Vec<Frame>` بإطارات `Enter(&str)` و `Exit(&str)`، ومجموعة `visiting: HashSet<&str>`
+///    للمسار النشط حاليًا، وخريطة تخزين مؤقت `memo: HashMap<&str, usize>` لعدد العقد المتوسّعة لكل مقطع مكتمل.
+/// 2. عند `Enter(node)`: إذا كان `node` في `memo` فتجاوزه؛ وإذا كان في `visiting` فأعد
+///    `Err(GraphqlGuardError::CyclicFragment(node.to_string()))`؛ وإلا ادفع `Exit(node)` ثم `Enter(next)` للأبناء غير المحفوظين.
+/// 3. عند `Exit(node)`: أزل `node` من `visiting` واحسب `expanded = 1` مضافًا إليه `memo[next]` لكل ابن عبر
+///    **`saturating_add`** (حتى لا يفيض `usize` في المخططات الماسية من 64 مستوى قبل الرفض).
+///    إذا تجاوز `expanded` السقف `max_expanded_nodes` في أي خطوة، أعد
+///    `Err(GraphqlGuardError::FragmentExpansionExceeded { expanded, max: max_expanded_nodes })`؛
+///    وإلا احفظ `memo.insert(node, expanded)`.
+/// 4. أعد `Ok(max_seen)` وهو أكبر عدد عقد متوسّعة عبر جميع جذور `graph` (أو `0` إذا كان المخطط فارغًا).
+pub fn validate_fragment_graph(
+    _graph: &HashMap<String, Vec<String>>,
+    _max_expanded_nodes: usize,
+) -> Result<usize, GraphqlGuardError> {
+    todo!(
+        "نفّذ DFS تكراريًا على مكدس عمل صريح (Vec بإطارات Enter/Exit) مع visiting و memo و saturating_add لرفض الدورات وقنابل المقاطع الماسية بزمن O(V + E)"
+    )
+}
+
 /// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) باستخدام DFS تكراري بثلاث حالات
 /// على مكدس عمل صريح في الكومة (`Vec`) لمنع تجاوز مكدس الخيط (`Stack Overflow`) على السلاسل الخطية العميقة:
 ///
 /// - **الدورة (`Cycle`)** مثل `A -> B -> A` أو `A -> A` تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
 /// - **المخطط الماسي (`Diamond DAG`)** مثل `A -> [B, C]` و `B -> [D]` و `C -> [D]` صالح ويجب أن يعيد `Ok(())`.
 ///
-/// تلميح: استخدم مكدس عمل صريحًا `Vec` بإطارات دخول وخروج (`Enter`/`Exit`) بدل الاستدعاء العودي،
-/// وميّز بين مجموعتين: `visiting` (المسار النشط حاليًا) و `visited` (العقد المكتمل فحصها).
+/// تلميح: يمكنك تفويضها مباشرةً إلى `validate_fragment_graph(graph, usize::MAX).map(|_| ())`.
 pub fn detect_cyclic_fragments(
     _graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {
     todo!(
-        "نفّذ DFS تكراريًا على مكدس عمل صريح (Vec بإطارات Enter/Exit) مع visiting و visited لرفض الدورات وقبول المخططات الماسية دون استدعاء عودي"
+        "نفّذ DFS تكراريًا على مكدس عمل صريح (Vec بإطارات Enter/Exit) أو فوّض إلى validate_fragment_graph(graph, usize::MAX)"
     )
 }
 
@@ -293,6 +318,107 @@ mod tests {
             require_field_scope("User.ssn", "pii:read", &["profile:read", "pii:read"]),
             Ok(())
         );
+    }
+
+    #[test]
+    fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
+        // قنبلة مقاطع ماسية من 20 مستوى (F1 -> [F2, F2] ... F20 -> [F21, F21]):
+        // لا توجد أي دورة، لكن التوسع يبلغ 2^21 - 1 = 2,097,151 عقدة!
+        let mut diamond_20 = HashMap::new();
+        for level in 1..=20 {
+            let next = format!("F{}", level + 1);
+            diamond_20.insert(format!("F{level}"), vec![next.clone(), next]);
+        }
+        diamond_20.insert("F21".into(), vec![]);
+
+        let err = validate_fragment_graph(&diamond_20, 1_000).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GraphqlGuardError::FragmentExpansionExceeded {
+                    expanded,
+                    max: 1_000
+                } if expanded > 1_000
+            ),
+            "expected FragmentExpansionExceeded, got {err:?}"
+        );
+
+        // قنبلة ماسية من 64 مستوى لا تسبّب تجاوز عدد صحيح ولا وقتًا أسيًا بفضل memoization + saturating_add
+        let mut diamond_64 = HashMap::new();
+        for level in 1..=64 {
+            let next = format!("D{}", level + 1);
+            diamond_64.insert(format!("D{level}"), vec![next.clone(), next]);
+        }
+        diamond_64.insert("D65".into(), vec![]);
+        assert!(matches!(
+            validate_fragment_graph(&diamond_64, 10_000),
+            Err(GraphqlGuardError::FragmentExpansionExceeded { max: 10_000, .. })
+        ));
+
+        // استمرار كشف الدورات بخطأ مستقل CyclicFragment
+        let cyclic = HashMap::from([
+            ("A".to_string(), vec!["B".to_string()]),
+            ("B".to_string(), vec!["A".to_string()]),
+        ]);
+        assert!(matches!(
+            validate_fragment_graph(&cyclic, 1_000),
+            Err(GraphqlGuardError::CyclicFragment(_))
+        ));
+
+        // مخطط لا دائري صغير ضمن الميزانية (1 + 2 * 1 = 3 عقد)
+        let small_dag = HashMap::from([
+            (
+                "Root".to_string(),
+                vec!["Leaf".to_string(), "Leaf".to_string()],
+            ),
+            ("Leaf".to_string(), vec![]),
+        ]);
+        assert_eq!(validate_fragment_graph(&small_dag, 10), Ok(3));
+    }
+
+    #[test]
+    fn deep_linear_fragment_chain_is_stack_safe_on_small_thread_stack() {
+        // تشغيل الاختبار داخل خيط بمكدس مضغوط (512 KiB) لإثبات انعدام الاستدعاء العودي
+        // مع سلسلة خطية من 20,000 مقطع (تُسبّب Stack Overflow فوريًا في DFS العودي).
+        let handle = std::thread::Builder::new()
+            .name("graphql-deep-chain-stack-test".into())
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                const CHAIN_LEN: usize = 20_000;
+                let mut chain = HashMap::with_capacity(CHAIN_LEN);
+                for i in 0..CHAIN_LEN {
+                    let next = if i + 1 < CHAIN_LEN {
+                        vec![format!("F{}", i + 1)]
+                    } else {
+                        vec![]
+                    };
+                    chain.insert(format!("F{i}"), next);
+                }
+
+                // 1) detect_cyclic_fragments يمر بلا تجاوز مكدس على سلسلة 20,000 مقطع
+                assert_eq!(detect_cyclic_fragments(&chain), Ok(()));
+
+                // 2) validate_fragment_graph مع ميزانية محدودة يرفض السلسلة بخطأ منظم
+                assert_eq!(
+                    validate_fragment_graph(&chain, 1_000),
+                    Err(GraphqlGuardError::FragmentExpansionExceeded {
+                        expanded: 1_001,
+                        max: 1_000,
+                    })
+                );
+
+                // 3) إغلاق السلسلة بدورة في نهايتها يُكتَشف بـ CyclicFragment بلا تجاوز مكدس
+                chain.insert(format!("F{}", CHAIN_LEN - 1), vec!["F0".to_string()]);
+                assert!(matches!(
+                    detect_cyclic_fragments(&chain),
+                    Err(GraphqlGuardError::CyclicFragment(_))
+                ));
+            })
+            .expect("failed to spawn constrained-stack test thread");
+
+        handle
+            .join()
+            .expect("deep linear fragment chain overflowed or panicked on 512 KiB stack");
     }
 
     #[test]
