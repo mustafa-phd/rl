@@ -291,22 +291,27 @@ pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
     })
 }
 
+/// يحلّل رقم منفذ TCP/HTTP صارم (`1..=65535`) دون أصفار بادئة أو إشارات أو محارف غير رقمية.
+pub fn parse_strict_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty()
+        || port_str.starts_with('0')
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    (port > 0).then_some(port)
+}
+
 fn parse_authority_host(authority: &str) -> Option<(&str, u16)> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
     if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty()
-            || port_str.is_empty()
-            || port_str.starts_with('0')
-            || !port_str.bytes().all(|b| b.is_ascii_digit())
-        {
+        if host.is_empty() {
             return None;
         }
-        let port: u16 = port_str.parse().ok()?;
-        if port == 0 {
-            return None;
-        }
+        let port = parse_strict_port(port_str)?;
         Some((host, port))
     } else {
         Some((authority, 443))
@@ -654,6 +659,25 @@ mod tests {
             "https://auth.example.com:08443/jwks.json",
             &explicit_port
         ));
+    }
+
+    #[test]
+    fn parse_strict_port_enforces_canonical_range_and_format() {
+        assert_eq!(parse_strict_port("1"), Some(1));
+        assert_eq!(parse_strict_port("80"), Some(80));
+        assert_eq!(parse_strict_port("443"), Some(443));
+        assert_eq!(parse_strict_port("65535"), Some(65535));
+
+        for invalid in [
+            "", "0", "00", "0443", "00080", "+443", "-443", "65536", "99999", "443a", " 443",
+            "443 ", "٤٤٣",
+        ] {
+            assert_eq!(
+                parse_strict_port(invalid),
+                None,
+                "expected invalid port '{invalid}' to return None"
+            );
+        }
     }
 
     #[test]

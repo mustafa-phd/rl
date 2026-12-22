@@ -13,6 +13,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use token_primitives::parse_strict_port;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -289,23 +290,14 @@ fn extract_origin(url: &str) -> Option<String> {
         let after = &authority[close + 1..];
         if !after.is_empty() {
             let port_str = after.strip_prefix(':')?;
-            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let port: u16 = port_str.parse().ok()?;
-            if port == 0 {
-                return None;
-            }
+            parse_strict_port(port_str)?;
         }
         ipv6_part
     } else if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        if host.is_empty() {
             return None;
         }
-        let port: u16 = port_str.parse().ok()?;
-        if port == 0 {
-            return None;
-        }
+        parse_strict_port(port_str)?;
         host
     } else {
         authority
@@ -777,5 +769,42 @@ mod tests {
                 "expected allowed Referer fallback on {mutating} + Sec-Fetch-Site: none to succeed"
             );
         }
+    }
+
+    #[test]
+    fn origin_and_cors_reject_leading_zero_and_signed_ports() {
+        let allowed = [
+            "https://app.example.com:443",
+            "http://app.example.com:80",
+            "https://[::1]:443",
+        ];
+
+        for bad_origin in [
+            "https://app.example.com:0443",
+            "http://app.example.com:00080",
+            "https://app.example.com:+443",
+            "https://[::1]:0443",
+            "https://[::1]:00080",
+        ] {
+            assert_eq!(
+                validate_origin_or_referer(Some(bad_origin), None, &allowed),
+                Err(CsrfError::UntrustedOrigin),
+                "expected Origin {bad_origin:?} to be rejected"
+            );
+            assert_eq!(
+                validate_origin_or_referer(None, Some(&format!("{bad_origin}/settings")), &allowed),
+                Err(CsrfError::UntrustedOrigin),
+                "expected Referer {bad_origin:?} to be rejected"
+            );
+            assert_eq!(
+                validate_cors_policy(bad_origin, true),
+                Err(CsrfError::UntrustedOrigin),
+                "expected CORS origin {bad_origin:?} to be rejected"
+            );
+        }
+
+        // Canonical ports remain accepted
+        assert!(validate_cors_policy("https://app.example.com:443", true).is_ok());
+        assert!(validate_cors_policy("https://[::1]:443", true).is_ok());
     }
 }
