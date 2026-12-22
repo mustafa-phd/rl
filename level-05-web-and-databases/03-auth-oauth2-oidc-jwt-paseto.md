@@ -66,26 +66,33 @@ use std::collections::HashMap;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Alg { EdDsa }
 
-#[derive(Default)]
 struct RevocationStore {
-    entries: HashMap<&'static str, u64>, // jti -> expires_at_unix
+    entries: HashMap<&'static str, u64>, // jti -> retain_until_unix (exp + max_leeway_secs)
+    max_leeway_secs: u64,
+}
+
+impl Default for RevocationStore {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), max_leeway_secs: 30 }
+    }
 }
 
 impl RevocationStore {
     fn revoke_until(&mut self, jti: &'static str, expires_at_unix: u64) {
+        let retain_until = expires_at_unix.saturating_add(self.max_leeway_secs);
         self.entries
             .entry(jti)
-            .and_modify(|exp| *exp = (*exp).max(expires_at_unix))
-            .or_insert(expires_at_unix);
+            .and_modify(|until| *until = (*until).max(retain_until))
+            .or_insert(retain_until);
     }
 
     fn is_revoked_at(&self, jti: &str, now: u64) -> bool {
-        self.entries.get(jti).is_some_and(|&exp| now < exp)
+        self.entries.get(jti).is_some_and(|&until| now < until)
     }
 
     fn prune_expired(&mut self, now: u64) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|_, exp| *exp > now);
+        self.entries.retain(|_, until| *until > now);
         before - self.entries.len()
     }
 }
@@ -135,9 +142,11 @@ fn main() {
     assert_eq!(refresh_calls, 1);
 
     let mut rev = RevocationStore::default();
-    rev.revoke_until("jti-old-1", 1400);
+    rev.revoke_until("jti-old-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
     rev.revoke_until("jti-900", 2000);
-    assert_eq!(rev.prune_expired(1500), 1);
+    assert_eq!(rev.prune_expired(1400), 0); // لا يُقلَّم عند exp أثناء نافذة الـ leeway
+    assert!(rev.is_revoked_at("jti-old-1", 1429));
+    assert_eq!(rev.prune_expired(1430), 1);
     assert!(rev.is_revoked_at("jti-900", 1500));
     println!("JWKS cooldown rotation & jti TTL revocation verified");
 }
@@ -306,6 +315,7 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS (يرفض خلط EdDSA -> HS256 فورًا)
         let mut val = Validation::new(pinned_alg);
+        val.leeway = 30; // ضبط صريح ≤ 30s (افتراضي jsonwebtoken هو 60s)
         val.set_issuer(&["https://idp.example.com"]);
         val.set_audience(&["api.example.com"]);
         val.validate_nbf = true;
@@ -320,8 +330,12 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        // فحص إلغاء jti بفشل مغلق (رفض jti الفارغ والملغى)
-        if data.claims.jti.trim().is_empty() || state.revocations.is_revoked_at(&data.claims.jti, now_unix) {
+        // فحص إلغاء jti بفشل مغلق مع إزاحة خلفية بمقدار val.leeway لمنع بعث الرمز الملغى أثناء نافذة هامش الساعة
+        if data.claims.jti.trim().is_empty()
+            || state
+                .revocations
+                .is_revoked_at(&data.claims.jti, now_unix.saturating_sub(val.leeway))
+        {
             return Err(StatusCode::UNAUTHORIZED);
         }
         Ok(VerifiedUser { iss: data.claims.iss, sub: data.claims.sub })
@@ -523,7 +537,10 @@ fn main() { let _ = bad_extract(); }
 - **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (لجدول هجمات `JWT` الكامل راجع المرجع القياسي في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)، ولتفاصيل السلك التشفيري لـ `JWS`/`JWE`/`PAE` و`DPoP`/`mTLS` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
   - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf`، و **سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة.
   - تحقّق صراحةً من **`header.typ`** (بمقارنة غير حساسة لحالة الأحرف مثل `AT+JWT` مقابل `at+jwt` وفق RFC 7515 / RFC 9068) لمنع خلط أنواع الرموز بين **`at+jwt`** و **`id_token`** و **`logout+jwt`**، وارفض أي امتدادات **`header.crit`** (بما فيها `crit: null` و`crit: []`) وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
-  - عند تفعيل فحص الإلغاء (`RevocationStore`) ارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** حتى لو كان التوقيع والمطالبات سليمة، وخزّن كل قيد إلغاء مقرونًا بوقت انتهاء الرمز (`expires_at_unix = claims.exp`) مع تقليم دوري (`prune_expired(now_unix)`) حتى لا تنمو ذاكرة قائمة الرفض بلا حد. **تنبيه تعدّد النسخ (`Multi-Replica`):** قائمة `RevocationList` في الذاكرة المحلية لا تتشارك بين نسخ الخدمة المتعددة (Pods/Replicas)؛ في الإنتاج متعدد النسخ انقلها إلى مخزن مشترك سريع (مثل Redis أو قاعدة بيانات) أو زامنها عبر بث أحداث (`Pub/Sub`).
+  - **إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`) ومنع بعث الرموز الملغاة:** يظل رمز `JWT` مقبولًا لدى المحقّق حتى `claims.exp + leeway`؛ لذلك فإن **الخطأ الشائع** بتخزين قيد الإلغاء حتى `claims.exp` فقط أو تقليمه عند `claims.exp` يُعيد بعث الرمز الملغى حيًّا طوال نافذة `[claims.exp, claims.exp + leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إذا تُرك افتراضي `jsonwebtoken` دون ضبط `val.leeway = 30`). أغلق هذه الفجوة بطبقتين متكاملتين:
+    1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`.
+    2. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** عبر استعلام `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))` — حتى لو كان مخزن الإلغاء الخارجي يخزّن `claims.exp` الخام.
+    **تنبيه تعدّد النسخ (`Multi-Replica`):** قائمة `RevocationList` في الذاكرة المحلية لا تتشارك بين نسخ الخدمة المتعددة (Pods/Replicas)؛ في الإنتاج متعدد النسخ انقلها إلى مخزن مشترك سريع (مثل Redis بـ TTL لا يقل عن `claims.exp + max_leeway_secs`) أو زامنها عبر بث أحداث (`Pub/Sub`).
 - **ملاحظات إنتاجية متقدمة (`DPoP`/`mTLS` و`Footer` في `pasetors`):** في الأنظمة الحساسة (المالية/الإدارية) لا تكفي رموز `Bearer` وحدها لأن سرقة الرمز تتيح إعادة استخدامه؛ قيّد الرمز بالمُرسِل عبر **`DPoP` (RFC 9449)** أو **`mTLS`**. وعند استخدام **`Footer`** في **`pasetors`** (مثل تمرير `kid` أو بيانات وصفية غير مشفّرة)، مرّر كائن **`Footer`** صراحةً للتحقق التشفيري منه لأن الـ `Footer` يدخل في مصادقة `PAE`.
 - **تدوير `Refresh Token` وكشف إعادة الاستخدام (`Reuse Detection`):** اجعل `Access Token` قصير العمر (5–15 دقيقة) و`Refresh Token` أحادي الاستخدام يُدوَّر مع كل تجديد ضمن **عائلة رموز (`token_family_id`)** في قاعدة البيانات (مثل `sqlx`/`libsql` من الدرس 5.2). إذا أُعيد تقديم `Refresh Token` سبق استهلاكه، فهذا مؤشر سرقة مؤكد -> **أبطِل العائلة كلها فورًا** وأجبر المستخدم على إعادة الدخول.
 

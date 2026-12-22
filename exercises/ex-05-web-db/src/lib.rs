@@ -470,17 +470,47 @@ pub enum JtiRevocationError {
     Revoked,
 }
 
-/// مخزن في الذاكرة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء (`TTL`) وتقليم دوري.
-#[derive(Debug, Default)]
+/// السقف الأقصى الافتراضي لهامش انحراف الساعة المضاف لقائمة إلغاء `jti` (30 ثانية).
+pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
+
+/// مخزن في الذاكرة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء شامل لهامش الساعة (`TTL + leeway`) وتقليم دوري.
+#[derive(Debug)]
 pub struct JtiRevocationStore {
-    /// الخريطة: `jti -> expires_at_unix`.
+    /// الخريطة: `jti -> retain_until_unix` (`expires_at_unix.saturating_add(max_leeway_secs)`).
     entries: HashMap<String, u64>,
+    /// هامش انحراف الساعة المضاف تلقائيًا لحماية نافذة الإلغاء من بعث الرموز الملغاة.
+    max_leeway_secs: u64,
+}
+
+impl Default for JtiRevocationStore {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        }
+    }
 }
 
 impl JtiRevocationStore {
-    /// ينشئ مخزن إلغاء فارغًا.
+    /// ينشئ مخزن إلغاء فارغًا بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ مخزن إلغاء فارغًا بهامش مخصّص لا يتجاوز `DEFAULT_JWT_MAX_LEEWAY_SECS` (يعيد `None` إذا تجاوز السقف).
+    pub fn with_max_leeway(max_leeway_secs: u64) -> Option<Self> {
+        if max_leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS {
+            return None;
+        }
+        Some(Self {
+            entries: HashMap::new(),
+            max_leeway_secs,
+        })
+    }
+
+    /// يعيد هامش الاحتفاظ بالثواني المضاف لقيود `revoke_until`.
+    pub fn max_leeway_secs(&self) -> u64 {
+        self.max_leeway_secs
     }
 
     /// عدد القيود المخزّنة حاليًا.
@@ -493,26 +523,35 @@ impl JtiRevocationStore {
         self.entries.is_empty()
     }
 
-    /// يُلغي `jti` حتى لحظة `expires_at_unix` (إذا وُجد قيد سابق يُحتفَظ بوقت الانتهاء الأطول).
+    /// يُلغي `jti` حتى `retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs)`
+    /// (إذا وُجد قيد سابق يُحتفَظ بوقت الاحتفاظ الأطول) حتى لا يُبعَث الرمز أثناء نافذة هامش الساعة.
     pub fn revoke_until(&mut self, _jti: &str, _expires_at_unix: u64) {
-        let _ = &self.entries;
-        todo!("سجّل jti مع expires_at_unix مع الاحتفاظ بالأطول عند التكرار")
+        let _ = (&self.entries, self.max_leeway_secs);
+        todo!(
+            "سجّل jti مع expires_at_unix.saturating_add(self.max_leeway_secs) مع الاحتفاظ بالأطول عند التكرار"
+        )
     }
 
     /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` بفشل مغلق (`Fail-Closed`):
     ///
     /// 1. إذا كان `jti.trim().is_empty()`، أعد `Err(JtiRevocationError::MissingJti)`.
-    /// 2. إذا وُجد `jti` في `self.entries` وكان `now_unix < expires_at_unix`، أعد `Err(JtiRevocationError::Revoked)`.
+    /// 2. إذا وُجد `jti` في `self.entries` وكان `now_unix < retain_until_unix`
+    ///    (بما يشمل نافذة الهامش `[expires_at_unix, expires_at_unix + max_leeway_secs)`)،
+    ///    أعد `Err(JtiRevocationError::Revoked)`.
     /// 3. وإلا أعد `Ok(())`.
     pub fn check_allowed(&self, _jti: &str, _now_unix: u64) -> Result<(), JtiRevocationError> {
-        let _ = &self.entries;
-        todo!("ارفض jti الفارغ بـ MissingJti والملغى الفعّال بـ Revoked وإلا Ok(())")
+        let _ = (&self.entries, self.max_leeway_secs);
+        todo!(
+            "ارفض jti الفارغ بـ MissingJti والملغى الفعّال (now_unix < retain_until) بـ Revoked وإلا Ok(())"
+        )
     }
 
-    /// يقلّم القيود المنتهية (`expires_at_unix <= now_unix`) ويعيد عدد القيود المُزالة.
+    /// يقلّم القيود التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`) ويعيد عدد القيود المُزالة.
+    ///
+    /// لا يجوز حذف القيد عند `expires_at_unix` وحده ما دام ضمن نافذة `max_leeway_secs`.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
-        let _ = &self.entries;
-        todo!("احذف القيود التي فيها expires_at_unix <= now_unix وأعد عدد المحذوفات")
+        let _ = (&self.entries, self.max_leeway_secs);
+        todo!("احذف القيود التي فيها retain_until_unix <= now_unix وأعد عدد المحذوفات")
     }
 }
 
@@ -1048,6 +1087,8 @@ mod tests {
     fn jti_revocation_store_rejects_empty_and_revoked_and_prunes_expired() {
         let mut store = JtiRevocationStore::new();
         assert!(store.is_empty());
+        assert_eq!(store.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
+        assert!(JtiRevocationStore::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).is_none());
 
         // رمز غير ملغى ينجح
         assert_eq!(store.check_allowed("jti-ok", 1_000), Ok(()));
@@ -1062,7 +1103,7 @@ mod tests {
             Err(JtiRevocationError::MissingJti)
         );
 
-        // إلغاء بـ TTL يُرفض قبل انتهاء الصلاحية ويُقلَّم بعدها
+        // إلغاء بـ TTL يحتفظ بالقيد طوال [exp, exp + 30) ولا يقلّمه عند exp وحده
         store.revoke_until("jti-1", 1_100);
         store.revoke_until("jti-2", 1_500);
         assert_eq!(store.len(), 2);
@@ -1070,15 +1111,40 @@ mod tests {
             store.check_allowed("jti-1", 1_050),
             Err(JtiRevocationError::Revoked)
         );
-
-        assert_eq!(store.prune_expired(1_099), 0);
-        assert_eq!(store.prune_expired(1_100), 1);
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.check_allowed("jti-1", 1_100), Ok(()));
         assert_eq!(
-            store.check_allowed("jti-2", 1_499),
+            store.check_allowed("jti-1", 1_100),
             Err(JtiRevocationError::Revoked)
         );
+        assert_eq!(
+            store.check_allowed("jti-1", 1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            Err(JtiRevocationError::Revoked)
+        );
+
+        assert_eq!(store.prune_expired(1_100), 0);
+        assert_eq!(
+            store.prune_expired(1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            0
+        );
+        assert_eq!(store.prune_expired(1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS), 1);
+        assert_eq!(store.len(), 1);
+        assert_eq!(
+            store.check_allowed("jti-1", 1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            Ok(())
+        );
+        assert_eq!(
+            store.check_allowed("jti-2", 1_500 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            Err(JtiRevocationError::Revoked)
+        );
+
+        // حساب مشبع عند القرب من u64::MAX (لا فيضان)
+        store.revoke_until("jti-max", u64::MAX - 5);
+        assert_eq!(
+            store.check_allowed("jti-max", u64::MAX - 1),
+            Err(JtiRevocationError::Revoked)
+        );
+        assert_eq!(store.prune_expired(u64::MAX - 1), 1);
+        assert_eq!(store.prune_expired(u64::MAX), 1);
+        assert!(store.is_empty());
     }
 
     #[test]
