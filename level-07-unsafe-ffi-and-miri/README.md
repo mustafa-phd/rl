@@ -1,6 +1,6 @@
 # المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات (كورس مستقل بذاته)
 
-**يمنحك هذا الكورس المستقل إتقانًا صارمًا للحدّ الفاصل بين سلامة Rust والبرمجة منخفضة المستوى: المؤشرات الخام وثوابت السلامة (`Soundness`)، نموذج الترادف (`Stacked`/`Tree Borrows` و `Strict Provenance`)، حدود `C FFI` و `ABI`، المخصصات المخصصة و `MaybeUninit`، كشف السلوك غير المعرَّف بـ `Miri` ومعقّمات LLVM، وميزات `Rust 2024`.**
+**يمنحك هذا الكورس المستقل إتقانًا صارمًا للحدّ الفاصل بين سلامة Rust والبرمجة منخفضة المستوى: المؤشرات الخام (`*const T`/`*mut T`، `NonNull<T>`، `MaybeUninit<T>`) وثوابت السلامة (`Soundness`)، نموذج الترادف (`Stacked`/`Tree Borrows` و `Strict Provenance`)، حدود `C FFI` و `ABI`، المخصصات المخصصة و `Miri`، معقّمات LLVM، وقواعد `unsafe` و FFI في `Rust 2024`.**
 
 > **كورس مستقل بذاته:** يمكنك البدء مباشرةً من هذا المستوى كدورة متخصصة في كتابة ومراجعة أغلفة `unsafe` سليمة رياضيًا وتكامل `C FFI` محصَّن والتحقق الآلي عبر `Miri`.
 
@@ -10,7 +10,7 @@
 - كتابة شيفرة مؤشرات خام متوافقة مع `Stacked Borrows` و `Tree Borrows` وواجهات `Strict Provenance` (`addr`/`with_addr`/`map_addr`/`without_provenance`) و `addr_of_mut!` و `UnsafeCell<T>`.
 - بناء حدود `C FFI` آمنة: `unsafe extern "C"`، `#[repr(C)]`، `CStr`/`CString`، المقابض المعتمة (`OpaqueHandle`)، فك ترميز التعداد بـ `TryFrom`، ردود النداء الاختيارية، ومنع عبر الـ `panic!` بـ `catch_unwind`.
 - تنفيذ مخصصات `GlobalAlloc` وتهيئة الذاكرة غير المهيَّأة بـ `MaybeUninit` بصورة آمنة ضد الـ `panic!` والتحقق منها بـ `cargo +nightly miri`.
-- تشغيل معقّمات `ASan`/`TSan`/`MSan` عبر حدود FFI، وبناء تتبّع مهيكَل بـ `tracing` يحجب الأسرار، واستخدام إضافات `Rust 2024` (`async || {}`، `use<..>`، `&raw`، `unsafe_op_in_unsafe_fn`، و `LazyLock`).
+- تشغيل معقّمات `ASan`/`TSan`/`MSan` عبر حدود FFI، وبناء تتبّع مهيكَل بـ `tracing` يحجب الأسرار، وتطبيق قواعد `unsafe` و FFI في `Rust 2024` (`unsafe extern`، `#[unsafe(...)]`، `unsafe_op_in_unsafe_fn`، `static_mut_refs`/`&raw`، `std::env::set_var`، وارتداد `!`).
 
 ---
 
@@ -26,12 +26,12 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 7.1 | [المؤشرات الخام وثوابت السلامة](./01-raw-pointers-and-soundness.md) | قدرات `unsafe` الخمس، `*const T`/`*mut T`، والفرق الجوهري بين `Validity` و `Safety` وتوثيق `// SAFETY:`. |
+| 7.1 | [المؤشرات الخام وثوابت السلامة (`*const T`/`*mut T`، `NonNull<T>`، `MaybeUninit<T>`)](./01-raw-pointers-and-soundness.md) | قدرات `unsafe` الخمس، حدّ `one-past-the-end`، `NonNull<T>` (NPO والتغاير و`dangling`)، `MaybeUninit<T>` (`undef`/`poison`)، والفرق بين `Validity` و `Safety`. |
 | 7.2 | [الترادف ونموذج `Stacked`/`Tree Borrows`](./02-aliasing-and-stacked-borrows.md) | `noalias`، حفظ مصدر المؤشر بـ `Strict Provenance`، `addr_of_mut!`، والتعديل الداخلي عبر `UnsafeCell<T>`. |
 | 7.3 | [التكامل مع C و `ABI`](./03-c-ffi-and-abi.md) | `unsafe extern "C"`، `#[repr(C)]`، `CStr`/`CString`، `OpaqueHandle`، `TryFrom`، ومنع عبور `panic!` بـ `catch_unwind`. |
 | 7.4 | [المخصصات المخصصة والتحقق بـ `Miri`](./04-custom-allocators-and-miri.md) | `GlobalAlloc`، `Layout`، التهيئة الآمنة بـ `MaybeUninit` ضد الـ `panic!`، وكشف `UB` بـ `cargo miri`. |
 | 7.5 | [المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](./05-sanitizers-tracing-and-core-dumps.md) | استخدام معقّمات LLVM لاختبار حدود FFI، التتبع المهيكَل `tracing`، وتشخيص `Core Dumps`. |
-| 7.6 | [ميزات إصدار `Rust 2024` الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)](./06-rust-2024-edition-features.md) | الدوال المغلقة غير المتزامنة، `use<..>`، `&raw`، `unsafe_op_in_unsafe_fn`، `static_mut_refs`، و `LazyLock`/`OnceLock`. |
+| 7.6 | [قواعد `unsafe` و FFI والمتانة في إصدار `Rust 2024`](./06-rust-2024-edition-features.md) | `unsafe extern "C"`، سمات `#[unsafe(...)]`، `unsafe_op_in_unsafe_fn`، `static_mut_refs` و `&raw`، `std::env::set_var`، وارتداد النوع `!`. |
 
 ---
 
