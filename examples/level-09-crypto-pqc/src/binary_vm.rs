@@ -358,9 +358,11 @@ pub struct Elf64ProgramHeader {
 }
 
 impl Elf64ProgramHeader {
-    /// يعيد `true` إذا انتهكت الشريحة قاعدة `W^X` (قابلة للكتابة والتنفيذ معًا `PF_W | PF_X`).
+    /// يعيد `true` إذا انتهكت الشريحة قاعدة `W^X` (قابلة للكتابة والتنفيذ معًا `PF_W | PF_X`،
+    /// أو شريحة `PT_GNU_STACK` تحمل علم التنفيذ `PF_X` لأن المكدس قابل للكتابة دائمًا).
     pub fn is_rwx(&self) -> bool {
         (self.p_flags & (PF_W | PF_X)) == (PF_W | PF_X)
+            || (self.p_type == PT_GNU_STACK && (self.p_flags & PF_X) != 0)
     }
 }
 
@@ -1440,6 +1442,59 @@ mod tests {
             parse_elf64_program_headers(&oob_seg, &hdr),
             Err(PhdrError::SegmentOutOfBounds { index: 0 })
         );
+    }
+
+    #[test]
+    fn elf64_rejects_execute_only_gnu_stack_while_allowing_non_executable_stack() {
+        let mut elf = vec![0u8; 64 + 56 * 2 + 64];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          p_type: u32,
+                          p_flags: u32,
+                          p_offset: u64,
+                          p_filesz: u64,
+                          p_memsz: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+        };
+
+        // 0: PT_LOAD (R+X), 1: PT_GNU_STACK (R+W غير تنفيذي)
+        write_phdr(&mut elf, 0, PT_LOAD, PF_R | PF_X, 64 + 56 * 2, 32, 32);
+        write_phdr(&mut elf, 1, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+
+        let hdr = parse_elf64_header(&elf).unwrap();
+        let phdrs = parse_elf64_program_headers(&elf, &hdr).unwrap();
+        assert_eq!(phdrs.len(), 2);
+        assert!(!phdrs[1].is_rwx());
+
+        // PT_GNU_STACK مع PF_X وحده (أو PF_R | PF_X) يجب أن يُرفض بـ WritableExecutableSegment
+        for exec_flags in [PF_X, PF_R | PF_X] {
+            let mut exec_stack = elf.clone();
+            write_phdr(&mut exec_stack, 1, PT_GNU_STACK, exec_flags, 0, 0, 0);
+            assert_eq!(
+                parse_elf64_program_headers(&exec_stack, &hdr),
+                Err(PhdrError::WritableExecutableSegment {
+                    index: 1,
+                    p_type: PT_GNU_STACK,
+                })
+            );
+        }
     }
 
     #[test]

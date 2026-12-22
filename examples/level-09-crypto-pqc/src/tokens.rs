@@ -42,6 +42,13 @@ impl fmt::Debug for HmacSigningKey {
     }
 }
 
+fn deserialize_non_null_crit<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
 /// ترويسة `JWS` (RFC 7515) تتطلب تثبيت الخوارزمية ومعرّف المفتاح `kid`،
 /// وتلتقط الحقل الحرج `crit` (RFC 7515 §4.1.11) لرفض أي امتدادات غير مدعومة.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +57,11 @@ pub struct JwsHeader {
     pub kid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typ: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_crit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub crit: Option<Vec<String>>,
 }
 
@@ -751,5 +762,44 @@ mod tests {
             verify_jws_hs256_with_typ(&no_typ_token, &key, &policy, None),
             Ok(claims)
         );
+    }
+
+    #[test]
+    fn jws_hs256_rejects_explicit_null_crit_and_preserves_absent_crit() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let claims = sample_claims();
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+
+        // ترويسة تحتوي صراحةً على `"crit": null` يجب أن تُرفض بـ InvalidJson حتى مع توقيع صحيح
+        let null_crit_json = format!(
+            r#"{{"alg":"HS256","kid":"{}","typ":"JWT","crit":null}}"#,
+            policy.pinned_kid
+        );
+        let header_b64 = base64url_encode(null_crit_json.as_bytes());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let sig_b64 =
+            base64url_encode(&compute_hs256_mac(key.as_bytes(), signing_input.as_bytes()));
+        let token = format!("{signing_input}.{sig_b64}");
+
+        assert_eq!(
+            verify_jws_hs256(&token, &key, &policy),
+            Err(TokenError::InvalidJson)
+        );
+
+        // غياب حقل `crit` يبقى `None` ويُقبل الرمز بشكل طبيعي
+        let absent_crit_json = format!(
+            r#"{{"alg":"HS256","kid":"{}","typ":"JWT"}}"#,
+            policy.pinned_kid
+        );
+        let parsed: JwsHeader = serde_json::from_str(&absent_crit_json).unwrap();
+        assert_eq!(parsed.crit, None);
+
+        let absent_b64 = base64url_encode(absent_crit_json.as_bytes());
+        let absent_input = format!("{absent_b64}.{claims_b64}");
+        let absent_sig =
+            base64url_encode(&compute_hs256_mac(key.as_bytes(), absent_input.as_bytes()));
+        let valid_token = format!("{absent_input}.{absent_sig}");
+        assert_eq!(verify_jws_hs256(&valid_token, &key, &policy), Ok(claims));
     }
 }

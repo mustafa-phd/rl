@@ -1,5 +1,6 @@
 //! الدرس 9.1: تحليل البروتوكولات الثنائية الصفري النسخ وتأطير تدفّق TCP بحدود صارمة.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, ErrorKind, Read};
 use std::time::Instant;
@@ -368,7 +369,7 @@ enum DecoderState {
 /// (مثل قراءات TCP غير الحاجزة) مع احترام سقف `MAX_PAYLOAD` و `MAX_FRAME_LEN`.
 #[derive(Debug)]
 pub struct FrameDecoder {
-    buf: Vec<u8>,
+    buf: VecDeque<u8>,
     state: DecoderState,
     max_buf: usize,
 }
@@ -390,7 +391,7 @@ impl FrameDecoder {
     /// لضمان القدرة الدائمة على فك ترميز إطار صالح كامل واحد على الأقل.
     pub fn with_capacity(max_buf: usize) -> Self {
         Self {
-            buf: Vec::new(),
+            buf: VecDeque::new(),
             state: DecoderState::ReadingHeader,
             max_buf: max_buf.max(MAX_FRAME_LEN),
         }
@@ -411,7 +412,7 @@ impl FrameDecoder {
         if self.buf.len().saturating_add(chunk.len()) > self.max_buf {
             return Err(DecodeError::BufferOverflow);
         }
-        self.buf.extend_from_slice(chunk);
+        self.buf.extend(chunk);
         Ok(())
     }
 
@@ -823,5 +824,58 @@ mod tests {
             assert_eq!(err.kind(), expected_kind);
             assert!(buf_deadline.is_empty());
         }
+    }
+
+    #[test]
+    fn frame_decoder_decodes_many_coalesced_small_frames_in_large_buffer() {
+        const FRAME_COUNT: usize = 4_096;
+        let mut wire = Vec::with_capacity(FRAME_COUNT * (HEADER_LEN + 2));
+        for i in 0..FRAME_COUNT {
+            let flags = (i & 0xFF) as u8;
+            let payload = (i as u16).to_be_bytes();
+            wire.extend_from_slice(&encode_frame(PROTOCOL_VERSION, flags, &payload).unwrap());
+        }
+
+        let mut dec = FrameDecoder::with_capacity(wire.len() + MAX_FRAME_LEN);
+        dec.push(&wire).unwrap();
+        assert_eq!(dec.buffered_len(), wire.len());
+
+        for i in 0..FRAME_COUNT {
+            let frame = dec.next_frame().unwrap().expect("coalesced frame");
+            assert_eq!(frame.version, PROTOCOL_VERSION);
+            assert_eq!(frame.flags, (i & 0xFF) as u8);
+            assert_eq!(frame.payload, (i as u16).to_be_bytes());
+        }
+        assert!(dec.next_frame().unwrap().is_none());
+        assert_eq!(dec.buffered_len(), 0);
+
+        // التأكد من تنظيف المخزن بالكامل عند حدوث خطأ بعد إطارات صالحة ملتصقة
+        let mut mixed = encode_frame(PROTOCOL_VERSION, 0x01, b"ok").unwrap();
+        mixed.extend_from_slice(&[0xFF, 0x00, 0x00, 0x00, 0xAA, 0xBB]);
+        dec.push(&mixed).unwrap();
+        assert_eq!(
+            dec.next_frame().unwrap(),
+            Some(OwnedFrame {
+                version: PROTOCOL_VERSION,
+                flags: 0x01,
+                payload: b"ok".to_vec(),
+            })
+        );
+        assert_eq!(dec.next_frame(), Err(DecodeError::UnsupportedVersion(0xFF)));
+        assert_eq!(dec.buffered_len(), 0);
+
+        let mut oversized_tail = encode_frame(PROTOCOL_VERSION, 0x02, b"ok").unwrap();
+        oversized_tail.extend_from_slice(&[PROTOCOL_VERSION, 0x00, 0x04, 0x01, 0xCC]);
+        dec.push(&oversized_tail).unwrap();
+        assert_eq!(
+            dec.next_frame().unwrap(),
+            Some(OwnedFrame {
+                version: PROTOCOL_VERSION,
+                flags: 0x02,
+                payload: b"ok".to_vec(),
+            })
+        );
+        assert_eq!(dec.next_frame(), Err(DecodeError::PayloadTooLarge(1025)));
+        assert_eq!(dec.buffered_len(), 0);
     }
 }

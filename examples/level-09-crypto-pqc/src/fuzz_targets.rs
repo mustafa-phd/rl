@@ -245,6 +245,10 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
         assert_eq!(data.get(6), Some(&1));
         assert!(hdr.program_table(data).is_ok());
+        if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
+            assert_eq!(phdrs.len(), usize::from(hdr.e_phnum));
+            assert!(phdrs.iter().all(|phdr| !phdr.is_rwx()));
+        }
         let _ = hdr.section_table(data);
     }
     if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
@@ -447,5 +451,113 @@ mod tests {
             payload: Vec::new(),
         };
         assert_eq!(handle_protocol_msg(&ok_close), Ok(0));
+    }
+
+    #[test]
+    fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
+        let mut elf = vec![0u8; 4096];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&3u16.to_le_bytes());
+
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          p_type: u32,
+                          p_flags: u32,
+                          p_offset: u64,
+                          p_vaddr: u64,
+                          p_filesz: u64,
+                          p_memsz: u64,
+                          p_align: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+            buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+            buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+        };
+
+        // عينة صالحة متعددة الشرائح: PT_LOAD (R+X)، PT_LOAD (R+W)، PT_GNU_STACK (R+W)
+        write_phdr(
+            &mut elf,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_X,
+            0x200,
+            0x40_0200,
+            64,
+            64,
+            0x1000,
+        );
+        write_phdr(
+            &mut elf,
+            1,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0x400,
+            0x40_1400,
+            64,
+            128,
+            0x1000,
+        );
+        write_phdr(
+            &mut elf,
+            2,
+            binary_vm::PT_GNU_STACK,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        let hdr = binary_vm::parse_elf64_header(&elf).unwrap();
+        assert_eq!(
+            binary_vm::parse_elf64_program_headers(&elf, &hdr)
+                .unwrap()
+                .len(),
+            3
+        );
+        fuzz_parse_binary(&elf);
+
+        // عينة PT_GNU_STACK قابلة للتنفيذ فقط (PF_X) تُرفض بلا panic
+        let mut exec_stack = elf.clone();
+        write_phdr(
+            &mut exec_stack,
+            2,
+            binary_vm::PT_GNU_STACK,
+            binary_vm::PF_X,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        fuzz_parse_binary(&exec_stack);
+
+        // عينة شرائح PT_LOAD متداخلة في الذاكرة الافتراضية تُرفض بلا panic
+        let mut overlapping = elf;
+        write_phdr(
+            &mut overlapping,
+            1,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0x200,
+            0x40_0220,
+            64,
+            64,
+            0x1000,
+        );
+        fuzz_parse_binary(&overlapping);
     }
 }
