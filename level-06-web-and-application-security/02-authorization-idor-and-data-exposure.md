@@ -122,7 +122,7 @@ fn main() {
 
 ```rust,ignore
 // [خارجي: يتطلب serde و axum]
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{http::StatusCode, Json};
 use serde::Deserialize;
 
 // ✅ DTO صارم لطلب تعديل الملف الشخصي: لا يحتوي role ولا tenant_id ويرفض أي حقل إضافي
@@ -133,8 +133,8 @@ struct UpdateProfileRequest {
     bio: Option<String>,
 }
 
-// مستخرج صلاحية المشرف يُنفَّذ قبل المعالج على مستوى المجموعات المحمية
-struct AdminPrincipal {
+// مستخرج هوية المستخدم الموثَّق يُنفَّذ قبل المعالج من الجلسة أو التوكن الموقَّع
+struct AuthenticatedUser {
     user_id: u64,
     tenant_id: u64,
 }
