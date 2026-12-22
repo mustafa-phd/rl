@@ -4,10 +4,12 @@
 //! وإصدار **Rust 2024** عبر الدروس `8.1` حتى `8.6`:
 //! 1. **درسا 8.1 و 8.2 (`pointers`):** تقسيم شريحة بمؤشرات خام متباعدة (`split_at_mut_raw`)،
 //!    التعديل الداخلي السليم عبر `UnsafeCell<u64>` (`SharedCounter`)، والكتابة/القراءة غير المحاذاة
-//!    على هيكل `#[repr(packed)]` (`PackedHeader`, `write_packed_len`, `read_packed_len`).
+//!    على هيكل `#[repr(packed)]` (`PackedHeader`, `write_packed_len`, `read_packed_len`)،
+//!    ووسم المؤشّرات بـ **Strict Provenance** (`TaggedPtr`)، والهيكل ذاتي الإشارة المثبَّت (`PinnedSelfRef`).
 //! 2. **درس 8.3 (`ffi`):** فحص حدود شريحة FFI (`safe_slice_from_ffi`)، وهيكل `#[repr(C)]`
 //!    (`FfiInspectResult`) ودوال `extern "C"` تتحقق من `null` وتقرأ `CStr::from_ptr` وتلتقط
-//!    الانهيار بـ `catch_unwind` (`ffi_inspect_cstr`, `ffi_guarded_div`) دون أي استدعاء `libc`.
+//!    الانهيار بـ `catch_unwind` (`ffi_inspect_cstr`, `ffi_guarded_div`)، وفك ترميز التعدادات بـ `TryFrom`
+//!    (`FfiStatus`)، ومقبض الملكية المعتم `OpaqueHandle` (`NonNull` + `Drop` + NPO) دون أي استدعاء `libc`.
 //! 3. **درس 8.4 (`memory`):** تهيئة مصفوفة بـ `MaybeUninit` (`init_array`)، والتهيئة العامة
 //!    الآمنة ضد الانهيار مع تنظيف `Drop` الجزئي (`try_init_array_panic_safe`)، وغلاف الملكية
 //!    الآمن `OwnedBox<T>` حول `NonNull<T>` و `PhantomData<T>`.
@@ -37,11 +39,13 @@ pub use edition2024::{
     default_runtime_tag, increment_via_raw_mut, init_once_port, swap_with_raw_ptrs, take_first_n,
 };
 pub use ffi::{
-    FFI_ERR_NULL, FFI_ERR_PANIC, FFI_OK, FfiError, FfiInspectResult, ffi_guarded_div,
-    ffi_inspect_cstr, safe_slice_from_ffi,
+    FFI_ERR_NULL, FFI_ERR_PANIC, FFI_OK, FfiError, FfiInspectResult, FfiStatus, OpaqueCContext,
+    OpaqueHandle, ffi_guarded_div, ffi_inspect_cstr, safe_slice_from_ffi, sim_ctx_create,
+    sim_ctx_destroy, sim_ctx_destroy_count,
 };
 pub use memory::{OwnedBox, init_array, try_init_array_panic_safe};
 pub use observability::{AuditSpan, checked_ffi_slice};
 pub use pointers::{
-    PackedHeader, SharedCounter, read_packed_len, split_at_mut_raw, write_packed_len,
+    PackedHeader, PinnedSelfRef, SharedCounter, TaggedPtr, read_packed_len, split_at_mut_raw,
+    write_packed_len,
 };

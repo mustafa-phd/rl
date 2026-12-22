@@ -1,7 +1,11 @@
 //! تمارين درسي 8.1 و 8.2: المؤشرات الخام، الترادف (`Stacked/Tree Borrows`)،
-//! `UnsafeCell<T>`، والوصول غير المحاذى لهياكل `#[repr(packed)]`.
+//! `UnsafeCell<T>`، والوصول غير المحاذى لهياكل `#[repr(packed)]`، ووسم المؤشّرات
+//! بـ **Strict Provenance** (`TaggedPtr`)، والأنواع ذاتية الإشارة المثبَّتة (`PinnedSelfRef`).
 
 use std::cell::UnsafeCell;
+use std::marker::PhantomPinned;
+use std::pin::Pin;
+use std::ptr::NonNull;
 
 /// قسّم الشريحة `slice` عند الفهرس `mid` إلى شريحتين متباعدتين وقابلتين للتعديل
 /// باستخدام مؤشرات خام و `std::slice::from_raw_parts_mut`.
@@ -83,6 +87,130 @@ pub fn read_packed_len(header: &PackedHeader) -> u32 {
     todo!("اشتق *const u32 عبر &raw const header.len ثم اقرأ القيمة بـ read_unaligned")
 }
 
+/// مؤشر موسوم (`Tagged Pointer`) يعتمد واجهات **Strict Provenance** المستقرة في Rust 1.84+
+/// (`addr` و `with_addr` و `map_addr`) لتخزين بتّات وصفية في البتّات الدنيا لمؤشر محاذٍ
+/// دون أي تحويل ذهابًا وإيابًا عبر `as usize as *const T`.
+///
+/// القواعد المطلوبة:
+/// - يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`).
+/// - حافظ على Provenance الأصلي باستخدام `ptr.addr()` و `ptr.map_addr(...)` و `ptr.with_addr(...)`
+///   حتى ينجح الاختبار تحت `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
+#[derive(Debug)]
+pub struct TaggedPtr<T> {
+    #[allow(dead_code)]
+    ptr: NonNull<T>,
+}
+
+impl<T> Copy for TaggedPtr<T> {}
+
+impl<T> Clone for TaggedPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for TaggedPtr<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+}
+
+impl<T> Eq for TaggedPtr<T> {}
+
+impl<T> TaggedPtr<T> {
+    /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا (`align_of::<T>() - 1`).
+    pub const fn tag_mask() -> usize {
+        panic!("TODO: أعد std::mem::align_of::<T>() - 1")
+    }
+
+    /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`].
+    ///
+    /// القواعد المطلوبة:
+    /// - تحقّق من `align_of::<T>() >= 2` ومن `tag <= Self::tag_mask()` ومن محاذاة العنوان
+    ///   (`target.as_ptr().addr() & mask == 0`) عبر `assert!`.
+    /// - احسب المؤشر الموسوم بـ `target.as_ptr().map_addr(|addr| addr | tag)` ثم غلّفه بـ `NonNull`.
+    #[allow(unused_variables)]
+    pub fn new(target: NonNull<T>, tag: usize) -> Self {
+        todo!("تحقق من المحاذاة والوسم ثم استخدم map_addr للحفاظ على Provenance")
+    }
+
+    /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ.
+    #[allow(unused_variables)]
+    pub fn from_ref(target: &T, tag: usize) -> Self {
+        todo!("استدعِ Self::new(NonNull::from(target), tag)")
+    }
+
+    /// استخراج بتّات الوسم عبر `self.ptr.as_ptr().addr() & Self::tag_mask()`.
+    pub fn tag(self) -> usize {
+        todo!("استخرج بتّات الوسم باستخدام addr() دون كشف Provenance")
+    }
+
+    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance عبر `with_addr` أو `map_addr`.
+    ///
+    /// يجب أن يطلق ذعرًا (`panic!`) إذا كان `new_tag > Self::tag_mask()`.
+    #[allow(unused_variables)]
+    pub fn with_tag(self, new_tag: usize) -> Self {
+        todo!("تحقق من new_tag <= Self::tag_mask() ثم حدّث العنوان بـ with_addr/map_addr")
+    }
+
+    /// إزالة بتّات الوسم وإرجاع المؤشر الخام الأصلي عبر `map_addr(|addr| addr & !mask)`.
+    pub fn untagged_ptr(self) -> *const T {
+        todo!("امسح بتّات الوسم بـ map_addr مع الحفاظ على Provenance")
+    }
+
+    /// فك الإشارة إلى القيمة المستهدفة بعد تصفير بتّات الوسم.
+    ///
+    /// # Safety
+    /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال `'a`
+    /// دون وجود أي مرجع `&mut T` نشط يتداخل معه.
+    pub unsafe fn as_ref<'a>(self) -> &'a T {
+        todo!("أعد المرجع بعد فك الإشارة إلى self.untagged_ptr() داخل unsafe مع تعليق SAFETY")
+    }
+}
+
+/// هيكل ذاتي الإشارة مثبَّت مكانيًا عبر [`PhantomPinned`] و [`UnsafeCell`].
+///
+/// # تحذير السلامة (`&mut Self` وخطر `noalias` بعد `init()`)
+/// - يمنع `PhantomPinned` (`!Unpin`) نقل الهيكل عبر `Pin::get_mut` أو `mem::swap` بعد التثبيت.
+/// - بعد استدعاء [`Self::init`] وربط المؤشّر الذاتي `ptr` داخل `buf`، فإن إنشاء `&mut Self` جديد
+///   يُعيد وسم كامل الهيكل بـ `noalias`/`Unique` تحت **Stacked/Tree Borrows** ويُبطِل `ptr`.
+/// - تبقى القراءة عبر [`Self::as_bytes`]`(Pin<&Self>)` سليمةً لأنها مرجع مشترك ولأن `buf`
+///   مغلّف بـ [`UnsafeCell`].
+pub struct PinnedSelfRef {
+    #[allow(dead_code)]
+    buf: UnsafeCell<[u8; 32]>,
+    #[allow(dead_code)]
+    len: usize,
+    #[allow(dead_code)]
+    ptr: Option<NonNull<u8>>,
+    #[allow(dead_code)]
+    _pin: PhantomPinned,
+}
+
+impl PinnedSelfRef {
+    /// إنشاء هيكل ذاتي الإشارة قبل التثبيت مع نسخ أول `input.len().min(32)` بايت
+    /// وضبط المؤشّر الذاتي `ptr` على `None` حتى يُستدعى [`Self::init`].
+    #[allow(unused_variables)]
+    pub fn new(input: &[u8]) -> Self {
+        todo!("انسخ input[..len] إلى مصفوفة [0u8; 32] داخل UnsafeCell مع ptr: None و PhantomPinned")
+    }
+
+    /// تهيئة المؤشّر الذاتي `ptr` لمرة واحدة بعد تثبيت الهيكل بـ `std::pin::pin!`.
+    ///
+    /// تلميح: احصل على `&mut Self` عبر `unsafe { self.get_unchecked_mut() }` (دون نقل الكائن)
+    /// ثم اضبط `this.ptr = NonNull::new(this.buf.get().cast::<u8>())`.
+    #[allow(unused_variables)]
+    pub fn init(self: Pin<&mut Self>) {
+        todo!("استخدم self.get_unchecked_mut() لضبط this.ptr نحو this.buf.get().cast::<u8>()")
+    }
+
+    /// قراءة البايتات عبر المؤشّر الذاتي المثبَّت (`None` قبل استدعاء [`Self::init`]).
+    #[allow(unused_variables)]
+    pub fn as_bytes(self: Pin<&Self>) -> Option<&[u8]> {
+        todo!("أعد None إذا كان self.ptr == None وإلا slice::from_raw_parts(ptr.as_ptr(), self.len)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +258,45 @@ mod tests {
         let tag = hdr.tag;
         assert_eq!(tag, 7);
         assert_eq!(read_packed_len(&hdr), 0xDEAD_BEEF);
+    }
+
+    #[repr(align(8))]
+    struct AlignedNode(u64);
+
+    #[test]
+    fn tagged_ptr_roundtrips_tag_and_preserves_strict_provenance() {
+        assert_eq!(TaggedPtr::<AlignedNode>::tag_mask(), 0b111);
+
+        let node = AlignedNode(0xCAFE_BABE);
+        let tagged = TaggedPtr::from_ref(&node, 0b101);
+        assert_eq!(tagged.tag(), 0b101);
+        // SAFETY: `node` حيّ طوال مدة القراءة ولا يوجد `&mut` متداخل.
+        assert_eq!(unsafe { tagged.as_ref() }.0, 0xCAFE_BABE);
+
+        let retagged = tagged.with_tag(0b010);
+        assert_eq!(retagged.tag(), 0b010);
+        assert_eq!(retagged.untagged_ptr(), std::ptr::from_ref(&node));
+        // SAFETY: `node` حيّ والمؤشّر يحتفظ بـ Provenance الأصلي.
+        assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
+    }
+
+    #[test]
+    #[should_panic]
+    fn tagged_ptr_rejects_tag_exceeding_alignment_bits() {
+        let node = AlignedNode(1);
+        let _ = TaggedPtr::from_ref(&node, 0b1000);
+    }
+
+    #[test]
+    fn pinned_self_ref_initializes_and_reads_safely_under_pin() {
+        let mut pinned = std::pin::pin!(PinnedSelfRef::new(b"miri-pinned-drill"));
+        assert_eq!(pinned.as_ref().as_bytes(), None);
+        pinned.as_mut().init();
+        assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-pinned-drill"[..]));
+
+        let long_input = [b'X'; 40];
+        let mut truncated = std::pin::pin!(PinnedSelfRef::new(&long_input));
+        truncated.as_mut().init();
+        assert_eq!(truncated.as_ref().as_bytes(), Some(&[b'X'; 32][..]));
     }
 }

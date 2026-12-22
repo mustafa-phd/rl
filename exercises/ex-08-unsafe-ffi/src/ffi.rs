@@ -1,7 +1,11 @@
-//! تمارين درس 8.3: حدود C FFI و ABI (`#[repr(C)]`, `extern "C"`, `CStr`, `catch_unwind`)
+//! تمارين درس 8.3: حدود C FFI و ABI (`#[repr(C)]`, `extern "C"`, `CStr`, `catch_unwind`,
+//! فك ترميز التعدادات بـ `TryFrom` في `FfiStatus`, ومقبض الملكية المعتم `OpaqueHandle` مع RAII و NPO)
 //! دون أي استدعاءات `libc` خارجية حتى يعمل كل اختبار بنظافة تحت Miri.
 
 use std::ffi::{c_char, c_int};
+use std::marker::{PhantomData, PhantomPinned};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// رمز نجاح لعمليات C ABI.
 pub const FFI_OK: c_int = 0;
@@ -85,6 +89,106 @@ pub unsafe extern "C" fn ffi_guarded_div(
     -99
 }
 
+/// تعداد حالة مُعرَّف بتمثيل `i32` لفك ترميز القيم الصحيحة القادمة عبر `extern "C"`
+/// باستخدام [`TryFrom<c_int>`] بدل قبول `enum` مباشرةً عبر حدود FFI (الذي يُحدث UB
+/// فورًا عند استقبال مميّز غير صالح من C).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiStatus {
+    /// نجحت العملية (`0`).
+    Ok = 0,
+    /// يُنصح بإعادة المحاولة لاحقًا (`1`).
+    Retry = 1,
+    /// رُفضت العملية (`2`).
+    Denied = 2,
+}
+
+impl TryFrom<c_int> for FfiStatus {
+    type Error = c_int;
+
+    /// حوّل `0 => Ok(Self::Ok)` و `1 => Ok(Self::Retry)` و `2 => Ok(Self::Denied)`
+    /// وأي قيمة أخرى `other => Err(other)`.
+    #[allow(unused_variables)]
+    fn try_from(raw: c_int) -> Result<Self, Self::Error> {
+        todo!("طابق 0/1/2 مع متغيرات FfiStatus وأعد Err(other) لأي قيمة غير صالحة")
+    }
+}
+
+/// نوع C معتم (`Opaque Type`) يتبع توصية Rustonomicon الرسمية:
+/// حجمه `0` بايت، و`!Send` و`!Sync` و`!Unpin` بفضل `PhantomData<(*mut u8, PhantomPinned)>`.
+#[repr(C)]
+pub struct OpaqueCContext {
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
+/// عدّاد رتيب لمرات التحرير عبر [`sim_ctx_destroy`] للتحقق الحتمي من إسقاط RAII لمرة واحدة.
+static SIM_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// محاكاة آمنة تحت Miri لدالة C تنشئ سياقًا معتمًا مملوكًا (مجهَّزة مسبقًا لاستخدامها في التمرين).
+pub extern "C" fn sim_ctx_create() -> *mut OpaqueCContext {
+    Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
+}
+
+/// محاكاة آمنة تحت Miri لدالة C تحرّر سياقًا معتمًا أُنشئ عبر [`sim_ctx_create`].
+///
+/// # Safety
+/// إذا لم يكن `raw` صفريًا، يجب أن يكون مؤشرًا مملوكًا وحصريًا أُنشئ عبر [`sim_ctx_create`]
+/// ولم يُحرَّر من قبل.
+pub unsafe extern "C" fn sim_ctx_destroy(raw: *mut OpaqueCContext) {
+    if !raw.is_null() {
+        SIM_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `sim_ctx_create`.
+        unsafe {
+            drop(Box::from_raw(raw.cast::<u64>()));
+        }
+    }
+}
+
+/// إرجاع العدد التراكمي لمرات التحرير عبر [`sim_ctx_destroy`].
+pub fn sim_ctx_destroy_count() -> usize {
+    SIM_CTX_DESTROY_CALLS.load(Ordering::Relaxed)
+}
+
+/// غلاف ملكية صفري التكلفة (**RAII**، `#[repr(transparent)]`) حول [`NonNull<OpaqueCContext>`].
+///
+/// القواعد المطلوبة:
+/// - لا يطبّق `Copy` ولا `Clone` لمنع التحرير المزدوج (`Double-Free`).
+/// - بفضل `NonNull` يساوي حجم `Option<OpaqueHandle>` حجم `*mut OpaqueCContext` تمامًا (**NPO**).
+/// - في [`Drop::drop`] استدعِ `unsafe { sim_ctx_destroy(self.0.as_ptr()); }` مع تعليق `// SAFETY:`.
+/// - في [`Self::into_raw`] استخدم `std::mem::ManuallyDrop::new(self)` لمنع تشغيل `Drop` عند
+///   تسليم الملكية للخارج.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct OpaqueHandle(#[allow(dead_code)] NonNull<OpaqueCContext>);
+
+impl OpaqueHandle {
+    /// تبنّي ملكية مؤشر خام قادم من [`sim_ctx_create`] مع إرجاع `None` إذا كان `raw` صفريًا.
+    ///
+    /// # Safety
+    /// إذا لم يكن `raw` صفريًا، يجب أن يكون مقبضًا مملوكًا وحصريًا أُنشئ عبر [`sim_ctx_create`].
+    #[allow(unused_variables)]
+    pub unsafe fn from_raw(raw: *mut OpaqueCContext) -> Option<Self> {
+        todo!("استخدم NonNull::new(raw).map(Self)")
+    }
+
+    /// استعارة المؤشر الخام دون التخلي عن الملكية.
+    pub const fn as_raw(&self) -> *mut OpaqueCContext {
+        panic!("TODO: أعد self.0.as_ptr()")
+    }
+
+    /// التخلّي عن الملكية وإرجاع المؤشر الخام دون تشغيل [`Drop`].
+    pub fn into_raw(self) -> *mut OpaqueCContext {
+        todo!("استخدم ManuallyDrop::new(self) ثم أعد المؤشر الخام")
+    }
+}
+
+impl Drop for OpaqueHandle {
+    fn drop(&mut self) {
+        todo!("استدعِ sim_ctx_destroy(self.0.as_ptr()) داخل unsafe مع تعليق SAFETY")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +266,49 @@ mod tests {
             FFI_ERR_PANIC
         );
         assert_eq!(out, 7);
+    }
+
+    #[test]
+    fn ffi_status_decodes_valid_and_rejects_unknown_discriminants() {
+        assert_eq!(FfiStatus::try_from(0), Ok(FfiStatus::Ok));
+        assert_eq!(FfiStatus::try_from(1), Ok(FfiStatus::Retry));
+        assert_eq!(FfiStatus::try_from(2), Ok(FfiStatus::Denied));
+        assert_eq!(FfiStatus::try_from(-1), Err(-1));
+        assert_eq!(FfiStatus::try_from(99), Err(99));
+    }
+
+    #[test]
+    fn opaque_handle_enforces_npo_and_raii_drop_cleanup() {
+        assert_eq!(std::mem::size_of::<OpaqueCContext>(), 0);
+        assert_eq!(
+            std::mem::size_of::<OpaqueHandle>(),
+            std::mem::size_of::<*mut OpaqueCContext>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<OpaqueHandle>>(),
+            std::mem::size_of::<*mut OpaqueCContext>()
+        );
+
+        let before = sim_ctx_destroy_count();
+        // SAFETY: تمرير null آمن ويعيد None دون تشغيل Drop.
+        assert!(unsafe { OpaqueHandle::from_raw(std::ptr::null_mut()) }.is_none());
+        assert_eq!(sim_ctx_destroy_count(), before);
+
+        let raw = sim_ctx_create();
+        // SAFETY: `raw` مقبض مملوك أُنشئ عبر `sim_ctx_create`.
+        let handle = unsafe { OpaqueHandle::from_raw(raw) }.expect("مقبض غير صفري");
+        assert_eq!(handle.as_raw(), raw);
+        drop(handle);
+        assert_eq!(sim_ctx_destroy_count(), before + 1);
+
+        let raw2 = sim_ctx_create();
+        // SAFETY: `raw2` مقبض مملوك أُنشئ عبر `sim_ctx_create`.
+        let handle2 = unsafe { OpaqueHandle::from_raw(raw2) }.expect("مقبض غير صفري");
+        let leaked = handle2.into_raw();
+        assert_eq!(leaked, raw2);
+        assert_eq!(sim_ctx_destroy_count(), before + 1);
+        // SAFETY: `leaked` لم يُحرّر بفضل `into_raw` فنحرّره الآن لمنع التسريب تحت Miri.
+        unsafe { sim_ctx_destroy(leaked) };
+        assert_eq!(sim_ctx_destroy_count(), before + 2);
     }
 }

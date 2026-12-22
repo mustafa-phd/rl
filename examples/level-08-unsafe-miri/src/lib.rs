@@ -29,6 +29,7 @@ use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// تهيئة مصفوفة ثابتة الطول `[T; N]` باستخدام [`MaybeUninit`] دون الحاجة لقيمة افتراضية (`Default`).
 ///
@@ -673,43 +674,102 @@ pub struct OpaqueCContext {
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
-/// غلاف صفري التكلفة (`#[repr(transparent)]`) حول مؤشر لمقبض C معتم.
+/// عدّاد رتيب لمرات استدعاء [`ffi_ctx_destroy`] على مؤشر غير صفري للتحقق الحتمي من تحرير RAII.
+static FFI_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// محاكاة آمنة تحت Miri لدالة C تنشئ سياقًا معتمًا مملوكًا على الكومة.
 ///
-/// يضمن نفس الحجم والمحاذاة وABI للمؤشر الخام `*mut OpaqueCContext` مع توفير أمان الأنواع في Rust.
+/// في الإنتاج تُستبدل هذه الدالة باستدعاء `unsafe extern "C"` لمكتبة C الحقيقية؛
+/// لكننا نبقيها مكتوبة بـ Rust خالص حتى تعمل جميع اختبارات `OpaqueHandle` بنظافة تحت **Miri**.
+#[unsafe(no_mangle)]
+pub extern "C" fn ffi_ctx_create() -> *mut OpaqueCContext {
+    Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
+}
+
+/// محاكاة آمنة تحت Miri لدالة C تحرّر سياقًا معتمًا أُنشئ عبر [`ffi_ctx_create`].
+///
+/// تمرير مؤشر صفري (`null`) آمن ولا يفعل شيئًا (مثل `free(NULL)` في C).
+///
+/// # Safety
+/// إذا لم يكن `raw` صفريًا، يجب أن يكون مؤشرًا مملوكًا وحصريًا أُنشئ عبر [`ffi_ctx_create`]
+/// ولم يُحرَّر من قبل.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ffi_ctx_destroy(raw: *mut OpaqueCContext) {
+    if !raw.is_null() {
+        FFI_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `ffi_ctx_create`
+        // ويُحرّر هنا مرة واحدة فقط وفق عقد `# Safety`.
+        unsafe {
+            drop(Box::from_raw(raw.cast::<u64>()));
+        }
+    }
+}
+
+/// إرجاع العدد التراكمي لمرات تحرير سياقات [`OpaqueCContext`] عبر [`ffi_ctx_destroy`].
+pub fn ffi_ctx_destroy_count() -> usize {
+    FFI_CTX_DESTROY_CALLS.load(Ordering::Relaxed)
+}
+
+/// غلاف ملكية صفري التكلفة (**RAII**، `#[repr(transparent)]`) حول [`NonNull<OpaqueCContext>`].
+///
+/// يطابق تمامًا حجم ومحاذاة وABI المؤشر `*mut OpaqueCContext`، ويمنع النسخ الضمني (لا يطبّق `Copy`
+/// ولا `Clone`) لتفادي التحرير المزدوج (`Double-Free`)، كما يوفّر تحسين المؤشر الصفري (**NPO**)
+/// بحيث يساوي حجم `Option<OpaqueHandle>` حجم `*mut OpaqueCContext` بالضبط (`None` ↔ `NULL`)،
+/// ويحرّر المورد تلقائيًا وحتميًا عند الخروج من النطاق عبر [`Drop`].
 ///
 /// ```
-/// use level_08_unsafe_miri::{OpaqueCContext, OpaqueHandle};
+/// use level_08_unsafe_miri::{ffi_ctx_create, OpaqueCContext, OpaqueHandle};
 ///
 /// assert_eq!(
 ///     std::mem::size_of::<OpaqueHandle>(),
 ///     std::mem::size_of::<*mut OpaqueCContext>()
 /// );
-/// let empty = OpaqueHandle::null();
-/// assert!(empty.is_null());
+/// assert_eq!(
+///     std::mem::size_of::<Option<OpaqueHandle>>(),
+///     std::mem::size_of::<*mut OpaqueCContext>()
+/// );
+/// // SAFETY: تمرير `null` آمن ويعيد `None` دون تشغيل `Drop`.
+/// assert!(unsafe { OpaqueHandle::from_raw(std::ptr::null_mut()) }.is_none());
+///
+/// // SAFETY: `ffi_ctx_create` يعيد مقبضًا مملوكًا وحصريًا سيُحرَّر تلقائيًا عبر `Drop`.
+/// let handle = unsafe { OpaqueHandle::from_raw(ffi_ctx_create()) }.expect("non-null");
+/// assert!(!handle.as_raw().is_null());
 /// ```
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OpaqueHandle(*mut OpaqueCContext);
+#[derive(Debug)]
+pub struct OpaqueHandle(NonNull<OpaqueCContext>);
 
 impl OpaqueHandle {
-    /// إنشاء مقبض فارغ (`null`).
-    pub const fn null() -> Self {
-        Self(ptr::null_mut())
+    /// تبنّي ملكية مؤشر خام قادم من C داخل غلاف RAII، مع إرجاع `None` إذا كان `raw` صفريًا.
+    ///
+    /// # Safety
+    /// إذا لم يكن `raw` صفريًا، يجب أن يكون مقبضًا مملوكًا وحصريًا أُنشئ عبر [`ffi_ctx_create`]
+    /// ولم تُسلَّم ملكيته لأي غلاف آخر.
+    pub unsafe fn from_raw(raw: *mut OpaqueCContext) -> Option<Self> {
+        NonNull::new(raw).map(Self)
     }
 
-    /// تغليف مؤشر خام قادم من C داخل مقبض آمن النوع.
-    pub const fn from_raw(raw: *mut OpaqueCContext) -> Self {
-        Self(raw)
+    /// استعارة المؤشر الخام لتمريره إلى دالة C دون التخلي عن الملكية.
+    pub const fn as_raw(&self) -> *mut OpaqueCContext {
+        self.0.as_ptr()
     }
 
-    /// استخراج المؤشر الخام لتمريره مجددًا إلى C.
-    pub const fn as_raw(self) -> *mut OpaqueCContext {
-        self.0
+    /// التخلّي عن الملكية وإرجاع المؤشر الخام دون تشغيل [`Drop`].
+    ///
+    /// يصبح المستدعي مسؤولًا عن إعادة تغليف المؤشر عبر [`Self::from_raw`] أو تحريره عبر
+    /// [`ffi_ctx_destroy`] لمنع تسريب الذاكرة.
+    pub fn into_raw(self) -> *mut OpaqueCContext {
+        let this = ManuallyDrop::new(self);
+        this.0.as_ptr()
     }
+}
 
-    /// التحقق مما إذا كان المقبض صفريًا (`null`).
-    pub fn is_null(self) -> bool {
-        self.0.is_null()
+impl Drop for OpaqueHandle {
+    fn drop(&mut self) {
+        // SAFETY: `OpaqueHandle` يملك هذا المقبض حصريًا ويحرّره مرة واحدة فقط عند الإسقاط.
+        unsafe {
+            ffi_ctx_destroy(self.0.as_ptr());
+        }
     }
 }
 
@@ -722,6 +782,18 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 /// يحمل `ptr` مؤشّرًا خامًا إلى داخل المصفوفة المضمَّنة `buf` نفسها؛ ويمنع `PhantomPinned`
 /// (`!Unpin`) نقل الهيكل عبر `Pin::get_mut` أو `mem::swap` بعد التثبيت، بينما يُبقي `UnsafeCell`
 /// صلاحية القراءة عبر `ptr` سليمة عند استدعاء `Pin<&Self>`.
+///
+/// # تحذير السلامة (`&mut Self` وخطر `noalias` بعد `init()`)
+/// - لا يكفي `!Unpin` (`PhantomPinned`) وحده لإلغاء سمة **`noalias` / `Unique`** التي يفرضها
+///   LLVM ونموذجا **Stacked Borrows** و **Tree Borrows** على أي مرجع **`&mut Self`** (بما في ذلك
+///   الغلاف الشفاف `Pin<&mut Self>`).
+/// - بعد أن يضبط [`Self::init`] المؤشّر الذاتي `ptr` ليشير إلى `buf`، فإن إنشاء `&mut Self` جديد
+///   (مثل استدعاء دالة أخرى تأخذ `Pin<&mut Self>` وإعادة وسم كامل الهيكل بـ `Unique`/`noalias`)
+///   يُعرّض المؤشّر الذاتي `ptr` للإبطال (Aliasing UB) حتى لو لم يُنقل الكائن في الذاكرة أبدًا!
+/// - تبقى القراءة عبر [`Self::as_bytes`] سليمةً لأنها تأخذ **`Pin<&Self>`** (مرجعًا مشتركًا لا يفرض
+///   `Unique`) ولأن الحقل المستهدف مغلّف داخل **`UnsafeCell<[u8; 32]>`** الذي يُعطّل افتراض الثبات
+///   (`readonly`/`noalias`) عن بايتات `buf` المشتق منها `ptr`. أما التعديل اللاحق عبر `Pin<&mut Self>`
+///   في الأنواع ذاتية الإشارة الحقيقية فيتطلب `UnsafePinned<T>` (RFC 3467).
 pub struct PinnedSelfRef {
     buf: UnsafeCell<[u8; 32]>,
     len: usize,
@@ -743,7 +815,11 @@ impl PinnedSelfRef {
         }
     }
 
-    /// تهيئة المؤشّر الذاتي بعد تثبيت الهيكل في مكانه عبر `std::pin::pin!`.
+    /// تهيئة المؤشّر الذاتي لمرة واحدة بعد تثبيت الهيكل في مكانه عبر `std::pin::pin!`.
+    ///
+    /// > **تنبيه ترادف (`noalias`):** استدعِ `init()` مرة واحدة فقط قبل القراءة عبر
+    /// > [`Self::as_bytes`]`(Pin<&Self>)`؛ لأن إنشاء `Pin<&mut Self>` جديد بعد وجود `ptr`
+    /// > يعيد وسم `&mut Self` بـ `noalias` وقد يُبطِل المؤشّر الذاتي تحت Stacked/Tree Borrows.
     pub fn init(self: std::pin::Pin<&mut Self>) {
         // SAFETY: لا ننقل `PinnedSelfRef` ولا نُبدّل مكانه؛ نضبط فقط `self.ptr`
         // ليشير إلى بداية المخزن الداخلي `self.buf` المثبّت مكانيًا.
@@ -1185,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn opaque_handle_is_transparent_and_preserves_pointer_identity() {
+    fn opaque_handle_enforces_npo_and_single_drop_raii() {
         assert_eq!(mem::size_of::<OpaqueCContext>(), 0);
         assert_eq!(
             mem::size_of::<OpaqueHandle>(),
@@ -1195,16 +1271,38 @@ mod tests {
             mem::align_of::<OpaqueHandle>(),
             mem::align_of::<*mut OpaqueCContext>()
         );
+        // تحسين المؤشر الصفري (NPO): Option<OpaqueHandle> يطابق حجم *mut OpaqueCContext تمامًا.
+        assert_eq!(
+            mem::size_of::<Option<OpaqueHandle>>(),
+            mem::size_of::<*mut OpaqueCContext>()
+        );
 
-        let null_handle = OpaqueHandle::null();
-        assert!(null_handle.is_null());
-        assert!(null_handle.as_raw().is_null());
+        let before = ffi_ctx_destroy_count();
+        // SAFETY: المؤشر الصفري يعيد `None` دون استدعاء `ffi_ctx_destroy`.
+        assert!(unsafe { OpaqueHandle::from_raw(ptr::null_mut()) }.is_none());
+        assert_eq!(ffi_ctx_destroy_count(), before);
 
-        let mut backing: u64 = 123;
-        let raw_ctx = ptr::from_mut(&mut backing).cast::<OpaqueCContext>();
-        let handle = OpaqueHandle::from_raw(raw_ctx);
-        assert!(!handle.is_null());
+        let raw_ctx = ffi_ctx_create();
+        // SAFETY: `raw_ctx` أُنشئ للتو عبر `ffi_ctx_create` وهو مملوك حصريًا.
+        let handle = unsafe { OpaqueHandle::from_raw(raw_ctx) }.expect("مقبض غير صفري");
         assert_eq!(handle.as_raw(), raw_ctx);
+        assert_eq!(ffi_ctx_destroy_count(), before);
+
+        // تحرير RAII حتمي لمرة واحدة فقط عند الإسقاط.
+        drop(handle);
+        assert_eq!(ffi_ctx_destroy_count(), before + 1);
+
+        // نقل الملكية عبر `into_raw` يمنع تشغيل `Drop` حتى يُحرَّر المؤشر يدويًا.
+        let raw_transfer = ffi_ctx_create();
+        // SAFETY: `raw_transfer` مقبض مملوك أُنشئ عبر `ffi_ctx_create`.
+        let transferred = unsafe { OpaqueHandle::from_raw(raw_transfer) }.expect("مقبض غير صفري");
+        let leaked_raw = transferred.into_raw();
+        assert_eq!(leaked_raw, raw_transfer);
+        assert_eq!(ffi_ctx_destroy_count(), before + 1);
+
+        // SAFETY: `leaked_raw` لم يُحرّر بعد بفضل `into_raw`، فنحرّره مرة واحدة الآن.
+        unsafe { ffi_ctx_destroy(leaked_raw) };
+        assert_eq!(ffi_ctx_destroy_count(), before + 2);
     }
 
     #[test]

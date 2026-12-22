@@ -12,9 +12,10 @@ use std::mem;
 use std::ptr;
 
 use level_08_unsafe_miri::{
-    ffi_add_checked, ffi_bool_from_u8, ffi_bytes_from_raw, ffi_guarded_div, ffi_inspect_cstr,
-    ffi_invoke_callback, FfiCallback, FfiSliceError, FfiStatus, OpaqueCContext, OpaqueHandle,
-    PacketStat, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK,
+    ffi_add_checked, ffi_bool_from_u8, ffi_bytes_from_raw, ffi_ctx_create, ffi_ctx_destroy,
+    ffi_ctx_destroy_count, ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback, FfiCallback,
+    FfiSliceError, FfiStatus, OpaqueCContext, OpaqueHandle, PacketStat, FFI_ERR_NULL,
+    FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK,
 };
 
 // إعلان دالة من مكتبة C القياسية (libc) بصيغة Rust 2024 الصريحة `unsafe extern "C"`.
@@ -104,19 +105,38 @@ fn main() {
     let valid_slice = unsafe { ffi_bytes_from_raw(payload.as_ptr(), payload.len()) };
     assert_eq!(valid_slice, Ok(&payload[..]));
 
-    // 8) مقبض C معتم `OpaqueHandle` صفري التكلفة (`#[repr(transparent)]`)
+    // 8) مقبض C معتم مملوك `OpaqueHandle` (`NonNull` + `Drop` + `#[repr(transparent)]` + NPO)
     assert_eq!(
         mem::size_of::<OpaqueHandle>(),
         mem::size_of::<*mut OpaqueCContext>()
     );
-    let null_handle = OpaqueHandle::null();
-    assert!(null_handle.is_null());
+    assert_eq!(
+        mem::size_of::<Option<OpaqueHandle>>(),
+        mem::size_of::<*mut OpaqueCContext>()
+    );
+    // SAFETY: تمرير `null` آمن ويعيد `None` دون تشغيل `Drop`.
+    let null_handle = unsafe { OpaqueHandle::from_raw(ptr::null_mut()) };
+    assert!(null_handle.is_none());
 
-    let mut backing_ctx: u64 = 0x5A5A;
-    let raw_ctx = ptr::from_mut(&mut backing_ctx).cast::<OpaqueCContext>();
-    let valid_handle = OpaqueHandle::from_raw(raw_ctx);
-    assert!(!valid_handle.is_null());
+    let drops_before = ffi_ctx_destroy_count();
+    let raw_ctx = ffi_ctx_create();
+    // SAFETY: `raw_ctx` مقبض مملوك وحصري أُنشئ عبر `ffi_ctx_create`.
+    let valid_handle = unsafe { OpaqueHandle::from_raw(raw_ctx) }.expect("مقبض غير صفري");
     assert_eq!(valid_handle.as_raw(), raw_ctx);
+    let valid_non_null = !valid_handle.as_raw().is_null();
+    drop(valid_handle);
+    assert_eq!(ffi_ctx_destroy_count(), drops_before + 1);
+
+    // نقل الملكية عبر `into_raw` ثم التحرير الصريح عبر `ffi_ctx_destroy`
+    let transferred_raw = ffi_ctx_create();
+    // SAFETY: `transferred_raw` مقبض مملوك أُنشئ عبر `ffi_ctx_create`.
+    let transferred = unsafe { OpaqueHandle::from_raw(transferred_raw) }.expect("مقبض غير صفري");
+    let raw_out = transferred.into_raw();
+    assert_eq!(raw_out, transferred_raw);
+    assert_eq!(ffi_ctx_destroy_count(), drops_before + 1);
+    // SAFETY: `raw_out` لم يُحرَّر عبر `Drop` بفضل `into_raw` فنحرّره مرة واحدة الآن.
+    unsafe { ffi_ctx_destroy(raw_out) };
+    assert_eq!(ffi_ctx_destroy_count(), drops_before + 2);
 
     // 9) دالة رد نداء C قابلة للفراغ (`Option<extern "C" fn>`) بفضل تحسين المؤشر الصفري (`NPO`)
     assert_eq!(mem::size_of::<FfiCallback>(), mem::size_of::<usize>());
@@ -131,11 +151,11 @@ fn main() {
          FfiStatus: ok={status_ok:?}, denied={status_denied:?}, invalid={status_invalid:?}\n\
          ffi_bool_from_u8: 0=>{bool_zero}, 1=>{bool_one}, 42=>{bool_nonzero}\n\
          ffi_bytes_from_raw: (null,0)=>{empty_slice:?}, (null,4)=>{null_slice_err:?}, valid_len={}\n\
-         OpaqueHandle: null.is_null()={}, valid.is_null()={}\n\
+         OpaqueHandle (RAII+NPO): null.is_none()={}, valid_non_null={valid_non_null}, destroys={}\n\
          ffi_invoke_callback: Some(21)={cb_some}, None(21)={cb_none}",
         stat.len,
         valid_slice.expect("شريحة صالحة").len(),
-        null_handle.is_null(),
-        valid_handle.is_null(),
+        null_handle.is_none(),
+        ffi_ctx_destroy_count() - drops_before,
     );
 }
