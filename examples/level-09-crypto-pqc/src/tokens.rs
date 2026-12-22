@@ -15,11 +15,12 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
     base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
-    deserialize_non_null_crit, deserialize_non_null_string, open_paseto_v4_local, pae_encode,
-    seal_paseto_v4_local, validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtError,
-    JwtHeader, JwtHeaderPolicy, PasetoLocalKey, PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS,
-    MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
-    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
+    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_pkce_verifier,
+    verify_pkce_s256, AlgorithmPolicy, JwtError, JwtHeader, JwtHeaderPolicy, PasetoLocalKey,
+    PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -74,7 +75,11 @@ pub struct JwtClaims {
     pub aud: String,
     pub iat: u64,
     pub exp: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub nbf: Option<u64>,
 }
 
@@ -263,6 +268,7 @@ pub fn sign_jws_hs256_with_typ(
     typ: Option<&str>,
     claims: &JwtClaims,
 ) -> Result<String, TokenError> {
+    token_primitives::validate_safe_kid(kid)?;
     let header = JwsHeader {
         alg: "HS256".to_string(),
         kid: kid.to_string(),
@@ -494,7 +500,19 @@ mod tests {
         let policy = sample_policy();
         let claims = sample_claims();
 
-        let token = sign_jws_hs256(&key, "../../etc/passwd", &claims).unwrap();
+        let forged_header = JwsHeader {
+            alg: "HS256".to_string(),
+            kid: "../../etc/passwd".to_string(),
+            typ: Some("JWT".to_string()),
+            crit: None,
+        };
+        let header_b64 = base64url_encode(&serde_json::to_vec(&forged_header).unwrap());
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let sig_b64 =
+            base64url_encode(&compute_hs256_mac(key.as_bytes(), signing_input.as_bytes()));
+        let token = format!("{signing_input}.{sig_b64}");
+
         assert_eq!(
             verify_jws_hs256(&token, &key, &policy),
             Err(TokenError::UnpinnedKeyId {
@@ -917,13 +935,86 @@ mod tests {
             })
         );
 
-        // رفض `kid == "."` حتى لو طابق pinned_kid
+        // رفض `kid == "."` حتى لو طابق pinned_kid (برمز مزوّر مباشرة لأن التوقيع يرفض kid غير الآمن)
         let mut dot_policy = policy;
         dot_policy.pinned_kid = ".".to_string();
-        let dot_token = sign_jws_hs256(&key, ".", &claims).unwrap();
+        let dot_header = JwsHeader {
+            alg: "HS256".to_string(),
+            kid: ".".to_string(),
+            typ: Some("JWT".to_string()),
+            crit: None,
+        };
+        let dot_header_b64 = base64url_encode(&serde_json::to_vec(&dot_header).unwrap());
+        let dot_input = format!("{dot_header_b64}.{claims_b64}");
+        let dot_sig = base64url_encode(&compute_hs256_mac(key.as_bytes(), dot_input.as_bytes()));
+        let dot_token = format!("{dot_input}.{dot_sig}");
         assert_eq!(
             verify_jws_hs256(&dot_token, &key, &dot_policy),
             Err(TokenError::UnsafeKid)
         );
+    }
+
+    #[test]
+    fn sign_jws_hs256_rejects_unsafe_kid_values() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let claims = sample_claims();
+        let overlong = "k".repeat(129);
+
+        for bad_kid in [
+            "",
+            ".",
+            "..",
+            "../../etc/passwd",
+            "key/1",
+            "key\\1",
+            "key\0id",
+            "key with space",
+            overlong.as_str(),
+        ] {
+            assert_eq!(
+                sign_jws_hs256(&key, bad_kid, &claims),
+                Err(TokenError::UnsafeKid),
+                "expected sign_jws_hs256 to reject unsafe kid '{bad_kid:?}'"
+            );
+            assert_eq!(
+                sign_jws_hs256_with_typ(&key, bad_kid, Some("at+jwt"), &claims),
+                Err(TokenError::UnsafeKid),
+                "expected sign_jws_hs256_with_typ to reject unsafe kid '{bad_kid:?}'"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_jws_hs256_rejects_explicit_null_nbf_and_preserves_omitted_nbf() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let header = JwsHeader {
+            alg: "HS256".to_string(),
+            kid: policy.pinned_kid.clone(),
+            typ: Some("JWT".to_string()),
+            crit: None,
+        };
+        let header_b64 = base64url_encode(&serde_json::to_vec(&header).unwrap());
+
+        // explicit `"nbf": null` must fail closed with InvalidJson even with a valid signature
+        let null_nbf_claims = br#"{"sub":"user-42","iss":"https://auth.example.internal","aud":"billing-api","iat":1750000000,"exp":1750000600,"nbf":null}"#;
+        let null_claims_b64 = base64url_encode(null_nbf_claims);
+        let null_input = format!("{header_b64}.{null_claims_b64}");
+        let null_sig = base64url_encode(&compute_hs256_mac(key.as_bytes(), null_input.as_bytes()));
+        let null_token = format!("{null_input}.{null_sig}");
+        assert_eq!(
+            verify_jws_hs256(&null_token, &key, &policy),
+            Err(TokenError::InvalidJson)
+        );
+
+        // omitted `nbf` deserializes to None and succeeds
+        let omitted_nbf_claims = br#"{"sub":"user-42","iss":"https://auth.example.internal","aud":"billing-api","iat":1750000000,"exp":1750000600}"#;
+        let omitted_claims_b64 = base64url_encode(omitted_nbf_claims);
+        let omitted_input = format!("{header_b64}.{omitted_claims_b64}");
+        let omitted_sig =
+            base64url_encode(&compute_hs256_mac(key.as_bytes(), omitted_input.as_bytes()));
+        let omitted_token = format!("{omitted_input}.{omitted_sig}");
+        let verified = verify_jws_hs256(&omitted_token, &key, &policy).unwrap();
+        assert_eq!(verified.nbf, None);
     }
 }

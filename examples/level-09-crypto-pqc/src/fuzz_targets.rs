@@ -8,6 +8,7 @@
 //! - `cargo-fuzz` (المبني على `libFuzzer` و `ASan`) **لا يكتشف سباقات البيانات (`Data Races`)**؛
 //!   لاكتشاف سباقات التزامن استخدم `TSan` (`-Z sanitizer=thread`) أو الفحص الشامل بـ `loom`.
 
+use crate::aead;
 use crate::binary_vm;
 use crate::framing::{self, MAX_PAYLOAD};
 use crate::tokens;
@@ -146,8 +147,8 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
     }
 }
 
-/// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`)
-/// على مدخلات UTF-8 اعتباطية مع معالجة آمنة للبايتات غير الصالحة دون `panic!`.
+/// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`
+/// وبدائيات `token_primitives::jwt`) على مدخلات UTF-8 اعتباطية دون `panic!`.
 pub fn fuzz_tokens(data: &[u8]) {
     let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
     let policy = tokens::JwsValidationPolicy {
@@ -184,6 +185,102 @@ pub fn fuzz_tokens(data: &[u8]) {
     }
     if let Some((verifier, challenge)) = text.split_once(':') {
         let _ = tokens::verify_pkce_s256(verifier, challenge);
+    }
+
+    // بدائيات token_primitives::jwt المشتركة (الروابط، المنافذ، typ، kid، وترويسات JWT)
+    let allowed_hosts = [
+        "auth.example.com".to_string(),
+        "auth.example.com:8443".to_string(),
+        "[2001:db8::1]".to_string(),
+        "[2001:db8::1]:8443".to_string(),
+    ];
+    if token_primitives::is_allowed_https_url(&text, &allowed_hosts) {
+        assert!(text.starts_with("https://"));
+        assert!(!text.chars().any(|c| c.is_control() || c.is_whitespace()));
+    }
+
+    if let Some(port) = token_primitives::parse_strict_port(&text) {
+        assert!(port > 0);
+        assert_eq!(text.as_ref(), port.to_string());
+    }
+
+    if let Some(norm_typ) = token_primitives::jwt::normalize_jwt_typ(&text) {
+        assert!(!norm_typ.is_empty());
+        assert!(!norm_typ.contains('/'));
+    }
+
+    if token_primitives::validate_safe_kid(&text).is_ok() {
+        assert!(!text.is_empty() && text.as_ref() != "." && text.len() <= 128);
+        assert!(!text.contains(".."));
+    }
+
+    let allowlist_policy = token_primitives::JwtHeaderPolicy {
+        algorithm_policy: token_primitives::AlgorithmPolicy::AllowList(&["HS256", "EdDSA"]),
+        expected_typ: Some("at+jwt"),
+        allowed_jku_hosts: &allowed_hosts,
+        validate_kid_chars: true,
+    };
+    let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
+    let deferred_policy = token_primitives::JwtHeaderPolicy {
+        algorithm_policy: token_primitives::AlgorithmPolicy::DeferredToKeyEntry,
+        expected_typ: None,
+        allowed_jku_hosts: &allowed_hosts,
+        validate_kid_chars: true,
+    };
+
+    let raw_b64 = tokens::base64url_encode(data);
+    let first_part = token_primitives::split_jwt_parts(&text, false)
+        .ok()
+        .map(|(hdr, _, _)| hdr);
+    for candidate in [Some(text.as_ref()), Some(raw_b64.as_str()), first_part]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(hdr) = token_primitives::decode_jwt_header(candidate) {
+            assert!(token_primitives::validate_jwt_header(&hdr, &empty_allowlist_policy).is_err());
+            if token_primitives::validate_jwt_header(&hdr, &allowlist_policy).is_ok() {
+                assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
+                assert!(hdr.crit.is_none());
+            }
+            if token_primitives::validate_jwt_header(&hdr, &deferred_policy).is_ok() {
+                assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
+                assert!(!hdr.alg.is_empty());
+                assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
+                assert!(hdr.crit.is_none());
+            }
+        }
+    }
+}
+
+/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`])
+/// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
+pub fn fuzz_aead_open(data: &[u8]) {
+    let fixed_key = aead::SecretKey::new([0x42u8; 32]);
+    let fixed_nonce = [0x01u8; 12];
+
+    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, b"", data) {
+        let re_sealed = aead::seal_aes_256_gcm(&fixed_key, &fixed_nonce, b"", &pt)
+            .expect("decrypted AES-256-GCM plaintext must re-seal");
+        assert_eq!(re_sealed.as_slice(), data);
+    }
+    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, data, data);
+
+    let mut u = Unstructured::new(data);
+    if let (Ok(key_bytes), Ok(nonce)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>()) {
+        let remaining = u.len();
+        if let Ok(aad_len) = u.int_in_range(0..=remaining) {
+            if let Ok(aad) = u.bytes(aad_len) {
+                let ct_len = u.len();
+                if let Ok(ciphertext) = u.bytes(ct_len) {
+                    let key = aead::SecretKey::new(key_bytes);
+                    if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
+                        let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, &pt)
+                            .expect("decrypted AES-256-GCM plaintext must re-seal");
+                        assert_eq!(re_sealed.as_slice(), ciphertext);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -421,6 +518,15 @@ mod tests {
         b"v4.local.AAAA.BBBB",
         b"too-short:challenge",
         b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk:E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        b"https://[2001:db8::1]/jwks.json",
+        b"https://[2001:db8::1]:8443/jwks.json",
+        b"https://[2001:db8::1/jwks.json",
+        b"443",
+        b"0443",
+        b"application/at+jwt",
+        br#"{"alg":" none ","typ":"JWT"}"#,
+        br#"{"alg":"","typ":"JWT"}"#,
+        br#"{"alg":"EdDSA","typ":"at+jwt","kid":"key-1","jku":"https://[2001:db8::1]/jwks.json"}"#,
     ];
 
     /// عينات حدودية لمحلّلات ELF64/PE وآلة البايت كود (تشمل الحلقات اللانهائية والفيضان).
@@ -485,7 +591,17 @@ mod tests {
 
         for sample in TOKEN_REGRESSION_CORPUS {
             fuzz_tokens(sample);
+            fuzz_aead_open(sample);
         }
+
+        // عينات AEAD صالحة ومشوَّهة لاختبار مسار النجاح والفشل في fuzz_aead_open
+        let aead_key = aead::SecretKey::new([0x42u8; 32]);
+        let aead_nonce = [0x01u8; 12];
+        let valid_aead = aead::seal_aes_256_gcm(&aead_key, &aead_nonce, b"", b"hello").unwrap();
+        fuzz_aead_open(&valid_aead);
+        let mut tampered_aead = valid_aead;
+        tampered_aead[0] ^= 0x01;
+        fuzz_aead_open(&tampered_aead);
 
         // عينات رموز صالحة (JWS HS256 و PASETO v4.local) للتأكد من مسار النجاح في fuzz_tokens
         let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
@@ -557,6 +673,7 @@ mod tests {
             fuzz_parse_raw(&buf[..len]);
             fuzz_frame_decoder(&buf[..len]);
             fuzz_tokens(&buf[..len]);
+            fuzz_aead_open(&buf[..len]);
             fuzz_protocol_msg(&buf[..len]);
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);

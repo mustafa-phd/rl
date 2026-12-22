@@ -16,6 +16,8 @@
 use crate::base64url_decode;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::net::Ipv6Addr;
+use std::str::FromStr;
 
 /// السقف الأقصى الافتراضي الموحّد لهامش انحراف الساعة في التحقق من `JWT`/`OIDC` (30 ثانية).
 pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
@@ -39,6 +41,15 @@ where
     D: serde::Deserializer<'de>,
 {
     String::deserialize(deserializer).map(Some)
+}
+
+/// محلّل `serde` مخصّص لحقول الطوابع الزمنية الاختيارية (`nbf`) يرفض القيمة الصريحة `null`
+/// بفشل مغلق، بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]`.
+pub fn deserialize_non_null_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// ترويسة `JWT`/`JWS` الموحّدة والمحصَّنة ضد `crit: null` والقيم الصريحة `null` والحقول غير المعروفة وروابط `jku`/`x5u`.
@@ -265,11 +276,27 @@ pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthorityHost<'a> {
+    Name(&'a str),
+    Ipv6(Ipv6Addr),
+}
+
+impl AuthorityHost<'_> {
+    fn matches(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Name(a), Self::Name(b)) => a.eq_ignore_ascii_case(b),
+            (Self::Ipv6(a), Self::Ipv6(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم ومنفذه المسموح
 /// دون تهريب `authority`:
-/// - قيد المضيف فقط (`"auth.example.com"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
-/// - قيد `host:port` الصريح (`"auth.example.com:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
-/// - تُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
+/// - قيد المضيف فقط (`"auth.example.com"` أو `"[2001:db8::1]"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
+/// - قيد `host:port` الصريح (`"auth.example.com:8443"` أو `"[2001:db8::1]:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
+/// - تُقارن عناوين IPv6 المحصورة بأقواس مربعة (`RFC 3986`) بصورتها القياسية، وتُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
 pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -286,7 +313,7 @@ pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
     };
     allowed_hosts.iter().any(|entry| {
         parse_authority_host(entry).is_some_and(|(allowed_host, allowed_port)| {
-            allowed_host.eq_ignore_ascii_case(host) && allowed_port == port
+            allowed_host.matches(host) && allowed_port == port
         })
     })
 }
@@ -303,8 +330,22 @@ pub fn parse_strict_port(port_str: &str) -> Option<u16> {
     (port > 0).then_some(port)
 }
 
-fn parse_authority_host(authority: &str) -> Option<(&str, u16)> {
+fn parse_authority_host(authority: &str) -> Option<(AuthorityHost<'_>, u16)> {
     if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (addr_str, rest) = after_open.split_once(']')?;
+        let ipv6 = Ipv6Addr::from_str(addr_str).ok()?;
+        let port = if rest.is_empty() {
+            443
+        } else {
+            let port_str = rest.strip_prefix(':')?;
+            parse_strict_port(port_str)?
+        };
+        return Some((AuthorityHost::Ipv6(ipv6), port));
+    }
+    if authority.contains('[') || authority.contains(']') {
         return None;
     }
     if let Some((host, port_str)) = authority.split_once(':') {
@@ -312,9 +353,9 @@ fn parse_authority_host(authority: &str) -> Option<(&str, u16)> {
             return None;
         }
         let port = parse_strict_port(port_str)?;
-        Some((host, port))
+        Some((AuthorityHost::Name(host), port))
     } else {
-        Some((authority, 443))
+        Some((AuthorityHost::Name(authority), 443))
     }
 }
 
@@ -348,8 +389,16 @@ pub fn validate_jwt_header(
     header: &JwtHeader,
     policy: &JwtHeaderPolicy<'_>,
 ) -> Result<(), JwtError> {
-    if header.alg.eq_ignore_ascii_case("none") {
+    if header.alg.trim().eq_ignore_ascii_case("none") {
         return Err(JwtError::AlgNoneForbidden(header.alg.clone()));
+    }
+    if header.alg.is_empty()
+        || header
+            .alg
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
     }
 
     match policy.algorithm_policy {
@@ -736,5 +785,160 @@ mod tests {
                 "expected malformed typ '{invalid}' to return None"
             );
         }
+    }
+
+    #[test]
+    fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_brackets() {
+        let ipv6_default = vec!["[2001:0db8:0000:0000:0000:0000:0000:0001]".to_string()];
+        assert!(is_allowed_https_url(
+            "https://[2001:db8::1]/jwks.json",
+            &ipv6_default
+        ));
+        assert!(is_allowed_https_url(
+            "https://[2001:DB8::1]:443/jwks.json",
+            &ipv6_default
+        ));
+        assert!(!is_allowed_https_url(
+            "https://[2001:db8::1]:8443/jwks.json",
+            &ipv6_default
+        ));
+
+        let ipv6_explicit_port = vec!["[2001:db8::1]:8443".to_string()];
+        assert!(is_allowed_https_url(
+            "https://[2001:0db8::1]:8443/jwks.json",
+            &ipv6_explicit_port
+        ));
+        assert!(!is_allowed_https_url(
+            "https://[2001:db8::1]/jwks.json",
+            &ipv6_explicit_port
+        ));
+        assert!(!is_allowed_https_url(
+            "https://[2001:db8::1]:443/jwks.json",
+            &ipv6_explicit_port
+        ));
+
+        let loopback_allowed = vec!["[0:0:0:0:0:0:0:1]".to_string()];
+        assert!(is_allowed_https_url(
+            "https://[::1]/jwks.json",
+            &loopback_allowed
+        ));
+
+        for malformed in [
+            "https://[2001:db8::1/jwks.json",
+            "https://[]/jwks.json",
+            "https://[fe80::1%eth0]/jwks.json",
+            "https://[fe80::1%25eth0]/jwks.json",
+            "https://[2001:db8::1]::443/jwks.json",
+            "https://[2001:db8::1]:443:8443/jwks.json",
+            "https://[2001:db8::1]:/jwks.json",
+            "https://[2001:db8::1]:0443/jwks.json",
+            "https://[2001:db8::1]extra/jwks.json",
+            "https://[[2001:db8::1]]/jwks.json",
+            "https://[2001:db8::1]]/jwks.json",
+            "https://2001:db8::1/jwks.json",
+            "https://auth[1].example.com/jwks.json",
+            "https://auth.example.com]/jwks.json",
+        ] {
+            assert!(
+                !is_allowed_https_url(malformed, &ipv6_default),
+                "expected malformed IPv6/bracket URL to be rejected: {malformed}"
+            );
+        }
+
+        // Malformed allowlist entries with brackets in non-IPv6 hosts must not match
+        let bad_allowed = vec![
+            "auth[1].example.com".to_string(),
+            "auth.example.com]".to_string(),
+            "[2001:db8::1".to_string(),
+            "[fe80::1%eth0]".to_string(),
+        ];
+        assert!(!is_allowed_https_url(
+            "https://auth[1].example.com/jwks.json",
+            &bad_allowed
+        ));
+        assert!(!is_allowed_https_url(
+            "https://auth.example.com]/jwks.json",
+            &bad_allowed
+        ));
+    }
+
+    #[test]
+    fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg_under_deferred() {
+        let deferred = JwtHeaderPolicy::deferred_to_key_entry(Some("JWT"));
+        let allowlist = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
+
+        for none_variant in ["none", "None", " none ", "\tnone\n", " NONE\r"] {
+            let hdr = JwtHeader {
+                alg: none_variant.to_string(),
+                typ: Some("JWT".to_string()),
+                kid: None,
+                jku: None,
+                x5u: None,
+                crit: None,
+            };
+            assert_eq!(
+                validate_jwt_header(&hdr, &deferred),
+                Err(JwtError::AlgNoneForbidden(none_variant.to_string())),
+                "expected DeferredToKeyEntry to reject '{none_variant:?}' as AlgNoneForbidden"
+            );
+            assert_eq!(
+                validate_jwt_header(&hdr, &allowlist),
+                Err(JwtError::AlgNoneForbidden(none_variant.to_string())),
+                "expected AllowList to reject '{none_variant:?}' as AlgNoneForbidden"
+            );
+        }
+
+        for bad_alg in [
+            "",
+            " ",
+            "\t\n",
+            " HS256",
+            "HS256 ",
+            "HS 256",
+            "HS256\n",
+            "HS256\0",
+            "\x1bEdDSA",
+            "\0none",
+        ] {
+            let hdr = JwtHeader {
+                alg: bad_alg.to_string(),
+                typ: Some("JWT".to_string()),
+                kid: None,
+                jku: None,
+                x5u: None,
+                crit: None,
+            };
+            assert_eq!(
+                validate_jwt_header(&hdr, &deferred),
+                Err(JwtError::DisallowedAlgorithm(bad_alg.to_string())),
+                "expected DeferredToKeyEntry to reject malformed alg '{bad_alg:?}'"
+            );
+            assert_eq!(
+                validate_jwt_header(&hdr, &allowlist),
+                Err(JwtError::DisallowedAlgorithm(bad_alg.to_string())),
+                "expected AllowList to reject malformed alg '{bad_alg:?}'"
+            );
+        }
+    }
+
+    #[test]
+    fn deserialize_non_null_u64_rejects_null_and_preserves_absent() {
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        struct Sample {
+            #[serde(default, deserialize_with = "deserialize_non_null_u64")]
+            nbf: Option<u64>,
+        }
+
+        assert_eq!(
+            serde_json::from_str::<Sample>(r#"{}"#).unwrap(),
+            Sample { nbf: None }
+        );
+        assert_eq!(
+            serde_json::from_str::<Sample>(r#"{"nbf":1750000000}"#).unwrap(),
+            Sample {
+                nbf: Some(1_750_000_000)
+            }
+        );
+        assert!(serde_json::from_str::<Sample>(r#"{"nbf":null}"#).is_err());
     }
 }
