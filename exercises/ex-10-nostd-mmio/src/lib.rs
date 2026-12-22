@@ -485,6 +485,7 @@ mod tests {
         }
 
         assert!(shared.wait_ready(TX_READY, 4));
+        assert!(shared.wait_ready(TX_READY | DMA_EN, 4));
         assert!(!shared.wait_ready(TX_READY, 0));
     }
 
@@ -622,6 +623,7 @@ mod tests {
         vlans: &[(u16, u16)],
         ihl: u8,
         proto: u8,
+        src_port: u16,
         dst_port: u16,
     ) -> ([u8; 64], usize) {
         let mut pkt = [0u8; 64];
@@ -637,6 +639,7 @@ mod tests {
         pkt[off + 9] = proto;
         let l4 = off + (ihl as usize) * 4;
         if l4 + 4 <= pkt.len() {
+            pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
             pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
         }
         (pkt, l4 + 4)
@@ -645,6 +648,7 @@ mod tests {
     fn build_ipv6_packet(
         vlans: &[(u16, u16)],
         next_header: u8,
+        src_port: u16,
         dst_port: u16,
     ) -> ([u8; 80], usize) {
         let mut pkt = [0u8; 80];
@@ -659,16 +663,17 @@ mod tests {
         pkt[off] = 6 << 4;
         pkt[off + 6] = next_header;
         let l4 = off + IPV6_HLEN;
+        pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
         pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
         (pkt, l4 + 4)
     }
 
     #[test]
     fn xdp_filter_drops_blocked_tcp_udp_and_supports_ipv4_options_and_single_vlan() {
-        let (telnet_tcp, len_t) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 23);
-        let (alt_telnet_udp, len_u) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 2323);
-        let (https_tcp, len_h) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 443);
-        let (telnet_with_opts, len_o) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 23);
+        let (telnet_tcp, len_t) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 23);
+        let (alt_telnet_udp, len_u) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 0, 2323);
+        let (https_tcp, len_h) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 443);
+        let (telnet_with_opts, len_o) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 0, 23);
 
         assert_eq!(xdp_filter_packet(&telnet_tcp[..len_t]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&alt_telnet_udp[..len_u]), XdpAction::Drop);
@@ -679,19 +684,31 @@ mod tests {
         );
 
         // وسم 802.1Q مفرد (0x8100) + IPv4
-        let (vlan_drop, len_vd) = build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 23);
-        let (vlan_pass, len_vp) = build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 443);
+        let (vlan_drop, len_vd) = build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 0, 23);
+        let (vlan_pass, len_vp) = build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 0, 443);
         assert_eq!(xdp_filter_packet(&vlan_drop[..len_vd]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&vlan_pass[..len_vp]), XdpAction::Pass);
+
+        // منفذ مصدر محظور (23 أو 2323) مع منفذ وجهة مسموح (443) -> Pass (الترشيح على dst_port فقط)
+        let (blocked_src_tcp, len_bst) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 23, 443);
+        let (blocked_src_udp, len_bsu) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 2323, 443);
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_tcp[..len_bst]),
+            XdpAction::Pass
+        );
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_udp[..len_bsu]),
+            XdpAction::Pass
+        );
     }
 
     #[test]
     fn xdp_filter_supports_double_tagged_qinq_and_ipv6() {
         let qinq = [(ETH_P_8021AD, 10), (ETH_P_8021Q, 20)];
-        let (qinq_v6_drop, len_d) = build_ipv6_packet(&qinq, IPPROTO_TCP, 23);
-        let (qinq_v6_udp_drop, len_ud) = build_ipv6_packet(&qinq, IPPROTO_UDP, 2323);
-        let (qinq_v6_pass, len_p) = build_ipv6_packet(&qinq, IPPROTO_TCP, 443);
-        let (qinq_icmpv6, len_i) = build_ipv6_packet(&qinq, 58, 23);
+        let (qinq_v6_drop, len_d) = build_ipv6_packet(&qinq, IPPROTO_TCP, 0, 23);
+        let (qinq_v6_udp_drop, len_ud) = build_ipv6_packet(&qinq, IPPROTO_UDP, 0, 2323);
+        let (qinq_v6_pass, len_p) = build_ipv6_packet(&qinq, IPPROTO_TCP, 0, 443);
+        let (qinq_icmpv6, len_i) = build_ipv6_packet(&qinq, 58, 0, 23);
 
         assert_eq!(xdp_filter_packet(&qinq_v6_drop[..len_d]), XdpAction::Drop);
         assert_eq!(
@@ -700,6 +717,18 @@ mod tests {
         );
         assert_eq!(xdp_filter_packet(&qinq_v6_pass[..len_p]), XdpAction::Pass);
         assert_eq!(xdp_filter_packet(&qinq_icmpv6[..len_i]), XdpAction::Pass);
+
+        // منفذ مصدر محظور (23 أو 2323) مع منفذ وجهة مسموح (443) في IPv6 -> Pass
+        let (v6_blocked_src_tcp, len_v6_bst) = build_ipv6_packet(&qinq, IPPROTO_TCP, 23, 443);
+        let (v6_blocked_src_udp, len_v6_bsu) = build_ipv6_packet(&qinq, IPPROTO_UDP, 2323, 443);
+        assert_eq!(
+            xdp_filter_packet(&v6_blocked_src_tcp[..len_v6_bst]),
+            XdpAction::Pass
+        );
+        assert_eq!(
+            xdp_filter_packet(&v6_blocked_src_udp[..len_v6_bsu]),
+            XdpAction::Pass
+        );
     }
 
     #[test]
@@ -721,20 +750,20 @@ mod tests {
         assert_eq!(xdp_filter_packet(&triple_vlan), XdpAction::Drop);
 
         // ترويسة IPv4 مبتورة أو مشوّهة (أقل من 20B أو إصدار != 4 أو IHL < 5 أو خيارات/L4 مبتورة) -> Drop
-        let (trunc_v4, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 443);
+        let (trunc_v4, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 443);
         assert_eq!(
             xdp_filter_packet(&trunc_v4[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
             XdpAction::Drop
         );
 
-        let (mut bad_ver, len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 443);
+        let (mut bad_ver, len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 443);
         bad_ver[14] = 0x65;
         assert_eq!(xdp_filter_packet(&bad_ver[..len]), XdpAction::Drop);
 
-        let (bad_ihl, len_ihl) = build_ipv4_packet(&[], 4, IPPROTO_TCP, 443);
+        let (bad_ihl, len_ihl) = build_ipv4_packet(&[], 4, IPPROTO_TCP, 0, 443);
         assert_eq!(xdp_filter_packet(&bad_ihl[..len_ihl]), XdpAction::Drop);
 
-        let (trunc_opts, _) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 443);
+        let (trunc_opts, _) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 0, 443);
         assert_eq!(
             xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 - 1]),
             XdpAction::Drop
@@ -745,7 +774,7 @@ mod tests {
         );
 
         // ترويسة IPv6 مبتورة (أقل من 40B) أو إصدار خاطئ أو L4 مبتورة -> Drop (Fail-Closed)
-        let (v6, _) = build_ipv6_packet(&[], IPPROTO_TCP, 443);
+        let (v6, _) = build_ipv6_packet(&[], IPPROTO_TCP, 0, 443);
         assert_eq!(
             xdp_filter_packet(&v6[..ETH_HLEN + IPV6_HLEN - 1]),
             XdpAction::Drop
@@ -768,7 +797,7 @@ mod tests {
         assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
 
         // بروتوكول ICMP (1) داخل IPv4 سليم -> Pass
-        let (icmp, len_icmp) = build_ipv4_packet(&[], 5, 1, 23);
+        let (icmp, len_icmp) = build_ipv4_packet(&[], 5, 1, 0, 23);
         assert_eq!(xdp_filter_packet(&icmp[..len_icmp]), XdpAction::Pass);
     }
 
@@ -866,6 +895,14 @@ mod tests {
         );
         assert_eq!(
             validate_landlock_rel_path("pub/../../etc/shadow"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("pub\\..\\secret"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("..\\etc\\passwd"),
             Err(PathError::ParentTraversal)
         );
         assert_eq!(

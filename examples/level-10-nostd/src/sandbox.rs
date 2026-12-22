@@ -208,6 +208,14 @@ mod tests {
             Err(PathError::ParentTraversal)
         );
         assert_eq!(
+            validate_landlock_rel_path("pub\\..\\secret"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("..\\etc\\passwd"),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
             validate_landlock_rel_path(".."),
             Err(PathError::ParentTraversal)
         );

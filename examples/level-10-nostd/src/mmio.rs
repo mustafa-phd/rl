@@ -108,6 +108,7 @@ mod tests {
         let busy = VolatileReg::new(0b0000);
 
         assert!(wait_ready(&ready, 0b0100, 10));
+        assert!(wait_ready(&ready, 0b0100 | 0b1000, 10));
         assert!(!wait_ready(&busy, 0b0100, 10));
         assert!(!wait_ready(&ready, 0b0100, 0));
 
