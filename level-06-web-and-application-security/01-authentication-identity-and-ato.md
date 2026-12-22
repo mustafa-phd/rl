@@ -139,7 +139,7 @@ fn main() {
 
 ### تفكيك صياغة Rust الأمنية من المبادئ الأولى
 
-- **`PhantomData<fn() -> State>` و`mod sealed` داخل وحدة خاصة (`mod auth`):** علامة صفرية الحجم (`0` بايت) تربط `AuthSession<State>` بحالته عبر **تباين طردي غير مالِك (Non-owning Covariance)** وتفصلها عن **فحص الإسقاط (`Drop Check`)**، فلا تسرّب `!Send`/`!Sync` من نوع الحالة (على خلاف `PhantomData<State>` التي توحي بملكية `State`). وبحصر الحقول الخاصة داخل `mod auth` وختم `AuthState: sealed::Sealed`، يستحيل تزوير حالة خارجية أو إنشاء `AuthSession<MfaVerified>` دون المرور بـ `verify_mfa`.
+- **`AuthSession<State>` المحصّنة بـ `Typestate` (`PhantomData<fn() -> State>` + `mod sealed` داخل `mod auth`):** بحصر حقول الجلسة داخل `mod auth` وختم `AuthState: sealed::Sealed`، يستحيل تزوير حالة مصادقة خارجية أو بناء `AuthSession<MfaVerified>` دون المرور ببوابة `verify_mfa` (لتفاصيل `PhantomData<fn() -> S>` والتباين وآليات الإغلاق الأربع راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 - **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **توليد التحقق الصارم في `jsonwebtoken` و`subtle`:** في الإنتاج، نستخدم `subtle::ConstantTimeEq` للمقارنات السرية و`jsonwebtoken::Validation` بقائمة خوارزميات ثابتة لا تقرأ `alg` من رأس الرمز غير الموثوق:
 

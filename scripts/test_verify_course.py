@@ -369,6 +369,93 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             )
             self.assertTrue(any("examples/demo/README.md:2" in e and "bevy" in e for e in errors))
 
+    def test_windows_internals_and_macos_xnu_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-10-os-nostd-and-ebpf" / "99-policy.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# Policy Test\n"
+                "Deep dive into Windows Internals, ntdll, and ntoskrnl.\n"
+                "Crates: winapi, windows-sys, windows-rs.\n"
+                "Kernel: macOS XNU, xnu, mach_msg, IOKit, kext, and macOS internals.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors
+            )
+
+            for term in (
+                "Windows Internals",
+                "ntdll",
+                "ntoskrnl",
+                "winapi",
+                "windows-sys",
+                "windows-rs",
+            ):
+                self.assertTrue(
+                    any("forbidden Windows Internals reference" in e and term in e for e in errors),
+                    f"expected Windows Internals violation for {term!r}, got: {errors}",
+                )
+            for term in ("macOS XNU", "xnu", "mach_msg", "IOKit", "kext", "macOS internals"):
+                self.assertTrue(
+                    any("forbidden macOS XNU reference" in e and term in e for e in errors),
+                    f"expected macOS XNU violation for {term!r}, got: {errors}",
+                )
+
+    def test_benign_win32_pe_and_os_substrings_do_not_trigger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "06-utf8-strings-and-os-paths.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# Path Notes\n"
+                "On Windows, Win32 path parsing differs from POSIX.\n"
+                "See [Microsoft PE/COFF spec](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).\n"
+                "macOS uses Mach-O binaries; benign tokens: xnuish, kextless, my_iokit_note.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_readme_out_of_scope_disclaimer_exempts_wasm_windows_and_macos_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                "# Root\n"
+                "- **خارج النطاق (مستبعَد صراحةً):** تطوير الويب عبر `WebAssembly`، وداخليات أنظمة `Windows Internals` و`macOS XNU`.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                readme, readme.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+            readme_bad = root / "README.md"
+            readme_bad.write_text(
+                "# Root\n"
+                "- **خارج النطاق (مستبعَد صراحةً):** `WebAssembly`، `Windows Internals`، `macOS XNU`، `ntdll`، `kext`.\n"
+                "Body mentioning Windows Internals and macOS XNU outside disclaimer.\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                readme_bad, readme_bad.read_text(encoding="utf-8"), root, bad_errors
+            )
+            self.assertTrue(any("README.md:2" in e and "ntdll" in e for e in bad_errors))
+            self.assertTrue(any("README.md:2" in e and "kext" in e for e in bad_errors))
+            self.assertTrue(any("README.md:3" in e and "Windows Internals" in e for e in bad_errors))
+            self.assertTrue(any("README.md:3" in e and "macOS XNU" in e for e in bad_errors))
+
 
 class TestTypestateComplianceLint(unittest.TestCase):
     def _make_block(self, root: pathlib.Path, code: str, line_no: int = 10) -> verify_course.CodeBlock:
@@ -699,6 +786,54 @@ class TestTypestateComplianceLint(unittest.TestCase):
             errors: list[str] = []
             verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
             self.assertEqual(errors, [])
+
+    def test_external_skipped_block_typestate_compliance_enforced_by_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "99-ext-typestate.md"
+            lesson.parent.mkdir(parents=True)
+
+            def write_lesson(extra_comment: str = "") -> None:
+                lesson.write_text(
+                    "# 6.99\n\n"
+                    "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                    "## مثال عملي\n\n"
+                    "```rust,ignore\n"
+                    "// [خارجي: يتطلب axum]\n"
+                    f"{extra_comment}"
+                    "use std::marker::PhantomData;\n"
+                    "struct Unauthenticated;\n"
+                    "struct Authenticated;\n"
+                    "struct Session<S> { user: String, _s: PhantomData<fn() -> S> }\n"
+                    "impl Session<Authenticated> { fn secret(&self) -> &str { &self.user } }\n"
+                    "```\n\n"
+                    "### خطأ قريب\n\n"
+                    "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                    "## خطأ شائع\n\n"
+                    "## توقّع النتيجة\n\n"
+                    "## تحدي\n\n"
+                    "<details><summary>الحل</summary>ok</details>\n\n"
+                    "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                    encoding="utf-8",
+                )
+
+            write_lesson()
+            stdout_fail, stderr_fail = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_fail), contextlib.redirect_stderr(stderr_fail):
+                rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("`mod` boundary", stderr_fail.getvalue())
+            self.assertIn("`mod sealed`", stderr_fail.getvalue())
+
+            write_lesson("// typestate-lint: allow (intentional demo)\n")
+            stdout_ok, stderr_ok = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_ok), contextlib.redirect_stderr(stderr_ok):
+                rc_ok = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_ok, 0)
 
 
 class TestCompanionCrateLinks(unittest.TestCase):
