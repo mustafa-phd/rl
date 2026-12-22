@@ -35,9 +35,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
-    pae_encode, JwtHeader, PasetoLocalKey, DEFAULT_JWT_MAX_LEEWAY_SECS,
-    MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
-    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    pae_encode, revocation_retain_until_unix, JwtHeader, PasetoLocalKey,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
+    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
 };
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
@@ -679,7 +679,8 @@ pub fn verify_jwt_hs256(
 }
 
 /// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`):
-/// يرفض أي `jti` فارغ أو ملغًى حتى لو كان التوقيع والمطالبات الزمنية صحيحة.
+/// يرفض أي `jti` فارغ أو ملغًى حتى لو كان التوقيع والمطالبات الزمنية صحيحة، مع إزاحة الفحص للخلف
+/// بمقدار `policy.leeway_secs` حتى لا يُبعَث رمز ملغًى أثناء نافذة هامش انحراف الساعة.
 pub fn verify_jwt_hs256_with_revocation(
     token: &str,
     key: &Hs256Key,
@@ -687,19 +688,25 @@ pub fn verify_jwt_hs256_with_revocation(
     revocations: &dyn RevocationStore,
 ) -> Result<JwtClaims, AuthError> {
     let claims = verify_jwt_hs256(token, key, policy)?;
-    enforce_jti_revocation(&claims.jti, policy.now_unix, revocations)?;
+    enforce_jti_revocation(
+        &claims.jti,
+        policy.now_unix,
+        policy.leeway_secs,
+        revocations,
+    )?;
     Ok(claims)
 }
 
 fn enforce_jti_revocation(
     jti: &str,
     now_unix: u64,
+    leeway_secs: u64,
     revocations: &dyn RevocationStore,
 ) -> Result<(), AuthError> {
     if jti.trim().is_empty() {
         return Err(AuthError::MissingJti);
     }
-    if revocations.is_revoked_at(jti, now_unix) {
+    if revocations.is_revoked_at(jti, now_unix.saturating_sub(leeway_secs)) {
         return Err(AuthError::TokenRevoked(jti.to_string()));
     }
     Ok(())
@@ -751,18 +758,43 @@ pub trait RevocationStore: Send + Sync {
     fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
 }
 
-/// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) وتقليم القيود المنتهية
-/// حتى لا تنمو الذاكرة بلا حد.
-#[derive(Debug, Default)]
+/// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة
+/// وتقليم القيود المنتهية حتى لا تنمو الذاكرة بلا حد ولا يُبعَث رمز ملغًى أثناء نافذة الـ `leeway`.
+#[derive(Debug)]
 pub struct RevocationList {
-    /// الخريطة: `jti -> Option<expires_at_unix>` (`None` تعني إلغاءً دائمًا بلا انتهاء).
+    /// الخريطة: `jti -> Option<retain_until_unix>` (`None` تعني إلغاءً دائمًا بلا انتهاء).
     revoked_jtis: RwLock<HashMap<String, Option<u64>>>,
+    /// السقف الأقصى لهامش انحراف الساعة المضاف تلقائيًا لوقت انتهاء الرمز (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`).
+    max_leeway_secs: u64,
+}
+
+impl Default for RevocationList {
+    fn default() -> Self {
+        Self {
+            revoked_jtis: RwLock::new(HashMap::new()),
+            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        }
+    }
 }
 
 impl RevocationList {
-    /// ينشئ قائمة إلغاء فارغة.
+    /// ينشئ قائمة إلغاء فارغة بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ قائمة إلغاء فارغة بسقف هامش مخصّص (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`) بفشل مغلق.
+    pub fn with_max_leeway(max_leeway_secs: u64) -> Result<Self, AuthError> {
+        token_primitives::validate_jwt_leeway(max_leeway_secs)?;
+        Ok(Self {
+            revoked_jtis: RwLock::new(HashMap::new()),
+            max_leeway_secs,
+        })
+    }
+
+    /// يعيد هامش الاحتفاظ بالثواني المضاف لقيود `revoke_until`.
+    pub fn max_leeway_secs(&self) -> u64 {
+        self.max_leeway_secs
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
@@ -774,11 +806,13 @@ impl RevocationList {
         guard.insert(jti.into(), None);
     }
 
-    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى لحظة انتهاء صلاحية الرمز (`expires_at_unix`).
+    /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.saturating_add(self.max_leeway_secs)`
+    /// حتى يظل القيد فعّالًا ومحصّنًا ضد التقليم طوال نافذة هامش انحراف الساعة.
     ///
-    /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت انتهاء سابق
+    /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت احتفاظ سابق
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
     pub fn revoke_until(&self, jti: impl Into<String>, expires_at_unix: u64) {
+        let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
         let mut guard = self
             .revoked_jtis
             .write()
@@ -786,11 +820,11 @@ impl RevocationList {
         guard
             .entry(jti.into())
             .and_modify(|existing| {
-                if let Some(current_exp) = existing {
-                    *current_exp = (*current_exp).max(expires_at_unix);
+                if let Some(current_retain_until) = existing {
+                    *current_retain_until = (*current_retain_until).max(retain_until_unix);
                 }
             })
-            .or_insert(Some(expires_at_unix));
+            .or_insert(Some(retain_until_unix));
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة).
@@ -802,7 +836,8 @@ impl RevocationList {
         guard.contains_key(jti)
     }
 
-    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`.
+    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
+    /// (`now_unix < retain_until_unix` للقيود المؤقتة).
     pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
         let guard = self
             .revoked_jtis
@@ -810,22 +845,22 @@ impl RevocationList {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match guard.get(jti) {
             Some(None) => true,
-            Some(Some(expires_at)) => now_unix < *expires_at,
+            Some(Some(retain_until)) => now_unix < *retain_until,
             None => false,
         }
     }
 
-    /// يقلّم جميع قيود الإلغاء المنتهية (`expires_at_unix <= now_unix`) لمنع نمو الذاكرة بلا حد،
-    /// ويعيد عدد القيود التي أُزيلت.
+    /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)
+    /// لمنع نمو الذاكرة بلا حد، ويعيد عدد القيود التي أُزيلت.
     pub fn prune_expired(&self, now_unix: u64) -> usize {
         let mut guard = self
             .revoked_jtis
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = guard.len();
-        guard.retain(|_, expires_at| match expires_at {
+        guard.retain(|_, retain_until| match retain_until {
             None => true,
-            Some(exp) => *exp > now_unix,
+            Some(until) => *until > now_unix,
         });
         before - guard.len()
     }
@@ -1084,7 +1119,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         };
 
         if let Some(store) = revocations {
-            enforce_jti_revocation(&claims.jti, policy.now_unix, store)?;
+            enforce_jti_revocation(&claims.jti, policy.now_unix, policy.leeway_secs, store)?;
         }
 
         Ok(claims)
@@ -1571,17 +1606,188 @@ mod tests {
             Err(AuthError::TokenRevoked(claims.jti.clone()))
         );
 
-        // 4. تقليم القيود المنتهية يزيل المنتهي فقط ويُبقي الفعّال والدائم
-        assert_eq!(revocations.prune_expired(1_700_000_149), 0);
-        assert_eq!(revocations.prune_expired(1_700_000_150), 1);
+        // 4. تقليم القيود المنتهية يحافظ على القيود طوال نافذة هامش الساعة (30 ثانية افتراضيًا)
+        //    ويزيلها فور انقضاء `expires_at_unix + DEFAULT_JWT_MAX_LEEWAY_SECS`
+        assert_eq!(revocations.prune_expired(1_700_000_150), 0);
+        assert_eq!(
+            revocations.prune_expired(1_700_000_150 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            0
+        );
+        assert_eq!(
+            revocations.prune_expired(1_700_000_150 + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            1
+        );
         assert!(!revocations.is_revoked("jti-short-lived"));
         assert!(revocations.is_revoked_at(&claims.jti, 1_700_000_150));
         assert!(revocations.is_revoked_at("jti-permanent", 9_999_999_999));
 
-        // بعد انتهاء exp لقيد claims.jti يُقلَّم بنظافة ولا تنمو الذاكرة بلا حد
-        assert_eq!(revocations.prune_expired(claims.exp), 1);
+        // لا يُقلَّم قيد claims.jti عند claims.exp وحده بل بعد انتهاء نافذة الـ leeway الكاملة
+        assert_eq!(revocations.prune_expired(claims.exp), 0);
+        assert_eq!(
+            revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            1
+        );
         assert_eq!(revocations.len(), 1);
         assert!(revocations.is_revoked("jti-permanent"));
+    }
+
+    #[tokio::test]
+    async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at_exp() {
+        let hs_key = Hs256Key::new([0x44; 32]);
+        let sk = SigningKey::from_bytes(&[0x45; 32]);
+        let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-leeway".to_string())]);
+        let jwks_verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-leeway", sk.verifying_key())],
+            30,
+            provider,
+        );
+
+        let claims = sample_jwt_claims();
+        let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
+        let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-leeway", &claims).unwrap();
+
+        let revocations = RevocationList::new();
+        assert_eq!(revocations.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
+        revocations.revoke_until(&claims.jti, claims.exp);
+
+        // تقليم عند claims.exp أو قبل نهاية نافذة الـ leeway بثانية لا يحذف القيد
+        assert_eq!(revocations.prune_expired(claims.exp), 0);
+        assert_eq!(
+            revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            0
+        );
+
+        // طوال [claims.exp, claims.exp + 30) يظل الرمز الملغى مرفوضًا بـ TokenRevoked
+        for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
+            let mut policy = sample_jwt_policy(now);
+            policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+
+            assert_eq!(
+                verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &policy, &revocations),
+                Err(AuthError::TokenRevoked(claims.jti.clone()))
+            );
+            assert_eq!(
+                jwks_verifier
+                    .verify_jwt(&ed_token, &policy, Some(&revocations))
+                    .await,
+                Err(AuthError::TokenRevoked(claims.jti.clone()))
+            );
+        }
+
+        // عند claims.exp + 30 تنتهي الصلاحية كليًا ويُقلَّم القيد بأمان
+        let mut expired_policy = sample_jwt_policy(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS);
+        expired_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &expired_policy, &revocations),
+            Err(AuthError::TokenExpired {
+                exp: claims.exp,
+                now: claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS,
+            })
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &expired_policy, Some(&revocations))
+                .await,
+            Err(AuthError::TokenExpired {
+                exp: claims.exp,
+                now: claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS,
+            })
+        );
+        assert_eq!(
+            revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            1
+        );
+        assert!(revocations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lookback() {
+        struct RawExpStore {
+            entries: HashMap<String, u64>,
+        }
+
+        impl RevocationStore for RawExpStore {
+            fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+                self.entries.get(jti).is_some_and(|&exp| now_unix < exp)
+            }
+        }
+
+        let hs_key = Hs256Key::new([0x46; 32]);
+        let sk = SigningKey::from_bytes(&[0x47; 32]);
+        let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-raw".to_string())]);
+        let jwks_verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-raw", sk.verifying_key())],
+            30,
+            provider,
+        );
+
+        let claims = sample_jwt_claims();
+        let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
+        let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-raw", &claims).unwrap();
+
+        let mut entries = HashMap::new();
+        entries.insert(claims.jti.clone(), claims.exp);
+        let raw_store = RawExpStore { entries };
+
+        for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
+            let mut policy = sample_jwt_policy(now);
+            policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+
+            assert_eq!(
+                verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &policy, &raw_store),
+                Err(AuthError::TokenRevoked(claims.jti.clone()))
+            );
+            assert_eq!(
+                jwks_verifier
+                    .verify_jwt(&ed_token, &policy, Some(&raw_store))
+                    .await,
+                Err(AuthError::TokenRevoked(claims.jti.clone()))
+            );
+        }
+
+        // التحقق من الطرح المشبع عند now_unix < leeway_secs (لا فيضان سالب)
+        let small_claims = JwtClaims {
+            iat: 0,
+            exp: 20,
+            nbf: Some(0),
+            jti: "jti-near-epoch".to_string(),
+            ..claims
+        };
+        let small_tok = sign_jwt_hs256(&hs_key, &small_claims).unwrap();
+        let mut small_entries = HashMap::new();
+        small_entries.insert(small_claims.jti.clone(), small_claims.exp);
+        let small_store = RawExpStore {
+            entries: small_entries,
+        };
+        let mut small_policy = sample_jwt_policy(10);
+        small_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&small_tok, &hs_key, &small_policy, &small_store),
+            Err(AuthError::TokenRevoked("jti-near-epoch".to_string()))
+        );
+    }
+
+    #[test]
+    fn revocation_list_with_max_leeway_validates_ceiling_and_saturates_u64_max() {
+        let zero = RevocationList::with_max_leeway(0).unwrap();
+        assert_eq!(zero.max_leeway_secs(), 0);
+        zero.revoke_until("jti-zero", 1_000);
+        assert_eq!(zero.prune_expired(999), 0);
+        assert_eq!(zero.prune_expired(1_000), 1);
+
+        assert_eq!(
+            RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).unwrap_err(),
+            AuthError::ExcessiveLeeway {
+                leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+                max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+            }
+        );
+
+        let bounded = RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS).unwrap();
+        bounded.revoke_until("jti-max", u64::MAX - 5);
+        assert!(bounded.is_revoked_at("jti-max", u64::MAX - 1));
+        assert_eq!(bounded.prune_expired(u64::MAX - 1), 0);
+        assert_eq!(bounded.prune_expired(u64::MAX), 1);
     }
 
     struct MockJwksProvider {

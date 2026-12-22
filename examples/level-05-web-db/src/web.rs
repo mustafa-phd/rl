@@ -1347,4 +1347,117 @@ mod tests {
         assert_ne!(after, 123);
         assert!(after >= before);
     }
+
+    #[tokio::test]
+    async fn axum_extractor_with_leeway_rejects_revoked_token_across_leeway_window() {
+        use crate::auth::{sign_jwt_hs256, DEFAULT_JWT_MAX_LEEWAY_SECS};
+
+        struct LeewayState {
+            auth_key: Hs256Key,
+            revocations: RevocationList,
+            now_unix: AtomicU64,
+        }
+
+        struct LeewayUser(JwtClaims);
+
+        impl FromRequestParts<Arc<LeewayState>> for LeewayUser {
+            type Rejection = StatusCode;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &Arc<LeewayState>,
+            ) -> Result<Self, Self::Rejection> {
+                let raw = parts
+                    .headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(extract_bearer_token)
+                    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+                let policy = JwtValidationPolicy {
+                    expected_iss: "https://auth.example.test".to_string(),
+                    expected_aud: "level-05-api".to_string(),
+                    expected_typ: "JWT".to_string(),
+                    now_unix: state.now_unix.load(Ordering::Relaxed),
+                    leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+                    max_ttl_secs: 3_600,
+                };
+
+                let claims = verify_jwt_hs256_with_revocation(
+                    raw,
+                    &state.auth_key,
+                    &policy,
+                    &state.revocations,
+                )
+                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+                Ok(Self(claims))
+            }
+        }
+
+        let state = Arc::new(LeewayState {
+            auth_key: Hs256Key::new([0x6C; 32]),
+            revocations: RevocationList::new(),
+            now_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
+        });
+        let app = Router::new()
+            .route(
+                "/leeway-me",
+                get(|LeewayUser(claims): LeewayUser| async move { claims.sub }),
+            )
+            .with_state(Arc::clone(&state));
+
+        let claims = JwtClaims {
+            sub: "leeway-user".to_string(),
+            iss: "https://auth.example.test".to_string(),
+            aud: Audience::Single("level-05-api".to_string()),
+            jti: "jti-leeway-web-1".to_string(),
+            iat: DEFAULT_AUTH_NOW_UNIX - 30,
+            exp: DEFAULT_AUTH_NOW_UNIX + 300,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+        };
+        let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+
+        // قبل الإلغاء: يُقبل الرمز داخل نافذة الـ leeway عند exp + 29
+        state.now_unix.store(
+            claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
+            Ordering::Relaxed,
+        );
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/leeway-me")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+
+        // بعد الإلغاء بـ claims.exp وتشغيل prune_expired(claims.exp): لا يُبعَث الرمز أبدًا خلال [exp, exp + 30)
+        state.revocations.revoke_until(&claims.jti, claims.exp);
+        assert_eq!(state.revocations.prune_expired(claims.exp), 0);
+
+        for ts in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
+            state.now_unix.store(ts, Ordering::Relaxed);
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/leeway-me")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNAUTHORIZED,
+                "revoked token must stay rejected at timestamp {ts}"
+            );
+        }
+    }
 }

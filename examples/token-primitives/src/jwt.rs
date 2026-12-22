@@ -237,6 +237,16 @@ pub fn validate_jwt_leeway(leeway_secs: u64) -> Result<(), JwtError> {
     Ok(())
 }
 
+/// يحسب لحظة الاحتفاظ الدنيا لقيد إلغاء `jti` (`token_exp_unix + leeway_secs`) بحساب مشبع،
+/// بعد التحقق من أن هامش انحراف الساعة `leeway_secs` لا يتجاوز السقف القياسي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
+pub fn revocation_retain_until_unix(
+    token_exp_unix: u64,
+    leeway_secs: u64,
+) -> Result<u64, JwtError> {
+    validate_jwt_leeway(leeway_secs)?;
+    Ok(token_exp_unix.saturating_add(leeway_secs))
+}
+
 /// يتحقق من أمان قيمة `kid` لمنع اجتياز المسار (`..` / `.` / `/` / `\`) وحقن أحرف التحكم.
 pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     if kid.is_empty()
@@ -498,6 +508,29 @@ mod tests {
             validate_jwt_leeway(60),
             Err(JwtError::ExcessiveLeeway {
                 leeway_secs: 60,
+                max_leeway_secs: 30,
+            })
+        );
+    }
+
+    #[test]
+    fn revocation_retain_until_unix_adds_bounded_leeway_and_saturates() {
+        assert_eq!(
+            revocation_retain_until_unix(1_700_000_000, 0),
+            Ok(1_700_000_000)
+        );
+        assert_eq!(
+            revocation_retain_until_unix(1_700_000_000, DEFAULT_JWT_MAX_LEEWAY_SECS),
+            Ok(1_700_000_030)
+        );
+        assert_eq!(
+            revocation_retain_until_unix(u64::MAX - 5, DEFAULT_JWT_MAX_LEEWAY_SECS),
+            Ok(u64::MAX)
+        );
+        assert_eq!(
+            revocation_retain_until_unix(1_700_000_000, DEFAULT_JWT_MAX_LEEWAY_SECS + 1),
+            Err(JwtError::ExcessiveLeeway {
+                leeway_secs: 31,
                 max_leeway_secs: 30,
             })
         );
