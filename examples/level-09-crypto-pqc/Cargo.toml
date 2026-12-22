@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 arbitrary = { version = "1.5", features = ["derive"] }
-hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
 ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 serde = { workspace = true }
