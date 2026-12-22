@@ -383,4 +383,40 @@ mod tests {
         assert_eq!(ok_resp.id, 7);
         assert_eq!(ok_resp.name, "gated");
     }
+
+    #[tokio::test]
+    async fn buffered_rate_limit_stack_satisfies_tonic_serve_clone_bounds() {
+        fn assert_tonic_serve_bounds<L, S>(layer: &L, service: S) -> L::Service
+        where
+            L: Layer<S> + Clone,
+            L::Service: Service<http::Request<BoxBody>, Response = http::Response<BoxBody>>
+                + Clone
+                + Send
+                + 'static,
+        {
+            layer.clone().layer(service)
+        }
+
+        let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        let id = store.insert_item("salma", "engineer").await.unwrap();
+        let server = ItemsServer::new(LibsqlItemsService::new(store));
+
+        // يجب تشغيل هذا داخل وقت تشغيل Tokio لأن tower::buffer::Buffer يستدعي tokio::spawn.
+        let layers = ServiceBuilder::new()
+            .layer(LoadShedLayer::new())
+            .timeout(Duration::from_secs(3))
+            .buffer(1024)
+            .rate_limit(100, Duration::from_secs(1));
+
+        let layered = assert_tonic_serve_bounds(&layers, server);
+        let mut client = ItemsClient::new(layered.clone());
+        let resp = client
+            .get_item(GetItemRequest { id })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(resp.id, id);
+        assert_eq!(resp.name, "salma");
+        assert_eq!(resp.role, "engineer");
+    }
 }

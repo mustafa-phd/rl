@@ -45,7 +45,7 @@ fn main() {
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
 
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http و axum = "0.7" و prost]
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و timeout) و tower-http و axum = "0.7" و prost]
 use std::{net::SocketAddr, time::Duration};
 use tonic::transport::{Channel, Error, Server};
 use tower::{
@@ -62,7 +62,8 @@ async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<()
         .layer(TraceLayer::new_for_grpc())        // 1) Tracing أولًا لرصد الرفض والكمون
         .layer(LoadShedLayer::new())              // 2) رفض فوري عند امتلاء السعة
         .timeout(Duration::from_secs(3))          // 3) Timeout
-        .rate_limit(100, Duration::from_secs(1)); // 4) Rate Limiting
+        .buffer(1024)                             // 4) تغليف RateLimit (!Clone) بمقبض قناة Clone
+        .rate_limit(100, Duration::from_secs(1)); // 5) Rate Limiting
 
     Server::builder()
         .layer(layers)
@@ -93,6 +94,12 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
     router.layer(mw)
 }
 ```
+
+> **لماذا `.buffer(1024)` قبل `.rate_limit(...)` في `serve_grpc`؟**
+> `RateLimit<T>` لا يطبّق `Clone` (لأنه يمتلك مؤقت `Pin<Box<Sleep>>`)، بينما يشترط `tonic::transport::Router::serve` أن يكون `L::Service: Clone` لاستنساخ الخدمة لكل اتصال/طلب؛ لذا يفشل تركيب `.rate_limit(...)` مباشرةً بخطأ `E0277`.
+> - **كيف يحل `.buffer(1024)` المشكلة:** يغلّف `Buffer` الخدمة الداخلية خلف مقبض قناة `Clone` يرسل الطلبات إلى مهمة `Tokio` خلفية (`tokio::spawn`)، ولذلك يجب بناء الطبقة أو تطبيقها داخل سياق وقت تشغيل `Tokio`.
+> - **لماذا يبقى `LoadShedLayer` خارج `.buffer(1024)`:** وضعه خارجًا يرفض الطلبات الزائدة فور امتلاء سعة المخزن المؤقت؛ أما وضعه داخله فيؤخر الرفض إلى ما بعد دخول الطلبات إلى طابور `Buffer`.
+> - **بديل بلا `Buffer`:** إذا أردت سقفًا لعدد الطلبات المتزامنة لا معدل الطلبات في الثانية، فإن `ConcurrencyLimitLayer` يطبّق `Clone` مباشرةً ولا يحتاج `.buffer(...)`.
 
 > **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs)، و`GrpcStatusErrorLayer` المخصّصة في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، مع `TimeoutLayer` و`ConcurrencyLimitLayer` و`LoadShedLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
