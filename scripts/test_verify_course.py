@@ -496,6 +496,173 @@ class TestTypestateComplianceLint(unittest.TestCase):
             verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
             self.assertEqual(errors, [])
 
+    def test_indented_first_pub_field_in_generic_typestate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    pub struct Session<S: SessionState> {\n"
+                "        pub user: String,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl Session<Unauthenticated> {\n"
+                "        pub fn new(user: &str) -> Self { Self { user: user.into(), _s: PhantomData } }\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Session", errors[0])
+            self.assertIn("must not expose `pub` fields", errors[0])
+
+    def test_single_line_pub_field_in_generic_typestate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    pub struct Session<S: SessionState> { pub user: String, _s: PhantomData<fn() -> S> }\n"
+                "    impl Session<Unauthenticated> {\n"
+                "        pub fn new(user: &str) -> Self { Self { user: user.into(), _s: PhantomData } }\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Session", errors[0])
+            self.assertIn("must not expose `pub` fields", errors[0])
+
+    def test_scoped_pub_visibilities_in_generic_typestate_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for vis in ("pub(crate)", "pub(super)"):
+                with self.subTest(visibility=vis):
+                    code = (
+                        "mod auth {\n"
+                        "    use std::marker::PhantomData;\n"
+                        "    mod sealed { pub trait Sealed {} }\n"
+                        "    pub trait SessionState: sealed::Sealed {}\n"
+                        "    pub struct Unauthenticated(());\n"
+                        "    impl sealed::Sealed for Unauthenticated {}\n"
+                        "    impl SessionState for Unauthenticated {}\n"
+                        "    pub struct Session<S: SessionState> {\n"
+                        f"        {vis} user: String,\n"
+                        "        _s: PhantomData<fn() -> S>,\n"
+                        "    }\n"
+                        "    impl Session<Unauthenticated> {\n"
+                        "        pub fn new(user: &str) -> Self { Self { user: user.into(), _s: PhantomData } }\n"
+                        "    }\n"
+                        "}\n"
+                        "fn main() {}\n"
+                    )
+                    errors: list[str] = []
+                    verify_course.verify_typestate_compliance(
+                        self._make_block(root, code), root, errors
+                    )
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("Session", errors[0])
+                    self.assertIn("must not expose `pub` fields", errors[0])
+
+    def test_paired_target_struct_pub_field_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = [
+                (
+                    "indented",
+                    "    pub struct WorkerPolicy {\n"
+                    "        pub allowed: &'static [u8],\n"
+                    "    }\n",
+                ),
+                (
+                    "single_line",
+                    "    pub struct WorkerPolicy { pub allowed: &'static [u8] }\n",
+                ),
+                (
+                    "pub_crate",
+                    "    pub struct WorkerPolicy {\n"
+                    "        pub(crate) allowed: &'static [u8],\n"
+                    "    }\n",
+                ),
+            ]
+            for label, target_decl in cases:
+                with self.subTest(case=label):
+                    code = (
+                        "mod sandbox {\n"
+                        "    pub struct BootstrapPolicy { allowed: &'static [u8] }\n"
+                        f"{target_decl}"
+                        "    impl BootstrapPolicy {\n"
+                        "        pub fn new() -> Self { Self { allowed: &[1, 2] } }\n"
+                        "        pub fn drop_privileges(self) -> WorkerPolicy {\n"
+                        "            WorkerPolicy { allowed: &[1] }\n"
+                        "        }\n"
+                        "    }\n"
+                        "}\n"
+                        "fn main() {}\n"
+                    )
+                    errors: list[str] = []
+                    verify_course.verify_typestate_compliance(
+                        self._make_block(root, code), root, errors
+                    )
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("WorkerPolicy", errors[0])
+                    self.assertIn("must not expose `pub` fields", errors[0])
+
+    def test_pub_prefixed_private_fields_and_commented_pub_fields_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    pub struct Session<S: SessionState> {\n"
+                "        // pub user: String,\n"
+                "        public_key: [u8; 32],\n"
+                "        pub_id: u64,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl Session<Unauthenticated> {\n"
+                "        pub fn new(public_key: [u8; 32]) -> Self {\n"
+                "            Self { public_key, pub_id: 1, _s: PhantomData }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "mod sandbox {\n"
+                "    pub struct BootstrapPolicy { public_rules: &'static [u8] }\n"
+                "    pub struct WorkerPolicy {\n"
+                "        // pub allowed: &'static [u8],\n"
+                "        public_rules: &'static [u8],\n"
+                "    }\n"
+                "    impl BootstrapPolicy {\n"
+                "        pub fn drop_privileges(self) -> WorkerPolicy {\n"
+                "            WorkerPolicy { public_rules: self.public_rules }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
