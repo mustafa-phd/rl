@@ -69,6 +69,9 @@ pub enum ModernAuthError {
     /// رمز الاسترداد أو التفعيل غير نشط في هذه الخدمة (تم إبطاله برمز أحدث أو صادر من نسخة أخرى).
     #[error("scoped token is revoked, superseded, or unknown to this service")]
     TokenRevokedOrUnknown,
+    /// محاولة إصدار رمز استرداد أو تفعيل بمعرّف نشط مسبقًا.
+    #[error("recovery token id is already active")]
+    DuplicateRecoveryToken,
     /// الأصل (`origin`) في تأكيد WebAuthn لا يطابق الأصل المتوقَّع حرفيًا.
     #[error("WebAuthn origin mismatch")]
     OriginMismatch,
@@ -122,7 +125,7 @@ pub enum ModernAuthError {
         last_accepted_step: u64,
         received_step: u64,
     },
-    /// صيغة كوكي «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وبلا مسافات أو فواصل منقوطة أو CRLF).
+    /// صيغة كوكي «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`).
     #[error("malformed remember-me cookie format")]
     MalformedRememberMeCookie,
     /// محاولة إصدار معرّف `selector` مستخدم مسبقًا في مخزن جلسات «تذكّرني».
@@ -233,6 +236,16 @@ impl RecoveryService {
             return Err(ModernAuthError::EmptyTokenOrParameter);
         }
         let token_id = format!("ev:{user_id}:{trimmed}");
+        if self.used_tokens.contains(&token_id) {
+            return Err(ModernAuthError::TokenAlreadyConsumed);
+        }
+        if self
+            .active_email_verifies
+            .get(&user_id)
+            .is_some_and(|active_id| active_id == &token_id)
+        {
+            return Err(ModernAuthError::DuplicateRecoveryToken);
+        }
         if let Some(prev) = self.active_email_verifies.insert(user_id, token_id.clone()) {
             self.used_tokens.insert(prev);
         }
@@ -255,6 +268,16 @@ impl RecoveryService {
             return Err(ModernAuthError::EmptyTokenOrParameter);
         }
         let token_id = format!("pr:{user_id}:{trimmed}");
+        if self.used_tokens.contains(&token_id) {
+            return Err(ModernAuthError::TokenAlreadyConsumed);
+        }
+        if self
+            .active_password_resets
+            .get(&user_id)
+            .is_some_and(|active_id| active_id == &token_id)
+        {
+            return Err(ModernAuthError::DuplicateRecoveryToken);
+        }
         if let Some(prev) = self
             .active_password_resets
             .insert(user_id, token_id.clone())
@@ -560,7 +583,7 @@ struct RememberMeRecord {
 ///
 /// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`Zeroizing`].
 /// - تُقارن التجزئة بزمن ثابت عبر [`subtle::ConstantTimeEq`].
-/// - يرفض تكرار `selector`، ويرفض المسافات والفواصل المنقوطة و `CRLF`، ويرفض التدوير الذاتي.
+/// - يرفض تكرار `selector`، ويفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`)، ويرفض التدوير الذاتي.
 /// - عند النجاح يُدوَّر `validator` فورًا.
 /// - عند تطابق `selector` مع خطأ `validator` يُكتشَف اختراق السلسلة فتُبطَل **جميع**
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
@@ -581,10 +604,12 @@ impl RememberMeStore {
     }
 
     fn is_valid_cookie_component(part: &str) -> bool {
+        // RFC 6265 §4.1.1 `cookie-octet` minus `:` (0x3A, used as selector:validator delimiter):
+        // %x21 / %x23-2B / %x2D-39 / %x3C-5B / %x5D-7E
         !part.is_empty()
-            && !part
-                .chars()
-                .any(|c| c == ':' || c == ';' || c == '\r' || c == '\n' || c.is_whitespace())
+            && part
+                .bytes()
+                .all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
     }
 
     fn parse_cookie(cookie: &str) -> Result<(&str, &str), ModernAuthError> {
@@ -599,7 +624,7 @@ impl RememberMeStore {
     }
 
     /// يُصدر كوكي `selector:validator` ويخزّن تجزئة `SHA-256(validator)` فقط،
-    /// مع رفض `selector` المكرّر والمحارف غير المسموحة (`:`, `;`, المسافات, `CRLF`).
+    /// مع رفض `selector` المكرّر وفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`).
     pub fn issue(
         &mut self,
         user_id: u64,
@@ -794,24 +819,60 @@ mod tests {
         // تفعيل البريد لا يرفع session_version
         assert_eq!(recovery.session_version(7), 1);
 
-        // إعادة استخدام نفس معرّف رمز تفعيل البريد المستهلَك تُرفض
-        let email_replay = recovery.issue_email_verify(7, "ev-1").unwrap();
+        // إعادة استخدام نفس معرّف رمز تفعيل البريد المستهلَك تُرفض وقت الإصدار
         assert_eq!(
-            recovery.complete_email_verify(email_replay),
-            Err(ModernAuthError::TokenAlreadyConsumed)
+            recovery.issue_email_verify(7, "ev-1").unwrap_err(),
+            ModernAuthError::TokenAlreadyConsumed
         );
 
         let reset_tok = recovery.issue_password_reset(7, "pr-1").unwrap();
         assert_eq!(recovery.complete_password_reset(reset_tok), Ok(2));
         assert_eq!(recovery.session_version(7), 2);
 
-        // إعادة إصدار نفس معرّف الرمز المستهلَك تُرفض (Single-Use)
-        let replay_tok = recovery.issue_password_reset(7, "pr-1").unwrap();
+        // إعادة إصدار نفس معرّف الرمز المستهلَك تُرفض وقت الإصدار (Single-Use)
         assert_eq!(
-            recovery.complete_password_reset(replay_tok),
-            Err(ModernAuthError::TokenAlreadyConsumed)
+            recovery.issue_password_reset(7, "pr-1").unwrap_err(),
+            ModernAuthError::TokenAlreadyConsumed
         );
         assert_eq!(recovery.session_version(7), 2);
+    }
+
+    #[test]
+    fn recovery_service_rejects_duplicate_and_consumed_ids_without_corrupting_live_tokens() {
+        let mut recovery = RecoveryService::new();
+
+        // إصدار رمز تفعيل بريد نشط ثم محاولة إعادة إصدار نفس المعرّف تُرفض ولا تُفسد الرمز النشط
+        let live_ev = recovery.issue_email_verify(7, "ev-live").unwrap();
+        assert_eq!(
+            recovery.issue_email_verify(7, "ev-live").unwrap_err(),
+            ModernAuthError::DuplicateRecoveryToken
+        );
+        // الرمز النشط ما زال صالحًا للاستهلاك
+        assert_eq!(recovery.complete_email_verify(live_ev), Ok(7));
+
+        // وجود رمز نشط جديد ثم محاولة إعادة إصدار معرّف مستهلَك سابقًا لا تُبطل الرمز النشط
+        let live_ev2 = recovery.issue_email_verify(7, "ev-live-2").unwrap();
+        assert_eq!(
+            recovery.issue_email_verify(7, "ev-live").unwrap_err(),
+            ModernAuthError::TokenAlreadyConsumed
+        );
+        assert_eq!(recovery.complete_email_verify(live_ev2), Ok(7));
+
+        // نفس الضمانات لرموز إعادة تعيين كلمة المرور
+        let live_pr = recovery.issue_password_reset(7, "pr-live").unwrap();
+        assert_eq!(
+            recovery.issue_password_reset(7, "pr-live").unwrap_err(),
+            ModernAuthError::DuplicateRecoveryToken
+        );
+        assert_eq!(recovery.complete_password_reset(live_pr), Ok(2));
+
+        let live_pr2 = recovery.issue_password_reset(7, "pr-live-2").unwrap();
+        assert_eq!(
+            recovery.issue_password_reset(7, "pr-live").unwrap_err(),
+            ModernAuthError::TokenAlreadyConsumed
+        );
+        assert_eq!(recovery.complete_password_reset(live_pr2), Ok(3));
+        assert_eq!(recovery.session_version(7), 3);
     }
 
     #[test]
@@ -1351,6 +1412,53 @@ mod tests {
             store.verify_and_rotate("unknown:validator", "next"),
             Err(ModernAuthError::UnknownRememberMeSelector)
         );
+    }
+
+    #[test]
+    fn remember_me_enforces_rfc6265_cookie_octet_allowlist() {
+        let mut store = RememberMeStore::new();
+        let valid_cookie = store
+            .issue(42, "sel!#+-9<[ ]~".replace(' ', ""), "val_AZ09.~")
+            .unwrap();
+
+        for bad in [
+            "bad\0null",
+            "bad\x01ctrl",
+            "bad\x1fctrl",
+            "bad\x7fdel",
+            "bad space",
+            "bad\ttab",
+            "bad\rcr",
+            "bad\nlf",
+            "bad\"quote",
+            "bad,comma",
+            "bad;semi",
+            "bad\\slash",
+            "bad:colon",
+            "badéutf8",
+            "قيمة",
+        ] {
+            assert_eq!(
+                store.issue(42, bad, "val-ok"),
+                Err(ModernAuthError::MalformedRememberMeCookie),
+                "expected selector {bad:?} to be rejected"
+            );
+            assert_eq!(
+                store.issue(42, "sel-ok", bad),
+                Err(ModernAuthError::MalformedRememberMeCookie),
+                "expected validator {bad:?} to be rejected"
+            );
+            assert_eq!(
+                store.verify_and_rotate(&valid_cookie, bad),
+                Err(ModernAuthError::MalformedRememberMeCookie),
+                "expected rotated validator {bad:?} to be rejected"
+            );
+        }
+
+        // الجلسة الأصلية لم تتأثر بالمحاولات المشوّهة ويمكن تدويرها بقيمة RFC 6265 صالحة
+        assert!(store
+            .verify_and_rotate(&valid_cookie, "val!#+-9<[]~")
+            .is_ok());
     }
 
     // ---- 5. OAuthMixUpGuard (RFC 9207) ----

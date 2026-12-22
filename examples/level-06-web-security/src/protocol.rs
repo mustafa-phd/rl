@@ -17,6 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use thiserror::Error;
+use token_primitives::parse_strict_port;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MAX_PERCENT_DECODE_LAYERS: usize = 4;
@@ -295,13 +296,10 @@ fn parse_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
         return None;
     }
     if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        if host.is_empty() {
             return None;
         }
-        let port: u16 = port_str.parse().ok()?;
-        if port == 0 {
-            return None;
-        }
+        let port = parse_strict_port(port_str)?;
         Some((host, Some(port)))
     } else {
         Some((authority, None))
@@ -390,10 +388,7 @@ fn is_valid_http_host_header(val: &str) -> bool {
 }
 
 fn is_valid_http_port(port_str: &str) -> bool {
-    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
+    parse_strict_port(port_str).is_some()
 }
 
 /// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام لصدّ هجمات تهريب الطلبات:
@@ -783,11 +778,17 @@ pub fn canonicalize_cache_key(
 
     // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
     for prefix in policy.sensitive_prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
         let norm_prefix = prefix.to_ascii_lowercase();
         let norm_prefix_trimmed = norm_prefix.trim_end_matches('/');
-        let matches_prefix = lower_path.starts_with(&norm_prefix)
-            || trimmed_path == norm_prefix_trimmed
-            || trimmed_path.starts_with(&format!("{norm_prefix_trimmed}/"));
+        let matches_prefix = if norm_prefix_trimmed.is_empty() {
+            lower_path.starts_with('/')
+        } else {
+            trimmed_path == norm_prefix_trimmed
+                || trimmed_path.starts_with(&format!("{norm_prefix_trimmed}/"))
+        };
         if matches_prefix
             && (lower_path.contains(';')
                 || STATIC_DECEPTION_EXTENSIONS
@@ -3267,12 +3268,99 @@ mod tests {
             "/%c2%a0//evil.com",
             "/%e2%80%a8/",
             "https://app.example.com/%c2%85/",
+            "https://app.example.com:0443/dashboard",
+            "https://app.example.com:00080/dashboard",
+            "https://app.example.com:+443/dashboard",
         ] {
             assert_eq!(
                 validate_safe_redirect(bad_redirect, &allowed),
                 Err(ProtocolError::UnsafeRedirect),
-                "expected Unicode control/whitespace redirect to be rejected: {bad_redirect:?}"
+                "expected Unicode control/whitespace or leading-zero port redirect to be rejected: {bad_redirect:?}"
             );
         }
+    }
+
+    #[test]
+    fn http_host_and_cache_key_enforce_strict_ports_and_segment_boundary_prefixes() {
+        // Leading-zero and signed ports must be rejected in HTTP/1.1 & HTTP/2 Host headers
+        for bad_host in [
+            "app.example.com:0443",
+            "app.example.com:00080",
+            "app.example.com:+443",
+            "[::1]:0443",
+            "[::1]:00080",
+        ] {
+            let raw = format!("GET / HTTP/1.1\r\nHost: {bad_host}\r\n\r\n");
+            assert_eq!(
+                parse_http1_framing(&raw),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected leading-zero/signed HTTP/1.1 Host to be rejected: {bad_host:?}"
+            );
+            assert_eq!(
+                validate_h2_downgrade_headers(&[("host", bad_host)], 0),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected leading-zero/signed HTTP/2 Host to be rejected: {bad_host:?}"
+            );
+        }
+
+        // Segment-boundary prefix matching: sibling paths like /accountant/logo.css and /admin-public/app.js
+        // must be allowed while /account/logo.css and /admin/panel.js remain blocked.
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &[],
+            sensitive_prefixes: &["/account", "/admin", ""],
+            trusted_proxy: false,
+        };
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/accountant/logo.css",
+            query: None,
+            headers: &[],
+            body_len: 0,
+        };
+        assert_eq!(
+            canonicalize_cache_key(&base, &policy).unwrap(),
+            "GET https://app.example.com/accountant/logo.css"
+        );
+        let sibling_admin = CacheKeyRequest {
+            path: "/admin-public/app.js",
+            ..base
+        };
+        assert_eq!(
+            canonicalize_cache_key(&sibling_admin, &policy).unwrap(),
+            "GET https://app.example.com/admin-public/app.js"
+        );
+
+        for blocked_path in [
+            "/account/logo.css",
+            "/account/settings/nonexistent.css",
+            "/admin/panel.js",
+        ] {
+            let blocked_req = CacheKeyRequest {
+                path: blocked_path,
+                ..base
+            };
+            assert_eq!(
+                canonicalize_cache_key(&blocked_req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected sensitive path to stay blocked: {blocked_path:?}"
+            );
+        }
+
+        // Root sensitive prefix "/" must match all rooted paths
+        let root_policy = CacheKeyPolicy {
+            allowed_query_params: &[],
+            sensitive_prefixes: &["/"],
+            trusted_proxy: false,
+        };
+        let public_asset = CacheKeyRequest {
+            path: "/public/logo.css",
+            ..base
+        };
+        assert_eq!(
+            canonicalize_cache_key(&public_asset, &root_policy),
+            Err(ProtocolError::CachePolicyViolation)
+        );
     }
 }
