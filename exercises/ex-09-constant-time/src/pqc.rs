@@ -139,6 +139,20 @@ mod tests {
         let swapped = build_hybrid_kdf_input(b"ab", &s2, &s1, b"c").unwrap();
         assert_ne!(t1, swapped);
 
+        // قبول الحدود العليا الدقيقة (u16::MAX للوسم و MAX_PQC_CT_LEN للنص المشفّر)
+        let max_label = vec![b'L'; usize::from(u16::MAX)];
+        let max_ct = vec![0xCCu8; MAX_PQC_CT_LEN];
+        let max_out = build_hybrid_kdf_input(&max_label, &s1, &s2, &max_ct)
+            .expect("exact u16::MAX label and MAX_PQC_CT_LEN ciphertext should succeed");
+        let ct_len_offset = 2 + max_label.len() + 2 * SHARED_SECRET_LEN;
+        assert_eq!(max_out.len(), ct_len_offset + 4 + max_ct.len());
+        assert_eq!(&max_out[..2], &u16::MAX.to_be_bytes());
+        assert_eq!(
+            &max_out[ct_len_offset..ct_len_offset + 4],
+            &(MAX_PQC_CT_LEN as u32).to_be_bytes()
+        );
+        assert_eq!(&max_out[ct_len_offset + 4..], max_ct.as_slice());
+
         // رفض الوسم الفارغ، والوسم الأطول من u16::MAX، والنص المشفّر الذي يتجاوز السقف
         assert_eq!(
             build_hybrid_kdf_input(b"", &s1, &s2, b"ct"),

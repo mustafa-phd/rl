@@ -10,6 +10,7 @@
 
 use crate::binary_vm;
 use crate::framing::{self, MAX_PAYLOAD};
+use crate::tokens;
 use arbitrary::{Arbitrary, Unstructured};
 
 /// رمز عملية بروتوكول يُولَّد آليًا عبر `#[derive(Arbitrary)]`.
@@ -93,6 +94,97 @@ pub fn fuzz_parse_raw(data: &[u8]) {
         assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
     }
     let _ = framing::parse_tlv(data);
+    if let Ok((val, rest)) = framing::decode_quic_varint(data) {
+        assert!(val <= framing::QUIC_VARINT_MAX);
+        let consumed = data.len() - rest.len();
+        let reencoded = framing::encode_quic_varint(val)
+            .expect("decoded QUIC varint must re-encode canonically");
+        assert_eq!(reencoded.as_slice(), &data[..consumed]);
+    }
+}
+
+/// دالة هدف Fuzzing متدفّقة لآلة الحالة [`framing::FrameDecoder`] بدفعات ذات أحجام عشوائية
+/// تتحقق من ثبات `buffered_len() <= max_buf()` وحدود `version` و `MAX_PAYLOAD` لكل إطار مستخرج.
+pub fn fuzz_frame_decoder(data: &[u8]) {
+    let mut decoder = framing::FrameDecoder::new();
+    let mut offset = 0usize;
+    let mut step = 1usize;
+    while offset < data.len() {
+        let end = (offset + step).min(data.len());
+        let _ = decoder.push(&data[offset..end]);
+        assert!(decoder.buffered_len() <= decoder.max_buf());
+        while let Ok(Some(frame)) = decoder.next_frame() {
+            assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+            assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
+            assert!(decoder.buffered_len() <= decoder.max_buf());
+        }
+        assert!(decoder.buffered_len() <= decoder.max_buf());
+        offset = end;
+        step = (step % 7) + 1;
+    }
+
+    let mut u = Unstructured::new(data);
+    if let Ok(cap_hint) = u.arbitrary::<u16>() {
+        let mut structured = framing::FrameDecoder::with_capacity(usize::from(cap_hint));
+        while !u.is_empty() {
+            let remaining = u.len();
+            let Ok(chunk_len) = u.int_in_range(0..=remaining) else {
+                break;
+            };
+            let Ok(chunk) = u.bytes(chunk_len) else {
+                break;
+            };
+            let _ = structured.push(chunk);
+            assert!(structured.buffered_len() <= structured.max_buf());
+            while let Ok(Some(frame)) = structured.next_frame() {
+                assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+                assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
+                assert!(structured.buffered_len() <= structured.max_buf());
+            }
+            assert!(structured.buffered_len() <= structured.max_buf());
+        }
+    }
+}
+
+/// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`)
+/// على مدخلات UTF-8 اعتباطية مع معالجة آمنة للبايتات غير الصالحة دون `panic!`.
+pub fn fuzz_tokens(data: &[u8]) {
+    let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
+    let policy = tokens::JwsValidationPolicy {
+        expected_iss: "https://auth.example.internal".to_string(),
+        expected_aud: "billing-api".to_string(),
+        pinned_kid: "hs256-key-2026-q1".to_string(),
+        now_unix: 1_750_000_100,
+        leeway_secs: 30,
+    };
+    let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
+
+    let text = String::from_utf8_lossy(data);
+
+    if let Ok(claims) = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, None) {
+        assert_eq!(claims.iss, policy.expected_iss);
+        assert_eq!(claims.aud, policy.expected_aud);
+        assert!(policy.now_unix < claims.exp.saturating_add(policy.leeway_secs));
+    }
+    let _ = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, Some("at+jwt"));
+
+    let _ = tokens::open_paseto_v4_local(&paseto_key, &text, b"");
+    let _ = tokens::open_paseto_v4_local(&paseto_key, &text, data);
+
+    if let Ok(matched) = tokens::verify_pkce_s256(&text, &text) {
+        assert!(
+            (tokens::PKCE_MIN_VERIFIER_LEN..=tokens::PKCE_MAX_VERIFIER_LEN).contains(&text.len())
+        );
+        if matched {
+            assert_eq!(
+                tokens::derive_pkce_s256_challenge(&text).ok().as_deref(),
+                Some(text.as_ref())
+            );
+        }
+    }
+    if let Some((verifier, challenge)) = text.split_once(':') {
+        let _ = tokens::verify_pkce_s256(verifier, challenge);
+    }
 }
 
 /// دالة هدف Fuzzing واعية بالبنية باستخدام `arbitrary::Unstructured`
@@ -302,6 +394,33 @@ mod tests {
         &[0xFF, 0xFF, 0xFF, 0xFF],             // إصدار غير مدعوم + طول أقصى
         &[0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!'],
         &[0x0A, 0x02, 0xCA, 0xFE],
+        // عينات QUIC Varint حدودية (قياسية، غير قياسية، ومقطوعة)
+        &[0x00],
+        &[0x3F],
+        &[0x40, 0x40],
+        &[0x7F, 0xFF],
+        &[0x80, 0x00, 0x40, 0x00],
+        &[0xC0, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00],
+        &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+        &[0x40, 0x3F],                                     // غير قياسي (NonCanonical)
+        &[0x80, 0x00, 0x3F, 0xFF],                         // غير قياسي (NonCanonical)
+        &[0xC0, 0x00, 0x00, 0x00, 0x3F, 0xFF, 0xFF, 0xFF], // غير قياسي (NonCanonical)
+        &[0x80, 0x01, 0x02],                               // مقطوع
+    ];
+
+    /// عينات حدودية لمحلّلات الرموز (بايتات غير صالحة UTF-8، وتنسيقات JWS/PASETO/PKCE مشوّهة).
+    const TOKEN_REGRESSION_CORPUS: &[&[u8]] = &[
+        &[],
+        &[0xFF, 0xFE, b'.', 0x80, b'.', 0xC0],
+        b"..",
+        b"a.b",
+        b"a.b.c.d",
+        b"eyJhbGciOiJub25lIiwia2lkIjoiaHMifQ.e30.",
+        b"v4.local.",
+        b"v2.local.abc",
+        b"v4.local.AAAA.BBBB",
+        b"too-short:challenge",
+        b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk:E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     ];
 
     /// عينات حدودية لمحلّلات ELF64/PE وآلة البايت كود (تشمل الحلقات اللانهائية والفيضان).
@@ -354,7 +473,41 @@ mod tests {
     fn raw_corpus_regression_never_panics() {
         for sample in RAW_REGRESSION_CORPUS {
             fuzz_parse_raw(sample);
+            fuzz_frame_decoder(sample);
         }
+
+        // إطاران ملتصقان صالحان لاختبار مسار فك التجميع التراكمي في FrameDecoder
+        let mut coalesced = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, b"hi").unwrap();
+        coalesced.extend_from_slice(
+            &framing::encode_frame(framing::PROTOCOL_VERSION, 0x02, b"ok").unwrap(),
+        );
+        fuzz_frame_decoder(&coalesced);
+
+        for sample in TOKEN_REGRESSION_CORPUS {
+            fuzz_tokens(sample);
+        }
+
+        // عينات رموز صالحة (JWS HS256 و PASETO v4.local) للتأكد من مسار النجاح في fuzz_tokens
+        let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
+        let claims = tokens::JwtClaims {
+            sub: "user-42".to_string(),
+            iss: "https://auth.example.internal".to_string(),
+            aud: "billing-api".to_string(),
+            iat: 1_750_000_000,
+            exp: 1_750_000_600,
+            nbf: Some(1_750_000_000),
+        };
+        let valid_jws =
+            tokens::sign_jws_hs256_with_typ(&jws_key, "hs256-key-2026-q1", Some("at+jwt"), &claims)
+                .unwrap();
+        fuzz_tokens(valid_jws.as_bytes());
+
+        let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
+        let valid_paseto =
+            tokens::seal_paseto_v4_local(&paseto_key, &[0x12u8; 32], b"payload", b"footer", b"")
+                .unwrap();
+        fuzz_tokens(valid_paseto.as_bytes());
+
         for sample in BINARY_AND_VM_CORPUS {
             fuzz_parse_binary(sample);
             fuzz_run_vm(sample);
@@ -402,6 +555,8 @@ mod tests {
                 *byte = (seed & 0xFF) as u8;
             }
             fuzz_parse_raw(&buf[..len]);
+            fuzz_frame_decoder(&buf[..len]);
+            fuzz_tokens(&buf[..len]);
             fuzz_protocol_msg(&buf[..len]);
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
