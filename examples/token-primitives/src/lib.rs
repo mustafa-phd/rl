@@ -22,9 +22,10 @@
 
 pub mod jwt;
 pub use jwt::{
-    decode_jwt_header, deserialize_non_null_crit, is_allowed_https_url, split_jwt_parts,
-    validate_jwt_header, validate_jwt_leeway, validate_safe_kid, JwtError, JwtHeader,
-    JwtHeaderPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    decode_jwt_header, deserialize_non_null_crit, deserialize_non_null_string,
+    is_allowed_https_url, split_jwt_parts, validate_jwt_header, validate_jwt_leeway,
+    validate_safe_kid, AlgorithmPolicy, JwtError, JwtHeader, JwtHeaderPolicy,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};

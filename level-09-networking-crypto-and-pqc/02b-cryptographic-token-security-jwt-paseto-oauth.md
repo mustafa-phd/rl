@@ -267,12 +267,12 @@ fn main() {
 
 > **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الأربعة القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
 
-- **تثبيت الخوارزمية والمفتاح:** تجاهل `header.alg` في قرار اختيار الخوارزمية (`Validation::new(Algorithm::EdDSA)` أو `JwtHeaderPolicy`)، واربط كل `kid` بنوع مفتاحه لمنع `alg: none` وخلط `RS256/EdDSA -> HS256`.
-- **رفض `jku`/`x5u` والحقول المجهولة و`crit`:** افرض `#[serde(deny_unknown_fields)]` ورفض `jku`/`x5u` غير الموثوقة، وارفض **`crit: null`** و **`crit: []`** وأي قائمة `crit` غير مدعومة بفشل مغلق (`deserialize_non_null_crit` وفق **RFC 7515 §4.1.11**).
-- **مطابقة `typ` والساعة الضيّقة:** قارن `header.typ` دون حساسية لحالة الأحرف (`AT+JWT` يطابق `at+jwt` وفق **RFC 7515** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf` مع هامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) و`saturating_add`.
+- **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية (`Validation::new(Algorithm::EdDSA)` أو `JwtHeaderPolicy` عبر `AlgorithmPolicy::AllowList` الذي يرفض القائمة الفارغة بفشل مغلق، أو `AlgorithmPolicy::DeferredToKeyEntry` عند تأجيل التثبيت لقيد `JWKS` مع إبقاء رفض `alg: none` أولًا دائمًا)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
+- **رفض `null` الصريح و`crit` وتثبيت منفذ `jku`/`x5u`:** افرض `#[serde(deny_unknown_fields)]`، وارفض القيمة الصريحة `null` في حقول الترويسة الاختيارية (`deserialize_non_null_string` لـ `typ`/`kid`/`jku`/`x5u`، و`deserialize_non_null_crit` لـ `crit: null` بجانب رفض `crit: []` وأي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**)، وحصّر قيود المضيف في `jku`/`x5u` بالمنفذ `443` (أو `host:port` صريحًا) مع رفض المنافذ ذات الأصفار البادئة مثل `:000443`.
+- **تطبيع `typ` والساعة الضيّقة:** طبّع `header.typ` بإزالة بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf` مع هامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) و`saturating_add`.
 
 ```rust
-// [خارجي: يتطلب حزم jsonwebtoken و serde و serde_json]
+// [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
@@ -295,6 +295,7 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
     validation.leeway = 30;
 
     let key = DecodingKey::from_ed_der(ed25519_der_pub);
+    // تنبيه: يطلق jsonwebtoken v10+ خطأ panic وقت التشغيل إن لم تُفعَّل ميزة خلفية التشفير (rust_crypto أو aws_lc_rs)
     let data = decode::<Claims>(token, &key, &validation)?;
     Ok(data.claims)
 }
@@ -367,13 +368,13 @@ fn main() {
 - **اختر `JWT`/`JOSE` عند التكامل القياسي الخارجي (`OIDC` / `Federation`):** مع فرض التثبيت الصارم للخوارزمية ورفض `crit`/`jku`/`x5u` ومقارنة `typ` غير الحساسة لحالة الأحرف و`leeway <= 30s`.
 
 ```rust
-// [خارجي: يتطلب حزمة pasetors]
+// [خارجي: يتطلب حزمة pasetors = "0.7" (الميزات الافتراضية)]
 use pasetors::claims::{Claims, ClaimsValidationRules};
 use pasetors::keys::{AsymmetricKeyPair, Generate};
 use pasetors::public;
 use pasetors::token::UntrustedToken;
 use pasetors::version4::V4;
-use pasetors::{ImplicitAssertion, Public};
+use pasetors::Public;
 
 fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
     let kp = AsymmetricKeyPair::<V4>::generate()?;
@@ -383,14 +384,19 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
     claims.audience("payments-api")?;
 
     // ربط Implicit Assertion (مثل معرّف المستأجر) لا يظهر أبدًا في نص الرمز على السلك
-    let implicit = ImplicitAssertion::from("tenant:acme");
-    let token = public::sign(&kp.secret, &claims, None, Some(&implicit))?;
+    let token = public::sign(&kp.secret, &claims, None, Some(b"tenant:acme".as_slice()))?;
     let untrusted = UntrustedToken::<Public, V4>::try_from(&token)?;
 
     let mut rules = ClaimsValidationRules::new();
     rules.validate_issuer_with("https://auth.example.internal");
     rules.validate_audience_with("payments-api");
-    let _trusted = public::verify(&kp.public, &untrusted, &rules, None, Some(&implicit))?;
+    let _trusted = public::verify(
+        &kp.public,
+        &untrusted,
+        &rules,
+        None,
+        Some(b"tenant:acme".as_slice()),
+    )?;
     Ok(())
 }
 ```

@@ -29,7 +29,7 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{JwtError, JwtHeaderPolicy, PrimitiveError};
+use token_primitives::{AlgorithmPolicy, JwtError, JwtHeaderPolicy, PrimitiveError};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -489,12 +489,18 @@ fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
 
 fn validate_jwt_header(
     header: &JwtHeader,
-    allowed_algorithms: &[&str],
+    algorithm_policy: AlgorithmPolicy<'_>,
     policy: &JwtValidationPolicy,
 ) -> Result<(), AuthError> {
     token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
-    let header_policy =
-        JwtHeaderPolicy::strict_single_alg(allowed_algorithms, Some(&policy.expected_typ));
+    let header_policy = match algorithm_policy {
+        AlgorithmPolicy::AllowList(algs) => {
+            JwtHeaderPolicy::with_allowlist(algs, Some(&policy.expected_typ))
+        }
+        AlgorithmPolicy::DeferredToKeyEntry => {
+            JwtHeaderPolicy::deferred_to_key_entry(Some(&policy.expected_typ))
+        }
+    };
     Ok(token_primitives::validate_jwt_header(
         header,
         &header_policy,
@@ -667,7 +673,7 @@ pub fn verify_jwt_hs256(
     let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
     let header = decode_jwt_header(header_b64)?;
 
-    validate_jwt_header(&header, &["HS256"], policy)?;
+    validate_jwt_header(&header, AlgorithmPolicy::AllowList(&["HS256"]), policy)?;
 
     verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
 }
@@ -969,7 +975,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
         let header = decode_jwt_header(header_b64)?;
 
-        validate_jwt_header(&header, &[], policy)?;
+        validate_jwt_header(&header, AlgorithmPolicy::DeferredToKeyEntry, policy)?;
 
         let kid = header
             .kid
@@ -2338,6 +2344,63 @@ mod tests {
                 iat: future_iat,
                 now,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_and_jwks_enforce_hardened_header_rules() {
+        let key = Hs256Key::new([0x42; 32]);
+        let claims = sample_jwt_claims();
+        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let mut at_policy = sample_jwt_policy(1_700_000_100);
+        at_policy.expected_typ = "at+jwt".to_string();
+
+        // RFC 9068: قبول `application/at+jwt` عند توقع `at+jwt`
+        let app_at_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"application/at+jwt"}"#);
+        let input = format!("{app_at_hdr}.{claims_b64}");
+        let sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
+            key.as_bytes(),
+            input.as_bytes(),
+        ));
+        assert_eq!(
+            verify_jwt_hs256(&format!("{input}.{sig}"), &key, &at_policy),
+            Ok(claims.clone())
+        );
+
+        // رفض `typ: null` الصريح بـ InvalidJson
+        let null_typ_hdr = token_primitives::base64url_encode(br#"{"alg":"HS256","typ":null}"#);
+        let null_input = format!("{null_typ_hdr}.{claims_b64}");
+        let null_sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
+            key.as_bytes(),
+            null_input.as_bytes(),
+        ));
+        assert_eq!(
+            verify_jwt_hs256(&format!("{null_input}.{null_sig}"), &key, &at_policy),
+            Err(AuthError::InvalidJson)
+        );
+
+        // JWKS مع DeferredToKeyEntry يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
+        let sk = SigningKey::from_bytes(&[0x6A; 32]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-ok", sk.verifying_key())],
+            60,
+            MockJwksProvider::new(vec![]),
+        );
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        let none_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"kid-ok"}"#);
+        let none_tok = format!("{none_hdr}.{claims_b64}.sig");
+        assert_eq!(
+            verifier.verify_jwt(&none_tok, &policy, None).await,
+            Err(AuthError::UnsupportedAlgorithm("none".to_string()))
+        );
+
+        let dot_kid_tok = sign_jwt_eddsa_with_kid(&sk, ".", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&dot_kid_tok, &policy, None).await,
+            Err(AuthError::UnsafeKid)
         );
     }
 }

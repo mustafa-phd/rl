@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{JwtError, JwtHeaderPolicy};
+use token_primitives::{AlgorithmPolicy, JwtError, JwtHeaderPolicy};
 
 pub use token_primitives::{JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS};
 
@@ -267,92 +267,51 @@ impl JwtPolicy {
 }
 
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم
-/// وعلى المنفذ القياسي `443` فقط (ضمنيًا أو `:443` صراحةً؛ لتخصيص المنافذ استخدم [`is_allowed_https_url_with_ports`]).
+/// وعلى المنفذ القياسي `443` فقط (أو `host:port` صريحًا في `allowed_hosts`؛ لتخصيص المنافذ عبر قائمة
+/// منفصلة استخدم [`is_allowed_https_url_with_ports`]).
 pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
-    is_allowed_https_url_with_ports(url, allowed_hosts, &[443])
+    token_primitives::is_allowed_https_url(url, allowed_hosts)
 }
 
-/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين والمنافذ المصرّح بهم.
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين والمنافذ المصرّح بهم
+/// عبر التفويض إلى [`token_primitives::is_allowed_https_url`].
 pub fn is_allowed_https_url_with_ports(
     url: &str,
     allowed_hosts: &[String],
     allowed_ports: &[u16],
 ) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
-        return false;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let Some((host, explicit_port)) = parse_jku_authority_host_port(authority) else {
-        return false;
-    };
-    let effective_port = explicit_port.unwrap_or(443);
-    if !allowed_ports.contains(&effective_port) {
-        return false;
-    }
-    allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+    let expanded: Vec<String> = allowed_hosts
+        .iter()
+        .filter(|host| !host.is_empty() && !host.contains(':'))
+        .flat_map(|host| {
+            allowed_ports
+                .iter()
+                .filter(|&&port| port != 0)
+                .map(move |port| format!("{host}:{port}"))
+        })
+        .collect();
+    token_primitives::is_allowed_https_url(url, &expanded)
 }
 
-fn parse_jku_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let port: u16 = port_str.parse().ok()?;
-        if port == 0 {
-            return None;
-        }
-        Some((host, Some(port)))
-    } else {
-        Some((authority, None))
-    }
-}
-
-/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات، `crit` غير المدعومة
-/// (RFC 7515 §4.1.11)، `kid` traversal، روابط `jku`/`x5u` غير الموثوقة (ومحصورة بالمنفذ `443`)،
-/// وتطابق `typ` عبر التفويض إلى `token-primitives` مع تشديد فحص منفذ `jku`/`x5u`.
+/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات (بفشل مغلق عبر `AlgorithmPolicy::AllowList`)،
+/// `crit` غير المدعومة (RFC 7515 §4.1.11)، `kid` traversal (بما في ذلك `"."`)، روابط `jku`/`x5u`
+/// غير الموثوقة (مع تثبيت المنفذ)، وتطابق `typ` عبر التفويض المباشر إلى `token-primitives`.
 pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(), AuthError> {
     let allowed_algs: Vec<&str> = policy
         .allowed_algorithms
         .iter()
         .map(|alg| alg.as_str())
         .collect();
-    if allowed_algs.is_empty() {
-        if header.alg.eq_ignore_ascii_case("none") {
-            return Err(AuthError::AlgNoneForbidden);
-        }
-        return Err(AuthError::DisallowedAlgorithm(header.alg.clone()));
-    }
-    // نفحص الخوارزمية و crit و kid و jku/x5u أولًا قبل typ للحفاظ على أولوية الأخطاء
-    let shared_pre_typ = JwtHeaderPolicy {
-        allowed_algorithms: &allowed_algs,
-        expected_typ: None,
-        allowed_jku_hosts: &policy.allowed_jku_hosts,
-        validate_kid_chars: true,
-    };
-    token_primitives::validate_jwt_header(header, &shared_pre_typ)?;
-
-    for url in [&header.jku, &header.x5u].into_iter().flatten() {
-        if !is_allowed_https_url(url, &policy.allowed_jku_hosts) {
-            return Err(AuthError::UntrustedKeyUrl);
-        }
-    }
-
-    let shared_full = JwtHeaderPolicy {
-        allowed_algorithms: &allowed_algs,
+    let shared_policy = JwtHeaderPolicy {
+        algorithm_policy: AlgorithmPolicy::AllowList(&allowed_algs),
         expected_typ: policy.expected_typ.as_deref(),
         allowed_jku_hosts: &policy.allowed_jku_hosts,
         validate_kid_chars: true,
     };
-    Ok(token_primitives::validate_jwt_header(header, &shared_full)?)
+    Ok(token_primitives::validate_jwt_header(
+        header,
+        &shared_policy,
+    )?)
 }
 
 /// ينشئ JWT موقَّعًا بـ HS256 (مفيد للاختبارات والتجارب المرجعية).
@@ -1142,6 +1101,7 @@ mod tests {
             "https://evil.com#auth.example.com",
             "https://auth.example.com:6379/jwks.json",
             "https://auth.example.com:8443/jwks.json",
+            "https://auth.example.com:000443/jwks.json",
             "https://auth.example.com:80/jwks.json",
             "https://auth.example.com:notaport/jwks.json",
             "https://auth.example.com:99999/jwks.json",
@@ -1746,5 +1706,85 @@ mod tests {
         assert!(limiter
             .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_060)
             .is_ok());
+    }
+
+    #[test]
+    fn jwt_header_enforces_empty_allowlist_dot_kid_typ_media_type_and_explicit_nulls() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let mut empty_policy =
+            JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        empty_policy.allowed_algorithms.clear();
+
+        let hs256_hdr = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            validate_jwt_header(&hs256_hdr, &empty_policy),
+            Err(AuthError::DisallowedAlgorithm("HS256".into()))
+        );
+
+        let none_hdr = JwtHeader {
+            alg: "none".into(),
+            ..hs256_hdr.clone()
+        };
+        assert_eq!(
+            validate_jwt_header(&none_hdr, &empty_policy),
+            Err(AuthError::AlgNoneForbidden)
+        );
+
+        // `kid == "."` rejected
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let dot_kid_hdr = JwtHeader {
+            kid: Some(".".into()),
+            ..hs256_hdr.clone()
+        };
+        assert_eq!(
+            validate_jwt_header(&dot_kid_hdr, &policy),
+            Err(AuthError::UnsafeKid)
+        );
+
+        // RFC 9068 `application/at+jwt` normalization
+        let mut at_policy = policy.clone();
+        at_policy.expected_typ = Some("at+jwt".into());
+        let app_at_hdr = JwtHeader {
+            typ: Some("application/at+jwt".into()),
+            ..hs256_hdr.clone()
+        };
+        assert_eq!(validate_jwt_header(&app_at_hdr, &at_policy), Ok(()));
+
+        let bad_media_hdr = JwtHeader {
+            typ: Some("text/at+jwt".into()),
+            ..hs256_hdr
+        };
+        assert_eq!(
+            validate_jwt_header(&bad_media_hdr, &at_policy),
+            Err(AuthError::InvalidTokenType)
+        );
+
+        // Explicit JSON `null` in optional string header fields fails with InvalidJson
+        let claims = JwtClaims {
+            sub: "user-1".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 2_000,
+            nbf: None,
+            iat: Some(1_400),
+        };
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let null_kid_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","kid":null}"#);
+        let input = format!("{null_kid_b64}.{claims_b64}");
+        let sig = base64url_encode(&token_primitives::compute_hs256_mac(
+            secret,
+            input.as_bytes(),
+        ));
+        assert_eq!(
+            validate_jwt_hs256(&format!("{input}.{sig}"), secret, &policy, 1_500),
+            Err(AuthError::InvalidJson)
+        );
     }
 }
