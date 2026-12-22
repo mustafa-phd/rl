@@ -189,7 +189,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 #### ب) ماكرو السمة (`#[proc_macro_attribute]`)
 
-يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::std::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
+يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::core::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
@@ -232,18 +232,18 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     quote! {
         #(#cfg_attrs)*
         #[doc(hidden)]
-        static #counter_ident: ::std::sync::atomic::AtomicUsize =
-            ::std::sync::atomic::AtomicUsize::new(0);
+        static #counter_ident: ::core::sync::atomic::AtomicUsize =
+            ::core::sync::atomic::AtomicUsize::new(0);
 
         #(#cfg_attrs)*
         #[allow(dead_code)]
         #vis fn #info_fn() -> (&'static str, usize) {
-            (#tag, #counter_ident.load(::std::sync::atomic::Ordering::Relaxed))
+            (#tag, #counter_ident.load(::core::sync::atomic::Ordering::Relaxed))
         }
 
         #(#attrs)*
         #vis #sig {
-            #counter_ident.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
+            #counter_ident.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
             #block
         }
     }
@@ -314,12 +314,12 @@ pub fn route_table(input: TokenStream) -> TokenStream {
         }
         let path = &entry.path;
         let handler = &entry.handler;
-        arms.push(quote! { (#m, #path) => Some(#handler()), });
+        arms.push(quote! { (#m, #path) => ::core::option::Option::Some(#handler()), });
     }
     quote! {
         |method: &str, path: &str| match (method, path) {
             #(#arms)*
-            _ => None,
+            _ => ::core::option::Option::None,
         }
     }
     .into()

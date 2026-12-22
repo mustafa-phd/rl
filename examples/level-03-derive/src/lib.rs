@@ -118,8 +118,8 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         #[allow(non_snake_case)]
         mod #audit_mod {
-            pub(super) static COUNT: ::std::sync::atomic::AtomicUsize =
-                ::std::sync::atomic::AtomicUsize::new(0);
+            pub(super) static COUNT: ::core::sync::atomic::AtomicUsize =
+                ::core::sync::atomic::AtomicUsize::new(0);
         }
 
         #(#cfg_attrs)*
@@ -127,13 +127,13 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
         #vis fn #info_fn() -> (&'static str, usize) {
             (
                 #tag,
-                #audit_mod::COUNT.load(::std::sync::atomic::Ordering::Relaxed),
+                #audit_mod::COUNT.load(::core::sync::atomic::Ordering::Relaxed),
             )
         }
 
         #(#attrs)*
         #vis #sig {
-            #audit_mod::COUNT.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
+            #audit_mod::COUNT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
             #block
         }
     }
@@ -205,13 +205,13 @@ pub fn route_table(input: TokenStream) -> TokenStream {
         }
         let path = &entry.path;
         let handler = &entry.handler;
-        arms.push(quote! { (#method_str, #path) => Some(#handler()), });
+        arms.push(quote! { (#method_str, #path) => ::core::option::Option::Some(#handler()), });
     }
 
     quote! {
         |method: &str, path: &str| match (method, path) {
             #(#arms)*
-            _ => None,
+            _ => ::core::option::Option::None,
         }
     }
     .into()
