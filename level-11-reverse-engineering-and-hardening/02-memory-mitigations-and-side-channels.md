@@ -63,6 +63,8 @@ fn main() {
 }
 ```
 
+> **تنبيه إنتاجي (`ct_lookup`):** دوال القناع اليدوية المبنية على `bool` أو المقارنات (مثل `((i ^ secret_idx) == 0) as u8`) توضّح فكرة المسح البتّي بلا تبعيات، **لكنّ LLVM قد يُعيد تحويلها إلى فروع شرطية** أثناء التحسين؛ في الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في التنفيذ المرجعي [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
+
 ### إثبات رياضيات بتّ الإشارة في `array_index_mask_nospec` خطوة بخطوة
 
 لماذا تَعمل الصيغة `!((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize` **بلا أي تفرّع** وعلى **أي طول شريحة**؟
@@ -229,7 +231,9 @@ fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`10 | 99`**؛ عند `true` يصبح `mask = 0xFFFF_FFFF` فتمر `a`، وعند `false` يصبح `0` فتمر `b` دون أي فرع شرطي يسرّب `cond` عبر متنبّئ الفروع.
+ستطبع **`10 | 99`**؛ عند `true` يصبح `mask = 0xFFFF_FFFF` فتمر `a`، وعند `false` يصبح `0` فتمر `b` كتمثيل تعليمي للاختيار بالقناع البتّي دون `if` في الشيفرة المصدرية.
+
+> **تنبيه إنتاجي (`ct_select`):** تحويل `bool` إلى قناع يدوي (`wrapping_sub(cond as u32)`) يشرح المفهوم فقط، **إذ قد يُعيد LLVM إدخال فروع شرطية** عند التحسين؛ في الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
 
 </details>
 
@@ -252,6 +256,8 @@ fn main() {
     println!("ct_swap verified");
 }
 ```
+
+> **تنبيه إنتاجي (`ct_swap`):** كما في `ct_select`، القناع اليدوي من `bool` أداة تعليمية فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ في الإنتاج اعتمد `subtle::Choice` و `subtle::ConditionallySelectable::conditional_swap` (راجع [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 

@@ -490,6 +490,10 @@ mod tests {
             classify_rust_symbol("_RMCs1234_7mycrate3Foo"),
             ManglingScheme::V0
         );
+        assert_eq!(
+            classify_rust_symbol("_RYOhCs1234_7mycrate5Trait"),
+            ManglingScheme::V0
+        );
         // رموز C تبدأ بـ `_R` أو بادئات ناقصة لا يجوز تصنيفها خطأً كـ `V0`
         assert_eq!(classify_rust_symbol("_READ"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_RESET"), ManglingScheme::Unknown);
