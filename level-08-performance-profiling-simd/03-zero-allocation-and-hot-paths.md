@@ -219,7 +219,7 @@ struct SessionKey([u8; 32]);
 | **`rkyv`** | فك تسلسل صفري النسخ (`Archived<T>`) مباشرةً من مخزن بايتات | كاش IPC أو بيانات داخلية فائقة السرعة ومحمّلة بـ `mmap` | **قاعدة أمنية:** لا تستخدم `access_unchecked` على مدخلات غير موثوقة أبدًا؛ استخدم التحقق الكامل (`rkyv::access` / `bytecheck`) وإلا تسبّب UB! |
 
 ```rust
-// [خارجي: يتطلب حزم compact_str و bytes و zerocopy و rkyv في Cargo.toml]
+// [خارجي: يتطلب حزم compact_str و bytes في Cargo.toml]
 use bytes::Bytes;
 use compact_str::CompactString;
 

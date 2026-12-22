@@ -335,7 +335,7 @@ fn main() {
 في الإنتاج نستخدم حزم `argon2` و`hmac`/`sha2` لحساب تجزئة وهمية (`Dummy Hash`) عند عدم وجود الحساب، وإرسال أول 5 أحرف فقط من `SHA-1` لكلمة المرور إلى واجهة `HIBP` دون كشف كلمة المرور أبدًا:
 
 ```rust,ignore
-// [خارجي: يتطلب argon2 و hmac و sha2 و reqwest]
+// [خارجي: يتطلب argon2 و hmac و sha2]
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use argon2::password_hash::SaltString;
 use hmac::{Hmac, Mac};
