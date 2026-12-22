@@ -396,6 +396,9 @@ fn pe_coff_oracle(raw: &[u8]) -> Option<binary_vm::PeCoffHeader> {
         return None;
     }
     let pe_off = usize::try_from(u32::from_le_bytes([raw[60], raw[61], raw[62], raw[63]])).ok()?;
+    if pe_off < binary_vm::PE_DOS_HEADER_MIN_LEN {
+        return None;
+    }
     let pe_end = pe_off.checked_add(4)?;
     if raw.get(pe_off..pe_end)? != b"PE\0\0" {
         return None;
@@ -446,14 +449,13 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                 .iter()
                 .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
                 .map(|phdr| {
-                    let page_size = phdr.p_align.max(binary_vm::ELF64_PAGE_SIZE);
-                    let page_start = phdr.p_vaddr & !(page_size - 1);
+                    let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
                     let vaddr_end = phdr
                         .p_vaddr
                         .checked_add(phdr.p_memsz)
                         .expect("validated PT_LOAD vaddr_end");
                     let page_end = vaddr_end
-                        .checked_next_multiple_of(page_size)
+                        .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
                         .expect("validated PT_LOAD page_end");
                     (page_start, page_end)
                 })
@@ -469,6 +471,7 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         let _ = hdr.section_table(data);
     }
     if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
+        assert!(pe_off >= binary_vm::PE_DOS_HEADER_MIN_LEN);
         let pe_end = pe_off.checked_add(4).expect("validated PE offset");
         assert_eq!(data.get(pe_off..pe_end), Some(b"PE\0\0".as_slice()));
     }
@@ -691,6 +694,19 @@ mod tests {
         valid_pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
         fuzz_parse_binary(&valid_pe);
         fuzz_parse_binary(&valid_pe[..96]); // ترويسة COFF مقطوعة
+
+        // عينة PE يتداخل فيها e_lfanew مع ترويسة DOS (< 64) يجب أن يرفضها المحلّل والمرجع معًا
+        for bad_lfanew in [16usize, 63usize] {
+            let mut overlap_pe = vec![0u8; 128];
+            overlap_pe[0..2].copy_from_slice(b"MZ");
+            overlap_pe[bad_lfanew..bad_lfanew + 4].copy_from_slice(b"PE\0\0");
+            overlap_pe[60..64].copy_from_slice(&(bad_lfanew as u32).to_le_bytes());
+            assert_eq!(
+                binary_vm::parse_pe_coff_header(&overlap_pe),
+                Err(binary_vm::BinaryParseError::OverlappingHeaderRegion)
+            );
+            fuzz_parse_binary(&overlap_pe);
+        }
     }
 
     #[test]
@@ -868,6 +884,41 @@ mod tests {
             0x1000,
         );
         fuzz_parse_binary(&overlapping);
+
+        // عينة صالحة لشريحتين PT_LOAD بمحاذاة 2 MiB ومنفصلتين على مستوى صفحات 4 KiB
+        let mut two_mib_elf = vec![0u8; 0x3000];
+        two_mib_elf[..64].copy_from_slice(&elf[..64]);
+        two_mib_elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+        write_phdr(
+            &mut two_mib_elf,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_X,
+            0x1000,
+            0x40_1000,
+            64,
+            0x1000,
+            0x20_0000,
+        );
+        write_phdr(
+            &mut two_mib_elf,
+            1,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0x2000,
+            0x40_2000,
+            64,
+            0x1000,
+            0x20_0000,
+        );
+        let hdr_2m = binary_vm::parse_elf64_header(&two_mib_elf).unwrap();
+        assert_eq!(
+            binary_vm::parse_elf64_program_headers(&two_mib_elf, &hdr_2m)
+                .unwrap()
+                .len(),
+            2
+        );
+        fuzz_parse_binary(&two_mib_elf);
 
         // عينة شريحتين PT_LOAD منفصلتين بالبايت لكن على نفس صفحة 4 KiB (R+X و R+W) تُرفض بلا panic
         let mut same_page_wx = elf;

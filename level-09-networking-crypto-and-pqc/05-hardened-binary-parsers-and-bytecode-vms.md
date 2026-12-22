@@ -32,16 +32,16 @@
   - `p_offset` (`8..16`)، `p_filesz` (`32..40`)، `p_memsz` (`40..48`): شرط إجباري **`p_filesz <= p_memsz`** (حيث يُصفَّر الفرق `p_memsz - p_filesz` في الذاكرة كـ `.bss`)، مع التحقق عبر `p_offset.checked_add(p_filesz)` أن المقطع بأكمله داخل حدود الملف (مُطبَّق في `examples/level-09-crypto-pqc/src/binary_vm.rs`).
 - **حدود المحلّل التعليمي وفحوصات الإنتاج الإضافية في `ELF64`:** يقتصر المحلّل التعليمي في هذا الدرس على التحقق من الترويسة (`e_version == 1`، `e_ehsize == 64`) وحدود جدول `Program Headers`؛ أما في محلّل ELF64 إنتاجي فيجب فرض أربعة فحوص إضافية:
   1. **فهرس جدول أسماء المقاطع:** التحقق من **`e_shstrndx < e_shnum`** (عند وجود مقاطع `e_shnum > 0` وغياب `SHN_UNDEF`) قبل فهرسة `.shstrtab`.
-  2. **تطابق محاذاة `PT_LOAD`:** عند كون `p_align > 1` (وقوة للعدد 2)، التحقق من **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية تعيين الصفحات (`mmap`) بلا تعارض.
+  2. **تطابق محاذاة `PT_LOAD` وتطابق صفحة 4 KiB الإلزامي:** التحقق دائمًا من **`p_offset % 0x1000 == p_vaddr % 0x1000`** أيًا كانت قيمة `p_align` (فقيمتا `0` و`1` تعفيان من المحاذاة الإضافية فحسب ولا تلغيان تطابق صفحة النظام الأساسي)، وعند كون `p_align > 1` نتحقق أيضًا من كونها قوة للعدد 2 ومن **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية التعيين (`mmap`) بلا تعارض.
   3. **فيضان العناوين الافتراضية:** فحص **`p_vaddr.checked_add(p_memsz)`** لمنع التفاف نطاق الذاكرة الافتراضية للمقطع.
-  4. **رفض تداخل صفحات `PT_LOAD` وتداخل الترويسة:** تقريب كل نطاق `PT_LOAD` غير فارغ إلى حدود الصفحات `[page_start, page_end)` باستخدام `page_size = p_align.max(0x1000)` (مع فحص فيضان التقريب للأعلى) وفرزها لرفض أي تداخل صفحي (لمنع تجاور `PF_R|PF_X` و`PF_R|PF_W` على الصفحة نفسها وكسر `W^X`)، مع رفض `e_phoff < 64` عند `e_phnum > 0` و`e_shoff < 64` عند `e_shnum > 0`.
+  4. **رفض تداخل صفحات `PT_LOAD` وتداخل الترويسة:** تقريب كل نطاق `PT_LOAD` غير فارغ إلى حدود صفحات **4 KiB (`0x1000`)** `[page_start, page_end)` — **لا** إلى `p_align` (لأن ثنائيات `x86_64` الصالحة تستخدم غالبًا `p_align = 2 MiB` لشرائح منفصلة على مستوى 4 KiB، وتقريبها بـ `p_align` يولّد تداخلًا وهميًا أو فيضانًا عند `p_align = 1 << 63`) — مع فحص فيضان التقريب للأعلى وفرز النطاقات لرفض أي تداخل صفحي (لمنع تجاور `PF_R|PF_X` و`PF_R|PF_W` على الصفحة نفسها وكسر `W^X`)، ورفض `e_phoff < 64` عند `e_phnum > 0` و`e_shoff < 64` عند `e_shnum > 0`.
 
 ### ب. تشريح `PE/COFF` (Windows) وحماية الإزاحات المتسلسلة
 يتكوّن ملف **PE** من سلسلة مؤشرات إزاحة متتابعة؛ أي كسر أو فيضان في حلقة واحدة يفتح ثغرة قراءة خارج الحدود أو هجوم **ملفات متعددة الوجوه (Polyglot Binaries)**:
 1. **ترويسة DOS (`0..64`):** تبدأ بالبايتين السحريين `MZ` (`0..2`)، وتحتوي عند الإزاحة **`60..64` (`0x3C`)** الحقل **`e_lfanew` (`u32` Little-Endian)** الذي يشير إلى بداية ترويسات NT.
-2. **توقيع NT (`e_lfanew .. e_lfanew + 4`):** يجب تحويل `e_lfanew` بـ `usize::try_from` وحساب النهاية بـ **`checked_add(4)`** ثم التحقق عبر `raw.get(off..end)? == b"PE\0\0"`.
+2. **توقيع NT (`e_lfanew .. e_lfanew + 4`):** يجب تحويل `e_lfanew` بـ `usize::try_from` ورفض **`e_lfanew < 64`** فورًا عند الدخول (`OverlappingHeaderRegion`) لمنع تداخل توقيع `PE\0\0` وترويسة COFF مع ترويسة DOS، ثم حساب النهاية بـ **`checked_add(4)`** والتحقق عبر `raw.get(off..end)? == b"PE\0\0"`.
 3. **ترويسة COFF (`20` بايت بعد `PE\0\0`):** تحتوي `Machine` (`u16`)، و`NumberOfSections` (`u16` — يفرض محمّل Windows عمليًا سقفًا قدره **`<= 96`** مقطعًا؛ تقييده مبكرًا يمنع تضخم معالجة جداول وهمية)، و`SizeOfOptionalHeader` (`u16`).
-4. **الترويسة الاختيارية (`Optional Header`):** طولها `SizeOfOptionalHeader` وتبدأ بـ `Magic` الذي يميّز بين **`PE32` (`0x10B`)** (32-bit) و **`PE32+` (`0x20B`)** (64-bit) — وهو تمييز إلزامي لأن `PE32+` يوسّع حقولًا مثل `ImageBase` و`SizeOfStackReserve` إلى `u64` ويزيل حقل `BaseOfData`.
+4. **الترويسة الاختيارية (`Optional Header`):** طولها `SizeOfOptionalHeader` وتبدأ بـ `Magic` الذي يميّز بين **`PE32` (`0x010B`)** (32-bit، بحد أدنى **`>= 96`** بايت للجزء الثابت Standard + Windows-Specific) و **`PE32+` (`0x020B`)** (64-bit، بحد أدنى **`>= 112`** بايت) — وهو تمييز وفحص طول إلزاميان لأن `PE32+` يوسّع حقولًا مثل `ImageBase` و`SizeOfStackReserve` إلى `u64` ويزيل حقل `BaseOfData`، وأي طول أقصر يُرفض بـ `Truncated`.
 5. **جدول المقاطع (`Section Table`):** يبدأ مباشرة بعد الترويسة الاختيارية بطول `NumberOfSections × 40` بايت؛ لكل مقطع `PointerToRawData` و `SizeOfRawData` يجب فحصهما بـ `checked_add` والتأكد من بقاء جدول المقاطع وبياناته ضمن حدود الملف **دون أي تداخل مع ترويسات DOS/NT/COFF/Optional** (كما في ملفات PE المشوَّهة والـ Polyglots).
 6. **ترجمة العنوان النسبي الافتراضي (`RVA`) إلى إزاحة الملف (`File Offset`):** للوصول إلى أي جدول داخل PE (مثل `Import/Export Directory`) من عنوانه الافتراضي `rva`، نحسب أولًا الحدّ القابل للتعيين من المقطع: `mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }` (لأن مقاطع COFF قد تضع `VirtualSize == 0` رغم احتوائها على بيانات خام، بينما يمنع تقليص الحد إلى `min(VirtualSize, SizeOfRawData)` عند `VirtualSize > 0` تعيين عناوين RVA داخل ذيل حشو محاذاة الملف `File-Alignment Padding`)، ثم نحسب الحد الأعلى بأمان عبر `end = VirtualAddress.checked_add(mapped_size)?` ونتحقق من `VirtualAddress <= rva && rva < end` قبل حساب الإزاحة بـ `PointerToRawData.checked_add(rva.checked_sub(VirtualAddress)?)?`. أما إذا كان `VirtualSize > SizeOfRawData` ووقع `rva` بينهما، فهذه منطقة **`.bss` مُصفَّرة عند التحميل (Zero-Fill)** لا وجود لبايتاتها في الملف، ويجب عدم قراءتها من شريحة الملف أبدًا.
 
@@ -386,7 +386,7 @@ fn main() {
 
 اكتب دالة `parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)>` محصَّنة بـ `#![forbid(unsafe_code)]`:
 1. تتحقق من وجود `b"MZ"` في البايتين `0..2`.
-2. تقرأ `e_lfanew` (`u32` Little-Endian) من البايتات `60..64`، ثم تتحقق بـ `usize::try_from` و `checked_add(4)` أن البايتات عند `e_lfanew` هي `b"PE\0\0"`.
+2. تقرأ `e_lfanew` (`u32` Little-Endian) من البايتات `60..64`، وترفض أي تداخل مع ترويسة DOS (`e_lfanew < 64`)، ثم تتحقق بـ `usize::try_from` و `checked_add(4)` أن البايتات عند `e_lfanew` هي `b"PE\0\0"`.
 3. تقرأ من ترويسة **COFF** (الـ 20 بايت التالية مباشرة بعد `PE\0\0`) حقلي `Machine` (`u16` عند الإزاحة `+0..+2`) و `NumberOfSections` (`u16` عند الإزاحة `+2..+4`)، وتعيد `(pe_off, machine, num_sections)`.
 
 اختبرها في `main` على ملف PE مصغّر صالح، وعلى ملف مقطوع عند `..64` للتأكد من عودة `None` بلا `panic!`.
@@ -401,6 +401,7 @@ fn parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)> {
     if raw.get(0..2)? != b"MZ" { return None; }
     let off_bytes: [u8; 4] = raw.get(60..64)?.try_into().ok()?;
     let pe_off = usize::try_from(u32::from_le_bytes(off_bytes)).ok()?;
+    if pe_off < 64 { return None; } // منع تداخل توقيع PE مع ترويسة DOS
     let pe_end = pe_off.checked_add(4)?;
     if raw.get(pe_off..pe_end)? != b"PE\0\0" {
         return None;
