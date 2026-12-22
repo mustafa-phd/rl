@@ -1,6 +1,6 @@
 # 8.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة (`Core Dumps`)
 
-بينما يكتشف **Miri** أخطاء الذاكرة في كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **وعبر حدود FFI مع C**؛ وفي الإنتاج يوفّر **`tracing`** تتبعًا مهيكَلًا مترابطًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة الدقيقة لحظة الانهيار.
+بينما يكتشف **Miri** أخطاء الذاكرة في كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **وعبر حدود FFI مع C**؛ وفي الإنتاج يوفّر **`tracing`** تتبعًا مهيكَلًا مترابطًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة الدقيقة لحظة الانهيار.
 
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**8.5**) هو المرجع الأساسي لتشغيل **معقّمات LLVM** (`ASan`/`TSan`/`MSan`) عبر حدود FFI، وتأسيس **`tracing`** (`Span`/`Event`)، وتحليل **تفريغات النواة (`Core Dumps`)**. لدمج هذه المعقّمات مع الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`) راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير مقاطع `tracing` عبر **`OpenTelemetry`/`OTLP`** ومعيار **W3C Trace Context** في الأنظمة الموزَّعة راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
@@ -55,6 +55,12 @@ RUSTFLAGS="-Z sanitizer=leak"      cargo +nightly test --target x86_64-unknown-l
 RUSTFLAGS="-Z sanitizer=hwaddress" cargo +nightly test --target aarch64-unknown-linux-gnu # HWASan (ARM64 Linux)
 RUSTFLAGS="-Z sanitizer=thread"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # TSan
 RUSTFLAGS="-Z sanitizer=memory"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # MSan
+# UBSan (كشف السلوك غير المعرّف على مستوى LLVM/C عبر حدود FFI):
+# - من جهة C (عبر CFLAGS / صندوق cc): فعّل `-fsanitize=undefined -fno-sanitize-recover=all`
+#   لإيقاف التنفيذ فورًا عند فيضان الصحيح ذي الإشارة أو فك إشارة null/غير محاذى أو إزاحة خاطئة في C.
+# - من جهة Rust nightly: يضيف `-Z sanitizer=undefined` فحوص UBSan في LLVM IR عند الربط مع C.
+CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
+  RUSTFLAGS="-Z sanitizer=undefined" cargo +nightly test --target x86_64-unknown-linux-gnu # UBSan (C FFI + Rust)
 
 # 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging على Linux):
 ulimit -c unlimited
@@ -109,6 +115,7 @@ fn main() {
 | **HWASan** (`HWAddressSanitizer`) | Use-after-free و Buffer overflow بوسوم مؤشرات عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل بكثير من ASan — عملي على ARM64 |
 | **TSan** (`ThreadSanitizer`) | سباقات البيانات (Data Races) في الخيوط والـ Atomics و FFI | **نعم** | ~5×–15× — اختبارات التزامن الحقيقية |
 | **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيأة (Uninitialized Reads) | **نعم** (بشرط إعادة بناء التبعيات بـ MSan) | ~3× — كود `MaybeUninit` و FFI |
+| **UBSan** (`UndefinedBehaviorSanitizer`) | UB لغة C وحدود LLVM (فيضان الصحيح ذي الإشارة، فك إشارة `NULL`/غير محاذى، إزاحة خارج النطاق، قيم `bool`/`enum` غير صالحة) | **نعم** (الأقوى عند ترجمة C بـ `-fsanitize=undefined -fno-sanitize-recover=all`) | ~1.2×–1.5× — ممتاز لحدود C FFI و Fuzzing |
 | **`tracing`** | مسار الطلبات عبر `async`/الخيوط بـ Spans وحقول JSON مهيكلة | — | شبه صفرية عند تعطيل المستوى |
 | **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` (عبر `coredumpctl`/GDB/LLDB) | **نعم** | فقط عند حدوث الانهيار |
 
@@ -123,7 +130,7 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!
-- **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`.
+- **حدود المعقّمات:** لا يمكنك تفعيل `ASan` و `TSan` معًا في نفس البناء؛ شغّل لكل واحد منهما وظيفة CI منفصلة. تمرير `--target` يعزل `RUSTFLAGS` عن سكربتات البناء (`build.rs`) والماكرو الإجرائية (`proc-macros`)، بينما تتطلب إعادة بناء المكتبة القياسية (`std`) مع `MSan` و `TSan` تمرير `-Z build-std` مع تثبيت `rust-src`. أما **`UBSan`** فيُكمّل فحوص `debug_assertions` و Miri ولا يغني عنها؛ قيمته العظمى تظهر عند ترجمة جهة C بـ `-fsanitize=undefined -fno-sanitize-recover=all` حتى يفشل الاختبار فورًا عند أول UB في كود C بدل الاستمرار بصمت.
 - **أمان Core Dumps وتعطيلها في الإنتاج:** لا ترفع ملفات Core Dump غير منقّحة إلى تخزين سحابي مشترك أبدًا؛ فهي تحتوي صورة خامًا لذاكرة العملية وتكشف المفاتيح والأسرار العابرة. للخدمات الحساسة، عطّل التفريغ بـ `ulimit -c 0` (أو `LimitCORE=0` في systemd) وداخل العملية عبر `prctl(PR_SET_DUMPABLE, 0)` لمنع التفريغ وإلحاق `ptrace` غير المخوّل.
 - **مراقبة الحاويات والسحابة:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` ليلتقطها مجمّع السجلات تلقائيًا، واحجب الحقول الحساسة دائمًا بـ `skip(...)`.
 
@@ -191,7 +198,7 @@ fn main() {
 
 ---
 
-- اجمع **Miri** (لـ Rust النقي) مع **ASan/LSan/HWASan/TSan/MSan** (لـ `unsafe` و C FFI واختبارات التزامن والتسريب على x86_64 و ARM64 Linux).
+- اجمع **Miri** (لـ Rust النقي) مع **ASan/LSan/HWASan/TSan/MSan/UBSan** (لـ `unsafe` و C FFI واختبارات التزامن والتسريب و UB جهة C عبر `-fsanitize=undefined -fno-sanitize-recover=all` على x86_64 و ARM64 Linux).
 - استخدم **`tracing`** بـ Spans وحقول مهيكلة بدل السجلات النصية العشوائية، وتذكّر `skip(...)` للأسرار.
 - أبقِ رموز التنقيح (`debuginfo = 2` أو ملفات الرموز المنفصلة) جاهزة لتحليل **Core Dumps** عبر `coredumpctl`/`rust-gdb` (`thread apply all bt`)/`rust-lldb`، وعطّل التفريغ في خدمات الإنتاج الحساسة عبر `ulimit -c 0` و `prctl(PR_SET_DUMPABLE, 0)`.
 

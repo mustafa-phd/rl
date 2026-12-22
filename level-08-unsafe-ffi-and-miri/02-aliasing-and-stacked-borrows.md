@@ -281,6 +281,8 @@ fn main() {
 }
 ```
 
+> **تحذير السلامة على `SelfRefBuf` / `PinnedSelfRef` (`&mut Self` وخطر `noalias`):** بعد أن يربط `init()` المؤشّر الذاتي `ptr` داخل `buf`، لا تُنشئ `&mut Self` جديدًا (ولا تستدعِ دالة أخرى تأخذ `Pin<&mut Self>`) وإلا أعاد المترجم وسم كامل الهيكل بـ `noalias`/`Unique` وأبطل `ptr` تحت **Stacked/Tree Borrows** حتى دون نقل الكائن؛ وتبقى القراءة عبر `as_bytes(self: Pin<&Self>)` سليمةً لأنها مرجع مشترك ولأن `buf` مغلّف داخل `UnsafeCell` (كما هو موثَّق في [`PinnedSelfRef`](../examples/level-08-unsafe-miri/src/lib.rs)).
+
 ### خطأ قريب إضافي: محاولة أخذ `&mut T` عبر `Pin::get_mut` لنوع يحوي `PhantomPinned`
 
 ```rust
@@ -414,7 +416,7 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut`/`&raw const` و `write_unaligned`/`read_unaligned`) من اختبارات فاشلة بصفر تبعيات في [`ex-08-unsafe-ffi/src/pointers.rs`](../exercises/ex-08-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut`/`&raw const` و `write_unaligned`/`read_unaligned`) و `TaggedPtr` (وسم المؤشّرات بواجهات **Strict Provenance**: `addr`/`with_addr`/`map_addr`) و `PinnedSelfRef` (`PhantomPinned`/`Pin`/`UnsafeCell`) من اختبارات فاشلة بصفر تبعيات في [`ex-08-unsafe-ffi/src/pointers.rs`](../exercises/ex-08-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi` ثم تحقّق بـ Miri عبر `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi`.
 
 ---
 

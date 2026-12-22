@@ -188,8 +188,61 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **ملكية الذاكرة عبر الحدود (Allocator Mismatch):** ما خُصّص في Rust (عبر `Box::into_raw` أو `CString::into_raw`) **يجب أن يُحرّر في Rust** (`Box::from_raw` / `CString::from_raw`)، وما خُصّص بـ `malloc` في C يجب أن يُحرّر بـ `free`؛ الخلط بينهما يتلف الـ Heap فورًا!
-- **توليد الروابط آليًا:** في المشاريع الحقيقية لا تكتب تواقيع C يدويًا؛ استخدم **`bindgen`** لتوليد واجهات Rust من ملفات `.h`، و **`cbindgen`** لتوليد ملف `.h` من كود Rust.
+- **توليد الروابط آليًا (`bindgen` و `cbindgen`):** كتابة تواقيع C يدويًا تسبّب انحراف ABI صامتًا عند تغيّر الترويسات (UB فوري)؛ استخدم **`bindgen`** لتوليد Rust من `.h` (اتجاه `C → Rust`) و **`cbindgen`** لتوليد `.h` من Rust (اتجاه `Rust → C`) وفق سير العمل العملي أدناه.
 - **صيغة Rust 2024 الصريحة:** يشترط إصدار **Rust 2024** كتابة **`#[unsafe(no_mangle)]`** و **`unsafe extern "C"`** صراحةً (متوافقة أيضًا مع Edition 2021 منذ Rust 1.82) لأن تصادم الرموز أو خطأ توقيع ABI يسبّب UB.
+
+### سير عمل توليد الروابط آليًا (`bindgen` و `cbindgen`)
+
+| الاتجاه | الأداة | المدخل → المخرج | نقطة التشغيل |
+| --- | --- | --- | --- |
+| **`C → Rust`** | **`bindgen`** | `wrapper.h` → `$OUT_DIR/bindings.rs` | داخل `build.rs` (بـ `build-dependencies`) ثم `include!` في `src/lib.rs` |
+| **`Rust → C`** | **`cbindgen`** | `src/lib.rs` (`#[repr(C)]` + `extern "C"`) → `include/my_ffi.h` | أمر CLI أو خطوة CI تُنتج الترويسة وتفحص ثباتها (`git diff --exit-code`) |
+
+**1) اتجاه `C → Rust` عبر `bindgen` داخل `build.rs`:**
+
+```rust
+// [خارجي: يتطلب bindgen في [build-dependencies] ومكتبة libclang على النظام]
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rustc-link-lib=mylib");
+
+    let bindings = bindgen::Builder::default()
+        .header("wrapper.h")
+        .allowlist_function("mylib_.*")       // قيّد التوليد بالدوال المطلوبة فقط
+        .allowlist_type("MyLibCtx")
+        .opaque_type("MyLibCtx")              // ولّد نوعًا معتمًا بدل تعريض الحقول الداخلية
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .generate()
+        .expect("فشل توليد روابط bindgen من wrapper.h");
+
+    let out_path = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR غير مضبوط"));
+    bindings
+        .write_to_file(out_path.join("bindings.rs"))
+        .expect("فشل كتابة bindings.rs");
+}
+// في src/lib.rs:
+// include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+```
+
+**2) اتجاه `Rust → C` عبر `cbindgen` (`cbindgen.toml` + CLI):**
+
+```toml
+# cbindgen.toml
+language = "C"
+include_guard = "MY_FFI_H"
+autogen_warning = "/* ملف مولَّد آليًا بواسطة cbindgen — لا تعدّله يدويًا */"
+no_includes = false
+sys_includes = ["stdint.h", "stddef.h"]
+```
+
+```bash
+# توليد ملف الترويسة C مباشرةً من دوال `extern "C"` وهياكل `#[repr(C)]` في الصندوق:
+cargo install --locked cbindgen
+cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
+```
 
 ## خطأ شائع
 
@@ -257,7 +310,7 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_slice_from_ffi` و `FfiInspectResult` و `ffi_inspect_cstr` (`CStr::from_ptr`) و `ffi_guarded_div` (`catch_unwind` و `out.write`) من اختبارات فاشلة بصفر تبعيات ومتوافقة مع Miri في [`ex-08-unsafe-ffi/src/ffi.rs`](../exercises/ex-08-unsafe-ffi/src/ffi.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_slice_from_ffi` و `FfiInspectResult` و `ffi_inspect_cstr` (`CStr::from_ptr`) و `ffi_guarded_div` (`catch_unwind` و `out.write`) و `FfiStatus` (`TryFrom<c_int>`) و `OpaqueHandle` (`#[repr(transparent)]` حول `NonNull<OpaqueCContext>` مع `Drop` و NPO) من اختبارات فاشلة بصفر تبعيات ومتوافقة مع Miri في [`ex-08-unsafe-ffi/src/ffi.rs`](../exercises/ex-08-unsafe-ffi/src/ffi.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-08-unsafe-ffi`.
 
 ---
 
