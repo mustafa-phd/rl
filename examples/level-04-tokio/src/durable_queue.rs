@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -337,6 +338,7 @@ pub struct WorkerRunReport {
     pub retried: usize,
     pub dead_lettered: usize,
     pub released_on_shutdown: usize,
+    pub fenced_stale_lease: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -345,6 +347,7 @@ enum TaskOutcome {
     Retried,
     DeadLettered,
     ReleasedOnShutdown,
+    FencedStaleLease,
 }
 
 /// تشغيل مجمّع عمّال محدود (`Arc<Semaphore>` + `JoinSet` + `CancellationToken`) فوق `DurableJobStore`.
@@ -405,7 +408,8 @@ where
 
         let store_clone = store.clone();
         let handler_clone = Arc::clone(&handler);
-        let worker_cancel = cancel.clone();
+        let pool_cancel = cancel.clone();
+        let job_cancel = cancel.child_token();
         let lease_duration = config.lease_duration;
         let heartbeat_interval = config.heartbeat_interval;
         let base_backoff = config.base_backoff;
@@ -423,6 +427,9 @@ where
             // حارس RAII يضمن إلغاء نبض القلب فورًا حتى عند abort_all() أو panic داخل المعالج
             let _hb_guard = hb_stop.clone().drop_guard();
             let hb_stop_child = hb_stop.clone();
+            let lease_lost = Arc::new(AtomicBool::new(false));
+            let hb_lease_lost = Arc::clone(&lease_lost);
+            let hb_job_cancel = job_cancel.clone();
             let hb_handle = tokio::spawn(async move {
                 loop {
                     tokio::select! {
@@ -430,6 +437,9 @@ where
                         _ = hb_stop_child.cancelled() => break,
                         _ = tokio::time::sleep(heartbeat_interval) => {
                             if !hb_store.renew_lease(job_id, lease_token, lease_duration, Instant::now()) {
+                                // فقدان الإيجار يُلغي الرمز الفرعي لهذه المهمة فقط دون التأثير في المهام الشقيقة
+                                hb_lease_lost.store(true, Ordering::Release);
+                                hb_job_cancel.cancel();
                                 break;
                             }
                         }
@@ -437,19 +447,31 @@ where
                 }
             });
 
-            let result = handler_clone(job, worker_cancel.clone()).await;
+            let result = handler_clone(job, job_cancel.clone()).await;
             hb_stop.cancel();
             let _ = hb_handle.await;
 
+            let lost_lease = lease_lost.load(Ordering::Acquire);
             match result {
                 Ok(()) => {
-                    let _ = store_clone.ack_completed(job_id, lease_token);
-                    TaskOutcome::Completed
+                    if store_clone.ack_completed(job_id, lease_token) {
+                        TaskOutcome::Completed
+                    } else {
+                        TaskOutcome::FencedStaleLease
+                    }
                 }
-                Err(err) if worker_cancel.is_cancelled() && err == "cancelled_during_shutdown" => {
-                    let _ = store_clone.release_lease(job_id, lease_token, Instant::now());
-                    TaskOutcome::ReleasedOnShutdown
+                Err(err)
+                    if pool_cancel.is_cancelled()
+                        && !lost_lease
+                        && err == "cancelled_during_shutdown" =>
+                {
+                    if store_clone.release_lease(job_id, lease_token, Instant::now()) {
+                        TaskOutcome::ReleasedOnShutdown
+                    } else {
+                        TaskOutcome::FencedStaleLease
+                    }
                 }
+                Err(_) if lost_lease => TaskOutcome::FencedStaleLease,
                 Err(err) => {
                     let delay = full_jitter_backoff(
                         base_backoff,
@@ -459,9 +481,8 @@ where
                     );
                     match store_clone.fail_or_dlq(job_id, lease_token, err, delay, Instant::now()) {
                         FailOutcome::MovedToDlq => TaskOutcome::DeadLettered,
-                        FailOutcome::Rescheduled | FailOutcome::StaleLeaseIgnored => {
-                            TaskOutcome::Retried
-                        }
+                        FailOutcome::Rescheduled => TaskOutcome::Retried,
+                        FailOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
                     }
                 }
             }
@@ -491,6 +512,7 @@ fn record_outcome(report: &mut WorkerRunReport, outcome: TaskOutcome) {
         TaskOutcome::Retried => report.retried += 1,
         TaskOutcome::DeadLettered => report.dead_lettered += 1,
         TaskOutcome::ReleasedOnShutdown => report.released_on_shutdown += 1,
+        TaskOutcome::FencedStaleLease => report.fenced_stale_lease += 1,
     }
 }
 
@@ -815,5 +837,322 @@ mod tests {
         assert!(store
             .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
             .is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
+        let store = DurableJobStore::new();
+        let now = Instant::now();
+        store.enqueue("job:victim", "victim", 3, now);
+        store.enqueue("job:sibling", "sibling", 3, now);
+
+        let cancel = CancellationToken::new();
+        let victim_started = Arc::new(Notify::new());
+        let sibling_started = Arc::new(Notify::new());
+        let victim_cancelled = Arc::new(Notify::new());
+        let sibling_done = Arc::new(Notify::new());
+        let sibling_saw_cancel = Arc::new(AtomicBool::new(false));
+
+        let victim_started_h = Arc::clone(&victim_started);
+        let sibling_started_h = Arc::clone(&sibling_started);
+        let victim_cancelled_h = Arc::clone(&victim_cancelled);
+        let sibling_done_h = Arc::clone(&sibling_done);
+        let sibling_saw_cancel_h = Arc::clone(&sibling_saw_cancel);
+
+        let config = WorkerPoolConfig {
+            worker_id: "node-1".to_string(),
+            max_concurrency: 2,
+            lease_duration: Duration::from_secs(5),
+            heartbeat_interval: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(2),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |job, stop| {
+                let victim_started = Arc::clone(&victim_started_h);
+                let sibling_started = Arc::clone(&sibling_started_h);
+                let victim_cancelled = Arc::clone(&victim_cancelled_h);
+                let sibling_done = Arc::clone(&sibling_done_h);
+                let sibling_saw_cancel = Arc::clone(&sibling_saw_cancel_h);
+                async move {
+                    if job.payload == "victim" {
+                        victim_started.notify_one();
+                        stop.cancelled().await;
+                        victim_cancelled.notify_one();
+                        Err("lease_lost".to_string())
+                    } else {
+                        sibling_started.notify_one();
+                        victim_cancelled.notified().await;
+                        sibling_saw_cancel.store(stop.is_cancelled(), Ordering::Release);
+                        sibling_done.notify_one();
+                        Ok(())
+                    }
+                }
+            })
+            .await
+        });
+
+        // ننتظر دخول المهمتين معًا قيد التنفيذ
+        victim_started.notified().await;
+        sibling_started.notified().await;
+
+        // يسترد عامل آخر عقد المهمة الأولى (id=1) فقط برمز تسييج جديد بينما تبقى المهمة الشقيقة (id=2) سليمة
+        let reclaimed = store
+            .claim_next(
+                "node-reclaimer",
+                Duration::from_secs(10),
+                Instant::now() + Duration::from_secs(60),
+            )
+            .expect("victim job should be reclaimed");
+        assert_eq!(reclaimed.id, 1);
+
+        // نبض القلب يكتشف renew_lease == false ويلغي الرمز الفرعي للضحية فقط، فتكمل الشقيقة بنجاح
+        tokio::time::timeout(Duration::from_secs(2), sibling_done.notified())
+            .await
+            .expect("sibling job should complete after victim child token is cancelled");
+
+        assert!(
+            !cancel.is_cancelled(),
+            "pool-wide cancellation token must remain active on single-job lease loss"
+        );
+        assert!(
+            !sibling_saw_cancel.load(Ordering::Acquire),
+            "sibling job child token must not be cancelled when another job loses its lease"
+        );
+
+        cancel.cancel();
+        let report = worker_task.await.unwrap();
+        assert_eq!(
+            report,
+            WorkerRunReport {
+                completed: 1,
+                retried: 0,
+                dead_lettered: 0,
+                released_on_shutdown: 0,
+                fenced_stale_lease: 1,
+            }
+        );
+        assert_eq!(store.get_job(2).unwrap().status, JobStatus::Completed);
+        assert!(matches!(
+            store.get_job(1).unwrap().status,
+            JobStatus::Leased { ref owner, lease_token, .. }
+                if owner == "node-reclaimer" && lease_token == reclaimed.lease_token
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_lease_on_ack_completed_counts_as_fenced_only() {
+        let store = DurableJobStore::new();
+        store.enqueue("job:stale-ack", "ack", 3, Instant::now());
+
+        let cancel = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let done = Arc::new(Notify::new());
+
+        let started_h = Arc::clone(&started);
+        let proceed_h = Arc::clone(&proceed);
+        let done_h = Arc::clone(&done);
+
+        let config = WorkerPoolConfig {
+            worker_id: "node-1".to_string(),
+            max_concurrency: 1,
+            lease_duration: Duration::from_secs(5),
+            heartbeat_interval: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(2),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
+                let started = Arc::clone(&started_h);
+                let proceed = Arc::clone(&proceed_h);
+                let done = Arc::clone(&done_h);
+                async move {
+                    started.notify_one();
+                    proceed.notified().await;
+                    done.notify_one();
+                    Ok(())
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        let reclaimed = store
+            .claim_next(
+                "node-reclaimer",
+                Duration::from_secs(10),
+                Instant::now() + Duration::from_secs(60),
+            )
+            .expect("job should be reclaimed before stale ack");
+        assert_eq!(reclaimed.id, 1);
+
+        proceed.notify_one();
+        done.notified().await;
+        cancel.cancel();
+
+        let report = worker_task.await.unwrap();
+        assert_eq!(
+            report,
+            WorkerRunReport {
+                completed: 0,
+                retried: 0,
+                dead_lettered: 0,
+                released_on_shutdown: 0,
+                fenced_stale_lease: 1,
+            }
+        );
+        assert!(matches!(
+            store.get_job(1).unwrap().status,
+            JobStatus::Leased { ref owner, lease_token, .. }
+                if owner == "node-reclaimer" && lease_token == reclaimed.lease_token
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_lease_on_release_lease_counts_as_fenced_not_released_on_shutdown() {
+        let store = DurableJobStore::new();
+        store.enqueue("job:stale-release", "release", 3, Instant::now());
+
+        let cancel = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let started_h = Arc::clone(&started);
+
+        let config = WorkerPoolConfig {
+            worker_id: "node-1".to_string(),
+            max_concurrency: 1,
+            lease_duration: Duration::from_secs(5),
+            heartbeat_interval: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(2),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, stop| {
+                let started = Arc::clone(&started_h);
+                async move {
+                    started.notify_one();
+                    stop.cancelled().await;
+                    Err("cancelled_during_shutdown".to_string())
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        let reclaimed = store
+            .claim_next(
+                "node-reclaimer",
+                Duration::from_secs(10),
+                Instant::now() + Duration::from_secs(60),
+            )
+            .expect("job should be reclaimed before shutdown release");
+        assert_eq!(reclaimed.id, 1);
+
+        cancel.cancel();
+        let report = worker_task.await.unwrap();
+        assert_eq!(
+            report,
+            WorkerRunReport {
+                completed: 0,
+                retried: 0,
+                dead_lettered: 0,
+                released_on_shutdown: 0,
+                fenced_stale_lease: 1,
+            }
+        );
+        assert!(matches!(
+            store.get_job(1).unwrap().status,
+            JobStatus::Leased { ref owner, lease_token, .. }
+                if owner == "node-reclaimer" && lease_token == reclaimed.lease_token
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_lease_on_fail_or_dlq_counts_as_fenced_not_retried() {
+        let store = DurableJobStore::new();
+        store.enqueue("job:stale-fail", "fail", 3, Instant::now());
+
+        let cancel = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let done = Arc::new(Notify::new());
+
+        let started_h = Arc::clone(&started);
+        let proceed_h = Arc::clone(&proceed);
+        let done_h = Arc::clone(&done);
+
+        let config = WorkerPoolConfig {
+            worker_id: "node-1".to_string(),
+            max_concurrency: 1,
+            lease_duration: Duration::from_secs(5),
+            heartbeat_interval: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(2),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
+                let started = Arc::clone(&started_h);
+                let proceed = Arc::clone(&proceed_h);
+                let done = Arc::clone(&done_h);
+                async move {
+                    started.notify_one();
+                    proceed.notified().await;
+                    done.notify_one();
+                    Err("transient downstream error".to_string())
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        let reclaimed = store
+            .claim_next(
+                "node-reclaimer",
+                Duration::from_secs(10),
+                Instant::now() + Duration::from_secs(60),
+            )
+            .expect("job should be reclaimed before stale fail_or_dlq");
+        assert_eq!(reclaimed.id, 1);
+
+        proceed.notify_one();
+        done.notified().await;
+        cancel.cancel();
+
+        let report = worker_task.await.unwrap();
+        assert_eq!(
+            report,
+            WorkerRunReport {
+                completed: 0,
+                retried: 0,
+                dead_lettered: 0,
+                released_on_shutdown: 0,
+                fenced_stale_lease: 1,
+            }
+        );
+        assert!(matches!(
+            store.get_job(1).unwrap().status,
+            JobStatus::Leased { ref owner, lease_token, .. }
+                if owner == "node-reclaimer" && lease_token == reclaimed.lease_token
+        ));
     }
 }

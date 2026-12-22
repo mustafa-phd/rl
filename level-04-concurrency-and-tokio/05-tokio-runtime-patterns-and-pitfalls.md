@@ -280,6 +280,13 @@ fn main() {
 
 **لماذا يفشل وقت التشغيل؟** النمط `let _ = permit;` لا ينشئ متغيرًا حيًا؛ بل ينقل `permit` ويُسقطه فورًا في نفس السطر قبل بدء العمل الحاجب، فتتحرّر الخانة للطلب التالي فورًا ويقفز التزامن الفعلي فوق السقف. التصحيح هو `let _permit = permit;` (ومثاله الكامل مع اختبارات `Semaphore` و `DedicatedCpuPool` في [`examples/level-04-tokio/src/blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs)).
 
+#### إغلاق مجمّع خيوط CPU دون حجب المفاعِل (`Non-Blocking Drop` مقابل `shutdown().await`)
+
+**القاعدة المباشرة:** لا تستدعِ `worker.join()` داخل `Drop` لمجمّع خيوط مملوك داخل `async fn`؛ فإسقاط المجمّع على خيط عامل في Tokio (وخاصةً `current_thread`) يجمّد المفاعِل وقد يسبّب جمودًا (`Deadlock`) مع المهام الشقيقة.
+
+- **مسار الإيقاف النظيف (`cpu_pool.shutdown().await`):** يُغلق قناة الإرسال (`self.tx.take()`) ويسحب مقابض الخيوط ثم يستدعي `worker.join()` داخل **`tokio::task::spawn_blocking`** بعيدًا عن المفاعِل، فتبقى المهام غير المتزامنة مستجيبةً حتى تنتهي جميع خيوط المعالج فعليًا.
+- **مسار الطوارئ (`impl Drop` غير الحاجب):** عند خروج مبكر عبر `?` أو إلغاء مهمة دون استدعاء `shutdown().await`، يكتفي `Drop` بإغلاق القناة وفصل المقابض (`self.workers.clear()`) دون `join()`، فتُكمل الخيوط الجارية عملها وتخرج بنظافة دون حجب خيط Tokio.
+
 ---
 
 ## طوابير المهام الدائمة (Durable Job Queues) ونمط صندوق الصادر (Transactional Outbox)
@@ -377,12 +384,12 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
         };
 
         // 2) اسحب عقد إيجار من DB (SKIP LOCKED / BEGIN IMMEDIATE)؛ لو فارغ حرّر التصريح وانتظر
-        let worker_cancel = cancel.clone();
+        let job_cancel = cancel.child_token(); // رمز فرعي للمهمة: يُلغى مع إيقاف المجمّع أو عند فقدان الإيجار وحده
         join_set.spawn(async move {
             let _permit = permit;
-            // نفّذ المهمة مع مهمة Heartbeat لتمديد locked_until؛
-            // عند النجاح -> ACK بعد الحفظ؛ عند إلغاء مبكر أثناء shutdown -> release_lease() فورًا
-            let _ = worker_cancel.is_cancelled();
+            // نفّذ المهمة مع مهمة Heartbeat لتمديد locked_until (وعند renew_lease == false تُلغي job_cancel فقط)؛
+            // عند النجاح -> ACK بعد الحفظ؛ عند إلغاء إيقاف المجمّع -> release_lease()؛ وأي رفض تسييج يُسجّل في fenced_stale_lease
+            let _ = job_cancel.is_cancelled();
         });
     }
 
@@ -398,7 +405,8 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 #### تفكيك الصياغة (`JoinSet<T>` و `CancellationToken`)
 
 - **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
-- **`CancellationToken` وحارس الإسقاط (`DropGuard`) لنبض القلب:** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()` دون إغلاق القنوات بعشوائية، ويُمرَّر للعمّال ليقرّروا إمّا إكمال عملهم القصير أو استدعاء `release_lease()` لتحرير العقد فورًا لعقدة أخرى. **وعند إطلاق مهمة `Heartbeat` خلفية، اربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج:** فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يتجاوز التنفيذ سطر `hb_stop.cancel()` اليدوي وتواصل مهمة النبض المنفصلة تمديد `locked_until` إلى الأبد؛ أمّا `DropGuard` فيُلغيها تلقائيًا عبر RAII على كل مسار خروج حتى ينتهي العقد وتُسترد المهمة بأمان.
+- **`CancellationToken`، الرموز الفرعية (`child_token`)، وحارس الإسقاط (`DropGuard`) لنبض القلب:** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فتُلغي مهمة النبض **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة. **واربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج:** فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يُلغي `DropGuard` مهمة النبض تلقائيًا عبر RAII حتى ينتهي العقد وتُسترد المهمة بأمان.
+- **محاسبة النتائج المسيَّجة (`Fenced Outcome Accounting`):** لا تُهمِل القيم المرتجعة من عمليات المخزن؛ أي رفض بسبب رمز تسييج قديم (`ack_completed == false`، أو `release_lease == false`، أو `FailOutcome::StaleLeaseIgnored`) يُحتسب في عدّاد مستقل (`fenced_stale_lease`) بدل تضخيم `completed` أو `retried`، ولا تُسجَّل المهمة في `released_on_shutdown` إلا إذا كان رمز المجمّع العام `cancel` مُلغًى **ونجح** `release_lease == true`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
 

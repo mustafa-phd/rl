@@ -208,22 +208,38 @@ impl DedicatedCpuPool {
             Err(std_mpsc::TrySendError::Disconnected(_)) => Err(BlockingError::Closed),
         }
     }
+
+    /// إغلاق القناة والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب مفاعِل Tokio.
+    pub async fn shutdown(mut self) {
+        self.tx.take();
+        let workers = std::mem::take(&mut self.workers);
+        if workers.is_empty() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || {
+            for worker in workers {
+                let _ = worker.join();
+            }
+        })
+        .await;
+    }
 }
 
 impl Drop for DedicatedCpuPool {
     fn drop(&mut self) {
-        // إسقاط المرسل أولًا لإغلاق القناة ثم انتظار انتهاء كل خيوط المعالج بنظافة
+        // إغلاق القناة وفصل مقابض الخيوط دون `worker.join()` المتزامن لتجنب حجب خيوط Tokio عند الخروج المبكر.
+        // للانتظار النظيف حتى انتهاء جميع خيوط المعالج استخدم `cpu_pool.shutdown().await`.
         self.tx.take();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
+        self.workers.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
     use std::sync::Barrier;
+    use std::time::Duration;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bounded_spawn_blocking_respects_cap_and_releases_on_panic() {
@@ -313,6 +329,7 @@ mod tests {
             "expected dedicated CPU thread, got: {thread_name}"
         );
         assert_eq!(checksum, 500_500);
+        cpu_pool.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -329,5 +346,115 @@ mod tests {
 
         let healthy = cpu_pool.try_compute(|| 21u64 * 2).await;
         assert_eq!(healthy, Ok(42));
+        cpu_pool.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_tasks() {
+        let cpu_pool = Arc::new(DedicatedCpuPool::new(1, 2));
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let release_barrier = Arc::new(Barrier::new(2));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let pool_for_job = Arc::clone(&cpu_pool);
+        let release_for_worker = Arc::clone(&release_barrier);
+        let finished_for_worker = Arc::clone(&finished);
+        let job_task = tokio::spawn(async move {
+            pool_for_job
+                .try_compute(move || {
+                    let _ = started_tx.send(());
+                    release_for_worker.wait();
+                    finished_for_worker.store(true, Ordering::Release);
+                })
+                .await
+        });
+
+        // ننتظر دخول المهمة فعليًا إلى خيط المعالج المخصّص وحجبها عند الحاجز
+        started_rx.await.unwrap();
+        job_task.abort();
+        let _ = job_task.await;
+
+        let owned_pool = Arc::try_unwrap(cpu_pool)
+            .ok()
+            .expect("test should be sole owner of DedicatedCpuPool after aborting caller task");
+
+        let sibling = tokio::spawn(async {
+            tokio::task::yield_now().await;
+            42usize
+        });
+
+        // إسقاط المجمّع على وقت تشغيل current_thread لا يجب أن يحجب المفاعِل أو يجمّد المهام الشقيقة
+        drop(owned_pool);
+        assert!(!finished.load(Ordering::Acquire));
+
+        let sibling_value = tokio::time::timeout(Duration::from_secs(1), sibling)
+            .await
+            .expect("sibling async task must not be blocked by DedicatedCpuPool::drop")
+            .unwrap();
+        assert_eq!(sibling_value, 42);
+
+        // تحرير الخيط المنفصل بنظافة حتى لا يبقى معلّقًا بعد انتهاء الاختبار
+        tokio::task::spawn_blocking(move || {
+            release_barrier.wait();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dedicated_cpu_pool_shutdown_joins_workers_off_reactor() {
+        let cpu_pool = Arc::new(DedicatedCpuPool::new(2, 4));
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let release_barrier = Arc::new(Barrier::new(2));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let pool_for_job = Arc::clone(&cpu_pool);
+        let release_for_worker = Arc::clone(&release_barrier);
+        let finished_for_worker = Arc::clone(&finished);
+        let job_task = tokio::spawn(async move {
+            pool_for_job
+                .try_compute(move || {
+                    let _ = started_tx.send(());
+                    release_for_worker.wait();
+                    finished_for_worker.store(true, Ordering::Release);
+                })
+                .await
+        });
+
+        started_rx.await.unwrap();
+        job_task.abort();
+        let _ = job_task.await;
+
+        let owned_pool = Arc::try_unwrap(cpu_pool)
+            .ok()
+            .expect("test should be sole owner of DedicatedCpuPool after aborting caller task");
+
+        let shutdown_task = tokio::spawn(async move {
+            owned_pool.shutdown().await;
+        });
+
+        // إتاحة الفرصة لمهمة shutdown لتدخل spawn_blocking ثم إثبات أن المفاعِل ما يزال مستجيبًا
+        tokio::task::yield_now().await;
+        let sibling_value =
+            tokio::time::timeout(Duration::from_secs(1), tokio::spawn(async { 99 }))
+                .await
+                .expect("reactor must stay responsive while shutdown().await joins workers")
+                .unwrap();
+        assert_eq!(sibling_value, 99);
+        assert!(!shutdown_task.is_finished());
+        assert!(!finished.load(Ordering::Acquire));
+
+        // تحرير الحاجز لتنتهي المهمة الجارية ويكتمل shutdown().await بعد ضم كل الخيوط
+        tokio::task::spawn_blocking(move || {
+            release_barrier.wait();
+        })
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), shutdown_task)
+            .await
+            .expect("shutdown().await should complete once in-flight CPU jobs finish")
+            .unwrap();
+        assert!(finished.load(Ordering::Acquire));
     }
 }
