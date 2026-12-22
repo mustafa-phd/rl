@@ -56,6 +56,8 @@ pub enum HybridCombinerError {
     EmptySuiteLabel,
     /// وسم المجموعة يتجاوز الحد الأقصى لترميز `u16` (`65535` بايت).
     LabelTooLong,
+    /// النص المشفّر (`pqc_ciphertext`) فارغ ولا يحقق ربط النص المشفّر (`Ciphertext Binding`).
+    EmptyCiphertext,
     /// النص المشفّر يتجاوز السقف الأمني [`MAX_PQC_CT_LEN`].
     CiphertextTooLarge,
 }
@@ -70,8 +72,9 @@ pub enum HybridCombinerError {
 /// ## قواعد التحقق:
 /// 1. إذا كان `suite_label.is_empty()` أعد `Err(HybridCombinerError::EmptySuiteLabel)`.
 /// 2. حوّل `suite_label.len()` إلى `u16` عبر `u16::try_from`؛ عند الفشل أعد `Err(HybridCombinerError::LabelTooLong)`.
-/// 3. إذا كان `pqc_ciphertext.len() > MAX_PQC_CT_LEN` أعد `Err(HybridCombinerError::CiphertextTooLarge)`.
-/// 4. اكتب جميع الحقول بالترتيب أعلاه (تلميح: في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
+/// 3. إذا كان `pqc_ciphertext.is_empty()` أعد `Err(HybridCombinerError::EmptyCiphertext)`.
+/// 4. إذا كان `pqc_ciphertext.len() > MAX_PQC_CT_LEN` أعد `Err(HybridCombinerError::CiphertextTooLarge)`.
+/// 5. اكتب جميع الحقول بالترتيب أعلاه (تلميح: في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
 #[allow(unused_variables)]
 pub fn build_hybrid_kdf_input(
     suite_label: &[u8],
@@ -153,7 +156,7 @@ mod tests {
         );
         assert_eq!(&max_out[ct_len_offset + 4..], max_ct.as_slice());
 
-        // رفض الوسم الفارغ، والوسم الأطول من u16::MAX، والنص المشفّر الذي يتجاوز السقف
+        // رفض الوسم الفارغ، والوسم الأطول من u16::MAX، والنص المشفّر الفارغ أو الذي يتجاوز السقف
         assert_eq!(
             build_hybrid_kdf_input(b"", &s1, &s2, b"ct"),
             Err(HybridCombinerError::EmptySuiteLabel)
@@ -162,6 +165,10 @@ mod tests {
         assert_eq!(
             build_hybrid_kdf_input(&huge_label, &s1, &s2, b"ct"),
             Err(HybridCombinerError::LabelTooLong)
+        );
+        assert_eq!(
+            build_hybrid_kdf_input(b"suite", &s1, &s2, b""),
+            Err(HybridCombinerError::EmptyCiphertext)
         );
         let huge_ct = vec![0u8; MAX_PQC_CT_LEN + 1];
         assert_eq!(

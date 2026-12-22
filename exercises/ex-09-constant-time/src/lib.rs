@@ -23,9 +23,13 @@
 //! > ثابتَي الزمن، وحزمة `zeroize` (مثل `zeroize::Zeroizing` / `ZeroizeOnDrop`)
 //! > لتصفير الأسرار بأمان (راجع درس 9.2).
 //!
-//! شغّل الاختبارات من جذر المستودع أو من داخل مجلد `exercises/`:
+//! شغّل الاختبارات من جذر المستودع:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
+//! ```
+//! أو من داخل مجلد `exercises/`:
+//! ```text
+//! cargo test -p ex-09-constant-time
 //! ```
 
 #[forbid(unsafe_code)]
@@ -52,8 +56,8 @@ pub use pqc::{
     fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
 };
 pub use tokens::{
-    JwtClaimsView, JwtHeaderView, JwtPolicy, TokenValidationError, ct_verify_pkce_s256_digest,
-    pae_encode, validate_jwt_claims, validate_jwt_header,
+    JwtClaimsView, JwtHeaderView, JwtPolicy, MAX_LEEWAY_SECS, TokenValidationError,
+    ct_verify_pkce_s256_digest, pae_encode, validate_jwt_claims, validate_jwt_header,
 };
 
 use std::fmt;
@@ -71,16 +75,18 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     todo!("قارن جميع البايتات بتراكم XOR/OR دون خروج مبكر")
 }
 
-/// اختر `a` إذا كان `choice == true` وإلا `b` بدون تفرّع شرطي (`if`).
+/// اختر `a` إذا كان البتّ الأدنى `choice & 1 == 1` وإلا `b` بدون تفرّع شرطي (`if`).
 ///
-/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(u8::from(choice));`
+/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(choice & 1);`
 /// ثم أعد `(a & mask) | (b & !mask)`.
 ///
-/// **ملاحظة تعليمية:** هذا التطبيق اليدوي للتدريب فقط؛ لأن LLVM قد يحوّل القناع
-/// البتّي إلى تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم `subtle::ConditionallySelectable`.
+/// **ملاحظة تعليمية:** نستخدم `choice: u8` مع `choice & 1` بدل `bool` لتفادي تحفيز LLVM
+/// على توليد تفرّع شرطي من نوع منطقي، ومع ذلك يظل هذا التطبيق للتدريب فقط؛ لأن LLVM
+/// قد يحوّل القناع البتّي إلى تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم
+/// `subtle::ConditionallySelectable`.
 #[allow(unused_variables)]
-pub fn ct_select(choice: bool, a: u8, b: u8) -> u8 {
-    todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي")
+pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+    todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي مبني على choice & 1")
 }
 
 /// صفّر جميع بايتات المخزن بطريقة لا يستطيع المترجم حذفها (`Dead Store Elimination`).
@@ -144,10 +150,15 @@ mod tests {
 
     #[test]
     fn ct_select_picks_without_branching() {
-        assert_eq!(ct_select(true, 0xAA, 0x55), 0xAA);
-        assert_eq!(ct_select(false, 0xAA, 0x55), 0x55);
-        assert_eq!(ct_select(true, 0, 255), 0);
-        assert_eq!(ct_select(false, 0, 255), 255);
+        assert_eq!(ct_select(1, 0xAA, 0x55), 0xAA);
+        assert_eq!(ct_select(0, 0xAA, 0x55), 0x55);
+        assert_eq!(ct_select(1, 0, 255), 0);
+        assert_eq!(ct_select(0, 0, 255), 255);
+        // تقنيع البتّات العليا عبر (choice & 1): القيم الزوجية تختار b والفردية تختار a
+        assert_eq!(ct_select(2, 0xAA, 0x55), 0x55);
+        assert_eq!(ct_select(3, 0xAA, 0x55), 0xAA);
+        assert_eq!(ct_select(0xFE, 0x12, 0x34), 0x34);
+        assert_eq!(ct_select(0xFF, 0x12, 0x34), 0x12);
     }
 
     #[test]

@@ -30,6 +30,9 @@ pub struct JwtClaimsView<'a> {
     pub nbf: Option<u64>,
 }
 
+/// السقف الأقصى المسموح به لهامش انحراف الساعة في التحقق من مطالبات `JWT` (`30` ثانية).
+pub const MAX_LEEWAY_SECS: u64 = 30;
+
 /// سياسة التحقق الحتمية من مطالبات `JWT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtPolicy<'a> {
@@ -46,6 +49,8 @@ pub enum TokenValidationError {
     UnsupportedAlgorithm,
     /// معرّف المفتاح `kid` لا يطابق المفتاح المثبّت في السياسة.
     UnpinnedKeyId,
+    /// هامش السماح `leeway_secs` يتجاوز السقف الأمني [`MAX_LEEWAY_SECS`].
+    ExcessiveLeeway,
     /// المُصدر `iss` لا يطابق القيمة المتوقَّعة.
     InvalidIssuer,
     /// الجمهور `aud` لا يطابق الخدمة المستهدفة.
@@ -68,25 +73,31 @@ pub fn validate_jwt_header(
 }
 
 /// تحقّق بصرامة من مطالبات `JWT` وفق `policy`:
-/// 1. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
-/// 2. إذا كان `claims.aud != policy.expected_aud` أعد `Err(TokenValidationError::InvalidAudience)`.
-/// 3. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
-/// 4. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
+/// 1. إذا كان `policy.leeway_secs > MAX_LEEWAY_SECS` أعد `Err(TokenValidationError::ExcessiveLeeway)`
+///    قبل أي حساب على `exp` أو `nbf` (حتى لا يخفي هامش سماح مفرط رمزًا منتهي الصلاحية).
+/// 2. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
+/// 3. إذا كان `claims.aud != policy.expected_aud` أعد `Err(TokenValidationError::InvalidAudience)`.
+/// 4. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
+/// 5. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
 ///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
 #[allow(unused_variables)]
 pub fn validate_jwt_claims(
     claims: &JwtClaimsView<'_>,
     policy: &JwtPolicy<'_>,
 ) -> Result<(), TokenValidationError> {
-    todo!("تحقّق من iss و aud و exp و nbf مع حساب آمن ضد الفيضان")
+    todo!("تحقّق من سقف leeway_secs ثم iss و aud و exp و nbf مع حساب آمن ضد الفيضان")
 }
 
 /// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
-/// - اكتب عدد القطع `(pieces.len() as u64).to_le_bytes()`.
-/// - لكل قطعة في `pieces`: اكتب طولها `(piece.len() as u64).to_le_bytes()` ثم بايتات القطعة.
+/// - احسب الطول الإجمالي بأمان ضد الفيضان عبر `checked_mul` و `checked_add`:
+///   `let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;`
+///   ثم اجمع أطوال جميع القطع بـ `try_fold(header_len, |acc, p| acc.checked_add(p.len()))?`
+///   (عند الفيضان أعد `None`).
+/// - خصّص `Vec::with_capacity(total_len)` ثم اكتب عدد القطع `(pieces.len() as u64).to_le_bytes()`.
+/// - لكل قطعة في `pieces`: اكتب طولها `(piece.len() as u64).to_le_bytes()` ثم بايتات القطعة، وأعد `Some(out)`.
 #[allow(unused_variables)]
-pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
-    todo!("اكتب عدد القطع بترتيب u64 LE ثم طول كل قطعة (u64 LE) متبوعًا ببايتاتها")
+pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    todo!("احسب الطول بـ checked_mul/checked_add ثم اكتب عدد القطع وطول كل قطعة (u64 LE) وبايتاتها")
 }
 
 /// قارن بصمتي `SHA-256` (32 بايت) لتحدي `PKCE S256` بزمن ثابت دون خروج مبكر.
@@ -262,14 +273,40 @@ mod tests {
             ),
             Err(TokenValidationError::TokenExpired)
         );
+        // الحد الأقصى المسموح به لهامش السماح (30 ثانية) مقبول، بينما 31 ثانية تُرفض قبل حساب exp/nbf
+        let max_leeway_policy = JwtPolicy {
+            leeway_secs: MAX_LEEWAY_SECS,
+            ..policy
+        };
+        assert_eq!(validate_jwt_claims(&ok_claims, &max_leeway_policy), Ok(()));
+
+        let excessive_leeway_policy = JwtPolicy {
+            leeway_secs: MAX_LEEWAY_SECS + 1,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(&ok_claims, &excessive_leeway_policy),
+            Err(TokenValidationError::ExcessiveLeeway)
+        );
+        // حتى لو كان الرمز منتهيًا ضمن 31 ثانية، يجب رفض السياسة بـ ExcessiveLeeway لا قبوله
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_970,
+                    ..ok_claims
+                },
+                &excessive_leeway_policy
+            ),
+            Err(TokenValidationError::ExcessiveLeeway)
+        );
     }
 
     #[test]
     fn pae_encode_matches_canonical_le64_layout_and_prevents_ambiguity() {
-        assert_eq!(pae_encode(&[]), 0u64.to_le_bytes());
+        assert_eq!(pae_encode(&[]), Some(0u64.to_le_bytes().to_vec()));
 
-        let left = pae_encode(&[b"v4.local.", b"ab", b"c"]);
-        let right = pae_encode(&[b"v4.local.", b"a", b"bc"]);
+        let left = pae_encode(&[b"v4.local.", b"ab", b"c"]).expect("valid PAE encoding");
+        let right = pae_encode(&[b"v4.local.", b"a", b"bc"]).expect("valid PAE encoding");
         assert_ne!(left, right);
 
         let mut expected = Vec::new();
@@ -278,7 +315,7 @@ mod tests {
         expected.extend_from_slice(b"ab");
         expected.extend_from_slice(&1u64.to_le_bytes());
         expected.extend_from_slice(b"c");
-        assert_eq!(pae_encode(&[b"ab", b"c"]), expected);
+        assert_eq!(pae_encode(&[b"ab", b"c"]), Some(expected));
     }
 
     #[test]
