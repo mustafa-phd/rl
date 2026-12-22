@@ -663,28 +663,40 @@ pub fn canonicalize_cache_key(
         return Err(ProtocolError::CachePolicyViolation);
     }
 
-    let (decoded_path, path_changed) =
-        strict_percent_decode_once(req.path).map_err(|_| ProtocolError::CachePolicyViolation)?;
-    if path_changed {
-        // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252f)
-        let (_, second_changed) = strict_percent_decode_once(&decoded_path)
-            .map_err(|_| ProtocolError::CachePolicyViolation)?;
-        if second_changed {
+    let mut decoded_segments = Vec::new();
+    let mut canonical_segments = Vec::new();
+    for raw_seg in req.path.split('/') {
+        let (decoded_seg, seg_changed) =
+            strict_percent_decode_once(raw_seg).map_err(|_| ProtocolError::CachePolicyViolation)?;
+        if seg_changed {
+            // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
+            let (_, second_changed) = strict_percent_decode_once(&decoded_seg)
+                .map_err(|_| ProtocolError::CachePolicyViolation)?;
+            if second_changed {
+                return Err(ProtocolError::CachePolicyViolation);
+            }
+        }
+        if decoded_seg.contains('\\')
+            || decoded_seg.contains('#')
+            || decoded_seg.contains('?')
+            || decoded_seg.contains(';')
+            || decoded_seg.contains("//")
+            || decoded_seg.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || decoded_seg == "."
+            || decoded_seg == ".."
+            || decoded_seg
+                .split('/')
+                .map(|sub| sub.split(';').next().unwrap_or(""))
+                .any(|sub| sub == "." || sub == "..")
+        {
             return Err(ProtocolError::CachePolicyViolation);
         }
+        canonical_segments.push(decoded_seg.replace('/', "%2F"));
+        decoded_segments.push(decoded_seg);
     }
-    if !decoded_path.starts_with('/')
-        || decoded_path.contains('\\')
-        || decoded_path.contains('#')
-        || decoded_path.contains('?')
-        || decoded_path.contains(';')
-        || decoded_path.contains("//")
-        || decoded_path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || decoded_path
-            .split('/')
-            .map(|seg| seg.split(';').next().unwrap_or(""))
-            .any(|seg| seg == "." || seg == "..")
-    {
+    let decoded_path = decoded_segments.join("/");
+    let canonical_path = canonical_segments.join("/");
+    if !decoded_path.starts_with('/') || decoded_path.contains("//") {
         return Err(ProtocolError::CachePolicyViolation);
     }
 
@@ -755,7 +767,7 @@ pub fn canonicalize_cache_key(
     let scheme = req.scheme.to_ascii_lowercase();
     let host = req.canonical_host.to_ascii_lowercase();
     if canonical_params.is_empty() {
-        Ok(format!("{scheme}://{host}{decoded_path}"))
+        Ok(format!("{scheme}://{host}{canonical_path}"))
     } else {
         let query_str = canonical_params
             .into_iter()
@@ -768,7 +780,7 @@ pub fn canonicalize_cache_key(
             })
             .collect::<Vec<_>>()
             .join("&");
-        Ok(format!("{scheme}://{host}{decoded_path}?{query_str}"))
+        Ok(format!("{scheme}://{host}{canonical_path}?{query_str}"))
     }
 }
 
@@ -1015,6 +1027,7 @@ enum GqlToken {
     LParen,
     RParen,
     Colon,
+    Equals,
     Spread,
     At,
     Dollar,
@@ -1090,6 +1103,10 @@ fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
                 tokens.push(GqlToken::Colon);
                 i += 1;
             }
+            b'=' => {
+                tokens.push(GqlToken::Equals);
+                i += 1;
+            }
             b'@' => {
                 tokens.push(GqlToken::At);
                 i += 1;
@@ -1159,10 +1176,84 @@ fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), Protocol
     Err(ProtocolError::GraphQlMalformed)
 }
 
-/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL.
+/// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`.
+fn parse_operation_variable_defaults(
+    tokens: &[GqlToken],
+    pos: &mut usize,
+) -> Result<HashMap<String, usize>, ProtocolError> {
+    let mut defaults = HashMap::new();
+    if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+        return Ok(defaults);
+    }
+
+    let mut pdepth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut current_var: Option<String> = None;
+    let mut expect_default = false;
+
+    while *pos < tokens.len() {
+        match &tokens[*pos] {
+            GqlToken::LParen => {
+                pdepth += 1;
+                expect_default = false;
+                *pos += 1;
+            }
+            GqlToken::RParen => {
+                pdepth -= 1;
+                expect_default = false;
+                *pos += 1;
+                if pdepth == 0 {
+                    return Ok(defaults);
+                }
+            }
+            GqlToken::LBrace => {
+                brace_depth += 1;
+                expect_default = false;
+                *pos += 1;
+            }
+            GqlToken::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+                expect_default = false;
+                *pos += 1;
+            }
+            GqlToken::Dollar if pdepth == 1 && brace_depth == 0 => {
+                expect_default = false;
+                if let Some(GqlToken::Ident(name)) = tokens.get(*pos + 1) {
+                    current_var = Some(name.clone());
+                    *pos += 2;
+                    continue;
+                }
+                return Err(ProtocolError::GraphQlMalformed);
+            }
+            GqlToken::Equals if pdepth == 1 && brace_depth == 0 => {
+                expect_default = current_var.is_some();
+                *pos += 1;
+            }
+            GqlToken::Int(n) if pdepth == 1 && brace_depth == 0 && expect_default => {
+                if let Some(var_name) = current_var.take() {
+                    defaults.insert(var_name, *n);
+                }
+                expect_default = false;
+                *pos += 1;
+            }
+            _ => {
+                if pdepth == 1 && brace_depth == 0 && expect_default {
+                    expect_default = false;
+                }
+                *pos += 1;
+            }
+        }
+    }
+    Err(ProtocolError::GraphQlMalformed)
+}
+
+/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL،
+/// مع حل المتغيرات `$var` عبر القيم الافتراضية المعلَنة أو الفشل المغلق بحد أعلى يتجاوز `max_cost`.
 fn parse_field_args_multiplier(
     tokens: &[GqlToken],
     pos: &mut usize,
+    var_defaults: &HashMap<String, usize>,
+    unbounded_var_multiplier: usize,
 ) -> Result<usize, ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(1);
@@ -1198,10 +1289,25 @@ fn parse_field_args_multiplier(
                     && matches!(arg_name.as_str(), "first" | "last" | "limit") =>
             {
                 if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
-                    if let Some(GqlToken::Int(n)) = tokens.get(*pos + 2) {
-                        multiplier = multiplier.max((*n).max(1));
-                        *pos += 3;
-                        continue;
+                    match tokens.get(*pos + 2) {
+                        Some(GqlToken::Int(n)) => {
+                            multiplier = multiplier.max((*n).max(1));
+                            *pos += 3;
+                            continue;
+                        }
+                        Some(GqlToken::Dollar) => {
+                            if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
+                                let resolved = var_defaults
+                                    .get(var_name)
+                                    .copied()
+                                    .unwrap_or(unbounded_var_multiplier);
+                                multiplier = multiplier.max(resolved.max(1));
+                                *pos += 4;
+                                continue;
+                            }
+                            return Err(ProtocolError::GraphQlMalformed);
+                        }
+                        _ => {}
                     }
                 }
                 *pos += 1;
@@ -1232,6 +1338,8 @@ fn parse_selection_set(
     tokens: &[GqlToken],
     pos: &mut usize,
     base_depth: usize,
+    var_defaults: &HashMap<String, usize>,
+    unbounded_var_multiplier: usize,
 ) -> Result<SelectionSummary, ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
         return Err(ProtocolError::GraphQlMalformed);
@@ -1267,7 +1375,13 @@ fn parse_selection_set(
                         }
                         *pos += 1;
                         skip_directives(tokens, pos)?;
-                        let sub = parse_selection_set(tokens, pos, base_depth)?;
+                        let sub = parse_selection_set(
+                            tokens,
+                            pos,
+                            base_depth,
+                            var_defaults,
+                            unbounded_var_multiplier,
+                        )?;
                         summary.local_depth = summary.local_depth.max(sub.local_depth);
                         summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
                         summary.aliases = summary.aliases.saturating_add(sub.aliases);
@@ -1276,7 +1390,13 @@ fn parse_selection_set(
                     Some(GqlToken::At) | Some(GqlToken::LBrace) => {
                         // Untyped inline fragment: `... @include(if: $v) { ... }` or `... { ... }`
                         skip_directives(tokens, pos)?;
-                        let sub = parse_selection_set(tokens, pos, base_depth)?;
+                        let sub = parse_selection_set(
+                            tokens,
+                            pos,
+                            base_depth,
+                            var_defaults,
+                            unbounded_var_multiplier,
+                        )?;
                         summary.local_depth = summary.local_depth.max(sub.local_depth);
                         summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
                         summary.aliases = summary.aliases.saturating_add(sub.aliases);
@@ -1305,7 +1425,12 @@ fn parse_selection_set(
 
                 // قراءة معامل مضاعفة القوائم (first/last/limit) من وسائط الحقل
                 let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    parse_field_args_multiplier(tokens, pos)?
+                    parse_field_args_multiplier(
+                        tokens,
+                        pos,
+                        var_defaults,
+                        unbounded_var_multiplier,
+                    )?
                 } else {
                     1
                 };
@@ -1313,7 +1438,13 @@ fn parse_selection_set(
 
                 if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
                     summary.field_cost = summary.field_cost.saturating_add(1);
-                    let sub = parse_selection_set(tokens, pos, current_depth)?;
+                    let sub = parse_selection_set(
+                        tokens,
+                        pos,
+                        current_depth,
+                        var_defaults,
+                        unbounded_var_multiplier,
+                    )?;
                     summary.local_depth = summary.local_depth.max(sub.local_depth);
                     let scaled_sub_cost = sub.field_cost.saturating_mul(field_multiplier);
                     summary.field_cost = summary.field_cost.saturating_add(scaled_sub_cost);
@@ -1479,6 +1610,8 @@ pub fn validate_graphql_document(
 
     let mut fragments: HashMap<String, SelectionSummary> = HashMap::new();
     let mut operations: Vec<SelectionSummary> = Vec::new();
+    let empty_var_defaults: HashMap<String, usize> = HashMap::new();
+    let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
 
     while pos < tokens.len() {
@@ -1502,7 +1635,13 @@ pub fn validate_graphql_document(
                 }
                 pos += 1;
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                let summary = parse_selection_set(
+                    &tokens,
+                    &mut pos,
+                    0,
+                    &empty_var_defaults,
+                    unbounded_var_multiplier,
+                )?;
                 if fragments.insert(frag_name, summary).is_some() {
                     return Err(ProtocolError::GraphQlMalformed);
                 }
@@ -1513,16 +1652,30 @@ pub fn validate_graphql_document(
                 if matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
                     pos += 1;
                 }
-                // تعريفات المتغيرات `($v: Input = { a: 1 })`
-                if matches!(tokens.get(pos), Some(GqlToken::LParen)) {
-                    skip_paren_group(&tokens, &mut pos)?;
-                }
+                // استخراج القيم الافتراضية الصحيحة لتعريفات المتغيرات `($n: Int = 10000)`
+                let var_defaults = if matches!(tokens.get(pos), Some(GqlToken::LParen)) {
+                    parse_operation_variable_defaults(&tokens, &mut pos)?
+                } else {
+                    HashMap::new()
+                };
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                let summary = parse_selection_set(
+                    &tokens,
+                    &mut pos,
+                    0,
+                    &var_defaults,
+                    unbounded_var_multiplier,
+                )?;
                 operations.push(summary);
             }
             GqlToken::LBrace => {
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                let summary = parse_selection_set(
+                    &tokens,
+                    &mut pos,
+                    0,
+                    &empty_var_defaults,
+                    unbounded_var_multiplier,
+                )?;
                 operations.push(summary);
             }
             _ => return Err(ProtocolError::GraphQlMalformed),
@@ -2656,6 +2809,89 @@ mod tests {
         let ok_paginated = "query { users(first: 5) { posts(limit: 4) { id title } } }";
         let report = validate_graphql_document(ok_paginated, &policy).unwrap();
         assert_eq!(report.estimated_cost, 46);
+
+        // Variable pagination with large default integer is rejected
+        let var_default_bomb =
+            "query($n: Int = 10000) { users(first: $n) { posts(first: $n) { id } } }";
+        assert_eq!(
+            validate_graphql_document(var_default_bomb, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Variable pagination without a default fails closed against max_cost
+        let var_unbounded = "query($n: Int!) { users(limit: $n) { id } }";
+        assert_eq!(
+            validate_graphql_document(var_unbounded, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Variable pagination with small bounded default succeeds with exact cost:
+        // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 46
+        let var_ok =
+            "query($u: Int = 5, $p: Int = 4) { users(first: $u) { posts(last: $p) { id title } } }";
+        let var_report = validate_graphql_document(var_ok, &policy).unwrap();
+        assert_eq!(var_report.estimated_cost, 46);
+    }
+
+    #[test]
+    fn cache_key_preserves_encoded_slash_distinct_from_path_delimiter() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &["lang"],
+            sensitive_prefixes: &["/account", "/api/private"],
+            trusted_proxy: false,
+        };
+        let base_req = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/docs/user%2Fprofile",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        let encoded_upper = canonicalize_cache_key(&base_req, &policy).unwrap();
+        let encoded_lower = canonicalize_cache_key(
+            &CacheKeyRequest {
+                path: "/docs/user%2fprofile",
+                ..base_req
+            },
+            &policy,
+        )
+        .unwrap();
+        let literal_slash = canonicalize_cache_key(
+            &CacheKeyRequest {
+                path: "/docs/user/profile",
+                ..base_req
+            },
+            &policy,
+        )
+        .unwrap();
+
+        assert_eq!(encoded_upper, "https://app.example.com/docs/user%2Fprofile");
+        assert_eq!(encoded_lower, encoded_upper);
+        assert_eq!(literal_slash, "https://app.example.com/docs/user/profile");
+        assert_ne!(encoded_upper, literal_slash);
+
+        // Double-encoded slash, encoded dot-segments, and sensitive-prefix deception remain rejected
+        for bad_path in [
+            "/docs/user%252Fprofile",
+            "/docs/..%2Fsecret",
+            "/api%2Fprivate/secret.css",
+            "/account/settings/x.css%2f",
+        ] {
+            assert_eq!(
+                canonicalize_cache_key(
+                    &CacheKeyRequest {
+                        path: bad_path,
+                        ..base_req
+                    },
+                    &policy
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected cache key guard to reject {bad_path:?}"
+            );
+        }
     }
 
     #[test]

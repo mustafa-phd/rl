@@ -393,6 +393,7 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
     }
 
     let mut pos = 2usize;
+    let mut seen_sof = false;
     while pos < bytes.len() {
         if bytes[pos] != 0xFF {
             return Err(InjectionError::MalformedJpeg);
@@ -409,7 +410,7 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
             return Err(InjectionError::MalformedJpeg);
         }
         if marker == 0xD9 {
-            return if pos == bytes.len() {
+            return if pos == bytes.len() && seen_sof {
                 Ok(())
             } else {
                 Err(InjectionError::MalformedJpeg)
@@ -429,7 +430,28 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
         if seg_len < 2 || seg_end > bytes.len() {
             return Err(InjectionError::MalformedJpeg);
         }
+        if is_jpeg_sof_marker(marker) {
+            if seg_len < 8 {
+                return Err(InjectionError::MalformedJpeg);
+            }
+            let height = u32::from(u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]));
+            let width = u32::from(u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]));
+            if width == 0 || height == 0 {
+                return Err(InjectionError::MalformedJpeg);
+            }
+            let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+            if width > MAX_IMAGE_DIMENSION
+                || height > MAX_IMAGE_DIMENSION
+                || total_pixels > MAX_IMAGE_PIXELS
+            {
+                return Err(InjectionError::ImageDimensionsExceeded);
+            }
+            seen_sof = true;
+        }
         if marker == 0xDA {
+            if !seen_sof {
+                return Err(InjectionError::MalformedJpeg);
+            }
             pos = scan_jpeg_entropy_data(bytes, seg_end)?;
             continue;
         }
@@ -437,6 +459,13 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
     }
 
     Err(InjectionError::MalformedJpeg)
+}
+
+fn is_jpeg_sof_marker(marker: u8) -> bool {
+    matches!(
+        marker,
+        0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+    )
 }
 
 fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
@@ -683,7 +712,13 @@ mod tests {
         let png = minimal_valid_png();
         assert_eq!(validate_image_upload(&png, 1024).unwrap(), ImageFormat::Png);
 
-        let valid_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
+        let valid_jpeg = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xE0, 0x00, 0x04, b'O', b'K', // APP0
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+            0x00, // SOF0 1x1
+            0xFF, 0xD9, // EOI
+        ];
         assert_eq!(
             validate_image_upload(&valid_jpeg, 1024).unwrap(),
             ImageFormat::Jpeg
@@ -972,6 +1007,98 @@ mod tests {
         assert_eq!(
             validate_image_upload(&bad_crc, 1024),
             Err(InjectionError::UnsupportedImageFormat)
+        );
+    }
+
+    fn build_jpeg_with_dimensions(sof_marker: u8, width: u16, height: u16) -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8]; // SOI
+        jpeg.extend_from_slice(&[0xFF, sof_marker]);
+        jpeg.extend_from_slice(&11u16.to_be_bytes()); // Lf = 11 (8-byte header + 1 component)
+        jpeg.push(8); // 8-bit sample precision
+        jpeg.extend_from_slice(&height.to_be_bytes()); // Y (height)
+        jpeg.extend_from_slice(&width.to_be_bytes()); // X (width)
+        jpeg.extend_from_slice(&[1, 1, 0x11, 0x00]); // Nf = 1 + component spec
+        jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+        jpeg
+    }
+
+    #[test]
+    fn jpeg_framing_enforces_sof_dimensions_pixel_flood_and_required_sof() {
+        // Valid bounded JPEG (SOF0 1920x1080) passes
+        let ok_jpeg = build_jpeg_with_dimensions(0xC0, 1920, 1080);
+        assert_eq!(
+            validate_image_upload(&ok_jpeg, 1024).unwrap(),
+            ImageFormat::Jpeg
+        );
+
+        // Pixel Flood: 65535 x 65535 in SOF0 and progressive SOF2 -> ImageDimensionsExceeded
+        let flood_sof0 = build_jpeg_with_dimensions(0xC0, 65_535, 65_535);
+        assert_eq!(
+            validate_image_upload(&flood_sof0, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+        let flood_sof2 = build_jpeg_with_dimensions(0xC2, 65_535, 65_535);
+        assert_eq!(
+            validate_image_upload(&flood_sof2, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+
+        // Exceeds MAX_IMAGE_PIXELS even though each side <= MAX_IMAGE_DIMENSION (10000 x 10000 = 100M > 25M)
+        let pixel_cap_jpeg = build_jpeg_with_dimensions(0xC0, 10_000, 10_000);
+        assert_eq!(
+            validate_image_upload(&pixel_cap_jpeg, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+
+        // Exceeds MAX_IMAGE_DIMENSION on a single axis (20000 x 1)
+        let wide_jpeg = build_jpeg_with_dimensions(0xC0, 20_000, 1);
+        assert_eq!(
+            validate_image_upload(&wide_jpeg, 1024),
+            Err(InjectionError::ImageDimensionsExceeded)
+        );
+
+        // Zero width or zero height (including DNL height == 0) -> MalformedJpeg
+        let zero_w = build_jpeg_with_dimensions(0xC0, 0, 100);
+        assert_eq!(
+            validate_image_upload(&zero_w, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+        let zero_h = build_jpeg_with_dimensions(0xC0, 100, 0);
+        assert_eq!(
+            validate_image_upload(&zero_h, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // Truncated SOF segment (seg_len < 8) -> MalformedJpeg
+        let truncated_sof = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xC0, 0x00, 0x06, 0x08, 0x00, 0x01, 0x00, // Lf = 6 < 8
+            0xFF, 0xD9, // EOI
+        ];
+        assert_eq!(
+            validate_image_upload(&truncated_sof, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // Missing SOF before EOI -> MalformedJpeg
+        let missing_sof_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
+        assert_eq!(
+            validate_image_upload(&missing_sof_eoi, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // SOS appearing before any SOF -> MalformedJpeg
+        let sos_before_sof = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, // SOS
+            0x12, 0x34, // entropy data
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+            0x00, // late SOF0
+            0xFF, 0xD9, // EOI
+        ];
+        assert_eq!(
+            validate_image_upload(&sos_before_sof, 1024),
+            Err(InjectionError::MalformedJpeg)
         );
     }
 }
