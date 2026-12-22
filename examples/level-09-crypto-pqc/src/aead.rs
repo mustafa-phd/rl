@@ -19,6 +19,24 @@ impl SecretKey {
         Self(bytes)
     }
 
+    /// ينشئ مفتاحًا سريًا بتهيئة `[0u8; 32]` مباشرة داخل `SecretKey` وملء البايتات في الموضع
+    /// دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
+        let mut key = Self([0u8; 32]);
+        fill(&mut key.0);
+        key
+    }
+
+    /// ينشئ مفتاحًا سريًا بملء البايتات في الموضع عبر دالة قد تفشل؛
+    /// وعند الفشل يُصفَّر المفتاح الجزئي تلقائيًا عبر `ZeroizeOnDrop`.
+    pub fn try_from_writer<E>(
+        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut key = Self([0u8; 32]);
+        fill(&mut key.0)?;
+        Ok(key)
+    }
+
     /// يعير بايتات المفتاح للاستخدام المباشر في بدائيات التشفير دون نسخ غير ضروري.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -272,6 +290,24 @@ mod tests {
 
         key.zeroize();
         assert_eq!(key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn secret_key_in_place_constructors_populate_and_propagate_errors() {
+        let key = SecretKey::from_writer(|out| out.copy_from_slice(&[0x5Au8; 32]));
+        assert_eq!(key.as_bytes(), &[0x5Au8; 32]);
+
+        let ok_key: Result<SecretKey, &str> = SecretKey::try_from_writer(|out| {
+            out.fill(0xA5);
+            Ok(())
+        });
+        assert_eq!(ok_key.unwrap().as_bytes(), &[0xA5u8; 32]);
+
+        let err_key: Result<SecretKey, &str> = SecretKey::try_from_writer(|out| {
+            out[0] = 0xFF;
+            Err("kdf failed")
+        });
+        assert_eq!(err_key.unwrap_err(), "kdf failed");
     }
 
     #[test]

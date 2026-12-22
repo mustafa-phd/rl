@@ -65,9 +65,8 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
         return Err(PqcError::SharedSecretMismatch);
     }
 
-    let mut shared = Zeroizing::new([0u8; 32]);
-    shared.copy_from_slice(sender_ss.as_slice());
-    Ok((SecretKey::new(*shared), ct.as_slice().to_vec()))
+    let shared = SecretKey::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
+    Ok((shared, ct.as_slice().to_vec()))
 }
 
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
@@ -103,15 +102,15 @@ pub fn derive_hybrid_session_key(
     let info_len_be = (info.len() as u64).to_be_bytes();
     let ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
 
-    // تصفير المخزن الوسيط `okm` تلقائيًا عند انتهاء الدالة حتى بعد نسخه إلى `SecretKey`.
+    // كتابة مادة المفتاح المشتق مباشرة داخل `SecretKey` دون نسخة وسطية غير مصفَّرة على المكدس.
     // للتوافق مع X-Wing يجب أن يتضمن `info` كلا المفتاحين العامّين لـ X25519 (pk_X/ct_X) أو transcript_hash.
-    let mut okm = Zeroizing::new([0u8; 32]);
-    hk.expand_multi_info(
-        &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
-        &mut *okm,
-    )
-    .map_err(|_| PqcError::HkdfExpandFailed)?;
-    Ok(SecretKey::new(*okm))
+    SecretKey::try_from_writer(|okm| {
+        hk.expand_multi_info(
+            &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
+            okm,
+        )
+        .map_err(|_| PqcError::HkdfExpandFailed)
+    })
 }
 
 /// مُجمِّع هجين حتمي بـ `SHA-256` (FIPS 180-4) مطابق لمثال الدرس 9.3: يربط معرّف المجموعة
@@ -149,9 +148,9 @@ pub fn combine_hybrid_sha256(
     hasher.update(&ikm[32..]);
 
     let digest = Zeroizing::new(hasher.finalize());
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(digest.as_slice());
-    Ok(SecretKey::new(*out))
+    Ok(SecretKey::from_writer(|out| {
+        out.copy_from_slice(digest.as_slice());
+    }))
 }
 
 /// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204).
