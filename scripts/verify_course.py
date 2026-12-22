@@ -850,7 +850,12 @@ def verify_source_urls(
 
 
 def describe_exclusion_scope(rel: pathlib.Path) -> str:
-    if len(rel.parts) == 2 and rel.parts[0].startswith("level-") and rel.suffix == ".md":
+    if (
+        len(rel.parts) == 2
+        and rel.parts[0].startswith("level-")
+        and rel.suffix == ".md"
+        and rel.name != "README.md"
+    ):
         return f"{format_level_label(rel.parts[0])} lesson"
     return str(rel)
 
@@ -924,7 +929,14 @@ def collect_markdown_files(repo_root: pathlib.Path) -> Tuple[List[pathlib.Path],
     doc_files.extend(
         path for path in sorted(repo_root.glob("exercises/*/README.md")) if path.is_file()
     )
-    lessons = sorted(repo_root.glob("level-*/*.md"))
+    doc_files.extend(
+        path for path in sorted(repo_root.glob("level-*/README.md")) if path.is_file()
+    )
+    lessons = [
+        path
+        for path in sorted(repo_root.glob("level-*/*.md"))
+        if path.is_file() and path.name != "README.md"
+    ]
     return doc_files, lessons
 
 
