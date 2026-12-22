@@ -162,3 +162,33 @@ async fn lesson_6_6_hardened_router_enforces_body_limit_and_timeout_status() {
     let slow_resp = slow_app.oneshot(slow_req).await.unwrap();
     assert_eq!(slow_resp.status(), StatusCode::REQUEST_TIMEOUT);
 }
+
+#[test]
+fn exercise_06_cors_canonical_port_parity() {
+    use level_06_web_security::csrf::{validate_cors_policy, CsrfError};
+    use std::path::Path;
+
+    let vectors = [":0443", ":00080", ":+443"];
+    for port in vectors {
+        let origin = format!("https://app.example.com{port}");
+        for allow_credentials in [false, true] {
+            assert_eq!(
+                validate_cors_policy(&origin, allow_credentials),
+                Err(CsrfError::UntrustedOrigin),
+                "companion crate must reject non-canonical CORS port {origin:?} (allow_credentials={allow_credentials})"
+            );
+        }
+    }
+
+    let ex_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../exercises/ex-06-web-security/src/injection_csrf.rs");
+    let ex_src = std::fs::read_to_string(&ex_path)
+        .expect("exercises/ex-06-web-security/src/injection_csrf.rs must exist");
+    for port in vectors {
+        assert!(
+            ex_src.contains(port),
+            "starter exercise {} must test canonical port rejection vector {port:?}",
+            ex_path.display()
+        );
+    }
+}

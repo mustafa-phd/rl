@@ -150,12 +150,19 @@ use jsonwebtoken::{decode, decode_header, errors::ErrorKind, Algorithm, Decoding
 use subtle::ConstantTimeEq;
 
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(serde::Deserialize)]
 struct Claims {
     sub: String,
     iss: String,
-    aud: String,
-    exp: usize,
-    nbf: usize,
+    aud: Audience,
+    exp: u64,
+    nbf: u64,
     tenant_id: String,
 }
 
@@ -308,8 +315,8 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** قراءة حقل `alg` من رأس الـ `JWT` ثم اختيار خوارزمية التحقق بناءً عليه، أو الاكتفاء بتقييد معدل المحاولات (`Rate Limiting`) بناءً على عنوان IP فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية رموز `OTP`.
-> **التصحيح:** ثبّت خوارزمية `JWT` ومفتاحها في إعدادات الخادم وتجاهل ما يطلبه الرمز في `alg`/`jku`، وطبق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** مع سقف محاولات صارم يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي فقط).
+> **الخطأ:** الاكتفاء بتقييد معدل المحاولات (`Rate Limiting`) بناءً على عنوان IP فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية رموز `OTP`، أو إبقاء نفس معرّف الجلسة بعد تسجيل الدخول دون تدوير (`Session Regeneration`) أو إبطال خادمي عند تغيير كلمة المرور. (لأخطاء تثبيت `header.alg` ورموز `JWT` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).
+> **التصحيح:** طبّق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** مع سقف محاولات صارم يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي فقط)، ودوّر معرّف الجلسة فور كل رفع امتياز مع رفع `session_version` وإبطال الجلسات النشطة خادميًا عند تغيير كلمة المرور أو الاشتباه بالاختراق.
 
 ## توقّع النتيجة
 

@@ -67,7 +67,8 @@ pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
 /// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@` خامًا في أي موضع من الهدف
 ///   (بما في ذلك سلاسل الاستعلام مثل `https://app.example.com?@evil.com`) أو مشفّرًا في السلطة (`%40`)،
 ///   وبعد تقسيم السلطة على `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts`
-///   (دون حساسية لحالة الأحرف)، وإذا وُجد منفذ بعد `:` فيجب أن يكون `443` فقط (قائمة سماح منافذ HTTPS).
+///   (دون حساسية لحالة الأحرف)، وإذا وُجد منفذ بعد `:` فيجب أن يكون عددًا عشريًا قياسيًا `443` فقط
+///   (قائمة سماح منافذ HTTPS في `1..=65535` مع رفض الأصفار البادئة وإشارات `+`/`-` مثل `:0443` و`:00080` و`:+443`).
 /// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير المسموحة (`:80`, `:8080`, `:8443`).
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
     todo!(
@@ -507,6 +508,18 @@ mod tests {
         ));
         assert!(!validate_safe_redirect(
             "https://app.example.com:0/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:0443/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:00080/login",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com:+443/login",
             &allowed
         ));
         assert!(!validate_safe_redirect(

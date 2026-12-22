@@ -478,6 +478,11 @@ pub enum JtiRevocationError {
     MissingJti,
     /// الرمز مُدرَج في قائمة الإلغاء ولم ينتهِ قيده بعد.
     Revoked,
+    /// هامش الاحتفاظ في المخزن (`store_leeway_secs`) أصغر من هامش سياسة التحقق (`policy_leeway_secs`) — فشل مغلق قبل فحص الإلغاء.
+    LeewayMismatch {
+        store_leeway_secs: u64,
+        policy_leeway_secs: u64,
+    },
 }
 
 /// السقف الأقصى الافتراضي لهامش انحراف الساعة المضاف لقائمة إلغاء `jti` (30 ثانية).
@@ -542,17 +547,25 @@ impl JtiRevocationStore {
         )
     }
 
-    /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` بفشل مغلق (`Fail-Closed`):
+    /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة هامش ساعة `policy_leeway_secs` بفشل مغلق (`Fail-Closed`):
     ///
-    /// 1. إذا كان `jti.trim().is_empty()`، أعد `Err(JtiRevocationError::MissingJti)`.
-    /// 2. إذا وُجد `jti` في `self.entries` وكان `now_unix < retain_until_unix`
-    ///    (بما يشمل نافذة الهامش `[expires_at_unix, expires_at_unix + max_leeway_secs)`)،
+    /// 1. إذا كان `self.max_leeway_secs < policy_leeway_secs`، أعد فورًا
+    ///    `Err(JtiRevocationError::LeewayMismatch { store_leeway_secs: self.max_leeway_secs, policy_leeway_secs })`
+    ///    **قبل** فحص `jti` أو الاستعلام في المخزن.
+    /// 2. إذا كان `jti.trim().is_empty()`، أعد `Err(JtiRevocationError::MissingJti)`.
+    /// 3. احسب اللحظة المُزاحة للخلف `effective_now = now_unix.saturating_sub(policy_leeway_secs)`؛
+    ///    إذا وُجد `jti` في `self.entries` وكان `effective_now < retain_until_unix`،
     ///    أعد `Err(JtiRevocationError::Revoked)`.
-    /// 3. وإلا أعد `Ok(())`.
-    pub fn check_allowed(&self, _jti: &str, _now_unix: u64) -> Result<(), JtiRevocationError> {
+    /// 4. وإلا أعد `Ok(())`.
+    pub fn check_allowed(
+        &self,
+        _jti: &str,
+        _now_unix: u64,
+        _policy_leeway_secs: u64,
+    ) -> Result<(), JtiRevocationError> {
         let _ = (&self.entries, self.max_leeway_secs);
         todo!(
-            "ارفض jti الفارغ بـ MissingJti والملغى الفعّال (now_unix < retain_until) بـ Revoked وإلا Ok(())"
+            "تحقق أولًا من self.max_leeway_secs < policy_leeway_secs (LeewayMismatch)، ثم ارفض jti الفارغ بـ MissingJti والملغى عند now_unix.saturating_sub(policy_leeway_secs) < retain_until بـ Revoked وإلا Ok(())"
         )
     }
 
@@ -697,14 +710,19 @@ impl AuthToken<Unverified> {
         }
     }
 
-    /// ينقل الرمز أفينيًا إلى `AuthToken<Verified>` فقط إذا نجح فحص `revocations.check_allowed`.
+    /// ينقل الرمز أفينيًا إلى `AuthToken<Verified>` فقط إذا نجح فحص
+    /// `revocations.check_allowed(&self.jti, now_unix, policy_leeway_secs)` بفشل مغلق
+    /// (بما يشمل رفض `LeewayMismatch` قبل الاستعلام عن الإلغاء).
     pub fn verify(
         self,
         _revocations: &JtiRevocationStore,
         _now_unix: u64,
+        _policy_leeway_secs: u64,
     ) -> Result<AuthToken<Verified>, JtiRevocationError> {
         let _ = (&self.subject, &self.jti, self._state);
-        todo!("تحقق من revocations.check_allowed(&self.jti, now_unix) ثم أعد AuthToken<Verified>")
+        todo!(
+            "تحقق من revocations.check_allowed(&self.jti, now_unix, policy_leeway_secs) ثم أعد AuthToken<Verified>"
+        )
     }
 }
 
@@ -1120,16 +1138,36 @@ mod tests {
         assert!(JtiRevocationStore::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).is_none());
 
         // رمز غير ملغى ينجح
-        assert_eq!(store.check_allowed("jti-ok", 1_000), Ok(()));
+        assert_eq!(
+            store.check_allowed("jti-ok", 1_000, DEFAULT_JWT_MAX_LEEWAY_SECS),
+            Ok(())
+        );
 
         // jti فارغ أو مسافات يُرفض بفشل مغلق
         assert_eq!(
-            store.check_allowed("", 1_000),
+            store.check_allowed("", 1_000, DEFAULT_JWT_MAX_LEEWAY_SECS),
             Err(JtiRevocationError::MissingJti)
         );
         assert_eq!(
-            store.check_allowed("   ", 1_000),
+            store.check_allowed("   ", 1_000, DEFAULT_JWT_MAX_LEEWAY_SECS),
             Err(JtiRevocationError::MissingJti)
+        );
+
+        // فشل مغلق عند كون هامش المخزن أصغر من هامش السياسة (حتى لو كان jti فارغًا)
+        let short_store = JtiRevocationStore::with_max_leeway(10).unwrap();
+        assert_eq!(
+            short_store.check_allowed("jti-ok", 1_000, 15),
+            Err(JtiRevocationError::LeewayMismatch {
+                store_leeway_secs: 10,
+                policy_leeway_secs: 15,
+            })
+        );
+        assert_eq!(
+            short_store.check_allowed("", 1_000, 15),
+            Err(JtiRevocationError::LeewayMismatch {
+                store_leeway_secs: 10,
+                policy_leeway_secs: 15,
+            })
         );
 
         // إلغاء بـ TTL يحتفظ بالقيد طوال [exp, exp + 30) ولا يقلّمه عند exp وحده
@@ -1137,15 +1175,28 @@ mod tests {
         store.revoke_until("jti-2", 1_500);
         assert_eq!(store.len(), 2);
         assert_eq!(
-            store.check_allowed("jti-1", 1_050),
+            store.check_allowed("jti-1", 1_050, DEFAULT_JWT_MAX_LEEWAY_SECS),
             Err(JtiRevocationError::Revoked)
         );
         assert_eq!(
-            store.check_allowed("jti-1", 1_100),
+            store.check_allowed("jti-1", 1_100, DEFAULT_JWT_MAX_LEEWAY_SECS),
             Err(JtiRevocationError::Revoked)
         );
         assert_eq!(
-            store.check_allowed("jti-1", 1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            store.check_allowed(
+                "jti-1",
+                1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
+            Err(JtiRevocationError::Revoked)
+        );
+        // الإزاحة الخلفية (now_unix.saturating_sub(policy_leeway_secs)) تُبقي القيد غير المقلَّم مرفوضًا عند exp + leeway
+        assert_eq!(
+            store.check_allowed(
+                "jti-1",
+                1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
             Err(JtiRevocationError::Revoked)
         );
 
@@ -1157,18 +1208,26 @@ mod tests {
         assert_eq!(store.prune_expired(1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS), 1);
         assert_eq!(store.len(), 1);
         assert_eq!(
-            store.check_allowed("jti-1", 1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            store.check_allowed(
+                "jti-1",
+                1_100 + DEFAULT_JWT_MAX_LEEWAY_SECS,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
             Ok(())
         );
         assert_eq!(
-            store.check_allowed("jti-2", 1_500 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
+            store.check_allowed(
+                "jti-2",
+                1_500 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
             Err(JtiRevocationError::Revoked)
         );
 
         // حساب مشبع عند القرب من u64::MAX (لا فيضان)
         store.revoke_until("jti-max", u64::MAX - 5);
         assert_eq!(
-            store.check_allowed("jti-max", u64::MAX - 1),
+            store.check_allowed("jti-max", u64::MAX - 1, DEFAULT_JWT_MAX_LEEWAY_SECS),
             Err(JtiRevocationError::Revoked)
         );
         assert_eq!(store.prune_expired(u64::MAX - 1), 1);
@@ -1344,15 +1403,28 @@ mod tests {
 
         let mut store = JtiRevocationStore::new();
         let verified = AuthToken::from_raw("alice", "jti-good")
-            .verify(&store, 1_000)
+            .verify(&store, 1_000, DEFAULT_JWT_MAX_LEEWAY_SECS)
             .expect("valid unrevoked token must transition to Verified");
         assert_eq!(verified.subject(), "alice");
         assert_eq!(verified.jti(), "jti-good");
 
         store.revoke_until("jti-revoked", 2_000);
         assert_eq!(
-            AuthToken::from_raw("alice", "jti-revoked").verify(&store, 1_000),
+            AuthToken::from_raw("alice", "jti-revoked").verify(
+                &store,
+                2_000 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
+                DEFAULT_JWT_MAX_LEEWAY_SECS,
+            ),
             Err(JtiRevocationError::Revoked)
+        );
+
+        let short_store = JtiRevocationStore::with_max_leeway(5).unwrap();
+        assert_eq!(
+            AuthToken::from_raw("alice", "jti-good").verify(&short_store, 1_000, 15),
+            Err(JtiRevocationError::LeewayMismatch {
+                store_leeway_secs: 5,
+                policy_leeway_secs: 15,
+            })
         );
     }
 }

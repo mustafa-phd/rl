@@ -57,7 +57,8 @@ pub fn verify_fetch_metadata(
 ///   - ارفض تعدد الأصول أو المسافات الداخلية أو الفواصل (مثل `"https://app.example.com, https://evil.com"`).
 ///   - ارفض أي مسار أو شرطة مائلة ختامية أو استعلام أو مقطع لاحق أو معلومات مستخدم أو شرطة مائلة عكسية
 ///     (`/` أو `?` أو `#` أو `@` أو `\`) مثل `"https://app.example.com/"` و `"https://app.example.com/path"`
-///     و `"https://evil.com@app.example.com"`، وتحقق من أن المنفذ الاختياري رقم صحيح `1..=65535`.
+///     و `"https://evil.com@app.example.com"`، وتحقق من أن المنفذ الاختياري عدد عشري قياسي في `1..=65535`
+///     (أرقام ASCII فقط بلا أصفار بادئة أو إشارات مثل `:0443` أو `:00080` أو `:+443`).
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
     todo!(
         "افحص char::is_control قبل trim()، اقبل '*' فقط مع allow_credentials=false، واشترط أصل HTTP(S) مجردًا وصالحًا خلاف ذلك"
@@ -360,6 +361,9 @@ mod tests {
             "https://app.example.com\\evil.com",
             "https://app.example.com/",
             "https://app.example.com:0",
+            "https://app.example.com:0443",
+            "https://app.example.com:00080",
+            "https://app.example.com:+443",
             "https://app.example.com:65536",
             "https://app.example.com:notaport",
             "https://app.example.com:",
