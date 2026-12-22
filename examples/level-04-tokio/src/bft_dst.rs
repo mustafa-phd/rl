@@ -237,6 +237,14 @@ impl BftReplica {
             return None;
         }
         if self.behavior == ReplicaBehavior::Honest {
+            if let Some(ref current_lock) = self.locked_qc {
+                if prepare_qc.view < current_lock.view
+                    || (prepare_qc.view == current_lock.view
+                        && prepare_qc.block_id != current_lock.block_id)
+                {
+                    return None;
+                }
+            }
             let key = (prepare_qc.view, Phase::Commit);
             if let Some(&existing) = self.voted_in.get(&key) {
                 if existing != prepare_qc.block_id {
@@ -862,19 +870,33 @@ mod tests {
         assert_eq!(vote_v3.phase, Phase::Commit);
         assert_eq!(replica.locked_qc, Some(qc_v3.clone()));
 
-        // شهادة Prepare صالحة من جولة أقدم (view = 1) لا يجوز أن تُرجع locked_qc للخلف
+        // شهادة Prepare صالحة من جولة أقدم (view = 1) تُرفض قبل تعديل voted_in أو locked_qc
         let older_qc_v1 = QuorumCertificate {
             view: 1,
             phase: Phase::Prepare,
             block_id: 0x11,
             signers: BTreeSet::from([0, 1, 2]),
         };
-        let _ = replica.vote_commit(&older_qc_v1);
+        assert_eq!(replica.vote_commit(&older_qc_v1), None);
+        assert!(
+            !replica.voted_in.contains_key(&(1, Phase::Commit)),
+            "stale prepare_qc must not record a Commit vote in voted_in"
+        );
         assert_eq!(
             replica.locked_qc,
-            Some(qc_v3),
+            Some(qc_v3.clone()),
             "locked_qc must never downgrade to an older view"
         );
+
+        // شهادة Prepare لكتلة مخالفة في نفس جولة القفل (view = 3) تُرفض أيضًا
+        let conflicting_same_view_qc = QuorumCertificate {
+            view: 3,
+            phase: Phase::Prepare,
+            block_id: 0x99,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        assert_eq!(replica.vote_commit(&conflicting_same_view_qc), None);
+        assert_eq!(replica.locked_qc, Some(qc_v3));
 
         // شهادة Prepare صالحة في جولة أعلى (view = 4) تُقدّم locked_qc رتيبًا
         let qc_v4 = QuorumCertificate {
@@ -967,5 +989,60 @@ mod tests {
         };
         replica.observe_commit_qc(&forged_commit_qc);
         assert!(replica.committed.is_empty());
+    }
+
+    #[test]
+    fn delayed_older_view_prepare_qc_cannot_form_commit_quorum_after_higher_lock() {
+        let mut cluster = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
+
+        // شهادة Prepare صالحة من الجولة 1 تأخرت في الشبكة قبل وصولها لمرحلة Commit
+        let delayed_prepare_qc_v1 = QuorumCertificate {
+            view: 1,
+            phase: Phase::Prepare,
+            block_id: 0x11,
+            signers: BTreeSet::from([0, 1, 3]),
+        };
+        assert!(delayed_prepare_qc_v1.is_valid(Phase::Prepare, cluster.quorum_size(), 4));
+
+        // في الأثناء تقدّمت الجولة 2 وأقفلت جميع النسخ الصادقة على الكتلة 0x22
+        let out_v2 = cluster.run_honest_view(&Proposal {
+            view: 2,
+            block_id: 0x22,
+            payload: "tx:v2:locked".to_string(),
+            justify_qc: None,
+        });
+        assert_eq!(out_v2.commit_qcs.len(), 1);
+        let lock_qc_v2 = out_v2.prepare_qcs[0].clone();
+
+        // وصول شهادة Prepare المتأخرة من الجولة 1 بعد الإقفال على الجولة 2
+        let mut commit_signers_v1 = BTreeSet::new();
+        for (&id, replica) in &mut cluster.replicas {
+            let vote = replica.vote_commit(&delayed_prepare_qc_v1);
+            if replica.behavior == ReplicaBehavior::Honest {
+                assert_eq!(
+                    vote, None,
+                    "honest replica {id} locked on view 2 must refuse Commit vote for stale view 1"
+                );
+                assert!(
+                    !replica.voted_in.contains_key(&(1, Phase::Commit)),
+                    "honest replica {id} must not record a stale Commit vote"
+                );
+                assert_eq!(replica.locked_qc, Some(lock_qc_v2.clone()));
+            }
+            if let Some(v) = vote {
+                commit_signers_v1.insert(v.voter);
+            }
+        }
+
+        assert!(
+            commit_signers_v1.len() < cluster.quorum_size(),
+            "delayed view-1 Prepare QC must not reach Commit quorum after view-2 locks (got {} signers)",
+            commit_signers_v1.len()
+        );
+        for id in 0..3 {
+            let replica = &cluster.replicas()[&id];
+            assert_eq!(replica.committed.get(&1), None);
+            assert_eq!(replica.committed.get(&2), Some(&0x22));
+        }
     }
 }

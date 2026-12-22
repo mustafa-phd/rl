@@ -166,6 +166,7 @@ pub enum Rpc {
     },
     PreVoteResponse {
         term: u64,
+        next_term: u64,
         vote_granted: bool,
     },
     RequestVote {
@@ -830,16 +831,25 @@ impl RaftNode {
                     from,
                     Rpc::PreVoteResponse {
                         term: self.current_term,
+                        next_term,
                         vote_granted: grant,
                     },
                 );
             }
-            Rpc::PreVoteResponse { term, vote_granted } => {
+            Rpc::PreVoteResponse {
+                term,
+                next_term,
+                vote_granted,
+            } => {
                 if term > self.current_term {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if self.role == Role::PreCandidate && vote_granted && term <= self.current_term {
+                if self.role == Role::PreCandidate
+                    && vote_granted
+                    && term <= self.current_term
+                    && next_term == self.current_term + 1
+                {
                     self.pre_votes_received.insert(from);
                     if self.pre_votes_received.len() >= self.quorum() {
                         self.start_election(clock, rng, net, trace);
@@ -2467,5 +2477,99 @@ mod tests {
         node.snapshot_data.clear();
 
         cluster.verify_invariants();
+    }
+
+    #[test]
+    fn stale_prevote_response_from_earlier_next_term_is_ignored() {
+        let clock = SimClock::new();
+        let mut rng = SimRng::new(9091);
+        let mut net = SimNetwork::new(
+            9091,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        // التحقق أولًا من أن معالج PreVoteRequest يُعيد صدى next_term داخل PreVoteResponse
+        let mut peer = RaftNode::new(1, 3, &clock, &mut rng);
+        peer.current_term = 1;
+        peer.handle_rpc(
+            0,
+            Rpc::PreVoteRequest {
+                next_term: 2,
+                candidate_id: 0,
+                last_log_index: 0,
+                last_log_term: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        let echoed = net.pop_ready(1);
+        assert_eq!(echoed.len(), 1);
+        assert_eq!(
+            echoed[0].rpc,
+            Rpc::PreVoteResponse {
+                term: 1,
+                next_term: 2,
+                vote_granted: true,
+            }
+        );
+
+        // العقدة 0 تقدّمت إلى الدورة 2 وتبدأ تصويتًا مسبقًا للدورة التالية (next_term = 3)
+        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        node.current_term = 2;
+        node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
+        assert_eq!(node.role, Role::PreCandidate);
+        assert_eq!(node.current_term, 2);
+        assert_eq!(node.pre_votes_received, BTreeSet::from([0]));
+
+        // وصول رد PreVoteResponse متأخر من جولة أقدم (next_term = 2 != current_term + 1)
+        node.handle_rpc(
+            1,
+            Rpc::PreVoteResponse {
+                term: 1,
+                next_term: 2,
+                vote_granted: true,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(
+            node.role,
+            Role::PreCandidate,
+            "stale PreVoteResponse with earlier next_term must not start an election"
+        );
+        assert_eq!(
+            node.current_term, 2,
+            "stale PreVoteResponse must not increment current_term"
+        );
+        assert_eq!(
+            node.pre_votes_received,
+            BTreeSet::from([0]),
+            "stale PreVoteResponse must not insert sender into pre_votes_received"
+        );
+
+        // وصول رد PreVoteResponse مطابق لـ next_term == current_term + 1 يُكمل النصاب ويبدأ الانتخاب
+        node.handle_rpc(
+            2,
+            Rpc::PreVoteResponse {
+                term: 2,
+                next_term: 3,
+                vote_granted: true,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+        assert_eq!(node.role, Role::Candidate);
+        assert_eq!(node.current_term, 3);
     }
 }
