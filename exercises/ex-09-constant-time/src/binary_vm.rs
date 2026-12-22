@@ -213,13 +213,20 @@ mod tests {
             }
         );
 
-        let be_elf = sample_elf64(false, 0, 0, 0, 64);
+        let be_elf = sample_elf64(false, 64, 56, 2, 64 + 56 * 2);
         let be_summary = parse_elf64_magic_and_class(&be_elf).expect("valid BE ELF64");
-        assert_eq!(be_summary.endianness, Endianness::Big);
-        assert_eq!(be_summary.e_type, 3);
-        assert_eq!(be_summary.machine, 0x3E);
-        assert_eq!(be_summary.entry_point, 0x401000);
-        assert_eq!(be_summary.phnum, 0);
+        assert_eq!(
+            be_summary,
+            Elf64Summary {
+                endianness: Endianness::Big,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x401000,
+                phoff: 64,
+                phentsize: 56,
+                phnum: 2,
+            }
+        );
     }
 
     #[test]
@@ -314,6 +321,23 @@ mod tests {
             Op::Halt,
         ];
         assert_eq!(vm.exec_bounded(&prog2, 6), Ok(7));
+
+        // بلوغ السقف الدقيق للمكدس (MAX_VM_STACK = 16) عبر Op::Push يجب أن ينجح
+        let mut exact_push_prog: Vec<Op> = (1..=MAX_VM_STACK as i64).map(Op::Push).collect();
+        exact_push_prog.push(Op::Halt);
+        assert_eq!(
+            vm.exec_bounded(&exact_push_prog, (MAX_VM_STACK + 1) as u64),
+            Ok(MAX_VM_STACK as i64)
+        );
+
+        // بلوغ السقف الدقيق للمكدس (MAX_VM_STACK = 16) عبر Op::Dup يجب أن ينجح
+        let mut exact_dup_prog: Vec<Op> = (1..MAX_VM_STACK as i64).map(Op::Push).collect();
+        exact_dup_prog.push(Op::Dup);
+        exact_dup_prog.push(Op::Halt);
+        assert_eq!(
+            vm.exec_bounded(&exact_dup_prog, (MAX_VM_STACK + 1) as u64),
+            Ok((MAX_VM_STACK - 1) as i64)
+        );
     }
 
     #[test]
