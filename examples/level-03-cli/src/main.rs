@@ -96,7 +96,7 @@ fn run_stream<R: BufRead, W: Write>(
                 out,
                 "[{}] port={} pattern='{}' matched={} status={}",
                 report.report_type,
-                report.service.port,
+                report.service.port(),
                 report.pattern,
                 report.matched,
                 report.status

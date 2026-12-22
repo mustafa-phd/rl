@@ -425,10 +425,22 @@ cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml
 verus examples/level-12-verification/formal/verus_ring_buffer.rs
 verus --profile examples/level-12-verification/formal/verus_ring_buffer.rs
 
-# Creusot (بعد تثبيت cargo-creusot و Why3 ومحرك SMT مثل Z3/Alt-Ergo)
-cargo creusot new /tmp/creusot-l12
+# Creusot v0.16.0 (بعد تثبيت cargo-creusot من وسم v0.16.0 و Why3 ومحرك SMT مثل Z3/Alt-Ergo)
+(cd /tmp && cargo creusot new creusot-l12)
 cp examples/level-12-verification/formal/creusot_bounded_counter.rs /tmp/creusot-l12/src/lib.rs
-(cd /tmp/creusot-l12 && cargo creusot && cargo creusot prove)
+cat > /tmp/creusot-l12/Cargo.toml <<'EOF'
+[package]
+name = "creusot-l12"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+creusot-std = "=0.16.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
+EOF
+(cd /tmp/creusot-l12 && cargo creusot)
 ```
 
 راجع الدليل الكامل وأوامر الحاويات داخل [`examples/level-12-verification/README.md`](../examples/level-12-verification/README.md).

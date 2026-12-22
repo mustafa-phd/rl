@@ -144,6 +144,8 @@ pub enum ConfigError {
 }
 
 // 2) داخل التطبيق (cli-app): anyhow يجمع أي Error + Send + Sync + 'static ويضيف سياقًا بشريًا عبر .context()
+use anyhow::Context;
+
 fn run_app(raw: &str) -> anyhow::Result<()> {
     let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
     println!("تشغيل الخادم على {port}");

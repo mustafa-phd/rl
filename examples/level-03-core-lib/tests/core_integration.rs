@@ -11,8 +11,8 @@ use level_03_core_lib::{
 #[test]
 fn builds_service_config_and_rejects_privileged_port() {
     let cfg = ServiceConfig::new("0.0.0.0", "9090").expect("منفذ صالح");
-    assert_eq!(cfg.host, "0.0.0.0");
-    assert_eq!(cfg.port, 9090);
+    assert_eq!(cfg.host(), "0.0.0.0");
+    assert_eq!(cfg.port(), 9090);
 
     let err = parse_port("22").unwrap_err();
     assert!(matches!(err, ConfigError::OutOfRange(22)));

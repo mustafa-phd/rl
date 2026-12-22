@@ -27,8 +27,8 @@ pub enum ConfigError {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "RawServiceConfig"))]
 pub struct ServiceConfig {
-    pub host: String,
-    pub port: u16,
+    host: String,
+    port: u16,
 }
 
 #[cfg(feature = "serde")]
@@ -64,8 +64,8 @@ impl ServiceConfig {
     /// use level_03_core_lib::ServiceConfig;
     ///
     /// let cfg = ServiceConfig::new("127.0.0.1", "8080").unwrap();
-    /// assert_eq!(cfg.host, "127.0.0.1");
-    /// assert_eq!(cfg.port, 8080);
+    /// assert_eq!(cfg.host(), "127.0.0.1");
+    /// assert_eq!(cfg.port(), 8080);
     /// ```
     pub fn new(host: impl Into<String>, raw_port: &str) -> Result<Self, ConfigError> {
         let host = host.into();
@@ -74,6 +74,16 @@ impl ServiceConfig {
         }
         let port = parse_port(raw_port)?;
         Ok(Self { host, port })
+    }
+
+    /// يعيد اسم المضيف المُتحقَّق منه.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// يعيد رقم المنفذ المُتحقَّق منه.
+    pub fn port(&self) -> u16 {
+        self.port
     }
 }
 
@@ -267,8 +277,11 @@ mod tests {
     fn service_config_deserialize_enforces_validation() {
         let valid: ServiceConfig =
             serde_json::from_str(r#"{"host": "127.0.0.1", "port": 8080}"#).unwrap();
-        assert_eq!(valid.host, "127.0.0.1");
-        assert_eq!(valid.port, 8080);
+        assert_eq!(valid.host(), "127.0.0.1");
+        assert_eq!(valid.port(), 8080);
+        let roundtrip: ServiceConfig =
+            serde_json::from_str(&serde_json::to_string(&valid).unwrap()).unwrap();
+        assert_eq!(roundtrip, valid);
 
         assert!(serde_json::from_str::<ServiceConfig>(r#"{"host": "", "port": 22}"#).is_err());
         assert!(serde_json::from_str::<ServiceConfig>(r#"{"host": "   ", "port": 8080}"#).is_err());
