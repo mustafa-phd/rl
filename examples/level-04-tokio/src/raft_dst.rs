@@ -395,6 +395,9 @@ pub struct RaftNode {
     pub log: Vec<LogEntry>,
     pub commit_index: usize,
     pub last_applied: usize,
+    /// سجل تاريخي كامل للمداخل المطبَّقة يُحتفَظ به حصريًا كمرجع اختبار (Test Oracle)
+    /// للتحقق من الثوابت في `verify_invariants`؛ أما في تطبيقات Raft الإنتاجية فتُضغَط
+    /// السجلات وتُقتطَع ولا يُحتفَظ إلا بلقطة الحالة (State Machine Snapshot).
     pub applied: Vec<LogEntry>,
     pre_votes_received: BTreeSet<NodeId>,
     votes_received: BTreeSet<NodeId>,
@@ -1135,6 +1138,7 @@ pub struct SimCluster {
     rng: SimRng,
     network: SimNetwork,
     leaders_by_term: BTreeMap<u64, NodeId>,
+    committed_in_term: BTreeMap<usize, u64>,
     trace: Vec<TraceEvent>,
 }
 
@@ -1154,6 +1158,7 @@ impl SimCluster {
             rng,
             network,
             leaders_by_term: BTreeMap::new(),
+            committed_in_term: BTreeMap::new(),
             trace: Vec::new(),
         }
     }
@@ -1266,6 +1271,12 @@ impl SimCluster {
         }
 
         for node in self.nodes.values() {
+            for raft_idx in 1..=node.last_applied {
+                self.committed_in_term
+                    .entry(raft_idx)
+                    .and_modify(|term| *term = (*term).min(node.current_term))
+                    .or_insert(node.current_term);
+            }
             if node.role == Role::Leader {
                 if let Some(&existing) = self.leaders_by_term.get(&node.current_term) {
                     assert_eq!(
@@ -1287,7 +1298,8 @@ impl SimCluster {
         }
     }
 
-    /// يتحقق من ثوابت Raft الثلاثة: أمان الانتخاب، تطابق السجلات، وأمان آلة الحالات.
+    /// يتحقق من ثوابت Raft الأساسية: أمان الانتخاب، تطابق السجلات، أمان آلة الحالات،
+    /// اكتمال القائد (Leader Completeness)، وتسييج القراءة الخطّية (`ReadIndex`).
     pub fn verify_invariants(&self) {
         // 1) Election Safety: قائد واحد على الأكثر في كل دورة
         let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
@@ -1442,6 +1454,34 @@ impl SimCluster {
                     "non-leader node {} must clear read_index",
                     node.id
                 );
+            }
+        }
+
+        // 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
+        // يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
+        for leader in self.nodes.values().filter(|n| n.role == Role::Leader) {
+            for (&raft_idx, &entry) in &committed {
+                let commit_term = self
+                    .committed_in_term
+                    .get(&raft_idx)
+                    .copied()
+                    .unwrap_or(entry.term);
+                if leader.current_term >= commit_term {
+                    let leader_entry = if raft_idx <= leader.snapshot_index {
+                        leader.snapshot_data.get(raft_idx - 1)
+                    } else {
+                        leader.entry_at(raft_idx)
+                    };
+                    assert_eq!(
+                        leader_entry,
+                        Some(entry),
+                        "Leader Completeness violated: leader {} in term {} is missing committed entry at index {} (committed in term {})",
+                        leader.id,
+                        leader.current_term,
+                        raft_idx,
+                        commit_term
+                    );
+                }
             }
         }
     }
@@ -2395,5 +2435,37 @@ mod tests {
             )),
             "trace must record SnapshotInstalled for the lagging follower"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "Leader Completeness violated")]
+    fn leader_completeness_violation_is_detected_by_verify_invariants() {
+        let faults = FaultConfig {
+            drop_percent: 0,
+            min_delay: 1,
+            max_delay: 2,
+        };
+        let mut cluster = SimCluster::new(77, 3, faults);
+        cluster.run_ticks(90);
+
+        let initial_leader = cluster.current_leader().expect("initial leader");
+        assert!(cluster.submit_command("committed-op").is_some());
+        cluster.run_ticks(30);
+        cluster.verify_invariants();
+
+        // محاكاة خلل اصطناعي: انتخاب قائد في دورة أعلى مع سجل فارغ يفتقد المدخل المُلتزَم به
+        let committed_term = cluster.nodes()[&initial_leader].current_term;
+        let rogue_leader = (0..3).find(|&id| id != initial_leader).expect("peer");
+        let node = cluster.nodes.get_mut(&rogue_leader).expect("rogue node");
+        node.role = Role::Leader;
+        node.current_term = committed_term + 1;
+        node.log.clear();
+        node.commit_index = 0;
+        node.last_applied = 0;
+        node.applied.clear();
+        node.snapshot_index = 0;
+        node.snapshot_data.clear();
+
+        cluster.verify_invariants();
     }
 }

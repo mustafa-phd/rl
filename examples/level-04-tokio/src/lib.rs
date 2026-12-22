@@ -174,9 +174,29 @@ pub struct BoundedRunStats<T> {
     pub max_observed_concurrency: usize,
 }
 
+/// حارس RAII يضمن إنقاص عدّاد المهام النشطة `active` حتى عند الذعر (panic) أو إلغاء المستقبل.
+struct ActiveCountGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl ActiveCountGuard {
+    fn enter(active: Arc<AtomicUsize>, peak: &AtomicUsize) -> Self {
+        let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+        peak.fetch_max(current, Ordering::AcqRel);
+        Self { active }
+    }
+}
+
+impl Drop for ActiveCountGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// تشغيل مهام Tokio متزامنة بسقف صارم عبر `Semaphore::acquire_owned`.
 ///
-/// يُحرَّر التصريح (`OwnedSemaphorePermit`) تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها.
+/// يُحرَّر التصريح (`OwnedSemaphorePermit`) ويُنقص عدّاد النشاط تلقائيًا عبر RAII عند انتهاء المهمة
+/// أو إلغائها أو حدوث panic داخل `work(item).await`.
 pub async fn run_with_semaphore_limit<I, F, Fut, T>(
     items: I,
     max_concurrent: usize,
@@ -207,14 +227,10 @@ where
         let work = Arc::clone(&work);
 
         handles.push(tokio::spawn(async move {
-            let _permit = permit; // يُحرَّر تلقائيًا عند خروج النطاق
-            let current = active.fetch_add(1, Ordering::AcqRel) + 1;
-            peak.fetch_max(current, Ordering::AcqRel);
+            let _permit = permit; // يُحرَّر تلقائيًا عند خروج النطاق بعد حارس العدّاد
+            let _active_guard = ActiveCountGuard::enter(active, &peak);
 
-            let output = work(item).await;
-
-            active.fetch_sub(1, Ordering::AcqRel);
-            output
+            work(item).await
         }));
     }
 
@@ -429,5 +445,37 @@ mod tests {
 
         assert_eq!(stats.results, vec![0, 2, 4, 6, 8, 10]);
         assert_eq!(stats.max_observed_concurrency, limit);
+    }
+
+    #[tokio::test]
+    async fn active_count_guard_decrements_on_panic_and_cancellation() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        // 1) حالة الذعر (panic): يجب أن يعيد الحارس العدّاد إلى 0 عند التفاف المكدس
+        let active_panic = Arc::clone(&active);
+        let peak_panic = Arc::clone(&peak);
+        let panic_handle = tokio::spawn(async move {
+            let _guard = ActiveCountGuard::enter(active_panic, &peak_panic);
+            panic!("simulated task panic");
+        });
+        assert!(panic_handle.await.unwrap_err().is_panic());
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert_eq!(peak.load(Ordering::Acquire), 1);
+
+        // 2) حالة الإلغاء/الإسقاط (cancellation): إسقاط المستقبل قبل الاكتمال يجب أن ينقص العدّاد
+        let active_cancel = Arc::clone(&active);
+        let peak_cancel = Arc::clone(&peak);
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let cancel_handle = tokio::spawn(async move {
+            let _guard = ActiveCountGuard::enter(active_cancel, &peak_cancel);
+            let _ = entered_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        entered_rx.await.unwrap();
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        cancel_handle.abort();
+        assert!(cancel_handle.await.unwrap_err().is_cancelled());
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }
