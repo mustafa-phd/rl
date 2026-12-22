@@ -21,7 +21,7 @@
 //! > في المثالين `examples/counting_allocator.rs` و `examples/c_ffi_boundary.rs`.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::ffi::{c_char, c_int, CStr};
 use std::marker::{PhantomData, PhantomPinned};
 use std::mem::{self, ManuallyDrop, MaybeUninit};
@@ -776,33 +776,37 @@ impl Drop for OpaqueHandle {
 /// نوع دالة رد نداء C قابلة للفراغ (`NULL`) بفضل تحسين المؤشر الصفري (`NPO`) لـ `Option<extern "C" fn(...)>`.
 pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 
-/// هيكل ذاتي الإشارة مثبّت مكانيًا عبر [`PhantomPinned`] و [`UnsafeCell`] لتوضيح
+/// هيكل ذاتي الإشارة مثبّت مكانيًا عبر [`PhantomPinned`] و [`UnsafeCell`] و [`Cell`] لتوضيح
 /// علاقة التثبيت (`Pin`) بقواعد الترادف (`Stacked/Tree Borrows`) تحت Miri.
 ///
-/// يحمل `ptr` مؤشّرًا خامًا إلى داخل المصفوفة المضمَّنة `buf` نفسها؛ ويمنع `PhantomPinned`
-/// (`!Unpin`) نقل الهيكل عبر `Pin::get_mut` أو `mem::swap` بعد التثبيت، بينما يُبقي `UnsafeCell`
-/// صلاحية القراءة عبر `ptr` سليمة عند استدعاء `Pin<&Self>`.
+/// يحمل `ptr` مؤشّرًا خامًا داخل [`Cell<Option<NonNull<u8>>>`] إلى داخل المصفوفة المضمَّنة `buf`
+/// نفسها؛ ويمنع `PhantomPinned` (`!Unpin`) نقل الهيكل عبر `Pin::get_mut` أو `mem::swap` بعد التثبيت،
+/// بينما يُبقي `UnsafeCell` صلاحية القراءة عبر `ptr` سليمة عند استدعاء `Pin<&Self>`.
 ///
-/// # تحذير السلامة (`&mut Self` وخطر `noalias` بعد `init()`)
+/// # سلامة الترادف (لماذا `Cell` مع `Pin<&Self>`؟ وتحذير `&mut Self` بعد `init()`)
 /// - لا يكفي `!Unpin` (`PhantomPinned`) وحده لإلغاء سمة **`noalias` / `Unique`** التي يفرضها
 ///   LLVM ونموذجا **Stacked Borrows** و **Tree Borrows** على أي مرجع **`&mut Self`** (بما في ذلك
 ///   الغلاف الشفاف `Pin<&mut Self>`).
-/// - بعد أن يضبط [`Self::init`] المؤشّر الذاتي `ptr` ليشير إلى `buf`، فإن إنشاء `&mut Self` جديد
-///   (مثل استدعاء دالة أخرى تأخذ `Pin<&mut Self>` وإعادة وسم كامل الهيكل بـ `Unique`/`noalias`)
-///   يُعرّض المؤشّر الذاتي `ptr` للإبطال (Aliasing UB) حتى لو لم يُنقل الكائن في الذاكرة أبدًا!
-/// - تبقى القراءة عبر [`Self::as_bytes`] سليمةً لأنها تأخذ **`Pin<&Self>`** (مرجعًا مشتركًا لا يفرض
-///   `Unique`) ولأن الحقل المستهدف مغلّف داخل **`UnsafeCell<[u8; 32]>`** الذي يُعطّل افتراض الثبات
-///   (`readonly`/`noalias`) عن بايتات `buf` المشتق منها `ptr`. أما التعديل اللاحق عبر `Pin<&mut Self>`
-///   في الأنواع ذاتية الإشارة الحقيقية فيتطلب `UnsafePinned<T>` (RFC 3467).
+/// - لو كانت [`Self::init`] تأخذ `Pin<&mut Self>`، فإن إعادة استدعائها أو إنشاء `&mut Self` جديد
+///   بعد ضبط `ptr` سيعيد وسم كامل الهيكل بـ `Unique`/`noalias` ويُبطِل المؤشّر الذاتي `ptr`
+///   (Aliasing UB) حتى لو لم يُنقل الكائن في الذاكرة أبدًا!
+/// - بتغليف `ptr` داخل **`Cell<Option<NonNull<u8>>>`** وجعل [`Self::init`] تأخذ **`Pin<&Self>`**
+///   (مرجعًا مشتركًا لا يفرض `Unique`)، تزول الحاجة لـ `&mut Self` ولـ `get_unchecked_mut` من
+///   الواجهة العامة، ويصبح استدعاء `init()` — حتى أكثر من مرة — والقراءة عبر [`Self::as_bytes`]
+///   سليمين تمامًا تحت **Stacked Borrows** و **Tree Borrows** لأن `buf` مغلّف داخل
+///   **`UnsafeCell<[u8; 32]>`** الذي يُعطّل افتراض الثبات (`readonly`/`noalias`) عن بايتاته.
+/// - **تنبيه للمستدعين:** إذا ربطت الكائن عبر `let mut p = std::pin::pin!(...)`، فتجنّب إنشاء
+///   مرجع `&mut Self` جديد عبر `p.as_mut()` بعد استدعاء `init()`؛ لأن `UnsafePinned<T>`
+///   (RFC 3467) لم يستقر بعد لتعطيل `noalias` على `Pin<&mut Self>`.
 pub struct PinnedSelfRef {
     buf: UnsafeCell<[u8; 32]>,
     len: usize,
-    ptr: Option<NonNull<u8>>,
+    ptr: Cell<Option<NonNull<u8>>>,
     _pin: PhantomPinned,
 }
 
 impl PinnedSelfRef {
-    /// إنشاء هيكل ذاتي الإشارة قبل التثبيت (يكون المؤشّر الذاتي `None` حتى استدعاء [`Self::init`]).
+    /// إنشاء هيكل ذاتي الإشارة قبل التثبيت (يكون المؤشّر الذاتي `Cell::new(None)` حتى استدعاء [`Self::init`]).
     pub fn new(input: &[u8]) -> Self {
         let mut buf = [0u8; 32];
         let len = input.len().min(buf.len());
@@ -810,28 +814,29 @@ impl PinnedSelfRef {
         Self {
             buf: UnsafeCell::new(buf),
             len,
-            ptr: None,
+            ptr: Cell::new(None),
             _pin: PhantomPinned,
         }
     }
 
-    /// تهيئة المؤشّر الذاتي لمرة واحدة بعد تثبيت الهيكل في مكانه عبر `std::pin::pin!`.
+    /// تهيئة المؤشّر الذاتي بعد تثبيت الهيكل في مكانه عبر `std::pin::pin!`.
     ///
-    /// > **تنبيه ترادف (`noalias`):** استدعِ `init()` مرة واحدة فقط قبل القراءة عبر
-    /// > [`Self::as_bytes`]`(Pin<&Self>)`؛ لأن إنشاء `Pin<&mut Self>` جديد بعد وجود `ptr`
-    /// > يعيد وسم `&mut Self` بـ `noalias` وقد يُبطِل المؤشّر الذاتي تحت Stacked/Tree Borrows.
-    pub fn init(self: std::pin::Pin<&mut Self>) {
-        // SAFETY: لا ننقل `PinnedSelfRef` ولا نُبدّل مكانه؛ نضبط فقط `self.ptr`
-        // ليشير إلى بداية المخزن الداخلي `self.buf` المثبّت مكانيًا.
-        let this = unsafe { self.get_unchecked_mut() };
-        this.ptr = NonNull::new(this.buf.get().cast::<u8>());
+    /// تأخذ هذه الدالة **`Pin<&Self>`** وتكتب المؤشّر داخل [`Cell`] دون أي كتلة `unsafe`
+    /// ودون `get_unchecked_mut`، مما يتفادى إعادة وسم `&mut Self` بـ `Unique`/`noalias`
+    /// ويسمح باستدعائها بأمان حتى عند التكرار عبر `Pin<&Self>`.
+    ///
+    /// > **تنبيه للمستدعين:** إذا استخدمت `let mut p = std::pin::pin!(...)`، فلا تستدعِ
+    /// > `p.as_mut()` بعد `init()` حتى يستقر `UnsafePinned<T>` (RFC 3467).
+    pub fn init(self: std::pin::Pin<&Self>) {
+        self.ptr.set(NonNull::new(self.buf.get().cast::<u8>()));
     }
 
     /// قراءة البايتات عبر المؤشّر الذاتي المثبّت (`None` إذا لم يُستدعَ [`Self::init`] بعد).
     pub fn as_bytes(self: std::pin::Pin<&Self>) -> Option<&[u8]> {
-        let ptr = self.ptr?;
+        let ptr = self.ptr.get()?;
         // SAFETY: `self` مثبّت مكانيًا ولم يُنقل منذ `init()`، والمؤشّر مشتق من `UnsafeCell::get()`
-        // ويغطي `self.len <= 32` بايت مهيأة وصالحة للقراءة المشتركة طوال عمر `self`.
+        // عبر `Pin<&Self>` دون إعادة وسم `Unique`، ويغطي `self.len <= 32` بايت مهيأة وصالحة
+        // للقراءة المشتركة طوال عمر `self`.
         Some(unsafe { slice::from_raw_parts(ptr.as_ptr(), self.len) })
     }
 }
@@ -1323,10 +1328,20 @@ mod tests {
 
     #[test]
     fn pinned_self_ref_reads_bytes_safely_under_pin() {
-        let mut pinned = std::pin::pin!(PinnedSelfRef::new(b"miri-pinned"));
+        let pinned = std::pin::pin!(PinnedSelfRef::new(b"miri-pinned"));
         assert_eq!(pinned.as_ref().as_bytes(), None);
-        pinned.as_mut().init();
+        pinned.as_ref().init();
         assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-pinned"[..]));
+    }
+
+    #[test]
+    fn pinned_self_ref_reinit_via_shared_pin_is_sound() {
+        let pinned = std::pin::pin!(PinnedSelfRef::new(b"miri-reinit"));
+        assert_eq!(pinned.as_ref().as_bytes(), None);
+        pinned.as_ref().init();
+        assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-reinit"[..]));
+        pinned.as_ref().init();
+        assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-reinit"[..]));
     }
 
     #[test]
