@@ -2,11 +2,11 @@
 //! لعدّاد حصة/تسلسل محدود (`BoundedCounter`) مع عمليات تعديل موضعي عبر `&mut`
 //! باستخدام **منطق النبوءة (`Prophecy Logic`: `*x` مقابل `^x`)** وعامل الرؤية `@`.
 //!
-//! يُفحص هذا الملف عبر أداة `cargo creusot` داخل مشروع يفعّل تبعية `creusot-contracts`
+//! يُفحص هذا الملف عبر أداة `cargo creusot` داخل مشروع يفعّل تبعية `creusot-std`
 //! (عُزل داخل `formal/` حتى يبقى بناء `examples/` بلا تبعيات إضافية تحت `--locked`).
 //! راجع `examples/level-12-verification/README.md` و `./verify_formal.sh` لأوامر التشغيل.
 
-use creusot_contracts::*;
+use creusot_std::prelude::*;
 
 /// عدّاد حصة محدود يضمن دائمًا الثابت التمثيلي `used <= limit` بلا أي فيضان.
 pub struct BoundedCounter {
@@ -15,30 +15,26 @@ pub struct BoundedCounter {
 }
 
 impl BoundedCounter {
-    /// القيمة المستخدمة رياضيًا (دالة منطقية مغلقة `#[open(self)]` تخفي الحقل الخاص `used`).
-    #[open(self)]
-    #[logic]
+    /// القيمة المستخدمة رياضيًا (دالة منطقية مغلقة `#[logic(open(self))]` تخفي الحقل الخاص `used`).
+    #[logic(open(self))]
     pub fn used_spec(self) -> Int {
         pearlite! { self.used@ }
     }
 
-    /// الحد الأقصى رياضيًا (دالة منطقية مغلقة `#[open(self)]` تخفي الحقل الخاص `limit`).
-    #[open(self)]
-    #[logic]
+    /// الحد الأقصى رياضيًا (دالة منطقية مغلقة `#[logic(open(self))]` تخفي الحقل الخاص `limit`).
+    #[logic(open(self))]
     pub fn limit_spec(self) -> Int {
         pearlite! { self.limit@ }
     }
 
     /// الثابت التمثيلي (`Invariant`) بلغة Pearlite على الأعداد الصحيحة الرياضية `Int`.
-    #[open]
-    #[predicate]
+    #[logic(open)]
     pub fn invariant(self) -> bool {
         pearlite! { self.used_spec() <= self.limit_spec() }
     }
 
-    /// السعة المتبقية رياضيًا (دالة منطقية `#[logic]` تُمحى وقت التشغيل).
-    #[open]
-    #[logic]
+    /// السعة المتبقية رياضيًا (دالة منطقية `#[logic(open)]` تُمحى وقت التشغيل).
+    #[logic(open)]
     pub fn remaining_spec(self) -> Int {
         pearlite! { self.limit_spec() - self.used_spec() }
     }
@@ -52,9 +48,9 @@ impl BoundedCounter {
     }
 
     /// قراءة القيمة المستخدمة حاليًا.
-    #[requires(self.invariant())]
-    #[ensures(result@ == self.used_spec())]
-    #[ensures(result@ <= self.limit_spec())]
+    #[requires((*self).invariant())]
+    #[ensures(result@ == (*self).used_spec())]
+    #[ensures(result@ <= (*self).limit_spec())]
     pub fn used(&self) -> u64 {
         self.used
     }
