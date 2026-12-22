@@ -345,7 +345,7 @@ impl ArtifactState for ProvenanceVerified {}
 pub enum ProvenanceError {
     /// اسم الثنائي لا يطابق الاسم المثبَّت في إثبات المصدر (منع استبدال الإثبات `Provenance Substitution`).
     ArtifactNameMismatch,
-    /// الباني (Builder) لا يطابق الهوية الموثوقة في الإثبات.
+    /// الباني (Builder) لا يطابق الهوية الموثوقة في الإثبات أو أن الهوية الموثوقة فارغة.
     UntrustedBuilder,
     /// بصمة الثنائي لا تطابق البصمة المتوقعة أو أنها فارغة.
     DigestMismatch,
@@ -381,7 +381,8 @@ impl Artifact<Unverified> {
     ///
     /// - إن كان `self.name != att.artifact_name` أعد `Err(ProvenanceError::ArtifactNameMismatch)`
     ///   (يمنع استبدال إثبات مصدر `Provenance Substitution` بين ثنائيين مختلفين).
-    /// - إن كان `builder != att.trusted_builder` أعد `Err(ProvenanceError::UntrustedBuilder)`.
+    /// - إن كان `att.trusted_builder.is_empty()` أو `builder != att.trusted_builder` أعد
+    ///   `Err(ProvenanceError::UntrustedBuilder)`.
     /// - إن كانت البصمة فارغة أو لم تطابق `att.expected_sha256` عبر `verify_pinned_fingerprint`
     ///   أعد `Err(ProvenanceError::DigestMismatch)`.
     /// - عند النجاح انقل `name` و `sha256` إلى `Artifact<ProvenanceVerified>`.
@@ -661,6 +662,10 @@ mod tests {
             Err(CgroupError::PidsLimitExceeded)
         );
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
+
+        // الوصول الدقيق إلى الحدّين الأقصيين ينجح
+        assert_eq!(cg.try_admit(65_536 - 8_192, 12), Ok(()));
+        assert_eq!((cg.mem_used_kb(), cg.pids_used()), (65_536, 16));
     }
 
     #[test]
@@ -740,6 +745,19 @@ mod tests {
             ProvenanceError::UntrustedBuilder
         );
 
+        let empty_builder_att = SlsaAttestation {
+            artifact_name: "edge-gw",
+            expected_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
+            trusted_builder: "",
+        };
+        let empty_builder_art = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+        assert_eq!(
+            empty_builder_art
+                .verify(&empty_builder_att, "")
+                .unwrap_err(),
+            ProvenanceError::UntrustedBuilder
+        );
+
         let bad_digest = Artifact::new("edge-gw", "00000000000000000000000000000000");
         assert_eq!(
             bad_digest.verify(&att, "github-actions-slsa3").unwrap_err(),
@@ -780,12 +798,35 @@ mod tests {
             ctx.child_traceparent("b7ad6b7169203331").as_deref(),
             Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01")
         );
-        // رفض معرّف مقطع فرعي صفري أو بأحرف كبيرة أو بطول خاطئ
+
+        // ترويسة غير مأخوذة كعينة (flags = "00") صالحة وتُحافظ على "00" عند النشر
+        let unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+        let unsampled_ctx =
+            parse_traceparent(unsampled).expect("ترويسة W3C غير مأخوذة كعينة صالحة");
+        assert_eq!(unsampled_ctx.flags, "00");
+        assert_eq!(
+            unsampled_ctx
+                .child_traceparent("b7ad6b7169203331")
+                .as_deref(),
+            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-00")
+        );
+
+        // رفض معرّف مقطع فرعي صفري أو بأحرف كبيرة أو غير ست عشرية أو بطول خاطئ
         assert_eq!(ctx.child_traceparent("0000000000000000"), None);
         assert_eq!(ctx.child_traceparent("B7AD6B7169203331"), None);
+        assert_eq!(ctx.child_traceparent("b7ad6b716920333g"), None);
         assert_eq!(ctx.child_traceparent("short"), None);
 
         // حالات مرفوضة وفق W3C Trace Context Level 1
+        assert_eq!(parse_traceparent(""), None);
+        assert_eq!(
+            parse_traceparent(" 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 "),
+            None
+        );
         assert_eq!(
             parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
             None
@@ -800,6 +841,10 @@ mod tests {
         );
         assert_eq!(
             parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00F067AA0BA902B7-01"),
             None
         );
         assert_eq!(
