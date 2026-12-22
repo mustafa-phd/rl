@@ -250,6 +250,27 @@ fn parse_bare_origin(origin: &str) -> Option<String> {
     }
 }
 
+fn is_valid_origin_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if let Some(ipv6_lit) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ipv6_lit.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 fn extract_origin(url: &str) -> Option<String> {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
         return None;
@@ -262,7 +283,22 @@ fn extract_origin(url: &str) -> Option<String> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    if let Some((host, port_str)) = authority.split_once(':') {
+    let host = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let ipv6_part = &authority[..=close];
+        let after = &authority[close + 1..];
+        if !after.is_empty() {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+        }
+        ipv6_part
+    } else if let Some((host, port_str)) = authority.split_once(':') {
         if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -270,11 +306,22 @@ fn extract_origin(url: &str) -> Option<String> {
         if port == 0 {
             return None;
         }
+        host
+    } else {
+        authority
+    };
+    if !is_valid_origin_host(host) {
+        return None;
     }
     Some(format!("{scheme}://{authority}"))
 }
 
-/// يمنع خطأ تهيئة CORS الكارثي: الأصل الفارغ أو المحتوي على أحرف تحكم، أو `Access-Control-Allow-Origin: *` أو `null` مع `Allow-Credentials: true`.
+/// يمنع أخطاء تهيئة CORS الكارثية:
+/// - يرفض الأصل الفارغ أو المحتوي على أحرف تحكم.
+/// - يرفض `*` مع `allow_credentials == true`، ويسمح بـ `*` فقط عند `allow_credentials == false`.
+/// - يرفض `"null"` بغض النظر عن `allow_credentials`.
+/// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا عبر [`parse_bare_origin`]
+///   (فيرفض القوائم متعددة الأصول، والمسارات، ومخطط `javascript:`).
 pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
     let trimmed = allow_origin.trim();
     if trimmed.is_empty() || allow_origin.chars().any(char::is_control) {
@@ -282,6 +329,15 @@ pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Resu
     }
     if allow_credentials && (trimmed == "*" || trimmed.eq_ignore_ascii_case("null")) {
         return Err(CsrfError::InsecureCorsWildcardWithCredentials);
+    }
+    if trimmed == "*" {
+        return Ok(());
+    }
+    if trimmed.eq_ignore_ascii_case("null") {
+        return Err(CsrfError::UntrustedOrigin);
+    }
+    if parse_bare_origin(allow_origin).is_none() {
+        return Err(CsrfError::UntrustedOrigin);
     }
     Ok(())
 }
@@ -546,6 +602,38 @@ mod tests {
         }
         assert!(validate_cors_policy("*", false).is_ok());
         assert!(validate_cors_policy("https://app.example.com", false).is_ok());
+        assert!(validate_cors_policy("https://app.example.com:8443", true).is_ok());
+        assert!(validate_cors_policy("http://[::1]:3000", false).is_ok());
+
+        // Reject null regardless of allow_credentials, plus multi-origin, paths, and javascript:
+        assert_eq!(
+            validate_cors_policy("null", false),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        assert_eq!(
+            validate_cors_policy("NULL", false),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        for bad_cors in [
+            "https://a.example.com, https://b.example.com",
+            "https://a.example.com,https://b.example.com",
+            "https://a.example.com,evil.com",
+            "https://app.example.com/",
+            "https://app.example.com/api",
+            "https://app.example.com?x=1",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "app.example.com",
+            "https://evil.com@app.example.com",
+        ] {
+            for allow_credentials in [false, true] {
+                assert_eq!(
+                    validate_cors_policy(bad_cors, allow_credentials),
+                    Err(CsrfError::UntrustedOrigin),
+                    "expected CORS policy to reject {bad_cors:?} (allow_credentials={allow_credentials})"
+                );
+            }
+        }
     }
 
     #[test]

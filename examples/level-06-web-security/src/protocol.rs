@@ -223,9 +223,12 @@ pub fn validate_safe_redirect_with_ports<'a>(
                 || next.starts_with("//")
                 || contains_forbidden_control_or_backslash(&next)
                 || next
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|&b| b == b'/' || b == b'\\' || b <= 0x20)
+                    .chars()
+                    .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
+                || next
+                    .chars()
+                    .nth(1)
+                    .is_some_and(|c| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
             {
                 return Err(ProtocolError::UnsafeRedirect);
             }
@@ -267,7 +270,11 @@ pub fn validate_safe_redirect_with_ports<'a>(
         if !changed {
             return Ok(target);
         }
-        if contains_forbidden_control_or_backslash(&next) {
+        if contains_forbidden_control_or_backslash(&next)
+            || next
+                .chars()
+                .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
+        {
             return Err(ProtocolError::UnsafeRedirect);
         }
         let decoded_authority = next.split(['/', '?', '#']).next().unwrap_or("");
@@ -319,6 +326,74 @@ fn is_valid_http_token_byte(b: u8) -> bool {
         b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
             | b'`' | b'|' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z'
     )
+}
+
+/// يتحقق من أن قيمة ترويسة `Host` مطابقة لصيغة RFC 9110 `uri-host [ ":" port ]`
+/// (يرفض المسافات، و`@` userinfo، والشرطات المائلة، والمنافذ غير الصالحة).
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty()
+        || !val.is_ascii()
+        || val.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return false;
+    }
+
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else {
+            return false;
+        };
+        let ipv6_str = &val[1..close];
+        if ipv6_str.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        let rest = &val[close + 1..];
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(port_str) = rest.strip_prefix(':') else {
+            return false;
+        };
+        return is_valid_http_port(port_str);
+    }
+
+    let host = if let Some((h, port_str)) = val.split_once(':') {
+        if !is_valid_http_port(port_str) {
+            return false;
+        }
+        h
+    } else {
+        val
+    };
+
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn is_valid_http_port(port_str: &str) -> bool {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
 }
 
 /// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام لصدّ هجمات تهريب الطلبات:
@@ -393,7 +468,7 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, ProtocolError
 
         if name.eq_ignore_ascii_case("host") {
             host_count += 1;
-            if host_count > 1 || val.is_empty() {
+            if host_count > 1 || !is_valid_http_host_header(val) {
                 return Err(ProtocolError::HttpSmugglingRejected);
             }
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -532,7 +607,7 @@ pub fn validate_h2_downgrade_headers(
                 return Err(ProtocolError::HttpSmugglingRejected);
             }
             "host" => {
-                if host_seen || val.is_empty() {
+                if host_seen || !is_valid_http_host_header(val) {
                     return Err(ProtocolError::HttpSmugglingRejected);
                 }
                 host_seen = true;
@@ -621,18 +696,21 @@ fn percent_encode_query_component(input: &str) -> String {
     out
 }
 
-/// يبني مفتاح كاش معياريًا ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
-/// 1. يرفض **Fat GET** (طلب `GET`/`HEAD` يحمل جسمًا غير فارغ).
+/// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
+/// 1. يقيّد الكاش بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
 /// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
-/// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
+/// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `.css%20` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
 /// 4. يرفض **Parameter Cloaking** (`;` داخل الاستعلام مثل `?utm=1;callback=evil`) ويفلتر ويرتّب معاملات السماح فقط.
 pub fn canonicalize_cache_key(
     req: &CacheKeyRequest<'_>,
     policy: &CacheKeyPolicy<'_>,
 ) -> Result<String, ProtocolError> {
     let method_upper = req.method.to_ascii_uppercase();
-    if (method_upper == "GET" || method_upper == "HEAD") && req.body_len > 0 {
-        // رفض Fat GET
+    if method_upper != "GET" && method_upper != "HEAD" {
+        return Err(ProtocolError::CachePolicyViolation);
+    }
+    if req.body_len > 0 {
+        // رفض Fat GET/HEAD
         return Err(ProtocolError::CachePolicyViolation);
     }
 
@@ -701,7 +779,7 @@ pub fn canonicalize_cache_key(
     }
 
     let lower_path = decoded_path.to_ascii_lowercase();
-    let trimmed_path = lower_path.trim_end_matches('/');
+    let trimmed_path = lower_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
 
     // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
     for prefix in policy.sensitive_prefixes {
@@ -767,7 +845,7 @@ pub fn canonicalize_cache_key(
     let scheme = req.scheme.to_ascii_lowercase();
     let host = req.canonical_host.to_ascii_lowercase();
     if canonical_params.is_empty() {
-        Ok(format!("{scheme}://{host}{canonical_path}"))
+        Ok(format!("{method_upper} {scheme}://{host}{canonical_path}"))
     } else {
         let query_str = canonical_params
             .into_iter()
@@ -780,7 +858,9 @@ pub fn canonicalize_cache_key(
             })
             .collect::<Vec<_>>()
             .join("&");
-        Ok(format!("{scheme}://{host}{canonical_path}?{query_str}"))
+        Ok(format!(
+            "{method_upper} {scheme}://{host}{canonical_path}?{query_str}"
+        ))
     }
 }
 
@@ -2218,7 +2298,7 @@ mod tests {
         };
         assert_eq!(
             canonicalize_cache_key(&ok_req, &policy).unwrap(),
-            "https://app.example.com/docs/rust?lang=ar&page=2"
+            "GET https://app.example.com/docs/rust?lang=ar&page=2"
         );
 
         // 1) Unkeyed headers (X-Forwarded-Host / X-Original-URL / X-Forwarded-Scheme)
@@ -2725,7 +2805,7 @@ mod tests {
         };
         assert_eq!(
             canonicalize_cache_key(&encoded_key_req, &policy).unwrap(),
-            "https://app.example.com/docs?lang=en"
+            "GET https://app.example.com/docs?lang=en"
         );
 
         // Legitimate single-encoded query value is preserved in RFC 3986 percent-encoded form
@@ -2735,7 +2815,7 @@ mod tests {
         };
         assert_eq!(
             canonicalize_cache_key(&single_enc_val, &policy).unwrap(),
-            "https://app.example.com/docs?lang=en%20US"
+            "GET https://app.example.com/docs?lang=en%20US"
         );
 
         // Encoded query delimiters (`%26`, `%3d`) are re-encoded and never collide with real params
@@ -2751,11 +2831,11 @@ mod tests {
         let separate_params_key = canonicalize_cache_key(&separate_params, &policy).unwrap();
         assert_eq!(
             encoded_delims_key,
-            "https://app.example.com/docs?lang=ar%26page%3D2"
+            "GET https://app.example.com/docs?lang=ar%26page%3D2"
         );
         assert_eq!(
             separate_params_key,
-            "https://app.example.com/docs?lang=ar&page=2"
+            "GET https://app.example.com/docs?lang=ar&page=2"
         );
         assert_ne!(encoded_delims_key, separate_params_key);
 
@@ -2991,9 +3071,15 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(encoded_upper, "https://app.example.com/docs/user%2Fprofile");
+        assert_eq!(
+            encoded_upper,
+            "GET https://app.example.com/docs/user%2Fprofile"
+        );
         assert_eq!(encoded_lower, encoded_upper);
-        assert_eq!(literal_slash, "https://app.example.com/docs/user/profile");
+        assert_eq!(
+            literal_slash,
+            "GET https://app.example.com/docs/user/profile"
+        );
         assert_ne!(encoded_upper, literal_slash);
 
         // Double-encoded slash, encoded dot-segments, and sensitive-prefix deception remain rejected
@@ -3053,5 +3139,140 @@ mod tests {
             ),
             Err(ProtocolError::UnsafeRedirect)
         );
+    }
+
+    #[test]
+    fn cache_key_isolates_methods_rejects_non_cacheable_and_blocks_trailing_space_deception() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &["lang"],
+            sensitive_prefixes: &["/account"],
+            trusted_proxy: false,
+        };
+        let get_req = CacheKeyRequest {
+            method: "get",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/docs",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+        let head_req = CacheKeyRequest {
+            method: "HEAD",
+            ..get_req
+        };
+
+        let get_key = canonicalize_cache_key(&get_req, &policy).unwrap();
+        let head_key = canonicalize_cache_key(&head_req, &policy).unwrap();
+        assert_eq!(get_key, "GET https://app.example.com/docs");
+        assert_eq!(head_key, "HEAD https://app.example.com/docs");
+        assert_ne!(get_key, head_key);
+
+        // Non-cacheable methods (POST/PUT/DELETE/PATCH) must be rejected even with body_len=0 or >0
+        for (method, body_len) in [
+            ("POST", 0),
+            ("POST", 500),
+            ("PUT", 12),
+            ("DELETE", 0),
+            ("PATCH", 4),
+        ] {
+            let req = CacheKeyRequest {
+                method,
+                body_len,
+                ..get_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected non-cacheable method {method} (body_len={body_len}) to be rejected"
+            );
+        }
+
+        // Trailing percent-encoded space / whitespace after static extension on sensitive paths
+        for bad_path in [
+            "/account/settings/profile.css%20",
+            "/account/settings/profile.css%20/",
+            "/account/settings/profile.js%20%20",
+            "/account/settings/profile.css%c2%a0",
+        ] {
+            let req = CacheKeyRequest {
+                path: bad_path,
+                ..get_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected trailing-whitespace cache deception path to be rejected: {bad_path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http1_and_h2_reject_malformed_host_headers_and_redirect_blocks_unicode_controls() {
+        // Valid RFC 9110 Host headers (hostname, hostname:port, IPv4, IPv6 literal)
+        for valid_host in [
+            "app.example.com",
+            "app.example.com:8443",
+            "127.0.0.1:8080",
+            "[::1]",
+            "[2001:db8::1]:443",
+        ] {
+            let raw = format!("GET / HTTP/1.1\r\nHost: {valid_host}\r\n\r\n");
+            assert_eq!(
+                parse_http1_framing(&raw),
+                Ok(Http1Framing::NoBody),
+                "expected valid HTTP/1.1 Host to pass: {valid_host:?}"
+            );
+            assert!(
+                validate_h2_downgrade_headers(&[("host", valid_host)], 0).is_ok(),
+                "expected valid HTTP/2 Host to pass: {valid_host:?}"
+            );
+        }
+
+        // Malformed Host headers (userinfo @, spaces, invalid ports, slashes, bad labels)
+        for bad_host in [
+            "evil.com@trusted.com",
+            "app.example.com evil.com",
+            "app.example.com:0",
+            "app.example.com:99999",
+            "app.example.com:abc",
+            "app.example.com:",
+            "app.example.com:443:80",
+            "app.example.com/path",
+            "-bad.example.com",
+            "bad-.example.com",
+            "[not-ipv6]",
+            "[::1]:0",
+            "[::1]extra",
+        ] {
+            let raw = format!("GET / HTTP/1.1\r\nHost: {bad_host}\r\n\r\n");
+            assert_eq!(
+                parse_http1_framing(&raw),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected HTTP/1.1 Host to be rejected: {bad_host:?}"
+            );
+            assert_eq!(
+                validate_h2_downgrade_headers(&[("host", bad_host)], 0),
+                Err(ProtocolError::HttpSmugglingRejected),
+                "expected HTTP/2 Host to be rejected: {bad_host:?}"
+            );
+        }
+
+        // Percent-encoded Unicode control/whitespace (e.g. U+0085 NEL = %c2%85, U+00A0 NBSP, U+2028)
+        let allowed = ["app.example.com"];
+        for bad_redirect in [
+            "/%c2%85/",
+            "/%C2%85/evil.com",
+            "/dashboard/%c2%85/next",
+            "/%c2%a0//evil.com",
+            "/%e2%80%a8/",
+            "https://app.example.com/%c2%85/",
+        ] {
+            assert_eq!(
+                validate_safe_redirect(bad_redirect, &allowed),
+                Err(ProtocolError::UnsafeRedirect),
+                "expected Unicode control/whitespace redirect to be rejected: {bad_redirect:?}"
+            );
+        }
     }
 }

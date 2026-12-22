@@ -605,6 +605,7 @@ async fn redteam_07_open_redirect_external_host_and_disallowed_port_blocked() {
         "https://app.example.com:8080/steal",
         "//evil.com",
         "/%5cevil.com",
+        "/%25c2%2585/",
     ] {
         let req = Request::builder()
             .uri(format!("/redirect?next={evil_next}"))
