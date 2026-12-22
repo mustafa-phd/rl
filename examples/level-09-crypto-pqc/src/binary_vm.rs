@@ -424,7 +424,7 @@ impl fmt::Display for PhdrError {
                 p_align,
             } => write!(
                 f,
-                "ELF64 PT_LOAD phdr[{index}] violates p_offset ({p_offset}) % p_align ({p_align}) == p_vaddr ({p_vaddr}) % p_align"
+                "ELF64 PT_LOAD phdr[{index}] has invalid alignment p_align={p_align} (must be 0, 1, or a power of two with p_offset ({p_offset}) % p_align == p_vaddr ({p_vaddr}) % p_align)"
             ),
             Self::OverlappingLoadSegments {
                 first_index,
@@ -442,7 +442,7 @@ impl std::error::Error for PhdrError {}
 /// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من الثوابت الأمنية التالية:
 /// 1) `p_filesz <= p_memsz`،
 /// 2) عدم فيضان `p_vaddr.checked_add(p_memsz)`،
-/// 3) محاذاة `PT_LOAD` (`p_offset % p_align == p_vaddr % p_align` عند `p_align > 1`)،
+/// 3) محاذاة `PT_LOAD` (أن تكون `p_align` قوة للعدد 2 مع `p_offset % p_align == p_vaddr % p_align` عند `p_align > 1`)،
 /// 4) عدم تداخل شرائح `PT_LOAD` في الفضاء الافتراضي،
 /// 5) أن نطاق الملف `p_offset..p_offset + p_filesz` يقع بالكامل داخل `raw` بلا فيضان،
 /// 6) رفض أي شريحة تنتهك سياسة `W^X` (`PF_W | PF_X` معًا، سواء في `PT_LOAD` أو `PT_GNU_STACK`).
@@ -484,7 +484,7 @@ pub fn parse_elf64_program_headers(
     };
 
     let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
-    let mut load_ranges: Vec<(usize, u64, u64)> = Vec::new();
+    let mut load_ranges: Vec<(u64, u64, usize)> = Vec::new();
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
             p_type: read_u32(entry, 0)?,
@@ -510,7 +510,10 @@ pub fn parse_elf64_program_headers(
             .ok_or(PhdrError::VirtualAddressOverflow { index })?;
 
         if phdr.p_type == PT_LOAD {
-            if phdr.p_align > 1 && (phdr.p_offset % phdr.p_align) != (phdr.p_vaddr % phdr.p_align) {
+            if phdr.p_align > 1
+                && (!phdr.p_align.is_power_of_two()
+                    || (phdr.p_offset % phdr.p_align) != (phdr.p_vaddr % phdr.p_align))
+            {
                 return Err(PhdrError::InvalidLoadAlignment {
                     index,
                     p_offset: phdr.p_offset,
@@ -519,15 +522,7 @@ pub fn parse_elf64_program_headers(
                 });
             }
             if phdr.p_memsz > 0 {
-                for &(prev_idx, prev_start, prev_end) in &load_ranges {
-                    if phdr.p_vaddr < prev_end && prev_start < vaddr_end {
-                        return Err(PhdrError::OverlappingLoadSegments {
-                            first_index: prev_idx,
-                            second_index: index,
-                        });
-                    }
-                }
-                load_ranges.push((index, phdr.p_vaddr, vaddr_end));
+                load_ranges.push((phdr.p_vaddr, vaddr_end, index));
             }
         }
 
@@ -550,6 +545,18 @@ pub fn parse_elf64_program_headers(
             }
         }
         out.push(phdr);
+    }
+
+    load_ranges.sort_unstable();
+    for pair in load_ranges.windows(2) {
+        let (_prev_start, prev_end, prev_idx) = pair[0];
+        let (next_start, _next_end, next_idx) = pair[1];
+        if next_start < prev_end {
+            return Err(PhdrError::OverlappingLoadSegments {
+                first_index: prev_idx.min(next_idx),
+                second_index: prev_idx.max(next_idx),
+            });
+        }
     }
 
     Ok(out)
@@ -1571,6 +1578,71 @@ mod tests {
                 first_index: 0,
                 second_index: 1,
             })
+        );
+
+        // 6) رفض p_align غير قوة للعدد 2 (مثل 3) حتى مع تطابق الباقي، مع الإبقاء على 0 و 1 غير مقيّدَين
+        let non_pow2_align = make_two_load_elf(
+            (0x300, 0x40_0300, 64, 64, 3),
+            (0x400, 0x40_1400, 64, 64, 0x1000),
+        );
+        let hdr = parse_elf64_header(&non_pow2_align).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&non_pow2_align, &hdr),
+            Err(PhdrError::InvalidLoadAlignment {
+                index: 0,
+                p_offset: 0x300,
+                p_vaddr: 0x40_0300,
+                p_align: 3,
+            })
+        );
+
+        let unconstrained_align =
+            make_two_load_elf((0x200, 0x40_0201, 64, 64, 0), (0x400, 0x40_1403, 64, 64, 1));
+        let hdr = parse_elf64_header(&unconstrained_align).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&unconstrained_align, &hdr)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 7) شريحتان PT_LOAD متداخلتان بترتيب غير مرتّب تُكتشفان وتُطبّع فهارسهما (min, max)
+        let unsorted_overlapping = make_two_load_elf(
+            (0x400, 0x40_0400, 64, 0x200, 0x1000),
+            (0x200, 0x40_0200, 64, 0x300, 0x1000),
+        );
+        let hdr = parse_elf64_header(&unsorted_overlapping).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&unsorted_overlapping, &hdr),
+            Err(PhdrError::OverlappingLoadSegments {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+
+        // 8) نطاقان نصف مفتوحَين متلامسان دون تداخل ([0x40_1000, 0x40_2000) و [0x40_2000, 0x40_3000)) ينجحان
+        let touching_sorted = make_two_load_elf(
+            (0x200, 0x40_1200, 64, 0x1000, 0x1000),
+            (0x200, 0x40_2200, 64, 0x1000, 0x1000),
+        );
+        let hdr = parse_elf64_header(&touching_sorted).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&touching_sorted, &hdr)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let touching_unsorted = make_two_load_elf(
+            (0x200, 0x40_2200, 64, 0x1000, 0x1000),
+            (0x200, 0x40_1200, 64, 0x1000, 0x1000),
+        );
+        let hdr = parse_elf64_header(&touching_unsorted).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&touching_unsorted, &hdr)
+                .unwrap()
+                .len(),
+            2
         );
     }
 

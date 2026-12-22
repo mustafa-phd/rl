@@ -212,6 +212,8 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
 /// - **فيضان الإطارات الفارغة (`len == 0`):** قراءة إطار فارغ (4 بايتات) لا تخرق `MAX_PAYLOAD`؛
 ///   طبّق حدًّا لمعدل الإطارات (`MAX_FRAMES_PER_SEC`) على مستوى الاتصال لمنع Ping/Keepalive Flood.
 pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<()> {
+    buf.clear();
+
     let mut hdr = [0u8; HEADER_LEN];
     reader.read_exact(&mut hdr)?;
 
@@ -230,7 +232,6 @@ pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Res
         ));
     }
 
-    buf.clear();
     buf.reserve(HEADER_LEN + usize::from(len));
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
@@ -292,11 +293,10 @@ pub fn read_bounded_frame_with_deadline<R: Read>(
     buf: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<()> {
+    buf.clear();
+
     let mut hdr = [0u8; HEADER_LEN];
-    if let Err(err) = read_exact_until_deadline(reader, &mut hdr, deadline) {
-        buf.clear();
-        return Err(err);
-    }
+    read_exact_until_deadline(reader, &mut hdr, deadline)?;
 
     if hdr[0] != PROTOCOL_VERSION {
         return Err(io::Error::new(
@@ -313,7 +313,6 @@ pub fn read_bounded_frame_with_deadline<R: Read>(
         ));
     }
 
-    buf.clear();
     buf.reserve(HEADER_LEN + usize::from(len));
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
@@ -795,5 +794,34 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::TimedOut);
         assert!(partial_buf.is_empty());
+    }
+
+    #[test]
+    fn bounded_frame_readers_clear_stale_buffer_on_all_header_errors() {
+        let cases: [(&[u8], ErrorKind); 3] = [
+            // 1) ترويسة مقطوعة قبل إتمام 4 بايتات
+            (&[0x01, 0x00], ErrorKind::UnexpectedEof),
+            // 2) إصدار بروتوكول غير مدعوم
+            (&[0x09, 0x00, 0x00, 0x00], ErrorKind::InvalidData),
+            // 3) طول حمولة يتجاوز MAX_PAYLOAD (1025)
+            (&[0x01, 0x00, 0x04, 0x01], ErrorKind::InvalidData),
+        ];
+
+        for (wire, expected_kind) in cases {
+            let mut buf = b"stale-previous-frame".to_vec();
+            let err = read_bounded_frame(&mut io::Cursor::new(wire), &mut buf).unwrap_err();
+            assert_eq!(err.kind(), expected_kind);
+            assert!(buf.is_empty());
+
+            let mut buf_deadline = b"stale-previous-frame".to_vec();
+            let err = read_bounded_frame_with_deadline(
+                &mut io::Cursor::new(wire),
+                &mut buf_deadline,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), expected_kind);
+            assert!(buf_deadline.is_empty());
+        }
     }
 }
