@@ -41,7 +41,7 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     /// اكتب رسالة عرض واضحة لكل حالة:
     /// - `EmptyInput`: نص غير فارغ يوضح أن الإعداد فارغ.
-    /// - `InvalidPort(e)`: رسالة تتضمن `{e}`.
+    /// - `InvalidPort(_)`: رسالة قصيرة غير فارغة دون تضمين `{e}` لأن `Error::source()` يعرّض `ParseIntError` الداخلي بالفعل.
     /// - `OutOfRange(p)`: رسالة تتضمن رقم المنفذ `{p}`.
     fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
         todo!("نسّق رسالة واضحة لكل حالة من حالات ConfigError باستخدام write!")
