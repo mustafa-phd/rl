@@ -17,17 +17,27 @@ impl Drop for InFlightGuard<'_> {
 }
 
 fn handle(state: &Arc<AppState>, method: &str, path: &str) -> (u16, &'static str) {
+    // عزل مسبار الصحة خارج حدّ التزامن (كما في Router::merge أدناه) لمنع عواصف CrashLoopBackOff تحت التشبع
+    if (method, path) == ("GET", "/health") { return (200, "ok"); }
     let prev = state.in_flight.fetch_add(1, Ordering::AcqRel);
     let _guard = InFlightGuard(&state.in_flight);
     if prev >= state.max_concurrent { return (503, "Service Unavailable"); }
-    match (method, path) { ("GET", "/health") => (200, "ok"), ("GET", "/items") => (200, "[]"), _ => (404, "not found") }
+    match (method, path) { ("GET", "/items") => (200, "[]"), _ => (404, "not found") }
 }
 
 fn main() {
     let st = Arc::new(AppState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
     assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
+    assert_eq!(handle(&st, "GET", "/items"), (200, "[]"));
     assert_eq!(handle(&st, "POST", "/x").0, 404);
     assert_eq!(st.in_flight.load(Ordering::Acquire), 0);
+
+    // محاكاة التشبع الكامل: مسارات العمل ترفض بـ 503 بينما يبقى GET /health 200 دون استهلاك مقعد في in_flight
+    st.in_flight.store(2, Ordering::Release);
+    assert_eq!(handle(&st, "GET", "/items"), (503, "Service Unavailable"));
+    assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
+    assert_eq!(st.in_flight.load(Ordering::Acquire), 2);
+    st.in_flight.store(0, Ordering::Release);
     println!("router & backpressure verified");
 }
 ```

@@ -74,18 +74,27 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
     todo!("استخرج id بعد /users/؛ أعد Err(404) لمسار آخر و Err(400) لمعرّف غير صالح")
 }
 
-/// قرّر رمز حالة HTTP لطلب وارد مع فرض حد التزامن (`Backpressure`) قبل التوجيه.
+/// قرّر رمز حالة HTTP لطلب وارد مع عزل فحص الصحة (`GET /health`) قبل حد التزامن (`Backpressure`).
 ///
-/// ترتيب الفحص (مثل طبقات `tower` فوق `Axum`):
-/// 1. إذا كان `in_flight >= max_concurrent` (بما في ذلك `max_concurrent == 0`)، ارفض فورًا بـ `503`.
-/// 2. إذا كان الطلب `("GET", "/health")`, أعد `200`.
-/// 3. إذا كان `method == "GET"` وبدأ `path` بـ `"/users/"`, فاعتمد على `parse_user_id(path)`:
+/// لماذا يسبق `GET /health` فحص السعة؟ لأن رفض مسبار الصحة بـ `503` تحت التشبع يدفع
+/// Kubernetes لإعادة تشغيل حاوية حيّة لكنها مشغولة، فيُطلق عاصفة `CrashLoopBackOff`
+/// (انظر عزل المسابير عبر `Router::merge` في `examples/level-05-web-db/src/web.rs`).
+///
+/// ترتيب الفحص:
+/// 1. **فحص الصحة المعزول:** إذا كان الطلب `("GET", "/health")`، أعد `200` فورًا دون فحص السعة
+///    (حتى لو كان `in_flight >= max_concurrent` أو `max_concurrent == 0`).
+/// 2. **الضغط العكسي لبقية المسارات:** إذا كان `in_flight >= max_concurrent` (بما في ذلك `max_concurrent == 0`)،
+///    ارفض فورًا بـ `503` — يشمل ذلك مسارات العمل والمسارات المجهولة وطلبات غير `GET` على `"/health"`.
+/// 3. **توجيه المستخدمين:** إذا كان `method == "GET"` وبدأ `path` بـ `"/users/"`، فاعتمد على `parse_user_id(path)`:
 ///    أعد `200` عند `Ok(_)` أو رمز الخطأ (`400`) عند `Err(code)`.
-/// 4. أي طريقة أو مسار آخر يعيد `404`.
+/// 4. **غير ذلك:** أي طريقة أو مسار آخر (مثل `POST /health` دون تشبع) يعيد `404`.
 ///
-/// تلميح: تحقق من `in_flight >= max_concurrent` أولًا لحماية الخادم من الانهيار المتسلسل.
+/// تلميح: تحقّق من `("GET", "/health")` أولًا لعزل المسبار، ثم افرض `in_flight >= max_concurrent`
+/// لحماية بقية المسارات من الانهيار المتسلسل.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
-    todo!("افرض سقف التزامن بـ 503 أولًا، ثم وجّه GET /health و GET /users/<id> وإلا 404")
+    todo!(
+        "أعد 200 فورًا لـ GET /health قبل فحص السعة، ثم افرض سقف التزامن بـ 503، ثم وجّه GET /users/<id> وإلا 404"
+    )
 }
 
 /// قيّم فحوصات السحابة القياسية (`/healthz` للحياة مقابل `/readyz` للجاهزية).
@@ -723,12 +732,18 @@ mod tests {
         assert_eq!(admit_request(1, 2, "GET", "/users/42"), 200);
         assert_eq!(admit_request(0, 2, "GET", "/users/not-a-number"), 400);
         assert_eq!(admit_request(0, 2, "POST", "/users/42"), 404);
+        assert_eq!(admit_request(0, 2, "POST", "/health"), 404);
         assert_eq!(admit_request(0, 2, "GET", "/unknown"), 404);
 
-        // الضغط العكسي يسبق التوجيه ويرفض بـ 503 فورًا
-        assert_eq!(admit_request(2, 2, "GET", "/health"), 503);
+        // عزل مسبار الصحة: GET /health يعيد 200 حتى تحت التشبع أو عند max_concurrent == 0
+        assert_eq!(admit_request(2, 2, "GET", "/health"), 200);
+        assert_eq!(admit_request(0, 0, "GET", "/health"), 200);
+
+        // الضغط العكسي يرفض مسارات العمل والمسارات المجهولة وطلبات غير GET على /health بـ 503 فورًا
+        assert_eq!(admit_request(2, 2, "GET", "/users/42"), 503);
+        assert_eq!(admit_request(0, 0, "GET", "/users/42"), 503);
         assert_eq!(admit_request(5, 2, "GET", "/unknown"), 503);
-        assert_eq!(admit_request(0, 0, "GET", "/health"), 503);
+        assert_eq!(admit_request(2, 2, "POST", "/health"), 503);
     }
 
     #[test]
