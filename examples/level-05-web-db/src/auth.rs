@@ -136,6 +136,8 @@ pub enum AuthError {
     PasetoEncryptionFailed,
     #[error("PASETO local authentication or decryption failed")]
     PasetoDecryptionFailed,
+    #[error("PAE encoded length overflow")]
+    PaeLengthOverflow,
 }
 
 impl From<PrimitiveError> for AuthError {
@@ -147,6 +149,7 @@ impl From<PrimitiveError> for AuthError {
             PrimitiveError::PasetoPayloadTooShort => Self::PasetoPayloadTooShort,
             PrimitiveError::PasetoEncryptionFailed => Self::PasetoEncryptionFailed,
             PrimitiveError::PasetoDecryptionFailed => Self::PasetoDecryptionFailed,
+            PrimitiveError::PaeLengthOverflow => Self::PaeLengthOverflow,
             PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
             PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
         }
@@ -1470,7 +1473,10 @@ mod tests {
         );
 
         // فصل النطاق في PAE يمنع غموض اللصق
-        assert_ne!(pae_encode(&[b"ab", b"c"]), pae_encode(&[b"a", b"bc"]));
+        assert_ne!(
+            pae_encode(&[b"ab", b"c"]).unwrap(),
+            pae_encode(&[b"a", b"bc"]).unwrap()
+        );
     }
 
     #[test]

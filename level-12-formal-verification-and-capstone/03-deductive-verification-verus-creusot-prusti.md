@@ -151,21 +151,27 @@ verus! {
             ensures
                 self.slot_index(i) != self.slot_index(self.len as int),
         {
-            // تفكيك رياضي موجّه لـ Z3 يمنع تباطؤ الحساب المعياري غير الخطّي
+            // تفكيك رياضي موجّه عبر `by (nonlinear_arith)` لإرشاد Z3 في الحساب المعياري (`%`)
             let h = self.head as int;
             let c = self.cap as int;
             let l = self.len as int;
             assert(0 < l - i < c);
             if h + i < c && h + l < c {
-                assert((h + i) % c == h + i);
-                assert((h + l) % c == h + l);
+                assert((h + i) % c == h + i) by (nonlinear_arith)
+                    requires 0 <= h + i < c;
+                assert((h + l) % c == h + l) by (nonlinear_arith)
+                    requires 0 <= h + l < c;
             } else if h + i < c && h + l >= c {
-                assert((h + i) % c == h + i);
-                assert((h + l) % c == h + l - c);
+                assert((h + i) % c == h + i) by (nonlinear_arith)
+                    requires 0 <= h + i < c;
+                assert((h + l) % c == h + l - c) by (nonlinear_arith)
+                    requires c <= h + l < 2 * c;
                 assert(h + l - c < h + i);
             } else {
-                assert((h + i) % c == h + i - c);
-                assert((h + l) % c == h + l - c);
+                assert((h + i) % c == h + i - c) by (nonlinear_arith)
+                    requires c <= h + i < 2 * c;
+                assert((h + l) % c == h + l - c) by (nonlinear_arith)
+                    requires c <= h + l < 2 * c;
             }
         }
 
@@ -299,11 +305,11 @@ verus! {
 
 ### 1. عقد **Creusot** باستخدام نبوءة Pearlite (`*x` و `^x`) والنموذج العميق (`@`)
 
-في **Creusot** تكتب العقود بلغة **Pearlite** داخل سمات Rust (`#[requires]`، `#[ensures]`، `#[invariant]`، `#[variant]`، `#[logic]`، `#[predicate]`)، ويُترجمها المحرك إلى **Why3** الذي يوزّع التزامات البرهان على **Z3** و **CVC5** و **Alt-Ergo**. قوته الفريدة تظهر عند التعامل مع **مراجع حصرية متعددة (`&mut`)** كما في تحويل رصيد حصة مع إثبات **حفظ المجموع الكلي** (الملف الكامل في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)):
+في **Creusot** (`v0.16.0` مع `creusot-std = "=0.16.0"`) تكتب العقود بلغة **Pearlite** داخل سمات Rust (`#[requires]`، `#[ensures]`، `#[invariant]`، `#[variant]`، `#[logic(open)]`، `#[logic(open(self))]`)، ويُترجمها المحرك إلى **Why3** الذي يوزّع التزامات البرهان على **Z3** و **CVC5** و **Alt-Ergo**. قوته الفريدة تظهر عند التعامل مع **مراجع حصرية متعددة (`&mut`)** كما في تحويل رصيد حصة مع إثبات **حفظ المجموع الكلي** (الملف الكامل في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)):
 
 ```rust
-// [أداة: يتطلب مدقّق Creusot (creusot_contracts) فوق Why3]
-use creusot_contracts::*;
+// [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]
+use creusot_std::prelude::*;
 
 pub struct BoundedCounter {
     used: u64,
@@ -311,21 +317,19 @@ pub struct BoundedCounter {
 }
 
 impl BoundedCounter {
-    /// دوال منطقية مغلقة (`#[open(self)]`) تكشف النموذج المجرد وتُخفي الحقول الخاصة
-    #[open(self)]
-    #[logic]
+    /// دوال منطقية مغلقة (`#[logic(open(self))]`) تكشف النموذج المجرد وتُخفي الحقول الخاصة
+    #[logic(open(self))]
     pub fn used_spec(self) -> Int {
         pearlite! { self.used@ } // `@` يحوّل u64 إلى Int رياضي بلا فيضان
     }
 
-    #[open(self)]
-    #[logic]
+    #[logic(open(self))]
     pub fn limit_spec(self) -> Int {
         pearlite! { self.limit@ }
     }
 
-    #[open]
-    #[predicate]
+    /// الثابت التمثيلي (`Invariant`): في Creusot v0.16.0 يُكتب بـ `#[logic(open)]` ويعيد `bool` (بلا `#[predicate]`)
+    #[logic(open)]
     pub fn invariant(self) -> bool {
         pearlite! { self.used_spec() <= self.limit_spec() }
     }
@@ -347,7 +351,7 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 }
 ```
 
-> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[open(self)] #[logic]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، بينما يبني المستدعي براهينه على العقد المجرد وحده.
+> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، بينما يبني المستدعي براهينه على العقد المجرد وحده.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
 
@@ -415,7 +419,7 @@ pub fn double_checked(n: u32) -> u32 {
 ```bash
 # Kani (Bounded Model Checking مع عقود الدوال على src/lib.rs و src/protocol.rs و src/queue.rs)
 cargo install --locked kani-verifier && cargo kani setup
-cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification
+cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification
 
 # Verus (نزّل إصدارًا مثبّتًا من https://github.com/verus-lang/verus/releases)
 verus examples/level-12-verification/formal/verus_ring_buffer.rs

@@ -88,7 +88,33 @@ pub struct ServiceReport {
 struct QueueState<const N: usize> {
     queue: RingQueue<Frame, N>,
     closed: bool,
+    worker_failed: bool,
     report: ServiceReport,
+}
+
+/// حارس إسقاط (`Drop` Guard) داخل مهمة العامل يضمن عند حدوث `panic!` أو إلغاء مفاجئ
+/// إغلاق الطابور وتسجيل فشل العامل وإيقاظ المنتِجين المنتظرين فورًا بدل التعليق حتى المهلة.
+struct WorkerExitGuard<const N: usize> {
+    shared: Arc<SharedState<N>>,
+    completed_cleanly: bool,
+}
+
+impl<const N: usize> Drop for WorkerExitGuard<N> {
+    fn drop(&mut self) {
+        if !self.completed_cleanly {
+            {
+                let mut state = self
+                    .shared
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.closed = true;
+                state.worker_failed = true;
+            }
+            self.shared.space_available.notify_waiters();
+            self.shared.item_available.notify_waiters();
+        }
+    }
 }
 
 struct SharedState<const N: usize> {
@@ -133,6 +159,9 @@ impl<const N: usize> ServiceHandle<N> {
         match self.shared.config.backpressure {
             BackpressurePolicy::RejectWhenFull => {
                 let mut state = self.lock_state();
+                if state.worker_failed {
+                    return Err(ServiceError::WorkerExited);
+                }
                 if state.closed {
                     return Err(ServiceError::ShuttingDown);
                 }
@@ -159,6 +188,9 @@ impl<const N: usize> ServiceHandle<N> {
 
                     {
                         let mut state = self.lock_state();
+                        if state.worker_failed {
+                            return Err(ServiceError::WorkerExited);
+                        }
                         if state.closed {
                             return Err(ServiceError::ShuttingDown);
                         }
@@ -210,6 +242,7 @@ impl<const N: usize> CapstoneService<N> {
             inner: Mutex::new(QueueState {
                 queue: RingQueue::new(),
                 closed: false,
+                worker_failed: false,
                 report: ServiceReport::default(),
             }),
             item_available: Notify::new(),
@@ -219,6 +252,10 @@ impl<const N: usize> CapstoneService<N> {
 
         let worker_shared = Arc::clone(&shared);
         let worker = tokio::spawn(async move {
+            let mut exit_guard = WorkerExitGuard {
+                shared: Arc::clone(&worker_shared),
+                completed_cleanly: false,
+            };
             loop {
                 let notified = worker_shared.item_available.notified();
                 tokio::pin!(notified);
@@ -232,6 +269,7 @@ impl<const N: usize> CapstoneService<N> {
                     if let Some(frame) = state.queue.try_pop() {
                         Some(frame)
                     } else if state.closed {
+                        exit_guard.completed_cleanly = true;
                         return state.report;
                     } else {
                         None
@@ -473,6 +511,96 @@ mod tests {
         assert_eq!(
             handle.submit_raw(&late).await,
             Err(ServiceError::ShuttingDown)
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_panic_closes_queue_and_wakes_waiters_immediately() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Command, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        // 1) سياسة RejectWhenFull: لا تقبل إطارات جديدة في طابور عامل منهار
+        let service_reject = CapstoneService::<2>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::RejectWhenFull,
+            },
+            |frame| async move {
+                if frame.seq == 1 {
+                    panic!("simulated worker panic under RejectWhenFull");
+                }
+            },
+        );
+        let handle_reject = service_reject.handle();
+        handle_reject.submit_raw(&mk(1)).await.unwrap();
+
+        // الانتظار الحتمي حتى انتهاء فكّ مكدس العامل وتنفيذ WorkerExitGuard::drop
+        while !service_reject.worker.is_finished() {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            handle_reject.submit_raw(&mk(2)).await,
+            Err(ServiceError::WorkerExited)
+        );
+        assert_eq!(
+            service_reject.shutdown().await,
+            Err(ServiceError::WorkerExited)
+        );
+
+        // 2) سياسة WaitWithTimeout: توقظ المنتِج المنتظر فورًا بدل التعليق حتى انقضاء المهلة الطويلة
+        let worker_started = Arc::new(Notify::new());
+        let trigger_panic = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let panic_clone = Arc::clone(&trigger_panic);
+
+        let service_wait = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(5)),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let trigger = Arc::clone(&panic_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        trigger.notified().await;
+                        panic!("simulated worker panic under WaitWithTimeout");
+                    }
+                }
+            },
+        );
+        let handle_wait = service_wait.handle();
+
+        // الإطار 1 يتوقف داخل العامل، والإطار 2 يملأ الطابور ذي السعة 1
+        handle_wait.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle_wait.submit_raw(&mk(2)).await.unwrap();
+
+        // الإطار 3 يدخل في انتظار WaitWithTimeout (مهلة 5 ثوانٍ)
+        let waiter_handle = handle_wait.clone();
+        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // إطلاق انهيار العامل -> يجب أن يستيقظ المنتظر فورًا بخطأ WorkerExited قبل انقضاء المهلة
+        trigger_panic.notify_one();
+        let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_submit)
+            .await
+            .expect("WaitWithTimeout waiter must wake immediately on worker panic")
+            .expect("waiter task should not panic");
+        assert_eq!(waiter_res, Err(ServiceError::WorkerExited));
+
+        // أي إرسال لاحق يُرفض فورًا كذلك
+        assert_eq!(
+            handle_wait.submit_raw(&mk(4)).await,
+            Err(ServiceError::WorkerExited)
+        );
+        assert_eq!(
+            service_wait.shutdown().await,
+            Err(ServiceError::WorkerExited)
         );
     }
 }
