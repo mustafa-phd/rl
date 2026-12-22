@@ -474,14 +474,13 @@ pub fn strided_sum_u64(buf: &[u64], stride_elems: usize, steps: usize) -> u64 {
         return 0;
     }
     let len = buf.len();
+    let step = stride_elems % len;
     let mut idx = 0usize;
     let mut acc = 0u64;
     for _ in 0..steps {
         acc = acc.wrapping_add(buf[idx]);
-        idx += stride_elems;
-        if idx >= len {
-            idx %= len;
-        }
+        let dist = len - idx;
+        idx = if step < dist { idx + step } else { step - dist };
     }
     acc
 }
@@ -676,6 +675,58 @@ mod tests {
         let s_coprime = strided_sum_u64(&buf, 520, 64);
         assert!(s_pow2 > 0);
         assert!(s_coprime > 0);
+    }
+
+    #[test]
+    fn strided_sum_u64_handles_large_strides_and_edge_cases_without_overflow() {
+        fn expected_strided_sum(buf: &[u64], stride_elems: usize, steps: usize) -> u64 {
+            if buf.is_empty() || stride_elems == 0 {
+                return 0;
+            }
+            let len = buf.len() as u128;
+            let stride = stride_elems as u128;
+            let mut idx = 0u128;
+            let mut acc = 0u64;
+            for _ in 0..steps {
+                acc = acc.wrapping_add(buf[idx as usize]);
+                idx = (idx + stride) % len;
+            }
+            acc
+        }
+
+        // Empty slice and zero-stride / zero-step edge cases
+        assert_eq!(strided_sum_u64(&[], usize::MAX, 8), 0);
+        assert_eq!(strided_sum_u64(&[], 0, 8), 0);
+        assert_eq!(strided_sum_u64(&[10, 20, 30, 40], 0, 8), 0);
+        assert_eq!(strided_sum_u64(&[10, 20, 30, 40], usize::MAX, 0), 0);
+
+        // Single-element slice (len == 1)
+        assert_eq!(strided_sum_u64(&[42], 1, 5), 42 * 5);
+        assert_eq!(strided_sum_u64(&[42], usize::MAX, 5), 42 * 5);
+
+        // Stride equal to buf.len() (step == 0, stays at index 0)
+        let data_pow2 = [10u64, 20, 30, 40];
+        assert_eq!(strided_sum_u64(&data_pow2, data_pow2.len(), 6), 10 * 6);
+        assert_eq!(
+            strided_sum_u64(&data_pow2, data_pow2.len() * 2, 6),
+            expected_strided_sum(&data_pow2, data_pow2.len() * 2, 6)
+        );
+
+        // Power-of-two (len = 4) and non-power-of-two (len = 6, len = 7) slices with extreme strides
+        let data_non_pow2 = [1u64, 2, 4, 8, 16, 32];
+        let data_prime = [3u64, 5, 7, 11, 13, 17, 19];
+        for buf in [&data_pow2[..], &data_non_pow2[..], &data_prime[..]] {
+            for stride in [usize::MAX, usize::MAX - 1, buf.len(), buf.len() + 1] {
+                for steps in [0, 1, 2, 10] {
+                    assert_eq!(
+                        strided_sum_u64(buf, stride, steps),
+                        expected_strided_sum(buf, stride, steps),
+                        "mismatch for len={}, stride={stride}, steps={steps}",
+                        buf.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
