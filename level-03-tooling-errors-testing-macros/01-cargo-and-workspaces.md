@@ -37,20 +37,22 @@ fn main() {
 ```toml
 # الجذر: Cargo.toml (Virtual Workspace)
 [workspace]
-resolver = "2"
+resolver = "3"        # متاح منذ Rust 1.84.0 وافتراضي في Edition 2024 (Rust 1.85.0)
 members = ["crates/core-lib", "crates/cli-app"]
 
 [workspace.package]
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 
 [profile.release]
-lto = "thin"          # تحسين عبر الحزم (Link-Time Optimization)
-codegen-units = 1     # تحسين أعلى مقابل زمن بناء أطول قليلًا
-strip = "symbols"     # تصغير حجم الملف التنفيذي النهائي
+lto = "thin"               # تحسين عبر الحزم (Link-Time Optimization)
+codegen-units = 1          # تحسين أعلى مقابل زمن بناء أطول قليلًا
+strip = "symbols"          # يزيل رموز التصحيح كليًا لتصغير حجم الثنائي النهائي
+# بديل للإنتاج القابل للتشخيص: split-debuginfo = "packed" يفصل الرموز في ملف جانبي بدل حذفها
 ```
 
 ```toml
@@ -78,11 +80,13 @@ serde = { workspace = true, optional = true }
 ### خطأ قريب (Near-Miss)
 
 ```rust
+#![deny(private_interfaces)] // منذ Rust 1.74.0 (RFC 2145)، تحذير private_interfaces يكون warn افتراضيًا!
+
 mod internal {
     struct SecretKey(u64); // خاص بالوحدة internal فقط (بدون pub)
 
     pub fn create_key() -> SecretKey {
-        // ❌ تحذير private_interfaces وخطأ ترجمة (type SecretKey is private): دالة عامة تُرجع نوعًا خاصًا غير مرئي للمستدعي!
+        // ❌ خطأ ترجمة عند تفعيل deny(private_interfaces): دالة عامة تُرجع نوعًا خاصًا غير مرئي للمستدعي!
         SecretKey(42)
     }
 }
@@ -92,23 +96,25 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** قاعدة الخصوصية في Rust تمنع تسرّب الأنواع الخاصة عبر الواجهات العامة (`private-in-public`). اجعل الدالة `pub(crate)` أو غلّف النتيجة في نوع عام ذي حقول خاصة.
+**لماذا يفشل؟** منذ **Rust 1.74.0 (RFC 2145)**، قاعدة `private_interfaces` هي **تحذير افتراضي (`warn-by-default`)**؛ أي أن `let _k = internal::create_key();` **ينجح في الترجمة مع تحذير** ما لم تفعّل `#![deny(private_interfaces)]` (أو تسمِّ النوع الخاص صراحةً مثل `let _k: internal::SecretKey = ...` فيفشل بـ `E0603`). الحل الهندسي: اجعل الدالة `pub(crate)` أو غلّف النتيجة في نوع عام ذي حقول خاصة.
 
 ## مقارنة عناصر إدارة البناء في Cargo
 
 | العنصر | الغرض الهندسي | القاعدة الذهبية |
 | --- | --- | --- |
-| **`Cargo.lock`** | تثبيت شجرة التبعيات الدقيقة لإعادة بناء متطابقة | يُحفظ في Git **للتطبيقات التنفيذية**، ويُترك اختياريًا للمكتبات البحتة |
+| **`Cargo.lock`** | تثبيت شجرة التبعيات الدقيقة لإعادة بناء متطابقة | يُحفظ في Git **دائمًا** للتطبيقات التنفيذية (ومساحات العمل التي تحوي تطبيقًا)، **ولا يُحفظ للمكتبات البحتة** (كما في [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md)) حتى تختبر المكتبة أحدث الإصدارات المتوافقة مع `SemVer` |
 | **Feature Flags** | تفعيل قدرات اختيارية وقت الترجمة (`#[cfg(feature = "...")]`) | يجب أن تكون **إضافية (Additive)** فقط — لا تجعل ميزة تُعطّل ميزة أخرى |
-| **Feature Unification** | دمج Cargo لكل الـ Features المفعّلة لنفس التبعية عبر الـ Workspace | إذا فعّلت حزمة A ميزة `x` في `serde`، تُفعَّل أيضًا لحزمة B تلقائيًا |
-| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ | `dev` يفعّل `overflow-checks` ورموز التصحيح؛ `release` يفعّل `opt-level = 3` |
+| **Feature Unification** | دمج Cargo لكل الـ Features المفعّلة لنفس التبعية عبر الـ Workspace | إذا فعّلت حزمة A ميزة `x` في `serde`، تُفعَّل أيضًا لحزمة B تلقائيًا؛ افحصها عبر **`cargo tree -e features`** |
+| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ وحجم الثنائي | `strip = "symbols"` يحذف رموز التصحيح لتقليص الحجم، أما **`split-debuginfo = "packed"`** (أو `"unpacked"`) فيفصلها في ملف مستقل (`.dwp`/`.dSYM`/`.pdb`) لتشخيص الأعطال لاحقًا دون تضخيم الثنائي المنشور |
+| **`rust-toolchain.toml`** | تثبيت إصدار `rustc` والمكوّنات (`rustfmt`, `clippy`) لكل الفريق و CI | يمنع انحراف سلوك المترجم والتحذيرات بين أجهزة المطوّرين وخوادم البناء |
 
 ## 1. سكربتات البناء (`build.rs`): نموذج التنفيذ ومخاطر سلسلة التوريد
 
 ملف **`build.rs`** في جذر الحزمة هو برنامج Rust عادي يُترجم ويُنفَّذ على **جهاز المضيف (Host)** *قبل* ترجمة الحزمة نفسها، لتوليد كود داخل `OUT_DIR` أو ربط مكتبات C/النظام أو تمرير أعلام `#[cfg(...)]` عبر طباعة توجيهات `cargo::` على `stdout`.
 
 - **نموذج التنفيذ والتبعيات:** تبعيات `build.rs` تُعلن تحت **`[build-dependencies]`** فقط (تُبنى للمضيف ولا تُدمج في الملف التنفيذي النهائي).
-- **مُحفّزات إعادة البناء (`cargo::rerun-if-changed`):** افتراضيًا، يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف** في الحزمة. بمجرد طباعة سطر واحد `cargo::rerun-if-changed=...`، يتوقف Cargo عن مراقبة بقية الملفات ويراقب فقط المسارات التي صرّحت بها — لذلك أدرِج `build.rs` نفسه مع أي ملف أصول أو ترويسة C تعتمد عليها، واستخدم `cargo::rerun-if-env-changed=VAR` لمتغيرات البيئة.
+- **مُحفّزات إعادة البناء وتوجيهات `cargo::` الحديثة (منذ Rust 1.77.0):** صيغة النقطتين المزدوجتين **`cargo::`** (`cargo::rerun-if-changed`، `cargo::rerun-if-env-changed`، `cargo::error`) استقرّت في **Rust 1.77.0** (بدلًا من `cargo:` القديمة). افتراضيًا يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف**؛ بمجرد طباعة `cargo::rerun-if-changed=...` يتوقف عن المراقبة الشاملة، لذا أدرِج `build.rs` نفسه مع أي ملف تعتمد عليه.
+- **التحقق من أعلام `cfg` وأخطاء البناء المنظّمة:** استخدم **`cargo::rustc-check-cfg=cfg(custom_flag)`** (منذ **Rust 1.80.0**) لتعريف أعلام `#[cfg(...)]` المخصصة وإسكات تحذير `unexpected_cfgs` دون تعطيل الفحص، واستخدم **`cargo::error=...`** (منذ **Rust 1.77.0**) لإصدار رسالة خطأ نظيفة إلى Cargo بدل `panic!` الصاخب.
 - **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله حزم `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو حتى فهرسة `rust-analyzer`؛ أي تبعية خبيثة تستطيع قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة** قبل أن تشغّل برنامجك أصلًا!
   - **التخفيف العملي:** قلّل الاعتماد على الحزم ذات `build.rs` متى توفّر بديل Rust نقي، راجعها بأدوات مثل `cargo-vet` و `cargo-deny`، واعزل بيئة بناء CI بلا أسرار غير لازمة.
 
@@ -117,14 +123,22 @@ fn main() {
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    // 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة Cargo الحديثة `cargo::`)
+    // 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة `cargo::` منذ Rust 1.77.0)
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=schema/protocol.txt");
     println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
+    // 2) تسجيل علم cfg مخصّص حتى لا يُطلق rustc تحذير unexpected_cfgs (منذ Rust 1.80.0)
+    println!("cargo::rustc-check-cfg=cfg(strict_audit)");
 
-    // 2) توليد كود Rust وقت الترجمة داخل مجلد OUT_DIR المعزول (لا تكتب أبدًا داخل src/)
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("Cargo يضبط OUT_DIR دائمًا"));
     let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
+    if tag.trim().is_empty() {
+        // 3) خطأ بناء منظّم إلى Cargo بدل panic! (منذ Rust 1.77.0)
+        println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
+        std::process::exit(1);
+    }
+
+    // 4) توليد كود Rust وقت الترجمة داخل مجلد OUT_DIR المعزول (لا تكتب أبدًا داخل src/)
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("Cargo يضبط OUT_DIR دائمًا"));
     fs::write(out_dir.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?};\n"))
         .expect("فشل كتابة الملف المولَّد");
 }
@@ -155,17 +169,18 @@ workspace = true
 
 - **لماذا `priority = -1` لمجموعات Clippy؟** عند تفعيل مجموعة واسعة مثل `pedantic` مع استثناء أو تشديد قاعدة فرعية داخلها (مثل `unwrap_used = "deny"` أو `module_name_repetitions = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع خطأ تعارض الأولويات في Cargo.
 
-## 3. محلّل التبعيات `resolver = "3"` (Edition 2024) مقابل `resolver = "2"`
+## 3. محلّل التبعيات `resolver = "3"` (منذ Rust 1.84.0 وافتراضي في Edition 2024 / 1.85.0) مقابل `resolver = "2"`
 
-اختيار إصدار المحلّل في `[workspace]` يحدد كيف يوحّد Cargo الـ Features وكيف يختار إصدارات التبعيات المتوافقة مع إصدار المترجم لديك (**MSRV** — Minimum Supported Rust Version).
+اختيار إصدار المحلّل في `[workspace]` يحدد كيف يوحّد Cargo الـ Features وكيف يختار إصدارات التبعيات المتوافقة مع إصدار المترجم لديك (**MSRV** — Minimum Supported Rust Version). استقرّ **`resolver = "3"`** في **Rust 1.84.0** وأصبح الافتراضي مع **Edition 2024 (Rust 1.85.0)**.
 
 | المحلّل | الإصدار الافتراضي | توحيد Features (`build`/`dev`/target) | الوعي بـ MSRV (`package.rust-version`) | متى تستخدمه؟ |
 | --- | --- | --- | --- | --- |
 | **`resolver = "1"`** | Edition 2015 / 2018 | يدمجها معًا (قد يُفعّل `std` خطأً في `no_std`) | **لا** | مشاريع قديمة فقط — تجنّبه في أي مشروع جديد |
 | **`resolver = "2"`** | Edition 2021 | **يفصلها بدقة** (يمنع تسرب `dev`/`build` Features) | **لا** (يختار أحدث إصدار SemVer حتى لو كسر `rust-version`) | مشاريع Edition 2021 التي لا تعتمد على حل MSRV التلقائي |
-| **`resolver = "3"`** | **Edition 2024** | **يفصلها بدقة** (يرث كل سلوك `"2"`) | **نعم** — يتجنب اختيار إصدارات تبعيات تتطلب `rustc` أحدث من `rust-version` | **الخيار الموصى به** في Edition 2024 ومساحات العمل التي تلتزم بـ MSRV ثابت |
+| **`resolver = "3"`** | **Edition 2024 (1.85.0)**؛ متاح منذ **1.84.0** | **يفصلها بدقة** (يرث كل سلوك `"2"`) | **نعم** — يتجنب اختيار إصدارات تبعيات تتطلب `rustc` أحدث من `rust-version` | **الخيار الموصى به** في Edition 2024 ومساحات العمل التي تلتزم بـ MSRV ثابت |
 
 - **ملاحظة Virtual Workspace:** ملف `Cargo.toml` الجذر لمساحة عمل افتراضية لا يملك حقل `edition`؛ لذا يظل الافتراضي فيه `"1"` ما لم تكتب صراحةً **`resolver = "2"`** أو **`resolver = "3"`** داخل `[workspace]`.
+- **تتبّع توحيد الميزات وتثبيت السلسلة:** شغّل `cargo tree -e features` لمعرفة أي حزمة فعّلت ميزة غير متوقعة في شجرة التبعيات، وضع ملف `rust-toolchain.toml` في الجذر لتثبيت إصدار `rustc` والمكوّنات (`clippy`, `rustfmt`) عبر CI وبيئات التطوير.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
