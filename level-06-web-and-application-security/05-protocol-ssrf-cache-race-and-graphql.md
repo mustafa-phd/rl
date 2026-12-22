@@ -213,7 +213,8 @@ fn main() {
 | **`CL.TE`** | `Content-Length: 6` + `Transfer-Encoding: chunked` وجسم `0\r\n\r\nG` (الوكيل يمرّر 6 بايتات، الخلفي ينهي الطلب عند `0\r\n\r\n` ويُلحق `G` بأول طلب الضحية التالي!) | `RFC 9112 §6.3`: **رفض فوري** لأي طلب يجمع `Content-Length` مع `Transfer-Encoding` بدل الترجيح بينهما |
 | **`TE.CL`** | `Content-Length: 3` + `Transfer-Encoding: chunked` وجسم `8\r\nSMUGGLED\r\n0\r\n\r\n` (الوكيل يقرأ القطع كاملة، الخلفي يقف بعد 3 بايتات ويعامل `SMUGGLED...` كطلب ثانٍ!) | فرض قاعدة تأطير واحدة غير غامضة، ورفض أي بايتات ذيل بعد `0\r\n\r\n` أو امتدادات قطع مشبوهة (`5;ext=x`) |
 | **`TE.TE` (تمويه الترويسة)** | `Transfer-Encoding: chunked` مع ترويسة مموّهة `Transfer-Encoding: xchunked` أو `Transfer-Encoding : chunked` (مسافة قبل `:`) أو `obs-fold` (سطر استمرار يبدأ بمسافة) | `RFC 9112 §5.1–5.2`: رفض تكرار `Transfer-Encoding`، رفض أي قيمة غير `chunked` الحرفية، رفض المسافة قبل `:`، ورفض `obs-fold` و`Bare LF` |
-| **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113` بحظر `transfer-encoding`/`connection` وأحرف `\r\n\0` ومطابقة `content-length` للطول الفعلي |
+| **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113/9110` بحظر `transfer-encoding`/`connection` ورفض **جميع أحرف التحكم المحظورة `(b < 0x20 && b != b'\t') || b == 0x7f`** ومطابقة `content-length` للطول الفعلي |
+| **`HTTP/3 (QUIC)` Smuggling / Downgrade** | وكيل حافة ينهي `HTTP/3` (ترويسات `QPACK` فوق `QUIC`) ويخفضه إلى `HTTP/1.1` أو `HTTP/2` داخليًا؛ فتظهر تباينات بين `:authority` و`Host` أو ترويسات `hop-by-hop` أو أطوال جسم متعارضة (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف، وفرض قواعد **`RFC 9114`** الصارمة عند أي تخفيض (رفض `:authority` المتعارض مع `Host`، رفض أحرف التحكم، وتطابق `content-length`) |
 
 **مثال Rust قابل للتشغيل: مدقّق تأطير `RFC 9112/9113` لصدّ `CL.TE`/`TE.CL`/`TE.TE` و`H2 Downgrade`**
 
@@ -379,6 +380,9 @@ fn main() {
   2. **`Fat GET`:** إرسال طلب `GET /api/data` يحمل جسمًا (`body: "callback=evil"`)؛ الـ CDN يتجاهل جسم `GET` في مفتاح الكاش بينما يقرأه التطبيق ويعكسه!
   3. **`Parameter Cloaking`:** إرسال `/js/app?utm_content=1;callback=evil`؛ الـ CDN يفصل المعاملات بـ `&` فقط فيستبعد `utm_content` بالكامل، بينما يفصل الخادم الخلفي بـ `;` وينفّذ `callback=evil`!
 - **`Web Cache Deception` (خداع الكاش):** يرسل المهاجم للضحية رابطًا مثل `https://app.example.com/account/settings/nonexistent.css` (أو `/account/settings;v=1.js`). الخادم يعالج `/account/settings` ويرجع بيانات الضحية، بينما يرى الـ CDN الامتداد `.css` فيُخزّن الرد الخاص في الكاش العام!
+- **تدافع الكاش (`Cache Stampede` / Thundering Herd) ومخاطر تخزين ترويسات الجلسات:**
+  - **`Cache Stampede`:** عند انتهاء صلاحية مفتاح كاش ساخن، تضرب آلاف الطلبات المتزامنة قاعدة البيانات دفعة واحدة (`Self-Inflicted DoS`). **الدفاع:** دمج الطلبات المتماثلة (**`Singleflight` / Request Coalescing**) بحيث تحسب مهمة واحدة النتيجة وتنتظرها البقية، مع **عشوائية مهلة الصلاحية (`Jittered TTL`)** وتحديث خلفي (**`Stale-While-Revalidate`**).
+  - **مخاطر تخزين `Set-Cookie` و`Authorization` و`Cookie`:** إذا خزّن CDN استجابةً تحوي **`Set-Cookie: session=...`** فسيحصل **كل زائر تالٍ** على جلسة الضحية (**استيلاء فوري على الحساب!**). وبالمثل، تخزين ردود تعتمد على `Authorization` أو `Cookie` دون `Cache-Control: private, no-store` يسرّب بيانات المستخدمين عبر الكاش المشترك؛ جرّد `Set-Cookie` دائمًا من المسارات القابلة للتخزين المؤقت.
 - **الدفاع المعماري في Rust:** تطبيع مفتاح الكاش بقائمة سماح صارمة للمعاملات، رفض `Fat GET` و`;` في الاستعلام، رفض ترويسات `X-Forwarded-*` غير الموثوقة، رفض الامتدادات الثابتة تحت المسارات الحساسة، وفرض **`Cache-Control: no-store, private`** لكل استجابة مصادَق عليها وترويسة **`Vary`** لكل ترويسة مؤثرة.
 
 ```rust
@@ -554,7 +558,7 @@ fn main() {
 - **نموذج الفشل (`TOCTOU` + `Single-Packet Attack`):** قراءة الرصيد (`SELECT balance`)، ثم التحقق في التطبيق (`if balance >= 30`)، ثم الخصم (`UPDATE balance = balance - 30`). في هجوم **الحزمة الواحدة (`Single-Packet Attack` فوق HTTP/2)** يجمع المهاجم 20 طلبًا داخل **حزمة TCP واحدة** بإرسال البايت الأخير من كل تيار معًا، فيلغي تباين زمن الشبكة (`Jitter`) وتدخل الطلبات كلها نافذة الفحص في الميكروثانية نفسها!
 - **الدفاع المعماري في Rust + قاعدة البيانات:**
   1. **التحديث الذرّي بـ CAS (`AtomicU64::compare_exchange_weak`)** في الذاكرة المحلية، أو **`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`** في قاعدة البيانات (عملية ذرّية واحدة بلا نافذة TOCTOU).
-  2. **مفاتيح التكافؤ (`Idempotency Keys`):** عمود `UNIQUE(idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة أو الإرسال المتوازي.
+  2. **مفاتيح التكافؤ (`Idempotency Keys`) وحدود الإخلاء بالذاكرة (`IdempotentReservationGuard`):** عمود `UNIQUE(tenant_id, idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة أو الإرسال المتوازي. **تنبيه معماري حاسم:** حارس الذاكرة المحدود بإخلاء **`FIFO`** (مثل `IdempotentReservationGuard` في المختبر) مناسب للتوضيح المحلي فقط؛ إذ لو تسبّبت ذروة مرور في إخلاء مفتاح قبل انتهاء نافذة إعادة المحاولة (`Retry Window`) فستنجح إعادة الإرسال في خصم الرصيد مرتين! في الإنتاج اربط التكافؤ بقيد **`DB UNIQUE`** (أو `Redis SET NX EX`) بـ **`TTL` أطول صراحةً من نافذة إعادة المحاولة** (مثل 24–72 ساعة).
   3. **تفكيك صياغة `compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)`:** تقارن القيمة الذرّية الحالية بـ `current` وتستبدلها بـ `next` في تعليمة عتاد واحدة (مثل `LOCK CMPXCHG` على x86)؛ إن سبقها خيط آخر تعيد `Err(observed)` فتعيد الحلقة الفحص على القيمة الجديدة دون أي تجاوز للحد!
 
 ```rust
@@ -594,10 +598,74 @@ fn main() {
 ### 5. حقن ترويسة `Host` (`Host Header Injection`) وإعادة التوجيه المفتوحة (`Open Redirect`)
 
 - **`Host Header Injection` (تسميم رابط إعادة تعيين كلمة المرور):** إذا بنى الخادم رابط الاستعادة من `req.host()` أو `X-Forwarded-Host`، يرسل المهاجم `Host: evil.com` فيصل للضحية بريد رسمي يوجّهه نحو `evil.com`! **الدفاع:** بناء جميع الروابط المطلقة من ثابت إعدادات الخادم **`CANONICAL_BASE_URL`** فقط.
-- **`Open Redirect` وتجاوز الشرطة المائلة العكسية المشفّرة (`/%5cevil.com`):**
+- **`Open Redirect` وتجاوز الشرطة المائلة العكسية المشفّرة (`/%5cevil.com`) وقائمة المنافذ (`Port Allowlist`):**
   - وفق **معيار WHATWG URL Standard**، تُطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` داخل مخططات الويب الخاصة (`http`, `https`, `ws`, `wss`). لذلك يُفسَّر `/\evil.com` مباشرةً كـ `//evil.com` (رابط نسبي للبروتوكول يتّجه إلى `https://evil.com`)!
   - **أين يفشل الفحص السطحي `!next.contains('\\')`؟** إذا أرسل المهاجم **`/%5cevil.com`** أو **`/%5Cevil.com`** أو **`/%2f%2fevil.com`** أو الترميز المزدوج **`/%255cevil.com`**، ثم فكّ وكيل عكسي أو إطار عمل الترميز قبل إصدار ترويسة `Location`، ينقلب الرابط إلى `/\evil.com` ثم `//evil.com`!
-  - **الدفاع:** فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم (`< 0x20` أو `0x7f`) أو مسافة مباشرةً بعد `/`.
+  - **الدفاع:** للروابط النسبية: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم (`< 0x20` أو `0x7f`) أو مسافة مباشرةً بعد `/`. وللروابط المطلقة المسموحة في **`validate_safe_redirect`**: افرض قائمة بيضاء للمخطط (`https` فقط) والمضيف **والمنفذ أيضًا (`port == 443` افتراضيًا)** حتى لا يُعاد التوجيه إلى خدمة جانبية غير مقصودة على نفس المضيف (مثل `:8443` أو `:8080`).
+- **اجتياز المسار من جانب العميل (`Client-Side Path Traversal — CSPT`):** عندما تبني واجهة JS طلبًا مصادَقًا بدمج معامل رابط دون ترميز (`fetch("/api/users/" + id + "/profile")`)، يمرّر المهاجم `id = "../admin/revoke?x="` فيطبّع المتصفح `..` ويرسل طلبًا مصادَقًا إلى `/api/admin/revoke` بنفس الأصل! **الدفاع:** ترميز كل معامل بـ `encodeURIComponent(id)` في العميل + التحقق الصارم من صيغة المعرّف (`UUID`/`u64`) في خادم Rust.
+- **تلوّث معاملات `HTTP` (`HPP`) وتلوّث المعاملات من جانب الخادم (`SSPP`):**
+  - **`HPP`:** إرسال `?id=1&id=2` فيفحص WAF القيمة الأولى (`1`) بينما يقرأ الخادم الخلفي القيمة الثانية (`2`) أو يدمجهما؛ الحل في Rust هو رفض تكرار المفاتيح الحساسة (كما في `canonical_cache_key` أعلاه).
+  - **`SSPP`:** عندما يدمج الخادم مدخل المستخدم نصيًا داخل طلب HTTP داخلي (`http://internal/users?name={user}&role=user`)، يرسل المهاجم `alice%26role=admin%23` فيقرأ الخادم الداخلي `role=admin` ويقطع بقية الاستعلام! **الدفاع:** ابنِ الاستعلامات الداخلية دائمًا عبر مرمِّز مهيكل (`reqwest::RequestBuilder::query(&[("name", user)])` أو `url::form_urlencoded`)، لا `format!` أبدًا.
+- **أمن الـ `Webhooks` (توقيع `HMAC` على الجسم الخام + نافذة الطابع الزمني + منع إعادة التشغيل `Nonce`):**
+  - **خطأ قاتل:** فك تسلسل JSON ثم إعادة تسلسله قبل حساب `HMAC` (تغيير المسافات أو ترتيب المفاتيح يكسر التوقيع أو يفتح ثغرات تفاوت محلّلات!).
+  - **المعيار الصحيح:** احسب `HMAC-SHA256` على **البايتات الخام للطلب (`axum::body::Bytes`)** مسبوقةً بالطابع الزمني (`{timestamp}.{raw_body}`), تحقّق من **حداثة الطابع الزمني** (`|now - ts| <= 300s`)، خزّن **`event_id`/`nonce`** في مخزن بـ `TTL > 300s` لرفض إعادة التشغيل داخل النافذة نفسها، وقارن التوقيع بزمن ثابت (`subtle::ConstantTimeEq`).
+
+```rust
+use std::collections::HashSet;
+
+fn webhook_mac(secret: &[u8], timestamp: i64, raw_body: &[u8]) -> u64 {
+    let ts_bytes = timestamp.to_be_bytes();
+    let len_bytes = (raw_body.len() as u64).to_be_bytes();
+    let mut acc: u64 = 0xcbf29ce484222325;
+    for part in [secret, &ts_bytes, &len_bytes, raw_body] {
+        for &b in part {
+            acc ^= b as u64;
+            acc = acc.wrapping_mul(0x100000001b3);
+        }
+    }
+    acc
+}
+
+fn verify_webhook(
+    secret: &[u8],
+    now_unix: i64,
+    timestamp: i64,
+    nonce: &str,
+    raw_body: &[u8],
+    provided_sig_hex: &str,
+    seen_nonces: &mut HashSet<String>,
+) -> Result<(), &'static str> {
+    if (now_unix - timestamp).abs() > 300 {
+        return Err("webhook timestamp outside 5m freshness window");
+    }
+    let expected = format!("{:016x}", webhook_mac(secret, timestamp, raw_body));
+    let ct_match = expected.len() == provided_sig_hex.len()
+        && expected
+            .bytes()
+            .zip(provided_sig_hex.bytes())
+            .fold(0u8, |d, (a, b)| d | (a ^ b))
+            == 0;
+    if !ct_match {
+        return Err("invalid webhook HMAC over raw body");
+    }
+    if !seen_nonces.insert(nonce.to_string()) {
+        return Err("webhook nonce replay rejected");
+    }
+    Ok(())
+}
+
+fn main() {
+    let secret = b"whsec_prod_key";
+    let body = br#"{"event":"invoice.paid","amount":500}"#;
+    let ts = 1_760_000_000i64;
+    let sig = format!("{:016x}", webhook_mac(secret, ts, body));
+    let mut seen = HashSet::new();
+    assert!(verify_webhook(secret, ts + 20, ts, "evt_1", body, &sig, &mut seen).is_ok());
+    assert!(verify_webhook(secret, ts + 25, ts, "evt_1", body, &sig, &mut seen).is_err()); // replay
+    assert!(verify_webhook(secret, ts + 400, ts, "evt_2", body, &sig, &mut seen).is_err()); // stale
+    println!("Webhook raw-body HMAC + timestamp + nonce replay guard verified");
+}
+```
 
 ### 6. أمن **`GraphQL`** (التضخيم، المقاطع الدائرية، الاستكشاف، وتفويض كل محلّل)
 
@@ -605,7 +673,7 @@ fn main() {
 | --- | --- | --- |
 | **`Introspection` وتلميحات الحقول (`Field Suggestions`)** | استعلام `__schema` يكشف المخطط؛ وحتى بعد تعطيله، إرسال حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` فيُعيد بناء المخطط! | تعطيل Introspection (`.disable_introspection()`) **وحجب** تلميحات `Did you mean ...` في رسائل خطأ الإنتاج |
 | **`Batching` و`Aliasing` (تجاوز Rate Limit)** | مصفوفة JSON من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...) a2: verifyOtp(...)`) في طلب HTTP واحد لتخمين `OTP` | فرض `max_batch_size` صارم + `max_aliases` + تطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** لا طلبات HTTP |
-| **التداخل العميق والمقاطع الدائرية وكائنات الإدخال** | `user { friends { friends { ... } } }` أو مقاطع دائرية `fragment A on User { ...B } fragment B on User { ...A }` أو كائنات إدخال متداخلة `(filter: { a: { b: { c: ... } } })` | فرض حدود العمق والتكلفة **بعد توسعة المقاطع** مع كشف الدورات (`DFS visiting set`) + سقف عمق كائنات الإدخال |
+| **التداخل العميق والمقاطع الدائرية ومضاعفات الترقيم (`List Multipliers`)** | `user { friends { friends { ... } } }` أو مقاطع دائرية `fragment A on User { ...B }` أو **قنبلة مضاعِفة للترقيم** بعمق 3 فقط: `users(first: 10000) { posts(first: 10000) { id } }` (تُنتج `100,000,000` تنفيذ محلّل!) | فرض حدود العمق والتكلفة **بعد توسعة المقاطع** مع كشف الدورات (`DFS visiting set`) + **حساب التكلفة الضربية (`parent_multiplier * list_arg`)** في `validate_graphql_document` وسقف عمق كائنات الإدخال |
 | **غياب التفويض على مستوى الحقل (`Field-Level Authz`)** | السماح للمستخدم بقراءة `user(id: 5) { name }` فينسى المطور حماية حقل `salary` أو `adminNotes` داخل نفس النوع `User` | تفويض صريح داخل **كل محلّل حقل (`Per-Resolver Guard`)** بمبدأ `Fail-Closed` (لا يكفي تفويض الاستعلام الجذري فقط!) |
 
 ```rust
@@ -657,7 +725,23 @@ fn main() {
     assert!(authorize_field("User", "name", false, false).is_ok());
     assert!(authorize_field("User", "salary", false, true).is_ok());
     assert!(authorize_field("User", "salary", false, false).is_err());
-    println!("GraphQL cycle detector & per-resolver field authz verified");
+
+    // حساب التكلفة الضربية لقوائم الترقيم: users(first: 10000) { posts(first: 10000) { id } }
+    fn graphql_multiplicative_cost(list_limits: &[u64], max_cost: u64) -> Result<u64, &'static str> {
+        let mut total = 0u64;
+        let mut mult = 1u64;
+        for &limit in list_limits {
+            mult = mult.saturating_mul(limit.max(1));
+            total = total.saturating_add(mult);
+            if total > max_cost {
+                return Err("GraphQL multiplicative pagination cost exceeded");
+            }
+        }
+        Ok(total)
+    }
+    assert!(graphql_multiplicative_cost(&[20, 10], 10_000).is_ok());
+    assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
+    println!("GraphQL cycle detector, multiplicative cost & per-resolver field authz verified");
 }
 ```
 
@@ -806,4 +890,4 @@ fn main() {
 - اعتمد **`HTTP/2` من الطرف إلى الطرف** وصرامة **RFC 9112/9113** ضد `CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`، وطبّع مفتاح الكاش مع `Cache-Control: no-store, private` و`Vary` ضد **Cache Poisoning/Deception**، وفكّ الترميز التكراري لصدّ **`/%5cevil.com`** في `Open Redirect`.
 - أغلق **شروط السباق (`Single-Packet Attack`)** بـ `AtomicU64` CAS / التحديثات الذرّية في DB ومفاتيح `Idempotency`، وحصّن **`GraphQL`** بكشف المقاطع الدائرية وتعطيل Introspection/Field Suggestions وتفويض كل محلّل حقل.
 
-**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html), [PortSwigger SSRF, Request Smuggling, Cache & Race Conditions Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113), [WHATWG URL Standard](https://url.spec.whatwg.org/), [`docs.rs/hyper`](https://docs.rs/hyper/), [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md)
+**المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html), [PortSwigger SSRF, Request Smuggling, Cache & Race Conditions Labs](https://portswigger.net/web-security/all-labs), [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112), [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113), [RFC 9114 — HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114), [WHATWG URL Standard](https://url.spec.whatwg.org/), [PortSwigger Server-Side Parameter Pollution](https://portswigger.net/web-security/api-testing/server-side-parameter-pollution), [`docs.rs/hyper`](https://docs.rs/hyper/), [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md)

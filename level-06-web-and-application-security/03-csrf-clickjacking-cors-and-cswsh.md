@@ -13,10 +13,19 @@
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
 
 ```rust
-// توقيع مبسط تعليمي لتمثيل HMAC-SHA256 في std (في الإنتاج استخدم hmac + sha2 + subtle)
-fn keyed_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
+// توقيع مبسط تعليمي لتمثيل HMAC-SHA256 مسبوق بالطول في std (في الإنتاج استخدم hmac + sha2 + subtle)
+// ربط الطول قبل كل حقل: len(session_id) || session_id || len(nonce) || nonce يمنع تصادم الحدود (مثل "a|b"+"c" مقابل "a"+"b|c")
+fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
+    let sid_len = (session_id.len() as u64).to_be_bytes();
+    let nonce_len = (nonce.len() as u64).to_be_bytes();
     let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [secret, b"|", session_id.as_bytes(), b"|", nonce.as_bytes()] {
+    for part in [
+        secret,
+        &sid_len,
+        session_id.as_bytes(),
+        &nonce_len,
+        nonce.as_bytes(),
+    ] {
         for &b in part {
             acc ^= b as u64;
             acc = acc.wrapping_mul(0x100000001b3);
@@ -52,7 +61,7 @@ struct CsrfGuard<'a> {
 impl<'a> CsrfGuard<'a> {
     // إصدار رمز مرتبط بالجلسة: "<nonce>.<mac_hex>" — لا يمكن لمهاجم على نطاق فرعي تزويره!
     fn issue_token(&self, session_id: &str, nonce: &str) -> String {
-        let mac = keyed_mac(self.server_secret, session_id, nonce);
+        let mac = compute_mac(self.server_secret, session_id, nonce);
         format!("{nonce}.{mac:016x}")
     }
 
@@ -64,13 +73,14 @@ impl<'a> CsrfGuard<'a> {
         cookie_token: &str,
         header_token: &str,
     ) -> Result<(), CsrfError> {
-        // 1) طبقة Fetch Metadata: قائمة سماح صريحة بـ same-origin أو none فقط للطلبات المغيِّرة (ترفض cross-site و same-site)
+        // 1) طبقة Fetch Metadata: قبول same-origin أو none فقط (رفض cross-site و same-site)
+        // ملاحظة محورية: عند Sec-Fetch-Site: none في طلبات POST المغيِّرة للحالة لا نتجاوز فحص Origin أبدًا!
         if let Some(site) = sec_fetch_site {
             if !matches!(site, "same-origin" | "none") {
                 return Err(CsrfError::CrossSiteFetchMetadata);
             }
         }
-        // 2) طبقة Origin: مطابقة حرفية تامة مع الأصل المسموح (تجنب null و starts_with)
+        // 2) طبقة Origin: مطابقة حرفية تامة مع الأصل المسموح (تُلزَم حتى عند Sec-Fetch-Site: none لطلبات POST)
         if origin != Some(self.allowed_origin) {
             return Err(CsrfError::OriginMismatch);
         }
@@ -78,9 +88,9 @@ impl<'a> CsrfGuard<'a> {
         if !ct_eq(cookie_token.as_bytes(), header_token.as_bytes()) {
             return Err(CsrfError::SignatureOrSessionMismatch);
         }
-        // 4) التحقق من توقيع HMAC المربوط بـ session_id الحالي (يهزم Subdomain Cookie Tossing!)
+        // 4) التحقق من توقيع HMAC المسبوق بالطول والمربوط بـ session_id الحالي (يهزم Subdomain Cookie Tossing!)
         let (nonce, mac_hex) = header_token.split_once('.').ok_or(CsrfError::MalformedToken)?;
-        let expected_hex = format!("{:016x}", keyed_mac(self.server_secret, session_id, nonce));
+        let expected_hex = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
         if !ct_eq(mac_hex.as_bytes(), expected_hex.as_bytes()) {
             return Err(CsrfError::SignatureOrSessionMismatch);
         }
@@ -114,6 +124,16 @@ fn main() {
     assert_eq!(
         guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token),
         Err(CsrfError::CrossSiteFetchMetadata)
+    );
+    // طلب POST مع Sec-Fetch-Site: none بلا Origin مطابق -> مرفوض عند طبقة Origin!
+    assert_eq!(
+        guard.verify_mutating_request("sess_victim_99", Some("none"), None, &token, &token),
+        Err(CsrfError::OriginMismatch)
+    );
+    // التحقق من عدم تصادم الحدود مع ربط الطول (Length-Prefixed MAC)
+    assert_ne!(
+        compute_mac(guard.server_secret, "a|b", "c"),
+        compute_mac(guard.server_secret, "a", "b|c")
     );
     println!("Signed Double-Submit + Fetch Metadata verified");
 }
@@ -216,7 +236,8 @@ fn main() {
    - **`Lax` (الافتراضي الحديث):** يمنع إرسال الكوكي في طلبات `POST` العابرة للمواقع، لكنه **يُرسله في تنقلات `GET` العلوية (`Top-Level Navigation`)** — لذلك أي عملية تعديل حالة عبر `GET` (`/delete?id=5`) أو قبول `_method=POST` يكسر `SameSite=Lax`! كما أن Chrome يمنح مهلة دقيقتين لـ `Lax+POST` للكوكيز التي لم تُحدِّد `SameSite` صراحةً؛ لذا اكتب `SameSite=Lax` أو `Strict` دائمًا، ولا تستخدم `SameSite=None` إلا مع `Secure` وضرورة قصوى.
    - **ثغرة `Same-Site` مقابل `Same-Origin`:** تذكر أن `evil.example.com` و`app.example.com` هما **`same-site`**! لذا `SameSite` وحده لا يحمي من نطاق فرعي مخترَق.
 2. **التحقق من `Origin` و`Referer` و`Fetch Metadata`:**
-   - ترويسات المتصفح المحمية **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`) و**`Sec-Fetch-Mode`** (`cors` / `navigate` / `no-cors`) لا يستطيع JavaScript في صفحة المهاجم تزويرها؛ ارفض أي طلب تعديل حالة يحمل `Sec-Fetch-Site: cross-site`.
+   - ترويسات المتصفح المحمية **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`) و**`Sec-Fetch-Mode`** (`cors` / `navigate` / `no-cors`) لا يستطيع JavaScript في صفحة المهاجم تزويرها؛ ارفض أي طلب تعديل حالة يحمل `Sec-Fetch-Site: cross-site` أو `same-site`.
+   - **قاعدة `Sec-Fetch-Site: none` في `verify_fetch_metadata`:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة)؛ تُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`)، أما في طلبات **`POST`/`PUT`/`DELETE`** المغيِّرة للحالة فيجب **إلزام التحقق الصارم من `Origin`** وعدم اعتبار `Sec-Fetch-Site: none` تصريحًا مجانيًا بالمرور!
    - افحص ترويسة `Origin` بمطابقة حرفية تامة مع القائمة البيضاء (وتحقق من `Referer` فقط كاحتياط للعملاء القدامى الذين لا يرسلون `Origin`).
 3. **فخاخ `CORS` القاتلة:**
    - **فخ عكس `Origin` مع `Access-Control-Allow-Credentials: true`:** نسخ قيمة ترويسة `Origin` القادمة من الطلب إلى `Access-Control-Allow-Origin` مع تفعيل `Credentials` يمنح **كل موقع على الإنترنت** صلاحية قراءة بيانات المستخدم المصادَق عليها بالكامل (أخطر من CSRF!).
@@ -227,6 +248,19 @@ fn main() {
    - أرسل الترويستين معًا في كل استجابة HTML:
      - `Content-Security-Policy: frame-ancestors 'none'` (المعيار الحديث القاطع)
      - `X-Frame-Options: DENY` (دعم المتصفحات القديمة)
+
+---
+
+## أمن المتصفح والعميل المتقدم (`XS-Leaks`, `postMessage`, `Reverse Tabnabbing` & هجمات `localhost`)
+
+لا تتوقف هجمات المتصفح العابرة للأصول عند `CSRF` و`CORS`؛ بل تستغل أربع فئات متقدمة حدود العزل داخل المتصفح نفسه أو جسر الثقة مع الخدمات المحلية على جهاز الضحية:
+
+| الثغرة / الفئة | آلية الهجوم | الدفاع المعماري القاطع |
+| --- | --- | --- |
+| **`XS-Leaks` وترويسات العزل (`COOP`, `COEP`, `CORP`)** | يستنتج موقع خبيث معلومات حساسة من حساب الضحية (مثل: هل البحث عن `"secret"` أعاد نتائج؟) عبر قنوات جانبية: قياس زمن الاستجابة، أحداث `onload`/`onerror`، عدد الإطارات (`win.length`)، أو سلوك الكاش | تفعيل ثلاثية العزل: **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)** لقطع مرجع `window.opener`، **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)** لمنع تضمين الموارد عبر الأصول، و**`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لعزل العملية بالكامل ضد Spectre + `SameSite` و`Fetch Metadata` |
+| **اختطاف `postMessage` (`postMessage Hijacking`)** | خطآن متكرران في التواصل بين النوافذ/الإطارات: (1) المرسِل يستخدم أصلًا جامحًا `targetWindow.postMessage(secretToken, "*")` فتلتقطه صفحة مهاجم؛ (2) المستقبِل ينصت لـ `window.addEventListener("message", ...)` دون فحص `event.origin === "https://app.example.com"` فيسمح للمهاجم بحقن حالة أو `DOM XSS`! | تمرير أصل صريح تام في `targetOrigin` (لا `"*"` أبدًا مع بيانات حساسة) + فحص **`event.origin === "https://app.example.com"`** حرفيًا في أول سطر من المستقبِل (وليس `startsWith`/`includes`) والتحقق من مخطط الرسالة قبل معالجتها |
+| **`Reverse Tabnabbing`** | فتح رابط خارجي بـ `<a href="https://evil.com" target="_blank">` أو `window.open(url)` يمنح الصفحة المفتوحة مرجع `window.opener`؛ فتغيّر عنوان التبويب الأصلي بصمت (`window.opener.location = "https://phish.example/login"`) لخداع الضحية! | إضافة **`rel="noopener noreferrer"`** على كل رابط `target="_blank"`، وتمرير `"noopener,noreferrer"` في `window.open()`، وتفعيل **`COOP: same-origin`** كحماية شاملة على مستوى الاستجابة |
+| **مهاجمة `localhost` (`DNS Rebinding` & `CSWSH` — حالة `ClawJacked` / `CVE-2026-28363`)** | خدمات المطورين ووكلاء الذكاء الاصطناعي المحلية تستمع على `127.0.0.1` وتفترض أن «المحلي = موثوق». يمكن لأي صفحة ويب يزورها الضحية مهاجمتها بطريقتين: (1) **`DNS Rebinding`** بتبديل سجل DNS لنطاق المهاجم من IP عام إلى `127.0.0.1` لتجاوز `SOP` وقراءة/استدعاء API المحلي؛ (2) **`CSWSH` على `localhost`** بفتح `new WebSocket("ws://127.0.0.1:<port>")` لأن المتصفح **لا يمنع** فتح WebSocket عابر للأصول نحو `127.0.0.1`! | **دراسة حالة `ClawJacked` (`CVE-2026-28363`):** استغلّت صفحة ويب خبيثة اتصال WebSocket مباشرًا نحو بوابة وكيل ذكاء اصطناعي محلية على `localhost` مع تخمين سريع لكلمة المرور واستغلال افتراض الثقة التلقائية بالاتصالات المحلية لتسجيل جهاز موثوق وتنفيذ أوامر (`RCE`). **الدفاع في Rust:** لا تثق أبدًا بعنوان `127.0.0.1` وحده؛ افرض فحص `Origin` و`Host` الصارم حتى محليًا (لمنع `CSWSH` و`DNS Rebinding`)، الزم رمز مصادقة عالي الإنتروبيا مع قفل محاولات (`Rate Limit`)، وفضّل **مقابس Unix (`Unix Domain Socket`)** بصلاحية `0600` عندما لا تحتاج الواجهة إلى المتصفح |
 
 ---
 
@@ -325,4 +359,4 @@ fn main() {
 - طبّق **الدفاع متعدد الطبقات**: `SameSite=Lax/Strict` + `Sec-Fetch-Site` + مطابقة حرفية لـ `Origin` + اشتراط `Content-Type: application/json` (لمنع `JSON CSRF`) + فحص `Origin` عند مصافحة WebSocket (لمنع `CSWSH`).
 - احمِ ضد **Clickjacking** بـ `CSP: frame-ancestors 'none'` و`X-Frame-Options: DENY`، ولا تعكس `Origin` أو تقبل `null` أبدًا في `CORS` مع `Allow-Credentials: true`.
 
-**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html), [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf), [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/), [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis), [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md)
+**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html), [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf), [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/), [XS-Leaks Wiki](https://xsleaks.dev/), [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy), [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns), [NVD `CVE-2026-28363` (`ClawJacked`)](https://nvd.nist.gov/vuln/detail/CVE-2026-28363), [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis), [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md)
