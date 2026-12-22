@@ -2,18 +2,24 @@
 
 تفشل الأنظمة الموزَّعة بطرق نادرة يصعب تكرارها (انقسام شبكة، تأخير وإعادة ترتيب رسائل، توقّف عقد)؛ لذلك تجمع هندسة النظم عالية الموثوقية بين **خوارزميات الإجماع** (**Raft** للأعطال غير الخبيثة و**BFT** للأعطال البيزنطية) و**اختبار المحاكاة الحتمية (`Deterministic Simulation Testing` - DST)** الذي يعزل الساعة والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`) ويُشغّل النظام في **بيئة محاكاة أحادية الخيط** تحكمها بذرة واحدة (`seed`)، مما يضمن إعادة إنتاج حتمية داخل المحاكي.
 
-## مثال عملي: محاكاة **Raft** متعددة الدورات + ساعة افتراضية وطابور `BinaryHeap` (DST)
+## مثال عملي متدرّج: محاكاة **Raft** الحتمية (`DST`) في 3 خطوات
+
+نبني نواة المحاكاة الحتمية تدريجيًا من الأسفل للأعلى، بحيث تتحقّق من كل طبقة وحدها قبل دمجها في عنقود متعدد الدورات (وللمختبر الكامل مع `Pre-Vote` و`InstallSnapshot` و`ReadIndex` راجع [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
+
+### الخطوة 1: عزل الساعة والعشوائية وطابور الأحداث الحتمي (`Clock` / `Rng` / `BinaryHeap<Reverse<Event>>`)
+
+نعزل المصادر الثلاثة لعدم الحتمية (الزمن، العشوائية، والشبكة) خلف سمات (`Clock`/`Rng`/`Network`)، ونرتّب الرسائل في طابور أولوية حتمي `(at, seq)` يحقن إسقاط الحزم وإعادة الترتيب بتكرار مطابق بتًّا لبت لكل بذرة:
 
 ```rust
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::BinaryHeap;
 
 trait Clock { fn now(&self) -> u64; }
 trait Rng {
     fn next_u64(&mut self) -> u64;
     fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + (self.next_u64() % (hi - lo)) }
 }
-trait Network { fn send(&mut self, from: usize, to: usize, rpc: Rpc); }
+trait Network { fn send(&mut self, from: usize, to: usize, tag: &'static str); }
 
 struct SimClock(u64);
 impl Clock for SimClock { fn now(&self) -> u64 { self.0 } }
@@ -29,129 +35,99 @@ impl Rng for SimRng {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Entry { term: u64, cmd: u64 }
-
-#[derive(Clone)]
-enum Rpc {
-    VoteReq { term: u64, last_idx: usize, last_term: u64 },
-    VoteResp { term: u64, granted: bool },
-    AppendReq { term: u64, prev_idx: usize, prev_term: u64, entries: Vec<Entry>, commit: usize },
-    AppendResp { term: u64, ok: bool, matched: usize },
-}
-
-struct Event { at: u64, seq: u64, from: usize, to: usize, rpc: Rpc }
+struct Event { at: u64, seq: u64, from: usize, to: usize, tag: &'static str }
 impl PartialEq for Event { fn eq(&self, o: &Self) -> bool { (self.at, self.seq) == (o.at, o.seq) } }
 impl Eq for Event {}
 impl Ord for Event { fn cmp(&self, o: &Self) -> Ordering { (self.at, self.seq).cmp(&(o.at, o.seq)) } }
 impl PartialOrd for Event { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) } }
 
-struct SimNet {
-    q: BinaryHeap<Reverse<Event>>,
-    seq: u64,
-    now: u64,
-    rng: SimRng,
-    drop_pct: u64,
-}
+struct SimNet { q: BinaryHeap<Reverse<Event>>, seq: u64, now: u64, rng: SimRng, drop_pct: u64 }
 impl Network for SimNet {
-    fn send(&mut self, from: usize, to: usize, rpc: Rpc) {
+    fn send(&mut self, from: usize, to: usize, tag: &'static str) {
         if (self.rng.next_u64() % 100) < self.drop_pct { return; } // حقن إسقاط حزم
         let delay = self.rng.range(1, 5); // تأخير متغيّر يولّد إعادة ترتيب (Reordering)
         self.seq += 1;
-        self.q.push(Reverse(Event { at: self.now + delay, seq: self.seq, from, to, rpc }));
+        self.q.push(Reverse(Event { at: self.now + delay, seq: self.seq, from, to, tag }));
     }
 }
 
+fn run_schedule(seed: u64) -> Vec<(u64, usize, usize, &'static str)> {
+    let clk = SimClock(10);
+    let mut net = SimNet { q: BinaryHeap::new(), seq: 0, now: clk.now(), rng: SimRng(seed), drop_pct: 20 };
+    for (i, tag) in ["vote", "hb", "append", "ack", "sync"].into_iter().enumerate() {
+        net.send(i % 3, (i + 1) % 3, tag);
+    }
+    let mut delivered = Vec::new();
+    while let Some(Reverse(ev)) = net.q.pop() {
+        delivered.push((ev.at, ev.from, ev.to, ev.tag));
+    }
+    delivered
+}
+
+fn main() {
+    let run_a = run_schedule(42);
+    let run_b = run_schedule(42);
+    assert_eq!(run_a, run_b); // إعادة إنتاج حتمية 100% لنفس البذرة
+    assert!(run_a.windows(2).all(|w| w[0].0 <= w[1].0));
+    println!("DST schedule verified: delivered={}", run_a.len());
+}
+```
+
+### تفكيك صياغة Rust من المبادئ الأولى (`&impl Clock`، `BinaryHeap<Reverse<Event>>`، و `Ord`/`PartialOrd`)
+
+- **`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`:** صياغة `impl Trait` في موضع المعاملات اختصار لـ **تعميم ثابت الإرسال (Static Dispatch)** مكافئ لـ `<C: Clock, R: Rng, N: Network>`؛ يولّد المترجم نسخة مخصّصة (`Monomorphization`) لكل بيئة (حقيقية أو محاكى DST) بصفر كلفة `vtable`.
+- **`BinaryHeap<Reverse<Event>>`:** طابور الأولوية القياسي في Rust هو **Max-Heap** (يُخرج الأكبر أولًا)؛ تغليف `Event` داخل `std::cmp::Reverse<T>` يعكس ناتج `Ord::cmp` ليحوّله إلى **Min-Heap** يُخرج الحدث الأقرب زمنيًا `(at, seq)` أولًا.
+- **تطبيق `Ord` + `PartialOrd` + `Eq` + `PartialEq` عبر مقارنة صفّية `(self.at, self.seq).cmp(&(o.at, o.seq))`:** مقارنة الصفوف (Tuples) تقارن الحقل الأول (`at`) ثم تفك التعادل تلقائيًا بالحقل الثاني (`seq`)، ما يضمن **ترتيبًا كليًا حتميًا** بلا أي عشوائية عند تساوي الطابع الزمني.
+- **`BTreeMap` / `BTreeSet` بدل `HashMap` / `HashSet`:** لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل، يتغير ترتيب التكرار عبر التشغيلات؛ أما `BTreeMap`/`BTreeSet` فترتيبهما حتمي بالمفتاح وهو شرط أساسي لإعادة الإنتاج بتًّا لبت في DST.
+
+### الخطوة 2: آلة حالة عقدة `Raft` (الانتخاب، النسخ التدريجي، واختبار انحدار Fig.2)
+
+فوق طبقة المحاكاة، نطبّق قواعد **Raft Fig.2** داخل `Node::handle`: رفض `AppendReq` من دورة قديمة، تنحية `Candidate` إلى `Follower` وتصفير المهلة عند استلام `AppendReq` في نفس الدورة حتى لو تعارض `prev_idx`، والتزام مداخل الدورة الحالية فقط عند تحقق النصاب (**§5.4.2**):
+
+```rust
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry { term: u64, cmd: u64 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Follower, Candidate, Leader }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Rpc {
+    AppendReq { term: u64, prev_idx: usize, prev_term: u64, entries: Vec<Entry>, commit: usize },
+    AppendResp { term: u64, ok: bool, matched: usize },
+}
 
 struct Node {
-    id: usize,
-    n: usize,
-    term: u64,
-    voted_for: Option<usize>,
-    role: Role,
-    log: Vec<Entry>,
-    commit: usize,
-    votes: BTreeSet<usize>,
-    next_index: BTreeMap<usize, usize>,
-    matched: BTreeMap<usize, usize>,
+    id: usize, n: usize, term: u64, role: Role, log: Vec<Entry>, commit: usize,
+    votes: BTreeSet<usize>, next_index: BTreeMap<usize, usize>, matched: BTreeMap<usize, usize>,
     deadline: u64,
 }
 
 impl Node {
-    fn new(id: usize, n: usize, clk: &impl Clock, rng: &mut impl Rng) -> Self {
+    fn new(id: usize, n: usize, deadline: u64) -> Self {
         Self {
-            id, n, term: 0, voted_for: None, role: Role::Follower, log: Vec::new(),
-            commit: 0, votes: BTreeSet::new(), next_index: BTreeMap::new(), matched: BTreeMap::new(),
-            deadline: clk.now() + rng.range(12, 28), // مهلة انتخاب عشوائية لكسر التعادل (Split Vote)
+            id, n, term: 0, role: Role::Follower, log: Vec::new(), commit: 0,
+            votes: BTreeSet::new(), next_index: BTreeMap::new(), matched: BTreeMap::new(), deadline,
         }
     }
-    fn last(&self) -> (u64, usize) { (self.log.last().map_or(0, |e| e.term), self.log.len()) }
     fn term_at(&self, i: usize) -> Option<u64> {
         if i == 0 { Some(0) } else { self.log.get(i - 1).map(|e| e.term) }
     }
-    fn step_down(&mut self, term: u64, clk: &impl Clock, rng: &mut impl Rng) {
-        self.term = term;
-        self.role = Role::Follower;
-        self.voted_for = None;
-        self.votes.clear();
-        self.deadline = clk.now() + rng.range(12, 28);
-    }
-    fn broadcast_append(&self, net: &mut impl Network) {
-        for peer in (0..self.n).filter(|&p| p != self.id) {
-            let next = *self.next_index.get(&peer).unwrap_or(&1);
-            let prev_idx = next.saturating_sub(1);
-            let prev_term = self.term_at(prev_idx).unwrap_or(0);
-            let entries = if next <= self.log.len() { self.log[next - 1..].to_vec() } else { Vec::new() };
-            net.send(self.id, peer, Rpc::AppendReq {
-                term: self.term, prev_idx, prev_term, entries, commit: self.commit,
-            });
-        }
-    }
-    fn handle(&mut self, from: usize, rpc: Rpc, clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network) {
+    fn handle(&mut self, from: usize, rpc: Rpc, now: u64, out: &mut Vec<(usize, Rpc)>) {
         match rpc {
-            Rpc::VoteReq { term, last_idx, last_term } => {
-                if term > self.term { self.step_down(term, clk, rng); }
-                let fresh = (last_term, last_idx) >= self.last(); // شرط حداثة السجل §5.4.1
-                let granted = term == self.term && fresh && (self.voted_for.is_none() || self.voted_for == Some(from));
-                if granted { self.voted_for = Some(from); self.deadline = clk.now() + rng.range(12, 28); }
-                net.send(self.id, from, Rpc::VoteResp { term: self.term, granted });
-            }
-            Rpc::VoteResp { term, granted } => {
-                if term > self.term { self.step_down(term, clk, rng); return; }
-                if self.role == Role::Candidate && term == self.term && granted {
-                    self.votes.insert(from);
-                    if self.votes.len() >= self.n / 2 + 1 {
-                        self.role = Role::Leader;
-                        self.next_index.clear();
-                        self.matched.clear();
-                        let next = self.log.len() + 1;
-                        for peer in (0..self.n).filter(|&p| p != self.id) {
-                            self.next_index.insert(peer, next);
-                            self.matched.insert(peer, 0);
-                        }
-                        self.deadline = clk.now() + 4;
-                        self.broadcast_append(net);
-                    }
-                }
-            }
             Rpc::AppendReq { term, prev_idx, prev_term, entries, commit } => {
-                if term > self.term {
-                    self.step_down(term, clk, rng);
-                } else if term < self.term {
-                    net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 });
+                if term < self.term {
+                    out.push((from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 }));
                     return;
-                } else {
-                    self.role = Role::Follower;
-                    self.votes.clear();
-                    self.deadline = clk.now() + rng.range(12, 28);
                 }
+                if term > self.term { self.term = term; }
+                self.role = Role::Follower;
+                self.votes.clear();
+                self.deadline = now + 15; // تصفير المهلة في نفس الدورة حتى قبل فحص prev_idx (Raft Fig.2)
                 if self.term_at(prev_idx) != Some(prev_term) {
-                    net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 });
+                    out.push((from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 }));
                     return;
                 }
-                // قواعد Raft Fig.2 (3-5): فحص التعارض قبل الحذف ثم الالتزام حتى last_new
                 let last_new = prev_idx + entries.len();
                 for (i, e) in entries.into_iter().enumerate() {
                     let idx = prev_idx + i;
@@ -159,10 +135,10 @@ impl Node {
                     if idx >= self.log.len() { self.log.push(e); }
                 }
                 self.commit = self.commit.max(commit.min(last_new));
-                net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: true, matched: last_new });
+                out.push((from, Rpc::AppendResp { term: self.term, ok: true, matched: last_new }));
             }
             Rpc::AppendResp { term, ok, matched } => {
-                if term > self.term { self.step_down(term, clk, rng); return; }
+                if term > self.term { self.term = term; self.role = Role::Follower; return; }
                 if self.role != Role::Leader || term != self.term { return; }
                 if ok {
                     let new_match = self.matched.get(&from).copied().unwrap_or(0).max(matched);
@@ -178,7 +154,6 @@ impl Node {
                         }
                     }
                 } else {
-                    // التراجع التدريجي لـ next_index دون النزول أسفل match_index + 1 (حماية ضد الردود المتأخرة)
                     let floor = self.matched.get(&from).copied().unwrap_or(0) + 1;
                     let next = self.next_index.entry(from).or_insert(floor);
                     if *next > floor { *next -= 1; } else { *next = floor; }
@@ -188,95 +163,158 @@ impl Node {
     }
 }
 
-fn simulate(seed: u64) -> usize {
-    let (mut clk, mut rng) = (SimClock(0), SimRng(seed));
-    let mut net = SimNet { q: BinaryHeap::new(), seq: 0, now: 0, rng: SimRng(seed ^ 99), drop_pct: 15 };
-    let mut nodes: BTreeMap<usize, Node> = (0..5).map(|id| (id, Node::new(id, 5, &clk, &mut rng))).collect();
-    let mut leaders_by_term: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut submitted = false;
-
-    for _ in 0..140 {
-        clk.0 += 1;
-        net.now = clk.0;
-        while let Some(Reverse(ev)) = net.q.peek() {
-            if ev.at > clk.0 { break; }
-            let Reverse(ev) = net.q.pop().unwrap();
-            nodes.get_mut(&ev.to).unwrap().handle(ev.from, ev.rpc, &clk, &mut rng, &mut net);
-        }
-        for id in 0..5 {
-            let node = nodes.get_mut(&id).unwrap();
-            if clk.0 >= node.deadline {
-                if node.role == Role::Leader {
-                    node.deadline = clk.0 + 4;
-                    node.broadcast_append(&mut net);
-                } else {
-                    node.term += 1;
-                    node.role = Role::Candidate;
-                    node.voted_for = Some(id);
-                    node.votes.clear();
-                    node.votes.insert(id);
-                    node.deadline = clk.0 + rng.range(12, 28);
-                    let (last_term, last_idx) = node.last();
-                    for peer in (0..5).filter(|&p| p != id) {
-                        net.send(id, peer, Rpc::VoteReq { term: node.term, last_idx, last_term });
-                    }
-                }
-            }
-        }
-        for node in nodes.values() {
-            if node.role == Role::Leader {
-                // Election Safety: قائد واحد على الأكثر في كل دورة (Term)
-                if let Some(&prev) = leaders_by_term.get(&node.term) {
-                    assert_eq!(prev, node.id, "انتهاك Election Safety في البذرة {seed}");
-                } else {
-                    leaders_by_term.insert(node.term, node.id);
-                }
-            }
-        }
-        if !submitted {
-            if let Some(leader) = nodes.values_mut().find(|n| n.role == Role::Leader) {
-                leader.log.push(Entry { term: leader.term, cmd: seed });
-                leader.broadcast_append(&mut net);
-                submitted = true;
-            }
-        }
-    }
-    // State Machine Safety: كل العقد الملتزمة تتفق على نفس الأمر في الفهرس 1
-    let committed: Vec<&Entry> = nodes.values().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
-    assert!(!committed.is_empty(), "فشل الالتزام في البذرة {seed}");
-    assert!(committed.windows(2).all(|w| w[0] == w[1]), "انتهاك State Machine Safety");
-    committed.len()
-}
-
 fn main() {
-    let total: usize = (1..=40).map(simulate).sum();
-    // اختبار انحدار (Raft Fig.2): تعارض prev_idx في AppendReq بنفس الدورة يحوّل Candidate إلى Follower ويصفّر المهلة
-    let (clk, mut rng) = (SimClock(50), SimRng(7));
-    let mut net = SimNet { q: BinaryHeap::new(), seq: 0, now: 50, rng: SimRng(8), drop_pct: 0 };
-    let mut cand = Node::new(1, 5, &clk, &mut rng);
-    cand.term = 3;
-    cand.role = Role::Candidate;
-    cand.votes.insert(1);
-    cand.deadline = 50;
-    cand.handle(0, Rpc::AppendReq { term: 2, prev_idx: 0, prev_term: 0, entries: Vec::new(), commit: 0 }, &clk, &mut rng, &mut net);
+    let mut out = Vec::new();
+    let mut cand = Node::new(1, 5, 50);
+    cand.term = 3; cand.role = Role::Candidate; cand.votes.insert(1);
+    // 1) دورة أقدم (term=2) تُرفض دون إسقاط الترشّح أو تعديل المهلة
+    cand.handle(0, Rpc::AppendReq { term: 2, prev_idx: 0, prev_term: 0, entries: vec![], commit: 0 }, 50, &mut out);
     assert!(cand.role == Role::Candidate && cand.votes.contains(&1) && cand.deadline == 50);
-    assert!(matches!(net.q.pop().map(|Reverse(e)| e.rpc), Some(Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
-    cand.handle(0, Rpc::AppendReq { term: 3, prev_idx: 2, prev_term: 3, entries: Vec::new(), commit: 0 }, &clk, &mut rng, &mut net);
+    assert_eq!(out.pop(), Some((0, Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
+    // 2) اختبار انحدار Fig.2: تعارض prev_idx في نفس الدورة يحوّل Candidate إلى Follower ويصفّر المهلة
+    cand.handle(0, Rpc::AppendReq { term: 3, prev_idx: 2, prev_term: 3, entries: vec![], commit: 0 }, 50, &mut out);
     assert!(cand.role == Role::Follower && cand.votes.is_empty() && cand.deadline > 50);
-    assert!(matches!(net.q.pop().map(|Reverse(e)| e.rpc), Some(Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
-    println!("DST verified 40 deterministic multi-term seeds | committed_replicas={total}");
+    assert_eq!(out.pop(), Some((0, Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
+    // 3) تحقق §5.4.2: التزام القائد عند بلوغ نصاب 3 من 5 عقد (القائد + تابعين)
+    let mut leader = Node::new(0, 5, 10);
+    leader.term = 4; leader.role = Role::Leader;
+    leader.log.push(Entry { term: 4, cmd: 99 });
+    leader.handle(1, Rpc::AppendResp { term: 4, ok: true, matched: 1 }, 10, &mut out);
+    assert_eq!(leader.commit, 0); // 2/5 لم يبلغ النصاب بعد
+    leader.handle(2, Rpc::AppendResp { term: 4, ok: true, matched: 1 }, 10, &mut out);
+    assert_eq!(leader.commit, 1); // 3/5 تحقّق النصاب والتُزم المدخل
+    assert_eq!(leader.id, 0);
+    println!("Raft Fig.2 & §5.4.2 invariants verified");
 }
 ```
 
-> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و **`match_index[peer]`** (أعلى فهرس مؤكَّد). عند رفض التابع يتراجع `next_index` تدريجيًا حتى يتطابق السجل، وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
+> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و **`match_index[peer]`** (أعلى فهرس مؤكَّد). تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحساب تقدّم رتيب لـ `matched` يحمي من الردود المتأخرة، بينما تُعيد `entry(from).or_insert(floor)` مرجعًا قابلًا للتعديل (`&mut usize`) في بحث واحد لتقليص `*next` تدريجيًا دون النزول أسفل `floor = match_index + 1`؛ وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
 
-### تفكيك صياغة Rust من المبادئ الأولى (`&impl Clock`، `BinaryHeap<Reverse<Event>>`، و `Ord`/`PartialOrd`)
+### الخطوة 3: محاكاة عنقود حتمية متعددة الدورات (`40` بذرة) والتحقق من `Election Safety` و `State Machine Safety`
 
-- **`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`:** صياغة `impl Trait` في موضع المعاملات اختصار لـ **تعميم ثابت الإرسال (Static Dispatch)** مكافئ لـ `<C: Clock, R: Rng, N: Network>`؛ يولّد المترجم نسخة مخصّصة (`Monomorphization`) لكل بيئة (حقيقية أو محاكى DST) بصفر كلفة `vtable`.
-- **`BinaryHeap<Reverse<Event>>`:** طابور الأولوية القياسي في Rust هو **Max-Heap** (يُخرج الأكبر أولًا)؛ تغليف `Event` داخل `std::cmp::Reverse<T>` يعكس ناتج `Ord::cmp` ليحوّله إلى **Min-Heap** يُخرج الحدث الأقرب زمنيًا `(at, seq)` أولًا.
-- **تطبيق `Ord` + `PartialOrd` + `Eq` + `PartialEq` عبر مقارنة صفّية `(self.at, self.seq).cmp(&(o.at, o.seq))`:** مقارنة الصفوف (Tuples) تقارن الحقل الأول (`at`) ثم تفك التعادل تلقائيًا بالحقل الثاني (`seq`)، ما يضمن **ترتيبًا كليًا حتميًا** بلا أي عشوائية عند تساوي الطابع الزمني.
-- **`BTreeMap` / `BTreeSet` بدل `HashMap` / `HashSet`:** لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل، يتغير ترتيب التكرار عبر التشغيلات؛ أما `BTreeMap`/`BTreeSet` فترتيبهما حتمي بالمفتاح وهو شرط أساسي لإعادة الإنتاج بتًّا لبت في DST.
-- **`self.matched.get(&from).copied().unwrap_or(0).max(matched)` و`self.next_index.entry(from).or_insert(floor)`:** تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحساب تقدّم رتيب لـ `matched` يحمي من الردود المتأخرة، بينما تُعيد `entry(from).or_insert(floor)` مرجعًا قابلًا للتعديل (`&mut usize`) في بحث واحد لتقليص `*next` تدريجيًا دون النزول أسفل `floor = match_index + 1`.
+نجمع طبقة المحاكاة وآلة حالة العقدة لاختبار عنقود من 5 عقد عبر 40 بذرة مع إسقاط 15% من الحزم وإعادة ترتيبها، ونتحقّق في كل نبضة ساعة من ثابتي **أمان الانتخاب (قائد واحد على الأكثر لكل دورة)** و**أمان آلة الحالة (تطابق الأمر الملتزَم به عند الفهرس 1 عبر جميع النسخ)**:
+
+```rust
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn range(&mut self, lo: u64, hi: u64) -> u64 { lo + (self.next() % (hi - lo)) }
+}
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Entry { term: u64, cmd: u64 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { Follower, Candidate, Leader }
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Rpc { VoteReq(u64, usize, u64), VoteResp(u64, bool), AppendReq(u64, Vec<Entry>, usize), AppendResp(u64, bool, usize) }
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Ev { at: u64, seq: u64, from: usize, to: usize, rpc: Rpc }
+struct Net { q: BinaryHeap<Reverse<Ev>>, seq: u64, now: u64, rng: Rng, drop_pct: u64 }
+impl Net {
+    fn send(&mut self, from: usize, to: usize, rpc: Rpc) {
+        if (self.rng.next() % 100) < self.drop_pct { return; }
+        self.seq += 1;
+        let at = self.now + self.rng.range(1, 5);
+        self.q.push(Reverse(Ev { at, seq: self.seq, from, to, rpc }));
+    }
+}
+struct Node {
+    id: usize, term: u64, voted_for: Option<usize>, role: Role, log: Vec<Entry>,
+    commit: usize, votes: BTreeSet<usize>, matched: BTreeMap<usize, usize>, deadline: u64,
+}
+impl Node {
+    fn last(&self) -> (u64, usize) { (self.log.last().map_or(0, |e| e.term), self.log.len()) }
+    fn step_down(&mut self, term: u64, now: u64, rng: &mut Rng) {
+        self.term = term; self.role = Role::Follower; self.voted_for = None;
+        self.votes.clear(); self.deadline = now + rng.range(12, 28);
+    }
+    fn bcast(&self, net: &mut Net) {
+        for p in (0..5).filter(|&p| p != self.id) { net.send(self.id, p, Rpc::AppendReq(self.term, self.log.clone(), self.commit)); }
+    }
+    fn handle(&mut self, from: usize, rpc: Rpc, now: u64, rng: &mut Rng, net: &mut Net) {
+        match rpc {
+            Rpc::VoteReq(term, li, lt) => {
+                if term > self.term { self.step_down(term, now, rng); }
+                let ok = term == self.term && (lt, li) >= self.last() && self.voted_for.is_none_or(|v| v == from);
+                if ok { self.voted_for = Some(from); self.deadline = now + rng.range(12, 28); }
+                net.send(self.id, from, Rpc::VoteResp(self.term, ok));
+            }
+            Rpc::VoteResp(term, ok) => {
+                if term > self.term { self.step_down(term, now, rng); return; }
+                if self.role == Role::Candidate && term == self.term && ok && self.votes.insert(from) && self.votes.len() >= 3 {
+                    self.role = Role::Leader; self.matched.clear(); self.deadline = now + 4; self.bcast(net);
+                }
+            }
+            Rpc::AppendReq(term, entries, commit) => {
+                if term > self.term { self.step_down(term, now, rng); }
+                else if term < self.term { net.send(self.id, from, Rpc::AppendResp(self.term, false, 0)); return; }
+                else { self.role = Role::Follower; self.votes.clear(); self.deadline = now + rng.range(12, 28); }
+                let n = entries.len();
+                for (i, e) in entries.into_iter().enumerate() {
+                    if self.log.get(i).is_some_and(|o| o.term != e.term) { self.log.truncate(i); }
+                    if i >= self.log.len() { self.log.push(e); }
+                }
+                self.commit = self.commit.max(commit.min(n));
+                net.send(self.id, from, Rpc::AppendResp(self.term, true, n));
+            }
+            Rpc::AppendResp(term, ok, matched) => {
+                if term > self.term { self.step_down(term, now, rng); return; }
+                if self.role != Role::Leader || term != self.term || !ok { return; }
+                self.matched.insert(from, self.matched.get(&from).copied().unwrap_or(0).max(matched));
+                if let Some(i) = (self.commit + 1..=self.log.len()).rev().find(|&i| {
+                    self.log[i - 1].term == self.term && 1 + self.matched.values().filter(|&&v| v >= i).count() >= 3
+                }) { self.commit = i; }
+            }
+        }
+    }
+}
+fn simulate(seed: u64) -> usize {
+    let (mut now, mut rng) = (0u64, Rng(seed));
+    let mut net = Net { q: BinaryHeap::new(), seq: 0, now: 0, rng: Rng(seed ^ 99), drop_pct: 15 };
+    let mut nodes: Vec<Node> = (0..5).map(|id| Node {
+        id, term: 0, voted_for: None, role: Role::Follower, log: vec![], commit: 0,
+        votes: BTreeSet::new(), matched: BTreeMap::new(), deadline: rng.range(12, 28),
+    }).collect();
+    let (mut leaders, mut submitted) = (BTreeMap::new(), false);
+    for _ in 0..140 {
+        now += 1; net.now = now;
+        while net.q.peek().is_some_and(|Reverse(e)| e.at <= now) {
+            let Reverse(ev) = net.q.pop().unwrap();
+            nodes[ev.to].handle(ev.from, ev.rpc, now, &mut rng, &mut net);
+        }
+        for id in 0..5 {
+            if now < nodes[id].deadline { continue; }
+            if nodes[id].role == Role::Leader { nodes[id].deadline = now + 4; nodes[id].bcast(&mut net); }
+            else {
+                let n = &mut nodes[id];
+                n.term += 1; n.role = Role::Candidate; n.voted_for = Some(id);
+                n.votes = BTreeSet::from([id]); n.deadline = now + rng.range(12, 28);
+                let (lt, li) = n.last();
+                for p in (0..5).filter(|&p| p != id) { net.send(id, p, Rpc::VoteReq(n.term, li, lt)); }
+            }
+        }
+        for n in nodes.iter().filter(|n| n.role == Role::Leader) {
+            assert_eq!(*leaders.entry(n.term).or_insert(n.id), n.id, "انتهاك Election Safety في {seed}");
+        }
+        if !submitted {
+            if let Some(l) = nodes.iter_mut().find(|n| n.role == Role::Leader) {
+                l.log.push(Entry { term: l.term, cmd: seed }); l.bcast(&mut net); submitted = true;
+            }
+        }
+    }
+    let c: Vec<&Entry> = nodes.iter().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
+    assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "انتهاك State Machine Safety");
+    c.len()
+}
+fn main() { println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>()); }
+```
 
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
 

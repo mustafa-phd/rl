@@ -14,20 +14,109 @@
 
 ## مثال عملي: التحقق من `WebAuthn`، رموز استرداد مفصولة النطاق بـ `Typestate`، وحارس `TOTP`
 
+نقسّم منظومة المصادقة الحديثة إلى ثلاث وحدات مستقلة وقابلة للتشغيل (تجدها مدمجة ومختبرة بالكامل في [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) و[`src/auth.rs`](../examples/level-06-web-security/src/auth.rs)):
+
+### 1) محقّق تأكيدات `WebAuthn` (الأصل، `rpIdHash`، التحدّي لمرة واحدة، `UP`/`UV`، وكشف الاستنساخ)
+
 ```rust
-mod modern_auth {
+use std::collections::{HashMap, HashSet};
+
+const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
+const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
+
+struct StoredPasskey {
+    owner_user_id: u64,
+    last_sign_count: u32,
+    is_synced_passkey: bool,
+}
+
+struct AssertionInput<'a> {
+    claimed_user_id: u64,
+    credential_id: &'a str,
+    origin: &'a str,
+    rp_id_hash: [u8; 32],
+    challenge: &'a str,
+    flags: u8,
+    sign_count: u32,
+    require_uv: bool,
+}
+
+struct WebAuthnVerifier {
+    expected_origin: String,
+    expected_rp_id_hash: [u8; 32],
+    pending_challenges: HashSet<String>,
+    credentials: HashMap<String, StoredPasskey>,
+}
+
+impl WebAuthnVerifier {
+    fn new(expected_origin: &str, expected_rp_id_hash: [u8; 32]) -> Self {
+        Self {
+            expected_origin: expected_origin.to_string(),
+            expected_rp_id_hash,
+            pending_challenges: HashSet::new(),
+            credentials: HashMap::new(),
+        }
+    }
+
+    fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), &'static str> {
+        if input.origin != self.expected_origin { return Err("origin mismatch"); }
+        if input.rp_id_hash != self.expected_rp_id_hash { return Err("rpIdHash mismatch"); }
+        // استهلاك التحدّي ذرّيًا لمرة واحدة قبل متابعة التحقق لمنع Replay
+        if !self.pending_challenges.remove(input.challenge) {
+            return Err("unknown or replayed challenge");
+        }
+        if (input.flags & FLAG_UP) == 0 { return Err("user presence (UP) flag missing"); }
+        if input.require_uv && (input.flags & FLAG_UV) == 0 { return Err("user verification (UV) required"); }
+
+        let stored = self.credentials.get_mut(input.credential_id).ok_or("unknown credential")?;
+        if stored.owner_user_id != input.claimed_user_id {
+            return Err("credential does not belong to claimed account");
+        }
+        // استثناء مفاتيح Passkeys المتزامنة التي تُبقي signCount == 0 دائمًا
+        if stored.is_synced_passkey && stored.last_sign_count == 0 && input.sign_count == 0 {
+            return Ok(());
+        }
+        if input.sign_count <= stored.last_sign_count {
+            return Err("cloned authenticator suspected (signCount did not advance)");
+        }
+        stored.last_sign_count = input.sign_count;
+        Ok(())
+    }
+}
+
+fn main() {
+    let rp_hash = [0xAB; 32];
+    let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
+    verifier.credentials.insert(
+        "cred-hw-1".into(),
+        StoredPasskey { owner_user_id: 7, last_sign_count: 10, is_synced_passkey: false },
+    );
+    verifier.pending_challenges.insert("ch-991".into());
+
+    let valid = AssertionInput {
+        claimed_user_id: 7, credential_id: "cred-hw-1", origin: "https://auth.example.com",
+        rp_id_hash: rp_hash, challenge: "ch-991", flags: FLAG_UP | FLAG_UV, sign_count: 11, require_uv: true,
+    };
+    assert_eq!(verifier.verify_assertion(&valid), Ok(()));
+    assert_eq!(verifier.verify_assertion(&valid), Err("unknown or replayed challenge"));
+    println!("WebAuthn assertion verifier passed");
+}
+```
+
+- **تفكيك الصياغة (`pending_challenges.remove`):** حذف التحدّي ذرّيًا قبل إتمام بقية الفحوص (في الإنتاج عبر `GETDEL` في Redis أو معاملة `DELETE ... RETURNING` في قاعدة البيانات) يمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`).
+
+### 2) رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ScopedToken<S>`) وإبطال الجلسات
+
+```rust
+mod recovery_auth {
     use std::collections::{HashMap, HashSet};
     use std::marker::PhantomData;
 
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait TokenScope: sealed::Sealed {}
 
     pub struct EmailVerifyScope;
     pub struct PasswordResetScope;
-
     impl sealed::Sealed for EmailVerifyScope {}
     impl sealed::Sealed for PasswordResetScope {}
     impl TokenScope for EmailVerifyScope {}
@@ -41,12 +130,8 @@ mod modern_auth {
     }
 
     impl<S: TokenScope> ScopedToken<S> {
-        pub fn user_id(&self) -> u64 {
-            self.user_id
-        }
-        pub fn token_id(&self) -> &str {
-            &self.token_id
-        }
+        pub fn user_id(&self) -> u64 { self.user_id }
+        pub fn token_id(&self) -> &str { &self.token_id }
     }
 
     pub struct RecoveryService {
@@ -56,33 +141,18 @@ mod modern_auth {
 
     impl RecoveryService {
         pub fn new() -> Self {
-            Self {
-                used_tokens: HashSet::new(),
-                session_versions: HashMap::new(),
-            }
+            Self { used_tokens: HashSet::new(), session_versions: HashMap::new() }
         }
 
         pub fn issue_email_verify(&self, user_id: u64, id: &str) -> ScopedToken<EmailVerifyScope> {
-            ScopedToken {
-                user_id,
-                token_id: format!("ev:{user_id}:{id}"),
-                _scope: PhantomData,
-            }
+            ScopedToken { user_id, token_id: format!("ev:{user_id}:{id}"), _scope: PhantomData }
         }
 
-        pub fn issue_password_reset(
-            &self,
-            user_id: u64,
-            id: &str,
-        ) -> ScopedToken<PasswordResetScope> {
-            ScopedToken {
-                user_id,
-                token_id: format!("pr:{user_id}:{id}"),
-                _scope: PhantomData,
-            }
+        pub fn issue_password_reset(&self, user_id: u64, id: &str) -> ScopedToken<PasswordResetScope> {
+            ScopedToken { user_id, token_id: format!("pr:{user_id}:{id}"), _scope: PhantomData }
         }
 
-        // يستهلك رمز PasswordResetScope فقط، ويبطل الرمز فورًا، ويرفع session_version لإبطال كل الجلسات النشطة
+        // يستهلك PasswordResetScope فقط، ويبطل الرمز فورًا، ويرفع session_version لإبطال كل الجلسات النشطة
         pub fn complete_password_reset(
             &mut self,
             token: ScopedToken<PasswordResetScope>,
@@ -95,163 +165,47 @@ mod modern_auth {
             Ok(*ver)
         }
     }
-
-    // أعلام WebAuthn (Bit 0 = UP, Bit 2 = UV)
-    pub const FLAG_UP: u8 = 0x01;
-    pub const FLAG_UV: u8 = 0x04;
-
-    pub struct StoredPasskey {
-        pub owner_user_id: u64,
-        pub last_sign_count: u32,
-        pub is_synced_passkey: bool,
-    }
-
-    pub struct AssertionInput<'a> {
-        pub claimed_user_id: u64,
-        pub credential_id: &'a str,
-        pub origin: &'a str,
-        pub rp_id_hash: [u8; 32],
-        pub challenge: &'a str,
-        pub flags: u8,
-        pub sign_count: u32,
-        pub require_uv: bool,
-    }
-
-    pub struct WebAuthnVerifier {
-        expected_origin: String,
-        expected_rp_id_hash: [u8; 32],
-        pending_challenges: HashSet<String>,
-        credentials: HashMap<String, StoredPasskey>,
-    }
-
-    impl WebAuthnVerifier {
-        pub fn new(expected_origin: &str, expected_rp_id_hash: [u8; 32]) -> Self {
-            Self {
-                expected_origin: expected_origin.to_string(),
-                expected_rp_id_hash,
-                pending_challenges: HashSet::new(),
-                credentials: HashMap::new(),
-            }
-        }
-
-        pub fn register_credential(&mut self, cred_id: &str, key: StoredPasskey) {
-            self.credentials.insert(cred_id.to_string(), key);
-        }
-
-        pub fn issue_challenge(&mut self, challenge: &str) {
-            self.pending_challenges.insert(challenge.to_string());
-        }
-
-        pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), &'static str> {
-            // 1. التحقق الصارم من الأصل (Origin) وتجزئة معرّف الطرف المعتمِد (rpIdHash)
-            if input.origin != self.expected_origin {
-                return Err("origin mismatch");
-            }
-            if input.rp_id_hash != self.expected_rp_id_hash {
-                return Err("rpIdHash mismatch");
-            }
-            // 2. استهلاك التحدّي لمرة واحدة فقط لمنع Replay
-            if !self.pending_challenges.remove(input.challenge) {
-                return Err("unknown or replayed challenge");
-            }
-            // 3. فحص أعلام UP (وجود المستخدم) و UV (التحقق البيومتري/PIN عند اللزوم)
-            if (input.flags & FLAG_UP) == 0 {
-                return Err("user presence (UP) flag missing");
-            }
-            if input.require_uv && (input.flags & FLAG_UV) == 0 {
-                return Err("user verification (UV) required");
-            }
-            // 4. منع ربط مفتاح عبر الحسابات (Cross-Account Credential Binding)
-            let stored = self
-                .credentials
-                .get_mut(input.credential_id)
-                .ok_or("unknown credential")?;
-            if stored.owner_user_id != input.claimed_user_id {
-                return Err("credential does not belong to claimed account");
-            }
-            // 5. كشف الاستنساخ عبر signCount (مع استثناء مفاتيح Passkeys المتزامنة التي تُبقي العداد 0)
-            if stored.is_synced_passkey && stored.last_sign_count == 0 && input.sign_count == 0 {
-                return Ok(());
-            }
-            if input.sign_count <= stored.last_sign_count {
-                return Err("cloned authenticator suspected (signCount did not advance)");
-            }
-            stored.last_sign_count = input.sign_count;
-            Ok(())
-        }
-    }
-
-    // حارس منع إعادة استخدام TOTP داخل نافذة الـ 30 ثانية نفسها
-    pub struct TotpReplayGuard {
-        last_accepted_step: HashMap<u64, u64>,
-    }
-
-    impl TotpReplayGuard {
-        pub fn new() -> Self {
-            Self {
-                last_accepted_step: HashMap::new(),
-            }
-        }
-
-        pub fn accept_step(&mut self, user_id: u64, time_step: u64) -> Result<(), &'static str> {
-            if let Some(&prev) = self.last_accepted_step.get(&user_id) {
-                if time_step <= prev {
-                    return Err("TOTP replay within same or older 30s window");
-                }
-            }
-            self.last_accepted_step.insert(user_id, time_step);
-            Ok(())
-        }
-    }
 }
 
-use modern_auth::{
-    AssertionInput, RecoveryService, StoredPasskey, TotpReplayGuard, WebAuthnVerifier, FLAG_UP,
-    FLAG_UV,
-};
-
 fn main() {
-    // 1. التحقق من WebAuthn (حماية الأصل، التحدّي لمرة واحدة، UV، ربط الحساب، وكشف الاستنساخ)
-    let rp_hash = [0xAB; 32];
-    let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
-    verifier.register_credential(
-        "cred-hw-1",
-        StoredPasskey {
-            owner_user_id: 7,
-            last_sign_count: 10,
-            is_synced_passkey: false,
-        },
-    );
-    verifier.issue_challenge("ch-991");
-
-    let valid = AssertionInput {
-        claimed_user_id: 7,
-        credential_id: "cred-hw-1",
-        origin: "https://auth.example.com",
-        rp_id_hash: rp_hash,
-        challenge: "ch-991",
-        flags: FLAG_UP | FLAG_UV,
-        sign_count: 11,
-        require_uv: true,
-    };
-    assert_eq!(verifier.verify_assertion(&valid), Ok(()));
-    // إعادة إرسال التحدي نفسه تُرفض فورًا
-    assert_eq!(
-        verifier.verify_assertion(&valid),
-        Err("unknown or replayed challenge")
-    );
-
-    // 2. فصل نطاق رموز الاسترداد وإبطال الجلسات عند إعادة تعيين كلمة المرور
-    let mut recovery = RecoveryService::new();
-    let _email_tok = recovery.issue_email_verify(7, "abc");
-    assert_eq!(_email_tok.user_id(), 7);
-    assert!(_email_tok.token_id().starts_with("ev:"));
+    let mut recovery = recovery_auth::RecoveryService::new();
+    let email_tok = recovery.issue_email_verify(7, "abc");
+    assert_eq!(email_tok.user_id(), 7);
+    assert!(email_tok.token_id().starts_with("ev:"));
 
     let reset_tok = recovery.issue_password_reset(7, "xyz");
     let new_ver = recovery.complete_password_reset(reset_tok).unwrap();
     assert_eq!(new_ver, 2);
+    println!("Scoped recovery token & session invalidation verified (ver={new_ver})");
+}
+```
 
-    // 3. منع إعادة استخدام TOTP في نفس خطوة الـ 30 ثانية
+- **تفكيك الصياغة (`ScopedToken<S: TokenScope>` + `mod sealed` + `PhantomData<fn() -> S>`):** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`)؛ يستحيل تمرير رمز تفعيل بريد إلكتروني إلى دالة إعادة تعيين كلمة المرور، مع استهلاك الرمز بالقيمة (`token`) بحيث لا يمكن إعادة استخدامه في الشيفرة، إلى جانب `used_tokens` على الخادم ورفع `session_version` لإبطال كل الجلسات النشطة فورًا.
+
+### 3) حارس منع إعادة استخدام `TOTP` داخل نافذة الـ 30 ثانية نفسها
+
+```rust
+use std::collections::HashMap;
+
+struct TotpReplayGuard {
+    last_accepted_step: HashMap<u64, u64>,
+}
+
+impl TotpReplayGuard {
+    fn new() -> Self { Self { last_accepted_step: HashMap::new() } }
+
+    fn accept_step(&mut self, user_id: u64, time_step: u64) -> Result<(), &'static str> {
+        if let Some(&prev) = self.last_accepted_step.get(&user_id) {
+            if time_step <= prev {
+                return Err("TOTP replay within same or older 30s window");
+            }
+        }
+        self.last_accepted_step.insert(user_id, time_step);
+        Ok(())
+    }
+}
+
+fn main() {
     let mut totp = TotpReplayGuard::new();
     assert_eq!(totp.accept_step(7, 58_000_100), Ok(()));
     assert_eq!(
@@ -259,15 +213,13 @@ fn main() {
         Err("TOTP replay within same or older 30s window")
     );
     assert_eq!(totp.accept_step(7, 58_000_101), Ok(()));
-    println!("modern_auth checks passed (session_version={new_ver})");
+    println!("TOTP replay guard verified");
 }
 ```
 
-### تفكيك صياغة Rust الأمنية من المبادئ الأولى
+### تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`User Enumeration`)
 
-- **`ScopedToken<S: TokenScope>` مع `mod sealed` و`PhantomData<fn() -> S>`:** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`)؛ يستحيل تمرير رمز تفعيل بريد إلكتروني إلى دالة إعادة تعيين كلمة المرور، مع استهلاك الرمز بالقيمة (`token`) بحيث لا يمكن إعادة استخدامه في الشيفرة، إلى جانب `used_tokens` على الخادم ورفع `session_version` لإبطال كل الجلسات النشطة فورًا.
-- **حذف التحدّي قبل متابعة التحقق (`pending_challenges.remove`):** استهلاك التحدّي ذرّيًا من المخزن (في الإنتاج عبر `GETDEL` في Redis أو معاملة `DELETE ... RETURNING` في قاعدة البيانات) يمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`).
-- **تجزئة `Argon2id` مع `Pepper` وفحص `HIBP k-Anonymity` وتحييد التوقيت:** في الإنتاج نستخدم حزم `argon2` و`hmac`/`sha2` لحساب تجزئة وهمية (`Dummy Hash`) عند عدم وجود الحساب، وإرسال أول 5 أحرف فقط من `SHA-1` لكلمة المرور إلى واجهة `HIBP` دون كشف كلمة المرور أبدًا:
+في الإنتاج نستخدم حزم `argon2` و`hmac`/`sha2` لحساب تجزئة وهمية (`Dummy Hash`) عند عدم وجود الحساب، وإرسال أول 5 أحرف فقط من `SHA-1` لكلمة المرور إلى واجهة `HIBP` دون كشف كلمة المرور أبدًا:
 
 ```rust,ignore
 // [خارجي: يتطلب argon2 و hmac و sha2 و reqwest]

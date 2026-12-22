@@ -18,11 +18,11 @@
 
 - **لمن هذا الكورس؟** لمهندسي أمن التطبيقات (`AppSec`) ومختبري الاختراق ومطوّري الويب الذين يريدون تحويل ثغرات `OWASP` إلى ضمانات معمارية في Rust.
 - **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust (مراجعة اختيارية: [المستوى 2: Typestate](../level-02-domain-and-abstractions/README.md) و [المستوى 5: الويب والمصادقة](../level-05-web-and-databases/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 (بما فيها 6.1ب) حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الأربع ومثال `web_security_demo`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 (بما فيها 6.1ب و6.5ب) حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الأربع ومثال `web_security_demo`.
 
 ---
 
-## المنهج المرتّب (8 دروس)
+## المنهج المرتّب (9 دروس)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
@@ -31,7 +31,8 @@
 | 6.2 | [التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](./02-authorization-idor-and-data-exposure.md) | عزل `tenant_id`، منع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment`، حماية الأسرار (`Secret<T>`)، وتجريد `EXIF`. |
 | 6.3 | [تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](./03-csrf-clickjacking-cors-and-cswsh.md) | رموز `HMAC` المربوطة بالجلسة، `SameSite`، `Fetch Metadata`، سياسات `CORS` الصارمة، و `frame-ancestors 'none'`. |
 | 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | الاستعلامات المعلَّمة، قوالب `Askama`، صدّ `XSS`/`XXE`/`Zip Slip`، فحص `Magic Bytes`، و `regex` الخطي ضد `ReDoS`. |
-| 6.5 | [هجمات البروتوكولات والذاكرة المخبأة والتزامن و `GraphQL`](./05-protocol-ssrf-cache-race-and-graphql.md) | صدّ `SSRF` و `DNS Rebinding`، `Request Smuggling`، `Cache Poisoning`، سباقات الحزمة الواحدة، وميزانية `GraphQL`. |
+| 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint` و`IMDSv2`، وتهريب طلبات `HTTP` (`RFC 9112/9113/9114`). |
+| 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتوجيه وأمن `GraphQL`](./05b-cache-race-routing-and-graphql-security.md) | `Cache Poisoning/Deception`، سباقات الحزمة الواحدة و`Idempotency`، `Open Redirect` (`/%5cevil.com`) و`Webhooks`، وأمن `GraphQL`. |
 | 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover`، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
 | 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 70 ثغرة عبر 7 إصدارات (`Web 2021`/`2025`، `API 2023`، `CI/CD`، `Kubernetes`، `LLM`، و`Agentic 2026 ASI01–ASI10`) بدفاعات Rust المعمارية. |
 

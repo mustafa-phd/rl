@@ -63,6 +63,7 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
+DEFAULT_MAX_RUST_BLOCK_LINES = 200
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
@@ -942,6 +943,25 @@ def verify_companion_crate_links(
     )
 
 
+def verify_rust_block_length(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_lines: int = DEFAULT_MAX_RUST_BLOCK_LINES,
+) -> None:
+    """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
+    if max_lines <= 0:
+        return
+    line_count = len(block.body.splitlines())
+    if line_count > max_lines:
+        rel = block.file_path.relative_to(repo_root)
+        errors.append(
+            f"{rel}:{block.line_no}: rust code block has {line_count} lines "
+            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
+            "progressive chunks interleaved with explanations"
+        )
+
+
 def verify_len_structure(
     file_path: pathlib.Path,
     text: str,
@@ -1065,6 +1085,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Comma-separated level prefixes or numbers to enforce clickable source URLs (default: level-01).",
     )
     parser.add_argument(
+        "--max-rust-block-lines",
+        type=int,
+        default=DEFAULT_MAX_RUST_BLOCK_LINES,
+        help=(
+            "Maximum allowed body lines per fenced Rust block in lessons "
+            f"(default: {DEFAULT_MAX_RUST_BLOCK_LINES}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -1127,8 +1156,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                     continue
                 if run_standard:
                     verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
-                    if is_lesson and should_skip_block(block) is None:
-                        verify_typestate_compliance(block, repo_root, errors)
+                    if is_lesson:
+                        verify_rust_block_length(
+                            block,
+                            repo_root,
+                            errors,
+                            max_lines=args.max_rust_block_lines,
+                        )
+                        if should_skip_block(block) is None:
+                            verify_typestate_compliance(block, repo_root, errors)
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
