@@ -113,6 +113,9 @@ JWT_CASE_SENSITIVE_TYP_RE = re.compile(
 )
 GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE = re.compile(r"\bfn\s+validate_fragment_graph\b")
 GRAPHQL_RECURSIVE_DFS_RE = re.compile(r"\bfn\s+dfs\s*(?:<[^>]*>)?\s*\(")
+CHECKED_ARITH_OPTION_ORD_RE = re.compile(
+    r"(?:\.|::)\s*checked_(?:mul|add|sub)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\s*<=?\s*Some\s*\("
+)
 
 
 @dataclasses.dataclass
@@ -657,6 +660,13 @@ def verify_security_drift_guardrails(
         errors.append(
             f"{loc}: security-drift lint: `validate_fragment_graph` must not define recursive "
             "`fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames"
+        )
+
+    if CHECKED_ARITH_OPTION_ORD_RE.search(block.body):
+        errors.append(
+            f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/"
+            "`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` "
+            "(`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
         )
 
 

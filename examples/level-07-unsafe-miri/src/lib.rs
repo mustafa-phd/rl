@@ -1262,6 +1262,35 @@ mod tests {
     }
 
     #[test]
+    fn ffi_generic_slice_len_guard_rejects_overflow_and_accepts_valid_and_zst() {
+        fn is_valid_ffi_slice_len<T>(len: usize) -> bool {
+            len.checked_mul(mem::size_of::<T>())
+                .is_some_and(|b| b <= isize::MAX as usize)
+        }
+
+        let max_u64_len = (isize::MAX as usize) / mem::size_of::<u64>();
+
+        // فيضان الضرب يعيد `None` ويجب رفضه (على خلاف المقارنة الخاطئة `<= Some(...)`).
+        assert!(usize::MAX.checked_mul(mem::size_of::<u64>()).is_none());
+        assert!(!is_valid_ffi_slice_len::<u64>(usize::MAX));
+
+        // تجاوز حد `isize::MAX` بايت بدون فيضان `usize` يجب رفضه أيضًا.
+        assert!(!is_valid_ffi_slice_len::<u64>(max_u64_len + 1));
+
+        // الأطوال الصالحة لـ `u64` بما فيها الحد الأقصى الدقيق مقبولة.
+        assert!(is_valid_ffi_slice_len::<u64>(0));
+        assert!(is_valid_ffi_slice_len::<u64>(1));
+        assert!(is_valid_ffi_slice_len::<u64>(16));
+        assert!(is_valid_ffi_slice_len::<u64>(max_u64_len));
+
+        // الأنواع صفرية الحجم (`()`) ناتج ضربها `Some(0)` فتقبل أي طول وفق عقد `from_raw_parts`.
+        assert!(is_valid_ffi_slice_len::<()>(0));
+        assert!(is_valid_ffi_slice_len::<()>(1));
+        assert!(is_valid_ffi_slice_len::<()>(isize::MAX as usize));
+        assert!(is_valid_ffi_slice_len::<()>(usize::MAX));
+    }
+
+    #[test]
     fn opaque_handle_enforces_npo_and_single_drop_raii() {
         assert_eq!(mem::size_of::<OpaqueCContext>(), 0);
         assert_eq!(

@@ -1105,6 +1105,69 @@ fn validate_fragment_graph<'a>(root: &'a str) -> Result<usize, &'static str> {
             self.assertIn("validate_fragment_graph", errors[0])
             self.assertIn("fn dfs", errors[0])
 
+    def test_checked_arith_is_some_and_passes_in_code_and_doc_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+/// # Safety
+/// - `len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`
+fn ok(len: usize) -> bool {
+    let a = len.checked_mul(8).is_some_and(|b| b <= isize::MAX as usize);
+    let b = len.checked_add(1).is_some_and(|v| v < 1024);
+    let c = len.checked_sub(1).is_some_and(|v| v <= 512);
+    a && b && c
+}
+""",
+                info="rust",
+                rel_path="level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_checked_arith_option_ord_in_doc_comment_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            block = self._make_block(
+                root,
+                """
+/// # Safety
+/// - `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`
+unsafe fn slice_from_c(ptr: *const u8, len: usize) -> *const u8 {
+    let _ = len;
+    ptr
+}
+""",
+                info="rust",
+                rel_path="level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("checked_mul", errors[0])
+            self.assertIn("is_some_and", errors[0])
+
+    def test_checked_add_and_sub_option_ord_in_code_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for expr in (
+                "let _ = a.checked_mul(size_of::<u64>()) < Some(limit);",
+                "let _ = a.checked_add(b) <= Some(limit);",
+                "let _ = a.checked_sub(b) < Some(limit);",
+            ):
+                block = self._make_block(
+                    root,
+                    f"fn bad(a: usize, b: usize, limit: usize) {{\n    {expr}\n}}\n",
+                    info="rust",
+                    rel_path="level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md",
+                )
+                errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(block, root, errors)
+                self.assertEqual(len(errors), 1, f"expected 1 error for {expr!r}, got {errors}")
+                self.assertIn("is_some_and", errors[0])
+
     def test_nearmiss_blocks_are_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1115,6 +1178,8 @@ fn validate_fragment_graph<'a>(root: &'a str) -> Result<usize, &'static str> {
 if header.typ.as_deref() != Some("at+jwt") {}
 let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }
+/// `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`
+let _bad = len.checked_add(1) < Some(limit);
 """,
             )
             compile_fail_block = self._make_block(
@@ -1123,6 +1188,8 @@ fn validate_fragment_graph() { fn dfs() {} }
 if header.typ.as_deref() != Some("at+jwt") {}
 let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }
+/// `len.checked_mul(size_of::<T>()) <= Some(isize::MAX as usize)`
+let _bad = len.checked_sub(1) <= Some(limit);
 """,
                 info="rust,compile_fail",
             )
