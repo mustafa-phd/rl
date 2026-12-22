@@ -132,6 +132,20 @@ impl Drop for ZeroizingBuffer {
     }
 }
 
+// يصفّر كامل السعة المخصَّصة لـ `Vec<u8>` (`0..capacity`) لا الطول النشط (`0..len`) فقط،
+// كي لا تبقى بقايا أسرار في السعة الاحتياطية (`len..capacity`) بعد الاقتطاع أو إعادة التخصيص.
+fn zeroize_vec(buf: &mut Vec<u8>) {
+    let cap = buf.capacity();
+    buf.resize(cap, 0);
+    for byte in buf.as_mut_slice() {
+        // SAFETY: `byte` مرجع صالح وحصري لبايت مهيّأ داخل السعة الكاملة `0..cap`؛
+        // write_volatile يمنع LLVM من حذف التصفير كـ Dead Store قبل تحرير المخزن.
+        unsafe { ptr::write_volatile(byte, 0); }
+    }
+    compiler_fence(Ordering::SeqCst);
+    buf.clear();
+}
+
 // تطبيق حتمي ومكتفٍ ذاتيًا لدالة التجزئة التشفيرية SHA-256 (معيار FIPS 180-4) بـ `std` فقط
 // بدل `DefaultHasher` غير التشفيري (SipHash) الذي لا يجوز استخدامه أبدًا في اشتقاق المفاتيح.
 fn sha256(data: &[u8]) -> [u8; 32] {
@@ -190,11 +204,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         compiler_fence(Ordering::SeqCst);
     }
 
-    for byte in &mut msg {
-        // SAFETY: `byte` مرجع حصري لبايت داخل `msg`؛ write_volatile يصفّر نسخة الرسالة المحشوّة قبل تحريرها
-        unsafe { ptr::write_volatile(byte, 0); }
-    }
-    compiler_fence(Ordering::SeqCst);
+    zeroize_vec(&mut msg);
 
     let mut out = [0u8; 32];
     for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
@@ -248,11 +258,7 @@ fn combine_hybrid_secrets(
     transcript.extend_from_slice(&ikm.0[32..]);
 
     let out = sha256(&transcript);
-    for byte in &mut transcript {
-        // SAFETY: `byte` مرجع حصري لبايت داخل `transcript`؛ write_volatile يصفّر نسخة الأسرار قبل التحرير
-        unsafe { ptr::write_volatile(byte, 0); }
-    }
-    compiler_fence(Ordering::SeqCst);
+    zeroize_vec(&mut transcript);
     Ok(out)
 } // هنا يُستدعى Drop على `ikm` فتُصفَّر الـ 64 بايت السرية تلقائيًا
 
@@ -342,6 +348,7 @@ hk.expand_multi_info(
 - **`out.chunks_exact_mut(4).zip(h)`:** يجزّئ مصفوفة الـ 32 بايت إلى 8 شرائح متساوية الحجم `&mut [u8]` (كل منها 4 بايتات بالضبط) لكتابة كلمات حالة SHA-256 الثماني بترتيب Big-Endian دون فحص حدود متكرر داخل الحلقة.
 - **صياغة Turbofish في `Hkdf::<Sha256>::new(...)` و `SigningKey::<MlDsa65>::generate()`:** الرمز `::<T>` يحدّد معامل النوع العام (خوارزمية التجزئة أو مجموعة معاملات NIST) صراحةً عندما لا يستطيع المترجم استنتاجه من الوسائط وحدها.
 - **`&mut *session_key` عبر `DerefMut`:** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ثم يأخذ `&mut` مرجعًا حصريًا للمصفوفة الداخلية (يتحوّل قسريًا إلى `&mut [u8]`) مع بقاء التصفير التلقائي عند `Drop`.
+- **تصفير كامل السعة الاحتياطية لـ `Vec<u8>` (`0..capacity`) في `zeroize_vec`:** التكرار على `&mut vec` يمسح النطاق النشط `0..len` فقط ويترك **السعة الاحتياطية (`len..capacity`)** بلا تصفير، مما قد يُبقي بقايا أسرار في ذاكرة `Heap` المحرَّرة بعد أي اقتطاع (`truncate`/`clear`) أو إعادة تخصيص؛ لذلك نمدّد الطول إلى السعة الكاملة (`let cap = buf.capacity(); buf.resize(cap, 0);`) ثم نصفّر كامل النطاق بـ `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` — وفي الإنتاج استخدم **`Zeroizing<Vec<u8>>`** (أو `zeroize::Zeroize`) التي تصفّر `0..capacity` تلقائيًا عند `Drop`.
 
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
 
