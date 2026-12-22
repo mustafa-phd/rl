@@ -639,6 +639,8 @@ fn verify_webhook(
         return Err("webhook timestamp outside 5m freshness window");
     }
     let expected = format!("{:016x}", webhook_mac(secret, timestamp, raw_body));
+    // تحذير: مقارنة يدوية تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
+    // لأن المحسِّن (LLVM) قد يحوّل حلقة XOR/OR اليدوية إلى تفرّع مبكر عبر الأهداف.
     let ct_match = expected.len() == provided_sig_hex.len()
         && expected
             .bytes()
