@@ -2,17 +2,77 @@
 
 تتيح تقنية **eBPF** تشغيل برامج مصغّرة تُدقَّق ساكنًا عبر **مدقّق eBPF (Verifier)** ثم تُترجَم إلى شفرة آلة أصلية (JIT) **داخل نواة Linux نفسها (Ring 0)** بسرعة سلكية (Wire-Speed) دون تعديل شفرة النواة أو المخاطرة بتحميل وحدات نواة غير آمنة (`LKM`) — لفحص حزم الشبكة وإسقاط هجمات DDoS قبل تخصيص بنى النواة (**XDP/TC**)، وتتبع استدعاءات النظام (**Tracepoints/Kprobes**)، وفرض سياسات أمنية نشطة (**`BPF_LSM`**)؛ وتمنحك مكتبة **`aya`** كتابة كود النواة وفضاء المستخدم معًا بـ **Rust النقية** دون حاجة لمترجم C أو `libbpf`.
 
+**خريطة الدرس:** نبدأ بالنموذج الذهني لمدقّق **eBPF**، ثم نبني مرشّح `XDP` متدرّجًا (`VLAN` ثم `IPv4`/`IPv6` والمنافذ) وبرنامج `aya-ebpf` حقيقي مع `ptr_at`، ثم نفصّل خرائط `Maps` و`Tracepoints`/`BPF_LSM` ونختم بتحدٍ عملي.
+
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**10.4**) هو المرجع الأساسي لبرمجة **eBPF** داخل نواة Linux بلغة Rust (`aya`، `XDP`/`TC`، `Tracepoints`/`Kprobes`، `BPF_LSM`، وقيود المدقّق). أما عزل العمليات والحاويات متعدد الطبقات في Linux (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، إسقاط `Capabilities`) ونموذج الإدخال/الإخراج غير المتزامن **`io_uring`** فمرجعها الأساسي في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+
+## النموذج الذهني لمدقّق eBPF قبل كتابة أي شيفرة
+
+قبل كتابة سطر واحد من برنامج `XDP`، تذكّر القواعد الأربع التي يفرضها **مدقّق eBPF (Verifier)** ساكنًا قبل السماح بتحميل البرنامج إلى النواة:
+
+1. **إثبات التوقّف الحتمي (`Bounded Loops`):** كل حلقة يجب أن تمتلك سقفًا ثابتًا يثبته المدقّق ساكنًا (مثل تقشير حدّه الأقصى وسمَا `VLAN`)، وإلا يُرفض البرنامج فورًا.
+2. **إثبات حدود الحزمة (`Packet Bounds Proof`):** كل قراءة من ذاكرة الحزمة يجب أن تُسبَق بفحص حدود صريح (`checked_add` + `.get(..)` في المحاكاة، ومقارنة مؤشّر واحد `ptr + len <= data_end` في النواة).
+3. **انعدام مسارات الـ `panic!`:** لا فهرسة غير مفحوصة (`pkt[i]`) ولا `unwrap()`؛ لأن أي مسار `panic` يُبقي استدعاءات غير موجودة في النواة.
+4. **سياسة الإغلاق الآمن (`Fail-Closed`):** أي ترويسة مبتورة أو مشوّهة أو تكديس `VLAN` يتجاوز السقف يُسقَط فورًا بـ `XdpAction::Drop`.
 
 ## مثال عملي: نموذج مرشّح حزم `XDP` يدعم **802.1Q / QinQ VLAN** و**IPv4 / IPv6** بسياسة **Fail-Closed**
 
-يلتزم المرشّح التالي بقيود مدقّق eBPF صراحةً: فحص حدود آمن عبر `checked_add` وشرائح `.get(..)` دون أي `panic!`، وحلقات محدودة السقف (تقشير حدّه الأقصى وسمَا VLAN + قائمة منافذ محظورة ثابتة)، وسياسة إغلاق آمن (**Fail-Closed**: إسقاط أي ترويسة مبتورة أو مشوّهة أو تداخل VLAN يتجاوز وسمَين):
+### 1) تقشير طبقة `Ethernet` ووسوم `802.1Q` / `QinQ` بحلقة محدودة السقف
 
 ```rust
-// محاكاة آمنة لنفس منطق برنامج XDP داخل النواة (#![no_std]-compatible):
-// 1) تقشير محدود لوسوم 802.1Q (0x8100) وQinQ (0x88A8) بحد أقصى وسمَين (4 بايت لكل وسم)
-// 2) تحليل IPv4 (0x0800) مع خيارات IHL وIPv6 (0x86DD) بترويسة 40 بايت وعناوين 128-بت
-// 3) سياسة Fail-Closed (إسقاط الترويسات المبتورة/المشوّهة) وتمرير EtherTypes غير IP (مثل ARP)
+const ETH_HLEN: usize = 14;
+const VLAN_TAG_LEN: usize = 4;
+const MAX_VLAN_TAGS: usize = 2;
+const ETH_P_IPV4: u16 = 0x0800;
+const ETH_P_8021Q: u16 = 0x8100;
+const ETH_P_8021AD: u16 = 0x88A8; // QinQ (802.1ad S-TAG)
+const ETH_P_IPV6: u16 = 0x86DD;
+
+#[inline]
+fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
+    let b = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+// تقشير محدود (حد أقصى 2 وسم — يقبله مدقّق eBPF ساكنًا) مع Fail-Closed عند البتر أو > 2 وسم
+fn peel_vlan_headers(pkt: &[u8]) -> Option<(u16, usize)> {
+    if pkt.len() < ETH_HLEN { return None; }
+    let mut ethertype = read_be_u16(pkt, 12)?;
+    let mut offset = ETH_HLEN;
+    for _ in 0..MAX_VLAN_TAGS {
+        if ethertype != ETH_P_8021Q && ethertype != ETH_P_8021AD { break; }
+        let next = offset.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
+        ethertype = read_be_u16(pkt, offset.checked_add(2)?)?;
+        offset = next;
+    }
+    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD { return None; }
+    Some((ethertype, offset))
+}
+
+fn main() {
+    let mut qinq = [0u8; 26];
+    qinq[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+    qinq[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    qinq[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+    assert_eq!(peel_vlan_headers(&qinq), Some((ETH_P_IPV6, 22)));
+    assert_eq!(peel_vlan_headers(&qinq[..10]), None); // مبتور -> Fail-Closed
+
+    // تكديس 3 وسوم VLAN (محاولة تحايل) -> مرفوض بـ None
+    let mut triple = [0u8; 30];
+    triple[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    triple[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    triple[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    triple[24..26].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+    assert_eq!(peel_vlan_headers(&triple), None);
+    println!("bounded VLAN/QinQ peeling verified");
+}
+```
+
+### 2) تحليل الطبقة الثالثة (`IPv4`/`IPv6`) وتصفية منافذ `TCP`/`UDP`
+
+بعد الحصول على `(ethertype, offset)` من الطبقة الثانية، نحلّل ترويسة `IPv4` (بحساب `IHL * 4`) أو `IPv6` (`40` بايت ثابتة)، ثم نفحص منفذ الوجهة في الطبقة الرابعة مقابل قائمة الحظر المحدودة:
+
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpAction { Pass, Drop }
 
@@ -22,119 +82,67 @@ const MAX_VLAN_TAGS: usize = 2;
 const IPV4_MIN_HLEN: usize = 20;
 const IPV6_HLEN: usize = 40;
 const L4_PORTS_LEN: usize = 4;
-
 const ETH_P_IPV4: u16 = 0x0800;
 const ETH_P_8021Q: u16 = 0x8100;
-const ETH_P_8021AD: u16 = 0x88A8; // QinQ (802.1ad S-TAG)
+const ETH_P_8021AD: u16 = 0x88A8;
 const ETH_P_IPV6: u16 = 0x86DD;
-
 const IPPROTO_TCP: u8 = 6;
 const IPPROTO_UDP: u8 = 17;
 const BLOCKED_PORTS: [u16; 2] = [23, 2323]; // حظر Telnet فورًا عند بطاقة الشبكة
 
 #[inline]
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
-    let end = off.checked_add(2)?;
-    let b = pkt.get(off..end)?;
+    let b = pkt.get(off..off.checked_add(2)?)?;
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
-fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    // 1) ترويسة Ethernet (14B): الإغلاق الآمن عند البتر
-    if pkt.len() < ETH_HLEN {
-        return XdpAction::Drop;
-    }
-    let mut ethertype = match read_be_u16(pkt, 12) {
-        Some(et) => et,
-        None => return XdpAction::Drop,
-    };
-    let mut offset = ETH_HLEN;
-
-    // 2) تقشير محدود لوسوم 802.1Q / QinQ (حد أقصى 2 وسم — يقبله مدقّق eBPF ساكنًا)
+fn peel_vlan(pkt: &[u8]) -> Option<(u16, usize)> {
+    if pkt.len() < ETH_HLEN { return None; }
+    let mut et = read_be_u16(pkt, 12)?;
+    let mut off = ETH_HLEN;
     for _ in 0..MAX_VLAN_TAGS {
-        if ethertype != ETH_P_8021Q && ethertype != ETH_P_8021AD {
-            break;
-        }
-        let next_offset = match offset.checked_add(VLAN_TAG_LEN) {
-            Some(n) if n <= pkt.len() => n,
-            _ => return XdpAction::Drop, // وسم VLAN مبتور -> Fail-Closed
-        };
-        ethertype = match offset.checked_add(2).and_then(|o| read_be_u16(pkt, o)) {
-            Some(et) => et,
-            None => return XdpAction::Drop,
-        };
-        offset = next_offset;
+        if et != ETH_P_8021Q && et != ETH_P_8021AD { break; }
+        let next = off.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
+        et = read_be_u16(pkt, off.checked_add(2)?)?;
+        off = next;
     }
-    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD {
-        return XdpAction::Drop; // تكديس > 2 وسم VLAN (محاولة تحايل) -> Fail-Closed
-    }
+    (et != ETH_P_8021Q && et != ETH_P_8021AD).then_some((et, off))
+}
 
-    // 3) تحليل الطبقة الثالثة (IPv4 أو IPv6) وتحديد بروتوكول النقل وإزاحة L4
+fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
+    let Some((ethertype, offset)) = peel_vlan(pkt) else { return XdpAction::Drop; };
     let (proto, l4_offset) = match ethertype {
         ETH_P_IPV4 => {
-            let min_end = match offset.checked_add(IPV4_MIN_HLEN) {
-                Some(e) => e,
-                None => return XdpAction::Drop,
-            };
-            let hdr = match pkt.get(offset..min_end) {
-                Some(h) => h,
-                None => return XdpAction::Drop,
-            };
-            let version = hdr[0] >> 4;
-            let ihl = (hdr[0] & 0x0F) as usize;
-            if version != 4 || ihl < 5 {
+            let Some(hdr) = offset.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(offset..e)) else {
                 return XdpAction::Drop;
-            }
-            let l4_off = match ihl.checked_mul(4).and_then(|hlen| offset.checked_add(hlen)) {
-                Some(o) if o <= pkt.len() => o,
-                _ => return XdpAction::Drop,
             };
-            (hdr[9], l4_off)
+            let (version, ihl) = (hdr[0] >> 4, (hdr[0] & 0x0F) as usize);
+            if version != 4 || ihl < 5 { return XdpAction::Drop; }
+            let Some(l4) = ihl.checked_mul(4).and_then(|h| offset.checked_add(h)).filter(|&o| o <= pkt.len()) else {
+                return XdpAction::Drop;
+            };
+            (hdr[9], l4)
         }
         ETH_P_IPV6 => {
-            let l4_off = match offset.checked_add(IPV6_HLEN) {
-                Some(e) => e,
-                None => return XdpAction::Drop,
-            };
-            let hdr = match pkt.get(offset..l4_off) {
-                Some(h) => h,
-                None => return XdpAction::Drop, // ترويسة IPv6 أقصر من 40 بايت -> Fail-Closed
-            };
-            if (hdr[0] >> 4) != 6 {
-                return XdpAction::Drop;
-            }
-            // hdr[8..24] عنوان المصدر 128-بت، وhdr[24..40] عنوان الوجهة 128-بت
-            let next_header = hdr[6];
-            (next_header, l4_off)
+            let Some(l4) = offset.checked_add(IPV6_HLEN) else { return XdpAction::Drop; };
+            let Some(hdr) = pkt.get(offset..l4) else { return XdpAction::Drop; };
+            if (hdr[0] >> 4) != 6 { return XdpAction::Drop; }
+            (hdr[6], l4) // hdr[6] = Next Header، وhdr[8..24]/hdr[24..40] عناوين 128-بت
         }
         _ => return XdpAction::Pass, // بروتوكولات L2 غير IP (مثل ARP 0x0806) تمرّ للمكدّس
     };
-
-    if proto != IPPROTO_TCP && proto != IPPROTO_UDP {
-        return XdpAction::Pass; // ICMP / ICMPv6 تمرّ
-    }
-
-    // 4) استخراج منفذ الوجهة (البايتان 2..4 من ترويسة TCP/UDP) وفحص قائمة الحظر المحدودة
-    let dst_port = match l4_offset
+    if proto != IPPROTO_TCP && proto != IPPROTO_UDP { return XdpAction::Pass; }
+    let Some(dst_port) = l4_offset
         .checked_add(L4_PORTS_LEN)
         .filter(|&end| end <= pkt.len())
-        .and_then(|_| l4_offset.checked_add(2))
-        .and_then(|off| read_be_u16(pkt, off))
-    {
-        Some(p) => p,
-        None => return XdpAction::Drop, // ترويسة L4 مبتورة -> Fail-Closed
+        .and_then(|_| read_be_u16(pkt, l4_offset.checked_add(2)?))
+    else {
+        return XdpAction::Drop; // ترويسة L4 مبتورة -> Fail-Closed
     };
-
-    for &blocked in &BLOCKED_PORTS {
-        if dst_port == blocked {
-            return XdpAction::Drop;
-        }
-    }
-    XdpAction::Pass
+    if BLOCKED_PORTS.contains(&dst_port) { XdpAction::Drop } else { XdpAction::Pass }
 }
 
 fn main() {
-    // 1) 802.1Q مفرد (0x8100) + IPv4 TCP على منفذ 23 (محظور)
     let mut vlan_v4_telnet = [0u8; 42];
     vlan_v4_telnet[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     vlan_v4_telnet[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
@@ -142,19 +150,17 @@ fn main() {
     vlan_v4_telnet[27] = IPPROTO_TCP;
     vlan_v4_telnet[40..42].copy_from_slice(&23u16.to_be_bytes());
 
-    // 2) QinQ مزدوج (0x88A8 + 0x8100) + IPv6 TCP على منفذ 23 (محظور) ومقابلها 443 (مسموح)
     let mut qinq_v6_telnet = [0u8; 66];
     qinq_v6_telnet[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
     qinq_v6_telnet[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     qinq_v6_telnet[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
-    qinq_v6_telnet[22] = 6 << 4; // IPv6 version nibble = 6
-    qinq_v6_telnet[28] = IPPROTO_TCP; // Next Header = TCP (6)
+    qinq_v6_telnet[22] = 6 << 4;
+    qinq_v6_telnet[28] = IPPROTO_TCP;
     qinq_v6_telnet[64..66].copy_from_slice(&23u16.to_be_bytes());
 
     let mut qinq_v6_https = qinq_v6_telnet;
     qinq_v6_https[64..66].copy_from_slice(&443u16.to_be_bytes());
 
-    // 3) حزمة ARP غير IP (تمرّ) وحزمة IPv6 مبتورة (تُسقَط بسياسة Fail-Closed)
     let mut arp = [0u8; 42];
     arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
 

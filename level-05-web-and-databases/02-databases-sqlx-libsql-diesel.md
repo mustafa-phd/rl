@@ -2,6 +2,8 @@
 
 الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و **القيود عالية الرتبة `for<'r>` (HRTBs)** و **`cargo sqlx prepare`** في `sqlx`، مع هندسة تزامن إنتاجية بـ **`WAL` mode** و **`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و **`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
 
+**خريطة الدرس:** نبدأ بمثال الاستعلام المعلَّم الآمن ضد `SQL Injection`، ثم نشرح التوقيعات وميكانيكا قواعد البيانات الإنتاجية (تجمّع الاتصالات والمعاملات)، ونقارن `sqlx` و`libsql` و`Diesel` و`redb` ونموذج المسؤولية المشتركة.
+
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
 ```rust

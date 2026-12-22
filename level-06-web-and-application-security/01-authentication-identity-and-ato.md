@@ -2,9 +2,9 @@
 
 المصادقة الآمنة ليست «فحص كلمة مرور» فحسب، بل هي **آلة حالة حتمية (Deterministic State Machine)** تثبت هوية الكيان عبر حدود الثقة (`JWT`، `SAML`، `OAuth/OIDC`، `MFA`، وتطبيع البريد الإلكتروني)؛ وأي ثغرة تسمح بتجاوز انتقال حالة واحد — مثل قبول `alg: none` في JWT أو تخطّي خطوة MFA أو خلط البريد الإلكتروني عند إعادة التسجيل — تفتح باب **الاستيلاء الكامل على الحساب (`Account Takeover / ATO`)**.
 
-**خريطة الدرس:** نبدأ بنمذجة خط أنابيب مصادقة بـ **`Typestate` و`PhantomData`** يجعل تخطّي `MFA` أو استخدام جلسة غير مُحقَّقة مستحيلًا وقت الترجمة، ثم نفكّك صياغة Rust الأمنية من المبادئ الأولى، ثم نشرح بدقة آلية الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT`، ثغرات `SAML` و`Okta` متعدد المستأجرين، الاستيلاء عبر إعادة التسجيل (`Pre-Hijacking`)، تسريب رموز `OAuth/OIDC`، التخمين (`Brute Force`)، وتثبيت الجلسة وتجاوز `MFA`.
+**خريطة الدرس:** نبدأ بتطبيع البريد `CanonicalEmail` ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين). ويُكمِّله [الدرس 6.1ب: المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية](01b-modern-auth-recovery-and-enterprise.md) بتغطية `WebAuthn`/`Passkeys`، استرداد الحسابات، الروابط السحرية، `Argon2id`+`HIBP`، `Password Spraying`، مزالق `MFA` و`RFC 8628`، وهوية `M2M`/المؤسسات (`DPoP`/`mTLS`/`SCIM`). أما بناء وسطاء ومستخرجات `Axum`/`Tower` وتدفقات `OIDC` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي البنية السلكية التشفيرية المرجعية (`JWS`/`JWE`، تأطير `PAE`، `PASETO v4`، و`PKCE S256`) [الدرس 9.2ب: أمن الرموز التشفيرية](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين). ويُكمِّله [الدرس 6.1ب: المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية](01b-modern-auth-recovery-and-enterprise.md) بتغطية `WebAuthn`/`Passkeys`، استرداد الحسابات، الروابط السحرية، `Argon2id`+`HIBP`، `Password Spraying`، مزالق `MFA` و`RFC 8628`، وهوية `M2M`/المؤسسات (`DPoP`/`mTLS`/`SCIM`). أما بناء وسطاء ومستخرجات `Axum`/`Tower` وتدفقات `OIDC` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومعمارية مفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي البنية السلكية التشفيرية المرجعية (`JWS`/`JWE`، تأطير `PAE`، `PASETO v4`، و`PKCE S256`) [الدرس 9.2ب: أمن الرموز التشفيرية](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 >
 > **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -12,93 +12,13 @@
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، و`AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
-## مثال عملي: خط أنابيب مصادقة و`MFA` بـ `Typestate` وتطبيع بريد صارم
+## مثال عملي: تطبيع البريد الصارم وخط أنابيب مصادقة `MFA` بـ `Typestate`
+
+نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع البريد الإلكتروني (`CanonicalEmail`) لمنع ثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`AuthSession<State>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
+
+### 1) تطبيع البريد الإلكتروني الصارم (`CanonicalEmail`) ضد `Pre-Hijacking`
 
 ```rust
-mod auth {
-    use std::marker::PhantomData;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-
-    // سمة مختومة تحصر حالات الجلسة داخل الوحدة وتمنع أي وحدة خارجية من تزوير حالة جديدة
-    pub trait AuthState: sealed::Sealed {}
-
-    // حالات المصادقة كأنواع صفرية الحجم (ZST) — لا يمكن القفز فوق خطوة MFA وقت الترجمة!
-    pub struct PasswordVerified;
-    pub struct MfaVerified;
-
-    impl sealed::Sealed for PasswordVerified {}
-    impl sealed::Sealed for MfaVerified {}
-    impl AuthState for PasswordVerified {}
-    impl AuthState for MfaVerified {}
-
-    pub struct AuthSession<State: AuthState> {
-        user_id: u64,
-        tenant_id: u64,
-        session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
-        _state: PhantomData<fn() -> State>, // علامة غير مالِكة (0 بايت) تفصل التباين و Drop Check وتحفظ Send + Sync
-    }
-
-    // مقارنة ثابتة الزمن (Constant-Time) لمنع هجمات التوقيت على رموز OTP
-    // تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-    // لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        if a.len() != b.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (&x, &y) in a.iter().zip(b.iter()) {
-            diff |= x ^ y;
-        }
-        diff == 0
-    }
-
-    impl AuthSession<PasswordVerified> {
-        pub fn from_password(user_id: u64, tenant_id: u64) -> Self {
-            Self {
-                user_id,
-                tenant_id,
-                session_token: format!("pre-mfa-{user_id}"),
-                _state: PhantomData,
-            }
-        }
-
-        // استهلاك self (Move) يُبطل الجلسة القديمة ويُصدر رمز جلسة جديدًا (منع Session Fixation)
-        pub fn verify_mfa(
-            self,
-            expected_otp: &[u8],
-            provided_otp: &[u8],
-        ) -> Result<AuthSession<MfaVerified>, &'static str> {
-            if !ct_eq(expected_otp, provided_otp) {
-                return Err("invalid OTP");
-            }
-            Ok(AuthSession {
-                user_id: self.user_id,
-                tenant_id: self.tenant_id,
-                session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
-                _state: PhantomData,
-            })
-        }
-    }
-
-    impl AuthSession<MfaVerified> {
-        pub fn user_id(&self) -> u64 {
-            self.user_id
-        }
-        pub fn tenant_id(&self) -> u64 {
-            self.tenant_id
-        }
-        pub fn session_token(&self) -> &str {
-            &self.session_token
-        }
-    }
-}
-
-use auth::{AuthSession, MfaVerified};
-
-// تطبيع البريد الإلكتروني لمنع ثغرات Pre-Hijacking وتضارب الهوية
 #[derive(Debug, PartialEq, Eq)]
 struct CanonicalEmail(String);
 
@@ -109,62 +29,30 @@ impl CanonicalEmail {
             return Err("invalid email");
         }
         if !trimmed.is_ascii()
-            || trimmed
-                .bytes()
-                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
         {
             return Err("invalid email");
         }
         let mut parts = trimmed.split('@');
-        let local = parts.next().ok_or("invalid email")?;
-        let domain = parts.next().ok_or("invalid email")?;
-        if parts.next().is_some()
-            || local.is_empty()
-            || local.len() > 64
-            || domain.is_empty()
-            || domain.len() > 253
+        let (local, domain) = (parts.next().ok_or("invalid email")?, parts.next().ok_or("invalid email")?);
+        if parts.next().is_some() || local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
+            return Err("invalid email");
+        }
+        if local.starts_with('.') || local.ends_with('.') || local.contains("..")
+            || !local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
         {
             return Err("invalid email");
         }
-        if local.starts_with('.')
-            || local.ends_with('.')
-            || local.contains("..")
-            || !local
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
-        {
-            return Err("invalid email");
-        }
-        if !domain.contains('.')
-            || domain.starts_with('.')
-            || domain.ends_with('.')
-            || domain.contains("..")
+        if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') || domain.contains("..")
             || !domain.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
         {
             return Err("invalid email");
         }
-        // إزالة المسافات وتوحيد حالة الأحرف يمنع تسجيل Alice@company.com و alice@company.com كحسابين
         Ok(Self(format!("{}@{}", local.to_ascii_lowercase(), domain.to_ascii_lowercase())))
     }
-}
-
-// لا تقبل العملية الحساسة إلا AuthSession<MfaVerified>
-fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &CanonicalEmail) -> String {
-    format!(
-        "tenant={} user={} token={} -> {}",
-        session.tenant_id(),
-        session.user_id(),
-        session.session_token(),
-        new_email.0
-    )
 }
 
 fn main() {
@@ -173,14 +61,78 @@ fn main() {
     assert!(CanonicalEmail::parse("alice\u{200B}@company.com").is_err()); // Unicode خفي
     assert!(CanonicalEmail::parse("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
     assert!(CanonicalEmail::parse("al ice@company.com").is_err());       // مسافة داخلية
-    let long_label = format!("a@{}.com", "x".repeat(64));
-    assert!(CanonicalEmail::parse(&long_label).is_err());                // مقطع DNS > 63 بايت
-    let too_long = format!("{}@example.com", "a".repeat(245));
-    assert!(CanonicalEmail::parse(&too_long).is_err());                  // طول كلي > 254 بايت
+    assert!(CanonicalEmail::parse(&format!("a@{}.com", "x".repeat(64))).is_err()); // مقطع DNS > 63
+    assert!(CanonicalEmail::parse(&format!("{}@example.com", "a".repeat(245))).is_err()); // > 254 بايت
+    println!("CanonicalEmail verified: {}", email.0);
+}
+```
 
+### 2) آلة حالة الجلسة المختومة (`AuthSession<PasswordVerified>` ← `AuthSession<MfaVerified>`)
+
+بعد تطبيع الهوية، نفرض عبر `mod sealed` و`PhantomData<fn() -> State>` أن أي عملية حساسة لا تقبل إلا `AuthSession<MfaVerified>`، مع استهلاك `self` بالقيمة وإصدار رمز جلسة جديد لمنع `Session Fixation`:
+
+```rust
+mod auth {
+    use std::marker::PhantomData;
+
+    mod sealed { pub trait Sealed {} }
+    pub trait AuthState: sealed::Sealed {}
+
+    pub struct PasswordVerified;
+    pub struct MfaVerified;
+    impl sealed::Sealed for PasswordVerified {}
+    impl sealed::Sealed for MfaVerified {}
+    impl AuthState for PasswordVerified {}
+    impl AuthState for MfaVerified {}
+
+    pub struct AuthSession<State: AuthState> {
+        user_id: u64,
+        tenant_id: u64,
+        session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
+        _state: PhantomData<fn() -> State>,
+    }
+
+    // مقارنة تعليمية ثابتة الزمن (في الإنتاج استخدم subtle::ConstantTimeEq)
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() { return false; }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
+        diff == 0
+    }
+
+    impl AuthSession<PasswordVerified> {
+        pub fn from_password(user_id: u64, tenant_id: u64) -> Self {
+            Self { user_id, tenant_id, session_token: format!("pre-mfa-{user_id}"), _state: PhantomData }
+        }
+
+        pub fn verify_mfa(self, expected_otp: &[u8], provided_otp: &[u8]) -> Result<AuthSession<MfaVerified>, &'static str> {
+            if !ct_eq(expected_otp, provided_otp) { return Err("invalid OTP"); }
+            Ok(AuthSession {
+                user_id: self.user_id,
+                tenant_id: self.tenant_id,
+                session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
+                _state: PhantomData,
+            })
+        }
+    }
+
+    impl AuthSession<MfaVerified> {
+        pub fn user_id(&self) -> u64 { self.user_id }
+        pub fn tenant_id(&self) -> u64 { self.tenant_id }
+        pub fn session_token(&self) -> &str { &self.session_token }
+    }
+}
+
+use auth::{AuthSession, MfaVerified};
+
+fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &str) -> String {
+    format!("tenant={} user={} token={} -> {new_email}", session.tenant_id(), session.user_id(), session.session_token())
+}
+
+fn main() {
     let step1 = AuthSession::from_password(42, 7);
     let step2 = step1.verify_mfa(b"482910", b"482910").unwrap();
-    let audit = change_primary_email(&step2, &email);
+    let audit = change_primary_email(&step2, "admin@company.com");
     assert!(audit.contains("rot-7-42"));
     println!("{audit}");
 }
@@ -455,4 +407,4 @@ fn main() {
 - في `JWT` و`SAML` و`OAuth/OIDC`: ثبّت الخوارزمية والمفاتيح على الخادم، اربط `IdP` بنطاق المستأجر وبصمة شهادته، تحقّق من التوقيع على العقدة المستخرَجة نفسها، وافرض **PKCE (`S256`)** ومطابقة `redirect_uri` حرفيًا.
 - طبّع البريد الإلكتروني بنوع `CanonicalEmail` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 
-**المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication), [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) | **التالي:** [6.1ب المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية (`WebAuthn`, `Recovery`, `MFA` & `Enterprise Identity`)](01b-modern-auth-recovery-and-enterprise.md)
+**المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication), [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) | **التالي:** [6.1ب المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية (`WebAuthn`, `Recovery`, `MFA` & `Enterprise Identity`)](01b-modern-auth-recovery-and-enterprise.md)

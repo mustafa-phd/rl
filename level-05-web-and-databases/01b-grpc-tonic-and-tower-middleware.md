@@ -4,6 +4,8 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1ب**) خدمات **`gRPC`** (`tonic`) وطبقات **`tower::Service`** فوق أساسيات وقت تشغيل `Tokio` (القنوات و `select!` والإيقاف الآمن) المشروحة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)، ويكمّل توجيه `HTTP` ومستخرجات `Axum` وعميل `reqwest` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md).
 
+**خريطة الدرس:** نبدأ بمثال متدرج لنمذجة `tower::Service` مع الضغط العكسي و`HandleError` وطبقات `Layer`، ثم نشرح تشريح `tower::Service` من المبادئ الأولى، ونغطي الصيغة السلكية لـ `Protobuf` وأنماط `gRPC` الأربعة ومقارنة `tonic` و`tower`.
+
 ## مثال عملي: نمذجة `tower::Service` + طبقات `Layer` (Rate Limit, Timeout, Retry, Tracing)
 
 ```rust
@@ -186,7 +188,68 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 - **منع تسريب الأخطاء الداخلية (`Internal Error Leakage`):** يجب ألا تُرجع معالجات `gRPC` ولا محوّلات الأخطاء (مثل `get_item` و`map_box_error_to_status`) أبدًا **`Status::internal(err.to_string())`** للعملاء الخارجيين — لأن ذلك يسرّب أخطاء قاعدة البيانات أو أسماء الجداول أو مسارات الملفات! سجّل التفاصيل داخليًا عبر **`tracing::error!`** (مع معرّف التتبع) وأرجع للعميل رسالة عامة فقط: **`Status::internal("internal error")`**.
 - **سقف حجم الرسائل المفكوكة (`max_decoding_message_size`):** يُعدّ **`max_decoding_message_size`** نظير `DefaultBodyLimit` في `tonic` (قيمته الافتراضية `4 MiB`)؛ شدّده على كل خدمة وفق حجم الحمولة المتوقع (مثل `64 KiB`) لمنع هجمات استنزاف الذاكرة (`OOM DoS`).
 
-النموذج الكامل التالي بـ `std` فقط يبني سمة `AsyncService` حقيقية بـ `poll_ready` + `BoxError` + `BoxFuture` + `HandleError` (`Infallible`) ويختبر اختصار `call` عند فشل الجاهزية دون أي حزمة خارجية:
+نبني هذا العقد على خطوتين بـ `std` فقط: أولًا عقد `AsyncService` للضغط العكسي ثنائي الطور (`poll_ready` ← `call`)، ثم طبقة `HandleError` التي تطوي `BoxError` إلى `Infallible` وتختصر `call` عند فشل الجاهزية.
+
+#### أ) عقد `AsyncService` والضغط العكسي في `poll_ready`
+
+```rust
+use std::error::Error;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+
+type BoxError = Box<dyn Error + Send + Sync + 'static>;
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+#[derive(Debug)]
+struct Overloaded;
+impl fmt::Display for Overloaded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("service overloaded") }
+}
+impl Error for Overloaded {}
+
+trait AsyncService<Request> {
+    type Response;
+    type Error;
+    type Future: Future<Output = Result<Self::Response, Self::Error>>;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
+    fn call(&mut self, req: Request) -> Self::Future;
+}
+
+struct Backend { permits: usize, fail_ready: bool }
+
+impl AsyncService<&'static str> for Backend {
+    type Response = u16;
+    type Error = BoxError;
+    type Future = BoxFuture<Result<u16, BoxError>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+        if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
+        if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
+    }
+
+    fn call(&mut self, _req: &'static str) -> Self::Future { Box::pin(async { Ok(200) }) }
+}
+
+struct NoopWake;
+impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
+
+fn main() {
+    let waker: Waker = Arc::new(NoopWake).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut svc = Backend { permits: 1, fail_ready: false };
+    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
+    let mut f = svc.call("/ok");
+    assert_eq!(matches!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(200))), true);
+    assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending)); // ضغط عكسي عند نفاد السعة
+}
+```
+
+#### ب) طبقة `HandleError` (`Error = Infallible` واختصار `call` عبر `pending_err`)
+
+الآن نُغلّف خدمة قابلة للفشل بطبقة `HandleError<S, F>` تحفظ خطأ `poll_ready` داخل `pending_err` فتختصر `call` وتعيد `503` دون استدعاء `inner.call` إطلاقًا (`calls == 0`)، وتحوّل أخطاء التنفيذ مثل `Elapsed` إلى `408`:
 
 ```rust
 use std::convert::Infallible;
@@ -202,23 +265,18 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 #[derive(Debug)]
 struct Elapsed;
-impl fmt::Display for Elapsed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("request timed out") }
-}
+impl fmt::Display for Elapsed { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("timeout") } }
 impl Error for Elapsed {}
 
 #[derive(Debug)]
 struct Overloaded;
-impl fmt::Display for Overloaded {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("service overloaded") }
-}
+impl fmt::Display for Overloaded { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("overloaded") } }
 impl Error for Overloaded {}
 
 trait AsyncService<Request> {
     type Response;
     type Error;
     type Future: Future<Output = Result<Self::Response, Self::Error>>;
-
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
     fn call(&mut self, req: Request) -> Self::Future;
 }
@@ -230,32 +288,18 @@ impl AsyncService<&'static str> for Backend {
     type Error = BoxError;
     type Future = BoxFuture<Result<u16, BoxError>>;
 
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        if self.fail_ready {
-            return Poll::Ready(Err(Box::new(Overloaded) as BoxError));
-        }
-        if self.permits == 0 {
-            Poll::Pending // ضغط عكسي: لا تقبل call() حتى تتوفّر سعة
-        } else {
-            self.permits -= 1;
-            Poll::Ready(Ok(()))
-        }
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+        if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
+        if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
     }
 
     fn call(&mut self, req: &'static str) -> Self::Future {
         self.calls += 1;
-        Box::pin(async move {
-            if req == "/slow" { Err(Box::new(Elapsed) as BoxError) } else { Ok(200) }
-        })
+        Box::pin(async move { if req == "/slow" { Err(Box::new(Elapsed) as BoxError) } else { Ok(200) } })
     }
 }
 
-// محاكاة HandleErrorLayer: تحفظ خطأ poll_ready وتختصر call دون استدعاء الخدمة الداخلية الفاشلة
 struct HandleError<S, F> { inner: S, on_err: F, pending_err: Option<BoxError> }
-
-impl<S, F> HandleError<S, F> {
-    fn new(inner: S, on_err: F) -> Self { Self { inner, on_err, pending_err: None } }
-}
 
 impl<R, S, F> AsyncService<R> for HandleError<S, F>
 where
@@ -268,32 +312,21 @@ where
     type Future = BoxFuture<Result<u16, Infallible>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        if self.pending_err.is_some() {
-            return Poll::Ready(Ok(()));
-        }
+        if self.pending_err.is_some() { return Poll::Ready(Ok(())); }
         match self.inner.poll_ready(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
-            Poll::Ready(Err(err)) => {
-                self.pending_err = Some(err); // تخزين خطأ الجاهزية لاختصار call لاحقًا
-                Poll::Ready(Ok(()))
-            }
+            Poll::Ready(Err(err)) => { self.pending_err = Some(err); Poll::Ready(Ok(())) }
         }
     }
 
     fn call(&mut self, req: R) -> Self::Future {
         let on_err = self.on_err;
         if let Some(err) = self.pending_err.take() {
-            // اختصار المسار: لا يُستدعى self.inner.call بعد فشل poll_ready أبدًا
-            return Box::pin(async move { Ok(on_err(err)) });
+            return Box::pin(async move { Ok(on_err(err)) }); // اختصار المسار دون لمس inner.call
         }
         let fut = self.inner.call(req);
-        Box::pin(async move {
-            match fut.await {
-                Ok(code) => Ok(code),
-                Err(err) => Ok(on_err(err)), // طيّ الخطأ إلى استجابة HTTP -> Error = Infallible
-            }
-        })
+        Box::pin(async move { Ok(fut.await.unwrap_or_else(on_err)) })
     }
 }
 
@@ -303,51 +336,27 @@ impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
 fn block_once<F: Future + ?Sized>(mut fut: Pin<&mut F>) -> F::Output {
     let waker: Waker = Arc::new(NoopWake).into();
     let mut cx = Context::from_waker(&waker);
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(v) => v,
-        Poll::Pending => panic!("expected immediate ready"),
-    }
+    match fut.as_mut().poll(&mut cx) { Poll::Ready(v) => v, Poll::Pending => panic!("expected ready") }
 }
 
 fn map_box_err(err: BoxError) -> u16 {
-    if err.is::<Elapsed>() {
-        408
-    } else if err.is::<Overloaded>() {
-        503
-    } else {
-        500
-    }
+    if err.is::<Elapsed>() { 408 } else if err.is::<Overloaded>() { 503 } else { 500 }
 }
 
 fn main() {
     let waker: Waker = Arc::new(NoopWake).into();
     let mut cx = Context::from_waker(&waker);
-
-    let mut svc = HandleError::new(
-        Backend { permits: 2, fail_ready: false, calls: 0 },
-        map_box_err,
-    );
-
+    let mut svc = HandleError { inner: Backend { permits: 2, fail_ready: false, calls: 0 }, on_err: map_box_err, pending_err: None };
     assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    let mut f1 = svc.call("/ok");
-    assert_eq!(block_once(f1.as_mut()), Ok(200));
-
+    assert_eq!(block_once(svc.call("/ok").as_mut()), Ok(200));
     assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    let mut f2 = svc.call("/slow");
-    assert_eq!(block_once(f2.as_mut()), Ok(408)); // Elapsed حُوِّل إلى 408 عبر HandleError
+    assert_eq!(block_once(svc.call("/slow").as_mut()), Ok(408));
     assert_eq!(svc.inner.calls, 2);
-
-    // بعد استهلاك التصريحين، poll_ready يُرجع Poll::Pending (ضغط عكسي حقيقي)
     assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending));
 
-    // عند فشل poll_ready الداخلي (Overloaded)، يختصر HandleError دالة call دون استدعاء inner.call
-    let mut failing = HandleError::new(
-        Backend { permits: 1, fail_ready: true, calls: 0 },
-        map_box_err,
-    );
+    let mut failing = HandleError { inner: Backend { permits: 1, fail_ready: true, calls: 0 }, on_err: map_box_err, pending_err: None };
     assert!(matches!(failing.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    let mut f3 = failing.call("/never-reached");
-    assert_eq!(block_once(f3.as_mut()), Ok(503));
+    assert_eq!(block_once(failing.call("/never").as_mut()), Ok(503));
     assert_eq!(failing.inner.calls, 0); // إثبات أن inner.call لم يُستدعَ إطلاقًا!
 }
 ```

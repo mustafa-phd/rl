@@ -4,6 +4,8 @@
 
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**7.5**) هو المرجع الأساسي لتشغيل **معقّمات LLVM** (`ASan`/`TSan`/`MSan`) عبر حدود FFI، وتأسيس **`tracing`** (`Span`/`Event`)، وتحليل **تفريغات النواة (`Core Dumps`)**. لدمج هذه المعقّمات مع الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`) راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير مقاطع `tracing` عبر **`OpenTelemetry`/`OTLP`** ومعيار **W3C Trace Context** في الأنظمة الموزَّعة راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
+**خريطة الدرس:** نبدأ بمثال عملي لسياق تتبّع مهيكَل (`Span`) مع حارس حدود FFI، ثم نقارن **Miri** ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) وتفريغ النواة (`Core Dumps`) ومتى تستخدم كل أداة، ونختم بالأخطاء الشائعة والتحدي.
+
 ## مثال عملي: سياق تتبع مهيكَل (`Span`) + حارس حدود آمن لبيانات FFI
 
 ```rust

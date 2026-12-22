@@ -4,6 +4,8 @@
 
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**10.3**) هو المرجع الأساسي لواجهة استدعاءات النظام (`x86_64`/`ARM64` و `vDSO` و `rustix`)، وأمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، وتقييد العملية بـ **`seccomp-bpf`** (بما فيها `AUDIT_ARCH` و `PR_SET_NO_NEW_PRIVS`) و **Landlock LSM** و `openat2`/`cap-std` وفصل الامتيازات. أما عزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط `Capabilities`) وإدخال/إخراج **`io_uring`** (`tokio-uring`) فمرجعها الأساسي في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
+**خريطة الدرس:** نبدأ بمثال العزل وتفكيك تراكيبه، ثم نشرح آلية استدعاءات النظام (`Ring 3` إلى `Ring 0`)، ونتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
+
 ## مثال عملي
 
 يوضح المثال التالي نموذجًا صافيًا لسياسة عزل بقائمة بيضاء (**Default-Deny Allowlist**) تحاكي سلوك `seccomp-bpf` بعد انتهاء مرحلة التهيئة:

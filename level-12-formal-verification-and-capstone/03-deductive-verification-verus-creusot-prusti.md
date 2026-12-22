@@ -2,7 +2,7 @@
 
 فحص النماذج المحدود (**Kani**) يقف عند حدّ معين للفّات الحلقات (`unwind(N)`)؛ أما **التحقق الاستنتاجي (`Deductive Verification`)** عبر **Verus** و **Creusot** و **Prusti** فيُبرهن صحة الدالة **لكل الأحجام والمدخلات إلى ما لا نهاية** عبر كتابة **عقود رياضية** (`requires` / `ensures` / `invariant` / `decreases`) تُحوَّل إلى شروط تحقق (`Verification Conditions`) يُثبتها محرك SMT (**Z3** / **CVC5** / **Alt-Ergo**) بالاستقراء الرياضي (**Induction**)!
 
-**خريطة الدرس:** سنبدأ بمثال البحث الثنائي القابل للتشغيل ثم بعقد **Verus** الكامل لدالة `max_slice` (مع شرط الانتماء `exists` واستيراد `vstd::prelude::*`)، ثم نفكّك صياغة التحقق الاستنتاجي من المبادئ الأولى (أوضاع `spec`/`proof`/`exec`، والفرق بين `Ghost<T>` و `Tracked<T>`، ونبوءة Pearlite في Creusot `^x` مقابل `*x`)، ثم نبرهن **ثابتًا نظميًا وأمنيًا حقيقيًا في Verus** (طابور حلقي محدود + إذن كتابة خطّي `Tracked<WritePermit>` + عدّاد تسلسل رتيب بلا فيضان)، ثم نغوص في **ثلاثيات هور (`Hoare Triples`)** وأضعف الشروط المسبقة ومُحفّزات Z3 (`#[trigger]` / `#![auto]` / `opaque`)، وبعدها نقارن عقود **Creusot** (النبوءة و `@`) و **Prusti** (`Viper/Silicon`) مع **مصفوفة قرار إنتاجية بين Kani و Verus و Creusot و Prusti**، ونختم بدليل **تشغيل وتحقق محلي قابل لإعادة الإنتاج** عبر [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
+**خريطة الدرس:** نبدأ بمثال البحث الثنائي وعقد **Verus** لدالة `max_slice`، ثم نفكّك أوضاع `spec`/`proof`/`exec` و`Ghost`/`Tracked`، ونبرهن طابورًا حلقيًا محدودًا بإذن كتابة خطّي، ثم نشرح ثلاثيات هور ومُحفّزات Z3، ونقارن **Kani** و**Verus** و**Creusot** و**Prusti** مع دليل [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
 
 ## مثال عملي: محاكاة عقود `requires` / `ensures` / `invariant` في Rust القياسي
 

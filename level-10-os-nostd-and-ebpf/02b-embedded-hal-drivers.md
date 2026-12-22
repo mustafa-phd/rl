@@ -2,6 +2,8 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل منطق مشغّل المستشعر (Driver) عن تفاصيل الشريحة ونظام التشغيل، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`** و`stm32f4xx-hal` و`esp-hal`) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره حتميًا في CI بـ **`embedded-hal-mock`**!
 
+**خريطة الدرس:** نبدأ بمثال مشغّل محمول عام على `OutputPin` و`SpiDevice` مع اختبار Mock، ثم نشرح المعمارية رباعية الطبقات لـ Embedded Rust وتشريح سمات `embedded-hal` 1.0 الجوهرية، ونختم بالأخطاء الشائعة والتحدي.
+
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
 ```rust

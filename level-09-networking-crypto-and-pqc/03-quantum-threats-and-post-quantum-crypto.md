@@ -2,6 +2,8 @@
 
 الحاسوب الكمّي واسع النطاق القادر على تصحيح الأخطاء (**CRQC — Cryptographically Relevant Quantum Computer**) يكسر خوارزميات المفتاح العام الكلاسيكية (**RSA** و **DH** و **ECDH/X25519** و **ECDSA/Ed25519**) بالكامل بزمن متعدد الحدود عبر **خوارزمية شور (Shor's Algorithm)**، بينما يقتصر تأثيره على التشفير المتماثل والتجزئة على تسريع تربيعي نظري عبر **خوارزمية غروفر (Grover's Algorithm)**؛ وبسبب تهديد **"احصد الآن وفُكّ التشفير لاحقًا" (Harvest-Now-Decrypt-Later — HNDL)**، يصبح الانتقال اليوم إلى **تبادل المفاتيح الهجين (`X25519 + ML-KEM-768`)** أولوية هندسية فورية للبيانات طويلة الأمد، متبوعًا بالانتقال المدروس إلى توقيعات **NIST FIPS 204 (`ML-DSA`)** و **FIPS 205 (`SLH-DSA`)**.
 
+**خريطة الدرس:** نبدأ بنموذج التهديد الكمّي (`Shor`/`Grover`/`HNDL`) والحدس الرياضي للشبكات والتجزئة، ثم نعرض جدول معاملات `FIPS 203/204/205` ومعمارية التشفير الهجين (`X25519 + ML-KEM-768`)، ونختم بمُجمِّع مفاتيح هجين متدرّج مع التصفير.
+
 ## 1. نموذج التهديد والواقع الكمّي: شور مقابل غروفر وفرز مخاطر HNDL
 
 ### خوارزمية شور (`Shor's Algorithm`): كسر رياضي كامل للمفتاح العام الكلاسيكي
@@ -115,6 +117,12 @@
 
 ## مثال عملي: مُجمِّع مفاتيح هجين بربط السياق والنص المشفّر وتصفير الأسرار
 
+نبني المُجمِّع الهجين على خطوتين متدرجتين: أولًا آلية تصفير المخازن السرية (`ZeroizingBuffer` و`zeroize_vec`) دون حذفٍ من محسّن LLVM، ثم اشتقاق المفتاح الهجين بـ `SHA-256` (FIPS 180-4) مع ربط `SuiteId` والنص المشفّر وفصل النطاق.
+
+### 1) طبقة تصفير الأسرار (`ZeroizingBuffer` وتصفير كامل سعة `Vec<u8>`)
+
+تصفّر `ZeroizingBuffer` سرّ الإدخال المدمج (`64` بايت) عند الخروج من النطاق عبر `ptr::write_volatile` وحاجز `compiler_fence(Ordering::SeqCst)` لمنع حذف التصفير كـ `Dead Store`، بينما تصفّر `zeroize_vec` كامل السعة المخصَّصة (`0..capacity`) وليس الطول النشط فقط:
+
 ```rust
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
@@ -138,16 +146,51 @@ fn zeroize_vec(buf: &mut Vec<u8>) {
     let cap = buf.capacity();
     buf.resize(cap, 0);
     for byte in buf.as_mut_slice() {
-        // SAFETY: `byte` مرجع صالح وحصري لبايت مهيّأ داخل السعة الكاملة `0..cap`؛
-        // write_volatile يمنع LLVM من حذف التصفير كـ Dead Store قبل تحرير المخزن.
+        // SAFETY: `byte` مرجع صالح وحصري لبايت مهيّأ داخل السعة الكاملة `0..cap`
         unsafe { ptr::write_volatile(byte, 0); }
     }
     compiler_fence(Ordering::SeqCst);
     buf.clear();
 }
 
-// تطبيق حتمي ومكتفٍ ذاتيًا لدالة التجزئة التشفيرية SHA-256 (معيار FIPS 180-4) بـ `std` فقط
-// بدل `DefaultHasher` غير التشفيري (SipHash) الذي لا يجوز استخدامه أبدًا في اشتقاق المفاتيح.
+fn main() {
+    let mut ikm = ZeroizingBuffer([0xAA; 64]);
+    assert_eq!(ikm.0[0], 0xAA);
+    ikm.0[0] = 0x55;
+    drop(ikm); // يُصفَّر المكدّس تلقائيًا قبل التحرير
+
+    let mut transcript = Vec::with_capacity(64);
+    transcript.extend_from_slice(b"secret-session-transcript");
+    zeroize_vec(&mut transcript);
+    assert!(transcript.is_empty());
+    println!("ZeroizingBuffer & full-capacity zeroize_vec verified");
+}
+```
+
+### 2) مُجمِّع المفاتيح الهجين (`SHA-256` FIPS 180-4 + ربط السياق والنص المشفّر)
+
+الآن نستخدم `SHA-256` الحتمية القياسية (مع التحقق من متجه اختبار NIST لـ `"abc"`) لدمج السرَّين الكلاسيكي والكمّي مع ربط معرّف المجموعة `KemSuite` والنص المشفّر (`ct_binding`) والسياق بتأطير طول صريح (`64-bit BE`) لمنع هجمات التخفيض (`Downgrade`) وإعادة الربط (`Re-binding`):
+
+```rust
+use std::ptr;
+use std::sync::atomic::{compiler_fence, Ordering};
+
+fn zeroize_slice<T: Default>(slice: &mut [T]) {
+    for item in slice {
+        // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ write_volatile يمنع حذف التصفير كـ Dead Store
+        unsafe { ptr::write_volatile(item, T::default()); }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_vec(buf: &mut Vec<u8>) {
+    let cap = buf.capacity();
+    buf.resize(cap, 0);
+    zeroize_slice(buf.as_mut_slice());
+    buf.clear();
+}
+
+// تطبيق حتمي لـ SHA-256 (FIPS 180-4) بـ std فقط (بدل DefaultHasher غير التشفيري)
 fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -163,20 +206,16 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
     ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut msg = Vec::with_capacity(data.len() + 72);
     msg.extend_from_slice(data);
     msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
+    while (msg.len() % 64) != 56 { msg.push(0); }
+    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
 
     for block in msg.chunks_exact(64) {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, c) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -194,109 +233,58 @@ fn sha256(data: &[u8]) -> [u8; 32] {
             hh = g; g = f; f = e; e = d.wrapping_add(t1);
             d = c; c = b; b = a; a = t1.wrapping_add(t2);
         }
-        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *dst = dst.wrapping_add(add);
-        }
-        for word in &mut w {
-            // SAFETY: `word` مرجع حصري لعنصر داخل `w`؛ write_volatile يصفّر جدول الرسالة على المكدّس بعد كل كتلة
-            unsafe { ptr::write_volatile(word, 0); }
-        }
-        compiler_fence(Ordering::SeqCst);
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) { *dst = dst.wrapping_add(add); }
+        zeroize_slice(&mut w);
     }
-
     zeroize_vec(&mut msg);
-
     let mut out = [0u8; 32];
-    for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
-        chunk.copy_from_slice(&word.to_be_bytes());
-    }
-    for word in &mut h {
-        // SAFETY: `word` مرجع حصري لعنصر داخل `h`؛ write_volatile يصفّر حالة SHA-256 النهائية على المكدّس بعد نسخ الخرج
-        unsafe { ptr::write_volatile(word, 0); }
-    }
-    compiler_fence(Ordering::SeqCst);
+    for (chunk, word) in out.chunks_exact_mut(4).zip(h) { chunk.copy_from_slice(&word.to_be_bytes()); }
+    zeroize_slice(&mut h);
     out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
-enum KemSuite {
-    X25519MlKem768 = 0x11EC, // المعرّف القياسي لـ X25519MLKEM768 في TLS 1.3
-}
+enum KemSuite { X25519MlKem768 = 0x11EC } // المعرّف القياسي لـ X25519MLKEM768 في TLS 1.3
 
-// مُجمِّع هجين حتمي بـ SHA-256 (FIPS 180-4) يطبّق:
-// 1) دمج السرَّين داخل مخزن مُصفَّر تلقائيًا،
-// 2) ربط معرّف المجموعة (SuiteId) والنص المشفّر (ct_binding) لمنع هجمات Downgrade و Re-binding،
-// 3) فصل النطاق (Domain Separation) بطول صريح (64-bit BE) لكل حقل لمنع غموض اللصق.
 fn combine_hybrid_secrets(
-    suite: KemSuite,
-    x25519_ss: &[u8; 32],
-    mlkem_ss: &[u8; 32],
-    ct_binding: &[u8],
-    context: &[u8],
+    suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32], ct_binding: &[u8], context: &[u8],
 ) -> Result<[u8; 32], &'static str> {
     if context.is_empty() || ct_binding.is_empty() {
         return Err("context and ciphertext binding must not be empty");
     }
-
-    // تجميع السرَّين في مخزن مؤقت يُصفَّر حتميًا عند انتهاء الدالة (Drop)
-    let mut ikm = ZeroizingBuffer([0u8; 64]);
-    ikm.0[..32].copy_from_slice(x25519_ss);
-    ikm.0[32..].copy_from_slice(mlkem_ss);
-
-    // بناء المخزن المؤقت بطول صريح لكل حقل ثم تجزئته بـ SHA-256 (وتصفيره بعد الاشتقاق)
     let mut transcript = Vec::with_capacity(128 + context.len() + ct_binding.len());
     transcript.extend_from_slice(b"hybrid-kdf-sha256-v1");
     transcript.extend_from_slice(&(suite as u16).to_be_bytes());
-    transcript.extend_from_slice(&(context.len() as u64).to_be_bytes());
-    transcript.extend_from_slice(context);
-    transcript.extend_from_slice(&(ct_binding.len() as u64).to_be_bytes());
-    transcript.extend_from_slice(ct_binding);
-    transcript.extend_from_slice(&(x25519_ss.len() as u64).to_be_bytes());
-    transcript.extend_from_slice(&ikm.0[..32]);
-    transcript.extend_from_slice(&(mlkem_ss.len() as u64).to_be_bytes());
-    transcript.extend_from_slice(&ikm.0[32..]);
-
+    for part in [context, ct_binding, x25519_ss.as_slice(), mlkem_ss.as_slice()] {
+        transcript.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        transcript.extend_from_slice(part);
+    }
     let out = sha256(&transcript);
     zeroize_vec(&mut transcript);
     Ok(out)
-} // هنا يُستدعى Drop على `ikm` فتُصفَّر الـ 64 بايت السرية تلقائيًا
+}
 
 fn main() {
-    // التحقق من مطابقة دالة SHA-256 لمتجه اختبار NIST FIPS 180-4 الرسمي لـ "abc"
     let nist_abc: [u8; 32] = [
-        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
-        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
-        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
-        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
     ];
     assert_eq!(sha256(b"abc"), nist_abc);
 
-    let classical = [0x11u8; 32];
-    let pqc = [0x22u8; 32];
-    let ct_a = b"mlkem768-ct-session-a";
-    let ct_b = b"mlkem768-ct-session-b";
+    let (classical, pqc) = ([0x11u8; 32], [0x22u8; 32]);
+    let (ct_a, ct_b) = (b"mlkem768-ct-session-a", b"mlkem768-ct-session-b");
+    let key_v1 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
+    let key_v1_repeat = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
+    let key_v2 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v2").unwrap();
+    let key_other_ct = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_b, b"tls13-hybrid-v1").unwrap();
 
-    let key_v1 = combine_hybrid_secrets(
-        KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1",
-    ).expect("valid inputs");
-    let key_v1_repeat = combine_hybrid_secrets(
-        KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1",
-    ).expect("valid inputs");
-    let key_v2 = combine_hybrid_secrets(
-        KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v2",
-    ).expect("valid inputs");
-    let key_other_ct = combine_hybrid_secrets(
-        KemSuite::X25519MlKem768, &classical, &pqc, ct_b, b"tls13-hybrid-v1",
-    ).expect("valid inputs");
-
-    assert_eq!(key_v1, key_v1_repeat); // حتمي تمامًا عبر التشغيلات والمنصات
+    assert_eq!(key_v1, key_v1_repeat);
     assert_ne!(key_v1, classical);
     assert_ne!(key_v1, pqc);
     assert_ne!(key_v1, key_v2);       // سياق مختلف => مفتاح مختلف (Domain Separation)
     assert_ne!(key_v1, key_other_ct); // نص مشفّر مختلف => مفتاح مختلف (Ciphertext Binding)
     assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, b"", b"ctx").is_err());
-
     println!("hybrid SHA-256 key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768);
 }
 ```

@@ -7,6 +7,8 @@
 > **الحزمة العملية المرافقة:** راجع وحدة [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) ضمن [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
 
+**خريطة الدرس:** نبدأ بمقارنة النموذج الذهني بين `GraphQL` و`REST` و`gRPC`، ثم نقارن `Schema-First` بـ `Code-First` في `async-graphql`، ونحلّ مشكلة `N+1` عبر `DataLoader` مع حارس العمق والتعقيد، ونختم بمصفوفة التحصين الإنتاجي.
+
 ## النموذج الذهني: `GraphQL` مقابل `REST` مقابل `gRPC`
 
 | البُعد الهندسي | `REST` (HTTP/JSON) | `gRPC` (Protobuf/HTTP/2) | `GraphQL` (Typed Graph) |

@@ -2,7 +2,7 @@
 
 تنشأ جميع ثغرات **الحقن (`Injection`)** من خلل معماري واحد: **دمج البيانات غير الموثوقة مع بنية التعليمات (Code/Query/Template/Command/Path)** في سلسلة نصية واحدة قبل تحليلها؛ والحل الجذري في Rust هو فصل البيانات عن البنية بواسطة **الأنواع الصارمة** — استعلامات معلَّمة (`sqlx::query!`)، قوالب مُترجَمة وقت البناء (`Askama`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز سياقي (`ammonia`)، وتحقق صارم من البايتات السحرية (`Magic Bytes`) ومسارات الأرشيف.
 
-**خريطة الدرس:** نبدأ بنموذج Rust يجمع الدفاعات الحرجة (قائمة بيضاء `enum` لمعرّفات SQL الديناميكية، حماية `Path Traversal`/`Zip Slip`، فحص `Magic Bytes` لرفع الملفات، وترميم HTML السياقي)، ثم نستعرض الحزم الإنتاجية (`sqlx`, `Askama`, `ammonia`, `regex`)، ثم نفصّل كل فئة هجوم بدقة: `Blind SQLi`، `NoSQL/LDAP/XPath`، `SSTI → RCE`، `Command Injection`، `XXE`، `Path Traversal & Zip Slip`، **التغطية الكاملة لـ `XSS` (بما فيها SVG/`.docx` وCSP/WAF Bypass)**، أمن رفع الملفات، `Prototype Pollution`، `Insecure Deserialization`، و`ReDoS`.
+**خريطة الدرس:** نبدأ بدفاعات Rust المتدرّجة (`enum` لمعرّفات SQL، منع `Zip Slip`، فحص `Magic Bytes`، وترميز HTML)، ثم الحزم الإنتاجية (`sqlx`، `Askama`، `ammonia`، `regex`)، ثم نفصّل `SQLi` و`SSTI` و`Command Injection` و`XXE` و`XSS` ورفع الملفات و`ReDoS`.
 
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لقوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميم `HTML` وفحص `Magic Bytes` وتجريد `EXIF` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -11,6 +11,8 @@
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: قائمة بيضاء `enum` لـ SQL، منع `Zip Slip`، وفحص `Magic Bytes`
+
+### 1) قائمة بيضاء `enum` لـ `ORDER BY` واحتواء المسارات ضد `Path Traversal` / `Zip Slip`
 
 ```rust
 use std::path::{Component, Path, PathBuf};
@@ -41,14 +43,11 @@ fn safe_enclosed_join(base: &Path, untrusted_rel: &str) -> Result<PathBuf, &'sta
     {
         return Err("path traversal / zip slip blocked");
     }
-    let rel = Path::new(untrusted_rel);
     let mut clean = PathBuf::new();
-    for comp in rel.components() {
+    for comp in Path::new(untrusted_rel).components() {
         match comp {
             Component::Normal(part) => {
-                if part.to_string_lossy().contains(':') {
-                    return Err("drive prefix blocked");
-                }
+                if part.to_string_lossy().contains(':') { return Err("drive prefix blocked"); }
                 clean.push(part);
             }
             Component::CurDir => {}
@@ -57,15 +56,30 @@ fn safe_enclosed_join(base: &Path, untrusted_rel: &str) -> Result<PathBuf, &'sta
             }
         }
     }
-    if clean.as_os_str().is_empty() {
-        return Err("empty path");
-    }
+    if clean.as_os_str().is_empty() { return Err("empty path"); }
     Ok(base.join(clean))
 }
 
-// 3) فحص أوّلي لـ Magic Bytes بدل الوثوق بالامتداد أو Content-Type
-// تنبيه: هذا الفحص وحده لا يمنع ملفات HTML Polyglot (مثل <img onerror=...>)؛
-// في الإنتاج يجب إعادة ترميز الصورة وتقديمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment.
+fn main() {
+    assert_eq!(SortColumn::from_user("price").unwrap().as_sql_ident(), "price");
+    assert!(SortColumn::from_user("price; DROP TABLE users--").is_err());
+
+    let base = Path::new("/var/app/uploads");
+    assert_eq!(safe_enclosed_join(base, "avatars/u1.png").unwrap(), PathBuf::from("/var/app/uploads/avatars/u1.png"));
+    assert!(safe_enclosed_join(base, "../../etc/passwd").is_err());
+    assert!(safe_enclosed_join(base, "/etc/shadow").is_err());
+    assert!(safe_enclosed_join(base, "..\\..\\etc\\passwd").is_err());
+    assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
+    assert!(safe_enclosed_join(base, "pic\0.png").is_err());
+    println!("SQL enum & Zip Slip guards verified");
+}
+```
+
+### 2) فحص `Magic Bytes` لرفع الملفات والترميز السياقي لـ `HTML` ضد `XSS`
+
+```rust
+// فحص أوّلي لـ Magic Bytes بدل الوثوق بالامتداد أو Content-Type
+// في الإنتاج: أعد ترميز الصورة وقدّمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment.
 #[derive(Debug, PartialEq, Eq)]
 enum SafeImageKind { Png, Jpeg }
 
@@ -79,7 +93,6 @@ fn sniff_safe_image(bytes: &[u8]) -> Result<SafeImageKind, &'static str> {
     }
 }
 
-// 4) ترميز HTML السياقي لمنع Reflected/Stored XSS
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -96,23 +109,10 @@ fn escape_html(input: &str) -> String {
 }
 
 fn main() {
-    let col = SortColumn::from_user("price").unwrap();
-    assert_eq!(col.as_sql_ident(), "price");
-    assert!(SortColumn::from_user("price; DROP TABLE users--").is_err());
-
-    let base = Path::new("/var/app/uploads");
-    assert_eq!(safe_enclosed_join(base, "avatars/u1.png").unwrap(), PathBuf::from("/var/app/uploads/avatars/u1.png"));
-    assert!(safe_enclosed_join(base, "../../etc/passwd").is_err());
-    assert!(safe_enclosed_join(base, "/etc/shadow").is_err());
-    assert!(safe_enclosed_join(base, "..\\..\\etc\\passwd").is_err());
-    assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
-    assert!(safe_enclosed_join(base, "pic\0.png").is_err());
-
     assert_eq!(sniff_safe_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Ok(SafeImageKind::Png));
     assert!(sniff_safe_image(b"<svg onload=alert(1)>").is_err());
-
     assert_eq!(escape_html("<img src=x onerror=alert(1)>"), "&lt;img src=x onerror=alert(1)&gt;");
-    println!("SQL enum, Zip Slip, Magic Bytes & HTML escape verified");
+    println!("Magic Bytes & HTML escape verified");
 }
 ```
 

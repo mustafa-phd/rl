@@ -4,6 +4,8 @@
 
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**4.5**) هو المرجع الأساسي لمعمارية وقت تشغيل **`Tokio`** (مُجدوِل Work-Stealing، القنوات، `tokio::select!`، الضغط العكسي، والإيقاف الآمن). لبناء خدمات ويب إنتاجية فوق `Tokio` عبر `Axum`/`hyper`/`reqwest` راجع [5.1 واجهات الويب و HTTP](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)، ولبناء خدمات `gRPC` وطبقات الوسيط عبر `tonic` و `tower::Service` راجع [5.1ب خدمات gRPC وطبقات الوسيط](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 
+**خريطة الدرس:** نبدأ بمثال خدمة Tokio الإنتاجية (`Spawn` + `Channels` + `select!` + إيقاف سلس)، ثم نقارن `Tokio` و`smol`، ونعالج عزل المهام الحاجبة (`spawn_blocking`/`rayon`) وطوابير المهام الدائمة ونمط `Transactional Outbox`.
+
 ## مثال عملي: نمط خدمة Tokio الإنتاجية (Spawn + Channels + `select!` + Graceful Shutdown)
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util]

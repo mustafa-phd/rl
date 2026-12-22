@@ -2,7 +2,7 @@
 
 نمط `Typestate` و `Newtype` **ينهار أمنيًا بالكامل** عبر حدود الوحدات والحزم (`Crates`) إذا تركت الحقول `pub` أو سمة الحالة مفتوحة للتنفيذ الخارجي؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و**الباني المؤمَّن بالأنواع (`Typestate Builder`)**، و**البرمجة على مستوى الأنواع (`PhantomData` + `const generics`)** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن، ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد للجلسة المحصَّنة بـ `mod sealed` والمتجه المقيَّد بالوحدة والبُعد `VecN<Unit, const N: usize>`، ثم نكشف كيف يُزوَّر `Typestate` غير المحصَّن وكيف تمنعه **آليات الإغلاق الأربع**، ثم نبني **الباني بالأنواع (`Typestate Builder`)** لفرض الحقول الإلزامية وقت الترجمة، ثم نفكّك **`const N: usize`** وقيود `generic_const_exprs`، ونختم بـ **التحذيرات الأمنية الحرجة في الإنتاج** (`Timing Side-Channel`، وخطر `Clone`/`Copy`/`Default`، وفخ `serde::Deserialize`).
+**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع ضد تزوير `Typestate`، وبناء `Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج الأمنية (`Timing Side-Channel`، `Clone`/`Default`، وفخ `Deserialize`).
 
 ## مثال عملي
 

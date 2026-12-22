@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **74 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
+**مرجع هندسي تام ومستقل وعالي الإشارة بالعربية + مختبرات عملية ومشاريع إنتاجية كاملة (`Workspace Crates` & `Starter Labs`)** في **75 درسًا معمّقًا وواضحًا وفق تصميم الشرح الصافي (`len`)**، بُنيت لتكون **بديلًا مرجعيًا تامًا ومستقلًا** يُعِدّك لمعايير **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)** في وكالات الأمن السيبراني والدفاع الإلكتروني وشركات التقنية الكبرى عبر جميع المستويات الـ 12.
 
 > **المنهجية المرجعية الصريحة:** صُمِّم هذا المستودع بوصفه **بديلًا مرجعيًا تامًا ومستقلًا (Standalone Principal-Caliber Reference)** يغطي المبادئ الأولى، الآليات الداخلية للمترجم والنواة والعتاد، أنماط التحصين الأمني، الشيفرات القابلة للتشغيل والتحقق الآلي (`rustc` و `clippy` و `Miri`)، والمختبرات العملية متعددة الوحدات دون فجوات تفرض عليك التنقل بين مصادر متفرقة. وتُدرَج المراجع الأولية الرسمية (مثل *The Rust Reference* و *The Rustonomicon* و *Rust Atomics and Locks* و *The Linux Programming Interface* ومواصفات `RFC`/`NIST`) في ذيل كل درس بوصفها **مراسي توثيق وتحقق (Verification & Citation Anchors)** للرجوع إلى النص المعياري عند الحاجة.
 
@@ -33,7 +33,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 74 درسًا)
+## خريطة المستويات (12 مستوى — 75 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -87,7 +87,8 @@
 2. [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) — الصيغة السلكية لـ Protobuf وتطور المخطط، أنماط gRPC الأربعة فوق HTTP/2 بـ `tonic`، بروتوكول **`gRPC-Web`** وتأطير `0x00`/`0x80` و`CORS`، وتكوين طبقات `tower`
 3. [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](level-05-web-and-databases/01c-graphql-in-rust-and-security.md) — النموذج الذهني لـ GraphQL مقابل REST وgRPC، `async-graphql` (Code-First)، حل مشكلة `N+1` بـ `DataLoader` على نطاق الطلب، وتحصين الإنتاج (العمق، التعقيد، الأسماء المستعارة، المقاطع الدائرية، `Persisted Queries`، تفويض الحقول، وتعطيل `Introspection`)
 4. [5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md) — SQL المفحوص وقت الترجمة مقابل ORM مقابل `libsql`/Turso (SQLite مدمج غير متزامن مع النسخ المضمَّنة والمزامنة) مقابل `redb`/`sled` (Rust نقي و ACID)، مجمّع الاتصالات، Migrations، ومنع SQL Injection
-5. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` ومفاتيح API في `Axum`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` + `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، `OIDC` (`ID Token` و`JWKS` مع `kid` و`state`/`nonce`)، `JWT` مقابل `PASETO v4`، معمارية مفاتيح API الإنتاجية والتدوير بلا توقف، والمصفوفة المقارنة لأساليب الوصول الحديثة (`HMAC`، `DPoP`، `mTLS`، `WebAuthn`، و`Webhooks`)
+5. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` + `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، `OIDC` (`ID Token` و`JWKS` مع `kid` و`state`/`nonce`)، `JWT` مقابل `PASETO v4`، ومستخرجات `Axum`/`Tower` بـ `Typestate` المختوم
+6. [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) — البنية الثلاثية وبصمة `HMAC-SHA256(pepper, PAE)`، التحقق `MAC-First` ثابت الزمن، التدوير بلا توقف، والمصفوفة المقارنة لأساليب الوصول السبعة (`HMAC`، `DPoP`، `mTLS`، `WebAuthn`، و`Webhooks`)
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/)
 
@@ -166,7 +167,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 74 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 75 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |

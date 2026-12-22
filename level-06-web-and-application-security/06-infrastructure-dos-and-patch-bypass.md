@@ -2,7 +2,7 @@
 
 حتى لو كُتب كود التطبيق بلا ثغرة حقن واحدة، يمكن أن تسقط المنظومة بالكامل عبر **سجل DNS معلّق (`Subdomain Takeover`)**، أو **خادم قديم يسرّب أسماء الملفات (`IIS Tilde Enumeration`)**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb` (`Unauthenticated API Crash / DoS`)**، أو **ترقيع سطحي بـ Regex/Blocklist يُكسر خلال دقائق (`Patch Bypass`)**.
 
-**خريطة الدرس:** نبدأ بنموذج Rust يوضح منع انهيار الـ API (`No-Panic Parsing`) وحماية فك الضغط ضد `Zip Bomb` (سقف نسبة التضخّم والحجم المخرَج) وتطبيع المسار لمنع `Patch Bypass`، ثم نستعرض طبقات الحماية في `tower_http` (`RequestBodyLimitLayer`، المهلات، والحد من التزامن)، ثم نفصّل **المحاور الأربعة**: `Subdomain Takeover`، `IIS Tilde Enumeration`، `DoS / Unauthenticated API Crash` (بما فيها `HashDoS` و`SipHash` في Rust و`Slowloris`)، وهندسة **منع `Patch Bypass`** عبر المعالجة الجذرية واختبارات التراجع الأمنية.
+**خريطة الدرس:** نبدأ بدفاعات التوافر (`No-Panic Parsing` وحارس `Zip Bomb`) ثم تطبيع المسار ضد `Patch Bypass`، ثم طبقات `tower_http`، ونفصّل `Subdomain Takeover` و`IIS Tilde` و`HashDoS`/`Slowloris` ومنع تجاوز الترقيعات.
 
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لضوابط البروتوكول ومنع تجاوز الحدود بلا `panic!` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -12,51 +12,55 @@
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 
+### 1) التحليل المحدود بلا `panic!` وحارس `Zip Bomb`
+
 ```rust
 // 1) تحليل آمن بلا unwrap() ولا فهرسة مباشرة [] -> يمنع Unauthenticated API Crash!
 fn parse_bounded_header(raw: &[u8], max_payload: usize) -> Result<(u16, &[u8]), &'static str> {
     let (hdr, body) = raw.split_at_checked(4).ok_or("truncated header")?;
     let kind = u16::from_be_bytes([hdr[0], hdr[1]]);
     let declared_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    if declared_len > max_payload {
-        return Err("payload exceeds limit");
-    }
+    if declared_len > max_payload { return Err("payload exceeds limit"); }
     let payload = body.get(..declared_len).ok_or("declared length out of bounds")?;
     Ok((kind, payload))
 }
 
 // 2) حارس Zip/Decompression Bomb: يفرض سقفًا مطلقًا للحجم وسقفًا لنسبة التضخم
 fn check_decompression_budget(
-    compressed_bytes: usize,
-    output_bytes: usize,
-    max_output: usize,
-    max_ratio: usize,
+    compressed_bytes: usize, output_bytes: usize, max_output: usize, max_ratio: usize,
 ) -> Result<(), &'static str> {
-    if output_bytes > max_output {
-        return Err("decompressed output exceeds hard cap");
-    }
-    let denom = compressed_bytes.max(1);
-    if output_bytes > denom.saturating_mul(max_ratio) {
+    if output_bytes > max_output { return Err("decompressed output exceeds hard cap"); }
+    if output_bytes > compressed_bytes.max(1).saturating_mul(max_ratio) {
         return Err("decompression ratio bomb detected");
     }
     Ok(())
 }
 
-// 3) تطبيع صارم قبل فحص التفويض (فك ترميز % آمن + حل . و .. + إزالة معاملات ;)
+fn main() {
+    assert!(parse_bounded_header(&[0, 1], 64).is_err());
+    assert!(parse_bounded_header(&[0, 1, 0, 200, 9], 64).is_err());
+    assert_eq!(parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64), Ok((7, b"OK".as_slice())));
+
+    assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
+    assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
+    assert!(check_decompression_budget(100, 1001, 10_000, 10).is_err());
+    assert!(check_decompression_budget(100, 1000, 10_000, 10).is_ok());
+    println!("No-panic parser & zip-bomb guard verified");
+}
+```
+
+### 2) تطبيع المسار الصارم (`Canonicalization`) لمنع `Patch Bypass`
+
+فك ترميز `%` لطبقة واحدة فقط، ورفض أحرف التحكم والترميز متعدد الطبقات، وإزالة معاملات `;` قبل حل `.` و`..` بفشل مغلق (`Fail-Closed`):
+
+```rust
 fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None }
 }
 
 fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
     let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut changed = false;
-    let mut i = 0;
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
@@ -73,33 +77,22 @@ fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
             i += 1;
         }
     }
-    let decoded = String::from_utf8(out).map_err(|_| "invalid UTF-8 after percent decoding")?;
-    Ok((decoded, changed))
+    Ok((String::from_utf8(out).map_err(|_| "invalid UTF-8")?, changed))
 }
 
 fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
     let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
-    if without_query.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("raw control character rejected");
-    }
+    if without_query.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("raw control char"); }
     let (decoded, changed) = percent_decode_once(without_query)?;
-    // رفض الترميز النسبي متعدد الطبقات (مثل /%2561dmin -> /%61dmin -> /admin)
-    if changed && percent_decode_once(&decoded)?.1 {
-        return Err("multi-layer percent encoding rejected");
-    }
-    // فشل مغلق عند ظهور ? أو # أو أي حرف تحكم ASCII بعد فك الترميز لمنع بتر اجتياز .. مثل /%3f/../admin و /%23/../admin و /admin%00
+    if changed && percent_decode_once(&decoded)?.1 { return Err("multi-layer encoding"); }
     if decoded.contains(['?', '#']) || decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("decoded delimiter or control character rejected");
+        return Err("decoded delimiter or control char");
     }
     let mut stack: Vec<&str> = Vec::new();
     for raw_seg in decoded.split(['/', '\\']) {
-        // إزالة معاملات المسار (;jsessionid=...) من كل مقطع قبل حلّ النقاط لمنع /public/..;/admin
-        let seg = raw_seg.split(';').next().unwrap_or("");
-        match seg {
+        match raw_seg.split(';').next().unwrap_or("") {
             "" | "." => {}
-            ".." => {
-                stack.pop(); // يتجاهل التجاوز فوق الجذر مثل ../../../admin بلا panic
-            }
+            ".." => { stack.pop(); }
             other => stack.push(other),
         }
     }
@@ -107,53 +100,22 @@ fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
 }
 
 fn is_admin_path(raw_path: &str) -> bool {
-    // فشل مغلق (Fail-Closed): أي ترميز مشوّه أو متعدد الطبقات أو UTF-8 غير صالح يُعامل كمسار محظور
     canonical_first_segment(raw_path).map_or(true, |seg| seg.eq_ignore_ascii_case("admin"))
 }
 
 fn main() {
-    // حزمة مبتورة أو بطول مزور -> Err نظيف بدل panic!
-    assert!(parse_bounded_header(&[0, 1], 64).is_err());
-    assert!(parse_bounded_header(&[0, 1, 0, 200, 9], 64).is_err());
-    assert_eq!(parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64), Ok((7, b"OK".as_slice())));
-
-    // قنبلة ضغط: 1 KiB مضغوطة تنتفخ إلى 50 MiB -> مرفوضة فورًا، والتحقق من الحد الدقيق للنسبة
-    assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
-    assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
-    assert!(check_decompression_budget(100, 1001, 10_000, 10).is_err());
-    assert!(check_decompression_budget(100, 1000, 10_000, 10).is_ok());
-
-    // كل محاولات Patch Bypass (بما فيها .. وترميز % ومعاملات ;) تُكتشف كمسار إداري واحد!
     for bypass in [
-        "/admin",
-        "//ADMIN/users",
-        "/admin;v=1/panel",
-        "/admin?x=1",
-        "/admin%3fx=1",
-        "/%3f/../admin",
-        "/%23/../admin",
-        "/admin%00",
-        "/%2561dmin",
-        r"/admin\users",
-        "/public/../admin",
-        "/../../../admin",
-        "/%61dmin",
-        "/public/%2e%2e/admin;v=1",
-        "/public/..;/admin",
-        "/.;/admin",
-        "/;v=1/admin",
-        "/public/..%3b/admin",
+        "/admin", "//ADMIN/users", "/admin;v=1/panel", "/admin?x=1", "/admin%3fx=1",
+        "/%3f/../admin", "/%23/../admin", "/admin%00", "/%2561dmin", r"/admin\users",
+        "/public/../admin", "/../../../admin", "/%61dmin", "/public/%2e%2e/admin;v=1",
+        "/public/..;/admin", "/.;/admin", "/;v=1/admin", "/public/..%3b/admin",
     ] {
         assert!(is_admin_path(bypass), "failed to catch {bypass}");
     }
     assert!(canonical_first_segment("/%2561dmin").is_err());
-    // ترميز % مشوّه أو UTF-8 غير صالح يفشل بإغلاق (Fail-Closed) بلا panic أبدًا
-    assert!(is_admin_path("/%"));
-    assert!(is_admin_path("/%ZZ/ok"));
-    assert!(is_admin_path("/admin%ZZ"));
-    assert!(is_admin_path("/admin%FF"));
+    for malformed in ["/%", "/%ZZ/ok", "/admin%ZZ", "/admin%FF"] { assert!(is_admin_path(malformed)); }
     assert!(!is_admin_path("/public/items"));
-    println!("No-panic parser, zip-bomb guard & path canonicalizer verified");
+    println!("Path canonicalizer verified");
 }
 ```
 
