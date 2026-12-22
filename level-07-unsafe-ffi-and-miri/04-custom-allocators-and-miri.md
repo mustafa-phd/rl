@@ -87,7 +87,7 @@ fn main() {
 
 ## استعادة `Send` و `Sync` يدويًا على أغلفة `NonNull<T>` المالكة (مثل `RawBox<T>`)
 
-غطّينا في [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) المبادئ الأولى لكلٍّ من **`NonNull<T>`** (ثابت عدم الفراغ، تحسين النيش **NPO**، التغاير المشترك، `NonNull::dangling()` للأنواع `ZST`، وكونه `!Send + !Sync` افتراضيًا) و**`MaybeUninit<T>`**. عند بناء مخصّص أو غلاف مالك على الكومة مثل **`RawBox<T>`** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)، تبقى مسؤولية إثبات التزامن يدويًا عبر `// SAFETY:` على عاتقك:
+غطّينا في [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) المبادئ الأولى لكلٍّ من **`NonNull<T>`** (ثابت عدم الفراغ، تحسين النيش **NPO**، التغاير المشترك، `NonNull::dangling()` للأنواع `ZST`، وكونه `!Send + !Sync` افتراضيًا) و **`MaybeUninit<T>`**. عند بناء مخصّص أو غلاف مالك على الكومة مثل **`RawBox<T>`** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)، تبقى مسؤولية إثبات التزامن يدويًا عبر `// SAFETY:` على عاتقك:
 
 - **`unsafe impl<T: Send> Send for RawBox<T> {}`** — سليم فقط لأن `RawBox<T>` يملك `T` **ملكية حصرية فريدة** (بلا ترادف مخفي)، و`Drop` يحرّر الكومة عبر المخصّص العام الآمن للخيوط، و`T: Send` يضمن سلامة نقل `T` وإسقاطه على خيط آخر.
 - **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.

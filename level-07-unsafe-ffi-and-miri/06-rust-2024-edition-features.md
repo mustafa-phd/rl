@@ -249,9 +249,9 @@ fn main() {
 
 ---
 
-- اعتمد **`unsafe extern "C"`** (مع التمييز الدقيق بين `safe fn` الكليّة و`unsafe fn`) وسمات الرابط **`#[unsafe(no_mangle)]`** و**`#[unsafe(export_name = "...")]`** و**`#[unsafe(link_section = "...")]`** لتدقيق كامل حدود FFI تحت `#![deny(unsafe_code)]`.
+- اعتمد **`unsafe extern "C"`** (مع التمييز الدقيق بين `safe fn` الكليّة و`unsafe fn`) وسمات الرابط **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** لتدقيق كامل حدود FFI تحت `#![deny(unsafe_code)]`.
 - التزم بكتل `unsafe { ... }` الداخلية داخل كل `unsafe fn` (`unsafe_op_in_unsafe_fn`)، واستبدل مراجع `static mut` (`static_mut_refs`) بـ `Atomic*`/`Mutex`/`OnceLock` أو **`&raw const`** / **`&raw mut`**.
-- تعامل مع **`std::env::set_var`** و**`std::env::remove_var`** كدوال `unsafe` بسبب سباق البيانات على `environ` في POSIX عند تعدد الخيوط أو C FFI، وفضّل `Command::env` للعمليات الفرعية.
+- تعامل مع **`std::env::set_var`** و **`std::env::remove_var`** كدوال `unsafe` بسبب سباق البيانات على `environ` في POSIX عند تعدد الخيوط أو C FFI، وفضّل `Command::env` للعمليات الفرعية.
 - انتبه لارتداد النوع **`Never` (`!`)** في Rust 2024 عند استدعاء دوال معمّمة أو `unsafe` (مثل `mem::zeroed`/`ptr::read`) وثبّت معامل النوع صراحةً لتفادي UB أو أخطاء استدلال صامتة.
 
 **المصادر:** [The Rust 2024 Edition Guide (`unsafe extern`, Unsafe Attributes, `static_mut_refs`, `unsafe_op_in_unsafe_fn`, `set_var`, Never Type Fallback)](https://doc.rust-lang.org/edition-guide/rust-2024/)، [The Rust Reference (External Blocks & Attributes)](https://doc.rust-lang.org/reference/items/external-blocks.html)، [`std::env::set_var` Docs](https://doc.rust-lang.org/std/env/fn.set_var.html) | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](../level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md)

@@ -78,7 +78,7 @@ fn main() {
 | `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
 | `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا (بشرط `panic = "unwind"`) |
 
-> **تحذير إنتاجي حاسم (`panic = "abort"`):** إذا بُنيت المكتبة (`cdylib`/`staticlib`) بالإعداد **`[profile.release] panic = "abort"`** فإن **`catch_unwind` لن يلتقط `panic!`** بل ستُنهي Rust كامل عملية المضيف (`host process`) فورًا! لذلك يجب أن تتجنّب حدود FFI الإنتاجية إطلاق `panic!` من الأساس (استخدم مثلًا **`checked_div`** و**`checked_add`** بدل `/` و`+`، وأعد رمز خطأ صريحًا).
+> **تحذير إنتاجي حاسم (`panic = "abort"`):** إذا بُنيت المكتبة (`cdylib`/`staticlib`) بالإعداد **`[profile.release] panic = "abort"`** فإن **`catch_unwind` لن يلتقط `panic!`** بل ستُنهي Rust كامل عملية المضيف (`host process`) فورًا! لذلك يجب أن تتجنّب حدود FFI الإنتاجية إطلاق `panic!` من الأساس (استخدم مثلًا **`checked_div`** و **`checked_add`** بدل `/` و`+`، وأعد رمز خطأ صريحًا).
 
 ## أنماط السلامة الخمسة عند حدود C/Rust FFI
 
