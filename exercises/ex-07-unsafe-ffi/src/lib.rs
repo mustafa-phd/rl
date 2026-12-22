@@ -15,10 +15,11 @@
 //!    الآمن `OwnedBox<T>` حول `NonNull<T>` و `PhantomData<T>`.
 //! 4. **درس 7.5 (`observability`):** التحقق الآمن من الفيضان لشرائح FFI عبر `checked_add`
 //!    (`checked_ffi_slice`) وتسجيل مهيكَل يحجب الأسرار (`AuditSpan::record_redacted`).
-//! 5. **درس 7.6 (`edition2024`):** ميزات Rust 2024: `unsafe_op_in_unsafe_fn` (`swap_with_raw_ptrs`)،
-//!    معاملا `&raw mut`/`&raw const` (`increment_via_raw_mut`)، تهيئة `LazyLock`/`OnceLock`
-//!    (`default_runtime_tag`, `init_once_port`)، والالتقاط الدقيق `impl Iterator + use<'a, T>`
-//!    (`take_first_n`).
+//! 5. **درس 7.6 (`edition2024`):** قواعد `unsafe` و FFI في Rust 2024:
+//!    `unsafe_op_in_unsafe_fn` (`swap_with_raw_ptrs`)، معاملا `&raw mut`/`&raw const`
+//!    (`increment_via_raw_mut`)، قاعدة `static_mut_refs` عبر المؤشرات الخام
+//!    (`bump_static_mut_counter`)، و `#[unsafe(no_mangle)]` مع `unsafe extern "C"` و `safe fn`
+//!    (`rl_ed2024_double_wrapping` و `double_via_safe_extern_c`).
 //!
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
@@ -36,7 +37,8 @@ pub mod observability;
 pub mod pointers;
 
 pub use edition2024::{
-    default_runtime_tag, increment_via_raw_mut, init_once_port, swap_with_raw_ptrs, take_first_n,
+    bump_static_mut_counter, double_via_safe_extern_c, increment_via_raw_mut,
+    rl_ed2024_double_wrapping, swap_with_raw_ptrs,
 };
 pub use ffi::{
     FFI_ERR_NULL, FFI_ERR_PANIC, FFI_OK, FfiError, FfiInspectResult, FfiStatus, OpaqueCContext,
