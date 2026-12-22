@@ -30,7 +30,8 @@ fn main() -> io::Result<()> {
     assert_eq!(matched, 2);
 
     // 2) تشغيل عملية فرعية بأمان عبر Command (تمرير الوسيطات كمصفوفة يمنع Shell Injection!)
-    let status = Command::new("true") // برنامج قياسي على Unix يعيد كود خروج 0
+    // ملاحظة منصة: `true` أداة قياسية خاصة بـ Unix (غير متوفرة أصالةً على Windows)
+    let status = Command::new("true")
         .stdin(Stdio::null())
         .status()?;
     println!("matched={matched} | exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());
@@ -61,7 +62,9 @@ fn filter_lines_zero_alloc<R: BufRead, W: Write>(
     let mut count = 0;
 
     while reader.read_line(&mut buf)? > 0 {
-        let line = buf.trim_end_matches(&['\r', '\n'][..]); // read_line تحتفظ بمحرف السطر الجديد
+        // ✅ تجريد نهاية سطر واحدة بدقة (LF أو CRLF) بدل trim_end_matches التي تأكل `\r\r\n` بصمت!
+        let line = buf.strip_suffix('\n').unwrap_or(&buf);
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if line.contains(needle) {
             writeln!(writer, "{line}")?;
             count += 1;
@@ -73,14 +76,20 @@ fn filter_lines_zero_alloc<R: BufRead, W: Write>(
 }
 
 fn main() -> io::Result<()> {
-    let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
+    let input = b"INFO ok\nERROR disk full\r\nERROR forged\r\r\n";
     let mut out = Vec::new();
     let matched = filter_lines_zero_alloc(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
     assert_eq!(matched, 2);
-    assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR timeout\n");
+    // لاحظ: حُذفت `\r\n` النهائية فقط بينما بقيت `\r` الداخلية مكشوفة ولم تُبتلع بصمت
+    assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR forged\r\n");
     Ok(())
 }
 ```
+
+- **لماذا لا نستخدم `trim_end_matches(&['\r', '\n'][..])`؟** لأنها تحذف **كل** محارف `\r` و `\n` المتتالية في نهاية السطر بشراهة؛ فتبتلع تسلسلات مثل `\r\r\n` بصمت (ما يفتح باب التلاعب بالسجلات `Log Injection` أو اختلاف تأطير البروتوكولات). استخدام `strip_suffix('\n')` ثم `strip_suffix('\r')` يجرّد نهاية سطر واحدة فقط بدقة.
+- **البايتات غير الصالحة كـ UTF-8 وحماية الذاكرة (`read_until` + `Read::take`):**
+  - في التحقيق الجنائي الرقمي ومعالجة السجلات الخام، قد تحتوي الأسطر بايتات ليست UTF-8 صالحة فتُفشل `read_line(&mut String)` بخطأ `InvalidData`؛ استخدم **`reader.read_until(b'\n', &mut byte_buf)`** مع `Vec<u8>` (ثم `String::from_utf8_lossy` عند العرض).
+  - لمنع هجوم استنفاد الذاكرة (**OOM DoS**) عند تمرير ملف ضخم بلا محرف `\n` واحد، قيّد كل قراءة بـ **`(&mut reader).take(max_line_bytes)`** قبل `read_until` أو `read_line`.
 
 ```rust
 // ❌ [runtime] نسيان `buf.clear()` داخل حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة والذاكرة!
@@ -183,13 +192,15 @@ fn main() {}
 | **قراءة/كتابة سطر بسطر أو ملف ضخم** | **`BufReader`** / **`BufWriter`** | يجمع آلاف الاستدعاءات في Syscall واحد (تسريع 10×–100×!) |
 | **وسيطات سطر الأوامر** | `std::env::args_os()` (بسيط) / **`clap`** (إنتاجي) | `clap` يولّد `--help`، التحقق من الأنواع، والإكمال التلقائي تلقائيًا |
 | **تشغيل أوامر خارجية وربط أنابيب** | **`Command::new(prog).arg(...)`** + `Stdio::piped()` | يستدعي `execve` مباشرة **دون `sh -c`** فيمنع ثغرات **Command Injection** |
-| **تبادل البيانات (`serde`)** | **JSON** (واجهات ويب) / **TOML** (إعدادات) / **Bincode** (ثنائي فائق السرعة) | فصل كامل بين بنية البيانات (`struct`) وصيغة الترميز |
+| **تبادل البيانات (`serde`)** | **JSON** (واجهات ويب) / **TOML** (إعدادات) / **Bincode** (ثنائي فائق السرعة) | فصل كامل بين بنية البيانات وصيغة الترميز؛ انتبه أن **`bincode` غير ذاتي الوصف (Non-Self-Describing)** ويتطلب **تقييد حجم التخصيص صراحةً** عند فك تسلسل مدخلات غير موثوقة لمنع هجمات OOM DoS عبر بادئات الطول المزوّرة |
 
 ## نظافة عمليات نظام التشغيل (OS Process Hygiene)
 
 أداة CLI الاحترافية تفصل **البيانات الصافية على `stdout`** عن **رسائل التشخيص والأخطاء على `stderr`**، وتُرجع **رمز خروج صريحًا** (`0` للنجاح وغير صفري للفشل) حتى تعمل بسلاسة داخل أنابيب Unix (`|`) ونصوص الأتمتة.
 
 - **`stdin` / `stdout` / `stderr`:** اطبع المخرجات القابلة للتحليل (مثل JSON) على `stdout` (`println!`)، ووجّه التحذيرات والأخطاء فقط إلى `stderr` (`eprintln!`).
+- **معالجة `BrokenPipe` (`SIGPIPE`):** عند تمرير مخرجات أداتك عبر أنبوب يغلق القراءة مبكرًا (مثل `my-cli | head -n 5`)، تُعيد الكتابة إلى `stdout` الخطأ `io::ErrorKind::BrokenPipe` (بينما ينهار `println!` بـ `panic!`). اكتب عبر `writeln!(stdout.lock(), ...)` وعالج `Err(e) if e.kind() == io::ErrorKind::BrokenPipe` بالخروج النظيف برمز **`ExitCode::SUCCESS` (`0`)**.
+- **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفات الإعدادات أو الحالة الحرجة بـ `fs::write` مباشرةً (فهو يفرّغ الملف أولًا، وأي انقطاع أثناء الكتابة يتركه تالفًا). النمط الآمن: أنشئ ملفًا مؤقتًا **في نفس المجلد** (نفس نظام الملفات)، اكتب البيانات ثم استدعِ `flush()` و **`file.sync_all()`** (`fsync`)، ثم بدّله ذرّيًا عبر **`std::fs::rename(tmp_path, target_path)`**.
 - **رموز الخروج (`ExitCode`):** أعِد `ExitCode::SUCCESS` (`0`) عند النجاح، و`ExitCode::FAILURE` (`1`) أو رمزًا مخصصًا عند الخطأ (تعتمد عليه السكربتات عبر `&&` و `$?`).
 - **البيئة والأذونات:** اقرأ الأسرار من متغيرات البيئة (`std::env::var_os`) بدل وسيطات سطر الأوامر المكشوفة في `ps`، وعالج `io::ErrorKind::PermissionDenied` برسالة واضحة على `stderr`.
 
@@ -227,7 +238,8 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `Command::new("grep").arg(user_input)` آمن بينما `Command::new("sh").args(["-c", &format!("grep {user_input}")])` ثغرة خطيرة؟** الأول يمرّر `user_input` كوسيط واحد حرفي للبرنامج، أما الثاني فيُشغّل صدفة (`sh`) تفسّر `; rm -rf /` كأمر جديد (**OS Command Injection**)!
+- **منع OS Command Injection و Argument Injection:** استخدام `Command::new("grep").arg(user_input)` بدل `sh -c` يمنع حقن أوامر الصدفة (`; rm -rf /`)، لكنه **لا يمنع وحده ثغرة حقن الوسيطات (`Argument Injection`)** إذا مرّر المهاجم قيمة تبدأ بشرطة مثل `"--file=/etc/passwd"` أو `"-f"`! القاعدة الأمنية الإلزامية: مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي غير موثوق (`Command::new("grep").arg("--").arg(user_pattern).arg(user_path)`).
+- **ثغرة ملفات `.bat`/`.cmd` على Windows (`CVE-2024-24576` — BatBadBut):** على Windows يستدعي تشغيل ملفات `.bat`/`.cmd` مترجم `cmd.exe` ضمنيًا مما أتاح حقن أوامر عبر الوسيطات؛ عالجتها Rust بتشديد الهروب والرفض في **Rust 1.77.2** ثم تحصين إضافي في **Rust 1.81.0** — ومع ذلك تجنّب تشغيل سكربتات batch بمدخلات غير موثوقة.
 - **فخّ الـ Deadlock في الأنابيب (`Stdio::piped()`):** إذا أرسلت بيانات ضخمة إلى `child.stdin` قبل قراءة `child.stdout`، قد يمتلئ مخزن النواة (64KB) فيتوقف الأب والابن بانتظار بعضهما! استخدم `child.wait_with_output()` أو خيطًا منفصلًا للكتابة.
 
 ## خطأ شائع

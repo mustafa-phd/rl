@@ -46,9 +46,11 @@ fn main() {
 | **`*`** | مُكمِّم التكرار: **صفر أو أكثر** (مقابل `+` لـ **واحد أو أكثر**، و`?` لـ **صفر أو واحد**) | يسمح باستدعاء `str_map! {}` فارغًا دون خطأ |
 | **`$(,)?`** | فاصلة ختامية اختيارية (Optional Trailing Comma) | يسمح بكتابة فاصلة بعد آخر عنصر (`443u16,`) لتسهيل الفروق في Git |
 
-### 2. نظافة المسارات عبر `$crate::` في الماكروز المُصدَّرة (`#[macro_export]`)
+### 2. نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub use`
 
 النظافة النطاقية في `macro_rules!` تحمي **المتغيرات المحلية** تلقائيًا، لكنها **لا تحلّ مسارات الدوال والأنواع النسبية** من موضع تعريف الماكرو؛ بل تُحلّ المسارات من **موضع الاستدعاء (Call Site)**. إذا استدعت حزمة أخرى أو وحدة فرعية ماكرو مكتبتك دون أن تستورد دوالك المساعدة، سيفشل الترجمة ما لم تُرسِ المسار بـ **`$crate::`** (الذي يتوسّع دائمًا إلى جذر الحزمة التي عرّفت الماكرو) و**`::std::...`** لأنواع المكتبة القياسية.
+
+- **`#[macro_export]` مقابل `pub use my_macro;`:** السمة **`#[macro_export]`** ترفع الماكرو دائمًا إلى **جذر الحزمة** (مهما كان عمق الوحدة التي عُرِّف فيها) وتجعله عامًا لكل مستهلكي الحزمة؛ أما للماكروز الداخلية أو لتنظيمها داخل مسار وحدة محدد (`crate::utils::my_macro`)، فعرّف الماكرو داخل الوحدة ثم أعد تصديره عبر **`pub(crate) use my_macro;`** أو **`pub use my_macro;`** (بعد تعريفه في الملف) للحفاظ على نظافة فضاء الأسماء.
 
 ```rust
 pub fn tag_value(v: u32) -> String {
@@ -161,18 +163,23 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
             .into();
     }
     let name = &ast.ident;
+    // تجريد بادئة المعرّفات الخام `r#` (مثل `struct r#type;`) حتى لا يعود النص `"r#type"`
+    let clean_name_owned = name.to_string();
+    let clean_name = clean_name_owned.trim_start_matches("r#");
     let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
 
     quote! {
         impl #impl_generics #name #ty_generics #where_clause {
             pub fn type_name() -> &'static str {
-                stringify!(#name)
+                #clean_name
             }
         }
     }
     .into()
 }
 ```
+
+- **تنظيف المعرّفات الخام (`r#`):** استخدام `stringify!(#name)` مباشرةً يُبقي البادئة `r#` في أسماء مثل `struct r#type;`؛ تجريدها عبر `trim_start_matches("r#")` يعيد الاسم الحقيقي `"type"`.
 
 | المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Send` | موضعه في كتلة `impl` |
 | --- | --- | --- |
@@ -182,7 +189,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 #### ب) ماكرو السمة (`#[proc_macro_attribute]`)
 
-يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::std::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع الحفاظ على الرؤية والتوقيع الكامل للدالة:
+يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::std::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
@@ -199,6 +206,18 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
             .into();
     }
     let func = parse_macro_input!(item as ItemFn);
+    // رفض const fn صراحةً لأن AtomicUsize::fetch_add لا يعمل في سياق const
+    if let Some(constness) = &func.sig.constness {
+        return syn::Error::new_spanned(constness, "audit_call لا يدعم const fn")
+            .to_compile_error()
+            .into();
+    }
+    // تمرير سمات #[cfg(...)] إلى static و info_fn حتى لا تبقى عناصر يتيمة عند تعطيل الميزة
+    let cfg_attrs: Vec<_> = func
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("cfg"))
+        .collect();
     let attrs = &func.attrs;
     let vis = &func.vis;
     let sig = &func.sig;
@@ -211,10 +230,12 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let info_fn = format_ident!("{}_audit_info", fn_name);
 
     quote! {
+        #(#cfg_attrs)*
         #[doc(hidden)]
         static #counter_ident: ::std::sync::atomic::AtomicUsize =
             ::std::sync::atomic::AtomicUsize::new(0);
 
+        #(#cfg_attrs)*
         #[allow(dead_code)]
         #vis fn #info_fn() -> (&'static str, usize) {
             (#tag, #counter_ident.load(::std::sync::atomic::Ordering::Relaxed))
@@ -229,6 +250,11 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 ```
+
+- **حدود هندسية حرجة في `#[audit_call]`:**
+  - **تصادم أسماء `static` ودوال `impl`:** توليد `static __AUDIT_CALL_COUNT_<NAME>` على مستوى الوحدة يتصادم إذا اشتركت دالتان في الاسم بعد تحويله لأحرف كبيرة، ولا يصلح داخل كتل `impl` (لأن `static` ودوالًا حرة غير مسموحة داخل `impl`؛ لدعم دوال `impl` يجب وضع `static` داخل جسم الدالة نفسها).
+  - **سلوك `async fn`:** في الدوال غير المتزامنة، يُحقَن `fetch_add` داخل جسم الـ `Future` المُولَّد؛ لذا يزداد العدّاد عند **أول `poll()`** وليس عند مجرد إنشاء الـ `Future` (فإذا أُسقط الـ `Future` دون `poll` فلن يتغير العدّاد).
+  - **تحذير الاختبارات المتوازية:** لأن العدّاد `static` عالمي مشترك عبر العملية، لا تعتمد في اختبارات `cargo test` المتوازية على قيمة مطلقة (`assert_eq!(count, 1)`)؛ قِس الفارق النسبي (`after - before`) أو اعزل كل اختبار بدالة مستقلة.
 
 #### ج) الماكرو الدالّي (`#[proc_macro]` — Function-Like)
 
@@ -358,10 +384,13 @@ fn main() {}
 | **Function-like Proc Macro** | `sql!("SELECT ...")` | حزمة `proc-macro = true` مستقلة | تحليل DSL معقّدة والتحقق منها وقت الترجمة |
 
 - **محدّدات الأجزاء (Fragment Specifiers):** `ident` (مُعرّف)، `expr` (تعبير)، `literal` (ثابت نصي/عددي)، `ty` (نوع)، `pat` (نمط)، `stmt` (عبارة)، `block` (كتلة `{}`), `tt` (أي Token Tree مرن).
+  - **تغيير `$x:expr` في Edition 2024 (`expr_2021`):** بدءًا من **Edition 2024**، يطابق `$x:expr` أيضًا كتل `const { ... }` وتعبير `_`؛ إذا كان لديك ماكرو يعتمد على قواعد Edition 2021 (مثل وجود ذراع منفصلة لـ `_` أو `const`) فاستخدم **`$x:expr_2021`** للحفاظ على التوافق.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **النظافة النطاقية (Hygiene) ولغات DSL:** المتغيرات المنشأة داخل `macro_rules!` (مثل `map`) لا تتصادم مع كود المستدعي؛ وبما أن الماكرو يتوسّع إلى كود Rust قياسي (`match` مثلًا)، فإن الـ DSL تمنحك صياغة واضحة لقواعد التوجيه أو الصلاحيات أو انتقالات الحالة بـ **صفر تكلفة وقت تشغيل**.
+- **نمط حزمة الواجهة (`Facade Crate Pattern`):** حزمة `proc-macro = true` **لا تستطيع تصدير أنواع أو سمات أو دوال عادية** (تُصدّر فقط دوال الماكرو الإجرائي)؛ لذا تنشر المكتبات الإنتاجية (مثل `serde` + `serde_derive` أو `thiserror` + `thiserror-impl`) حزمة مكتبة عادية تُعرّف السمات والأنواع وتعيد تصدير الماكروز من حزمة `proc-macro` الداخلية.
+- **المخاطر الأمنية لتنفيذ `proc-macro` غير المعزول:** تمامًا مثل `build.rs`، تُترجَم حزم `proc-macro` وتُنفَّذ **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** ليس فقط عند `cargo build`، بل حتى أثناء **`cargo check`** و **`cargo clippy`** وفهرسة **`rust-analyzer`** في المحرر! راجع تبعيات `proc-macro` بعناية عبر `cargo-vet` و `cargo-deny`.
 - **متى تتجنب الماكروز؟** إذا كانت دالة عامة (`fn f<T: Trait>`) أو Trait يؤدي الغرض، فاخترها دائمًا؛ الماكروز تصعّب القراءة، تبطّئ الترجمة (خصوصًا Proc Macros مع `syn`)، وتُعقّد رسائل الخطأ.
 
 ## خطأ شائع
@@ -391,23 +420,26 @@ fn main() {
 
 ## تحدي
 
-اكتب ماكرو تصريحي `sum_all!` يستقبل عددًا متغيرًا من التعبيرات العددية (`u64`) ويحسب مجموعها دون تقييم أي تعبير أكثر من مرة (مع دعم حالة عدم وجود معاملات بإرجاع `0u64`).
+اكتب ماكرو تصريحي `sum_all!` يستقبل عددًا متغيرًا من التعبيرات العددية (`u64`) ويحسب مجموعها بحماية من الفيضان (`Option<u64>` عبر `checked_add`) دون تقييم أي تعبير أكثر من مرة (مع دعم حالة عدم وجود معاملات بإرجاع `Some(0u64)`).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 macro_rules! sum_all {
-    () => { 0u64 };
+    () => { ::core::option::Option::Some(0u64) };
     ( $( $x:expr ),+ $(,)? ) => {{
-        let mut total = 0u64;
-        $( total += $x; )+
-        total
+        (|| -> ::core::option::Option<u64> {
+            let mut total = 0u64;
+            $( total = total.checked_add($x)?; )+
+            ::core::option::Option::Some(total)
+        })()
     }};
 }
 fn main() {
-    assert_eq!(sum_all!(), 0);
-    assert_eq!(sum_all!(10, 20, 30,), 60);
-    println!("sum={}", sum_all!(1, 2, 3, 4));
+    assert_eq!(sum_all!(), Some(0));
+    assert_eq!(sum_all!(10, 20, 30,), Some(60));
+    assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
+    println!("sum={:?}", sum_all!(1, 2, 3, 4));
 }
 ```
 
