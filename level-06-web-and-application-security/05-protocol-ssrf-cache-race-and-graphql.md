@@ -309,7 +309,7 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
         {
             return Err("H2 invalid header name rejected");
         }
-        if val.contains(['\r', '\n', '\0'])
+        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
             || val.starts_with([' ', '\t'])
             || val.ends_with([' ', '\t'])
         {
@@ -364,6 +364,9 @@ fn main() {
     assert!(validate_h2_downgrade(&[("keep-alive", "timeout=5")], 0).is_err());
     assert!(validate_h2_downgrade(&[("te", "gzip")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "v\r\nTransfer-Encoding: chunked")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("x-hdr", "bad\x0bval")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("x-hdr", "bad\x7fval")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("x-hdr", "ok\tval")], 0).is_ok());
     assert!(validate_h2_downgrade(&[("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9112/9113 smuggling invariants verified");
 }
