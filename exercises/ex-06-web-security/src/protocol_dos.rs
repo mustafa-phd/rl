@@ -56,10 +56,12 @@ pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
 /// - **لماذا نرفض `%5c` و `%5C` و `%2f`؟** وفق معيار **WHATWG URL Standard** تطبّع المتصفحات
 ///   الشرطة المائلة العكسية `\` إلى `/` في مخططات الويب الخاصة (`http`/`https`)، فإذا فكّ وكيل
 ///   أو إطار عمل الترميز لاحقًا يتحول `/%5cevil.com` إلى `/\evil.com` ثم `//evil.com` (إعادة توجيه مفتوحة!).
-/// - لذلك: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) وافحص
-///   كل طبقة مفكّكة؛ ارفض إن ظهرت `\` أو أحرف تحكم (`< 0x20` أو `0x7f`) أو بادئة `//` أو مسافة
-///   مباشرةً بعد `/` (مثال مرفوض: `//evil.com`، `/\evil.com`، `/%5cevil.com`، `/%5Cevil.com`،
-///   `/%2f%2fevil.com`، `/%255cevil.com`، و`/%252f%252fevil.com`).
+/// - لذلك: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه أو UTF-8 غير صالح)
+///   وافحص كل طبقة مفكّكة؛ ارفض إن ظهرت `\` أو أحرف تحكم ASCII أو Unicode (`char::is_control()`) أو أي
+///   مسافة بيضاء Unicode غير المسافة العادية `' '` (`c.is_whitespace() && c != ' '`) — بما في ذلك
+///   `%C2%85` (NEL U+0085) و `%C2%A0` (NBSP U+00A0) و `%E2%80%A8` (Line Separator U+2028) — أو بادئة `//`
+///   أو مسافة مباشرةً بعد `/` (مثال مرفوض: `//evil.com`، `/\evil.com`، `/%5cevil.com`، `/%5Cevil.com`،
+///   `/%2f%2fevil.com`، `/%255cevil.com`، `/%252f%252fevil.com`، `/%C2%85/evil.com`، `/%C2%A0/evil.com`، و`/%E2%80%A8/evil.com`).
 /// - إذا بدأ بـ `/`: اقبل فقط إذا نجح في فحوصات البادئة والترميز أعلاه.
 /// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@` (خامًا أو مشفّرًا في السلطة)،
 ///   وبعد تقسيم السلطة على `/` و `?` و `#` كان اسم المضيف مطابقًا لأحد المضيفين في `allowed_hosts`
@@ -448,6 +450,21 @@ mod tests {
         assert!(!validate_safe_redirect("/%20//evil.com", &allowed));
         assert!(!validate_safe_redirect("/%09/evil.com", &allowed));
         assert!(!validate_safe_redirect("/%0d%0aSet-Cookie:a=1", &allowed));
+        assert!(!validate_safe_redirect("/%C2%85/evil.com", &allowed));
+        assert!(!validate_safe_redirect("/%C2%A0/evil.com", &allowed));
+        assert!(!validate_safe_redirect("/%E2%80%A8/evil.com", &allowed));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com/path%C2%85",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com/path%C2%A0",
+            &allowed
+        ));
+        assert!(!validate_safe_redirect(
+            "https://app.example.com/path%E2%80%A8",
+            &allowed
+        ));
         assert!(validate_safe_redirect(
             "/search?q=rust%20security&next=%2Fhome",
             &allowed
