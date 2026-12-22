@@ -220,6 +220,18 @@ mod tests {
             Err(PathError::ParentTraversal)
         );
         assert_eq!(
+            validate_landlock_rel_path("pub/.."),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("pub\\.."),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("/../etc/passwd"),
+            Err(PathError::AbsolutePath)
+        );
+        assert_eq!(
             validate_landlock_rel_path("pub/ok.txt\0.jpg"),
             Err(PathError::NulByte)
         );
@@ -227,5 +239,6 @@ mod tests {
             validate_landlock_rel_path("/etc/passwd\0"),
             Err(PathError::NulByte)
         );
+        assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
     }
 }

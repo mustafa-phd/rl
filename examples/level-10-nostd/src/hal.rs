@@ -202,5 +202,10 @@ mod tests {
         failing.fail_on_low = true;
         assert_eq!(pulse_reset(&mut failing), Err(()));
         assert_eq!(failing.states(), &[]);
+
+        let mut failing_high = MockPin::new();
+        failing_high.fail_on_high = true;
+        assert_eq!(pulse_reset(&mut failing_high), Err(()));
+        assert_eq!(failing_high.states(), &[false]);
     }
 }
