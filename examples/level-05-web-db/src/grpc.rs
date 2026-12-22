@@ -74,7 +74,10 @@ impl ItemsService for LibsqlItemsService {
             .store
             .get_by_id(id)
             .await
-            .map_err(|err| Status::internal(err.to_string()))?
+            .map_err(|err| {
+                tracing::error!(error = %err, item_id = id, "failed to load item from libsql");
+                Status::internal("internal error")
+            })?
             .ok_or_else(|| Status::not_found(format!("item {id} not found")))?;
 
         Ok(Response::new(GetItemResponse {
@@ -220,7 +223,8 @@ fn map_box_error_to_status(err: BoxError) -> Status {
     } else if err.is::<tower::load_shed::error::Overloaded>() {
         Status::resource_exhausted("gRPC service overloaded")
     } else {
-        Status::internal(err.to_string())
+        tracing::error!(error = %err, "unexpected internal gRPC middleware error");
+        Status::internal("internal error")
     }
 }
 
@@ -418,5 +422,53 @@ mod tests {
         assert_eq!(resp.id, id);
         assert_eq!(resp.name, "salma");
         assert_eq!(resp.role, "engineer");
+    }
+
+    #[tokio::test]
+    async fn internal_errors_do_not_leak_sensitive_details_in_status_message() {
+        // 1. خطأ وسيط غير متوقّع يحتوي على مسارات وأسماء جداول حساسة
+        let sensitive_err: BoxError =
+            std::io::Error::other("sqlite error: table secret_users at /var/lib/db/prod.sqlite")
+                .into();
+        let status = map_box_error_to_status(sensitive_err);
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(status.message(), "internal error");
+        assert!(!status.message().contains("secret_users"));
+        assert!(!status.message().contains("/var/lib/db/prod.sqlite"));
+
+        // 2. خطأ طبقة الوسيط عبر GrpcStatusErrorLayer لا يسرّب تفاصيل الخطأ الداخلي
+        let failing_svc =
+            ServiceBuilder::new()
+                .layer(GrpcStatusErrorLayer)
+                .service(tower::service_fn(|_req: http::Request<BoxBody>| async {
+                    Err::<http::Response<BoxBody>, BoxError>(
+                        std::io::Error::other("db panic: /srv/secrets/main.db").into(),
+                    )
+                }));
+        let mut failing_client = ItemsClient::new(failing_svc);
+        let middleware_err = failing_client
+            .get_item(GetItemRequest { id: 1 })
+            .await
+            .unwrap_err();
+        assert_eq!(middleware_err.code(), Code::Internal);
+        assert_eq!(middleware_err.message(), "internal error");
+        assert!(!middleware_err.message().contains("/srv/secrets/main.db"));
+
+        // 3. خطأ قاعدة بيانات في LibsqlItemsService::get_item لا يسرّب اسم الجدول أو رسالة SQLite
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("grpc_err_leak.db");
+        let store = Arc::new(LibsqlStore::open_file(&db_path).await.unwrap());
+        let conn = store.open_connection().await.unwrap();
+        conn.execute("DROP TABLE items", ()).await.unwrap();
+
+        let svc = LibsqlItemsService::new(store);
+        let db_err = svc
+            .get_item(Request::new(GetItemRequest { id: 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(db_err.code(), Code::Internal);
+        assert_eq!(db_err.message(), "internal error");
+        assert!(!db_err.message().contains("items"));
+        assert!(!db_err.message().contains("no such table"));
     }
 }

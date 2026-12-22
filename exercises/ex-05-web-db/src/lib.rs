@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::marker::PhantomData;
 
 // ============================================================================
@@ -275,7 +276,13 @@ pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
 ///
 /// - إذا اختلف الطول أو كانت أي سلسلة فارغة، أعد `false`.
 /// - وإلا اجمع فروق البايتات عبر `XOR` (`diff |= a ^ b`) وأعد `diff == 0`.
+///
+/// > **ملاحظة أمنية مهمة:** حلقة `XOR` اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
+/// > قد يُحسّن مترجم LLVM الحلقة اليدوية إلى خروج مبكر (`early exit`) يكسر ثبات الزمن،
+/// > بينما يجب في الشيفرة الإنتاجية استخدام `subtle::ConstantTimeEq` (كما في `examples/level-05-web-db/src/auth.rs`).
 pub fn verify_pkce_challenge_ct(_expected_b64: &str, _derived_b64: &str) -> bool {
+    // ملاحظة: حلقة XOR اليدوية للتمرين التعليمي الخالي من التبعيات فقط وقد يحسّنها LLVM إلى خروج مبكر؛
+    // في الإنتاج استخدم `subtle::ConstantTimeEq` كما في `auth.rs`.
     todo!("قارن السلسلتين بزمن ثابت باستخدام طي XOR على البايتات مع رفض السلاسل الفارغة")
 }
 
@@ -558,12 +565,31 @@ impl TokenState for Verified {}
 
 /// غلاف `Typestate` محصّن يستخدم `PhantomData<fn() -> State>` غير المالِكة وحقولًا خاصة
 /// بحيث يستحيل اصطناع `AuthToken<Verified>` دون المرور بـ `verify`.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// تُنفَّذ سمات `Debug` و `PartialEq` و `Eq` يدويًا لتجنّب فرض قيود زائفة
+/// (`State: Debug` / `State: PartialEq`) على نوع الحالة الشبحية `State`.
 pub struct AuthToken<State: TokenState> {
     subject: String,
     jti: String,
     _state: PhantomData<fn() -> State>,
 }
+
+impl<State: TokenState> fmt::Debug for AuthToken<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthToken")
+            .field("subject", &self.subject)
+            .field("jti", &self.jti)
+            .finish()
+    }
+}
+
+impl<State: TokenState> PartialEq for AuthToken<State> {
+    fn eq(&self, other: &Self) -> bool {
+        self.subject == other.subject && self.jti == other.jti
+    }
+}
+
+impl<State: TokenState> Eq for AuthToken<State> {}
 
 impl AuthToken<Unverified> {
     /// بوابة الدخول الوحيدة لبناء رمز خام غير مُتحقَّق منه.

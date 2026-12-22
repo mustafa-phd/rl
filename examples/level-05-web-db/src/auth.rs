@@ -23,6 +23,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -88,8 +89,19 @@ pub enum AuthError {
     InvalidJson,
     #[error("unsupported JWT algorithm '{0}'")]
     UnsupportedAlgorithm(String),
+    #[error("invalid JWT typ header: expected '{expected}', got {actual:?}")]
+    InvalidTokenType {
+        expected: String,
+        actual: Option<String>,
+    },
+    #[error("unsupported JWT critical header(s): {0:?}")]
+    UnsupportedCriticalHeader(Vec<String>),
     #[error("JWT signature verification failed")]
     InvalidSignature,
+    #[error("invalid token lifetime: exp ({exp}) must be greater than iat ({iat})")]
+    InvalidTokenLifetime { iat: u64, exp: u64 },
+    #[error("token lifetime {ttl_secs}s exceeds configured maximum {max_ttl_secs}s")]
+    TokenLifetimeExceeded { ttl_secs: u64, max_ttl_secs: u64 },
     #[error("token expired at {exp} (now={now})")]
     TokenExpired { exp: u64, now: u64 },
     #[error("token not valid before {nbf} (now={now})")]
@@ -98,6 +110,10 @@ pub enum AuthError {
     InvalidIssuer { expected: String, actual: String },
     #[error("audience mismatch: expected '{expected}', got '{actual}'")]
     InvalidAudience { expected: String, actual: String },
+    #[error("OIDC ID token with multiple audiences is missing required 'azp' claim")]
+    MissingAuthorizedParty,
+    #[error("authorized party (azp) mismatch: expected '{expected}', got '{actual}'")]
+    InvalidAuthorizedParty { expected: String, actual: String },
     #[error("token jti '{0}' has been revoked")]
     TokenRevoked(String),
     #[error("token jti claim is missing or empty")]
@@ -106,6 +122,10 @@ pub enum AuthError {
     MissingKeyId,
     #[error("unknown JWT key id '{0}'")]
     UnknownKeyId(String),
+    #[error("JWKS refresh returned an empty key set")]
+    EmptyJwks,
+    #[error("JWKS refresh contains duplicate key id '{0}'")]
+    DuplicateKeyId(String),
     #[error("JWKS refresh failed: {0}")]
     JwksRefreshFailed(String),
     #[error("invalid PASETO header (expected 'v4.local.')")]
@@ -160,12 +180,74 @@ pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<(), 
 // 2. OIDC (state / nonce / iss / aud / exp / nbf)
 // ============================================================================
 
-/// مطالبات رمز الهوية `OIDC ID Token` الأساسية.
+/// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Audience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl Audience {
+    /// يعيد `true` إذا كان `expected` مطابقًا للجمهور المفرد أو أحد عناصر مصفوفة الجمهور.
+    pub fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(aud) => aud == expected,
+            Self::Multiple(auds) => auds.iter().any(|aud| aud == expected),
+        }
+    }
+
+    /// عدد الجماهير المُعلَنة في المطالبة.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(auds) => auds.len(),
+        }
+    }
+
+    /// يعيد `true` إذا كانت مطالبة الجمهور فارغة.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(aud) => aud.is_empty(),
+            Self::Multiple(auds) => auds.is_empty(),
+        }
+    }
+
+    /// تمثيل نصي موحّد للعرض في الاستجابات ورسائل الخطأ.
+    pub fn as_display_string(&self) -> String {
+        match self {
+            Self::Single(aud) => aud.clone(),
+            Self::Multiple(auds) => auds.join(","),
+        }
+    }
+}
+
+impl From<String> for Audience {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<&str> for Audience {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_string())
+    }
+}
+
+impl From<Vec<String>> for Audience {
+    fn from(value: Vec<String>) -> Self {
+        Self::Multiple(value)
+    }
+}
+
+/// مطالبات رمز الهوية `OIDC ID Token` الأساسية (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcIdClaims {
     pub sub: String,
     pub iss: String,
-    pub aud: String,
+    pub aud: Audience,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azp: Option<String>,
     pub nonce: String,
     pub iat: u64,
     pub exp: u64,
@@ -180,8 +262,11 @@ pub struct OidcValidationPolicy {
     pub expected_nonce: String,
     pub expected_iss: String,
     pub expected_aud: String,
+    /// الطرف المفوَّض المتوقّع (`azp`) عند تعدد الجماهير؛ إن كان `None` يُفترض أنه `expected_aud`.
+    pub expected_azp: Option<String>,
     pub now_unix: u64,
     pub leeway_secs: u64,
+    pub max_ttl_secs: u64,
 }
 
 /// يتحقق من مطابقة قيمة `state` في رد نداء OAuth/OIDC بزمن ثابت لمنع هجمات Login CSRF.
@@ -224,12 +309,37 @@ pub fn validate_oidc_claims(
         });
     }
 
-    if claims.aud != policy.expected_aud {
+    if !claims.aud.contains(&policy.expected_aud) {
         return Err(AuthError::InvalidAudience {
             expected: policy.expected_aud.clone(),
-            actual: claims.aud.clone(),
+            actual: claims.aud.as_display_string(),
         });
     }
+
+    let expected_azp = policy
+        .expected_azp
+        .as_deref()
+        .unwrap_or(&policy.expected_aud);
+    if claims.aud.len() > 1 {
+        let Some(ref azp) = claims.azp else {
+            return Err(AuthError::MissingAuthorizedParty);
+        };
+        if azp != expected_azp {
+            return Err(AuthError::InvalidAuthorizedParty {
+                expected: expected_azp.to_string(),
+                actual: azp.clone(),
+            });
+        }
+    } else if let Some(ref azp) = claims.azp {
+        if azp != expected_azp {
+            return Err(AuthError::InvalidAuthorizedParty {
+                expected: expected_azp.to_string(),
+                actual: azp.clone(),
+            });
+        }
+    }
+
+    validate_lifetime(claims.iat, claims.exp, policy.max_ttl_secs)?;
 
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
@@ -254,7 +364,7 @@ pub fn validate_oidc_claims(
 // 3. Strict HS256 JWT
 // ============================================================================
 
-/// ترويسة `JWT` مع حقل الخوارزمية المثبّتة.
+/// ترويسة `JWT` مع حقل الخوارزمية المثبّتة ونوع الرمز (`typ`) والترويسات الحرجة (`crit`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwtHeader {
     pub alg: String,
@@ -262,14 +372,16 @@ pub struct JwtHeader {
     pub typ: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crit: Option<Vec<String>>,
 }
 
-/// مطالبات `JWT` القياسية مع معرّف فريد `jti` لدعم الإلغاء.
+/// مطالبات `JWT` القياسية مع معرّف فريد `jti` لدعم الإلغاء ودعم `aud` كنص أو مصفوفة.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwtClaims {
     pub sub: String,
     pub iss: String,
-    pub aud: String,
+    pub aud: Audience,
     pub jti: String,
     pub iat: u64,
     pub exp: u64,
@@ -277,13 +389,17 @@ pub struct JwtClaims {
     pub nbf: Option<u64>,
 }
 
-/// سياسة التحقق الصارمة لرموز `JWT HS256`.
+/// سياسة التحقق الصارمة لرموز `JWT` وفق RFC 8725.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtValidationPolicy {
     pub expected_iss: String,
     pub expected_aud: String,
+    /// نوع الرمز المتوقّع في `header.typ` (مثل `"JWT"` أو `"at+jwt"`) لمنع خلط الأنواع.
+    pub expected_typ: String,
     pub now_unix: u64,
     pub leeway_secs: u64,
+    /// السقف الأقصى المسموح به لعمر الرمز (`exp - iat`) بالثواني.
+    pub max_ttl_secs: u64,
 }
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة.
@@ -309,6 +425,7 @@ fn sign_jwt_hs256_internal(
         alg: "HS256".to_string(),
         typ: Some("JWT".to_string()),
         kid,
+        crit: None,
     };
 
     let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
@@ -344,6 +461,34 @@ fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
     serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)
 }
 
+fn validate_jwt_header(header: &JwtHeader, policy: &JwtValidationPolicy) -> Result<(), AuthError> {
+    if let Some(ref crit) = header.crit {
+        return Err(AuthError::UnsupportedCriticalHeader(crit.clone()));
+    }
+
+    match header.typ.as_deref() {
+        Some(actual) if actual.eq_ignore_ascii_case(&policy.expected_typ) => Ok(()),
+        actual => Err(AuthError::InvalidTokenType {
+            expected: policy.expected_typ.clone(),
+            actual: actual.map(str::to_string),
+        }),
+    }
+}
+
+fn validate_lifetime(iat: u64, exp: u64, max_ttl_secs: u64) -> Result<(), AuthError> {
+    if exp <= iat {
+        return Err(AuthError::InvalidTokenLifetime { iat, exp });
+    }
+    let ttl_secs = exp - iat;
+    if ttl_secs > max_ttl_secs {
+        return Err(AuthError::TokenLifetimeExceeded {
+            ttl_secs,
+            max_ttl_secs,
+        });
+    }
+    Ok(())
+}
+
 fn decode_and_validate_jwt_claims(
     claims_b64: &str,
     policy: &JwtValidationPolicy,
@@ -359,12 +504,14 @@ fn decode_and_validate_jwt_claims(
         });
     }
 
-    if claims.aud != policy.expected_aud {
+    if !claims.aud.contains(&policy.expected_aud) {
         return Err(AuthError::InvalidAudience {
             expected: policy.expected_aud.clone(),
-            actual: claims.aud,
+            actual: claims.aud.as_display_string(),
         });
     }
+
+    validate_lifetime(claims.iat, claims.exp, policy.max_ttl_secs)?;
 
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
@@ -427,6 +574,7 @@ fn sign_jwt_eddsa_internal(
         alg: "EdDSA".to_string(),
         typ: Some("JWT".to_string()),
         kid,
+        crit: None,
     };
 
     let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
@@ -479,6 +627,8 @@ pub fn verify_jwt_hs256(
     if header.alg != "HS256" {
         return Err(AuthError::UnsupportedAlgorithm(header.alg));
     }
+
+    validate_jwt_header(&header, policy)?;
 
     verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
 }
@@ -700,19 +850,49 @@ pub trait JwksProvider: Send + Sync {
     fn fetch_jwks(&self) -> impl Future<Output = Result<Vec<JwkEntry>, AuthError>> + Send;
 }
 
-/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
-/// (`Arc<HashMap<String, JwkEntry>>`) حتى لا تنتظر القراءات المخزَّنة أثناء التحديث،
-/// ويسلسل التحديث البطيء عبر `tokio::sync::Mutex<Option<u64>>` مع إعادة الفحص وحارس تبريد (`cooldown_secs`).
-pub struct JwksVerifier<P: JwksProvider> {
-    keys_tx: watch::Sender<Arc<HashMap<String, JwkEntry>>>,
-    refresh_gate: AsyncMutex<Option<u64>>,
-    cooldown_secs: u64,
-    provider: P,
+/// ساعة رتيبة (`Monotonic Clock`) غير متأثرة بقفزات NTP لحساب فترات تبريد تحديث `JWKS`.
+pub trait MonotonicClock: Send + Sync {
+    /// يعيد لحظة رتيبة حالية (`Instant`).
+    fn now(&self) -> Instant;
 }
 
-impl<P: JwksProvider> JwksVerifier<P> {
-    /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) بين كل تحديثَين متتاليَين.
+/// الساعة الرتيبة القياسية المعتمدة على `std::time::Instant::now`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemMonotonicClock;
+
+impl MonotonicClock for SystemMonotonicClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
+/// (`Arc<HashMap<String, JwkEntry>>`) حتى لا تنتظر القراءات المخزَّنة أثناء التحديث،
+/// ويسلسل التحديث البطيء عبر `tokio::sync::Mutex<Option<Instant>>` مع إعادة الفحص
+/// وحارس تبريد رتيب (`MonotonicClock`) آمن ضد الإلغاء (`Cancel-Safe`).
+pub struct JwksVerifier<P: JwksProvider, C: MonotonicClock = SystemMonotonicClock> {
+    keys_tx: watch::Sender<Arc<HashMap<String, JwkEntry>>>,
+    refresh_gate: AsyncMutex<Option<Instant>>,
+    cooldown: Duration,
+    provider: P,
+    clock: C,
+}
+
+impl<P: JwksProvider> JwksVerifier<P, SystemMonotonicClock> {
+    /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
     pub fn new(initial_keys: Vec<JwkEntry>, cooldown_secs: u64, provider: P) -> Self {
+        Self::with_clock(initial_keys, cooldown_secs, provider, SystemMonotonicClock)
+    }
+}
+
+impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
+    /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) لتسهيل الاختبارات الحتمية دون انتظار حقيقي.
+    pub fn with_clock(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        provider: P,
+        clock: C,
+    ) -> Self {
         let keys: HashMap<String, JwkEntry> = initial_keys
             .into_iter()
             .map(|entry| (entry.kid.clone(), entry))
@@ -721,8 +901,9 @@ impl<P: JwksProvider> JwksVerifier<P> {
         Self {
             keys_tx,
             refresh_gate: AsyncMutex::new(None),
-            cooldown_secs,
+            cooldown: Duration::from_secs(cooldown_secs),
             provider,
+            clock,
         }
     }
 
@@ -732,11 +913,12 @@ impl<P: JwksProvider> JwksVerifier<P> {
     }
 
     /// يتحقق من رمز `JWT` غير متزامنًا عبر:
-    /// 1. رفض `alg: none` (بأي حالة أحرف) مبكرًا قبل أي استعلام `JWKS`.
+    /// 1. رفض `alg: none` (بأي حالة أحرف) والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي استعلام `JWKS`.
     /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
     /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
-    ///    إعادة فحص اللقطة، تطبيق حارس التبريد `cooldown_secs`، جلب `fetch_jwks().await` مرة واحدة،
-    ///    ونشر اللقطة الجديدة عبر `send_replace`.
+    ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، جلب `fetch_jwks().await` مرة واحدة
+    ///    (بأمان ضد الإلغاء: لا يُسجَّل وقت التبريد إلا بعد نجاح الجلب)، والتحقق من أن اللقطة
+    ///    غير فارغة وخالية من تكرار `kid` قبل نشرها عبر `send_replace`.
     /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (يرفض `HS256` حتى لو وُقّع ببايتات المفتاح العام).
     /// 5. التحقق من توقيع `Ed25519` والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
     pub async fn verify_jwt(
@@ -751,6 +933,8 @@ impl<P: JwksProvider> JwksVerifier<P> {
         if header.alg.eq_ignore_ascii_case("none") {
             return Err(AuthError::UnsupportedAlgorithm(header.alg));
         }
+
+        validate_jwt_header(&header, policy)?;
 
         let kid = header
             .kid
@@ -790,20 +974,32 @@ impl<P: JwksProvider> JwksVerifier<P> {
         }
 
         if let Some(last_ts) = *last_refresh {
-            if policy.now_unix.saturating_sub(last_ts) < self.cooldown_secs {
+            if self.clock.now().saturating_duration_since(last_ts) < self.cooldown {
                 return Err(AuthError::UnknownKeyId(kid.to_string()));
             }
         }
 
-        // نسجّل وقت التحديث قبل الاستدعاء حتى تلتزم الإخفاقات المتكررة أيضًا بمدة التبريد.
-        *last_refresh = Some(policy.now_unix);
+        // أمان ضد الإلغاء (Cancel-Safe): لا نسجّل وقت التبريد قبل `.await` حتى لا يؤدي إلغاء
+        // المستقبل تحت `TimeoutLayer` إلى قفل التحديثات طوال فترة التبريد.
         let refreshed = self.provider.fetch_jwks().await?;
-        let new_snapshot: Arc<HashMap<String, JwkEntry>> = Arc::new(
-            refreshed
-                .into_iter()
-                .map(|entry| (entry.kid.clone(), entry))
-                .collect(),
-        );
+
+        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو مكررًا.
+        if refreshed.is_empty() {
+            return Err(AuthError::EmptyJwks);
+        }
+        let mut next_keys = HashMap::with_capacity(refreshed.len());
+        for entry in refreshed {
+            if entry.kid.is_empty() {
+                return Err(AuthError::MissingKeyId);
+            }
+            if next_keys.contains_key(&entry.kid) {
+                return Err(AuthError::DuplicateKeyId(entry.kid));
+            }
+            next_keys.insert(entry.kid.clone(), entry);
+        }
+
+        let new_snapshot = Arc::new(next_keys);
+        *last_refresh = Some(self.clock.now());
         self.keys_tx.send_replace(Arc::clone(&new_snapshot));
         drop(last_refresh);
 
@@ -904,9 +1100,9 @@ impl AuthToken<Unverified> {
 
     /// انتقال أفيني (`Affine Transition`) يستهلك `AuthToken<Unverified>` بالملكية
     /// ولا ينتج `AuthToken<Verified>` إلا بعد نجاح التحقق الكامل عبر `JwksVerifier`.
-    pub async fn verify_with_jwks<P: JwksProvider>(
+    pub async fn verify_with_jwks<P: JwksProvider, C: MonotonicClock>(
         self,
-        verifier: &JwksVerifier<P>,
+        verifier: &JwksVerifier<P, C>,
         policy: &JwtValidationPolicy,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<AuthToken<Verified>, AuthError> {
@@ -940,7 +1136,7 @@ mod tests {
         JwtClaims {
             sub: "user-42".to_string(),
             iss: "https://auth.example.test".to_string(),
-            aud: "level-05-api".to_string(),
+            aud: Audience::Single("level-05-api".to_string()),
             jti: "jti-001".to_string(),
             iat: 1_700_000_000,
             exp: 1_700_000_900,
@@ -952,8 +1148,42 @@ mod tests {
         JwtValidationPolicy {
             expected_iss: "https://auth.example.test".to_string(),
             expected_aud: "level-05-api".to_string(),
+            expected_typ: "JWT".to_string(),
             now_unix,
             leeway_secs: 0,
+            max_ttl_secs: 3_600,
+        }
+    }
+
+    struct ManualClock {
+        base: Instant,
+        offset_secs: std::sync::atomic::AtomicU64,
+    }
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self {
+                base: Instant::now(),
+                offset_secs: std::sync::atomic::AtomicU64::new(0),
+            }
+        }
+
+        fn advance_secs(&self, secs: u64) {
+            self.offset_secs
+                .fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl MonotonicClock for ManualClock {
+        fn now(&self) -> Instant {
+            let secs = self.offset_secs.load(std::sync::atomic::Ordering::SeqCst);
+            self.base + Duration::from_secs(secs)
+        }
+    }
+
+    impl MonotonicClock for Arc<ManualClock> {
+        fn now(&self) -> Instant {
+            self.as_ref().now()
         }
     }
 
@@ -991,7 +1221,8 @@ mod tests {
         let claims = OidcIdClaims {
             sub: "user-99".to_string(),
             iss: "https://idp.example.test".to_string(),
-            aud: "client-web".to_string(),
+            aud: Audience::Single("client-web".to_string()),
+            azp: None,
             nonce: "nonce-xyz-123".to_string(),
             iat: 1_700_000_000,
             exp: 1_700_000_600,
@@ -1002,8 +1233,10 @@ mod tests {
             expected_nonce: "nonce-xyz-123".to_string(),
             expected_iss: "https://idp.example.test".to_string(),
             expected_aud: "client-web".to_string(),
+            expected_azp: None,
             now_unix: 1_700_000_100,
             leeway_secs: 0,
+            max_ttl_secs: 3_600,
         };
 
         assert_eq!(
@@ -1037,7 +1270,7 @@ mod tests {
         );
 
         let mut bad_aud = claims.clone();
-        bad_aud.aud = "other-client".to_string();
+        bad_aud.aud = Audience::Single("other-client".to_string());
         assert_eq!(
             validate_oidc_claims("state-abc-789", &bad_aud, &policy),
             Err(AuthError::InvalidAudience {
@@ -1354,10 +1587,12 @@ mod tests {
             (sk_v1.verifying_key(), "kid-v1".to_string()),
             (sk_v2.verifying_key(), "kid-v2".to_string()),
         ]);
-        let verifier = JwksVerifier::new(
+        let clock = Arc::new(ManualClock::new());
+        let verifier = JwksVerifier::with_clock(
             vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
             30,
             provider,
+            Arc::clone(&clock),
         );
         let revocations = RevocationList::new();
         let claims = sample_jwt_claims();
@@ -1384,7 +1619,9 @@ mod tests {
         assert_eq!(verifier.provider.fetch_count(), 1);
         assert_eq!(verifier.cached_key_count(), 2);
 
-        // 3. إغراق بـ kid عشوائية أثناء فترة التبريد (30 ثانية) لا يطلق أي تحديث إضافي (Anti-DoS)
+        // 3. إغراق بـ kid عشوائية أثناء فترة التبريد (30 ثانية رتيبة) لا يطلق أي تحديث إضافي (Anti-DoS)
+        // حتى لو قفزت ساعة الحائط (now_unix) للأمام، تبقى الساعة الرتيبة (Instant) حاكمة للتبريد!
+        clock.advance_secs(10);
         for i in 0..5 {
             let flood_tok =
                 sign_jwt_eddsa_with_kid(&sk_v3, format!("random-attacker-kid-{i}"), &claims)
@@ -1399,7 +1636,8 @@ mod tests {
         }
         assert_eq!(verifier.provider.fetch_count(), 1);
 
-        // 4. بعد انقضاء التبريد: kid غير موجود حتى بعد التحديث يُرفض بفشل مغلق
+        // 4. بعد انقضاء التبريد الرتيب (30 ثانية): kid غير موجود حتى بعد التحديث يُرفض بفشل مغلق
+        clock.advance_secs(20);
         let after_cooldown = sample_jwt_policy(1_700_000_130);
         let missing_tok = sign_jwt_eddsa_with_kid(&sk_v3, "kid-ghost", &claims).unwrap();
         assert_eq!(
@@ -1415,6 +1653,7 @@ mod tests {
             (sk_v2.verifying_key(), "kid-v2".to_string()),
             (sk_v3.verifying_key(), "kid-v3".to_string()),
         ]);
+        clock.advance_secs(30);
         let tok_v3 = sign_jwt_eddsa_with_kid(&sk_v3, "kid-v3", &claims).unwrap();
         let next_window = sample_jwt_policy(1_700_000_160);
         assert_eq!(
@@ -1571,5 +1810,283 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, AuthError::TokenRevoked(claims.jti));
+    }
+
+    fn sign_hs256_custom_header(key: &Hs256Key, header: &JwtHeader, claims: &JwtClaims) -> String {
+        let header_b64 = token_primitives::base64url_encode(&serde_json::to_vec(header).unwrap());
+        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(claims).unwrap());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let tag = token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
+        let sig_b64 = token_primitives::base64url_encode(&tag);
+        format!("{signing_input}.{sig_b64}")
+    }
+
+    #[test]
+    fn rfc8725_validates_typ_and_rejects_crit_headers() {
+        let key = Hs256Key::new([0x55; 32]);
+        let claims = sample_jwt_claims();
+        let mut policy = sample_jwt_policy(1_700_000_100);
+        policy.expected_typ = "at+jwt".to_string();
+
+        // 1. typ مطابق (مع عدم حساسية حالة الأحرف وفق RFC 7515) ينجح
+        let ok_header = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: Some("AT+JWT".to_string()),
+            kid: None,
+            crit: None,
+        };
+        let ok_tok = sign_hs256_custom_header(&key, &ok_header, &claims);
+        assert_eq!(verify_jwt_hs256(&ok_tok, &key, &policy), Ok(claims.clone()));
+
+        // 2. رفض خلط الأنواع: id_token أو logout+jwt أو غياب typ
+        for bad_typ in [Some("id_token"), Some("logout+jwt"), None] {
+            let bad_header = JwtHeader {
+                alg: "HS256".to_string(),
+                typ: bad_typ.map(str::to_string),
+                kid: None,
+                crit: None,
+            };
+            let bad_tok = sign_hs256_custom_header(&key, &bad_header, &claims);
+            assert_eq!(
+                verify_jwt_hs256(&bad_tok, &key, &policy),
+                Err(AuthError::InvalidTokenType {
+                    expected: "at+jwt".to_string(),
+                    actual: bad_typ.map(str::to_string),
+                })
+            );
+        }
+
+        // 3. رفض أي ترويسة crit غير مدعومة (سواء غير فارغة أو قائمة فارغة)
+        for crit in [vec!["b64".to_string()], vec![]] {
+            let crit_header = JwtHeader {
+                alg: "HS256".to_string(),
+                typ: Some("at+jwt".to_string()),
+                kid: None,
+                crit: Some(crit.clone()),
+            };
+            let crit_tok = sign_hs256_custom_header(&key, &crit_header, &claims);
+            assert_eq!(
+                verify_jwt_hs256(&crit_tok, &key, &policy),
+                Err(AuthError::UnsupportedCriticalHeader(crit))
+            );
+        }
+    }
+
+    #[test]
+    fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
+        let key = Hs256Key::new([0x66; 32]);
+        let mut claims = sample_jwt_claims();
+        claims.aud = Audience::Multiple(vec!["api-a".to_string(), "api-b".to_string()]);
+
+        let token = sign_jwt_hs256(&key, &claims).unwrap();
+        let mut policy = sample_jwt_policy(1_700_000_100);
+        policy.expected_aud = "api-b".to_string();
+        assert_eq!(verify_jwt_hs256(&token, &key, &policy), Ok(claims.clone()));
+
+        policy.expected_aud = "api-c".to_string();
+        assert_eq!(
+            verify_jwt_hs256(&token, &key, &policy),
+            Err(AuthError::InvalidAudience {
+                expected: "api-c".to_string(),
+                actual: "api-a,api-b".to_string(),
+            })
+        );
+
+        // OIDC: تعدد الجماهير يتطلب azp مطابقًا (OIDC Core §3.1.3.7)
+        let mut oidc_claims = OidcIdClaims {
+            sub: "user-99".to_string(),
+            iss: "https://idp.example.test".to_string(),
+            aud: Audience::Multiple(vec!["client-web".to_string(), "partner-api".to_string()]),
+            azp: Some("client-web".to_string()),
+            nonce: "nonce-xyz".to_string(),
+            iat: 1_700_000_000,
+            exp: 1_700_000_600,
+            nbf: Some(1_700_000_000),
+        };
+        let oidc_policy = OidcValidationPolicy {
+            expected_state: "state-ok".to_string(),
+            expected_nonce: "nonce-xyz".to_string(),
+            expected_iss: "https://idp.example.test".to_string(),
+            expected_aud: "client-web".to_string(),
+            expected_azp: None,
+            now_unix: 1_700_000_100,
+            leeway_secs: 0,
+            max_ttl_secs: 3_600,
+        };
+        assert_eq!(
+            validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
+            Ok(())
+        );
+
+        // غياب azp مع تعدد الجماهير -> MissingAuthorizedParty
+        oidc_claims.azp = None;
+        assert_eq!(
+            validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
+            Err(AuthError::MissingAuthorizedParty)
+        );
+
+        // azp لا يطابق العميل -> InvalidAuthorizedParty
+        oidc_claims.azp = Some("other-client".to_string());
+        assert_eq!(
+            validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
+            Err(AuthError::InvalidAuthorizedParty {
+                expected: "client-web".to_string(),
+                actual: "other-client".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn jwt_enforces_maximum_ttl_cap_on_exp_minus_iat() {
+        let key = Hs256Key::new([0x77; 32]);
+        let mut policy = sample_jwt_policy(1_700_000_100);
+        policy.max_ttl_secs = 900;
+
+        // عمر مطابق للسقف الأقصى (exp - iat == 900) يُقبل
+        let boundary_claims = sample_jwt_claims();
+        let boundary_tok = sign_jwt_hs256(&key, &boundary_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&boundary_tok, &key, &policy),
+            Ok(boundary_claims.clone())
+        );
+
+        // عمر يتجاوز السقف الأقصى (exp - iat == 901) يُرفض
+        let over_cap_claims = JwtClaims {
+            exp: boundary_claims.iat + 901,
+            ..boundary_claims.clone()
+        };
+        let over_cap_tok = sign_jwt_hs256(&key, &over_cap_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&over_cap_tok, &key, &policy),
+            Err(AuthError::TokenLifetimeExceeded {
+                ttl_secs: 901,
+                max_ttl_secs: 900,
+            })
+        );
+
+        // عمر غير صالح (exp <= iat) يُرفض
+        let inverted_claims = JwtClaims {
+            iat: 1_700_000_500,
+            exp: 1_700_000_500,
+            ..boundary_claims
+        };
+        let inverted_tok = sign_jwt_hs256(&key, &inverted_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&inverted_tok, &key, &policy),
+            Err(AuthError::InvalidTokenLifetime {
+                iat: 1_700_000_500,
+                exp: 1_700_000_500,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_rejects_empty_and_duplicate_kid_without_wiping_cache() {
+        let sk_v1 = SigningKey::from_bytes(&[0x1A; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x2B; 32]);
+
+        let provider = MockJwksProvider::new(vec![]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            60,
+            provider,
+        );
+
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+        let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+
+        // 1. استلام قائمة فارغة [] يُرفض دون مسح المفتاح الصالح kid-v1
+        assert_eq!(
+            verifier.verify_jwt(&tok_v2, &policy, None).await,
+            Err(AuthError::EmptyJwks)
+        );
+        assert_eq!(verifier.cached_key_count(), 1);
+        assert_eq!(
+            verifier.verify_jwt(&tok_v1, &policy, None).await,
+            Ok(claims.clone())
+        );
+
+        // 2. استلام قائمة تحوي kid مكررًا يُرفض دون مسح المفتاح الصالح kid-v1
+        verifier.provider.set_keys(vec![
+            (sk_v1.verifying_key(), "kid-dup".to_string()),
+            (sk_v2.verifying_key(), "kid-dup".to_string()),
+        ]);
+        assert_eq!(
+            verifier.verify_jwt(&tok_v2, &policy, None).await,
+            Err(AuthError::DuplicateKeyId("kid-dup".to_string()))
+        );
+        assert_eq!(verifier.cached_key_count(), 1);
+        assert_eq!(
+            verifier.verify_jwt(&tok_v1, &policy, None).await,
+            Ok(claims)
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct CancellableProvider {
+            attempts: AtomicUsize,
+            first_started: Arc<Notify>,
+            keys: Vec<(VerifyingKey, String)>,
+        }
+
+        impl JwksProvider for CancellableProvider {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    // المحاولة الأولى تتوقف إلى ما لا نهاية لمحاكاة إلغاء تحت TimeoutLayer.
+                    self.first_started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(self
+                    .keys
+                    .iter()
+                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .collect())
+            }
+        }
+
+        let sk_v1 = SigningKey::from_bytes(&[0x3C; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x4D; 32]);
+        let first_started = Arc::new(Notify::new());
+
+        let verifier = Arc::new(JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            60,
+            CancellableProvider {
+                attempts: AtomicUsize::new(0),
+                first_started: Arc::clone(&first_started),
+                keys: vec![
+                    (sk_v1.verifying_key(), "kid-v1".to_string()),
+                    (sk_v2.verifying_key(), "kid-v2".to_string()),
+                ],
+            },
+        ));
+
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+
+        // نطلق محاولة التحديث الأولى ثم نلغيها بعد بدئها (محاكاة TimeoutLayer).
+        let v_first = Arc::clone(&verifier);
+        let t_first = tok_v2.clone();
+        let p_first = policy.clone();
+        let handle =
+            tokio::spawn(async move { v_first.verify_jwt(&t_first, &p_first, None).await });
+        first_started.notified().await;
+        handle.abort();
+        let _ = handle.await;
+
+        // الطلب التالي يجب أن ينجح فورًا دون حظره لمدة 60 ثانية بسبب التبريد!
+        assert_eq!(
+            verifier.verify_jwt(&tok_v2, &policy, None).await,
+            Ok(claims)
+        );
+        assert_eq!(verifier.provider.attempts.load(Ordering::SeqCst), 2);
     }
 }

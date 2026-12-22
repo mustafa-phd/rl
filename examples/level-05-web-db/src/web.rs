@@ -24,7 +24,9 @@ use tower::{
 use crate::auth::{
     verify_jwt_hs256_with_revocation, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList,
 };
-use crate::libsql_store::{Item, LibsqlError, LibsqlStore};
+#[cfg(test)]
+use crate::libsql_store::LibsqlError;
+use crate::libsql_store::{Item, LibsqlStore};
 
 /// الوقت الافتراضي الحتمي لساعة التحقق في الاختبارات المحلية.
 pub const DEFAULT_AUTH_NOW_UNIX: u64 = 1_700_000_100;
@@ -40,8 +42,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// إنشاء حالة جديدة بقاعدة بيانات `libsql` محلية في الذاكرة وإعدادات مصادقة حتمية.
-    pub async fn in_memory() -> Result<Arc<Self>, LibsqlError> {
+    /// إنشاء حالة اختبارية فقط بقاعدة بيانات `libsql` محلية في الذاكرة ومفتاح حتمي
+    /// (`[0x5A; 32]`) محصور داخل `#[cfg(test)]` حتى لا يُستخدم أبدًا في الإنتاج.
+    #[cfg(test)]
+    pub async fn in_memory_for_tests() -> Result<Arc<Self>, LibsqlError> {
         Ok(Arc::new(Self {
             db: LibsqlStore::open_in_memory().await?,
             auth_key: Hs256Key::new([0x5A; 32]),
@@ -90,6 +94,16 @@ pub struct MeResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedUser(pub JwtClaims);
 
+/// يستخرج رمز `Bearer` من ترويسة `Authorization` بمطابقة غير حساسة لحالة الأحرف
+/// لمخطط المصادقة (`Bearer`/`bearer`/`BEARER`) وفق RFC 9110 §11.1.
+fn extract_bearer_token(auth_header: &str) -> Option<&str> {
+    let (scheme, token) = auth_header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+        return None;
+    }
+    Some(token)
+}
+
 #[async_trait]
 impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
     type Rejection = StatusCode;
@@ -104,16 +118,15 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
             .and_then(|value| value.to_str().ok())
             .ok_or(StatusCode::UNAUTHORIZED)?;
 
-        let token = auth_header
-            .strip_prefix("Bearer ")
-            .filter(|raw| !raw.is_empty())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let token = extract_bearer_token(auth_header).ok_or(StatusCode::UNAUTHORIZED)?;
 
         let policy = JwtValidationPolicy {
             expected_iss: state.auth_issuer.clone(),
             expected_aud: state.auth_audience.clone(),
+            expected_typ: "JWT".to_string(),
             now_unix: state.now_unix(),
             leeway_secs: 0,
+            max_ttl_secs: 3_600,
         };
 
         let claims =
@@ -128,7 +141,7 @@ async fn me(AuthenticatedUser(claims): AuthenticatedUser) -> Json<MeResponse> {
     Json(MeResponse {
         sub: claims.sub,
         iss: claims.iss,
-        aud: claims.aud,
+        aud: claims.aud.as_display_string(),
         jti: claims.jti,
     })
 }
@@ -218,25 +231,49 @@ fn with_load_shed_middleware(router: Router, timeout: Duration, max_concurrency:
     router.with_state(()).layer(middleware)
 }
 
-/// بناء موجّه `Axum` بسقف حجم الجسم (`DefaultBodyLimit`) وطبقات `tower` للرفض الفوري
-/// (`LoadShedLayer`) وحدّ التزامن والمهلة الزمنية.
-pub fn build_router(state: Arc<AppState>) -> Router {
-    let router = Router::new()
+/// يبني موجّه فحوصات الحياة والجاهزية (`/health`، `/healthz`، `/readyz`) المعزول عن
+/// `LoadShedLayer` و `ConcurrencyLimitLayer` لمنع عواصف `CrashLoopBackOff` تحت التشبع.
+fn build_probes_router(state: Arc<AppState>) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/healthz", get(health))
         .route("/readyz", get(readyz))
+        .with_state(state)
+}
+
+/// يدمج موجّه الفحوصات المعزول مع موجّه مسارات العمل المحمي بطبقات الرفض الفوري وحدّ التزامن والمهلة.
+fn assemble_router(
+    probes: Router,
+    business: Router,
+    timeout: Duration,
+    max_concurrency: usize,
+) -> Router {
+    probes.merge(with_load_shed_middleware(
+        business,
+        timeout,
+        max_concurrency,
+    ))
+}
+
+/// بناء موجّه `Axum` يعزل فحوصات `/health` و`/healthz` و`/readyz` خارج `LoadShedLayer`
+/// و`ConcurrencyLimitLayer`، ويطبّق سقف حجم الجسم (`DefaultBodyLimit`) وطبقات الحماية
+/// (`LoadShedLayer` + `ConcurrencyLimitLayer` + `TimeoutLayer`) على مسارات العمل فقط.
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let probes = build_probes_router(Arc::clone(&state));
+    let business = Router::new()
         .route("/me", get(me))
         .route("/items", post(create_item))
         .route("/items/:id", get(get_item))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state);
 
-    with_load_shed_middleware(router, Duration::from_secs(5), 64)
+    assemble_router(probes, business, Duration::from_secs(5), 64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Audience;
     use axum::body::Body;
     use axum::http::{header, Request};
     use http_body_util::BodyExt as _;
@@ -244,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_endpoint_returns_ok_via_oneshot() {
-        let app = build_router(AppState::in_memory().await.unwrap());
+        let app = build_router(AppState::in_memory_for_tests().await.unwrap());
 
         let resp = app
             .oneshot(
@@ -269,7 +306,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_and_get_item_roundtrip_and_404() {
-        let state = AppState::in_memory().await.unwrap();
+        let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(state);
 
         let create_req = Request::builder()
@@ -315,7 +352,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_item_handles_sqli_payload_safely() {
-        let state = AppState::in_memory().await.unwrap();
+        let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
         let resp = app
@@ -339,7 +376,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_and_readyz_probes_return_ok() {
-        let app = build_router(AppState::in_memory().await.unwrap());
+        let app = build_router(AppState::in_memory_for_tests().await.unwrap());
 
         for path in ["/healthz", "/readyz"] {
             let resp = app
@@ -362,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_item_rejects_empty_name_or_role_with_bad_request() {
-        let state = AppState::in_memory().await.unwrap();
+        let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
         let invalid_payloads = [
@@ -513,7 +550,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_item_rejects_body_over_64kib_with_payload_too_large() {
-        let state = AppState::in_memory().await.unwrap();
+        let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
         let oversized_name = "a".repeat(64 * 1024);
@@ -601,13 +638,13 @@ mod tests {
         use crate::auth::sign_jwt_hs256;
         use base64ct::{Base64UrlUnpadded, Encoding};
 
-        let state = AppState::in_memory().await.unwrap();
+        let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
         let valid_claims = JwtClaims {
             sub: "alice-42".to_string(),
             iss: state.auth_issuer.clone(),
-            aud: state.auth_audience.clone(),
+            aud: Audience::Single(state.auth_audience.clone()),
             jti: "jti-session-1".to_string(),
             iat: DEFAULT_AUTH_NOW_UNIX - 50,
             exp: DEFAULT_AUTH_NOW_UNIX + 300,
@@ -779,15 +816,16 @@ mod tests {
                     .headers
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.strip_prefix("Bearer "))
-                    .filter(|s| !s.is_empty())
+                    .and_then(extract_bearer_token)
                     .ok_or(StatusCode::UNAUTHORIZED)?;
 
                 let policy = JwtValidationPolicy {
                     expected_iss: "https://auth.example.test".to_string(),
                     expected_aud: "level-05-api".to_string(),
+                    expected_typ: "JWT".to_string(),
                     now_unix: state.now_unix.load(Ordering::Relaxed),
                     leeway_secs: 0,
+                    max_ttl_secs: 3_600,
                 };
 
                 let verified = AuthToken::from_raw(raw)
@@ -827,7 +865,7 @@ mod tests {
         let claims = JwtClaims {
             sub: "bob-7".to_string(),
             iss: "https://auth.example.test".to_string(),
-            aud: "level-05-api".to_string(),
+            aud: Audience::Single("level-05-api".to_string()),
             jti: "jti-rot-1".to_string(),
             iat: DEFAULT_AUTH_NOW_UNIX - 10,
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
@@ -950,15 +988,16 @@ mod tests {
                     .headers
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.strip_prefix("Bearer "))
-                    .filter(|s| !s.is_empty())
+                    .and_then(extract_bearer_token)
                     .ok_or(StatusCode::UNAUTHORIZED)?;
 
                 let policy = JwtValidationPolicy {
                     expected_iss: "https://auth.example.test".to_string(),
                     expected_aud: "level-05-api".to_string(),
+                    expected_typ: "JWT".to_string(),
                     now_unix: DEFAULT_AUTH_NOW_UNIX,
                     leeway_secs: 0,
+                    max_ttl_secs: 3_600,
                 };
 
                 let verified = AuthToken::from_raw(raw)
@@ -1003,7 +1042,7 @@ mod tests {
         let claims = JwtClaims {
             sub: "carol-9".to_string(),
             iss: "https://auth.example.test".to_string(),
-            aud: "level-05-api".to_string(),
+            aud: Audience::Single("level-05-api".to_string()),
             jti: "jti-slow-1".to_string(),
             iat: DEFAULT_AUTH_NOW_UNIX - 10,
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
@@ -1070,5 +1109,121 @@ mod tests {
         assert_eq!(req_a.await.unwrap(), StatusCode::OK);
         assert_eq!(req_b.await.unwrap(), StatusCode::OK);
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn healthz_remains_200_ok_when_business_concurrency_limit_is_saturated() {
+        use tokio::sync::Notify;
+
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let probes = build_probes_router(Arc::clone(&state));
+        let business = Router::new()
+            .route(
+                "/gated",
+                get({
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    move || {
+                        let entered = Arc::clone(&entered);
+                        let release = Arc::clone(&release);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            StatusCode::OK
+                        }
+                    }
+                }),
+            )
+            .with_state(state);
+
+        let app = assemble_router(probes, business, Duration::from_secs(5), 1);
+
+        // 1. نشبع مسار العمل بطلب واحد يستنفد حد التزامن (max_concurrency = 1).
+        let app_busy = app.clone();
+        let busy_req = tokio::spawn(async move {
+            app_busy
+                .oneshot(
+                    Request::builder()
+                        .uri("/gated")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        });
+        entered.notified().await;
+
+        // 2. طلب عمل ثانٍ يُرفض فورًا بـ 503 Service Unavailable عبر LoadShedLayer.
+        let shed_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gated")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shed_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // 3. فحوصات الحياة والجاهزية المعزولة (/healthz و /readyz) تبقى 200 OK رغم تشبّع مسارات العمل!
+        for probe in ["/healthz", "/readyz"] {
+            let probe_resp = app
+                .clone()
+                .oneshot(Request::builder().uri(probe).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                probe_resp.status(),
+                StatusCode::OK,
+                "{probe} must stay 200 OK under business saturation"
+            );
+        }
+
+        // 4. تحرير طلب العمل الأول ينهيه بـ 200 OK.
+        release.notify_one();
+        assert_eq!(busy_req.await.unwrap(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn bearer_scheme_matching_is_case_insensitive_per_rfc9110() {
+        use crate::auth::sign_jwt_hs256;
+
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+
+        let claims = JwtClaims {
+            sub: "alice-rfc9110".to_string(),
+            iss: state.auth_issuer.clone(),
+            aud: Audience::Single(state.auth_audience.clone()),
+            jti: "jti-rfc9110".to_string(),
+            iat: DEFAULT_AUTH_NOW_UNIX - 30,
+            exp: DEFAULT_AUTH_NOW_UNIX + 300,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+        };
+        let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+
+        for scheme in ["Bearer", "bearer", "BEARER", "BeArEr"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/me")
+                        .header(header::AUTHORIZATION, format!("{scheme} {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "scheme '{scheme}' must be accepted per RFC 9110"
+            );
+        }
     }
 }

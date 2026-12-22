@@ -44,22 +44,25 @@ impl LibsqlStore {
     }
 
     async fn apply_connection_pragmas(conn: &Connection) -> Result<(), LibsqlError> {
+        conn.execute("PRAGMA foreign_keys = ON", ()).await?;
         conn.execute("PRAGMA synchronous = NORMAL", ()).await?;
         let mut timeout_rows = conn.query("PRAGMA busy_timeout = 5000", ()).await?;
         let _ = timeout_rows.next().await?;
         Ok(())
     }
 
-    /// فتح قاعدة بيانات `libsql` محلية في الذاكرة (`:memory:`) وتهيئة المخطط.
+    /// فتح قاعدة بيانات `libsql` محلية في الذاكرة (`:memory:`) وتهيئة المخطط وتفعيل `PRAGMA foreign_keys = ON`.
     pub async fn open_in_memory() -> Result<Self, LibsqlError> {
         let db = Builder::new_local(":memory:").build().await?;
         let conn = db.connect()?;
+        Self::apply_connection_pragmas(&conn).await?;
         Self::init_schema(&conn).await?;
         Ok(Self { db, conn })
     }
 
     /// فتح قاعدة بيانات `libsql` على ملف محلي مع تفعيل:
     /// - `PRAGMA journal_mode = WAL`
+    /// - `PRAGMA foreign_keys = ON`
     /// - `PRAGMA synchronous = NORMAL`
     /// - `PRAGMA busy_timeout = 5000`
     pub async fn open_file(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
@@ -72,11 +75,20 @@ impl LibsqlStore {
         Ok(Self { db, conn })
     }
 
-    /// فتح اتصال إضافي على نفس قاعدة البيانات مع تطبيق `synchronous = NORMAL` و `busy_timeout = 5000`.
+    /// فتح اتصال إضافي على نفس قاعدة البيانات مع تطبيق `foreign_keys = ON` و `synchronous = NORMAL` و `busy_timeout = 5000`.
     pub async fn open_connection(&self) -> Result<Connection, LibsqlError> {
         let conn = self.db.connect()?;
         Self::apply_connection_pragmas(&conn).await?;
         Ok(conn)
+    }
+
+    /// يعيد `true` إذا كان فرض المفاتيح الأجنبية (`PRAGMA foreign_keys`) مفعّلًا (`1`) على الاتصال.
+    pub async fn foreign_keys_enabled(&self) -> Result<bool, LibsqlError> {
+        let mut rows = self.conn.query("PRAGMA foreign_keys", ()).await?;
+        match rows.next().await? {
+            Some(row) => Ok(row.get::<i64>(0)? == 1),
+            None => Ok(false),
+        }
     }
 
     /// يعيد نمط اليومية النشط (`journal_mode`) مثل `"wal"` أو `"memory"`.
@@ -97,15 +109,21 @@ impl LibsqlStore {
         }
     }
 
-    /// إدراج عنصر جديد باستخدام معاملات مربوطة (`?1`, `?2`) وإرجاع معرّفه.
+    /// إدراج عنصر جديد ذرّيًا باستخدام `INSERT ... RETURNING id` ومعاملات مربوطة (`?1`, `?2`)
+    /// لتفادي تداخل `last_insert_rowid()` عبر نقاط `.await` على اتصال مشترك.
     pub async fn insert_item(&self, name: &str, role: &str) -> Result<i64, LibsqlError> {
-        self.conn
-            .execute(
-                "INSERT INTO items (name, role) VALUES (?1, ?2)",
+        let mut rows = self
+            .conn
+            .query(
+                "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id",
                 params![name, role],
             )
             .await?;
-        Ok(self.conn.last_insert_rowid())
+        let row = rows
+            .next()
+            .await?
+            .ok_or(libsql::Error::QueryReturnedNoRows)?;
+        Ok(row.get(0)?)
     }
 
     /// إدراج دفعة عناصر داخل معاملة ذرّية واحدة (تتراجع بالكامل عند أي خرق للقيد).
@@ -331,5 +349,21 @@ mod tests {
         assert!(err.is_err());
         assert!(store.find_by_name("zain").await.unwrap().is_none());
         assert_eq!(store.count_items().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_pragma_is_enabled_on_every_connection() {
+        let mem_store = LibsqlStore::open_in_memory().await.unwrap();
+        assert!(mem_store.foreign_keys_enabled().await.unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("level05_fk.db");
+        let file_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        assert!(file_store.foreign_keys_enabled().await.unwrap());
+
+        let extra_conn = file_store.open_connection().await.unwrap();
+        let mut rows = extra_conn.query("PRAGMA foreign_keys", ()).await.unwrap();
+        let fk_val: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(fk_val, 1);
     }
 }
