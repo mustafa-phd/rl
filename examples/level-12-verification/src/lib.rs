@@ -156,7 +156,12 @@ impl<T: Copy + Default, const N: usize> RingBuffer<T, N> {
         if self.len == N {
             return Err(value);
         }
-        let tail = (self.head + self.len) % N;
+        let dist_to_end = N - self.head;
+        let tail = if self.len < dist_to_end {
+            self.head + self.len
+        } else {
+            self.len - dist_to_end
+        };
         self.buf[tail] = value;
         self.len += 1;
         Ok(())
@@ -168,7 +173,7 @@ impl<T: Copy + Default, const N: usize> RingBuffer<T, N> {
             return None;
         }
         let value = self.buf[self.head];
-        self.head = (self.head + 1) % N;
+        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
         self.len -= 1;
         Some(value)
     }
