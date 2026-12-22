@@ -130,8 +130,8 @@ echo 67108864 | sudo tee /sys/fs/cgroup/sandbox_app/memory.max
 echo 16       | sudo tee /sys/fs/cgroup/sandbox_app/pids.max
 echo $$       | sudo tee /sys/fs/cgroup/sandbox_app/cgroup.procs
 
-# 2) إطلاق الخدمة داخل Namespaces معزولة (User/PID/Net/Mount) بلا صلاحيات مضيف:
-unshare --user --map-root-user --pid --fork --net --mount ./my_app
+# 2) إطلاق الخدمة داخل Namespaces معزولة (User/PID/Net/Mount) بلا صلاحيات مضيف (مع --mount-proc لإعادة تحميل /proc لفضاء PID الجديد وإخفاء عمليات المضيف):
+unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 ```
 
 > **ملاحظة توزيعات Linux الحديثة (`AppArmor`):** في توزيعات مثل **Ubuntu 24.04+** يُقيّد `unshare --user` افتراضيًا عبر **AppArmor** (`kernel.apparmor_restrict_unprivileged_userns=1`) لتقليص سطح هجوم النواة، فلا يعمل للمستخدم غير المميّز إلا بملف تعريف AppArmor مناسب أو صلاحية مخصّصة.
