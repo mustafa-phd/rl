@@ -1,6 +1,6 @@
 # 5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql` (Turso), `Diesel`, `redb`
 
-الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و**القيود عالية الرتبة `for<'r>` (HRTBs)** و**`cargo sqlx prepare`** في `sqlx`، مع هندسة تزامن إنتاجية بـ **`WAL` mode** و**`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و**`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
+الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و **القيود عالية الرتبة `for<'r>` (HRTBs)** و **`cargo sqlx prepare`** في `sqlx`، مع هندسة تزامن إنتاجية بـ **`WAL` mode** و **`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و **`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
 
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
@@ -73,7 +73,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`، مع تفعيل **`PRAGMA foreign_keys = ON;`** لكل اتصال جديد في الإنتاج) و**`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
+> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`، مع تفعيل **`PRAGMA foreign_keys = ON;`** لكل اتصال جديد في الإنتاج) و **`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -301,7 +301,7 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C؛ وتنبّه أن **`redb::Database::create`** يفرض **قفل عملية واحدة — كاتب واحد / قارئون متعددون** داخل نفس العملية فلا يُشارك الملف بين عدة عمليات متزامنة)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و**`Expand-and-Contract` Migrations**.
+- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و **صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C؛ وتنبّه أن **`redb::Database::create`** يفرض **قفل عملية واحدة — كاتب واحد / قارئون متعددون** داخل نفس العملية فلا يُشارك الملف بين عدة عمليات متزامنة)، و **`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و **`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و **`Expand-and-Contract` Migrations**.
 - **متى تتوقف مزايا `WAL`؟** ملف `-wal` يعتمد على ذاكرة مشتركة محلية (`-shm`)؛ لا تضع قاعدة بيانات SQLite/`libsql` في وضع `WAL` على نظام ملفات شبكي مثل **NFS** حيث لا تعمل أقفال الذاكرة المشتركة بأمان، وإلا تعرّضت لتلف البيانات.
 - **الترقيم بالمفتاح (`Keyset / Cursor Pagination`) بدل `OFFSET`:** تجنّب `OFFSET` في الجداول الكبيرة لأنه يمسح الصفوف المتجاهَلة بتعقيد خطي وينجرف عند الإدراج المتزامن؛ استخدم الترقيم بالمؤشر (`WHERE id > $1 ORDER BY id LIMIT $2`) لزمن ثابت عبر الفهرس.
 - **ضبط مهل `sqlx` (`acquire_timeout` و`statement_timeout`):** اضبط **`acquire_timeout`** على `PgPoolOptions` لمنع تعليق الطلبات عند امتلاء المجمّع، وفعّل **`statement_timeout`** لكل اتصال (عبر `after_connect` أو خيارات الاتصال) لقطع الاستعلامات البطيئة قبل استنزاف المجمّع بأكمله.
@@ -309,7 +309,7 @@ fn main() {
 ## خطأ شائع
 
 > **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أسماء أعمدة/اتجاه `ORDER BY` من المستخدم دون `allowlist`، أو الاعتماد على `conn.last_insert_rowid()` بعد `execute` عبر `.await`، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و**`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id`، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
+> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id`، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 
@@ -355,7 +355,7 @@ fn main() {
 
 ---
 
-- **`PhantomData`** في `redb::TableDefinition` يفرض سلامة أنواع الجداول بصفر كلفة تشغيلية، و**`for<'r>` (HRTBs)** في `sqlx` يمكّن فك الصفوف المستعارة محليًا داخل دوال الجلب العامة.
+- **`PhantomData`** في `redb::TableDefinition` يفرض سلامة أنواع الجداول بصفر كلفة تشغيلية، و **`for<'r>` (HRTBs)** في `sqlx` يمكّن فك الصفوف المستعارة محليًا داخل دوال الجلب العامة.
 - استخدم **`cargo sqlx prepare`** مع `SQLX_OFFLINE=true` في CI/Docker للحفاظ على فحص SQL وقت الترجمة دون قاعدة حيّة.
 - في SQLite / `libsql` فعّل **`WAL`** وابدأ معاملات الكتابة بـ **`BEGIN IMMEDIATE`** لمنع `SQLITE_BUSY` الفوري، وافهم دورة **`db.sync()`** في **Turso Embedded Replicas**.
 - نفّذ تغييرات المخطط الإنتاجية بنمط **`Expand-and-Contract`** على ثلاث مراحل لضمان صفر توقف أثناء Rolling Deployments.

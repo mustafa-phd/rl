@@ -139,7 +139,7 @@ fn build_app() -> (Router, Arc<AppState>) {
 
     let router = Router::new()
         .route("/login", post(login_handler))
-        .route("/invoices/:id", get(invoice_handler))
+        .route("/invoices/{id}", get(invoice_handler))
         .route("/transfer", post(transfer_handler))
         .route("/extract", post(extract_handler))
         .route("/fetch-webhook", post(webhook_handler))

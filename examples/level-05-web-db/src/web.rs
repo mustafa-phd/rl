@@ -9,7 +9,6 @@ use std::sync::{
 use std::time::Duration;
 
 use axum::{
-    async_trait,
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
     http::{header, request::Parts, StatusCode},
@@ -105,7 +104,6 @@ fn extract_bearer_token(auth_header: &str) -> Option<&str> {
     Some(token)
 }
 
-#[async_trait]
 impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
     type Rejection = StatusCode;
 
@@ -264,7 +262,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let business = Router::new()
         .route("/me", get(me))
         .route("/items", post(create_item))
-        .route("/items/:id", get(get_item))
+        .route("/items/{id}", get(get_item))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state);
 
@@ -805,7 +803,6 @@ mod tests {
 
         struct JwksAuthUser(AuthToken<Verified>);
 
-        #[async_trait]
         impl FromRequestParts<Arc<JwksAppState>> for JwksAuthUser {
             type Rejection = StatusCode;
 
@@ -977,7 +974,6 @@ mod tests {
 
         struct SlowJwksUser(AuthToken<Verified>);
 
-        #[async_trait]
         impl FromRequestParts<Arc<SlowJwksState>> for SlowJwksUser {
             type Rejection = StatusCode;
 

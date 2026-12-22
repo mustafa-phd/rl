@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = "0.7"
+axum = "0.8"
 base64ct = { version = "1.8", features = ["alloc"] }
 ed25519-dalek = "2"
 libsql = { version = "0.10", default-features = false, features = ["core"] }

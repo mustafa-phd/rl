@@ -92,14 +92,111 @@ fn main() {
 ### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum و axum و tokio]
+// [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-graphql-axum = "7" و async-trait و axum = "0.8" و tokio]
 use async_graphql::{
     dataloader::{DataLoader, Loader},
-    Context, EmptyMutation, EmptySubscription, Guard, InputObject, Object, Result, Schema, SimpleObject,
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
+    parser::types::{ExecutableDocument, Selection, SelectionSet},
+    Context, EmptyMutation, EmptySubscription, Guard, InputObject, Object, Result, Schema,
+    ServerError, ServerResult, SimpleObject, Variables,
 };
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{extract::State, http::HeaderMap, routing::post, Router};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+const MAX_ALIASES: usize = 10;
+
+// امتداد async-graphql لفرض حدّ الأسماء المستعارة (Alias Limit) قبل التنفيذ ضد هجمات Alias Batching DoS
+struct AliasLimit {
+    max_aliases: usize,
+}
+
+impl AliasLimit {
+    fn new(max_aliases: usize) -> Self {
+        Self { max_aliases }
+    }
+}
+
+impl ExtensionFactory for AliasLimit {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(AliasLimitExtension {
+            max_aliases: self.max_aliases,
+        })
+    }
+}
+
+struct AliasLimitExtension {
+    max_aliases: usize,
+}
+
+fn count_aliases(
+    selection_set: &SelectionSet,
+    doc: &ExecutableDocument,
+    visiting: &mut HashSet<String>,
+    aliases: &mut usize,
+    max_aliases: usize,
+) -> bool {
+    for item in &selection_set.items {
+        match &item.node {
+            Selection::Field(field) => {
+                if field.node.alias.is_some() {
+                    *aliases = aliases.saturating_add(1);
+                    if *aliases > max_aliases {
+                        return true;
+                    }
+                }
+                if count_aliases(&field.node.selection_set.node, doc, visiting, aliases, max_aliases) {
+                    return true;
+                }
+            }
+            Selection::InlineFragment(inline) => {
+                if count_aliases(&inline.node.selection_set.node, doc, visiting, aliases, max_aliases) {
+                    return true;
+                }
+            }
+            Selection::FragmentSpread(spread) => {
+                let name = spread.node.fragment_name.node.as_str();
+                if visiting.insert(name.to_string()) {
+                    let exceeded = doc.fragments.get(name).is_some_and(|frag| {
+                        count_aliases(&frag.node.selection_set.node, doc, visiting, aliases, max_aliases)
+                    });
+                    visiting.remove(name);
+                    if exceeded {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[async_trait::async_trait]
+impl Extension for AliasLimitExtension {
+    async fn parse_query(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        query: &str,
+        variables: &Variables,
+        next: NextParseQuery<'_>,
+    ) -> ServerResult<ExecutableDocument> {
+        let doc = next.run(ctx, query, variables).await?;
+        let mut aliases = 0usize;
+        let mut visiting = HashSet::new();
+        for (_, op) in doc.operations.iter() {
+            if count_aliases(&op.node.selection_set.node, &doc, &mut visiting, &mut aliases, self.max_aliases) {
+                return Err(ServerError::new(
+                    format!("alias count exceeds maximum allowed ({})", self.max_aliases),
+                    None,
+                ));
+            }
+        }
+        Ok(doc)
+    }
+}
 
 #[derive(SimpleObject)]
 struct OrderDto { id: u64, total_cents: u64 }
@@ -141,10 +238,11 @@ type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
 
 fn build_hardened_schema() -> AppSchema {
     Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
-        .limit_depth(6)           // منع الاستعلامات المتداخلة العميقة
-        .limit_complexity(250)    // ميزانية تكلفة قصوى لكل استعلام
-        .limit_recursive_depth(2) // تقييد الاستدعاءات المتكررة للمقاطع
-        .disable_introspection()  // تعطيل __schema/__type في الإنتاج مع إبقاء __typename متاحًا
+        .limit_depth(6)                         // منع الاستعلامات المتداخلة العميقة
+        .limit_complexity(250)                  // ميزانية تكلفة قصوى لكل استعلام
+        .limit_recursive_depth(2)               // تقييد الاستدعاءات المتكررة للمقاطع
+        .extension(AliasLimit::new(MAX_ALIASES)) // فرض سقف الأسماء المستعارة ضد Alias Batching DoS
+        .disable_introspection()                // تعطيل __schema/__type في الإنتاج مع إبقاء __typename متاحًا
         .finish()
 }
 
@@ -219,7 +317,7 @@ fn main() {
 
 | القاعدة | ما يُسمح به أو يُحسَب | ما يُرفض (ولماذا؟) |
 | --- | --- | --- |
-| **`__typename` مقابل `Introspection`** | يبقى **`__typename`** مسموحًا حتى عند تعطيل `Introspection` وفق **GraphQL Spec §4.1** لأن عملاء Apollo/Relay/urql يعتمدون عليه لتمييز أنواع `Union`/`Interface` وتطبيع الكاش. | يُرفض **`__schema`** و**`__type`** وسائر الحقول المحجوزة التي تبدأ بـ `__` لأنها تكشف المخطط الكامل للاستطلاع الهجومي. |
+| **`__typename` مقابل `Introspection`** | يبقى **`__typename`** مسموحًا حتى عند تعطيل `Introspection` وفق **GraphQL Spec §4.1** لأن عملاء Apollo/Relay/urql يعتمدون عليه لتمييز أنواع `Union`/`Interface` وتطبيع الكاش. | يُرفض **`__schema`** و **`__type`** وسائر الحقول المحجوزة التي تبدأ بـ `__` لأنها تكشف المخطط الكامل للاستطلاع الهجومي. |
 | **مضاعف قوائم القيم البدائية (`Leaf Scalar Lists`)** | للعقد الورقية بلا أبناء (مثل `tags(first: 1000)`) تُحتسَب التكلفة كـ **`cost × list_multiplier`**، بينما تحتفظ قوائم الكائنات المتداخلة بـ **`cost + children_cost × list_multiplier`**. | ضرب `children_cost` وحده يُنتج `0` عند غياب الأبناء، فيسمح للمهاجم بطلب قوائم نصية/رقمية ضخمة دون استهلاك ميزانية التعقيد. |
 | **قنابل المقاطع الماسية اللا دائرية (`Acyclic Fragment Bombs`)** | فحص الدورات (`CyclicFragment`) يوقف الحلقات (`A -> B -> A`)، بينما يوقف **`validate_fragment_graph`** التوسع الأسي بحساب عدد العقد الموسَّعة عبر **التخزين المؤقت (`memoization`) والجمع المُشبَع (`saturating_add`)** بزمن خطي `O(V + E)`. | فحص الدورات وحده يمرّر مخططًا ماسيًا بلا دورات (`F1 -> [F2, F2]` حتى `F20 -> [F21, F21]`) يتضخم إلى **`2^21 - 1` عقدة** ويستنزف المعالج والذاكرة قبل التنفيذ. |
 
@@ -300,7 +398,7 @@ fn main() {
 
 ---
 
-- اختر **`GraphQL`** عندما تتعدد شاشات العملاء وتتشابك العلاقات، واحتفظ بـ **`REST`** للكاش العام و**`gRPC`** للتواصل الداخلي عالي الإنتاجية.
+- اختر **`GraphQL`** عندما تتعدد شاشات العملاء وتتشابك العلاقات، واحتفظ بـ **`REST`** للكاش العام و **`gRPC`** للتواصل الداخلي عالي الإنتاجية.
 - أنشئ **`DataLoader`** جديدًا **لكل طلب** للقضاء على `N+1` دون تسريب بيانات بين المستأجرين.
 - حصّن كل خادم `GraphQL` إنتاجي بستة ضوابط إلزامية: **سقف العمق، ميزانية التعقيد، حدّ الأسماء المستعارة، كشف المقاطع الدائرية، تفويض الحقول داخل الـ Resolvers، وتعطيل `Introspection`/`GraphiQL`** (مع تفضيل **Persisted/Allowlisted Queries** للأنظمة الحساسة).
 

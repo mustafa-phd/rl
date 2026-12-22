@@ -524,4 +524,41 @@ mod tests {
         small_dag.insert("Leaf".into(), vec![]);
         assert_eq!(validate_fragment_graph(&small_dag, 10), Ok(3));
     }
+
+    #[test]
+    fn alias_limit_allows_queries_within_budget_and_rejects_nested_excess() {
+        let cfg = QueryGuardConfig {
+            max_depth: 5,
+            max_aliases: 3,
+            max_complexity: 100,
+            allow_introspection: false,
+        };
+
+        // استعلام ضمن الحد بالضبط (3 أسماء مستعارة موزعة على مستويين) -> يمر بنجاح
+        let within_limit = vec![
+            SelectionNode::field("order", 2)
+                .with_alias("o1")
+                .with_children(vec![
+                    SelectionNode::field("total", 1).with_alias("t1"),
+                    SelectionNode::field("currency", 1),
+                ]),
+            SelectionNode::field("order", 2).with_alias("o2"),
+        ];
+        assert_eq!(validate_selection_tree(&within_limit, &cfg), Ok(6));
+
+        // استعلام يتجاوز الحد عبر أسماء مستعارة متداخلة (4 > 3) -> يُرفض بـ AliasLimitExceeded
+        let over_limit_nested = vec![
+            SelectionNode::field("order", 2)
+                .with_alias("o1")
+                .with_children(vec![
+                    SelectionNode::field("total", 1).with_alias("t1"),
+                    SelectionNode::field("status", 1).with_alias("s1"),
+                ]),
+            SelectionNode::field("order", 2).with_alias("o2"),
+        ];
+        assert_eq!(
+            validate_selection_tree(&over_limit_nested, &cfg),
+            Err(GraphqlGuardError::AliasLimitExceeded { aliases: 4, max: 3 })
+        );
+    }
 }
