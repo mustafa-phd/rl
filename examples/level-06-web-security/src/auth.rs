@@ -375,7 +375,7 @@ pub fn validate_jwt_hs256(
         }
     }
     if let Some(iat) = claims.iat {
-        if iat > claims.exp || iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
+        if iat >= claims.exp || iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
             return Err(AuthError::InvalidIssuedAt);
         }
         if let Some(max_age) = policy.max_token_age_secs {
@@ -1547,11 +1547,23 @@ mod tests {
         let iat_after_exp = JwtClaims {
             exp: 1_510,
             iat: Some(1_520),
-            ..within_skew
+            ..within_skew.clone()
         };
         let t_inverted = sign_jwt_hs256(&header, &iat_after_exp, secret).unwrap();
         assert_eq!(
             validate_jwt_hs256(&t_inverted, secret, &policy, 1_500),
+            Err(AuthError::InvalidIssuedAt)
+        );
+
+        // Degenerate 0-second lifetime where iat == exp (within clock skew) must also be rejected
+        let iat_equals_exp = JwtClaims {
+            exp: 1_510,
+            iat: Some(1_510),
+            ..within_skew
+        };
+        let t_zero_lifetime = sign_jwt_hs256(&header, &iat_equals_exp, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&t_zero_lifetime, secret, &policy, 1_500),
             Err(AuthError::InvalidIssuedAt)
         );
     }

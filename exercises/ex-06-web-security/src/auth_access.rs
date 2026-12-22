@@ -66,8 +66,11 @@ impl std::error::Error for AuthError {}
 /// - أزل المسافات الطرفية (`trim()`)؛ ارفض النص الفارغ أو الذي يتجاوز `254` بايتًا.
 /// - ارفض أي نص غير ASCII أو يحتوي على أحرف تحكم أو مسافات داخلية (`is_ascii_control` / `is_ascii_whitespace`).
 /// - اشترط وجود علامة `@` واحدة بالضبط تقسم البريد إلى `local` و `domain`:
-///   - `local` غير فارغ وطوله `<= 64` بايتًا.
-///   - `domain` غير فارغ ويحتوي على `.`، ولا يبدأ بـ `.` ولا ينتهي بـ `.` ولا يحتوي على `..`.
+///   - `local` غير فارغ وطوله `<= 64` بايتًا، لا يبدأ ولا ينتهي بـ `.` ولا يحتوي على `..`،
+///     ويقتصر على أحرف ASCII الأبجدية الرقمية أو `.` / `_` / `+` / `-` / `%`.
+///   - `domain` غير فارغ وطوله `<= 253` بايتًا، يحتوي على `.` ولا يبدأ بـ `.` ولا ينتهي بـ `.` ولا يحتوي على `..`،
+///     وكل تسمية DNS مفصولة بنقطة (RFC 1035) غير فارغة وطولها `<= 63` بايتًا، لا تبدأ ولا تنتهي بـ `-`،
+///     وتقتصر على أحرف ASCII الأبجدية الرقمية أو `-`.
 /// - طبّع الجزأين إلى أحرف ASCII صغيرة (`to_ascii_lowercase`) بصيغة `"{local}@{domain}"`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanonicalEmail(#[allow(dead_code)] String);
@@ -234,9 +237,11 @@ impl<T> fmt::Display for Secret<T> {
 ///
 /// القواعد المطلوبة:
 /// - إذا بدأ النص بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`)،
-///   أو إذا بدأ النص بعد `trim_start()` بأحد بادئات الصيغ (`=`, `+`, `-`, `@`):
+///   أو إذا بدأ النص بعد تجاهل المسافات الطرفية البادئة ومحارف التحكم (`char::is_control()` مثل `\0`)
+///   ومحارف التنسيق الخفية (مثل BOM `\u{FEFF}` و ZWSP `\u{200B}` و `\u{200C}` و `\u{200D}` و `\u{2060}`)
+///   بأحد بادئات الصيغ (`=`, `+`, `-`, `@`):
 ///   أعد سلسلة مسبوقة بعلامة اقتباس مفردة `'` (أي `format!("'{cell}")`).
-/// - خلاف ذلك (بما يشمل النص الفارغ والنص العادي أو المبدوء بمسافة تليها أحرف عادية):
+/// - خلاف ذلك (بما يشمل النص الفارغ والنص العادي أو المبدوء بمسافة/BOM تليها أحرف عادية):
 ///   أعد النص كما هو دون تعديل.
 /// - **افتراض التصدير (RFC 4180):** يُفترض تمرير الناتج لاحقًا إلى مُسلسِل CSV متوافق مع
 ///   **RFC 4180** (مثل حزمة `csv`) لتولّي التنصيص وهروب الفواصل والأسطر الجديدة.
@@ -293,16 +298,34 @@ mod tests {
             Err(AuthError::InvalidEmail)
         );
 
-        let max_len_email = format!("{}@{}.com", "a".repeat(64), "b".repeat(185));
+        let too_long_label = format!("alice@{}.com", "b".repeat(64));
+        assert_eq!(
+            CanonicalEmail::parse(&too_long_label),
+            Err(AuthError::InvalidEmail)
+        );
+
+        let max_len_email = format!(
+            "{}@{}.{}.{}.com",
+            "a".repeat(64),
+            "b".repeat(61),
+            "c".repeat(61),
+            "d".repeat(61)
+        );
         assert_eq!(max_len_email.len(), 254);
         assert_eq!(
             CanonicalEmail::parse(&max_len_email)
-                .expect("254-byte email should be accepted")
+                .expect("254-byte email with valid <=63-byte RFC 1035 labels should be accepted")
                 .as_str(),
             max_len_email
         );
 
-        let too_long_total = format!("{}@{}.com", "a".repeat(64), "b".repeat(186));
+        let too_long_total = format!(
+            "{}@{}.{}.{}.com",
+            "a".repeat(64),
+            "b".repeat(62),
+            "c".repeat(61),
+            "d".repeat(61)
+        );
         assert_eq!(too_long_total.len(), 255);
         assert_eq!(
             CanonicalEmail::parse(&too_long_total),
@@ -377,5 +400,24 @@ mod tests {
         assert_eq!(sanitize_csv_cell(" normal"), " normal");
         assert_eq!(sanitize_csv_cell("normal value"), "normal value");
         assert_eq!(sanitize_csv_cell(""), "");
+
+        // Invisible format/control prefixes (BOM, ZWSP, ZWNJ, ZWJ, WJ, NUL, C0 controls) before formulas
+        for bypassed in [
+            "\u{FEFF}=1+1",
+            "\u{200B}+1+1",
+            "\u{200C}-2+3",
+            "\u{200D}@SUM(A1:A2)",
+            "\u{2060}=HYPERLINK(\"http://evil\")",
+            "\0=CMD|' /C calc'!A0",
+            "\x01\x02 =1+1",
+            "\u{FEFF}\u{200B}  =1+1",
+        ] {
+            assert_eq!(
+                sanitize_csv_cell(bypassed),
+                format!("'{bypassed}"),
+                "must neutralize invisible/control prefix before formula: {bypassed:?}"
+            );
+        }
+        assert_eq!(sanitize_csv_cell("\u{FEFF}hello"), "\u{FEFF}hello");
     }
 }

@@ -318,7 +318,7 @@ fn extract_origin(url: &str) -> Option<String> {
 
 /// يمنع أخطاء تهيئة CORS الكارثية:
 /// - يرفض الأصل الفارغ أو المحتوي على أحرف تحكم.
-/// - يرفض `*` مع `allow_credentials == true`، ويسمح بـ `*` فقط عند `allow_credentials == false`.
+/// - يرفض `*` (حتى مع مسافات طرفية) عند `allow_credentials == true`، ويسمح بـ `"*"` الحرفية فقط عند `allow_credentials == false`.
 /// - يرفض `"null"` بغض النظر عن `allow_credentials`.
 /// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا عبر [`parse_bare_origin`]
 ///   (فيرفض القوائم متعددة الأصول، والمسارات، ومخطط `javascript:`).
@@ -330,7 +330,7 @@ pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Resu
     if allow_credentials && (trimmed == "*" || trimmed.eq_ignore_ascii_case("null")) {
         return Err(CsrfError::InsecureCorsWildcardWithCredentials);
     }
-    if trimmed == "*" {
+    if allow_origin == "*" {
         return Ok(());
     }
     if trimmed.eq_ignore_ascii_case("null") {
@@ -601,6 +601,14 @@ mod tests {
             }
         }
         assert!(validate_cors_policy("*", false).is_ok());
+        assert_eq!(
+            validate_cors_policy(" * ", false),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        assert_eq!(
+            validate_cors_policy(" * ", true),
+            Err(CsrfError::InsecureCorsWildcardWithCredentials)
+        );
         assert!(validate_cors_policy("https://app.example.com", false).is_ok());
         assert!(validate_cors_policy("https://app.example.com:8443", true).is_ok());
         assert!(validate_cors_policy("http://[::1]:3000", false).is_ok());

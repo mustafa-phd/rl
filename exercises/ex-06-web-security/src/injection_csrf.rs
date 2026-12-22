@@ -47,16 +47,17 @@ pub fn verify_fetch_metadata(
 /// - افحص أحرف التحكم أولًا على قيمة `allow_origin` **قبل** التشذيب (`allow_origin.chars().any(char::is_control)`)،
 ///   وارفض (`false`) إذا وُجد أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ) حتى في بداية النص أو نهايته
 ///   (لأن `trim()` يزيل `\r` و `\n` و `\t` وقد يُخفي حقن CRLF مثل `"https://app.example.com\r\n"`).
-/// - شذّب المسافات الطرفية (`let trimmed = allow_origin.trim();`) وارفض (`false`) إذا كان الأصل فارغًا.
-/// - إذا كان الأصل المشذّب `"*"`: اقبل (`true`) **فقط** عندما يكون `allow_credentials == false`،
-///   وارفض (`false`) عند `allow_credentials == true`.
-/// - خلاف ذلك، اشترط أن يكون الأصل المشذّب **أصل HTTP(S) مجردًا وصالحًا** (`http://host[:port]` أو
+/// - ارفض (`false`) الأصل الفارغ أو المحتوي على مسافات طرفية/داخلية (مثل `" * "` أو `"   "`).
+/// - اقبل `"*"` **الحرفية فقط** (`allow_origin == "*"`) عندما يكون `allow_credentials == false`،
+///   وارفض (`false`) `"*"` أو `" * "` عند `allow_credentials == true` (وكذلك `" * "` عند `allow_credentials == false`).
+/// - خلاف ذلك، اشترط أن يكون `allow_origin` **أصل HTTP(S) مجردًا وصالحًا** (`http://host[:port]` أو
 ///   `https://host[:port]`):
 ///   - ارفض `"null"` (دون حساسية لحالة الأحرف) حتى مع `allow_credentials == false`.
 ///   - ارفض المخططات غير HTTP/HTTPS (مثل `"javascript:alert(1)"`).
 ///   - ارفض تعدد الأصول أو المسافات الداخلية أو الفواصل (مثل `"https://app.example.com, https://evil.com"`).
-///   - ارفض أي مسار أو استعلام أو مقطع لاحق أو معلومات مستخدم (`/` أو `?` أو `#` أو `@` أو `\`)
-///     مثل `"https://app.example.com/path"`، وتحقق من أن المنفذ الاختياري رقم صحيح `1..=65535`.
+///   - ارفض أي مسار أو شرطة مائلة ختامية أو استعلام أو مقطع لاحق أو معلومات مستخدم أو شرطة مائلة عكسية
+///     (`/` أو `?` أو `#` أو `@` أو `\`) مثل `"https://app.example.com/"` و `"https://app.example.com/path"`
+///     و `"https://evil.com@app.example.com"`، وتحقق من أن المنفذ الاختياري رقم صحيح `1..=65535`.
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
     todo!(
         "افحص char::is_control قبل trim()، اقبل '*' فقط مع allow_credentials=false، واشترط أصل HTTP(S) مجردًا وصالحًا خلاف ذلك"
@@ -100,7 +101,7 @@ pub enum InjectionError {
     DisallowedSortDirection,
     /// الملف المرفوع فارغ أو يتجاوز الحد الأقصى المسموح به.
     InvalidUploadSize,
-    /// الملف يحتوي على وسوم نشطة (`<svg`, `<html`, `<script`, `<?xml`) أو حمولة متعددة الأشكال.
+    /// الملف يحتوي على وسوم نشطة (`<svg`, `<html`, `<script`, `<?xml`, `<img`) أو معالجات أحداث HTML (`onerror=`, ...) أو حمولة متعددة الأشكال.
     PolyglotRejected,
     /// البايتات السحرية (`Magic Bytes`) لا تطابق `PNG` ولا `JPEG`.
     UnsupportedImageFormat,
@@ -222,7 +223,9 @@ pub enum ImageFormat {
 /// القواعد المطلوبة:
 /// 1. إذا كان `bytes.is_empty() || bytes.len() > max_bytes` أعد `Err(InjectionError::InvalidUploadSize)`.
 /// 2. افحص كامل المخزن المؤقت (دون حساسية لحالة الأحرف ASCII)؛ إذا احتوى على أي من
-///    `b"<svg"`, `b"<html"`, `b"<script"`, `b"<?xml"` أعد `Err(InjectionError::PolyglotRejected)`.
+///    الوسوم/البادئات الخطرة (`b"<svg"`, `b"<html"`, `b"<script"`, `b"<?xml"`, `b"<img"`, ...)
+///    أو على معالج حدث HTML داخل وسم (مثل `onerror=`, `onload=`, `ontoggle=`, أي `on[a-z]+=`)
+///    أعد `Err(InjectionError::PolyglotRejected)`.
 /// 3. إذا بدأ بـ PNG Magic (`b"\x89PNG\r\n\x1a\n"`) أعد `Ok(ImageFormat::Png)`.
 /// 4. إذا بدأ بـ JPEG Magic (`&[0xFF, 0xD8, 0xFF]`) أعد `Ok(ImageFormat::Jpeg)`.
 /// 5. خلاف ذلك أعد `Err(InjectionError::UnsupportedImageFormat)`.
@@ -322,6 +325,7 @@ mod tests {
 
         assert!(!validate_cors_policy("*", true));
         assert!(!validate_cors_policy(" * ", true));
+        assert!(!validate_cors_policy(" * ", false));
         assert!(!validate_cors_policy("null", true));
         assert!(!validate_cors_policy(" NULL ", true));
         assert!(!validate_cors_policy("null", false));
@@ -348,6 +352,25 @@ mod tests {
         assert!(!validate_cors_policy("https://app.example.com\r\n", true));
         assert!(!validate_cors_policy("\nhttps://app.example.com", false));
         assert!(!validate_cors_policy("https://app.example.com\t", false));
+
+        for bad_origin in [
+            "https://evil.com@app.example.com",
+            "https://app.example.com?x=1",
+            "https://app.example.com#section",
+            "https://app.example.com\\evil.com",
+            "https://app.example.com/",
+            "https://app.example.com:0",
+            "https://app.example.com:65536",
+            "https://app.example.com:notaport",
+            "https://app.example.com:",
+        ] {
+            for allow_credentials in [false, true] {
+                assert!(
+                    !validate_cors_policy(bad_origin, allow_credentials),
+                    "must reject invalid CORS origin {bad_origin:?} (allow_credentials={allow_credentials})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -470,6 +493,20 @@ mod tests {
         xml_polyglot.extend_from_slice(b"<?xml version=\"1.0\"?>");
         assert_eq!(
             validate_image_magic_bytes(&xml_polyglot, 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        let mut img_tag_polyglot = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+        img_tag_polyglot.extend_from_slice(b"<img src=x onerror=alert(1)>");
+        assert_eq!(
+            validate_image_magic_bytes(&img_tag_polyglot, 1024),
+            Err(InjectionError::PolyglotRejected)
+        );
+
+        let mut event_handler_polyglot = Vec::from([0xFF, 0xD8, 0xFF, 0xE0].as_slice());
+        event_handler_polyglot.extend_from_slice(b"<details open onerror=alert(1)>");
+        assert_eq!(
+            validate_image_magic_bytes(&event_handler_polyglot, 1024),
             Err(InjectionError::PolyglotRejected)
         );
 
