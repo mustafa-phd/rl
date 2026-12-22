@@ -58,7 +58,8 @@ impl std::error::Error for PqcError {}
 pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
-    let receiver_ss = dk.decapsulate(&ct);
+    let sender_ss = Zeroizing::new(sender_ss);
+    let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
 
     if !constant_time_eq(sender_ss.as_slice(), receiver_ss.as_slice()) {
         return Err(PqcError::SharedSecretMismatch);
@@ -221,12 +222,13 @@ mod tests {
     fn ml_kem_768_tampered_ciphertext_triggers_deterministic_implicit_rejection() {
         let (dk, ek) = MlKem768::generate_keypair();
         let (mut ct, sender_ss) = ek.encapsulate();
+        let sender_ss = Zeroizing::new(sender_ss);
 
         // تعديل بت واحد في النص المغلّف يفعّل الرفض الضمني (Fujisaki-Okamoto):
         // يعيد سرًّا زائفًا حتميًا بطول 32 بايت يختلف عن سرّ المُرسِل دون كشف أوراكل خطأ.
         ct[0] ^= 0x01;
-        let rejected_1 = dk.decapsulate(&ct);
-        let rejected_2 = dk.decapsulate(&ct);
+        let rejected_1 = Zeroizing::new(dk.decapsulate(&ct));
+        let rejected_2 = Zeroizing::new(dk.decapsulate(&ct));
 
         assert_eq!(rejected_1.as_slice().len(), 32);
         assert!(!constant_time_eq(
