@@ -48,9 +48,9 @@ impl BoundedCounter {
     }
 
     /// قراءة القيمة المستخدمة حاليًا.
-    #[requires(self.invariant())]
-    #[ensures(result@ == self.used_spec())]
-    #[ensures(result@ <= self.limit_spec())]
+    #[requires((*self).invariant())]
+    #[ensures(result@ == (*self).used_spec())]
+    #[ensures(result@ <= (*self).limit_spec())]
     pub fn used(&self) -> u64 {
         self.used
     }
