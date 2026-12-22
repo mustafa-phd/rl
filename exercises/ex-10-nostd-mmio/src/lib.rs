@@ -720,7 +720,13 @@ mod tests {
         triple_vlan[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         assert_eq!(xdp_filter_packet(&triple_vlan), XdpAction::Drop);
 
-        // ترويسة IPv4 مبتورة أو مشوّهة (إصدار != 4 أو IHL < 5 أو خيارات مبتورة) -> Drop
+        // ترويسة IPv4 مبتورة أو مشوّهة (أقل من 20B أو إصدار != 4 أو IHL < 5 أو خيارات/L4 مبتورة) -> Drop
+        let (trunc_v4, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 443);
+        assert_eq!(
+            xdp_filter_packet(&trunc_v4[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
         let (mut bad_ver, len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 443);
         bad_ver[14] = 0x65;
         assert_eq!(xdp_filter_packet(&bad_ver[..len]), XdpAction::Drop);
@@ -729,7 +735,14 @@ mod tests {
         assert_eq!(xdp_filter_packet(&bad_ihl[..len_ihl]), XdpAction::Drop);
 
         let (trunc_opts, _) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 443);
-        assert_eq!(xdp_filter_packet(&trunc_opts[..41]), XdpAction::Drop);
+        assert_eq!(
+            xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 - 1]),
+            XdpAction::Drop
+        );
+        assert_eq!(
+            xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 + L4_PORTS_LEN - 1]),
+            XdpAction::Drop
+        );
 
         // ترويسة IPv6 مبتورة (أقل من 40B) أو إصدار خاطئ أو L4 مبتورة -> Drop (Fail-Closed)
         let (v6, _) = build_ipv6_packet(&[], IPPROTO_TCP, 443);
