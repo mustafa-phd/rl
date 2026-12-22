@@ -183,7 +183,10 @@ pub unsafe extern "C" fn Reset() -> ! {
 }
 ```
 
-> **قاعدة أصل المؤشر (`Pointer Provenance`) في كود الإقلاع:** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata` و`_sdata` أو `_ebss` و`_sbss`) هو **سلوك غير معرّف (UB)** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين إلى الكائن المخصّص نفسه؛ بل إن الكتابة المتعددة البايتات عبر `copy_nonoverlapping` أو `write_bytes` خارج حدود متغيّر ساكن من نوع `u8` (بايت واحد) تخالف حدود أصل المؤشر نفسها في Rust الخالصة. **لماذا وما البديل الإنتاجي؟** لهذا السبب تحديدًا تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` مباشرةً عبر **`core::arch::asm!`** (تجميع الإقلاع) قبل دخول أي كود Rust أصلًا.
+> **قاعدة أصل المؤشر (`Pointer Provenance`) وتبسيط Rust 2024 في كود الإقلاع:**
+> - **معاملات الاستعارة الخام في Rust 2024:** يمكن تبسيط `addr_of!(_sidata)` و`addr_of_mut!(_sdata)` مباشرةً إلى **`&raw const _sidata`** و**`&raw mut _sdata`** دون إنشاء مرجع Rust وسيط (`&T`/`&mut T`).
+> - **لماذا نُعلن `static _sidata: u8` دون قراءتها كقيمة `u8` أبدًا؟** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين (Address Markers)** يُصدّرها ملف الرابط وليست متغيرات `u8` فعلية؛ لذلك لا تُستخدم خارج `unsafe` إلا لأخذ مؤشّرها الخام، وقراءتها كقيمة `u8` خطأ منطقي (خصوصًا `_edata` و`_ebss` اللذين يشيران إلى أول بايت *بعد* نهاية القسم).
+> - **أصل المؤشر (`Provenance`):** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata` و`_sdata` أو `_ebss` و`_sbss`) هو **سلوك غير معرّف (UB)** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين إلى الكائن المخصّص نفسه؛ بل إن الكتابة المتعددة البايتات عبر `copy_nonoverlapping` أو `write_bytes` خارج حدود متغيّر ساكن من نوع `u8` (بايت واحد) تخالف حدود أصل المؤشر نفسها في Rust الخالصة. **لماذا وما البديل الإنتاجي؟** لهذا السبب تحديدًا تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` مباشرةً عبر **`core::arch::asm!`** (تجميع الإقلاع) قبل دخول أي كود Rust أصلًا.
 
 ## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 
@@ -231,6 +234,9 @@ impl BumpAlloc {
 // SAFETY: نُحاذي العنوان الفعلي وفق layout.align() مع فحص الفيضان والسقف، ونشتق المؤشر من base_ptr للحفاظ على أصل المؤشر (Provenance).
 unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // عقد `GlobalAlloc::alloc`: تمرير `Layout` بحجم 0 هو سلوك غير معرّف (UB)
+        // (يجب على المستدعي معالجة الأنواع الصفرية ZST عبر `NonNull::dangling()` دون استدعاء `alloc`).
+        debug_assert!(layout.size() > 0, "GlobalAlloc::alloc forbids zero-sized layouts (UB)");
         let base_ptr = self.heap.get().cast::<u8>();
         let base = base_ptr as usize;
         let mask = layout.align() - 1; // layout.align() مضمون كقوة للعدد 2
@@ -272,6 +278,8 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), alloc::collect
     Ok(())
 }
 ```
+
+> **تنبيه عقد `GlobalAlloc::alloc` (الحجم الصفري = UB):** وفق عقد السمة `GlobalAlloc` (كما فصّلنا في [الدرس 8.4](../level-08-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md))، يُعدّ تمرير `Layout` بحجم `0` إلى `alloc` **سلوكًا غير معرّف (UB)**؛ إذ يجب على المستدعي (مثل `Vec`/`Box`) معالجة الأنواع الصفرية (`ZST`) عبر `NonNull::dangling()` دون استدعاء المخصّص. يلتقط `debug_assert!(layout.size() > 0)` هذا الخرق مبكرًا في بناءات التطوير دون كلفة في وضع الإصدار.
 
 ## تصميم حزمة مزدوجة الوضع (`#![cfg_attr(not(feature = "std"), no_std)]`)
 

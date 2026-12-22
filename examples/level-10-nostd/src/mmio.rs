@@ -60,6 +60,10 @@ pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) ->
 /// اليدوية (`D-Cache Clean`/`Invalidate`) قبل كتابة سجل الإطلاق أو قراءة البيانات،
 /// بينما يُستخدم **`dmb oshst`** (مثل `dma_wmb()` في Linux) لترتيب الكتابات إلى مخازن DMA
 /// المتماسكة أو غير القابلة للتخزين المؤقت (`Non-Cacheable`).
+///
+/// **تنبيه سمات الذاكرة (`MMU`/`MPU`):** لا يكفي `read_volatile`/`write_volatile` ولا حتى `dsb`
+/// إذا كانت صفحة MMIO مُسقَطة بالخطأ كـ `Normal Cacheable` في جداول الصفحات؛ يجب تهيئتها كـ
+/// **`Device-nGnRnE`** على ARM64 أو **`UC` (Uncacheable)** على x86 لمنع الكاش من دمج أو تأجيل الوصول.
 pub fn dma_fence() {
     fence(Ordering::SeqCst);
 }

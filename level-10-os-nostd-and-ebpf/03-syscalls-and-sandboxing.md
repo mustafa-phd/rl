@@ -71,6 +71,8 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+> **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة المصغّرة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ في ثنائية Linux حقيقية مربوطة بـ `glibc` أو `std` ستحتاج العملية عادةً استدعاءات إضافية (مثل استدعاءات التخصيص `brk`/`mmap`/`munmap`، و`futex`، و`rt_sigreturn`). استخرج القائمة الفعلية بدقة باستخدام **`strace -f`** ثم اختبر المرشّح أولًا بوضع التسجيل **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`** في الإنتاج.
+
 ### خطأ قريب (Near-Miss)
 
 ```rust
@@ -202,7 +204,17 @@ fn main() {
 2. **`landlock_add_rule`**: يربط واصف مجلد مفتوح (`O_PATH`) بمجموعة الصلاحيات المسموحة تحته فقط (مثل السماح بـ `READ_FILE` داخل `/srv/pub` فقط).
 3. **`landlock_restrict_self`**: يفرض القواعد على الخيط الحالي وأبنائه بشكل غير قابل للتراجع.
 
-- **التراجع التدريجي حسب إصدار ABI (Best-Effort Fallback):** يتطور Landlock عبر إصدارات متوافقة رجعيًا (ABI v1 في نواة 5.13 حتى v5+ مع دعم `truncate` والشبكة و`ioctl`). في الأنظمة المحمولة، نستعلم عن أعلى ABI مدعوم بتمرير العلم `LANDLOCK_CREATE_RULESET_VERSION`، ثم نُخفّض قناع الحقوق تلقائيًا إلى ما تدعمه نواة الخادم (مع تسجيل تحذير أو إيقاف التشغيل إن كانت السياسة الأمنية تفرض عزلًا صارمًا لا يقبل التنازل):
+- **التراجع التدريجي حسب إصدار ABI (`Best-Effort Fallback`) وتطوّر Landlock حتى Linux 7.2 (ديسمبر 2026):** يتطور Landlock عبر إصدارات متوافقة رجعيًا من `ABI::V1` (Linux 5.13) حتى `ABI::V10` (Linux 7.2). في الأنظمة المحمولة، نستعلم عن أعلى ABI مدعوم بتمرير العلم `LANDLOCK_CREATE_RULESET_VERSION`، ثم نُخفّض قناع الحقوق تلقائيًا إلى ما تدعمه نواة الخادم (مع تسجيل تحذير أو إيقاف التشغيل إن كانت السياسة الأمنية تفرض عزلًا صارمًا لا يقبل التنازل). نبقي `ABI::V5` في المثال التالي كخط أساس واسع الانتشار، ويوضح الجدول التطوّر الكامل حتى `ABI::V10`:
+
+| إصدار Landlock ABI | نواة Linux | الإضافة الأمنية الجوهرية |
+| --- | --- | --- |
+| **`V1` – `V4`** | 5.13 – 6.7 | قيود نظام الملفات (`V1`)، نقل الملفات `REFER` (`V2`)، `TRUNCATE` (`V3`)، وقواعد شبكة TCP (`bind`/`connect` في `V4`) |
+| **`V5`** *(مثال أدناه)* | 6.10 | تقييد عمليات `ioctl` على ملفات الأجهزة (**`IOCTL_DEV`**) |
+| **`V6`** | 6.12 | عزل الاتصال بين العمليات (**IPC**: `ABSTRACT_UNIX_SOCKET` و`SIGNAL`) |
+| **`V7`** | 6.15 | التحكّم الدقيق في تسجيل أحداث التدقيق (**Audit Event Logging**) |
+| **`V8`** | 7.0 | العلم **`LANDLOCK_RESTRICT_SELF_TSYNC`** لمزامنة القواعد تلقائيًا عبر جميع خيوط العملية |
+| **`V9`** | 7.1 | تقييد حلّ مقابس Unix (**`RESOLVE_UNIX`**) |
+| **`V10`** | 7.2 | قواعد شبكة **UDP** (`bind` / `connect` / `send`) |
 
 ```rust
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
@@ -236,6 +248,7 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 فحص السلاسل النصية (`!path.contains("..")`) في فضاء المستخدم **غير كافٍ أمنيًا**؛ فإذا وُجد رابط رمزي (Symlink) داخل `/srv/pub/link -> /etc/passwd` أو قام مهاجم بتبديل مجلد برابط رمزي لحظة الفتح (TOCTOU)، يخترق المسار العزل. استدعاء **`openat2`** (Linux `>= 5.6`) مع العلم **`RESOLVE_BENEATH`** (ومكملاته `RESOLVE_NO_SYMLINKS` و `RESOLVE_NO_MAGICLINKS`) يفرض داخل طبقة VFS في النواة أن يظل **كل مكون من المسار** محصورًا أسفل واصف المجلد الأساسي (`dirfd`) — وهو بالضبط ما تغلّفه مكتبة **`cap-std::fs::Dir`** بواجهة Rust آمنة.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+> **حدود `validate_landlock_rel_path`:** تقبل الدالة المسار النسبي `"pub/./a.txt"` (طبيعي تمامًا على Linux)، وتفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:` كما في تمارين `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا داخل طبقة VFS في النواة.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق **التمرين 5** لمرشّح `seccomp-bpf` (`eval_seccomp_filter` مع فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب Landlock (`validate_landlock_rel_path`) في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
