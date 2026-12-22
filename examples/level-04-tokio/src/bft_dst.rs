@@ -32,12 +32,13 @@ pub enum Phase {
     Commit,
 }
 
-/// مقترح كتلة من قائد الجولة.
+/// مقترح كتلة من قائد الجولة، مع شهادة تبرير اختيارية (`justify_qc`) لقاعدة `safeNode` عبر الجولات.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     pub view: View,
     pub block_id: BlockId,
     pub payload: String,
+    pub justify_qc: Option<QuorumCertificate>,
 }
 
 /// صوت نسخة واحدة في مرحلة وجولة محددتَين.
@@ -56,6 +57,13 @@ pub struct QuorumCertificate {
     pub phase: Phase,
     pub block_id: BlockId,
     pub signers: BTreeSet<ReplicaId>,
+}
+
+impl QuorumCertificate {
+    /// يتحقّق من تطابق المرحلة واكتمال نصاب الموقّعين المتميزين (`BTreeSet` يمنع التكرار تلقائيًا).
+    pub fn is_valid(&self, expected_phase: Phase, quorum_size: usize) -> bool {
+        self.phase == expected_phase && self.signers.len() >= quorum_size
+    }
 }
 
 /// دليل تشفيري/منطقي على ازدواجية التصويت (Equivocation): نفس النسخة صوّتت لكتلتين مختلفتين
@@ -125,28 +133,53 @@ pub enum ReplicaBehavior {
 pub struct BftReplica {
     pub id: ReplicaId,
     pub behavior: ReplicaBehavior,
+    quorum_size: usize,
     pub locked_qc: Option<QuorumCertificate>,
     voted_in: BTreeMap<(View, Phase), BlockId>,
     pub committed: BTreeMap<View, BlockId>,
 }
 
 impl BftReplica {
-    pub fn new(id: ReplicaId, behavior: ReplicaBehavior) -> Self {
+    pub fn new(id: ReplicaId, behavior: ReplicaBehavior, quorum_size: usize) -> Self {
+        assert!(quorum_size > 0, "quorum_size must be at least 1");
         Self {
             id,
             behavior,
+            quorum_size,
             locked_qc: None,
             voted_in: BTreeMap::new(),
             committed: BTreeMap::new(),
         }
     }
 
-    /// تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في كل `(view, phase)` مع احترام قفل `locked_qc`.
-    pub fn vote_prepare(&mut self, view: View, block_id: BlockId) -> Option<Vote> {
+    pub fn quorum_size(&self) -> usize {
+        self.quorum_size
+    }
+
+    /// تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في كل `(view, phase)` وفق قاعدة HotStuff `safeNode`:
+    /// - ترفض الجولات المتقادمة (`view < locked_qc.view`).
+    /// - عند تعارض الكتلة مع `locked_qc` في `view >= locked_qc.view`، لا تصوّت إلا بوجود `justify_qc`
+    ///   صالحة من مرحلة `Prepare` بنصاب مكتمل وجولة أعلى (`locked_qc.view < justify_qc.view < view`).
+    pub fn vote_prepare(
+        &mut self,
+        view: View,
+        block_id: BlockId,
+        justify_qc: Option<&QuorumCertificate>,
+    ) -> Option<Vote> {
         if self.behavior == ReplicaBehavior::Honest {
             if let Some(ref lock) = self.locked_qc {
-                if lock.view == view && lock.block_id != block_id {
+                if view < lock.view {
                     return None;
+                }
+                if block_id != lock.block_id {
+                    let unlocked = justify_qc.is_some_and(|qc| {
+                        qc.is_valid(Phase::Prepare, self.quorum_size)
+                            && qc.view > lock.view
+                            && qc.view < view
+                    });
+                    if !unlocked {
+                        return None;
+                    }
                 }
             }
             let key = (view, Phase::Prepare);
@@ -166,9 +199,10 @@ impl BftReplica {
         })
     }
 
-    /// تُقفل النسخة على شهادة `Prepare` وتُصدر صوت `Commit` لكتلة واحدة فقط في الجولة.
+    /// تُقفل النسخة على شهادة `Prepare` صالحة رتيبًا (لا تتراجع لجولة أقدم) وتُصدر صوت `Commit`
+    /// لكتلة واحدة فقط في الجولة.
     pub fn vote_commit(&mut self, prepare_qc: &QuorumCertificate) -> Option<Vote> {
-        if prepare_qc.phase != Phase::Prepare {
+        if !prepare_qc.is_valid(Phase::Prepare, self.quorum_size) {
             return None;
         }
         if self.behavior == ReplicaBehavior::Honest {
@@ -180,7 +214,13 @@ impl BftReplica {
             } else {
                 self.voted_in.insert(key, prepare_qc.block_id);
             }
-            self.locked_qc = Some(prepare_qc.clone());
+            let should_advance_lock = self
+                .locked_qc
+                .as_ref()
+                .is_none_or(|current_lock| prepare_qc.view > current_lock.view);
+            if should_advance_lock {
+                self.locked_qc = Some(prepare_qc.clone());
+            }
         }
         Some(Vote {
             view: prepare_qc.view,
@@ -190,9 +230,9 @@ impl BftReplica {
         })
     }
 
-    /// تُثبّت النسخة الالتزام بالكتلة عند استلام شهادة `Commit` صالحة.
+    /// تُثبّت النسخة الالتزام بالكتلة عند استلام شهادة `Commit` صالحة ومكتملة النصاب.
     pub fn observe_commit_qc(&mut self, commit_qc: &QuorumCertificate) {
-        if commit_qc.phase == Phase::Commit {
+        if commit_qc.is_valid(Phase::Commit, self.quorum_size) {
             self.committed.insert(commit_qc.view, commit_qc.block_id);
         }
     }
@@ -235,7 +275,7 @@ impl BftCluster {
             } else {
                 ReplicaBehavior::Honest
             };
-            replicas.insert(id, BftReplica::new(id, behavior));
+            replicas.insert(id, BftReplica::new(id, behavior, quorum_size));
         }
         Self {
             replicas,
@@ -269,7 +309,11 @@ impl BftCluster {
 
         for replica in self.replicas.values_mut() {
             if replica.behavior == ReplicaBehavior::Honest {
-                if let Some(vote) = replica.vote_prepare(proposal.view, proposal.block_id) {
+                if let Some(vote) = replica.vote_prepare(
+                    proposal.view,
+                    proposal.block_id,
+                    proposal.justify_qc.as_ref(),
+                ) {
                     if let Some(ev) = self.detector.observe(&vote) {
                         new_equivocations.push(ev);
                     }
@@ -324,6 +368,14 @@ impl BftCluster {
         }
     }
 
+    /// يُنفّذ تسلسلًا متعدد الجولات من المقترحات الصادقة بالترتيب (مع تمرير `justify_qc` لكل جولة).
+    pub fn run_view_sequence(&mut self, proposals: &[Proposal]) -> Vec<ViewOutcome> {
+        proposals
+            .iter()
+            .map(|proposal| self.run_honest_view(proposal))
+            .collect()
+    }
+
     /// يُحاكي هجوم ازدواجية من قائد بيزنطي يرسل `block_a` إلى المجموعة `honest_split_a`
     /// ويرسل `block_b` إلى المجموعة `honest_split_b`، بينما تُصوّت جميع النسخ البيزنطية لكلا الكتلتين.
     pub fn run_equivocating_view(
@@ -334,6 +386,36 @@ impl BftCluster {
         honest_split_a: &[ReplicaId],
         honest_split_b: &[ReplicaId],
     ) -> ViewOutcome {
+        let proposal_a = Proposal {
+            view,
+            block_id: block_a,
+            payload: String::new(),
+            justify_qc: None,
+        };
+        let proposal_b = Proposal {
+            view,
+            block_id: block_b,
+            payload: String::new(),
+            justify_qc: None,
+        };
+        self.run_equivocating_proposals(&proposal_a, &proposal_b, honest_split_a, honest_split_b)
+    }
+
+    /// يُحاكي هجوم ازدواجية بمقترحَين كاملَين (مع `justify_qc` اختياري لكل فرع) في نفس الجولة.
+    pub fn run_equivocating_proposals(
+        &mut self,
+        proposal_a: &Proposal,
+        proposal_b: &Proposal,
+        honest_split_a: &[ReplicaId],
+        honest_split_b: &[ReplicaId],
+    ) -> ViewOutcome {
+        assert_eq!(
+            proposal_a.view, proposal_b.view,
+            "equivocating proposals must target the same view"
+        );
+        let view = proposal_a.view;
+        let block_a = proposal_a.block_id;
+        let block_b = proposal_b.block_id;
         assert_ne!(
             block_a, block_b,
             "equivocation requires two distinct blocks"
@@ -345,7 +427,9 @@ impl BftCluster {
         // المرحلة 1 (Prepare): الصادقة تصوّت لكتلة واحدة فقط؛ البيزنطية تصوّت لكلا الكتلتين
         for &id in honest_split_a {
             if let Some(replica) = self.replicas.get_mut(&id) {
-                if let Some(vote) = replica.vote_prepare(view, block_a) {
+                if let Some(vote) =
+                    replica.vote_prepare(view, block_a, proposal_a.justify_qc.as_ref())
+                {
                     if let Some(ev) = self.detector.observe(&vote) {
                         new_equivocations.push(ev);
                     }
@@ -355,7 +439,9 @@ impl BftCluster {
         }
         for &id in honest_split_b {
             if let Some(replica) = self.replicas.get_mut(&id) {
-                if let Some(vote) = replica.vote_prepare(view, block_b) {
+                if let Some(vote) =
+                    replica.vote_prepare(view, block_b, proposal_b.justify_qc.as_ref())
+                {
                     if let Some(ev) = self.detector.observe(&vote) {
                         new_equivocations.push(ev);
                     }
@@ -373,13 +459,15 @@ impl BftCluster {
 
         for &id in &byzantine_ids {
             if let Some(replica) = self.replicas.get_mut(&id) {
-                for &block_id in &[block_a, block_b] {
-                    if let Some(vote) = replica.vote_prepare(view, block_id) {
+                for proposal in [proposal_a, proposal_b] {
+                    if let Some(vote) =
+                        replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
+                    {
                         if let Some(ev) = self.detector.observe(&vote) {
                             new_equivocations.push(ev);
                         }
                         prepare_votes
-                            .entry(block_id)
+                            .entry(proposal.block_id)
                             .or_default()
                             .insert(vote.voter);
                     }
@@ -494,6 +582,7 @@ mod tests {
             view: 1,
             block_id: 101,
             payload: "tx:mint:100".to_string(),
+            justify_qc: None,
         };
 
         let outcome = cluster.run_honest_view(&proposal);
@@ -575,5 +664,195 @@ mod tests {
         assert_eq!(a.equivocations[0].replica, 3);
         assert_eq!(a.equivocations[0].first_block, 1000);
         assert_eq!(a.equivocations[0].second_block, 2000);
+    }
+
+    #[test]
+    fn cross_view_lock_rejects_conflicting_proposal_without_higher_justify_qc() {
+        let mut cluster = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
+        let v1_proposal = Proposal {
+            view: 1,
+            block_id: 0xAA,
+            payload: "tx:lock:a".to_string(),
+            justify_qc: None,
+        };
+
+        let out_v1 = cluster.run_honest_view(&v1_proposal);
+        assert_eq!(out_v1.commit_qcs.len(), 1);
+        let lock_qc_v1 = out_v1.prepare_qcs[0].clone();
+        for id in 0..3 {
+            assert_eq!(cluster.replicas()[&id].locked_qc, Some(lock_qc_v1.clone()));
+        }
+
+        // مقترح متعارض في جولة أعلى بدون justify_qc يُرفض من جميع النسخ الصادقة المقفولة
+        let v2_no_justify = Proposal {
+            view: 2,
+            block_id: 0xBB,
+            payload: "tx:conflict:b".to_string(),
+            justify_qc: None,
+        };
+        let out_v2_none = cluster.run_honest_view(&v2_no_justify);
+        assert!(out_v2_none.prepare_qcs.is_empty());
+        assert!(out_v2_none.commit_qcs.is_empty());
+
+        // justify_qc قديمة بنفس جولة القفل (view == lock.view) لا تكسر القفل
+        let v2_stale_justify = Proposal {
+            view: 2,
+            block_id: 0xBB,
+            payload: "tx:conflict:b".to_string(),
+            justify_qc: Some(lock_qc_v1.clone()),
+        };
+        let out_v2_stale = cluster.run_honest_view(&v2_stale_justify);
+        assert!(out_v2_stale.prepare_qcs.is_empty());
+        assert!(out_v2_stale.commit_qcs.is_empty());
+
+        // justify_qc ناقصة النصاب أو من مرحلة Commit لا تكسر القفل في جولة 3
+        let under_quorum_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0xBB,
+            signers: BTreeSet::from([0, 1]),
+        };
+        let wrong_phase_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Commit,
+            block_id: 0xBB,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        let rejected = cluster.run_view_sequence(&[
+            Proposal {
+                view: 3,
+                block_id: 0xBB,
+                payload: "under-quorum".to_string(),
+                justify_qc: Some(under_quorum_qc),
+            },
+            Proposal {
+                view: 3,
+                block_id: 0xBB,
+                payload: "wrong-phase".to_string(),
+                justify_qc: Some(wrong_phase_qc),
+            },
+            // جولة أقدم من locked_qc.view تُرفض حتى لنفس الكتلة
+            Proposal {
+                view: 0,
+                block_id: 0xAA,
+                payload: "stale-view".to_string(),
+                justify_qc: None,
+            },
+        ]);
+        for out in rejected {
+            assert!(out.prepare_qcs.is_empty());
+            assert!(out.commit_qcs.is_empty());
+        }
+
+        // حتى مع ازدواجية القائد البيزنطي في جولة 2، ترفض النسخ الصادقة المقفولة الكتلتين المتعارضتين
+        let out_equiv = cluster.run_equivocating_view(2, 0xBB, 0xCC, &[0, 1], &[2]);
+        assert!(out_equiv.safety_preserved);
+        assert!(out_equiv.prepare_qcs.is_empty());
+        assert!(out_equiv.commit_qcs.is_empty());
+    }
+
+    #[test]
+    fn higher_view_prepare_justify_qc_unlocks_conflicting_proposal() {
+        let mut cluster = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
+
+        // جولة 1: تقفل النسخ الصادقة على الكتلة 0xAA عند view = 1
+        let out_v1 = cluster.run_honest_view(&Proposal {
+            view: 1,
+            block_id: 0xAA,
+            payload: "tx:v1:a".to_string(),
+            justify_qc: None,
+        });
+        assert_eq!(out_v1.commit_qcs.len(), 1);
+        assert_eq!(cluster.replicas()[&0].locked_qc.as_ref().unwrap().view, 1);
+
+        // جولة 3: شهادة Prepare QC صالحة من جولة 2 (> locked_qc.view = 1) بنصاب 3 تفكّ القفل وفق safeNode
+        let higher_prepare_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0xBB,
+            signers: BTreeSet::from([1, 2, 3]),
+        };
+        let out_v3 = cluster.run_honest_view(&Proposal {
+            view: 3,
+            block_id: 0xBB,
+            payload: "tx:v3:b".to_string(),
+            justify_qc: Some(higher_prepare_qc),
+        });
+        assert!(out_v3.safety_preserved);
+        assert_eq!(out_v3.prepare_qcs.len(), 1);
+        assert_eq!(out_v3.commit_qcs.len(), 1);
+        assert_eq!(out_v3.commit_qcs[0].block_id, 0xBB);
+
+        for id in 0..3 {
+            let replica = &cluster.replicas()[&id];
+            assert_eq!(replica.committed.get(&3), Some(&0xBB));
+            let lock = replica
+                .locked_qc
+                .as_ref()
+                .expect("replica must stay locked");
+            assert_eq!(lock.view, 3);
+            assert_eq!(lock.block_id, 0xBB);
+        }
+    }
+
+    #[test]
+    fn vote_commit_enforces_quorum_and_monotonic_locked_qc() {
+        let mut replica = BftReplica::new(0, ReplicaBehavior::Honest, 3);
+
+        // شهادة Prepare ناقصة النصاب تُرفض ولا تُقفل النسخة
+        let under_quorum_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0x10,
+            signers: BTreeSet::from([0, 1]),
+        };
+        assert_eq!(replica.vote_commit(&under_quorum_qc), None);
+        assert_eq!(replica.locked_qc, None);
+
+        // شهادة من مرحلة Commit تُرفض في vote_commit
+        let commit_phase_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Commit,
+            block_id: 0x10,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        assert_eq!(replica.vote_commit(&commit_phase_qc), None);
+        assert_eq!(replica.locked_qc, None);
+
+        // شهادة Prepare صالحة في الجولة 3 تُقفل النسخة عند view = 3
+        let qc_v3 = QuorumCertificate {
+            view: 3,
+            phase: Phase::Prepare,
+            block_id: 0x33,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        let vote_v3 = replica.vote_commit(&qc_v3).expect("valid v3 prepare QC");
+        assert_eq!(vote_v3.view, 3);
+        assert_eq!(vote_v3.phase, Phase::Commit);
+        assert_eq!(replica.locked_qc, Some(qc_v3.clone()));
+
+        // شهادة Prepare صالحة من جولة أقدم (view = 1) لا يجوز أن تُرجع locked_qc للخلف
+        let older_qc_v1 = QuorumCertificate {
+            view: 1,
+            phase: Phase::Prepare,
+            block_id: 0x11,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        let _ = replica.vote_commit(&older_qc_v1);
+        assert_eq!(
+            replica.locked_qc,
+            Some(qc_v3),
+            "locked_qc must never downgrade to an older view"
+        );
+
+        // شهادة Prepare صالحة في جولة أعلى (view = 4) تُقدّم locked_qc رتيبًا
+        let qc_v4 = QuorumCertificate {
+            view: 4,
+            phase: Phase::Prepare,
+            block_id: 0x44,
+            signers: BTreeSet::from([0, 1, 2]),
+        };
+        assert!(replica.vote_commit(&qc_v4).is_some());
+        assert_eq!(replica.locked_qc, Some(qc_v4));
     }
 }
