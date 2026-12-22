@@ -256,5 +256,11 @@ mod tests {
         assert!(!hybrid_x25519_mlkem768_fits_mtu(350, 1460));
         // فيضان حسابي يجب أن يعيد false بأمان دون panic!
         assert!(!hybrid_x25519_mlkem768_fits_mtu(usize::MAX, 1500));
+        // عند mtu_bytes == usize::MAX يكشف هذا الفحص الفرق بين checked_add (false) و saturating_add (true خطأً)
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(usize::MAX, usize::MAX));
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(
+            usize::MAX - 1000,
+            usize::MAX
+        ));
     }
 }
