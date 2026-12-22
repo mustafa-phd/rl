@@ -213,7 +213,7 @@ fn main() {
 | **`CL.TE`** | `Content-Length: 6` + `Transfer-Encoding: chunked` وجسم `0\r\n\r\nG` (الوكيل يمرّر 6 بايتات، الخلفي ينهي الطلب عند `0\r\n\r\n` ويُلحق `G` بأول طلب الضحية التالي!) | `RFC 9112 §6.3`: **رفض فوري** لأي طلب يجمع `Content-Length` مع `Transfer-Encoding` بدل الترجيح بينهما |
 | **`TE.CL`** | `Content-Length: 3` + `Transfer-Encoding: chunked` وجسم `8\r\nSMUGGLED\r\n0\r\n\r\n` (الوكيل يقرأ القطع كاملة، الخلفي يقف بعد 3 بايتات ويعامل `SMUGGLED...` كطلب ثانٍ!) | فرض قاعدة تأطير واحدة غير غامضة، ورفض أي بايتات ذيل بعد `0\r\n\r\n` أو امتدادات قطع مشبوهة (`5;ext=x`) |
 | **`TE.TE` (تمويه الترويسة)** | `Transfer-Encoding: chunked` مع ترويسة مموّهة `Transfer-Encoding: xchunked` أو `Transfer-Encoding : chunked` (مسافة قبل `:`) أو `obs-fold` (سطر استمرار يبدأ بمسافة) | `RFC 9112 §5.1–5.2`: رفض تكرار `Transfer-Encoding`، رفض أي قيمة غير `chunked` الحرفية، رفض المسافة قبل `:`، ورفض `obs-fold` و`Bare LF` |
-| **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113/9110` بحظر `transfer-encoding`/`connection` ورفض **جميع أحرف التحكم المحظورة `(b < 0x20 && b != b'\t') || b == 0x7f`** ومطابقة `content-length` للطول الفعلي |
+| **`H2.CL` / `H2.TE` (`Downgrade`)** | وكيل يستقبل `HTTP/2` ويُخفضه إلى `HTTP/1.1`؛ يحقن المهاجم `content-length: 0` مع جسم فعلي أو ترويسة `x-foo: bar\r\nTransfer-Encoding: chunked` داخل إطار `HEADERS` الثنائي! | تفعيل **`End-to-End HTTP/2`** يلغي التخفيض من الجذر؛ وعند الاضطرار للخفض يُلزم `RFC 9113/9110` بحظر `transfer-encoding`/`connection` ورفض **جميع أحرف التحكم المحظورة `(b < 0x20 && b != b'\t') \|\| b == 0x7f`** ومطابقة `content-length` للطول الفعلي |
 | **`HTTP/3 (QUIC)` Smuggling / Downgrade** | وكيل حافة ينهي `HTTP/3` (ترويسات `QPACK` فوق `QUIC`) ويخفضه إلى `HTTP/1.1` أو `HTTP/2` داخليًا؛ فتظهر تباينات بين `:authority` و`Host` أو ترويسات `hop-by-hop` أو أطوال جسم متعارضة (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف، وفرض قواعد **`RFC 9114`** الصارمة عند أي تخفيض (رفض `:authority` المتعارض مع `Host`، رفض أحرف التحكم، وتطابق `content-length`) |
 
 **مثال Rust قابل للتشغيل: مدقّق تأطير `RFC 9112/9113` لصدّ `CL.TE`/`TE.CL`/`TE.TE` و`H2 Downgrade`**
@@ -613,6 +613,8 @@ fn main() {
 ```rust
 use std::collections::HashSet;
 
+// تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
+// `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
 fn webhook_mac(secret: &[u8], timestamp: i64, raw_body: &[u8]) -> u64 {
     let ts_bytes = timestamp.to_be_bytes();
     let len_bytes = (raw_body.len() as u64).to_be_bytes();
@@ -635,7 +637,7 @@ fn verify_webhook(
     provided_sig_hex: &str,
     seen_nonces: &mut HashSet<String>,
 ) -> Result<(), &'static str> {
-    if (now_unix - timestamp).abs() > 300 {
+    if now_unix.abs_diff(timestamp) > 300 {
         return Err("webhook timestamp outside 5m freshness window");
     }
     let expected = format!("{:016x}", webhook_mac(secret, timestamp, raw_body));
@@ -665,6 +667,9 @@ fn main() {
     assert!(verify_webhook(secret, ts + 20, ts, "evt_1", body, &sig, &mut seen).is_ok());
     assert!(verify_webhook(secret, ts + 25, ts, "evt_1", body, &sig, &mut seen).is_err()); // replay
     assert!(verify_webhook(secret, ts + 400, ts, "evt_2", body, &sig, &mut seen).is_err()); // stale
+    let extreme_ts = ts.wrapping_sub(i64::MIN);
+    let extreme_sig = format!("{:016x}", webhook_mac(secret, extreme_ts, body));
+    assert!(verify_webhook(secret, ts, extreme_ts, "evt_3", body, &extreme_sig, &mut seen).is_err()); // extreme timestamp (no overflow)
     println!("Webhook raw-body HMAC + timestamp + nonce replay guard verified");
 }
 ```
