@@ -2,7 +2,7 @@
 
 حتى بعد تحصين طبقة النقل ضد `SSRF` وتهريب `HTTP`، تستغل هجمات التطبيقات المتقدمة **تفاوت التفسير بين الـ CDN والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن بالميكروثانية (`Single-Packet Race Conditions`)**، و**تطبيع الروابط والتوقيعات (`Open Redirect`, `Host Header`, `HPP/SSPP`, `Webhooks`)**، و**تضخيم استعلامات `GraphQL` وتفويض حقولها**.
 
-**خريطة الدرس:** نبدأ بحارس تطبيع مفتاح الكاش (`canonical_cache_key`) لصدّ **`Web Cache Poisoning & Deception`** وتدافع الكاش، ثم نعالج **شروط السباق (`TOCTOU`، `Limit Overrun`، `Single-Packet Attack`)** عبر `Idempotency` و`AtomicU64` CAS، ثم نفصّل **`Host Header Injection` و`Open Redirect` (`/%5cevil.com`) و`CSPT` و`HPP/SSPP` وأمن `Webhooks`**، ونختم بسطح الهجوم المتقدم لـ **`GraphQL`** (قنابل المقاطع الماسية، التكلفة الضربية، وتفويض كل محلّل) مع ربط مباشر بمرجع البناء والتحصين في [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md).
+**خريطة الدرس:** نبدأ بحارس `canonical_cache_key` لصدّ تسميم وخداع الكاش، ثم نعالج شروط السباق (`TOCTOU` و`Single-Packet`) عبر `Idempotency` و`AtomicU64` CAS، ثم `Host Header` و`Open Redirect` و`Webhooks`، ونختم بسطح هجوم `GraphQL` وربطه بـ [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md).
 
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش و`Open Redirect` (`/%5cevil.com`) وأمن `GraphQL` (المقاطع الدائرية وتفويض الحقول) و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`

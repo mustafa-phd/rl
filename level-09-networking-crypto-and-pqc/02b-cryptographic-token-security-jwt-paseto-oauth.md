@@ -2,7 +2,9 @@
 
 أمان رموز المصادقة لا يتحقّق بمجرّد توقيع حزمة JSON؛ بل يعتمد على **الصيغة السلكية الصارمة (`Wire Format`) وتثبيت الخوارزمية والمفتاح خارج الترويسة غير الموثوقة**، و**التأطير القياسي المسبوق بالطول (`PAE`) في `PASETO v4`** للقضاء على غموض اللصق، و**المقارنة ثابتة الزمن** لبصمات **`PKCE S256`** والتوقيعات، و**التحقق الإلزامي من المطالبات (`iss`/`aud`/`exp`/`nbf`) وتدوير مفاتيح `JWKS` بأمان**.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **البنية السلكية التشفيرية وبدائيات التحقق** (صيغ `JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` التشفيري، وتدوير `JWKS`). أما دمجها في وسطاء ومستخرجات `Axum`/`Tower` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي الاستغلال الهجومي للويب والاستيلاء على الحسابات (`OWASP`/`ATO`) [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+**خريطة الدرس:** نبدأ بالبنية السلكية لـ `JWS`/`JWE` وتأطير `PAE` وبناء `PASETO v4.local` وتحدي `PKCE S256`، ثم نفكّك تثبيت الخوارزمية و`kid`/`JWKS` وربط `DPoP`/`mTLS`، ونختم بمزالق التحقق وتحدٍ عملي.
+
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **البنية السلكية التشفيرية وبدائيات التحقق** (صيغ `JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` التشفيري، وتدوير `JWKS`). أما دمجها في وسطاء ومستخرجات `Axum`/`Tower` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، وتغطّي مفاتيح API ومصفوفة أساليب الوصول السبعة [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي الاستغلال الهجومي للويب والاستيلاء على الحسابات (`OWASP`/`ATO`) [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
 > **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل والمتوافق سلكيًا لـ `JWS HS256` الصارم وتأطير `PAE` و`PASETO v4.local` (اشتقاق `BLAKE2b` المفتاحي + `XChaCha20` + وسم `BLAKE2b-256`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (التي تُعيد تصدير البدائيات السلكية المشتركة من [`token-primitives`](../examples/token-primitives/) المستخدمة أيضًا في المستويين 5 و6) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
@@ -362,7 +364,7 @@ fn main() {
 
 ### 3. متى تختار `JWT` / `JOSE` مقابل `PASETO v4`؟
 
-> **المرجع القياسي للمقارنة الكاملة:** راجع جدول المقارنة المعمارية بين `JWT` و`PASETO v4` (مع مصفوفة أساليب المصادقة السبعة) في [الدرس 5.3: المصادقة والرموز الأمنية](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md).
+> **المرجع القياسي للمقارنة الكاملة:** راجع جدول المقارنة المعمارية بين `JWT` و`PASETO v4` في [الدرس 5.3: المصادقة والرموز الأمنية](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومصفوفة أساليب الوصول الحديثة السبعة في [الدرس 5.3ب: معمارية مفاتيح API وأساليب الوصول الحديثة](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md).
 
 - **اختر `PASETO v4` للرموز الداخلية (`First-Party`):** يزيل تفاوض الخوارزميات بالكامل (`v4.local` مشفّر ومصادَق و`v4.public` موقَّع بـ `Ed25519`) ويؤطّر المدخلات بـ `PAE` مع دعم **`Implicit Assertion`** لربط السياق الخفي دون إرساله على السلك.
 - **اختر `JWT`/`JOSE` عند التكامل القياسي الخارجي (`OIDC` / `Federation`):** مع فرض التثبيت الصارم للخوارزمية ورفض `crit`/`jku`/`x5u` ومقارنة `typ` غير الحساسة لحالة الأحرف و`leeway <= 30s`.

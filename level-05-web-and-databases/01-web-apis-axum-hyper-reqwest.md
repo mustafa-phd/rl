@@ -2,6 +2,8 @@
 
 في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و **`LoadShedLayer`** و **`ConcurrencyLimitLayer`** و **`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
+**خريطة الدرس:** نبدأ بنموذج موجّه `Axum` وحدّ التزامن المعزول عن مسار الصحة، ثم نفكّك المستخرجات وأنماط REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، `Keyset`، و`RFC 9457`)، ونختم بـ `reqwest`، جاهزية السحابة، وفشل الأسرار المغلق (`Fail-Closed`).
+
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق وقت التشغيل غير المتزامن ومزالق حجب الخيوط والإيقاف الآمن المشروحة بمرجعية كاملة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md). أما تشريح `tower::Service` و `poll_ready` وطبقات الوسيط وبناء خدمات `gRPC` عبر `tonic` فمرجعها الأساسي في [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
 
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
@@ -564,6 +566,8 @@ fn main() {
     connect("sk_live_hardcoded_secret"); // E0308: مرفوض وقت الترجمة؛ الأسرار تُحقن عبر البيئة/IAM فقط
 }
 ```
+
+**لماذا يفشل؟** في المثال الأول (`// ❌ [runtime]`)، يُخفي `unwrap_or_else` غياب متغير البيئة ويُشغّل الإنتاج بسرّ ثابت قابل للتخمين (**CWE-798 / Fail-Open Auth Bypass**) بدل إيقاف الإقلاع فورًا. وفي المثال الثاني (`E0308`)، يفرض نوع الغلاف `EnvSecret` ألا تقبل دالة الاتصال نصًا خامًا `&str` مكتوبًا في الشيفرة، فيُلزم كل مستدعٍ بالمرور عبر `EnvSecret::from_env` ذات الفشل المغلق.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

@@ -64,7 +64,7 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
-DEFAULT_MAX_RUST_BLOCK_LINES = 200
+DEFAULT_MAX_RUST_BLOCK_LINES = 150
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")

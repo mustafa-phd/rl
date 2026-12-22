@@ -948,8 +948,8 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_length(block, root, errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
-            self.assertIn("201 lines", errors[0])
-            self.assertIn("200 lines", errors[0])
+            self.assertIn("151 lines", errors[0])
+            self.assertIn("150 lines", errors[0])
 
     def test_external_skipped_block_also_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -961,7 +961,7 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             lesson = root / "level-05-web-and-databases" / "99-demo.md"
             lesson.parent.mkdir(parents=True)
             big_external = "\n".join(
-                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(205)]
+                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(155)]
             )
             lesson.write_text(
                 "# 5.99\n\n"

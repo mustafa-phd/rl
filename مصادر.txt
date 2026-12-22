@@ -1,4 +1,4 @@
-# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 74 درسًا)
+# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 75 درسًا)
 
 ## المصادر العامة والمرجعية
 - The Rust Reference — https://doc.rust-lang.org/reference/
@@ -72,6 +72,8 @@
 - oauth2 (Extensible, Strongly-Typed OAuth2 Client for Rust) — https://docs.rs/oauth2/
 - openidconnect (OpenID Connect Client Library for Rust) — https://docs.rs/openidconnect/
 - axum-extra (Extra Utilities and Typed Headers for Axum) — https://docs.rs/axum-extra/
+- IETF RFC 8705 — OAuth 2.0 Mutual-TLS Client Authentication and Certificate-Bound Access Tokens — https://datatracker.ietf.org/doc/html/rfc8705
+- OWASP REST Security Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html
 
 ## المستوى 6: أمن الويب وثغرات التطبيقات و OWASP بلغة Rust
 - OWASP Top 10:2021 (Web Application Security Risks) — https://owasp.org/Top10/

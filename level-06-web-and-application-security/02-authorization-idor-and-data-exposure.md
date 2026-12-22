@@ -2,7 +2,7 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`Broken Access Control — A01`)** قائمة OWASP لأنها لا تنبع من خطأ لغوي بل من غياب **ربط إثبات الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد؛ فالمصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن وكل عملية عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** نبدأ بنمذجة دفاعات Rust الجوهرية — نوع `TenantScoped<T>` لعزل المستأجرين، غلاف `Secret<T>` لحجب الأسرار في `Debug`/`Display`، ومنع حقن صيغ `CSV` — ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO الصارم، ثم نشرح بدقة `IDOR/BOLA/BFLA`، لوحات الإدارة غير المحمية، التصعيد الرأسي والأفقي، التعيين الشامل (`Mass Assignment`)، تسريب البيانات البنكية والتصديرات، كشف جميع المستخدمين، تسريب الأسرار والنسخ الاحتياطية، وبيانات الموقع في `EXIF`.
+**خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Secret<T>` لحجب الأسرار ثم تعقيم صيغ `CSV`، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لعزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -11,6 +11,8 @@
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
 
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Secret<T>`، وحماية تصدير `CSV`
+
+### 1) عزل المستأجرين (`TenantScoped<T>`) وحجب الأسرار (`Secret<T>`)
 
 ```rust
 use std::fmt;
@@ -23,81 +25,35 @@ struct UserId(u64);
 
 // غلاف سرّي يمنع تسريب كلمات المرور أو مفاتيح API في السجلات عبر Debug/Display
 struct Secret<T>(T);
-
 impl<T> Secret<T> {
     fn new(val: T) -> Self { Self(val) }
     fn expose(&self) -> &T { &self.0 }
 }
-
 impl<T> fmt::Debug for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
-
 impl<T> fmt::Display for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
 
 // غلاف عزل المستأجر: لا يكشف المورد الداخلي إلا عند مطابقة TenantId الموثَّق
-struct TenantScoped<T> {
-    tenant_id: TenantId,
-    inner: T,
-}
-
+struct TenantScoped<T> { tenant_id: TenantId, inner: T }
 impl<T> TenantScoped<T> {
-    fn new(tenant_id: TenantId, inner: T) -> Self {
-        Self { tenant_id, inner }
-    }
-
+    fn new(tenant_id: TenantId, inner: T) -> Self { Self { tenant_id, inner } }
     fn get_for(&self, actor_tenant: TenantId) -> Option<&T> {
         (self.tenant_id == actor_tenant).then_some(&self.inner)
     }
 }
 
-struct Invoice {
-    id: u64,
-    owner_id: UserId,
-    memo: String,
-}
+struct Invoice { id: u64, owner_id: UserId, memo: String }
 
-// عزل متعدد المستأجرين: الاستعلام يمر عبر TenantScoped::get_for ثم يتحقق من owner_id (منع IDOR/BOLA)
 fn fetch_invoice<'a>(
-    store: &'a [TenantScoped<Invoice>],
-    actor_tenant: TenantId,
-    actor_user: UserId,
-    invoice_id: u64,
+    store: &'a [TenantScoped<Invoice>], actor_tenant: TenantId, actor_user: UserId, invoice_id: u64,
 ) -> Option<&'a Invoice> {
     store.iter().find_map(|scoped| {
         let inv = scoped.get_for(actor_tenant)?;
         (inv.id == invoice_id && inv.owner_id == actor_user).then_some(inv)
     })
-}
-
-fn is_csv_ignorable_leading_char(c: char) -> bool {
-    c.is_whitespace()
-        || c.is_control()
-        || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}')
-}
-
-// منع حقن صيغ Excel/CSV (بما في ذلك البادئات الخفية: BOM و ZWSP وأحرف التحكم C0)
-fn sanitize_csv_cell(raw: &str) -> String {
-    let first_significant = raw
-        .trim_start_matches(is_csv_ignorable_leading_char)
-        .chars()
-        .next();
-    let dangerous = matches!(
-        raw.chars().next(),
-        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
-    ) || matches!(first_significant, Some('=' | '+' | '-' | '@'));
-    let escaped = raw.replace('"', "\"\"");
-    if dangerous {
-        format!("\"'{escaped}\"")
-    } else {
-        format!("\"{escaped}\"")
-    }
 }
 
 fn main() {
@@ -107,22 +63,43 @@ fn main() {
     assert_eq!(api_key.expose(), &"sk_live_99887766");
 
     let db = [
-        TenantScoped::new(TenantId(1), Invoice { id: 101, owner_id: UserId(10), memo: "=CMD|' /C calc'!A0".into() }),
-        TenantScoped::new(TenantId(2), Invoice { id: 102, owner_id: UserId(20), memo: "Q4 Hosting".into() }),
+        TenantScoped::new(TenantId(1), Invoice { id: 101, owner_id: UserId(10), memo: "Q4".into() }),
+        TenantScoped::new(TenantId(2), Invoice { id: 102, owner_id: UserId(20), memo: "Private".into() }),
     ];
-
-    // محاولة مستخدم في Tenant 1 قراءة فاتورة Tenant 2 عبر TenantScoped (IDOR) -> None
     assert!(db[1].get_for(TenantId(1)).is_none());
     assert!(fetch_invoice(&db, TenantId(1), UserId(10), 102).is_none());
-    let own = fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap();
-    let safe_cell = sanitize_csv_cell(&own.memo);
-    assert_eq!(safe_cell, "\"'=CMD|' /C calc'!A0\"");
+    assert_eq!(fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap().memo, "Q4");
+    println!("TenantScoped BOLA & Secret redaction verified");
+}
+```
+
+### 2) حماية تصدير `CSV` من حقن الصيغ (`Formula Injection`)
+
+عند تصدير بيانات المستخدم إلى `CSV`، نعقّم أي خلية تبدأ برمز صيغة (`=`/`+`/`-`/`@`) حتى لو سبقتها مسافات أو `BOM` أو `ZWSP` أو أحرف تحكم `C0`:
+
+```rust
+fn is_csv_ignorable_leading_char(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}')
+}
+
+fn sanitize_csv_cell(raw: &str) -> String {
+    let first_significant = raw.trim_start_matches(is_csv_ignorable_leading_char).chars().next();
+    let dangerous = matches!(raw.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n'))
+        || matches!(first_significant, Some('=' | '+' | '-' | '@'));
+    let escaped = raw.replace('"', "\"\"");
+    if dangerous { format!("\"'{escaped}\"") } else { format!("\"{escaped}\"") }
+}
+
+fn main() {
+    assert_eq!(sanitize_csv_cell("=CMD|' /C calc'!A0"), "\"'=CMD|' /C calc'!A0\"");
     assert_eq!(sanitize_csv_cell("\t1+1"), "\"'\t1+1\"");
     assert_eq!(sanitize_csv_cell(" =1+1"), "\"' =1+1\"");
     assert_eq!(sanitize_csv_cell("\u{FEFF}=1+1"), "\"'\u{FEFF}=1+1\"");
     assert_eq!(sanitize_csv_cell("\u{200B}+1"), "\"'\u{200B}+1\"");
     assert_eq!(sanitize_csv_cell("\x00=CMD"), "\"'\x00=CMD\"");
-    println!("TenantScoped BOLA blocked | CSV neutralized: {safe_cell}");
+    println!("CSV formula injection neutralized");
 }
 ```
 
@@ -265,6 +242,8 @@ fn main() {
 
 <details><summary>الحل المقترح</summary>
 
+1) نوع `PageLimit` المقيّد لمنع الترقيم غير المحدود:
+
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 struct PageLimit(usize);
@@ -272,15 +251,21 @@ struct PageLimit(usize);
 impl PageLimit {
     const MAX: usize = 50;
     fn try_new(n: usize) -> Result<Self, &'static str> {
-        if n == 0 {
-            Err("limit must be >= 1")
-        } else {
-            Ok(Self(n.min(Self::MAX)))
-        }
+        if n == 0 { Err("limit must be >= 1") } else { Ok(Self(n.min(Self::MAX))) }
     }
     fn get(&self) -> usize { self.0 }
 }
 
+fn main() {
+    assert!(PageLimit::try_new(0).is_err());
+    assert_eq!(PageLimit::try_new(10_000).unwrap().get(), 50);
+    println!("PageLimit verified");
+}
+```
+
+2) إزالة مقاطع `APP1/EXIF` من `JPEG` مع الحفاظ على بايتات الحشو `0xFF` وبيانات المسح `SOS`:
+
+```rust
 fn is_standalone_jpeg_marker(marker: u8) -> bool {
     marker == 0x01 || (0xD0..=0xD7).contains(&marker)
 }
@@ -288,87 +273,49 @@ fn is_standalone_jpeg_marker(marker: u8) -> bool {
 fn scan_jpeg_entropy_data(data: &[u8], start: usize) -> Result<usize, &'static str> {
     let mut pos = start;
     while pos < data.len() {
-        if data[pos] != 0xFF {
-            pos += 1;
-            continue;
-        }
+        if data[pos] != 0xFF { pos += 1; continue; }
         let ff_start = pos;
-        while pos < data.len() && data[pos] == 0xFF {
-            pos += 1;
-        }
-        if pos >= data.len() {
-            return Err("truncated JPEG scan");
-        }
-        let next_marker = data[pos];
-        // تجاوز البايتات المحشوة (0xFF 0x00) وعلامات إعادة التشغيل (RST0..RST7)
-        if next_marker == 0x00 || (0xD0..=0xD7).contains(&next_marker) {
-            pos += 1;
-            continue;
-        }
+        while pos < data.len() && data[pos] == 0xFF { pos += 1; }
+        if pos >= data.len() { return Err("truncated JPEG scan"); }
+        let next = data[pos];
+        if next == 0x00 || (0xD0..=0xD7).contains(&next) { pos += 1; continue; }
         return Ok(ff_start);
     }
     Err("missing EOI after SOS")
 }
 
-// إزالة مقطع APP1 (EXIF) مع الحفاظ على بايتات الحشو 0xFF والعلامات المستقلة وبيانات المسح SOS حتى EOI
 fn strip_jpeg_exif_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-        return Err("not a JPEG");
-    }
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 { return Err("not a JPEG"); }
     let mut out = Vec::with_capacity(data.len());
     out.extend_from_slice(&data[..2]);
     let mut pos = 2;
     while pos < data.len() {
         let marker_start = pos;
-        if data[pos] != 0xFF {
-            return Err("corrupt JPEG marker");
-        }
-        while pos < data.len() && data[pos] == 0xFF {
-            pos += 1;
-        }
-        if pos >= data.len() {
-            return Err("truncated JPEG marker");
-        }
+        if data[pos] != 0xFF { return Err("corrupt JPEG marker"); }
+        while pos < data.len() && data[pos] == 0xFF { pos += 1; }
+        if pos >= data.len() { return Err("truncated JPEG marker"); }
         let marker = data[pos];
         pos += 1;
-        if marker == 0x00 || marker == 0xD8 {
-            return Err("invalid 0xFF 0x00 or nested SOI 0xFF 0xD8 outside scan");
-        }
-        if marker == 0xD9 { // EOI
-            out.extend_from_slice(&data[marker_start..pos]);
-            return Ok(out);
-        }
-        if is_standalone_jpeg_marker(marker) {
-            out.extend_from_slice(&data[marker_start..pos]);
-            continue;
-        }
-        if pos + 2 > data.len() {
-            return Err("corrupt JPEG segment");
-        }
+        if marker == 0x00 || marker == 0xD8 { return Err("invalid 0xFF 0x00 or nested SOI"); }
+        if marker == 0xD9 { out.extend_from_slice(&data[marker_start..pos]); return Ok(out); }
+        if is_standalone_jpeg_marker(marker) { out.extend_from_slice(&data[marker_start..pos]); continue; }
+        if pos + 2 > data.len() { return Err("corrupt JPEG segment"); }
         let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
-        if seg_len < 2 || pos + seg_len > data.len() {
-            return Err("corrupt JPEG segment");
-        }
+        if seg_len < 2 || pos + seg_len > data.len() { return Err("corrupt JPEG segment"); }
         let seg_end = pos + seg_len;
-        if marker == 0xDA { // SOS: نسخ ترويسة المسح وبيانات البكسلات حتى العلامة التالية
-            let next_marker_pos = scan_jpeg_entropy_data(data, seg_end)?;
-            out.extend_from_slice(&data[marker_start..next_marker_pos]);
-            pos = next_marker_pos;
+        if marker == 0xDA {
+            let next_pos = scan_jpeg_entropy_data(data, seg_end)?;
+            out.extend_from_slice(&data[marker_start..next_pos]);
+            pos = next_pos;
             continue;
         }
-        if marker != 0xE1 { // تجاهل APP1 (EXIF/GPS) والاحتفاظ بباقي المقاطع
-            out.extend_from_slice(&data[marker_start..seg_end]);
-        }
+        if marker != 0xE1 { out.extend_from_slice(&data[marker_start..seg_end]); }
         pos = seg_end;
     }
     Err("missing JPEG EOI")
 }
 
 fn main() {
-    assert!(PageLimit::try_new(0).is_err());
-    assert_eq!(PageLimit::try_new(10_000).unwrap().get(), 50);
-
-    // JPEG: SOI + APP1(EXIF "GPS") + APP0(JFIF "OK") + SOS(header + scan مع 0xFF 0x00 و RST0) + EOI
     let jpeg = [
         0xFF, 0xD8,
         0xFF, 0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S',
@@ -377,7 +324,6 @@ fn main() {
         0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
         0xFF, 0xD9,
     ];
-    let clean = strip_jpeg_exif_segments(&jpeg).unwrap();
     let expected = vec![
         0xFF, 0xD8,
         0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
@@ -385,11 +331,9 @@ fn main() {
         0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
         0xFF, 0xD9,
     ];
-    assert_eq!(clean, expected);
-    // رفض علامة SOI متداخلة (0xFF 0xD8) لمنع تهريب بنية JPEG
-    let nested_soi = [0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9];
-    assert!(strip_jpeg_exif_segments(&nested_soi).is_err());
-    println!("PageLimit & EXIF stripper verified");
+    assert_eq!(strip_jpeg_exif_segments(&jpeg).unwrap(), expected);
+    assert!(strip_jpeg_exif_segments(&[0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9]).is_err());
+    println!("EXIF stripper verified");
 }
 ```
 

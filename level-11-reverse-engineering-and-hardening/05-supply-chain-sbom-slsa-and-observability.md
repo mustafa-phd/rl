@@ -2,6 +2,8 @@
 
 في الأنظمة الإنتاجية لا يكفي فحص `Cargo.lock` أثناء التطوير؛ يجب تضمين **قائمة مكونات برمجية (`SBOM`: CycloneDX/SPDX)** داخل الثنائي نفسه بـ **`cargo-auditable`**، وإصدار **إثبات مصدر بناء غير قابل للتزوير (`SLSA Level 3` + `Sigstore` بلا مفاتيح طويلة الأمد)** يربط بصمة `SHA-256` للثنائي بالمصدر وخط CI المعزول، وتصدير مقاطع **`tracing`** المهيكلة عبر **`OpenTelemetry` (`OTLP`)** وفق معيار **W3C Trace Context** لتتبّع الطلبات عبر الخدمات الموزَّعة دون تسريب أسرار.
 
+**خريطة الدرس:** نبدأ بهندسة توثيق سلسلة التوريد (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) والمراقبة الموزَّعة (`tracing` + `OpenTelemetry`/`OTLP`)، ثم نبني بوابة تحقق `SLSA` بـ Typestate مع نشر سياق التتبّع، ونختم بخريطة الأدوات.
+
 ## 1. هندسة توثيق سلسلة التوريد (`SLSA`, `Sigstore`, `SBOM`, `cargo-auditable`)
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.5**) فوق قواعد النشر والتوافق الدلالي في [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، وأساسيات نظافة التبعيات وقت التطوير والبناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) التي يمتلك مرجعها الأساسي [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، كما يمتدّ فوق تأسيس **`tracing`** المحلي ومعقّمات LLVM في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md). ويتخصص هذا الدرس في **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`OpenTelemetry`/`OTLP` و `W3C Trace Context`).

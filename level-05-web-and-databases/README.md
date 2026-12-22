@@ -18,11 +18,11 @@
 
 - **لمن هذا الكورس؟** لمهندسي الخوادم والخدمات المصغرة الذين يعرفون أساسيات `Rust` و `async`/`await` (`Tokio`) ويبحثون عن مرجع عملي متكامل للويب وقواعد البيانات والمصادقة.
 - **المتطلبات المسبقة:** إلمام بـ `async`/`Tokio` وإدارة الأخطاء و `serde` (مراجعة اختيارية: [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) و [المستوى 4](../level-04-concurrency-and-tokio/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 5 بالتسلسل (REST → gRPC/tower → GraphQL → قواعد البيانات → المصادقة)، ثم طبّق تمارين `ex-05-web-db` واختبر كل وحدة إنتاجية داخل `level-05-web-db`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالتسلسل (REST → gRPC/tower → GraphQL → قواعد البيانات → المصادقة والرموز → مفاتيح API وأساليب الوصول)، ثم طبّق تمارين `ex-05-web-db` واختبر كل وحدة إنتاجية داخل `level-05-web-db`.
 
 ---
 
-## المنهج المرتّب (5 دروس)
+## المنهج المرتّب (6 دروس)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
@@ -30,7 +30,8 @@
 | 5.1ب | [خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](./01b-grpc-tonic-and-tower-middleware.md) | صيغة `Protobuf` السلكية، أنماط `gRPC` الأربعة، تأطير `gRPC-Web` و `CORS`، وتركيب طبقات `tower`. |
 | 5.1ج | [`GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](./01c-graphql-in-rust-and-security.md) | `async-graphql`، حل `N+1` بـ `DataLoader`، وسقوف العمق/التعقيد/المقاطع الدائرية و `Persisted Queries`. |
 | 5.2 | [قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الاستعلامات المعلَّمة، مجمّعات الاتصالات، `Migrations`، معاملات `libsql`/Turso (`WAL`)، وتخزين `redb` ACID. |
-| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` مقابل `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | تدفقات `PKCE S256` و `OIDC`/`JWKS`، مقارنة `JWT` و `PASETO v4`، ومفاتيح API والتدوير بلا توقف. |
+| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` مقابل `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | تدفقات `PKCE S256` و `OIDC`/`JWKS`، مقارنة `JWT` و `PASETO v4`، ومستخرجات `Axum`/`Tower`. |
+| 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية وبصمة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
 
 ---
 

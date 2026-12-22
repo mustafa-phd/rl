@@ -2,7 +2,7 @@
 
 تقع ثغرة **تزوير الطلبات عبر المواقع (`CSRF`)** لأن المتصفح يرفق ملفات تعريف الارتباط (`Cookies`) — وأوراق اعتماد المصادقة التلقائية — مع الطلبات العابرة للمواقع **بشكل افتراضي**، مما يمكّن صفحة خبيثة يزورها الضحية من تنفيذ أفعال حساسة باسمه؛ ولذلك فإن الدفاع الإنتاجي لا يعتمد على حيلة واحدة بل على **مكدّس دفاع متعدد الطبقات**: رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + `SameSite` + التحقق من `Origin`/`Fetch Metadata` + `CORS` صارم + حظر التأطير (`Clickjacking`).
 
-**خريطة الدرس:** نبدأ بنموذج Rust كامل لآلية **OWASP الموصى بها: HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin` ومقارنة ثابتة الزمن، ثم نفكّك صياغة Rust لطبقة Middleware، ثم نفصّل **جميع أنماط الهجوم السبعة** (بما فيها `JSON CSRF` و`Login CSRF` و`CSRF → ATO` و`CSWSH`)، ثم نقارن **أنماط الرموز والتخزين** بعمق (ولماذا ينهار `Double-Submit` الساذج أمام `Subdomain Cookie Tossing`)، ونختم بمكدّس الدفاع الكامل (`SameSite`، `Fetch Metadata`، `CORS`، و`Clickjacking`).
+**خريطة الدرس:** نبدأ بنموذج **HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin`، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
 
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لرموز `Double-Submit` الموقّعة وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
@@ -12,20 +12,17 @@
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
 
+### 1) توقيع مسبوق بالطول (`Length-Prefixed MAC`) لمنع تصادم الحدود
+
+ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع تصادم `"a|b"+"c"` مع `"a"+"b|c"`, والمقارنة ثابتة الزمن تمنع تسريب التوقيت:
+
 ```rust
 // توقيع مبسط تعليمي لتمثيل HMAC-SHA256 مسبوق بالطول في std (في الإنتاج استخدم hmac + sha2 + subtle)
-// ربط الطول قبل كل حقل: len(session_id) || session_id || len(nonce) || nonce يمنع تصادم الحدود (مثل "a|b"+"c" مقابل "a"+"b|c")
 fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     let sid_len = (session_id.len() as u64).to_be_bytes();
     let nonce_len = (nonce.len() as u64).to_be_bytes();
     let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [
-        secret,
-        &sid_len,
-        session_id.as_bytes(),
-        &nonce_len,
-        nonce.as_bytes(),
-    ] {
+    for part in [secret, &sid_len, session_id.as_bytes(), &nonce_len, nonce.as_bytes()] {
         for &b in part {
             acc ^= b as u64;
             acc = acc.wrapping_mul(0x100000001b3);
@@ -34,66 +31,68 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
-// تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-// لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    if a.len() != b.len() { return false; }
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
+    diff == 0
+}
+
+fn main() {
+    let secret = b"k_prod_32byte_secret_key";
+    let m1 = compute_mac(secret, "a|b", "c");
+    let m2 = compute_mac(secret, "a", "b|c");
+    assert_ne!(m1, m2); // منع تصادم الحدود
+    assert!(ct_eq(&m1.to_be_bytes(), &m1.to_be_bytes()));
+    println!("Length-prefixed MAC boundary separation verified");
+}
+```
+
+### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
+
+نجمع الآن الطبقات الأربع داخل `CsrfGuard` لهزيمة `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`:
+
+```rust
+fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
+    let (sid_len, nonce_len) = ((session_id.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
+    let mut acc: u64 = 0xcbf29ce484222325;
+    for part in [secret, &sid_len, session_id.as_bytes(), &nonce_len, nonce.as_bytes()] {
+        for &b in part { acc ^= b as u64; acc = acc.wrapping_mul(0x100000001b3); }
     }
+    acc
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
     diff == 0
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum CsrfError {
-    CrossSiteFetchMetadata,
-    OriginMismatch,
-    MalformedToken,
-    SignatureOrSessionMismatch,
-}
+enum CsrfError { CrossSiteFetchMetadata, OriginMismatch, MalformedToken, SignatureOrSessionMismatch }
 
-struct CsrfGuard<'a> {
-    server_secret: &'a [u8],
-    allowed_origin: &'a str,
-}
+struct CsrfGuard<'a> { server_secret: &'a [u8], allowed_origin: &'a str }
 
 impl<'a> CsrfGuard<'a> {
-    // إصدار رمز مرتبط بالجلسة: "<nonce>.<mac_hex>" — لا يمكن لمهاجم على نطاق فرعي تزويره!
     fn issue_token(&self, session_id: &str, nonce: &str) -> String {
-        let mac = compute_mac(self.server_secret, session_id, nonce);
-        format!("{nonce}.{mac:016x}")
+        format!("{nonce}.{:016x}", compute_mac(self.server_secret, session_id, nonce))
     }
 
     fn verify_mutating_request(
-        &self,
-        session_id: &str,
-        sec_fetch_site: Option<&str>,
-        origin: Option<&str>,
-        cookie_token: &str,
-        header_token: &str,
+        &self, session_id: &str, sec_fetch_site: Option<&str>, origin: Option<&str>,
+        cookie_token: &str, header_token: &str,
     ) -> Result<(), CsrfError> {
-        // 1) طبقة Fetch Metadata: قبول same-origin أو none فقط (رفض cross-site و same-site)
-        // ملاحظة محورية: عند Sec-Fetch-Site: none في طلبات POST المغيِّرة للحالة لا نتجاوز فحص Origin أبدًا!
         if let Some(site) = sec_fetch_site {
-            if !matches!(site, "same-origin" | "none") {
-                return Err(CsrfError::CrossSiteFetchMetadata);
-            }
+            if !matches!(site, "same-origin" | "none") { return Err(CsrfError::CrossSiteFetchMetadata); }
         }
-        // 2) طبقة Origin: مطابقة حرفية تامة مع الأصل المسموح (تُلزَم حتى عند Sec-Fetch-Site: none لطلبات POST)
-        if origin != Some(self.allowed_origin) {
-            return Err(CsrfError::OriginMismatch);
-        }
-        // 3) التحقق من تطابق Cookie مع Header بمقارنة ثابتة الزمن
+        if origin != Some(self.allowed_origin) { return Err(CsrfError::OriginMismatch); }
         if !ct_eq(cookie_token.as_bytes(), header_token.as_bytes()) {
             return Err(CsrfError::SignatureOrSessionMismatch);
         }
-        // 4) التحقق من توقيع HMAC المسبوق بالطول والمربوط بـ session_id الحالي (يهزم Subdomain Cookie Tossing!)
         let (nonce, mac_hex) = header_token.split_once('.').ok_or(CsrfError::MalformedToken)?;
-        let expected_hex = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
-        if !ct_eq(mac_hex.as_bytes(), expected_hex.as_bytes()) {
+        let expected = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
+        if !ct_eq(mac_hex.as_bytes(), expected.as_bytes()) {
             return Err(CsrfError::SignatureOrSessionMismatch);
         }
         Ok(())
@@ -101,42 +100,15 @@ impl<'a> CsrfGuard<'a> {
 }
 
 fn main() {
-    let guard = CsrfGuard {
-        server_secret: b"k_prod_32byte_secret_key",
-        allowed_origin: "https://app.example.com",
-    };
-
+    let guard = CsrfGuard { server_secret: b"k_prod_32byte_secret_key", allowed_origin: "https://app.example.com" };
     let token = guard.issue_token("sess_victim_99", "n_csprng_7f3a");
-    assert_eq!(
-        guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &token, &token),
-        Ok(())
-    );
+    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &token, &token), Ok(()));
 
-    // هجوم Subdomain Cookie Tossing: المهاجم يزرع نفس الرمز في كوكي ورأس، لكنه مربوط بجلسته أو مزور
-    let attacker_token = guard.issue_token("sess_attacker_11", "n_csprng_7f3a");
-    assert_eq!(
-        guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &attacker_token, &attacker_token),
-        Err(CsrfError::SignatureOrSessionMismatch)
-    );
-    // طلب cross-site أو same-site (من نطاق فرعي مخترَق) -> مرفوض فورًا عند Fetch Metadata
-    assert_eq!(
-        guard.verify_mutating_request("sess_victim_99", Some("cross-site"), Some("https://evil.com"), &token, &token),
-        Err(CsrfError::CrossSiteFetchMetadata)
-    );
-    assert_eq!(
-        guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token),
-        Err(CsrfError::CrossSiteFetchMetadata)
-    );
-    // طلب POST مع Sec-Fetch-Site: none بلا Origin مطابق -> مرفوض عند طبقة Origin!
-    assert_eq!(
-        guard.verify_mutating_request("sess_victim_99", Some("none"), None, &token, &token),
-        Err(CsrfError::OriginMismatch)
-    );
-    // التحقق من عدم تصادم الحدود مع ربط الطول (Length-Prefixed MAC)
-    assert_ne!(
-        compute_mac(guard.server_secret, "a|b", "c"),
-        compute_mac(guard.server_secret, "a", "b|c")
-    );
+    let attacker_tok = guard.issue_token("sess_attacker_11", "n_csprng_7f3a");
+    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &attacker_tok, &attacker_tok), Err(CsrfError::SignatureOrSessionMismatch));
+    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("cross-site"), Some("https://evil.com"), &token, &token), Err(CsrfError::CrossSiteFetchMetadata));
+    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token), Err(CsrfError::CrossSiteFetchMetadata));
+    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("none"), None, &token, &token), Err(CsrfError::OriginMismatch));
     println!("Signed Double-Submit + Fetch Metadata verified");
 }
 ```
