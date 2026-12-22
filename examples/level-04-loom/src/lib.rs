@@ -3,7 +3,7 @@
 //! توفّر هذه الحزمة المعزولة عن `tokio` تطبيقات عملية قابلة للتنفيذ والتحقق الشامل بـ `loom`:
 //! 1. [`BoundedCounter`]: عدّاد خالٍ من الأقفال بحلقة `compare_exchange_weak` (`AcqRel`/`Acquire`).
 //! 2. [`oneshot`]: قناة نشر لمرة واحدة لبيانات غير ذرّية عبر `UnsafeCell<Option<T>>`
-//!    و `AtomicBool` (`Release`/`Acquire`) مع حدود `Send` و `Sync` السليمة.
+//!    و `AtomicU8` (`EMPTY` / `READY` / `CLOSED` بترتيب `Release`/`Acquire`) مع حدود `Send` و `Sync` السليمة.
 //!
 //! شغّل اختبارات `std` الافتراضية:
 //! ```text
@@ -20,14 +20,14 @@ mod sync {
     #[cfg(all(loom, test))]
     pub use loom::cell::UnsafeCell;
     #[cfg(all(loom, test))]
-    pub use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    pub use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
     #[cfg(all(loom, test))]
     pub use loom::sync::Arc;
     #[cfg(all(loom, test))]
     pub use loom::thread;
 
     #[cfg(not(all(loom, test)))]
-    pub use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    pub use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
     #[cfg(not(all(loom, test)))]
     pub use std::sync::Arc;
     #[cfg(not(all(loom, test)))]
@@ -49,7 +49,7 @@ mod sync {
     }
 }
 
-use crate::sync::{thread, Arc, AtomicBool, AtomicUsize, Ordering, UnsafeCell};
+use crate::sync::{thread, Arc, AtomicU8, AtomicUsize, Ordering, UnsafeCell};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 #[derive(Debug)]
@@ -100,13 +100,29 @@ impl BoundedCounter {
     }
 }
 
-struct OneShotInner<T> {
-    data: UnsafeCell<Option<T>>,
-    ready: AtomicBool,
+const STATE_EMPTY: u8 = 0;
+const STATE_READY: u8 = 1;
+const STATE_CLOSED: u8 = 2;
+
+/// خطأ يُعاد من [`Receiver::recv`] عند إسقاط [`Sender`] دون استدعاء [`Sender::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecvError;
+
+impl std::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("oneshot sender dropped without sending a value")
+    }
 }
 
-// SAFETY: يمتلك `Sender` حق الكتابة الوحيدة داخل `data` قبل `ready.store(true, Release)`،
-// ويمتلك `Receiver` حق القراءة/الأخذ الوحيد بعد `ready.load(Acquire) == true`.
+impl std::error::Error for RecvError {}
+
+struct OneShotInner<T> {
+    data: UnsafeCell<Option<T>>,
+    state: AtomicU8,
+}
+
+// SAFETY: يمتلك `Sender` حق الكتابة الوحيدة داخل `data` قبل `state.store(STATE_READY, Release)`،
+// ويمتلك `Receiver` حق القراءة/الأخذ الوحيد بعد `state.load(Acquire) == STATE_READY`.
 // علاقة Release -> Acquire تمنع أي تداخل زمني بين الكتابة والقراءة، ولا يلزم سوى `T: Send`
 // لأن الملكية تُنقل نقلًا حصريًا من خيط المُنتِج إلى خيط المستهلك.
 unsafe impl<T: Send> Sync for OneShotInner<T> {}
@@ -114,6 +130,7 @@ unsafe impl<T: Send> Sync for OneShotInner<T> {}
 /// طرف الإرسال الحصري لقناة النشر لمرة واحدة (يُستهلك بالقيمة عند `send`).
 pub struct Sender<T> {
     inner: Arc<OneShotInner<T>>,
+    sent: bool,
 }
 
 /// طرف الاستقبال الحصري لقناة النشر لمرة واحدة.
@@ -125,11 +142,12 @@ pub struct Receiver<T> {
 pub fn oneshot<T>() -> (Sender<T>, Receiver<T>) {
     let inner = Arc::new(OneShotInner {
         data: UnsafeCell::new(None),
-        ready: AtomicBool::new(false),
+        state: AtomicU8::new(STATE_EMPTY),
     });
     (
         Sender {
             inner: Arc::clone(&inner),
+            sent: false,
         },
         Receiver { inner },
     )
@@ -137,38 +155,55 @@ pub fn oneshot<T>() -> (Sender<T>, Receiver<T>) {
 
 impl<T> Sender<T> {
     /// يكتب القيمة غير الذرّية في `UnsafeCell` ثم ينشرها بترتيب `Ordering::Release`.
-    pub fn send(self, value: T) {
+    pub fn send(mut self, value: T) {
         self.inner.data.with_mut(|ptr| {
-            // SAFETY: يمتلك `Sender` وحده صلاحية الكتابة قبل ضبط `ready = true`،
+            // SAFETY: يمتلك `Sender` وحده صلاحية الكتابة قبل ضبط `state = STATE_READY`،
             // و `send(self)` تستهلك `Sender` فتمنع الكتابة مرتين وقت الترجمة.
             unsafe {
                 *ptr = Some(value);
             }
         });
-        self.inner.ready.store(true, Ordering::Release);
+        self.inner.state.store(STATE_READY, Ordering::Release);
+        self.sent = true;
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.inner.state.store(STATE_CLOSED, Ordering::Release);
+        }
     }
 }
 
 impl<T> Receiver<T> {
     /// يحاول استلام القيمة دون حجب إذا كانت قد نُشرت بالفعل.
     pub fn try_recv(&mut self) -> Option<T> {
-        if !self.inner.ready.load(Ordering::Acquire) {
+        if self.inner.state.load(Ordering::Acquire) != STATE_READY {
             return None;
         }
         self.inner.data.with_mut(|ptr| {
-            // SAFETY: رؤية `ready == true` عبر `Acquire` تؤسس Happens-Before بعد `Release`
+            // SAFETY: رؤية `state == STATE_READY` عبر `Acquire` تؤسس Happens-Before بعد `Release`
             // في `Sender::send`، و `&mut self` تضمن وصولًا حصريًا من طرف المستهلك.
             unsafe { (*ptr).take() }
         })
     }
 
-    /// ينتظر نشر القيمة ثم ينقل ملكيتها إلى المستهلك.
-    pub fn recv(mut self) -> T {
+    /// ينتظر نشر القيمة ثم ينقل ملكيتها إلى المستهلك، أو يعيد `Err(RecvError)` إذا أُسقط [`Sender`]
+    /// دون إرسال قيمة.
+    pub fn recv(self) -> Result<T, RecvError> {
         loop {
-            if let Some(value) = self.try_recv() {
-                return value;
+            match self.inner.state.load(Ordering::Acquire) {
+                STATE_READY => {
+                    return self.inner.data.with_mut(|ptr| {
+                        // SAFETY: رؤية `state == STATE_READY` عبر `Acquire` تؤسس Happens-Before
+                        // بعد `Release` في `Sender::send`، و `self` تضمن استهلاكًا وحيدًا.
+                        unsafe { (*ptr).take().ok_or(RecvError) }
+                    });
+                }
+                STATE_CLOSED => return Err(RecvError),
+                _ => thread::yield_now(),
             }
-            thread::yield_now();
         }
     }
 }
@@ -205,15 +240,26 @@ mod std_tests {
         let producer = thread::spawn(move || {
             tx.send(String::from("published-via-release-acquire"));
         });
-        let received = rx.recv();
+        let received = rx.recv().expect("sender sent a value");
         producer.join().unwrap();
         assert_eq!(received, "published-via-release-acquire");
+    }
+
+    #[test]
+    fn oneshot_returns_err_when_sender_dropped_without_sending() {
+        let (tx, rx) = oneshot::<String>();
+        let producer = thread::spawn(move || {
+            drop(tx);
+        });
+        assert_eq!(rx.recv(), Err(RecvError));
+        producer.join().unwrap();
     }
 }
 
 #[cfg(all(loom, test))]
 mod loom_tests {
     use super::*;
+    use crate::sync::AtomicBool;
 
     #[test]
     fn loom_bounded_counter_never_exceeds_cap() {
@@ -259,8 +305,21 @@ mod loom_tests {
                 producer.join().unwrap();
             } else {
                 producer.join().unwrap();
-                assert_eq!(rx.try_recv(), Some(0xCAFE_BABE));
+                assert_eq!(rx.recv(), Ok(0xCAFE_BABE));
             }
+        });
+    }
+
+    #[test]
+    fn loom_oneshot_returns_err_when_sender_dropped() {
+        loom::model(|| {
+            let (tx, rx) = oneshot::<u64>();
+            let producer = thread::spawn(move || {
+                drop(tx);
+            });
+
+            assert_eq!(rx.recv(), Err(RecvError));
+            producer.join().unwrap();
         });
     }
 

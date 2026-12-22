@@ -60,9 +60,16 @@ pub struct QuorumCertificate {
 }
 
 impl QuorumCertificate {
-    /// يتحقّق من تطابق المرحلة واكتمال نصاب الموقّعين المتميزين (`BTreeSet` يمنع التكرار تلقائيًا).
-    pub fn is_valid(&self, expected_phase: Phase, quorum_size: usize) -> bool {
-        self.phase == expected_phase && self.signers.len() >= quorum_size
+    /// يتحقّق من تطابق المرحلة، وصلاحية جميع الموقّعين كأعضاء في العنقود (`signer < node_count`)،
+    /// واكتمال نصاب الموقّعين المتميزين (`BTreeSet` يمنع التكرار تلقائيًا).
+    ///
+    /// ملاحظة: يتعمّد هذا المحاكي إغفال التحقق التشفيري من التواقيع (مثل BLS/Ed25519)
+    /// ويركّز على ثوابت النصاب وقواعد البروتوكول الحتمية.
+    pub fn is_valid(&self, expected_phase: Phase, quorum_size: usize, node_count: usize) -> bool {
+        quorum_size > 0
+            && self.phase == expected_phase
+            && self.signers.len() >= quorum_size
+            && self.signers.iter().all(|&signer| signer < node_count)
     }
 }
 
@@ -134,18 +141,30 @@ pub struct BftReplica {
     pub id: ReplicaId,
     pub behavior: ReplicaBehavior,
     quorum_size: usize,
+    node_count: usize,
     pub locked_qc: Option<QuorumCertificate>,
     voted_in: BTreeMap<(View, Phase), BlockId>,
     pub committed: BTreeMap<View, BlockId>,
 }
 
 impl BftReplica {
-    pub fn new(id: ReplicaId, behavior: ReplicaBehavior, quorum_size: usize) -> Self {
-        assert!(quorum_size > 0, "quorum_size must be at least 1");
+    pub fn new(
+        id: ReplicaId,
+        behavior: ReplicaBehavior,
+        quorum_size: usize,
+        node_count: usize,
+    ) -> Self {
+        assert!(node_count >= 1, "node_count must be at least 1");
+        assert!(id < node_count, "replica id must be < node_count");
+        assert!(
+            quorum_size > 0 && quorum_size <= node_count,
+            "quorum_size must be within 1..=node_count"
+        );
         Self {
             id,
             behavior,
             quorum_size,
+            node_count,
             locked_qc: None,
             voted_in: BTreeMap::new(),
             committed: BTreeMap::new(),
@@ -156,10 +175,16 @@ impl BftReplica {
         self.quorum_size
     }
 
+    pub fn node_count(&self) -> usize {
+        self.node_count
+    }
+
     /// تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في كل `(view, phase)` وفق قاعدة HotStuff `safeNode`:
     /// - ترفض الجولات المتقادمة (`view < locked_qc.view`).
+    /// - تتحقّق أن أي `justify_qc` مُرفَقة تخص الكتلة المقترحة نفسها (`qc.block_id == block_id`).
     /// - عند تعارض الكتلة مع `locked_qc` في `view >= locked_qc.view`، لا تصوّت إلا بوجود `justify_qc`
-    ///   صالحة من مرحلة `Prepare` بنصاب مكتمل وجولة أعلى (`locked_qc.view < justify_qc.view < view`).
+    ///   صالحة من مرحلة `Prepare` بنصاب مكتمل وجولة أعلى (`locked_qc.view < justify_qc.view < view`)
+    ///   وتطابق الكتلة المقترحة (`justify_qc.block_id == block_id`).
     pub fn vote_prepare(
         &mut self,
         view: View,
@@ -167,15 +192,21 @@ impl BftReplica {
         justify_qc: Option<&QuorumCertificate>,
     ) -> Option<Vote> {
         if self.behavior == ReplicaBehavior::Honest {
+            if let Some(qc) = justify_qc {
+                if qc.block_id != block_id {
+                    return None;
+                }
+            }
             if let Some(ref lock) = self.locked_qc {
                 if view < lock.view {
                     return None;
                 }
                 if block_id != lock.block_id {
                     let unlocked = justify_qc.is_some_and(|qc| {
-                        qc.is_valid(Phase::Prepare, self.quorum_size)
+                        qc.is_valid(Phase::Prepare, self.quorum_size, self.node_count)
                             && qc.view > lock.view
                             && qc.view < view
+                            && qc.block_id == block_id
                     });
                     if !unlocked {
                         return None;
@@ -202,7 +233,7 @@ impl BftReplica {
     /// تُقفل النسخة على شهادة `Prepare` صالحة رتيبًا (لا تتراجع لجولة أقدم) وتُصدر صوت `Commit`
     /// لكتلة واحدة فقط في الجولة.
     pub fn vote_commit(&mut self, prepare_qc: &QuorumCertificate) -> Option<Vote> {
-        if !prepare_qc.is_valid(Phase::Prepare, self.quorum_size) {
+        if !prepare_qc.is_valid(Phase::Prepare, self.quorum_size, self.node_count) {
             return None;
         }
         if self.behavior == ReplicaBehavior::Honest {
@@ -232,7 +263,7 @@ impl BftReplica {
 
     /// تُثبّت النسخة الالتزام بالكتلة عند استلام شهادة `Commit` صالحة ومكتملة النصاب.
     pub fn observe_commit_qc(&mut self, commit_qc: &QuorumCertificate) {
-        if commit_qc.is_valid(Phase::Commit, self.quorum_size) {
+        if commit_qc.is_valid(Phase::Commit, self.quorum_size, self.node_count) {
             self.committed.insert(commit_qc.view, commit_qc.block_id);
         }
     }
@@ -275,7 +306,7 @@ impl BftCluster {
             } else {
                 ReplicaBehavior::Honest
             };
-            replicas.insert(id, BftReplica::new(id, behavior, quorum_size));
+            replicas.insert(id, BftReplica::new(id, behavior, quorum_size, node_count));
         }
         Self {
             replicas,
@@ -797,7 +828,7 @@ mod tests {
 
     #[test]
     fn vote_commit_enforces_quorum_and_monotonic_locked_qc() {
-        let mut replica = BftReplica::new(0, ReplicaBehavior::Honest, 3);
+        let mut replica = BftReplica::new(0, ReplicaBehavior::Honest, 3, 4);
 
         // شهادة Prepare ناقصة النصاب تُرفض ولا تُقفل النسخة
         let under_quorum_qc = QuorumCertificate {
@@ -854,5 +885,87 @@ mod tests {
         };
         assert!(replica.vote_commit(&qc_v4).is_some());
         assert_eq!(replica.locked_qc, Some(qc_v4));
+    }
+
+    #[test]
+    fn safe_node_rejects_proposal_whose_block_does_not_match_justify_qc() {
+        let mut cluster = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
+
+        // جولة 1: تقفل النسخ الصادقة على الكتلة 0xAA عند view = 1
+        let out_v1 = cluster.run_honest_view(&Proposal {
+            view: 1,
+            block_id: 0xAA,
+            payload: "tx:v1:a".to_string(),
+            justify_qc: None,
+        });
+        assert_eq!(out_v1.commit_qcs.len(), 1);
+        let lock_qc_v1 = out_v1.prepare_qcs[0].clone();
+
+        // هجوم خصومي: شهادة تبرير صالحة من جولة 2 للكتلة 0xCC بينما المقترح يطلب التصويت للكتلة 0xBB
+        let mismatched_justify_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0xCC,
+            signers: BTreeSet::from([1, 2, 3]),
+        };
+        let adversarial_proposal = Proposal {
+            view: 3,
+            block_id: 0xBB,
+            payload: "tx:adversarial:mismatched".to_string(),
+            justify_qc: Some(mismatched_justify_qc.clone()),
+        };
+
+        let out_v3 = cluster.run_honest_view(&adversarial_proposal);
+        assert!(
+            out_v3.prepare_qcs.is_empty(),
+            "replicas must reject a proposal whose block_id differs from justify_qc.block_id"
+        );
+        assert!(out_v3.commit_qcs.is_empty());
+
+        for id in 0..3 {
+            let replica = &cluster.replicas()[&id];
+            assert_eq!(replica.locked_qc, Some(lock_qc_v1.clone()));
+            assert_eq!(replica.committed.get(&3), None);
+        }
+
+        // التحقق المباشر على نسخة منفردة أيضًا
+        let mut replica = BftReplica::new(0, ReplicaBehavior::Honest, 3, 4);
+        assert!(replica.vote_commit(&lock_qc_v1).is_some());
+        assert_eq!(
+            replica.vote_prepare(3, 0xBB, Some(&mismatched_justify_qc)),
+            None
+        );
+    }
+
+    #[test]
+    fn quorum_certificate_rejects_out_of_range_signers() {
+        let forged_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0xBB,
+            signers: BTreeSet::from([0, 1, 99]),
+        };
+        assert!(!forged_qc.is_valid(Phase::Prepare, 3, 4));
+
+        let valid_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Prepare,
+            block_id: 0xBB,
+            signers: BTreeSet::from([0, 1, 3]),
+        };
+        assert!(valid_qc.is_valid(Phase::Prepare, 3, 4));
+
+        let mut replica = BftReplica::new(0, ReplicaBehavior::Honest, 3, 4);
+        assert_eq!(replica.vote_commit(&forged_qc), None);
+        assert_eq!(replica.locked_qc, None);
+
+        let forged_commit_qc = QuorumCertificate {
+            view: 2,
+            phase: Phase::Commit,
+            block_id: 0xBB,
+            signers: BTreeSet::from([0, 1, 4]),
+        };
+        replica.observe_commit_qc(&forged_commit_qc);
+        assert!(replica.committed.is_empty());
     }
 }

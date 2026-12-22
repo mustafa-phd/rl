@@ -89,6 +89,9 @@ impl OnceSignal {
     ///   فقد سبق منتج آخر، لذا لا تعدّل `payload` وأعد `false`.
     /// - بعد الفوز بالحجز: خزّن `value` في `payload`، ثم خزّن الحالة `READY` في `state`
     ///   بترتيب `Ordering::Release` وأعد `true`.
+    ///   تكفي `payload.store(value, Ordering::Relaxed)` لأن `state.store(Self::READY, Ordering::Release)`
+    ///   اللاحقة تتزامن (synchronizes-with) مع قراءة `Acquire` لدى القارئ، مما يُنشئ علاقة
+    ///   Happens-Before تضمن رؤية كتابة `payload` بأمان.
     pub fn publish(&self, value: usize) -> bool {
         let _ = (value, Self::EMPTY, Self::PUBLISHING, Self::READY);
         todo!("احجز EMPTY -> PUBLISHING بـ CAS ثم خزّن payload وانشر READY بترتيب Release")
