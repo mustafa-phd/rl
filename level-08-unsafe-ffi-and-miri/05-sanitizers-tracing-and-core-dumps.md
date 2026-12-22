@@ -56,11 +56,17 @@ RUSTFLAGS="-Z sanitizer=hwaddress" cargo +nightly test --target aarch64-unknown-
 RUSTFLAGS="-Z sanitizer=thread"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # TSan
 RUSTFLAGS="-Z sanitizer=memory"    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu # MSan
 # UBSan (كشف السلوك غير المعرّف على مستوى LLVM/C عبر حدود FFI):
-# - من جهة C (عبر CFLAGS / صندوق cc): فعّل `-fsanitize=undefined -fno-sanitize-recover=all`
-#   لإيقاف التنفيذ فورًا عند فيضان الصحيح ذي الإشارة أو فك إشارة null/غير محاذى أو إزاحة خاطئة في C.
-# - من جهة Rust nightly: يضيف `-Z sanitizer=undefined` فحوص UBSan في LLVM IR عند الربط مع C.
+# - لا يوفّر rustc الخيار `-Z sanitizer=undefined`؛ لتفعيل UBSan عبر حدود FFI ترجم جهة C بـ
+#   `CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all"` لإيقاف التنفيذ فورًا عند فيضان
+#   الصحيح ذي الإشارة أو فك إشارة null/غير محاذى أو إزاحة خاطئة، واقرنها بفحوص Rust التشغيلية
+#   مع ربط مكتبة وقت تشغيل UBSan (`libubsan` عبر مترجم C مثبّت يدعم UBSan):
 CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
-  RUSTFLAGS="-Z sanitizer=undefined" cargo +nightly test --target x86_64-unknown-linux-gnu # UBSan (C FFI + Rust)
+  RUSTFLAGS="-C debug-assertions=on -C overflow-checks=on -C link-arg=-fsanitize=undefined" \
+  cargo test --target x86_64-unknown-linux-gnu # UBSan لجهة C + فحوص Rust (يتطلب libubsan)
+# وعلى nightly يمكن إضافة `-Z ub-checks=on` لفحوص السلوك غير المعرّف التشغيلية في Rust:
+CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
+  RUSTFLAGS="-C debug-assertions=on -C overflow-checks=on -Z ub-checks=on -C link-arg=-fsanitize=undefined" \
+  cargo +nightly test --target x86_64-unknown-linux-gnu # UBSan (C FFI) + Rust ub-checks
 
 # 2) تفعيل Core Dump ثم تحليله بعد الانهيار (Post-Mortem Debugging على Linux):
 ulimit -c unlimited
