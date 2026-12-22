@@ -200,10 +200,7 @@ struct Receiver<'a, T>(&'a OneShotSlot<T>);
 
 impl<T> OneShotSlot<T> {
     fn new() -> Self {
-        Self {
-            data: UnsafeCell::new(None),
-            state: AtomicU8::new(EMPTY),
-        }
+        Self { data: UnsafeCell::new(None), state: AtomicU8::new(EMPTY) }
     }
 
     fn split(&mut self) -> (Sender<'_, T>, Receiver<'_, T>) {
@@ -216,26 +213,17 @@ impl<T> OneShotSlot<T> {
 
 impl<T> Sender<'_, T> {
     fn send(self, value: T) {
-        // SAFETY: حصرية `&mut self` في `split()` تضمن عدم وجود `Sender`/`Receiver` حيّ أثناء إعادة التهيئة
-        // إلى `(None, EMPTY)` وإنشاء زوج واحد فقط لكل جولة؛ و`send(self)` تستهلك `Sender` بالقيمة،
-        // ولا يلمس `Receiver` الحقل `data` قبل رؤية `state == READY`.
-        unsafe {
-            *self.0.data.get() = Some(value);
-        }
+        // SAFETY: `split(&mut self)` أعادت التهيئة إلى `(None, EMPTY)` وأنشأت زوجًا واحدًا؛
+        // `send(self)` تستهلك `Sender` بالقيمة ولا يلمس `Receiver` الحقل `data` قبل `READY`.
+        unsafe { *self.0.data.get() = Some(value); }
         self.0.state.store(READY, Ordering::Release);
     }
 }
 
 impl<T> Drop for Sender<'_, T> {
     fn drop(&mut self) {
-        // إذا أُسقِط `Sender` دون استدعاء `send()`، ننقل الحالة من `EMPTY` إلى `CLOSED`
-        // حتى لا يدخل `Receiver::recv()` في حلقة انتظار لا نهائية (Livelock).
-        let _ = self.0.state.compare_exchange(
-            EMPTY,
-            CLOSED,
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
+        // إذا أُسقِط `Sender` دون `send()` ننقل الحالة `EMPTY -> CLOSED` لمنع تعليق حيّ (Livelock).
+        let _ = self.0.state.compare_exchange(EMPTY, CLOSED, Ordering::Release, Ordering::Relaxed);
     }
 }
 
@@ -244,11 +232,9 @@ impl<T> Receiver<'_, T> {
         loop {
             match self.0.state.load(Ordering::Acquire) {
                 READY => {
-                    // SAFETY: حصرية `&mut self` في `split()` تضمن غياب أي زوج سابق وأعادت الحالة إلى `EMPTY`
-                    // قبل هذه الجولة؛ لذا يؤسّس `Acquire` علاقة Happens-Before بعد `Release` في `Sender::send`،
-                    // و`recv(self)` تستهلك `Receiver` فتضمن قراءة/أخذًا حصريًا لمرة واحدة.
-                    let val = unsafe { (*self.0.data.get()).take().expect("payload must be initialized") };
-                    return Ok(val);
+                    // SAFETY: `Acquire` يؤسّس Happens-Before بعد `Release` في `Sender::send`،
+                    // و`recv(self)` تستهلك `Receiver` فتضمن أخذًا حصريًا لمرة واحدة.
+                    return Ok(unsafe { (*self.0.data.get()).take().expect("payload initialized") });
                 }
                 CLOSED => return Err(RecvError),
                 _ => std::hint::spin_loop(),
@@ -257,45 +243,28 @@ impl<T> Receiver<'_, T> {
     }
 }
 
+fn roundtrip(slot: &mut OneShotSlot<String>, msg: &str) -> String {
+    let (tx, rx) = slot.split();
+    thread::scope(|s| {
+        s.spawn(move || tx.send(msg.to_string()));
+        s.spawn(move || rx.recv()).join().unwrap().unwrap()
+    })
+}
+
 fn main() {
-    // الجولة 1 (READY): إرسال واستلام حمولة غير ذرّية عبر الخيوط
+    // جولتان متتاليتان عبر نفس الخانة لإثبات أمان إعادة التهيئة في `split()` بعد READY
     let mut slot = OneShotSlot::<String>::new();
-    let (tx, rx) = slot.split();
+    let r1 = roundtrip(&mut slot, "بيانات غير ذرّية منشورة بـ Release/Acquire");
+    assert_eq!(r1, "بيانات غير ذرّية منشورة بـ Release/Acquire");
+    assert_eq!(roundtrip(&mut slot, "جولة ثانية آمنة بعد READY"), "جولة ثانية آمنة بعد READY");
+    println!("تم استلام الحمولة: {r1}");
 
-    thread::scope(|s| {
-        s.spawn(move || {
-            tx.send(String::from("بيانات غير ذرّية منشورة بـ Release/Acquire"));
-        });
-        let received = s.spawn(move || rx.recv()).join().unwrap().unwrap();
-        assert_eq!(received, "بيانات غير ذرّية منشورة بـ Release/Acquire");
-        println!("تم استلام الحمولة: {received}");
-    });
-
-    // الجولة 2 بعد READY: إعادة استخدام نفس الخانة عبر الخيوط بعد إعادة التهيئة في `split()`
-    let (tx, rx) = slot.split();
-    thread::scope(|s| {
-        s.spawn(move || {
-            tx.send(String::from("جولة ثانية آمنة بعد READY"));
-        });
-        let received = s.spawn(move || rx.recv()).join().unwrap().unwrap();
-        assert_eq!(received, "جولة ثانية آمنة بعد READY");
-    });
-
-    // الجولة 1 (عقد الإغلاق CLOSED / RecvError): إسقاط `Sender` دون إرسال يُعيد `Err(RecvError)` بدل التعليق الحيّ
+    // عقد الإغلاق CLOSED / RecvError ثم إعادة استخدام نفس الخانة بأمان
     let mut closed_slot = OneShotSlot::<String>::new();
     let (tx2, rx2) = closed_slot.split();
     drop(tx2);
     assert_eq!(rx2.recv(), Err(RecvError));
-
-    // الجولة 2 بعد CLOSED: إعادة استخدام نفس الخانة عبر الخيوط بعد مسح الحالة `CLOSED`
-    let (tx2, rx2) = closed_slot.split();
-    thread::scope(|s| {
-        s.spawn(move || {
-            tx2.send(String::from("جولة ثانية آمنة بعد CLOSED"));
-        });
-        let received = s.spawn(move || rx2.recv()).join().unwrap().unwrap();
-        assert_eq!(received, "جولة ثانية آمنة بعد CLOSED");
-    });
+    assert_eq!(roundtrip(&mut closed_slot, "جولة ثانية آمنة بعد CLOSED"), "جولة ثانية آمنة بعد CLOSED");
 }
 ```
 

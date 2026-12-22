@@ -220,9 +220,8 @@ fn main() {
 
 const MAX_CODE_LEN: usize = 4096;
 const CAP_EMIT: u32 = 1 << 0;
-const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2;
-const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4; const OP_HOST_EMIT: u8 = 5;
-const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u8 = 9;
+const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2; const OP_STORE: u8 = 3; const OP_LOAD: u8 = 4;
+const OP_HOST_EMIT: u8 = 5; const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u8 = 9;
 
 #[derive(Debug, PartialEq, Eq)]
 enum VmError {
@@ -232,31 +231,21 @@ enum VmError {
 
 fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
     if code.len() > MAX_CODE_LEN { return Err(VmError::CodeTooLarge); }
-    let mut valid_offsets = [false; 256];
-    let mut jump_targets = [false; 256];
-    let mut ip = 0usize;
-
+    let (mut valid, mut targets, mut ip) = ([false; 256], [false; 256], 0usize);
     while let Some(&op) = code.get(ip) {
-        if let Some(slot) = valid_offsets.get_mut(ip) { *slot = true; }
+        if let Some(slot) = valid.get_mut(ip) { *slot = true; }
         let width = match op {
             OP_HALT | OP_ADD | OP_SUB | OP_HOST_EMIT => 1,
             OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
             OP_JMP | OP_JZ | OP_JNZ => {
-                let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
-                jump_targets[target] = true;
-                2
+                let target = usize::from(*code.get(ip.checked_add(1).ok_or(VmError::BadOpcode)?).ok_or(VmError::BadOpcode)?);
+                targets[target] = true; 2
             }
             _ => return Err(VmError::BadOpcode),
         };
-        let next = ip.checked_add(width).ok_or(VmError::BadOpcode)?;
-        if next > code.len() { return Err(VmError::BadOpcode); }
-        ip = next;
+        ip = ip.checked_add(width).filter(|&n| n <= code.len()).ok_or(VmError::BadOpcode)?;
     }
-
-    for (target, &referenced) in jump_targets.iter().enumerate() {
-        if referenced && !valid_offsets[target] { return Err(VmError::InvalidJumpTarget); }
-    }
+    if targets.iter().enumerate().any(|(t, &r)| r && !valid[t]) { return Err(VmError::InvalidJumpTarget); }
     Ok(())
 }
 
@@ -264,30 +253,25 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
     verify_jump_targets(code)?;
     const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const MAX_EMIT: usize = 16;
     let (mut stack, mut mem, mut emitted, mut ip) = (Vec::<i64>::new(), [0i64; MAX_MEM], Vec::new(), 0usize);
-
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?; // سدّ ضد DoS بالحلقات اللانهائية
         match op {
             OP_HALT => return Ok((stack.pop().ok_or(VmError::StackUnderflow)?, emitted)),
             OP_PUSH_U8 => {
-                let imm = *code.get(ip + 1).ok_or(VmError::BadOpcode)? as i64;
                 if stack.len() >= MAX_STACK { return Err(VmError::StackOverflow); }
-                stack.push(imm); ip += 2;
+                stack.push(*code.get(ip + 1).ok_or(VmError::BadOpcode)? as i64); ip += 2;
             }
             OP_ADD | OP_SUB => {
                 let (b, a) = (stack.pop().ok_or(VmError::StackUnderflow)?, stack.pop().ok_or(VmError::StackUnderflow)?);
-                let res = if op == OP_ADD { a.checked_add(b) } else { a.checked_sub(b) };
-                stack.push(res.ok_or(VmError::IntOverflow)?); ip += 1;
+                stack.push((if op == OP_ADD { a.checked_add(b) } else { a.checked_sub(b) }).ok_or(VmError::IntOverflow)?); ip += 1;
             }
             OP_STORE => {
-                let slot = *code.get(ip + 1).ok_or(VmError::BadOpcode)? as usize;
-                let val = stack.pop().ok_or(VmError::StackUnderflow)?;
+                let (slot, val) = (*code.get(ip + 1).ok_or(VmError::BadOpcode)? as usize, stack.pop().ok_or(VmError::StackUnderflow)?);
                 *mem.get_mut(slot).ok_or(VmError::MemoryOutOfBounds)? = val; ip += 2;
             }
             OP_LOAD => {
-                let slot = *code.get(ip + 1).ok_or(VmError::BadOpcode)? as usize;
                 if stack.len() >= MAX_STACK { return Err(VmError::StackOverflow); }
-                stack.push(*mem.get(slot).ok_or(VmError::MemoryOutOfBounds)?); ip += 2;
+                stack.push(*mem.get(*code.get(ip + 1).ok_or(VmError::BadOpcode)? as usize).ok_or(VmError::MemoryOutOfBounds)?); ip += 2;
             }
             OP_HOST_EMIT => {
                 if (caps & CAP_EMIT) == 0 { return Err(VmError::CapabilityDenied); } // لا سلطة محيطة
@@ -313,34 +297,21 @@ fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmEr
 }
 
 fn main() {
-    // 1) صلاحيات HostCall: رفض بدون CAP_EMIT ونجاح مع CAP_EMIT
     let prog = [OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_STORE, 0, OP_LOAD, 0, OP_HOST_EMIT, OP_LOAD, 0, OP_HALT];
     assert_eq!(run_vm(&prog, 100, 0), Err(VmError::CapabilityDenied));
     assert_eq!(run_vm(&prog, 100, CAP_EMIT), Ok((42, vec![42])));
-
-    // 2) تدفق التحكم (JMP / JZ / حلقة عدّ تنازلي JNZ لحساب 5+4+3+2+1 = 15)
     assert_eq!(run_vm(&[OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT], 10, 0), Ok((42, vec![])));
     assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JZ, 6, OP_PUSH_U8, 1, OP_PUSH_U8, 7, OP_HALT], 10, 0), Ok((7, vec![])));
-    let loop_sum = [
-        OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1,
-        OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1,
-        OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0,
-        OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT,
-    ];
+    let loop_sum = [OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT];
     assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
-
-    // 3) التحقق السكوني لأهداف القفز + سدّ طول البايت كود + سدّ الوقود + سقف المخرجات + ثابت "صفر انهيار"
     assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0), Err(VmError::InvalidJumpTarget));
     assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmError::InvalidJumpTarget));
     assert_eq!(run_vm(&[], 10, 0), Err(VmError::MissingHalt));
     assert_eq!(run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), Err(VmError::CodeTooLarge));
     assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmError::OutOfFuel));
-    let mut flood: Vec<u8> = (0..17).flat_map(|_| [OP_PUSH_U8, 7, OP_HOST_EMIT]).collect();
-    flood.push(OP_HALT);
+    let mut flood: Vec<u8> = (0..17).flat_map(|_| [OP_PUSH_U8, 7, OP_HOST_EMIT]).collect(); flood.push(OP_HALT);
     assert_eq!(run_vm(&flood, 100, CAP_EMIT), Err(VmError::OutputLimitExceeded));
-    for malformed in [&[][..], &[1], &[3, 99], &[4, 200], &[255, 255]] {
-        assert!(run_vm(malformed, 10, CAP_EMIT).is_err());
-    }
+    for malformed in [&[][..], &[1], &[3, 99], &[4, 200], &[255, 255]] { assert!(run_vm(malformed, 10, CAP_EMIT).is_err()); }
     println!("VM verified: Ok(42), loop_sum=15, all traps enforced");
 }
 ```

@@ -176,27 +176,13 @@ use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
 
 fn zeroize_slice<T: Default>(slice: &mut [T]) {
-    for item in slice {
-        // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ write_volatile يمنع حذف التصفير كـ Dead Store
-        unsafe { ptr::write_volatile(item, T::default()); }
-    }
+    // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ write_volatile يمنع حذف التصفير كـ Dead Store
+    for item in slice { unsafe { ptr::write_volatile(item, T::default()); } }
     compiler_fence(Ordering::SeqCst);
 }
-
-fn zeroize_vec(buf: &mut Vec<u8>) {
-    let cap = buf.capacity();
-    buf.resize(cap, 0);
-    zeroize_slice(buf.as_mut_slice());
-    buf.clear();
-}
-
+fn zeroize_vec(buf: &mut Vec<u8>) { buf.resize(buf.capacity(), 0); zeroize_slice(buf.as_mut_slice()); buf.clear(); }
 struct ZeroizingBuffer([u8; 64]);
-
-impl Drop for ZeroizingBuffer {
-    fn drop(&mut self) {
-        zeroize_slice(&mut self.0);
-    }
-}
+impl Drop for ZeroizingBuffer { fn drop(&mut self) { zeroize_slice(&mut self.0); } }
 
 // تطبيق حتمي لـ SHA-256 (FIPS 180-4) بـ std فقط (بدل DefaultHasher غير التشفيري)
 fn sha256(data: &[u8]) -> [u8; 32] {
@@ -210,21 +196,15 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut msg = Vec::with_capacity(data.len() + 72);
     msg.extend_from_slice(data);
     msg.push(0x80);
     while (msg.len() % 64) != 56 { msg.push(0); }
     msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-
     for block in msg.chunks_exact(64) {
         let mut w = [0u32; 64];
-        for (i, c) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
-        }
+        for (i, c) in block.chunks_exact(4).enumerate() { w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]); }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
@@ -233,11 +213,9 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = hh.wrapping_add(s1).wrapping_add((e & f) ^ ((!e) & g)).wrapping_add(K[i]).wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
+            let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
             hh = g; g = f; f = e; e = d.wrapping_add(t1);
             d = c; c = b; b = a; a = t1.wrapping_add(t2);
         }
@@ -258,9 +236,7 @@ enum KemSuite { X25519MlKem768 = 0x11EC } // المعرّف القياسي لـ 
 fn combine_hybrid_secrets(
     suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32], ct_binding: &[u8], context: &[u8],
 ) -> Result<[u8; 32], &'static str> {
-    if context.is_empty() || ct_binding.is_empty() {
-        return Err("context and ciphertext binding must not be empty");
-    }
+    if context.is_empty() || ct_binding.is_empty() { return Err("context and ciphertext binding must not be empty"); }
     let mut ikm = ZeroizingBuffer([0u8; 64]);
     ikm.0[..32].copy_from_slice(x25519_ss);
     ikm.0[32..].copy_from_slice(mlkem_ss);
@@ -282,17 +258,14 @@ fn main() {
         0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
     ];
     assert_eq!(sha256(b"abc"), nist_abc);
-
     let (classical, pqc) = ([0x11u8; 32], [0x22u8; 32]);
     let (ct_a, ct_b) = (b"mlkem768-ct-session-a", b"mlkem768-ct-session-b");
     let key_v1 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
     let key_v1_repeat = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
     let key_v2 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v2").unwrap();
     let key_other_ct = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_b, b"tls13-hybrid-v1").unwrap();
-
     assert_eq!(key_v1, key_v1_repeat);
-    assert_ne!(key_v1, classical);
-    assert_ne!(key_v1, pqc);
+    assert!(key_v1 != classical && key_v1 != pqc);
     assert_ne!(key_v1, key_v2);       // سياق مختلف => مفتاح مختلف (Domain Separation)
     assert_ne!(key_v1, key_other_ct); // نص مشفّر مختلف => مفتاح مختلف (Ciphertext Binding)
     assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, b"", b"ctx").is_err());

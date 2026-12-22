@@ -252,24 +252,16 @@ fn main() {
 الآن نُغلّف خدمة قابلة للفشل بطبقة `HandleError<S, F>` تحفظ خطأ `poll_ready` داخل `pending_err` فتختصر `call` وتعيد `503` دون استدعاء `inner.call` إطلاقًا (`calls == 0`)، وتحوّل أخطاء التنفيذ مثل `Elapsed` إلى `408`:
 
 ```rust
-use std::convert::Infallible;
-use std::error::Error;
-use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::{convert::Infallible, error::Error, fmt, future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Wake, Waker}};
 
 type BoxError = Box<dyn Error + Send + Sync + 'static>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
-#[derive(Debug)]
-struct Elapsed;
+#[derive(Debug)] struct Elapsed;
 impl fmt::Display for Elapsed { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("timeout") } }
 impl Error for Elapsed {}
 
-#[derive(Debug)]
-struct Overloaded;
+#[derive(Debug)] struct Overloaded;
 impl fmt::Display for Overloaded { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("overloaded") } }
 impl Error for Overloaded {}
 
@@ -292,7 +284,6 @@ impl AsyncService<&'static str> for Backend {
         if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
         if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
     }
-
     fn call(&mut self, req: &'static str) -> Self::Future {
         self.calls += 1;
         Box::pin(async move { if req == "/slow" { Err(Box::new(Elapsed) as BoxError) } else { Ok(200) } })
@@ -319,7 +310,6 @@ where
             Poll::Ready(Err(err)) => { self.pending_err = Some(err); Poll::Ready(Ok(())) }
         }
     }
-
     fn call(&mut self, req: R) -> Self::Future {
         let on_err = self.on_err;
         if let Some(err) = self.pending_err.take() {
@@ -335,10 +325,8 @@ impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
 
 fn block_once<F: Future + ?Sized>(mut fut: Pin<&mut F>) -> F::Output {
     let waker: Waker = Arc::new(NoopWake).into();
-    let mut cx = Context::from_waker(&waker);
-    match fut.as_mut().poll(&mut cx) { Poll::Ready(v) => v, Poll::Pending => panic!("expected ready") }
+    match fut.as_mut().poll(&mut Context::from_waker(&waker)) { Poll::Ready(v) => v, Poll::Pending => panic!("expected ready") }
 }
-
 fn map_box_err(err: BoxError) -> u16 {
     if err.is::<Elapsed>() { 408 } else if err.is::<Overloaded>() { 503 } else { 500 }
 }

@@ -264,20 +264,17 @@ fn main() {
 
 يربط المستخرج `FromRequestParts<Arc<AuthState>>` لقطة `JWKS` الخالية من الأقفال (`tokio::sync::watch`) بحارس التبريد (`refresh_gate`) وفحص `typ == "at+jwt"` و`exp - iat <= 900s` وفحص إلغاء `jti` قبل تسليم `VerifiedUser` لأي معالج `Axum`:
 
+#### أ) مستخرج `VerifiedUser` (تحقق `JWT` + `JWKS` + `RevocationStore` بفشل مغلق)
+
 ```rust
-// [خارجي: يتطلب axum = "0.8" و axum_extra و tokio و serde و jsonwebtoken و pasetors و oauth2 و openidconnect]
-use axum::{extract::FromRequestParts, http::{request::Parts, StatusCode}, routing::get, Router};
+// [خارجي: يتطلب axum = "0.8" و axum_extra و tokio و serde و jsonwebtoken و pasetors]
+use axum::{extract::FromRequestParts, http::{request::Parts, StatusCode}};
 use axum_extra::{headers::{authorization::Bearer, Authorization}, TypedHeader};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use oauth2::{PkceCodeChallenge, CsrfToken};
-use openidconnect::Nonce;
-use pasetors::{claims::{Claims, ClaimsValidationRules}, keys::SymmetricKey, local, version4::V4, ImplicitAssertion};
+use pasetors::{keys::SymmetricKey, version4::V4};
 use std::{collections::HashMap, sync::Arc};
 
-struct JwksEntry {
-    alg: Algorithm,    // مثبَّتة بـ Algorithm::EdDSA (غير متماثلة، لا HS256 أبدًا)
-    key: DecodingKey,  // مفتاح تحقق عام Ed25519 فقط
-}
+struct JwksEntry { alg: Algorithm, key: DecodingKey } // مثبَّتة بـ Algorithm::EdDSA (لا HS256 أبدًا)
 
 trait RevocationStore: Send + Sync {
     fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
@@ -285,12 +282,10 @@ trait RevocationStore: Send + Sync {
 }
 
 struct AuthState {
-    // لقطات قراءة حرة من القفل عبر watch حتى لا تنتظر الطلبات المخزَّنة أثناء تحديث الشبكة
-    jwks_tx: tokio::sync::watch::Sender<Arc<HashMap<String, JwksEntry>>>,
-    // بوابة غير متزامنة بساعة رتيبة (Instant) لتجنّب قفزات NTP وتسلسل التحديث البطيء
-    refresh_gate: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    jwks_tx: tokio::sync::watch::Sender<Arc<HashMap<String, JwksEntry>>>, // لقطات قراءة حرة من القفل
+    refresh_gate: tokio::sync::Mutex<Option<tokio::time::Instant>>,        // بوابة بساعة رتيبة ضد قفزات NTP
     jwks_cooldown: std::time::Duration,
-    revocations: Arc<dyn RevocationStore>, // مخزن إلغاء jti محدود بـ TTL
+    revocations: Arc<dyn RevocationStore>,
     paseto_key: SymmetricKey<V4>,
 }
 
@@ -300,28 +295,19 @@ enum Audience { One(String), Many(Vec<String>) } // RFC 7519 §4.1.3: aud قد �
 
 #[derive(serde::Deserialize)]
 struct AccessClaims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64, jti: String }
-
-struct VerifiedUser { iss: String, sub: String } // المفتاح الفريد للهوية هو الزوج (iss, sub) معًا لا sub وحده
+struct VerifiedUser { iss: String, sub: String } // المفتاح الفريد للهوية هو الزوج (iss, sub) معًا
 
 impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<AuthState>) -> Result<Self, Self::Rejection> {
-        let TypedHeader(Authorization(bearer)) =
-            TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state)
-                .await
-                .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let TypedHeader(Authorization(bearer)) = TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state)
+            .await.map_err(|_| StatusCode::UNAUTHORIZED)?;
 
         let header = decode_header(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        // تحصين RFC 8725 / RFC 9068: تطبيع header.typ (إزالة بادئة application/ اختياريًا) ومقارنة غير حساسة لحالة الأحرف (يطابق token_primitives::jwt::normalize_jwt_typ)
+        // تحصين RFC 8725 / RFC 9068: تطبيع header.typ (إزالة بادئة application/ اختياريًا) ومقارنة غير حساسة لحالة الأحرف
         let normalized_typ = header.typ.as_deref().and_then(|t| match t.split_once('/') {
-            Some((prefix, sub))
-                if prefix.eq_ignore_ascii_case("application")
-                    && !sub.is_empty()
-                    && !sub.contains('/') =>
-            {
-                Some(sub)
-            }
+            Some((prefix, sub)) if prefix.eq_ignore_ascii_case("application") && !sub.is_empty() && !sub.contains('/') => Some(sub),
             Some(_) => None,
             None if !t.is_empty() => Some(t),
             None => None,
@@ -336,7 +322,7 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
             let snapshot = Arc::clone(&*state.jwks_tx.borrow());
             snapshot.get(&kid).map(|e| (e.alg, e.key.clone()))
         }
-        .ok_or(StatusCode::UNAUTHORIZED)?; // المسار البطيء: refresh_gate.lock().await ثم ختم Instant فور اكتمال fetch_jwks().await ورفض JWKS الفارغ/kid الفارغ أو المكرر قبل send_replace
+        .ok_or(StatusCode::UNAUTHORIZED)?; // المسار البطيء: refresh_gate.lock().await ثم ختم Instant فور اكتمال fetch_jwks().await
 
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS (يرفض خلط EdDSA -> HS256 فورًا)
         let mut val = Validation::new(pinned_alg);
@@ -348,7 +334,6 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 
         let data = decode::<AccessClaims>(bearer.token(), &key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
         let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
-        // فحص عمر الرمز بصرامة (exp > iat، exp - iat <= 900s، ورفض iat المستقبلي) وفق RFC 8725
         if data.claims.exp <= data.claims.iat
             || data.claims.exp - data.claims.iat > 900
             || data.claims.iat > now_unix.saturating_add(val.leeway)
@@ -359,22 +344,32 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
         if state.revocations.retention_leeway_secs() < val.leeway {
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
-        // فحص إلغاء jti بفشل مغلق مع إزاحة خلفية بمقدار val.leeway طوال نافذة هامش الساعة
         if data.claims.jti.trim().is_empty()
-            || state
-                .revocations
-                .is_revoked_at(&data.claims.jti, now_unix.saturating_sub(val.leeway))
+            || state.revocations.is_revoked_at(&data.claims.jti, now_unix.saturating_sub(val.leeway))
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
         Ok(VerifiedUser { iss: data.claims.iss, sub: data.claims.sub })
     }
 }
+```
+
+#### ب) فك تشفير `PASETO v4.local` بربط `ImplicitAssertion`، وبدء `OIDC PKCE`، وربط `Router`
+
+بعد عزل التحقق من `JWT` في المستخرج، نفصل منطق رموز الجلسة الداخلية (`PASETO v4.local` مع ربط `tenant_id` دون كشفه في الحمولة) وطلبات تفويض `OIDC + PKCE S256` وربطها بموجّه `Axum`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و pasetors و oauth2 و openidconnect]
+use axum::{routing::get, Router};
+use oauth2::{CsrfToken, PkceCodeChallenge};
+use openidconnect::Nonce;
+use pasetors::{claims::ClaimsValidationRules, keys::SymmetricKey, local, version4::V4, ImplicitAssertion};
+use std::sync::Arc;
 
 fn verify_paseto_v4_local(token: &str, key: &SymmetricKey<V4>, tenant_id: &str) -> Result<String, pasetors::errors::Error> {
     let untrusted = pasetors::token::UntrustedToken::<pasetors::Local, V4>::try_from(token)?;
     let rules = ClaimsValidationRules::new();
-    // Implicit Assertion: يربط التشفير بـ tenant_id دون كتابته داخل الرمز! (ومرّر Some(&footer) للتحقق من Footer عند استخدامه)
+    // Implicit Assertion: يربط التشفير بـ tenant_id دون كتابته داخل الرمز! (ومرّر Some(&footer) عند استخدام Footer)
     let trusted = local::decrypt(key, &untrusted, &rules, None, Some(&ImplicitAssertion::from(tenant_id.as_bytes())))?;
     Ok(trusted.payload().to_string())
 }

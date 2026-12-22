@@ -99,6 +99,10 @@ verus! {
 
 في أنظمة الإنتاج والأمن، لا نبرهن دوال رياضية معزولة فحسب؛ بل نربط **الحالة التنفيذية (`exec`)** بـ **نموذج رياضي شبح (`Ghost<Seq<u64>>`)** و **إذن قدرة خطّي (`Tracked<WritePermit>`)** بحيث يثبت Z3 لكل سعة `cap > 0` استحالة تجاوز الحدود أو الفيضان أو الكتابة دون إذن القناة الصحيح:
 
+### الخطوة 1: إذن القدرة الخطّي (`WritePermit`) والثابت التمثيلي (`well_formed`) والمُنشئ `new`
+
+نُغلّف البنية داخل وحدة مغلقة `pub mod ring_buffer` ونخصّص زوج المورد الفريد `GhostVarAuth::new(())` داخليًا حتى يستحيل تزوير الإذن، مع برهان تأسيس الثابت `well_formed` عند البناء:
+
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
 pub mod ring_buffer {
@@ -109,23 +113,15 @@ pub mod ring_buffer {
     verus! {
     /// إذن كتابة خطّي (0 بايت وقت التشغيل): يحتفظ برمز `GhostVar<()>` خاص داخل الوحدة
     /// مقترن بسلطة `GhostVarAuth<()>` وحيدة فلا يُنسَخ ولا يُزوَّر ولا يُستنسَخ عبر طابور وهمي
-    pub tracked struct WritePermit {
-        token: GhostVar<()>,
-    }
+    pub tracked struct WritePermit { token: GhostVar<()> }
 
     impl WritePermit {
         /// دالة مواصفات مغلقة: تتيح مطابقة الهوية في العقود دون كشف `GhostVar<()>` الخاص
-        pub closed spec fn id(&self) -> Loc {
-            self.token.id()
-        }
+        pub closed spec fn id(&self) -> Loc { self.token.id() }
     }
 
     pub struct BoundedRingBuffer {
-        buf: Vec<u64>,
-        cap: usize,
-        head: usize,
-        len: usize,
-        next_seq: u64,
+        buf: Vec<u64>, cap: usize, head: usize, len: usize, next_seq: u64,
         model: Ghost<Seq<u64>>,          // نموذج FIFO مجرد: يُمحى قبل كود الآلة
         auth: Tracked<GhostVarAuth<()>>, // سلطة الهوية الفريدة المقترنة بإذن الكتابة
     }
@@ -143,9 +139,8 @@ pub mod ring_buffer {
             &&& self.head < self.cap
             &&& self.len <= self.cap
             &&& self.model@.len() == self.len as int
-            &&& forall|i: int|
-                0 <= i < self.len as int ==>
-                    #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
+            &&& forall|i: int| 0 <= i < self.len as int ==>
+                #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
         }
 
         /// دوال مواصفات مغلقة تخفي الحقول الخاصة عن العقود العامة
@@ -156,8 +151,7 @@ pub mod ring_buffer {
 
         /// إنشاء طابور فارغ مع تخصيص زوج قدرة فريد داخليًا (بلا معرف يختاره المستدعي!)
         pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
-            requires
-                cap > 0,
+            requires cap > 0,
             ensures
                 res.0.well_formed(),
                 res.0.view() == Seq::<u64>::empty(),
@@ -168,9 +162,7 @@ pub mod ring_buffer {
             let mut buf: Vec<u64> = Vec::new();
             let mut i: usize = 0;
             while i < cap
-                invariant
-                    i <= cap,
-                    buf@.len() == i as int,
+                invariant i <= cap, buf@.len() == i as int,
                 decreases cap - i,
             {
                 buf.push(0u64);
@@ -179,64 +171,67 @@ pub mod ring_buffer {
             let tracked (auth, permit_token) = GhostVarAuth::new(());
             let rb = BoundedRingBuffer {
                 buf, cap, head: 0, len: 0, next_seq: 0,
-                model: Ghost(Seq::empty()),
-                auth: Tracked(auth),
+                model: Ghost(Seq::empty()), auth: Tracked(auth),
             };
-            let tracked permit = WritePermit { token: permit_token };
-            (rb, Tracked(permit))
-        }
-
-        /// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
-        proof fn lemma_tail_distinct(&self, i: int)
-            requires
-                self.well_formed(),
-                self.len < self.cap,
-                0 <= i < self.len as int,
-            ensures
-                self.slot_index(i) != self.slot_index(self.len as int),
-        {
-            let h = self.head as int;
-            let c = self.cap as int;
-            let l = self.len as int;
-            assert(0 < l - i < c);
-            if h + i < c && h + l < c {
-                assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
-                assert((h + l) % c == h + l) by (nonlinear_arith) requires 0 <= h + l < c;
-            } else if h + i < c && h + l >= c {
-                assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
-                assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
-                assert(h + l - c < h + i);
-            } else {
-                assert((h + i) % c == h + i - c) by (nonlinear_arith) requires c <= h + i < 2 * c;
-                assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
-            }
-        }
-
-        /// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
-        pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
-            requires
-                old(self).well_formed(),
-                permit.id() == old(self).id_spec(),
-            ensures
-                final(self).well_formed(),
-                final(self).id_spec() == old(self).id_spec(),
-                final(self).view() == old(self).view(),
-                match res {
-                    Some(seq) => seq as nat == old(self).next_seq_spec()
-                              && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
-                    None      => old(self).next_seq_spec() == u64::MAX as nat
-                              && final(self).next_seq_spec() == old(self).next_seq_spec(),
-                },
-        {
-            if self.next_seq == u64::MAX {
-                None
-            } else {
-                let current = self.next_seq;
-                self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
-                Some(current)
-            }
+            (rb, Tracked(WritePermit { token: permit_token }))
         }
     }
+    }
+}
+```
+
+### الخطوة 2: لمّة عدم التصادم (`lemma_tail_distinct`) وتخصيص التسلسل الرتيب (`allocate_seq`)
+
+داخل الكتلة نفسها `impl BoundedRingBuffer`، نبرهن بـ `nonlinear_arith` أن خانة الذيل لا تصطدم بأي خانة حيّة عند `len < cap`، ثم نشترط تمرير الإذن الخطّي `Tracked<&WritePermit>` لتخصيص رقم تسلسل رتيب بلا فيضان:
+
+```rust
+// [أداة: يتطلب مدقّق Verus (verus-lang) — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
+/// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
+proof fn lemma_tail_distinct(&self, i: int)
+    requires
+        self.well_formed(),
+        self.len < self.cap,
+        0 <= i < self.len as int,
+    ensures
+        self.slot_index(i) != self.slot_index(self.len as int),
+{
+    let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
+    assert(0 < l - i < c);
+    if h + i < c && h + l < c {
+        assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+        assert((h + l) % c == h + l) by (nonlinear_arith) requires 0 <= h + l < c;
+    } else if h + i < c && h + l >= c {
+        assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+        assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
+        assert(h + l - c < h + i);
+    } else {
+        assert((h + i) % c == h + i - c) by (nonlinear_arith) requires c <= h + i < 2 * c;
+        assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
+    }
+}
+
+/// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
+pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
+    requires
+        old(self).well_formed(),
+        permit.id() == old(self).id_spec(),
+    ensures
+        final(self).well_formed(),
+        final(self).id_spec() == old(self).id_spec(),
+        final(self).view() == old(self).view(),
+        match res {
+            Some(seq) => seq as nat == old(self).next_seq_spec()
+                      && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
+            None      => old(self).next_seq_spec() == u64::MAX as nat
+                      && final(self).next_seq_spec() == old(self).next_seq_spec(),
+        },
+{
+    if self.next_seq == u64::MAX {
+        None
+    } else {
+        let current = self.next_seq;
+        self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
+        Some(current)
     }
 }
 ```

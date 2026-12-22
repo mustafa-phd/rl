@@ -948,8 +948,8 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_length(block, root, errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
-            self.assertIn("151 lines", errors[0])
-            self.assertIn("150 lines", errors[0])
+            self.assertIn("101 lines", errors[0])
+            self.assertIn("100 lines", errors[0])
 
     def test_external_skipped_block_also_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -961,7 +961,7 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             lesson = root / "level-05-web-and-databases" / "99-demo.md"
             lesson.parent.mkdir(parents=True)
             big_external = "\n".join(
-                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(155)]
+                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(105)]
             )
             lesson.write_text(
                 "# 5.99\n\n"
@@ -981,6 +981,69 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             self.assertEqual(rc_fail, 1)
             rc_disabled = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
             self.assertEqual(rc_disabled, 0)
+
+
+class TestLenMetaAndTableRowGuardrails(unittest.TestCase):
+    def _minimal_lesson(self, preamble: str, body_extra: str = "") -> str:
+        return (
+            f"# 1.1\n\n{preamble}\n"
+            "**خريطة الدرس:** خريطة موجزة.\n\n"
+            f"## مثال عملي\n\n{body_extra}\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_opening_meta_announcement_before_roadmap_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._minimal_lesson("في هذا الدرس ستتعلّم كل شيء عن المتغيرات.\n")
+            errors: list[str] = []
+            verify_course.verify_len_structure(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("في هذا الدرس", errors[0])
+
+    def test_direct_opening_and_body_phrase_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._minimal_lesson(
+                "المتغير في Rust ثابت افتراضيًا.\n",
+                body_extra="في هذا الدرس نستخدم هذا المثال فقط داخل المتن.\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_len_structure(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_readme_table_row_length_enforced_only_on_target_readmes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_str in ("README.md", "examples/README.md", "exercises/README.md"):
+                path = root / rel_str
+                path.parent.mkdir(parents=True, exist_ok=True)
+                exact = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 4)) + " |"
+                over = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 3)) + " |"
+                errors_ok: list[str] = []
+                verify_course.verify_readme_table_row_length(path, f"{exact}\n", root, errors_ok)
+                self.assertEqual(errors_ok, [])
+                errors_fail: list[str] = []
+                verify_course.verify_readme_table_row_length(path, f"{over}\n", root, errors_fail)
+                self.assertEqual(len(errors_fail), 1)
+                self.assertIn(f"{rel_str}:1", errors_fail[0])
+                self.assertIn("601 chars", errors_fail[0])
+
+            other = root / "level-01-foundations" / "README.md"
+            other.parent.mkdir(parents=True, exist_ok=True)
+            errors_other: list[str] = []
+            verify_course.verify_readme_table_row_length(other, "| " + ("x" * 700) + " |\n", root, errors_other)
+            self.assertEqual(errors_other, [])
 
 
 class TestSecurityDriftGuardrails(unittest.TestCase):

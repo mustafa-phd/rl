@@ -76,18 +76,10 @@ fn main() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpAction { Pass, Drop }
 
-const ETH_HLEN: usize = 14;
-const VLAN_TAG_LEN: usize = 4;
-const MAX_VLAN_TAGS: usize = 2;
-const IPV4_MIN_HLEN: usize = 20;
-const IPV6_HLEN: usize = 40;
-const L4_PORTS_LEN: usize = 4;
-const ETH_P_IPV4: u16 = 0x0800;
-const ETH_P_8021Q: u16 = 0x8100;
-const ETH_P_8021AD: u16 = 0x88A8;
-const ETH_P_IPV6: u16 = 0x86DD;
-const IPPROTO_TCP: u8 = 6;
-const IPPROTO_UDP: u8 = 17;
+const ETH_HLEN: usize = 14; const VLAN_TAG_LEN: usize = 4; const MAX_VLAN_TAGS: usize = 2;
+const IPV4_MIN_HLEN: usize = 20; const IPV6_HLEN: usize = 40; const L4_PORTS_LEN: usize = 4;
+const ETH_P_IPV4: u16 = 0x0800; const ETH_P_8021Q: u16 = 0x8100; const ETH_P_8021AD: u16 = 0x88A8;
+const ETH_P_IPV6: u16 = 0x86DD; const IPPROTO_TCP: u8 = 6; const IPPROTO_UDP: u8 = 17;
 const BLOCKED_PORTS: [u16; 2] = [23, 2323]; // حظر Telnet فورًا عند بطاقة الشبكة
 
 #[inline]
@@ -98,8 +90,7 @@ fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
 
 fn peel_vlan(pkt: &[u8]) -> Option<(u16, usize)> {
     if pkt.len() < ETH_HLEN { return None; }
-    let mut et = read_be_u16(pkt, 12)?;
-    let mut off = ETH_HLEN;
+    let (mut et, mut off) = (read_be_u16(pkt, 12)?, ETH_HLEN);
     for _ in 0..MAX_VLAN_TAGS {
         if et != ETH_P_8021Q && et != ETH_P_8021AD { break; }
         let next = off.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
@@ -113,14 +104,10 @@ fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     let Some((ethertype, offset)) = peel_vlan(pkt) else { return XdpAction::Drop; };
     let (proto, l4_offset) = match ethertype {
         ETH_P_IPV4 => {
-            let Some(hdr) = offset.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(offset..e)) else {
-                return XdpAction::Drop;
-            };
+            let Some(hdr) = offset.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(offset..e)) else { return XdpAction::Drop; };
             let (version, ihl) = (hdr[0] >> 4, (hdr[0] & 0x0F) as usize);
             if version != 4 || ihl < 5 { return XdpAction::Drop; }
-            if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 {
-                return XdpAction::Drop; // شظية IPv4 غير أولية -> Fail-Closed
-            }
+            if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 { return XdpAction::Drop; } // شظية IPv4 غير أولية
             let Some(l4) = ihl.checked_mul(4).and_then(|h| offset.checked_add(h)).filter(|&o| o <= pkt.len()) else {
                 return XdpAction::Drop;
             };
@@ -139,9 +126,7 @@ fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
         .checked_add(L4_PORTS_LEN)
         .filter(|&end| end <= pkt.len())
         .and_then(|_| read_be_u16(pkt, l4_offset.checked_add(2)?))
-    else {
-        return XdpAction::Drop; // ترويسة L4 مبتورة -> Fail-Closed
-    };
+    else { return XdpAction::Drop; }; // ترويسة L4 مبتورة -> Fail-Closed
     if BLOCKED_PORTS.contains(&dst_port) { XdpAction::Drop } else { XdpAction::Pass }
 }
 
@@ -149,28 +134,21 @@ fn main() {
     let mut vlan_v4_telnet = [0u8; 42];
     vlan_v4_telnet[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     vlan_v4_telnet[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    vlan_v4_telnet[18] = 0x45; // IPv4, IHL=5 (20B)
-    vlan_v4_telnet[27] = IPPROTO_TCP;
+    vlan_v4_telnet[18] = 0x45; vlan_v4_telnet[27] = IPPROTO_TCP;
     vlan_v4_telnet[40..42].copy_from_slice(&23u16.to_be_bytes());
 
     let mut qinq_v6_telnet = [0u8; 66];
     qinq_v6_telnet[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
     qinq_v6_telnet[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     qinq_v6_telnet[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
-    qinq_v6_telnet[22] = 6 << 4;
-    qinq_v6_telnet[28] = IPPROTO_TCP;
+    qinq_v6_telnet[22] = 6 << 4; qinq_v6_telnet[28] = IPPROTO_TCP;
     qinq_v6_telnet[64..66].copy_from_slice(&23u16.to_be_bytes());
 
-    let mut qinq_v6_https = qinq_v6_telnet;
-    qinq_v6_https[64..66].copy_from_slice(&443u16.to_be_bytes());
-
-    let mut arp = [0u8; 42];
-    arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
-
+    let mut qinq_v6_https = qinq_v6_telnet; qinq_v6_https[64..66].copy_from_slice(&443u16.to_be_bytes());
+    let mut arp = [0u8; 42]; arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
     let mut frag_v4_https = vlan_v4_telnet;
     frag_v4_https[24..26].copy_from_slice(&0x0001u16.to_be_bytes()); // frag_offset = 1
     frag_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
-
     let mut df_v4_https = vlan_v4_telnet;
     df_v4_https[24..26].copy_from_slice(&0x4000u16.to_be_bytes()); // DF فقط (frag_offset = 0)
     df_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
@@ -204,19 +182,10 @@ fn main() {
 #![no_std]
 #![no_main]
 
-use aya_ebpf::{
-    bindings::xdp_action,
-    macros::{map, xdp},
-    maps::{HashMap, RingBuf},
-    programs::XdpContext,
-};
+use aya_ebpf::{bindings::xdp_action, macros::{map, xdp}, maps::{HashMap, RingBuf}, programs::XdpContext};
 
 #[repr(C)]
-pub struct DropEvent {
-    pub dst_port: u16,
-    pub proto: u8,
-    pub _pad: u8,
-}
+pub struct DropEvent { pub dst_port: u16, pub proto: u8, pub _pad: u8 }
 
 #[map]
 static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
@@ -227,27 +196,17 @@ static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 #[xdp]
 pub fn xdp_firewall(ctx: XdpContext) -> u32 {
-    match try_xdp_firewall(ctx) {
-        Ok(action) => action,
-        Err(()) => xdp_action::XDP_DROP, // Fail-Closed عند بتر الحزمة
-    }
+    try_xdp_firewall(ctx).unwrap_or(xdp_action::XDP_DROP) // Fail-Closed عند بتر الحزمة
 }
 
 #[inline(always)]
 fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
-    let start = ctx.data();
-    let end = ctx.data_end();
-    let len = core::mem::size_of::<T>();
-    // نحرس الإزاحة وحجم النوع ضد الالتفاف وتجاوز سقف الحزمة (0xFFFF) بلا أي مسار `panic!`،
-    // ثم نشتق المؤشّر مرة واحدة (`ptr = start + offset`) ونفحص `ptr + len > end` على
-    // نفس سجل `PTR_TO_PACKET` حتى يثبت مدقّق eBPF المدى الآمن للمؤشّر المُعاد مع الإزاحات الديناميكية.
-    if offset > 0xFFFF || len > 0xFFFF {
-        return Err(());
-    }
+    let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
+    // حراسة الإزاحة وحجم النوع ضد الالتفاف وتجاوز سقف الحزمة (0xFFFF) بلا `panic!`,
+    // ثم اشتقاق المؤشّر مرة واحدة وفحص `ptr + len > end` على نفس سجل `PTR_TO_PACKET`.
+    if offset > 0xFFFF || len > 0xFFFF { return Err(()); }
     let ptr = start + offset;
-    if ptr + len > end {
-        return Err(());
-    }
+    if ptr + len > end { return Err(()); }
     Ok(ptr as *const T)
 }
 
@@ -256,38 +215,28 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     // 1) ترويسة Ethernet (14B): قراءة EtherType عند الإزاحة 12..14 كـ `[u8; 2]` (محاذاة 1 بلا UB)
     // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
     let eth_type = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, 12)? });
-    if eth_type != 0x0800 {
-        return Ok(xdp_action::XDP_PASS); // الإطارات غير IPv4 (مثل ARP/IPv6) تمرّ للمكدّس
-    }
+    if eth_type != 0x0800 { return Ok(xdp_action::XDP_PASS); }
 
     // 2) ترويسة IPv4 الثابتة (20B على الأقل عند الإزاحة 14..34)
     // SAFETY: أثبتت `ptr_at` أن `[14..34]` داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
     let ipv4 = unsafe { &*ptr_at::<[u8; 20]>(&ctx, 14)? };
-    let version = ipv4[0] >> 4;
-    let ihl = (ipv4[0] & 0x0F) as usize;
-    if version != 4 || ihl < 5 {
-        return Err(()); // ترويسة IPv4 مشوّهة أو ihl < 5 -> Fail-Closed (XDP_DROP)
-    }
+    let (version, ihl) = (ipv4[0] >> 4, (ipv4[0] & 0x0F) as usize);
+    if version != 4 || ihl < 5 { return Err(()); } // ترويسة IPv4 مشوّهة -> Fail-Closed (XDP_DROP)
     // شظايا IPv4 غير الأولية (`frag_offset != 0`) لا تحمل ترويسة L4 -> Fail-Closed (XDP_DROP)
-    if (u16::from_be_bytes([ipv4[6], ipv4[7]]) & 0x1FFF) != 0 {
-        return Err(());
-    }
+    if (u16::from_be_bytes([ipv4[6], ipv4[7]]) & 0x1FFF) != 0 { return Err(()); }
 
     // التحقق من كامل طول ترويسة IPv4 (شاملةً الخيارات IHL * 4) قبل التوجيه حسب البروتوكول -> Fail-Closed
     let l4_off = 14 + ihl * 4;
     ptr_at::<[u8; 0]>(&ctx, l4_off)?;
 
     let proto = ipv4[9];
-    if proto != 6 && proto != 17 {
-        return Ok(xdp_action::XDP_PASS); // بروتوكولات غير TCP/UDP (مثل ICMP) تمرّ
-    }
+    if proto != 6 && proto != 17 { return Ok(xdp_action::XDP_PASS); }
 
     // 3) منفذ الوجهة L4 (البايتان 2..4 من ترويسة TCP/UDP بعد ترويسة IPv4 الكاملة)
     // SAFETY: أثبتت `ptr_at` أن `[l4_off + 2..l4_off + 4]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
     let dst_port = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, l4_off + 2)? });
 
-    // تعيد `get_ptr` مؤشّرًا خامًا `Option<*const u8>` بلا `unsafe`، فتتحقق من وجود المفتاح
-    // دون إنشاء مرجع مشترك `&u8` قد يسبّب سباق بيانات أو انتهاك قواعد الترادف (Aliasing UB).
+    // تعيد `get_ptr` مؤشّرًا خامًا `Option<*const u8>` بلا `unsafe`، فتتجنّب إنشاء `&u8` وسباقات الترادف
     if BLOCKED_PORTS.get_ptr(&dst_port).is_some() {
         if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
             entry.write(DropEvent { dst_port, proto, _pad: 0 });
@@ -298,14 +247,10 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     Ok(xdp_action::XDP_PASS)
 }
 
-// معالج الفزع الإلزامي في #![no_std] لبرنامج eBPF:
-// يجب ألّا يصل إليه أي مسار تنفيذ (بفضل panic="abort" وفحوصات الحدود الصفرية للـ panic)،
-// فيحذفه LLVM بالكامل قبل تسليم البايت كود لمدقّق النواة.
+// معالج الفزع الإلزامي في #![no_std]: يحذفه LLVM (DCE) مع panic="abort" وانعدام مسارات الفزع
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
-}
+fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 ### محمّل فضاء المستخدم الإنتاجي باستخدام **`aya`** (التحميل، الربط، الخرائط، والإيقاف الآمن)

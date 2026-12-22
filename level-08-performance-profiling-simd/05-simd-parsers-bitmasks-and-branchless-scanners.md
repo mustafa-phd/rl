@@ -120,12 +120,11 @@ fn main() {
 - **تحويل النتيجة إلى قناع 64-بت:** مقارنة `(lo & hi) == 0` بـ `_mm256_cmpeq_epi8` ثم `_mm256_movemask_epi8` تعطينا `non_s0` (32 بتًا للـ 32 بايت الأولى) و `non_s1` (32 بتًا للـ 32 بايت التالية)، وعكسهما يعطي: `struct_mask = !(non_s0 | (non_s1 << 32))`.
 
 ```rust
-// ✅ تصنيف 64 بايت دفعة واحدة بجدولَي Nibble عبر AVX2 (_mm256_shuffle_epi8) + مسار احتياطي محمول
+// ✅ تصنيف 64 بايت دفعة واحدة بجدولَي Nibble عبر AVX2 (_mm256_shuffle_epi8) و NEON + مسار احتياطي محمول
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
-
     let lo_tbl = _mm256_setr_epi8(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
@@ -134,35 +133,22 @@ unsafe fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
     );
-    let mask_0f = _mm256_set1_epi8(0x0F);
-    let zero = _mm256_setzero_si256();
-
-    let ptr = block.as_ptr();
+    let (mask_0f, zero, ptr) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256(), block.as_ptr());
     // SAFETY: `block` مصفوفة بطول 64 بايت بالضبط، والتحميل غير المحاذي (`loadu`) يقرأ `[0..32)` و `[32..64)` داخل حدودها.
-    let (v0, v1) = unsafe {
-        (
-            _mm256_loadu_si256(ptr as *const __m256i),
-            _mm256_loadu_si256(ptr.add(32) as *const __m256i),
-        )
-    };
-
+    let (v0, v1) = unsafe { (_mm256_loadu_si256(ptr as *const __m256i), _mm256_loadu_si256(ptr.add(32) as *const __m256i)) };
     let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
     let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
     let non_s0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), zero)) as u32 as u64;
-
     let lo1 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v1, mask_0f));
     let hi1 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), mask_0f));
     let non_s1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), zero)) as u32 as u64;
-
     !(non_s0 | (non_s1 << 32))
 }
 
 fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
     let mut mask = 0u64;
     for (i, &b) in block.iter().enumerate() {
-        if matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',') {
-            mask |= 1u64 << i;
-        }
+        if matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',') { mask |= 1u64 << i; }
     }
     mask
 }
@@ -171,36 +157,21 @@ fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
 #[target_feature(enable = "neon")]
 unsafe fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
     use std::arch::aarch64::*;
-
     const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
     const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
-    const BIT_WEIGHTS: [u8; 16] = [
-        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
-        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
-    ];
+    const BIT_WEIGHTS: [u8; 16] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80];
     let ptr = block.as_ptr();
     // SAFETY: `block` طوله 64 بايت، والجداول الثابتة بطول 16 بايت بالضبط.
     let (lo_tbl, hi_tbl, bit_mask, v0, v1, v2, v3) = unsafe {
-        (
-            vld1q_u8(LO_LANE.as_ptr()),
-            vld1q_u8(HI_LANE.as_ptr()),
-            vld1q_u8(BIT_WEIGHTS.as_ptr()),
-            vld1q_u8(ptr),
-            vld1q_u8(ptr.add(16)),
-            vld1q_u8(ptr.add(32)),
-            vld1q_u8(ptr.add(48)),
-        )
+        (vld1q_u8(LO_LANE.as_ptr()), vld1q_u8(HI_LANE.as_ptr()), vld1q_u8(BIT_WEIGHTS.as_ptr()),
+         vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)), vld1q_u8(ptr.add(48)))
     };
     let mask_0f = vdupq_n_u8(0x0F);
-    let mut classify = |v: uint8x16_t| -> uint8x16_t {
-        let m = vtstq_u8(
-            vqtbl1q_u8(lo_tbl, vandq_u8(v, mask_0f)),
-            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v)),
-        );
+    let classify = |v: uint8x16_t| -> uint8x16_t {
+        let m = vtstq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v, mask_0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v)));
         vandq_u8(m, bit_mask)
     };
-    let s0 = vpaddq_u8(classify(v0), classify(v1));
-    let s1 = vpaddq_u8(classify(v2), classify(v3));
+    let (s0, s1) = (vpaddq_u8(classify(v0), classify(v1)), vpaddq_u8(classify(v2), classify(v3)));
     let sum = vpaddq_u8(vpaddq_u8(s0, s1), vpaddq_u8(s0, s1));
     vgetq_lane_u64(vreinterpretq_u64_u8(sum), 0)
 }
@@ -221,12 +192,7 @@ fn classify_struct_64(block: &[u8; 64]) -> u64 {
 
 fn main() {
     let mut block = [b'x'; 64];
-    block[0] = b'{';
-    block[15] = b':';
-    block[31] = b',';
-    block[32] = b'[';
-    block[62] = b']';
-    block[63] = b'}';
+    for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] { block[idx] = ch; }
     let mask = classify_struct_64(&block);
     assert_eq!(mask, classify_struct_64_portable(&block));
     assert_eq!(mask.count_ones(), 6);
