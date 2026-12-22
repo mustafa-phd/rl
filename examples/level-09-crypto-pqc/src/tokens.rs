@@ -90,6 +90,7 @@ pub enum TokenError {
     PasetoPayloadTooShort,
     PasetoEncryptionFailed,
     PasetoDecryptionFailed,
+    PaeLengthOverflow,
     InvalidPkceVerifierLength(usize),
     InvalidPkceVerifierChar(u8),
 }
@@ -129,6 +130,7 @@ impl fmt::Display for TokenError {
             Self::PasetoDecryptionFailed => {
                 f.write_str("PASETO v4.local authentication or decryption failed")
             }
+            Self::PaeLengthOverflow => f.write_str("PAE encoded length overflow"),
             Self::InvalidPkceVerifierLength(len) => write!(
                 f,
                 "PKCE verifier length {len} outside RFC 7636 bounds ({PKCE_MIN_VERIFIER_LEN}..={PKCE_MAX_VERIFIER_LEN})"
@@ -151,6 +153,7 @@ impl From<PrimitiveError> for TokenError {
             PrimitiveError::PasetoPayloadTooShort => Self::PasetoPayloadTooShort,
             PrimitiveError::PasetoEncryptionFailed => Self::PasetoEncryptionFailed,
             PrimitiveError::PasetoDecryptionFailed => Self::PasetoDecryptionFailed,
+            PrimitiveError::PaeLengthOverflow => Self::PaeLengthOverflow,
             PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
             PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
         }
@@ -459,10 +462,10 @@ mod tests {
 
     #[test]
     fn pae_encode_is_canonical_and_prevents_concatenation_ambiguity() {
-        assert_eq!(pae_encode(&[]), 0u64.to_le_bytes());
+        assert_eq!(pae_encode(&[]).unwrap(), 0u64.to_le_bytes());
 
-        let a = pae_encode(&[b"ab", b"c"]);
-        let b = pae_encode(&[b"a", b"bc"]);
+        let a = pae_encode(&[b"ab", b"c"]).unwrap();
+        let b = pae_encode(&[b"a", b"bc"]).unwrap();
         assert_ne!(a, b);
 
         let mut expected = Vec::new();

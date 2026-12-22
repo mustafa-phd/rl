@@ -62,7 +62,7 @@ mod verification {
 - **`#[kani::proof]` (نقطة دخول البرهان):** سمة إجرائية تُسجّل الدالة كـ **حزمة تحقق (`Proof Harness`)** شبيهة بـ `#[test]`، لكن بدل تشغيلها بقيمة ملموسة، يبدأ Kani التنفيذ الرمزي من هذه الدالة ويحوّل جميع مساراتها الممكنة إلى صيغة منطقية (`CNF`) لمحرك SAT/SMT.
 - **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا كتبنا `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
-> **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن حزمة [`level-12-verification`](../examples/level-12-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`، أو نفّذ `cargo kani -Z function-contracts` من داخل مجلد الحزمة عند تثبيت `cargo-kani` (مطابقًا لسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
+> **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و `clamp_u32` و `RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن حزمة [`level-12-verification`](../examples/level-12-verification/)؛ شغّل اختبارات `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`، أو نفّذ `cargo kani -Z function-contracts -Z stubbing` من داخل مجلد الحزمة عند تثبيت `cargo-kani` (مطابقًا لسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و `clamp_u32`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
@@ -183,7 +183,7 @@ fn prove_nonce_framing() {
 3. في الدالة الكبرى، تستبدل الاستدعاء بـ **`#[kani::stub_verified(callee)]`**؛ فيتحقق Kani تلقائيًا من أن الدالة الكبرى تُلبي `requires` ثم يفترض تحقق `ensures` دون إعادة فكّ جسم `callee`!
 
 ```rust
-// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts`]
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
 #[cfg_attr(kani, kani::requires(lo <= hi))]
 #[cfg_attr(kani, kani::ensures(|&res| res >= lo && res <= hi))]
 fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
@@ -198,7 +198,8 @@ fn verify_clamp_contract() {
 
 #[cfg(kani)]
 #[kani::proof]
-#[kani::stub_verified(clamp_u32)] // يستخدم العقد المثبَت بدل فكّ جسم clamp_u32!
+// يستخدم العقد المثبَت بدل فكّ جسم clamp_u32 (يتطلب `cargo kani -Z function-contracts -Z stubbing`)
+#[kani::stub_verified(clamp_u32)]
 fn verify_caller_using_contract() {
     let v: u32 = kani::any();
     let bounded = clamp_u32(v, 10, 100);

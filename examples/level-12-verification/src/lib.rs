@@ -315,6 +315,22 @@ mod tests {
         assert_eq!(committed.receipt(), (7, 500));
     }
 
+    #[test]
+    fn normalize_spaces_handles_unicode_whitespace() {
+        // مسافة غير قابلة للكسر (\u{00A0})، مسافة عريضة (\u{2003})، ومسافة أيديوغرافية (\u{3000})
+        let samples = [
+            "\u{00A0}rust\u{00A0}\u{00A0}lang\u{00A0}",
+            "\u{2003}\tمرحبا\u{3000}\u{00A0}بالعالم\n\u{00A0}",
+            "\u{00A0}\u{2003}\u{3000}",
+        ];
+        let expected = ["rust lang", "مرحبا بالعالم", ""];
+        for (input, exp) in samples.into_iter().zip(expected) {
+            let once = normalize_spaces(input);
+            assert_eq!(once, exp);
+            assert_eq!(normalize_spaces(&once), once);
+        }
+    }
+
     #[derive(Debug, Clone)]
     enum Op {
         Push(u8),
@@ -325,10 +341,24 @@ mod tests {
         prop_oneof![any::<u8>().prop_map(Op::Push), Just(Op::Pop)]
     }
 
+    /// استراتيجية موزونة تضمن زيارة القيم الحدية (`0`, `1`, `u32::MAX - 1`, `u32::MAX`)
+    /// اتساقًا مع تحذير الدرس 12.1 أن `any::<u32>()` سحب عشوائي منتظم لا يضمن إصابتها
+    /// ضمن 256 حالة افتراضية (بينما تغطي حزم **Kani** في وحدة `verification` أدناه
+    /// البرهان الشامل على جميع قيم `u32`).
+    fn boundary_weighted_u32() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            1 => Just(0u32),
+            1 => Just(1u32),
+            1 => Just(u32::MAX - 1),
+            1 => Just(u32::MAX),
+            8 => any::<u32>(),
+        ]
+    }
+
     proptest! {
         // 1) خاصية الرحلة الكاملة (Roundtrip): decode(encode(x)) == x
         #[test]
-        fn prop_u32_codec_roundtrip(x in any::<u32>()) {
+        fn prop_u32_codec_roundtrip(x in boundary_weighted_u32()) {
             prop_assert_eq!(decode_u32(encode_u32(x)), x);
         }
 
@@ -339,25 +369,32 @@ mod tests {
             prop_assert_eq!(rle_decode(&encoded), bytes);
         }
 
-        // 3) خاصية عدم التغير بالتكرار (Idempotence): f(f(s)) == f(s)
+        // 3) خاصية عدم التغير بالتكرار (Idempotence): f(f(s)) == f(s) شاملة مسافات Unicode
         #[test]
-        fn prop_normalize_spaces_is_idempotent(s in "[a-z \\t\\n]{0,64}") {
+        fn prop_normalize_spaces_is_idempotent(s in "[a-z \\t\\n\\u{00A0}\\u{2003}\\u{3000}]{0,64}") {
             let once = normalize_spaces(&s);
             prop_assert_eq!(normalize_spaces(&once), once);
         }
 
-        // 4) خصائص safe_midpoint: ضمن الحدود + تبديلية دون فيضان
+        // 4) خصائص safe_midpoint: ضمن الحدود + تبديلية دون فيضان (والبرهان الشامل في Kani أدناه)
         #[test]
-        fn prop_safe_midpoint_bounds_and_symmetry(a in any::<u32>(), b in any::<u32>()) {
+        fn prop_safe_midpoint_bounds_and_symmetry(
+            a in boundary_weighted_u32(),
+            b in boundary_weighted_u32()
+        ) {
             let m = safe_midpoint(a, b);
             prop_assert!(m >= a.min(b));
             prop_assert!(m <= a.max(b));
             prop_assert_eq!(m, safe_midpoint(b, a));
         }
 
-        // 5) خصائص clamp_u32 والخصم الآمن بالتشبع
+        // 5) خصائص clamp_u32 والخصم الآمن بالتشبع (والبرهان الشامل في Kani أدناه)
         #[test]
-        fn prop_clamp_and_saturating_discount(val in any::<u32>(), a in any::<u32>(), b in any::<u32>()) {
+        fn prop_clamp_and_saturating_discount(
+            val in boundary_weighted_u32(),
+            a in boundary_weighted_u32(),
+            b in boundary_weighted_u32()
+        ) {
             let lo = a.min(b);
             let hi = a.max(b);
             let clamped = clamp_u32(val, lo, hi);

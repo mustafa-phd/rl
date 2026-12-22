@@ -94,6 +94,7 @@ pub enum PrimitiveError {
     PasetoPayloadTooShort,
     PasetoEncryptionFailed,
     PasetoDecryptionFailed,
+    PaeLengthOverflow,
     InvalidPkceVerifierLength(usize),
     InvalidPkceVerifierChar(u8),
 }
@@ -113,6 +114,7 @@ impl fmt::Display for PrimitiveError {
             Self::PasetoDecryptionFailed => {
                 f.write_str("PASETO v4.local authentication or decryption failed")
             }
+            Self::PaeLengthOverflow => f.write_str("PAE encoded length overflow"),
             Self::InvalidPkceVerifierLength(len) => write!(
                 f,
                 "PKCE verifier length {len} outside RFC 7636 bounds ({PKCE_MIN_VERIFIER_LEN}..={PKCE_MAX_VERIFIER_LEN})"
@@ -146,26 +148,31 @@ pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
     tag
 }
 
+fn pae_encoded_len(
+    piece_lens: impl IntoIterator<Item = usize>,
+    piece_count: usize,
+) -> Option<usize> {
+    let header_len = piece_count.checked_mul(8)?.checked_add(8)?;
+    piece_lens
+        .into_iter()
+        .try_fold(header_len, |acc, len| acc.checked_add(len))
+}
+
 /// ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO.
 ///
 /// يكتب عدد القطع كـ `u64` بترتيب `Little-Endian`، ثم لكل قطعة يكتب طولها كـ `u64` (`LE`)
 /// متبوعًا ببايتات القطعة؛ مما يمنع غموض اللصق (`PAE(["ab", "c"]) != PAE(["a", "bc"])`).
-pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
-    let total_len = 8usize
-        .saturating_add(pieces.len().saturating_mul(8))
-        .saturating_add(
-            pieces
-                .iter()
-                .map(|p| p.len())
-                .fold(0usize, usize::saturating_add),
-        );
+/// يعيد `Err(PrimitiveError::PaeLengthOverflow)` عند فيضان حساب الطول الكلي (حماية على معماريات 32-bit).
+pub fn pae_encode(pieces: &[&[u8]]) -> Result<Vec<u8>, PrimitiveError> {
+    let total_len = pae_encoded_len(pieces.iter().map(|p| p.len()), pieces.len())
+        .ok_or(PrimitiveError::PaeLengthOverflow)?;
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
         out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
         out.extend_from_slice(piece);
     }
-    out
+    Ok(out)
 }
 
 fn derive_paseto_v4_local_keys(
@@ -205,20 +212,20 @@ fn compute_paseto_v4_local_tag(
     ciphertext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],
-) -> [u8; PASETO_V4_LOCAL_TAG_LEN] {
+) -> Result<[u8; PASETO_V4_LOCAL_TAG_LEN], PrimitiveError> {
     let pre_auth = pae_encode(&[
         PASETO_V4_LOCAL_HEADER.as_bytes(),
         nonce,
         ciphertext,
         footer,
         implicit_assertion,
-    ]);
+    ])?;
     let mut mac =
         Blake2bMac256::new_from_slice(auth_key).expect("BLAKE2b-256 accepts 32-byte keys");
     mac.update(&pre_auth);
     let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
     tag.copy_from_slice(&mac.finalize().into_bytes());
-    tag
+    Ok(tag)
 }
 
 /// يشفّر حمولة في رمز محلي متوافق سلكيًا مع مواصفة `PASETO v4.local`:
@@ -245,7 +252,7 @@ pub fn seal_paseto_v4_local(
         .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
 
     let tag =
-        compute_paseto_v4_local_tag(&auth_key, nonce, &ciphertext, footer, implicit_assertion);
+        compute_paseto_v4_local_tag(&auth_key, nonce, &ciphertext, footer, implicit_assertion)?;
 
     let mut body =
         Vec::with_capacity(PASETO_V4_LOCAL_NONCE_LEN + ciphertext.len() + PASETO_V4_LOCAL_TAG_LEN);
@@ -263,6 +270,11 @@ pub fn seal_paseto_v4_local(
 }
 
 /// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
+///
+/// **ملاحظة أمنية (تصفير الأسرار في الذاكرة):** تُعيد هذه الدالة النص الصريح كـ `Vec<u8>` عادي
+/// للتوافق المرن مع الطبقات الأعلى؛ عند التعامل مع بيانات حساسة أو أسرار داخل الحمولة، لفّ
+/// المتجه المُعاد فورًا داخل [`zeroize::Zeroizing<Vec<u8>>`](zeroize::Zeroizing) لضمان تصفير
+/// بايتاته تلقائيًا عند التحرير (`Drop`).
 pub fn open_paseto_v4_local(
     key: &PasetoLocalKey,
     token: &str,
@@ -299,7 +311,7 @@ pub fn open_paseto_v4_local(
 
     let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, &nonce);
     let expected_tag =
-        compute_paseto_v4_local_tag(&auth_key, &nonce, ciphertext, &footer, implicit_assertion);
+        compute_paseto_v4_local_tag(&auth_key, &nonce, ciphertext, &footer, implicit_assertion)?;
 
     // التحقق ثابت الزمن من الوسم قبل فك التشفير (Encrypt-then-MAC)
     if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
@@ -385,8 +397,22 @@ mod tests {
 
     #[test]
     fn pae_encode_prevents_concatenation_ambiguity() {
-        assert_eq!(pae_encode(&[]), 0u64.to_le_bytes());
-        assert_ne!(pae_encode(&[b"ab", b"c"]), pae_encode(&[b"a", b"bc"]));
+        assert_eq!(pae_encode(&[]).unwrap(), 0u64.to_le_bytes());
+        assert_ne!(
+            pae_encode(&[b"ab", b"c"]).unwrap(),
+            pae_encode(&[b"a", b"bc"]).unwrap()
+        );
+    }
+
+    #[test]
+    fn pae_encoded_len_detects_overflow() {
+        assert_eq!(pae_encoded_len([], 0), Some(8));
+        assert_eq!(pae_encoded_len([2, 1], 2), Some(8 + 16 + 3));
+        // فيضان في piece_count * 8
+        assert_eq!(pae_encoded_len([], usize::MAX / 8 + 1), None);
+        // فيضان في جمع أطوال القطع مع الترويسات
+        assert_eq!(pae_encoded_len([usize::MAX - 15], 1), None);
+        assert_eq!(pae_encoded_len([usize::MAX / 2, usize::MAX / 2], 2), None);
     }
 
     #[test]
