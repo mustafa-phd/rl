@@ -198,6 +198,7 @@ fn is_http_token(b: u8) -> bool {
 
 fn is_valid_http_port(port_str: &str) -> bool {
     !port_str.is_empty()
+        && !port_str.starts_with('0')
         && port_str.bytes().all(|b| b.is_ascii_digit())
         && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
 }
@@ -325,6 +326,8 @@ fn main() {
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: evil.com@good.com\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a:0\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: app.example.com:0443\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:00080\r\n\r\n").is_err());
     assert_eq!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"), Ok("no-body"));
     println!("RFC 9112 HTTP/1.1 framing invariants verified");
 }
@@ -343,6 +346,7 @@ fn is_http_token(b: u8) -> bool {
 
 fn is_valid_http_port(port_str: &str) -> bool {
     !port_str.is_empty()
+        && !port_str.starts_with('0')
         && port_str.bytes().all(|b| b.is_ascii_digit())
         && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
 }
@@ -446,6 +450,8 @@ fn main() {
     assert!(validate_h2_downgrade(&[("x-hdr", "ok\tval")], 0).is_ok());
     assert!(validate_h2_downgrade(&[("host", "evil.com@good.com")], 0).is_err());
     assert!(validate_h2_downgrade(&[("host", "api.example.com:99999")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("host", "api.example.com:0443")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("host", "[::1]:00080")], 0).is_err());
     assert!(validate_h2_downgrade(&[("host", "api.example.com:443"), ("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9113 H2 downgrade smuggling invariants verified");
 }
