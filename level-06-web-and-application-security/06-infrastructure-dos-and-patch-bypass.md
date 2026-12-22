@@ -76,12 +76,15 @@ fn percent_decode_once(input: &str) -> (String, bool) {
 
 fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
     let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
+    if without_query.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("raw control character rejected");
+    }
     let (decoded, changed) = percent_decode_once(without_query);
     // رفض الترميز النسبي متعدد الطبقات (مثل /%2561dmin -> /%61dmin -> /admin)
     if changed && percent_decode_once(&decoded).1 {
         return Err("multi-layer percent encoding rejected");
     }
-    // فشل مغلق عند ظهور ? أو # أو أي حرف تحكم ASCII بعد فك الترميز لمنع /%3f/../admin و /%23/../admin و /admin%00
+    // فشل مغلق عند ظهور ? أو # أو أي حرف تحكم ASCII بعد فك الترميز لمنع بتر اجتياز .. مثل /%3f/../admin و /%23/../admin و /admin%00
     if decoded.contains(['?', '#']) || decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err("decoded delimiter or control character rejected");
     }
@@ -214,8 +217,19 @@ fn main() {
 | **قنابل فك الضغط (`Zip / Gzip / Brotli Bombs`)** | ملف `gzip` بحجم 10 KiB يتمدد في الذاكرة إلى 10 GiB فيسقط الحاوية بـ `OOMKilled` | قراءة المخرج عبر `Read::take(MAX_DECOMPRESSED_BYTES)` + فحص نسبة التضخّم + تفعيل `RequestBodyLimitLayer` قبل فك الضغط |
 | **التخصيص غير المحدود (`Unbounded Allocations`)** | `Vec::with_capacity(user_len)` حيث `user_len = u32::MAX` (4 GiB) يسبب `OOM Abort` فورًا | فرض سقف `user_len.min(MAX_CAP)` قبل `with_capacity`، أو التخصيص التزايدي بحدّ أقصى |
 | **`Slowloris` / `Slow Read`** | فتح آلاف الاتصالات وإرسال بايت واحد كل 10 ثوانٍ لإشغال كل خيوط/مقابس الخادم | ضبط مهلات صارمة في `hyper`/`tower`: `header_read_timeout` و`TimeoutLayer` و`ConcurrencyLimitLayer` + وكيل عكسي أمامي (`Nginx`/`Envoy`) |
+| **`HTTP/2 Rapid Reset` (`CVE-2023-44487`)** | يفتح المهاجم تيار `HEADERS` ثم يرسل `RST_STREAM` فورًا في حلقة سريعة؛ يتجاوز حد `MAX_CONCURRENT_STREAMS` بينما يُجبر الخادم على حجز الذاكرة وبدء التنفيذ بملايين الطلبات/ثانية! | تحديث حزم `h2`/`hyper` وتفعيل حدود إعادة ضبط التيارات (`max_pending_accept_reset_streams`, `max_concurrent_streams`) + حدود معدل `RST_STREAM` لكل اتصال عند الوكيل العكسي (`Envoy`/`Nginx`) |
+| **`HTTP/2 CONTINUATION Flood`** | إرسال إطار `HEADERS` بلا علم `END_HEADERS` متبوعًا بسيل لا ينتهي من إطارات `CONTINUATION`؛ يستنزف الذاكرة والمعالج قبل وصول الطلب أصلًا لطبقة التوجيه! | تحديث `h2`/`hyper` وفرض سقف صارم لحجم قائمة الترويسات (`max_header_list_size`) وعدد إطارات `CONTINUATION` ومهلة قراءة الترويسات عند الحافة |
 
-### 4. لماذا تفشل الترقيعات السطحية (`Patch Bypass`) وكيف نبني إصلاحات جذرية؟
+### 4. تطبيع مسارات `Nginx`/`Envoy`، الاتصالات طويلة العمر، وحدود الحاويات والتشفير التشغيلي
+
+| المحور | آلية الاستغلال والخطر التشغيلي | الدفاع الهندسي المعتمد في Rust والبنية التحتية |
+| --- | --- | --- |
+| **تسميم `Nginx` `off-by-slash` `alias` وتباين `Envoy`** | في Nginx، غياب `/` في نهاية `location` مع وجوده في `alias` (`location /static { alias /var/www/static/; }`) يتيح طلب `/static../.env` فيُترجم إلى `/var/www/static/../.env` = `/var/www/.env`! كما يسبّب تفاوت `merge_slashes` أو `/admin/..;/` بين `Nginx`/`Envoy` وتطبيق Rust تجاوزًا لقواعد التفويض | مطابقة `/` الختامية دائمًا بين `location` و`alias`، تفعيل `merge_slashes on` في Nginx و`merge_slashes: true` في Envoy، وتطبيق **التفويض داخل تطبيق Rust نفسه** بعد التطبيع الموحّد |
+| **الاتصالات طويلة العمر (`WebSocket` / `SSE` / `gRPC` Streaming)** | بعد ترقية الاتصال، تتوقف طبقات HTTP لكل طلب (`RequestBodyLimitLayer`, `TimeoutLayer`, Middleware الجلسة) عن العمل على الرسائل الفردية! فيرسل المهاجم إطارًا ضخمًا يُسقط الذاكرة أو يواصل استخدام جلسة أُلغيت بالفعل! | فرض 3 ضوابط إلزامية لكل اتصال حي: (1) **سقف حجم الإطار/الرسالة (`Max Frame Size` / `max_decoding_message_size`)**، (2) **حد معدل لكل اتصال (`Per-Connection Rate Limit`)** وقناة محدودة (`mpsc::channel(N)`) للضغط العكسي، (3) **إلغاء فوري للجلسة على الاتصالات المفتوحة** عبر قناة إشعار إلغاء (`tokio::sync::broadcast`/Redis PubSub) داخل `tokio::select!` |
+| **مقابس Unix (`docker.sock`) وحدود `Kubernetes API Server`** | ربط `/var/run/docker.sock` داخل حاوية يمنح أي `SSRF`/`RCE` هروبًا فوريًا إلى `root` على المضيف بإنشاء حاوية مميّزة! وبالمثل، ترك `automountServiceAccountToken: true` في Pod يكشف توكن `kube-apiserver` (`https://kubernetes.default.svc`)؛ فيُستغل عبر `SSRF`/`LFI` لقراءة `Secrets` أو إنشاء `Pods` | حظر ربط `docker.sock` تمامًا في الحاويات الإنتاجية، تعطيل `automountServiceAccountToken: false`، تقييد `RBAC` بالحد الأدنى، وعزل الخروج عبر `NetworkPolicy` افتراضي المنع (`Default-Deny`) |
+| **هجمات `Padding Oracle` وتسريب `Core Dumps`** | (1) **`Padding Oracle`:** التشفير بـ `AES-CBC` مع إرجاع خطأ أو زمن مختلف بين «حشو `PKCS#7` خاطئ» و«توقيع خاطئ» يمكّن المهاجم من فك تشفير النص بالكامل بايتًا بايتًا بلا مفتاح! (2) **`Core Dumps`:** عند انهيار العملية (`SIGABRT`/`SIGSEGV`)، يكتب النظام ذاكرة العملية — شاملةً مفاتيح `TLS` وكلمات المرور — على القرص! | (1) حظر `CBC` غير المصادَق واستخدام **`AEAD`** (`AES-256-GCM` / `ChaCha20-Poly1305`) مع رسالة خطأ واحدة مبهمة؛ (2) تعطيل `Core Dumps` في Linux (`prctl(PR_SET_DUMPABLE, 0)` و`RLIMIT_CORE = 0` و`LimitCORE=0` في `systemd`) مع تصفير الأسرار بـ `zeroize` |
+
+### 5. لماذا تفشل الترقيعات السطحية (`Patch Bypass`) وكيف نبني إصلاحات جذرية؟
 
 عندما تُكتشف ثغرة، يلجأ بعض الفرق لترقيع سريع بـ **قائمة سوداء (`Blocklist`) أو Regex** بدل معالجة السبب الجذري — فينجح الباحث الأمني في **تجاوز الترقيع (`Patch Bypass`)** خلال دقائق عبر أربعة أساليب كلاسيكية:
 
@@ -292,4 +306,4 @@ fn main() {
 - حصّن التوافر ضد **DoS وانهيار الـ API**: لا `unwrap()` ولا فهرسة غير مفحوصة على مدخلات الشبكة، أبقِ `SipHash` ضد `HashDoS`، وافرض حدود `RequestBodyLimitLayer` وفك الضغط و`TimeoutLayer` و`ConcurrencyLimitLayer`.
 - اهزم **Patch Bypass** بالتطبيع قبل الفحص، والإصلاح الجذري في طبقة النطاق بدل قوائم Regex السوداء، وتثبيت **اختبار تراجع أمني** لكل ثغرة مُغلَقة.
 
-**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html), [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover), [`docs.rs/tower-http` (`RequestBodyLimitLayer` & `TimeoutLayer`)](https://docs.rs/tower-http/), [Rust `std::collections::HashMap` SipHash Docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) | **السابق:** [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](05-protocol-ssrf-cache-race-and-graphql.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md)
+**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html), [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover), [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487), [NVD `CVE-2024-27316` (`HTTP/2 CONTINUATION Flood`)](https://nvd.nist.gov/vuln/detail/CVE-2024-27316), [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/), [`docs.rs/tower-http` (`RequestBodyLimitLayer` & `TimeoutLayer`)](https://docs.rs/tower-http/), [Rust `std::collections::HashMap` SipHash Docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) | **السابق:** [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](05-protocol-ssrf-cache-race-and-graphql.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md)
