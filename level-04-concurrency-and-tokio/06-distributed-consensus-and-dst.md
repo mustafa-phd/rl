@@ -137,13 +137,20 @@ impl Node {
                 }
             }
             Rpc::AppendReq { term, prev_idx, prev_term, entries, commit } => {
-                if term > self.term { self.step_down(term, clk, rng); }
-                if term < self.term || self.term_at(prev_idx) != Some(prev_term) {
+                if term > self.term {
+                    self.step_down(term, clk, rng);
+                } else if term < self.term {
+                    net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 });
+                    return;
+                } else {
+                    self.role = Role::Follower;
+                    self.votes.clear();
+                    self.deadline = clk.now() + rng.range(12, 28);
+                }
+                if self.term_at(prev_idx) != Some(prev_term) {
                     net.send(self.id, from, Rpc::AppendResp { term: self.term, ok: false, matched: 0 });
                     return;
                 }
-                self.role = Role::Follower;
-                self.deadline = clk.now() + rng.range(12, 28);
                 // قواعد Raft Fig.2 (3-5): فحص التعارض قبل الحذف ثم الالتزام حتى last_new
                 let last_new = prev_idx + entries.len();
                 for (i, e) in entries.into_iter().enumerate() {
@@ -243,6 +250,20 @@ fn simulate(seed: u64) -> usize {
 
 fn main() {
     let total: usize = (1..=40).map(simulate).sum();
+    // اختبار انحدار (Raft Fig.2): تعارض prev_idx في AppendReq بنفس الدورة يحوّل Candidate إلى Follower ويصفّر المهلة
+    let (clk, mut rng) = (SimClock(50), SimRng(7));
+    let mut net = SimNet { q: BinaryHeap::new(), seq: 0, now: 50, rng: SimRng(8), drop_pct: 0 };
+    let mut cand = Node::new(1, 5, &clk, &mut rng);
+    cand.term = 3;
+    cand.role = Role::Candidate;
+    cand.votes.insert(1);
+    cand.deadline = 50;
+    cand.handle(0, Rpc::AppendReq { term: 2, prev_idx: 0, prev_term: 0, entries: Vec::new(), commit: 0 }, &clk, &mut rng, &mut net);
+    assert!(cand.role == Role::Candidate && cand.votes.contains(&1) && cand.deadline == 50);
+    assert!(matches!(net.q.pop().map(|Reverse(e)| e.rpc), Some(Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
+    cand.handle(0, Rpc::AppendReq { term: 3, prev_idx: 2, prev_term: 3, entries: Vec::new(), commit: 0 }, &clk, &mut rng, &mut net);
+    assert!(cand.role == Role::Follower && cand.votes.is_empty() && cand.deadline > 50);
+    assert!(matches!(net.q.pop().map(|Reverse(e)| e.rpc), Some(Rpc::AppendResp { term: 3, ok: false, matched: 0 })));
     println!("DST verified 40 deterministic multi-term seeds | committed_replicas={total}");
 }
 ```
