@@ -91,7 +91,7 @@ ZST_STRUCT_DECL_RE = re.compile(
     r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*(?:;|\(\s*(?:\(\s*\))?\s*\)\s*;)"
 )
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
-PUB_FIELD_RE = re.compile(r"(?:^|[,{]\s*)pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
+PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 
 
 @dataclasses.dataclass
