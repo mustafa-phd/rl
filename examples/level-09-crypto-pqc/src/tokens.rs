@@ -15,11 +15,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
     base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
-    deserialize_non_null_crit, open_paseto_v4_local, pae_encode, seal_paseto_v4_local,
-    validate_pkce_verifier, verify_pkce_s256, JwtError, JwtHeader, JwtHeaderPolicy, PasetoLocalKey,
-    PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN,
+    deserialize_non_null_crit, deserialize_non_null_string, open_paseto_v4_local, pae_encode,
+    seal_paseto_v4_local, validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtError,
+    JwtHeader, JwtHeaderPolicy, PasetoLocalKey, PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS,
+    MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
+    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -52,7 +52,11 @@ impl fmt::Debug for HmacSigningKey {
 pub struct JwsHeader {
     pub alg: String,
     pub kid: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub typ: Option<String>,
     #[serde(
         default,
@@ -320,7 +324,7 @@ pub fn verify_jws_hs256_with_typ(
     let header = token_primitives::decode_jwt_header(header_b64)?;
 
     let header_policy = JwtHeaderPolicy {
-        allowed_algorithms: &["HS256"],
+        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
         expected_typ,
         allowed_jku_hosts: &[],
         validate_kid_chars: false,
@@ -859,6 +863,67 @@ mod tests {
                 leeway_secs: 31,
                 max_leeway_secs: 30,
             })
+        );
+    }
+
+    #[test]
+    fn jws_hs256_hardens_typ_normalization_null_fields_and_dot_kid() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let claims = sample_claims();
+        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+
+        // JwsHeader يرفض `"typ": null` صراحةً بينما يقبل غياب `typ` كـ `None`
+        let null_typ_jws = format!(
+            r#"{{"alg":"HS256","kid":"{}","typ":null}}"#,
+            policy.pinned_kid
+        );
+        assert!(serde_json::from_str::<JwsHeader>(&null_typ_jws).is_err());
+
+        let absent_typ_jws = format!(r#"{{"alg":"HS256","kid":"{}"}}"#, policy.pinned_kid);
+        let parsed: JwsHeader = serde_json::from_str(&absent_typ_jws).unwrap();
+        assert_eq!(parsed.typ, None);
+
+        // verify_jws_hs256 يرفض `"typ": null` بـ InvalidJson
+        let null_b64 = base64url_encode(null_typ_jws.as_bytes());
+        let null_input = format!("{null_b64}.{claims_b64}");
+        let null_sig = base64url_encode(&compute_hs256_mac(key.as_bytes(), null_input.as_bytes()));
+        assert_eq!(
+            verify_jws_hs256(&format!("{null_input}.{null_sig}"), &key, &policy),
+            Err(TokenError::InvalidJson)
+        );
+
+        // RFC 9068: قبول `application/at+jwt` ورفض `text/at+jwt`
+        let app_at_token = sign_jws_hs256_with_typ(
+            &key,
+            &policy.pinned_kid,
+            Some("application/at+jwt"),
+            &claims,
+        )
+        .unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&app_at_token, &key, &policy, Some("at+jwt")),
+            Ok(claims.clone())
+        );
+
+        let text_at_token =
+            sign_jws_hs256_with_typ(&key, &policy.pinned_kid, Some("text/at+jwt"), &claims)
+                .unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&text_at_token, &key, &policy, Some("at+jwt")),
+            Err(TokenError::InvalidTokenType {
+                expected: "at+jwt".to_string(),
+                actual: Some("text/at+jwt".to_string()),
+            })
+        );
+
+        // رفض `kid == "."` حتى لو طابق pinned_kid
+        let mut dot_policy = policy;
+        dot_policy.pinned_kid = ".".to_string();
+        let dot_token = sign_jws_hs256(&key, ".", &claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&dot_token, &key, &dot_policy),
+            Err(TokenError::UnsafeKid)
         );
     }
 }

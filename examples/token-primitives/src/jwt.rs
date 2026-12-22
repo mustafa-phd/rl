@@ -1,10 +1,15 @@
 //! التحقق الموحّد من ترويسات `JWT`/`JWS` وسياساتها (RFC 7515 / RFC 8725 / RFC 9068).
 //!
 //! تملك هذه الوحدة المحلّل والمدقّق القياسي الوحيد لترويسات `JWT` عبر المستويات 5 و 6 و 9:
-//! - رفض `crit: null` و `crit: []` وأي قائمة `crit` غير مدعومة بفشل مغلق (`RFC 7515 §4.1.11`).
-//! - رفض الحقول المجهولة عبر `#[serde(deny_unknown_fields)]` ورفض روابط `jku`/`x5u` غير الموثوقة.
-//! - مقارنة `typ` دون حساسية لحالة الأحرف (`eq_ignore_ascii_case`) وفق `RFC 7515 §4.1.9` و `RFC 9068`.
-//! - فحص أمان محارف `kid` لمنع اجتياز المسار (`Path Traversal`) وحقن الأحرف الخاصة.
+//! - رفض `crit: null` و `crit: []` وأي قائمة `crit` غير مدعومة بفشل مغلق (`RFC 7515 §4.1.11`)،
+//!   ورفض القيمة الصريحة `null` في الحقول النصية الاختيارية (`typ`، `kid`، `jku`، `x5u`).
+//! - تثبيت الخوارزمية عبر [`AlgorithmPolicy`] بفشل مغلق (`AllowList` يرفض القائمة الفارغة،
+//!   و `DeferredToKeyEntry` للتأجيل الصريح إلى قيد `JWKS`) مع رفض `alg: none` أولًا دائمًا.
+//! - رفض الحقول المجهولة عبر `#[serde(deny_unknown_fields)]` وتثبيت منافذ روابط `jku`/`x5u`
+//!   (المنفذ `443` افتراضيًا للمضيفين فقط، ورفض الأصفار البادئة مثل `:000443`).
+//! - تطبيع ومقارنة `typ` دون حساسية لحالة الأحرف مع إزالة بادئة `application/` الاختيارية
+//!   وفق `RFC 7515 §4.1.9` و `RFC 9068 §§2.1/4`.
+//! - فحص أمان محارف `kid` (بما في ذلك رفض `"."`) لمنع اجتياز المسار وحقن الأحرف الخاصة.
 //! - توحيد السقف الأقصى لهامش الساعة (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وإنتروبيا `state`
 //!   (`MIN_OAUTH_STATE_ENTROPY_BITS = 256`).
 
@@ -27,18 +32,43 @@ where
     Vec::<String>::deserialize(deserializer).map(Some)
 }
 
-/// ترويسة `JWT`/`JWS` الموحّدة والمحصَّنة ضد `crit: null` والحقول غير المعروفة وروابط `jku`/`x5u`.
+/// محلّل `serde` مخصّص لحقول الترويسة النصية الاختيارية (`typ`، `kid`، `jku`، `x5u`)
+/// يرفض القيمة الصريحة `null` بفشل مغلق، بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]`.
+pub fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+/// ترويسة `JWT`/`JWS` الموحّدة والمحصَّنة ضد `crit: null` والقيم الصريحة `null` والحقول غير المعروفة وروابط `jku`/`x5u`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JwtHeader {
     pub alg: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub typ: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub kid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub jku: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub x5u: Option<String>,
     /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة أو فارغة أو `null`).
     #[serde(
@@ -106,24 +136,55 @@ impl fmt::Display for JwtError {
 
 impl std::error::Error for JwtError {}
 
+/// سياسة التحقق من خوارزمية التوقيع `alg` في ترويسة `JWT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlgorithmPolicy<'a> {
+    /// قائمة سماح صارمة بفشل مغلق: ترفض أي خوارزمية غير مدرجة فيها (بما في ذلك القائمة الفارغة).
+    AllowList(&'a [&'a str]),
+    /// تأجيل تثبيت الخوارزمية إلى قيد المفتاح الموثوق في `JWKS` بعد رفض `alg: none` أولًا.
+    DeferredToKeyEntry,
+}
+
 /// سياسة التحقق الموحّدة لترويسة `JWT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtHeaderPolicy<'a> {
-    /// الخوارزميات المسموح بها صراحةً؛ إن كانت فارغة يُكتفى برفض `alg: none` ويترك التحقق الدقيق للمستدعي.
-    pub allowed_algorithms: &'a [&'a str],
-    /// قيمة `typ` المتوقّعة (مقارنة غير حساسة لحالة الأحرف وفق RFC 7515 / RFC 9068).
+    /// سياسة تثبيت خوارزمية `alg` (إما قائمة سماح بفشل مغلق أو تأجيل صريح إلى قيد `JWKS`).
+    pub algorithm_policy: AlgorithmPolicy<'a>,
+    /// قيمة `typ` المتوقّعة (تطبيع `application/` ومقارنة غير حساسة لحالة الأحرف وفق RFC 7515 / RFC 9068).
     pub expected_typ: Option<&'a str>,
-    /// قائمة المضيفين المسموح بهم في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
+    /// قائمة المضيفين (أو `host:port`) المسموح بهم في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
     pub allowed_jku_hosts: &'a [String],
     /// هل يُفرض فحص محارف `kid` الآمنة داخل `validate_jwt_header`؟
     pub validate_kid_chars: bool,
 }
 
 impl<'a> JwtHeaderPolicy<'a> {
-    /// سياسة صارمة لخوارزمية واحدة مثبّتة بلا أي روابط `jku`/`x5u` مع فحص `kid`.
-    pub const fn strict_single_alg(alg: &'a [&'a str], expected_typ: Option<&'a str>) -> Self {
+    /// سياسة صارمة بقائمة سماح مغلقة بلا أي روابط `jku`/`x5u` مع فحص `kid`.
+    pub const fn strict_single_alg(
+        allowed_algorithms: &'a [&'a str],
+        expected_typ: Option<&'a str>,
+    ) -> Self {
+        Self::with_allowlist(allowed_algorithms, expected_typ)
+    }
+
+    /// سياسة صارمة بقائمة سماح مغلقة (`AlgorithmPolicy::AllowList`) بلا روابط `jku`/`x5u` مع فحص `kid`.
+    pub const fn with_allowlist(
+        allowed_algorithms: &'a [&'a str],
+        expected_typ: Option<&'a str>,
+    ) -> Self {
         Self {
-            allowed_algorithms: alg,
+            algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
+            expected_typ,
+            allowed_jku_hosts: &[],
+            validate_kid_chars: true,
+        }
+    }
+
+    /// سياسة تؤجّل تثبيت الخوارزمية صراحةً إلى قيد المفتاح الموثوق في `JWKS` مع رفض `alg: none`
+    /// وحجب `jku`/`x5u` وفحص `kid`.
+    pub const fn deferred_to_key_entry(expected_typ: Option<&'a str>) -> Self {
+        Self {
+            algorithm_policy: AlgorithmPolicy::DeferredToKeyEntry,
             expected_typ,
             allowed_jku_hosts: &[],
             validate_kid_chars: true,
@@ -176,9 +237,10 @@ pub fn validate_jwt_leeway(leeway_secs: u64) -> Result<(), JwtError> {
     Ok(())
 }
 
-/// يتحقق من أمان قيمة `kid` لمنع اجتياز المسار (`..` / `/` / `\`) وحقن أحرف التحكم.
+/// يتحقق من أمان قيمة `kid` لمنع اجتياز المسار (`..` / `.` / `/` / `\`) وحقن أحرف التحكم.
 pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     if kid.is_empty()
+        || kid == "."
         || kid.len() > 128
         || kid.contains("..")
         || kid.contains('/')
@@ -193,7 +255,11 @@ pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     Ok(())
 }
 
-/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم دون تهريب `authority`.
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم ومنفذه المسموح
+/// دون تهريب `authority`:
+/// - قيد المضيف فقط (`"auth.example.com"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
+/// - قيد `host:port` الصريح (`"auth.example.com:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
+/// - تُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
 pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -205,36 +271,64 @@ pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
         return false;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let Some(host) = parse_authority_host(authority) else {
+    let Some((host, port)) = parse_authority_host(authority) else {
         return false;
     };
-    allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host))
+    allowed_hosts.iter().any(|entry| {
+        parse_authority_host(entry).is_some_and(|(allowed_host, allowed_port)| {
+            allowed_host.eq_ignore_ascii_case(host) && allowed_port == port
+        })
+    })
 }
 
-fn parse_authority_host(authority: &str) -> Option<&str> {
+fn parse_authority_host(authority: &str) -> Option<(&str, u16)> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
     if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        if host.is_empty()
+            || port_str.is_empty()
+            || port_str.starts_with('0')
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let port: u16 = port_str.parse().ok()?;
         if port == 0 {
             return None;
         }
-        Some(host)
+        Some((host, port))
     } else {
-        Some(authority)
+        Some((authority, 443))
+    }
+}
+
+/// يطبّع قيمة `typ` وفق RFC 7515 §4.1.9 و RFC 9068 §§2.1/4 بإزالة بادئة `application/`
+/// غير الحساسة لحالة الأحرف عندما لا يحتوي النوع الفرعي المتبقي على `/`.
+fn normalize_jwt_typ(typ: &str) -> Option<&str> {
+    if typ.is_empty() {
+        return None;
+    }
+    if let Some((prefix, subtype)) = typ.split_once('/') {
+        if prefix.eq_ignore_ascii_case("application")
+            && !subtype.is_empty()
+            && !subtype.contains('/')
+        {
+            Some(subtype)
+        } else {
+            None
+        }
+    } else {
+        Some(typ)
     }
 }
 
 /// يتحقق بصرامة من ترويسة `JWT` وفق `RFC 7515` و `RFC 8725` و `RFC 9068`:
-/// 1. يرفض `alg: none` (بأي حالة أحرف) ويثبّت الخوارزمية ضد `policy.allowed_algorithms`.
+/// 1. يرفض `alg: none` (بأي حالة أحرف) أولًا، ثم يطبّق `policy.algorithm_policy` بفشل مغلق.
 /// 2. يرفض أي حقل `crit` (سواء قائمة غير مدعومة أو مصفوفة فارغة `crit: []`).
-/// 3. يفحص `kid` الآمن عند تفعيل `policy.validate_kid_chars`.
-/// 4. يرفض روابط `jku`/`x5u` غير المدرجة في `policy.allowed_jku_hosts`.
-/// 5. يقارن `typ` دون حساسية لحالة الأحرف (`AT+JWT` يطابق `at+jwt`).
+/// 3. يفحص `kid` الآمن (بما في ذلك رفض `"."`) عند تفعيل `policy.validate_kid_chars`.
+/// 4. يرفض روابط `jku`/`x5u` غير المدرجة في `policy.allowed_jku_hosts` مع تثبيت المنفذ.
+/// 5. يطبّع `typ` (`application/` اختيارية) ويقارنه دون حساسية لحالة الأحرف.
 pub fn validate_jwt_header(
     header: &JwtHeader,
     policy: &JwtHeaderPolicy<'_>,
@@ -243,13 +337,13 @@ pub fn validate_jwt_header(
         return Err(JwtError::AlgNoneForbidden(header.alg.clone()));
     }
 
-    if !policy.allowed_algorithms.is_empty()
-        && !policy
-            .allowed_algorithms
-            .iter()
-            .any(|&alg| alg == header.alg)
-    {
-        return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
+    match policy.algorithm_policy {
+        AlgorithmPolicy::AllowList(algs) => {
+            if algs.is_empty() || !algs.contains(&header.alg.as_str()) {
+                return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
+            }
+        }
+        AlgorithmPolicy::DeferredToKeyEntry => {}
     }
 
     // RFC 7515 §4.1.11: أي معامل حرج غير مفهوم (أو قائمة crit فارغة) يجب أن يرفض الرمز فورًا
@@ -270,14 +364,16 @@ pub fn validate_jwt_header(
     }
 
     if let Some(expected_typ) = policy.expected_typ {
-        match header.typ.as_deref() {
-            Some(actual) if actual.eq_ignore_ascii_case(expected_typ) => {}
-            actual => {
-                return Err(JwtError::InvalidTokenType {
-                    expected: expected_typ.to_string(),
-                    actual: actual.map(str::to_string),
-                });
-            }
+        let matched = match (header.typ.as_deref(), normalize_jwt_typ(expected_typ)) {
+            (Some(actual), Some(norm_expected)) => normalize_jwt_typ(actual)
+                .is_some_and(|norm_actual| norm_actual.eq_ignore_ascii_case(norm_expected)),
+            _ => false,
+        };
+        if !matched {
+            return Err(JwtError::InvalidTokenType {
+                expected: expected_typ.to_string(),
+                actual: header.typ.clone(),
+            });
         }
     }
 
@@ -405,5 +501,158 @@ mod tests {
                 max_leeway_secs: 30,
             })
         );
+    }
+
+    #[test]
+    fn algorithm_policy_empty_allowlist_fails_closed_and_deferred_still_blocks_none() {
+        let empty_policy = JwtHeaderPolicy::with_allowlist(&[], Some("JWT"));
+
+        // Empty allowlist must fail closed for all algorithms, with alg: none checked first
+        for alg in ["HS256", "RS256", ""] {
+            let hdr_json = format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#);
+            let hdr = decode_jwt_header(&base64url_encode(hdr_json.as_bytes())).unwrap();
+            assert_eq!(
+                validate_jwt_header(&hdr, &empty_policy),
+                Err(JwtError::DisallowedAlgorithm(alg.to_string()))
+            );
+        }
+
+        let none_hdr =
+            decode_jwt_header(&base64url_encode(br#"{"alg":"none","typ":"JWT"}"#)).unwrap();
+        assert_eq!(
+            validate_jwt_header(&none_hdr, &empty_policy),
+            Err(JwtError::AlgNoneForbidden("none".to_string()))
+        );
+
+        // DeferredToKeyEntry still rejects alg: none first while deferring other algs
+        let deferred = JwtHeaderPolicy::deferred_to_key_entry(Some("JWT"));
+        assert_eq!(
+            validate_jwt_header(&none_hdr, &deferred),
+            Err(JwtError::AlgNoneForbidden("none".to_string()))
+        );
+        let eddsa_hdr =
+            decode_jwt_header(&base64url_encode(br#"{"alg":"EdDSA","typ":"JWT"}"#)).unwrap();
+        assert_eq!(validate_jwt_header(&eddsa_hdr, &deferred), Ok(()));
+    }
+
+    #[test]
+    fn validate_typ_normalizes_application_media_type_prefix() {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("at+jwt"));
+        for typ in [
+            "at+jwt",
+            "AT+JWT",
+            "application/at+jwt",
+            "APPLICATION/AT+JWT",
+            "Application/At+Jwt",
+        ] {
+            let hdr_json = format!(r#"{{"alg":"HS256","typ":"{typ}"}}"#);
+            let hdr = decode_jwt_header(&base64url_encode(hdr_json.as_bytes())).unwrap();
+            assert_eq!(
+                validate_jwt_header(&hdr, &policy),
+                Ok(()),
+                "expected typ '{typ}' to be accepted"
+            );
+        }
+
+        for bad_typ in [
+            "text/at+jwt",
+            "application/a/b",
+            "application/",
+            "id_token",
+            "",
+        ] {
+            let hdr_json = format!(r#"{{"alg":"HS256","typ":"{bad_typ}"}}"#);
+            let hdr = decode_jwt_header(&base64url_encode(hdr_json.as_bytes())).unwrap();
+            assert_eq!(
+                validate_jwt_header(&hdr, &policy),
+                Err(JwtError::InvalidTokenType {
+                    expected: "at+jwt".to_string(),
+                    actual: Some(bad_typ.to_string()),
+                }),
+                "expected typ '{bad_typ}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn is_allowed_https_url_pins_ports_and_rejects_leading_zeros() {
+        let host_only = vec!["auth.example.com".to_string()];
+        assert!(is_allowed_https_url(
+            "https://auth.example.com/jwks.json",
+            &host_only
+        ));
+        assert!(is_allowed_https_url(
+            "https://auth.example.com:443/jwks.json",
+            &host_only
+        ));
+        assert!(is_allowed_https_url(
+            "https://AUTH.EXAMPLE.COM:443/jwks.json",
+            &host_only
+        ));
+
+        for bad in [
+            "https://auth.example.com:8443/jwks.json",
+            "https://auth.example.com:6379/jwks.json",
+            "https://auth.example.com:000443/jwks.json",
+            "https://auth.example.com:0443/jwks.json",
+            "https://auth.example.com:0/jwks.json",
+            "https://auth.example.com:/jwks.json",
+        ] {
+            assert!(
+                !is_allowed_https_url(bad, &host_only),
+                "expected host-only allowlist to reject {bad}"
+            );
+        }
+
+        let explicit_port = vec!["auth.example.com:8443".to_string()];
+        assert!(is_allowed_https_url(
+            "https://auth.example.com:8443/jwks.json",
+            &explicit_port
+        ));
+        assert!(!is_allowed_https_url(
+            "https://auth.example.com/jwks.json",
+            &explicit_port
+        ));
+        assert!(!is_allowed_https_url(
+            "https://auth.example.com:443/jwks.json",
+            &explicit_port
+        ));
+        assert!(!is_allowed_https_url(
+            "https://auth.example.com:08443/jwks.json",
+            &explicit_port
+        ));
+    }
+
+    #[test]
+    fn validate_safe_kid_rejects_single_dot() {
+        assert_eq!(validate_safe_kid("."), Err(JwtError::UnsafeKid));
+        assert_eq!(validate_safe_kid(".."), Err(JwtError::UnsafeKid));
+        assert_eq!(validate_safe_kid("key-2026.01"), Ok(()));
+    }
+
+    #[test]
+    fn decode_jwt_header_rejects_explicit_null_string_fields() {
+        for raw in [
+            br#"{"alg":"HS256","typ":null}"#.as_slice(),
+            br#"{"alg":"HS256","kid":null}"#.as_slice(),
+            br#"{"alg":"HS256","jku":null}"#.as_slice(),
+            br#"{"alg":"HS256","x5u":null}"#.as_slice(),
+        ] {
+            let b64 = base64url_encode(raw);
+            assert_eq!(
+                decode_jwt_header(&b64),
+                Err(JwtError::InvalidJson),
+                "expected explicit null header to fail: {}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+
+        // Omitted optional string fields still deserialize to None
+        let minimal = decode_jwt_header(&base64url_encode(br#"{"alg":"HS256"}"#)).unwrap();
+        assert_eq!(minimal.typ, None);
+        assert_eq!(minimal.kid, None);
+        assert_eq!(minimal.jku, None);
+        assert_eq!(minimal.x5u, None);
+        assert_eq!(minimal.crit, None);
     }
 }
