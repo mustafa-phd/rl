@@ -273,13 +273,16 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
         return Err(());
     }
 
+    // التحقق من كامل طول ترويسة IPv4 (شاملةً الخيارات IHL * 4) قبل التوجيه حسب البروتوكول -> Fail-Closed
+    let l4_off = 14 + ihl * 4;
+    ptr_at::<[u8; 0]>(&ctx, l4_off)?;
+
     let proto = ipv4[9];
     if proto != 6 && proto != 17 {
         return Ok(xdp_action::XDP_PASS); // بروتوكولات غير TCP/UDP (مثل ICMP) تمرّ
     }
 
     // 3) منفذ الوجهة L4 (البايتان 2..4 من ترويسة TCP/UDP بعد ترويسة IPv4 الكاملة)
-    let l4_off = 14 + ihl * 4;
     // SAFETY: أثبتت `ptr_at` أن `[l4_off + 2..l4_off + 4]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
     let dst_port = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, l4_off + 2)? });
 

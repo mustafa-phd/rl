@@ -127,25 +127,44 @@ fn main() { let x = 0u32; write_reg(&x, 1); }
 
 use core::ptr;
 
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
+    impl Sealed for u64 {}
+}
+
+/// أنواع كلمات السجلات المسموح بها في `MmioReg` (كل نمط بتّات صالح، بلا فجوات قيم).
+pub trait MmioWord: Copy + sealed::Sealed {}
+impl MmioWord for u8 {}
+impl MmioWord for u16 {}
+impl MmioWord for u32 {}
+impl MmioWord for u64 {}
+
 #[repr(transparent)]
-pub struct MmioReg<T> {
+pub struct MmioReg<T: MmioWord> {
     ptr: *mut T,
 }
 
-impl<T: Copy> MmioReg<T> {
+impl<T: MmioWord> MmioReg<T> {
     /// # Safety
-    /// يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذى لـ `T` وحصري الملكية لهذا الغلاف.
+    /// - يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذى لـ `T` وحصري الملكية لهذا الغلاف.
+    /// - يجب أن يدعم السجل العتادي كلاً من القراءة المتطايرة (`read_volatile`) والكتابة المتطايرة
+    ///   (`write_volatile`) بعرض `core::mem::size_of::<T>()` دون آثار جانبية غير مرغوبة.
     pub const unsafe fn from_addr(addr: usize) -> Self {
         Self { ptr: addr as *mut T }
     }
 
     pub fn read(&self) -> T {
-        // SAFETY: يضمن المنشئ صلاحية ومحاذاة `self.ptr`؛ نصل إليه كمؤشر خام بلا `&T`.
+        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.ptr` ودعم السجل للقراءة المتطايرة بعرض
+        // `size_of::<T>()`؛ وتضمن `MmioWord` أن كل نمط بتّات مقروء صالح لـ `T` بلا `&T`.
         unsafe { ptr::read_volatile(self.ptr) }
     }
 
     pub fn write(&mut self, val: T) {
-        // SAFETY: `&mut self` يمنع التداخل البرمجي، والكتابة تتم عبر `*mut T` لا `&mut T`.
+        // SAFETY: `&mut self` يمنع التداخل البرمجي، ويضمن `from_addr` دعم السجل للكتابة المتطايرة
+        // بعرض `size_of::<T>()` عبر مؤشر خام `*mut T` لا `&mut T`.
         unsafe { ptr::write_volatile(self.ptr, val) }
     }
 
@@ -155,6 +174,8 @@ impl<T: Copy> MmioReg<T> {
     }
 }
 ```
+
+- **لماذا نقيّد `MmioReg<T>` بسمة مختومة (`MmioWord`) بدل `T: Copy`؟** السمة المختومة (`sealed::Sealed`) تحصر `T` في كلمات صحيحة غير موقّعة (`u8`/`u16`/`u32`/`u64`) يكون كل نمط بتّات فيها صالحًا؛ فلو قُبلت أنواع ذات **فجوات قيم (`Niches`)** مثل `bool` أو `char` أو `NonZeroU32` أو `enum` وقرأ `read_volatile` بتّات عتادية غير صالحة لوقع **سلوك غير معرّف (`UB`) فوريًا** — وبذلك ينتقل الضمان من «انضباط المستدعي» إلى **رفض وقت الترجمة**.
 
 - **أغلفة الصلاحيات المقيّدة بالأنواع (`ReadOnly<T>` / `WriteOnly<T>` / `ReadWrite<T>`):** بدل تعريض `.read()` و`.write()` على كل سجل في `MmioReg<T>`، توفّر حزم مثل **`tock-registers`** وحزمة **`volatile`** أغلفة منفصلة تمنع **وقت الترجمة** الكتابة في سجل للقراءة فقط (`ReadOnly<T>`)، أو قراءة سجل للكتابة فقط (`WriteOnly<T>`) أو سجل يُمسَح عند القراءة/الكتابة بـ 1 (**Clear-on-Read** / **`W1C`**) حيث تؤدي القراءة العرضية أو دورة `modify()` الساذجة إلى مسح رايات المقاطعات المعلّقة صامتًا.
 
