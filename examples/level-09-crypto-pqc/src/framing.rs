@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io::{self, ErrorKind, Read};
+use std::time::Instant;
 
 /// إصدار البروتوكول المدعوم في الترويسة.
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -49,6 +50,11 @@ impl std::error::Error for ParseError {}
 ///
 /// يعتمد على `split_at_checked` و `u16::from_be_bytes` بحيث لا يسبّب `panic!` أبدًا
 /// مهما كانت المدخلات مشوّهة أو مقطوعة.
+///
+/// **ملاحظة أمنية (فيضان الإطارات الفارغة — Empty Frame Flood):**
+/// الإطار ذو الطول `len == 0` (مثل إطارات `Ping`/`Keepalive`) يُعدّ صالحًا بنيويًا ضمن `len <= MAX_PAYLOAD`،
+/// لكن إغراق الاتصال بملايين الإطارات الفارغة ذات 4 بايتات يستنزف المعالج وحلقة الأحداث.
+/// يجب تخفيف هذا الخطر على طبقة الجلسة عبر سقف لمعدل الإطارات لكل اتصال (`MAX_FRAMES_PER_SEC`).
 pub fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
     let (hdr, rest) = input
         .split_at_checked(HEADER_LEN)
@@ -136,7 +142,12 @@ impl fmt::Display for QuicVarintError {
 
 impl std::error::Error for QuicVarintError {}
 
-/// يرمّز عددًا صحيحًا (`0..=2^62 - 1`) بأقصر تمثيل قياسي لـ `QUIC Varint` (1 أو 2 أو 4 أو 8 بايتات).
+/// يرمّز عددًا صحيحًا (`0..=2^62 - 1`) بأقصر تمثيل قياسي لـ `QUIC Varint` (1 أو 2 أو 4 أو 8 بايتات)
+/// بترتيب **Big-Endian** (RFC 9000 §16).
+///
+/// **تحذير بروتوكولي:** لا تخلط بين ترميز `QUIC Varint` (Big-Endian) وبين ترميز `LEB128`/Protobuf
+/// (Little-Endian) داخل نفس الصيغة السلكية دون تحديد صريح؛ لأن خلط ترتيب البايتات يسبب سوء تفسير
+/// صامتًا للأطوال وتباينًا بين المحلّلات (Parser Differentials).
 pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
     if value <= 0x3F {
         Ok(vec![value as u8])
@@ -154,9 +165,12 @@ pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
     }
 }
 
-/// يفك ترميز `QUIC Varint` صفري النسخ (صيغة RFC 9000 §16) ويرفض صراحةً أي ترميز غير أدنى
+/// يفك ترميز `QUIC Varint` صفري النسخ (صيغة RFC 9000 §16 بترتيب **Big-Endian**) ويرفض صراحةً أي ترميز غير أدنى
 /// (`NonCanonical`) كخيار تحصين لملف قياسي صارم لمنع غموض التمثيل وتجاوز فحوصات البروتوكول
 /// (بينما يسمح RFC 9000 §16 نفسه بالترميزات غير الدنيا على السلك ما لم يمنعها حقل محدد).
+///
+/// **تحذير بروتوكولي:** `QUIC Varint` يستخدم ترتيب **Big-Endian** مع بادئة طول من بتّين في البايت الأول؛
+/// تجنّب خلطه مع حقول `LEB128`/Protobuf (**Little-Endian**) في نفس البروتوكول دون توثيق وحدود صريحة.
 pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
     let &first = input.first().ok_or(QuicVarintError::Truncated)?;
     let prefix = first >> 6;
@@ -189,6 +203,14 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
 /// يفحص `version` و `len <= MAX_PAYLOAD` **قبل أي تخصيص ذاكرة** على `buf`
 /// لحماية الخادم من هجمات استنزاف الذاكرة (OOM DoS)، ويُفرّغ `buf` عند فشل قراءة الحمولة
 /// حتى لا تبقى بايتات جزئية فاسدة.
+///
+/// **ملاحظات أمنية للإنتاج:**
+/// - **مهلة الإطار الإجمالية (Slowloris):** ضبط `set_read_timeout` لكل استدعاء `read()` وحده
+///   لا يمنع مهاجمًا يرسل بايتًا واحدًا قبل انتهاء كل مهلة؛ استخدم [`read_bounded_frame_with_deadline`]
+///   لفرض مهلة إجمالية (`Instant`) عبر قراءات الإطار الواحد (مقرونة بمهلة قراءة قصيرة على المقبس الحاجز
+///   أو `tokio::time::timeout` في الشيفرة غير المتزامنة).
+/// - **فيضان الإطارات الفارغة (`len == 0`):** قراءة إطار فارغ (4 بايتات) لا تخرق `MAX_PAYLOAD`؛
+///   طبّق حدًّا لمعدل الإطارات (`MAX_FRAMES_PER_SEC`) على مستوى الاتصال لمنع Ping/Keepalive Flood.
 pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut hdr = [0u8; HEADER_LEN];
     reader.read_exact(&mut hdr)?;
@@ -213,6 +235,89 @@ pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Res
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
     if let Err(err) = reader.read_exact(&mut buf[HEADER_LEN..]) {
+        buf.clear();
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// يقرأ كامل الشريحة `dst` من `reader` مع التحقق من عدم تجاوز المهلة الإجمالية `deadline`
+/// عبر جميع استدعاءات `read()` المتتالية (مقاومة لهجمات التقطير البطيء Slowloris).
+fn read_exact_until_deadline<R: Read>(
+    reader: &mut R,
+    mut dst: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !dst.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "frame read exceeded total deadline",
+            ));
+        }
+        match reader.read(dst) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            Ok(n) => {
+                dst = &mut dst[n..];
+                if Instant::now() > deadline {
+                    return Err(io::Error::new(
+                        ErrorKind::TimedOut,
+                        "frame read exceeded total deadline",
+                    ));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// يقرأ إطارًا مؤطَّرًا من تدفّق `Read` مع فرض **مهلة إجمالية للإطار الكامل (`deadline: Instant`)**
+/// عبر جميع القراءات المجزَّأة لمنع هجمات التقطير البطيء (Slowloris).
+///
+/// يتحقق من `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص في `buf`، ويعيد
+/// `ErrorKind::TimedOut` مع إفراغ `buf` إذا تجاوز زمن قراءة الترويسة + الحمولة `deadline`.
+///
+/// **ملاحظة على المقابس الحاجزة (Blocking `TcpStream`):**
+/// يجب أيضًا ضبط `set_read_timeout` قصير على المقبس حتى لا يحجب استدعاء `read()` واحد
+/// إلى ما لا نهاية قبل عودة التحكم لفحص `deadline`؛ وفي الأنظمة غير المتزامنة استخدم `tokio::time::timeout`.
+pub fn read_bounded_frame_with_deadline<R: Read>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    deadline: Instant,
+) -> io::Result<()> {
+    let mut hdr = [0u8; HEADER_LEN];
+    if let Err(err) = read_exact_until_deadline(reader, &mut hdr, deadline) {
+        buf.clear();
+        return Err(err);
+    }
+
+    if hdr[0] != PROTOCOL_VERSION {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("unsupported protocol version: {}", hdr[0]),
+        ));
+    }
+
+    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
+    if len > MAX_PAYLOAD {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "payload exceeds MAX_PAYLOAD",
+        ));
+    }
+
+    buf.clear();
+    buf.reserve(HEADER_LEN + usize::from(len));
+    buf.extend_from_slice(&hdr);
+    buf.resize(HEADER_LEN + usize::from(len), 0);
+    if let Err(err) = read_exact_until_deadline(reader, &mut buf[HEADER_LEN..], deadline) {
         buf.clear();
         return Err(err);
     }
@@ -619,5 +724,76 @@ mod tests {
             decode_quic_varint(&[0x80, 0x01, 0x02]),
             Err(QuicVarintError::Truncated)
         );
+    }
+
+    #[test]
+    fn read_bounded_frame_with_deadline_succeeds_and_enforces_total_deadline() {
+        struct SlowTrickleReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            delay_per_byte: Duration,
+        }
+
+        impl Read for SlowTrickleReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                if !self.delay_per_byte.is_zero() {
+                    thread::sleep(self.delay_per_byte);
+                }
+                buf[0] = self.data[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+
+        let wire = encode_frame(PROTOCOL_VERSION, 0x07, b"fast").unwrap();
+
+        // 1) ينجح عند القراءة ضمن المهلة الإجمالية
+        let mut fast_reader = SlowTrickleReader {
+            data: &wire,
+            pos: 0,
+            delay_per_byte: Duration::ZERO,
+        };
+        let mut buf = Vec::new();
+        read_bounded_frame_with_deadline(
+            &mut fast_reader,
+            &mut buf,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        let (frame, tail) = parse_frame(&buf).unwrap();
+        assert!(tail.is_empty());
+        assert_eq!(frame.flags, 0x07);
+        assert_eq!(frame.payload, b"fast");
+
+        // 2) يرفض فورًا إذا كانت المهلة قد انقضت مسبقًا دون تخصيص
+        let mut expired_reader = io::Cursor::new(&wire);
+        let mut fresh_buf = Vec::new();
+        let err = read_bounded_frame_with_deadline(
+            &mut expired_reader,
+            &mut fresh_buf,
+            Instant::now() - Duration::from_millis(1),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert_eq!(fresh_buf.capacity(), 0);
+
+        // 3) قارئ بطيء (Slowloris) يقطّر بايتًا واحدًا في كل مرة يتجاوز المهلة الإجمالية وسط الحمولة ويفرّغ buf
+        let mut slow_reader = SlowTrickleReader {
+            data: &wire,
+            pos: 0,
+            delay_per_byte: Duration::from_millis(10),
+        };
+        let mut partial_buf = vec![0xAA];
+        let err = read_bounded_frame_with_deadline(
+            &mut slow_reader,
+            &mut partial_buf,
+            Instant::now() + Duration::from_millis(55),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(partial_buf.is_empty());
     }
 }

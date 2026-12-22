@@ -1,6 +1,12 @@
 //! الدرس 9.4: أهداف الاختبار العشوائي الخام (`&[u8]`) والواعي بالبنية (`#[derive(Arbitrary)]`)
 //! مع اختبارات تراجع حتمية (Corpus Regression Tests) تعمل تحت `cargo test` على Rust المستقر
 //! دون الحاجة إلى `libfuzzer-sys` أو Nightly.
+//!
+//! **ملاحظات تشغيلية لـ `cargo-fuzz`:**
+//! - تُبنى أهداف `cargo-fuzz` افتراضيًا مع `overflow-checks = true` حتى في ملفات البناء المُحسَّنة،
+//!   مما يحوّل أي فيضان عددي غير مقصود إلى `panic!` يُسجَّل فورًا كعطل.
+//! - `cargo-fuzz` (المبني على `libFuzzer` و `ASan`) **لا يكتشف سباقات البيانات (`Data Races`)**؛
+//!   لاكتشاف سباقات التزامن استخدم `TSan` (`-Z sanitizer=thread`) أو الفحص الشامل بـ `loom`.
 
 use crate::binary_vm;
 use crate::framing::{self, MAX_PAYLOAD};
@@ -172,7 +178,12 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
         e_shoff: u64_at(40),
         e_shentsize: u16_at(58),
         e_shnum: u16_at(60),
+        e_shstrndx: u16_at(62),
     };
+
+    if hdr.e_shnum > 0 && hdr.e_shstrndx >= hdr.e_shnum {
+        return None;
+    }
 
     if hdr.e_phnum > 0 {
         if hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE {
@@ -200,10 +211,14 @@ fn pe_coff_oracle(raw: &[u8]) -> Option<binary_vm::PeCoffHeader> {
     }
     let coff_end = pe_end.checked_add(binary_vm::PE_COFF_HEADER_LEN)?;
     let coff = raw.get(pe_end..coff_end)?;
+    let number_of_sections = u16::from_le_bytes([coff[2], coff[3]]);
+    if number_of_sections > binary_vm::PE_MAX_SECTIONS {
+        return None;
+    }
     Some(binary_vm::PeCoffHeader {
         pe_offset: pe_off,
         machine: u16::from_le_bytes([coff[0], coff[1]]),
-        number_of_sections: u16::from_le_bytes([coff[2], coff[3]]),
+        number_of_sections,
         size_of_optional_header: u16::from_le_bytes([coff[16], coff[17]]),
     })
 }
@@ -243,6 +258,8 @@ pub fn fuzz_parse_binary(data: &[u8]) {
             .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
             .expect("validated COFF end");
         assert!(min_end <= data.len());
+        let _ = coff.optional_header_format(data);
+        let _ = coff.section_table(data);
     }
     fuzz_differential_binary(data);
 }
