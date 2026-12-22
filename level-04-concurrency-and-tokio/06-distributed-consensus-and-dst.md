@@ -247,7 +247,7 @@ fn main() {
 }
 ```
 
-> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و**`match_index[peer]`** (أعلى فهرس مؤكَّد). عند رفض التابع يتراجع `next_index` تدريجيًا حتى يتطابق السجل، وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
+> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و **`match_index[peer]`** (أعلى فهرس مؤكَّد). عند رفض التابع يتراجع `next_index` تدريجيًا حتى يتطابق السجل، وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`&impl Clock`، `BinaryHeap<Reverse<Event>>`، و `Ord`/`PartialOrd`)
 
@@ -390,7 +390,7 @@ fn main() {
 ## خطأ شائع
 
 > **الخطأ:** استخدام `HashMap` للتكرار على العقد أو الرسائل داخل محاكي DST مع افتراض أن التشغيل سيبقى حتميًا.
-> **التصحيح:** يولّد `HashMap` في Rust بذرة `SipHash` عشوائية في كل تشغيل، مما يغيّر ترتيب إرسال الرسائل ويكسر مطابقة البذرة؛ استخدم **`BTreeMap`** و**`BTreeSet`** و**`BinaryHeap`** و**`Vec`** في كل كود محاكاة حتمي.
+> **التصحيح:** يولّد `HashMap` في Rust بذرة `SipHash` عشوائية في كل تشغيل، مما يغيّر ترتيب إرسال الرسائل ويكسر مطابقة البذرة؛ استخدم **`BTreeMap`** و **`BTreeSet`** و **`BinaryHeap`** و **`Vec`** في كل كود محاكاة حتمي.
 
 ## توقّع النتيجة
 
