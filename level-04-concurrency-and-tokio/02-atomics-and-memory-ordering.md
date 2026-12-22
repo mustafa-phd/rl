@@ -191,7 +191,8 @@ struct OneShotSlot<T> {
 }
 
 // SAFETY: يكتب `Sender` مرة واحدة قبل `Release` ويأخذ `Receiver` مرة واحدة بعد `Acquire`؛
-// نحتاج `T: Send` فقط لأن ملكية `T` تُنقل حصريًا من خيط المُنتِج إلى خيط المستهلك.
+// حصرية `&mut self` في `split()` تضمن عدم وجود `Sender`/`Receiver` حيّ أثناء إعادة التهيئة،
+// ونحتاج `T: Send` فقط لأن ملكية `T` تُنقل حصريًا من خيط المُنتِج إلى خيط المستهلك.
 unsafe impl<T: Send> Sync for OneShotSlot<T> {}
 
 struct Sender<'a, T>(&'a OneShotSlot<T>);
@@ -206,13 +207,17 @@ impl<T> OneShotSlot<T> {
     }
 
     fn split(&mut self) -> (Sender<'_, T>, Receiver<'_, T>) {
+        // حصرية `&mut self` تضمن عدم وجود `Sender`/`Receiver` حيّ؛ إعادة التهيئة آمنة وبلا تكلفة ذرّية.
+        *self.data.get_mut() = None;
+        *self.state.get_mut() = EMPTY;
         (Sender(self), Receiver(self))
     }
 }
 
 impl<T> Sender<'_, T> {
     fn send(self, value: T) {
-        // SAFETY: `split(&mut self)` أنشأ `Sender` واحدًا فقط و`send(self)` تستهلكه بالقيمة،
+        // SAFETY: حصرية `&mut self` في `split()` تضمن عدم وجود `Sender`/`Receiver` حيّ أثناء إعادة التهيئة
+        // إلى `(None, EMPTY)` وإنشاء زوج واحد فقط لكل جولة؛ و`send(self)` تستهلك `Sender` بالقيمة،
         // ولا يلمس `Receiver` الحقل `data` قبل رؤية `state == READY`.
         unsafe {
             *self.0.data.get() = Some(value);
@@ -239,7 +244,8 @@ impl<T> Receiver<'_, T> {
         loop {
             match self.0.state.load(Ordering::Acquire) {
                 READY => {
-                    // SAFETY: `Acquire` أسّس علاقة Happens-Before بعد `Release` في `Sender::send`،
+                    // SAFETY: حصرية `&mut self` في `split()` تضمن غياب أي زوج سابق وأعادت الحالة إلى `EMPTY`
+                    // قبل هذه الجولة؛ لذا يؤسّس `Acquire` علاقة Happens-Before بعد `Release` في `Sender::send`،
                     // و`recv(self)` تستهلك `Receiver` فتضمن قراءة/أخذًا حصريًا لمرة واحدة.
                     let val = unsafe { (*self.0.data.get()).take().expect("payload must be initialized") };
                     return Ok(val);
@@ -252,6 +258,7 @@ impl<T> Receiver<'_, T> {
 }
 
 fn main() {
+    // الجولة 1 (READY): إرسال واستلام حمولة غير ذرّية عبر الخيوط
     let mut slot = OneShotSlot::<String>::new();
     let (tx, rx) = slot.split();
 
@@ -264,14 +271,35 @@ fn main() {
         println!("تم استلام الحمولة: {received}");
     });
 
-    // عقد الإغلاق (CLOSED / RecvError): إسقاط `Sender` دون إرسال يُعيد `Err(RecvError)` بدل التعليق الحيّ
+    // الجولة 2 بعد READY: إعادة استخدام نفس الخانة عبر الخيوط بعد إعادة التهيئة في `split()`
+    let (tx, rx) = slot.split();
+    thread::scope(|s| {
+        s.spawn(move || {
+            tx.send(String::from("جولة ثانية آمنة بعد READY"));
+        });
+        let received = s.spawn(move || rx.recv()).join().unwrap().unwrap();
+        assert_eq!(received, "جولة ثانية آمنة بعد READY");
+    });
+
+    // الجولة 1 (عقد الإغلاق CLOSED / RecvError): إسقاط `Sender` دون إرسال يُعيد `Err(RecvError)` بدل التعليق الحيّ
     let mut closed_slot = OneShotSlot::<String>::new();
     let (tx2, rx2) = closed_slot.split();
     drop(tx2);
     assert_eq!(rx2.recv(), Err(RecvError));
+
+    // الجولة 2 بعد CLOSED: إعادة استخدام نفس الخانة عبر الخيوط بعد مسح الحالة `CLOSED`
+    let (tx2, rx2) = closed_slot.split();
+    thread::scope(|s| {
+        s.spawn(move || {
+            tx2.send(String::from("جولة ثانية آمنة بعد CLOSED"));
+        });
+        let received = s.spawn(move || rx2.recv()).join().unwrap().unwrap();
+        assert_eq!(received, "جولة ثانية آمنة بعد CLOSED");
+    });
 }
 ```
 
+- **لماذا نُعيد تهيئة `data` و `state` داخل `split(&mut self)` بـ `get_mut()` بدل الاكتفاء بـ `new()`؟** تهيئة `new()` تُنفَّذ **مرة واحدة فقط** عند الإنشاء، بينما يمكن استدعاء `split(&mut self)` الآمنة **عدة مرات متتالية**؛ إذا لم تُعِد `split()` الحالة إلى `EMPTY` والبيانات إلى `None` في كل جولة، ستبقى `READY` أو `CLOSED` عالقة من الجولة السابقة فيتطابق المستقبِل مع حالة قديمة (سباق بيانات غير متزامن `UB` أو `Err(RecvError)` زائف). وبفضل حصرية `&mut self` يثبت المترجم غياب أي `Sender` أو `Receiver` حيّ، لذا تمنح `UnsafeCell::get_mut()` و `AtomicU8::get_mut()` كتابةً عادية آمنة (بلا `unsafe` وبلا أي حاجز أو تعليمة ذرّية).
 - **عقد الحالة `CLOSED` و `RecvError` في `OneShotSlot`:** الاكتفاء بعلم `AtomicBool` (`ready`) يخلق ثغرة **Livelock** إذا أُسقِط `Sender` بسبب خروج مبكر أو `panic!` دون استدعاء `send()`. استخدام `AtomicU8` بثلاث حالات (`EMPTY` → `READY` عند الإرسال، أو `EMPTY` → `CLOSED` في `Drop for Sender` عبر `compare_exchange`) يضمن أن يعود `Receiver::recv()` فورًا بـ `Err(RecvError)` دون تجميد الخيط.
 - **لماذا `UnsafeCell<T>` إلزامية حتى مع وجود تزامن ذرّي؟** يفترض المترجم (`LLVM noalias`) أن أي قيمة خلف مرجع مشترك `&T` غير قابلة للتعديل ما لم تكن داخل `UnsafeCell<T>`؛ لذا فإن تحويل `&T` إلى `*mut T` والكتابة فيه دون `UnsafeCell` يسبّب **سلوكًا غير معرّف (UB)** فورًا (يلتقطه **Miri** تحت Stacked/Tree Borrows) حتى لو استعملت `Ordering::SeqCst`!
 - **لماذا `T: Send` وليس `T: Sync` في `unsafe impl<T: Send> Sync for OneShotSlot<T>`؟** لأن `OneShotSlot<T>` ينقل ملكية `T` كاملة من خيط إلى آخر (`send` ثم `recv` بالاستهلاك) دون مشاركة `&T` بين خيطين في آنٍ واحد. أما لو أتاح `Receiver` استعارة `&T` لعدة خيوط معًا لوجب تشديد القيد إلى `T: Send + Sync`.
