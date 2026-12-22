@@ -620,6 +620,11 @@ mod tests {
         failing.fail_on_low = true;
         assert_eq!(pulse_reset(&mut failing), Err(()));
         assert_eq!(failing.states(), &[]);
+
+        let mut failing_high = MockPin::new();
+        failing_high.fail_on_high = true;
+        assert_eq!(pulse_reset(&mut failing_high), Err(()));
+        assert_eq!(failing_high.states(), &[false]);
     }
 
     // --- اختبارات التمرين 4: xdp_filter_packet (802.1Q / QinQ + IPv4 / IPv6 + Fail-Closed) ---
@@ -841,6 +846,11 @@ mod tests {
             xdp_filter_packet(&mf_first_telnet[..len_mf_t]),
             XdpAction::Drop
         );
+
+        // البتّ المحجوز فقط (0x8000، frag_offset == 0) لا يثير رفضًا خاطئًا
+        let (mut reserved_bit, res_len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        reserved_bit[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x8000u16.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&reserved_bit[..res_len]), XdpAction::Pass);
     }
 
     // --- اختبارات التمرين 5: seccomp-bpf و Landlock ---
@@ -952,6 +962,18 @@ mod tests {
             Err(PathError::ParentTraversal)
         );
         assert_eq!(
+            validate_landlock_rel_path("pub/.."),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("pub\\.."),
+            Err(PathError::ParentTraversal)
+        );
+        assert_eq!(
+            validate_landlock_rel_path("/../etc/passwd"),
+            Err(PathError::AbsolutePath)
+        );
+        assert_eq!(
             validate_landlock_rel_path("pub/ok.txt\0.jpg"),
             Err(PathError::NulByte)
         );
@@ -959,5 +981,6 @@ mod tests {
             validate_landlock_rel_path("/etc/passwd\0"),
             Err(PathError::NulByte)
         );
+        assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
     }
 }
