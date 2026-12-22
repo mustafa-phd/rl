@@ -67,14 +67,16 @@ async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<()
 
     Server::builder()
         .layer(layers)
-        .add_service(svc)
+        .add_service(svc.max_decoding_message_size(64 * 1024)) // نظير DefaultBodyLimit في tonic (الافتراضي 4 MiB)
         .serve(addr)
         .await
 }
 
-fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> Retry<P, Channel> {
+fn build_retry_client<P: Clone>(channel: Channel, policy: P) -> impl tower::Service<http::Request<tonic::body::BoxBody>> {
     ServiceBuilder::new()
-        .layer(RetryLayer::new(policy)) // للطلبات المتكافئة (Idempotent) فقط
+        .layer(TimeoutLayer::new(Duration::from_secs(5))) // ميزانية المهلة الكلية للطلب (خارج Retry)
+        .layer(RetryLayer::new(policy))                   // للطلبات المتكافئة (Idempotent) فقط
+        .layer(TimeoutLayer::new(Duration::from_secs(1))) // مهلة المحاولة الواحدة (داخل Retry)
         .service(channel)
 }
 
@@ -171,6 +173,8 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 - لذلك لا يقبل `Router::layer(...)` تركيبها مباشرةً!
 - هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (كما في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم. أما في خدمات **`gRPC`** فينفّذ [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) طبقة مخصّصة هي **`GrpcStatusErrorLayer`** لتحويل `BoxError` إلى **`tonic::Status`** (`DEADLINE_EXCEEDED`/`RESOURCE_EXHAUSTED`/`INTERNAL`) مع إعادة `Error = Infallible`.
 - **لماذا يجب تخزين خطأ `poll_ready` واختصار `call`؟** إذا أعادت الخدمة الداخلية `Poll::Ready(Err(err))` في `poll_ready` (مثل `Overloaded` من `LoadShedLayer`)، فلا يجوز أبدًا تحويلها إلى `Poll::Ready(Ok(()))` ثم استدعاء `self.inner.call(req)` لأن ذلك يخرق عقد الضغط العكسي ثنائي الطور؛ بل يجب **حفظ الخطأ مؤقتًا (`pending_err`)** في `poll_ready`، ثم **اختصار `call`** وإرجاع رمز الخطأ المحوَّل مباشرةً دون لمس `self.inner.call`.
+- **منع تسريب الأخطاء الداخلية (`Internal Error Leakage`):** يجب ألا تُرجع معالجات `gRPC` ولا محوّلات الأخطاء (مثل `get_item` و`map_box_error_to_status`) أبدًا **`Status::internal(err.to_string())`** للعملاء الخارجيين — لأن ذلك يسرّب أخطاء قاعدة البيانات أو أسماء الجداول أو مسارات الملفات! سجّل التفاصيل داخليًا عبر **`tracing::error!`** (مع معرّف التتبع) وأرجع للعميل رسالة عامة فقط: **`Status::internal("internal error")`**.
+- **سقف حجم الرسائل المفكوكة (`max_decoding_message_size`):** يُعدّ **`max_decoding_message_size`** نظير `DefaultBodyLimit` في `tonic` (قيمته الافتراضية `4 MiB`)؛ شدّده على كل خدمة وفق حجم الحمولة المتوقع (مثل `64 KiB`) لمنع هجمات استنزاف الذاكرة (`OOM DoS`).
 
 النموذج الكامل التالي بـ `std` فقط يبني سمة `AsyncService` حقيقية بـ `poll_ready` + `BoxError` + `BoxFuture` + `HandleError` (`Infallible`) ويختبر اختصار `call` عند فشل الجاهزية دون أي حزمة خارجية:
 
@@ -388,14 +392,14 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ترتيب `ServiceBuilder`:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`، وضع **`Timeout`** حول `Retry` لفرض سقف زمني كلي.
+- **ترتيب `ServiceBuilder` وفصل مهلة الميزانية الكلية عن مهلة المحاولة:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`. وعند استخدام `Retry`، ميّز صراحةً بين **مهلة الميزانية الكلية للطلب (`Total Request Budget Timeout`)** عبر وضع `TimeoutLayer` **خارج** `Retry`، و**مهلة المحاولة الواحدة (`Per-Attempt Timeout`)** عبر وضع `TimeoutLayer` ثانٍ **داخل** `Retry` حتى لا تبتلع محاولة بطيئة واحدة الميزانية الكلية وتُفشل فرص الإعادة.
 - **مطب `Service::clone` مع `poll_ready`:** عند استدعاء `let mut ready = svc.clone();` داخل معالج، لا تستنسخ خدمةً بعد أن نجحت `poll_ready` على النسخة الأصلية ثم تستدعي `call` على النسخة المستنسخة؛ النسخة المستنسخة لم تحجز تصريحًا! النمط الصحيح هو `std::mem::replace` بعد `poll_ready` (أو استخدام `tower::ServiceExt::oneshot`).
 - **توحيد المنظومة:** لأن **`Axum`** و **`tonic`** و **`hyper`** تتشارك `tower::Service`، يُعاد استخدام نفس `Layer` الأمني في REST و gRPC معًا.
 
 ## خطأ شائع
 
-> **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`.
-> **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** وسقف للمحاولات لمنع **Retry Storm**، التزم بعقد `ready().await?.call(req)`، وغلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`.
+> **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`، أو إرجاع **`Status::internal(err.to_string())`** مباشرةً للعملاء.
+> **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** ومهلة لكل محاولة داخل `Retry` وميزانية كلية خارجه، التزم بعقد `ready().await?.call(req)`، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`، وسجّل الأخطاء الداخلية بـ `tracing::error!` مع إرجاع `Status::internal("internal error")` فقط.
 
 ## توقّع النتيجة
 

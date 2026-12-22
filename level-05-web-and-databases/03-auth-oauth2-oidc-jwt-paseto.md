@@ -59,20 +59,20 @@ impl RevocationStore {
     }
 }
 
-// كاش JWKS ديناميكي مع تثبيت الخوارزمية لكل مفتاح وحارس تبريد (Cooldown) ضد DoS
+// كاش JWKS ديناميكي مع تثبيت الخوارزمية، رفض القوائم الفارغة/kid المكرر، وحارس تبريد (في الإنتاج: ساعة رتيبة Instant)
 struct JwksCache {
     keys: HashMap<&'static str, (Alg, u64)>, // kid -> (pinned_alg, key_material)
     cooldown_secs: u64,
-    last_refresh_unix: Option<u64>,
+    last_refresh_tick: Option<u64>,
 }
 
 impl JwksCache {
     fn new(initial: Vec<(&'static str, Alg, u64)>, cooldown_secs: u64) -> Self {
         let keys = initial.into_iter().map(|(k, a, v)| (k, (a, v))).collect();
-        Self { keys, cooldown_secs, last_refresh_unix: None }
+        Self { keys, cooldown_secs, last_refresh_tick: None }
     }
 
-    fn resolve_with_refresh<F>(&mut self, kid: &str, now: u64, refresh: F) -> Result<(Alg, u64), &'static str>
+    fn resolve_with_refresh<F>(&mut self, kid: &str, now_tick: u64, refresh: F) -> Result<(Alg, u64), &'static str>
     where
         F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
     {
@@ -80,11 +80,22 @@ impl JwksCache {
             return Ok(entry);
         }
         // حارس التبريد: يمنع إغراق kid عشوائية من توليد عاصفة طلبات نحو مزوّد الهوية
-        if self.last_refresh_unix.is_some_and(|last| now.saturating_sub(last) < self.cooldown_secs) {
+        if self.last_refresh_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
             return Err("unknown kid (refresh cooldown active)");
         }
-        self.last_refresh_unix = Some(now);
-        self.keys = refresh().into_iter().map(|(k, a, v)| (k, (a, v))).collect();
+        let fetched = refresh();
+        if fetched.is_empty() {
+            return Err("empty jwks rejected (keeping previous snapshot)");
+        }
+        let mut next = HashMap::with_capacity(fetched.len());
+        for (k, a, v) in fetched {
+            if next.insert(k, (a, v)).is_some() {
+                return Err("duplicate kid in jwks rejected (keeping previous snapshot)");
+            }
+        }
+        // تسجيل وقت التحديث فقط بعد نجاح الجلب والتحقق (آمن ضد الإلغاء والفشل)
+        self.last_refresh_tick = Some(now_tick);
+        self.keys = next;
         self.keys.get(kid).copied().ok_or("unknown kid after refresh")
     }
 }
@@ -249,17 +260,21 @@ trait RevocationStore: Send + Sync {
 struct AuthState {
     // لقطات قراءة حرة من القفل عبر watch حتى لا تنتظر الطلبات المخزَّنة أثناء تحديث الشبكة
     jwks_tx: tokio::sync::watch::Sender<Arc<HashMap<String, JwksEntry>>>,
-    // بوابة غير متزامنة تسلسل التحديث البطيء وتطبّق التبريد دون حجب القارئين
-    refresh_gate: tokio::sync::Mutex<Option<u64>>,
-    jwks_cooldown_secs: u64,
+    // بوابة غير متزامنة بساعة رتيبة (Instant) لتجنّب قفزات NTP وتسلسل التحديث البطيء
+    refresh_gate: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    jwks_cooldown: std::time::Duration,
     revocations: Arc<dyn RevocationStore>, // مخزن إلغاء jti محدود بـ TTL
     paseto_key: SymmetricKey<V4>,
 }
 
 #[derive(serde::Deserialize)]
-struct AccessClaims { sub: String, iss: String, aud: String, exp: usize, nbf: usize, jti: String }
+#[serde(untagged)]
+enum Audience { One(String), Many(Vec<String>) } // RFC 7519 §4.1.3: aud قد يكون نصًا أو مصفوفة
 
-struct VerifiedUser { sub: String }
+#[derive(serde::Deserialize)]
+struct AccessClaims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64, jti: String }
+
+struct VerifiedUser { iss: String, sub: String } // المفتاح الفريد للهوية هو الزوج (iss, sub) معًا لا sub وحده
 
 impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
     type Rejection = StatusCode;
@@ -271,6 +286,10 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
                 .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
         let header = decode_header(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        // تحصين RFC 8725: التحقق من header.typ (منع خلط at+jwt مع id_token/logout+jwt)
+        if header.typ.as_deref() != Some("at+jwt") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         let kid = header.kid.filter(|k| !k.is_empty()).ok_or(StatusCode::UNAUTHORIZED)?;
 
         // المسار السريع: استنساخ Arc لأحدث لقطة من watch دون أي قفل كتابة
@@ -278,29 +297,33 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
             let snapshot = Arc::clone(&*state.jwks_tx.borrow());
             snapshot.get(&kid).map(|e| (e.alg, e.key.clone()))
         }
-        .ok_or(StatusCode::UNAUTHORIZED)?; // في المسار البطيء: اقفل refresh_gate.lock().await ثم أعد الفحص وحدّث مرة واحدة بعد التبريد
+        .ok_or(StatusCode::UNAUTHORIZED)?; // المسار البطيء: refresh_gate.lock().await ثم رفض JWKS الفارغ/kid المكرر قبل send_replace وتسجيل Instant بعد نجاح الجلب فقط
 
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS (يرفض خلط EdDSA -> HS256 فورًا)
         let mut val = Validation::new(pinned_alg);
         val.set_issuer(&["https://idp.example.com"]);
         val.set_audience(&["api.example.com"]);
         val.validate_nbf = true;
-        val.set_required_spec_claims(&["exp", "nbf", "iss", "aud", "sub", "jti"]);
+        val.set_required_spec_claims(&["exp", "iat", "nbf", "iss", "aud", "sub", "jti"]);
 
         let data = decode::<AccessClaims>(bearer.token(), &key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        // سقف أقصى لعمر الرمز (exp - iat <= 900s) وفق RFC 8725
+        if data.claims.exp.saturating_sub(data.claims.iat) > 900 {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
         // فحص إلغاء jti بفشل مغلق (رفض jti الفارغ والملغى)
         if data.claims.jti.trim().is_empty() || state.revocations.is_revoked_at(&data.claims.jti, now_unix) {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        Ok(VerifiedUser { sub: data.claims.sub })
+        Ok(VerifiedUser { iss: data.claims.iss, sub: data.claims.sub })
     }
 }
 
 fn verify_paseto_v4_local(token: &str, key: &SymmetricKey<V4>, tenant_id: &str) -> Result<String, pasetors::errors::Error> {
     let untrusted = pasetors::token::UntrustedToken::<pasetors::Local, V4>::try_from(token)?;
     let rules = ClaimsValidationRules::new();
-    // Implicit Assertion: يربط التشفير بـ tenant_id دون كتابته داخل الرمز!
+    // Implicit Assertion: يربط التشفير بـ tenant_id دون كتابته داخل الرمز! (ومرّر Some(&footer) للتحقق من Footer عند استخدامه)
     let trusted = local::decrypt(key, &untrusted, &rules, None, Some(&ImplicitAssertion::from(tenant_id.as_bytes())))?;
     Ok(trusted.payload().to_string())
 }
@@ -454,7 +477,7 @@ fn main() { let _ = bad_extract(); }
 
 - **`PhantomData<fn() -> State>` بدل `PhantomData<State>`:** كما فصّلنا في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)، صيغة `PhantomData<State>` تخبر المترجم أن الهيكل **يملك** قيمة من `State` فتفعّل فحص التدمير (**Drop Check**) وتسرّب `!Send`/`!Sync` من `State` إلى `Token<State>`؛ بينما **`PhantomData<fn() -> State>`** تعبّر عن علامة نوع غير مالِكة (متغيرة طرديًا / Covariant) بصفر بايت وبلا كود تدمير (`Drop Glue`) وتحافظ دائمًا على `Send + Sync` داخل مهام `Tokio`/`Axum`.
 - **السمات المختومة (`mod sealed { pub trait Sealed {} }`) والحقول الخاصة:** تمنع أي حزمة خارجية من كتابة `impl TokenState for ForgedAdmin {}` أو بناء `Token<Verified>` مباشرةً عبر البنية الحرفية، وتُحصر بوابة الدخول في `Token::<Unverified>::from_raw` والانتقال الأفيني الوحيد `verify(self, ...)`.
-- **قيود `RevocationStore: Send + Sync` و`JwksProvider: Send + Sync` والتحديث غير الحاجب:** لأن حالة `Axum` تُشارَك داخل `Arc<AppState>` عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`). لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<u64>>`** (انظر التنفيذ والاختبارات المتزامنة في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
+- **قيود `RevocationStore: Send + Sync` و`JwksProvider: Send + Sync` والتحديث غير الحاجب:** لأن حالة `Axum` تُشارَك داخل `Arc<AppState>` عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`). لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<tokio::time::Instant>>`** (انظر التنفيذ والاختبارات المتزامنة في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
 
 ---
 
@@ -471,13 +494,13 @@ fn main() { let _ = bad_extract(); }
 
 ### 2. `OpenID Connect Core` (التحقق من `ID Token`، تدوير `JWKS`، و`state`/`nonce`)
 
-- **`ID Token` مقابل `Access Token`:** `ID Token` هو `JWT` موجَّه **لتطبيقك أنت** لإثبات هوية المستخدم (`sub`, `iss`, `aud`, `exp`, `iat`, `nonce`) ولا يُرسَل لـ APIs خارجية؛ أما `Access Token` فموجَّه لـ **Resource Server (API)** لتفويض الطلبات.
+- **`ID Token` مقابل `Access Token` ومفتاح الهوية الفريد `(iss, sub)`:** `ID Token` هو `JWT` موجَّه **لتطبيقك أنت** لإثبات هوية المستخدم (`sub`, `iss`, `aud`, `exp`, `iat`, `nonce`) ولا يُرسَل لـ APIs خارجية؛ أما `Access Token` فموجَّه لـ **Resource Server (API)** لتفويض الطلبات. **قاعدة ربط الهوية الحاسمة:** المفتاح الفريد للمستخدم في قاعدة بياناتك هو الزوج **`(iss, sub)` معًا**، **وليس `sub` وحده أبدًا** — لأن `sub` فريد داخل مزوّد الهوية الواحد فقط، والاعتماد عليه منفردًا يفتح ثغرة **الاستيلاء على الحسابات (`Account Takeover`)** عند دعم أكثر من `IdP`.
 - **حماية `state` و`nonce`:**
   - **`state`:** قيمة عشوائية (256-bit) مربوطة بجلسة المتصفح (`HttpOnly` + `SameSite=Lax` Cookie) لمنع **Login CSRF** وربط استجابة `/callback` بنفس المتصفح الذي بدأ الدخول.
   - **`nonce`:** قيمة عشوائية يُرسلها التطبيق في طلب `/authorize` ويوقّعها المزوّد داخل `ID Token` لمنع **Replay Attack** واستبدال `ID Token`.
-- **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وحارس التبريد (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**. عند ورود طلب:
+- **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وتحصين التحديث (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**. عند ورود طلب:
   1. **المسار السريع (بلا انتظار):** يقرأ الطلب أحدث لقطة `Arc` من `watch` ويتحقق من توقيع `Ed25519` مباشرةً، حتى لو كان هناك تحديث `JWKS` شبكي بطيء قيد التنفيذ في مهمة أخرى.
-  2. **المسار البطيء (أحادي الرحلة + تبريد):** عند غياب `kid`، تنتظر المهام المتنافسة خلف **`tokio::sync::Mutex<Option<u64>>`**، فتعيد فحص اللقطة بعد أخذ القفل (كي تنجح الطلبات المنتظرة من الجلب الأول دون تكراره — **Single-Flight Deduplication**)، ثم تفحص مدة التبريد (`now_unix - last_refresh_unix < cooldown_secs`) لمنع **تضخيم الحرمان من الخدمة (`DoS Amplification`)**، وتسجّل وقت التحديث قبل `fetch_jwks().await`، ثم تنشر اللقطة الجديدة عبر `watch`.
+  2. **المسار البطيء (أحادي الرحلة + تبريد رتيب وآمن ضد الإلغاء):** عند غياب `kid`، تنتظر المهام المتنافسة خلف **`tokio::sync::Mutex<Option<Instant>>`**، فتعيد فحص اللقطة بعد أخذ القفل (**Single-Flight Deduplication**)، ثم تفحص مدة التبريد باستخدام **ساعة رتيبة (`Instant`)** لتجنّب قفزات **NTP** ومنع **تضخيم الحرمان من الخدمة (`DoS Amplification`)**. **تحصين حتمي:** سجّل `last_refresh` **فقط بعد نجاح `fetch_jwks().await`** (أو تراجع عنه عند الإلغاء/الفشل — **Cancel-Safe Cooldown**) حتى لا يُقفل التحديث عند إلغاء مهمة أو خطأ عابر، و**ارفض قوائم JWKS الفارغة (`[]`) أو أي `kid` مكرر قبل `send_replace`** للإبقاء على اللقطة الصالحة الحالية دون كسر المصادقة.
   3. **الدفاع ضد خلط الخوارزميات (`EdDSA -> HS256`):** لا تثق أبدًا بحقول `jku`/`x5u` ولا بـ `header.alg`؛ طابق `header.alg` بصرامة ضد `entry.alg` الموثوق في `JWKS` حتى يُرفض أي رمز `alg: "HS256"` موقَّع ببايتات المفتاح العام `Ed25519` فورًا بـ `UnsupportedAlgorithm`.
 
 ### 3. `JWT` (`RFC 7519`) مقابل `PASETO` (`v4.local` / `v4.public`) وتدوير `Refresh Token`
@@ -489,7 +512,11 @@ fn main() { let _ = bad_extract(); }
 | **الربط السياقي (`Implicit Assertions`)** | غير مدمج؛ أي ربط بمستأجر أو مسار يتطلب كتابته داخل الـ Payload | **`ImplicitAssertion`:** بيانات إضافية تدخل في المصادقة التشفيرية (`AAD`/توقيع) **دون إرسالها داخل الرمز** (مثل `tenant_id` أو `service_id`) |
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و**OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
 
-- **انضباط مطالبات `JWT` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف)، `exp` (الانتهاء مع هامش ساعة ضيق ≤ 30 ثانية)، و`nbf` (بداية الصلاحية). عند تفعيل فحص الإلغاء (`RevocationStore`) ارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** حتى لو كان التوقيع والمطالبات سليمة، وخزّن كل قيد إلغاء مقرونًا بوقت انتهاء الرمز (`expires_at_unix = claims.exp`) مع تقليم دوري (`prune_expired(now_unix)`) حتى لا تنمو ذاكرة قائمة الرفض بلا حد.
+- **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:**
+  - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية)، `nbf`، و**سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة.
+  - تحقّق صراحةً من **`header.typ`** لمنع خلط أنواع الرموز بين **`at+jwt`** و**`id_token`** و**`logout+jwt`**، وارفض أي امتدادات **`header.crit`** غير مدعومة.
+  - عند تفعيل فحص الإلغاء (`RevocationStore`) ارفض أي `jti` فارغ أو ملغًى **بفشل مغلق (`Fail-Closed`)** حتى لو كان التوقيع والمطالبات سليمة، وخزّن كل قيد إلغاء مقرونًا بوقت انتهاء الرمز (`expires_at_unix = claims.exp`) مع تقليم دوري (`prune_expired(now_unix)`) حتى لا تنمو ذاكرة قائمة الرفض بلا حد. **تنبيه تعدّد النسخ (`Multi-Replica`):** قائمة `RevocationList` في الذاكرة المحلية لا تتشارك بين نسخ الخدمة المتعددة (Pods/Replicas)؛ في الإنتاج متعدد النسخ انقلها إلى مخزن مشترك سريع (مثل Redis أو قاعدة بيانات) أو زامنها عبر بث أحداث (`Pub/Sub`).
+- **ملاحظات إنتاجية متقدمة (`DPoP`/`mTLS` و`Footer` في `pasetors`):** في الأنظمة الحساسة (المالية/الإدارية) لا تكفي رموز `Bearer` وحدها لأن سرقة الرمز تتيح إعادة استخدامه؛ قيّد الرمز بالمُرسِل عبر **`DPoP` (RFC 9449)** أو **`mTLS`**. وعند استخدام **`Footer`** في **`pasetors`** (مثل تمرير `kid` أو بيانات وصفية غير مشفّرة)، مرّر كائن **`Footer`** صراحةً للتحقق التشفيري منه لأن الـ `Footer` يدخل في مصادقة `PAE`.
 - **تدوير `Refresh Token` وكشف إعادة الاستخدام (`Reuse Detection`):** اجعل `Access Token` قصير العمر (5–15 دقيقة) و`Refresh Token` أحادي الاستخدام يُدوَّر مع كل تجديد ضمن **عائلة رموز (`token_family_id`)** في قاعدة البيانات (مثل `sqlx`/`libsql` من الدرس 5.2). إذا أُعيد تقديم `Refresh Token` سبق استهلاكه، فهذا مؤشر سرقة مؤكد -> **أبطِل العائلة كلها فورًا** وأجبر المستخدم على إعادة الدخول.
 
 ### 4. متى تستخدم `FromRequestParts` مقابل `tower::Layer` في `Axum`؟
@@ -547,12 +574,15 @@ fn main() {
 
 اكتب هيكل `PasetoGuard` يمثّل تحققًا مبسّطًا لـ **`PASETO v4.local`** مع **`ImplicitAssertion`**: يقبل فقط الرموز التي تبدأ بالبادئة `"v4.local."`، ويتحقق من تطابق وسم التشفير المحسوب من `(payload, implicit_tenant, secret_key)` بمقارنة ثابتة الزمن، ويرفض أي رمز يُمرَّر بمستأجر (`tenant`) مختلف حتى لو كانت الحمولة والسرّ متطابقين. أثبت القبول والرفض في `main`.
 
+> **تنبيه تشفيري للتمرين:** دالة **`FNV-1a`** في الحل التعليمي أدناه **ليست دالة تجزئة تشفيرية ولا MAC آمنًا** (استُخدمت للتمرين فقط دون تبعيات خارجية؛ في الإنتاج استخدم `pasetors` بـ `BLAKE2b-256`). كما أن الفاصل `0xff` يمنع التداخل هنا **فقط لأن نصوص UTF-8 الصالحة (`&str`) لا يمكن أن تحتوي البايت `0xff`**، بخلاف **`PAE`** الحقيقي في PASETO الذي يعتمد **تأطير الطول (`Length-Prefixing`)** لدعم أي بايتات اعتباطية.
+
 <details><summary>الحل المقترح</summary>
 
 ```rust
 struct PasetoGuard { key: u64 }
 
 impl PasetoGuard {
+    // تعليمي فقط: FNV-1a ليس هاشًا تشفيريًا؛ والفاصل 0xff يعمل هنا فقط لأن &str (UTF-8) لا يحتوي 0xff بخلاف PAE الحقيقي (Length-Prefixing)
     fn tag(&self, payload: &str, implicit_tenant: &str) -> u64 {
         let mut h = 0xcbf29ce484222325u64 ^ self.key;
         for b in payload.bytes().chain([0xff]).chain(implicit_tenant.bytes()) {

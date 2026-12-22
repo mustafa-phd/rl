@@ -50,6 +50,15 @@ async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Opt
     Ok(match rows.next().await? { Some(r) => Some(r.get(0)?), None => None })
 }
 
+async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -> libsql::Result<i64> {
+    // ذرّي (Atomic): RETURNING id يتفادى تداخل conn.last_insert_rowid() عبر نقاط .await على اتصال مشترك
+    let mut rows = conn
+        .query("INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id", libsql::params![name, role])
+        .await?;
+    let row = rows.next().await?.ok_or(libsql::Error::QueryReturnedNoRows)?;
+    row.get(0)
+}
+
 fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResult<String> {
     use diesel::prelude::*;
     users::table.filter(users::id.eq(uid)).select(users::name).first(conn)
@@ -64,7 +73,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`) و**`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
+> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`، مع تفعيل **`PRAGMA foreign_keys = ON;`** لكل اتصال جديد في الإنتاج) و**`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -81,6 +90,8 @@ fn main() { find_user("a@b.com"); }
 ```
 
 **لماذا يفشل؟** اشتراط `&'static str` لقالب SQL يمنع تمرير سلاسل مجمّعة بـ `format!` وقت الترجمة، فيُجبر المطور على تمرير مدخلات المستخدم كمعاملات مربوطة (**Bound Parameters**) فقط.
+
+> **تحذير أمني مهم (القيم مقابل المُعرِّفات):** الاستعلامات المعلَّمة تحمي **القيم (`Values`)** فقط، **لا المُعرِّفات (`Identifiers`)** مثل أسماء الأعمدة أو الجداول أو اتجاه الفرز (`ORDER BY ASC/DESC`). إذا احتجت اختيار عمود أو اتجاه فرز ديناميكيًا، قيّده حصرًا بقائمة سماح صريحة (**`allowlist`** عبر `match` على `enum` ثابت) ولا تُقحِم مدخل المستخدم في نص SQL أبدًا.
 
 ---
 
@@ -209,10 +220,12 @@ fn main() { let _ = bad_fetch::<Row>(b"x"); }
 
 ### 2. وضع `WAL` في SQLite / `libsql` ومنع اختناق `BEGIN IMMEDIATE`
 
-افتراضيًا يستخدم SQLite نمط `Rollback Journal` الذي يحجب القارئين أثناء الكتابة. في الإنتاج مع SQLite / `libsql` اضبط ثلاثة أوامر إلزامية عند فتح الاتصال:
+افتراضيًا يستخدم SQLite نمط `Rollback Journal` الذي يحجب القارئين أثناء الكتابة، ويعطّل قيود المفاتيح الأجنبية على كل اتصال جديد. في الإنتاج مع SQLite / `libsql` اضبط أربعة أوامر إلزامية عند فتح كل اتصال جديد:
 - **`PRAGMA journal_mode = WAL;` (Write-Ahead Logging):** تُكتب التعديلات تتابعيًا في ملف `-wal` مستقل مع فهرس `-shm`، ما يسمح بـ **قارئين متعددين متزامنين مع كاتب واحد** دون أن يحجب القارئ الكاتب أو العكس.
 - **`PRAGMA synchronous = NORMAL;`** (مع WAL): يقلل نداءات `fsync` لكل معاملة ويحافظ على سلامة قاعدة البيانات عند انهيار التطبيق مع مضاعفة الإنتاجية.
 - **`PRAGMA busy_timeout = 5000;`:** يجعل الاتصال ينتظر حتى 5 ثوانٍ عند تزاحم الكتابة بدل الفشل الفوري بـ `SQLITE_BUSY`.
+- **`PRAGMA foreign_keys = ON;`:** إلزامي على **كل اتصال جديد** لأن SQLite يعطّل فحص المفاتيح الأجنبية افتراضيًا لكل اتصال منفصل.
+- **معرّف الإدراج الذرّي (`RETURNING id`):** استخدم دائمًا `INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id` بدل `conn.execute(...)` متبوعًا بـ `conn.last_insert_rowid()`؛ لأن `last_insert_rowid()` قد يتداخل بين مهام `async` عبر نقاط `.await` على اتصال مشترك.
 - **حدّ مهم في WAL:** المعاملات القارئة الطويلة تُمسك لقطة قديمة وتمنع الـ **Checkpoint** من تفريغ ملف `-wal`، فيتضخم حجمه على القرص؛ اجعل معاملات القراءة قصيرة دائمًا.
 
 #### لماذا **`BEGIN IMMEDIATE`** يمنع اختناق الترقية (`Write-Upgrade Deadlock`)؟
@@ -260,8 +273,10 @@ fn main() {
 | المرحلة | التغيير على المخطط (Migration) | سلوك التطبيق المنشور | سبب الأمان في Rolling Deploy |
 | --- | --- | --- | --- |
 | **1. التوسيع (`Expand`)** | إضافة العمود الجديد `full_name TEXT NULL` (قابل للفراغ أو بقيمة افتراضية) دون حذف `name` | `v1` تستمر طبيعيًا؛ ثم تُنشر `v2` التي تكتب في العمودين معًا (**Dual-Write**) وتقرأ من `full_name` مع تراجع لـ `name` | كلتا النسختين `v1` و`v2` تعملان بلا أخطاء |
-| **2. الملء والتحويل (`Backfill & Switch`)** | تعبئة الصفوف القديمة على دفعات صغيرة (`UPDATE ... LIMIT`) لتجنّب قفل الجدول، ثم إضافة `NOT NULL` كقيد `NOT VALID` وتفعيله (`VALIDATE CONSTRAINT`) | نشر `v3` التي تقرأ وتكتب في `full_name` فقط ولا تلمس `name` | لا يوجد أي استعلام متبقٍ يعتمد على `name` |
+| **2. الملء والتحويل (`Backfill & Switch`)** | تعبئة الصفوف القديمة على دفعات صغيرة (`UPDATE ... LIMIT`) لتجنّب قفل الجدول، ثم فرض `NOT NULL` دون حجب الكتابات (في PostgreSQL 12–17: `CHECK (full_name IS NOT NULL) NOT VALID` ثم `VALIDATE CONSTRAINT` ثم `SET NOT NULL`؛ وفي PostgreSQL 18+: `NOT NULL ... NOT VALID` مباشرةً) | نشر `v3` التي تقرأ وتكتب في `full_name` فقط ولا تلمس `name` | لا يوجد أي استعلام متبقٍ يعتمد على `name` |
 | **3. التقليص (`Contract`)** | إزالة العمود القديم `ALTER TABLE users DROP COLUMN name` في ترحيل لاحق مستقل | `v3` لا تشير للعمود المحذوف أصلًا | إغلاق نظيف بلا ثانية توقف واحدة |
+
+> **دقة إصدارات PostgreSQL:** صيغة `NOT NULL ... NOT VALID` المباشرة متاحة بدءًا من **PostgreSQL 18** فقط؛ أما في **PostgreSQL 12–17** (السائدة في الإنتاج)، فيُنفَّذ القيد بلا قفل طويل عبر ثلاث خطوات: `ADD CONSTRAINT ... CHECK (full_name IS NOT NULL) NOT VALID` ← `VALIDATE CONSTRAINT` ← `ALTER COLUMN full_name SET NOT NULL` (فيستفيد المخطّط من القيد الموثَّق دون مسح كامل تحت `ACCESS EXCLUSIVE`).
 
 ---
 
@@ -286,13 +301,15 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و**`Expand-and-Contract` Migrations**.
+- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و**صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C؛ وتنبّه أن **`redb::Database::create`** يفرض **قفل عملية واحدة — كاتب واحد / قارئون متعددون** داخل نفس العملية فلا يُشارك الملف بين عدة عمليات متزامنة)، و**`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و**`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و**`Expand-and-Contract` Migrations**.
 - **متى تتوقف مزايا `WAL`؟** ملف `-wal` يعتمد على ذاكرة مشتركة محلية (`-shm`)؛ لا تضع قاعدة بيانات SQLite/`libsql` في وضع `WAL` على نظام ملفات شبكي مثل **NFS** حيث لا تعمل أقفال الذاكرة المشتركة بأمان، وإلا تعرّضت لتلف البيانات.
+- **الترقيم بالمفتاح (`Keyset / Cursor Pagination`) بدل `OFFSET`:** تجنّب `OFFSET` في الجداول الكبيرة لأنه يمسح الصفوف المتجاهَلة بتعقيد خطي وينجرف عند الإدراج المتزامن؛ استخدم الترقيم بالمؤشر (`WHERE id > $1 ORDER BY id LIMIT $2`) لزمن ثابت عبر الفهرس.
+- **ضبط مهل `sqlx` (`acquire_timeout` و`statement_timeout`):** اضبط **`acquire_timeout`** على `PgPoolOptions` لمنع تعليق الطلبات عند امتلاء المجمّع، وفعّل **`statement_timeout`** لكل اتصال (عبر `after_connect` أو خيارات الاتصال) لقطع الاستعلامات البطيئة قبل استنزاف المجمّع بأكمله.
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) **دائمًا بلا استثناء**، فعّل `WAL` واستخدم `BEGIN IMMEDIATE` للكتابات، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
+> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أسماء أعمدة/اتجاه `ORDER BY` من المستخدم دون `allowlist`، أو الاعتماد على `conn.last_insert_rowid()` بعد `execute` عبر `.await`، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
+> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و**`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id`، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 
