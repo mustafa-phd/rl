@@ -18,19 +18,47 @@ impl ValidPort {
     fn get(self) -> u16 { self.0 }
 }
 
-// 2) Typestate: حالات فارغة (0 بايت) تتحكم في العمليات المسموحة وقت الترجمة
-struct Unauthenticated;
-struct Authenticated;
-struct Session<State> { user: String, _state: PhantomData<fn() -> State> }
-impl Session<Unauthenticated> {
-    fn new(user: &str) -> Self { Self { user: user.into(), _state: PhantomData } }
-    fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
-        if token == "s3cr3t" { Ok(Session { user: self.user, _state: PhantomData }) }
-        else { Err("رمز غير صالح") }
+// 2) Typestate: حالات فارغة (0 بايت) محصَّنة داخل وحدة وسمة مختومة تتحكم في العمليات وقت الترجمة
+mod auth {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
     }
-}
-impl Session<Authenticated> {
-    fn read_secret(&self) -> String { format!("بيانات حساسة للمستخدم {}", self.user) }
+
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+
+    pub struct Session<State: SessionState> {
+        user: String,
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl Session<Unauthenticated> {
+        pub fn new(user: &str) -> Self {
+            Self { user: user.into(), _state: PhantomData }
+        }
+
+        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
+            if token == "s3cr3t" {
+                Ok(Session { user: self.user, _state: PhantomData })
+            } else {
+                Err("رمز غير صالح")
+            }
+        }
+    }
+
+    impl Session<Authenticated> {
+        pub fn read_secret(&self) -> String {
+            format!("بيانات حساسة للمستخدم {}", self.user)
+        }
+    }
 }
 
 // 3) Type-Level Programming: دمج PhantomData (وحدة/بُعد) مع const generics (حجم ثابت) بصفر تكلفة
@@ -43,7 +71,7 @@ impl<Unit, const N: usize> VecN<Unit, N> {
 
 fn main() {
     let port = ValidPort::new(8080).unwrap();
-    let sess = Session::new("alice").authenticate("s3cr3t").unwrap();
+    let sess = auth::Session::new("alice").authenticate("s3cr3t").unwrap();
     let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
     println!("port={} | {} | d={:?}", port.get(), sess.read_secret(), d.vals);
 }
@@ -52,14 +80,42 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-use std::marker::PhantomData;
-struct Unauthenticated;
-struct Authenticated;
-struct Session<S> { _s: PhantomData<S> }
-impl Session<Authenticated> { fn read_secret(&self) -> &'static str { "top-secret" } }
+mod auth {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+
+    pub struct Session<S: SessionState> {
+        _s: PhantomData<fn() -> S>,
+    }
+
+    impl Session<Unauthenticated> {
+        pub fn new() -> Self {
+            Self { _s: PhantomData }
+        }
+    }
+
+    impl Session<Authenticated> {
+        pub fn read_secret(&self) -> &'static str {
+            "top-secret"
+        }
+    }
+}
+
 // ❌ محاولة استدعاء read_secret على جلسة لم تُصادَق بعد
 fn main() {
-    let raw: Session<Unauthenticated> = Session { _s: PhantomData };
+    let raw = auth::Session::new();
     println!("{}", raw.read_secret()); // خطأ ترجمة E0599: الدالة غير موجودة لهذا النوع!
 }
 ```
@@ -97,6 +153,7 @@ fn main() { let _ = BrokenSession::<()> { user: "alice".into() }; }
 ### خطأ قريب: تسرّب `!Send` بسبب `PhantomData<State>`
 
 ```rust
+// typestate-lint: allow (intentional !Send variance demo)
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -186,16 +243,41 @@ fn main() {
 لأن نظام الملكية في Rust **أفيني (Affine Type System)** — أي تُستهلك كل قيمة غير `Copy` **مرة واحدة على الأكثر** — فإن توقيع دالة الانتقال `fn authenticate(self, ...) -> Result<Session<Authenticated>, ...>` يستهلك `Session<Unauthenticated>` بالملكية (`self`). بمجرد حدوث الانتقال، يموت المقبض القديم ساكنًا ويستحيل إعادة تشغيل الانتقال (**Replay / Use-After-Transition**):
 
 ```rust
-use std::marker::PhantomData;
-struct Unauth;
-struct Auth;
-struct Conn<S> { id: u32, _s: PhantomData<fn() -> S> }
-impl Conn<Unauth> {
-    fn upgrade(self) -> Conn<Auth> { Conn { id: self.id, _s: PhantomData } }
+mod conn {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait ConnState: sealed::Sealed {}
+
+    pub struct Unauth(());
+    pub struct Auth(());
+    impl sealed::Sealed for Unauth {}
+    impl sealed::Sealed for Auth {}
+    impl ConnState for Unauth {}
+    impl ConnState for Auth {}
+
+    pub struct Conn<S: ConnState> {
+        id: u32,
+        _s: PhantomData<fn() -> S>,
+    }
+
+    impl Conn<Unauth> {
+        pub fn new(id: u32) -> Self {
+            Self { id, _s: PhantomData }
+        }
+
+        pub fn upgrade(self) -> Conn<Auth> {
+            Conn { id: self.id, _s: PhantomData }
+        }
+    }
 }
+
 // ❌ محاولة استخدام الحالة القديمة بعد استهلاكها في الانتقال
 fn main() {
-    let c = Conn::<Unauth> { id: 1, _s: PhantomData };
+    let c = conn::Conn::new(1);
     let _upgraded = c.upgrade();
     let _replay = c.upgrade(); // خطأ ترجمة E0382: use of moved value: `c`
 }
@@ -243,6 +325,7 @@ fn main() {
 في الكود التالي، يظن المطور أنه حمى الجلسة بـ `Typestate`، لكن حقلًا عامًا واحدًا (`pub`) وسمة حالة غير مختومة (`pub trait OpenState`) يسمحان لأي وحدة خارجية بتجاوز المصادقة بالكامل:
 
 ```rust
+// typestate-lint: allow (intentional unsealed bypass demo)
 mod auth_vulnerable {
     use std::marker::PhantomData;
 
@@ -406,13 +489,53 @@ fn main() {
 
 ما حجم `Session<Authenticated>` مقارنة بحجم `String` وحده؟
 ```rust
-use std::marker::PhantomData;
 use std::mem::size_of_val;
-struct Authenticated;
-struct Session<S> { user: String, _s: PhantomData<fn() -> S> }
+
+mod auth {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+
+    pub struct Session<S: SessionState> {
+        user: String,
+        _s: PhantomData<fn() -> S>,
+    }
+
+    impl Session<Unauthenticated> {
+        pub fn new(user: &str) -> Self {
+            Self { user: user.into(), _s: PhantomData }
+        }
+
+        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
+            if token == "s3cr3t" {
+                Ok(Session { user: self.user, _s: PhantomData })
+            } else {
+                Err("invalid token")
+            }
+        }
+    }
+
+    impl Session<Authenticated> {
+        pub fn user(&self) -> &String {
+            &self.user
+        }
+    }
+}
+
 fn main() {
-    let s: Session<Authenticated> = Session { user: "alice".into(), _s: PhantomData };
-    println!("String={} | Session={}", size_of_val(&s.user), size_of_val(&s));
+    let s = auth::Session::new("alice").authenticate("s3cr3t").unwrap();
+    println!("String={} | Session={}", size_of_val(s.user()), size_of_val(&s));
 }
 ```
 <details><summary>تحقق من توقعك</summary>
@@ -426,22 +549,56 @@ fn main() {
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::marker::PhantomData;
-struct Closed;
-struct Open;
-struct FileHandle<S> { buf: String, _state: PhantomData<fn() -> S> }
-impl FileHandle<Closed> {
-    fn new() -> Self { Self { buf: String::new(), _state: PhantomData } }
-    fn open(self) -> FileHandle<Open> { FileHandle { buf: self.buf, _state: PhantomData } }
+mod fs_handle {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait FileState: sealed::Sealed {}
+
+    pub struct Closed(());
+    pub struct Open(());
+    impl sealed::Sealed for Closed {}
+    impl sealed::Sealed for Open {}
+    impl FileState for Closed {}
+    impl FileState for Open {}
+
+    pub struct FileHandle<S: FileState> {
+        buf: String,
+        _state: PhantomData<fn() -> S>,
+    }
+
+    impl FileHandle<Closed> {
+        pub fn new() -> Self {
+            Self { buf: String::new(), _state: PhantomData }
+        }
+
+        pub fn open(self) -> FileHandle<Open> {
+            FileHandle { buf: self.buf, _state: PhantomData }
+        }
+
+        pub fn buf(&self) -> &str {
+            &self.buf
+        }
+    }
+
+    impl FileHandle<Open> {
+        pub fn write(&mut self, msg: &str) {
+            self.buf.push_str(msg);
+        }
+
+        pub fn close(self) -> FileHandle<Closed> {
+            FileHandle { buf: self.buf, _state: PhantomData }
+        }
+    }
 }
-impl FileHandle<Open> {
-    fn write(&mut self, msg: &str) { self.buf.push_str(msg); }
-    fn close(self) -> FileHandle<Closed> { FileHandle { buf: self.buf, _state: PhantomData } }
-}
+
 fn main() {
-    let mut f = FileHandle::new().open();
+    let mut f = fs_handle::FileHandle::new().open();
     f.write("OK");
-    println!("saved={}", f.close().buf);
+    println!("saved={}", f.close().buf());
 }
 ```
 </details>
