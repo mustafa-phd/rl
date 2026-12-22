@@ -176,8 +176,10 @@ fn derive_paseto_v4_local_keys(
         Blake2bMac448::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
     enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
     enc_kdf.update(nonce);
+    let mut enc_output = enc_kdf.finalize().into_bytes();
     let mut tmp = Zeroizing::new([0u8; 56]);
-    tmp.copy_from_slice(&enc_kdf.finalize().into_bytes());
+    tmp.copy_from_slice(&enc_output);
+    enc_output.as_mut_slice().zeroize();
 
     let mut enc_key = Zeroizing::new([0u8; 32]);
     enc_key.copy_from_slice(&tmp[..32]);
@@ -189,8 +191,10 @@ fn derive_paseto_v4_local_keys(
         Blake2bMac256::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
     auth_kdf.update(PASETO_V4_LOCAL_AUTH_DOMAIN);
     auth_kdf.update(nonce);
+    let mut auth_output = auth_kdf.finalize().into_bytes();
     let mut auth_key = Zeroizing::new([0u8; 32]);
-    auth_key.copy_from_slice(&auth_kdf.finalize().into_bytes());
+    auth_key.copy_from_slice(&auth_output);
+    auth_output.as_mut_slice().zeroize();
 
     (enc_key, xnonce, auth_key)
 }
@@ -499,5 +503,24 @@ mod tests {
         assert_eq!(format!("{key:?}"), "PasetoLocalKey([REDACTED])");
         key.zeroize();
         assert_eq!(key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn hmac_and_sha256_zeroize_on_drop_components() {
+        use hmac::digest::{
+            block_api::{Buffer, CoreProxy},
+            CtOutput,
+        };
+
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
+        // used by `Hmac<Sha256>` for `digest` and `opad_digest`).
+        assert_zeroize_on_drop::<Sha256>();
+        // `hmac 0.13` does not implement the `ZeroizeOnDrop` marker directly on `Hmac<D>`,
+        // but `hmac/zeroize` forwards `digest/zeroize` and `block-buffer/zeroize`, ensuring
+        // both `HmacSha256`'s internal block buffer and `CtOutput<HmacSha256>` zeroize on drop.
+        assert_zeroize_on_drop::<CtOutput<HmacSha256>>();
+        assert_zeroize_on_drop::<Buffer<<HmacSha256 as CoreProxy>::Core>>();
     }
 }
