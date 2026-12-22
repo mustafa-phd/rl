@@ -10,6 +10,7 @@
 //!   (كما في [`crate::hardening::verify_pinned_fingerprint`]).
 
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// نمط مصافحة Noise المتبادلة المصادقة (3 رسائل: `-> e`, `<- e, ee, s, es`, `-> s, se`).
 pub const NOISE_XX_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
@@ -23,6 +24,8 @@ const AEAD_TAG_LEN: usize = 16;
 pub enum NoiseError {
     #[error("payload exceeds Noise maximum plaintext length ({max} bytes)")]
     PayloadTooLarge { max: usize },
+    #[error("ciphertext exceeds Noise maximum wire message length ({max} bytes)")]
+    MessageTooLarge { max: usize },
     #[error("snow protocol error: {0}")]
     Snow(#[from] snow::Error),
 }
@@ -54,7 +57,7 @@ impl NoiseSession {
     /// `zeroize::Zeroizing<Vec<u8>>` لضمان تصفيره تلقائيًا عند انتهاء النطاق.
     pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, NoiseError> {
         if ciphertext.len() > MAX_NOISE_MESSAGE_LEN {
-            return Err(NoiseError::PayloadTooLarge {
+            return Err(NoiseError::MessageTooLarge {
                 max: MAX_NOISE_MESSAGE_LEN,
             });
         }
@@ -81,14 +84,16 @@ pub fn establish_xx_session_pair() -> Result<(NoiseSession, NoiseSession), Noise
 
     let builder_i = snow::Builder::new(params.clone());
     let static_i = builder_i.generate_keypair()?;
+    let static_i_private = Zeroizing::new(static_i.private);
     let mut initiator = builder_i
-        .local_private_key(&static_i.private)
+        .local_private_key(&static_i_private)
         .build_initiator()?;
 
     let builder_r = snow::Builder::new(params);
     let static_r = builder_r.generate_keypair()?;
+    let static_r_private = Zeroizing::new(static_r.private);
     let mut responder = builder_r
-        .local_private_key(&static_r.private)
+        .local_private_key(&static_r_private)
         .build_responder()?;
 
     let mut msg = vec![0u8; 1024];
@@ -160,5 +165,42 @@ mod tests {
         ct[0] ^= 0xFF;
 
         assert!(responder.decrypt(&ct).is_err());
+    }
+
+    #[test]
+    fn noise_rejects_oversized_plaintext_with_payload_too_large() {
+        let (mut initiator, _responder) = establish_xx_session_pair().unwrap();
+        let oversized_plaintext = vec![0xAB; MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN + 1];
+
+        let err = initiator.encrypt(&oversized_plaintext).unwrap_err();
+        assert!(matches!(err, NoiseError::PayloadTooLarge { max: 65_519 }));
+        assert_eq!(
+            err.to_string(),
+            "payload exceeds Noise maximum plaintext length (65519 bytes)"
+        );
+    }
+
+    #[test]
+    fn noise_rejects_oversized_ciphertext_with_message_too_large() {
+        let (_initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let oversized_ciphertext = vec![0xCD; MAX_NOISE_MESSAGE_LEN + 1];
+
+        let err = responder.decrypt(&oversized_ciphertext).unwrap_err();
+        assert!(matches!(err, NoiseError::MessageTooLarge { max: 65_535 }));
+        assert_eq!(
+            err.to_string(),
+            "ciphertext exceeds Noise maximum wire message length (65535 bytes)"
+        );
+    }
+
+    #[test]
+    fn noise_accepts_exact_maximum_plaintext_and_wire_message_lengths() {
+        let (mut initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let max_plaintext = vec![0x42; MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN];
+
+        let ct = initiator.encrypt(&max_plaintext).unwrap();
+        assert_eq!(ct.len(), MAX_NOISE_MESSAGE_LEN);
+        let pt = responder.decrypt(&ct).unwrap();
+        assert_eq!(pt, max_plaintext);
     }
 }
