@@ -29,13 +29,14 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::PrimitiveError;
+use token_primitives::{JwtError, JwtHeaderPolicy, PrimitiveError};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
-    pae_encode, PasetoLocalKey, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
+    pae_encode, JwtHeader, PasetoLocalKey, DEFAULT_JWT_MAX_LEEWAY_SECS,
+    MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
     PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
 };
 
@@ -96,6 +97,15 @@ pub enum AuthError {
     },
     #[error("unsupported JWT critical header(s): {0:?}")]
     UnsupportedCriticalHeader(Vec<String>),
+    #[error("unsafe JWT kid header value")]
+    UnsafeKid,
+    #[error("untrusted JWT jku/x5u URL")]
+    UntrustedKeyUrl,
+    #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
+    ExcessiveLeeway {
+        leeway_secs: u64,
+        max_leeway_secs: u64,
+    },
     #[error("JWT signature verification failed")]
     InvalidSignature,
     #[error("invalid token lifetime: exp ({exp}) must be greater than iat ({iat})")]
@@ -152,6 +162,32 @@ impl From<PrimitiveError> for AuthError {
             PrimitiveError::PaeLengthOverflow => Self::PaeLengthOverflow,
             PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
             PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
+        }
+    }
+}
+
+impl From<JwtError> for AuthError {
+    fn from(err: JwtError) -> Self {
+        match err {
+            JwtError::MalformedToken => Self::MalformedToken,
+            JwtError::InvalidBase64Url => Self::InvalidBase64Url,
+            JwtError::InvalidJson => Self::InvalidJson,
+            JwtError::AlgNoneForbidden(alg) | JwtError::DisallowedAlgorithm(alg) => {
+                Self::UnsupportedAlgorithm(alg)
+            }
+            JwtError::UnsupportedCriticalHeader(crit) => Self::UnsupportedCriticalHeader(crit),
+            JwtError::UnsafeKid => Self::UnsafeKid,
+            JwtError::UntrustedKeyUrl => Self::UntrustedKeyUrl,
+            JwtError::InvalidTokenType { expected, actual } => {
+                Self::InvalidTokenType { expected, actual }
+            }
+            JwtError::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs,
+            } => Self::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs,
+            },
         }
     }
 }
@@ -343,6 +379,7 @@ pub fn validate_oidc_claims(
     }
 
     validate_lifetime(claims.iat, claims.exp, policy.max_ttl_secs)?;
+    token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
 
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
@@ -364,20 +401,8 @@ pub fn validate_oidc_claims(
 }
 
 // ============================================================================
-// 3. Strict HS256 JWT
+// 3. Strict HS256 JWT (header parsing & validation delegated to `token-primitives`)
 // ============================================================================
-
-/// ترويسة `JWT` مع حقل الخوارزمية المثبّتة ونوع الرمز (`typ`) والترويسات الحرجة (`crit`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JwtHeader {
-    pub alg: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub typ: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub crit: Option<Vec<String>>,
-}
 
 /// مطالبات `JWT` القياسية مع معرّف فريد `jti` لدعم الإلغاء ودعم `aud` كنص أو مصفوفة.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +453,8 @@ fn sign_jwt_hs256_internal(
         alg: "HS256".to_string(),
         typ: Some("JWT".to_string()),
         kid,
+        jku: None,
+        x5u: None,
         crit: None,
     };
 
@@ -445,37 +472,25 @@ fn sign_jwt_hs256_internal(
 }
 
 fn split_jwt_parts(token: &str) -> Result<(&str, &str, &str), AuthError> {
-    let mut parts = token.split('.');
-    let (Some(header_b64), Some(claims_b64), Some(sig_b64), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(AuthError::MalformedToken);
-    };
-
-    if header_b64.is_empty() || claims_b64.is_empty() || sig_b64.is_empty() {
-        return Err(AuthError::MalformedToken);
-    }
-
-    Ok((header_b64, claims_b64, sig_b64))
+    Ok(token_primitives::split_jwt_parts(token, true)?)
 }
 
 fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
-    let header_bytes = token_primitives::base64url_decode(header_b64)?;
-    serde_json::from_slice(&header_bytes).map_err(|_| AuthError::InvalidJson)
+    Ok(token_primitives::decode_jwt_header(header_b64)?)
 }
 
-fn validate_jwt_header(header: &JwtHeader, policy: &JwtValidationPolicy) -> Result<(), AuthError> {
-    if let Some(ref crit) = header.crit {
-        return Err(AuthError::UnsupportedCriticalHeader(crit.clone()));
-    }
-
-    match header.typ.as_deref() {
-        Some(actual) if actual.eq_ignore_ascii_case(&policy.expected_typ) => Ok(()),
-        actual => Err(AuthError::InvalidTokenType {
-            expected: policy.expected_typ.clone(),
-            actual: actual.map(str::to_string),
-        }),
-    }
+fn validate_jwt_header(
+    header: &JwtHeader,
+    allowed_algorithms: &[&str],
+    policy: &JwtValidationPolicy,
+) -> Result<(), AuthError> {
+    token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
+    let header_policy =
+        JwtHeaderPolicy::strict_single_alg(allowed_algorithms, Some(&policy.expected_typ));
+    Ok(token_primitives::validate_jwt_header(
+        header,
+        &header_policy,
+    )?)
 }
 
 fn validate_lifetime(iat: u64, exp: u64, max_ttl_secs: u64) -> Result<(), AuthError> {
@@ -577,6 +592,8 @@ fn sign_jwt_eddsa_internal(
         alg: "EdDSA".to_string(),
         typ: Some("JWT".to_string()),
         kid,
+        jku: None,
+        x5u: None,
         crit: None,
     };
 
@@ -627,11 +644,7 @@ pub fn verify_jwt_hs256(
     let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
     let header = decode_jwt_header(header_b64)?;
 
-    if header.alg != "HS256" {
-        return Err(AuthError::UnsupportedAlgorithm(header.alg));
-    }
-
-    validate_jwt_header(&header, policy)?;
+    validate_jwt_header(&header, &["HS256"], policy)?;
 
     verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
 }
@@ -933,11 +946,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
         let header = decode_jwt_header(header_b64)?;
 
-        if header.alg.eq_ignore_ascii_case("none") {
-            return Err(AuthError::UnsupportedAlgorithm(header.alg));
-        }
-
-        validate_jwt_header(&header, policy)?;
+        validate_jwt_header(&header, &[], policy)?;
 
         let kid = header
             .kid
@@ -1839,6 +1848,8 @@ mod tests {
             alg: "HS256".to_string(),
             typ: Some("AT+JWT".to_string()),
             kid: None,
+            jku: None,
+            x5u: None,
             crit: None,
         };
         let ok_tok = sign_hs256_custom_header(&key, &ok_header, &claims);
@@ -1850,6 +1861,8 @@ mod tests {
                 alg: "HS256".to_string(),
                 typ: bad_typ.map(str::to_string),
                 kid: None,
+                jku: None,
+                x5u: None,
                 crit: None,
             };
             let bad_tok = sign_hs256_custom_header(&key, &bad_header, &claims);
@@ -1868,6 +1881,8 @@ mod tests {
                 alg: "HS256".to_string(),
                 typ: Some("at+jwt".to_string()),
                 kid: None,
+                jku: None,
+                x5u: None,
                 crit: Some(crit.clone()),
             };
             let crit_tok = sign_hs256_custom_header(&key, &crit_header, &claims);
@@ -1876,6 +1891,58 @@ mod tests {
                 Err(AuthError::UnsupportedCriticalHeader(crit))
             );
         }
+
+        // 4. رفض `crit: null` الصريح (RFC 7515 §4.1.11)
+        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let null_crit_b64 =
+            token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"at+jwt","crit":null}"#);
+        let null_input = format!("{null_crit_b64}.{claims_b64}");
+        let null_sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
+            key.as_bytes(),
+            null_input.as_bytes(),
+        ));
+        let null_tok = format!("{null_input}.{null_sig}");
+        assert_eq!(
+            verify_jwt_hs256(&null_tok, &key, &policy),
+            Err(AuthError::InvalidJson)
+        );
+
+        // 5. رفض روابط `jku` و `x5u` غير الموثوقة
+        for header in [
+            JwtHeader {
+                alg: "HS256".to_string(),
+                typ: Some("at+jwt".to_string()),
+                kid: None,
+                jku: Some("https://evil.example/jwks.json".to_string()),
+                x5u: None,
+                crit: None,
+            },
+            JwtHeader {
+                alg: "HS256".to_string(),
+                typ: Some("at+jwt".to_string()),
+                kid: None,
+                jku: None,
+                x5u: Some("https://evil.example/cert.pem".to_string()),
+                crit: None,
+            },
+        ] {
+            let tok = sign_hs256_custom_header(&key, &header, &claims);
+            assert_eq!(
+                verify_jwt_hs256(&tok, &key, &policy),
+                Err(AuthError::UntrustedKeyUrl)
+            );
+        }
+
+        // 6. رفض هامش ساعة يتجاوز 30 ثانية
+        let mut excessive_leeway_policy = policy.clone();
+        excessive_leeway_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS + 1;
+        assert_eq!(
+            verify_jwt_hs256(&ok_tok, &key, &excessive_leeway_policy),
+            Err(AuthError::ExcessiveLeeway {
+                leeway_secs: 31,
+                max_leeway_secs: 30,
+            })
+        );
     }
 
     #[test]

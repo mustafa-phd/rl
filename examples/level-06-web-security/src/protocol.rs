@@ -1485,10 +1485,10 @@ fn expand_fragment_metrics(
     depth_offset: usize,
     fragments: &HashMap<String, SelectionSummary>,
     visiting: &mut HashSet<String>,
-    memo: &mut HashMap<String, (usize, usize, usize)>,
+    memo: &mut HashMap<String, (usize, usize, usize, usize)>,
     steps: &mut usize,
     policy: &GraphQlPolicy,
-) -> Result<(usize, usize, usize), ProtocolError> {
+) -> Result<(usize, usize, usize, usize), ProtocolError> {
     *steps = steps.saturating_add(1);
     if *steps > MAX_FRAGMENT_EXPANSION_STEPS {
         return Err(ProtocolError::GraphQlCostExceeded {
@@ -1496,14 +1496,14 @@ fn expand_fragment_metrics(
         });
     }
 
-    if let Some(&(rel_depth, cost, aliases)) = memo.get(name) {
+    if let Some(&(rel_depth, cost, aliases, expanded_nodes)) = memo.get(name) {
         let total_depth = depth_offset.saturating_add(rel_depth);
         if total_depth > policy.max_depth {
             return Err(ProtocolError::GraphQlDepthExceeded {
                 max_depth: policy.max_depth,
             });
         }
-        if cost > policy.max_cost {
+        if cost > policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
             return Err(ProtocolError::GraphQlCostExceeded {
                 max_cost: policy.max_cost,
             });
@@ -1513,7 +1513,7 @@ fn expand_fragment_metrics(
                 max_aliases: policy.max_aliases,
             });
         }
-        return Ok((total_depth, cost, aliases));
+        return Ok((total_depth, cost, aliases, expanded_nodes));
     }
 
     if visiting.len() >= MAX_FRAGMENT_CHAIN_DEPTH {
@@ -1532,6 +1532,7 @@ fn expand_fragment_metrics(
     let mut rel_max_depth = frag.local_depth;
     let mut total_cost = frag.field_cost;
     let mut total_aliases = frag.aliases;
+    let mut expanded_nodes = 1usize;
 
     if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
         visiting.remove(name);
@@ -1553,7 +1554,7 @@ fn expand_fragment_metrics(
     }
 
     for (child, child_offset, child_mult) in &frag.spreads {
-        let (child_total_depth, c, a) = expand_fragment_metrics(
+        let (child_total_depth, c, a, child_expanded) = expand_fragment_metrics(
             child,
             depth_offset.saturating_add(*child_offset),
             fragments,
@@ -1566,13 +1567,14 @@ fn expand_fragment_metrics(
         rel_max_depth = rel_max_depth.max(child_rel_depth);
         total_cost = total_cost.saturating_add(c.saturating_mul(*child_mult));
         total_aliases = total_aliases.saturating_add(a);
+        expanded_nodes = expanded_nodes.saturating_add(child_expanded);
         if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlDepthExceeded {
                 max_depth: policy.max_depth,
             });
         }
-        if total_cost > policy.max_cost {
+        if total_cost > policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlCostExceeded {
                 max_cost: policy.max_cost,
@@ -1587,11 +1589,15 @@ fn expand_fragment_metrics(
     }
 
     visiting.remove(name);
-    memo.insert(name.to_string(), (rel_max_depth, total_cost, total_aliases));
+    memo.insert(
+        name.to_string(),
+        (rel_max_depth, total_cost, total_aliases, expanded_nodes),
+    );
     Ok((
         depth_offset.saturating_add(rel_max_depth),
         total_cost,
         total_aliases,
+        expanded_nodes,
     ))
 }
 
@@ -1726,7 +1732,8 @@ fn validate_graphql_document_inner(
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
-    let mut memo: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut total_expanded_nodes = 0usize;
+    let mut memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
     let mut steps: usize = 0;
 
     for op in &operations {
@@ -1736,7 +1743,7 @@ fn validate_graphql_document_inner(
 
         for (frag_name, offset, mult) in &op.spreads {
             let mut visiting = HashSet::new();
-            let (d, c, a) = expand_fragment_metrics(
+            let (d, c, a, expanded) = expand_fragment_metrics(
                 frag_name,
                 *offset,
                 &fragments,
@@ -1748,6 +1755,12 @@ fn validate_graphql_document_inner(
             max_depth_seen = max_depth_seen.max(d);
             estimated_cost = estimated_cost.saturating_add(c.saturating_mul(*mult));
             aliases_seen = aliases_seen.saturating_add(a);
+            total_expanded_nodes = total_expanded_nodes.saturating_add(expanded);
+            if total_expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
+                return Err(ProtocolError::GraphQlCostExceeded {
+                    max_cost: policy.max_cost,
+                });
+            }
         }
     }
 
@@ -2581,6 +2594,26 @@ mod tests {
         assert_eq!(
             validate_graphql_document(&dag_bomb, &policy),
             Err(ProtocolError::GraphQlCostExceeded { max_cost: 20 })
+        );
+
+        // 1b) Acyclic 20-level diamond fragment bomb (2^21 - 1 expanded nodes) is rejected
+        // by the memoized expanded-node cap even when `max_cost` is very large
+        let mut high_cost_policy = policy;
+        high_cost_policy.max_cost = 10_000_000;
+        let mut diamond_bomb = String::from("query { ...D0 } ");
+        for i in 0..20 {
+            diamond_bomb.push_str(&format!(
+                "fragment D{i} on Query {{ ...D{} ...D{} }} ",
+                i + 1,
+                i + 1
+            ));
+        }
+        diamond_bomb.push_str("fragment D20 on Query { id }");
+        assert_eq!(
+            validate_graphql_document(&diamond_bomb, &high_cost_policy),
+            Err(ProtocolError::GraphQlCostExceeded {
+                max_cost: 10_000_000
+            })
         );
 
         // 2) Deep fragment chain exceeding chain-depth budget is rejected without stack overflow

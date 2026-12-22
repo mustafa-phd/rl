@@ -15,9 +15,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
     base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
-    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_pkce_verifier,
-    verify_pkce_s256, PasetoLocalKey, PrimitiveError, PASETO_V4_LOCAL_HEADER,
-    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    deserialize_non_null_crit, open_paseto_v4_local, pae_encode, seal_paseto_v4_local,
+    validate_pkce_verifier, verify_pkce_s256, JwtError, JwtHeader, JwtHeaderPolicy, PasetoLocalKey,
+    PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -42,16 +44,11 @@ impl fmt::Debug for HmacSigningKey {
     }
 }
 
-fn deserialize_non_null_crit<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Vec::<String>::deserialize(deserializer).map(Some)
-}
-
 /// ترويسة `JWS` (RFC 7515) تتطلب تثبيت الخوارزمية ومعرّف المفتاح `kid`،
-/// وتلتقط الحقل الحرج `crit` (RFC 7515 §4.1.11) لرفض أي امتدادات غير مدعومة.
+/// وتلتقط الحقل الحرج `crit` (RFC 7515 §4.1.11) عبر `token_primitives::deserialize_non_null_crit`
+/// لرفض `crit: null` وأي امتدادات غير مدعومة، مع رفض الحقول المجهولة عبر `deny_unknown_fields`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JwsHeader {
     pub alg: String,
     pub kid: String,
@@ -103,6 +100,12 @@ pub enum TokenError {
         expected: String,
         actual: String,
     },
+    UnsafeKid,
+    UntrustedKeyUrl,
+    ExcessiveLeeway {
+        leeway_secs: u64,
+        max_leeway_secs: u64,
+    },
     InvalidSignature,
     TokenExpired {
         exp: u64,
@@ -150,6 +153,15 @@ impl fmt::Display for TokenError {
             Self::UnpinnedKeyId { expected, actual } => {
                 write!(f, "unpinned JWS kid '{actual}' (expected '{expected}')")
             }
+            Self::UnsafeKid => f.write_str("unsafe JWS kid header value"),
+            Self::UntrustedKeyUrl => f.write_str("untrusted JWS jku/x5u URL"),
+            Self::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs,
+            } => write!(
+                f,
+                "JWS clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s"
+            ),
             Self::InvalidSignature => f.write_str("JWS HMAC-SHA256 signature verification failed"),
             Self::TokenExpired { exp, now } => {
                 write!(f, "JWT expired at {exp} (now={now})")
@@ -199,6 +211,32 @@ impl From<PrimitiveError> for TokenError {
             PrimitiveError::PaeLengthOverflow => Self::PaeLengthOverflow,
             PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
             PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
+        }
+    }
+}
+
+impl From<JwtError> for TokenError {
+    fn from(err: JwtError) -> Self {
+        match err {
+            JwtError::MalformedToken => Self::MalformedToken,
+            JwtError::InvalidBase64Url => Self::InvalidBase64Url,
+            JwtError::InvalidJson => Self::InvalidJson,
+            JwtError::AlgNoneForbidden(alg) | JwtError::DisallowedAlgorithm(alg) => {
+                Self::UnsupportedAlgorithm(alg)
+            }
+            JwtError::UnsupportedCriticalHeader(crit) => Self::UnsupportedCriticalHeader(crit),
+            JwtError::UnsafeKid => Self::UnsafeKid,
+            JwtError::UntrustedKeyUrl => Self::UntrustedKeyUrl,
+            JwtError::InvalidTokenType { expected, actual } => {
+                Self::InvalidTokenType { expected, actual }
+            }
+            JwtError::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs,
+            } => Self::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs,
+            },
         }
     }
 }
@@ -277,45 +315,26 @@ pub fn verify_jws_hs256_with_typ(
     policy: &JwsValidationPolicy,
     expected_typ: Option<&str>,
 ) -> Result<JwtClaims, TokenError> {
-    let mut parts = token.split('.');
-    let (Some(header_b64), Some(claims_b64), Some(sig_b64), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(TokenError::MalformedToken);
+    token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
+    let (header_b64, claims_b64, sig_b64) = token_primitives::split_jwt_parts(token, false)?;
+    let header = token_primitives::decode_jwt_header(header_b64)?;
+
+    let header_policy = JwtHeaderPolicy {
+        allowed_algorithms: &["HS256"],
+        expected_typ,
+        allowed_jku_hosts: &[],
+        validate_kid_chars: false,
     };
+    token_primitives::validate_jwt_header(&header, &header_policy)?;
 
-    if header_b64.is_empty() || claims_b64.is_empty() {
-        return Err(TokenError::MalformedToken);
-    }
-
-    let header_bytes = base64url_decode(header_b64)?;
-    let header: JwsHeader =
-        serde_json::from_slice(&header_bytes).map_err(|_| TokenError::InvalidJson)?;
-
-    // RFC 7515 §4.1.11: يجب رفض أي ترويسة تحتوي على `crit` غير مدعوم (أو مصفوفة فارغة).
-    if let Some(crit) = header.crit {
-        return Err(TokenError::UnsupportedCriticalHeader(crit));
-    }
-
-    if let Some(expected) = expected_typ {
-        if header.typ.as_deref() != Some(expected) {
-            return Err(TokenError::InvalidTokenType {
-                expected: expected.to_string(),
-                actual: header.typ,
-            });
-        }
-    }
-
-    if header.alg != "HS256" {
-        return Err(TokenError::UnsupportedAlgorithm(header.alg));
-    }
-
-    if header.kid != policy.pinned_kid {
+    let kid = header.kid.ok_or(TokenError::InvalidJson)?;
+    if kid != policy.pinned_kid {
         return Err(TokenError::UnpinnedKeyId {
             expected: policy.pinned_kid.clone(),
-            actual: header.kid,
+            actual: kid,
         });
     }
+    token_primitives::validate_safe_kid(&kid)?;
 
     let sig_bytes = base64url_decode(sig_b64)?;
     let signing_input = format!("{header_b64}.{claims_b64}");
@@ -728,11 +747,17 @@ mod tests {
         let policy = sample_policy();
         let claims = sample_claims();
 
-        // رمز وصول بنوع صريح "at+jwt"
+        // رمز وصول بنوع صريح "at+jwt" أو "AT+JWT" (مقارنة غير حساسة لحالة الأحرف وفق RFC 7515/9068)
         let at_token =
             sign_jws_hs256_with_typ(&key, &policy.pinned_kid, Some("at+jwt"), &claims).unwrap();
         assert_eq!(
             verify_jws_hs256_with_typ(&at_token, &key, &policy, Some("at+jwt")),
+            Ok(claims.clone())
+        );
+        let upper_at_token =
+            sign_jws_hs256_with_typ(&key, &policy.pinned_kid, Some("AT+JWT"), &claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&upper_at_token, &key, &policy, Some("at+jwt")),
             Ok(claims.clone())
         );
 
@@ -800,6 +825,40 @@ mod tests {
         let absent_sig =
             base64url_encode(&compute_hs256_mac(key.as_bytes(), absent_input.as_bytes()));
         let valid_token = format!("{absent_input}.{absent_sig}");
-        assert_eq!(verify_jws_hs256(&valid_token, &key, &policy), Ok(claims));
+        assert_eq!(
+            verify_jws_hs256(&valid_token, &key, &policy),
+            Ok(claims.clone())
+        );
+
+        // رفض روابط `jku` و `x5u` غير الموثوقة
+        for raw_hdr in [
+            format!(
+                r#"{{"alg":"HS256","kid":"{}","typ":"JWT","jku":"https://evil.example/jwks.json"}}"#,
+                policy.pinned_kid
+            ),
+            format!(
+                r#"{{"alg":"HS256","kid":"{}","typ":"JWT","x5u":"https://evil.example/cert.pem"}}"#,
+                policy.pinned_kid
+            ),
+        ] {
+            let b64 = base64url_encode(raw_hdr.as_bytes());
+            let input = format!("{b64}.{claims_b64}");
+            let sig = base64url_encode(&compute_hs256_mac(key.as_bytes(), input.as_bytes()));
+            assert_eq!(
+                verify_jws_hs256(&format!("{input}.{sig}"), &key, &policy),
+                Err(TokenError::UntrustedKeyUrl)
+            );
+        }
+
+        // رفض هامش ساعة يتجاوز 30 ثانية
+        let mut bad_leeway_policy = policy;
+        bad_leeway_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS + 1;
+        assert_eq!(
+            verify_jws_hs256(&valid_token, &key, &bad_leeway_policy),
+            Err(TokenError::ExcessiveLeeway {
+                leeway_secs: 31,
+                max_leeway_secs: 30,
+            })
+        );
     }
 }
