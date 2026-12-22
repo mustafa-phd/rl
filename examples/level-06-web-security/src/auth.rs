@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::net::Ipv6Addr;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{AlgorithmPolicy, JwtError, JwtHeaderPolicy};
@@ -229,9 +230,17 @@ pub struct JwtClaims {
     pub iss: String,
     pub aud: JwtAudience,
     pub exp: u64,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "token_primitives::deserialize_non_null_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub nbf: Option<u64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "token_primitives::deserialize_non_null_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iat: Option<u64>,
 }
 
@@ -273,6 +282,13 @@ pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
     token_primitives::is_allowed_https_url(url, allowed_hosts)
 }
 
+fn is_valid_bare_allowlist_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok();
+    }
+    !host.is_empty() && !host.contains([':', '[', ']'])
+}
+
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين والمنافذ المصرّح بهم
 /// عبر التفويض إلى [`token_primitives::is_allowed_https_url`].
 pub fn is_allowed_https_url_with_ports(
@@ -282,7 +298,7 @@ pub fn is_allowed_https_url_with_ports(
 ) -> bool {
     let expanded: Vec<String> = allowed_hosts
         .iter()
-        .filter(|host| !host.is_empty() && !host.contains(':'))
+        .filter(|host| is_valid_bare_allowlist_host(host))
         .flat_map(|host| {
             allowed_ports
                 .iter()
@@ -1798,5 +1814,182 @@ mod tests {
             validate_jwt_hs256(&format!("{input}.{sig}"), secret, &policy, 1_500),
             Err(AuthError::InvalidJson)
         );
+    }
+
+    #[test]
+    fn jwt_claims_rejects_explicit_null_nbf_and_iat_and_roundtrips_omitted_fields() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+
+        // Omitted `nbf` and `iat` round-trip cleanly without serializing JSON `null`
+        let omitted_claims = JwtClaims {
+            sub: "user-42".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 2_000,
+            nbf: None,
+            iat: None,
+        };
+        let serialized_claims = serde_json::to_string(&omitted_claims).unwrap();
+        assert!(!serialized_claims.contains("\"nbf\""));
+        assert!(!serialized_claims.contains("\"iat\""));
+
+        let token = sign_jwt_hs256(&header, &omitted_claims, secret).unwrap();
+        let verified = validate_jwt_hs256(&token, secret, &policy, 1_500).unwrap();
+        assert_eq!(verified, omitted_claims);
+
+        // Explicit JSON `null` in `nbf` or `iat` must fail closed with `AuthError::InvalidJson`
+        let hdr_b64 = base64url_encode(&serde_json::to_vec(&header).unwrap());
+        for raw_claims in [
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null}"#.as_slice(),
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"iat":null}"#.as_slice(),
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null,"iat":1400}"#.as_slice(),
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":1000,"iat":null}"#.as_slice(),
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null,"iat":null}"#.as_slice(),
+        ] {
+            let claims_b64 = base64url_encode(raw_claims);
+            let signing_input = format!("{hdr_b64}.{claims_b64}");
+            let sig_b64 = base64url_encode(&token_primitives::compute_hs256_mac(
+                secret,
+                signing_input.as_bytes(),
+            ));
+            let forged_token = format!("{signing_input}.{sig_b64}");
+            assert_eq!(
+                validate_jwt_hs256(&forged_token, secret, &policy, 1_500),
+                Err(AuthError::InvalidJson),
+                "expected explicit null claims to fail closed: {}",
+                String::from_utf8_lossy(raw_claims)
+            );
+        }
+    }
+
+    #[test]
+    fn is_allowed_https_url_with_ports_supports_canonical_ipv6_and_rejects_malformed_entries() {
+        // Expanded IPv6 allowlist entry matches compressed & uppercase URLs on allowed ports
+        let expanded_ipv6 = vec!["[2001:0db8:0000:0000:0000:0000:0000:0001]".to_string()];
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]/jwks.json",
+            &expanded_ipv6,
+            &[443, 8443]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:DB8::1]:443/jwks.json",
+            &expanded_ipv6,
+            &[443, 8443]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:8443/jwks.json",
+            &expanded_ipv6,
+            &[443, 8443]
+        ));
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:9443/jwks.json",
+            &expanded_ipv6,
+            &[443, 8443]
+        ));
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:08443/jwks.json",
+            &expanded_ipv6,
+            &[443, 8443]
+        ));
+
+        // Compressed IPv6 allowlist entry matches expanded URL on explicit non-443 port only
+        let compressed_ipv6 = vec!["[2001:db8::1]".to_string()];
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:8443/jwks.json",
+            &compressed_ipv6,
+            &[8443]
+        ));
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]/jwks.json",
+            &compressed_ipv6,
+            &[8443]
+        ));
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:443/jwks.json",
+            &compressed_ipv6,
+            &[8443]
+        ));
+
+        // Loopback canonicalization (`[0:0:0:0:0:0:0:1]` <-> `[::1]`)
+        assert!(is_allowed_https_url_with_ports(
+            "https://[::1]:8443/jwks.json",
+            &["[0:0:0:0:0:0:0:1]".to_string()],
+            &[8443]
+        ));
+
+        // Zero ports are ignored/rejected
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]/jwks.json",
+            &compressed_ipv6,
+            &[0]
+        ));
+        assert!(!is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:0/jwks.json",
+            &compressed_ipv6,
+            &[0, 8443]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:8443/jwks.json",
+            &compressed_ipv6,
+            &[0, 8443]
+        ));
+
+        // Malformed allowlist entries (host:port, empty, unbracketed IPv6, non-IPv6 in brackets, bad brackets)
+        for (bad_host, probe_url) in [
+            ("[2001:db8::1]:443", "https://[2001:db8::1]:443/jwks.json"),
+            ("[2001:db8::1]:443", "https://[2001:db8::1]:8443/jwks.json"),
+            (
+                "auth.example.com:443",
+                "https://auth.example.com:443/jwks.json",
+            ),
+            ("", "https://auth.example.com:443/jwks.json"),
+            ("2001:db8::1", "https://[2001:db8::1]:443/jwks.json"),
+            ("[not-ipv6]", "https://[not-ipv6]:443/jwks.json"),
+            ("[127.0.0.1]", "https://[127.0.0.1]:443/jwks.json"),
+            ("[]", "https://[]:443/jwks.json"),
+            ("[fe80::1%eth0]", "https://[fe80::1%eth0]:443/jwks.json"),
+            ("[2001:db8::1", "https://[2001:db8::1]:443/jwks.json"),
+            ("2001:db8::1]", "https://[2001:db8::1]:443/jwks.json"),
+            ("[[2001:db8::1]]", "https://[2001:db8::1]:443/jwks.json"),
+            ("[2001:db8::1]]", "https://[2001:db8::1]:443/jwks.json"),
+            ("[2001:db8::1]extra", "https://[2001:db8::1]:443/jwks.json"),
+            (
+                "auth[1].example.com",
+                "https://auth[1].example.com:443/jwks.json",
+            ),
+            (
+                "auth.example.com]",
+                "https://auth.example.com]:443/jwks.json",
+            ),
+        ] {
+            assert!(
+                !is_allowed_https_url_with_ports(probe_url, &[bad_host.to_string()], &[443, 8443]),
+                "expected malformed allowlist host '{bad_host}' to be rejected for '{probe_url}'"
+            );
+        }
+
+        // Malformed URL brackets/ports still rejected against a valid IPv6 allowlist
+        for bad_url in [
+            "https://[2001:db8::1/jwks.json",
+            "https://2001:db8::1:8443/jwks.json",
+            "https://[2001:db8::1]::8443/jwks.json",
+            "https://[2001:db8::1]:8443:443/jwks.json",
+            "https://[2001:db8::1]:/jwks.json",
+            "https://[2001:db8::1]extra:8443/jwks.json",
+        ] {
+            assert!(
+                !is_allowed_https_url_with_ports(bad_url, &compressed_ipv6, &[443, 8443]),
+                "expected malformed URL '{bad_url}' to be rejected"
+            );
+        }
     }
 }
