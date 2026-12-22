@@ -91,6 +91,8 @@ fn main() {
 
 ### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
 
+يعمل امتداد `AliasLimitExtension::parse_query` **قبل** مرحلة التحقق في `async-graphql`، لذا يعتمد على **التخزين المؤقت (`memoization`)** و**رفض الدورات صراحةً** و**ميزانية العقد الموسَّعة (`max_expanded_nodes`)** لاحتساب الأسماء المستعارة بدقة وإيقاف قنابل المقاطع بزمن خطي `O(V + E)`.
+
 ```rust
 // [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-graphql-axum = "7" و async-trait و axum = "0.8" و tokio]
 use async_graphql::{
@@ -108,15 +110,20 @@ use std::{
 };
 
 const MAX_ALIASES: usize = 10;
+const MAX_EXPANDED_NODES: usize = 1_000;
 
-// امتداد async-graphql لفرض حدّ الأسماء المستعارة (Alias Limit) قبل التنفيذ ضد هجمات Alias Batching DoS
+// امتداد async-graphql لفرض حدّ الأسماء المستعارة وميزانية توسّع المقاطع بزمن خطي O(V + E) قبل التنفيذ
 struct AliasLimit {
     max_aliases: usize,
+    max_expanded_nodes: usize,
 }
 
 impl AliasLimit {
-    fn new(max_aliases: usize) -> Self {
-        Self { max_aliases }
+    fn new(max_aliases: usize, max_expanded_nodes: usize) -> Self {
+        Self {
+            max_aliases,
+            max_expanded_nodes,
+        }
     }
 }
 
@@ -124,54 +131,141 @@ impl ExtensionFactory for AliasLimit {
     fn create(&self) -> Arc<dyn Extension> {
         Arc::new(AliasLimitExtension {
             max_aliases: self.max_aliases,
+            max_expanded_nodes: self.max_expanded_nodes,
         })
     }
 }
 
 struct AliasLimitExtension {
     max_aliases: usize,
+    max_expanded_nodes: usize,
 }
 
-fn count_aliases(
-    selection_set: &SelectionSet,
-    doc: &ExecutableDocument,
-    visiting: &mut HashSet<String>,
-    aliases: &mut usize,
+#[derive(Clone, Copy, Default)]
+struct SelectionStats {
+    aliases: usize,
+    expanded_nodes: usize,
+}
+
+fn check_limits(
+    stats: SelectionStats,
     max_aliases: usize,
-) -> bool {
+    max_expanded_nodes: usize,
+) -> ServerResult<()> {
+    if stats.expanded_nodes > max_expanded_nodes {
+        return Err(ServerError::new(
+            format!(
+                "expanded selection count ({}) exceeds maximum allowed ({max_expanded_nodes})",
+                stats.expanded_nodes
+            ),
+            None,
+        ));
+    }
+    if stats.aliases > max_aliases {
+        return Err(ServerError::new(
+            format!(
+                "alias count ({}) exceeds maximum allowed ({max_aliases})",
+                stats.aliases
+            ),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+fn count_fragment<'a>(
+    name: &'a str,
+    doc: &'a ExecutableDocument,
+    visiting: &mut HashSet<&'a str>,
+    memo: &mut HashMap<&'a str, SelectionStats>,
+    max_aliases: usize,
+    max_expanded_nodes: usize,
+) -> ServerResult<SelectionStats> {
+    if let Some(&cached) = memo.get(name) {
+        return Ok(cached);
+    }
+    if !visiting.insert(name) {
+        return Err(ServerError::new(
+            format!("cyclic fragment spread detected involving '{name}'"),
+            None,
+        ));
+    }
+
+    let mut stats = if let Some(frag) = doc.fragments.get(name) {
+        count_selection_set(
+            &frag.node.selection_set.node,
+            doc,
+            visiting,
+            memo,
+            max_aliases,
+            max_expanded_nodes,
+        )?
+    } else {
+        SelectionStats::default()
+    };
+    visiting.remove(name);
+
+    stats.expanded_nodes = stats.expanded_nodes.saturating_add(1);
+    check_limits(stats, max_aliases, max_expanded_nodes)?;
+    memo.insert(name, stats);
+    Ok(stats)
+}
+
+fn count_selection_set<'a>(
+    selection_set: &'a SelectionSet,
+    doc: &'a ExecutableDocument,
+    visiting: &mut HashSet<&'a str>,
+    memo: &mut HashMap<&'a str, SelectionStats>,
+    max_aliases: usize,
+    max_expanded_nodes: usize,
+) -> ServerResult<SelectionStats> {
+    let mut total = SelectionStats::default();
     for item in &selection_set.items {
-        match &item.node {
+        let item_stats = match &item.node {
             Selection::Field(field) => {
-                if field.node.alias.is_some() {
-                    *aliases = aliases.saturating_add(1);
-                    if *aliases > max_aliases {
-                        return true;
-                    }
-                }
-                if count_aliases(&field.node.selection_set.node, doc, visiting, aliases, max_aliases) {
-                    return true;
+                let sub = count_selection_set(
+                    &field.node.selection_set.node,
+                    doc,
+                    visiting,
+                    memo,
+                    max_aliases,
+                    max_expanded_nodes,
+                )?;
+                SelectionStats {
+                    aliases: sub
+                        .aliases
+                        .saturating_add(usize::from(field.node.alias.is_some())),
+                    expanded_nodes: sub.expanded_nodes.saturating_add(1),
                 }
             }
             Selection::InlineFragment(inline) => {
-                if count_aliases(&inline.node.selection_set.node, doc, visiting, aliases, max_aliases) {
-                    return true;
+                let sub = count_selection_set(
+                    &inline.node.selection_set.node,
+                    doc,
+                    visiting,
+                    memo,
+                    max_aliases,
+                    max_expanded_nodes,
+                )?;
+                SelectionStats {
+                    aliases: sub.aliases,
+                    expanded_nodes: sub.expanded_nodes.saturating_add(1),
                 }
             }
-            Selection::FragmentSpread(spread) => {
-                let name = spread.node.fragment_name.node.as_str();
-                if visiting.insert(name.to_string()) {
-                    let exceeded = doc.fragments.get(name).is_some_and(|frag| {
-                        count_aliases(&frag.node.selection_set.node, doc, visiting, aliases, max_aliases)
-                    });
-                    visiting.remove(name);
-                    if exceeded {
-                        return true;
-                    }
-                }
-            }
-        }
+            Selection::FragmentSpread(spread) => count_fragment(
+                spread.node.fragment_name.node.as_str(),
+                doc,
+                visiting,
+                memo,
+                max_aliases,
+                max_expanded_nodes,
+            )?,
+        };
+        total.aliases = total.aliases.saturating_add(item_stats.aliases);
+        total.expanded_nodes = total.expanded_nodes.saturating_add(item_stats.expanded_nodes);
+        check_limits(total, max_aliases, max_expanded_nodes)?;
     }
-    false
+    Ok(total)
 }
 
 #[async_trait::async_trait]
@@ -184,15 +278,31 @@ impl Extension for AliasLimitExtension {
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
         let doc = next.run(ctx, query, variables).await?;
-        let mut aliases = 0usize;
+        let mut total = SelectionStats::default();
         let mut visiting = HashSet::new();
+        let mut memo = HashMap::new();
         for (_, op) in doc.operations.iter() {
-            if count_aliases(&op.node.selection_set.node, &doc, &mut visiting, &mut aliases, self.max_aliases) {
-                return Err(ServerError::new(
-                    format!("alias count exceeds maximum allowed ({})", self.max_aliases),
-                    None,
-                ));
-            }
+            let op_stats = count_selection_set(
+                &op.node.selection_set.node,
+                &doc,
+                &mut visiting,
+                &mut memo,
+                self.max_aliases,
+                self.max_expanded_nodes,
+            )?;
+            total.aliases = total.aliases.saturating_add(op_stats.aliases);
+            total.expanded_nodes = total.expanded_nodes.saturating_add(op_stats.expanded_nodes);
+            check_limits(total, self.max_aliases, self.max_expanded_nodes)?;
+        }
+        for (name, _) in &doc.fragments {
+            count_fragment(
+                name.as_str(),
+                &doc,
+                &mut visiting,
+                &mut memo,
+                self.max_aliases,
+                self.max_expanded_nodes,
+            )?;
         }
         Ok(doc)
     }
@@ -241,7 +351,7 @@ fn build_hardened_schema() -> AppSchema {
         .limit_depth(6)                         // منع الاستعلامات المتداخلة العميقة
         .limit_complexity(250)                  // ميزانية تكلفة قصوى لكل استعلام
         .limit_recursive_depth(2)               // تقييد الاستدعاءات المتكررة للمقاطع
-        .extension(AliasLimit::new(MAX_ALIASES)) // فرض سقف الأسماء المستعارة ضد Alias Batching DoS
+        .extension(AliasLimit::new(MAX_ALIASES, MAX_EXPANDED_NODES)) // فرض سقف الأسماء المستعارة وميزانية توسّع المقاطع بزمن O(V + E)
         .disable_introspection()                // تعطيل __schema/__type في الإنتاج مع إبقاء __typename متاحًا
         .finish()
 }
@@ -273,6 +383,11 @@ fn graphql_router(schema: AppSchema) -> Router {
         .with_state(schema)
 }
 ```
+
+**لماذا تنتمي هذه الضوابط الثلاثة إلى `parse_query`؟**
+- **التخزين المؤقت (`HashMap<&str, SelectionStats>`):** اجتياز المقاطع بالتراجع دون تخزين مؤقت يسمح لمخطط ماسي بلا أسماء مستعارة (`F1 -> [F2, F2]` حتى `F30`) بإطلاق `2^N` استدعاءً متداخلًا قبل وصول الطلب إلى حدود العمق والتعقيد؛ التخزين المؤقت يقيّم كل مقطع مرةً واحدةً فقط بزمن خطي `O(V + E)`.
+- **رفض الدورات صراحةً (`visiting`):** عند اكتشاف حلقة (`A -> B -> A`) يُرجع الامتداد `ServerError` فورًا بدل تخطي الانتشار بصمت.
+- **ميزانية العقد الموسَّعة (`max_expanded_nodes`) والجمع المُشبَع (`saturating_add`):** توقف التضخم الأسي في الاستعلامات الماسية ذات صفر أسماء مستعارة، وتمنع تجاوز سعة `usize` على المخططات العميقة، بمطابقة منطق `validate_fragment_graph` في `graphql_guard.rs`.
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر مستخدمين مختلفين (تسريب بيانات عبر الجلسات!)
 
