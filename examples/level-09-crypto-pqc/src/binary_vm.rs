@@ -40,6 +40,9 @@ pub const MAX_MEM: usize = 16;
 /// السقف الأقصى لعدد القيم التي يمكن إصدارها عبر `OP_HOST_EMIT` لمنع تضخم المخرجات.
 pub const MAX_EMIT: usize = 16;
 
+/// السقف الأقصى لطول برنامج البايت كود بالبايت لمنع استنزاف الذاكرة أو المعالج قبل فحص الوقود.
+pub const MAX_CODE_LEN: usize = 4096;
+
 /// صلاحية استدعاء المضيف `HostEmit` (لا توجد سلطة محيطة افتراضيًا).
 pub const CAP_EMIT: u32 = 1 << 0;
 
@@ -717,6 +720,7 @@ pub fn parse_pe_coff_header(raw: &[u8]) -> Result<PeCoffHeader, BinaryParseError
 /// أخطاء تنفيذ آلة البايت كود المحصَّنة دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmError {
+    CodeTooLarge,
     OutOfFuel,
     StackOverflow,
     StackUnderflow,
@@ -732,6 +736,12 @@ pub enum VmError {
 impl fmt::Display for VmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CodeTooLarge => {
+                write!(
+                    f,
+                    "bytecode VM program exceeded MAX_CODE_LEN ({MAX_CODE_LEN})"
+                )
+            }
             Self::OutOfFuel => f.write_str("bytecode VM exhausted fuel budget"),
             Self::StackOverflow => write!(f, "bytecode VM stack exceeded MAX_STACK ({MAX_STACK})"),
             Self::StackUnderflow => f.write_str("bytecode VM stack underflow"),
@@ -754,22 +764,29 @@ impl fmt::Display for VmError {
 
 impl std::error::Error for VmError {}
 
-/// يتحقق سكونيًا قبل التنفيذ من أن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`)
+/// يتحقق سكونيًا قبل التنفيذ (وبصفر تخصيصات على الكومة `Heap`) من أن طول البرنامج لا يتجاوز
+/// [`MAX_CODE_LEN`]، وأن جميع التعليمات مكتملة، وأن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`)
 /// تقع داخل حدود البايت كود وتستهدف بداية تعليمة صالحة لا منتصف معامل فوري.
 pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
-    let mut valid_offsets = vec![false; code.len()];
-    let mut jumps: Vec<usize> = Vec::new();
+    if code.len() > MAX_CODE_LEN {
+        return Err(VmError::CodeTooLarge);
+    }
+
+    let mut valid_offsets = [false; 256];
+    let mut jump_targets = [false; 256];
     let mut ip = 0usize;
 
     while let Some(&op) = code.get(ip) {
-        valid_offsets[ip] = true;
+        if let Some(slot) = valid_offsets.get_mut(ip) {
+            *slot = true;
+        }
         let width = match op {
             OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
             OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
             OP_JMP | OP_JZ | OP_JNZ => {
                 let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
                 let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
-                jumps.push(target);
+                jump_targets[target] = true;
                 2
             }
             OP_PUSH_I64 => 9,
@@ -782,8 +799,8 @@ pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
         ip = next;
     }
 
-    for target in jumps {
-        if !valid_offsets.get(target).copied().unwrap_or(false) {
+    for (target, &referenced) in jump_targets.iter().enumerate() {
+        if referenced && !valid_offsets[target] {
             return Err(VmError::BadOpcode);
         }
     }
@@ -1538,6 +1555,66 @@ mod tests {
 
         let mid_instruction_jnz = [OP_PUSH_U8, 1, OP_JNZ, 5, OP_PUSH_U8, OP_HALT];
         assert_eq!(run_vm(&mid_instruction_jnz, 20, 0), Err(VmError::BadOpcode));
+    }
+
+    #[test]
+    fn vm_bounds_bytecode_len_and_verifies_instructions_at_or_above_256() {
+        // 1) قبول برنامج بطول يساوي MAX_CODE_LEN تمامًا
+        let mut exact_max = vec![OP_HALT; MAX_CODE_LEN];
+        exact_max[0] = OP_PUSH_U8;
+        exact_max[1] = 42;
+        exact_max[2] = OP_HALT;
+        assert_eq!(verify_jump_targets(&exact_max), Ok(()));
+        assert_eq!(run_vm(&exact_max, 10, 0), Ok((42, vec![])));
+
+        // 2) رفض برنامج بطول MAX_CODE_LEN + 1 بـ CodeTooLarge حتى عندما يكون fuel == 0
+        let oversized = vec![OP_HALT; MAX_CODE_LEN + 1];
+        assert_eq!(verify_jump_targets(&oversized), Err(VmError::CodeTooLarge));
+        assert_eq!(run_vm(&oversized, 100, 0), Err(VmError::CodeTooLarge));
+        assert_eq!(run_vm(&oversized, 0, 0), Err(VmError::CodeTooLarge));
+        assert!(VmError::CodeTooLarge
+            .to_string()
+            .contains(&MAX_CODE_LEN.to_string()));
+
+        // 3) تعليمات عند ip >= 256: تنفيذ متسلسل وقفز صالح من ip >= 256 إلى بداية تعليمة < 256
+        let mut long_prog = Vec::with_capacity(300);
+        // 130 تعليمة (260 بايت): ادفع 1 واخزنه في الخلية 0 لتبقى المكدس فارغة ونتجاوز الإزاحة 256
+        for _ in 0..65 {
+            long_prog.extend_from_slice(&[OP_PUSH_U8, 1, OP_STORE, 0]);
+        }
+        assert!(long_prog.len() >= 256);
+        long_prog.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
+        assert_eq!(verify_jump_targets(&long_prog), Ok(()));
+        assert_eq!(run_vm(&long_prog, 500, 0), Ok((99, vec![])));
+
+        // قفز صالح من ip >= 256 إلى بداية تعليمة صالحة عند ip == 0
+        let mut jmp_from_high_ip = vec![OP_HALT; 260];
+        jmp_from_high_ip[0] = OP_PUSH_U8;
+        jmp_from_high_ip[1] = 7;
+        jmp_from_high_ip[2] = OP_HALT;
+        jmp_from_high_ip[258] = OP_JMP;
+        jmp_from_high_ip[259] = 0;
+        assert_eq!(verify_jump_targets(&jmp_from_high_ip), Ok(()));
+
+        // قفز غير صالح من ip >= 256 إلى منتصف معامل فوري (ip == 1) يُرفض
+        let mut bad_jmp_from_high_ip = jmp_from_high_ip.clone();
+        bad_jmp_from_high_ip[259] = 1;
+        assert_eq!(
+            verify_jump_targets(&bad_jmp_from_high_ip),
+            Err(VmError::BadOpcode)
+        );
+
+        // تعليمة مبتورة أو Opcode غير صالح عند ip >= 256 تُرفض
+        let mut truncated_high = vec![OP_HALT; 261];
+        truncated_high[260] = OP_PUSH_U8;
+        assert_eq!(
+            verify_jump_targets(&truncated_high),
+            Err(VmError::BadOpcode)
+        );
+
+        let mut bad_op_high = vec![OP_HALT; 261];
+        bad_op_high[260] = 0xFF;
+        assert_eq!(verify_jump_targets(&bad_op_high), Err(VmError::BadOpcode));
     }
 
     #[test]
