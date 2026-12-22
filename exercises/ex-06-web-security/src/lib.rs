@@ -1,17 +1,21 @@
 //! # مختبر المستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (`Web & AppSec`)
 //!
-//! الهدف: تطبيق جميع ركائز المستوى 6 (الدروس `6.1` حتى `6.6`) بصفر تبعيات خارجية (`std` فقط)
-//! وتحت `#![forbid(unsafe_code)]` عبر ثلاث وحدات مركّزة:
+//! الهدف: تطبيق جميع ركائز المستوى 6 (الدروس `6.1` و `6.1ب` حتى `6.6`) بصفر تبعيات خارجية (`std` فقط)
+//! وتحت `#![forbid(unsafe_code)]` عبر أربع وحدات مركّزة:
 //! 1. **درسا 6.1 و 6.2 (`auth_access`):** المقارنة ثابتة الزمن (`constant_time_eq`)،
 //!    تطبيع البريد ضد Pre-Hijacking (`CanonicalEmail`)، آلة حالة `MFA` المغلقة (`AuthSession<State>`)،
 //!    عزل المستأجرين ضد BOLA/IDOR (`Role`, `authorize_tenant_resource`)، حجب الأسرار (`Secret<T>`)،
 //!    وتعقيم خلايا CSV ضد حقن الصيغ (`sanitize_csv_cell`).
-//! 2. **درسا 6.3 و 6.4 (`injection_csrf`):** سياسة `Fetch Metadata` لـ CSRF (`verify_fetch_metadata`)،
+//! 2. **درس 6.1ب (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
+//!    `RecoveryService`)، مدقّق `WebAuthnVerifier` (الأصل، `rpIdHash` بزمن ثابت، التحدّي لمرة واحدة،
+//!    أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)،
+//!    حارس `TotpReplayGuard`، مخزن `RememberMeStore` وكشف السرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
+//! 3. **درسا 6.3 و 6.4 (`injection_csrf`):** سياسة `Fetch Metadata` لـ CSRF (`verify_fetch_metadata`)،
 //!    التحقق من `CORS` ضد `*`/`null` مع `credentials` (`validate_cors_policy`)، حلّ المسارات الآمن ضد
 //!    Path Traversal و Zip Slip (`safe_join_relative_path`)، قائمة سماح `ORDER BY` (`SortColumn`,
 //!    `SortDirection`, `OrderByClause`)، ترميز HTML ضد XSS (`escape_html`)، والتحقق من `Magic Bytes`
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
-//! 3. **درسا 6.5 و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
+//! 4. **درسا 6.5 و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
 //!    (`IdempotentReservationGuard`)، محلّل الترويسات المحدود بلا `panic!` (`parse_bounded_header`)،
 //!    حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
@@ -25,6 +29,7 @@
 //! أو شغّل وحدة واحدة في كل مرة:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security auth_access
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security injection_csrf
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos
 //! ```
@@ -33,6 +38,7 @@
 
 pub mod auth_access;
 pub mod injection_csrf;
+pub mod modern_auth;
 pub mod protocol_dos;
 
 pub use auth_access::{
@@ -43,6 +49,11 @@ pub use injection_csrf::{
     ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,
     safe_join_relative_path, validate_cors_policy, validate_image_magic_bytes,
     verify_fetch_metadata,
+};
+pub use modern_auth::{
+    AssertionInput, EmailVerifyScope, FLAG_UP, FLAG_UV, ModernAuthError, OAuthMixUpGuard,
+    PasswordResetScope, RecoveryService, RememberMeStore, ScopedToken, StoredPasskey, TokenScope,
+    TotpReplayGuard, WebAuthnVerifier,
 };
 pub use protocol_dos::{
     DosError, GraphQlLimits, GraphQlStats, IdempotentReservationGuard, ProtocolError,

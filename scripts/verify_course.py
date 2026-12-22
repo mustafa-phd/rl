@@ -894,6 +894,54 @@ def verify_course_exclusions(
             )
 
 
+def verify_companion_crate_links(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require every lesson under level-*/*.md (excluding README.md) to contain
+    at least one valid relative Markdown link outside fenced code blocks whose
+    resolved path exists inside examples/ or exercises/.
+    """
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix != ".md"
+        or rel.name == "README.md"
+    ):
+        return
+
+    resolved_root = repo_root.resolve()
+    for _, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            target = raw_target.split()[0].strip("<>")
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            raw_path = target.split("#", 1)[0]
+            target_path = urllib.parse.unquote(raw_path)
+            if not target_path:
+                continue
+            resolved = (file_path.parent / target_path).resolve()
+            if not resolved.exists():
+                continue
+            try:
+                resolved_rel = resolved.relative_to(resolved_root)
+            except ValueError:
+                continue
+            if resolved_rel.parts and resolved_rel.parts[0] in ("examples", "exercises"):
+                return
+
+    errors.append(
+        f"{rel}: lesson must include at least one valid relative link to 'examples/' or 'exercises/' outside fenced code blocks"
+    )
+
+
 def verify_len_structure(
     file_path: pathlib.Path,
     text: str,
@@ -1071,6 +1119,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         strict_source_urls=args.strict_source_urls,
                         source_url_levels=source_url_levels,
                     )
+                    verify_companion_crate_links(md_file, text, repo_root, errors)
 
             for block in extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root):
                 tokens = block.info_tokens
