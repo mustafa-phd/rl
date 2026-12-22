@@ -730,6 +730,7 @@ pub enum VmError {
     CapabilityDenied,
     OutputLimitExceeded,
     BadOpcode,
+    InvalidJumpTarget,
     MissingHalt,
 }
 
@@ -757,6 +758,9 @@ impl fmt::Display for VmError {
                 write!(f, "bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")
             }
             Self::BadOpcode => f.write_str("bytecode VM encountered invalid opcode or operand"),
+            Self::InvalidJumpTarget => f.write_str(
+                "bytecode VM jump target is out of bounds or not an instruction boundary",
+            ),
             Self::MissingHalt => f.write_str("bytecode VM reached end of code without Halt"),
         }
     }
@@ -801,7 +805,7 @@ pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
 
     for (target, &referenced) in jump_targets.iter().enumerate() {
         if referenced && !valid_offsets[target] {
-            return Err(VmError::BadOpcode);
+            return Err(VmError::InvalidJumpTarget);
         }
     }
     Ok(())
@@ -885,7 +889,7 @@ pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), 
                 let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
                 let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
                 if target >= code.len() {
-                    return Err(VmError::BadOpcode);
+                    return Err(VmError::InvalidJumpTarget);
                 }
                 ip = target;
             }
@@ -893,7 +897,7 @@ pub fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), 
                 let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
                 let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
                 if target >= code.len() {
-                    return Err(VmError::BadOpcode);
+                    return Err(VmError::InvalidJumpTarget);
                 }
                 let cond = stack.pop().ok_or(VmError::StackUnderflow)?;
                 let take_jump = if op == OP_JZ { cond == 0 } else { cond != 0 };
@@ -1250,7 +1254,11 @@ mod tests {
         assert_eq!(run_vm(&[0xFF], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(run_vm(&[OP_PUSH_U8], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(run_vm(&[OP_PUSH_I64, 1, 2], 10, 0), Err(VmError::BadOpcode));
-        assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(run_vm(&[OP_JMP], 10, 0), Err(VmError::BadOpcode));
+        assert_eq!(
+            run_vm(&[OP_JMP, 99], 10, 0),
+            Err(VmError::InvalidJumpTarget)
+        );
         assert_eq!(run_vm(&[OP_STORE], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(run_vm(&[OP_LOAD], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(run_vm(&[OP_PUSH_U8, 7], 10, 0), Err(VmError::MissingHalt));
@@ -1362,11 +1370,11 @@ mod tests {
         assert_eq!(run_vm(&[OP_JNZ], 10, 0), Err(VmError::BadOpcode));
         assert_eq!(
             run_vm(&[OP_PUSH_U8, 0, OP_JZ, 99], 10, 0),
-            Err(VmError::BadOpcode)
+            Err(VmError::InvalidJumpTarget)
         );
         assert_eq!(
             run_vm(&[OP_PUSH_U8, 1, OP_JNZ, 99], 10, 0),
-            Err(VmError::BadOpcode)
+            Err(VmError::InvalidJumpTarget)
         );
         assert_eq!(run_vm(&[OP_JZ, 0], 10, 0), Err(VmError::StackUnderflow));
         assert_eq!(run_vm(&[OP_JNZ, 0], 10, 0), Err(VmError::StackUnderflow));
@@ -1545,16 +1553,28 @@ mod tests {
         let mid_instruction_jmp = [OP_JMP, 3, OP_PUSH_U8, OP_HALT];
         assert_eq!(
             verify_jump_targets(&mid_instruction_jmp),
-            Err(VmError::BadOpcode)
+            Err(VmError::InvalidJumpTarget)
         );
-        assert_eq!(run_vm(&mid_instruction_jmp, 20, 0), Err(VmError::BadOpcode));
+        assert_eq!(
+            run_vm(&mid_instruction_jmp, 20, 0),
+            Err(VmError::InvalidJumpTarget)
+        );
+        assert!(VmError::InvalidJumpTarget
+            .to_string()
+            .contains("jump target"));
 
         // القفزات المشروطة (OP_JZ و OP_JNZ) إلى منتصف معامل فوري تُرفض أيضًا عند دخول run_vm
         let mid_instruction_jz = [OP_PUSH_U8, 0, OP_JZ, 5, OP_PUSH_U8, OP_HALT];
-        assert_eq!(run_vm(&mid_instruction_jz, 20, 0), Err(VmError::BadOpcode));
+        assert_eq!(
+            run_vm(&mid_instruction_jz, 20, 0),
+            Err(VmError::InvalidJumpTarget)
+        );
 
         let mid_instruction_jnz = [OP_PUSH_U8, 1, OP_JNZ, 5, OP_PUSH_U8, OP_HALT];
-        assert_eq!(run_vm(&mid_instruction_jnz, 20, 0), Err(VmError::BadOpcode));
+        assert_eq!(
+            run_vm(&mid_instruction_jnz, 20, 0),
+            Err(VmError::InvalidJumpTarget)
+        );
     }
 
     #[test]
@@ -1601,7 +1621,7 @@ mod tests {
         bad_jmp_from_high_ip[259] = 1;
         assert_eq!(
             verify_jump_targets(&bad_jmp_from_high_ip),
-            Err(VmError::BadOpcode)
+            Err(VmError::InvalidJumpTarget)
         );
 
         // تعليمة مبتورة أو Opcode غير صالح عند ip >= 256 تُرفض

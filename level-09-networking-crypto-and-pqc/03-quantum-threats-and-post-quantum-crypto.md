@@ -190,6 +190,14 @@ fn zeroize_vec(buf: &mut Vec<u8>) {
     buf.clear();
 }
 
+struct ZeroizingBuffer([u8; 64]);
+
+impl Drop for ZeroizingBuffer {
+    fn drop(&mut self) {
+        zeroize_slice(&mut self.0);
+    }
+}
+
 // تطبيق حتمي لـ SHA-256 (FIPS 180-4) بـ std فقط (بدل DefaultHasher غير التشفيري)
 fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
@@ -253,10 +261,13 @@ fn combine_hybrid_secrets(
     if context.is_empty() || ct_binding.is_empty() {
         return Err("context and ciphertext binding must not be empty");
     }
+    let mut ikm = ZeroizingBuffer([0u8; 64]);
+    ikm.0[..32].copy_from_slice(x25519_ss);
+    ikm.0[32..].copy_from_slice(mlkem_ss);
     let mut transcript = Vec::with_capacity(128 + context.len() + ct_binding.len());
     transcript.extend_from_slice(b"hybrid-kdf-sha256-v1");
     transcript.extend_from_slice(&(suite as u16).to_be_bytes());
-    for part in [context, ct_binding, x25519_ss.as_slice(), mlkem_ss.as_slice()] {
+    for part in [context, ct_binding, &ikm.0[..32], &ikm.0[32..]] {
         transcript.extend_from_slice(&(part.len() as u64).to_be_bytes());
         transcript.extend_from_slice(part);
     }
@@ -289,13 +300,13 @@ fn main() {
 }
 ```
 
-> **ملاحظة إنتاجية حاسمة:** يستخدم هذا المثال دالة تجزئة تشفيرية حقيقية وحتمية (**SHA-256 وفق FIPS 180-4**) بدلًا من `DefaultHasher` (الذي يعتمد على SipHash غير التشفيري ولا يضمن حتى ثبات الخرج عبر إصدارات Rust!). أما في الإنتاج فلا تكتب SHA-256 يدويًا، بل اعتمد الحزم المدقَّقة **`hkdf` + `sha2`** (`HKDF-SHA256`) أو **`KMAC256`** مع مسرّعات العتاد كما في المثال التالي.
+> **ملاحظة إنتاجية حاسمة:** يستخدم هذا المثال دالة تجزئة تشفيرية حقيقية وحتمية (**SHA-256 وفق FIPS 180-4**) بدلًا من `DefaultHasher` (الذي يعتمد على SipHash غير التشفيري ولا يضمن حتى ثبات الخرج عبر إصدارات Rust!). أما في الإنتاج فلا تكتب SHA-256 يدويًا، بل اعتمد الحزم المدقَّقة **`hmac` (`0.13`) + `sha2` (`0.11`) + `zeroize` (`1.9`)** لبناء **`HKDF-SHA256`** مع تصفير `PRK` أو **`KMAC256`** مع مسرّعات العتاد كما في المثال التالي.
 
-### تبادل مفاتيح هجين حقيقي في Rust (`X25519 + ML-KEM-768` + `HKDF-SHA256`)
+### تبادل مفاتيح هجين حقيقي في Rust (`X25519 + ML-KEM-768` + `HKDF-SHA256` فوق `Hmac<Sha256>`)
 
 ```rust
-// [خارجي: يتطلب حزم ml-kem (0.3 مع ميزتي getrandom و zeroize — FIPS 203) و x25519-dalek و hkdf و sha2 و zeroize]
-use hkdf::Hkdf;
+// [خارجي: يتطلب حزم ml-kem (0.3 مع ميزتي getrandom و zeroize — FIPS 203) و x25519-dalek و hmac (0.13 مع zeroize) و sha2 (0.11 مع zeroize) و zeroize (1.9)]
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -306,36 +317,47 @@ let (ct, sender_ss) = ek.encapsulate();
 let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
 let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
 
-// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع ربط النص المشفّر ومفتاحَي X25519 العامّين وتصفير مفتاح الجلسة
+// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر RFC 5869 HKDF-SHA256 فوق Hmac<Sha256> مع تصفير IKM و PRK و OKM
 let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
 ikm[..32].copy_from_slice(x25519_shared.as_bytes());
 ikm[32..].copy_from_slice(sender_ss.as_slice());
-let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
+
+// Extract: استخلاص PRK داخل Zeroizing<[u8; 32]> لتصفيره فور انتهاء الدالة
+let mut prk = Zeroizing::new([0u8; 32]);
+let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519MLKEM768").expect("valid salt");
+extract.update(&ikm[..]);
+FixedOutput::finalize_into(extract, (&mut *prk).into());
+
+// Expand (كتلة واحدة 32 بايت): ربط النص المشفّر ومفتاحَي X25519 العامّين وكتابة OKM مباشرة في session_key
 let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
-hk.expand_multi_info(
-    &[
-        b"session-key",
-        ct.as_slice(),
-        peer_x25519_public.as_bytes(),
-        our_x25519_public.as_bytes(),
-    ],
-    &mut *session_key,
-)
-.expect("valid len");
+let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
+for chunk in [
+    b"session-key".as_slice(),
+    ct.as_slice(),
+    peer_x25519_public.as_bytes(),
+    our_x25519_public.as_bytes(),
+] {
+    expand.update(chunk);
+}
+expand.update(&[0x01u8]);
+FixedOutput::finalize_into(expand, (&mut *session_key).into());
 ```
 
-> **ملاحظة صياغية (`&mut *session_key` عبر `DerefMut`):** يمرّر `&mut *session_key` مرجعًا مباشرًا `&mut [u8]` إلى المصفوفة داخل `Zeroizing<[u8; 32]>` عبر `DerefMut` دون نقل أو نسخ السرّ، بحيث تبقى حماية التصفير التلقائي عند `Drop` فعّالة.
+> **فخ شائع — لماذا تتجنب الحزمة `hkdf 0.12` وتبني `Extract + Expand` فوق `Hmac<Sha256>`؟**
+> لسببين عمليين حاسمين: أولًا، حزمة **`hkdf 0.12`** غير متوافقة مع سمة **`digest 0.11`** التي تعتمدها **`sha2 0.11`** و**`hmac 0.13`**؛ وثانيًا، تحتفظ `hkdf::Hkdf` بمخزن `PRK` داخلي غير مُصفَّر عند `Drop` مما يُبقي مادة مفتاح وسيطة في الذاكرة. التنفيذ المباشر لـ RFC 5869 فوق `Hmac<Sha256>` مع ميزة `zeroize` يكتب `PRK` داخل `Zeroizing<[u8; 32]>` ويكتب `OKM` مباشرةً في `session_key` عبر `FixedOutput::finalize_into` بلا أي نسخة سرية متبقية.
+>
+> **ملاحظة صياغية (`(&mut *prk).into()` و `(&mut *session_key).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` دون نقل أو نسخ السرّ، بحيث تبقى حماية التصفير التلقائي عند `Drop` فعّالة.
 >
 > **شرط ربط المفاتيح الكلاسيكية في `derive_hybrid_session_key` (التوافق مع `X-Wing`):** عند استدعاء `derive_hybrid_session_key` (في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs)) خارج طبقة TLS، يجب على المستدعي تمرير **المفتاحين العامّين لـ `X25519` لكلا الطرفين (`pk_X` و `ct_X`)** — أو تجزئة نص المصافحة الكامل **`transcript_hash`** — داخل معامل **`info`** لمواءمة معيار **`X-Wing`** ومنع هجمات استبدال المفتاح الكلاسيكي (`Key-Substitution / Re-binding`).
 
-### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hkdf::<Sha256>`، و `&mut *session_key`)
+### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hmac::<Sha256>`، و `(&mut *session_key).into()`)
 
 - **`#[repr(u16)] enum KemSuite { X25519MlKem768 = 0x11EC }`:** يُثبّت التمثيل الذاكري للمميّز (Discriminant) بحجم `u16` بالضبط ليتطابق مع معرّف البروتوكول على السلك، ويتيح التحويل الصريح `suite as u16` إلى بايتات الشبكة `.to_be_bytes()`.
 - **`&[u8; 32]` مقابل `&[u8]` في توقيع `combine_hybrid_secrets`:** استخدام مرجع مصفوفة ثابتة الحجم `&[u8; 32]` لـ `x25519_ss` و `mlkem_ss` يفرض طول السرّ المشترك (32 بايت) وقت الترجمة بلا فحص طول يدوي، بينما تقبل `ct_binding: &[u8]` و `context: &[u8]` أطوالًا متغيرة.
 - **`Result<[u8; 32], &'static str>`:** يُعيد المصفوفة الناتجة بالقيمة على المكدّس بلا تخصيص Heap، ويستخدم سلسلة نصية ثابتة `&'static str` للخطأ محفوظة في مقطع `.rodata` طوال عمر البرنامج.
 - **`out.chunks_exact_mut(4).zip(h)`:** يجزّئ مصفوفة الـ 32 بايت إلى 8 شرائح متساوية الحجم `&mut [u8]` (كل منها 4 بايتات بالضبط) لكتابة كلمات حالة SHA-256 الثماني بترتيب Big-Endian دون فحص حدود متكرر داخل الحلقة.
-- **صياغة Turbofish في `Hkdf::<Sha256>::new(...)` و `SigningKey::<MlDsa65>::generate()`:** الرمز `::<T>` يحدّد معامل النوع العام (خوارزمية التجزئة أو مجموعة معاملات NIST) صراحةً عندما لا يستطيع المترجم استنتاجه من الوسائط وحدها.
-- **`&mut *session_key` عبر `DerefMut`:** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ثم يأخذ `&mut` مرجعًا حصريًا للمصفوفة الداخلية (يتحوّل قسريًا إلى `&mut [u8]`) مع بقاء التصفير التلقائي عند `Drop`.
+- **صياغة Turbofish في `Hmac::<Sha256>::new_from_slice(...)` و `SigningKey::<MlDsa65>::generate()`:** الرمز `::<T>` يحدّد معامل النوع العام (خوارزمية التجزئة أو مجموعة معاملات NIST) صراحةً عندما لا يستطيع المترجم استنتاجه من الوسائط وحدها.
+- **`(&mut *session_key).into()` عبر `DerefMut`:** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ثم يأخذ `&mut` مرجعًا حصريًا للمصفوفة الداخلية ويمرّره عبر `.into()` مباشرةً إلى `FixedOutput::finalize_into` مع بقاء التصفير التلقائي عند `Drop`.
 - **تصفير كامل السعة الاحتياطية لـ `Vec<u8>` (`0..capacity`) في `zeroize_vec`:** التكرار على `&mut vec` يمسح النطاق النشط `0..len` فقط ويترك **السعة الاحتياطية (`len..capacity`)** بلا تصفير، مما قد يُبقي بقايا أسرار في ذاكرة `Heap` المحرَّرة بعد أي اقتطاع (`truncate`/`clear`) أو إعادة تخصيص؛ لذلك نمدّد الطول إلى السعة الكاملة (`let cap = buf.capacity(); buf.resize(cap, 0);`) ثم نصفّر كامل النطاق بـ `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` — وفي الإنتاج استخدم **`Zeroizing<Vec<u8>>`** (أو `zeroize::Zeroize`) التي تصفّر `0..capacity` تلقائيًا عند `Drop`.
 
 ### توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — FIPS 204)
