@@ -46,6 +46,7 @@ mod auth {
         }
 
         pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
+            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر التحذير أدناه)
             if token == "s3cr3t" {
                 Ok(Session { user: self.user, _state: PhantomData })
             } else {
@@ -171,7 +172,7 @@ fn main() {
 }
 ```
 
-**الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يفصل العلامة عن الملكية ويحافظ على `Send + Sync`:
+**الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يجعل `State` **متغيرًا طرديًا (`Covariant`)** مع فصل العلامة تمامًا عن الملكية وفحص `Drop` وتسرّب السمات التلقائية (`Send`/`Sync`):
 
 ```rust
 use std::marker::PhantomData;
@@ -283,11 +284,54 @@ fn main() {
 }
 ```
 
-### 2. تفكيك `const N: usize` (Const Generics)
+### 2. فخ `#[derive(Debug)]` الزائف على هياكل `Typestate`
+
+تقع كثير من المشاريع في فخ دقيق عند كتابة `#[derive(Debug)]` على `Session<State>`: يولّد ماكرو الاشتقاق تلقائيًا قيدًا زائفًا **`impl<State: Debug> Debug for Session<State>`** رغم أن الحقل `_state: PhantomData<fn() -> State>` صفري الحجم ولا يطبع أي قيمة وقت التشغيل! والنتيجة أن أي علامة حالة لا تطبّق `Debug` تعجز عن طباعة `Session<State>`، بل وقد يطبع `#[derive(Debug)]` حقولًا حساسة (مثل رموز الجلسة) في السجلات.
+
+**الحل الصحيح:** نفّذ `std::fmt::Debug` **يدويًا** بدون اشتراط `State: Debug` (مع حجب الحقول السرية إن وُجدت):
+
+```rust
+mod session {
+    use std::fmt;
+    use std::marker::PhantomData;
+
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Active(()); // لا يطبّق Debug عمدًا!
+    impl sealed::Sealed for Active {}
+    impl SessionState for Active {}
+
+    pub struct Session<S: SessionState> {
+        user: String,
+        _state: PhantomData<fn() -> S>,
+    }
+
+    impl Session<Active> {
+        pub fn new(user: &str) -> Self {
+            Self { user: user.into(), _state: PhantomData }
+        }
+    }
+
+    // تطبيق يدوي لـ Debug لا يفرض قيد `S: Debug` الزائف
+    impl<S: SessionState> fmt::Debug for Session<S> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Session").field("user", &self.user).finish_non_exhaustive()
+        }
+    }
+}
+
+fn main() {
+    let s = session::Session::new("alice");
+    println!("{s:?}");
+}
+```
+
+### 3. تفكيك `const N: usize` (Const Generics)
 
 في `struct VecN<Unit, const N: usize> { vals: [f64; N], ... }`:
 - **`const N: usize`** معامل ثابت وقت الترجمة يُعامل كجزء من **هوية النوع** نفسها؛ أي أن `VecN<Meters, 2>` و `VecN<Meters, 3>` **نوعان مختلفان تمامًا** يولّد لهما المترجم نسخًا مخصصة عبر `Monomorphization`.
-- يستطيع المترجم استنتاج `N` تلقائيًا من مصفوفة ثابتة الطول `[f64; 2]` دون كتابته، ويرفض أي عملية تجمع أطوالًا غير متطابقة وقت الترجمة:
+- يستطيع المترجم استنتاج `N` تلقائيًا من مصفوفة ثابتة الطول `[f64; 2]` دون كتابته، ويرفض أي عملية تجمع أطوالًا غير متطابقة وقت الترجمة.
+- **قيد Rust المستقرة:** لا تدعم `const generics` المستقرة حتى الآن **التعبيرات الحسابية الاعتباطية على المعاملات الثابتة** في التوقيعات (مثل إرجاع `[f64; N + 1]` أو `VecN<Unit, { N * 2 }>`)؛ فميزة `generic_const_exprs` ما تزال غير مستقرة (`nightly` فقط).
 
 ```rust
 use std::marker::PhantomData;
@@ -464,6 +508,53 @@ fn main() {
 }
 ```
 
+### تحذيرات أمنية حرجة عند تطبيق `Typestate` و `Newtype` في الإنتاج
+
+1. **ثغرة القنوات الجانبية الزمنية (`Timing Side-Channel`) عند مقارنة الأسرار والرموز بـ `==` / `!=`:**
+   مقارنة السلاسل أو الشرائح عبر `token == expected` تتوقف فور أول بايت مختلف (**Short-Circuiting**)، ما يسرّب للمهاجم طول البادئة الصحيحة عبر قياس الفروق الدقيقة في زمن الاستجابة! في الأنظمة الإنتاجية، **لا تقارن أبدًا رموز المصادقة أو مفاتيح API أو توقيعات HMAC بـ `==` أو `!=`**؛ استخدم حزمة **`subtle::ConstantTimeEq`** (التي تمنع أيضًا تحسينات LLVM من إعادة إدخال التفرّع، انظر الدرس 9.2)، أو دالة مقارنة ثابتة الزمن على مستوى البايتات في البيئات صفرية التبعيات:
+
+```rust
+// دالة تعليمية صفرية التبعيات للمقارنة ثابتة الزمن (في الإنتاج استخدم `subtle::ConstantTimeEq`)
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    diff == 0
+}
+
+fn main() {
+    assert!(constant_time_eq(b"s3cr3t", b"s3cr3t"));
+    assert!(!constant_time_eq(b"s3cr3t", b"s3cr3x"));
+    println!("ct_eq_verified=true");
+}
+```
+
+2. **خطر اشتقاق `Clone` أو `Copy` أو `Default` على مقابض `Typestate` الأفينية:**
+   قوة `Typestate` الأمنية تعتمد على أن المقبض **أحادي الاستخدام (`Affine`)** يُستهلك عند الانتقال (`self`). إذا أضفت `#[derive(Clone)]` أو `#[derive(Copy)]` إلى `Session<Unauthenticated>` أو `Payment<Pending>`، يستطيع المستدعي استنساخ المقبض قبل الانتقال وتكرار العملية مرتين (**ثغرة إعادة الإرسال / تضاعف الحالة — Replay / State Duplication**)! كما أن اشتقاق `#[derive(Default)]` قد يبني حالة غير صالحة أو يقفز فوق مُنشئ التحقق (`new`).
+3. **ثغرة `#[derive(Deserialize)]` على هياكل `Newtype` مع `serde`:**
+   إضافة `#[derive(serde::Deserialize)]` مباشرةً على `struct ValidPort(u16);` **تلتفّ بالكامل حول المُنشئ الذكي `ValidPort::new`** لأن ماكرو `serde` يبني الهيكل مباشرةً من البيانات الخام — فيسمح لمدخل JSON مثل `0` بإنتاج `ValidPort(0)` غير صالح! الحل الإلزامي هو توجيه فك التسلسل عبر `TryFrom` باستخدام **`#[serde(try_from = "u16")]`** (أو كتابة `Deserialize` يدويًا):
+
+```rust
+// [خارجي: يتطلب حزمة serde]
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(try_from = "u16")] // يمرّ حتميًا عبر TryFrom<u16> ويرفض القيم غير الصالحة!
+#[repr(transparent)]
+pub struct ValidPort(u16);
+
+impl TryFrom<u16> for ValidPort {
+    type Error = &'static str;
+    fn try_from(p: u16) -> Result<Self, Self::Error> {
+        if p >= 1024 { Ok(Self(p)) } else { Err("port must be >= 1024") }
+    }
+}
+```
+
 ---
 
 ## مقارنة: التحقق وقت التشغيل مقابل `Newtype` / `Typestate`
@@ -607,7 +698,7 @@ fn main() {
 
 - `Newtype` مع `#[repr(transparent)]` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
 - `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت** دون تسرّب `!Send`/`!Sync`، وتستهلك الانتقالات الأفينية (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
-- **تحصين حدود الرؤية إلزامي:** أبقِ حقول `Session<State>` ومُنشئاته خاصة، واغلق سمة الحالة بـ **Sealed Trait** (`mod sealed`) حتى يستحيل على أي حزمة خارجية تزوير `Session<Authenticated>` أو حقن حالة دخيلة.
+- **تحصين حدود الرؤية والأمن إلزامي:** أبقِ حقول `Session<State>` ومُنشئاته خاصة، واغلق سمة الحالة بـ **Sealed Trait** (`mod sealed`)، وتجنّب `Clone`/`Copy`/`Default` على المقابض الأفينية، ولا تشتق `serde::Deserialize` مباشرةً على `Newtype` دون `#[serde(try_from = "...")]`، وقارن الأسرار دائمًا بزمن ثابت (`subtle::ConstantTimeEq`) لا بـ `==`.
 - اجمع `PhantomData` مع `const N: usize` لفرض الوحدات والأبعاد وقت الترجمة، واستخدم `enum`/`Vec` عندما تتحدد الحالة ديناميكيًا؛ وطبّقها عمليًا مع التحصين الكامل في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](01-structs-enums-and-adts.md) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md)

@@ -138,8 +138,31 @@ fn main() {
 1. **السمة نفسها لا تشترط `Self: Sized`:** لأن `dyn MyTrait` غير معلوم الحجم (`!Sized`)، فلو اشترطت `trait MyTrait: Sized` لاستحال أن يطبّق `dyn MyTrait` سمته الخاصة.
 2. **كل دالة قابلة للاستدعاء عبر `dyn` تملك مستقبلًا (`Receiver`):** مثل `&self`، `&mut self`، `Box<Self>`، `Rc<Self>`، `Arc<Self>`، أو `Pin<P>` — لأن الـ `vtable` يُجلب من مؤشر المستقبل نفسه. دالة ساكنة مثل `fn create() -> Self` بلا مستقبل لا تملك `vtable` للقفز إليه.
 3. **لا توجد دوال عامة (`fn decode<T>(&self, x: T)`):** جدول `vtable` مصفوفة عناوين ثابتة الحجم وقت الترجمة، بينما الدالة العامة تنتج عددًا غير محصور من النسخ المخصّصة (`Monomorphization`) فلا يمكن حجز خانة واحدة لها.
-4. **لا تأخذ `Self` بالقيمة ولا تعيد `Self` بالقيمة:** لأن المترجم عند موقع استدعاء `dyn` لا يعرف حجم `Self` بالبايت لحجزه على المكدس أو في السجلات (استثناء: `self` بمستقبل `Box<Self>` معلوم الحجم).
+4. **لا تأخذ `Self` بالقيمة ولا تعيد `Self` بالقيمة، ولا تقارن بـ `&Self` ولا تستخدم GATs أو `async fn`:** لأن المترجم عند موقع استدعاء `dyn` لا يعرف حجم `Self` (ولا يضمن تطابق النوعين الملموسين خلف `other: &Self` كما في `fn eq(&self, other: &Self)` في `PartialEq`/`Eq`)؛ كما أن **الأنواع المرتبطة العامة (`GATs` مثل `type Ref<'a>`)** و**دوال `async fn` داخل السمات** (التي تُفكَّك إلى نوع معتم `-> impl Future`) غير متوافقة مع `dyn` (استثناء `Self`: مستقبل `Box<Self>` معلوم الحجم).
 5. **لا تحتوي على ثوابت مرتبطة (`const N: usize`) بلا استثناء، ويجب تثبيت الأنواع المرتبطة عند كتابة الكائن** (مثل `&dyn Iterator<Item = u8>`).
+
+### ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
+
+منذ **Rust `1.86.0`**، إذا كانت لديك سمة فرعية `trait SubTrait: SuperTrait` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn SubTrait` (أو `Box<dyn SubTrait>` / `Arc<dyn SubTrait>`) مباشرةً إلى **`&dyn SuperTrait`** دون حيل `fn as_super(&self)` اليدوية — لأن المترجم يضمّن مؤشر `vtable` السمة الفائقة داخل `vtable` السمة الفرعية:
+
+```rust
+trait BaseMetric { fn name(&self) -> &'static str; }
+trait DetailedMetric: BaseMetric { fn value(&self) -> u64; }
+
+struct CpuLoad(u64);
+impl BaseMetric for CpuLoad { fn name(&self) -> &'static str { "cpu" } }
+impl DetailedMetric for CpuLoad { fn value(&self) -> u64 { self.0 } }
+
+fn print_name(m: &dyn BaseMetric) { println!("metric={}", m.name()); }
+
+fn main() {
+    let cpu = CpuLoad(85);
+    let detailed: &dyn DetailedMetric = &cpu;
+    let base: &dyn BaseMetric = detailed; // Trait Upcasting (Rust 1.86+)
+    assert_eq!(detailed.value(), 85);
+    print_name(base);
+}
+```
 
 ### الحيلة الهندسية: استثناء دالة محددة عبر `where Self: Sized`
 
@@ -200,7 +223,7 @@ fn main() {
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`&XorHash=8 | &dyn Hasher=16`**؛ المرجع العادي مؤشر واحد (8 بايت)، بينما `&dyn Trait` مؤشر سمين (**Fat Pointer**: مؤشر البيانات + مؤشر `vtable`).
+سيطبع **`&XorHash=8 | &dyn Hasher=16`**؛ المرجع العادي مؤشر واحد (8 بايت)، بينما `&dyn Trait` مؤشر سمين (**Fat Pointer**: مؤشر البيانات + مؤشر `vtable`). وبفضل **تحسين الفجوات (`Niche Optimization`)** على مؤشر `data_ptr` غير الفارغ، يظل حجم **`Option<&dyn Hasher>`** مساويًا لـ **16 بايت** أيضًا (0 بايت إضافية للوسم!).
 </details>
 
 ## تحدي
