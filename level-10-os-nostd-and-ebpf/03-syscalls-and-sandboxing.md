@@ -301,31 +301,35 @@ fn main() {
 <summary>الحل المقترح</summary>
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Syscall { Read, Write, Exit, OpenAt, Socket }
+mod sandbox {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
 
-struct BootstrapPolicy { allowed: &'static [Syscall] }
-struct WorkerPolicy { allowed: &'static [Syscall] }
+    pub struct BootstrapPolicy { allowed: &'static [Syscall] }
+    pub struct WorkerPolicy { allowed: &'static [Syscall] }
 
-impl BootstrapPolicy {
-    fn new() -> Self {
-        Self {
-            allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit],
+    impl BootstrapPolicy {
+        pub fn new() -> Self {
+            Self {
+                allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit],
+            }
+        }
+
+        pub fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
+
+        pub fn drop_privileges(self) -> WorkerPolicy {
+            WorkerPolicy {
+                allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
+            }
         }
     }
 
-    fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
-
-    fn drop_privileges(self) -> WorkerPolicy {
-        WorkerPolicy {
-            allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
-        }
+    impl WorkerPolicy {
+        pub fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
     }
 }
 
-impl WorkerPolicy {
-    fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
-}
+use sandbox::{BootstrapPolicy, Syscall, WorkerPolicy};
 
 fn run_worker(policy: &WorkerPolicy) {
     assert!(!policy.is_allowed(Syscall::OpenAt));

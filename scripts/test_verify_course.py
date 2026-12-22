@@ -333,5 +333,169 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             self.assertTrue(any("examples/demo/README.md:2" in e and "bevy" in e for e in errors))
 
 
+class TestTypestateComplianceLint(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, code: str, line_no: int = 10) -> verify_course.CodeBlock:
+        lesson = root / "level-02-domain-and-abstractions" / "02-typestate-and-invariants.md"
+        return verify_course.CodeBlock(
+            file_path=lesson,
+            line_no=line_no,
+            fence_len=3,
+            info="rust",
+            body=code,
+        )
+
+    def test_compliant_generic_typestate_block_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    pub struct Authenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl sealed::Sealed for Authenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    impl SessionState for Authenticated {}\n"
+                "    pub struct Session<S: SessionState> {\n"
+                "        user: String,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl Session<Unauthenticated> {\n"
+                "        pub fn new(user: &str) -> Self { Self { user: user.into(), _s: PhantomData } }\n"
+                "    }\n"
+                "}\n"
+                "fn main() { let _ = auth::Session::new(\"alice\"); }\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(errors, [])
+
+    def test_compliant_paired_policy_typestate_block_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod sandbox {\n"
+                "    pub struct BootstrapPolicy { allowed: &'static [u8] }\n"
+                "    pub struct WorkerPolicy { allowed: &'static [u8] }\n"
+                "    impl BootstrapPolicy {\n"
+                "        pub fn new() -> Self { Self { allowed: &[1, 2] } }\n"
+                "        pub fn drop_privileges(self) -> WorkerPolicy {\n"
+                "            WorkerPolicy { allowed: &[1] }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "fn main() { let _ = sandbox::BootstrapPolicy::new().drop_privileges(); }\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(errors, [])
+
+    def test_non_compliant_top_level_generic_typestate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "use std::marker::PhantomData;\n"
+                "struct Unauthenticated;\n"
+                "struct Authenticated;\n"
+                "struct Session<S> { user: String, _s: PhantomData<fn() -> S> }\n"
+                "impl Session<Authenticated> { fn secret(&self) -> &str { &self.user } }\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertTrue(any("`mod` boundary" in e and "Session" in e for e in errors))
+            self.assertTrue(any("`mod sealed`" in e and "Session" in e for e in errors))
+
+    def test_non_compliant_top_level_worker_policy_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "struct BootstrapPolicy { allowed: &'static [u8] }\n"
+                "struct WorkerPolicy { allowed: &'static [u8] }\n"
+                "impl BootstrapPolicy {\n"
+                "    fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy { allowed: &[] } }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("BootstrapPolicy::drop_privileges(self) -> WorkerPolicy", errors[0])
+            self.assertIn("`mod` boundary", errors[0])
+
+    def test_phantom_data_ownership_leak_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    pub struct Session<S: SessionState> { _s: PhantomData<S> }\n"
+                "    impl Session<Unauthenticated> { pub fn new() -> Self { Self { _s: PhantomData } } }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("PhantomData<S>", errors[0])
+            self.assertIn("PhantomData<fn() -> ...>", errors[0])
+
+    def test_tagged_anti_pattern_exemptions_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            leaky_code = (
+                "// typestate-lint: allow (intentional !Send variance demo)\n"
+                "use std::marker::PhantomData;\n"
+                "struct LeakySession<State> { user: String, _state: PhantomData<State> }\n"
+                "fn main() {}\n"
+            )
+            vulnerable_code = (
+                "// typestate-lint: allow (intentional unsealed bypass demo)\n"
+                "mod auth_vulnerable {\n"
+                "    use std::marker::PhantomData;\n"
+                "    pub trait OpenState {}\n"
+                "    pub struct Authenticated;\n"
+                "    impl OpenState for Authenticated {}\n"
+                "    pub struct Session<S: OpenState> {\n"
+                "        pub user: String,\n"
+                "        pub _state: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, leaky_code, line_no=99), root, errors
+            )
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, vulnerable_code, line_no=245), root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_non_typestate_phantom_data_blocks_do_not_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "use std::marker::PhantomData;\n"
+                "struct Meters;\n"
+                "struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }\n"
+                "impl<Unit, const N: usize> VecN<Unit, N> {\n"
+                "    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }\n"
+                "}\n"
+                "struct OwnedBox<T> { ptr: *mut T, _marker: PhantomData<T> }\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

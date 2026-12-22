@@ -79,6 +79,19 @@ RUNTIME_MARKER_RE = re.compile(
     r"(?://\s*(?:\[?\s*runtime\b|❌\s*\[?\s*runtime\b|runtime-fail\b)|//\s*\[تشغيل:)",
     re.I,
 )
+TYPESTATE_LINT_ALLOW_RE = re.compile(r"//\s*typestate-lint:\s*allow\b")
+MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
+GENERIC_STRUCT_DECL_RE = re.compile(
+    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*<([^>]+)>\s*\{"
+)
+SIMPLE_STRUCT_DECL_RE = re.compile(
+    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{"
+)
+ZST_STRUCT_DECL_RE = re.compile(
+    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*(?:;|\(\s*(?:\(\s*\))?\s*\)\s*;)"
+)
+PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
+PUB_FIELD_RE = re.compile(r"(?:^|[,{]\s*)pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 
 
 @dataclasses.dataclass
@@ -321,6 +334,256 @@ def verify_rust_block(
         stats.positive_ok += 1
     if verbose:
         print(f"  [OK {compile_mode}] {loc}")
+
+
+def _extract_brace_span(code: str, open_brace_idx: int) -> int:
+    """Return index immediately after the matching '}' for code[open_brace_idx] == '{'."""
+    depth = 0
+    pos = open_brace_idx
+    length = len(code)
+    while pos < length:
+        ch = code[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+        pos += 1
+    return length
+
+
+def _find_mod_spans(code: str) -> List[Tuple[str, int, int]]:
+    """Return (mod_name, brace_start, brace_end) for all inline `mod name { ... }` blocks."""
+    spans: List[Tuple[str, int, int]] = []
+    for m in MOD_DECL_RE.finditer(code):
+        brace_start = m.end() - 1
+        brace_end = _extract_brace_span(code, brace_start)
+        spans.append((m.group(1), brace_start, brace_end))
+    return spans
+
+
+def _extract_phantom_data_inners(struct_body: str) -> List[str]:
+    """Extract inner type arguments of `PhantomData<...>`, handling `->` and nested `<...>`."""
+    inners: List[str] = []
+    length = len(struct_body)
+    for m in PHANTOM_DATA_START_RE.finditer(struct_body):
+        depth = 1
+        pos = m.end()
+        while pos < length and depth > 0:
+            ch = struct_body[pos]
+            if ch == "<":
+                depth += 1
+            elif ch == ">":
+                if pos > 0 and struct_body[pos - 1] == "-":
+                    pass
+                else:
+                    depth -= 1
+                    if depth == 0:
+                        inners.append(struct_body[m.end() : pos].strip())
+                        break
+            pos += 1
+    return inners
+
+
+def _enclosing_non_sealed_mod(
+    pos: int, mod_spans: List[Tuple[str, int, int]]
+) -> Optional[Tuple[str, int, int]]:
+    """Return the innermost non-`sealed` inline module span enclosing `pos`, if any."""
+    candidates = [
+        span for span in mod_spans if span[0] != "sealed" and span[1] <= pos < span[2]
+    ]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda span: span[2] - span[1])
+
+
+def verify_typestate_compliance(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce typestate hardening rules on non-skipped lesson Rust blocks.
+
+    Checks generic PhantomData typestate structs and non-generic affine
+    struct-to-struct typestate transitions for:
+      - Encapsulation inside a `mod` boundary (no top-level state structs).
+      - Private struct fields (no `pub` fields on typestate structs).
+      - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
+      - `mod sealed` and a trait-bounded state parameter for generic typestates.
+
+    Intentional vulnerability or variance anti-pattern demos can opt out with
+    `// typestate-lint: allow`.
+    """
+    if TYPESTATE_LINT_ALLOW_RE.search(block.body):
+        return
+
+    rel = block.file_path.relative_to(repo_root)
+    loc = f"{rel}:{block.line_no}"
+    code = strip_line_comments(block.body)
+    mod_spans = _find_mod_spans(code)
+    zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
+
+    # 1. Generic typestate structs with PhantomData<...>
+    for m in GENERIC_STRUCT_DECL_RE.finditer(code):
+        struct_name = m.group(1)
+        raw_params = m.group(2)
+        body_start = m.end() - 1
+        body_end = _extract_brace_span(code, body_start)
+        struct_body = code[body_start + 1 : body_end - 1]
+
+        phantom_inners = _extract_phantom_data_inners(struct_body)
+        if not phantom_inners:
+            continue
+
+        type_params: Dict[str, Optional[str]] = {}
+        all_param_names: Set[str] = set()
+        for raw_param in raw_params.split(","):
+            tok = raw_param.strip()
+            if not tok:
+                continue
+            if tok.startswith("'"):
+                all_param_names.add(tok.split(":", 1)[0].strip())
+                continue
+            if tok.startswith("const "):
+                const_name = tok[len("const ") :].split(":", 1)[0].strip()
+                all_param_names.add(const_name)
+                continue
+            if ":" in tok:
+                pname, pbound = tok.split(":", 1)
+                pname = pname.strip()
+                pbound = pbound.strip() or None
+            else:
+                pname, pbound = tok, None
+            type_params[pname] = pbound
+            all_param_names.add(pname)
+
+        if not type_params:
+            continue
+
+        phantom_params = [
+            p
+            for p in type_params
+            if any(re.search(rf"\b{re.escape(p)}\b", inner) for inner in phantom_inners)
+        ]
+        if not phantom_params:
+            continue
+
+        # Detect whether this generic struct is a typestate machine
+        has_concrete_state_impl = False
+        impl_re = re.compile(
+            rf"\bimpl(?:\s*<[^>]*>)?\s+{re.escape(struct_name)}\s*<([^>]+)>\s*\{{"
+        )
+        for im in impl_re.finditer(code):
+            impl_args = [arg.strip() for arg in im.group(1).split(",")]
+            for arg in impl_args:
+                if arg.startswith("'"):
+                    continue
+                if re.match(r"^[A-Z]\w*$", arg) and arg not in all_param_names:
+                    has_concrete_state_impl = True
+                    break
+            if has_concrete_state_impl:
+                break
+
+        has_trait_bound = any(type_params[p] is not None for p in phantom_params)
+
+        has_state_param_signal = False
+        for p in phantom_params:
+            if p not in ("S", "State"):
+                continue
+            if any(inner == p for inner in phantom_inners):
+                has_state_param_signal = True
+                break
+            if any(
+                re.search(
+                    rf"\b{re.escape(struct_name)}(?:::)?<\s*(?:'\w+\s*,\s*)?{re.escape(z)}\b",
+                    code,
+                )
+                for z in zst_structs
+            ):
+                has_state_param_signal = True
+                break
+
+        if not (has_concrete_state_impl or has_trait_bound or has_state_param_signal):
+            continue
+
+        enclosing_mod = _enclosing_non_sealed_mod(m.start(), mod_spans)
+        if enclosing_mod is None:
+            errors.append(
+                f"{loc}: typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary "
+                "(or tag intentional demos with `// typestate-lint: allow`)"
+            )
+
+        if PUB_FIELD_RE.search(struct_body):
+            errors.append(
+                f"{loc}: typestate struct '{struct_name}' must not expose `pub` fields "
+                "(or tag intentional demos with `// typestate-lint: allow`)"
+            )
+
+        for inner in phantom_inners:
+            if any(re.search(rf"\b{re.escape(p)}\b", inner) for p in phantom_params):
+                if not re.match(r"^fn\s*\([^)]*\)\s*->", inner):
+                    errors.append(
+                        f"{loc}: typestate struct '{struct_name}' uses `PhantomData<{inner}>` "
+                        "instead of `PhantomData<fn() -> ...>` "
+                        "(or tag intentional demos with `// typestate-lint: allow`)"
+                    )
+
+        has_mod_sealed = any(
+            name == "sealed"
+            and (
+                enclosing_mod is None
+                or (enclosing_mod[1] <= start and end <= enclosing_mod[2])
+            )
+            for name, start, end in mod_spans
+        )
+        if not has_trait_bound or not has_mod_sealed:
+            errors.append(
+                f"{loc}: typestate struct '{struct_name}' must bind its state parameter to a "
+                "`mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
+            )
+
+    # 2. Non-generic paired typestate structs (e.g. BootstrapPolicy::drop_privileges(self) -> WorkerPolicy)
+    simple_structs: Dict[str, Tuple[int, str]] = {}
+    for sm in SIMPLE_STRUCT_DECL_RE.finditer(code):
+        sname = sm.group(1)
+        bstart = sm.end() - 1
+        bend = _extract_brace_span(code, bstart)
+        simple_structs[sname] = (sm.start(), code[bstart + 1 : bend - 1])
+
+    if len(simple_structs) >= 2:
+        reported_transitions: Set[Tuple[str, str]] = set()
+        for im in re.finditer(r"\bimpl\s+([A-Z]\w*)\s*\{", code):
+            src = im.group(1)
+            if src not in simple_structs:
+                continue
+            ib_start = im.end() - 1
+            ib_end = _extract_brace_span(code, ib_start)
+            impl_body = code[ib_start + 1 : ib_end - 1]
+            for fm in re.finditer(
+                r"\bfn\s+(\w+)\s*\(\s*(?:mut\s+)?self\b[^)]*\)\s*->\s*(?:(?:Result|Option)<\s*)?([A-Z]\w*)",
+                impl_body,
+            ):
+                fn_name, dst = fm.group(1), fm.group(2)
+                if dst not in simple_structs or dst == src:
+                    continue
+                if (src, dst) in reported_transitions:
+                    continue
+                reported_transitions.add((src, dst))
+
+                src_mod = _enclosing_non_sealed_mod(simple_structs[src][0], mod_spans)
+                dst_mod = _enclosing_non_sealed_mod(simple_structs[dst][0], mod_spans)
+                if src_mod is None or dst_mod is None:
+                    errors.append(
+                        f"{loc}: typestate transition '{src}::{fn_name}(self) -> {dst}' must be "
+                        "encapsulated inside a `mod` boundary "
+                        "(or tag intentional demos with `// typestate-lint: allow`)"
+                    )
+                if PUB_FIELD_RE.search(simple_structs[dst][1]):
+                    errors.append(
+                        f"{loc}: typestate target struct '{dst}' must not expose `pub` fields "
+                        "(or tag intentional demos with `// typestate-lint: allow`)"
+                    )
 
 
 def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
@@ -803,6 +1066,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     continue
                 if run_standard:
                     verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
+                    if is_lesson and should_skip_block(block) is None:
+                        verify_typestate_compliance(block, repo_root, errors)
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
