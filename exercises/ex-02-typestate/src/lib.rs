@@ -510,6 +510,9 @@ mod tests {
         assert_eq!(parse_endpoint("api.local:0"), None);
         assert_eq!(parse_endpoint("api.local:not_a_port"), None);
         assert_eq!(parse_endpoint("missing_colon"), None);
+        assert_eq!(parse_endpoint("   :443"), None);
+        assert_eq!(parse_endpoint("api.local:80:extra"), None);
+        assert_eq!(parse_endpoint("api.local:70000"), None);
     }
 
     // --- اختبارات درس 2.2: نمط Typestate و Newtype ---
@@ -713,6 +716,14 @@ mod tests {
         let fixed = normalize_slashes("/var//log///app");
         assert!(matches!(fixed, Cow::Owned(_)));
         assert_eq!(fixed, "/var/log/app");
+
+        let only_slashes = normalize_slashes("/////");
+        assert!(matches!(only_slashes, Cow::Owned(_)));
+        assert_eq!(only_slashes, "/");
+
+        let many_slashes = normalize_slashes("//a/////b//");
+        assert!(matches!(many_slashes, Cow::Owned(_)));
+        assert_eq!(many_slashes, "/a/b/");
     }
 
     #[test]
@@ -773,5 +784,10 @@ mod tests {
         );
         assert_eq!(top_k_priorities(&tasks, 0), vec![]);
         assert_eq!(top_k_priorities(&tasks, 10).len(), 4);
+        assert_eq!(
+            top_k_priorities(&tasks, 10),
+            vec![(9, "critical"), (7, "alert"), (5, "warn"), (1, "info")]
+        );
+        assert_eq!(top_k_priorities(&[], 3), vec![]);
     }
 }

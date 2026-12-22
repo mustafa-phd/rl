@@ -318,6 +318,7 @@ mod tests {
             safe_join(Path::new("/var/app"), OsStr::new("a/../../b")),
             None
         );
+        assert_eq!(safe_join(Path::new("/var/app"), OsStr::new("a/../b")), None);
     }
 
     #[test]
@@ -340,6 +341,14 @@ mod tests {
         let dirty = redact_secret_cow("user=alice secret=s3cr3t! role=admin");
         assert!(matches!(dirty, Cow::Owned(_)));
         assert_eq!(dirty, "user=alice secret=[REDACTED] role=admin");
+
+        let multi = redact_secret_cow("a=1 secret=first mid=2 secret=second end=3");
+        assert!(matches!(multi, Cow::Owned(_)));
+        assert_eq!(multi, "a=1 secret=[REDACTED] mid=2 secret=[REDACTED] end=3");
+
+        let at_end = redact_secret_cow("user=bob secret=tail_token");
+        assert!(matches!(at_end, Cow::Owned(_)));
+        assert_eq!(at_end, "user=bob secret=[REDACTED]");
     }
 
     #[test]
@@ -374,6 +383,20 @@ mod tests {
         assert_eq!(data, [111, 12, 202, 3, 4]);
 
         assert_eq!(split_borrow_add(&mut data, 6, 1, 1), None);
+
+        let mut at_zero = [10, 20, 30];
+        let (left0, right0) = split_borrow_add(&mut at_zero, 0, 5, 1).expect("mid == 0 صالح");
+        assert!(left0.is_empty());
+        assert_eq!(right0, &mut [11, 21, 31]);
+        assert_eq!(at_zero, [11, 21, 31]);
+
+        let mut at_len = [10, 20, 30];
+        let len = at_len.len();
+        let (left_end, right_end) =
+            split_borrow_add(&mut at_len, len, 2, 99).expect("mid == len صالح");
+        assert_eq!(left_end, &mut [12, 22, 32]);
+        assert!(right_end.is_empty());
+        assert_eq!(at_len, [12, 22, 32]);
     }
 
     #[test]
@@ -411,5 +434,17 @@ mod tests {
         );
         assert_eq!(arena.collect_chain(mid), vec!["validate", "commit"]);
         assert_eq!(arena.collect_chain(99), Vec::<&str>::new());
+
+        let mut self_loop = IndexArena::new();
+        let only = self_loop.push("self", Some(0));
+        assert_eq!(only, 0);
+        assert_eq!(self_loop.collect_chain(only), vec!["self"]);
+
+        let mut cycle = IndexArena::new();
+        let first = cycle.push("a", Some(1));
+        let second = cycle.push("b", Some(0));
+        assert_eq!((first, second), (0, 1));
+        assert_eq!(cycle.collect_chain(first), vec!["a", "b"]);
+        assert_eq!(cycle.collect_chain(second), vec!["b", "a"]);
     }
 }
