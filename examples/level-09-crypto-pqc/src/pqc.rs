@@ -4,7 +4,7 @@
 //! - `ML-DSA-65` (FIPS 204) للتوقيع الرقمي ما بعد الكمّي مع ربط السياق.
 
 use crate::aead::{constant_time_eq, SecretKey};
-use hkdf::Hkdf;
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use ml_dsa::{
     common::getrandom::SysRng, ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey,
     VerifyingKey,
@@ -69,9 +69,33 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
     Ok((shared, ct.as_slice().to_vec()))
 }
 
+/// ينفّذ خطوتي RFC 5869 HKDF-SHA256 (الاستخلاص والتوسعة لكتلة واحدة بطول 32 بايت) مباشرة فوق
+/// `Hmac<Sha256>` مع تصفير `PRK` والكتابة المباشرة في `okm` دون نسخ وسطية غير مصفَّرة على المكدس.
+fn hkdf_sha256_single_block(
+    salt: &[u8],
+    ikm: &[u8],
+    info_chunks: &[&[u8]],
+    okm: &mut [u8; 32],
+) -> Result<(), PqcError> {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut extract =
+        Hmac::<Sha256>::new_from_slice(salt).map_err(|_| PqcError::HkdfExpandFailed)?;
+    extract.update(ikm);
+    FixedOutput::finalize_into(extract, (&mut *prk).into());
+
+    let mut expand =
+        Hmac::<Sha256>::new_from_slice(prk.as_slice()).map_err(|_| PqcError::HkdfExpandFailed)?;
+    for chunk in info_chunks {
+        expand.update(chunk);
+    }
+    expand.update(&[0x01u8]);
+    FixedOutput::finalize_into(expand, okm.into());
+    Ok(())
+}
+
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
 /// مع ربط معرّف المجموعة (`SuiteId`) والنص المغلّف (`kem_ciphertext`) ووسم فصل النطاق (`domain_label`)
-/// وسياق التوسعة (`info`)، مع تصفير `IKM` و `OKM` المؤقت تلقائيًا عبر `Zeroizing`.
+/// وسياق التوسعة (`info`)، مع تصفير `IKM` و `PRK` و `OKM` تلقائيًا عبر `Zeroizing` و `ZeroizeOnDrop`.
 ///
 /// **مطلب أمني حرج (التوافق مع `X-Wing`):**
 /// يجب على المستدعي تضمين المفتاحين العامّين لـ `X25519` لكلا الطرفين (`pk_X` و `ct_X`)
@@ -97,7 +121,6 @@ pub fn derive_hybrid_session_key(
     ikm[..32].copy_from_slice(classical_shared);
     ikm[32..].copy_from_slice(pqc_shared);
 
-    let hk = Hkdf::<Sha256>::new(Some(domain_label), &ikm[..]);
     let suite_be = (suite as u16).to_be_bytes();
     let info_len_be = (info.len() as u64).to_be_bytes();
     let ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
@@ -105,11 +128,12 @@ pub fn derive_hybrid_session_key(
     // كتابة مادة المفتاح المشتق مباشرة داخل `SecretKey` دون نسخة وسطية غير مصفَّرة على المكدس.
     // للتوافق مع X-Wing يجب أن يتضمن `info` كلا المفتاحين العامّين لـ X25519 (pk_X/ct_X) أو transcript_hash.
     SecretKey::try_from_writer(|okm| {
-        hk.expand_multi_info(
+        hkdf_sha256_single_block(
+            domain_label,
+            &ikm[..],
             &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
             okm,
         )
-        .map_err(|_| PqcError::HkdfExpandFailed)
     })
 }
 
@@ -431,5 +455,63 @@ mod tests {
                 .unwrap_err(),
             PqcError::EmptyDomainLabel
         );
+    }
+
+    #[test]
+    fn hybrid_hkdf_matches_rfc5869_sha256_test_vectors() {
+        // RFC 5869 Appendix A.1 (Test Case 1): first 32 bytes of OKM (T(1)).
+        let rfc_ikm = [0x0bu8; 22];
+        let rfc_salt = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let rfc_info = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+        let expected_rfc_okm: [u8; 32] = [
+            0x3c, 0xb2, 0x5f, 0x25, 0xfa, 0xac, 0xd5, 0x7a, 0x90, 0x43, 0x4f, 0x64, 0xd0, 0x36,
+            0x2f, 0x2a, 0x2d, 0x2d, 0x0a, 0x90, 0xcf, 0x1a, 0x5a, 0x4c, 0x5d, 0xb0, 0x2d, 0x56,
+            0xec, 0xc4, 0xc5, 0xbf,
+        ];
+
+        let mut rfc_okm = Zeroizing::new([0u8; 32]);
+        hkdf_sha256_single_block(&rfc_salt, &rfc_ikm, &[&rfc_info[..]], &mut rfc_okm).unwrap();
+        assert!(constant_time_eq(rfc_okm.as_slice(), &expected_rfc_okm));
+
+        // التحقق من تطابق derive_hybrid_session_key بايتًا ببايت مع RFC 5869 HKDF-SHA256.
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let derived = derive_hybrid_session_key(
+            SuiteId::X25519MlKem768,
+            &classical,
+            &pqc,
+            b"mlkem768-ct-kat",
+            b"X25519-MLKEM768-v1",
+            b"session-key",
+        )
+        .unwrap();
+        let expected_hybrid_okm: [u8; 32] = [
+            0xbf, 0xea, 0xc1, 0x7d, 0xe4, 0xcf, 0x43, 0x2b, 0x15, 0xcd, 0x47, 0x97, 0x07, 0x55,
+            0x62, 0x87, 0x50, 0x28, 0x5c, 0x20, 0x07, 0x74, 0x81, 0xe4, 0xa6, 0xd7, 0xbd, 0x0d,
+            0x70, 0xfc, 0x36, 0xaa,
+        ];
+        assert!(constant_time_eq(derived.as_bytes(), &expected_hybrid_okm));
+    }
+
+    #[test]
+    fn hmac_and_sha256_zeroize_on_drop_components() {
+        use hmac::digest::{
+            block_api::{Buffer, CoreProxy},
+            CtOutput,
+        };
+        use zeroize::ZeroizeOnDrop;
+
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
+        // used by `Hmac<Sha256>` for `digest` and `opad_digest`).
+        assert_zeroize_on_drop::<Sha256>();
+        // `hmac 0.13` does not implement the `ZeroizeOnDrop` marker directly on `Hmac<D>`,
+        // but `hmac/zeroize` forwards `digest/zeroize` and `block-buffer/zeroize`, ensuring
+        // both `Hmac<Sha256>`'s internal block buffer and `CtOutput<Hmac<Sha256>>` zeroize on drop.
+        assert_zeroize_on_drop::<CtOutput<Hmac<Sha256>>>();
+        assert_zeroize_on_drop::<Buffer<<Hmac<Sha256> as CoreProxy>::Core>>();
     }
 }

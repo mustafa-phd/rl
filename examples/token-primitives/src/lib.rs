@@ -183,10 +183,16 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Result<Vec<u8>, PrimitiveError> {
     Ok(out)
 }
 
+type PasetoV4LocalSubkeys = (
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; 24]>,
+    Zeroizing<[u8; 32]>,
+);
+
 fn derive_paseto_v4_local_keys(
     key: &PasetoLocalKey,
     nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
-) -> (Zeroizing<[u8; 32]>, [u8; 24], Zeroizing<[u8; 32]>) {
+) -> PasetoV4LocalSubkeys {
     let mut enc_kdf =
         Blake2bMac448::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
     enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
@@ -199,7 +205,7 @@ fn derive_paseto_v4_local_keys(
     let mut enc_key = Zeroizing::new([0u8; 32]);
     enc_key.copy_from_slice(&tmp[..32]);
 
-    let mut xnonce = [0u8; 24];
+    let mut xnonce = Zeroizing::new([0u8; 24]);
     xnonce.copy_from_slice(&tmp[32..56]);
 
     let mut auth_kdf =
@@ -254,7 +260,7 @@ pub fn seal_paseto_v4_local(
     let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, nonce);
 
     let mut ciphertext = plaintext.to_vec();
-    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
+    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
         .try_apply_keystream(&mut ciphertext)
         .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
@@ -327,7 +333,7 @@ pub fn open_paseto_v4_local(
     }
 
     let mut plaintext = ciphertext.to_vec();
-    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), (&xnonce_bytes).into());
+    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
         .try_apply_keystream(&mut plaintext)
         .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
