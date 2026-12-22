@@ -294,12 +294,20 @@ pub struct OidcIdClaims {
     pub sub: String,
     pub iss: String,
     pub aud: Audience,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "token_primitives::deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub azp: Option<String>,
     pub nonce: String,
     pub iat: u64,
     pub exp: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "token_primitives::deserialize_non_null_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub nbf: Option<u64>,
 }
 
@@ -428,7 +436,11 @@ pub struct JwtClaims {
     pub jti: String,
     pub iat: u64,
     pub exp: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "token_primitives::deserialize_non_null_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub nbf: Option<u64>,
 }
 
@@ -464,6 +476,10 @@ fn sign_jwt_hs256_internal(
     kid: Option<String>,
     claims: &JwtClaims,
 ) -> Result<String, AuthError> {
+    if let Some(ref kid) = kid {
+        token_primitives::validate_safe_kid(kid)?;
+    }
+
     let header = JwtHeader {
         alg: "HS256".to_string(),
         typ: Some("JWT".to_string()),
@@ -624,6 +640,10 @@ fn sign_jwt_eddsa_internal(
     kid: Option<String>,
     claims: &JwtClaims,
 ) -> Result<String, AuthError> {
+    if let Some(ref kid) = kid {
+        token_primitives::validate_safe_kid(kid)?;
+    }
+
     let header = JwtHeader {
         alg: "EdDSA".to_string(),
         typ: Some("JWT".to_string()),
@@ -996,6 +1016,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     ) -> Self {
         let keys: HashMap<String, JwkEntry> = initial_keys
             .into_iter()
+            .filter(|entry| token_primitives::validate_safe_kid(&entry.kid).is_ok())
             .map(|entry| (entry.kid.clone(), entry))
             .collect();
         let (keys_tx, _keys_rx) = watch::channel(Arc::new(keys));
@@ -1097,6 +1118,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             if entry.kid.is_empty() {
                 return Err(AuthError::MissingKeyId);
             }
+            token_primitives::validate_safe_kid(&entry.kid)?;
             if next_keys.contains_key(&entry.kid) {
                 return Err(AuthError::DuplicateKeyId(entry.kid));
             }
@@ -2522,6 +2544,7 @@ mod tests {
             Failed,
             Empty,
             MissingKid(VerifyingKey),
+            UnsafeKid(VerifyingKey),
             DuplicateKid(VerifyingKey, VerifyingKey),
         }
 
@@ -2552,6 +2575,9 @@ mod tests {
                     }
                     RefreshOutcome::Empty => Ok(vec![]),
                     RefreshOutcome::MissingKid(vk) => Ok(vec![JwkEntry::ed25519("", *vk)]),
+                    RefreshOutcome::UnsafeKid(vk) => {
+                        Ok(vec![JwkEntry::ed25519("../etc/passwd", *vk)])
+                    }
                     RefreshOutcome::DuplicateKid(vk1, vk2) => Ok(vec![
                         JwkEntry::ed25519("kid-dup", *vk1),
                         JwkEntry::ed25519("kid-dup", *vk2),
@@ -2576,6 +2602,10 @@ mod tests {
             (
                 RefreshOutcome::MissingKid(sk_v2.verifying_key()),
                 AuthError::MissingKeyId,
+            ),
+            (
+                RefreshOutcome::UnsafeKid(sk_v2.verifying_key()),
+                AuthError::UnsafeKid,
             ),
             (
                 RefreshOutcome::DuplicateKid(sk_v1.verifying_key(), sk_v2.verifying_key()),
@@ -2893,10 +2923,144 @@ mod tests {
             Err(AuthError::UnsupportedAlgorithm("none".to_string()))
         );
 
-        let dot_kid_tok = sign_jwt_eddsa_with_kid(&sk, ".", &claims).unwrap();
+        let dot_kid_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"EdDSA","typ":"JWT","kid":"."}"#);
+        let dot_kid_input = format!("{dot_kid_hdr}.{claims_b64}");
+        let dot_kid_sig =
+            token_primitives::base64url_encode(&sk.sign(dot_kid_input.as_bytes()).to_bytes());
+        let dot_kid_tok = format!("{dot_kid_input}.{dot_kid_sig}");
         assert_eq!(
             verifier.verify_jwt(&dot_kid_tok, &policy, None).await,
             Err(AuthError::UnsafeKid)
+        );
+    }
+
+    #[test]
+    fn jwt_and_oidc_claims_reject_explicit_null_for_optional_fields() {
+        // JwtClaims: حذف `nbf` مقبول (None) بينما `"nbf": null` يُرفض بفشل مغلق
+        let omitted_jwt: JwtClaims = serde_json::from_str(
+            r#"{"sub":"u1","iss":"https://auth.example.com","aud":"api","jti":"j1","iat":100,"exp":200}"#,
+        )
+        .expect("omitted nbf should deserialize as None");
+        assert_eq!(omitted_jwt.nbf, None);
+        let serialized_jwt = serde_json::to_string(&omitted_jwt).unwrap();
+        assert!(!serialized_jwt.contains("nbf"));
+
+        assert!(serde_json::from_str::<JwtClaims>(
+            r#"{"sub":"u1","iss":"https://auth.example.com","aud":"api","jti":"j1","iat":100,"exp":200,"nbf":null}"#,
+        )
+        .is_err());
+
+        // التحقق السلكي الكامل لرمز HS256 يحمل `"nbf": null` يُعيد AuthError::InvalidJson
+        let key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
+        let policy = sample_jwt_policy(1_700_000_100);
+        let hdr_b64 = token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let null_nbf_claims_b64 = token_primitives::base64url_encode(
+            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"level-05-api","jti":"jti-null-nbf","iat":1700000000,"exp":1700000900,"nbf":null}"#,
+        );
+        let signing_input = format!("{hdr_b64}.{null_nbf_claims_b64}");
+        let sig_b64 = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
+            key.as_bytes(),
+            signing_input.as_bytes(),
+        ));
+        let token = format!("{signing_input}.{sig_b64}");
+        assert_eq!(
+            verify_jwt_hs256(&token, &key, &policy),
+            Err(AuthError::InvalidJson)
+        );
+
+        // OidcIdClaims: حذف `azp` و `nbf` مقبول بينما القيمة الصريحة `null` لأي منهما تُرفض
+        let omitted_oidc: OidcIdClaims = serde_json::from_str(
+            r#"{"sub":"u1","iss":"https://idp.example.com","aud":"client-1","nonce":"n1","iat":100,"exp":200}"#,
+        )
+        .expect("omitted azp and nbf should deserialize as None");
+        assert_eq!(omitted_oidc.azp, None);
+        assert_eq!(omitted_oidc.nbf, None);
+        let serialized_oidc = serde_json::to_string(&omitted_oidc).unwrap();
+        assert!(!serialized_oidc.contains("azp"));
+        assert!(!serialized_oidc.contains("nbf"));
+
+        assert!(serde_json::from_str::<OidcIdClaims>(
+            r#"{"sub":"u1","iss":"https://idp.example.com","aud":"client-1","azp":null,"nonce":"n1","iat":100,"exp":200}"#,
+        )
+        .is_err());
+
+        assert!(serde_json::from_str::<OidcIdClaims>(
+            r#"{"sub":"u1","iss":"https://idp.example.com","aud":"client-1","nonce":"n1","iat":100,"exp":200,"nbf":null}"#,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn jwt_signers_reject_unsafe_kid_values() {
+        let hs_key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
+        let ed_key = SigningKey::from_bytes(&[0x7B; 32]);
+        let claims = sample_jwt_claims();
+
+        for unsafe_kid in [
+            "",
+            ".",
+            "..",
+            "../etc/passwd",
+            "dir/key",
+            "key\0null",
+            "bad kid",
+        ] {
+            assert_eq!(
+                sign_jwt_hs256_with_kid(&hs_key, unsafe_kid, &claims),
+                Err(AuthError::UnsafeKid),
+                "HS256 signer must reject unsafe kid {unsafe_kid:?}"
+            );
+            assert_eq!(
+                sign_jwt_eddsa_with_kid(&ed_key, unsafe_kid, &claims),
+                Err(AuthError::UnsafeKid),
+                "EdDSA signer must reject unsafe kid {unsafe_kid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_filters_unsafe_initial_kids_and_preserves_cache_on_unsafe_refresh() {
+        let sk_valid = SigningKey::from_bytes(&[0x8C; 32]);
+        let sk_unsafe = SigningKey::from_bytes(&[0x9D; 32]);
+        let sk_missing = SigningKey::from_bytes(&[0xAE; 32]);
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        // الباني `with_clock` يصفي معرّفات `kid` غير الآمنة ويبقى غير قابل للفشل.
+        let clock = Arc::new(ManualClock::new());
+        let verifier = JwksVerifier::with_clock(
+            vec![
+                JwkEntry::ed25519("kid-valid", sk_valid.verifying_key()),
+                JwkEntry::ed25519(".", sk_unsafe.verifying_key()),
+                JwkEntry::ed25519("../../etc/passwd", sk_unsafe.verifying_key()),
+                JwkEntry::ed25519("", sk_unsafe.verifying_key()),
+            ],
+            60,
+            MockJwksProvider::new(vec![
+                (sk_missing.verifying_key(), "kid-new".to_string()),
+                (sk_unsafe.verifying_key(), ".".to_string()),
+            ]),
+            Arc::clone(&clock),
+        );
+        assert_eq!(verifier.cached_key_count(), 1);
+
+        let valid_tok = sign_jwt_eddsa_with_kid(&sk_valid, "kid-valid", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&valid_tok, &policy, None).await,
+            Ok(claims.clone())
+        );
+
+        // تحديث JWKS يحوي `kid` غير آمن (".") إلى جانب مفتاح صالح يُرفض بالكامل ولا يمسح الكاش الصالح.
+        let missing_tok = sign_jwt_eddsa_with_kid(&sk_missing, "kid-new", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&missing_tok, &policy, None).await,
+            Err(AuthError::UnsafeKid)
+        );
+        assert_eq!(verifier.cached_key_count(), 1);
+        assert_eq!(
+            verifier.verify_jwt(&valid_tok, &policy, None).await,
+            Ok(claims)
         );
     }
 }
