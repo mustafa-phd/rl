@@ -1392,19 +1392,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "level-07-performance"
-version = "0.1.0"
-dependencies = [
- "criterion",
- "wide",
-]
-
-[[package]]
-name = "level-08-unsafe-miri"
+name = "level-07-unsafe-miri"
 version = "0.1.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "level-08-performance"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "wide",
 ]
 
 [[package]]

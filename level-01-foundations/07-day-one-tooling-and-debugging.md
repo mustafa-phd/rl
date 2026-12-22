@@ -61,7 +61,7 @@ fn clamp_port_enforces_unprivileged_floor() {
 - **ثلاثي البيئة اليومي:** فعّل **`rust-analyzer`** في محرّرك (عرض الأنواع المستنتجة `Inlay Hints`، توسيع الماكروز، وإصلاحات فورية)، وأدر نسخ المترجم والأهداف بـ **`rustup`** (`rustup toolchain list`، `rustup update`)، وتصفّح توثيق حزمك محليًا بـ **`cargo doc --open`**.
 - **تنقيح نسخ `--release` بلا إبطاء التنفيذ:** أضف في `Cargo.toml` تحت `[profile.release]` السطر **`debug = "line-tables-only"`** (أو `debug = 1`) لتحصل على أسماء الملفات وأرقام الأسطر في الـ Backtraces و`perf` و`lldb` بأقل زيادة ممكنة في حجم الملف التنفيذي دون المساس بتحسينات LLVM.
 - **خريطة أدوات التشخيص المتقدمة (متى تتجاوز `dbg!`؟):**
-  - **Miri** (`cargo +nightly miri test`): مفسّر يكشف السلوك غير المعرّف (UB) وانتهاكات الاستعارة في كود `unsafe` (المستوى 8).
+  - **Miri** (`cargo +nightly miri test`): مفسّر يكشف السلوك غير المعرّف (UB) وانتهاكات الاستعارة في كود `unsafe` (المستوى 7).
   - **Sanitizers** (`ASan` / `TSan` / `MSan`): كشف أخطاء الذاكرة وسباقات البيانات وقت التشغيل عند التعامل مع FFI وC.
   - **`rr`**: تسجيل وإعادة تشغيل حتمية (**Time-Travel / Reverse Debugging**) لتعقّب الأعطال العشوائية بالرجوع للخلف.
   - **`perf`** و**`cargo-show-asm`**: تحليل نقاط اختناق المعالج (CPU Profiling) وفحص كود التجميع (Assembly) الفعلي الذي ولّده `rustc`.

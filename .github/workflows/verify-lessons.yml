@@ -78,20 +78,20 @@ jobs:
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 
-      - name: Test level-07-performance benchmark targets
-        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-07-performance --benches
+      - name: Run level-07-unsafe-miri counting_allocator example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
 
-      - name: Run level-07-performance profiling_workload example
-        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-performance --profile profiling --example profiling_workload
+      - name: Run level-07-unsafe-miri tracing_spans example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans
 
-      - name: Run level-08-unsafe-miri counting_allocator example
-        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --example counting_allocator
+      - name: Run level-07-unsafe-miri c_ffi_boundary example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary
 
-      - name: Run level-08-unsafe-miri tracing_spans example
-        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --example tracing_spans
+      - name: Test level-08-performance benchmark targets
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-08-performance --benches
 
-      - name: Run level-08-unsafe-miri c_ffi_boundary example
-        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri --example c_ffi_boundary
+      - name: Run level-08-performance profiling_workload example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload
 
       - name: Run level-09-crypto-pqc secure_session example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
@@ -115,7 +115,7 @@ jobs:
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings
 
   miri-unsafe-check:
-    name: Miri Check (Unsafe Blocks, Level 4, Level 8 & Level 10 Crates)
+    name: Miri Check (Unsafe Blocks, Level 4, Level 7 & Level 10 Crates)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -144,13 +144,13 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 
-      - name: Run Miri on level-08-unsafe-miri
-        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri
+      - name: Run Miri on level-07-unsafe-miri
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 
-      - name: Run Miri on level-08-unsafe-miri (Tree Borrows + Strict Provenance)
+      - name: Run Miri on level-07-unsafe-miri (Tree Borrows + Strict Provenance)
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
-        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-08-unsafe-miri
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 
       - name: Run Miri on level-10-nostd
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd

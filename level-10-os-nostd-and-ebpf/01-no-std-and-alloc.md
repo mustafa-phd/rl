@@ -279,7 +279,7 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), alloc::collect
 }
 ```
 
-> **تنبيه عقد `GlobalAlloc::alloc` (الحجم الصفري = UB):** وفق عقد السمة `GlobalAlloc` (كما فصّلنا في [الدرس 8.4](../level-08-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md))، يُعدّ تمرير `Layout` بحجم `0` إلى `alloc` **سلوكًا غير معرّف (UB)**؛ إذ يجب على المستدعي (مثل `Vec`/`Box`) معالجة الأنواع الصفرية (`ZST`) عبر `NonNull::dangling()` دون استدعاء المخصّص. يلتقط `debug_assert!(layout.size() > 0)` هذا الخرق مبكرًا في بناءات التطوير دون كلفة في وضع الإصدار.
+> **تنبيه عقد `GlobalAlloc::alloc` (الحجم الصفري = UB):** وفق عقد السمة `GlobalAlloc` (كما فصّلنا في [الدرس 7.4](../level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md))، يُعدّ تمرير `Layout` بحجم `0` إلى `alloc` **سلوكًا غير معرّف (UB)**؛ إذ يجب على المستدعي (مثل `Vec`/`Box`) معالجة الأنواع الصفرية (`ZST`) عبر `NonNull::dangling()` دون استدعاء المخصّص. يلتقط `debug_assert!(layout.size() > 0)` هذا الخرق مبكرًا في بناءات التطوير دون كلفة في وضع الإصدار.
 
 ## تصميم حزمة مزدوجة الوضع (`#![cfg_attr(not(feature = "std"), no_std)]`)
 

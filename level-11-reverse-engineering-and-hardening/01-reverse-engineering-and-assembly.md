@@ -33,7 +33,7 @@ fn main() {
 }
 ```
 
-> **ملاحظة (Rust 2024):** يشترط إصدار Rust 2024 كتابة `#[unsafe(no_mangle)]` بدلًا من `#[no_mangle]` لأن تصدير اسم رمز غير مشوّه قد يسبّب تصادم رموز (Duplicate Symbols) وسلوكًا غير معرّف (UB) وقت الربط، كما في [الدرس 8.6](../level-08-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) (وتعمل الصيغة نفسها على Rust 2021 بدءًا من Rust 1.82).
+> **ملاحظة (Rust 2024):** يشترط إصدار Rust 2024 كتابة `#[unsafe(no_mangle)]` بدلًا من `#[no_mangle]` لأن تصدير اسم رمز غير مشوّه قد يسبّب تصادم رموز (Duplicate Symbols) وسلوكًا غير معرّف (UB) وقت الربط، كما في [الدرس 7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) (وتعمل الصيغة نفسها على Rust 2021 بدءًا من Rust 1.82).
 
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُترجم إلى كود آلة؟)
 
