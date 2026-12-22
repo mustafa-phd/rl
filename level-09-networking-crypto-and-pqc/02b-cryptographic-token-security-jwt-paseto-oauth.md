@@ -25,8 +25,8 @@ enum PinnedAlg {
 }
 
 // ربط مادة المفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ HMAC،
-// ومنع `Copy`/`Clone` وحجب `Debug` يحميان سرّ HMAC من النسخ الصامت والتسريب في السجلات!
-#[derive(PartialEq, Eq)]
+// ومنع `Copy`/`Clone` و`PartialEq`/`Eq` وحجب `Debug` يحمي سرّ HMAC من النسخ الصامت
+// والمقارنة العرضية بـ `==` غير ثابتة الزمن والتسريب في السجلات!
 enum KeyMaterial {
     Ed25519Public([u8; 32]),
     HmacSecret([u8; 32]),
@@ -46,6 +46,13 @@ impl KeyMaterial {
         match self {
             KeyMaterial::Ed25519Public(_) => PinnedAlg::EdDsa,
             KeyMaterial::HmacSecret(_) => PinnedAlg::Hs256,
+        }
+    }
+
+    fn key_bytes(&self) -> &[u8; 32] {
+        match self {
+            KeyMaterial::Ed25519Public(pk) => pk,
+            KeyMaterial::HmacSecret(sk) => sk,
         }
     }
 }
@@ -198,12 +205,13 @@ fn main() {
 
     // رفض alg: none ورفض استخدام مفتاح HMAC تحت سياسة EdDSA قبل لمس المطالبات
     let alg_none = JwtHeaderView { alg: "none", kid: "ed-2026-01" };
-    assert_eq!(resolve_pinned_key(&alg_none, &policy, &store), Err(TokenError::AlgorithmMismatch));
+    assert_eq!(resolve_pinned_key(&alg_none, &policy, &store).unwrap_err(), TokenError::AlgorithmMismatch);
     let wrong_key = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
-    assert_eq!(resolve_pinned_key(&wrong_key, &policy, &store), Err(TokenError::KeyAlgorithmConflict));
+    assert_eq!(resolve_pinned_key(&wrong_key, &policy, &store).unwrap_err(), TokenError::KeyAlgorithmConflict);
 
     // التحقق من حجب بايتات مفتاح HMAC السري (0x22 = 34) عند طباعة Debug
     let hmac_key = store.resolve("hs-legacy").unwrap();
+    assert_eq!(hmac_key.key_bytes().len(), 32);
     let redacted = format!("{hmac_key:?}");
     assert_eq!(redacted, "HmacSecret([REDACTED])");
     assert!(!redacted.contains("34"));
@@ -259,6 +267,8 @@ fn main() {
 | **JWE** | RFC 7516 | `Header . Encrypted_Key . IV . Ciphertext . Auth_Tag` (5 أجزاء) | **السرية + المصادقة (`AEAD`)** — تُخفي المطالبات الحساسة على السلك |
 
 > **حقيقة سلكية حاسمة:** يُحسَب توقيع `JWS` فوق بايتات `ASCII(BASE64URL(Header) || "." || BASE64URL(Payload))` **قبل** فك JSON. لماذا؟ لأن JSON غير قياسي (`Non-Canonical`): المسافات وترتيب المفاتيح وتكرارها قد تتغيّر عند إعادة التسلسل، فتوقيع التمثيل السلكي الخام يمنع التلاعب بين المُحلِّلات.
+>
+> **تحذير `serde_json` (المفاتيح المكررة — `Duplicate JSON Keys`):** يقبل `serde_json` افتراضيًا تكرار المفاتيح داخل كائن JSON (بسياسة آخر مفتاح يغلب عند فكّه إلى `Value`، مثل `{"alg":"HS256","alg":"none"}` أو تكرار `sub`/`aud`/`exp`)، مما يفتح ثغرات **تباين المحلّلات (`Parser Differentials`)** بين بوابة API وخدمة التحقق الخلفية. **التخفيف:** ارفض المفاتيح المكررة في الترويسة والمطالبات عبر `serde::de::Visitor` مخصّص يتتبع المفاتيح المقروءة (أو مهيّئ `maps_duplicate_key_is_error` في `serde_with`)، واستخدم هياكل محدَّدة الحقول مع `#[serde(deny_unknown_fields)]` حيثما أمكن.
 
 ### مصفوفة هجمات `JOSE` والدفاعات التشفيرية الإلزامية (RFC 8725)
 
@@ -269,6 +279,7 @@ fn main() {
 | **تزوير وحقن `kid`** | حقن مسار (`../../dev/null`) أو SQLi في `kid` لانتزاع مفتاح معروف (مثل ملف فارغ) | معاملة `kid` كمفتاح بحث في `HashMap` مغلق لـ `JWKS` الموثوق فقط — لا مسارات ملفات ولا استعلامات نصية |
 | **حقن مفاتيح الترويسة (`jku`/`x5u`/`jwk`)** | يدرج المهاجم مفتاحه العام داخل الترويسة أو رابط خادم يتحكم فيه | **تجاهل ورفض** `jku` و`x5u` و`jwk` المضمّنة؛ جلب `JWKS` حصريًا من نقطة نهاية مثبّتة مسبقًا عبر HTTPS |
 | **غياب المطالبات الإلزامية** | إعادة استخدام رمز من خدمة أخرى أو بعد انتهاء صلاحيته | إلزام `iss` و`aud` و`exp` و`nbf` مع هامش انحراف ساعة ضيّق (`leeway <= 60s`) و`saturating_add` |
+| **تجاهل `crit` أو خلط `typ`** | حقن امتداد حرج `crit` غير مدعوم لتجاوز قيد أمني، أو تمرير `ID Token` مكان رمز وصول | رفض أي حقل `crit` غير مدعوم صراحةً وفق **RFC 7515 §4.1.11**، ودعم التحقق الاختياري من **`header.typ`** (مثل `at+jwt` في `verify_jws_hs256`) |
 
 ```rust
 // [خارجي: يتطلب حزم jsonwebtoken و serde و serde_json]
@@ -298,6 +309,10 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
     Ok(data.claims)
 }
 ```
+
+> **تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
+> - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء مُحقِّق `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
+> - **تشديد `verify_jws_hs256` (`crit` و`header.typ`):** يجب أن يرفض `verify_jws_hs256` أي ترويسة تحتوي حقل **`crit`** غير فارغ يحمل امتدادات غير مدعومة (إلزاميًا وفق **RFC 7515 §4.1.11**)، وأن يدعم التحقق الاختياري من **`header.typ`** في سياسة التحقق (مثل اشتراط `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
 
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 

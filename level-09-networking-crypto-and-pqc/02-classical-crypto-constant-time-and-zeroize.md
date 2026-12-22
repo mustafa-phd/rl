@@ -139,6 +139,8 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 > **تطبيق عملي قابل للتشغيل:** اختبر التشفير المصادَق `AES-256-GCM` ورفض التلاعب بالـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >
+> **توجيه استدعاء `open_aes_256_gcm` (`Vec<u8>`):** تعيد دالة فك التشفير `open_aes_256_gcm` ناتجها في `Vec<u8>` قياسي؛ لذلك يجب على المستدعي في الإنتاج: (1) **تغليف النص المفكوك الحساس فورًا بـ `Zeroizing::new(...)`** لضمان تصفيره (مع سعته الاحتياطية) عند الخروج من النطاق، و(2) **فرض سقف صريح `MAX_PLAINTEXT`** (مثل فحص `ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل تمرير مدخلات غير موثوقة لتفادي تضخيم الذاكرة (`OOM DoS`).
+>
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` من اختبارات فاشلة عمدًا (بصفر تبعيات خارجية، للتدريب التعليمي قبل استخدام `subtle` و`zeroize` في الإنتاج) داخل [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
 
@@ -188,17 +190,73 @@ fn main() {
 **لماذا يفشل؟** لأن خوارزميات التدفّق والعدادات (`AES-GCM` و`ChaCha20`) تشفّر عبر $C = P \oplus \text{Keystream}(K, N)$ . عند تكرار $(K, N)$ يكون $C_1 \oplus C_2 = P_1 \oplus P_2$ ، ومع معرفة جزء من $P_1$ (مثل ترويسة JSON/HTTP) يُكشف $P_2$ فورًا — وفوق ذلك في AES-GCM ينهار نظام المصادقة بالكامل باستخراج مفتاح GHASH!
 
 ```rust
-// [خارجي: يتطلب حزمة aes-gcm]
+// [خارجي: يتطلب حزمتي aes-gcm و zeroize]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+use zeroize::Zeroizing;
 
-fn encrypt_record(key: &[u8; 32], static_iv: &[u8; 12], seq: u64, aad: &[u8], pt: &[u8]) -> Result<Vec<u8>, aes_gcm::Error> {
-    // بناء Nonce حتمي على طريقة TLS 1.3: XOR بين IV ثابت ورقم التسلسل (بلا تصادم حتى 2^64)
-    let mut nonce_bytes = *static_iv;
-    for (dst, src) in nonce_bytes[4..].iter_mut().zip(seq.to_be_bytes()) {
-        *dst ^= src;
+/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يفرض سقف تدوير مفاتيح صريح (`max_messages`)
+/// بدل الاكتفاء بالتوقف عند `u64::MAX` الذي يتجاوز حدود أمان `AES-256-GCM` المعيارية بكثير.
+struct NonceSequence {
+    static_iv: [u8; 12],
+    next_seq: u64,
+    max_messages: u64, // الافتراضي `1 << 23` حزمة وفق RFC 9001 §6.6 لسرية AES-GCM
+}
+
+impl NonceSequence {
+    const DEFAULT_REKEY_LIMIT: u64 = 1 << 23;
+
+    fn new(static_iv: [u8; 12]) -> Self {
+        Self::with_limit(static_iv, Self::DEFAULT_REKEY_LIMIT)
+    }
+
+    fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
+        Self { static_iv, next_seq: 0, max_messages }
+    }
+
+    fn next_nonce(&mut self) -> Result<([u8; 12], u64), &'static str> {
+        if self.next_seq >= self.max_messages {
+            return Err("rekey limit reached: rotate AEAD key before encrypting further messages");
+        }
+        let seq = self.next_seq;
+        self.next_seq = seq.checked_add(1).ok_or("nonce sequence overflow")?;
+        let mut nonce = self.static_iv;
+        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+            *dst ^= src;
+        }
+        Ok((nonce, seq))
+    }
+}
+
+fn encrypt_record(
+    key: &[u8; 32],
+    nonces: &mut NonceSequence,
+    aad: &[u8],
+    pt: &[u8],
+) -> Result<(u64, Vec<u8>), &'static str> {
+    let (nonce_bytes, seq) = nonces.next_nonce()?;
+    let cipher = Aes256Gcm::new(key.into());
+    let ct = cipher
+        .encrypt(&Nonce::from(nonce_bytes), Payload { msg: pt, aad })
+        .map_err(|_| "encryption failed")?;
+    Ok((seq, ct))
+}
+
+/// فك تشفير محصّن لمدخلات غير موثوقة: يفرض سقف `MAX_PLAINTEXT` قبل التخصيص ويغلّف الناتج بـ `Zeroizing`.
+fn open_bounded_plaintext(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ct: &[u8],
+    max_plaintext: usize,
+) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    if ct.len() > max_plaintext.saturating_add(16) {
+        return Err("ciphertext exceeds MAX_PLAINTEXT + 16-byte GCM tag");
     }
     let cipher = Aes256Gcm::new(key.into());
-    cipher.encrypt(&Nonce::from(nonce_bytes), Payload { msg: pt, aad })
+    let pt = cipher
+        .decrypt(&Nonce::from(*nonce), Payload { msg: ct, aad })
+        .map_err(|_| "authentication failed")?;
+    Ok(Zeroizing::new(pt))
 }
 ```
 
