@@ -14,7 +14,7 @@ set -euo pipefail
 
 STRICT_MODE=0
 ONLY_PROVER=""
-CREUSOT_CONTRACTS_VERSION="${CREUSOT_CONTRACTS_VERSION:-0.2.0}"
+CREUSOT_STD_VERSION="${CREUSOT_STD_VERSION:-0.16.0}"
 TMP_CREUSOT_DIR=""
 
 cleanup() {
@@ -32,7 +32,7 @@ Runs Level 12 verification layers in order:
   1. cargo test --locked (unit + proptest) & capstone_system example
   2. cargo kani -Z function-contracts (if installed)
   3. verus formal/verus_ring_buffer.rs (if installed)
-  4. cargo creusot && cargo creusot prove on formal/creusot_bounded_counter.rs (if installed)
+  4. cargo creusot on formal/creusot_bounded_counter.rs (if installed)
 
 Options:
   --only PROVER  Run only a single formal prover: kani, verus, or creusot.
@@ -204,32 +204,38 @@ if [ "$RUN_CREUSOT" -eq 1 ]; then
     fi
 
     if command -v cargo-creusot >/dev/null 2>&1 || cargo creusot --version >/dev/null 2>&1; then
-        echo "Found Creusot: $(cargo creusot --version 2>/dev/null || cargo-creusot --version)"
+        echo "Found Creusot: $(cargo creusot version 2>/dev/null || cargo creusot --version 2>/dev/null || echo 'cargo-creusot')"
         TMP_CREUSOT_DIR="$(mktemp -d)"
-        mkdir -p "$TMP_CREUSOT_DIR/src"
-        cp "$CREUSOT_SPEC" "$TMP_CREUSOT_DIR/src/lib.rs"
-        cat >"$TMP_CREUSOT_DIR/Cargo.toml" <<EOF
+        (cd "$TMP_CREUSOT_DIR" && cargo creusot new level-12-creusot-check)
+        CREUSOT_CRATE_DIR="$TMP_CREUSOT_DIR/level-12-creusot-check"
+        cp "$CREUSOT_SPEC" "$CREUSOT_CRATE_DIR/src/lib.rs"
+        cat >"$CREUSOT_CRATE_DIR/Cargo.toml" <<EOF
 [package]
 name = "level-12-creusot-check"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
-creusot-contracts = "=${CREUSOT_CONTRACTS_VERSION}"
+creusot-std = "=${CREUSOT_STD_VERSION}"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(creusot)'] }
 EOF
-        (cd "$TMP_CREUSOT_DIR" && cargo creusot && cargo creusot prove)
+        (cd "$CREUSOT_CRATE_DIR" && cargo creusot)
         STATUS_CREUSOT="PASS"
     else
         MISSING_OPTIONAL=1
         STATUS_CREUSOT="SKIP (not installed)"
         cat <<EOF
 [SKIP] Creusot is not installed in this environment.
-  Reproducible installation (see https://github.com/creusot-rs/creusot):
-    # Install Why3 + SMT solvers (Z3 / Alt-Ergo / CVC5) and cargo-creusot, then:
-    # Pin creusot-contracts = "=${CREUSOT_CONTRACTS_VERSION}" in Cargo.toml, then run:
-    cargo creusot new /tmp/creusot-l12
+  Reproducible installation (see https://github.com/creusot-rs/creusot, tag v${CREUSOT_STD_VERSION}):
+    git clone --depth 1 --branch v${CREUSOT_STD_VERSION} https://github.com/creusot-rs/creusot.git /tmp/creusot
+    (cd /tmp/creusot && ./INSTALL)
+
+  Then initialize a temporary project pinned to creusot-std = "=${CREUSOT_STD_VERSION}" and run:
+    (cd /tmp && cargo creusot new creusot-l12)
     cp examples/level-12-verification/formal/creusot_bounded_counter.rs /tmp/creusot-l12/src/lib.rs
-    (cd /tmp/creusot-l12 && cargo creusot && cargo creusot prove)
+    (cd /tmp/creusot-l12 && cargo creusot)
 
   Or use the official Creusot dev container / Nix flake from:
     https://github.com/creusot-rs/creusot

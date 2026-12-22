@@ -195,9 +195,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VERUS_RELEASE_TAG: "release/0.2025.02.18.a4c8d1f"
-      VERUS_ARCHIVE: "verus-0.2025.02.18.a4c8d1f-x86-linux.zip"
-      VERUS_DIR: "${{ runner.temp }}/verus-toolchain"
+      VERUS_RELEASE_TAG: "release/0.2026.12.20.7c69201"
+      VERUS_ARCHIVE: "verus-0.2026.12.20.7c69201-x86-linux.zip"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -206,10 +205,12 @@ jobs:
         id: cache-verus
         uses: actions/cache@v4
         with:
-          path: ${{ env.VERUS_DIR }}
+          path: ${{ runner.temp }}/verus-toolchain
           key: verus-${{ runner.os }}-${{ env.VERUS_RELEASE_TAG }}
 
       - name: Install pinned Verus release
+        env:
+          VERUS_DIR: ${{ runner.temp }}/verus-toolchain
         run: |
           set -euo pipefail
           if [ ! -d "${VERUS_DIR}/verus-x86-linux" ]; then
@@ -218,6 +219,8 @@ jobs:
             unzip -q "${VERUS_DIR}/verus.zip" -d "${VERUS_DIR}"
             rm -f "${VERUS_DIR}/verus.zip"
           fi
+          VERUS_TOOLCHAIN="$(jq -r '.verus.toolchain | split(" ")[0]' "${VERUS_DIR}/verus-x86-linux/version.json")"
+          rustup toolchain install "${VERUS_TOOLCHAIN}" --profile minimal
           echo "${VERUS_DIR}/verus-x86-linux" >> "$GITHUB_PATH"
 
       - name: Run Level 12 Verus proofs (strict)
@@ -229,8 +232,8 @@ jobs:
     permissions:
       contents: read
     env:
-      CREUSOT_VERSION: "0.2.0"
-      CREUSOT_CONTRACTS_VERSION: "0.2.0"
+      CREUSOT_TAG: "v0.16.0"
+      CREUSOT_STD_VERSION: "0.16.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -242,17 +245,32 @@ jobs:
             ~/.cargo/bin/cargo-creusot
             ~/.config/creusot
             ~/.local/share/creusot
-          key: creusot-${{ runner.os }}-${{ env.CREUSOT_VERSION }}
+          key: creusot-${{ runner.os }}-${{ env.CREUSOT_TAG }}
 
       - name: Install pinned Creusot and SMT solvers
+        env:
+          CREUSOT_SRC: ${{ runner.temp }}/creusot
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends z3 why3
           if ! command -v cargo-creusot >/dev/null 2>&1; then
-            cargo install --locked cargo-creusot --version "${CREUSOT_VERSION}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends opam libzmq3-dev
+            if [ ! -d "$HOME/.opam" ]; then
+              opam init --bare --disable-sandboxing --no-setup -y
+            fi
+            rm -rf "${CREUSOT_SRC}"
+            git clone --depth 1 --branch "${CREUSOT_TAG}" https://github.com/creusot-rs/creusot.git "${CREUSOT_SRC}"
+            (cd "${CREUSOT_SRC}" && ./INSTALL)
+            rm -rf "${CREUSOT_SRC}"
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libzmq5
           fi
-          cargo creusot setup --no-fail-on-version-mismatch || true
+          for tc in "$HOME"/.local/share/creusot/toolchains/*; do
+            if [ -d "$tc" ]; then
+              rustup toolchain install "$(basename "$tc")" --profile minimal --component rustfmt,rustc-dev,llvm-tools
+            fi
+          done
 
       - name: Run Level 12 Creusot proofs (strict)
         run: ./examples/level-12-verification/verify_formal.sh --only creusot --strict
