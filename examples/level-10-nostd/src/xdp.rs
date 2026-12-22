@@ -319,10 +319,22 @@ mod tests {
             build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 50000, 443);
         let (opts_pkt, opts_len) =
             build_ipv4_frame(&[(ETH_P_8021Q, 200)], 6, IPPROTO_UDP, 51000, 2323);
+        let (blocked_src_tcp, len_bst) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 23, 443);
+        let (blocked_src_udp, len_bsu) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_UDP, 2323, 443);
 
         assert_eq!(xdp_filter_packet(&drop_pkt[..drop_len]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&pass_pkt[..pass_len]), XdpAction::Pass);
         assert_eq!(xdp_filter_packet(&opts_pkt[..opts_len]), XdpAction::Drop);
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_tcp[..len_bst]),
+            XdpAction::Pass
+        );
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_udp[..len_bsu]),
+            XdpAction::Pass
+        );
 
         let parsed = parse_xdp_packet(&pass_pkt[..pass_len]).unwrap().unwrap();
         assert_eq!(parsed.vlan_depth, 1);
@@ -338,10 +350,22 @@ mod tests {
         let (telnet_v6, len_t) = build_ipv6_frame(&vlans, IPPROTO_TCP, src, dst, 40000, 23);
         let (https_v6, len_h) = build_ipv6_frame(&vlans, IPPROTO_TCP, src, dst, 40000, 443);
         let (icmpv6, len_i) = build_ipv6_frame(&vlans, 58, src, dst, 0, 23);
+        let (blocked_src_v6_tcp, len_v6_bst) =
+            build_ipv6_frame(&vlans, IPPROTO_TCP, src, dst, 23, 443);
+        let (blocked_src_v6_udp, len_v6_bsu) =
+            build_ipv6_frame(&vlans, IPPROTO_UDP, src, dst, 2323, 443);
 
         assert_eq!(xdp_filter_packet(&telnet_v6[..len_t]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&https_v6[..len_h]), XdpAction::Pass);
         assert_eq!(xdp_filter_packet(&icmpv6[..len_i]), XdpAction::Pass);
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_v6_tcp[..len_v6_bst]),
+            XdpAction::Pass
+        );
+        assert_eq!(
+            xdp_filter_packet(&blocked_src_v6_udp[..len_v6_bsu]),
+            XdpAction::Pass
+        );
 
         let parsed = parse_xdp_packet(&https_v6[..len_h]).unwrap().unwrap();
         assert_eq!(parsed.vlan_depth, 2);
