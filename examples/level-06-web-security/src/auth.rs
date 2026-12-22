@@ -39,10 +39,18 @@ pub enum AuthError {
     UntrustedKeyUrl,
     #[error("JWT signature verification failed")]
     InvalidSignature,
+    #[error("JWT contains unsupported critical (crit) header parameter")]
+    UnsupportedCritHeader,
+    #[error("JWT typ header is missing or does not match expected type")]
+    InvalidTokenType,
     #[error("JWT token has expired")]
     TokenExpired,
     #[error("JWT token is not yet valid (nbf)")]
     TokenNotYetValid,
+    #[error("JWT issued-at (iat) claim is in the future beyond clock skew")]
+    InvalidIssuedAt,
+    #[error("JWT token exceeds maximum allowed age")]
+    TokenTooOld,
     #[error("JWT issuer mismatch")]
     InvalidIssuer,
     #[error("JWT audience mismatch")]
@@ -53,6 +61,8 @@ pub enum AuthError {
     InvalidMfaCode,
     #[error("account temporarily locked until unix timestamp {unlock_at}")]
     AccountLocked { unlock_at: u64 },
+    #[error("client IP/subnet temporarily rate-limited until unix timestamp {unlock_at}")]
+    IpRateLimited { unlock_at: u64 },
 }
 
 /// بريد إلكتروني مطبَّع بشكل حتمي لمنع ازدواجية الحسابات وهجمات Pre-Hijacking.
@@ -139,6 +149,45 @@ pub struct JwtHeader {
     pub jku: Option<String>,
     #[serde(default)]
     pub x5u: Option<String>,
+    /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة).
+    #[serde(default)]
+    pub crit: Option<Vec<String>>,
+}
+
+/// قيمة مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: إما سلسلة مفردة أو مصفوفة سلاسل.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum JwtAudience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl JwtAudience {
+    /// يتحقق مما إذا كانت مطالبة `aud` تحتوي على الجمهور المتوقّع حرفيًا.
+    pub fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(s) => s == expected,
+            Self::Multiple(list) => list.iter().any(|s| s == expected),
+        }
+    }
+}
+
+impl From<&str> for JwtAudience {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_string())
+    }
+}
+
+impl From<String> for JwtAudience {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<Vec<String>> for JwtAudience {
+    fn from(values: Vec<String>) -> Self {
+        Self::Multiple(values)
+    }
 }
 
 /// مطالبات JWT القياسية.
@@ -146,34 +195,47 @@ pub struct JwtHeader {
 pub struct JwtClaims {
     pub sub: String,
     pub iss: String,
-    pub aud: String,
+    pub aud: JwtAudience,
     pub exp: u64,
     #[serde(default)]
     pub nbf: Option<u64>,
+    #[serde(default)]
+    pub iat: Option<u64>,
 }
 
-/// سياسة التحقق الصارمة لـ JWT (قائمة سماح للخوارزميات، المُصدِر، الجمهور، ومضيفي `jku`).
+/// سياسة التحقق الصارمة لـ JWT (قائمة سماح للخوارزميات، `typ`، المُصدِر، الجمهور، انحراف الساعة،
+/// السقف الأقصى لعمر الرمز، ومضيفي `jku`).
 #[derive(Debug, Clone)]
 pub struct JwtPolicy {
     pub allowed_algorithms: Vec<JwtAlgorithm>,
     pub expected_issuer: String,
     pub expected_audience: String,
     pub allowed_jku_hosts: Vec<String>,
+    /// القيمة المتوقّعة لترويسة `typ` (الافتراضي `Some("JWT")`).
+    pub expected_typ: Option<String>,
+    /// أقصى انحراف مسموح به للساعة بالثواني عند فحص `iat` المستقبلي (الافتراضي 60 ثانية).
+    pub max_clock_skew_secs: u64,
+    /// السقف الأقصى لعمر الرمز بالثواني منذ `iat` (أو مدة الصلاحية المتبقية إن غاب `iat`).
+    pub max_token_age_secs: Option<u64>,
 }
 
 impl JwtPolicy {
-    /// سياسة HS256 قياسية لا تسمح بأي روابط مفاتيح خارجية `jku`/`x5u`.
+    /// سياسة HS256 قياسية لا تسمح بأي روابط مفاتيح خارجية `jku`/`x5u` وتفرض `typ: "JWT"`.
     pub fn strict_hs256(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
         Self {
             allowed_algorithms: vec![JwtAlgorithm::Hs256],
             expected_issuer: issuer.into(),
             expected_audience: audience.into(),
             allowed_jku_hosts: Vec::new(),
+            expected_typ: Some("JWT".to_string()),
+            max_clock_skew_secs: 60,
+            max_token_age_secs: Some(3_600),
         }
     }
 }
 
-/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات، `kid` traversal، و `jku`/`x5u`.
+/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات، `crit` غير المدعومة
+/// (RFC 7515 §4.1.11)، `kid` traversal، روابط `jku`/`x5u` غير الموثوقة، وتطابق `typ`.
 pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(), AuthError> {
     if header.alg.eq_ignore_ascii_case("none") {
         return Err(AuthError::AlgNoneForbidden);
@@ -185,6 +247,11 @@ pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(),
         .any(|alg| alg.as_str() == header.alg);
     if !alg_allowed {
         return Err(AuthError::DisallowedAlgorithm(header.alg.clone()));
+    }
+
+    // RFC 7515 §4.1.11: أي معامل حرج غير مفهوم (أو قائمة crit فارغة) يجب أن يرفض الرمز فورًا
+    if header.crit.is_some() {
+        return Err(AuthError::UnsupportedCritHeader);
     }
 
     if let Some(kid) = &header.kid {
@@ -205,6 +272,13 @@ pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(),
     for url in [&header.jku, &header.x5u].into_iter().flatten() {
         if !is_allowed_https_url(url, &policy.allowed_jku_hosts) {
             return Err(AuthError::UntrustedKeyUrl);
+        }
+    }
+
+    if let Some(expected_typ) = &policy.expected_typ {
+        match header.typ.as_deref() {
+            Some(actual) if actual.eq_ignore_ascii_case(expected_typ) => {}
+            _ => return Err(AuthError::InvalidTokenType),
         }
     }
 
@@ -314,10 +388,24 @@ pub fn validate_jwt_hs256(
             return Err(AuthError::TokenNotYetValid);
         }
     }
+    if let Some(iat) = claims.iat {
+        if iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
+            return Err(AuthError::InvalidIssuedAt);
+        }
+        if let Some(max_age) = policy.max_token_age_secs {
+            if now_unix.saturating_sub(iat) > max_age || claims.exp.saturating_sub(iat) > max_age {
+                return Err(AuthError::TokenTooOld);
+            }
+        }
+    } else if let Some(max_age) = policy.max_token_age_secs {
+        if claims.exp.saturating_sub(now_unix) > max_age {
+            return Err(AuthError::TokenTooOld);
+        }
+    }
     if claims.iss != policy.expected_issuer {
         return Err(AuthError::InvalidIssuer);
     }
-    if claims.aud != policy.expected_audience {
+    if !claims.aud.contains(&policy.expected_audience) {
         return Err(AuthError::InvalidAudience);
     }
 
@@ -446,7 +534,33 @@ struct FailureState {
     locked_until: Option<u64>,
 }
 
-/// محدِّد محاولات الدخول مع نافذة قفل زمني ضد هجمات التخمين (Brute Force).
+/// عمل وهمي ثابت الزمن للحسابات غير الموجودة لتوحيد زمن الاستجابة ومنع تعداد المستخدمين
+/// (User Enumeration Timing Oracle).
+///
+/// في الإنتاج يجب استبداله بتحقق `Argon2id` حقيقي مقابل تجزئة وهمية ثابتة بنفس معاملات
+/// الذاكرة والزمن المستخدَمة للحسابات الحقيقية.
+pub fn dummy_credential_work(password_attempt: &[u8]) -> bool {
+    const DUMMY_KEY: &[u8; 32] = b"dummy-user-enum-timing-pad-32b!!";
+    let digest = token_primitives::compute_hs256_mac(DUMMY_KEY, password_attempt);
+    // مقارنة ثابتة الزمن مع قيمة غير مطابقة لضمان نفس مسار التنفيذ
+    let _ = constant_time_eq(&digest, DUMMY_KEY);
+    false
+}
+
+/// محدِّد محاولات الدخول ثنائي الطبقة (IP/Subnet منفصل عن الحسابات) مع نافذة قفل زمني
+/// ضد هجمات التخمين (`Brute Force`) و **Global Login DoS**.
+///
+/// ## التصميم الأمني لمنع `Global Login DoS` وتعداد المستخدمين
+/// 1. **فصل جدول IP/Subnet (`ip_records`) عن جدول الحسابات (`records`):**
+///    إغراق نقطة الدخول بآلاف أسماء المستخدمين العشوائية غير الموجودة لا يحجز أي خانة
+///    في جدول الحسابات أبدًا (`account_exists == false`)، فلا يمكن للمهاجم إخراج المستخدمين
+///    الشرعيين أو قفل النظام عالميًا.
+/// 2. **إخلاء آمن لجدول IP عند الامتلاء:** عند امتلاء جدول `ip_records` بعد تنظيف السجلات
+///    المنتهية، يُخلى أقدم سجل IP غير مقفل (أو الأقرب لانتهاء القفل) بدلًا من قفل جميع عناوين
+///    IP الجديدة عالميًا.
+/// 3. **منع تعداد المستخدمين (User Enumeration):** عند `account_exists == false` يجب على
+///    المستدعي تنفيذ عمل وهمي متكافئ الزمن (مثل [`dummy_credential_work`] أو `Argon2id` وهمي)
+///    وإرجاع رسالة خطأ موحّدة (`InvalidCredentials`).
 #[derive(Debug, Clone)]
 pub struct LoginRateLimiter {
     max_failures: u32,
@@ -454,6 +568,11 @@ pub struct LoginRateLimiter {
     lockout_secs: u64,
     max_entries: usize,
     records: HashMap<String, FailureState>,
+    ip_max_failures: u32,
+    ip_window_secs: u64,
+    ip_lockout_secs: u64,
+    ip_max_entries: usize,
+    ip_records: HashMap<String, FailureState>,
 }
 
 impl LoginRateLimiter {
@@ -474,12 +593,41 @@ impl LoginRateLimiter {
         lockout_secs: u64,
         max_entries: usize,
     ) -> Self {
+        Self::with_ip_and_account_limits(
+            max_failures,
+            window_secs,
+            lockout_secs,
+            max_entries,
+            max_failures.saturating_mul(5).max(1),
+            window_secs,
+            lockout_secs,
+            max_entries,
+        )
+    }
+
+    /// ينشئ محدِّدًا بحدود منفصلة صريحة لطبقة الحسابات وطبقة `IP/Subnet`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_ip_and_account_limits(
+        account_max_failures: u32,
+        account_window_secs: u64,
+        account_lockout_secs: u64,
+        account_max_entries: usize,
+        ip_max_failures: u32,
+        ip_window_secs: u64,
+        ip_lockout_secs: u64,
+        ip_max_entries: usize,
+    ) -> Self {
         Self {
-            max_failures: max_failures.max(1),
-            window_secs: window_secs.max(1),
-            lockout_secs: lockout_secs.max(1),
-            max_entries: max_entries.max(1),
+            max_failures: account_max_failures.max(1),
+            window_secs: account_window_secs.max(1),
+            lockout_secs: account_lockout_secs.max(1),
+            max_entries: account_max_entries.max(1),
             records: HashMap::new(),
+            ip_max_failures: ip_max_failures.max(1),
+            ip_window_secs: ip_window_secs.max(1),
+            ip_lockout_secs: ip_lockout_secs.max(1),
+            ip_max_entries: ip_max_entries.max(1),
+            ip_records: HashMap::new(),
         }
     }
 
@@ -490,16 +638,172 @@ impl LoginRateLimiter {
         }
     }
 
-    /// يزيل السجلات المنتهية صلاحيتها عند `now_unix`.
+    /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP.
     pub fn prune_expired(&mut self, now_unix: u64) {
         let window_secs = self.window_secs;
         self.records
             .retain(|_, state| !Self::is_expired(state, now_unix, window_secs));
+        let ip_window_secs = self.ip_window_secs;
+        self.ip_records
+            .retain(|_, state| !Self::is_expired(state, now_unix, ip_window_secs));
     }
 
-    /// يعيد عدد المفاتيح المتتبَّعة حاليًا.
+    /// يعيد عدد مفاتيح الحسابات المتتبَّعة حاليًا.
     pub fn tracked_keys_len(&self) -> usize {
         self.records.len()
+    }
+
+    /// يعيد عدد مفاتيح `IP/Subnet` المتتبَّعة حاليًا.
+    pub fn tracked_ip_keys_len(&self) -> usize {
+        self.ip_records.len()
+    }
+
+    fn evict_one_ip_entry(&mut self) {
+        // نفضّل إخلاء أقدم سجل IP غير مقفل؛ وإن كانت جميعها مقفلة نُخلي الأقرب لانتهاء القفل
+        // لضمان عدم تحوّل امتلاء جدول IP إلى Global Login DoS ضد المستخدمين الشرعيين.
+        let victim_key = self
+            .ip_records
+            .iter()
+            .filter(|(_, s)| s.locked_until.is_none())
+            .min_by_key(|(_, s)| (s.window_start, s.failures))
+            .or_else(|| {
+                self.ip_records
+                    .iter()
+                    .min_by_key(|(_, s)| s.locked_until.unwrap_or(s.window_start))
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(k) = victim_key {
+            self.ip_records.remove(&k);
+        }
+    }
+
+    /// يتحقق مما إذا كان الطلب (بعنوان `client_ip` واسم `account`) مسموحًا له بمحاولة دخول.
+    ///
+    /// - يفحص أولًا قفل `client_ip` في جدول `ip_records` (بلا قفل عالمي عند امتلاء الجدول).
+    /// - يفحص جدول الحسابات `records` **فقط** إذا كان `account_exists == true`.
+    /// - إذا كان `account_exists == false` لا يلمس جدول الحسابات أبدًا.
+    pub fn check_login_allowed(
+        &self,
+        client_ip: &str,
+        account: &str,
+        account_exists: bool,
+        now_unix: u64,
+    ) -> Result<(), AuthError> {
+        if let Some(ip_state) = self.ip_records.get(client_ip) {
+            if let Some(unlock_at) = ip_state.locked_until {
+                if now_unix < unlock_at {
+                    return Err(AuthError::IpRateLimited { unlock_at });
+                }
+            }
+        }
+        if account_exists {
+            if let Some(acct_state) = self.records.get(account) {
+                if let Some(unlock_at) = acct_state.locked_until {
+                    if now_unix < unlock_at {
+                        return Err(AuthError::AccountLocked { unlock_at });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// يسجّل محاولة دخول فاشلة مع فصل `client_ip` عن `account`:
+    ///
+    /// - يسجّل دائمًا ضد `client_ip` في جدول `ip_records` لكبح إغراق المصدر.
+    /// - لا يحجز أي سجل في جدول الحسابات `records` إذا كان `account_exists == false`
+    ///   (يمنع `Global Login DoS` عبر آلاف أسماء المستخدمين الوهمية).
+    /// - على المستدعي تنفيذ عمل وهمي ثابت الزمن ([`dummy_credential_work`] أو `Argon2id` وهمي)
+    ///   وإرجاع استجابة موحّدة لمنع تعداد المستخدمين.
+    pub fn record_login_failure(
+        &mut self,
+        client_ip: &str,
+        account: &str,
+        account_exists: bool,
+        now_unix: u64,
+    ) -> Result<(), AuthError> {
+        // 1) طبقة IP/Subnet
+        if !self.ip_records.contains_key(client_ip) && self.ip_records.len() >= self.ip_max_entries
+        {
+            let ip_window = self.ip_window_secs;
+            self.ip_records
+                .retain(|_, state| !Self::is_expired(state, now_unix, ip_window));
+            if self.ip_records.len() >= self.ip_max_entries {
+                self.evict_one_ip_entry();
+            }
+        }
+
+        let ip_entry = self
+            .ip_records
+            .entry(client_ip.to_string())
+            .or_insert(FailureState {
+                window_start: now_unix,
+                failures: 0,
+                locked_until: None,
+            });
+        let ip_locked = Self::increment_failure_state(
+            ip_entry,
+            now_unix,
+            self.ip_max_failures,
+            self.ip_window_secs,
+            self.ip_lockout_secs,
+        );
+
+        // 2) طبقة الحساب: تُخصَّص فقط للحسابات الموجودة فعليًا
+        let acct_locked = if account_exists {
+            match self.record_failure(account, now_unix) {
+                Ok(()) => None,
+                Err(AuthError::AccountLocked { unlock_at }) => Some(unlock_at),
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+
+        if let Some(unlock_at) = ip_locked {
+            return Err(AuthError::IpRateLimited { unlock_at });
+        }
+        if let Some(unlock_at) = acct_locked {
+            return Err(AuthError::AccountLocked { unlock_at });
+        }
+        Ok(())
+    }
+
+    /// يصفر عدّاد الإخفاقات بعد تسجيل دخول ناجح (يمسح سجل الحساب وسجل IP).
+    pub fn record_login_success(&mut self, client_ip: &str, account: &str) {
+        self.records.remove(account);
+        self.ip_records.remove(client_ip);
+    }
+
+    fn increment_failure_state(
+        entry: &mut FailureState,
+        now_unix: u64,
+        max_failures: u32,
+        window_secs: u64,
+        lockout_secs: u64,
+    ) -> Option<u64> {
+        if let Some(unlock_at) = entry.locked_until {
+            if now_unix < unlock_at {
+                return Some(unlock_at);
+            }
+            entry.locked_until = None;
+            entry.failures = 0;
+            entry.window_start = now_unix;
+        }
+
+        if now_unix.saturating_sub(entry.window_start) >= window_secs {
+            entry.window_start = now_unix;
+            entry.failures = 0;
+        }
+
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= max_failures {
+            let unlock_at = now_unix.saturating_add(lockout_secs);
+            entry.locked_until = Some(unlock_at);
+            return Some(unlock_at);
+        }
+
+        None
     }
 
     fn saturated_unlock_at(&self, now_unix: u64) -> Option<u64> {
@@ -640,6 +944,7 @@ mod tests {
             kid: Some("key-2026-01".into()),
             jku: None,
             x5u: None,
+            crit: None,
         };
         let claims = JwtClaims {
             sub: "user-42".into(),
@@ -647,6 +952,7 @@ mod tests {
             aud: "api.example.com".into(),
             exp: 2_000,
             nbf: Some(1_000),
+            iat: Some(1_000),
         };
 
         let token = sign_jwt_hs256(&header, &claims, secret).unwrap();
@@ -694,6 +1000,7 @@ mod tests {
             kid: None,
             jku: None,
             x5u: None,
+            crit: None,
         };
         assert_eq!(
             validate_jwt_header(&alg_none, &policy),
@@ -707,6 +1014,7 @@ mod tests {
             kid: Some("../../etc/passwd".into()),
             jku: None,
             x5u: None,
+            crit: None,
         };
         assert_eq!(
             validate_jwt_header(&bad_kid, &policy),
@@ -720,6 +1028,7 @@ mod tests {
             kid: None,
             jku: Some("https://evil.example/jwks.json".into()),
             x5u: None,
+            crit: None,
         };
         assert_eq!(
             validate_jwt_header(&bad_jku, &policy),
@@ -954,5 +1263,241 @@ mod tests {
                 "expected invalid email for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn jwt_rejects_crit_header_and_invalid_typ() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let claims = JwtClaims {
+            sub: "user-1".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 2_000,
+            nbf: None,
+            iat: Some(1_400),
+        };
+
+        // Unknown `crit` parameter (RFC 7515 §4.1.11) must be rejected
+        let crit_header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: Some(vec!["exp".into(), "b64".into()]),
+        };
+        let crit_token = sign_jwt_hs256(&crit_header, &claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&crit_token, secret, &policy, 1_500),
+            Err(AuthError::UnsupportedCritHeader)
+        );
+
+        // Empty `crit` array is also forbidden by RFC 7515 §4.1.11
+        let empty_crit_header = JwtHeader {
+            crit: Some(vec![]),
+            ..crit_header.clone()
+        };
+        let empty_crit_token = sign_jwt_hs256(&empty_crit_header, &claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&empty_crit_token, secret, &policy, 1_500),
+            Err(AuthError::UnsupportedCritHeader)
+        );
+
+        // Wrong `typ` (e.g., token confusion with refresh+jwt or secevent+jwt) rejected
+        let bad_typ_header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("refresh+jwt".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        let bad_typ_token = sign_jwt_hs256(&bad_typ_header, &claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&bad_typ_token, secret, &policy, 1_500),
+            Err(AuthError::InvalidTokenType)
+        );
+
+        // Missing `typ` rejected when policy expects "JWT"
+        let missing_typ_header = JwtHeader {
+            typ: None,
+            ..bad_typ_header
+        };
+        let missing_typ_token = sign_jwt_hs256(&missing_typ_header, &claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&missing_typ_token, secret, &policy, 1_500),
+            Err(AuthError::InvalidTokenType)
+        );
+    }
+
+    #[test]
+    fn jwt_supports_single_and_array_aud_claims() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api-2");
+        let header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+
+        // Array `aud` containing expected audience passes
+        let array_claims = JwtClaims {
+            sub: "user-7".into(),
+            iss: "https://auth.example.com".into(),
+            aud: vec!["api-1".to_string(), "api-2".to_string()].into(),
+            exp: 2_000,
+            nbf: None,
+            iat: Some(1_400),
+        };
+        let array_token = sign_jwt_hs256(&header, &array_claims, secret).unwrap();
+        let verified = validate_jwt_hs256(&array_token, secret, &policy, 1_500).unwrap();
+        assert_eq!(verified.sub, "user-7");
+
+        // Array `aud` not containing expected audience fails
+        let wrong_array_claims = JwtClaims {
+            aud: vec!["api-1".to_string(), "api-3".to_string()].into(),
+            ..array_claims.clone()
+        };
+        let wrong_array_token = sign_jwt_hs256(&header, &wrong_array_claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&wrong_array_token, secret, &policy, 1_500),
+            Err(AuthError::InvalidAudience)
+        );
+
+        // Empty array `aud` fails
+        let empty_array_claims = JwtClaims {
+            aud: Vec::<String>::new().into(),
+            ..array_claims
+        };
+        let empty_array_token = sign_jwt_hs256(&header, &empty_array_claims, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&empty_array_token, secret, &policy, 1_500),
+            Err(AuthError::InvalidAudience)
+        );
+    }
+
+    #[test]
+    fn jwt_validates_future_iat_clock_skew_and_max_token_age() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let mut policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        policy.max_clock_skew_secs = 30;
+        policy.max_token_age_secs = Some(900);
+
+        let header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+
+        // iat within clock skew (+30s) passes
+        let within_skew = JwtClaims {
+            sub: "u1".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 2_000,
+            nbf: None,
+            iat: Some(1_530),
+        };
+        let t_ok = sign_jwt_hs256(&header, &within_skew, secret).unwrap();
+        assert!(validate_jwt_hs256(&t_ok, secret, &policy, 1_500).is_ok());
+
+        // Future-dated iat beyond clock skew (+31s) is rejected
+        let future_iat = JwtClaims {
+            iat: Some(1_531),
+            ..within_skew.clone()
+        };
+        let t_future = sign_jwt_hs256(&header, &future_iat, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&t_future, secret, &policy, 1_500),
+            Err(AuthError::InvalidIssuedAt)
+        );
+
+        // Token older than max_token_age_secs (now - iat = 1000 > 900) is rejected even if not expired
+        let too_old = JwtClaims {
+            exp: 2_600,
+            iat: Some(1_000),
+            ..within_skew.clone()
+        };
+        let t_old = sign_jwt_hs256(&header, &too_old, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&t_old, secret, &policy, 2_000),
+            Err(AuthError::TokenTooOld)
+        );
+
+        // Overly long-lived token (exp - iat = 86_400 > 900) is rejected even when freshly minted
+        let excessive_lifetime = JwtClaims {
+            exp: 87_900,
+            iat: Some(1_500),
+            ..within_skew
+        };
+        let t_long = sign_jwt_hs256(&header, &excessive_lifetime, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&t_long, secret, &policy, 1_501),
+            Err(AuthError::TokenTooOld)
+        );
+    }
+
+    #[test]
+    fn login_rate_limiter_resists_global_login_dos_from_nonexistent_username_flood() {
+        let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+            3,   // account max failures
+            60,  // account window
+            300, // account lockout
+            4,   // small account cap to prove non-existent users never fill it
+            5,   // IP max failures
+            60,  // IP window
+            300, // IP lockout
+            16,  // small IP cap to prove botnet IP flood never globally locks out legitimate IPs
+        );
+
+        // Legitimate existing user `alice@example.com` has 1 prior failed attempt
+        assert!(limiter
+            .record_login_failure("203.0.113.10", "alice@example.com", true, 1_000)
+            .is_ok());
+        assert_eq!(limiter.tracked_keys_len(), 1);
+
+        // Attacker floods 2,000 non-existent usernames across 500 botnet IPs
+        for i in 0..2_000usize {
+            let bot_ip = format!("198.51.{}.{}", (i / 250) % 255, i % 250);
+            let ghost_user = format!("nonexistent-{i}@example.com");
+            let _ = limiter.check_login_allowed(&bot_ip, &ghost_user, false, 1_005);
+            let _ = dummy_credential_work(b"wrong-pass");
+            let _ = limiter.record_login_failure(&bot_ip, &ghost_user, false, 1_005);
+        }
+
+        // Account table MUST NOT have allocated a single entry for any non-existent username!
+        assert_eq!(limiter.tracked_keys_len(), 1);
+
+        // Legitimate existing user from a legitimate IP is NOT locked out and NOT evicted
+        assert!(limiter
+            .check_login_allowed("203.0.113.10", "alice@example.com", true, 1_010)
+            .is_ok());
+        // A brand-new legitimate user from a fresh IP can also log in freely
+        assert!(limiter
+            .check_login_allowed("203.0.113.99", "bob@example.com", true, 1_010)
+            .is_ok());
+
+        // Single-IP flood of non-existent usernames still rate-limits that attacker IP
+        let mut ip_blocked = false;
+        for i in 0..6 {
+            let res = limiter.record_login_failure(
+                "192.0.2.55",
+                &format!("ghost-single-{i}@example.com"),
+                false,
+                1_015,
+            );
+            if matches!(res, Err(AuthError::IpRateLimited { .. })) {
+                ip_blocked = true;
+            }
+        }
+        assert!(ip_blocked);
+        assert_eq!(limiter.tracked_keys_len(), 1);
     }
 }

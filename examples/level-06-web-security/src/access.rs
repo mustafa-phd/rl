@@ -14,8 +14,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub const MAX_PAGE_SIZE: usize = 100;
 
 /// أخطاء التحكم بالوصول والتفويض.
+///
+/// **قاعدة أمنية حرجة للاستجابات الخارجية:** يجب تعيين [`AccessError::CrossTenantDenied`] دائمًا
+/// إلى رمز الحالة **HTTP `404 Not Found`** (وليس `403 Forbidden` أبدًا) لمنع تسريب وجود معرّفات
+/// الموارد التابعة لمستأجرين آخرين (Cross-Tenant Existence Oracle). استخدم [`AccessError::http_status_code`]
+/// لفرض هذا التعيين بشكل حتمي.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AccessError {
+    /// محاولة وصول عابرة للمستأجرين — **يجب** أن تُعاد خارجيًا كـ `404 Not Found` لا `403`.
     #[error("cross-tenant access denied")]
     CrossTenantDenied,
     #[error("actor does not own resource and lacks admin role")]
@@ -24,6 +30,22 @@ pub enum AccessError {
     InvalidPage,
     #[error("page size must be in 1..={MAX_PAGE_SIZE}")]
     InvalidPageSize,
+}
+
+impl AccessError {
+    /// يعيد رمز حالة HTTP الآمن المقابل لخطأ التفويض:
+    ///
+    /// - [`AccessError::CrossTenantDenied`] -> **`404` (`Not Found`)** حصرًا (لا `403` أبدًا!)
+    ///   لإخفاء وجود الموارد التابعة لمستأجرين آخرين.
+    /// - [`AccessError::Forbidden`] -> `403` (`Forbidden`).
+    /// - [`AccessError::InvalidPage`] / [`AccessError::InvalidPageSize`] -> `400` (`Bad Request`).
+    pub fn http_status_code(&self) -> u16 {
+        match self {
+            Self::CrossTenantDenied => 404,
+            Self::Forbidden => 403,
+            Self::InvalidPage | Self::InvalidPageSize => 400,
+        }
+    }
 }
 
 /// دور المستخدم داخل المستأجر.
@@ -116,6 +138,11 @@ impl<T: Zeroize> fmt::Display for Secret<T> {
 ///
 /// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`) أو بمسافات تسبق
 /// بادئة صيغة (`=`, `+`, `-`, `@`) تُسبَق بعلامة `'`.
+///
+/// # افتراض التصدير (RFC 4180)
+/// تفترض هذه الدالة أن مخرجاتها ستُمرَّر لاحقًا إلى مُسلسِل CSV متوافق مع **RFC 4180**
+/// (مثل حزمة `csv`) يتولّى إحاطة الحقول بعلامات الاقتباس `"` وهروب الفواصل وعلامات الاقتباس
+/// والأسطر الجديدة؛ فهي لا تقوم بالتنصيص أو الهروب البنيوي لـ CSV بنفسها.
 pub fn sanitize_csv_cell(cell: &str) -> String {
     let needs_prefix = matches!(
         cell.chars().next(),
@@ -256,5 +283,13 @@ mod tests {
         let clamped = PageRequest::clamped(0, 999_999);
         assert_eq!(clamped.page(), 1);
         assert_eq!(clamped.per_page(), MAX_PAGE_SIZE);
+    }
+
+    #[test]
+    fn cross_tenant_denied_always_maps_to_http_404_not_403() {
+        assert_eq!(AccessError::CrossTenantDenied.http_status_code(), 404);
+        assert_eq!(AccessError::Forbidden.http_status_code(), 403);
+        assert_eq!(AccessError::InvalidPage.http_status_code(), 400);
+        assert_eq!(AccessError::InvalidPageSize.http_status_code(), 400);
     }
 }

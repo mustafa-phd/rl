@@ -41,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kid: Some("k-2026-01".into()),
         jku: None,
         x5u: None,
+        crit: None,
     };
     let claims = JwtClaims {
         sub: email.as_str().into(),
@@ -48,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         aud: "api.example.com".into(),
         exp: 2_000,
         nbf: Some(1_000),
+        iat: Some(1_000),
     };
     let token = sign_jwt_hs256(&header, &claims, jwt_secret.expose_secret())?;
     let verified = validate_jwt_hs256(&token, jwt_secret.expose_secret(), &policy, 1_500)?;

@@ -16,5 +16,11 @@ thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
 zeroize = { version = "1.9", features = ["derive"] }
 
+[dev-dependencies]
+axum = "0.7"
+http-body-util = "0.1"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+
 [lints]
 workspace = true

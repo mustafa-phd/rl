@@ -177,16 +177,28 @@ fn contains_forbidden_control_or_backslash(s: &str) -> bool {
     s.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f)
 }
 
-/// يتحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو مضيف `https://` ضمن قائمة السماح.
+/// يتحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو مضيف `https://` ضمن قائمة السماح
+/// وبمنفذ مسموح افتراضيًا (`443` فقط لـ HTTPS؛ لتخصيص المنافذ استخدم [`validate_safe_redirect_with_ports`]).
 ///
 /// يرفض:
 /// - `//evil.com` و `/\evil.com` (حيث تطبّع المتصفحات `\` إلى `/` وفق WHATWG URL Standard).
 /// - تجاوزات الترميز النسبي والمزدوج: `/%5cevil.com`، `/%5Cevil.com`، `/%2f%2fevil.com`،
 ///   `/%2fevil.com`، `/%2f%5cevil.com`، `/%255cevil.com`، و`/%252f%252fevil.com`.
 /// - أحرف التحكم الخام والمشفّرة (`%00`..`%1f`, `%7f`, `%0d%0a`) و`javascript:` وخدع `@`.
+/// - أي منفذ صريح خارج قائمة السماح (مثل `:80` أو `:8080` أو `:8443` عند استخدام القائمة الافتراضية).
 pub fn validate_safe_redirect<'a>(
     target: &'a str,
     allowed_hosts: &[&str],
+) -> Result<&'a str, ProtocolError> {
+    validate_safe_redirect_with_ports(target, allowed_hosts, &[443])
+}
+
+/// يتحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو مضيف `https://` ضمن قائمة السماح
+/// ومنفذ ضمن `allowed_ports` (المنفذ الضمني `443` يُفحص أيضًا مقابل `allowed_ports`).
+pub fn validate_safe_redirect_with_ports<'a>(
+    target: &'a str,
+    allowed_hosts: &[&str],
+    allowed_ports: &[u16],
 ) -> Result<&'a str, ProtocolError> {
     if target.is_empty()
         || target.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -234,9 +246,13 @@ pub fn validate_safe_redirect<'a>(
         return Err(ProtocolError::UnsafeRedirect);
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let Some(host) = parse_authority_host(authority) else {
+    let Some((host, explicit_port)) = parse_authority_host_port(authority) else {
         return Err(ProtocolError::UnsafeRedirect);
     };
+    let effective_port = explicit_port.unwrap_or(443);
+    if !allowed_ports.contains(&effective_port) {
+        return Err(ProtocolError::UnsafeRedirect);
+    }
     if !allowed_hosts
         .iter()
         .any(|allowed| allowed.eq_ignore_ascii_case(host))
@@ -267,7 +283,7 @@ pub fn validate_safe_redirect<'a>(
     Ok(target)
 }
 
-fn parse_authority_host(authority: &str) -> Option<&str> {
+fn parse_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
@@ -279,9 +295,9 @@ fn parse_authority_host(authority: &str) -> Option<&str> {
         if port == 0 {
             return None;
         }
-        Some(host)
+        Some((host, Some(port)))
     } else {
-        Some(authority)
+        Some((authority, None))
     }
 }
 
@@ -993,6 +1009,7 @@ pub fn sanitize_graphql_error(message: &str, allow_field_suggestions: bool) -> S
 #[derive(Debug, Clone)]
 enum GqlToken {
     Ident(String),
+    Int(usize),
     LBrace,
     RBrace,
     LParen,
@@ -1094,6 +1111,16 @@ fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
                     .map_err(|_| ProtocolError::GraphQlMalformed)?;
                 tokens.push(GqlToken::Ident(ident.to_string()));
             }
+            b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let num_str = std::str::from_utf8(&bytes[start..i])
+                    .map_err(|_| ProtocolError::GraphQlMalformed)?;
+                let val = num_str.parse::<usize>().unwrap_or(usize::MAX);
+                tokens.push(GqlToken::Int(val));
+            }
             _ => i += 1,
         }
     }
@@ -1105,7 +1132,8 @@ struct SelectionSummary {
     local_depth: usize,
     field_cost: usize,
     aliases: usize,
-    spreads: Vec<(String, usize)>,
+    /// `(fragment_name, depth_offset, pagination_multiplier)`
+    spreads: Vec<(String, usize, usize)>,
 }
 
 fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolError> {
@@ -1127,6 +1155,61 @@ fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), Protocol
             _ => {}
         }
         *pos += 1;
+    }
+    Err(ProtocolError::GraphQlMalformed)
+}
+
+/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL.
+fn parse_field_args_multiplier(
+    tokens: &[GqlToken],
+    pos: &mut usize,
+) -> Result<usize, ProtocolError> {
+    if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+        return Ok(1);
+    }
+    let mut pdepth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut multiplier = 1usize;
+
+    while *pos < tokens.len() {
+        match &tokens[*pos] {
+            GqlToken::LParen => {
+                pdepth += 1;
+                *pos += 1;
+            }
+            GqlToken::RParen => {
+                pdepth -= 1;
+                *pos += 1;
+                if pdepth == 0 {
+                    return Ok(multiplier);
+                }
+            }
+            GqlToken::LBrace => {
+                brace_depth += 1;
+                *pos += 1;
+            }
+            GqlToken::RBrace => {
+                brace_depth = brace_depth.saturating_sub(1);
+                *pos += 1;
+            }
+            GqlToken::Ident(arg_name)
+                if pdepth == 1
+                    && brace_depth == 0
+                    && matches!(arg_name.as_str(), "first" | "last" | "limit") =>
+            {
+                if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
+                    if let Some(GqlToken::Int(n)) = tokens.get(*pos + 2) {
+                        multiplier = multiplier.max((*n).max(1));
+                        *pos += 3;
+                        continue;
+                    }
+                }
+                *pos += 1;
+            }
+            _ => {
+                *pos += 1;
+            }
+        }
     }
     Err(ProtocolError::GraphQlMalformed)
 }
@@ -1200,7 +1283,7 @@ fn parse_selection_set(
                         summary.spreads.extend(sub.spreads);
                     }
                     Some(GqlToken::Ident(frag_name)) => {
-                        summary.spreads.push((frag_name.clone(), base_depth));
+                        summary.spreads.push((frag_name.clone(), base_depth, 1));
                         *pos += 1;
                         skip_directives(tokens, pos)?;
                     }
@@ -1219,20 +1302,29 @@ fn parse_selection_set(
                     }
                     *pos += 1;
                 }
-                summary.field_cost = summary.field_cost.saturating_add(1);
 
-                // تجاوز قائمة الوسائط `( ... )` والتوجيهات `@dir(...)` بأمان
-                if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    skip_paren_group(tokens, pos)?;
-                }
+                // قراءة معامل مضاعفة القوائم (first/last/limit) من وسائط الحقل
+                let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+                    parse_field_args_multiplier(tokens, pos)?
+                } else {
+                    1
+                };
                 skip_directives(tokens, pos)?;
 
                 if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+                    summary.field_cost = summary.field_cost.saturating_add(1);
                     let sub = parse_selection_set(tokens, pos, current_depth)?;
                     summary.local_depth = summary.local_depth.max(sub.local_depth);
-                    summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
+                    let scaled_sub_cost = sub.field_cost.saturating_mul(field_multiplier);
+                    summary.field_cost = summary.field_cost.saturating_add(scaled_sub_cost);
                     summary.aliases = summary.aliases.saturating_add(sub.aliases);
-                    summary.spreads.extend(sub.spreads);
+                    summary.spreads.extend(
+                        sub.spreads
+                            .into_iter()
+                            .map(|(n, d, m)| (n, d, m.saturating_mul(field_multiplier))),
+                    );
+                } else {
+                    summary.field_cost = summary.field_cost.saturating_add(field_multiplier);
                 }
             }
             _ => return Err(ProtocolError::GraphQlMalformed),
@@ -1314,7 +1406,7 @@ fn expand_fragment_metrics(
         });
     }
 
-    for (child, child_offset) in &frag.spreads {
+    for (child, child_offset, child_mult) in &frag.spreads {
         let (child_total_depth, c, a) = expand_fragment_metrics(
             child,
             depth_offset.saturating_add(*child_offset),
@@ -1326,7 +1418,7 @@ fn expand_fragment_metrics(
         )?;
         let child_rel_depth = child_total_depth.saturating_sub(depth_offset);
         rel_max_depth = rel_max_depth.max(child_rel_depth);
-        total_cost = total_cost.saturating_add(c);
+        total_cost = total_cost.saturating_add(c.saturating_mul(*child_mult));
         total_aliases = total_aliases.saturating_add(a);
         if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
             visiting.remove(name);
@@ -1448,7 +1540,7 @@ pub fn validate_graphql_document(
         aliases_seen = aliases_seen.saturating_add(op.aliases);
         estimated_cost = estimated_cost.saturating_add(op.field_cost);
 
-        for (frag_name, offset) in &op.spreads {
+        for (frag_name, offset, mult) in &op.spreads {
             let mut visiting = HashSet::new();
             let (d, c, a) = expand_fragment_metrics(
                 frag_name,
@@ -1460,7 +1552,7 @@ pub fn validate_graphql_document(
                 policy,
             )?;
             max_depth_seen = max_depth_seen.max(d);
-            estimated_cost = estimated_cost.saturating_add(c);
+            estimated_cost = estimated_cost.saturating_add(c.saturating_mul(*mult));
             aliases_seen = aliases_seen.saturating_add(a);
         }
     }
@@ -1572,6 +1664,13 @@ struct GuardState {
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
+///
+/// # قيد الإخلاء بالترتيب (FIFO Eviction Limitation)
+/// عندما يمتلئ جدول `seen_keys` ويصل إلى `max_keys`، يُخلى أقدم مفتاح تكافؤ وفق سياسة **FIFO**.
+/// إذا أعاد العميل إرسال مفتاح تكافؤ قديم بعد إخلائه، فسيُعامَل كطلب حجز جديد (مما قد يسبّب
+/// خصمًا مزدوجًا). لذلك في **بيئات الإنتاج** يجب حفظ مفاتيح التكافؤ في قاعدة بيانات مع
+/// قيد **`UNIQUE`** وفترة احتفاظ (**TTL**) أطول صراحةً من نافذة إعادة المحاولة للعميل
+/// (Client Retry Window).
 #[derive(Debug)]
 pub struct IdempotentReservationGuard {
     state: Mutex<GuardState>,
@@ -2518,5 +2617,82 @@ mod tests {
                 "expected H2 downgrade guard to reject {bad_h2:?}"
             );
         }
+    }
+
+    #[test]
+    fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
+        let policy = GraphQlPolicy {
+            max_depth: 5,
+            max_aliases: 4,
+            max_cost: 500,
+            max_batch_size: 5,
+            allow_introspection: false,
+            allow_field_suggestions: false,
+        };
+
+        // Nested pagination explosion: 10,000 * 10,000 = 100,000,000+ cost -> rejected
+        let bomb = "query { users(first: 10000) { posts(first: 10000) { id } } }";
+        assert_eq!(
+            validate_graphql_document(bomb, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // `last` and `limit` pagination multipliers are also accounted for
+        let limit_bomb = "query { users(limit: 100) { posts(last: 100) { id title } } }";
+        assert_eq!(
+            validate_graphql_document(limit_bomb, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Paginated fragment spread multiplies expanded fragment cost
+        let frag_bomb = "query { users(first: 300) { ...UserFields } } fragment UserFields on User { id email }";
+        assert_eq!(
+            validate_graphql_document(frag_bomb, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Small bounded pagination passes with exact multiplied cost:
+        // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 1 + 5 * (1 + 8) = 46
+        let ok_paginated = "query { users(first: 5) { posts(limit: 4) { id title } } }";
+        let report = validate_graphql_document(ok_paginated, &policy).unwrap();
+        assert_eq!(report.estimated_cost, 46);
+    }
+
+    #[test]
+    fn open_redirect_enforces_port_allowlist() {
+        let allowed = ["app.example.com", "docs.example.com"];
+
+        // Default HTTPS allowlist permits implicit port and explicit :443 only
+        assert!(validate_safe_redirect("https://app.example.com/home", &allowed).is_ok());
+        assert!(validate_safe_redirect("https://app.example.com:443/home", &allowed).is_ok());
+
+        for disallowed_port in [
+            "https://app.example.com:80/home",
+            "https://app.example.com:8080/home",
+            "https://app.example.com:8443/home",
+            "https://docs.example.com:9000/admin",
+        ] {
+            assert_eq!(
+                validate_safe_redirect(disallowed_port, &allowed),
+                Err(ProtocolError::UnsafeRedirect),
+                "expected disallowed port to be rejected: {disallowed_port}"
+            );
+        }
+
+        // Custom port allowlist permits explicitly listed ports and rejects others
+        assert!(validate_safe_redirect_with_ports(
+            "https://app.example.com:8443/home",
+            &allowed,
+            &[443, 8443]
+        )
+        .is_ok());
+        assert_eq!(
+            validate_safe_redirect_with_ports(
+                "https://app.example.com:8080/home",
+                &allowed,
+                &[443, 8443]
+            ),
+            Err(ProtocolError::UnsafeRedirect)
+        );
     }
 }

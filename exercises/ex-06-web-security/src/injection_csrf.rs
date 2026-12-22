@@ -61,6 +61,10 @@ pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bo
 ///   وارفض (`None`) أي `Component::ParentDir` (`..`) أو `RootDir` أو `Prefix`.
 /// - إذا لم يبقَ أي مكوّن عادي، أعد `None`.
 /// - أعد `Some(base_root.join(clean_rel))` بعد التأكد من أن الناتج يبدأ بـ `base_root`.
+///
+/// **تحذير أمني:** التطبيع المعجمي وحده لا يمنع الروابط الرمزية على القرص (`symlinks`) ولا سباقات
+/// `TOCTOU` (الإنتاج يتطلب `openat2(RESOLVE_BENEATH)` أو `cap-std`) ولا أسماء أجهزة Windows المحجوزة
+/// (`CON`, `NUL`, `COM1`, ...).
 pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
     todo!("نظّف المكوّنات وارفض .. و / و \\ و \\0 ثم أعد Some(base_root.join(clean_rel))")
 }
