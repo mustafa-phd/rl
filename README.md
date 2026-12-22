@@ -101,7 +101,7 @@
 7. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
 8. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
 
-> **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/)
+> **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرس 6.1ب) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`)
 
 ### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
 1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (NPO والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety

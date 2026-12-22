@@ -701,5 +701,87 @@ class TestTypestateComplianceLint(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TestCompanionCrateLinks(unittest.TestCase):
+    def test_lesson_with_valid_examples_link_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "راجع التنفيذ المرجعي في "
+                "[`modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_lesson_with_valid_exercises_link_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn starter() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "طبّق التمارين في "
+                "[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_lesson_without_companion_link_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            other = root / "level-06-web-and-application-security" / "01-auth.md"
+            other.parent.mkdir(parents=True)
+            other.write_text("# 6.1\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            text = "# 6.1ب\n\nيُكمِّل هذا الدرس [الدرس 6.1](01-auth.md).\n"
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-06-web-and-application-security/01b-modern-auth.md", errors[0])
+            self.assertIn("examples/", errors[0])
+            self.assertIn("exercises/", errors[0])
+
+    def test_lesson_with_examples_link_only_inside_fenced_code_block_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "```markdown\n"
+                "[`modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)\n"
+                "```\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("outside fenced code blocks", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,12 @@
 **خريطة الدرس:** نبدأ بنموذج عملي موحّد في Rust يطبّق التحقق الصارم من تأكيدات `WebAuthn`، وفصل نطاق رموز الاسترداد بالأنواع المختومة (`Typestate`)، وحارس منع إعادة استخدام `TOTP`؛ ثم نفكّك صياغة Rust الأمنية من المبادئ الأولى مع نموذج `Argon2id + Pepper + HIBP k-Anonymity`؛ ثم نشرح بعمق الهجوم والكشف والدفاع عبر المجالات السبعة: `WebAuthn`/`FIDO2`/`Passkeys`، استرداد الحساب، الروابط السحرية والدعوات والتحقق من البريد، تجزئة كلمات المرور و`HIBP`، تعداد المستخدمين ورشّ كلمات المرور، مزالق `MFA` الحديثة وهجوم `Device Code Phishing`، وأنماط الهوية المؤسسية و`M2M` (`API Keys`، `mTLS`/`DPoP`، `OAuth Mix-Up`، `Remember-Me`، `SCIM`، انتحال المدير `Login-As`، و`Kerberos`/`LDAP`/`NTLM`).
 
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) (الذي غطّى `JWT` و`SAML` و`Pre-Hijacking` وتثبيت الجلسة وتجاوز خطوة `MFA`) عبر التوسّع في **المصادقة الحديثة بلا كلمة مرور (`WebAuthn`/`Passkeys`)، ومسارات الاسترداد والدعوات، وتخزين كلمات المرور (`Argon2id` + `HIBP`)، ومزالق `MFA` التشغيلية، وأمن الهوية المؤسسية و`M2M`**. أما بناء مستخرجات `Axum`/`Tower` وتدفقات `OIDC` الأساسية فيغطّيه [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، بينما يغطّي البنية السلكية التشفيرية لـ `JOSE`/`PASETO`/`PKCE` [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+>
+> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (`ScopedToken<S>` + `RecoveryService`، `WebAuthnVerifier`، `TotpReplayGuard`، `RememberMeStore`، و`OAuthMixUpGuard` وفق `RFC 9207`) عبر:
+> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`
+>
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين الخمسة (`ScopedToken<S>`، `WebAuthnVerifier`، `TotpReplayGuard`، `RememberMeStore`، و`OAuthMixUpGuard`) في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) ضمن `ex-06-web-security` عبر:
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`
 
 ## مثال عملي: التحقق من `WebAuthn`، رموز استرداد مفصولة النطاق بـ `Typestate`، وحارس `TOTP`
 

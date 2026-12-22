@@ -2,7 +2,7 @@
 
 //! مثال تنفيذي شامل للمستوى 6: بوابة أمن تطبيقات ويب متعددة الطبقات بلغة Rust.
 //!
-//! يوضح الدمج العملي للوحدات الخمس (`auth`, `access`, `csrf`, `injection`, `protocol`)
+//! يوضح الدمج العملي للوحدات الست (`auth`, `modern_auth`, `access`, `csrf`, `injection`, `protocol`)
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
 use level_06_web_security::access::{
@@ -19,6 +19,10 @@ use level_06_web_security::csrf::{
 use level_06_web_security::injection::{
     escape_html, safe_join_relative_path, strip_jpeg_exif_metadata, validate_image_upload,
     OrderByClause,
+};
+use level_06_web_security::modern_auth::{
+    compute_rp_id_hash, AssertionInput, OAuthMixUpGuard, RecoveryService, RememberMeStore,
+    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, FLAG_UP, FLAG_UV,
 };
 use level_06_web_security::protocol::{
     canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing,
@@ -63,6 +67,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         email.as_str(),
         verified.sub,
         session.perform_privileged_action("rotate_api_key")
+    );
+
+    // 1b) Modern Auth, Recovery & Enterprise Identity (6.1b)
+    let mut recovery = RecoveryService::new();
+    let email_tok = recovery.issue_email_verify(42, "ev-demo-1")?;
+    assert_eq!(recovery.complete_email_verify(email_tok)?, 42);
+    let reset_tok = recovery.issue_password_reset(42, "pr-demo-1")?;
+    let session_ver = recovery.complete_password_reset(reset_tok)?;
+
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+    let mut webauthn = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
+    webauthn.register_credential(
+        "cred-demo-hw",
+        StoredPasskey {
+            owner_user_id: 42,
+            last_sign_count: 10,
+            is_synced_passkey: false,
+        },
+    );
+    webauthn.issue_challenge("ch-demo-1");
+    webauthn.verify_assertion(&AssertionInput {
+        claimed_user_id: 42,
+        credential_id: "cred-demo-hw",
+        origin: "https://auth.example.com",
+        rp_id_hash: rp_hash,
+        challenge: "ch-demo-1",
+        flags: FLAG_UP | FLAG_UV,
+        sign_count: 11,
+        require_uv: true,
+    })?;
+
+    let mut totp_guard = TotpReplayGuard::new();
+    totp_guard.accept_step(42, 58_000_200)?;
+    assert!(totp_guard.accept_step(42, 58_000_200).is_err());
+
+    let mut remember_me = RememberMeStore::new();
+    let initial_cookie = remember_me.issue(42, "sel-demo", "val-demo-1")?;
+    let (rm_uid, rotated_cookie) = remember_me.verify_and_rotate(&initial_cookie, "val-demo-2")?;
+    assert_eq!(rm_uid, 42);
+    assert_ne!(rotated_cookie, initial_cookie);
+
+    let mut mixup_guard = OAuthMixUpGuard::new();
+    mixup_guard.start_flow("state-demo-1", "https://idp-a.example.com")?;
+    let verified_iss =
+        mixup_guard.verify_callback("state-demo-1", Some("https://idp-a.example.com"))?;
+    println!(
+        "1b) Modern Auth: recovery_session_ver={session_ver}, webauthn=OK, totp_replay=BLOCKED, remember_me_rotated=OK, rfc9207_iss={verified_iss}"
     );
 
     // 2) Access Control & Data Exposure (6.2)

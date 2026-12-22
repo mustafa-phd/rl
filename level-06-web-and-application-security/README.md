@@ -18,7 +18,7 @@
 
 - **لمن هذا الكورس؟** لمهندسي أمن التطبيقات (`AppSec`) ومختبري الاختراق ومطوّري الويب الذين يريدون تحويل ثغرات `OWASP` إلى ضمانات معمارية في Rust.
 - **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust (مراجعة اختيارية: [المستوى 2: Typestate](../level-02-domain-and-abstractions/README.md) و [المستوى 5: الويب والمصادقة](../level-05-web-and-databases/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الثلاث ومثال `web_security_demo`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 (بما فيها 6.1ب) حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الأربع ومثال `web_security_demo`.
 
 ---
 
@@ -43,7 +43,7 @@
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
-- بوابة دفاعات أمن الويب و `OWASP` تحت `#![forbid(unsafe_code)]` (`auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
+- بوابة دفاعات أمن الويب و `OWASP` تحت `#![forbid(unsafe_code)]` (`auth`، `modern_auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
 
 ```bash
 cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security
@@ -52,12 +52,13 @@ cargo run --locked --manifest-path ../examples/Cargo.toml -p level-06-web-securi
 
 ### مختبر البداية العملي (`exercises`)
 
-- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (ثلاث وحدات بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`: `auth_access`، `injection_csrf`، `protocol_dos`).
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (أربع وحدات بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`: `auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`).
 
 ```bash
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security
 # أو تشغيل وحدة محددة:
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security auth_access
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security modern_auth
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security injection_csrf
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security protocol_dos
 ```
@@ -77,7 +78,7 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الوحدات الثلاث في `ex-06-web-security` بصفر `unsafe` وصفر `unwrap()` على مدخلات المستخدم.
+- [ ] تجتاز جميع الوحدات الأربع في `ex-06-web-security` بصفر `unsafe` وصفر `unwrap()` على مدخلات المستخدم.
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تفسّر لماذا لا تكفي قائمة حظر نطاقات ضد `SSRF` وكيف يغلق تثبيت `SocketAddr` ثغرة `DNS Rebinding`.
 - [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و `API 2023` بدفاع معماري محدد في Rust.

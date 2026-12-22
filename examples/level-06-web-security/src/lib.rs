@@ -3,13 +3,18 @@
 //! التطبيق العملي المرجعي للمستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (الدروس 6.1–6.7).
 //!
 //! حزمة محصَّنة بـ `#![forbid(unsafe_code)]` ومصمَّمة بلا أي `panic!` على المدخلات غير الموثوقة،
-//! وتغطي خمسة محاور دفاعية متكاملة:
+//! وتغطي ستة محاور دفاعية متكاملة:
 //!
 //! - [`auth`] (الدرس 6.1): تطبيع البريد `CanonicalEmail`، مدقّق ترويسة JWT الصارم ضد `alg: none`
 //!   و `kid` traversal و `jku`/`x5u` غير الموثوق، آلة حالة `Typestate` لـ `MFA` (`Unauthenticated` ->
 //!   `PasswordVerified` -> `MfaVerified`)، مقارنة ثابتة الزمن، ومحدِّد محاولات مع قفل زمني؛
 //!   مع تفويض بدائيات `HMAC-SHA256` و `Base64url` إلى الحزمة المشتركة `token-primitives`
 //!   (التي يُعاد تصديرها قياسيًا عبر `level-09-crypto-pqc::tokens`).
+//! - [`modern_auth`] (الدرس 6.1ب): رموز الاسترداد المفصولة بالنطاق `ScopedToken<S>` مع سمة مغلقة
+//!   (`Sealed`) و `RecoveryService` (استهلاك أحادي ورفع `session_version`)، مدقّق `WebAuthnVerifier`
+//!   (أصل حرفي، `rpIdHash` بزمن ثابت، تحدّي لمرة واحدة، أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ
+//!   `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)، حارس `TotpReplayGuard`، مخزن `RememberMeStore`
+//!   بنمط `selector + hashed validator` وتدوير فوري وكشف سرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
 //! - [`access`] (الدرس 6.2): عزل المستأجرين `TenantScoped<T>` ضد BOLA/IDOR، غلاف `Secret<T>`
 //!   يحجب الأسرار في `Debug`/`Display` ويصفّرها عند الإسقاط، تعقيم حقن صيغ CSV، وسقف ترقيم الصفحات.
 //! - [`csrf`] (الدرس 6.3): رموز Double-Submit Cookie موقّعة بـ HMAC-SHA256 ومربوطة بالجلسة،
@@ -52,4 +57,5 @@ pub mod access;
 pub mod auth;
 pub mod csrf;
 pub mod injection;
+pub mod modern_auth;
 pub mod protocol;
