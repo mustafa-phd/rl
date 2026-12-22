@@ -39,12 +39,14 @@
 
 > تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-09-networking-crypto-and-pqc`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزم المرجعية القابلة للتشغيل (`examples`)
 
 - مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، أهداف `Arbitrary`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens`: [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
 cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc
+cargo test --manifest-path ../examples/Cargo.toml -p token-primitives
 cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 ```
 
@@ -65,6 +67,7 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-09-constant-time
 
 ```bash
 cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc \
+  && cargo test --manifest-path ../examples/Cargo.toml -p token-primitives \
   && cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session \
   && cargo clippy --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
 ```
