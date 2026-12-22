@@ -85,21 +85,13 @@ fn main() {
   MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
   ```
 
-## تفكيك `NonNull<T>`: لماذا نفضّله على `*mut T` في الهياكل المالكة؟
+## استعادة `Send` و `Sync` يدويًا على أغلفة `NonNull<T>` المالكة (مثل `RawBox<T>`)
 
-`NonNull<T>` هو غلاف صفري التكلفة حول `*const T` يفرض ثباتًا واحدًا صارمًا: **المؤشر غير صفري أبدًا (`non-null`)**، مما يجعله اللبنة القياسية لبناء `Box<T>` و`Vec<T>` و`RawBox<T>` في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs):
+غطّينا في [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) المبادئ الأولى لكلٍّ من **`NonNull<T>`** (ثابت عدم الفراغ، تحسين النيش **NPO**، التغاير المشترك، `NonNull::dangling()` للأنواع `ZST`، وكونه `!Send + !Sync` افتراضيًا) و**`MaybeUninit<T>`**. عند بناء مخصّص أو غلاف مالك على الكومة مثل **`RawBox<T>`** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)، تبقى مسؤولية إثبات التزامن يدويًا عبر `// SAFETY:` على عاتقك:
 
-| الخاصية | سلوك `NonNull<T>` | الأثر العملي والفخ القريب |
-| --- | --- | --- |
-| **تحسين المؤشر الصفري (Niche Optimization)** | قيمة `0` محظورة، فيستغلها المترجم لتمثيل `None`. | `size_of::<Option<NonNull<T>>>() == size_of::<*mut T>()` بصفر بايت إضافي. |
-| **التغاير المشترك (`Covariant` على `T`)** | بخلاف `*mut T` غير المتغاير (`Invariant`)، يتقلّص عمر `NonNull<&'static str>` تلقائيًا إلى `NonNull<&'a str>`. | مفيد للهياكل المالكة مثل `Box<T>`؛ لكن إن سمح نوعك بالكتابة في مرجع داخلي فالتغاير يخرق السلامة ما لم تقيّده بـ `PhantomData<*mut T>`. |
-| **علامتا `!Send` و `!Sync` افتراضيًا** | مجرد مؤشر خام لا يثبت للمترجم ملكية حصرية أو تزامنًا آمنًا. | أي هيكل يحوي `NonNull<T>` (مثل `RawBox<T>`) يبقى `!Send` و`!Sync` حتى تثبت سلامته يدويًا. |
-| **`NonNull::dangling()` للأنواع `ZST`** | يعيد مؤشرًا غير صفري ومحاذًى لـ `align_of::<T>()` دون استدعاء `alloc`. | يمنع **UB** تمرير `Layout` بحجم `0` إلى `alloc`؛ **فخ قريب:** استدعاء `dealloc` على `NonNull::dangling()` يُحدث UB فوريًا. |
-
-- **استعادة `Send` و`Sync` يدويًا وشروط إثباتهما (`// SAFETY:`):**
-  - **`unsafe impl<T: Send> Send for RawBox<T> {}`** — سليم فقط لأن `RawBox<T>` يملك `T` **ملكية حصرية فريدة** (بلا ترادف مخفي)، و`Drop` يحرّر الكومة عبر المخصّص العام الآمن للخيوط، و`T: Send` يضمن سلامة نقل `T` وإسقاطه على خيط آخر.
-  - **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.
-  - **فخ قريب:** كتابة `unsafe impl<T> Send for RawBox<T>` دون قيد `T: Send` تسمح بنقل `RawBox<Rc<u32>>` بين الخيوط وتسبّب سباق بيانات (**UB**) على عدّاد المراجع غير الذرّي!
+- **`unsafe impl<T: Send> Send for RawBox<T> {}`** — سليم فقط لأن `RawBox<T>` يملك `T` **ملكية حصرية فريدة** (بلا ترادف مخفي)، و`Drop` يحرّر الكومة عبر المخصّص العام الآمن للخيوط، و`T: Send` يضمن سلامة نقل `T` وإسقاطه على خيط آخر.
+- **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.
+- **فخ قريب:** كتابة `unsafe impl<T> Send for RawBox<T>` دون قيد `T: Send` تسمح بنقل `RawBox<Rc<u32>>` بين الخيوط وتسبّب سباق بيانات (**UB**) على عدّاد المراجع غير الذرّي!
 
 ## التهيئة الآمنة ضد الانهيار (`InitGuard`) وفحص الإسقاط (`PhantomData<T>` و `dropck`)
 

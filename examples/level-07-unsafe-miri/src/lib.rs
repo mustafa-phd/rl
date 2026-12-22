@@ -1328,4 +1328,61 @@ mod tests {
         pinned.as_mut().init();
         assert_eq!(pinned.as_ref().as_bytes(), Some(&b"miri-pinned"[..]));
     }
+
+    #[test]
+    fn nonnull_npo_covariance_and_dangling_are_miri_sound() {
+        fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
+            p
+        }
+
+        assert_eq!(
+            mem::size_of::<Option<NonNull<u64>>>(),
+            mem::size_of::<*mut u64>()
+        );
+        assert!(NonNull::new(ptr::null_mut::<u64>()).is_none());
+
+        let mut val = 10u64;
+        let mut nn = NonNull::from(&mut val);
+        // SAFETY: `nn` مشتق من `&mut val` الحيّ والمحاذى ولا توجد مراجع أخرى متداخلة.
+        unsafe {
+            *nn.as_mut() += 32;
+        }
+        assert_eq!(val, 42);
+
+        let static_label: &'static str = "level-07";
+        let nn_static = NonNull::from(&static_label);
+        let narrowed: NonNull<&str> = shrink_nonnull(nn_static);
+        // SAFETY: `static_label` حيّ ولا توجد كتابة متزامنة أثناء القراءة.
+        assert_eq!(unsafe { *narrowed.as_ref() }, "level-07");
+
+        let empty_ptr: NonNull<u32> = NonNull::dangling();
+        // SAFETY: الطول 0، و `dangling()` غير صفري ومحاذٍ لـ `align_of::<u32>()`.
+        let empty = unsafe { slice::from_raw_parts(empty_ptr.as_ptr(), 0) };
+        assert!(empty.is_empty());
+
+        let zst_ptr: NonNull<()> = NonNull::dangling();
+        // SAFETY: `()` نوع صفري الحجم (`ZST`) والمؤشر محاذٍ وغير صفري.
+        let () = unsafe { zst_ptr.as_ptr().read() };
+    }
+
+    #[test]
+    fn maybe_uninit_partial_prefix_and_drop_are_miri_sound() {
+        let mut slot: MaybeUninit<String> = MaybeUninit::uninit();
+        slot.write(String::from("uninit"));
+        // SAFETY: `slot` مُهيّأ بـ `String` صالح عبر `write` أعلاه.
+        unsafe {
+            slot.assume_init_mut().push_str("-verified");
+            assert_eq!(slot.assume_init_ref(), "uninit-verified");
+            slot.assume_init_drop();
+        }
+
+        let mut buf: [MaybeUninit<u8>; 12] = [const { MaybeUninit::uninit() }; 12];
+        let src = b"prefix";
+        for (dst, &byte) in buf[..src.len()].iter_mut().zip(src) {
+            dst.write(byte);
+        }
+        // SAFETY: البادئة `0..src.len()` مهيّأة بالكامل، ولا نلمس الذيل غير المهيّأ.
+        let init_slice = unsafe { slice::from_raw_parts(buf.as_ptr().cast::<u8>(), src.len()) };
+        assert_eq!(init_slice, b"prefix");
+    }
 }

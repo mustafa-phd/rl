@@ -1,214 +1,257 @@
-# 7.6 ميزات إصدار Rust 2024 الحديثة (`async || {}`, `use<..>`, `unsafe extern`, `LazyLock`)
+# 7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024
 
-يُعزّز إصدار **Rust 2024** الأمان الصريح ومرونة التزامن عبر ركائز متكاملة: الدوال المغلقة غير المتزامنة (**`async || {}`**)، والالتقاط الدقيق في `impl Trait` بـ **`use<..>`**، ووسم **`unsafe extern`** و **`#[unsafe(no_mangle)]`** الصريح في FFI، والتهيئة الكسولة الآمنة عبر الخيوط بـ **`std::sync::LazyLock`** و **`OnceLock`**، وحجز الكلمة المفتاحية **`gen`** (**`r#gen`**) وإسقاط المؤقتات المبكر في **`if let`**، إلى جانب قواعد `unsafe` الصارمة (**`unsafe_op_in_unsafe_fn`**، و **`static_mut_refs`**، ومعاملي **`&raw const`** / **`&raw mut`**).
+يُغلق إصدار **Rust 2024** ستّ ثغرات تدقيق ومتانة كانت تسمح بتسلّل **السلوك غير المعرّف (UB)** دون وسم `unsafe` صريح: إلزام **`unsafe extern`** وسمات الرابط **`#[unsafe(...)]`** في FFI، وتفعيل تحذير **`unsafe_op_in_unsafe_fn`** افتراضيًا لتقليص مساحة التدقيق داخل `unsafe fn`، وحظر مراجع `static mut` عبر **`static_mut_refs`** لصالح **`&raw const`** / **`&raw mut`** والأنواع المتزامنة، وتحويل **`std::env::set_var`** / **`remove_var`** إلى `unsafe fn` بسبب سباق البيانات على `environ` في POSIX، وتغيير ارتداد النوع **`Never` (`!`)** لحماية الكود المعمّم و`unsafe` من تصنيع قيم `()` صامتًا.
 
-## مثال عملي: `async || {}` و `use<..>` و `unsafe extern` و `LazyLock`/`OnceLock`
+**خريطة الدرس:**
+- **حدود FFI والرابط:** `unsafe extern "C"` (`safe fn` مقابل `unsafe fn`) والسمات الخطرة `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]`.
+- **تقليص مساحة التدقيق ومنع الترادف العالمي:** `unsafe_op_in_unsafe_fn` و`static_mut_refs` والترحيل إلى `&raw const`/`&raw mut` أو `Atomic*`/`Mutex`.
+- **سباقات POSIX في البيئة:** لماذا أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn`.
+- **ارتداد نوع `Never` (`!`) وأثره على المتانة:** لماذا يُغيّر ارتداد `!` بدل `()` سلوك الدوال المعمّمة و`unsafe` (مثل `mem::zeroed` و`ptr::read`).
+
+## مثال عملي: `unsafe extern "C"` وسمات الرابط `#[unsafe(...)]`
 
 ```rust,edition2024
-use std::{ffi::{c_char, c_int}, pin::pin, sync::{LazyLock, OnceLock}, task::{Context, Poll, Waker}};
-
-static ENGINE: LazyLock<&'static str> = LazyLock::new(|| "rust-2024");
-static MAX_CONN: OnceLock<usize> = OnceLock::new();
+use std::ffi::{c_char, c_int};
 
 mod c_abi {
     use std::ffi::c_int;
 
+    // في Rust 2024: السمات التي تؤثّر في رموز الرابط تتطلب وسم `unsafe(...)` صراحةً
     #[unsafe(no_mangle)]
     pub extern "C" fn double_wrapping_c(x: c_int) -> c_int {
         x.wrapping_mul(2)
     }
+
+    #[unsafe(export_name = "rl_add_saturating_c")]
+    pub extern "C" fn add_saturating_internal(a: c_int, b: c_int) -> c_int {
+        a.saturating_add(b)
+    }
 }
 
+// في Rust 2024: إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن توقيع ABI خاطئ يسبّب UB
 unsafe extern "C" {
-    safe fn double_wrapping_c(x: c_int) -> c_int; // ✅ دالة كلية بلا شروط مسبقة أو UB لأي قيمة c_int
-    unsafe fn abs(x: c_int) -> c_int;             // ⚠️ تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضانًا (UB) في C
-    unsafe fn strlen(s: *const c_char) -> usize;  // تتطلب كتلة unsafe عند الاستدعاء
-}
+    // ✅ دالتان كليّتان (Total) بلا شروط مسبقة ولا تفريغ panic عبر C ABI
+    safe fn double_wrapping_c(x: c_int) -> c_int;
+    #[link_name = "rl_add_saturating_c"]
+    safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
 
-// التقاط دقيق: يلتقط 'a فقط لا 'b، فيسمح بإسقاط _label مبكرًا!
-fn take_chars<'a, 'b>(s: &'a str, _label: &'b str) -> impl Iterator<Item = char> + use<'a> {
-    s.chars().take(4)
-}
-
-fn poll_once<F: Future>(fut: F) -> F::Output {
-    let mut cx = Context::from_waker(Waker::noop());
-    match pin!(fut).poll(&mut cx) { Poll::Ready(v) => v, Poll::Pending => panic!("pending") }
+    // ⚠️ تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
+    unsafe fn abs(x: c_int) -> c_int;
+    // ⚠️ تبقى unsafe لأن strlen تشترط مؤشّرًا غير صفري لبايتات منتهية بـ NUL
+    unsafe fn strlen(s: *const c_char) -> usize;
 }
 
 fn main() {
-    let _ = MAX_CONN.set(128);
-    let mut log = String::from(*ENGINE);
-    let mut append = async |suffix: &str| { log.push_str(suffix); log.len() }; // ✅ Async Closure
-    let len = poll_once(append(":ok"));
-    let iter = { let tmp = String::from("drop-me"); take_chars("rust2024", &tmp) };
-    let head: String = iter.collect();
-    // SAFETY: القيمة `-9` لا تساوي `c_int::MIN`، لذا لا يقع فيضان إشارة (UB) في `libc::abs`.
+    // SAFETY: القيمة `-9` ليست `c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
     let mag = unsafe { abs(-9) };
-    let doubled = double_wrapping_c(mag); // لا تحتاج unsafe لأنها مُعلنة كـ safe fn وكلية على كل c_int
-    // SAFETY: `c"rust"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
-    let c_len = unsafe { strlen(c"rust".as_ptr()) };
-    assert_eq!((head.as_str(), doubled, c_len, *MAX_CONN.get().unwrap(), len), ("rust", 18, 4, 128, 12));
-    println!("edition=2024 | head={head} | abs*2={doubled} | c_len={c_len} | max_conn={}", MAX_CONN.get().unwrap());
+    // استدعاءان آمنان بلا كتلة `unsafe` لأنهما مُعلنان `safe fn` وكلّيان على كل `c_int`
+    let doubled = double_wrapping_c(mag);
+    let clamped = add_saturating_c(c_int::MAX, 10);
+
+    // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
+    let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
+
+    assert_eq!((doubled, clamped, c_len), (18, c_int::MAX, 8));
+    println!("doubled={doubled} | clamped={clamped} | c_len={c_len}");
 }
 ```
 
-### مثال عملي: قواعد `unsafe` في Rust 2024 (`unsafe_op_in_unsafe_fn` و `&raw mut`)
+### مثال عملي: `unsafe_op_in_unsafe_fn`، `static_mut_refs`، والترحيل إلى `&raw` و`Atomic*`
 
 ```rust,edition2024
-static mut COUNTER: u32 = 0;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// الخيار الأوّل (المفضّل دائمًا للحالة العالمية المشتركة): نوع متزامن آمن بلا `static mut`
+static SAFE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+// الخيار الثاني (فقط عند الحاجة المبرّرة لـ `static mut` مثل حدود FFI/مقاطعات):
+static mut RAW_COUNTER: u32 = 0;
 
 /// # Safety
-/// يجب استدعاؤها من خيط واحد فقط دون أي مرجع أو مؤشر آخر نشط إلى `COUNTER`.
-unsafe fn bump_counter() -> u32 {
-    // في Rust 2024: قاعدة unsafe_op_in_unsafe_fn مفعّلة كتحذير افتراضي (warn-by-default) وتُرفض مع -D warnings
-    // واستخدام &raw mut / &raw const يمنع إنشاء مراجع محظورة (static_mut_refs)
-    // SAFETY: يضمن عقد `# Safety` أعلاه استدعاءً وحيد الخيط دون ترادف على `COUNTER`،
-    // لذا فإن تفكيك المؤشر الخام المشتق عبر `&raw mut`/`&raw const` سليم وخالٍ من سباق البيانات.
+/// يجب استدعاؤها من خيط واحد فقط دون أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
+unsafe fn bump_raw_counter() -> u32 {
+    // في Rust 2024: تحذير `unsafe_op_in_unsafe_fn` مفعّل افتراضيًا (ويفشل مع `-D warnings`)؛
+    // يجب حصر العمليات الخطرة داخل كتلة `unsafe { ... }` صريحة مع تعليق `// SAFETY:`.
+    // كما ترفض قاعدة `static_mut_refs` إنشاء `&RAW_COUNTER` أو `&mut RAW_COUNTER`؛
+    // لذا نشتق مؤشّرات خامًا مباشرةً عبر `&raw mut` و `&raw const`.
+    // SAFETY: يضمن عقد `# Safety` استدعاءً وحيد الخيط بلا ترادف على `RAW_COUNTER`.
     unsafe {
-        let ptr: *mut u32 = &raw mut COUNTER;
+        let ptr: *mut u32 = &raw mut RAW_COUNTER;
         *ptr += 1;
-        *(&raw const COUNTER)
+        *(&raw const RAW_COUNTER)
     }
 }
 
 fn main() {
-    // SAFETY: البرنامج وحيد الخيط ولا يوجد أي مرجع أو مؤشر آخر نشط إلى `COUNTER`.
-    let val = unsafe { bump_counter() };
-    assert_eq!(val, 1);
-    println!("counter={val}");
+    SAFE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: البرنامج وحيد الخيط ولا يوجد أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
+    let raw_val = unsafe { bump_raw_counter() };
+
+    assert_eq!(SAFE_REQUESTS.load(Ordering::Relaxed), 1);
+    assert_eq!(raw_val, 1);
+    println!("safe_requests=1 | raw_counter={raw_val}");
 }
 ```
 
-### مثال عملي: الكلمة المحجوزة `gen` (`r#gen`) وترتيب إسقاط المؤقتات في `if let`
+### مثال عملي: ارتداد نوع `Never` (`!`) في Rust 2024 وأثره على الدوال المعمّمة و`unsafe`
+
+في Rust 2021 كانت التعبيرات المتفرّعة غير المقيّدة (`diverging expressions`) ترتدّ افتراضيًا إلى النوع الصفري **`()`**. في **Rust 2024** أصبحت ترتدّ إلى النوع غير المسكون **`!`** (**Never Type** — نوع لا يملك **أي** قيمة صالحة في الذاكرة!).
+
+- **الأثر الحرج على المتانة (`Soundness`) وكود `unsafe`/FFI:**
+  - إذا استدعيت دالة معمّمة خطرة مثل `unsafe { std::mem::zeroed() }` أو `unsafe { ptr.read() }` في سياق يرتدّ فيه نوع الإرجاع إلى **`!`** بدل `()`، فإن تصنيع قيمة من نوع غير مسكون `!` يُعدّ **UB فوريًا** (أو يطلق ذعرًا فوريًا في `zeroed::<!>()`!).
+  - وبالمثل، إذا اعتمدت دالة FFI معمّمة على سمة مثل `FromRaw` أو `Default` في فرع متفرّع، فإن ارتداد النوع إلى `!` يمنع تصنيع قيمة `()` صامتًا ويجبرك على تحديد النوع صراحةً (مثل `foo::<()>()`) لتفادي أخطاء متانة خفية.
 
 ```rust,edition2024
-use std::sync::RwLock;
-
-// في Rust 2024: `gen` كلمة محجوزة للمولّدات المستقبلية، لذا يلزم المعرّف الخام `r#gen`
-fn next_gen(r#gen: u32) -> u32 {
-    r#gen + 1
+// في Rust 2024: دالة معمّمة تقبل نوعًا محدّدًا (أو متفرّعًا) دون الاعتماد على ارتداد `()` الضمني
+fn decode_or_abort<T: Default>(ok: bool) -> T {
+    if ok {
+        T::default()
+    } else {
+        panic!("unrecoverable FFI status")
+    }
 }
 
 fn main() {
-    let r#gen = next_gen(41);
-    assert_eq!(r#gen, 42);
+    // عند استدعاء دالة معمّمة في مسار عادي، حدّد النوع صراحةً بدل تركه يعتمد على ارتداد النوع
+    let val: u32 = decode_or_abort(true);
+    assert_eq!(val, 0);
 
-    let cache = RwLock::new(Vec::<u32>::new());
-
-    // في Rust 2024: يسقط الحارس المؤقت `RwLockReadGuard` (أو `MutexGuard`) الناتج عن شرط `if let`
-    // فور فشل النمط وقبل دخول فرع `else` — ما يمنع Deadlock كان يقع في Rust 2021 عند استدعاء `.write()`!
-    let current = if let Some(&first) = cache.read().unwrap().first() {
-        first
-    } else {
-        let mut w = cache.write().unwrap(); // ✅ يعمل بلا Deadlock في Rust 2024
-        w.push(r#gen);
-        w[0]
-    };
-
-    assert_eq!(current, 42);
-    println!("gen={} | cached={current}", r#gen);
+    // مثال توضيحي للفرق في ارتداد `!`:
+    // لو كُتب `let _x = if flag { return; } else { std::mem::zeroed() };`
+    // في 2021 يرتدّ إلى `()` (ZST صالح)، أما في 2024 فيرتدّ إلى `!` (غير مسكون -> UB/ذعر فوري!).
+    // الحل السليم دائمًا: تقييد النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
+    let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
+    assert_eq!(zeroed_u32, 0);
+    println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");
 }
 ```
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): رفض `extern "C"` و`#[no_mangle]` و`&mut STATIC_MUT` في Rust 2024
 
 ```rust,edition2024
-// ❌ كتابة extern "C" أو #[no_mangle] بدون unsafe في إصدار Rust 2024
+// ❌ في Rust 2024 تُرفض سمات الرابط العارية و extern بلا unsafe ومراجع static mut!
 #[no_mangle]
 pub extern "C" fn bad_export() -> i32 { 1 }
-extern "C" { fn abs(x: i32) -> i32; } // خطأ ترجمة في 2024: يجب كتابة `unsafe extern "C"` و `#[unsafe(no_mangle)]`
-fn main() { let _ = unsafe { abs(-1) }; }
+
+extern "C" {
+    fn abs(x: i32) -> i32;
+}
+
+static mut GLOBAL_STATE: u32 = 0;
+
+fn main() {
+    let _ = unsafe { abs(-1) };
+    // ❌ static_mut_refs: خطأ ترجمة في 2024 (مرفوض افتراضيًا — يجب استخدام &raw mut أو AtomicU32)
+    let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
+}
 ```
 
-**لماذا يفشل؟** في **Rust 2024**، سمات الرابط مثل `no_mangle` و `export_name = "..."` و `link_section = "..."` قد تسبّب تصادم رموز أو وضع بيانات في قسم ذاكرة غير متوافق (UB)، وتصريح توقيع FFI خاطئ في `extern` يفسد الـ ABI؛ لذا يشترط المترجم **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** و **`unsafe extern`** صراحةً!
+**لماذا يفشل؟** يفرض **Rust 2024** ثلاث بوابات تدقيق إلزامية:
+1. **`#[unsafe(no_mangle)]`** (ومثله `#[unsafe(export_name = "...")]` و`#[unsafe(link_section = "...")]`) لأن تصادم الرموز في الرابط أو وضع بيانات في قسم غير متوافق (مثل قسم قراءة فقط أو غير قابل للتنفيذ) يسبّب **UB صامتًا**، كما يسمح لـ `#![deny(unsafe_code)]` باكتشافها فورًا.
+2. **`unsafe extern "C"`** لأن تصريح توقيع FFI خاطئ يُفسد الـ ABI حتى قبل استدعاء الدالة.
+3. **`static_mut_refs`** لأن إنشاء `&mut GLOBAL_STATE` يَعد LLVM بتفرد عالمي (`noalias`) يسهل خرقه عبر تعدد الخيوط أو الاستدعاء المتكرّر (Reentrancy).
 
-## مقارنة ميزات Rust 2024 الأساسية
+### خطأ قريب إضافي (Near-Miss): استدعاء `std::env::set_var` بلا `unsafe` في Rust 2024
 
-| الميزة | قبل Rust 2024 | في Rust 2024 | الفائدة الهندسية |
+```rust,edition2024
+// ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn!
+fn main() {
+    std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsafe function `std::env::set_var` is unsafe
+}
+```
+
+**لماذا يفشل؟** على أنظمة POSIX يقرأ كل من `getenv` (في مكتبات C وFFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل متزامن؛ فاستدعاء `setenv`/`unsetenv` من خيط بينما يقرأ خيط آخر أو مكتبة C يسبّب **سباق بيانات (Data Race = UB)** وتحطمًا عشوائيًا في الذاكرة.
+
+## مقارنة قواعد `unsafe` و FFI والمتانة: Rust 2021 مقابل Rust 2024
+
+| القاعدة / الميزة | في Rust 2021 | في Rust 2024 | الخطر الأمني الذي تُغلقه |
 | --- | --- | --- | --- |
-| **`async \|\| {}`** | `\|\| async move { ... }` (قيود استعارة صارمة) | دالة مغلقة غير متزامنة تستعير من بيئتها مباشرة | كتابة Callbacks غير متزامنة (مع `AsyncFn`/`AsyncFnMut`) بلا `Arc::clone` متكرر |
-| **`impl Trait + use<..>`** | التقاط ضمني يربك مدد الصلاحية في RPIT | `impl Trait` يلتقط كل المدد افتراضيًا، و`use<'a>` يقيّدها بدقة | إسقاط المراجع المؤقتة مبكرًا دون أخطاء Borrow Checker |
-| **`unsafe extern` / سمات الرابط** | `extern "C"` و `#[no_mangle]` و `#[export_name]` و `#[link_section]` بلا `unsafe` | إلزام `unsafe extern` و `#[unsafe(no_mangle)]` و `#[unsafe(export_name = "...")]` و `#[unsafe(link_section = "...")]` مع دعم `safe fn` و `unsafe fn` داخل الكتلة | تدقيق أمني دقيق لكل حدود FFI والرابط عبر `#![deny(unsafe_code)]` |
-| **`std::env::set_var` / `remove_var`** | دالتان آمنتان رغم سباق البيانات في `environ` على POSIX | أصبحتا **`unsafe fn`** في Rust 2024 | منع سباقات البيانات الصامتة (UB) في البرامج متعددة الخيوط أو عبر C FFI |
-| **`LazyLock` / `OnceLock`** | حزم خارجية (`lazy_static`, `once_cell`) | مدمجة في `std::sync` (آمنة للخيوط وصفر تبعيات) | تهيئة `static` كسولة أو لمرة واحدة بقيم وقت التشغيل |
-| **`unsafe_op_in_unsafe_fn`** | جسم `unsafe fn` يعمل ككتلة `unsafe` ضمنية (`allow`) | تحذير افتراضي (`warn`) يدفع لعزل العمليات الخطرة داخل كتلة `unsafe { ... }` (ويفشل مع `-D warnings`) | فصل شروط المستدعي عن العمليات الخطرة وتقليص مساحة التدقيق |
-| **`static_mut_refs`** | إنشاء `&` أو `&mut` لـ `static mut` مسموح مع خطر ترادف | مرفوض افتراضيًا (`deny`) لأي مرجع مشترك أو حصري لـ `static mut` | منع UB الصامت الناتج عن تداخل الاستعارات وتوجيه الكود لـ `Atomic*`/`Mutex` أو المؤشرات الخام |
-| **`&raw const` / `&raw mut`** | ماكرو `addr_of!` / `addr_of_mut!` لإنشاء مؤشر خام | معاملان أصيلان في اللغة (منذ Rust 1.82) ينشئان `*const T` / `*mut T` مباشرةً | الوصول الآمن لمؤشرات `static mut` والحقول غير المحاذاة دون مرجع وسيط يسبب UB |
-| **الكلمة المحجوزة `gen` (`r#gen`)** | معرّف عادي صالح لأسماء المتغيرات والدوال والحقول | كلمة مفتاحية محجوزة للمولّدات المستقبلية؛ يلزم استخدام `r#gen` عند التسمية | تهيئة اللغة لميزة المولّدات دون كسر لاحق؛ ويحوّلها `cargo fix --edition` تلقائيًا |
-| **إسقاط مؤقتات `if let`** | تبقى القيم المؤقتة في شرط `if let` حية حتى نهاية فرع `else` | تسقط المؤقتات فور عدم تطابق النمط **قبل** دخول فرع `else` | منع اختناق الأقفال (Deadlocks) مع `MutexGuard`/`RwLockGuard` داخل فرع `else` |
-| **نطاق مؤقتات التعبير الذيلّي (`Tail Expression Temporary Scope`)** | تبقى المؤقتات في السطر الأخير (التعبير المُعاد) للدالة أو الكتلة حيّة حتى **بعد** إسقاط المتغيرات المحلية | تسقط مؤقتات التعبير الذيلّي **قبل** إسقاط المتغيرات المحلية في نهاية الكتلة | تفادي اختناق الأقفال (`Deadlocks`) وتضارب الاستعارة في السطر الأخير من الدوال والكتل (بشكل مماثل لـ `if let`) |
-| **`Future` و `IntoFuture` في الـ Prelude** | يلزم استيراد `std::future::{Future, IntoFuture}` صراحةً في كل ملف | مُدرجتان تلقائيًا في الـ Prelude (مثل `fn poll_once<F: Future>` أعلاه) | كتابة تواقيع غير متزامنة أنظف بلا استيرادات متكررة |
-
-## تفكيك التواقيع الدقيقة: `+ use<'a, T, U>` و `pin!(fut)` و `F::Output`
-
-تجمع أمثلة Rust 2024 ثلاث صيغ نوعية كثيفة؛ فهم آلية كل واحدة يمنع أخطاء الاستعارة والتثبيت المبهمة:
-
-| الصيغة | الآلية الأساسية | فخ قريب (Near-Miss) |
-| --- | --- | --- |
-| **`impl Iterator<Item = &'a T> + use<'a, T, U>`** | في Rust 2024 يلتقط `-> impl Trait` **كل** معاملات النوع والثوابت والمدد في النطاق افتراضيًا؛ وعند كتابة `+ use<..>` لاستثناء مدة مؤقتة (مثل `'b`) يجب إدراج **جميع معاملات النوع (`T, U`) والمعاملات الثابتة (`const N`) الموجودة في النطاق** حتى لو لم تظهر في نوع الإرجاع — فقط **مدد الصلاحية** هي التي يجوز استثناؤها. | لدالة `<'a, 'b, T, U>` تُعيد `impl Iterator<Item = &'a T>`، كتابة `+ use<'a, T>` يرفضها المترجم لأن `U` موجود في النطاق ولم يُدرج في `use<..>`؛ الصحيح هو `+ use<'a, T, U>`. |
-| **`pin!(fut)`** (`std::pin::pin!`) | تتطلب `Future::poll` مرجعًا مثبّتًا `Pin<&mut Self>` لأن آلة الحالة غير المتزامنة قد تحوي مراجع ذاتية لا يجوز نقلها بعد أول `poll`؛ يثبّت `pin!(fut)` المستقبل **على المكدس (Stack)** بصفر تخصيص على الكومة بدل `Box::pin(fut)`. | محاولة نقل `fut` خارج النطاق بعد `pin!(fut)` مرفوضة من المترجم لأن `pin!` يستهلكه داخل خانة محلية مثبّتة حتى سقوطها. |
-| **`F::Output`** | **إسقاط نوع مرتبط (Associated Type Projection):** السمة `Future` تُعرّف نوعًا داخليًا `type Output;`، فكتابة `fn poll_once<F: Future>(fut: F) -> F::Output` تستخرج نوع النتيجة مباشرةً من `F` دون إضافة معامل نوع ثانٍ `<F, O>`. | الخلط بين `F::Output` (نوع مرتبط بسمة) و`F::new()` (دالة مرتبطة) يُربك قراءة التوقيع؛ الأوضح تذكّر أنه يُكافئ `<F as Future>::Output`. |
+| **`unsafe extern "C"` (`safe fn`/`unsafe fn`)** | `extern "C"` بلا `unsafe`؛ وكل دوالها `unsafe` ضمنيًا | الكتلة نفسها `unsafe extern "C"`، مع تمييز صريح بين `safe fn` (كليّة بلا شروط) و`unsafe fn` | توثيق صحة تواقيع ABI عند مصدرها وإخضاعها لـ `#![deny(unsafe_code)]` |
+| **سمات الرابط `#[unsafe(...)]`** | `#[no_mangle]` و`#[export_name]` و`#[link_section]` بلا `unsafe` | إلزام `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]` | منع تصادم رموز الرابط (`ODR`/Symbol Collision) وأخطاء أقسام ELF/Mach-O الصامتة |
+| **`unsafe_op_in_unsafe_fn`** | جسم `unsafe fn` يعمل ككتلة `unsafe` ضمنية (`allow`) | تحذير افتراضي (`warn`، ويفشل تحت `-D warnings`) يطلب حصر كل عملية خطرة داخل `unsafe { ... }` | فصل عقد المستدعي (`# Safety`) عن العمليات الخطرة وتقليص مساحة التدقيق عند الصيانة |
+| **`static_mut_refs` و `&raw`** | إنشاء `&`/`&mut` لـ `static mut` مسموح مع خطر ترادف صامت | خطأ افتراضي (`deny`)؛ البديل هو `Atomic*`/`Mutex`/`OnceLock`/`LazyLock` أو **`&raw const`** / **`&raw mut`** | منع انتهاك `noalias` العالمي على `static mut` في الخيوط أو الاستدعاء المتكرّر |
+| **`std::env::set_var` / `remove_var`** | دالتان آمنتان رغم سباق البيانات في `environ` على POSIX | أصبحتا **`unsafe fn`** صراحةً | منع سباق البيانات (`UB`) مع `getenv` في C/FFI أو خيوط Rust الأخرى |
+| **ارتداد النوع `Never` (`!`)** | التعبيرات المتفرّعة غير المقيّدة ترتدّ إلى `()` | ترتدّ إلى **`!`** (النوع غير المسكون `Never`) | كشف الاستدعاءات المعمّمة و`unsafe` (مثل `mem::zeroed` / `Default`) التي كانت تصنّع `()` عرضيًا |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **شرط سلامة `safe fn` داخل `unsafe extern`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** وتعمل بلا أي شروط مسبقة على المستدعي (مستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ `panic!` عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C/POSIX)، بينما تصح `safe fn` لدالة مثل `double_wrapping_c` المبنية على `wrapping_mul`.
-- **الالتقاط الافتراضي في Rust 2024:** كل `-> impl Trait` يلتقط تلقائيًا **كل** معاملات النوع والثوابت ومدد الصلاحية في النطاق؛ أضف **`+ use<'a>`** (أو `+ use<'a, T, U>` مع إدراج كل معاملات النوع والثوابت في النطاق، أو `+ use<>` عند غياب معاملات نوع/ثوابت) فقط عندما تريد استثناء مدة استعارة مؤقتة.
-- **`LazyLock` مقابل `OnceLock` وتسمّم `LazyLock` (`Poisoning`):** استخدم **`LazyLock`** عندما تكون دالة التهيئة ثابتة ومعروفة مسبقًا، و**`OnceLock`** عندما تأتي القيمة لاحقًا من إعدادات وقت التشغيل (`.set(v)` أو `.get_or_init(...)`). **تنبيه مهم:** إذا أطلقت دالة التهيئة المغلقة داخل **`LazyLock`** ذعرًا (`panic!`)، يصبح الـ `LazyLock` **مسمومًا (`poisoned`)** فتُطلق كل محاولة وصول لاحقة إليه ذعرًا فوريًا (بخلاف `OnceLock::get_or_init` الذي لا يتسمّم ويسمح لمستدعٍ لاحق بإعادة محاولة التهيئة).
-- **لماذا أصبحت `std::env::set_var` و `std::env::remove_var` دوال `unsafe` في Rust 2024؟** على أنظمة POSIX، يعتمد تعديل متغيرات البيئة على مؤشر `environ` العام غير المحمي بقفل؛ فتعديله أثناء قراءة خيط آخر أو مكتبة C عبر FFI (مثل `getenv` أو `std::env::var`) يسبّب سباق بيانات (Data Race = UB). لا تستدعهما إلا في برنامج وحيد الخيط قبل إطلاق أي خيوط، وفضّل تمرير الإعدادات عبر هياكل صريحة أو `Command::env` للعمليات الفرعية.
-- **لماذا يُحذّر Rust 2024 من العمليات الخطرة داخل `unsafe fn` ويمنع مراجع `static mut`؟** وسم `unsafe fn` يعني أن على **المستدعي** الوفاء بشروط السلامة، لا أن كل سطر داخل الدالة خطير؛ لذا يُفعِّل Rust 2024 قاعدة `unsafe_op_in_unsafe_fn` كتحذير افتراضي (`warn`) لعزل العمليات الخطرة داخل `unsafe { ... }` ومنع أخطاء غير مقصودة أثناء التعديل. أما `static_mut_refs` فيرفض `&`/`&mut` لـ `static mut` لأن أي مرجع `&mut` يَعِد LLVM بتفرد عالمي (`noalias`) يسهل خرقه مع تعدد الخيوط أو الاستدعاء المتكرر (Reentrancy) مُحدِثًا UB فوريًا؛ استبدله بـ `Atomic*`/`Mutex`/`LazyLock` أو اشتق مؤشرًا خامًا عبر `&raw mut`/`&raw const`.
-- **حدود ترتيب إسقاط المؤقتات في `if let` و `Tail Expression Temporary Scope` وحجز `gen`:** يسقط `MutexGuard`/`RwLockGuard` المؤقت قبل دخول فرع **`else`** فقط؛ أما داخل فرع التطابق (**`then`**) فيبقى الحارس حيًا حتى نهاية الكتلة، لذا لا تطلب قفلًا ثانيًا على نفس الكائن داخل فرع `then`. وبالمثل، يُسقِط نطاق مؤقتات التعبير الذيلّي (**`Tail Expression Temporary Scope`**) في Edition 2024 الحراس المؤقتين في السطر الأخير للكتلة أو الدالة **قبل** المتغيرات المحلية، مما يمنع اختناقات أقفال (`Deadlocks`) وتضارب أعمار كانت تقع في Edition 2021. أما `gen` فحُجزت تحضيرًا للمولّدات؛ استخدم `r#gen` عند الترحيل أو أعد تسمية المعرّف.
+- **شرط سلامة `safe fn` داخل `unsafe extern "C"`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** ولا تحمل أي شرط مسبق على المستدعي (يستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ استثناء/ذعر عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C)، بينما تصح `safe fn` لدالة مثل `double_wrapping_c` المبنية على `wrapping_mul`.
+- **حدود `&raw const` / `&raw mut` على `static mut`:** تفادي `static_mut_refs` عبر `&raw mut` **لا يجعل الوصول آمنًا بين الخيوط تلقائيًا**! هو يمنع فقط إنشاء مرجع `&mut` يفرض `noalias` فوريًا؛ أما إن وصل خيطان إلى `static mut` دون مزامنة فسيظل **سباق بيانات (UB)** يكشفه Miri وTSan. استخدم `Atomic*` أو `Mutex` أو `OnceLock`/`LazyLock` متى أمكن، واحصر `static mut` + `&raw` في حالات وحيدة الخيط أو حدود عتاد/FFI مُثبتة العزل.
+- **البديل الآمن لـ `std::env::set_var` و`remove_var`:** لا تستدعهما إلا في بداية `main()` **قبل إنشاء أي خيط** (ومع التأكّد من عدم وجود مكتبات C تنشئ خيوطًا خفية في الخلفية). لتمرير متغيرات بيئة إلى عملية فرعية دون تعديل بيئة العملية الحالية، استخدم **`std::process::Command::env`** الآمنة تمامًا؛ وللإعدادات الداخلية مرّر هيكل `Config` صريحًا.
+- **متى يبرز خطر ارتداد `!` عند الترقية إلى Rust 2024؟** عند ترقية شيفرة `unsafe` تستخدم `mem::zeroed()` أو `ptr::read()` أو دوال FFI معمّمة `fn call<T>() -> T` داخل فرع متفرّع أو غير مقيد النوع؛ راجع تحذيرات `never_type_fallback_flowing_into_unsafe` قبل الترقية وثبّت معامل النوع صراحةً بـ turbofish (`::<()>` أو `::<u32>`).
 
 ## خطأ شائع
 
-> **الخطأ:** الاستمرار في إضافة حزم `lazy_static` أو `once_cell` لمشاريع جديدة، أو نسيان تحويل `#[no_mangle]` و `#[export_name = "..."]` و `#[link_section = "..."]` إلى صيغة `#[unsafe(...)]` عند الترقية إلى `edition = "2024"`.
-> **التصحيح:** استخدم **`std::sync::LazyLock`** و **`OnceLock`** مباشرة من المكتبة القياسية، وغلّف سمات الرابط بـ **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`**، وشغّل `cargo fix --edition` قبل ترقية `Cargo.toml` إلى `edition = "2024"`.
+> **الخطأ:** وضع `#[allow(static_mut_refs)]` أو `#[allow(unsafe_op_in_unsafe_fn)]` لإسكات المترجم بعد الترقية إلى `edition = "2024"`، أو وسم دالة C مثل `libc::abs` بـ `safe fn` داخل `unsafe extern "C"`.
+> **التصحيح:** أزِل `static mut` لصالح `Atomic*`/`Mutex`/`OnceLock` (أو `&raw mut` في المسار وحيد الخيط الموثّق)، واعزل كل عملية خطرة داخل `unsafe fn` بكتلة `unsafe { ... }` مرفقة بتعليق `// SAFETY:`، ولا تسمّ أي دالة FFI بـ `safe fn` إلا بعد إثبات أنها كليّة بلا أي شرط مسبق.
 
 ## توقّع النتيجة
 
-ماذا يطبع الكود عند استدعاء `OnceLock::set` مرتين على نفس المتغير الثابت؟
+ما الفرق عند ترجمة الدالة التالية في `edition = "2024"` مع العلم أن `unsafe_op_in_unsafe_fn` مفعّل كتحذير افتراضي (`-D warnings` يرفضه)؟
 
 ```rust,edition2024
-use std::sync::OnceLock;
-static CFG: OnceLock<u16> = OnceLock::new();
+/// # Safety
+/// يجب أن يشير `p` إلى `i32` مهيّأ ومحاذٍ وصالح للقراءة.
+unsafe fn read_i32(p: *const i32) -> i32 {
+    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `p` لقيمة `i32` مهيّأة.
+    unsafe { *p }
+}
+
 fn main() {
-    println!("first={} | second={} | val={}", CFG.set(8080).is_ok(), CFG.set(9090).is_ok(), CFG.get().unwrap());
+    let x = 77;
+    // SAFETY: `&raw const x` يشير إلى `x` الحيّ والمحاذى.
+    let v = unsafe { read_i32(&raw const x) };
+    println!("v={v}");
 }
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`first=true | second=false | val=8080`**؛ لأن `OnceLock` يُهيّأ **مرة واحدة فقط** بشكل ذرّي وآمن بين الخيوط، وأي استدعاء لاحق لـ `set` يُعيد `Err(9090)` ويحافظ على القيمة الأولى.
+تُترجم بلا أي تحذير حتى تحت `-D warnings` وتطبع **`v=77`**!
+لأن التفكيك `*p` محصور داخل كتلة **`unsafe { ... }`** صريحة مع تعليق `// SAFETY:`، بينما لو حُذفت الكتلة الداخلية لرفضها `unsafe_op_in_unsafe_fn` تحت `-D warnings` في Rust 2024.
 </details>
 
 ## تحدي
 
-اكتب في `edition = "2024"` دالة `first_n<'a, 'b>(nums: &'a [i32], _tag: &'b str, n: usize) -> impl Iterator<Item = &'a i32> + use<'a>` تعيد أول `n` عناصر وتسمح بإسقاط `_tag` قبل استهلاك المكرر، ثم اختبرها في `main`.
+اكتب في `edition = "2024"` دالة `unsafe fn add_in_place(dst: *mut u64, delta: u64) -> u64` تلتزم بقاعدة `unsafe_op_in_unsafe_fn` (كتلة `unsafe { ... }` داخلية مع `// SAFETY:` وقسم `# Safety`)، ثم استدعِها من `main` بتمرير مؤشّر خام مشتق عبر **`&raw mut`** وتحقق من القيمة بعد التحديث عبر **`&raw const`**.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust,edition2024
-fn first_n<'a, 'b>(nums: &'a [i32], _tag: &'b str, n: usize) -> impl Iterator<Item = &'a i32> + use<'a> {
-    nums.iter().take(n)
+/// # Safety
+/// يجب أن يكون `dst` مؤشّرًا محاذًى وصالحًا للقراءة والكتابة لقيمة `u64` مهيّأة
+/// دون أي مرجع أو مؤشّر متداخل نشط طوال الاستدعاء.
+unsafe fn add_in_place(dst: *mut u64, delta: u64) -> u64 {
+    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `dst` وعدم ترادفه.
+    unsafe {
+        *dst = (*dst).wrapping_add(delta);
+        *dst
+    }
 }
+
 fn main() {
-    let data = [10, 20, 30, 40];
-    let it = { let tag = String::from("temp"); first_n(&data, &tag, 2) };
-    let out: Vec<i32> = it.copied().collect();
-    assert_eq!(out, vec![10, 20]);
-    println!("{out:?}");
+    let mut counter = 10u64;
+    let p_mut: *mut u64 = &raw mut counter;
+    // SAFETY: `p_mut` مشتق للتو من `counter` الحيّ والمحاذى ولا توجد مراجع أخرى نشطة.
+    let updated = unsafe { add_in_place(p_mut, 32) };
+
+    let p_const: *const u64 = &raw const counter;
+    // SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و `counter` حيّ ومهيّأ.
+    let observed = unsafe { *p_const };
+    assert_eq!((updated, observed), (42, 42));
+    println!("updated={updated}");
 }
 ```
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين Rust 2024: `swap_with_raw_ptrs` (`unsafe_op_in_unsafe_fn`)، و `increment_via_raw_mut` (`&raw mut`/`&raw const`)، و `default_runtime_tag`/`init_once_port` (`LazyLock`/`OnceLock`)، و `take_first_n` (`impl Iterator + use<'a, T>`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين قواعد `unsafe` في Rust 2024: `swap_with_raw_ptrs` (`unsafe_op_in_unsafe_fn`) و`increment_via_raw_mut` (`&raw mut`/`&raw const`) في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 
-- استخدم **`async || {}`** لتبسيط الدوال المغلقة غير المتزامنة، و**`+ use<..>`** (بإدراج كل معاملات النوع والثوابت في النطاق) لضبط التقاط مدد الصلاحية في `impl Trait`.
-- اعتمد **`unsafe extern`** (مع التمييز بين `safe fn` و `unsafe fn` داخله) و **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** لجعل كل عقد FFI واضحًا وقابلًا للتدقيق في Rust 2024.
-- تعامل مع **`std::env::set_var`** و **`std::env::remove_var`** كدوال `unsafe` بسبب سباق البيانات على `environ` في POSIX عند تعدد الخيوط أو C FFI، وفضّل تمرير الإعدادات صراحةً أو عبر `Command::env`.
-- التزم بكتل `unsafe { ... }` الداخلية داخل `unsafe fn` (`unsafe_op_in_unsafe_fn`، تحذير افتراضي `warn`)، وتجنّب مراجع `static mut` (`static_mut_refs`) عبر `Atomic*`/`LazyLock` أو **`&raw const`** / **`&raw mut`**.
-- استبدل `lazy_static`/`once_cell` بـ **`std::sync::LazyLock`** و **`OnceLock`**، واستخدم **`r#gen`** للمعرّفات المتعارضة مع الكلمة المحجوزة `gen`، واستفد من إسقاط مؤقتات `if let` قبل `else` لتفادي اختناق الأقفال.
+- اعتمد **`unsafe extern "C"`** (مع التمييز الدقيق بين `safe fn` الكليّة و`unsafe fn`) وسمات الرابط **`#[unsafe(no_mangle)]`** و**`#[unsafe(export_name = "...")]`** و**`#[unsafe(link_section = "...")]`** لتدقيق كامل حدود FFI تحت `#![deny(unsafe_code)]`.
+- التزم بكتل `unsafe { ... }` الداخلية داخل كل `unsafe fn` (`unsafe_op_in_unsafe_fn`)، واستبدل مراجع `static mut` (`static_mut_refs`) بـ `Atomic*`/`Mutex`/`OnceLock` أو **`&raw const`** / **`&raw mut`**.
+- تعامل مع **`std::env::set_var`** و**`std::env::remove_var`** كدوال `unsafe` بسبب سباق البيانات على `environ` في POSIX عند تعدد الخيوط أو C FFI، وفضّل `Command::env` للعمليات الفرعية.
+- انتبه لارتداد النوع **`Never` (`!`)** في Rust 2024 عند استدعاء دوال معمّمة أو `unsafe` (مثل `mem::zeroed`/`ptr::read`) وثبّت معامل النوع صراحةً لتفادي UB أو أخطاء استدلال صامتة.
 
-**المصادر:** [The Rust 2024 Edition Guide](https://doc.rust-lang.org/edition-guide/rust-2024/)، توثيق [`std::sync::LazyLock`](https://doc.rust-lang.org/std/sync/struct.LazyLock.html) و [`OnceLock`](https://doc.rust-lang.org/std/sync/struct.OnceLock.html) | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](../level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md)
+**المصادر:** [The Rust 2024 Edition Guide (`unsafe extern`, Unsafe Attributes, `static_mut_refs`, `unsafe_op_in_unsafe_fn`, `set_var`, Never Type Fallback)](https://doc.rust-lang.org/edition-guide/rust-2024/)، [The Rust Reference (External Blocks & Attributes)](https://doc.rust-lang.org/reference/items/external-blocks.html)، [`std::env::set_var` Docs](https://doc.rust-lang.org/std/env/fn.set_var.html) | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](../level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md)
