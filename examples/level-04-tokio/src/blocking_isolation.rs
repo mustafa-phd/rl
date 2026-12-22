@@ -169,7 +169,10 @@ impl DedicatedCpuPool {
                         guard.recv()
                     };
                     match next_job {
-                        Ok(job) => job(),
+                        Ok(job) => {
+                            // عزل الانهيار لكل مهمة حتى يبقى الخيط حيًا في الحلقة؛ إسقاط reply_tx يُعيد WorkerPanicked
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                        }
                         Err(_) => break, // إغلاق المرسِل ينهي خيط المعالج بنظافة
                     }
                 })
@@ -310,5 +313,21 @@ mod tests {
             "expected dedicated CPU thread, got: {thread_name}"
         );
         assert_eq!(checksum, 500_500);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dedicated_cpu_pool_survives_more_panics_than_worker_threads() {
+        let num_threads = 2;
+        let cpu_pool = DedicatedCpuPool::new(num_threads, 4);
+
+        for idx in 0..(num_threads + 2) {
+            let panicked: Result<u64, BlockingError> = cpu_pool
+                .try_compute(move || panic!("simulated CPU worker panic #{idx}"))
+                .await;
+            assert_eq!(panicked, Err(BlockingError::WorkerPanicked));
+        }
+
+        let healthy = cpu_pool.try_compute(|| 21u64 * 2).await;
+        assert_eq!(healthy, Ok(42));
     }
 }

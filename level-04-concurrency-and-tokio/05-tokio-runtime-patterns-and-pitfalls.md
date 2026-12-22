@@ -227,41 +227,43 @@ where
 ```rust
 // ❌ [runtime] استخدام `let _ = permit;` يُسقط التصريح فورًا قبل التنفيذ الحاجب فيتجاوز التزامن السقف المحدّد!
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::Duration;
 
 struct Permit {
-    active: Arc<AtomicUsize>,
+    release_tx: mpsc::SyncSender<()>,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::AcqRel);
+        let _ = self.release_tx.send(());
     }
 }
 
-fn acquire(active: &Arc<AtomicUsize>, peak: &AtomicUsize) -> Permit {
-    let cur = active.fetch_add(1, Ordering::AcqRel) + 1;
-    peak.fetch_max(cur, Ordering::AcqRel);
-    Permit { active: Arc::clone(active) }
+fn acquire(rx: &mpsc::Receiver<()>, tx: &mpsc::SyncSender<()>) -> Permit {
+    rx.recv().unwrap(); // ينتظر توفر خانة واحدة فقط (سقف التزامن = 1)
+    Permit {
+        release_tx: tx.clone(),
+    }
 }
 
 fn main() {
-    let active = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.send(()).unwrap(); // تصريح وحيد متاح في القناة
+
     let peak_inside_work = Arc::new(AtomicUsize::new(0));
     let real_inside = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(2));
     let mut handles = Vec::new();
 
     for _ in 0..2 {
-        let permit = acquire(&active, &AtomicUsize::new(0));
+        let permit = acquire(&rx, &tx);
         let real_inside = Arc::clone(&real_inside);
         let peak_inside_work = Arc::clone(&peak_inside_work);
-        let barrier = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             let _ = permit; // ❌ سقط التصريح هنا فورًا قبل الدخول إلى العمل الحاجب!
             let cur = real_inside.fetch_add(1, Ordering::AcqRel) + 1;
             peak_inside_work.fetch_max(cur, Ordering::AcqRel);
-            barrier.wait(); // كلا الخيطين ينفّذان العمل الحاجب معًا رغم نية تقييد السقف بـ 1
+            thread::sleep(Duration::from_millis(80)); // نافذة عمل حاجب قصيرة
             real_inside.fetch_sub(1, Ordering::AcqRel);
         }));
     }
@@ -295,11 +297,25 @@ fn main() {
 - **PostgreSQL (`SELECT ... FOR UPDATE SKIP LOCKED`):** يتجاوز كل عامل الصفوف المقفولة حاليًا لدى عمّال آخرين دون انتظار القفل (**Zero Lock Contention**)، ويسحب عقد إيجار ذرّيًا مع زيادة `attempts` وتحديد `locked_until`:
 
 ```sql
-WITH claimed AS (
+WITH expired_dlq AS (
+    UPDATE outbox_jobs
+    SET status = 'dead_letter',
+        last_error = 'lease expired after exhausting max_attempts'
+    WHERE id IN (
+        SELECT id
+        FROM outbox_jobs
+        WHERE status = 'leased'
+          AND locked_until <= now()
+          AND attempts >= max_attempts
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING id
+),
+claimed AS (
     SELECT id
     FROM outbox_jobs
     WHERE (status = 'queued' AND run_at <= now())
-       OR (status = 'leased' AND locked_until <= now())
+       OR (status = 'leased' AND locked_until <= now() AND attempts < max_attempts)
     ORDER BY run_at ASC, id ASC
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -314,6 +330,8 @@ FROM claimed
 WHERE j.id = claimed.id
 RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts, j.max_attempts;
 ```
+
+> **لماذا نقيّد استرداد الإيجار المنتهي بـ `attempts < max_attempts`؟** إذا كانت المهمة رسالة سامة (`Poison Pill`) تتسبّب في انهيار العامل أو تعليقه قبل استدعاء `fail_or_dlq`، فإن استرداد أي صف منتهي الإيجار بلا سقف يعيد تشغيلها إلى الأبد. حارس `attempts < max_attempts` مع تحويل الصفوف المستنفدة إلى `dead_letter` (في `expired_dlq`) يقطع حلقة الانهيار المتكرّر ويحمي بقية الطابور من المجاعة.
 
 - **SQLite / `libsql` (Turso) بوضع WAL و `BEGIN IMMEDIATE`:** لأن SQLite/`libsql` يعتمد كاتبًا واحدًا متسلسلًا (`Single-Writer`)، فعّل `PRAGMA journal_mode = WAL;` و `PRAGMA busy_timeout = 5000;` وابدأ معاملة السحب بـ **`BEGIN IMMEDIATE`** (لحيازة قفل الكتابة `RESERVED` منذ البداية وتفادي جمود الترقية `SQLITE_BUSY`) ثم نفّذ تحديثًا ذرّيًا (`UPDATE outbox_jobs SET ... WHERE id = (SELECT id FROM outbox_jobs WHERE ... LIMIT 1) RETURNING *`).
 
@@ -380,7 +398,7 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 #### تفكيك الصياغة (`JoinSet<T>` و `CancellationToken`)
 
 - **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
-- **`CancellationToken` (من `tokio-util`):** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()` دون إغلاق القنوات بعشوائية، ويُمرَّر للعمّال ليقرّروا إمّا إكمال عملهم القصير أو استدعاء `release_lease()` لتحرير العقد فورًا لعقدة أخرى.
+- **`CancellationToken` وحارس الإسقاط (`DropGuard`) لنبض القلب:** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()` دون إغلاق القنوات بعشوائية، ويُمرَّر للعمّال ليقرّروا إمّا إكمال عملهم القصير أو استدعاء `release_lease()` لتحرير العقد فورًا لعقدة أخرى. **وعند إطلاق مهمة `Heartbeat` خلفية، اربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج:** فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يتجاوز التنفيذ سطر `hb_stop.cancel()` اليدوي وتواصل مهمة النبض المنفصلة تمديد `locked_until` إلى الأبد؛ أمّا `DropGuard` فيُلغيها تلقائيًا عبر RAII على كل مسار خروج حتى ينتهي العقد وتُسترد المهمة بأمان.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
 
