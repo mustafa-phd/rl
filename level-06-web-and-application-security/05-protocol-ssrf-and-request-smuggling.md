@@ -190,8 +190,54 @@ fn main() {
 يفحص المدقّق التالي ترويسات `HTTP/1.1` الخام ويرفض فوريًا أي `Bare CR/LF` أو `obs-fold` أو مسافة قبل `:` أو تكرار `Host`/`Content-Length` أو اجتماع `CL` مع `TE`:
 
 ```rust
+use std::net::Ipv6Addr;
+
 fn is_http_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn is_valid_http_port(port_str: &str) -> bool {
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
+}
+
+// RFC 9110 `uri-host [ ":" port ]`: يرفض المسافات وأحرف التحكم و@ والشرطات والمنافذ غير الصالحة
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty()
+        || !val.is_ascii()
+        || val.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return false;
+    }
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else { return false; };
+        if val[1..close].parse::<Ipv6Addr>().is_err() { return false; }
+        let rest = &val[close + 1..];
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port);
+    }
+    let host = if let Some((h, port_str)) = val.split_once(':') {
+        if !is_valid_http_port(port_str) { return false; }
+        h
+    } else {
+        val
+    };
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.contains("..")
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
@@ -241,8 +287,8 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
         let val = raw_val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("host") {
             host_count += 1;
-            if host_count > 1 || val.is_empty() {
-                return Err("duplicate or empty Host header rejected");
+            if host_count > 1 || !is_valid_http_host_header(val) {
+                return Err("duplicate or invalid Host header rejected");
             }
         } else if name.eq_ignore_ascii_case("content-length") {
             if has_cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) || val.parse::<usize>().is_err() {
@@ -276,6 +322,10 @@ fn main() {
     assert!(validate_http1_framing("GET / HTTP/1.1\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\nX-Test: bad\x07val\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: evil.com@good.com\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a/b\r\n\r\n").is_err());
+    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a:0\r\n\r\n").is_err());
+    assert_eq!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"), Ok("no-body"));
     println!("RFC 9112 HTTP/1.1 framing invariants verified");
 }
 ```
@@ -285,8 +335,53 @@ fn main() {
 عندما يضطر وكيل حافة لتخفيض `HTTP/2` إلى `HTTP/1.1`، يجب التحقق من الأحرف الصغيرة في أسماء الترويسات، ومنع ترويسات `hop-by-hop` وأحرف التحكم، ومطابقة `content-length` للطول الفعلي لجسم الإطارات:
 
 ```rust
+use std::net::Ipv6Addr;
+
 fn is_http_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn is_valid_http_port(port_str: &str) -> bool {
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && matches!(port_str.parse::<u16>(), Ok(p) if p > 0)
+}
+
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty()
+        || !val.is_ascii()
+        || val.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return false;
+    }
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else { return false; };
+        if val[1..close].parse::<Ipv6Addr>().is_err() { return false; }
+        let rest = &val[close + 1..];
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port);
+    }
+    let host = if let Some((h, port_str)) = val.split_once(':') {
+        if !is_valid_http_port(port_str) { return false; }
+        h
+    } else {
+        val
+    };
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.contains("..")
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
@@ -313,8 +408,8 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
                 return Err("H2.TE non-trailers TE header rejected");
             }
             "host" => {
-                if host_seen || val.is_empty() {
-                    return Err("H2 duplicate or empty host header rejected");
+                if host_seen || !is_valid_http_host_header(val) {
+                    return Err("H2 duplicate or invalid host header rejected");
                 }
                 host_seen = true;
             }
@@ -349,7 +444,9 @@ fn main() {
     assert!(validate_h2_downgrade(&[("x-hdr", "bad\x0bval")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "bad\x7fval")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "ok\tval")], 0).is_ok());
-    assert!(validate_h2_downgrade(&[("te", "trailers"), ("content-length", "5")], 5).is_ok());
+    assert!(validate_h2_downgrade(&[("host", "evil.com@good.com")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("host", "api.example.com:99999")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("host", "api.example.com:443"), ("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9113 H2 downgrade smuggling invariants verified");
 }
 ```
