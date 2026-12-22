@@ -223,7 +223,7 @@ fn main() {
 
 ### مفاضلات تخزين الرموز وتدويرها (`Token Rotation & Storage`)
 
-- **توليد الرموز وتدويرها:** استخدم دائمًا `CSPRNG` (`rand::rngs::OsRng` أو `getrandom`) بطول لا يقل عن 256 بت (32 بايت)، و**دوّر رمز CSRF** عند كل تسجيل دخول أو ترقية صلاحية.
+- **توليد الرموز وتدويرها:** استخدم دائمًا `CSPRNG` (`rand::rngs::OsRng` أو `getrandom`) بطول لا يقل عن 256 بت (32 بايت)، و **دوّر رمز CSRF** عند كل تسجيل دخول أو ترقية صلاحية.
 - **مفاضلات التخزين:**
   - **`HttpOnly; Secure; SameSite=Lax/Strict` Cookie (لرمز الجلسة):** محمي من سرقة `XSS` عبر `document.cookie`، لكنه يُرسل تلقائيًا فيتطلب حماية CSRF.
   - **ذاكرة JavaScript (In-Memory للـ Access Token في SPA):** غير مُرفق تلقائيًا (مقاوم لـ CSRF)، لكنه يضيع عند إعادة تحميل الصفحة ويظل معرضًا للسرقة عند وجود `XSS`.
@@ -307,7 +307,7 @@ fn main() {
 ## تحدي
 
 اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين حاسمتين:
-1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة (منع **CSWSH** و**CSRF** بما في ذلك `same-site`).
+1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة (منع **CSWSH** و **CSRF** بما في ذلك `same-site`).
 2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (Media Type قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً (منع **`JSON CSRF`** عبر `text/plain` أو `application/json-evil`).
 تحقّق من الحالات الصالحة والهجمات في `main`.
 

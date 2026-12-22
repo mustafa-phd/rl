@@ -36,7 +36,7 @@ fn check_decompression_budget(
         return Err("decompressed output exceeds hard cap");
     }
     let denom = compressed_bytes.max(1);
-    if output_bytes / denom > max_ratio {
+    if output_bytes > denom.saturating_mul(max_ratio) {
         return Err("decompression ratio bomb detected");
     }
     Ok(())
@@ -52,26 +52,29 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode_once(input: &str) -> (String, bool) {
+fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut changed = false;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
-                if let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) {
-                    out.push((hi << 4) | lo);
-                    changed = true;
-                    i += 3;
-                    continue;
-                }
-            }
+            let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return Err("truncated percent encoding rejected");
+            };
+            let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) else {
+                return Err("invalid hex digit in percent encoding");
+            };
+            out.push((hi << 4) | lo);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    (String::from_utf8_lossy(&out).into_owned(), changed)
+    let decoded = String::from_utf8(out).map_err(|_| "invalid UTF-8 after percent decoding")?;
+    Ok((decoded, changed))
 }
 
 fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
@@ -79,9 +82,9 @@ fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
     if without_query.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err("raw control character rejected");
     }
-    let (decoded, changed) = percent_decode_once(without_query);
+    let (decoded, changed) = percent_decode_once(without_query)?;
     // رفض الترميز النسبي متعدد الطبقات (مثل /%2561dmin -> /%61dmin -> /admin)
-    if changed && percent_decode_once(&decoded).1 {
+    if changed && percent_decode_once(&decoded)?.1 {
         return Err("multi-layer percent encoding rejected");
     }
     // فشل مغلق عند ظهور ? أو # أو أي حرف تحكم ASCII بعد فك الترميز لمنع بتر اجتياز .. مثل /%3f/../admin و /%23/../admin و /admin%00
@@ -104,7 +107,7 @@ fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
 }
 
 fn is_admin_path(raw_path: &str) -> bool {
-    // فشل مغلق (Fail-Closed): أي ترميز مزدوج/متعدد الطبقات يُعامل كمسار محظور
+    // فشل مغلق (Fail-Closed): أي ترميز مشوّه أو متعدد الطبقات أو UTF-8 غير صالح يُعامل كمسار محظور
     canonical_first_segment(raw_path).map_or(true, |seg| seg.eq_ignore_ascii_case("admin"))
 }
 
@@ -114,9 +117,11 @@ fn main() {
     assert!(parse_bounded_header(&[0, 1, 0, 200, 9], 64).is_err());
     assert_eq!(parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64), Ok((7, b"OK".as_slice())));
 
-    // قنبلة ضغط: 1 KiB مضغوطة تنتفخ إلى 50 MiB -> مرفوضة فورًا
+    // قنبلة ضغط: 1 KiB مضغوطة تنتفخ إلى 50 MiB -> مرفوضة فورًا، والتحقق من الحد الدقيق للنسبة
     assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
     assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
+    assert!(check_decompression_budget(100, 1001, 10_000, 10).is_err());
+    assert!(check_decompression_budget(100, 1000, 10_000, 10).is_ok());
 
     // كل محاولات Patch Bypass (بما فيها .. وترميز % ومعاملات ;) تُكتشف كمسار إداري واحد!
     for bypass in [
@@ -142,9 +147,12 @@ fn main() {
         assert!(is_admin_path(bypass), "failed to catch {bypass}");
     }
     assert!(canonical_first_segment("/%2561dmin").is_err());
-    // ترميز % مشوّه لا يسبب panic أبدًا
-    assert!(!is_admin_path("/%"));
-    assert!(!is_admin_path("/%ZZ/ok"));
+    // ترميز % مشوّه أو UTF-8 غير صالح يفشل بإغلاق (Fail-Closed) بلا panic أبدًا
+    assert!(is_admin_path("/%"));
+    assert!(is_admin_path("/%ZZ/ok"));
+    assert!(is_admin_path("/admin%ZZ"));
+    assert!(is_admin_path("/admin%FF"));
+    assert!(!is_admin_path("/public/items"));
     println!("No-panic parser, zip-bomb guard & path canonicalizer verified");
 }
 ```
