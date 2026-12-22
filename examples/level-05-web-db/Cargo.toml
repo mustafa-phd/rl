@@ -18,7 +18,7 @@ thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tonic = { version = "0.12", default-features = false, features = ["codegen", "prost"] }
-tower = { version = "0.5", features = ["limit", "load-shed", "timeout", "util"] }
+tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "timeout", "util"] }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [dev-dependencies]
