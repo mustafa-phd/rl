@@ -17,6 +17,8 @@
 ```rust
 use std::collections::HashMap;
 use std::fmt;
+use std::ptr;
+use std::sync::atomic::{compiler_fence, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg {
@@ -25,11 +27,24 @@ enum PinnedAlg {
 }
 
 // ربط مادة المفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ HMAC،
-// ومنع `Copy`/`Clone` و`PartialEq`/`Eq` وحجب `Debug` يحمي سرّ HMAC من النسخ الصامت
-// والمقارنة العرضية بـ `==` غير ثابتة الزمن والتسريب في السجلات!
+// ومنع `Copy`/`Clone` و`PartialEq`/`Eq` وحجب `Debug` وتصفير `HmacSecret` عند `Drop`
+// يحمي سرّ HMAC من النسخ الصامت والمقارنة العرضية بـ `==` والتسريب في السجلات أو الذاكرة المحرَّرة!
 enum KeyMaterial {
     Ed25519Public([u8; 32]),
     HmacSecret([u8; 32]),
+}
+
+impl Drop for KeyMaterial {
+    fn drop(&mut self) {
+        if let KeyMaterial::HmacSecret(secret) = self {
+            for byte in secret {
+                // SAFETY: `byte` مرجع صالح وحصري لبايت داخل المصفوفة؛
+                // write_volatile يمنع LLVM من حذف التصفير كـ Dead Store قبل تحرير الذاكرة.
+                unsafe { ptr::write_volatile(byte, 0); }
+            }
+            compiler_fence(Ordering::SeqCst);
+        }
+    }
 }
 
 impl fmt::Debug for KeyMaterial {
@@ -237,7 +252,7 @@ fn main() {
 
 - **مدة الصلاحية الصريحة `JwtClaimsView<'a>` و `Result<&'a str, TokenError>`:** تربط `'a` شريحة `sub` المُرجَعة مباشرةً بذاكرة المخزن المؤقت للرمز الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &ValidationPolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
 - **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` أو `vtable`.
-- **تعداد `KeyMaterial` بدل `&[u8]` الخام:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط بين المفاتيح (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
+- **تعداد `KeyMaterial` بدل `&[u8]` الخام وتصفير `HmacSecret` عند `Drop`:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط بين المفاتيح (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير. ولأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح السري عالقة في الذاكرة المحرَّرة (`Heap`/`Stack`) أو ملفات تفريغ النواة (`Core Dumps`) بعد انتهاء عمر القيمة.
 - **`exp.saturating_add(policy.leeway_secs)`:** إذا أرسل مهاجم `exp = u64::MAX`، فإن الجمع العادي `exp + leeway` يسبّب `panic!` في وضع التصحيح أو التفافًا إلى رقم صغير في وضع الإطلاق؛ أما `saturating_add` فيتشبّع عند `u64::MAX` بأمان.
 - **`subtle::Choice` مقابل `bool` في الإنتاج:** `Choice` يغلّف `u8` (`0` أو `1`) خلف حاجز تحسين يمنع محسّن LLVM من استبدال الأقنعة البتّية بتفرّعات شرطية (`jmp`)، كما أن تغليف المفاتيح السرية في `#[derive(Zeroize, ZeroizeOnDrop)]` يمسحها عند `Drop` ويحجبها في `Debug`.
 - **نمط الحالة الوهمية (`Phantom Typestate`) في `UntrustedToken::<Public, V4>`:** يظهر هذا التعبير بصيغة **Turbofish (`::<Purpose, Version>`)** في مثال `pasetors` أدناه؛ النوعان `Public` و `V4` هما **أنواع علامات بحجم صفر (`Zero-Sized Marker Types`)** تُحمَل داخليًا عبر `PhantomData<(Purpose, Version)>` بلا أي بايت إضافي في الذاكرة. النتيجة الهندسية: يفصل المترجم وقت الترجمة بين `UntrustedToken` (رمز خام لم يُتحقق منه بعد) و `TrustedToken` (لا يُبنى إلا عبر `public::verify`)، ويمنع تمرير رمز `Local` أو `V2` إلى دالة تتوقع `Public` و `V4`!
