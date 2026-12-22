@@ -375,7 +375,9 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
     }
 
     if hdr.e_phnum > 0 {
-        if hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE {
+        if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64
+            || hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE
+        {
             return None;
         }
         let ph_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
@@ -433,10 +435,36 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
         assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
         assert_eq!(data.get(6), Some(&1));
+        if hdr.e_phnum > 0 {
+            assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
+        }
         assert!(hdr.program_table(data).is_ok());
         if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
             assert_eq!(phdrs.len(), usize::from(hdr.e_phnum));
             assert!(phdrs.iter().all(|phdr| !phdr.is_rwx()));
+            let mut load_pages: Vec<(u64, u64)> = phdrs
+                .iter()
+                .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
+                .map(|phdr| {
+                    let page_size = phdr.p_align.max(binary_vm::ELF64_PAGE_SIZE);
+                    let page_start = phdr.p_vaddr & !(page_size - 1);
+                    let vaddr_end = phdr
+                        .p_vaddr
+                        .checked_add(phdr.p_memsz)
+                        .expect("validated PT_LOAD vaddr_end");
+                    let page_end = vaddr_end
+                        .checked_next_multiple_of(page_size)
+                        .expect("validated PT_LOAD page_end");
+                    (page_start, page_end)
+                })
+                .collect();
+            load_pages.sort_unstable();
+            for pair in load_pages.windows(2) {
+                assert!(
+                    pair[1].0 >= pair[0].1,
+                    "validated PT_LOAD page ranges must not overlap"
+                );
+            }
         }
         let _ = hdr.section_table(data);
     }
@@ -647,6 +675,15 @@ mod tests {
         bad_elf_ver[6] = 0;
         fuzz_parse_binary(&bad_elf_ver);
 
+        // عينة ELF64 يتداخل فيها e_phoff مع الترويسة الثابتة (< 64) يجب أن تتطابق مع المحلّل المرجعي
+        let mut overlap_phoff_elf = valid_elf;
+        overlap_phoff_elf[32..40].copy_from_slice(&8u64.to_le_bytes());
+        assert_eq!(
+            binary_vm::parse_elf64_header(&overlap_phoff_elf),
+            Err(binary_vm::BinaryParseError::OverlappingHeaderRegion)
+        );
+        fuzz_parse_binary(&overlap_phoff_elf);
+
         let mut valid_pe = vec![0u8; 128];
         valid_pe[0..2].copy_from_slice(b"MZ");
         valid_pe[60..64].copy_from_slice(&80u32.to_le_bytes());
@@ -817,8 +854,8 @@ mod tests {
         );
         fuzz_parse_binary(&exec_stack);
 
-        // عينة شرائح PT_LOAD متداخلة في الذاكرة الافتراضية تُرفض بلا panic
-        let mut overlapping = elf;
+        // عينة شرائح PT_LOAD متداخلة بالبايت تُرفض بلا panic
+        let mut overlapping = elf.clone();
         write_phdr(
             &mut overlapping,
             1,
@@ -831,5 +868,28 @@ mod tests {
             0x1000,
         );
         fuzz_parse_binary(&overlapping);
+
+        // عينة شريحتين PT_LOAD منفصلتين بالبايت لكن على نفس صفحة 4 KiB (R+X و R+W) تُرفض بلا panic
+        let mut same_page_wx = elf;
+        write_phdr(
+            &mut same_page_wx,
+            1,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0x300,
+            0x40_0300,
+            64,
+            64,
+            0x1000,
+        );
+        let hdr = binary_vm::parse_elf64_header(&same_page_wx).unwrap();
+        assert_eq!(
+            binary_vm::parse_elf64_program_headers(&same_page_wx, &hdr),
+            Err(binary_vm::PhdrError::OverlappingLoadSegments {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+        fuzz_parse_binary(&same_page_wx);
     }
 }

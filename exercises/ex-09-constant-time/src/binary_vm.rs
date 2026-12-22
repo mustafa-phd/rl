@@ -48,7 +48,7 @@ pub enum ElfError {
     UnsupportedHeaderVersion(u32),
     /// حقل `e_ehsize` (`hdr[52..54]`) لا يساوي `64` (حجم ترويسة `ELF64`).
     InvalidHeaderSize(u16),
-    /// جدول `Program Headers` يفيض حسابيًا أو يخرج عن حدود الملف أو `phentsize < 56`.
+    /// جدول `Program Headers` يتداخل مع الترويسة (`phoff < 64`) أو يفيض حسابيًا أو يخرج عن حدود الملف أو `phentsize < 56`.
     InvalidProgramHeaderTable,
 }
 
@@ -66,7 +66,7 @@ pub enum ElfError {
 /// 7. اقرأ `e_type` (`16..18`) و `machine` (`18..20`) و `entry_point` (`24..32`)
 ///    و `phoff` (`32..40`) و `phentsize` (`54..56`) و `phnum` (`56..58`) بترتيب البايتات الصحيح.
 /// 8. إذا كان `phnum > 0`:
-///    - اشترط `phentsize >= 56`.
+///    - اشترط `phoff >= 64` (عدم تداخل الجدول مع ترويسة `ELF64` الثابتة) و `phentsize >= 56`.
 ///    - احسب `table_size = u64::from(phentsize).checked_mul(u64::from(phnum))`
 ///      و `table_end = phoff.checked_add(table_size)`.
 ///    - حوّل `phoff` و `table_end` بـ `usize::try_from` وتحقّق من وجود `raw.get(start..end)`.
@@ -320,6 +320,15 @@ mod tests {
             parse_elf64_magic_and_class(&oob_phdr),
             Err(ElfError::InvalidProgramHeaderTable)
         );
+
+        // جدول Program Headers يتداخل مع ترويسة ELF64 الثابتة (phoff < 64 مع phnum > 0)
+        for bad_phoff in [0u64, 8, 63] {
+            let overlapping_phdr = sample_elf64(true, bad_phoff, 56, 1, 128);
+            assert_eq!(
+                parse_elf64_magic_and_class(&overlapping_phdr),
+                Err(ElfError::InvalidProgramHeaderTable)
+            );
+        }
     }
 
     #[test]

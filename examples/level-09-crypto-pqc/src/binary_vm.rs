@@ -13,6 +13,9 @@ pub const ELF64_PHDR_MIN_SIZE: u16 = 56;
 /// الحد الأدنى لحجم مدخل جدول ترويسات المقاطع (`Elf64_Shdr`) في `ELF64`.
 pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
 
+/// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `PT_LOAD` وسياسة `W^X` على مستوى الصفحة.
+pub const ELF64_PAGE_SIZE: u64 = 0x1000;
+
 /// الحد الأدنى لترويسة DOS في ملفات `PE` لقراءة `MZ` وإزاحة `e_lfanew` عند `60..64`.
 pub const PE_DOS_HEADER_MIN_LEN: usize = 64;
 
@@ -171,7 +174,7 @@ impl fmt::Display for BinaryParseError {
                 )
             }
             Self::OverlappingHeaderRegion => {
-                f.write_str("PE/COFF header or section table overlaps DOS/PE header region")
+                f.write_str("ELF64 or PE/COFF table overlaps fixed header region")
             }
             Self::OffsetOverflow => f.write_str("binary offset or size arithmetic overflow"),
             Self::OutOfBounds => f.write_str("binary offset or region out of bounds"),
@@ -199,10 +202,14 @@ pub struct Elf64Header {
 
 impl Elf64Header {
     /// يقتطع شريحة جدول ترويسات البرنامج (`Program Header Table`) صفري النسخ
-    /// مع التحقق من `e_phentsize >= 56` عند `e_phnum > 0` ومن حدود الملف.
+    /// مع التحقق من عدم تداخله مع ترويسة `ELF64` (`e_phoff >= 64`) ومن `e_phentsize >= 56`
+    /// عند `e_phnum > 0` ومن حدود الملف.
     pub fn program_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
         if self.e_phnum == 0 {
             return Ok(&[]);
+        }
+        if self.e_phoff < ELF64_HEADER_LEN as u64 {
+            return Err(BinaryParseError::OverlappingHeaderRegion);
         }
         if self.e_phentsize < ELF64_PHDR_MIN_SIZE {
             return Err(BinaryParseError::InvalidProgramHeaderSize(self.e_phentsize));
@@ -216,10 +223,14 @@ impl Elf64Header {
     }
 
     /// يقتطع شريحة جدول المقاطع (`Section Header Table`) صفري النسخ بعد التحقق
-    /// من `e_shentsize >= 64` عند `e_shnum > 0` ومن عدم حدوث فيضان في `e_shnum * e_shentsize`.
+    /// من عدم تداخله مع ترويسة `ELF64` (`e_shoff >= 64`) ومن `e_shentsize >= 64`
+    /// عند `e_shnum > 0` ومن عدم حدوث فيضان في `e_shnum * e_shentsize`.
     pub fn section_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
         if self.e_shnum == 0 {
             return Ok(&[]);
+        }
+        if self.e_shoff < ELF64_HEADER_LEN as u64 {
+            return Err(BinaryParseError::OverlappingHeaderRegion);
         }
         if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
             return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
@@ -527,7 +538,12 @@ pub fn parse_elf64_program_headers(
                 });
             }
             if phdr.p_memsz > 0 {
-                load_ranges.push((phdr.p_vaddr, vaddr_end, index));
+                let page_size = phdr.p_align.max(ELF64_PAGE_SIZE);
+                let page_start = phdr.p_vaddr & !(page_size - 1);
+                let page_end = vaddr_end
+                    .checked_next_multiple_of(page_size)
+                    .ok_or(PhdrError::VirtualAddressOverflow { index })?;
+                load_ranges.push((page_start, page_end, index));
             }
         }
 
@@ -1772,10 +1788,10 @@ mod tests {
             })
         );
 
-        // 8) نطاقان نصف مفتوحَين متلامسان دون تداخل ([0x40_1000, 0x40_2000) و [0x40_2000, 0x40_3000)) ينجحان
+        // 8) نطاقان نصف مفتوحَين متلامسان على حدود صفحات كاملة ([0x40_1000, 0x40_2000) و [0x40_2000, 0x40_3000)) ينجحان
         let touching_sorted = make_two_load_elf(
-            (0x200, 0x40_1200, 64, 0x1000, 0x1000),
-            (0x200, 0x40_2200, 64, 0x1000, 0x1000),
+            (0x0, 0x40_1000, 64, 0x1000, 0x1000),
+            (0x0, 0x40_2000, 64, 0x1000, 0x1000),
         );
         let hdr = parse_elf64_header(&touching_sorted).unwrap();
         assert_eq!(
@@ -1786,8 +1802,8 @@ mod tests {
         );
 
         let touching_unsorted = make_two_load_elf(
-            (0x200, 0x40_2200, 64, 0x1000, 0x1000),
-            (0x200, 0x40_1200, 64, 0x1000, 0x1000),
+            (0x0, 0x40_2000, 64, 0x1000, 0x1000),
+            (0x0, 0x40_1000, 64, 0x1000, 0x1000),
         );
         let hdr = parse_elf64_header(&touching_unsorted).unwrap();
         assert_eq!(
@@ -1796,6 +1812,64 @@ mod tests {
                 .len(),
             2
         );
+
+        // 9) شريحتان PT_LOAD متجاورتان بالبايت (PF_R|PF_X و PF_R|PF_W) على نفس صفحة 4 KiB تُرفضان لمنع كسر W^X الصفحي
+        let mut same_page_wx = make_two_load_elf(
+            (0x100, 0x40_0100, 64, 64, 0x1000),
+            (0x200, 0x40_0200, 64, 64, 0x1000),
+        );
+        same_page_wx[64 + 4..64 + 8].copy_from_slice(&(PF_R | PF_X).to_le_bytes());
+        same_page_wx[64 + 56 + 4..64 + 56 + 8].copy_from_slice(&(PF_R | PF_W).to_le_bytes());
+        let hdr = parse_elf64_header(&same_page_wx).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&same_page_wx, &hdr),
+            Err(PhdrError::OverlappingLoadSegments {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+
+        // 10) فيضان التقريب للأعلى لحد الصفحة (vaddr_end لا يفيض بذاته لكن تقريبه إلى 0x1000 أو p_align يفيض عن u64)
+        let page_round_overflow = make_two_load_elf(
+            (0x0, u64::MAX - 0xFFF, 0, 1, 0x1000),
+            (0x400, 0x40_1400, 64, 64, 0x1000),
+        );
+        let hdr = parse_elf64_header(&page_round_overflow).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&page_round_overflow, &hdr),
+            Err(PhdrError::VirtualAddressOverflow { index: 0 })
+        );
+
+        let large_align_overflow = make_two_load_elf(
+            (0x0, 1u64 << 63, 0, 1, 1u64 << 63),
+            (0x400, 0x40_1400, 64, 64, 0x1000),
+        );
+        let hdr = parse_elf64_header(&large_align_overflow).unwrap();
+        assert_eq!(
+            parse_elf64_program_headers(&large_align_overflow, &hdr),
+            Err(PhdrError::VirtualAddressOverflow { index: 0 })
+        );
+
+        // 11) رفض تداخل جدول Program Headers أو Section Headers مع ترويسة ELF64 الثابتة (< 64 بايت)
+        for bad_off in [0u64, 8, 63] {
+            let mut overlap_phoff = sample_elf64_le();
+            overlap_phoff[32..40].copy_from_slice(&bad_off.to_le_bytes());
+            assert_eq!(
+                parse_elf64_header(&overlap_phoff),
+                Err(BinaryParseError::OverlappingHeaderRegion)
+            );
+
+            let mut overlap_shoff = sample_elf64_le();
+            overlap_shoff[40..48].copy_from_slice(&bad_off.to_le_bytes());
+            let hdr = parse_elf64_header(&overlap_shoff).unwrap();
+            assert_eq!(
+                hdr.section_table(&overlap_shoff),
+                Err(BinaryParseError::OverlappingHeaderRegion)
+            );
+        }
+        assert!(BinaryParseError::OverlappingHeaderRegion
+            .to_string()
+            .contains("ELF64"));
     }
 
     #[test]
