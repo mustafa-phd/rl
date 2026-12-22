@@ -179,7 +179,7 @@ impl<const N: usize> ServiceHandle<N> {
                 }
             }
             BackpressurePolicy::WaitWithTimeout(timeout) => {
-                let deadline = Instant::now() + timeout;
+                let mut deadline: Option<Option<Instant>> = None;
                 loop {
                     // تسجيل إشعار الانتظار قبل القفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
                     let notified = self.shared.space_available.notified();
@@ -207,10 +207,20 @@ impl<const N: usize> ServiceHandle<N> {
                         }
                     }
 
-                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                        let mut state = self.lock_state();
-                        state.report.frames_rejected_backpressure += 1;
-                        return Err(ServiceError::BackpressureTimeout);
+                    let resolved_deadline =
+                        *deadline.get_or_insert_with(|| Instant::now().checked_add(timeout));
+
+                    match resolved_deadline {
+                        Some(target) => {
+                            if tokio::time::timeout_at(target, notified).await.is_err() {
+                                let mut state = self.lock_state();
+                                state.report.frames_rejected_backpressure += 1;
+                                return Err(ServiceError::BackpressureTimeout);
+                            }
+                        }
+                        None => {
+                            notified.await;
+                        }
                     }
                 }
             }
@@ -804,5 +814,212 @@ mod tests {
             handle.submit_raw(&mk(2)).await,
             Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
         ));
+    }
+
+    #[tokio::test]
+    async fn backpressure_wait_with_max_timeout_empty_and_space_release() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Heartbeat, seq, vec![])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::MAX),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let release = Arc::clone(&release_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                }
+            },
+        );
+        let handle = service.handle();
+
+        // المسار السريع على طابور فارغ لا يجب أن ينهار بطفح Instant مع Duration::MAX
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle.submit_raw(&mk(2)).await.unwrap();
+        assert_eq!(handle.queued_len(), 1);
+
+        // المسار البطيء على طابور ممتلئ مع Duration::MAX ينتظر دون طفح ويستيقظ فور توفر خانة
+        let waiter_handle = handle.clone();
+        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        worker_release.notify_one();
+        let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_submit)
+            .await
+            .expect("WaitWithTimeout(Duration::MAX) waiter must wake when space is released")
+            .expect("waiter task should not panic");
+        assert_eq!(waiter_res, Ok(()));
+
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 3);
+        assert_eq!(report.frames_processed, 3);
+        assert_eq!(report.frames_rejected_backpressure, 0);
+    }
+
+    #[tokio::test]
+    async fn backpressure_wait_with_max_timeout_wakes_on_shutdown_and_worker_exit() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Command, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        // 1) الإيقاظ عند الإغلاق المنظّم (shutdown)
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service_shutdown = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::MAX),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let release = Arc::clone(&release_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                }
+            },
+        );
+        let handle_shutdown = service_shutdown.handle();
+
+        handle_shutdown.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle_shutdown.submit_raw(&mk(2)).await.unwrap();
+        assert_eq!(handle_shutdown.queued_len(), 1);
+
+        let waiter_handle = handle_shutdown.clone();
+        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let shutdown_task = tokio::spawn(service_shutdown.shutdown());
+        let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_submit)
+            .await
+            .expect("WaitWithTimeout(Duration::MAX) waiter must wake immediately on shutdown")
+            .expect("waiter task should not panic");
+        assert_eq!(waiter_res, Err(ServiceError::ShuttingDown));
+
+        worker_release.notify_one();
+        let report = tokio::time::timeout(Duration::from_millis(500), shutdown_task)
+            .await
+            .expect("shutdown should drain queued frames after worker release")
+            .expect("shutdown task should not panic")
+            .expect("graceful shutdown should succeed");
+        assert_eq!(report.frames_accepted, 2);
+        assert_eq!(report.frames_processed, 2);
+        assert_eq!(report.frames_rejected_backpressure, 0);
+
+        // 2) الإيقاظ عند انهيار العامل (worker exit)
+        let worker_started = Arc::new(Notify::new());
+        let trigger_panic = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let panic_clone = Arc::clone(&trigger_panic);
+
+        let service_panic = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::MAX),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let trigger = Arc::clone(&panic_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        trigger.notified().await;
+                        panic!("simulated worker panic under WaitWithTimeout(Duration::MAX)");
+                    }
+                }
+            },
+        );
+        let handle_panic = service_panic.handle();
+
+        handle_panic.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle_panic.submit_raw(&mk(2)).await.unwrap();
+
+        let waiter_handle = handle_panic.clone();
+        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        trigger_panic.notify_one();
+        let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_submit)
+            .await
+            .expect("WaitWithTimeout(Duration::MAX) waiter must wake immediately on worker panic")
+            .expect("waiter task should not panic");
+        assert_eq!(waiter_res, Err(ServiceError::WorkerExited));
+        assert_eq!(
+            service_panic.shutdown().await,
+            Err(ServiceError::WorkerExited)
+        );
+    }
+
+    #[tokio::test]
+    async fn backpressure_wait_with_zero_timeout_empty_vs_full() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::ZERO),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let release = Arc::clone(&release_clone);
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                }
+            },
+        );
+        let handle = service.handle();
+
+        // مع Duration::ZERO ينجح الإدراج على المسار السريع عند توفر خانة
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle.submit_raw(&mk(2)).await.unwrap();
+        assert_eq!(handle.queued_len(), 1);
+
+        // وعند امتلاء الطابور يعود فورًا بـ BackpressureTimeout
+        let full_res = tokio::time::timeout(Duration::from_millis(500), handle.submit_raw(&mk(3)))
+            .await
+            .expect("WaitWithTimeout(Duration::ZERO) must not hang on full queue");
+        assert_eq!(full_res, Err(ServiceError::BackpressureTimeout));
+
+        worker_release.notify_one();
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 2);
+        assert_eq!(report.frames_processed, 2);
+        assert_eq!(report.frames_rejected_backpressure, 1);
     }
 }
