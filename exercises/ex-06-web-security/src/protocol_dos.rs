@@ -539,6 +539,30 @@ mod tests {
             Err(ProtocolError::GraphQlDepthExceeded { max_depth: 3 })
         );
 
+        let bounded_input_obj = "query { user(filter: { a: { b: { c: 1 } } }) { name } }";
+        assert_eq!(
+            check_graphql_budget(bounded_input_obj, limits),
+            Ok(GraphQlStats {
+                max_depth_seen: 2,
+                aliases_seen: 0,
+            })
+        );
+
+        let escaped_quote_query = r#"{ user(note: "a\" {{{ : ") { id } }"#;
+        assert_eq!(
+            check_graphql_budget(escaped_quote_query, limits),
+            Ok(GraphQlStats {
+                max_depth_seen: 2,
+                aliases_seen: 0,
+            })
+        );
+
+        let escaped_backslash_too_deep = r#"{ user(note: "\\") { a { b { c { d } } } } }"#;
+        assert_eq!(
+            check_graphql_budget(escaped_backslash_too_deep, limits),
+            Err(ProtocolError::GraphQlDepthExceeded { max_depth: 3 })
+        );
+
         let block_string_query = r#"{ post(body: """hello \""" {{{ : }}} world""") { id } }"#;
         assert_eq!(
             check_graphql_budget(block_string_query, limits),
