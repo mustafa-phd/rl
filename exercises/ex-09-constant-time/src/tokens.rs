@@ -2,7 +2,7 @@
 //!
 //! الهدف: تطبيق بدائيات أمن الرموز بصفر تبعيات خارجية (`std` فقط) وتحت `#[forbid(unsafe_code)]`:
 //! 1. **التحقق الصارم من ترويسة `JWT` (`validate_jwt_header`):** رفض `alg: none` وأي خوارزمية
-//!    غير `"HS256"`، ورفض أي معرّف مفتاح `kid` غير مثبّت (`pinned_kid`).
+//!    غير `"HS256"`، ورفض أي معرّف مفتاح `kid` غير مثبّت (`pinned_kid`) أو غير آمن (`UnsafeKid`).
 //! 2. **التحقق من مطالبات `JWT` (`validate_jwt_claims`):** فحص `iss` و `aud` و `exp` و `nbf`
 //!    مع هامش السماح (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add`).
 //! 3. **ترميز `PAE` القياسي (`pae_encode`):** ترميز `Pre-Authentication Encoding` وفق مواصفة
@@ -49,6 +49,8 @@ pub enum TokenValidationError {
     UnsupportedAlgorithm,
     /// معرّف المفتاح `kid` لا يطابق المفتاح المثبّت في السياسة.
     UnpinnedKeyId,
+    /// معرّف المفتاح `kid` غير آمن (فارغ، أو يتجاوز 128 بايت، أو يحتوي على اجتياز مسار أو أحرف غير مسموح بها).
+    UnsafeKid,
     /// هامش السماح `leeway_secs` يتجاوز السقف الأمني [`MAX_LEEWAY_SECS`].
     ExcessiveLeeway,
     /// المُصدر `iss` لا يطابق القيمة المتوقَّعة.
@@ -61,15 +63,23 @@ pub enum TokenValidationError {
     TokenNotYetValid,
 }
 
-/// تحقّق بصرامة من ترويسة `JWT`:
-/// - اقبل فقط `header.alg == "HS256"` (ارفض `"none"` و `"None"` و `"RS256"` وغيرها بـ `UnsupportedAlgorithm`).
-/// - تحقّق من أن `header.kid == pinned_kid` (وإلا أعد `UnpinnedKeyId`).
+/// تحقّق بصرامة من ترويسة `JWT` وفق ترتيب فحص حتمي يغلق خلط الخوارزميات وحقن `kid`:
+///
+/// 1. **الخوارزمية (`alg`) أولًا:** اقبل فقط `header.alg == "HS256"`؛ وإلا أعد
+///    `Err(TokenValidationError::UnsupportedAlgorithm)` قبل أي فحص على `kid`
+///    (حتى لا يُخفي خطأ `kid` ترويسة محظورة مثل `"none"` أو `"RS256"`).
+/// 2. **تثبيت المفتاح (`pinned_kid`) ثانيًا:** تحقّق من `header.kid == pinned_kid`؛ وإلا أعد
+///    `Err(TokenValidationError::UnpinnedKeyId)`.
+/// 3. **أمان `kid` ثالثًا (حتى لو طابق `pinned_kid`):** ارفض بـ `Err(TokenValidationError::UnsafeKid)`
+///    إذا كان `header.kid` فارغًا، أو أطول من `128` بايت، أو يساوي `"."`، أو يحتوي على `".."` أو `/`
+///    أو `\` أو مسافات بيضاء أو أحرف تحكم، أو احتوى أي بايت خارج ASCII `[A-Za-z0-9._-]`.
+///    مثال صالح: `"key-2026_01.v1"`؛ أمثلة مرفوضة: `"."`، `"../x"`، `"key/1"`، وطول `129` بايت.
 #[allow(unused_variables)]
 pub fn validate_jwt_header(
     header: &JwtHeaderView<'_>,
     pinned_kid: &str,
 ) -> Result<(), TokenValidationError> {
-    todo!("ارفض أي خوارزمية غير HS256 ثم تحقّق من مطابقة kid لـ pinned_kid")
+    todo!("تحقّق بالترتيب من alg == HS256 ثم kid == pinned_kid ثم أمان kid")
 }
 
 /// تحقّق بصرامة من مطالبات `JWT` وفق `policy`:
@@ -141,6 +151,67 @@ mod tests {
             validate_jwt_header(&unpinned, "key-2026-01"),
             Err(TokenValidationError::UnpinnedKeyId)
         );
+    }
+
+    #[test]
+    fn validate_jwt_header_rejects_unsafe_kid_even_when_pinned() {
+        let max_valid_kid = "k".repeat(128);
+        let max_valid = JwtHeaderView {
+            alg: "HS256",
+            kid: max_valid_kid.as_str(),
+        };
+        assert_eq!(
+            validate_jwt_header(&max_valid, max_valid_kid.as_str()),
+            Ok(())
+        );
+
+        let overlong_kid = "k".repeat(129);
+        for bad_kid in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "key/1",
+            "key\\1",
+            "key with space",
+            "key\0id",
+            "key\nid",
+            "key@1",
+            overlong_kid.as_str(),
+        ] {
+            let hdr = JwtHeaderView {
+                alg: "HS256",
+                kid: bad_kid,
+            };
+            assert_eq!(
+                validate_jwt_header(&hdr, bad_kid),
+                Err(TokenValidationError::UnsafeKid),
+                "expected validate_jwt_header to reject unsafe kid {bad_kid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_jwt_header_checks_alg_before_kid() {
+        for bad_alg in ["none", "None", "RS256"] {
+            let bad_alg_unpinned = JwtHeaderView {
+                alg: bad_alg,
+                kid: "other-key",
+            };
+            assert_eq!(
+                validate_jwt_header(&bad_alg_unpinned, "key-2026-01"),
+                Err(TokenValidationError::UnsupportedAlgorithm)
+            );
+
+            let bad_alg_unsafe_pinned = JwtHeaderView {
+                alg: bad_alg,
+                kid: "../attacker-key",
+            };
+            assert_eq!(
+                validate_jwt_header(&bad_alg_unsafe_pinned, "../attacker-key"),
+                Err(TokenValidationError::UnsupportedAlgorithm)
+            );
+        }
     }
 
     #[test]

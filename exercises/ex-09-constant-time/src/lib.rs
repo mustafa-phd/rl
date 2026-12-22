@@ -146,6 +146,11 @@ mod tests {
         assert!(!ct_eq(b"secret-token-123", b"Xecret-token-123"));
         assert!(!ct_eq(b"secret-token-123", b"secret-token-124"));
         assert!(!ct_eq(b"short", b"longer"));
+        // بادئة مطابقة بطول مختلف بالاتجاهين لمنع تمرير حلول zip بلا فحص طول
+        assert!(!ct_eq(b"secret", b"secret-longer"));
+        assert!(!ct_eq(b"secret-longer", b"secret"));
+        assert!(!ct_eq(b"", b"x"));
+        assert!(!ct_eq(b"x", b""));
     }
 
     #[test]
