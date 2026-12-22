@@ -1,7 +1,9 @@
 //! # مختبر المستوى 1: الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ
 //!
-//! الهدف: إكمال الدوال الست أدناه دون تخصيصات زائدة ودون `panic!` على نصوص `UTF-8`
-//! (بما في ذلك العربية والإيموجي) ومسارات نظام التشغيل.
+//! الهدف: إكمال التمارين الأربعة عشر (14) أدناه دون تخصيصات زائدة ودون `panic!` على نصوص `UTF-8`
+//! (بما في ذلك العربية والإيموجي) ومسارات نظام التشغيل المحمية عبر `Path::components()`، مع إتقان
+//! أنماط مدقق الاستعارة الأساسية (تقسيم الاستعارات المتغيرة، إعادة الاستعارة الصريحة `&mut *r`،
+//! القيود عالية الرتبة `for<'a>`، والساحة الفهرسية بـ `Vec` وفهارس `usize`) بصفر `unsafe`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -64,11 +66,18 @@ pub fn push_ref<'a, 'b>(_buf: &'b mut Vec<&'a str>, _item: &'a str) {
     todo!("أضف _item إلى _buf دون تقييد عمر الاستعارة المتغيرة بعمر العناصر")
 }
 
-/// اضمُم المقطع `_segment` إلى المسار الأساسي `_base` دون أي افتراض بكون المسار `UTF-8` صالحًا.
+/// اضمُم المقطع `_segment` إلى المسار الأساسي `_base` بأمان عبر فحص `Path::new(_segment).components()`
+/// دون أي افتراض بكون المسار `UTF-8` صالحًا.
 ///
-/// تلميح: استخدم `Path::join` مباشرةً بدل تحويل المسار إلى `&str`.
-pub fn safe_join(_base: &Path, _segment: &OsStr) -> PathBuf {
-    todo!("استخدم _base.join(_segment) للحفاظ على ترميز نظام التشغيل الخام")
+/// - **القاعدة الأساسية:** لا تستدعِ `_base.join(_segment)` مباشرةً؛ لأن أي مسار مطلق يستبدل `_base` صامتًا،
+///   وأي `..` يسمح بالخروج من المجلد الأساسي (`Path Traversal` — درس 1.6).
+/// - اقبل `Component::Normal(seg)` (أضفه إلى `PathBuf` ناتج) وتجاهل `Component::CurDir` (`.`).
+/// - ارفض فورًا بإرجاع `None` عند مصادفة `Component::RootDir` أو `Component::Prefix(_)` أو `Component::ParentDir`.
+/// - **حدود التمرين:** لا تستخدم `std::fs::canonicalize` هنا حتى يبقى التحقق نقيًا وحتميًا دون الاعتماد على حالة القرص.
+pub fn safe_join(_base: &Path, _segment: &OsStr) -> Option<PathBuf> {
+    todo!(
+        "مرّ على Path::new(_segment).components(): اقبل Normal/CurDir وارفض RootDir/Prefix/ParentDir بـ None"
+    )
 }
 
 /// استخرج الحقل التالي من مؤشر شريحة متغير `_cursor: &mut &'a str` حتى أول فاصل `_sep`
@@ -120,6 +129,93 @@ impl QueryCounter {
 ///   - `rejected_line_numbers`: أرقام الأسطر الفاشلة (تبدأ من `1`).
 pub fn parse_kv_records(_input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
     todo!("مرّ على _input.lines().enumerate() واجمع الأزواج الصالحة وأرقام الأسطر المرفوضة (1-based)")
+}
+
+/// قسّم الشريحة المتغيرة `_nums` عند الموضع `_mid` إلى نصفين منفصلين متغيرين دون `unsafe`،
+/// ثم أضف `_left_delta` إلى كل عنصر في النصف الأيسر و`_right_delta` إلى كل عنصر في النصف الأيمن.
+///
+/// - إذا كان `_mid > _nums.len()` أعد `None` بأمان دون `panic!`.
+/// - وإلا أعد `Some((left, right))` ليستطيع المستدعي الاحتفاظ بالمرجعين المتغيرين المنفصلين معًا.
+///
+/// لماذا يعمل هكذا؟ يرفض مدقق الاستعارة استعارتين `&mut` متداخلتين للشريحة نفسها،
+/// لكن `split_at_mut_checked` (أو `split_at_mut` بعد فحص الحدود) يثبت انفصال النطاقين في الذاكرة.
+pub fn split_borrow_add(
+    _nums: &mut [i32],
+    _mid: usize,
+    _left_delta: i32,
+    _right_delta: i32,
+) -> Option<(&mut [i32], &mut [i32])> {
+    todo!(
+        "استخدم _nums.split_at_mut_checked(_mid) لتعديل النصفين باستعارتين متغيرتين منفصلتين دون unsafe"
+    )
+}
+
+/// دالة مساعدة عامة تقبل أي `T` بالقيمة؛ تمرير `r: &mut String` مباشرةً إليها ينقله (`Move`)
+/// بدل إعادة استعارته ما لم يكتب المستدعي `&mut *r` صراحةً (درس 1.8).
+fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {
+    f(val);
+}
+
+/// مرّر `_buf` إلى الدالة العامة `apply_generic` عبر **إعادة استعارة صريحة (`&mut *_buf`)**
+/// لإلحاق `_first`، ثم واصل استخدام `_buf` نفسه بعدها لإلحاق `_second` وأعد الطول النهائي بالبايتات.
+///
+/// لماذا نحتاج `&mut *_buf`؟ لأن `&mut String` غير `Copy`، ومعامل `T` العام لا يُجري إعادة استعارة
+/// تلقائية فينقل `_buf`؛ إعادة الاستعارة الصريحة تصنع استعارة فرعية مؤقتة وتبقي `_buf` حيًّا بعدها.
+#[allow(clippy::ptr_arg)]
+pub fn reborrow_through_generic(_buf: &mut String, _first: &str, _second: &str) -> usize {
+    let _ = apply_generic::<&mut String, fn(&mut String)>;
+    todo!(
+        "استدعِ apply_generic(&mut *_buf, |s| s.push_str(_first)) ثم ألحِق _second بـ _buf وأعد _buf.len()"
+    )
+}
+
+/// ابنِ نصًا محليًا مملوكًا (`format!("{_prefix}:{_body}")`)، ثم مرّر شريحته `&str` إلى `_transform`
+/// عبر **قيد عالي الرتبة (`for<'a> Fn(&'a str) -> &'a str`)** وأعد طول الشريحة المُعادة بالبايتات.
+///
+/// لماذا `for<'a>`؟ لأن `String` يُنشأ ويُحرَّر داخل الدالة نفسها؛ وضع `<'a>` على الدالة الخارجية
+/// يجعل المستدعي يختار `'a` فيرفض المترجم استعارة المتغير المحلي بخطأ `E0597` (درسا 1.5 و 1.8).
+pub fn measure_transformed_local<F>(_prefix: &str, _body: &str, _transform: F) -> usize
+where
+    F: for<'a> Fn(&'a str) -> &'a str,
+{
+    todo!("أنشئ format!(\"{{_prefix}}:{{_body}}\") محليًا ومرّره لـ _transform ثم أعد الناتج.len()")
+}
+
+/// عقدة داخل ساحة فهرسية (`IndexArena`) تشير إلى التالية بفهرس `Option<usize>`
+/// بدل مرجع ذاتي (`&'a ArenaNode`) يمنع نموّ الـ `Vec` وإعادة تخصيصه.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArenaNode {
+    pub label: String,
+    pub next: Option<usize>,
+}
+
+/// ساحة فهرسية (`Vec` + فهارس `usize`) لبناء سلاسل مرتبطة بأمان تام وصفر `unsafe` وبلا مراجع ذاتية.
+#[derive(Debug, Default)]
+pub struct IndexArena {
+    nodes: Vec<ArenaNode>,
+}
+
+impl IndexArena {
+    /// ينشئ ساحة فهرسية فارغة.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يدرج عقدة جديدة بالوسم `_label` والرابط `_next` ويعيد فهرسها `usize` داخل الساحة.
+    pub fn push(&mut self, _label: impl Into<String>, _next: Option<usize>) -> usize {
+        let _ = &self.nodes;
+        todo!("أدرج ArenaNode في self.nodes وأعد فهرسها (self.nodes.len() قبل الدفع)")
+    }
+
+    /// يتتبّع السلسلة بدءًا من `_start` ويعيد وسوم العقد بالترتيب كشرائح `&str` دون نسخ.
+    ///
+    /// أوقف التتبع بأمان عند `None` أو فهرس خارج الحدود أو عند تجاوز `self.nodes.len()` خطوة (حماية من الدورات).
+    pub fn collect_chain(&self, _start: usize) -> Vec<&str> {
+        let _ = &self.nodes;
+        todo!(
+            "تتبّع السلسلة عبر self.nodes.get(idx) واجمع node.label.as_str() مع حدّ خطوات self.nodes.len()"
+        )
+    }
 }
 
 #[cfg(test)]
@@ -194,17 +290,34 @@ mod tests {
     }
 
     #[test]
-    fn safe_join_preserves_os_path_without_utf8_assumptions() {
+    fn safe_join_validates_components_and_preserves_os_str() {
         let joined = safe_join(Path::new("var"), OsStr::new("تقرير.log"));
-        assert_eq!(joined, Path::new("var").join("تقرير.log"));
+        assert_eq!(joined, Some(Path::new("var").join("تقرير.log")));
+
+        let nested = safe_join(Path::new("/var/app"), OsStr::new("./logs/تقرير.log"));
+        assert_eq!(nested, Some(PathBuf::from("/var/app/logs/تقرير.log")));
 
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let raw = OsStr::from_bytes(b"raw-\xff-segment");
             let joined_raw = safe_join(Path::new("/tmp"), raw);
-            assert_eq!(joined_raw, Path::new("/tmp").join(raw));
+            assert_eq!(joined_raw, Some(Path::new("/tmp").join(raw)));
         }
+
+        // رفض المسار المطلق ومحاولات الصعود (`..`) لمنع Path Traversal.
+        assert_eq!(
+            safe_join(Path::new("/var/app"), OsStr::new("/etc/passwd")),
+            None
+        );
+        assert_eq!(
+            safe_join(Path::new("/var/app"), OsStr::new("../secrets.env")),
+            None
+        );
+        assert_eq!(
+            safe_join(Path::new("/var/app"), OsStr::new("a/../../b")),
+            None
+        );
     }
 
     #[test]
@@ -247,5 +360,56 @@ mod tests {
             vec![("host", "127.0.0.1"), ("port", "8443"), ("env", "prod")]
         );
         assert_eq!(rejected, vec![2, 4]);
+    }
+
+    #[test]
+    fn split_borrow_add_mutates_disjoint_halves_without_unsafe() {
+        let mut data = [1, 2, 3, 4, 5];
+        let (left, right) = split_borrow_add(&mut data, 2, 10, -1).expect("موضع تقسيم صالح");
+        // كلا المرجعين المتغيرين منفصلان وحيّان معًا في نفس النطاق دون unsafe.
+        left[0] += 100;
+        right[0] += 200;
+        assert_eq!(left, &mut [111, 12]);
+        assert_eq!(right, &mut [202, 3, 4]);
+        assert_eq!(data, [111, 12, 202, 3, 4]);
+
+        assert_eq!(split_borrow_add(&mut data, 6, 1, 1), None);
+    }
+
+    #[test]
+    fn reborrow_through_generic_keeps_mut_ref_usable() {
+        let mut log = String::from("auth");
+        let r: &mut String = &mut log;
+        let len = reborrow_through_generic(r, ":ok", ":done");
+        // يظل r قابلًا للاستخدام بعد العودة أيضًا.
+        r.push('!');
+        assert_eq!(len, 12);
+        assert_eq!(log, "auth:ok:done!");
+    }
+
+    #[test]
+    fn measure_transformed_local_uses_hrtb_on_local_buffer() {
+        let trimmed = measure_transformed_local("  hdr", "val  ", |s| s.trim());
+        assert_eq!(trimmed, "hdr:val".len());
+
+        let after_colon = measure_transformed_local("tag", "rust-hrtb", |s| {
+            s.split_once(':').map_or(s, |(_, rhs)| rhs)
+        });
+        assert_eq!(after_colon, "rust-hrtb".len());
+    }
+
+    #[test]
+    fn index_arena_links_nodes_with_usize_indices_without_self_borrows() {
+        let mut arena = IndexArena::new();
+        let tail = arena.push("commit", None);
+        let mid = arena.push("validate", Some(tail));
+        let head = arena.push("parse", Some(mid));
+
+        assert_eq!(
+            arena.collect_chain(head),
+            vec!["parse", "validate", "commit"]
+        );
+        assert_eq!(arena.collect_chain(mid), vec!["validate", "commit"]);
+        assert_eq!(arena.collect_chain(99), Vec::<&str>::new());
     }
 }
