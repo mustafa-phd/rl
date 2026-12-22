@@ -228,7 +228,7 @@ impl<const N: usize> ServiceHandle<N> {
 /// الخدمة المتكاملة المالكة لمهمة العامل الخلفية وقناة الإغلاق المنظّم.
 pub struct CapstoneService<const N: usize> {
     shared: Arc<SharedState<N>>,
-    worker: JoinHandle<ServiceReport>,
+    worker: Option<JoinHandle<ServiceReport>>,
 }
 
 impl<const N: usize> CapstoneService<N> {
@@ -291,7 +291,10 @@ impl<const N: usize> CapstoneService<N> {
             }
         });
 
-        Self { shared, worker }
+        Self {
+            shared,
+            worker: Some(worker),
+        }
     }
 
     /// الحصول على مقبض قابل للاستنساخ لإرسال الإطارات للخدمة.
@@ -302,7 +305,7 @@ impl<const N: usize> CapstoneService<N> {
     }
 
     /// إغلاق منظّم: يوقف قبول إطارات جديدة، يوقظ المنتِجين المنتظرين، ويفرّغ كل ما في الطابور قبل الخروج.
-    pub async fn shutdown(self) -> Result<ServiceReport, ServiceError> {
+    pub async fn shutdown(mut self) -> Result<ServiceReport, ServiceError> {
         {
             let mut state = self
                 .shared
@@ -314,7 +317,31 @@ impl<const N: usize> CapstoneService<N> {
         self.shared.item_available.notify_waiters();
         self.shared.space_available.notify_waiters();
 
-        self.worker.await.map_err(|_| ServiceError::WorkerExited)
+        let result = match self.worker.as_mut() {
+            Some(worker) => worker.await.map_err(|_| ServiceError::WorkerExited),
+            None => Err(ServiceError::WorkerExited),
+        };
+        self.worker = None;
+        result
+    }
+}
+
+impl<const N: usize> Drop for CapstoneService<N> {
+    fn drop(&mut self) {
+        {
+            let mut state = self
+                .shared
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closed = true;
+        }
+        self.shared.item_available.notify_waiters();
+        self.shared.space_available.notify_waiters();
+
+        if let Some(worker) = self.worker.take() {
+            worker.abort();
+        }
     }
 }
 
@@ -538,7 +565,11 @@ mod tests {
         handle_reject.submit_raw(&mk(1)).await.unwrap();
 
         // الانتظار الحتمي حتى انتهاء فكّ مكدس العامل وتنفيذ WorkerExitGuard::drop
-        while !service_reject.worker.is_finished() {
+        while !service_reject
+            .worker
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
             tokio::task::yield_now().await;
         }
 
@@ -602,5 +633,176 @@ mod tests {
             service_wait.shutdown().await,
             Err(ServiceError::WorkerExited)
         );
+    }
+
+    struct WorkerDropSignal {
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+        notify: Arc<Notify>,
+    }
+
+    impl Drop for WorkerDropSignal {
+        fn drop(&mut self) {
+            self.dropped
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.notify.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_service_without_shutdown_aborts_worker_cleanly() {
+        let worker_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_dropped_notify = Arc::new(Notify::new());
+        let drop_signal = WorkerDropSignal {
+            dropped: Arc::clone(&worker_dropped),
+            notify: Arc::clone(&worker_dropped_notify),
+        };
+
+        let service = CapstoneService::<2>::spawn(ServiceConfig::default(), move |_frame| {
+            let _keep_alive = &drop_signal;
+            async {}
+        });
+        let handle = service.handle();
+
+        // السماح للعامل بالدخول في حلقة الانتظار الخاملة قبل إسقاط الخدمة
+        tokio::task::yield_now().await;
+        assert!(!worker_dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        drop(service);
+
+        tokio::time::timeout(Duration::from_millis(500), worker_dropped_notify.notified())
+            .await
+            .expect("worker task must be aborted when CapstoneService is dropped");
+        assert!(worker_dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        let late = Frame::new(FrameKind::Heartbeat, 1, vec![])
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(matches!(
+            handle.submit_raw(&late).await,
+            Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
+        ));
+    }
+
+    #[tokio::test]
+    async fn dropping_service_wakes_blocked_waiters_and_rejects_new_submissions() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Command, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        let worker_started = Arc::new(Notify::new());
+        let worker_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_dropped_notify = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let drop_signal = WorkerDropSignal {
+            dropped: Arc::clone(&worker_dropped),
+            notify: Arc::clone(&worker_dropped_notify),
+        };
+
+        let service = CapstoneService::<1>::spawn(
+            ServiceConfig {
+                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(5)),
+            },
+            move |frame| {
+                let started = Arc::clone(&started_clone);
+                let _keep_alive = &drop_signal;
+                async move {
+                    if frame.seq == 1 {
+                        started.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                }
+            },
+        );
+        let handle = service.handle();
+
+        // الإطار 1 يشغل العامل والإطار 2 يملأ الطابور ذي السعة 1
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle.submit_raw(&mk(2)).await.unwrap();
+        assert_eq!(handle.queued_len(), 1);
+
+        // الإطار 3 يدخل في انتظار WaitWithTimeout (مهلة 5 ثوانٍ)
+        let waiter_handle = handle.clone();
+        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // إسقاط الخدمة دون shutdown يجب أن يوقظ المنتِج فورًا ويُلغي العامل
+        drop(service);
+
+        let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_submit)
+            .await
+            .expect("WaitWithTimeout waiter must wake immediately on service drop")
+            .expect("waiter task should not panic");
+        assert!(matches!(
+            waiter_res,
+            Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
+        ));
+
+        tokio::time::timeout(Duration::from_millis(500), worker_dropped_notify.notified())
+            .await
+            .expect("blocked worker task must be aborted on drop");
+        assert!(worker_dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        assert!(matches!(
+            handle.submit_raw(&mk(4)).await,
+            Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_shutdown_aborts_worker_on_drop() {
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        let worker_started = Arc::new(Notify::new());
+        let worker_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_dropped_notify = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let drop_signal = WorkerDropSignal {
+            dropped: Arc::clone(&worker_dropped),
+            notify: Arc::clone(&worker_dropped_notify),
+        };
+
+        let service = CapstoneService::<1>::spawn(ServiceConfig::default(), move |frame| {
+            let started = Arc::clone(&started_clone);
+            let _keep_alive = &drop_signal;
+            async move {
+                if frame.seq == 1 {
+                    started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            }
+        });
+        let handle = service.handle();
+
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        assert!(!worker_dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        // إلغاء shutdown().await عبر timeout يُسقط المستقبل ومعه CapstoneService،
+        // فيتولّى Drop إلغاء مهمة العامل العالقة فورًا.
+        let shutdown_timed_out =
+            tokio::time::timeout(Duration::from_millis(20), service.shutdown())
+                .await
+                .is_err();
+        assert!(shutdown_timed_out);
+
+        tokio::time::timeout(Duration::from_millis(500), worker_dropped_notify.notified())
+            .await
+            .expect("worker task must be aborted when shutdown().await is cancelled");
+        assert!(worker_dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        assert!(matches!(
+            handle.submit_raw(&mk(2)).await,
+            Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
+        ));
     }
 }
