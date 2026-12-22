@@ -1,8 +1,8 @@
-# 2.5 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `Cow`, `UnsafeCell`)
+# 2.5 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `OnceLock`/`LazyLock`, `Cow`, `UnsafeCell`)
 
-المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق سمتي **`Deref`** (لتعمل كمرجع عادي عبر التحويل التلقائي) و **`Drop`** (لتحرير المورد تلقائيًا بـ RAII)، وتتيح أنماطًا لا تغطيها الملكية البسيطة: التخصيص الفردي على Heap (`Box`)، الملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، التعديل الداخلي (`Cell`/`RefCell` المبنيان على **`UnsafeCell`**)، وتجنّب النسخ إلا عند الحاجة (`Cow`).
+المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق سمتي **`Deref`** (لتعمل كمرجع عادي عبر التحويل التلقائي) و **`Drop`** (لتحرير المورد تلقائيًا بـ RAII)، وتتيح أنماطًا لا تغطيها الملكية البسيطة: التخصيص الفردي على Heap (`Box`)، الملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، التعديل الداخلي (`Cell`/`RefCell` والتهيئة الكسولة `OnceCell`/`OnceLock`/`LazyCell`/`LazyLock` المبنية جميعها على **`UnsafeCell`**)، وتجنّب النسخ إلا عند الحاجة (`Cow`).
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد، ثم نفكّك قواعد **`Deref` / `DerefMut` Coercion**، ثم نغوص في **`Box<T>`** مقابل **`Box<[T]>`** (نحيف مقابل سمين)، ثم نقارن **`Rc<T>`** و **`Arc<T>`** مع **`Weak<T>`** لكسر الحلقات المرجعية، ثم نميّز بدقة بين **`Cell<T>`** (بلا `panic!`) و **`RefCell<T>`** (فحص استعارة وقت التشغيل)، ثم نوسّع **`Cow<'a, str>`** و **`Cow<'a, [T]>`**، وأخيرًا نكشف **`UnsafeCell<T>`** بوصفها الأساس السليم الوحيد للتعديل الداخلي في Rust.
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد، ثم نفكّك قواعد **`Deref` / `DerefMut` Coercion**، ثم نغوص في **`Box<T>`** مقابل **`Box<[T]>`** (نحيف مقابل سمين ومحاذير `Box::drop`)، ثم نقارن **`Rc<T>`** و **`Arc<T>`** مع **`Weak<T>`** لكسر الحلقات المرجعية، ثم نميّز بدقة بين **`Cell<T>`** (بلا `panic!`) و **`RefCell<T>`** (فحص استعارة وقت التشغيل)، ونغطي التهيئة لمرة واحدة عبر **`OnceCell`/`OnceLock`** و **`LazyCell`/`LazyLock`**، ثم نوسّع **`Cow<'a, str>`** و **`Cow<'a, [T]>`**، وأخيرًا نكشف **`UnsafeCell<T>`** بوصفها الأساس السليم الوحيد للتعديل الداخلي في Rust.
 
 ## مثال عملي
 
@@ -72,6 +72,8 @@ fn main() {}
 تأمّل الفرق في الحجم على معمارية 64-بت:
 - **`Box<i32>` = `8` بايت (مؤشر نحيف):** عنوان واحد على الـ Heap لأن حجم `i32` معروف وقت الترجمة.
 - **`Box<[i32]>` / `Box<str>` = `16` بايت (مؤشر سمين):** `(ptr, len)` فقط — أصغر من `Vec<i32>` / `String` (**`24` بايت**: `ptr, len, cap`) لأننا نستغني عن حقل `capacity` بمجرد أن يصبح الطول ثابتًا!
+- **انتبه لإعادة التخصيص في `vec.into_boxed_slice()`:** إذا كانت `vec.len() == vec.capacity()` فإن التحويل **صفري النسخ**؛ أما إذا كانت **`len < capacity`** (سعة زائدة غير مستخدمة)، فتعيد `into_boxed_slice()` **تخصيص الذاكرة (`realloc`)** لتقليص الحجز إلى المقاس الدقيق `len` بالضبط (مثل `shrink_to_fit`) قبل إسقاط حقل السعة.
+- **تحذير فيضان المكدس (`Stack Overflow`) في `Box::drop` للأنواع العودية:** عند إسقاط قائمة عودية عميقة مثل `enum List { Cons(i32, Box<List>), Nil }` تحوي عشرات الآلاف من العُقد، يستدعي `Drop` التلقائي المُولَّد من المترجم نفسه تكراريًا (`Box::drop` ← `List::drop` ← `Box::drop` ...) فيستهلك إطار مكدس لكل عقدة حتى ينهار البرنامج بـ **`Stack Overflow`**. في البنى الإنتاجية العميقة، طبّق **`Drop` تكراريًا بحلقة `while let`** باستخدام `std::mem::replace` بدل الاعتماد على `Drop` التلقائي.
 
 ```rust
 use std::mem::size_of;
@@ -102,9 +104,10 @@ fn main() {
    زيادة/نقصان بتعليمة عادية سريعة            زيادة/نقصان بتعليمة ذرية (Atomic RMW)
 ```
 
+- **لماذا نفضّل `Rc::clone(&x)` و `Arc::clone(&x)` على `x.clone()`؟** كلاهما ينفّذ الدالة نفسها بالضبط، لكن النمط الاصطلاحي في Rust يكتب `Rc::clone(&x)` / `Arc::clone(&x)` لسبب هندسي واضح في مراجعات الكود والتدقيق: الإشارة الصريحة إلى أن العملية **زيادة رخيصة `O(1)` لعدّاد المراجع فقط** وليست نسخًا عميقًا مكلفًا للبيانات `T` على الـ Heap (بينما `x.clone()` يترك القارئ مترددًا هل ينسخ `Vec` ضخمًا أم مجرد عدّاد).
 - **لماذا لا نستخدم `Arc` دائمًا؟** لأن عمليات `AtomicUsize` (مثل `lock xadd` على `x86_64`) تُلزم حواجز ذاكرة وتنافس خطوط الكاش بين الأنوية؛ في خيط واحد يقدّم `Rc` نفس الدلالة بلا تكلفة ذرية، ويمنع المترجم نقله بين الخيوط وقت الترجمة (`!Send`).
 - **الحلقات المرجعية (`Reference Cycles`) وتسرب الذاكرة:** أمان الذاكرة في Rust يضمن **انعدام السلوك غير المعرّف (No UB)**، لكنه **لا يمنع تسرب الذاكرة (`Memory Leaks` آمنة نوعيًا)**. إذا حمل الأب `Rc<Child>` وحمل الابن `Rc<Parent>`، فلن يصل `strong_count` إلى `0` أبدًا ولن يُستدعى `Drop`!
-- **الحل:** اجعل الاتجاه الثانوي (مثل إشارة الابن للأب) **`Weak<T>`** عبر `Rc::downgrade`؛ فالعدّاد الضعيف **لا يمنع تحرير `T`** عند وصول `strong_count` إلى `0`، وعند القراءة تستدعي `weak.upgrade() -> Option<Rc<T>>`:
+- **الحل (`Weak<T>`) وحجز كتلة التحكم (`Control Block Pinning`):** اجعل الاتجاه الثانوي (مثل إشارة الابن للأب) **`Weak<T>`** عبر `Rc::downgrade`؛ وعند القراءة تستدعي `weak.upgrade() -> Option<Rc<T>>`. انتبه لتفصيل ذاكرة حاسم: عند وصول `strong_count == 0` يُستدعى **`Drop::drop` للقيمة `T`** فورًا، **لكن تخصيص كتلة التحكم (`Heap Control Block`) نفسه لا يُحرَّر من الـ Heap إلا عند وصول `weak_count == 0`** (لأن العدّاد الضعيف نفسه مخزّن داخل تلك الكتلة). لذلك فإن إبقاء مراجع `Weak<T>` حيّة لفترة طويلة لقيم `T` كبيرة الحجم يُبقي مساحة تخصيصها محجوزة على الـ Heap حتى تُسقط كل الـ `Weak`.
 
 ```rust
 use std::{cell::RefCell, rc::{Rc, Weak}};
@@ -134,10 +137,40 @@ fn main() {
 
 | المعيار | **`Cell<T>`** | **`RefCell<T>`** |
 | --- | --- | --- |
-| **آلية العمل** | **نسخ/استبدال كامل (`Copy-in / Copy-out`)** عبر `get`/`set`/`replace`/`take` | **فحص استعارة ديناميكي** عبر عدّاد `borrow_state: Cell<isize>` (`0` فارغ، `>0` قراءة، `-1` كتابة) |
+| **آلية العمل** | **تحريك/استبدال كامل للداخل (`Move-in / Move-out`)**: الدوال `set` و `replace` و `swap` و `take` تعمل حتى مع الأنواع **غير الـ `Copy`** (`take` تتطلب `T: Default` فقط)، بينما **`get()` وحدها تتطلب `T: Copy`** | **فحص استعارة ديناميكي** عبر عدّاد `borrow_state: Cell<isize>` (`0` فارغ، `>0` قراءة، `-1` كتابة) |
 | **هل يعيد مرجعًا `&T` أو `&mut T` للداخل؟** | **أبدًا** — لذلك يستحيل حدوث تداخل مراجع (Aliasing) | **نعم** — عبر حراس RAII (`Ref<T>` و `RefMut<T>`) تُنقص العدّاد عند `Drop` |
 | **خطر `panic!` وقت التشغيل** | **صفر (مستحيل أن يُحدث `panic!`)** | **ممكن** إذا طلبت `borrow_mut()` أثناء وجود أي `borrow()` أو `borrow_mut()` حيّ (استخدم `try_borrow_mut()` لتفادي الـ `panic!`) |
-| **أفضل استخدام** | عدّادات وأعلام `Copy` (`u32`, `bool`, `usize`) أو تبديل قيم عبر `Cell::take` | تعديل هياكل غير `Copy` (`Vec`, `HashMap`, Cache) في خيط واحد مثل سجل التدقيق في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) |
+| **أفضل استخدام** | عدّادات وأعلام `Copy` (`u32`, `bool`, `usize`)، أو تبديل/استخراج قيم غير `Copy` (مثل `String`/`Vec`) عبر `set`/`replace`/`swap`/`take` بلا `panic!` | تعديل هياكل غير `Copy` في مكانها (`Vec::push`, `HashMap::insert`) عبر `&mut T` في خيط واحد مثل سجل التدقيق في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) |
+
+---
+
+## التهيئة لمرة واحدة والتهيئة الكسولة (`OnceCell`/`OnceLock` و `LazyCell`/`LazyLock`)
+
+كثيرًا ما تحتاج قيمة تُحسَب أو تُهيَّأ **مرة واحدة فقط** ثم تُقرأ عبر `&T` طوال عمر البرنامج دون `RefCell` ولا `Mutex` متكرر. وفّرت المكتبة القياسية أربع أدوات رسمية مبنية فوق `UnsafeCell`:
+
+| الأداة | الخيوط | إصدار الاستقرار | متى تختارها؟ |
+| --- | --- | --- | --- |
+| **`std::cell::OnceCell<T>`** | خيط واحد (`!Sync`) | Rust `1.70.0` | خلية تكتبها مرة واحدة (`get_or_init` / `set`) بقيم تعتمد على سياق لحظي |
+| **`std::sync::OnceLock<T>`** | متعددة الخيوط (`Sync`) | Rust `1.70.0` | ثوابت `static` تُهيَّأ مرة واحدة وقت التشغيل من إعدادات أو متغيرات بيئة |
+| **`std::cell::LazyCell<T>`** | خيط واحد (`!Sync`) | Rust `1.80.0` | قيمة تُهيَّأ كسولًا عند أول وصول عبر دالة تهيئة ثابتة (`Deref`) |
+| **`std::sync::LazyLock<T>`** | متعددة الخيوط (`Sync`) | Rust `1.80.0` | البديل القياسي لـ `lazy_static!`/`once_cell` لثوابت `static` كسولة وآمنة بين الخيوط |
+
+```rust
+use std::cell::OnceCell;
+use std::sync::LazyLock;
+
+static DEFAULT_BANNER: LazyLock<String> = LazyLock::new(|| format!("sys-v{}", 2));
+
+fn main() {
+    let cached: OnceCell<String> = OnceCell::new();
+    let v1 = cached.get_or_init(|| String::from("computed-once"));
+    let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
+    assert_eq!(v1, "computed-once");
+    assert_eq!(v1, v2);
+    assert_eq!(*DEFAULT_BANNER, "sys-v2");
+    println!("once={v1} | lazy={}", *DEFAULT_BANNER);
+}
+```
 
 ---
 
@@ -222,7 +255,7 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **`Cell` مقابل `RefCell`:** اختر `Cell<T>` لقيم `Copy` (ينسخ القيمة دون حراس استعارة أو `panic!`)، و`RefCell<T>` للأنواع الأكبر أو غير `Copy` حيث يُنقل فحص الاستعارة لوقت التشغيل.
+- **`Cell` مقابل `RefCell`:** اختر `Cell<T>` لقيم `Copy` (مع `get`) أو لاستبدال قيم غير `Copy` بالكامل (`set`/`replace`/`swap`/`take` دون حراس استعارة أو `panic!`)، و`RefCell<T>` عندما تحتاج استعارة داخلية `&T`/`&mut T` لتعديل هيكل كبير في مكانه حيث يُنقل فحص الاستعارة لوقت التشغيل. وللتهيئة لمرة واحدة فضّل `OnceCell`/`LazyCell` (خيط واحد) أو `OnceLock`/`LazyLock` (متعدد الخيوط).
 - **متى يتوقف `Rc<RefCell<T>>`؟** بمجرد دخول خيط ثانٍ (`std::thread::spawn` أو `tokio::spawn`) سيرفض المترجم تمريره لأن **`Rc<T>`** هو `!Send + !Sync`. أما **`RefCell<T>`** فهو **`Send`** عندما يكون `T: Send` (يمكن نقل قيمة مملوكة منه إلى خيط آخر، بينما يبقى `RefCell<Rc<u32>>` `!Send`)، لكنه **`!Sync`** فلا يمكن مشاركة `&RefCell<T>` أو `Arc<RefCell<T>>` بين الخيوط؛ عندها تنتقل إلى `Arc<Mutex<T>>` أو `Arc<RwLock<T>>`. وتذكّر دائمًا أن `Weak<T>` ضروري لكسر الحلقات المرجعية في كل من `Rc` و `Arc`.
 
 ## خطأ شائع
@@ -253,21 +286,43 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `normalize_path<'a>(p: &'a str) -> Cow<'a, str>` تعيد `Cow::Borrowed(p)` إذا لم يحتوِ المسار على `"//"`، وتعيد `Cow::Owned` بعد استبدال `"//"` بـ `"/"` إن وجدت، وتحقّق في `main` أن المسار النظيف لم يُخصّص له ذاكرة جديدة.
+اكتب دالة `normalize_path<'a>(p: &'a str) -> Cow<'a, str>` (المناظرة لتمرين `normalize_slashes` في `ex-02-typestate`) تعيد `Cow::Borrowed(p)` إذا لم يحتوِ المسار على `"//"`، وتعيد `Cow::Owned` بعد تقليص **جميع** الشرطات المائلة المتتالية (مثل `"/var//log///app"` ← `"/var/log/app"`) في مرور خطي واحد `O(n)` دون ترك أي `"//"` متبقية، وتحقّق في `main` أن المسار النظيف لم يُخصّص له ذاكرة جديدة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 use std::borrow::Cow;
+
+// ملاحظة: استخدام `p.replace("//", "/")` مرة واحدة خطأ شائع لأنه يحوّل `///` إلى `//`!
+// الحل السليم بمرور خطي واحد O(n) يقلّص أي عدد متتالٍ من الشرطات المائلة:
 fn normalize_path<'a>(p: &'a str) -> Cow<'a, str> {
-    if p.contains("//") { Cow::Owned(p.replace("//", "/")) } else { Cow::Borrowed(p) }
+    if !p.contains("//") {
+        return Cow::Borrowed(p);
+    }
+    let mut out = String::with_capacity(p.len());
+    let mut prev_slash = false;
+    for ch in p.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    Cow::Owned(out)
 }
+
 fn main() {
-    let (a, b) = (normalize_path("/etc/hosts"), normalize_path("/var//log"));
-    assert!(matches!(a, Cow::Borrowed(_)));
-    assert_eq!(b, "/var/log");
-    println!("a={a}, b={b}");
+    let clean = normalize_path("/etc/hosts");
+    let fixed = normalize_path("/var//log///app");
+    assert!(matches!(clean, Cow::Borrowed(_)));
+    assert!(matches!(fixed, Cow::Owned(_)));
+    assert_eq!(fixed, "/var/log/app");
+    println!("clean={clean}, fixed={fixed}");
 }
 ```
 

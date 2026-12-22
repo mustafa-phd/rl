@@ -68,9 +68,9 @@ fn main() { println!("{}", label(State::HalfOpen)); }
 
 ### 1. تحسين الفجوات وإلغاء الوسم (`Discriminant Elision`)
 
-في الأصل، يشغل `enum` في الذاكرة حجم **أكبر حالة + وسم التمييز (Discriminant) + الحشو (Padding)** لمواءمة المحاذاة (`Alignment`). لذلك فإن `Option<u64>` يشغل **16 بايت** (8 بايت للـ `u64` + 1 بايت للوسم + 7 بايت حشو لمحاذاة 8 بايت)؛ لأن جميع أنماط البتات `2^64` صالحة كقيم لـ `u64`.
+في الأصل، يشغل `enum` في الذاكرة حجم **أكبر حالة + وسم التمييز (Discriminant) + الحشو (Padding)** لمواءمة المحاذاة (`Alignment`). لذلك فإن `Option<u64>` يشغل **16 بايت** على معماريات 64-بت (حيث محاذاة `u64` تساوي 8 بايت: 8 بايت للـ `u64` + 1 بايت للوسم + 7 بايت حشو؛ بينما قد يصبح 12 بايت على معماريات 32-بت بمحاذاة 4 بايت لـ `u64`)؛ لأن جميع أنماط البتات `2^64` صالحة كقيم لـ `u64`.
 
-لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (Niche)** — مثل القيمة `0` في المؤشرات غير الفارغة (`&T`, `Box<T>`, `NonZeroU64`, `NonZeroUsize`) أو القيم `2..=255` في `bool` — يُخزّن مترجم Rust حالة `None` داخل تلك الفجوة مباشرةً **ويلغي بايت الوسم بالكامل (0 بايت إضافية)**:
+لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (Niche)** — مثل القيمة `0` في المؤشرات غير الفارغة (`&T`, `Box<T>`, `NonZeroU64`, `NonZeroUsize`) أو القيم `2..=255` في `bool` — يُخزّن مترجم Rust حالة `None` داخل تلك الفجوة مباشرةً **ويلغي بايت الوسم بالكامل (0 بايت إضافية)**. والأجمل أن هذا التحسين يعمل عبر **عدة مستويات متداخلة (Multi-Level Niche Optimization)**؛ فمثلًا **`Option<Option<bool>>`** يظل بحجم **1 بايت فقط** (يستخدم `0` و `1` لقيم `bool`، و `2` لـ `Some(None)`، و `3` لـ `None`!):
 
 ```text
 Option<u64> (16 بايت — لا توجد فجوة):
@@ -87,12 +87,23 @@ Option<NonZeroU64> أو Option<&T> (8 بايت — فجوة الصفر تمثّ�
 
 ### 2. حشو الهياكل (`Struct Padding`) وتغليف الحالات الضخمة بـ `Box<T>`
 
-- **إعادة ترتيب الحقول تلقائيًا (`#[repr(Rust)]`):** يعيد `rustc` ترتيب حقول الهياكل تلقائيًا لتقليل بايتات الحشو، لكن حجم `enum` يظل محكومًا بأكبر حالة فيه مهما كانت نادرة.
+- **إعادة ترتيب الحقول تلقائيًا (`#[repr(Rust)]` مقابل `#[repr(C)]`):** يعيد `rustc` ترتيب حقول الهياكل تلقائيًا لتقليل بايتات الحشو، بينما يُجبر `#[repr(C)]` المترجم على إبقاء ترتيب الحقول كما كُتبت (ضروري لحدود FFI). فلهيكل حقوله `(u8, u64, u8)`:
+  - بـ **`#[repr(Rust)]`** يعيد المترجم ترتيبها إلى `(u64, u8, u8)` ← **16 بايت** فقط (8 + 1 + 1 + 6 حشو).
+  - بـ **`#[repr(C)]`** تبقى بالترتيب `(u8, 7B pad, u64, u8, 7B pad)` ← **24 بايت**!
+- **تثبيت تمثيل الوسم الصريح (`#[repr(u8)]`):** للتعدادات الخالية من البيانات (C-like Enums) أو رموز البروتوكولات السلكية، يفرض `#[repr(u8)]` حجم بايت واحد بالضبط للوسم مع قيم صريحة (مثل `Ok = 0, Denied = 1`).
 - **عزل الحالة الضخمة بـ `Box<T>`:** إذا احتوى `enum` على حالة صغيرة (1 بايت) وحالة نادرة ضخمة (`[u8; 256]`)، فستدفع **كل قيمة** من التعداد 257+ بايت على المكدس (Stack) مما يضعف محلية الكاش (`Cache Locality`)؛ تغليف الحالة الضخمة بـ `Box<[u8; 256]>` يقلّص التعداد كله إلى **16 بايت** (وسم + مؤشر 8 بايت مع حشو، أو حتى 8 بايت إن انطبق تحسين الفجوة).
 
 ```rust
 use std::mem::size_of;
 use std::num::{NonZeroU64, NonZeroUsize};
+
+struct RustLayout { a: u8, b: u64, c: u8 }
+
+#[repr(C)]
+struct CLayout { a: u8, b: u64, c: u8 }
+
+#[repr(u8)]
+enum WireStatus { Ok = 0, Denied = 1 }
 
 enum FatEvent {
     Ping(u8),
@@ -113,20 +124,31 @@ fn inspect_lean(e: &LeanEvent) -> usize {
 }
 
 fn main() {
-    // 1) إثبات تحسين الفجوات (Niche Optimization)
-    assert_eq!(size_of::<Option<u64>>(), 16);
+    // 1) إثبات تحسين الفجوات (بما فيها التحسين متعدد المستويات)
+    assert_eq!(size_of::<Option<u64>>(), 16); // على معمارية 64-بت (محاذاة u64 = 8B)
     assert_eq!(size_of::<Option<NonZeroU64>>(), 8);
     assert_eq!(size_of::<Option<NonZeroUsize>>(), size_of::<usize>());
     assert_eq!(size_of::<Option<&u64>>(), size_of::<usize>());
     assert_eq!(size_of::<Option<bool>>(), 1);
+    assert_eq!(size_of::<Option<Option<bool>>>(), 1);
 
-    // 2) أثر تغليف الحالة الضخمة بـ Box<T> على حجم الـ enum
+    // 2) مقارنة إعادة ترتيب الحقول في #[repr(Rust)] مقابل #[repr(C)] و #[repr(u8)]
+    let r = RustLayout { a: 1, b: 2, c: 3 };
+    let c = CLayout { a: 1, b: 2, c: 3 };
+    assert_eq!(size_of::<RustLayout>(), 16);
+    assert_eq!(size_of::<CLayout>(), 24);
+    assert_eq!(size_of::<WireStatus>(), 1);
+    assert_eq!(WireStatus::Ok as u8, 0);
+    assert_eq!(WireStatus::Denied as u8, 1);
+
+    // 3) أثر تغليف الحالة الضخمة بـ Box<T> على حجم الـ enum
     let fat = [FatEvent::Ping(1), FatEvent::Payload([0u8; 256])];
     let lean = [LeanEvent::Ping(1), LeanEvent::Payload(Box::new([0u8; 256]))];
     println!(
-        "Option<u64>={}B | Option<NonZeroU64>={}B | FatEvent={}B ({}) | LeanEvent={}B ({})",
-        size_of::<Option<u64>>(),
-        size_of::<Option<NonZeroU64>>(),
+        "Rust={}B vs C={}B ({},{},{},{},{},{}) | Fat={}B ({}) | Lean={}B ({})",
+        size_of::<RustLayout>(),
+        size_of::<CLayout>(),
+        r.a, r.b, r.c, c.a, c.b, c.c,
         size_of::<FatEvent>(),
         inspect_fat(&fat[0]) + inspect_fat(&fat[1]),
         size_of::<LeanEvent>(),
@@ -176,6 +198,8 @@ fn main() {
 }
 ```
 
+> **تحذير أمني وهندسي (`Stack Overflow DoS` من الإسقاط العودي التلقائي):** عند إسقاط شجرة `Expr` أو قائمة `List` عميقة جدًا (مثل مدخلات JSON أو تعبيرات AST متداخلة بعمق عشرات الآلاف يرسلها مهاجم)، يستدعي `Drop` التلقائي المُولَّد من المترجم نفسه عوديًا لكل عقدة حتى يفيض مكدس الخيط (**Stack Overflow — تعطيل الخدمة DoS**)! في المحلّلات والمفسّرات الإنتاجية، لا تعتمد على `Drop` التلقائي للأشجار العميقة؛ بل نفّذ **إسقاطًا تكراريًا (`Iterative Drop`)** يستخدم مكدسًا صريحًا على الـ Heap (`Vec<Expr>`) أو حلقة `while let` مع فرض حد أقصى لعمق التداخل أثناء التحليل.
+
 ---
 
 ## روابط الأنماط المتقدمة: `ref` / `ref mut` و `@` (Pattern Bindings)
@@ -184,11 +208,21 @@ fn main() {
 
 - **`ref` و `ref mut`:** تعكسان السلوك داخل النمط؛ بدل نقل الحقل من الهيكل، تنشئان مرجعًا (`&T` أو `&mut T`) إلى الحقل في مكانه مع إبقاء الملكية سليمة.
 - **رابط `@` (`name @ pattern`):** يتيح لك **التحقق من نمط فرعي** (مثل مجال `100..=999` أو تعداد محدد) **وربط القيمة المطابقة باسم متغير في الوقت نفسه** دون تكرار القيمة أو تفكيكها مرتين.
+- **أنماط الشرائح (`Slice Patterns`):** تتيح تفكيك الشرائح والمصفوفات بالنمط مباشرةً مثل `[]` و `[only]` و `[first, .., last]` دون فهرسة يدوية معرضة للـ `panic!`.
+- **تحديث الهياكل الوظيفي (`Struct Functional Update Syntax` — `..base`):** يبني نسخة معدّلة من هيكل مع إعادة استخدام بقية حقول `base` (انتبه: الحقول غير الـ `Copy` مثل `String` تُنقل ملكيتها من `base` ولا تُنسخ).
 
 ```rust
 struct Packet {
     id: u16,
     payload: String,
+}
+
+fn summarize_slice(nums: &[u8]) -> String {
+    match nums {
+        [] => "empty".into(),
+        [only] => format!("single={only}"),
+        [first, .., last] => format!("range={first}..{last}"),
+    }
 }
 
 fn main() {
@@ -208,7 +242,10 @@ fn main() {
     if let Packet { id: 404, ref mut payload } = pkt {
         payload.push_str("!");
     }
-    println!("still owned: id={} payload={}", pkt.id, pkt.payload);
+
+    // 3) تحديث الهيكل الوظيفي (`..pkt` ينقل payload إلى redirected) + أنماط الشرائح
+    let redirected = Packet { id: 301, ..pkt };
+    println!("redirected={} ({}) | slice={}", redirected.id, redirected.payload, summarize_slice(&[10, 20, 30]));
 }
 ```
 
@@ -275,13 +312,14 @@ fn main() {
 
 ---
 
-## مقارنة: `match` مقابل `if let` مقابل `let...else`
+## مقارنة: `match` مقابل `if let` مقابل `let...else` مقابل `matches!`
 
 | الأداة | متى تختارها؟ | ميزة رئيسية |
 | --- | --- | --- |
 | **`match`** | عند معالجة كل حالات `enum` أو قيم متعددة | يفحص الشمولية وقت الترجمة |
 | **`if let`** | عندما يهمّك نمط واحد فقط وتتجاهل الباقي | مختصر بدل ذراع `_ => ()` |
 | **`let ... else`** | فك نمط إجباري أو خروج مبكر (`return`/`break`) | يبقي الكود مسطحًا دون تداخل |
+| **`matches!(expr, pat)`** | اختبار منطقي سريع يعيد `bool` (يدعم Match Guards) | أنظف من `match` طويل داخل `assert!` و `.filter(...)` (مثل `matches!(ev, AuthEvent::Token { scope: "admin", .. })`) |
 
 - **مستقبلات الدوال في `impl`:** `&self` للقراءة، `&mut self` للتعديل، `self` لاستهلاك القيمة وتحويلها (كما في `into_host`).
 

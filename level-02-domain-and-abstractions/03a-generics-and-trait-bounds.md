@@ -121,7 +121,7 @@ fn main() { println!("{}", pick(true)); }
 
 ### معاينة Rust 2024: التقاط الأعمار الدقيق (`+ use<..>`) في `RPIT`
 
-في Rust 2021 كانت `-> impl Trait` لا تلتقط معاملات العمر (`'a`) إلا إذا ذُكرت صراحةً في القيود؛ أما في **Rust 2024** فتلتقط `-> impl Trait` **جميع** معاملات النوع والعمر الموجودة في النطاق افتراضيًا (لتوحيد السلوك مع `async fn`). وعندما تريد إخبار المترجم صراحةً أن القيمة المعادة **لا** تستعير عمرًا معينًا (مثل `_ctx: &str`) كي تستطيع تحريره أو تعديله فورًا، تستخدم صيغة الالتقاط الدقيق **`+ use<..>`**:
+في Rust 2021 كانت `-> impl Trait` لا تلتقط معاملات العمر (`'a`) إلا إذا ذُكرت صراحةً **في توقيع نوع الإرجاع** (مثل `impl Iterator<Item = &'a str>`)؛ أما في **Rust 2024** فتلتقط `-> impl Trait` **جميع** معاملات النوع والعمر الموجودة في النطاق افتراضيًا (لتوحيد السلوك مع `async fn`). وعندما تريد إخبار المترجم صراحةً أن القيمة المعادة **لا** تستعير عمرًا معينًا (مثل `_ctx: &str`) كي تستطيع تحريره أو تعديله فورًا، تستخدم صيغة الالتقاط الدقيق **`+ use<..>`** (متاحة بدءًا من **MSRV `1.82.0`**، وكذلك دالة `std::iter::repeat_n` في المثال أدناه):
 
 ```rust
 // القيمة المعادة تلتقط T فقط ولا تلتقط عمر `_ctx` — فيظل استخدام `owned` بعد الاستدعاء قانونيًا
@@ -178,6 +178,7 @@ fn main() {
 ### 2. قاعدة اليتيم (`Orphan Rule`) ونمط `Newtype`
 لضمان **التماسك (Coherence)** — أي وجود تطبيق وحيد غير متضارب لأي زوج `(Trait, Type)` عبر جميع حزم المشروع — تفرض Rust **قاعدة اليتيم**:
 > لا يمكنك كتابة `impl Trait for Type` إلا إذا كانت **السمة `Trait` أو النوع `Type` (أو كلاهما) معرّفة داخل حزمتك الحالية (Local Crate)**.
+> **تفصيل دقيق (RFC 2451):** تسمح القاعدة المحدّثة أيضًا بكتابة `impl ForeignTrait<LocalType> for ForeignType` متى ظهر النوع المحلي مكشوفًا قبل أي معامل عام غير مغطّى (مثل `impl From<LocalId> for Vec<u8>` أو `impl PartialEq<LocalTag> for String`)، لأن أي حزمة خارجية أخرى لا تملك `LocalType` فلا يمكنها خلق تضارب.
 
 لذلك يُمنع كتابة `impl fmt::Display for Vec<String>` مباشرة (كلاهما من `std`). والحل القياسي صفري التكلفة هو **نمط `Newtype`** (تغليف النوع الخارجي في هيكل محلي بـ 0 بايت إضافية):
 
@@ -217,6 +218,48 @@ impl Printable for NodeId {}
 
 fn main() {
     println!("{}", NodeId(7).describe());
+}
+```
+
+### 4. الثوابت المرتبطة (`Associated Constants`)، المعاملات الافتراضية، وتخفيف قيد `?Sized`
+
+ثلاث لبنات قياسية تظهر باستمرار في سمات المكتبة القياسية ومكتبات الأنظمة:
+- **الثوابت المرتبطة (`const MAX_FRAME: usize`):** تربط قيمة ثابتة وقت الترجمة بكل تنفيذ للسمة (يمكن إعطاؤها قيمة افتراضية داخل السمة).
+- **معاملات الأنواع الافتراضية (`Default Type Parameters`):** مثل `trait Add<Rhs = Self>` في `std::ops`؛ تعفيك من كتابة النوع المتكرر عند الجمع مع نفس النوع، وتسمح بتخصيصه عند الحاجة (مثل جمع `Meters + Millimeters`).
+- **تخفيف القيد الضمني `?Sized`:** يضيف المترجم تلقائيًا `T: Sized` لكل معامل عام `<T>` لأن القيم على المكدس تحتاج حجمًا ثابتًا؛ وعندما تستقبل الدالة مرجعًا `&T` أو مؤشرًا، يمكنك كتابة **`T: ?Sized`** لقبول الأنواع غير معلومة الحجم (**DSTs**) مثل `str` و `[u8]` و `dyn Trait`:
+
+```rust
+trait Protocol {
+    const MAX_FRAME: usize = 1024;
+    fn id(&self) -> u8;
+}
+
+struct FastProto;
+impl Protocol for FastProto {
+    const MAX_FRAME: usize = 4096;
+    fn id(&self) -> u8 { 1 }
+}
+
+trait Combine<Rhs = Self> {
+    type Output;
+    fn combine(self, rhs: Rhs) -> Self::Output;
+}
+impl Combine for u32 {
+    type Output = u32;
+    fn combine(self, rhs: u32) -> u32 { self + rhs }
+}
+
+// `T: ?Sized` يسمح بتمرير `&str` و `&[u8]` بالإضافة إلى `&String` و `&u32`
+fn byte_size_of_val<T: ?Sized>(val: &T) -> usize {
+    std::mem::size_of_val(val)
+}
+
+fn main() {
+    let p = FastProto;
+    assert_eq!(FastProto::MAX_FRAME, 4096);
+    assert_eq!(10u32.combine(5), 15);
+    assert_eq!(byte_size_of_val("rust"), 4);
+    println!("proto={} max={} bytes={}", p.id(), FastProto::MAX_FRAME, byte_size_of_val("rust"));
 }
 ```
 
