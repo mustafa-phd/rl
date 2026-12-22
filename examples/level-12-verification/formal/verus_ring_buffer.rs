@@ -18,21 +18,24 @@ use vstd::prelude::*;
 
 pub mod ring_buffer {
     use vstd::prelude::*;
+    use vstd::resource::Loc;
+    use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 
     verus! {
 
-/// إذن كتابة شبح خطّي (`Tracked` Ghost Resource):
-/// صفري الحجم وقت التشغيل ويُمحى قبل توليد كود الآلة، لكنه يخضع لمدقق الاستعارة
-/// (`Borrow Checker`) وخصوصية وحدة `ring_buffer` لإثبات عدم تزوير إذن الكتابة أو تكراره.
+/// إذن كتابة شبح خطّي غير قابل للتزوير (`Tracked` Ghost Capability):
+/// صفري الحجم وقت التشغيل ويُمحى قبل توليد كود الآلة، ويحتفظ برمز `GhostVar<()>` خاص
+/// مقترن بسلطة `GhostVarAuth<()>` وحيدة تُخصَّص داخليًا في `BoundedRingBuffer::new`؛
+/// وبذلك تمنع خصوصية الوحدة مع خطّية `Tracked` تزوير الإذن أو نسخه أو إصدار بديل مطابق له.
 pub tracked struct WritePermit {
-    ghost channel_id: nat,
+    token: GhostVar<()>,
 }
 
 impl WritePermit {
-    /// معرف القناة المنطقي المغلق (`closed spec fn`): يتيح فحص المطابقة في العقود
-    /// دون كشف الحقل الخاص أو السماح ببناء `WritePermit` خارج الوحدة.
-    pub closed spec fn channel_id(&self) -> nat {
-        self.channel_id
+    /// المعرف الفريد المغلق لإذن الكتابة (`closed spec fn`): يتيح فحص المطابقة في العقود
+    /// دون كشف حقل `GhostVar<()>` الخاص أو السماح ببناء `WritePermit` خارج الوحدة.
+    pub closed spec fn id(&self) -> Loc {
+        self.token.id()
     }
 }
 
@@ -53,8 +56,8 @@ pub struct BoundedRingBuffer {
     next_seq: u64,
     /// النموذج الرياضي النقي (Ghost): يُمحى بالكامل قبل توليد كود الآلة (0 بايت).
     model: Ghost<Seq<u64>>,
-    /// معرف القناة المرتبط بإذن الكتابة الخطّي `Tracked<WritePermit>`.
-    channel_id: Ghost<nat>,
+    /// سلطة الهوية الفريدة (`GhostVarAuth<()>`) المقترنة بإذن الكتابة الخطّي `Tracked<WritePermit>`.
+    auth: Tracked<GhostVarAuth<()>>,
 }
 
 impl BoundedRingBuffer {
@@ -85,9 +88,9 @@ impl BoundedRingBuffer {
         self.cap as nat
     }
 
-    /// معرف القناة المنطقي.
-    pub closed spec fn channel_spec(&self) -> nat {
-        self.channel_id@
+    /// المعرف الفريد المنطقي للطابور المرتبط بسلطة `GhostVarAuth<()>`.
+    pub closed spec fn id_spec(&self) -> Loc {
+        self.auth@.id()
     }
 
     /// رقم التسلسل التالي المنطقي.
@@ -144,17 +147,17 @@ impl BoundedRingBuffer {
         }
     }
 
-    /// إنشاء طابور حلقي فارغ بسعة موجبة `cap > 0` مع توليد إذن كتابة خطّي وحيد.
-    pub fn new(cap: usize, Ghost(channel_id): Ghost<nat>) -> (res: (Self, Tracked<WritePermit>))
+    /// إنشاء طابور حلقي فارغ بسعة موجبة `cap > 0` مع تخصيص زوج قدرة فريد
+    /// (`GhostVarAuth<()>` / `GhostVar<()>`) وإذن كتابة خطّي وحيد غير قابل للتزوير.
+    pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
         requires
             cap > 0,
         ensures
             res.0.well_formed(),
             res.0.view() == Seq::<u64>::empty(),
             res.0.cap_spec() == cap as nat,
-            res.0.channel_spec() == channel_id,
             res.0.next_seq_spec() == 0,
-            res.1@.channel_id() == channel_id,
+            res.1@.id() == res.0.id_spec(),
     {
         let mut buf: Vec<u64> = Vec::new();
         let mut i: usize = 0;
@@ -167,6 +170,7 @@ impl BoundedRingBuffer {
             buf.push(0u64);
             i += 1;
         }
+        let tracked (auth, permit_token) = GhostVarAuth::new(());
         let rb = BoundedRingBuffer {
             buf,
             cap,
@@ -174,9 +178,9 @@ impl BoundedRingBuffer {
             len: 0,
             next_seq: 0,
             model: Ghost(Seq::empty()),
-            channel_id: Ghost(channel_id),
+            auth: Tracked(auth),
         };
-        let tracked permit = WritePermit { channel_id };
+        let tracked permit = WritePermit { token: permit_token };
         (rb, Tracked(permit))
     }
 
@@ -205,11 +209,11 @@ impl BoundedRingBuffer {
     ) -> (res: Result<(), u64>)
         requires
             old(self).well_formed(),
-            permit.channel_id() == old(self).channel_spec(),
+            permit.id() == old(self).id_spec(),
         ensures
             final(self).well_formed(),
             final(self).cap_spec() == old(self).cap_spec(),
-            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).id_spec() == old(self).id_spec(),
             final(self).next_seq_spec() == old(self).next_seq_spec(),
             match res {
                 Ok(()) => {
@@ -280,7 +284,7 @@ impl BoundedRingBuffer {
         ensures
             final(self).well_formed(),
             final(self).cap_spec() == old(self).cap_spec(),
-            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).id_spec() == old(self).id_spec(),
             final(self).next_seq_spec() == old(self).next_seq_spec(),
             match res {
                 Some(v) => {
@@ -338,11 +342,11 @@ impl BoundedRingBuffer {
     pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
         requires
             old(self).well_formed(),
-            permit.channel_id() == old(self).channel_spec(),
+            permit.id() == old(self).id_spec(),
         ensures
             final(self).well_formed(),
             final(self).cap_spec() == old(self).cap_spec(),
-            final(self).channel_spec() == old(self).channel_spec(),
+            final(self).id_spec() == old(self).id_spec(),
             final(self).view() == old(self).view(),
             match res {
                 Some(seq) => {
@@ -373,10 +377,10 @@ use ring_buffer::{BoundedRingBuffer, WritePermit};
 verus! {
 
 /// مثال برهان تطبيقي خارج وحدة `ring_buffer` يثبت حفظ ترتيب FIFO والرتابة دون أي فيضان،
-/// مع التحقق من سلامة حدود الخصوصية عبر `pub closed spec fn channel_id()`.
+/// مع التحقق من سلامة زوج القدرة الفريد (`GhostVarAuth<()>` / `GhostVar<()>`) عبر `id()` و `id_spec()`.
 pub fn verified_roundtrip_demo() {
     let (mut rb, Tracked(permit)): (BoundedRingBuffer, Tracked<WritePermit>) =
-        BoundedRingBuffer::new(2, Ghost(42nat));
+        BoundedRingBuffer::new(2);
     let s0 = rb.allocate_seq(Tracked(&permit));
     assert(s0 == Some(0u64));
 
