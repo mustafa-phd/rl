@@ -312,14 +312,19 @@ let (ct, sender_ss) = ek.encapsulate();
 let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
 let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
 
-// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع ربط النص المشفّر والمفتاح العام وتصفير مفتاح الجلسة
+// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع ربط النص المشفّر ومفتاحَي X25519 العامّين وتصفير مفتاح الجلسة
 let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
 ikm[..32].copy_from_slice(x25519_shared.as_bytes());
 ikm[32..].copy_from_slice(sender_ss.as_slice());
 let hk = Hkdf::<Sha256>::new(Some(b"X25519MLKEM768"), &ikm[..]);
 let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
 hk.expand_multi_info(
-    &[b"session-key", ct.as_slice(), x25519_public.as_bytes()],
+    &[
+        b"session-key",
+        ct.as_slice(),
+        peer_x25519_public.as_bytes(),
+        our_x25519_public.as_bytes(),
+    ],
     &mut *session_key,
 )
 .expect("valid len");

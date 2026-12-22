@@ -153,17 +153,20 @@ fn validate_verified_claims<'a>(
     Ok(claims.sub)
 }
 
-// ترميز ما قبل المصادقة القياسي (PAE) وفق مواصفة PASETO:
+// ترميز ما قبل المصادقة القياسي (PAE) وفق مواصفة PASETO بحساب طول محمي من الفيضان:
 // LE64(count) || LE64(len(p0)) || p0 || LE64(len(p1)) || p1 ...
-fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
-    let total_len = 8 + pieces.iter().map(|p| 8 + p.len()).sum::<usize>();
+fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
+    let total_len = pieces
+        .iter()
+        .try_fold(header_len, |acc, p| acc.checked_add(p.len()))?;
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
         out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
         out.extend_from_slice(piece);
     }
-    out
+    Some(out)
 }
 
 // مقارنة ثابتة الزمن لبصمتي SHA-256 (32 بايت) في PKCE S256 (للتعليم؛ في الإنتاج: subtle::ConstantTimeEq)
@@ -218,7 +221,10 @@ fn main() {
     assert!(format!("{key:?}").starts_with("Ed25519Public("));
 
     // PAE يفرّق حتميًا بين ["ab", "c"] و ["a", "bc"]
-    assert_ne!(pae_encode(&[b"ab", b"c"]), pae_encode(&[b"a", b"bc"]));
+    assert_ne!(
+        pae_encode(&[b"ab", b"c"]).unwrap(),
+        pae_encode(&[b"a", b"bc"]).unwrap()
+    );
 
     // تحقق PKCE S256 ثابت الزمن
     assert!(ct_eq_digest(&[0x5A; 32], &[0x5A; 32]));
@@ -279,7 +285,7 @@ fn main() {
 | **تزوير وحقن `kid`** | حقن مسار (`../../dev/null`) أو SQLi في `kid` لانتزاع مفتاح معروف (مثل ملف فارغ) | معاملة `kid` كمفتاح بحث في `HashMap` مغلق لـ `JWKS` الموثوق فقط — لا مسارات ملفات ولا استعلامات نصية |
 | **حقن مفاتيح الترويسة (`jku`/`x5u`/`jwk`)** | يدرج المهاجم مفتاحه العام داخل الترويسة أو رابط خادم يتحكم فيه | **تجاهل ورفض** `jku` و`x5u` و`jwk` المضمّنة؛ جلب `JWKS` حصريًا من نقطة نهاية مثبّتة مسبقًا عبر HTTPS |
 | **غياب المطالبات الإلزامية** | إعادة استخدام رمز من خدمة أخرى أو بعد انتهاء صلاحيته | إلزام `iss` و`aud` و`exp` و`nbf` مع هامش انحراف ساعة ضيّق (`leeway <= 60s`) و`saturating_add` |
-| **تجاهل `crit` أو خلط `typ`** | حقن امتداد حرج `crit` غير مدعوم لتجاوز قيد أمني، أو تمرير `ID Token` مكان رمز وصول | رفض أي حقل `crit` غير مدعوم صراحةً وفق **RFC 7515 §4.1.11**، ودعم التحقق الاختياري من **`header.typ`** (مثل `at+jwt` في `verify_jws_hs256`) |
+| **تجاهل `crit` أو خلط `typ`** | حقن امتداد حرج `crit` غير مدعوم (أو مصفوفة فارغة `crit: []`) لتجاوز قيد أمني، أو تمرير `ID Token` مكان رمز وصول | رفض **أي** ترويسة تحتوي حقل `crit` (بما فيها المصفوفة الفارغة `crit: []` المحظورة وفق **RFC 7515 §4.1.11**)، ودعم التحقق الاختياري من **`header.typ`** (مثل `at+jwt` عبر `verify_jws_hs256_with_typ` وتعيينه عبر `sign_jws_hs256_with_typ`) |
 
 ```rust
 // [خارجي: يتطلب حزم jsonwebtoken و serde و serde_json]
@@ -312,7 +318,7 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 
 > **تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
 > - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء مُحقِّق `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-> - **تشديد `verify_jws_hs256` (`crit` و`header.typ`):** يجب أن يرفض `verify_jws_hs256` أي ترويسة تحتوي حقل **`crit`** غير فارغ يحمل امتدادات غير مدعومة (إلزاميًا وفق **RFC 7515 §4.1.11**)، وأن يدعم التحقق الاختياري من **`header.typ`** في سياسة التحقق (مثل اشتراط `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
+> - **تشديد `verify_jws_hs256` و`verify_jws_hs256_with_typ` (`crit` و`header.typ`):** يرفض `verify_jws_hs256` (و`verify_jws_hs256_with_typ`) **أي** ترويسة تحتوي حقل **`crit`** — بما في ذلك المصفوفة الفارغة **`crit: []`** التي يحظرها **RFC 7515 §4.1.11** صراحةً — لعدم دعم امتدادات حرجة، بينما يوفّر `verify_jws_hs256_with_typ` (مع `sign_jws_hs256_with_typ` عند التوقيع) التحقق الاختياري من **`header.typ`** (مثل اشتراط `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
 
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 
@@ -482,7 +488,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Vec<u8>` تبني مخزن ما قبل التوقيع القياسي لـ **`PASETO v4.public`** (`PAE(["v4.public.", payload, footer, implicit])`) باستخدام `u64::to_le_bytes()`، وتحقّق في `main` من أن:
+اكتب دالة `pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Option<Vec<u8>>` تبني مخزن ما قبل التوقيع القياسي لـ **`PASETO v4.public`** (`PAE(["v4.public.", payload, footer, implicit])`) باستخدام `u64::to_le_bytes()` وحساب طول محمي من الفيضان (`checked_mul`/`checked_add`/`try_fold`)، وتحقّق في `main` من أن:
 1. البايتات الثمانية الأولى تساوي `4u64.to_le_bytes()`.
 2. تغيير تقسيم البايتات بين `payload` و`footer` (`("ab", "c")` مقابل `("a", "bc")`) يُنتج مصفوفتين مختلفتين تمامًا.
 3. تغيير `implicit` وحده يغيّر الناتج التشفيري رغم ثبات `payload` و`footer`.
@@ -491,25 +497,28 @@ fn main() {
 <summary>الحل المقترح</summary>
 
 ```rust
-fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
-    let total = 8 + pieces.iter().map(|p| 8 + p.len()).sum::<usize>();
+fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
+    let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
+    let total = pieces
+        .iter()
+        .try_fold(header_len, |acc, p| acc.checked_add(p.len()))?;
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
         out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
         out.extend_from_slice(piece);
     }
-    out
+    Some(out)
 }
 
-fn pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Vec<u8> {
+fn pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Option<Vec<u8>> {
     pae_encode(&[b"v4.public.", payload, footer, implicit])
 }
 
 fn main() {
-    let m1 = pae_v4_public(b"ab", b"c", b"tenant:1");
-    let m2 = pae_v4_public(b"a", b"bc", b"tenant:1");
-    let m3 = pae_v4_public(b"ab", b"c", b"tenant:2");
+    let m1 = pae_v4_public(b"ab", b"c", b"tenant:1").unwrap();
+    let m2 = pae_v4_public(b"a", b"bc", b"tenant:1").unwrap();
+    let m3 = pae_v4_public(b"ab", b"c", b"tenant:2").unwrap();
 
     assert_eq!(&m1[..8], &4u64.to_le_bytes());
     assert_ne!(m1, m2, "PAE must prevent payload/footer boundary ambiguity");
