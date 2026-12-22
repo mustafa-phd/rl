@@ -184,7 +184,7 @@ pub unsafe extern "C" fn Reset() -> ! {
 ```
 
 > **قاعدة أصل المؤشر (`Pointer Provenance`) وتبسيط Rust 2024 في كود الإقلاع:**
-> - **معاملات الاستعارة الخام في Rust 2024:** يمكن تبسيط `addr_of!(_sidata)` و`addr_of_mut!(_sdata)` مباشرةً إلى **`&raw const _sidata`** و**`&raw mut _sdata`** دون إنشاء مرجع Rust وسيط (`&T`/`&mut T`).
+> - **معاملات الاستعارة الخام في Rust 2024:** يمكن تبسيط `addr_of!(_sidata)` و`addr_of_mut!(_sdata)` مباشرةً إلى **`&raw const _sidata`** و **`&raw mut _sdata`** دون إنشاء مرجع Rust وسيط (`&T`/`&mut T`).
 > - **لماذا نُعلن `static _sidata: u8` دون قراءتها كقيمة `u8` أبدًا؟** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين (Address Markers)** يُصدّرها ملف الرابط وليست متغيرات `u8` فعلية؛ لذلك لا تُستخدم خارج `unsafe` إلا لأخذ مؤشّرها الخام، وقراءتها كقيمة `u8` خطأ منطقي (خصوصًا `_edata` و`_ebss` اللذين يشيران إلى أول بايت *بعد* نهاية القسم).
 > - **أصل المؤشر (`Provenance`):** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata` و`_sdata` أو `_ebss` و`_sbss`) هو **سلوك غير معرّف (UB)** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين إلى الكائن المخصّص نفسه؛ بل إن الكتابة المتعددة البايتات عبر `copy_nonoverlapping` أو `write_bytes` خارج حدود متغيّر ساكن من نوع `u8` (بايت واحد) تخالف حدود أصل المؤشر نفسها في Rust الخالصة. **لماذا وما البديل الإنتاجي؟** لهذا السبب تحديدًا تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` مباشرةً عبر **`core::arch::asm!`** (تجميع الإقلاع) قبل دخول أي كود Rust أصلًا.
 
@@ -194,7 +194,7 @@ pub unsafe extern "C" fn Reset() -> ! {
 | --- | --- | --- | --- | --- |
 | **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | **لا يوجد Heap أصلًا** (كل الذاكرة معروفة وقت الترجمة) | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
 | **`alloc`** | `#[global_allocator]` (`GlobalAlloc`) فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap`, `alloc::format!` | `Vec::push` يُنهي التنفيذ (`abort`/`panic`) عند OOM؛ استخدم `try_reserve` للفشل الآمن | نواة نظام تشغيل بعد تهيئة Heap، أو Firmware بمخصّص ذاكرة مخصّص |
-| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام الافتراضي منذ Rust 1.32 (مثل `malloc` على Unix و`HeapAlloc` على Windows؛ و`jemalloc` اختياري عبر `#[global_allocator]`) | تطبيقات وخوادم User-space |
+| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام الافتراضي منذ Rust 1.32 (مثل `malloc` على Unix/Linux، و`jemalloc` اختياري عبر `#[global_allocator]`) | تطبيقات وخوادم User-space |
 
 ### تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
 
