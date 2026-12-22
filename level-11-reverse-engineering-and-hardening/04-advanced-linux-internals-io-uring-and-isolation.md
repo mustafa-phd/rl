@@ -55,6 +55,7 @@
 
 ### سقوف الموارد الموحّدة في `Cgroups v2` (`/sys/fs/cgroup/`)
 على عكس `Cgroups v1` المجزّأة إلى أشجار منفصلة لكل متحكم، يفرض **`Cgroups v2`** شجرة هرمية موحّدة تمنع تضارب السياسات وتوفّر ضوابط دقيقة:
+- **`cgroup.subtree_control` (التفويض من الأعلى للأسفل — Top-Down Delegation):** لا تظهر ملفات المتحكمات مثل `memory.max` و `pids.max` داخل مجموعة فرعية إلا بعد تفعيلها في `cgroup.subtree_control` للمجموعة الأب (مثل `+memory +pids`). ووفق **قاعدة منع العمليات الداخلية (`No Internal Processes`)**، يفشل التفعيل بالخطأ `EBUSY` إذا كانت مجموعة أب غير جذرية لا تزال تضم عمليات في `cgroup.procs`؛ لذا يُطبَّق التفويض بسلاسة من الجذر `/sys/fs/cgroup` أو من مجموعة أب فارغة.
 - **`memory.max` و `memory.oom.group`:** السقف الصارم للذاكرة في النواة يُحدَّد بوحدة **البايت (`bytes`)** (مثل `67108864` لـ 64 MiB، وليس بالكيلوبايت كما في محاكي المثال التعليمي المبسط `mem_max_kb`)؛ تجاوزه يُفعّل **OOM Killer** داخل المجموعة فقط دون إسقاط المضيف. ضبط **`memory.oom.group = 1`** يضمن إنهاء جميع عمليات المجموعة ذرّيًا عند OOM بدل ترك خدمات مترابطة في حالة غير متسقة.
 - **`memory.high`:** سقف ضغط ناعم (Throttling & Reclaim) يبطّئ العملية ويسترد صفحاتها مبكرًا قبل الاصطدام بـ `memory.max`.
 - **`pids.max`:** السقف الصارم لعدد العمليات والخيوط؛ يوقف **Fork Bombs** فورًا بإرجاع `EAGAIN`.
@@ -123,6 +124,7 @@ fn read_with_uring() -> std::io::Result<()> {
 
 ```bash
 # 1) فرض سقوف الموارد عبر Cgroups v2 (سقف 64 MiB للذاكرة و 16 عملية ضد Fork Bombs):
+echo "+memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control
 sudo mkdir -p /sys/fs/cgroup/sandbox_app
 echo 67108864 | sudo tee /sys/fs/cgroup/sandbox_app/memory.max
 echo 16       | sudo tee /sys/fs/cgroup/sandbox_app/pids.max

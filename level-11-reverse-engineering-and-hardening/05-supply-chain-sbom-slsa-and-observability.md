@@ -117,7 +117,7 @@ mod supply_chain {
 
 use supply_chain::{Artifact, ProvenanceVerified, SlsaAttestation, Unverified};
 
-struct OtelSpan { trace_id: u64, span_id: u64, parent_id: Option<u64>, op: &'static str }
+struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
 fn deploy(art: &Artifact<ProvenanceVerified>, parent: &OtelSpan) -> OtelSpan {
     OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: art.name() }
 }
@@ -129,9 +129,9 @@ fn main() {
         trusted_builder: "github-actions-slsa3",
     };
     let verified = raw.verify(&att, "github-actions-slsa3").unwrap();
-    let root = OtelSpan { trace_id: 0xABCD, span_id: 1, parent_id: None, op: "release" };
+    let root = OtelSpan { trace_id: 0x4bf92f3577b34da6a3ce929d0e0e4736_u128, span_id: 1, parent_id: None, op: "release" };
     let child = deploy(&verified, &root);
-    assert_eq!((child.trace_id, child.parent_id, child.op), (0xABCD, Some(1), "edge-gw"));
+    assert_eq!((child.trace_id, child.parent_id, child.op), (0x4bf92f3577b34da6a3ce929d0e0e4736_u128, Some(1), "edge-gw"));
     println!("SLSA verified & OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 }
 ```
