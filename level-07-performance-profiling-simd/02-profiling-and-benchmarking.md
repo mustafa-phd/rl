@@ -11,7 +11,10 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.wrapping_mul(x)).sum()
+    // نستخدم fold مع wrapping_add بدل .sum() لأن .sum() يطلق panic! عند الفيضان في وضع debug
+    xs.iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add)
 }
 
 fn main() {
@@ -77,6 +80,15 @@ RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
 
 # فحص تعليمات التجميع المولّدة لدالة محددة (للتحقق من Inlining أو SIMD):
 cargo asm --lib -p level-07-performance sum_squares
+
+# تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية) دون تشغيل المعالج الهدف:
+cargo asm --lib -p level-07-performance sum_squares | llvm-mca -mcpu=znver4
+
+# بديل حديث لـ cargo-flamegraph يعمل بسلاسة على Linux و macOS مع واجهة Firefox Profiler:
+samply record ./target/profiling/my-service
+
+# محاكاة حتمية لإخفاقات الكاش والتعليمات (مناسبة لبوابات CI الخالية من ضوضاء العتاد):
+valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب قياسات `criterion` الجاهزة في [`layout_and_hot_path.rs`](../examples/level-07-performance/benches/layout_and_hot_path.rs) و [`simd_benchmarks.rs`](../examples/level-07-performance/benches/simd_benchmarks.rs) و [`scanner_benchmarks.rs`](../examples/level-07-performance/benches/scanner_benchmarks.rs)، وشغّل مثال التحليل [`profiling_workload.rs`](../examples/level-07-performance/examples/profiling_workload.rs):
@@ -155,7 +167,10 @@ fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
 fn main() {
     let data: Vec<u64> = (1..=4_096).collect();
     let med = median_ns(5, 15, || {
-        let s: u64 = black_box(&data).iter().map(|&x| x.wrapping_mul(x)).sum();
+        let s: u64 = black_box(&data)
+            .iter()
+            .map(|&x| x.wrapping_mul(x))
+            .fold(0u64, u64::wrapping_add);
         black_box(s);
     });
     assert!(med < 10_000_000); // أقل من 10ms حتى في وضع debug
@@ -168,8 +183,11 @@ fn main() {
 | الأداة / الميزة | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
 | --- | --- | --- |
 | **`cargo flamegraph` (`perf`)** | استهلاك المعالج (On-CPU Hotspots) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
+| **`samply`** | بديل حديث لـ `cargo-flamegraph` على **macOS و Linux** | يسجّل عينات منخفضة العبء ويفتحها تفاعليًا في **Firefox Profiler** (يدعم خرائط اللهب، الجداول الزمنية، والخيوط المتعددة) |
 | **`perf stat`** | اختناقات العتاد (`TMA`, `IPC`, `cache-misses`, `branch-misses`) | `IPC < 1` + `LLC-load-misses` مرتفع = **Memory Bound**؛ `branch-misses` مرتفع = **Bad Speculation** |
 | **`perf record` + `perf annotate` (`PEBS`/`LBR`)** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
+| **`llvm-mca`** | تحليل معماري ساكن للتجميع (**`Port Pressure`** وسلاسل التبعية) | يحسب الإنتاجية النظرية (`RThroughput`) وضغط منافذ التنفيذ لأي معمارية (`-mcpu=...`) دون الحاجة لامتلاك المعالج الهدف |
+| **`valgrind --tool=cachegrind`** | محاكاة **حتمية** للتعليمات وإخفاقات L1/LL Cache (`Ir`, `D1mr`, `LLmr`) | نتائج متطابقة 100% بلا ضوضاء تردد أو جدولة — مثالي لبوابات **CI** لرصد تراجع الأداء والكاش |
 | **`offcputime` (eBPF) / `perf sched`** | زمن الانتظار خارج المعالج (`Off-CPU`: `futex`، I/O، جدولة) | يكشف لماذا يبلغ الكمون 200ms بينما استهلاك CPU لا يتجاوز 5% |
 | **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` (مع `Throughput::Bytes`) ويعزل زمن التهيئة عبر `iter_batched` |
 | **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / IR) | يتحقق فعليًا هل نجح الـ Inlining أو Auto-Vectorization دون تخمين |
@@ -249,6 +267,28 @@ perf2bolt -p /tmp/perf.data -o /tmp/perf.fdata ./target/release/my-service
 llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
   -data=/tmp/perf.fdata -reorder-blocks=ext-tsp -reorder-functions=hfsort -split-functions
 ```
+
+### 6. الجسر الأمني: من القياس الإحصائي إلى كشف تسريب التوقيت التشفيري (`dudect`)
+
+نفس الانضباط الإحصائي الذي نطبّقه هنا لعزل ضوضاء القياس في `criterion` (مقارنة توزيعَين، قصّ القيم الشاذة، واختبار الفرضيات) هو بالضبط الأساس الذي تبني عليه أداة **`dudect`** (وحزمة **`dudect-bencher`** في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
+
+- **كيف تعمل `dudect`؟** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مثلًا مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
+- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يعني وجود دليل إحصائي قوي (احتمال الصدفة `< 0.001%`) على **تسرّب توقيت يعتمد على السر** (بسبب تفرّع خفي أو إخفاق كاش أو تحويل محسّن LLVM لقناع بتّي إلى فرع). راجع التفاصيل الكاملة للتحقق من التوقيت الثابت وحماية الشيفرات التشفيرية في [9.2 التشفير الكلاسيكي والثابت الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2 تخفيفات الذاكرة والقنوات الجانبية](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
+
+### 7. «ماذا تتوقّع أن ترى» — جدول مرجعي توضيحي لقياسات المستوى 7
+
+عند تشغيل قياسات `criterion` المرفقة في `examples/level-07-performance` على معمارية مرجعية محددة (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.88+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
+
+| ملف القياس (`cargo bench`) | المجموعة / الحالة | النتيجة المرجعية التقريبية (Zen 4) | نسبة التسريع / الدلالة الهندسية |
+| --- | --- | --- | --- |
+| `layout_and_hot_path` | `particle_layout_16k` (`aos_update` مقابل `soa_update`) | `~14–22 µs` ← **`~5–8 µs`** | **~2.5×–3.5×** بفضل استبعاد `mass` من سطور L1d وتمكين Auto-Vectorization |
+| `layout_and_hot_path` | `hot_path_formatting_1k` (`format_alloc_each_iter` مقابل `string_clear_reuse`) | `~28–45 µs` ← **`~11–16 µs`** | **~2.5×–3.0×** بإزالة 1,000 استدعاء `malloc`/`free` من الحلقة |
+| `layout_and_hot_path` | `false_sharing_atomics` (`unpadded_atomics` مقابل `cache_padded_atomics`) | `~700–1,400 µs` ← **`~180–260 µs`** | **~4×–6×** بالقضاء على ارتداد سطر الكاش (`MESI Bouncing`) عبر `align(128)` |
+| `scanner_benchmarks` | `structural_scanner_tape` (`naive` ← `swar_u64` ← `simd_64b`) | `~0.45 GiB/s` ← `~1.1 GiB/s` ← **`~2.5–3.8 GiB/s`** | **~5×–8×** بتحويل الفروع البايتية إلى أقنعة `u64` و `PCLMULQDQ` |
+| `scanner_benchmarks` | `gigatoken_pretokenizer` (`naive` مقابل `simd_64b`) | `~0.35 GiB/s` ← **`~1.6–2.4 GiB/s`** | **~4.5×–6.5×** عبر تصنيف 64 بايت بجدولَي Nibble وقناع استمرار UTF-8 |
+| `scanner_benchmarks` | `simdxml_flat_tape` (`naive` مقابل `simd_64b`) | `~0.40 GiB/s` ← **`~1.8–2.8 GiB/s`** | **~4.5×–7×** عبر أقنعة الوسوم والمحدّدات المزاحة وشريط `Flat Tape` |
+
+> **تنبيه منهجي مهم:** هذه الأرقام **توضيحية مرجعية فقط** لإعطائك حسًّا بمرتبة المقدار (`Order of Magnitude`) ونسب التسريع المتوقعة؛ الأرقام الفعلية تختلف حتمًا باختلاف المعالج (`Zen 4` مقابل `Intel` مقابل `Apple M3` / `AWS Graviton3`)، التردد والحرارة، نظام التشغيل، وإصدار `rustc`/LLVM. اعتمد دائمًا قياسك المحلي تحت نفس بيئة التثبيت.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
