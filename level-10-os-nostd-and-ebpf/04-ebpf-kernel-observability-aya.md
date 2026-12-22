@@ -178,7 +178,7 @@ fn main() {
 في بيئة `#![no_std]` لهدف **`bpfel-unknown-none`**، يُلزم مترجم Rust بتعريف **`#[panic_handler]`** داخل الحزمة التنفيذية — لكن **مدقّق eBPF في نواة Linux يرفض تحميل أي برنامج يظل فيه مسار قابل للوصول إلى `panic`**!
 
 - **لماذا يرفض المدقّق مسارات الـ `panic`؟** لأن `loop {}` حلقة لا نهائية تخالف إثبات التوقف الساكن (DAG Termination Proof)، واستدعاء رموز تنسيق `core::panicking::panic*` يولّد استدعاءات لدوال غير موجودة في جدول دوال eBPF المساعدة.
-- **كيف نضمن قبول المدقّق في الإنتاج؟** نضبط `panic = "abort"` في ملف `Cargo.toml` الخاص بحزمة النواة، ونبني كل عمليات القراءة على فحوصات حدود صريحة (`start + len <= end` و`checked_add` وشرائح `.get(..)`) بلا فهرسة غير مفحوصة (`slice[i]`) ولا `unwrap()`؛ عندها يثبت محسّن LLVM بالتحليل الساكن (DCE) أن معالج الـ `panic` **غير قابل للوصول أبدًا** فيحذفه بالكامل من ملف ELF الناتج! (وتستخدم بعض حزم النواة في وضع `--release` البديل `unsafe { core::hint::unreachable_unchecked() }` بعد إثبات انعدام مسارات الفزع، مع إبقاء `loop {}` خيارًا آمنًا خاليًا من `unsafe`.)
+- **كيف نضمن قبول المدقّق في الإنتاج؟** نضبط `panic = "abort"` في ملف `Cargo.toml` الخاص بحزمة النواة، ونحسب الإزاحات العددية (`offset`) بأمان عبر `checked_add` أولًا لمنع فيضان `usize` بلا `panic!`، ثم نقارن مؤشّرات الحزمة مباشرةً (`start + end_off > end`) ليتمكّن مدقّق eBPF من تتبّع مدى المؤشّر (`PTR_TO_PACKET` مقابل `PTR_TO_PACKET_END`)، مع استخدام `.get(..)` في كود Rust المضيف بلا فهرسة غير مفحوصة (`slice[i]`) ولا `unwrap()`؛ عندها يثبت محسّن LLVM بالتحليل الساكن (DCE) أن معالج الـ `panic` **غير قابل للوصول أبدًا** فيحذفه بالكامل من ملف ELF الناتج! (وتستخدم بعض حزم النواة في وضع `--release` البديل `unsafe { core::hint::unreachable_unchecked() }` بعد إثبات انعدام مسارات الفزع، مع إبقاء `loop {}` خيارًا آمنًا خاليًا من `unsafe`.)
 
 ```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
@@ -215,20 +215,52 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 }
 
 #[inline(always)]
-fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
+fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let start = ctx.data();
     let end = ctx.data_end();
-    // شرط مدقّق eBPF الإلزامي: لا يجوز قراءة أي مؤشر قبل إثبات (start + len <= end)!
-    if start.checked_add(14).map_or(true, |p| p > end) {
+    // نحسب نهاية الإزاحة العددية أولًا بـ checked_add بلا panic، ثم نقارن مؤشّرات الحزمة
+    // مباشرةً (start + end_off > end) ليحافظ مدقّق eBPF على تتبّع مدى PTR_TO_PACKET.
+    let end_off = offset.checked_add(core::mem::size_of::<T>()).ok_or(())?;
+    if start + end_off > end {
         return Err(());
     }
-    // قيمة توضيحية ثابتة للإيجاز؛ في الإنتاج اقرأ منفذ الوجهة بـ big-endian من
-    // `[start + off..start + off + 2]` بعد إثبات الحدود (`start + off + 2 <= end`)
-    let dst_port: u16 = 23;
-    // SAFETY: القراءة من HashMap عبر مفتاح مُهيَّأ صالحة داخل سياق XDP
+    Ok((start + offset) as *const T)
+}
+
+#[inline(always)]
+fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
+    // 1) ترويسة Ethernet (14B): قراءة EtherType عند الإزاحة 12..14 كـ `[u8; 2]` (محاذاة 1 بلا UB)
+    // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
+    let eth_type = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, 12)? });
+    if eth_type != 0x0800 {
+        return Ok(xdp_action::XDP_PASS); // الإطارات غير IPv4 (مثل ARP/IPv6) تمرّ للمكدّس
+    }
+
+    // 2) ترويسة IPv4 الثابتة (20B على الأقل عند الإزاحة 14..34)
+    // SAFETY: أثبتت `ptr_at` أن `[14..34]` داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
+    let ipv4 = unsafe { &*ptr_at::<[u8; 20]>(&ctx, 14)? };
+    let version = ipv4[0] >> 4;
+    let ihl = (ipv4[0] & 0x0F) as usize;
+    if version != 4 || ihl < 5 {
+        return Err(()); // ترويسة IPv4 مشوّهة أو ihl < 5 -> Fail-Closed (XDP_DROP)
+    }
+
+    let proto = ipv4[9];
+    if proto != 6 && proto != 17 {
+        return Ok(xdp_action::XDP_PASS); // بروتوكولات غير TCP/UDP (مثل ICMP) تمرّ
+    }
+
+    // 3) منفذ الوجهة L4 (البايتان 2..4 من ترويسة TCP/UDP بعد ترويسة IPv4 الكاملة)
+    let l4_off = 14 + ihl * 4;
+    // SAFETY: أثبتت `ptr_at` أن `[l4_off + 2..l4_off + 4]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
+    let dst_port = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, l4_off + 2)? });
+
+    // SAFETY: تعيد `HashMap::get` مرجعًا مباشرًا `Option<&u8>` إلى قيمة خريطة قد يعدّلها
+    // فضاء المستخدم أو نواة أخرى بالتزامن (سباق بيانات محتمل عند القراءة المرجعية دون مزامنة)؛
+    // هنا نتحقق من وجود المفتاح فقط بـ `.is_some()` دون فكّ إشارة `&u8` أو قراءة قيمتها أبدًا.
     if unsafe { BLOCKED_PORTS.get(&dst_port) }.is_some() {
         if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
-            entry.write(DropEvent { dst_port, proto: 6, _pad: 0 });
+            entry.write(DropEvent { dst_port, proto, _pad: 0 });
             entry.submit(0);
         }
         return Ok(xdp_action::XDP_DROP);
@@ -253,7 +285,6 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 ```rust,ignore
 // [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
 use aya::{
-    include_bytes_aligned,
     maps::{HashMap, RingBuf},
     programs::{Xdp, XdpFlags},
     Ebpf,
@@ -272,8 +303,8 @@ struct DropEvent {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let iface = std::env::args().nth(1).unwrap_or_else(|| "eth0".into());
 
-    // الخيار 1 (ثنائية إنتاجية مفردة): تضمين كائن eBPF ELF محاذى لـ 32-بايت (`#[repr(C, align(32))]`) داخل الثنائية
-    // let mut ebpf = Ebpf::load(include_bytes_aligned!(concat!(env!("OUT_DIR"), "/xdp-fw")))?;
+    // الخيار 1 (ثنائية إنتاجية مفردة): تضمين كائن eBPF ELF محاذى لـ 32-بايت (`#[repr(C, align(32))]`) عبر `aya::include_bytes_aligned!`
+    // let mut ebpf = Ebpf::load(aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/xdp-fw")))?;
     // الخيار 2 (تحميل من مسار ملف ELF على القرص):
     let mut ebpf = Ebpf::load_file("/usr/lib/ebpf/xdp-fw.o")?;
 
@@ -434,7 +465,7 @@ fn main() {}
 - **تتبّع فضاء المستخدم عبر `uprobe` / `uretprobe`:** عند الحاجة لرصد بيانات التطبيق قبل تشفيرها (مثل `libssl.so::SSL_write`/`SSL_read` أو أوامر الصدفة `bash::readline`)، يربط **`uprobe`** دخول الدالة و **`uretprobe`** عودتها دون تعديل الثنائية المستهدفة؛ لكن لأن كل استدعاء يُطلق فخّ نقطة توقّف برمجية (`int3`/`brk`) نحو النواة، اقصرها على الدوال الحساسة منخفضة التردد لتفادي استنزاف المعالج.
 - **الانتقال من الكشف إلى المنع عبر `BPF_LSM`:** خطّافات `Tracepoint`/`Kprobe`/`Uprobe` للمراقبة فقط؛ أما لمنع تنفيذ ملفات مشبوهة (مثل حظر تشغيل أي ثنائية من `/tmp` أو `/dev/shm`) فنربط خطّاف **`lsm/bprm_check_security`** الذي يستطيع إرجاع `-EPERM` لإيقاف التنفيذ داخل النواة قبل أن يبدأ!
 
-```rust
+```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد تنفيذ العمليات عبر sched/sched_process_exec وإرسال الحدث عبر RingBuf]
 #![no_std]
 #![no_main]

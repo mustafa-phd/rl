@@ -158,7 +158,13 @@ MEMORY
 #![no_std]
 #![no_main]
 
+use core::panic::PanicInfo;
 use core::ptr::{self, addr_of, addr_of_mut};
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {}
+}
 
 unsafe extern "C" {
     static _sidata: u8;     // بداية قيم .data الأولية في Flash (LMA)
@@ -294,6 +300,10 @@ extern crate alloc;
 
 // استورد دائمًا من `core::` لا `std::` حتى ينجح البناء عند تعطيل ميزة std
 use core::fmt;
+
+pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result {
+    out.write_str(tag)
+}
 ```
 
 وفي `Cargo.toml` الخاص بالحزمة:
