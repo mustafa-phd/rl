@@ -1,0 +1,5 @@
+error: مسار مكرّر في جدول التوجيه (نفس الطريقة والمسار)
+  --> tests/ui/duplicate_route.rs:14:13
+   |
+14 |         GET "/health" => other;
+   |             ^^^^^^^^^

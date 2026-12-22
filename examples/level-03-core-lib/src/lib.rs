@@ -14,7 +14,7 @@ pub enum ConfigError {
     EmptyInput,
 
     /// فشل تحويل النص إلى رقم منفذ صحيح مع الحفاظ على سلسلة الأسباب (`Error::source`).
-    #[error("منفذ غير رقمي: {0}")]
+    #[error("منفذ غير رقمي")]
     InvalidPort(#[from] ParseIntError),
 
     /// رقم المنفذ يقع خارج النطاق غير المحجوز المسموح به.
@@ -22,16 +22,42 @@ pub enum ConfigError {
     OutOfRange(u16),
 }
 
-/// إعداد خدمة بسيط يدعم التسلسل اختياريًا عند تفعيل ميزة `serde`.
+/// إعداد خدمة بسيط يدعم التسلسل اختياريًا عند تفعيل ميزة `serde` مع فرض التحقق أثناء فك التسلسل.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "RawServiceConfig"))]
 pub struct ServiceConfig {
     pub host: String,
     pub port: u16,
 }
 
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct RawServiceConfig {
+    host: String,
+    port: u16,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<RawServiceConfig> for ServiceConfig {
+    type Error = ConfigError;
+
+    fn try_from(raw: RawServiceConfig) -> Result<Self, Self::Error> {
+        if raw.host.trim().is_empty() {
+            return Err(ConfigError::EmptyInput);
+        }
+        if raw.port < 1024 {
+            return Err(ConfigError::OutOfRange(raw.port));
+        }
+        Ok(Self {
+            host: raw.host,
+            port: raw.port,
+        })
+    }
+}
+
 impl ServiceConfig {
-    /// ينشئ إعداد خدمة جديدًا بعد التحقق من صحة رقم المنفذ.
+    /// ينشئ إعداد خدمة جديدًا بعد التحقق من اسم المضيف ورقم المنفذ.
     ///
     /// # أمثلة
     /// ```
@@ -42,11 +68,12 @@ impl ServiceConfig {
     /// assert_eq!(cfg.port, 8080);
     /// ```
     pub fn new(host: impl Into<String>, raw_port: &str) -> Result<Self, ConfigError> {
+        let host = host.into();
+        if host.trim().is_empty() {
+            return Err(ConfigError::EmptyInput);
+        }
         let port = parse_port(raw_port)?;
-        Ok(Self {
-            host: host.into(),
-            port,
-        })
+        Ok(Self { host, port })
     }
 }
 
@@ -89,17 +116,20 @@ pub fn build_token(user: &str) -> String {
     format!("tok:{}", normalize_user(user))
 }
 
-/// يحسب النسبة المئوية الصحيحة بين `0` و `100` دون قسمة على صفر.
+/// يحسب النسبة المئوية الصحيحة دون قسمة على صفر ودون فيضان وسيط عبر التوسيع إلى `u128`.
 ///
 /// # أمثلة
 /// ```
 /// use level_03_core_lib::percent;
 ///
 /// assert_eq!(percent(25, 100), Some(25));
+/// assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
 /// assert_eq!(percent(1, 0), None);
 /// ```
 pub fn percent(part: u64, total: u64) -> Option<u64> {
-    part.saturating_mul(100).checked_div(total)
+    let p = u128::from(part) * 100;
+    let t = u128::from(total);
+    u64::try_from(p.checked_div(t)?).ok()
 }
 
 /// سمة لعزل مصدر الوقت في الاختبارات (Trait-based Mocking).
@@ -126,13 +156,25 @@ pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
 /// assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR timeout\n");
 /// ```
 pub fn filter_lines<R: BufRead, W: Write>(
-    reader: R,
+    mut reader: R,
     mut writer: W,
     needle: &str,
 ) -> io::Result<usize> {
     let mut count = 0;
-    for line in reader.lines() {
-        let line = line?;
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        let bytes = reader.read_line(&mut buf)?;
+        if bytes == 0 {
+            break;
+        }
+        let mut line = buf.as_str();
+        if let Some(stripped) = line.strip_suffix('\n') {
+            line = stripped;
+            if let Some(stripped) = line.strip_suffix('\r') {
+                line = stripped;
+            }
+        }
         if line.contains(needle) {
             writeln!(writer, "{line}")?;
             count += 1;
@@ -172,6 +214,7 @@ mod tests {
 
         let err = parse_port("abc").unwrap_err();
         assert!(matches!(err, ConfigError::InvalidPort(_)));
+        assert_eq!(err.to_string(), "منفذ غير رقمي");
         assert!(
             err.source().is_some(),
             "يجب أن يحافظ #[from] على Error::source()"
@@ -188,15 +231,49 @@ mod tests {
     #[test]
     fn percent_handles_zero_and_normal_values() {
         assert_eq!(percent(1, 0), None);
+        assert_eq!(percent(0, 0), None);
+        assert_eq!(percent(0, u64::MAX), Some(0));
         assert_eq!(percent(3, 4), Some(75));
+        assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
+        assert_eq!(percent(u64::MAX, 1), None);
     }
 
     #[test]
     fn filter_lines_in_memory() {
-        let data = b"INFO started\nWARN slow\nERROR crashed\n";
+        let data = b"INFO started\r\nWARN slow\nERROR crashed\r\nERROR timeout";
         let mut out = Vec::new();
         let n = filter_lines(BufReader::new(&data[..]), BufWriter::new(&mut out), "ERROR").unwrap();
-        assert_eq!(n, 1);
-        assert_eq!(String::from_utf8(out).unwrap(), "ERROR crashed\n");
+        assert_eq!(n, 2);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "ERROR crashed\nERROR timeout\n"
+        );
+    }
+
+    #[test]
+    fn service_config_new_rejects_empty_host() {
+        assert!(matches!(
+            ServiceConfig::new("", "8080"),
+            Err(ConfigError::EmptyInput)
+        ));
+        assert!(matches!(
+            ServiceConfig::new("   ", "8080"),
+            Err(ConfigError::EmptyInput)
+        ));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn service_config_deserialize_enforces_validation() {
+        let valid: ServiceConfig =
+            serde_json::from_str(r#"{"host": "127.0.0.1", "port": 8080}"#).unwrap();
+        assert_eq!(valid.host, "127.0.0.1");
+        assert_eq!(valid.port, 8080);
+
+        assert!(serde_json::from_str::<ServiceConfig>(r#"{"host": "", "port": 22}"#).is_err());
+        assert!(serde_json::from_str::<ServiceConfig>(r#"{"host": "   ", "port": 8080}"#).is_err());
+        assert!(
+            serde_json::from_str::<ServiceConfig>(r#"{"host": "127.0.0.1", "port": 22}"#).is_err()
+        );
     }
 }

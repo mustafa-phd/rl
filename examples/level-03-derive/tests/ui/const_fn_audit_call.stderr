@@ -1,0 +1,5 @@
+error: audit_call لا يدعم الدوال الثابتة (const fn) لأن العدّاد الذري يعمل وقت التشغيل فقط
+ --> tests/ui/const_fn_audit_call.rs:4:1
+  |
+4 | const fn forbidden_const() -> u32 {
+  | ^^^^^
