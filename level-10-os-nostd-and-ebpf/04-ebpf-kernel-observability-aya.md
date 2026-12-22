@@ -178,7 +178,7 @@ fn main() {
 في بيئة `#![no_std]` لهدف **`bpfel-unknown-none`**، يُلزم مترجم Rust بتعريف **`#[panic_handler]`** داخل الحزمة التنفيذية — لكن **مدقّق eBPF في نواة Linux يرفض تحميل أي برنامج يظل فيه مسار قابل للوصول إلى `panic`**!
 
 - **لماذا يرفض المدقّق مسارات الـ `panic`؟** لأن `loop {}` حلقة لا نهائية تخالف إثبات التوقف الساكن (DAG Termination Proof)، واستدعاء رموز تنسيق `core::panicking::panic*` يولّد استدعاءات لدوال غير موجودة في جدول دوال eBPF المساعدة.
-- **كيف نضمن قبول المدقّق في الإنتاج؟** نضبط `panic = "abort"` في ملف `Cargo.toml` الخاص بحزمة النواة، ونحسب الإزاحات العددية (`offset`) بأمان عبر `checked_add` أولًا لمنع فيضان `usize` بلا `panic!`، ثم نقارن مؤشّرات الحزمة مباشرةً (`start + end_off > end`) ليتمكّن مدقّق eBPF من تتبّع مدى المؤشّر (`PTR_TO_PACKET` مقابل `PTR_TO_PACKET_END`)، مع استخدام `.get(..)` في كود Rust المضيف بلا فهرسة غير مفحوصة (`slice[i]`) ولا `unwrap()`؛ عندها يثبت محسّن LLVM بالتحليل الساكن (DCE) أن معالج الـ `panic` **غير قابل للوصول أبدًا** فيحذفه بالكامل من ملف ELF الناتج! (وتستخدم بعض حزم النواة في وضع `--release` البديل `unsafe { core::hint::unreachable_unchecked() }` بعد إثبات انعدام مسارات الفزع، مع إبقاء `loop {}` خيارًا آمنًا خاليًا من `unsafe`.)
+- **كيف نضمن قبول المدقّق في الإنتاج؟** نضبط `panic = "abort"` في ملف `Cargo.toml` الخاص بحزمة النواة، ونحرس الإزاحة العددية (`offset`) وحجم النوع (`len`) أولًا ضمن سقف الحزمة (`<= 0xFFFF`) بلا `panic!`، ثم نشتق مؤشّر الحزمة **مرة واحدة** (`let ptr = start + offset;`) ونقارن `ptr + len > end` على **نفس** سجل `PTR_TO_PACKET` مقابل `PTR_TO_PACKET_END` (لأن حساب `start + (offset + len)` منفصلًا عن `start + offset` يفصل تتبّع سجلات المدقّق عند الإزاحات الديناميكية)، مع استخدام `.get(..)` في كود Rust المضيف بلا فهرسة غير مفحوصة (`slice[i]`) ولا `unwrap()`؛ عندها يثبت محسّن LLVM بالتحليل الساكن (DCE) أن معالج الـ `panic` **غير قابل للوصول أبدًا** فيحذفه بالكامل من ملف ELF الناتج! (وتستخدم بعض حزم النواة في وضع `--release` البديل `unsafe { core::hint::unreachable_unchecked() }` بعد إثبات انعدام مسارات الفزع، مع إبقاء `loop {}` خيارًا آمنًا خاليًا من `unsafe`.)
 
 ```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
@@ -218,13 +218,18 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let start = ctx.data();
     let end = ctx.data_end();
-    // نحسب نهاية الإزاحة العددية أولًا بـ checked_add بلا panic، ثم نقارن مؤشّرات الحزمة
-    // مباشرةً (start + end_off > end) ليحافظ مدقّق eBPF على تتبّع مدى PTR_TO_PACKET.
-    let end_off = offset.checked_add(core::mem::size_of::<T>()).ok_or(())?;
-    if start + end_off > end {
+    let len = core::mem::size_of::<T>();
+    // نحرس الإزاحة وحجم النوع ضد الالتفاف وتجاوز سقف الحزمة (0xFFFF) بلا أي مسار `panic!`،
+    // ثم نشتق المؤشّر مرة واحدة (`ptr = start + offset`) ونفحص `ptr + len > end` على
+    // نفس سجل `PTR_TO_PACKET` حتى يثبت مدقّق eBPF المدى الآمن للمؤشّر المُعاد مع الإزاحات الديناميكية.
+    if offset > 0xFFFF || len > 0xFFFF {
         return Err(());
     }
-    Ok((start + offset) as *const T)
+    let ptr = start + offset;
+    if ptr + len > end {
+        return Err(());
+    }
+    Ok(ptr as *const T)
 }
 
 #[inline(always)]
@@ -244,6 +249,10 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     if version != 4 || ihl < 5 {
         return Err(()); // ترويسة IPv4 مشوّهة أو ihl < 5 -> Fail-Closed (XDP_DROP)
     }
+    // شظايا IPv4 غير الأولية (`frag_offset != 0`) لا تحمل ترويسة L4 -> Fail-Closed (XDP_DROP)
+    if (u16::from_be_bytes([ipv4[6], ipv4[7]]) & 0x1FFF) != 0 {
+        return Err(());
+    }
 
     let proto = ipv4[9];
     if proto != 6 && proto != 17 {
@@ -255,10 +264,9 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     // SAFETY: أثبتت `ptr_at` أن `[l4_off + 2..l4_off + 4]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
     let dst_port = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, l4_off + 2)? });
 
-    // SAFETY: تعيد `HashMap::get` مرجعًا مباشرًا `Option<&u8>` إلى قيمة خريطة قد يعدّلها
-    // فضاء المستخدم أو نواة أخرى بالتزامن (سباق بيانات محتمل عند القراءة المرجعية دون مزامنة)؛
-    // هنا نتحقق من وجود المفتاح فقط بـ `.is_some()` دون فكّ إشارة `&u8` أو قراءة قيمتها أبدًا.
-    if unsafe { BLOCKED_PORTS.get(&dst_port) }.is_some() {
+    // تعيد `get_ptr` مؤشّرًا خامًا `Option<*const u8>` بلا `unsafe`، فتتحقق من وجود المفتاح
+    // دون إنشاء مرجع مشترك `&u8` قد يسبّب سباق بيانات أو انتهاك قواعد الترادف (Aliasing UB).
+    if BLOCKED_PORTS.get_ptr(&dst_port).is_some() {
         if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
             entry.write(DropEvent { dst_port, proto, _pad: 0 });
             entry.submit(0);
@@ -583,7 +591,10 @@ fn main() {
 
 ## تحدي
 
-وسّع `xdp_filter_packet` لكتابة دالة `xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction` تُسقط أي حزمة يتجاوز طولها `max_len` (حماية من حزم ضخمة غير طبيعية)، أو يكون فيها `pkt[0] == 0xFF` (عنوان بث محظور)، وإلا تعيد `XdpAction::Pass` دون أي `panic!` حتى لو كانت `pkt` فارغة. اختبرها في `main`.
+اكتب دالة حراسة تمهيدية مستقلة (Pre-Filter Guard) تعمل قبل تحليل طبقتَي L3/L4 باسم `xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction` وفق سياسة الإغلاق الآمن (**Fail-Closed**) ودون أي `panic!`:
+- تُسقط أي إطار فارغ أو مبتور أقصر من ترويسة Ethernet القياسية (`pkt.len() < 14`)، أو يتجاوز طوله `max_len` (حماية من الحزم الضخمة غير الطبيعية).
+- تُسقط إطارات البث الكامل على Ethernet حيث تساوي جميع بايتات عنوان الوجهة MAC الستة `ff:ff:ff:ff:ff:ff` (`pkt.get(..6) == Some(&[0xFF; 6][..])`)، ولا تُسقط إطارًا يبدأ بـ `0xFF` وحده دون اكتمال البايتات الستة.
+- تُعيد `XdpAction::Pass` لما عدا ذلك. اختبر الإطار الفارغ والمبتور والبث الكامل وغير البث البادئ بـ `0xFF` والإطار الضخم في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -592,19 +603,37 @@ fn main() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpAction { Pass, Drop }
 
+const ETH_HLEN: usize = 14;
+
 fn xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction {
-    if pkt.len() > max_len {
+    // الإغلاق الآمن (Fail-Closed): إسقاط الإطارات الفارغة أو المبتورة (< 14B) أو الضخمة (> max_len)
+    if pkt.len() < ETH_HLEN || pkt.len() > max_len {
         return XdpAction::Drop;
     }
-    match pkt.first() {
-        Some(&0xFF) => XdpAction::Drop,
-        _ => XdpAction::Pass,
+    // فحص جميع بايتات عنوان الوجهة MAC الستة لمطابقة البث الكامل ff:ff:ff:ff:ff:ff
+    if pkt.get(..6) == Some(&[0xFF; 6][..]) {
+        return XdpAction::Drop;
     }
+    XdpAction::Pass
 }
 
 fn main() {
-    assert_eq!(xdp_allow_or_drop(&[], 1500), XdpAction::Pass);
-    assert_eq!(xdp_allow_or_drop(&[0xFF, 0x01], 1500), XdpAction::Drop);
+    // 1) إطار فارغ أو مبتور (< 14 بايت) -> Fail-Closed (Drop)
+    assert_eq!(xdp_allow_or_drop(&[], 1500), XdpAction::Drop);
+    assert_eq!(xdp_allow_or_drop(&[0x00; 13], 1500), XdpAction::Drop);
+
+    // 2) بث Ethernet كامل (ff:ff:ff:ff:ff:ff) -> Drop
+    let mut bcast = [0u8; 64];
+    bcast[..6].copy_from_slice(&[0xFF; 6]);
+    assert_eq!(xdp_allow_or_drop(&bcast, 1500), XdpAction::Drop);
+
+    // 3) إطار غير بث يبدأ بـ 0xFF فقط -> Pass
+    let mut non_bcast = [0u8; 64];
+    non_bcast[0] = 0xFF;
+    non_bcast[1] = 0x01;
+    assert_eq!(xdp_allow_or_drop(&non_bcast, 1500), XdpAction::Pass);
+
+    // 4) إطار يتجاوز max_len -> Drop، وإطار قياسي صالح -> Pass
     assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
     assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
     println!("xdp_allow_or_drop verified");
