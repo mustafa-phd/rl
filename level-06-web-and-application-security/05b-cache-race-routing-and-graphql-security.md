@@ -90,7 +90,7 @@ fn validate_cache_request_path(
     }
     let lower = decoded.to_ascii_lowercase();
     let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
-    if (lower.starts_with("/account") || trimmed == "/account")
+    if (trimmed == "/account" || trimmed.starts_with("/account/"))
         && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
     {
         return Err("Web Cache Deception path confusion rejected");
@@ -109,6 +109,7 @@ fn main() {
     assert!(validate_cache_request_path("GET", "/account/settings%3bv=1.js", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/%61ccount/settings/x.css", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/files/a%2Fb", 0, &[]).is_err());
+    assert_eq!(validate_cache_request_path("GET", "/accountant/logo.css", 0, &[]), Ok("GET /accountant/logo.css".into()));
     assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));
     assert_eq!(validate_cache_request_path("HEAD", "/docs", 0, &[]), Ok("HEAD /docs".into()));
     println!("Cache path & poison-header guard verified");
