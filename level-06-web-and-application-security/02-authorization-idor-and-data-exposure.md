@@ -76,15 +76,22 @@ fn fetch_invoice<'a>(
     })
 }
 
-// منع حقن صيغ Excel/CSV (CSV Formula Injection: =, +, -, @, \t, \r, \n)
+fn is_csv_ignorable_leading_char(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}')
+}
+
+// منع حقن صيغ Excel/CSV (بما في ذلك البادئات الخفية: BOM و ZWSP وأحرف التحكم C0)
 fn sanitize_csv_cell(raw: &str) -> String {
+    let first_significant = raw
+        .trim_start_matches(is_csv_ignorable_leading_char)
+        .chars()
+        .next();
     let dangerous = matches!(
         raw.chars().next(),
         Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
-    ) || matches!(
-        raw.trim_start().chars().next(),
-        Some('=' | '+' | '-' | '@')
-    );
+    ) || matches!(first_significant, Some('=' | '+' | '-' | '@'));
     let escaped = raw.replace('"', "\"\"");
     if dangerous {
         format!("\"'{escaped}\"")
@@ -112,6 +119,9 @@ fn main() {
     assert_eq!(safe_cell, "\"'=CMD|' /C calc'!A0\"");
     assert_eq!(sanitize_csv_cell("\t1+1"), "\"'\t1+1\"");
     assert_eq!(sanitize_csv_cell(" =1+1"), "\"' =1+1\"");
+    assert_eq!(sanitize_csv_cell("\u{FEFF}=1+1"), "\"'\u{FEFF}=1+1\"");
+    assert_eq!(sanitize_csv_cell("\u{200B}+1"), "\"'\u{200B}+1\"");
+    assert_eq!(sanitize_csv_cell("\x00=CMD"), "\"'\x00=CMD\"");
     println!("TenantScoped BOLA blocked | CSV neutralized: {safe_cell}");
 }
 ```
@@ -227,17 +237,18 @@ fn main() {
 fn is_public_asset_allowed(rel_path: &str) -> bool {
     let blocked_exts = [".env", ".zip", ".tar", ".gz", ".iso", ".bak", ".sql"];
     let lower = rel_path.to_ascii_lowercase();
-    let has_hidden_segment = lower.split('/').any(|seg| seg.starts_with('.'));
+    let has_hidden_segment = lower.split(['/', '\\']).any(|seg| seg.starts_with('.'));
     let has_blocked_ext = blocked_exts.iter().any(|ext| lower.ends_with(ext));
     !has_hidden_segment && !has_blocked_ext
 }
 
 fn main() {
     println!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         is_public_asset_allowed("images/logo.png"),
         is_public_asset_allowed(".git/HEAD"),
         is_public_asset_allowed("static/.env"),
+        is_public_asset_allowed(r"static\.git\HEAD"),
         is_public_asset_allowed("downloads/db-backup.tar.gz"),
     );
 }
@@ -245,7 +256,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`true false false false`**؛ فحص كل جزء من المسار ضد البادئة `.` يمنع تسريب `.git/HEAD` و`static/.env`، وفحص اللواحق المحظورة يمنع تسريب `db-backup.tar.gz` — مع التذكير أن الدفاع الأساسي هو عدم وضع تلك الملفات داخل مجلد النشر العام أصلًا.
+سيطبع **`true false false false false`**؛ تقسيم المسار على كلٍّ من `/` و`\` مع فحص البادئة `.` يمنع تسريب `.git/HEAD` و`static/.env` و`static\.git\HEAD`، وفحص اللواحق المحظورة يمنع تسريب `db-backup.tar.gz` — مع التذكير أن الدفاع الأساسي هو عدم وضع تلك الملفات داخل مجلد النشر العام أصلًا.
 </details>
 
 ## تحدي
@@ -320,8 +331,8 @@ fn strip_jpeg_exif_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
         }
         let marker = data[pos];
         pos += 1;
-        if marker == 0x00 {
-            return Err("invalid 0xFF 0x00 outside scan");
+        if marker == 0x00 || marker == 0xD8 {
+            return Err("invalid 0xFF 0x00 or nested SOI 0xFF 0xD8 outside scan");
         }
         if marker == 0xD9 { // EOI
             out.extend_from_slice(&data[marker_start..pos]);
@@ -375,6 +386,9 @@ fn main() {
         0xFF, 0xD9,
     ];
     assert_eq!(clean, expected);
+    // رفض علامة SOI متداخلة (0xFF 0xD8) لمنع تهريب بنية JPEG
+    let nested_soi = [0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9];
+    assert!(strip_jpeg_exif_segments(&nested_soi).is_err());
     println!("PageLimit & EXIF stripper verified");
 }
 ```

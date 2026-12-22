@@ -24,6 +24,15 @@ use std::collections::{HashMap, HashSet};
 const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
 const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
 
+// مقارنة ثابتة الزمن لـ rpIdHash (تحذير: تعليمية بصفر تبعيات؛ استخدم `subtle::ConstantTimeEq` في الإنتاج)
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 struct StoredPasskey {
     owner_user_id: u64,
     last_sign_count: u32,
@@ -60,7 +69,7 @@ impl WebAuthnVerifier {
 
     fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), &'static str> {
         if input.origin != self.expected_origin { return Err("origin mismatch"); }
-        if input.rp_id_hash != self.expected_rp_id_hash { return Err("rpIdHash mismatch"); }
+        if !ct_eq_32(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err("rpIdHash mismatch"); }
         // استهلاك التحدّي ذرّيًا لمرة واحدة قبل متابعة التحقق لمنع Replay
         if !self.pending_challenges.remove(input.challenge) {
             return Err("unknown or replayed challenge");
@@ -99,6 +108,8 @@ fn main() {
     };
     assert_eq!(verifier.verify_assertion(&valid), Ok(()));
     assert_eq!(verifier.verify_assertion(&valid), Err("unknown or replayed challenge"));
+    let bad_rp = AssertionInput { rp_id_hash: [0xCD; 32], ..valid };
+    assert_eq!(verifier.verify_assertion(&bad_rp), Err("rpIdHash mismatch"));
     println!("WebAuthn assertion verifier passed");
 }
 ```
@@ -161,7 +172,7 @@ mod recovery_auth {
                 return Err("reset token already consumed");
             }
             let ver = self.session_versions.entry(token.user_id).or_insert(1);
-            *ver += 1;
+            *ver = ver.saturating_add(1);
             Ok(*ver)
         }
     }

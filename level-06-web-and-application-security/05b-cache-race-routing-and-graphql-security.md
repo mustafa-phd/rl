@@ -57,8 +57,12 @@ fn validate_cache_request_path(
     body_len: usize,
     headers: &[(&str, &str)],
 ) -> Result<String, &'static str> {
-    if matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") && body_len > 0 {
-        return Err("Fat GET rejected");
+    let method_upper = method.to_ascii_uppercase();
+    if method_upper != "GET" && method_upper != "HEAD" {
+        return Err("non-cacheable HTTP method rejected");
+    }
+    if body_len > 0 {
+        return Err("Fat GET/HEAD rejected");
     }
     for &(h, _) in headers {
         if matches!(
@@ -85,25 +89,28 @@ fn validate_cache_request_path(
         return Err("multi-layer or unsafe decoded cache path rejected");
     }
     let lower = decoded.to_ascii_lowercase();
-    let trimmed = lower.trim_end_matches('/');
+    let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
     if (lower.starts_with("/account") || trimmed == "/account")
         && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
     {
         return Err("Web Cache Deception path confusion rejected");
     }
-    Ok(decoded)
+    Ok(format!("{method_upper} {decoded}"))
 }
 
 fn main() {
+    assert!(validate_cache_request_path("POST", "/docs", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/docs", 16, &[]).is_err());
     assert!(validate_cache_request_path("get", "/docs", 16, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/docs", 0, &[("X-Forwarded-Host", "evil.com")]).is_err());
     assert!(validate_cache_request_path("GET", "/static/..;/account/settings/x.css", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings/nonexistent.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account/settings/x.css%20", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings%3bv=1.js", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/%61ccount/settings/x.css", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/files/a%2Fb", 0, &[]).is_err());
-    assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("/docs".into()));
+    assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));
+    assert_eq!(validate_cache_request_path("HEAD", "/docs", 0, &[]), Ok("HEAD /docs".into()));
     println!("Cache path & poison-header guard verified");
 }
 ```
@@ -288,7 +295,7 @@ fn main() {
 - **`Open Redirect` وتجاوز الشرطة المائلة العكسية المشفّرة (`/%5cevil.com`) وقائمة المنافذ (`Port Allowlist`):**
   - وفق **معيار WHATWG URL Standard**، تُطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` داخل مخططات الويب الخاصة (`http`, `https`, `ws`, `wss`). لذلك يُفسَّر `/\evil.com` مباشرةً كـ `//evil.com` (رابط نسبي للبروتوكول يتّجه إلى `https://evil.com`)!
   - **أين يفشل الفحص السطحي `!next.contains('\\')`؟** إذا أرسل المهاجم **`/%5cevil.com`** أو **`/%5Cevil.com`** أو **`/%2f%2fevil.com`** أو الترميز المزدوج **`/%255cevil.com`**، ثم فكّ وكيل عكسي أو إطار عمل الترميز قبل إصدار ترويسة `Location`، ينقلب الرابط إلى `/\evil.com` ثم `//evil.com`!
-  - **الدفاع:** للروابط النسبية: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم (`< 0x20` أو `0x7f`) أو مسافة مباشرةً بعد `/`. وللروابط المطلقة المسموحة في **`validate_safe_redirect`**: افرض قائمة بيضاء للمخطط (`https` فقط) والمضيف **والمنفذ أيضًا (`port == 443` افتراضيًا)** حتى لا يُعاد التوجيه إلى خدمة جانبية غير مقصودة على نفس المضيف (مثل `:8443` أو `:8080`).
+  - **الدفاع:** للروابط النسبية: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم أو مسافات Unicode (`char::is_control()` / `char::is_whitespace()`, مثل `/%c2%85/evil.com`) أو مسافة مباشرةً بعد `/`. وللروابط المطلقة المسموحة في **`validate_safe_redirect`**: افرض قائمة بيضاء للمخطط (`https` فقط) والمضيف **والمنفذ أيضًا (`port == 443` افتراضيًا)** حتى لا يُعاد التوجيه إلى خدمة جانبية غير مقصودة على نفس المضيف (مثل `:8443` أو `:8080`).
 - **اجتياز المسار من جانب العميل (`Client-Side Path Traversal — CSPT`):** عندما تبني واجهة JS طلبًا مصادَقًا بدمج معامل رابط دون ترميز (`fetch("/api/users/" + id + "/profile")`)، يمرّر المهاجم `id = "../admin/revoke?x="` فيطبّع المتصفح `..` ويرسل طلبًا مصادَقًا إلى `/api/admin/revoke` بنفس الأصل! **الدفاع:** ترميز كل معامل بـ `encodeURIComponent(id)` في العميل + التحقق الصارم من صيغة المعرّف (`UUID`/`u64`) في خادم Rust.
 - **تلوّث معاملات `HTTP` (`HPP`) وتلوّث المعاملات من جانب الخادم (`SSPP`):**
   - **`HPP`:** إرسال `?id=1&id=2` فيفحص WAF القيمة الأولى (`1`) بينما يقرأ الخادم الخلفي القيمة الثانية (`2`) أو يدمجهما؛ الحل في Rust هو رفض تكرار المفاتيح الحساسة (كما في `canonicalize_query` أعلاه).
@@ -508,7 +515,7 @@ fn percent_decode_strict(input: &str) -> Option<(String, bool)> {
 fn safe_relative_redirect(next: &str) -> Option<&str> {
     if !next.starts_with('/')
         || next.starts_with("//")
-        || next.bytes().any(|b| b == b'\\' || b <= 0x20 || b == 0x7f)
+        || next.chars().any(|c| c == '\\' || c.is_control() || c.is_whitespace())
     {
         return None;
     }
@@ -520,8 +527,13 @@ fn safe_relative_redirect(next: &str) -> Option<&str> {
         }
         if !decoded.starts_with('/')
             || decoded.starts_with("//")
-            || decoded.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f)
-            || decoded.as_bytes().get(1).is_some_and(|&b| b == b'/' || b == b'\\' || b <= 0x20)
+            || decoded
+                .chars()
+                .any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
+            || decoded
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
         {
             return None;
         }
@@ -541,6 +553,7 @@ fn main() {
         "/%5Cevil.com",
         "/%2f%2fevil.com",
         "/%255cevil.com",
+        "/%c2%85/evil.com",
         "https://evil.com",
     ] {
         println!("{candidate:?} => {:?}", safe_relative_redirect(candidate));
@@ -550,7 +563,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/\evil.com`، و`/%5cevil.com` / `/%5Cevil.com` (بعد فك ترميز واحد)، و`/%255cevil.com` (بعد فك ترميز مزدوج)، و`/%2f%2fevil.com` تنقلب جميعها إلى `//evil.com` (إعادة توجيه مفتوحة نحو مضيف المهاجم) عند تمريرها لطبقة تفك الترميز!
+يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/\evil.com`، و`/%5cevil.com` / `/%5Cevil.com` (بعد فك ترميز واحد)، و`/%255cevil.com` (بعد فك ترميز مزدوج)، و`/%2f%2fevil.com` تنقلب جميعها إلى `//evil.com`، كما يُرفض `/%c2%85/evil.com` (حرف التحكم Unicode `U+0085 NEXT LINE`) عبر فحص `char::is_control()` و`char::is_whitespace()` عبر جميع طبقات فك الترميز!
 </details>
 
 ## تحدي

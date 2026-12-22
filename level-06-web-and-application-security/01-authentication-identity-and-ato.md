@@ -105,8 +105,50 @@ struct CanonicalEmail(String);
 impl CanonicalEmail {
     fn parse(raw: &str) -> Result<Self, &'static str> {
         let trimmed = raw.trim();
-        let (local, domain) = trimmed.split_once('@').ok_or("invalid email")?;
-        if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        if trimmed.is_empty() || trimmed.len() > 254 {
+            return Err("invalid email");
+        }
+        if !trimmed.is_ascii()
+            || trimmed
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err("invalid email");
+        }
+        let mut parts = trimmed.split('@');
+        let local = parts.next().ok_or("invalid email")?;
+        let domain = parts.next().ok_or("invalid email")?;
+        if parts.next().is_some()
+            || local.is_empty()
+            || local.len() > 64
+            || domain.is_empty()
+            || domain.len() > 253
+        {
+            return Err("invalid email");
+        }
+        if local.starts_with('.')
+            || local.ends_with('.')
+            || local.contains("..")
+            || !local
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
+        {
+            return Err("invalid email");
+        }
+        if !domain.contains('.')
+            || domain.starts_with('.')
+            || domain.ends_with('.')
+            || domain.contains("..")
+            || !domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
             return Err("invalid email");
         }
         // إزالة المسافات وتوحيد حالة الأحرف يمنع تسجيل Alice@company.com و alice@company.com كحسابين
@@ -128,6 +170,13 @@ fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &Canonica
 fn main() {
     let email = CanonicalEmail::parse("  Admin@Company.COM ").unwrap();
     assert_eq!(email, CanonicalEmail("admin@company.com".into()));
+    assert!(CanonicalEmail::parse("alice\u{200B}@company.com").is_err()); // Unicode خفي
+    assert!(CanonicalEmail::parse("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
+    assert!(CanonicalEmail::parse("al ice@company.com").is_err());       // مسافة داخلية
+    let long_label = format!("a@{}.com", "x".repeat(64));
+    assert!(CanonicalEmail::parse(&long_label).is_err());                // مقطع DNS > 63 بايت
+    let too_long = format!("{}@example.com", "a".repeat(245));
+    assert!(CanonicalEmail::parse(&too_long).is_err());                  // طول كلي > 254 بايت
 
     let step1 = AuthSession::from_password(42, 7);
     let step2 = step1.verify_mfa(b"482910", b"482910").unwrap();
