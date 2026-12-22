@@ -137,6 +137,11 @@ verus! {
                     #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
         }
 
+        /// دوال مواصفات مغلقة تخفي الحقول الخاصة عن العقود العامة
+        pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
+        pub closed spec fn channel_spec(&self) -> nat { self.channel_id@ }
+        pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+
         /// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
         proof fn lemma_tail_distinct(&self, i: int)
             requires
@@ -151,21 +156,32 @@ verus! {
             let c = self.cap as int;
             let l = self.len as int;
             assert(0 < l - i < c);
+            if h + i < c && h + l < c {
+                assert((h + i) % c == h + i);
+                assert((h + l) % c == h + l);
+            } else if h + i < c && h + l >= c {
+                assert((h + i) % c == h + i);
+                assert((h + l) % c == h + l - c);
+                assert(h + l - c < h + i);
+            } else {
+                assert((h + i) % c == h + i - c);
+                assert((h + l) % c == h + l - c);
+            }
         }
 
         /// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
         pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
             requires
                 old(self).well_formed(),
-                permit.channel_id == old(self).channel_id@,
+                permit.channel_id == old(self).channel_spec(),
             ensures
                 self.well_formed(),
-                self.model@ == old(self).model@,
+                self.view() == old(self).view(),
                 match res {
-                    Some(seq) => seq as nat == old(self).next_seq as nat
-                              && self.next_seq as nat == old(self).next_seq as nat + 1,
-                    None      => old(self).next_seq == u64::MAX
-                              && self.next_seq == old(self).next_seq,
+                    Some(seq) => seq as nat == old(self).next_seq_spec()
+                              && self.next_seq_spec() == old(self).next_seq_spec() + 1,
+                    None      => old(self).next_seq_spec() == u64::MAX as nat
+                              && self.next_seq_spec() == old(self).next_seq_spec(),
                 },
         {
             if self.next_seq == u64::MAX {
@@ -295,10 +311,23 @@ pub struct BoundedCounter {
 }
 
 impl BoundedCounter {
+    /// دوال منطقية مغلقة (`#[open(self)]`) تكشف النموذج المجرد وتُخفي الحقول الخاصة
+    #[open(self)]
+    #[logic]
+    pub fn used_spec(self) -> Int {
+        pearlite! { self.used@ } // `@` يحوّل u64 إلى Int رياضي بلا فيضان
+    }
+
+    #[open(self)]
+    #[logic]
+    pub fn limit_spec(self) -> Int {
+        pearlite! { self.limit@ }
+    }
+
     #[open]
     #[predicate]
     pub fn invariant(self) -> bool {
-        pearlite! { self.used@ <= self.limit@ } // `@` يحوّل u64 إلى Int رياضي بلا فيضان
+        pearlite! { self.used_spec() <= self.limit_spec() }
     }
 }
 
@@ -306,8 +335,8 @@ impl BoundedCounter {
 // ولأن Rust يمنع الترادف (Aliasing) بين &mut src و &mut dst، يبرهن Creusot حفظ المجموع مباشرةً!
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
-#[ensures(result ==> (^src).used@ + (^dst).used@ == (*src).used@ + (*dst).used@)]
-#[ensures(!result ==> (^src).used@ == (*src).used@ && (^dst).used@ == (*dst).used@)]
+#[ensures(result ==> (^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec())]
+#[ensures(!result ==> (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
     if amount > src.used || amount > dst.limit - dst.used {
         return false;
@@ -317,6 +346,8 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
     true
 }
 ```
+
+> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[open(self)] #[logic]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، بينما يبني المستدعي براهينه على العقد المجرد وحده.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
 
@@ -372,14 +403,19 @@ pub fn double_checked(n: u32) -> u32 {
 
 # 2) وضع صارم (يفشل إذا غابت إحدى أدوات التحقق الصوري الاختيارية):
 ./examples/level-12-verification/verify_formal.sh --strict
+
+# 3) تشغيل مدقّق واحد بصرامة (كما في مهام CI المتوازية):
+./examples/level-12-verification/verify_formal.sh --only kani --strict
+./examples/level-12-verification/verify_formal.sh --only verus --strict
+./examples/level-12-verification/verify_formal.sh --only creusot --strict
 ```
 
 **أوامر التثبيت والتشغيل المعزولة (قابلة لإعادة الإنتاج محليًا أو عبر Docker):**
 
 ```bash
-# Kani (Bounded Model Checking على src/lib.rs و src/protocol.rs و src/queue.rs)
+# Kani (Bounded Model Checking مع عقود الدوال على src/lib.rs و src/protocol.rs و src/queue.rs)
 cargo install --locked kani-verifier && cargo kani setup
-cargo kani --manifest-path examples/Cargo.toml -p level-12-verification
+cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification
 
 # Verus (نزّل إصدارًا مثبّتًا من https://github.com/verus-lang/verus/releases)
 verus examples/level-12-verification/formal/verus_ring_buffer.rs

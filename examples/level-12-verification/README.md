@@ -19,19 +19,24 @@
 شغّل جميع طبقات التحقق المتوفرة على جهازك بأمر واحد من جذر المستودع أو من داخل هذا المجلد:
 
 ```bash
-# من جذر المستودع (works out-of-the-box locally and in CI):
+# من جذر المستودع (works out-of-the-box locally):
 ./examples/level-12-verification/verify_formal.sh
 
-# لفرض فشل السكربت إذا غابت إحدى أدوات التحقق الصوري الاختيارية:
+# لفرض فشل السكربت إذا غابت إحدى أدوات التحقق الصوري:
 ./examples/level-12-verification/verify_formal.sh --strict
+
+# لتشغيل مدقّق واحد بصرامة (كما في مهام CI المتوازية):
+./examples/level-12-verification/verify_formal.sh --only kani --strict
+./examples/level-12-verification/verify_formal.sh --only verus --strict
+./examples/level-12-verification/verify_formal.sh --only creusot --strict
 ```
 
-ينفّذ السكربت تلقائيًا:
+ينفّذ السكربت تلقائيًا (أو المدقّق المحدّد بـ `--only`):
 1. اختبارات الوحدة و `proptest` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`.
 2. مثال نظام التخرج عبر `cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
-3. فحص **Kani** (`cargo kani`) إن كان مثبّتًا، وإلا يطبع أوامر التثبيت والتشغيل المعزول.
+3. فحص **Kani** (`cargo kani -Z function-contracts`) إن كان مثبّتًا، وإلا يطبع أوامر التثبيت والتشغيل المعزول.
 4. فحص **Verus** (`verus formal/verus_ring_buffer.rs`) إن كان مثبّتًا، وإلا يطبع أوامر التشغيل.
-5. فحص **Creusot** (`cargo creusot` على `formal/creusot_bounded_counter.rs`) إن كان مثبّتًا، وإلا يطبع أوامر التشغيل.
+5. فحص **Creusot** (`cargo creusot && cargo creusot prove` بإصدار مثبّت لـ `creusot-contracts` على `formal/creusot_bounded_counter.rs`) إن كان مثبّتًا، وإلا يطبع أوامر التشغيل.
 
 ---
 
@@ -45,19 +50,19 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification 
 cargo clippy --locked --manifest-path examples/Cargo.toml -p level-12-verification --all-targets --all-features -- -D warnings
 ```
 
-### 2. **Kani** (`Bounded Model Checking`)
+### 2. **Kani** (`Bounded Model Checking` + `Function Contracts`)
 
 ```bash
-cargo install --locked kani-verifier
+cargo install --locked kani-verifier --version 0.59.0
 cargo kani setup
-cargo kani --manifest-path examples/Cargo.toml -p level-12-verification
+cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification
 ```
 
 أو داخل حاوية معزولة:
 
 ```bash
 docker run --rm -v "$PWD:/work" -w /work rust:1.85-bookworm bash -lc \
-  "cargo install --locked kani-verifier && cargo kani setup && cargo kani --manifest-path examples/Cargo.toml -p level-12-verification"
+  "cargo install --locked kani-verifier --version 0.59.0 && cargo kani setup && cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification"
 ```
 
 ### 3. **Verus** (`Deductive Verification` — `formal/verus_ring_buffer.rs`)
@@ -72,9 +77,13 @@ verus --profile examples/level-12-verification/formal/verus_ring_buffer.rs
 
 ### 4. **Creusot** (`Deductive Verification` — `formal/creusot_bounded_counter.rs`)
 
-بعد تثبيت `cargo-creusot` و `Why3` ومحركات SMT (مثل `Z3` أو `Alt-Ergo`) وفق [وثائق Creusot](https://github.com/creusot-rs/creusot):
+بعد تثبيت `cargo-creusot` و `Why3` ومحركات SMT (مثل `Z3` أو `Alt-Ergo`) وفق [وثائق Creusot](https://github.com/creusot-rs/creusot)، ثبّت `creusot-contracts = "=0.2.0"` (أو مرّر `CREUSOT_CONTRACTS_VERSION` للسكربت) وشغّل الترجمة وإثبات التزامات Why3 معًا:
 
 ```bash
+# الطريقة الموحّدة بإصدار مثبّت (تُشغّل cargo creusot ثم cargo creusot prove):
+./examples/level-12-verification/verify_formal.sh --only creusot --strict
+
+# أو يدويًا داخل مشروع مؤقت:
 cargo creusot new /tmp/creusot-l12
 cp examples/level-12-verification/formal/creusot_bounded_counter.rs /tmp/creusot-l12/src/lib.rs
 (cd /tmp/creusot-l12 && cargo creusot && cargo creusot prove)

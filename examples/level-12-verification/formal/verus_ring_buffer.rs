@@ -169,7 +169,7 @@ impl BoundedRingBuffer {
             self.well_formed(),
         ensures
             res as int == self.view().len(),
-            res <= self.cap,
+            res as nat <= self.cap_spec(),
     {
         self.len
     }
