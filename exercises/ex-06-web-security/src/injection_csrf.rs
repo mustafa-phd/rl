@@ -40,12 +40,16 @@ pub fn verify_fetch_metadata(
 /// يتحقق من أمان تهيئة `CORS` (`Access-Control-Allow-Origin` مع `Access-Control-Allow-Credentials`).
 ///
 /// القواعد المطلوبة:
-/// - أزل المسافات الطرفية من `allow_origin` (`trim()`).
-/// - ارفض (`false`) إذا كان الأصل فارغًا أو يحتوي على أحرف تحكم (`\r`, `\n`, `\0` أو أي `is_control()`).
-/// - ارفض (`false`) إذا كان `allow_credentials == true` وكان الأصل `"*"` أو `"null"` (دون حساسية لحالة الأحرف).
+/// - افحص أحرف التحكم أولًا على قيمة `allow_origin` **قبل** التشذيب (`allow_origin.chars().any(char::is_control)`)،
+///   وارفض (`false`) إذا وُجد أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ) حتى في بداية النص أو نهايته
+///   (لأن `trim()` يزيل `\r` و `\n` و `\t` وقد يُخفي حقن CRLF مثل `"https://app.example.com\r\n"`).
+/// - شذّب المسافات الطرفية (`let trimmed = allow_origin.trim();`) وارفض (`false`) إذا كان الأصل فارغًا.
+/// - ارفض (`false`) إذا كان `allow_credentials == true` وكان الأصل المشذّب `"*"` أو `"null"` (دون حساسية لحالة الأحرف).
 /// - اقبل (`true`) الأصول الصريحة الصالحة (مثل `"https://app.example.com"`) أو `"*"` عند `allow_credentials == false`.
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
-    todo!("ارفض * و null مع allow_credentials=true وارفض القيم الفارغة وأحرف التحكم")
+    todo!(
+        "افحص char::is_control على allow_origin قبل trim()، ثم ارفض القيم الفارغة و * و null مع allow_credentials=true"
+    )
 }
 
 // ============================================================================
@@ -55,7 +59,8 @@ pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bo
 /// ادمج مسارًا نسبيًا غير موثوق داخل `base_root` مع منع Path Traversal و Zip Slip.
 ///
 /// القواعد المطلوبة:
-/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على `\0` أو `\` أو يبدأ بـ `/`.
+/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على أي حرف تحكم (`char::is_control` بما يشمل
+///   `\0`, `\r`, `\n`, `\x1b`, `\x7f`) أو `\` أو يبدأ بـ `/`.
 /// - افحص مكوّنات المسار عبر `Path::new(untrusted_rel).components()`:
 ///   اقبل `Component::Normal` (بعد التأكد من عدم وجود `:` كبادئة قرص) وتجاهل `Component::CurDir`،
 ///   وارفض (`None`) أي `Component::ParentDir` (`..`) أو `RootDir` أو `Prefix`.
@@ -66,7 +71,9 @@ pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bo
 /// `TOCTOU` (الإنتاج يتطلب `openat2(RESOLVE_BENEATH)` أو `cap-std`) ولا أسماء أجهزة Windows المحجوزة
 /// (`CON`, `NUL`, `COM1`, ...).
 pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
-    todo!("نظّف المكوّنات وارفض .. و / و \\ و \\0 ثم أعد Some(base_root.join(clean_rel))")
+    todo!(
+        "نظّف المكوّنات وارفض .. و / و \\ وجميع أحرف التحكم (char::is_control) ثم أعد Some(base_root.join(clean_rel))"
+    )
 }
 
 // ============================================================================
@@ -305,6 +312,10 @@ mod tests {
             "https://app.example.com\r\nX-Injected: 1",
             false
         ));
+        assert!(!validate_cors_policy("https://app.example.com\r\n", false));
+        assert!(!validate_cors_policy("https://app.example.com\r\n", true));
+        assert!(!validate_cors_policy("\nhttps://app.example.com", false));
+        assert!(!validate_cors_policy("https://app.example.com\t", false));
     }
 
     #[test]
@@ -329,6 +340,22 @@ mod tests {
         assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
         assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
         assert_eq!(safe_join_relative_path(base, "pic.png\0.txt"), None);
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/photo\r.png"),
+            None
+        );
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/photo\n.png"),
+            None
+        );
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/\x1bphoto.png"),
+            None
+        );
+        assert_eq!(
+            safe_join_relative_path(base, "avatars/u1/photo\x7f.png"),
+            None
+        );
         assert_eq!(safe_join_relative_path(base, ""), None);
     }
 
