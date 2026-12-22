@@ -137,13 +137,16 @@ impl CsrfTokenManager {
 
 /// يتحقق من ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`) للطلبات الواردة.
 ///
-/// - يسمح دائمًا بـ `same-origin` و `none` (دخول مباشر من شريط العنوان).
+/// - يسمح دائمًا بـ `same-origin`.
+/// - يسمح بـ `none` (دخول مباشر من شريط العنوان/المفضلة) للطرق الآمنة فقط (`GET`/`HEAD`/`OPTIONS`)،
+///   ويرفضه (`Err(CsrfError::FetchMetadataBlocked)`) للطرق المغيِّرة للحالة (`POST`/`PUT`/`PATCH`/`DELETE`)
+///   حتى لا يُعامل `Sec-Fetch-Site: none` كتصريح مجاني يتجاوز التحقق من `Origin`.
 /// - يسمح بالتنقل الآمن عبر المواقع (`GET`/`HEAD`/`OPTIONS` مع `Sec-Fetch-Mode: navigate`).
 /// - يرفض الطلبات المغيِّرة للحالة القادمة من `cross-site` أو `same-site` غير الموثوق.
-/// - **عند غياب `Sec-Fetch-Site` (`None`) على طلبات مغيِّرة للحالة مصادَق عليها بالكعكات:**
-///   يفشل بشكل مغلق (`Err(CsrfError::FetchMetadataBlocked)`). إذا كنت تدعم عملاء/متصفحات قديمة
-///   لا ترسل `Sec-Fetch-Site` فاستخدم [`verify_fetch_metadata_or_origin`] التي تُلزم التحقق الصارم
-///   من `Origin`/`Referer` بديلًا.
+/// - **عند غياب `Sec-Fetch-Site` (`None`) أو ورود `Sec-Fetch-Site: none` على طلبات مغيِّرة للحالة
+///   مصادَق عليها بالكعكات:** يفشل بشكل مغلق (`Err(CsrfError::FetchMetadataBlocked)`). إذا كنت تدعم
+///   عملاء/متصفحات قديمة أو طلبات مباشرة تتطلب التحقق الاحتياطي من `Origin`/`Referer` فاستخدم
+///   [`verify_fetch_metadata_or_origin`].
 pub fn verify_fetch_metadata(
     method: &str,
     sec_fetch_site: Option<&str>,
@@ -160,7 +163,14 @@ pub fn verify_fetch_metadata(
     };
 
     match site {
-        "same-origin" | "none" => Ok(()),
+        "same-origin" => Ok(()),
+        "none" => {
+            if is_safe_method {
+                Ok(())
+            } else {
+                Err(CsrfError::FetchMetadataBlocked)
+            }
+        }
         "cross-site" | "same-site" => {
             if is_safe_method && sec_fetch_mode == Some("navigate") {
                 Ok(())
@@ -174,11 +184,11 @@ pub fn verify_fetch_metadata(
 
 /// يوحّد التحقق بين `Fetch Metadata` و `Origin`/`Referer` للطلبات المغيِّرة للحالة:
 ///
-/// - إذا كانت `Sec-Fetch-Site` موجودة: تُطبَّق قواعد [`verify_fetch_metadata`] بصرامة.
-/// - إذا كانت `Sec-Fetch-Site` غائبة (`None`):
+/// - إذا كانت `Sec-Fetch-Site` موجودة وليست `"none"`: تُطبَّق قواعد [`verify_fetch_metadata`] بصرامة.
+/// - إذا كانت `Sec-Fetch-Site` تساوي `Some("none")` أو غائبة (`None`):
 ///   - يُسمح بالطرق الآمنة (`GET`/`HEAD`/`OPTIONS`).
 ///   - تُوجَّه الطرق المغيِّرة للحالة (`POST`/`PUT`/`PATCH`/`DELETE`) إلزاميًا إلى
-///     [`validate_origin_or_referer`] مقابل قائمة السماح `allowed_origins`.
+///     [`validate_origin_or_referer`] مقابل قائمة السماح `allowed_origins` بدلًا من تجاوز فحص `Origin`.
 pub fn verify_fetch_metadata_or_origin(
     method: &str,
     sec_fetch_site: Option<&str>,
@@ -187,13 +197,15 @@ pub fn verify_fetch_metadata_or_origin(
     referer: Option<&str>,
     allowed_origins: &[&str],
 ) -> Result<(), CsrfError> {
-    if sec_fetch_site.is_some() {
-        return verify_fetch_metadata(method, sec_fetch_site, sec_fetch_mode);
+    match sec_fetch_site {
+        Some("none") | None => {
+            if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+                return Ok(());
+            }
+            validate_origin_or_referer(origin, referer, allowed_origins)
+        }
+        Some(_) => verify_fetch_metadata(method, sec_fetch_site, sec_fetch_mode),
     }
-    if matches!(method, "GET" | "HEAD" | "OPTIONS") {
-        return Ok(());
-    }
-    validate_origin_or_referer(origin, referer, allowed_origins)
 }
 
 /// يتحقق من ترويسة `Origin` (أو `Referer` احتياطيًا) مقابل قائمة سماح صارمة.
@@ -598,5 +610,76 @@ mod tests {
             ),
             Err(CsrfError::FetchMetadataBlocked)
         );
+    }
+
+    #[test]
+    fn sec_fetch_site_none_allows_safe_methods_and_requires_origin_for_mutations() {
+        let allowed = ["https://app.example.com"];
+
+        // Safe methods with Sec-Fetch-Site: none succeed in both helpers
+        for safe in ["GET", "HEAD", "OPTIONS"] {
+            assert!(verify_fetch_metadata(safe, Some("none"), Some("navigate")).is_ok());
+            assert!(verify_fetch_metadata(safe, Some("none"), None).is_ok());
+            assert!(verify_fetch_metadata_or_origin(
+                safe,
+                Some("none"),
+                Some("navigate"),
+                None,
+                None,
+                &allowed
+            )
+            .is_ok());
+        }
+
+        // Mutating methods with Sec-Fetch-Site: none fail closed in verify_fetch_metadata
+        // and fall through to strict Origin/Referer validation in verify_fetch_metadata_or_origin
+        for mutating in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(
+                verify_fetch_metadata(mutating, Some("none"), None),
+                Err(CsrfError::FetchMetadataBlocked),
+                "expected verify_fetch_metadata to block {mutating} with Sec-Fetch-Site: none"
+            );
+            assert_eq!(
+                verify_fetch_metadata_or_origin(mutating, Some("none"), None, None, None, &allowed),
+                Err(CsrfError::UntrustedOrigin),
+                "expected missing Origin on {mutating} + Sec-Fetch-Site: none to be rejected"
+            );
+            assert_eq!(
+                verify_fetch_metadata_or_origin(
+                    mutating,
+                    Some("none"),
+                    None,
+                    Some("https://evil.example"),
+                    None,
+                    &allowed
+                ),
+                Err(CsrfError::UntrustedOrigin),
+                "expected evil Origin on {mutating} + Sec-Fetch-Site: none to be rejected"
+            );
+            assert!(
+                verify_fetch_metadata_or_origin(
+                    mutating,
+                    Some("none"),
+                    None,
+                    Some("https://app.example.com"),
+                    None,
+                    &allowed
+                )
+                .is_ok(),
+                "expected allowed Origin on {mutating} + Sec-Fetch-Site: none to succeed"
+            );
+            assert!(
+                verify_fetch_metadata_or_origin(
+                    mutating,
+                    Some("none"),
+                    None,
+                    None,
+                    Some("https://app.example.com/settings"),
+                    &allowed
+                )
+                .is_ok(),
+                "expected allowed Referer fallback on {mutating} + Sec-Fetch-Site: none to succeed"
+            );
+        }
     }
 }

@@ -18,7 +18,11 @@ use std::path::{Path, PathBuf};
 /// قيّم ما إذا كان الطلب مسموحًا به وفق ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`).
 ///
 /// القواعد المطلوبة:
-/// - اسمح دائمًا إذا كان `sec_fetch_site` هو `Some("same-origin")` أو `Some("none")`.
+/// - اسمح دائمًا إذا كان `sec_fetch_site` هو `Some("same-origin")`.
+/// - إذا كان `sec_fetch_site` هو `Some("none")` (دخول مباشر من شريط العنوان/المفضلة):
+///   اسمح **فقط** للطرق الآمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`)، وارفض (`false`) الطرق المغيِّرة
+///   للحالة (`"POST"`/`"PUT"`/`"PATCH"`/`"DELETE"`) حتى لا يُعامل `Sec-Fetch-Site: none` كتصريح
+///   مجاني يتجاوز التحقق الصارم من `Origin`.
 /// - إذا كان `sec_fetch_site` هو `Some("cross-site")` أو `Some("same-site")`:
 ///   اسمح **فقط** إذا كانت الطريقة آمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`) وكان
 ///   `sec_fetch_mode == Some("navigate")`.
@@ -44,11 +48,18 @@ pub fn verify_fetch_metadata(
 ///   وارفض (`false`) إذا وُجد أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ) حتى في بداية النص أو نهايته
 ///   (لأن `trim()` يزيل `\r` و `\n` و `\t` وقد يُخفي حقن CRLF مثل `"https://app.example.com\r\n"`).
 /// - شذّب المسافات الطرفية (`let trimmed = allow_origin.trim();`) وارفض (`false`) إذا كان الأصل فارغًا.
-/// - ارفض (`false`) إذا كان `allow_credentials == true` وكان الأصل المشذّب `"*"` أو `"null"` (دون حساسية لحالة الأحرف).
-/// - اقبل (`true`) الأصول الصريحة الصالحة (مثل `"https://app.example.com"`) أو `"*"` عند `allow_credentials == false`.
+/// - إذا كان الأصل المشذّب `"*"`: اقبل (`true`) **فقط** عندما يكون `allow_credentials == false`،
+///   وارفض (`false`) عند `allow_credentials == true`.
+/// - خلاف ذلك، اشترط أن يكون الأصل المشذّب **أصل HTTP(S) مجردًا وصالحًا** (`http://host[:port]` أو
+///   `https://host[:port]`):
+///   - ارفض `"null"` (دون حساسية لحالة الأحرف) حتى مع `allow_credentials == false`.
+///   - ارفض المخططات غير HTTP/HTTPS (مثل `"javascript:alert(1)"`).
+///   - ارفض تعدد الأصول أو المسافات الداخلية أو الفواصل (مثل `"https://app.example.com, https://evil.com"`).
+///   - ارفض أي مسار أو استعلام أو مقطع لاحق أو معلومات مستخدم (`/` أو `?` أو `#` أو `@` أو `\`)
+///     مثل `"https://app.example.com/path"`، وتحقق من أن المنفذ الاختياري رقم صحيح `1..=65535`.
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
     todo!(
-        "افحص char::is_control على allow_origin قبل trim()، ثم ارفض القيم الفارغة و * و null مع allow_credentials=true"
+        "افحص char::is_control قبل trim()، اقبل '*' فقط مع allow_credentials=false، واشترط أصل HTTP(S) مجردًا وصالحًا خلاف ذلك"
     )
 }
 
@@ -234,7 +245,12 @@ mod tests {
             Some("cors")
         ));
         assert!(verify_fetch_metadata("GET", Some("none"), Some("navigate")));
-        assert!(verify_fetch_metadata("POST", Some("none"), None));
+        assert!(verify_fetch_metadata("HEAD", Some("none"), None));
+        assert!(verify_fetch_metadata("OPTIONS", Some("none"), None));
+        assert!(!verify_fetch_metadata("POST", Some("none"), None));
+        assert!(!verify_fetch_metadata("PUT", Some("none"), None));
+        assert!(!verify_fetch_metadata("PATCH", Some("none"), None));
+        assert!(!verify_fetch_metadata("DELETE", Some("none"), None));
         assert!(verify_fetch_metadata(
             "GET",
             Some("same-site"),
@@ -300,14 +316,30 @@ mod tests {
     fn test_validate_cors_policy() {
         assert!(validate_cors_policy("https://app.example.com", true));
         assert!(validate_cors_policy("https://app.example.com", false));
+        assert!(validate_cors_policy("https://app.example.com:8443", true));
+        assert!(validate_cors_policy("http://localhost:3000", false));
         assert!(validate_cors_policy("*", false));
 
         assert!(!validate_cors_policy("*", true));
         assert!(!validate_cors_policy(" * ", true));
         assert!(!validate_cors_policy("null", true));
         assert!(!validate_cors_policy(" NULL ", true));
+        assert!(!validate_cors_policy("null", false));
+        assert!(!validate_cors_policy(" NULL ", false));
         assert!(!validate_cors_policy("", false));
         assert!(!validate_cors_policy("   ", true));
+        assert!(!validate_cors_policy(
+            "https://app.example.com, https://evil.com",
+            false
+        ));
+        assert!(!validate_cors_policy(
+            "https://app.example.com, https://evil.com",
+            true
+        ));
+        assert!(!validate_cors_policy("https://app.example.com/path", false));
+        assert!(!validate_cors_policy("https://app.example.com/path", true));
+        assert!(!validate_cors_policy("javascript:alert(1)", false));
+        assert!(!validate_cors_policy("javascript:alert(1)", true));
         assert!(!validate_cors_policy(
             "https://app.example.com\r\nX-Injected: 1",
             false

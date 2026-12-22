@@ -240,7 +240,7 @@ pub enum DosError {
     DeclaredLengthOutOfBounds,
     /// حجم المخرجات المفكوك ضغطها يتجاوز السقف المطلق `max_output`.
     OutputExceedsCap,
-    /// نسبة التضخّم (`output_bytes / compressed_bytes.max(1)`) تتجاوز `max_ratio`.
+    /// نسبة التضخّم تتجاوز `max_ratio` (وفق ضرب آمن من الفيض: `output_bytes > compressed_bytes.max(1).saturating_mul(max_ratio)` أو ضرب `u128`).
     RatioExceeded,
 }
 
@@ -279,8 +279,11 @@ pub fn parse_bounded_header(_raw: &[u8], _max_payload: usize) -> Result<(u16, &[
 ///
 /// القواعد المطلوبة:
 /// - إذا كان `output_bytes > max_output` أعد `Err(DosError::OutputExceedsCap)`.
-/// - احسب `denom = compressed_bytes.max(1)` (لمنع القسمة على صفر!).
-/// - إذا كان `output_bytes / denom > max_ratio` أعد `Err(DosError::RatioExceeded)`.
+/// - احسب `denom = compressed_bytes.max(1)` (لتفادي القسمة على صفر أو اعتبار `0` نسبة صفرية).
+/// - تحقّق من نسبة التضخّم عبر **ضرب آمن من الفيض** بدلًا من القسمة الصحيحة الباترة:
+///   إذا كان `output_bytes > denom.saturating_mul(max_ratio)` (أو مقارنة `(output_bytes as u128) > (denom as u128) * (max_ratio as u128)`)
+///   أعد `Err(DosError::RatioExceeded)`.
+///   *(لماذا لا نستخدم `output_bytes / denom > max_ratio`؟ لأن القسمة الصحيحة تبتر الباقي فتقبل خطأً مثلًا `10_001 / 100 == 100` رغم تجاوز النسبة `100`!)*
 /// - خلاف ذلك أعد `Ok(())`.
 pub fn check_decompression_budget(
     _compressed_bytes: usize,
@@ -288,7 +291,9 @@ pub fn check_decompression_budget(
     _max_output: usize,
     _max_ratio: usize,
 ) -> Result<(), DosError> {
-    todo!("تحقق من السقف المطلق max_output ونسبة التضخم max_ratio دون قسمة على صفر")
+    todo!(
+        "تحقق من السقف المطلق max_output ونسبة التضخم عبر ضرب آمن من الفيض (saturating_mul أو u128)"
+    )
 }
 
 // ============================================================================
@@ -738,10 +743,33 @@ mod tests {
             check_decompression_budget(100, 20_000, 10 * 1024 * 1024, 100),
             Err(DosError::RatioExceeded)
         );
-        // Zero compressed bytes must not divide by zero
+        // Exact ratio boundary: 100 * 100 == 10_000 passes, 10_001 must fail (catches truncating integer division)
+        assert_eq!(
+            check_decompression_budget(100, 10_000, 10 * 1024 * 1024, 100),
+            Ok(())
+        );
+        assert_eq!(
+            check_decompression_budget(100, 10_001, 10 * 1024 * 1024, 100),
+            Err(DosError::RatioExceeded)
+        );
+        // Zero compressed bytes must not divide by zero (denom = 1)
+        assert_eq!(check_decompression_budget(0, 100, 1024, 100), Ok(()));
+        assert_eq!(
+            check_decompression_budget(0, 101, 1024, 100),
+            Err(DosError::RatioExceeded)
+        );
         assert_eq!(
             check_decompression_budget(0, 500, 1024, 100),
             Err(DosError::RatioExceeded)
+        );
+        // Overflow safety on usize::MAX inputs (must not panic or wrap)
+        assert_eq!(
+            check_decompression_budget(usize::MAX, 100, 1024, 100),
+            Ok(())
+        );
+        assert_eq!(
+            check_decompression_budget(usize::MAX, usize::MAX, usize::MAX, 2),
+            Ok(())
         );
     }
 
