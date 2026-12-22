@@ -227,6 +227,23 @@ mod tests {
                 phnum: 2,
             }
         );
+
+        // ملف ELF64 صالح بلا جدول Program Headers (phnum == 0 && phentsize == 0)
+        let no_phdr_elf = sample_elf64(true, 0, 0, 0, 64);
+        let no_phdr_summary =
+            parse_elf64_magic_and_class(&no_phdr_elf).expect("valid ELF64 with phnum == 0");
+        assert_eq!(
+            no_phdr_summary,
+            Elf64Summary {
+                endianness: Endianness::Little,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x401000,
+                phoff: 0,
+                phentsize: 0,
+                phnum: 0,
+            }
+        );
     }
 
     #[test]
@@ -392,10 +409,11 @@ mod tests {
             Err(VmError::ArithmeticOverflow)
         );
 
-        // غياب Halt
+        // غياب Halt (بما في ذلك برنامج فارغ مع رصيد وقود صفر)
         assert_eq!(
             vm.exec_bounded(&[Op::Push(7)], 10),
             Err(VmError::MissingHalt)
         );
+        assert_eq!(vm.exec_bounded(&[], 0), Err(VmError::MissingHalt));
     }
 }
