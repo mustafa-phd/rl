@@ -9,6 +9,7 @@
 //! 6. **التمرين 6 (درس 12.4):** `ValidRange` لفرض الثابت `start <= end` وحساب `len` دون فيضان سالب.
 //! 7. **التمرين 7 (مشروع التخرج — درس 12.5):** الطابور الحلقي `RingQueue<T, N>` بضغط عكسي صريح وترتيب FIFO عبر دورات الالتفاف.
 //! 8. **التمرين 8 (مشروع التخرج — درس 12.5):** محلّل ترويسة إطار ثنائي Big-Endian (`parse_frame_header`) بلا `panic!`.
+//! 9. **التمرين 9 (درس 12.4 — آلة الحالة المختومة):** آلة الحالة `SealedTx<S>` باستخدام `mod sealed` و `PhantomData<fn() -> S>` لمنع الانتقالات غير الصالحة وتزوير الحالات وقت الترجمة.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -16,6 +17,8 @@
 //! ```
 
 #![forbid(unsafe_code)]
+
+use core::marker::PhantomData;
 
 // ============================================================================
 // التمرين 1 (درس 12.1): خصائص `Roundtrip` و `Idempotence` (`rle_encode`/`rle_decode` و `normalize_spaces`)
@@ -305,6 +308,108 @@ pub fn parse_frame_header(_raw: &[u8]) -> Result<FrameHeader, FrameError> {
     )
 }
 
+// ============================================================================
+// التمرين 9 (درس 12.4): آلة الحالة المختومة (`Sealed Typestate` — `SealedTx<S>`)
+// ============================================================================
+
+/// وحدة ختم خاصة (`mod sealed`) تمنع أي حزمة خارجية من تزوير حالة جديدة للسمة [`TxState`].
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`SealedTx`] في الحالات المعتمدة فقط.
+pub trait TxState: sealed::Sealed {}
+
+/// الحالة الابتدائية: مسودة معاملة غير موقّعة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Draft;
+/// الحالة الوسيطة: معاملة موقّعة جاهزة للاعتماد النهائي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signed;
+/// الحالة النهائية: معاملة معتمدة لا يمكن إعادة توقيعها أو تعديلها.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Committed;
+
+impl sealed::Sealed for Draft {}
+impl sealed::Sealed for Signed {}
+impl sealed::Sealed for Committed {}
+
+impl TxState for Draft {}
+impl TxState for Signed {}
+impl TxState for Committed {}
+
+/// آلة حالة معاملة محروسة بالنوع (`Sealed Typestate`) بصفر كلفة تشغيل (`0` بايت للعلامة).
+///
+/// - **الختم (`mod sealed`):** يمنع الشيفرة الخارجية من تنفيذ [`TxState`] على نوع مزوّر.
+/// - **علامة الحالة (`PhantomData<fn() -> S>`):** تفصل الحالة عن الملكية فلا تُسرّب `!Send`/`!Sync` وتبقى صفرية الحجم.
+/// - **انتقالات خطّية (`Move`):** كل انتقال يستهلك `self` بالقيمة ليمنع إعادة استخدام الحالة القديمة.
+///
+/// ```compile_fail
+/// use ex_12_invariants::TxState;
+///
+/// struct Forged;
+/// impl TxState for Forged {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// ```
+///
+/// ```compile_fail
+/// use ex_12_invariants::SealedTx;
+///
+/// let draft = SealedTx::new_draft(1, 500);
+/// let _ = draft.commit(); // ❌ خطأ ترجمة: لا يمكن اعتماد مسودة قبل التوقيع
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct SealedTx<S: TxState> {
+    id: u64,
+    amount: u64,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl<S: TxState> SealedTx<S> {
+    /// معرف المعاملة.
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// قيمة المعاملة.
+    pub const fn amount(&self) -> u64 {
+        self.amount
+    }
+}
+
+impl SealedTx<Draft> {
+    /// بوابة الإنشاء الوحيدة: تُنشئ معاملة في حالة المسودة [`Draft`].
+    pub const fn new_draft(id: u64, amount: u64) -> Self {
+        Self {
+            id,
+            amount,
+            _state: PhantomData,
+        }
+    }
+
+    /// وقّع المسودة بالانتقال الخطّي (`Move`):
+    /// - عند `signature_valid == true`: أعد `Ok(SealedTx<Signed>)` بنفس `id` و `amount`.
+    /// - عند `signature_valid == false`: أعد `Err(self)` لإبقاء المعاملة في حالة `Draft`.
+    pub fn sign(self, _signature_valid: bool) -> Result<SealedTx<Signed>, Self> {
+        todo!(
+            "عند signature_valid == true انقل (id, amount) إلى SealedTx<Signed>، وإلا أعد Err(self)"
+        )
+    }
+}
+
+impl SealedTx<Signed> {
+    /// اعتمد المعاملة الموقّعة بالانتقال الخطّي (`Move`) إلى [`Committed`].
+    pub fn commit(self) -> SealedTx<Committed> {
+        todo!("انقل (id, amount) من SealedTx<Signed> إلى SealedTx<Committed>")
+    }
+}
+
+impl SealedTx<Committed> {
+    /// أعد إيصال المعاملة المعتمدة فقط كزوج `(id, amount)`.
+    pub fn receipt(&self) -> (u64, u64) {
+        todo!("أعد (self.id, self.amount) للمعاملة المعتمدة")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +683,37 @@ mod tests {
                 payload_len: 1024,
             })
         );
+    }
+
+    #[test]
+    fn sealed_tx_transitions_and_send_sync_zero_size() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SealedTx<Draft>>();
+        assert_send_sync::<SealedTx<Signed>>();
+        assert_send_sync::<SealedTx<Committed>>();
+
+        assert_eq!(
+            core::mem::size_of::<SealedTx<Draft>>(),
+            core::mem::size_of::<(u64, u64)>()
+        );
+        assert_eq!(
+            core::mem::size_of::<SealedTx<Committed>>(),
+            core::mem::size_of::<(u64, u64)>()
+        );
+
+        let draft = SealedTx::new_draft(7, 500);
+        let draft = draft
+            .sign(false)
+            .expect_err("التوقيع غير الصالح يجب أن يُبقي المعاملة في حالة Draft");
+        assert_eq!(draft.id(), 7);
+        assert_eq!(draft.amount(), 500);
+
+        let signed = draft
+            .sign(true)
+            .expect("التوقيع الصالح يجب أن ينقل المعاملة إلى Signed");
+        let committed = signed.commit();
+        assert_eq!(committed.id(), 7);
+        assert_eq!(committed.amount(), 500);
+        assert_eq!(committed.receipt(), (7, 500));
     }
 }

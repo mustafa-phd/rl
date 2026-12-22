@@ -15,32 +15,46 @@ pub struct BoundedCounter {
 }
 
 impl BoundedCounter {
+    /// القيمة المستخدمة رياضيًا (دالة منطقية مغلقة `#[open(self)]` تخفي الحقل الخاص `used`).
+    #[open(self)]
+    #[logic]
+    pub fn used_spec(self) -> Int {
+        pearlite! { self.used@ }
+    }
+
+    /// الحد الأقصى رياضيًا (دالة منطقية مغلقة `#[open(self)]` تخفي الحقل الخاص `limit`).
+    #[open(self)]
+    #[logic]
+    pub fn limit_spec(self) -> Int {
+        pearlite! { self.limit@ }
+    }
+
     /// الثابت التمثيلي (`Invariant`) بلغة Pearlite على الأعداد الصحيحة الرياضية `Int`.
     #[open]
     #[predicate]
     pub fn invariant(self) -> bool {
-        pearlite! { self.used@ <= self.limit@ }
+        pearlite! { self.used_spec() <= self.limit_spec() }
     }
 
     /// السعة المتبقية رياضيًا (دالة منطقية `#[logic]` تُمحى وقت التشغيل).
     #[open]
     #[logic]
     pub fn remaining_spec(self) -> Int {
-        pearlite! { self.limit@ - self.used@ }
+        pearlite! { self.limit_spec() - self.used_spec() }
     }
 
     /// إنشاء عدّاد جديد بحد أقصى `limit` وقيمة ابتدائية `0`.
     #[ensures(result.invariant())]
-    #[ensures(result.used@ == 0)]
-    #[ensures(result.limit@ == limit@)]
+    #[ensures(result.used_spec() == 0)]
+    #[ensures(result.limit_spec() == limit@)]
     pub fn new(limit: u64) -> Self {
         Self { used: 0, limit }
     }
 
     /// قراءة القيمة المستخدمة حاليًا.
     #[requires(self.invariant())]
-    #[ensures(result@ == self.used@)]
-    #[ensures(result@ <= self.limit@)]
+    #[ensures(result@ == self.used_spec())]
+    #[ensures(result@ <= self.limit_spec())]
     pub fn used(&self) -> u64 {
         self.used
     }
@@ -52,9 +66,9 @@ impl BoundedCounter {
     /// - عند الرفض (`false`): تبقى الحالة مطابقة تمامًا (`^self == *self`).
     #[requires((*self).invariant())]
     #[ensures((^self).invariant())]
-    #[ensures((^self).limit@ == (*self).limit@)]
-    #[ensures(result ==> (*self).used@ + cost@ <= (*self).limit@ && (^self).used@ == (*self).used@ + cost@)]
-    #[ensures(!result ==> (*self).used@ + cost@ > (*self).limit@ && (^self).used@ == (*self).used@)]
+    #[ensures((^self).limit_spec() == (*self).limit_spec())]
+    #[ensures(result ==> (*self).used_spec() + cost@ <= (*self).limit_spec() && (^self).used_spec() == (*self).used_spec() + cost@)]
+    #[ensures(!result ==> (*self).used_spec() + cost@ > (*self).limit_spec() && (^self).used_spec() == (*self).used_spec())]
     pub fn try_consume(&mut self, cost: u64) -> bool {
         let remaining = self.limit - self.used;
         if cost <= remaining {
@@ -68,8 +82,8 @@ impl BoundedCounter {
     /// إعادة تصفير العدّاد مع إبقاء السقف `limit` ثابتًا.
     #[requires((*self).invariant())]
     #[ensures((^self).invariant())]
-    #[ensures((^self).used@ == 0)]
-    #[ensures((^self).limit@ == (*self).limit@)]
+    #[ensures((^self).used_spec() == 0)]
+    #[ensures((^self).limit_spec() == (*self).limit_spec())]
     pub fn reset(&mut self) {
         self.used = 0;
     }
@@ -82,9 +96,9 @@ impl BoundedCounter {
 /// مباشرةً عبر النبوءات `^src` و `^dst` دون منطق فصل ذاكرة معقّد.
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
-#[ensures(result ==> (^src).used@ == (*src).used@ - amount@ && (^dst).used@ == (*dst).used@ + amount@)]
-#[ensures(result ==> (^src).used@ + (^dst).used@ == (*src).used@ + (*dst).used@)]
-#[ensures(!result ==> (^src).used@ == (*src).used@ && (^dst).used@ == (*dst).used@)]
+#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@ && (^dst).used_spec() == (*dst).used_spec() + amount@)]
+#[ensures(result ==> (^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec())]
+#[ensures(!result ==> (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
     if amount > src.used {
         return false;

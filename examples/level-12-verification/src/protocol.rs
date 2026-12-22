@@ -514,7 +514,42 @@ mod tests {
 mod verification {
     use super::*;
 
-    /// برهان صوري: فك ترميز أي شريحة بطول `<= 24` بايت لا يسبّب `panic!` أبدًا ويحافظ على حدود الطول.
+    impl kani::Arbitrary for FrameKind {
+        fn any() -> Self {
+            let tag: u8 = kani::any();
+            kani::assume(tag < 3);
+            match tag {
+                0 => Self::Telemetry,
+                1 => Self::Command,
+                _ => Self::Heartbeat,
+            }
+        }
+    }
+
+    /// مدخل إطار رمزي محكوم السعة (`payload_len <= 8`) يطبّق `kani::Arbitrary` مباشرةً.
+    #[derive(Clone, Copy)]
+    struct BoundedFrameInput {
+        kind: FrameKind,
+        seq: u32,
+        payload_buf: [u8; 8],
+        payload_len: usize,
+    }
+
+    impl kani::Arbitrary for BoundedFrameInput {
+        fn any() -> Self {
+            let payload_len: usize = kani::any();
+            kani::assume(payload_len <= 8);
+            Self {
+                kind: kani::any(),
+                seq: kani::any(),
+                payload_buf: kani::any(),
+                payload_len,
+            }
+        }
+    }
+
+    /// برهان صوري: فك ترميز أي شريحة بطول `<= 24` بايت لا يسبّب `panic!` أبدًا ويحافظ على حدود الطول
+    /// مع إثبات قابلية الوصول لفرعي القبول (`Ok`) والرفض (`Err`) عبر `kani::cover!`.
     #[kani::proof]
     #[kani::unwind(26)]
     fn prove_protocol_decode_never_panics() {
@@ -523,36 +558,34 @@ mod verification {
         kani::assume(len <= buf.len());
 
         let slice = &buf[..len];
-        if let Ok((frame, consumed)) = decode_frame(slice) {
-            assert_eq!(consumed, HEADER_LEN + frame.payload.len());
-            assert!(consumed <= len);
-            assert!(frame.payload.len() <= MAX_PAYLOAD_LEN);
+        match decode_frame(slice) {
+            Ok((frame, consumed)) => {
+                assert_eq!(consumed, HEADER_LEN + frame.payload.len());
+                assert!(consumed <= len);
+                assert!(frame.payload.len() <= MAX_PAYLOAD_LEN);
+                kani::cover!(true, "valid frame branch is reachable");
+            }
+            Err(_) => {
+                kani::cover!(true, "malformed frame branch is reachable");
+            }
         }
         let _ = decode_exact(slice);
     }
 
-    /// برهان صوري: أي إطار صالح بحمولة حتى 8 بايتات يحقق خاصية Roundtrip دون أي فقد أو panic.
+    /// برهان صوري: أي إطار صالح مولَّد عبر `kani::Arbitrary` بحمولة حتى 8 بايتات يحقق خاصية Roundtrip دون أي فقد أو panic.
     #[kani::proof]
     #[kani::unwind(22)]
     fn prove_protocol_roundtrip_bounded() {
-        let kind_raw: u8 = kani::any();
-        kani::assume((1..=3).contains(&kind_raw));
-        let kind = FrameKind::from_u8(kind_raw).unwrap();
-
-        let seq: u32 = kani::any();
-        let payload_buf: [u8; 8] = kani::any();
-        let payload_len: usize = kani::any();
-        kani::assume(payload_len <= payload_buf.len());
-
+        let input: BoundedFrameInput = kani::any();
         let frame = FrameRef {
-            kind,
-            seq,
-            payload: &payload_buf[..payload_len],
+            kind: input.kind,
+            seq: input.seq,
+            payload: &input.payload_buf[..input.payload_len],
         };
 
         let mut wire = [0u8; HEADER_LEN + 8];
         let written = encode_into(frame, &mut wire).unwrap();
-        assert_eq!(written, HEADER_LEN + payload_len);
+        assert_eq!(written, HEADER_LEN + input.payload_len);
 
         let decoded = decode_exact(&wire[..written]).unwrap();
         assert_eq!(decoded.kind, frame.kind);

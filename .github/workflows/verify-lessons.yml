@@ -99,8 +99,8 @@ jobs:
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
-      - name: Run level-12-verification formal verification runner
-        run: ./examples/level-12-verification/verify_formal.sh
+      - name: Run level-12-verification capstone_system example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
@@ -159,3 +159,100 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
+
+  formal-kani:
+    name: Formal Verification (Kani — Strict)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KANI_VERSION: "0.59.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Kani installation
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-kani
+            ~/.kani
+          key: kani-${{ runner.os }}-${{ env.KANI_VERSION }}
+
+      - name: Install pinned Kani verifier
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1; then
+            cargo install --locked kani-verifier --version "${KANI_VERSION}"
+          fi
+          cargo kani setup
+
+      - name: Run Level 12 Kani proofs (strict)
+        run: ./examples/level-12-verification/verify_formal.sh --only kani --strict
+
+  formal-verus:
+    name: Formal Verification (Verus — Strict)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERUS_RELEASE_TAG: "release/0.2025.02.18.a4c8d1f"
+      VERUS_ARCHIVE: "verus-0.2025.02.18.a4c8d1f-x86-linux.zip"
+      VERUS_DIR: "${{ runner.temp }}/verus-toolchain"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Verus release
+        id: cache-verus
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VERUS_DIR }}
+          key: verus-${{ runner.os }}-${{ env.VERUS_RELEASE_TAG }}
+
+      - name: Install pinned Verus release
+        run: |
+          set -euo pipefail
+          if [ ! -d "${VERUS_DIR}/verus-x86-linux" ]; then
+            mkdir -p "${VERUS_DIR}"
+            curl -fsSL "https://github.com/verus-lang/verus/releases/download/${VERUS_RELEASE_TAG}/${VERUS_ARCHIVE}" -o "${VERUS_DIR}/verus.zip"
+            unzip -q "${VERUS_DIR}/verus.zip" -d "${VERUS_DIR}"
+            rm -f "${VERUS_DIR}/verus.zip"
+          fi
+          echo "${VERUS_DIR}/verus-x86-linux" >> "$GITHUB_PATH"
+
+      - name: Run Level 12 Verus proofs (strict)
+        run: ./examples/level-12-verification/verify_formal.sh --only verus --strict
+
+  formal-creusot:
+    name: Formal Verification (Creusot — Strict)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CREUSOT_VERSION: "0.2.0"
+      CREUSOT_CONTRACTS_VERSION: "0.2.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Creusot installation
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-creusot
+            ~/.config/creusot
+            ~/.local/share/creusot
+          key: creusot-${{ runner.os }}-${{ env.CREUSOT_VERSION }}
+
+      - name: Install pinned Creusot and SMT solvers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3 why3
+          if ! command -v cargo-creusot >/dev/null 2>&1; then
+            cargo install --locked cargo-creusot --version "${CREUSOT_VERSION}"
+          fi
+          cargo creusot setup --no-fail-on-version-mismatch || true
+
+      - name: Run Level 12 Creusot proofs (strict)
+        run: ./examples/level-12-verification/verify_formal.sh --only creusot --strict

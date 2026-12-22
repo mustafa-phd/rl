@@ -223,43 +223,83 @@ mod tests {
 mod verification {
     use super::*;
 
-    /// برهان صوري: `RingQueue<u16, 4>` يحافظ على الثوابت وترتيب FIFO عبر التفاف كامل بلا panic.
+    /// عملية رمزية على `RingQueue` تُولَّد عبر `kani::Arbitrary`.
+    #[derive(Clone, Copy)]
+    enum SymbolicQueueOp {
+        Push(u16),
+        Pop,
+        Peek,
+    }
+
+    impl kani::Arbitrary for SymbolicQueueOp {
+        fn any() -> Self {
+            let tag: u8 = kani::any();
+            kani::assume(tag < 3);
+            match tag {
+                0 => Self::Push(kani::any()),
+                1 => Self::Pop,
+                _ => Self::Peek,
+            }
+        }
+    }
+
+    /// برهان صوري: `RingQueue<u16, 3>` يحافظ على الثوابت وترتيب FIFO عبر أي تسلسل رمزي محدود.
     #[kani::proof]
-    #[kani::unwind(8)]
+    #[kani::unwind(7)]
     fn prove_ring_queue_invariants_and_fifo() {
-        let mut q = RingQueue::<u16, 4>::new();
-        let v0: u16 = kani::any();
-        let v1: u16 = kani::any();
-        let v2: u16 = kani::any();
-        let v3: u16 = kani::any();
-        let v4: u16 = kani::any();
-        let v5: u16 = kani::any();
+        const CAP: usize = 3;
+        const STEPS: usize = 5;
+
+        let mut q = RingQueue::<u16, CAP>::new();
+        let mut oracle = [0u16; CAP];
+        let mut oracle_len: usize = 0;
 
         assert!(q.check_invariants());
-        assert_eq!(q.try_push(v0), Ok(()));
-        assert_eq!(q.try_push(v1), Ok(()));
-        assert_eq!(q.try_push(v2), Ok(()));
-        assert_eq!(q.try_push(v3), Ok(()));
-        assert!(q.is_full());
-        assert_eq!(q.try_push(v4), Err(v4)); // ضغط عكسي صريح عند الامتلاء
-        assert!(q.check_invariants());
 
-        assert_eq!(q.try_pop(), Some(v0));
-        assert_eq!(q.try_pop(), Some(v1));
-        assert!(q.check_invariants());
+        for _ in 0..STEPS {
+            let op: SymbolicQueueOp = kani::any();
+            match op {
+                SymbolicQueueOp::Push(v) => {
+                    let res = q.try_push(v);
+                    if oracle_len < CAP {
+                        oracle[oracle_len] = v;
+                        oracle_len += 1;
+                        assert_eq!(res, Ok(()));
+                    } else {
+                        assert_eq!(res, Err(v));
+                    }
+                }
+                SymbolicQueueOp::Pop => {
+                    let expected = if oracle_len == 0 {
+                        None
+                    } else {
+                        let front = oracle[0];
+                        let mut i = 1;
+                        while i < oracle_len {
+                            oracle[i - 1] = oracle[i];
+                            i += 1;
+                        }
+                        oracle_len -= 1;
+                        Some(front)
+                    };
+                    assert_eq!(q.try_pop(), expected);
+                }
+                SymbolicQueueOp::Peek => {
+                    let expected = if oracle_len == 0 {
+                        None
+                    } else {
+                        Some(oracle[0])
+                    };
+                    assert_eq!(q.peek().copied(), expected);
+                }
+            }
 
-        // التفاف (Wrap-around) بعد تحرير خانتين
-        assert_eq!(q.try_push(v4), Ok(()));
-        assert_eq!(q.try_push(v5), Ok(()));
-        assert!(q.check_invariants());
-
-        assert_eq!(q.try_pop(), Some(v2));
-        assert_eq!(q.try_pop(), Some(v3));
-        assert_eq!(q.try_pop(), Some(v4));
-        assert_eq!(q.try_pop(), Some(v5));
-        assert_eq!(q.try_pop(), None);
-        assert!(q.is_empty());
-        assert!(q.check_invariants());
+            assert!(q.check_invariants());
+            assert_eq!(q.len(), oracle_len);
+            assert!(q.len() <= CAP);
+            assert_eq!(q.is_empty(), oracle_len == 0);
+            assert_eq!(q.is_full(), oracle_len == CAP);
+        }
     }
 
     /// برهان صوري: السعة الصفرية `N == 0` لا تسبّب قسمة على صفر أو panic أبدًا.

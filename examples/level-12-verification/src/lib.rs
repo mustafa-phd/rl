@@ -41,6 +41,11 @@ pub fn safe_midpoint(a: u32, b: u32) -> u32 {
 /// assert_eq!(level_12_verification::clamp_u32(15, 10, 20), 15);
 /// assert_eq!(level_12_verification::clamp_u32(99, 10, 20), 20);
 /// ```
+#[cfg_attr(kani, kani::requires(lo <= hi))]
+#[cfg_attr(
+    kani,
+    kani::ensures(|&res| res >= lo && res <= hi && (val < lo || val > hi || res == val))
+)]
 pub fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
     assert!(lo <= hi, "precondition violated: lo ({lo}) > hi ({hi})");
     if val < lo {
@@ -452,24 +457,90 @@ mod verification {
         assert!(sum <= (n as u16) * 255);
     }
 
-    /// برهان صوري لثوابت الطابور الحلقي `RingBuffer<u8, 4>` وترتيب FIFO بلا panic.
-    #[kani::proof]
-    #[kani::unwind(6)]
-    fn prove_ring_buffer_fifo_and_invariants() {
-        let mut rb = RingBuffer::<u8, 4>::new();
-        let a: u8 = kani::any();
-        let b: u8 = kani::any();
-        let c: u8 = kani::any();
+    /// برهان عقد دالة `clamp_u32` عبر `#[kani::proof_for_contract]`.
+    #[kani::proof_for_contract(clamp_u32)]
+    fn verify_clamp_u32_contract() {
+        let val: u32 = kani::any();
+        let lo: u32 = kani::any();
+        let hi: u32 = kani::any();
+        let _ = clamp_u32(val, lo, hi);
+    }
 
-        assert!(rb.push(a).is_ok());
-        assert!(rb.push(b).is_ok());
-        assert_eq!(rb.pop(), Some(a));
-        assert!(rb.push(c).is_ok());
-        assert!(rb.len() <= rb.capacity());
-        assert_eq!(rb.pop(), Some(b));
-        assert_eq!(rb.pop(), Some(c));
-        assert_eq!(rb.pop(), None);
-        assert!(rb.is_empty());
+    /// برهان مستدعٍ يستخدم العقد المثبَت لـ `clamp_u32` عبر `#[kani::stub_verified]`.
+    #[kani::proof]
+    #[kani::stub_verified(clamp_u32)]
+    fn prove_caller_with_clamp_u32_contract() {
+        let raw: u32 = kani::any();
+        let bounded = clamp_u32(raw, 10, 100);
+        assert!(bounded >= 10 && bounded <= 100);
+        if (10..=100).contains(&raw) {
+            assert_eq!(bounded, raw);
+        }
+    }
+
+    /// عملية رمزية على `RingBuffer` تُولَّد عبر `kani::Arbitrary` لاختبار كل التسلسلات المحدودة.
+    #[derive(Clone, Copy)]
+    enum RingBufOp {
+        Push(u8),
+        Pop,
+    }
+
+    impl kani::Arbitrary for RingBufOp {
+        fn any() -> Self {
+            if kani::any() {
+                Self::Push(kani::any())
+            } else {
+                Self::Pop
+            }
+        }
+    }
+
+    /// برهان صوري لثوابت الطابور الحلقي `RingBuffer<u8, 3>` وترتيب FIFO عبر حلقة رمزية محدودة ومراجع على المكدس.
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn prove_ring_buffer_fifo_and_invariants() {
+        const CAP: usize = 3;
+        const STEPS: usize = 5;
+
+        let mut rb = RingBuffer::<u8, CAP>::new();
+        let mut oracle = [0u8; CAP];
+        let mut oracle_len: usize = 0;
+
+        for _ in 0..STEPS {
+            let op: RingBufOp = kani::any();
+            match op {
+                RingBufOp::Push(v) => {
+                    let res = rb.push(v);
+                    if oracle_len < CAP {
+                        oracle[oracle_len] = v;
+                        oracle_len += 1;
+                        assert_eq!(res, Ok(()));
+                    } else {
+                        assert_eq!(res, Err(v));
+                    }
+                }
+                RingBufOp::Pop => {
+                    let expected = if oracle_len == 0 {
+                        None
+                    } else {
+                        let front = oracle[0];
+                        let mut i = 1;
+                        while i < oracle_len {
+                            oracle[i - 1] = oracle[i];
+                            i += 1;
+                        }
+                        oracle_len -= 1;
+                        Some(front)
+                    };
+                    assert_eq!(rb.pop(), expected);
+                }
+            }
+
+            assert_eq!(rb.len(), oracle_len);
+            assert!(rb.len() <= CAP);
+            assert_eq!(rb.is_empty(), oracle_len == 0);
+            assert_eq!(rb.is_full(), oracle_len == CAP);
+        }
     }
 
     /// برهان صوري على `saturating_discount` مع فحوص القابلية للوصول (`kani::cover!`).
