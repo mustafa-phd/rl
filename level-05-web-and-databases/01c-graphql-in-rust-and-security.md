@@ -321,6 +321,8 @@ fn main() {
 | **مضاعف قوائم القيم البدائية (`Leaf Scalar Lists`)** | للعقد الورقية بلا أبناء (مثل `tags(first: 1000)`) تُحتسَب التكلفة كـ **`cost × list_multiplier`**، بينما تحتفظ قوائم الكائنات المتداخلة بـ **`cost + children_cost × list_multiplier`**. | ضرب `children_cost` وحده يُنتج `0` عند غياب الأبناء، فيسمح للمهاجم بطلب قوائم نصية/رقمية ضخمة دون استهلاك ميزانية التعقيد. |
 | **قنابل المقاطع الماسية اللا دائرية (`Acyclic Fragment Bombs`)** | فحص الدورات (`CyclicFragment`) يوقف الحلقات (`A -> B -> A`)، بينما يوقف **`validate_fragment_graph`** التوسع الأسي بحساب عدد العقد الموسَّعة عبر **التخزين المؤقت (`memoization`) والجمع المُشبَع (`saturating_add`)** بزمن خطي `O(V + E)`. | فحص الدورات وحده يمرّر مخططًا ماسيًا بلا دورات (`F1 -> [F2, F2]` حتى `F20 -> [F21, F21]`) يتضخم إلى **`2^21 - 1` عقدة** ويستنزف المعالج والذاكرة قبل التنفيذ. |
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يتفوّق `GraphQL` على `REST` في واجهات العملاء المتنوعة؟** لأنه يجمع عدة موارد مترابطة في رحلة شبكة واحدة بلا Over-fetching ويوفر مخططًا مقيّدًا بالأنواع لتوليد عملاء TypeScript/Swift/Kotlin بدقة.

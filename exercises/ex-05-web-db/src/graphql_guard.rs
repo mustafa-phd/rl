@@ -97,15 +97,17 @@ impl SelectionNode {
 ///    (يُسمح بـ `"__typename"` لأنه ضروري لتمييز الاتحادات والواجهات في العميل دون كشف المخطط).
 /// 2. **العمق:** يبدأ الجذر بعمق `1`؛ إذا كان `depth > cfg.max_depth` -> `DepthExceeded { depth, max }`.
 /// 3. **الأسماء المستعارة:** لكل عقدة تحمل `alias.is_some()` زد العدّاد؛ وإذا تجاوز `cfg.max_aliases` -> `AliasLimitExceeded`.
-/// 4. **التعقيد الموزون (بما فيه القوائم السلمية):** احسب `children_cost` كمجموع تكاليف الأبناء (بجمع مشبع)،
-///    ثم احسب `subtree_cost = node.cost.saturating_add(children_cost).saturating_mul(node.list_multiplier)`.
-///    إذا تجاوز `subtree_cost` أو `total_cost` السقف `cfg.max_complexity` -> `ComplexityExceeded`.
+/// 4. **التعقيد الموزون (بما فيه القوائم السلمية):** اجعل `multiplier = node.list_multiplier.max(1)`:
+///    - للعقدة الورقية (`node.children.is_empty()`): `subtree_cost = node.cost.saturating_mul(multiplier)`.
+///    - للعقدة غير الورقية (`!node.children.is_empty()`): احسب `children_cost` كمجموع تكاليف الأبناء (بجمع مشبع)،
+///      ثم `subtree_cost = node.cost.saturating_add(children_cost.saturating_mul(multiplier))`.
+///    - إذا تجاوز `subtree_cost` أو `total_cost` السقف `cfg.max_complexity` -> `ComplexityExceeded`.
 pub fn validate_selection_tree(
     _roots: &[SelectionNode],
     _cfg: &QueryGuardConfig,
 ) -> Result<usize, GraphqlGuardError> {
     todo!(
-        "افحص الاستكشاف (مع السماح بـ __typename) والعمق والأسماء المستعارة والتعقيد (node.cost + children_cost) * list_multiplier"
+        "افحص الاستكشاف (مع السماح بـ __typename) والعمق والأسماء المستعارة والتعقيد (ورقة: cost * mult؛ غير ورقة: cost + children_cost * mult)"
     )
 }
 
@@ -222,20 +224,33 @@ mod tests {
             Err(GraphqlGuardError::AliasLimitExceeded { aliases: 3, max: 2 })
         );
 
-        // 4) مضاعف القائمة السلمية بلا أبناء: (2 + 0) * 30 = 60 > 50
+        // 4) مضاعف القائمة السلمية الورقية: 2 * 30 = 60 > 50
         let scalar_list = vec![SelectionNode::field("tags", 2).with_list_multiplier(30)];
         assert_eq!(
             validate_selection_tree(&scalar_list, &cfg),
             Err(GraphqlGuardError::ComplexityExceeded { cost: 60, max: 50 })
         );
 
-        // 5) استعلام سليم مع مضاعف قائمة وأبناء: (1 + 2) * 5 = 15 <= 50
+        // 5) استعلام سليم مع مضاعف قائمة وأبناء: 1 + 2 * 5 = 11 <= 50
         let ok_query = vec![
             SelectionNode::field("orders", 1)
                 .with_list_multiplier(5)
                 .with_children(vec![SelectionNode::field("total", 2)]),
         ];
-        assert_eq!(validate_selection_tree(&ok_query, &cfg), Ok(15));
+        assert_eq!(validate_selection_tree(&ok_query, &cfg), Ok(11));
+
+        // 6) قائمة كائنات متداخلة تحتوي قائمة قيم بدائية: 1 + 5 * (1 * 4) = 21 <= 50
+        let nested_with_scalar_list = vec![
+            SelectionNode::field("posts", 1)
+                .with_list_multiplier(5)
+                .with_children(vec![
+                    SelectionNode::field("tags", 1).with_list_multiplier(4),
+                ]),
+        ];
+        assert_eq!(
+            validate_selection_tree(&nested_with_scalar_list, &cfg),
+            Ok(21)
+        );
     }
 
     #[test]
