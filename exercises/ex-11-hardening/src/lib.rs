@@ -56,13 +56,21 @@ pub enum ManglingScheme {
     Unknown,
 }
 
-/// صنّف اسم رمز ثنائي حسب بادئة تشويه رموز Rust.
+/// صنّف اسم رمز ثنائي حسب بنية تشويه رموز Rust.
 ///
 /// - إذا بدأ الرمز بـ `"_ZN"` أعد `ManglingScheme::Legacy`.
-/// - إذا بدأ الرمز بـ `"_R"` أعد `ManglingScheme::V0` (وفق RFC 2603: مثل `_RNv`، `_RINv`، و `_RNC`).
-/// - خلاف ذلك أعد `ManglingScheme::Unknown`.
+/// - إذا بدأ الرمز بـ `"_R"` متبوعًا ببنية مسار `v0` صالحة وفق **RFC 2603** (وسم مسار جذري
+///   من `N`، `C`، `M`، `X`، `Y`، `I` متبوعًا بوسم/نطاق/رقم صالح مثل `_RNv...`، `_RINv...`،
+///   `_RIC...`، `_RC...`) أعد `ManglingScheme::V0`.
+/// - خلاف ذلك (مثل رموز C الخام `_READ` و `_RESET` و `_RUNTIME_INIT` أو `_R` المجرّدة)
+///   أعد `ManglingScheme::Unknown`.
+///
+/// > **ملاحظة:** هذه الدالة استدلال تصنيف سريع (`fast classification heuristic`) يُستخدم قبل
+/// > فك التشويه الكامل عبر `rustfilt` أو حزمة `rustc-demangle`.
 pub fn classify_rust_symbol(_symbol: &str) -> ManglingScheme {
-    todo!("افحص البادئتين _ZN و _R عبر starts_with وأعد ManglingScheme المناسب")
+    todo!(
+        "تحقق من _ZN لـ Legacy ومن بنية RFC 2603 بعد _R (وسم مسار N/C/M/X/Y/I ووسم لاحق صالح) لـ V0"
+    )
 }
 
 /// ترويسة جدول الدوال الافتراضية (`Vtable Header`) على معمارية 64-بت (أول 24 بايت في `.data.rel.ro`).
@@ -459,7 +467,24 @@ mod tests {
             classify_rust_symbol("_RNCNvCs1234_7mycrate4main0"),
             ManglingScheme::V0
         );
-        assert_eq!(classify_rust_symbol("_R"), ManglingScheme::V0);
+        assert_eq!(
+            classify_rust_symbol("_RICs1234_7mycrate3fooE"),
+            ManglingScheme::V0
+        );
+        assert_eq!(
+            classify_rust_symbol("_RCs1234_7mycrate"),
+            ManglingScheme::V0
+        );
+        assert_eq!(classify_rust_symbol("_RC7mycrate"), ManglingScheme::V0);
+        // رموز C تبدأ بـ `_R` أو بادئات ناقصة لا يجوز تصنيفها خطأً كـ `V0`
+        assert_eq!(classify_rust_symbol("_READ"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RESET"), ManglingScheme::Unknown);
+        assert_eq!(
+            classify_rust_symbol("_RUNTIME_INIT"),
+            ManglingScheme::Unknown
+        );
+        assert_eq!(classify_rust_symbol("_RC_INIT"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_R"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("fast_xor"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_Z3fooi"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_"), ManglingScheme::Unknown);

@@ -26,15 +26,58 @@ pub enum ManglingScheme {
     Unknown,
 }
 
-/// يصنّف اسم رمز ثنائي حسب بادئة تشويه رموز Rust دون أي تخصيص للذاكرة.
+/// يتحقق من أن البايت وسم مسار جذري صالح في مخطّط تشويه `v0` (RFC 2603).
+#[inline]
+const fn is_v0_path_tag(b: u8) -> bool {
+    matches!(b, b'N' | b'C' | b'M' | b'X' | b'Y' | b'I')
+}
+
+/// استدلال سريع لبنية تشويه `v0` وفق RFC 2603 (`_R` متبوعةً بوسم مسار جذري صالح ووسم/نطاق لاحق صالح).
+fn is_v0_mangled(symbol: &str) -> bool {
+    let Some(rest) = symbol.strip_prefix("_R") else {
+        return false;
+    };
+    let mut bytes = rest.as_bytes();
+    // التخصيص العام (`I <path> ... E`) يغلّف مسارًا داخليًا صالحًا.
+    while let Some(tail) = bytes.strip_prefix(b"I") {
+        bytes = tail;
+    }
+    if bytes.len() < 2 {
+        return false;
+    }
+    match bytes[0] {
+        // مسار متداخل: `N <namespace> <path> <ident>` (أحرف صغيرة أو `C` للـ closure أو `S` للـ shim)
+        b'N' => matches!(bytes[1], b'a'..=b'z' | b'C' | b'S'),
+        // جذر حزمة: `C [<disambiguator 's'>] ["u"] <decimal-len> ...`
+        b'C' => matches!(bytes[1], b's' | b'u' | b'0'..=b'9'),
+        // تنفيذ متأصّل أو لسمة: `M`/`X` متبوعة بـ `'s'` أو وسم مسار
+        b'M' | b'X' => bytes[1] == b's' || is_v0_path_tag(bytes[1]),
+        // تعريف سمة: `Y <type> <path>`
+        b'Y' => {
+            bytes[1].is_ascii_lowercase()
+                || is_v0_path_tag(bytes[1])
+                || matches!(
+                    bytes[1],
+                    b'A' | b'S' | b'T' | b'R' | b'Q' | b'P' | b'F' | b'K' | b'D' | b'B'
+                )
+        }
+        _ => false,
+    }
+}
+
+/// يصنّف اسم رمز ثنائي حسب بنية تشويه رموز Rust دون أي تخصيص للذاكرة.
 ///
 /// - `_ZN...` -> [`ManglingScheme::Legacy`].
-/// - `_R...` -> [`ManglingScheme::V0`].
-/// - خلاف ذلك (مثل رموز C الخام أو C++ `_Z3fooi`) -> [`ManglingScheme::Unknown`].
+/// - `_R` متبوعةً بوسم مسار `v0` صالح وفق **RFC 2603** (`N`، `C`، `M`، `X`، `Y`، `I`) ووسم/نطاق/رقم
+///   لاحق صالح (مثل `_RNv...`، `_RINv...`، `_RIC...`، `_RC...`) -> [`ManglingScheme::V0`].
+/// - خلاف ذلك (مثل رموز C الخام `_READ`/`_RESET`/`_RUNTIME_INIT` أو C++ `_Z3fooi`) -> [`ManglingScheme::Unknown`].
+///
+/// > **ملاحظة:** هذه الدالة استدلال تصنيف سريع (`fast classification heuristic`) يُستخدم قبل
+/// > فك التشويه الكامل عبر `rustfilt` أو حزمة `rustc-demangle`.
 pub fn classify_rust_symbol(symbol: &str) -> ManglingScheme {
     if symbol.starts_with("_ZN") {
         ManglingScheme::Legacy
-    } else if symbol.starts_with("_R") {
+    } else if is_v0_mangled(symbol) {
         ManglingScheme::V0
     } else {
         ManglingScheme::Unknown
@@ -107,7 +150,31 @@ mod tests {
             classify_rust_symbol("_RNCNvCs1234_7mycrate4main0"),
             ManglingScheme::V0
         );
-        assert_eq!(classify_rust_symbol("_R"), ManglingScheme::V0);
+        assert_eq!(
+            classify_rust_symbol("_RICs1234_7mycrate3fooE"),
+            ManglingScheme::V0
+        );
+        assert_eq!(
+            classify_rust_symbol("_RCs1234_7mycrate"),
+            ManglingScheme::V0
+        );
+        assert_eq!(classify_rust_symbol("_RC7mycrate"), ManglingScheme::V0);
+        assert_eq!(
+            classify_rust_symbol("_RMCs1234_7mycrate3Foo"),
+            ManglingScheme::V0
+        );
+
+        // رموز C تبدأ بـ `_R` أو بادئات ناقصة لا يجوز تصنيفها خطأً كـ `V0`
+        assert_eq!(classify_rust_symbol("_READ"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RESET"), ManglingScheme::Unknown);
+        assert_eq!(
+            classify_rust_symbol("_RUNTIME_INIT"),
+            ManglingScheme::Unknown
+        );
+        assert_eq!(classify_rust_symbol("_RINIT"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RC_INIT"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_R"), ManglingScheme::Unknown);
+        assert_eq!(classify_rust_symbol("_RN"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("fast_xor"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_Z3fooi"), ManglingScheme::Unknown);
         assert_eq!(classify_rust_symbol("_"), ManglingScheme::Unknown);
