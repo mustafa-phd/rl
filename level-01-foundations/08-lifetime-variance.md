@@ -12,9 +12,11 @@ fn print_two<'a>(a: &'a str, b: &'a str) {
     println!("{a} | {b}");
 }
 
-// fn(&'a str) متباين عكسيًا (Contravariant): دالة تقبل أي 'a تصلح حيث يُطلب &'static str
-fn run_static(f: fn(&'static str)) {
-    f("ثابت عالمي");
+// fn(&'a str) متباين عكسيًا (Contravariant): بوجود 'a ثابتة من الخارج،
+// تتحوّل fn(&'a str) إلى fn(&'static str) بتباين عكسي صافٍ (وليس عبر تكميم for<'a>)
+fn demonstrate_contravariance<'a>(g: fn(&'a str)) {
+    let h: fn(&'static str) = g; // ✅ تباين عكسي صافٍ: g ليست for<'a>!
+    h("ثابت عالمي");
 }
 
 fn accept_any(s: &str) {
@@ -26,14 +28,14 @@ fn main() {
     let local = String::from("Variance");
     print_two(global, &local); // تقلّص عمر global إلى عمر local بأمان (Covariance)
 
-    let f: fn(&'static str) = accept_any; // Contravariance في معامل الدالة
-    run_static(f);
+    let g: fn(&str) = accept_any;
+    demonstrate_contravariance(g);
 }
 ```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`fn(&'static str)`، `&mut &'a str`، و `PhantomData<fn(T) -> T>`)
 
-- **`fn run_static(f: fn(&'static str))`:** النوع **`fn(...)`** (بأحرف صغيرة) هو **مؤشّر دالة** خالٍ من الحالة (بعكس سمة الإغلاق `Fn(...)`)؛ ولأن معاملات الدوال متباينة عكسيًا (`Contravariant`)، تقبل `f` الدالة `accept_any` التي تحمل ضمنيًا النوع الأعمّ `for<'a> fn(&'a str)`.
+- **`fn demonstrate_contravariance<'a>(g: fn(&'a str))`:** النوع **`fn(...)`** (بأحرف صغيرة) هو **مؤشّر دالة** خالٍ من الحالة (بعكس سمة الإغلاق `Fn(...)`)؛ وهنا `'a` مدة ثابتة يختارها المستدعي (ليست `for<'a>`)، وبما أن `'static <: 'a` ومعاملات الدوال متباينة عكسيًا (`Contravariant`)، يسمح المترجم بتحويل `g: fn(&'a str)` إلى `h: fn(&'static str)` بتباين عكسي صافٍ. *(لو كتبنا `let f: fn(&'static str) = accept_any;` مباشرةً لنجح ذلك عبر تخصيص `for<'a>` لا عبر التباين العكسي وحده).*
 - **`fn overwrite<'a>(slot: &mut &'a str, val: &'a str)`:** مرجعان متداخلان: الخارجي `&mut` (متباين طرديًا مع عمر الاستعارة)، والداخلي `&'a str` في موضع `T` داخل `&mut T` — وبما أن `&mut T` **ثابت (`Invariant`)** في `T`، يمنع المترجم تقصير `&mut &'static str` إلى `&mut &'a str`.
 - **`&'b mut Vec<&'a str>` (فصل عمر الاستعارة عن عمر العناصر):** وضع عمرين منفصلين `'b` و `'a` يضمن عدم توحيد عمر `Vec` مع عمر العناصر المخزّنة داخله، لأن `&'b mut T` ثابت في `T = Vec<&'a str>`.
 - **`_marker: PhantomData<&'a T>` و `PhantomData<fn(T) -> T>`:** نوع صفري الحجم (`0` بايت) لا يستهلك ذاكرة وقت التشغيل؛ يُدرَج كحقل لتلقين المترجم قواعد التباين (طردي لـ `&'a T` وثابت لـ `fn(T) -> T`) و Drop Check للأنواع العامة.
@@ -111,10 +113,75 @@ fn main() {
 | **`PhantomData<&'a T>`** | **Covariant** | **Covariant** | استعارة قراءة منطقية بعمر `'a` |
 | **`PhantomData<&'a mut T>`** | **Covariant** | **Invariant** | استعارة تعديل منطقية بعمر `'a` |
 | **`PhantomData<fn(T)>`** | — | **Contravariant** | مستهلِك منطقي لـ `T` دون امتلاكه (`Send + Sync` دائمًا) |
-| **`PhantomData<fn(T) -> T>`** | — | **Invariant** | ثبات صارم في `T` مع إبقاء الهيكل `Send + Sync` دون `UnsafeCell` |
-| **`PhantomData<Cell<T>>`** | — | **Invariant** | ثبات في `T` مع إلغاء `Sync` تلقائيًا |
+| **`PhantomData<fn() -> T>`** | — | **Covariant** | منتِج/وسم منطقي لـ `T` دون امتلاك Drop Check مع إبقاء الهيكل `Send + Sync` |
+| **`PhantomData<fn(T) -> T>`** | — | **Invariant** | ثبات صارم في `T` بلا ملكية Drop Check مع إبقاء الهيكل `Send + Sync` دون `UnsafeCell` |
+| **`PhantomData<fn(&'a ()) -> &'a ()>`** أو **`PhantomData<Cell<&'a ()>>`** | **Invariant** | — | تثبيت مدة الصلاحية `'a` وحدها دون ربطها بنوع `T` (مفيد في البصمات النوعية `Generativity` و`GhostCell`) |
+| **`PhantomData<Cell<T>>`** | — | **Invariant** | ثبات في `T` مع إلغاء `Sync` تلقائيًا — **انتبه:** لأن `Cell<T>` يمتلك `T`، يُبلّغ هذا النمط `dropck` بوجود ملكية لـ `T` إذا عرّف الهيكل `impl Drop` |
 | **`PhantomData<*const T>`** | — | **Covariant** | تباين طردي بلا ملكية Drop Check (لكن يلغي `Send`/`Sync`) |
 | **`PhantomData<*mut T>`** | — | **Invariant** | تباين ثابت بلا ملكية Drop Check (ويلغي `Send`/`Sync`) |
+
+- **تمييز مهم (`PhantomPinned` لا `PhantomData`):** يتحكم `PhantomData<...>` في التباين و`Send`/`Sync` و`dropck`، لكنه **لا يُلغي السمة التلقائية `Unpin`**؛ إذا أردت جعل هيكل ما `!Unpin` (للأنواع ذاتية الإشارة والـ `Pin`)، أضف الحقل **`std::marker::PhantomPinned`** (بحجم 0 بايت أيضًا).
+
+### فخّ `IterMut<'a, T>` عند إغفال `PhantomData<&'a mut T>`
+
+إذا بنيت مكرّرًا تعديليًا فوق مؤشّر خام `*const T` (أو `*mut T` مع `PhantomData<&'a T>`) دون **`PhantomData<&'a mut T>`**، فسيرث الهيكل تباينًا **طرديًا (`Covariant`)** خاطئًا في `T` (أو يفقد ربط `'a`)، فيسمح بتقصير `IterMut<'a, &'static str>` إلى `IterMut<'a, &'short str>` ثم الكتابة فيها بمرجع قصير العمر عبر `&mut T` (**Use-After-Free**)! لذلك يجب أن يحمل أي مكرّر تعديلي `PhantomData<&'a mut T>` ليفرض **الثبات (`Invariant`)** في `T`:
+
+```rust
+use std::marker::PhantomData;
+
+// فخّ التباين: تخزين *const T دون PhantomData<&'a mut T> يجعل BadIterMut طرديًا (Covariant) في T!
+struct BadIterMut<'a, T> {
+    ptr: *const T,
+    _lifetime: PhantomData<&'a ()>,
+}
+
+// يقبل المترجم تقصير BadIterMut<'a, &'static str> إلى BadIterMut<'a, &'b str> —
+// ولو أرجع المكرّر &mut T لفتح ذلك ثغرة Use-After-Free فورية!
+fn shrink_bad<'a, 'b>(it: BadIterMut<'a, &'static str>) -> BadIterMut<'a, &'b str> {
+    it
+}
+
+// الإصلاح السليم: PhantomData<&'a mut T> تفرض Covariant في 'a و Invariant في T
+struct SafeIterMut<'a, T> {
+    ptr: *mut T,
+    len: usize,
+    _marker: PhantomData<&'a mut T>,
+}
+
+impl<'a, T> SafeIterMut<'a, T> {
+    fn from_slice(slice: &'a mut [T]) -> Self {
+        Self {
+            ptr: slice.as_mut_ptr(),
+            len: slice.len(),
+            _marker: PhantomData,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn as_ptr(&self) -> *const T {
+        self.ptr
+    }
+}
+
+fn main() {
+    let static_ref: &'static str = "ثابت";
+    let bad: BadIterMut<'_, &'static str> = BadIterMut {
+        ptr: &raw const static_ref,
+        _lifetime: PhantomData,
+    };
+    let narrowed: BadIterMut<'_, &str> = shrink_bad(bad);
+    assert!(!narrowed.ptr.is_null());
+
+    let mut nums = [10, 20, 30];
+    let iter = SafeIterMut::from_slice(&mut nums);
+    assert_eq!(iter.len(), 3);
+    assert!(!iter.as_ptr().is_null());
+    println!("SafeIterMut len={}", iter.len());
+}
+```
 
 > **ملاحظة:** نستخدم هنا `struct` و`impl` (مثلما تدرس `struct` و`impl` و`match` و`Option` رسميًا في المستوى الثاني) كسقالة مبسّطة لتوضيح التباين و`Drop`؛ راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
 
@@ -223,11 +290,13 @@ fn main() {
 
 **لماذا يفشل؟** لو سُمح بهذا الترتيب، لأُسقِط `data` أولًا وحُرّرت ذاكرته، ثم استُدعي `Inspector::drop` فقرأ `self.0` بعد التحرير (**Use-After-Free**)! الحل هو إعلان `data` قبل `inspector` ليكون `inspector` أول من يُسقَط بينما `data` ما زالت حيّة. (ولو لم يطبّق `Inspector` سمة `Drop`، لقبل المترجم الكود لأن التدمير الافتراضي لا يقرأ المرجع).
 
+- **لماذا تقبل `Vec<&'a str>` هذا الترتيب بينما يُرفَض `Inspector<'a>`؟** لأن `Vec<T>` في المكتبة القياسية تستخدم السمة غير المستقرة **`#[may_dangle]`** (`unsafe impl<#[may_dangle] T> Drop for Vec<T>`)، وهي وعد صريح للمترجم بأن `Vec::drop` ستحرّر المخزن فقط ولن تقرأ المراجع المعلقة داخل `T` (باستثناء تشغيل `Drop` الخاص بـ `T` نفسها إن وُجد، وهذا ما تضمنه `PhantomData<T>`).
+
 ## إعادة الاستعارة (`Reborrowing`: `&mut *r`) مقابل نقل `&mut T`
 
 المرجع الحصري `&mut T` **لا يطبّق `Copy`** (لأن نسخه سيصنع مرجعين تعديليين لنفس البيانات ويكسر الحصرية!). إذن كيف نستطيع تمرير `r: &mut String` إلى دالة ثم استخدام `r` مرة أخرى في السطر التالي؟
 
-السر هو **إعادة الاستعارة التلقائية (`Implicit Reborrow`)**: عندما يرى المترجم أن معامل الدالة هو نوع مرجعي صريح مثل `&mut String`، يحوّل تلقائيًا تمرير `r` إلى **`&mut *r`** — أي يستعير من `r` استعارة فرعية أقصر عمرًا بدل نقل ملكية `r`، فتعود `r` صالحة فور انتهاء الاستدعاء! أما مع **دالة عامة `fn consume<T>(x: T)`** فلا يطبّق المترجم إعادة استعارة تلقائية بل **ينقل `r` (Move)** إلا إذا كتبت `&mut *r` صراحةً:
+السر هو **إعادة الاستعارة التلقائية (`Implicit Reborrow`)**: عندما يرى المترجم أن الموضع المستقبِل يتطلب نوعًا مرجعيًا صريحًا مثل `&mut String` — سواءً في معامل دالة `fn f(x: &mut String)` أو في إعلان متغير بنوع صريح **`let r2: &mut String = r;`** — يحوّل تلقائيًا تمرير `r` إلى **`&mut *r`** (استعارة فرعية أقصر عمرًا فتعود `r` صالحة بعد آخر استخدام لـ `r2`). أما عند غياب النوع المرجعي الصريح — مثل **`let r2 = r;`** أو تمرير `r` إلى دالة عامة **`fn consume<T>(x: T)`** — فلا يطبّق المترجم إعادة استعارة تلقائية بل **ينقل ملكية `r` (`Move`)** إلا إذا كتبت `&mut *r` صراحةً:
 
 ```rust
 fn append_tag(buf: &mut String) {
@@ -240,12 +309,17 @@ fn main() {
     let mut text = String::from("release");
     let r: &mut String = &mut text;
 
-    // 1) معامل ملموس (&mut String): يعيد المترجم الاستعارة تلقائيًا كـ &mut *r
+    // 1) إعلان بنوع مرجعي صريح: إعادة استعارة تلقائية (&mut *r)، بخلاف `let r2 = r;` التي تنقل r!
+    let r2: &mut String = r;
+    r2.push_str("-rc");
+    // بعد آخر استخدام لـ r2، تعود r صالحة عبر NLL!
+
+    // 2) معامل ملموس (&mut String): يعيد المترجم الاستعارة تلقائيًا كـ &mut *r
     append_tag(r);
     // ✅ r ما زال حيًّا لأن append_tag استعارته مؤقتًا ولم تنقله
     append_tag(r);
 
-    // 2) دالة عامة <T>: إعادة استعارة صريحة (&mut *r) تمنع نقل r!
+    // 3) دالة عامة <T>: إعادة استعارة صريحة (&mut *r) تمنع نقل r!
     consume_generic(&mut *r);
     println!("final={r}");
 }
@@ -280,7 +354,7 @@ fn main() {
 
 ## توقّع النتيجة
 
-هل ينجح هذا الكود عندما يفصل المترجم تلقائيًا مدة الاستعارة المتغيرة (`&mut`) عن مدة العناصر (`'a`) عبر الاستنتاج التلقائي (Elision)؟
+هل يترجم الكود التالي بنجاح أم يرفضه مدقق الاستعارة؟ ولماذا؟
 
 ```rust
 fn push_item<'a>(list: &mut Vec<&'a str>, item: &'a str) {
