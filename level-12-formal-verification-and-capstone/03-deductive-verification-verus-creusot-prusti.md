@@ -103,17 +103,20 @@ verus! {
 // [أداة: يتطلب مدقّق Verus (verus-lang) — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
 pub mod ring_buffer {
     use vstd::prelude::*;
+    use vstd::resource::Loc;
+    use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 
     verus! {
-    /// إذن كتابة خطّي (0 بايت وقت التشغيل): حقل خاص داخل الوحدة فلا يُنسَخ ولا يُزوَّر خارجها
+    /// إذن كتابة خطّي (0 بايت وقت التشغيل): يحتفظ برمز `GhostVar<()>` خاص داخل الوحدة
+    /// مقترن بسلطة `GhostVarAuth<()>` وحيدة فلا يُنسَخ ولا يُزوَّر ولا يُستنسَخ عبر طابور وهمي
     pub tracked struct WritePermit {
-        ghost channel_id: nat,
+        token: GhostVar<()>,
     }
 
     impl WritePermit {
-        /// دالة مواصفات مغلقة: تتيح مطابقة القناة في العقود دون كشف الحقل الخاص
-        pub closed spec fn channel_id(&self) -> nat {
-            self.channel_id
+        /// دالة مواصفات مغلقة: تتيح مطابقة الهوية في العقود دون كشف `GhostVar<()>` الخاص
+        pub closed spec fn id(&self) -> Loc {
+            self.token.id()
         }
     }
 
@@ -123,8 +126,8 @@ pub mod ring_buffer {
         head: usize,
         len: usize,
         next_seq: u64,
-        model: Ghost<Seq<u64>>,      // نموذج FIFO مجرد: يُمحى قبل كود الآلة
-        channel_id: Ghost<nat>,      // يربط القناة بإذن الكتابة الخطّي
+        model: Ghost<Seq<u64>>,          // نموذج FIFO مجرد: يُمحى قبل كود الآلة
+        auth: Tracked<GhostVarAuth<()>>, // سلطة الهوية الفريدة المقترنة بإذن الكتابة
     }
 
     impl BoundedRingBuffer {
@@ -147,8 +150,41 @@ pub mod ring_buffer {
 
         /// دوال مواصفات مغلقة تخفي الحقول الخاصة عن العقود العامة
         pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
-        pub closed spec fn channel_spec(&self) -> nat { self.channel_id@ }
+        pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
+        pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
         pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+
+        /// إنشاء طابور فارغ مع تخصيص زوج قدرة فريد داخليًا (بلا معرف يختاره المستدعي!)
+        pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
+            requires
+                cap > 0,
+            ensures
+                res.0.well_formed(),
+                res.0.view() == Seq::<u64>::empty(),
+                res.0.cap_spec() == cap as nat,
+                res.0.next_seq_spec() == 0,
+                res.1@.id() == res.0.id_spec(),
+        {
+            let mut buf: Vec<u64> = Vec::new();
+            let mut i: usize = 0;
+            while i < cap
+                invariant
+                    i <= cap,
+                    buf@.len() == i as int,
+                decreases cap - i,
+            {
+                buf.push(0u64);
+                i += 1;
+            }
+            let tracked (auth, permit_token) = GhostVarAuth::new(());
+            let rb = BoundedRingBuffer {
+                buf, cap, head: 0, len: 0, next_seq: 0,
+                model: Ghost(Seq::empty()),
+                auth: Tracked(auth),
+            };
+            let tracked permit = WritePermit { token: permit_token };
+            (rb, Tracked(permit))
+        }
 
         /// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
         proof fn lemma_tail_distinct(&self, i: int)
@@ -159,27 +195,20 @@ pub mod ring_buffer {
             ensures
                 self.slot_index(i) != self.slot_index(self.len as int),
         {
-            // تفكيك رياضي موجّه عبر `by (nonlinear_arith)` لإرشاد Z3 في الحساب المعياري (`%`)
             let h = self.head as int;
             let c = self.cap as int;
             let l = self.len as int;
             assert(0 < l - i < c);
             if h + i < c && h + l < c {
-                assert((h + i) % c == h + i) by (nonlinear_arith)
-                    requires 0 <= h + i < c;
-                assert((h + l) % c == h + l) by (nonlinear_arith)
-                    requires 0 <= h + l < c;
+                assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+                assert((h + l) % c == h + l) by (nonlinear_arith) requires 0 <= h + l < c;
             } else if h + i < c && h + l >= c {
-                assert((h + i) % c == h + i) by (nonlinear_arith)
-                    requires 0 <= h + i < c;
-                assert((h + l) % c == h + l - c) by (nonlinear_arith)
-                    requires c <= h + l < 2 * c;
+                assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+                assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
                 assert(h + l - c < h + i);
             } else {
-                assert((h + i) % c == h + i - c) by (nonlinear_arith)
-                    requires c <= h + i < 2 * c;
-                assert((h + l) % c == h + l - c) by (nonlinear_arith)
-                    requires c <= h + l < 2 * c;
+                assert((h + i) % c == h + i - c) by (nonlinear_arith) requires c <= h + i < 2 * c;
+                assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
             }
         }
 
@@ -187,15 +216,16 @@ pub mod ring_buffer {
         pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
             requires
                 old(self).well_formed(),
-                permit.channel_id() == old(self).channel_spec(),
+                permit.id() == old(self).id_spec(),
             ensures
-                self.well_formed(),
-                self.view() == old(self).view(),
+                final(self).well_formed(),
+                final(self).id_spec() == old(self).id_spec(),
+                final(self).view() == old(self).view(),
                 match res {
                     Some(seq) => seq as nat == old(self).next_seq_spec()
-                              && self.next_seq_spec() == old(self).next_seq_spec() + 1,
+                              && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
                     None      => old(self).next_seq_spec() == u64::MAX as nat
-                              && self.next_seq_spec() == old(self).next_seq_spec(),
+                              && final(self).next_seq_spec() == old(self).next_seq_spec(),
                 },
         {
             if self.next_seq == u64::MAX {
@@ -213,8 +243,8 @@ pub mod ring_buffer {
 
 **لماذا يُعد هذا النمط معيارًا في نوى الأنظمة والأمن؟**
 1. **حساب الذيل بلا فيضان (`tail = if len < cap - head { head + len } else { len - (cap - head) }`):** في التنفيذ الكامل داخل [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، لا نكتب `(head + len) % cap` لأن جمع `head + len` قد يفيض عند قيم `usize` القريبة من `usize::MAX`؛ بل نستخدم الطرح الآمن ثم نبرهن في كتلة `proof { ... }` تطابقه مع `slot_index(len)`.
-2. **فصل `Ghost<Seq<u64>>` عن `Tracked<WritePermit>`:** المتغير `model: Ghost<Seq<u64>>` نسخة منطقية تُقارَن بها كل عملية `try_push`/`try_pop` لإثبات ترتيب FIFO، بينما `Tracked<&WritePermit>` قيد ملكية خطّي يمنع استدعاء `try_push` أو `allocate_seq` دون إثبات حيازة إذن القناة المطابق — وكلاهما **0 بايت** في الثنائي النهائي!
-3. **إغلاق `WritePermit` داخل `pub mod ring_buffer` لمنع التزوير في وضع البرهان (`proof`):** لو أُعلن الحقل `pub ghost channel_id: nat`، لأمكن لأي كتلة `proof` خارج الوحدة قراءة `rb.channel_spec()` وتزوير إذن صالح عبر `WritePermit { channel_id: rb.channel_spec() }` وتجاوز `BoundedRingBuffer::new` بالكامل. جعل الحقل خاصًا داخل الوحدة وكشفه عبر `pub closed spec fn channel_id(&self) -> nat` يضمن أن Rust وVerus يرفضان بناء الإذن خارج الوحدة وقت الترجمة، مع إبقاء فحص المطابقة متاحًا للعقود العامة.
+2. **فصل `Ghost<Seq<u64>>` عن زوج القدرة `GhostVarAuth<()>` / `GhostVar<()>`:** المتغير `model: Ghost<Seq<u64>>` نموذج FIFO قابل للنسخ تُقارَن به كل عملية `try_push`/`try_pop`، بينما يخصّص `BoundedRingBuffer::new(cap)` زوجًا خطيًا فريدًا عبر `GhostVarAuth::new(())` — فيحتفظ الطابور بـ `Tracked<GhostVarAuth<()>>` ويُغلَّف `GhostVar<()>` داخل `WritePermit` — بحيث تشترط `try_push` و`allocate_seq` تطابق `permit.id() == old(self).id_spec()` مع **0 بايت** في الثنائي النهائي!
+3. **لماذا لا يكفي إغلاق الوحدة (`pub mod ring_buffer`) وحده لمنع تزوير الإذن؟** لو أُخفي حقل `ghost channel_id: nat` داخل الوحدة لكن ظل المُنشئ يقبل معرفًا يختاره المستدعي (`BoundedRingBuffer::new(cap, Ghost(channel_id))`) مع كشف المعرف عبر `channel_spec()`، لاستطاع أي مستدعٍ خارجي لديه `&mut rb` استدعاء `BoundedRingBuffer::new(1, Ghost(rb.channel_spec()))` لإصدار `WritePermit` ثانٍ مزوّر يطابق `rb` ويجتاز العقد! إزالة المعامل الخارجي وتوليد زوج `(GhostVarAuth<()>, GhostVar<()>)` داخليًا عبر `GhostVarAuth::new(())` يُنتج موقع مورد فريدًا (`vstd::resource::Loc`) لكل طابور، فلا يستطيع أي طابور وهمي مطابقة `rb.id_spec()`، بينما تضمن خصوصية `token: GhostVar<()>` وخطّية `Tracked` استحالة بناء الإذن أو نسخه خارج الوحدة.
 
 ### خطأ قريب (Near-Miss)
 
