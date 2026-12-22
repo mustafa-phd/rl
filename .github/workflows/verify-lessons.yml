@@ -166,7 +166,7 @@ jobs:
     permissions:
       contents: read
     env:
-      KANI_VERSION: "0.59.0"
+      KANI_VERSION: "0.68.0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -254,13 +254,15 @@ jobs:
           set -euo pipefail
           if ! command -v cargo-creusot >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends opam libzmq3-dev
+            sudo apt-get install -y opam libzmq3-dev libgmp-dev zlib1g-dev pkg-config
             if [ ! -d "$HOME/.opam" ]; then
               opam init --bare --disable-sandboxing --no-setup -y
             fi
+            opam --cli=2.1 var --global in-creusot-ci=true
             rm -rf "${CREUSOT_SRC}"
             git clone --depth 1 --branch "${CREUSOT_TAG}" https://github.com/creusot-rs/creusot.git "${CREUSOT_SRC}"
-            (cd "${CREUSOT_SRC}" && ./INSTALL)
+            (cd "${CREUSOT_SRC}" && OPAMYES=1 ./INSTALL)
+            opam clean --all-switches --download-cache --logs --repo-cache
             rm -rf "${CREUSOT_SRC}"
           else
             sudo apt-get update

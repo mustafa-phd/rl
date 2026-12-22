@@ -2,7 +2,7 @@
 # سكربت التحقق الصوري الموحّد للمستوى 12 (`level-12-verification`)
 # Unified formal verification runner for Level 12:
 #   1. Rust unit + proptest + capstone_system checks (always executed unless --only is set)
-#   2. Kani bounded model checking with -Z function-contracts (auto-detected or --only kani)
+#   2. Kani bounded model checking with -Z function-contracts -Z stubbing (auto-detected or --only kani)
 #   3. Verus deductive verification on formal/verus_ring_buffer.rs (auto-detected or --only verus)
 #   4. Creusot deductive verification + Why3 proof on formal/creusot_bounded_counter.rs (auto-detected or --only creusot)
 #
@@ -30,7 +30,7 @@ Usage: verify_formal.sh [--only kani|verus|creusot] [--strict]
 
 Runs Level 12 verification layers in order:
   1. cargo test --locked (unit + proptest) & capstone_system example
-  2. cargo kani -Z function-contracts (if installed)
+  2. cargo kani -Z function-contracts -Z stubbing (if installed)
   3. verus formal/verus_ring_buffer.rs (if installed)
   4. cargo creusot on formal/creusot_bounded_counter.rs (if installed)
 
@@ -139,7 +139,7 @@ if [ "$RUN_KANI" -eq 1 ]; then
     echo "[2/4] Checking for Kani (cargo-kani)..."
     if command -v cargo-kani >/dev/null 2>&1 || cargo kani --version >/dev/null 2>&1; then
         echo "Found Kani: $(cargo kani --version 2>/dev/null || cargo-kani --version)"
-        cargo kani -Z function-contracts --manifest-path "$MANIFEST_PATH" -p level-12-verification
+        cargo kani -Z function-contracts -Z stubbing --manifest-path "$MANIFEST_PATH" -p level-12-verification
         STATUS_KANI="PASS"
     else
         MISSING_OPTIONAL=1
@@ -147,13 +147,13 @@ if [ "$RUN_KANI" -eq 1 ]; then
         cat <<'EOF'
 [SKIP] Kani is not installed in this environment.
   Reproducible local installation:
-    cargo install --locked kani-verifier --version 0.59.0
+    cargo install --locked kani-verifier --version 0.68.0
     cargo kani setup
-    cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification
+    cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification
 
   Or run inside a clean Rust container:
     docker run --rm -v "$PWD:/work" -w /work rust:1.85-bookworm bash -lc \
-      "cargo install --locked kani-verifier --version 0.59.0 && cargo kani setup && cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification"
+      "cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup && cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification"
 EOF
     fi
 fi

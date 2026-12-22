@@ -34,7 +34,7 @@
 ينفّذ السكربت تلقائيًا (أو المدقّق المحدّد بـ `--only`):
 1. اختبارات الوحدة و `proptest` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`.
 2. مثال نظام التخرج عبر `cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
-3. فحص **Kani** (`cargo kani -Z function-contracts`) إن كان مثبّتًا، وإلا يطبع أوامر التثبيت والتشغيل المعزول.
+3. فحص **Kani** (`cargo kani -Z function-contracts -Z stubbing`) إن كان مثبّتًا، وإلا يطبع أوامر التثبيت والتشغيل المعزول.
 4. فحص **Verus** (`verus formal/verus_ring_buffer.rs`) إن كان مثبّتًا، وإلا يطبع أوامر التشغيل.
 5. فحص **Creusot** (`cargo creusot` بإصدار مثبّت لـ `creusot-std` على `formal/creusot_bounded_counter.rs`) إن كان مثبّتًا، وإلا يطبع أوامر التشغيل.
 
@@ -53,16 +53,16 @@ cargo clippy --locked --manifest-path examples/Cargo.toml -p level-12-verificati
 ### 2. **Kani** (`Bounded Model Checking` + `Function Contracts`)
 
 ```bash
-cargo install --locked kani-verifier --version 0.59.0
+cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
-cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification
+cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification
 ```
 
 أو داخل حاوية معزولة:
 
 ```bash
 docker run --rm -v "$PWD:/work" -w /work rust:1.85-bookworm bash -lc \
-  "cargo install --locked kani-verifier --version 0.59.0 && cargo kani setup && cargo kani -Z function-contracts --manifest-path examples/Cargo.toml -p level-12-verification"
+  "cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup && cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification"
 ```
 
 ### 3. **Verus** (`Deductive Verification` — `formal/verus_ring_buffer.rs`)
