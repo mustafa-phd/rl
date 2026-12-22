@@ -295,6 +295,32 @@ pub fn encode_grpc_web_text_demo(frames: &[GrpcWebFrame]) -> Result<String, Grpc
     Ok(Base64::encode_string(&raw))
 }
 
+/// يحسب الطول الدقيق بالبايتات الناتج عن فك كتلة Base64 قياسية مبطَّنة في زمن `O(1)`
+/// دون أي تخصيص، مع رفض أنماط الحشو غير الصالحة مثل `====` أو `AA=A`.
+fn exact_base64_decoded_len(block: &[u8]) -> Result<usize, GrpcWebError> {
+    if !block.len().is_multiple_of(4) {
+        return Err(GrpcWebError::InvalidBase64);
+    }
+    if block.is_empty() {
+        return Ok(0);
+    }
+
+    let last = &block[block.len() - 4..];
+    let padding = match (
+        last[0] == b'=',
+        last[1] == b'=',
+        last[2] == b'=',
+        last[3] == b'=',
+    ) {
+        (false, false, false, false) => 0,
+        (false, false, false, true) => 1,
+        (false, false, true, true) => 2,
+        _ => return Err(GrpcWebError::InvalidBase64),
+    };
+
+    Ok((block.len() / 4) * 3 - padding)
+}
+
 /// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
 /// مع تطبيق حدود فك الترميز الصريحة.
 pub fn decode_grpc_web_text_demo(
@@ -305,7 +331,7 @@ pub fn decode_grpc_web_text_demo(
         return Err(GrpcWebError::InvalidBase64);
     }
 
-    // كل مجموعة 4 محارف Base64 مبطَّنة تفك إلى بايت واحد على الأقل؛ نوقف الإغراق مبكرًا قبل التخصيص.
+    // كل مجموعة 4 محارف Base64 مبطَّنة تفك إلى بايت واحد على الأقل؛ رفض سريع O(1) للمدخلات العملاقة.
     let min_decoded_bytes = encoded.len() / 4;
     if min_decoded_bytes > limits.max_total_bytes {
         return Err(GrpcWebError::TotalBytesExceeded {
@@ -320,31 +346,39 @@ pub fn decode_grpc_web_text_demo(
 
     for i in (0..bytes.len()).step_by(4) {
         if bytes[i..i + 4].contains(&b'=') {
-            let chunk = Base64::decode_vec(&encoded[block_start..i + 4])
-                .map_err(|_| GrpcWebError::InvalidBase64)?;
-            let next_total = raw.len().saturating_add(chunk.len());
+            let block = &bytes[block_start..i + 4];
+            let decoded_len = exact_base64_decoded_len(block)?;
+            let next_total = raw.len().saturating_add(decoded_len);
             if next_total > limits.max_total_bytes {
                 return Err(GrpcWebError::TotalBytesExceeded {
                     total: next_total,
                     max: limits.max_total_bytes,
                 });
             }
-            raw.extend_from_slice(&chunk);
+            let old_len = raw.len();
+            raw.resize(next_total, 0);
+            let decoded = Base64::decode(block, &mut raw[old_len..])
+                .map_err(|_| GrpcWebError::InvalidBase64)?;
+            debug_assert_eq!(decoded.len(), decoded_len);
             block_start = i + 4;
         }
     }
 
     if block_start < bytes.len() {
-        let chunk =
-            Base64::decode_vec(&encoded[block_start..]).map_err(|_| GrpcWebError::InvalidBase64)?;
-        let next_total = raw.len().saturating_add(chunk.len());
+        let block = &bytes[block_start..];
+        let decoded_len = exact_base64_decoded_len(block)?;
+        let next_total = raw.len().saturating_add(decoded_len);
         if next_total > limits.max_total_bytes {
             return Err(GrpcWebError::TotalBytesExceeded {
                 total: next_total,
                 max: limits.max_total_bytes,
             });
         }
-        raw.extend_from_slice(&chunk);
+        let old_len = raw.len();
+        raw.resize(next_total, 0);
+        let decoded =
+            Base64::decode(block, &mut raw[old_len..]).map_err(|_| GrpcWebError::InvalidBase64)?;
+        debug_assert_eq!(decoded.len(), decoded_len);
     }
 
     decode_grpc_web_frames(&raw, limits)
@@ -723,5 +757,110 @@ mod tests {
             validate_grpc_web_cors(&wildcard_headers_creds),
             Err(GrpcWebError::WildcardAllowHeaderWithCredentials)
         );
+    }
+
+    #[test]
+    fn grpc_web_text_enforces_exact_decoded_len_before_decoding() {
+        // مدخل غير مبطَّن بطول 4 * max_total_bytes يتجاوز الحد الأدنى السريع (len / 4)
+        // لكن طوله المفكّك الفعلي هو 3 * max_total_bytes فيُرفض قبل أي تخصيص.
+        let max_total_bytes = 16;
+        let limits = GrpcWebDecodeLimits::new(64, 16, max_total_bytes);
+        let amplified = "A".repeat(4 * max_total_bytes);
+        assert_eq!(
+            decode_grpc_web_text_demo(&amplified, limits),
+            Err(GrpcWebError::TotalBytesExceeded {
+                total: 3 * max_total_bytes,
+                max: max_total_bytes,
+            })
+        );
+
+        // كتل Base64 مبطَّنة متلاصقة تتجاوز max_total_bytes عند الكتلة الثانية.
+        let frame1 = GrpcWebFrame::Data(vec![0x01, 0x02]); // 7 bytes wire -> ends with "=="
+        let frame2 = GrpcWebFrame::Data(vec![0x03, 0x04]); // 7 bytes wire -> ends with "=="
+        let chunk1 = encode_grpc_web_text_demo(std::slice::from_ref(&frame1)).unwrap();
+        let chunk2 = encode_grpc_web_text_demo(std::slice::from_ref(&frame2)).unwrap();
+        assert!(chunk1.ends_with("=="));
+        assert!(chunk2.ends_with("=="));
+        let multi_block = format!("{chunk1}{chunk2}");
+        assert_eq!(
+            decode_grpc_web_text_demo(&multi_block, GrpcWebDecodeLimits::new(64, 16, 10)),
+            Err(GrpcWebError::TotalBytesExceeded { total: 14, max: 10 })
+        );
+
+        // حدود مطابقة تمامًا (exact-limit boundary) لجميع أنماط الحشو: 0 و1 و2 ومتعدد الكتل وفارغ.
+        assert_eq!(
+            decode_grpc_web_text_demo("", GrpcWebDecodeLimits::new(0, 0, 0)),
+            Ok(Vec::new())
+        );
+
+        let exact_no_pad_frame = vec![GrpcWebFrame::Data(vec![0xaa])]; // 6 bytes wire -> no '='
+        let exact_no_pad = encode_grpc_web_text_demo(&exact_no_pad_frame).unwrap();
+        assert!(!exact_no_pad.ends_with('='));
+        assert_eq!(
+            decode_grpc_web_text_demo(&exact_no_pad, GrpcWebDecodeLimits::new(64, 16, 6)),
+            Ok(exact_no_pad_frame)
+        );
+        assert_eq!(
+            decode_grpc_web_text_demo(&exact_no_pad, GrpcWebDecodeLimits::new(64, 16, 5)),
+            Err(GrpcWebError::TotalBytesExceeded { total: 6, max: 5 })
+        );
+
+        let exact_one_pad_frame = vec![GrpcWebFrame::Data(vec![1, 2, 3])]; // 8 bytes wire -> '='
+        let exact_one_pad = encode_grpc_web_text_demo(&exact_one_pad_frame).unwrap();
+        assert!(exact_one_pad.ends_with('=') && !exact_one_pad.ends_with("=="));
+        assert_eq!(
+            decode_grpc_web_text_demo(&exact_one_pad, GrpcWebDecodeLimits::new(64, 16, 8)),
+            Ok(exact_one_pad_frame)
+        );
+        assert_eq!(
+            decode_grpc_web_text_demo(&exact_one_pad, GrpcWebDecodeLimits::new(64, 16, 7)),
+            Err(GrpcWebError::TotalBytesExceeded { total: 8, max: 7 })
+        );
+
+        let exact_two_pad_frame = vec![frame1.clone()]; // 7 bytes wire -> "=="
+        assert_eq!(
+            decode_grpc_web_text_demo(&chunk1, GrpcWebDecodeLimits::new(64, 16, 7)),
+            Ok(exact_two_pad_frame)
+        );
+        assert_eq!(
+            decode_grpc_web_text_demo(&chunk1, GrpcWebDecodeLimits::new(64, 16, 6)),
+            Err(GrpcWebError::TotalBytesExceeded { total: 7, max: 6 })
+        );
+
+        assert_eq!(
+            decode_grpc_web_text_demo(&multi_block, GrpcWebDecodeLimits::new(64, 16, 14)),
+            Ok(vec![frame1, frame2])
+        );
+        assert_eq!(
+            decode_grpc_web_text_demo(&multi_block, GrpcWebDecodeLimits::new(64, 16, 13)),
+            Err(GrpcWebError::TotalBytesExceeded { total: 14, max: 13 })
+        );
+    }
+
+    #[test]
+    fn grpc_web_text_rejects_malformed_base64_padding_quanta() {
+        assert_eq!(exact_base64_decoded_len(b""), Ok(0));
+        assert_eq!(exact_base64_decoded_len(b"AAAA"), Ok(3));
+        assert_eq!(exact_base64_decoded_len(b"AAA="), Ok(2));
+        assert_eq!(exact_base64_decoded_len(b"AA=="), Ok(1));
+        assert_eq!(
+            exact_base64_decoded_len(b"AAA"),
+            Err(GrpcWebError::InvalidBase64)
+        );
+
+        for malformed in [
+            "====", "AA=A", "A===", "=AAA", "A=AA", "AAAA====", "AAAAAA=A",
+        ] {
+            assert_eq!(
+                exact_base64_decoded_len(malformed.as_bytes()),
+                Err(GrpcWebError::InvalidBase64),
+                "expected InvalidBase64 from exact_base64_decoded_len for {malformed}"
+            );
+            assert_eq!(
+                decode_grpc_web_text_demo(malformed, default_test_limits()),
+                Err(GrpcWebError::InvalidBase64),
+                "expected InvalidBase64 from decode_grpc_web_text_demo for {malformed}"
+            );
+        }
     }
 }
