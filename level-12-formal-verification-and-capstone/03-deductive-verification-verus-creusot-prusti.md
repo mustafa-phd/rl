@@ -101,12 +101,20 @@ verus! {
 
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
-use vstd::prelude::*;
+pub mod ring_buffer {
+    use vstd::prelude::*;
 
-verus! {
-    /// إذن كتابة خطّي (0 بايت وقت التشغيل): يخضع لـ Borrow Checker فلا يُنسَخ ولا يُزوَّر
+    verus! {
+    /// إذن كتابة خطّي (0 بايت وقت التشغيل): حقل خاص داخل الوحدة فلا يُنسَخ ولا يُزوَّر خارجها
     pub tracked struct WritePermit {
-        pub ghost channel_id: nat,
+        ghost channel_id: nat,
+    }
+
+    impl WritePermit {
+        /// دالة مواصفات مغلقة: تتيح مطابقة القناة في العقود دون كشف الحقل الخاص
+        pub closed spec fn channel_id(&self) -> nat {
+            self.channel_id
+        }
     }
 
     pub struct BoundedRingBuffer {
@@ -179,7 +187,7 @@ verus! {
         pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
             requires
                 old(self).well_formed(),
-                permit.channel_id == old(self).channel_spec(),
+                permit.channel_id() == old(self).channel_spec(),
             ensures
                 self.well_formed(),
                 self.view() == old(self).view(),
@@ -199,12 +207,14 @@ verus! {
             }
         }
     }
+    }
 }
 ```
 
 **لماذا يُعد هذا النمط معيارًا في نوى الأنظمة والأمن؟**
 1. **حساب الذيل بلا فيضان (`tail = if len < cap - head { head + len } else { len - (cap - head) }`):** في التنفيذ الكامل داخل [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، لا نكتب `(head + len) % cap` لأن جمع `head + len` قد يفيض عند قيم `usize` القريبة من `usize::MAX`؛ بل نستخدم الطرح الآمن ثم نبرهن في كتلة `proof { ... }` تطابقه مع `slot_index(len)`.
 2. **فصل `Ghost<Seq<u64>>` عن `Tracked<WritePermit>`:** المتغير `model: Ghost<Seq<u64>>` نسخة منطقية تُقارَن بها كل عملية `try_push`/`try_pop` لإثبات ترتيب FIFO، بينما `Tracked<&WritePermit>` قيد ملكية خطّي يمنع استدعاء `try_push` أو `allocate_seq` دون إثبات حيازة إذن القناة المطابق — وكلاهما **0 بايت** في الثنائي النهائي!
+3. **إغلاق `WritePermit` داخل `pub mod ring_buffer` لمنع التزوير في وضع البرهان (`proof`):** لو أُعلن الحقل `pub ghost channel_id: nat`، لأمكن لأي كتلة `proof` خارج الوحدة قراءة `rb.channel_spec()` وتزوير إذن صالح عبر `WritePermit { channel_id: rb.channel_spec() }` وتجاوز `BoundedRingBuffer::new` بالكامل. جعل الحقل خاصًا داخل الوحدة وكشفه عبر `pub closed spec fn channel_id(&self) -> nat` يضمن أن Rust وVerus يرفضان بناء الإذن خارج الوحدة وقت الترجمة، مع إبقاء فحص المطابقة متاحًا للعقود العامة.
 
 ### خطأ قريب (Near-Miss)
 
