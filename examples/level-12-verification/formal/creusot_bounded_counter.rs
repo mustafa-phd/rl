@@ -86,15 +86,17 @@ impl BoundedCounter {
 }
 
 /// تحويل رصيد حصة بين عدّادين عبر مرجعين حصريين (`&mut`) مع إثبات **حفظ المجموع الكلي**:
-/// `(^src).used@ + (^dst).used@ == (*src).used@ + (*dst).used@` دون أي فيضان أو ترادف (`Aliasing`).
+/// `(^src).used@ + (^dst).used@ == (*src).used@ + (*dst).used@`، وثبات السقفين (`limit_spec`)،
+/// واكتمال شرط الرفض عند `!result` دون أي فيضان أو ترادف (`Aliasing`).
 ///
 /// لأن نظام ملكية Rust يضمن أن `src` و `dst` لا يترادفان أبدًا، يبرهن Creusot العقد
 /// مباشرةً عبر النبوءات `^src` و `^dst` دون منطق فصل ذاكرة معقّد.
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
+#[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
 #[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@ && (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec())]
-#[ensures(!result ==> (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
+#[ensures(!result ==> (amount@ > (*src).used_spec() || (*dst).used_spec() + amount@ > (*dst).limit_spec()) && (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
     if amount > src.used {
         return false;
@@ -106,6 +108,26 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
     src.used -= amount;
     dst.used += amount;
     true
+}
+
+/// برهان استدعاء معياري (`Modular Caller Proof`) يتحقق من قابلية تركيب `transfer_usage`
+/// اعتمادًا على عقدها العام فقط دون النظر إلى جسمها التنفيذي:
+/// يُثبت لكل عدّادين صالحين وكمية متاحة أن التحويل ينجح (`result == true`)،
+/// وأن الرصيدين يتحدثان بدقة مع بقاء السقفين `limit_spec` دون تغيير.
+#[requires((*src).invariant() && (*dst).invariant())]
+#[requires(amount@ <= (*src).used_spec())]
+#[requires((*dst).used_spec() + amount@ <= (*dst).limit_spec())]
+#[ensures(result == true)]
+#[ensures((^src).invariant() && (^dst).invariant())]
+#[ensures((^src).used_spec() == (*src).used_spec() - amount@)]
+#[ensures((^dst).used_spec() == (*dst).used_spec() + amount@)]
+#[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
+pub fn transfer_usage_verified_caller(
+    src: &mut BoundedCounter,
+    dst: &mut BoundedCounter,
+    amount: u64,
+) -> bool {
+    transfer_usage(src, dst, amount)
 }
 
 /// جمع عناصر شريحة محدودة مع إثبات التوقف (`#[variant]`) وعدم الفيضان عبر `#[invariant]`.

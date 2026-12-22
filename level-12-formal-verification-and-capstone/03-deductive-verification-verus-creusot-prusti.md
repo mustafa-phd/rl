@@ -379,10 +379,16 @@ impl BoundedCounter {
 // ولأن Rust يمنع الترادف (Aliasing) بين &mut src و &mut dst، يبرهن Creusot حفظ المجموع مباشرةً!
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
+#[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
+#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@ && (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec())]
-#[ensures(!result ==> (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
+#[ensures(!result ==> (amount@ > (*src).used_spec() || (*dst).used_spec() + amount@ > (*dst).limit_spec()) && (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
-    if amount > src.used || amount > dst.limit - dst.used {
+    if amount > src.used {
+        return false;
+    }
+    let dst_remaining = dst.limit - dst.used;
+    if amount > dst_remaining {
         return false;
     }
     src.used -= amount;
@@ -391,6 +397,8 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 }
 ```
 
+> **لماذا لا تكفي معادلة حفظ المجموع وحدها؟** لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان بنجاح (**Underspecification**)! اكتمال هذه البنود هو ما يمكّن المستدعي المعياري (`transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
+>
 > **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، بينما يبني المستدعي براهينه على العقد المجرد وحده.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
