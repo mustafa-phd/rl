@@ -210,7 +210,7 @@ fn main() {
 
 ### الخطوة 3: حلقة تنفيذ آلة البايت كود المحصَّنة (`run_vm`: الوقود، السقوف، الصلاحيات، وصفر انهيار)
 
-تجمع حلقة التنفيذ السدود الخمسة معًا: خصم الوقود قبل كل تعليمة، فحص سقف المكدس والذاكرة والمخرجات (`MAX_STACK`/`MAX_MEM`/`MAX_EMIT`)، اشتراط قناع الصلاحية `CAP_EMIT` لاستدعاء المضيف، وحسابات `checked_add`/`checked_sub` بلا أي `panic!`:
+تبدأ `run_vm` بتشغيل `verify_jump_targets` بصفر تخصيصات قبل خصم أي وقود (لفرض `MAX_CODE_LEN` ورفض القفزات المبتورة أو الوسطية)، ثم تطبّق السدود التشغيلية معًا: خصم الوقود قبل كل تعليمة، فحص سقوف المكدس والذاكرة والمخرجات (`MAX_STACK`/`MAX_MEM`/`MAX_EMIT`)، اشتراط قناع الصلاحية `CAP_EMIT` لاستدعاء المضيف، وحسابات `checked_add`/`checked_sub` بلا أي `panic!`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -224,11 +224,41 @@ const OP_SUB: u8 = 6; const OP_JMP: u8 = 7; const OP_JZ: u8 = 8; const OP_JNZ: u
 #[derive(Debug, PartialEq, Eq)]
 enum VmErr {
     CodeTooLarge, OutOfFuel, StackOverflow, StackUnderflow, MemoryOutOfBounds,
-    IntOverflow, CapabilityDenied, OutputLimitExceeded, BadOpcode,
+    IntOverflow, CapabilityDenied, OutputLimitExceeded, BadOpcode, InvalidJumpTarget,
+}
+
+fn verify_jump_targets(code: &[u8]) -> Result<(), VmErr> {
+    if code.len() > MAX_CODE_LEN { return Err(VmErr::CodeTooLarge); }
+    let mut valid_offsets = [false; 256];
+    let mut jump_targets = [false; 256];
+    let mut ip = 0usize;
+
+    while let Some(&op) = code.get(ip) {
+        if let Some(slot) = valid_offsets.get_mut(ip) { *slot = true; }
+        let width = match op {
+            OP_HALT | OP_ADD | OP_SUB | OP_HOST_EMIT => 1,
+            OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+            OP_JMP | OP_JZ | OP_JNZ => {
+                let target_idx = ip.checked_add(1).ok_or(VmErr::BadOpcode)?;
+                let target = usize::from(*code.get(target_idx).ok_or(VmErr::BadOpcode)?);
+                jump_targets[target] = true;
+                2
+            }
+            _ => return Err(VmErr::BadOpcode),
+        };
+        let next = ip.checked_add(width).ok_or(VmErr::BadOpcode)?;
+        if next > code.len() { return Err(VmErr::BadOpcode); }
+        ip = next;
+    }
+
+    for (target, &referenced) in jump_targets.iter().enumerate() {
+        if referenced && !valid_offsets[target] { return Err(VmErr::InvalidJumpTarget); }
+    }
+    Ok(())
 }
 
 fn run_vm(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmErr> {
-    if code.len() > MAX_CODE_LEN { return Err(VmErr::CodeTooLarge); }
+    verify_jump_targets(code)?;
     const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const MAX_EMIT: usize = 16;
     let (mut stack, mut mem, mut emitted, mut ip) = (Vec::<i64>::new(), [0i64; MAX_MEM], Vec::new(), 0usize);
 
@@ -296,7 +326,10 @@ fn main() {
     ];
     assert_eq!(run_vm(&loop_sum, 200, 0), Ok((15, vec![])));
 
-    // 3) سدّ طول البايت كود + سدّ الوقود + سقف المخرجات (MAX_EMIT) + ثابت "صفر انهيار"
+    // 3) التحقق السكوني لأهداف القفز + سدّ طول البايت كود + سدّ الوقود + سقف المخرجات + ثابت "صفر انهيار"
+    assert_eq!(run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0), Err(VmErr::InvalidJumpTarget));
+    assert_eq!(run_vm(&[OP_JMP, 99], 10, 0), Err(VmErr::InvalidJumpTarget));
+    assert_eq!(run_vm(&[], 10, 0), Err(VmErr::BadOpcode));
     assert_eq!(run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), Err(VmErr::CodeTooLarge));
     assert_eq!(run_vm(&[OP_JMP, 0], 50, 0), Err(VmErr::OutOfFuel));
     let mut flood: Vec<u8> = (0..17).flat_map(|_| [OP_PUSH_U8, 7, OP_HOST_EMIT]).collect();
