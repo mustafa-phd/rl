@@ -118,6 +118,9 @@ fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
             };
             let (version, ihl) = (hdr[0] >> 4, (hdr[0] & 0x0F) as usize);
             if version != 4 || ihl < 5 { return XdpAction::Drop; }
+            if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 {
+                return XdpAction::Drop; // شظية IPv4 غير أولية -> Fail-Closed
+            }
             let Some(l4) = ihl.checked_mul(4).and_then(|h| offset.checked_add(h)).filter(|&o| o <= pkt.len()) else {
                 return XdpAction::Drop;
             };
@@ -164,16 +167,26 @@ fn main() {
     let mut arp = [0u8; 42];
     arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
 
+    let mut frag_v4_https = vlan_v4_telnet;
+    frag_v4_https[24..26].copy_from_slice(&0x0001u16.to_be_bytes()); // frag_offset = 1
+    frag_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
+
+    let mut df_v4_https = vlan_v4_telnet;
+    df_v4_https[24..26].copy_from_slice(&0x4000u16.to_be_bytes()); // DF فقط (frag_offset = 0)
+    df_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
+
     assert_eq!(xdp_filter_packet(&vlan_v4_telnet), XdpAction::Drop);
+    assert_eq!(xdp_filter_packet(&frag_v4_https), XdpAction::Drop);
+    assert_eq!(xdp_filter_packet(&df_v4_https), XdpAction::Pass);
     assert_eq!(xdp_filter_packet(&qinq_v6_telnet), XdpAction::Drop);
     assert_eq!(xdp_filter_packet(&qinq_v6_https), XdpAction::Pass);
     assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
     assert_eq!(xdp_filter_packet(&qinq_v6_telnet[..50]), XdpAction::Drop);
-    println!("802.1Q+IPv4=Drop | QinQ+IPv6(23)=Drop | QinQ+IPv6(443)=Pass | ARP=Pass | Trunc=Drop");
+    println!("802.1Q+IPv4=Drop | IPv4Frag=Drop | DF+443=Pass | QinQ+IPv6(23)=Drop | QinQ+IPv6(443)=Pass | ARP=Pass | Trunc=Drop");
 }
 ```
 
-> **تنبيه أمني للإنتاج (تجاوز ترويسات IPv6 الامتدادية وتجزئة IPv4):** هذا المرشّح التعليمي يُعيد `XdpAction::Pass` لأي `next_header` غير `TCP` (6) أو `UDP` (17)، ما يسمح للمهاجم بتجاوز حظر المنافذ عبر إدراج **ترويسات امتداد IPv6** (`Hop-by-Hop=0`، `Routing=43`، `Fragment=44`، `Destination Options=60`) قبل TCP/UDP، أو عبر **شظايا IPv4 غير الأولية** (`frag_offset != 0`) التي لا تحمل ترويسة L4. في جدران حماية XDP الإنتاجية، يجب تتبّع سلسلة ترويسات الامتداد بحلقة محدودة السقف (يقبلها المدقّق) أو تطبيق سياسة إغلاق آمن (**Fail-Closed** بإسقاطها عبر `XdpAction::Drop`) بدل تمريرها بـ `XdpAction::Pass`.
+> **تنبيه أمني للإنتاج (تجزئة IPv4 وترويسات IPv6 الامتدادية):** يرفض هذا المرشّح **شظايا IPv4 غير الأولية** (`frag_offset != 0`) بسياسة إغلاق آمن (**Fail-Closed** عبر `XdpAction::Drop`) لأنها لا تحمل ترويسة L4، مع إبقاء الحزم غير المجزّأة (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000` و`frag_offset == 0`) خاضعة للتحليل الطبيعي. في المقابل، لا يزال المرشّح التعليمي يُعيد `XdpAction::Pass` لأي `next_header` في IPv6 غير `TCP` (6) أو `UDP` (17)، ما يسمح للمهاجم بتجاوز حظر المنافذ عبر إدراج **ترويسات امتداد IPv6** (`Hop-by-Hop=0`، `Routing=43`، `Fragment=44`، `Destination Options=60`) قبل TCP/UDP؛ لذا يجب في جدران حماية XDP الإنتاجية تتبّع سلسلة ترويسات الامتداد بحلقة محدودة السقف (يقبلها المدقّق) أو تطبيق سياسة إغلاق آمن (**Fail-Closed** بإسقاطها عبر `XdpAction::Drop`) بدل تمريرها بـ `XdpAction::Pass`.
 >
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`parse_xdp_packet` مع استخراج عناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 >

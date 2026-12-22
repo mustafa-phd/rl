@@ -297,6 +297,10 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///        إذا كان `version != 4 || ihl < 5` فأعد `Drop`.
 ///      - احسب `ipv4_hlen = ihl * 4` و`l4_offset = offset.checked_add(ipv4_hlen)`؛
 ///        إذا تجاوز `pkt.len()` فأعد `Drop`.
+///      - تحقّق من إزاحة التجزئة ذات 13-بت في البايتَين `6..8`: إذا كان
+///        `(u16::from_be_bytes([pkt[offset + 6], pkt[offset + 7]]) & 0x1FFF) != 0`
+///        (شظية IPv4 غير أولية لا تحمل ترويسة L4) فأعد `Drop`، بينما تستمر الحزم غير المجزّأة
+///        (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000`، `frag_offset == 0`) بشكل طبيعي.
 ///      - اقرأ `proto = pkt[offset + 9]`؛ إذا لم يكن `IPPROTO_TCP` أو `IPPROTO_UDP` فأعد `Pass`.
 ///    - **`ETH_P_IPV6` (`0x86DD`):**
 ///      - تحقّق بـ `checked_add(IPV6_HLEN)` أن `offset + 40 <= pkt.len()` وإلا أعد `Drop`.
@@ -311,8 +315,9 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///    - استخرج `dst_port = u16::from_be_bytes([pkt[l4_offset + 2], pkt[l4_offset + 3]])`.
 ///    - مرّ بحلقة محدودة على `BLOCKED_PORTS`؛ إذا طابق `dst_port` أي منفذ محظور فأعد `Drop` وإلا `Pass`.
 ///
-/// **تنبيه أمني:** هذا المرشّح التعليمي يمرّر قيم `next_header` غير TCP/UDP كما هي؛ بينما يجب على
-/// جدران حماية XDP الإنتاجية معالجة ترويسات امتداد IPv6 وشظايا IPv4 غير الأولية (أو إسقاطها Fail-Closed).
+/// **تنبيه أمني:** يُسقِط هذا المرشّح شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed،
+/// لكنه يمرّر قيم `next_header` في IPv6 غير TCP/UDP كما هي؛ لذا يجب على جدران حماية XDP الإنتاجية
+/// معالجة ترويسات امتداد IPv6 بحلقة محدودة السقف (أو إسقاطها Fail-Closed).
 #[allow(unused_variables)]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     todo!(
@@ -799,6 +804,43 @@ mod tests {
         // بروتوكول ICMP (1) داخل IPv4 سليم -> Pass
         let (icmp, len_icmp) = build_ipv4_packet(&[], 5, 1, 0, 23);
         assert_eq!(xdp_filter_packet(&icmp[..len_icmp]), XdpAction::Pass);
+
+        // شظية IPv4 غير أولية (frag_offset != 0) تُسقط Fail-Closed حتى لو طابقت البايتات منفذًا مسموحًا (443)
+        let (mut frag_non_initial, len_frag) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        frag_non_initial[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0001u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&frag_non_initial[..len_frag]),
+            XdpAction::Drop
+        );
+
+        let (mut frag_mf_non_initial, len_mf_frag) =
+            build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, IPPROTO_UDP, 50000, 443);
+        let vlan_ip_off = ETH_HLEN + VLAN_TAG_LEN;
+        frag_mf_non_initial[vlan_ip_off + 6..vlan_ip_off + 8]
+            .copy_from_slice(&0x2001u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&frag_mf_non_initial[..len_mf_frag]),
+            XdpAction::Drop
+        );
+
+        // حزمة IPv4 غير مجزّأة مع علم DF (0x4000) وشظية أولية مع علم MF (0x2000، frag_offset == 0) تمرّان طبيعيًا
+        let (mut df_https, len_df) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        df_https[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x4000u16.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&df_https[..len_df]), XdpAction::Pass);
+
+        let (mut mf_first_https, len_mf) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        mf_first_https[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_first_https[..len_mf]),
+            XdpAction::Pass
+        );
+
+        let (mut mf_first_telnet, len_mf_t) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 23);
+        mf_first_telnet[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_first_telnet[..len_mf_t]),
+            XdpAction::Drop
+        );
     }
 
     // --- اختبارات التمرين 5: seccomp-bpf و Landlock ---
