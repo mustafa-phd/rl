@@ -69,7 +69,7 @@ fn main() {
 
 > **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و **Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` وآلة الحالة المختومة `SealedTx<S>` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ---
 
