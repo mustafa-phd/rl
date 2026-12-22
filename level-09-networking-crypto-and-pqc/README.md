@@ -1,0 +1,85 @@
+# المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (كورس مستقل بذاته)
+
+**يؤهّلك هذا الكورس المستقل لبناء بروتوكولات ثنائية ومحلّلات محصَّنة وأنظمة تشفير مقاومة للحواسيب الكمّية بلغة Rust: التحليل الصفري النسخ بسقوف ذاكرة، التشفير المصادَق (`AEAD`) والعمليات ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`)، أمن الرموز التشفيرية (`JOSE`/`PASETO v4`/`PKCE`)، معايير `NIST PQC` الهجينة (`X25519 + ML-KEM-768` و `ML-DSA`)، الاختبار العشوائي (`cargo-fuzz`)، ومحلّلات `ELF`/`PE` وآلات البايت كود المحصَّنة.**
+
+> **كورس مستقل بذاته:** يمكنك البدء مباشرةً من هذا المستوى كدورة متقدمة في هندسة التشفير التطبيقي وتحليل البروتوكولات الثنائية والاختبار العشوائي تحت `#![forbid(unsafe_code)]`.
+
+## الكفاءات الهندسية المكتسبة بعد الإتمام
+
+- كتابة محلّلات بروتوكولات ثنائية صفرية النسخ (`&'a [u8]`، `split_at_checked`، `Big-Endian`) محمية بسقوف طول ضد استنزاف الذاكرة (`DoS`) دون أي `panic!`.
+- تطبيق التشفير المصادَق (`AES-256-GCM`/`ChaCha20-Poly1305`) والمقارنة ثابتة الزمن (`subtle`) وتصفير المفاتيح من الذاكرة (`zeroize`/`write_volatile`) لمنع القنوات الجانبية الزمنية وتسريب الأسرار.
+- تدقيق وتنفيذ الرموز التشفيرية: تثبيت خوارزميات `JWS`/`JWT` وتدوير `JWKS`، وتأطير `PAE` و `PASETO v4.local`/`v4.public`، والتحقق من `PKCE S256` بزمن ثابت.
+- تصميم تبادل مفاتيح هجين مقاوم لهجمات **التقاط اليوم وفكّه غدًا (`HNDL`)** عبر `X25519 + ML-KEM-768` (`FIPS 203`) وتواقيع `ML-DSA` (`FIPS 204`) / `SLH-DSA` (`FIPS 205`).
+- تحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`) وبناء أهداف `Arbitrary`/`cargo-fuzz` ومحلّلات `ELF64`/`PE` وآلات بايت كود مقيدة بالوقود (`Fuel`) وسقف المكدس.
+
+---
+
+## الدخول المستقل والمتطلبات المسبقة
+
+- **لمن هذا الكورس؟** لمهندسي أمن الشبكات والتشفير التطبيقي ومطوّري البروتوكولات الثنائية الذين يريدون بناء أنظمة عالية الموثوقية بلا `unsafe`.
+- **المتطلبات المسبقة:** إتقان أساسيات Rust والشرائح (`&[u8]`) وإدارة الأخطاء (مراجعة اختيارية: [المستوى 1](../level-01-foundations/README.md) و [المستوى 2](../level-02-domain-and-abstractions/README.md)).
+- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالترتيب، ثم نفّذ اختبارات `ex-09-constant-time`، وشغّل اختبارات ومثال الجلسة الهجينة `secure_session` في `level-09-crypto-pqc`.
+
+---
+
+## المنهج المرتّب (6 دروس)
+
+| # | الدرس | الخلاصة الهندسية |
+| --- | --- | --- |
+| 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | `&'a [u8]`، `split_at_checked`، ترتيب البايتات (`Endianness`)، وسقوف الحمولة ضد استنزاف الذاكرة. |
+| 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | `AEAD` وإدارة `Nonce`، المقارنة ثابتة الزمن بـ `subtle`، ومسح الأسرار الحتمي بـ `zeroize`/`write_volatile`. |
+| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | الصيغ السلكية لـ `JOSE`، تثبيت الخوارزمية و `kid`، تأطير `PAE` لـ `PASETO v4`، و `PKCE S256` بزمن ثابت. |
+| 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | أثر خوارزميتَي `Shor` و `Grover`، خطر `HNDL`، معايير `FIPS 203/204/205`، والهجين `X25519 + ML-KEM-768`. |
+| 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | `libFuzzer`/`Arbitrary`، تثبيت `Cargo.lock`، أدوات `cargo-audit`/`cargo-deny`/`cargo-vet`، و `#![forbid(unsafe_code)]`. |
+| 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64`/`PE` وبناء آلة بايت كود محمية بسقوف الوقود والمكدس والفيضان. |
+
+---
+
+## المختبر العملي وأوامر التحقق
+
+> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-09-networking-crypto-and-pqc`).
+
+### الحزمة المرجعية القابلة للتشغيل (`examples`)
+
+- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، أهداف `Arbitrary`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens`: [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+
+```bash
+cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc
+cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
+```
+
+### مختبر البداية العملي (`exercises`)
+
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) (التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، مُجمِّع `PQC` الهجين، `fuzz_parse_tlv`، `parse_elf64_magic_and_class`، `Vm::exec_bounded`، و `PAE`/`JWT`/`PKCE`).
+
+```bash
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-09-constant-time
+```
+
+---
+
+## مشروع المرحلة وقائمة التحقق من الإتقان
+
+- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) بنوع إطار ثنائي جديد (`Big-Endian` + سقف `MAX_PAYLOAD`) محمي بـ `AES-256-GCM` ومفتاح جلسة مشتق من `X25519 + ML-KEM-768` عبر `HKDF` مع هدف اختبار تراجعي `Arbitrary` تحت `#![forbid(unsafe_code)]`.
+- **أمر معيار الإنجاز:**
+
+```bash
+cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc \
+  && cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session \
+  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
+```
+
+### قائمة الإتقان الذاتي
+
+- [ ] تجتاز جميع اختبارات `ex-09-constant-time` دون أي تفرّع يعتمد على بايتات سرية.
+- [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
+- [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
+- [ ] تطبّق تأطير `PAE` وتتحقق من ترويسات ومطالبات `JWT` و `PKCE S256` بزمن ثابت.
+
+---
+
+## التنقّل
+
+- **المستوى السابق:** [المستوى 8: الأداء، التحليل (Profiling)، و SIMD](../level-08-performance-profiling-simd/README.md)
+- **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
+- **المستوى التالي:** [المستوى 10: أنظمة التشغيل، no_std، و eBPF](../level-10-os-nostd-and-ebpf/README.md)

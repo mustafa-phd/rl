@@ -1,0 +1,97 @@
+# المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع (كورس مستقل بذاته)
+
+**يمنحك هذا الكورس المستقل السيطرة الكاملة على التزامن والأنظمة الموزَّعة في Rust: الخيوط و `Send`/`Sync`، الذرّيات وترتيب الذاكرة (`Acquire`/`Release`/`SeqCst`)، الخوارزميات الخالية من الأقفال (`CAS` و `ABA`)، داخليات `Future`/`Pin`/`Waker`، أنماط `Tokio` الإنتاجية، والإجماع الموزَّع (`Raft`/`BFT`) باختبار المحاكاة الحتمية (`DST`).**
+
+> **كورس مستقل بذاته:** يمكنك الالتحاق مباشرةً بهذا المستوى كدورة متخصصة في التزامن النظمي والبرمجة غير المتزامنة والأنظمة الموزَّعة، مع تحقق شامل من التداخلات عبر `loom` ومحاكاة حتمية لـ `Raft`/`BFT`.
+
+## الكفاءات الهندسية المكتسبة بعد الإتمام
+
+- القضاء على سباقات البيانات وقت الترجمة عبر `Send`/`Sync`، وتجنّب الجمود (`Deadlocks`) بترتيب الأقفال واستخدام `thread::scope` والقنوات المحدودة (`sync_channel`).
+- اختيار ترتيب الذاكرة الأدق (`Relaxed`، `Acquire`/`Release`، `AcqRel`، `SeqCst`) وكتابة بدائيات `Lock-Free` آمنة عبر `compare_exchange_weak` و `try_update` مع فهم مشكلة `ABA` والتحقق الشامل بـ `loom`.
+- فهم الآلة الحقيقية وراء `async`/`await`: سمة `Future`، `Poll`، `Waker`، `Pin` للحقول ذاتية المرجع، وعمل المنفّذات (`Work-Stealing`).
+- هندسة خدمات `Tokio` متينة بالضغط العكسي (`Semaphore`/قنوات محدودة)، وتجنّب حجب خيوط المنفّذ وحمل `std::sync::MutexGuard` عبر `.await`، والإيقاف الآمن (`CancellationToken`/`watch`).
+- تصميم واختبار بروتوكولات الإجماع الموزَّع (`Raft`/`BFT`) باستخدام ساعات وشبكات مُحاكاة ببذرة حتمية (`Deterministic Simulation Testing — DST`).
+
+---
+
+## الدخول المستقل والمتطلبات المسبقة
+
+- **لمن هذا الكورس؟** لمهندسي الأنظمة والخوادم والبنية التحتية السحابية الذين يتقنون أساسيات Rust ويريدون إتقان التزامن منخفض المستوى و `Tokio` والأنظمة الموزَّعة.
+- **المتطلبات المسبقة:** إتقان الملكية، المؤشرات الذكية (`Arc`/`Box`)، السمات، وإدارة الأخطاء (مراجعة اختيارية: [المستوى 1](../level-01-foundations/README.md) و [المستوى 2](../level-02-domain-and-abstractions/README.md)).
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 4.1–4.3 لإتقان التزامن المتوازي والذرّيات، ثم 4.4–4.5 لـ `Async`/`Tokio`، ثم 4.6 لـ `Raft`/`BFT` و `DST`، مع تشغيل `level-04-loom` و `level-04-tokio` وحلّ `ex-04-atomics`.
+
+---
+
+## المنهج المرتّب (6 دروس)
+
+| # | الدرس | الخلاصة الهندسية |
+| --- | --- | --- |
+| 4.1 | [الخيوط، القنوات، وسمتا `Send`/`Sync`](./01-threads-channels-and-sync.md) | `thread::scope`، القنوات المحدودة `sync_channel`، `Arc<Mutex/RwLock>`، وضبط التزامن بلا سباقات بيانات أو جمود. |
+| 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
+| 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock`، ومشكلة `ABA` والتحقق بـ `loom`. |
+| 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تحويل الدوال غير المتزامنة إلى آلات حالة، دور `Poll`/`Waker`، ولماذا يمنع `Pin` تحريك المراجع الذاتية. |
+| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، الضغط العكسي، ومزالق `Cancellation Safety`. |
+| 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، `AppendEntries`، تسييج القراءة، وبناء محاكاة حتمية قابلة لإعادة الإنتاج ببذرة ثابتة. |
+
+---
+
+## المختبر العملي وأوامر التحقق
+
+> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-04-concurrency-and-tokio`).
+
+### الحزم المرجعية القابلة للتشغيل (`examples`)
+
+- فحص التداخلات الشامل بالذرّيات عبر `loom`: [`../examples/level-04-loom/`](../examples/level-04-loom/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST`: [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+
+```bash
+cargo test --locked --manifest-path ../examples/Cargo.toml -p level-04-loom
+RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples/Cargo.toml -p level-04-loom
+cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio
+cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
+cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
+```
+
+### التحقق من خلوّ الذرّيات من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
+
+```bash
+MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
+  cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-04-loom
+```
+
+### مختبر البداية العملي (`exercises`)
+
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) (الخيوط النطاقية، الضغط العكسي، الذرّيات و `CAS`، `Future`/`Pin`، انضباط أقفال `Async`، ونصاب `Raft`/`BFT` و `DST`).
+
+```bash
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-04-atomics
+```
+
+---
+
+## مشروع المرحلة وقائمة التحقق من الإتقان
+
+- **المخرج العملي (Standalone Milestone):** ابنِ فوق [`../examples/level-04-tokio/`](../examples/level-04-tokio/) مجمّع عمّال غير متزامن (`Bounded Worker Pool`) يفرض ضغطًا عكسيًا عبر `Semaphore` ومهلة زمنية لكل مهمة وإيقافًا آمنًا عبر `watch`/`CancellationToken` دون فقدان المهام الجارية.
+- **أمر معيار الإنجاز:**
+
+```bash
+cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio \
+  && RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples/Cargo.toml -p level-04-loom \
+  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-04-tokio -p level-04-loom --all-targets -- -D warnings
+```
+
+### قائمة الإتقان الذاتي
+
+- [ ] تجتاز جميع اختبارات `ex-04-atomics` وتتحقق من تداخلات `level-04-loom` بـ `RUSTFLAGS="--cfg loom"`.
+- [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
+- [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`.
+- [ ] تُعيد إنتاج سيناريو انقسام شبكة في `raft_dst_sim` حتميًا بنفس البذرة.
+
+---
+
+## التنقّل
+
+- **المستوى السابق:** [المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز](../level-03-tooling-errors-testing-macros/README.md)
+- **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
+- **المستوى التالي:** [المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات](../level-05-web-and-databases/README.md)

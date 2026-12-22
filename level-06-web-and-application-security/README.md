@@ -1,0 +1,91 @@
+# المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust (كورس مستقل بذاته)
+
+**يحوّلك هذا الكورس المستقل إلى مهندس أمن تطبيقات (`AppSec`) رئيسي يبني دفاعات معمارية غير قابلة للتجاوز بلغة Rust ضد فئات الهجوم الـ 60 في مصفوفة `OWASP (2020–2026)`: الاستيلاء على الحسابات (`ATO`)، كسر التفويض (`IDOR`/`BOLA`)، `CSRF`/`CSWSH`، الحقن و `XSS`/`XXE`/`ReDoS`، هجمات البروتوكولات (`SSRF`/`Smuggling`/سباقات التزامن)، وتوافر الخدمة ومنع تجاوز الترقيعات.**
+
+> **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متخصصة ومكتفية بذاتها في أمن الويب والتطبيقات وتطبيق الدفاعات المعمارية بـ `#![forbid(unsafe_code)]` دون الحاجة لدراسة المستويات الأخرى أولًا.
+
+## الكفاءات الهندسية المكتسبة بعد الإتمام
+
+- سدّ ثغرات المصادقة والاستيلاء على الحسابات (`ATO`، `Pre-Hijacking`، تثبيت الجلسة، تجاوز `MFA`) معماريًا عبر `Typestate` و `WebAuthn`/`Passkeys` و `Argon2id` + `Pepper` + `HIBP k-Anonymity`.
+- فرض عزل المستأجرين (`TenantScoped<T>`) ومنع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment` (`#[serde(deny_unknown_fields)]`) وتسريب الأسرار (`Secret<T>`) وحقن `CSV`.
+- بناء دفاع متعدد الطبقات ضد `CSRF`/`Clickjacking`/`CORS`/`CSWSH` باستخدام رموز `HMAC-Signed Session-Bound Double-Submit` و `SameSite` و `Fetch Metadata` و `frame-ancestors 'none'`.
+- القضاء على الحقن (`SQLi`، `SSTI` بـ `Askama`، `Command Injection`، `XSS`، `XXE`، `Zip Slip`، و `ReDoS` عبر `regex` الخطي) والتحقق من الملفات المرفوعة بـ `Magic Bytes`.
+- صدّ هجمات البروتوكولات والتزامن والبنية التحتية: `SSRF` (`IMDSv2` وتثبيت `SocketAddr` ضد `DNS Rebinding`)، `HTTP Request Smuggling`، `Single-Packet Race Conditions`، `Zip Bombs`، `Subdomain Takeover`، ومنع `Patch Bypass`.
+
+---
+
+## الدخول المستقل والمتطلبات المسبقة
+
+- **لمن هذا الكورس؟** لمهندسي أمن التطبيقات (`AppSec`) ومختبري الاختراق ومطوّري الويب الذين يريدون تحويل ثغرات `OWASP` إلى ضمانات معمارية في Rust.
+- **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust (مراجعة اختيارية: [المستوى 2: Typestate](../level-02-domain-and-abstractions/README.md) و [المستوى 5: الويب والمصادقة](../level-05-web-and-databases/README.md)).
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الثلاث ومثال `web_security_demo`.
+
+---
+
+## المنهج المرتّب (8 دروس)
+
+| # | الدرس | الخلاصة الهندسية |
+| --- | --- | --- |
+| 6.1 | [ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](./01-authentication-identity-and-ato.md) | ثغرات `JWT`/`SAML`/`OAuth`، `Pre-Hijacking`، تثبيت الجلسة، وتحصين مسار `MFA` بـ `Typestate`. |
+| 6.1ب | [المصادقة الحديثة، استرداد الحسابات، والهوية المؤسسية (`WebAuthn`, `Recovery`, `MFA`)](./01b-modern-auth-recovery-and-enterprise.md) | `Passkeys`/`FIDO2`، استرداد الحساب والروابط السحرية (`POST`)، `Argon2id`+`Pepper`، و `M2M` (`mTLS`/`DPoP`/`SCIM`). |
+| 6.2 | [التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](./02-authorization-idor-and-data-exposure.md) | عزل `tenant_id`، منع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment`، حماية الأسرار (`Secret<T>`)، وتجريد `EXIF`. |
+| 6.3 | [تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](./03-csrf-clickjacking-cors-and-cswsh.md) | رموز `HMAC` المربوطة بالجلسة، `SameSite`، `Fetch Metadata`، سياسات `CORS` الصارمة، و `frame-ancestors 'none'`. |
+| 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | الاستعلامات المعلَّمة، قوالب `Askama`، صدّ `XSS`/`XXE`/`Zip Slip`، فحص `Magic Bytes`، و `regex` الخطي ضد `ReDoS`. |
+| 6.5 | [هجمات البروتوكولات والذاكرة المخبأة والتزامن و `GraphQL`](./05-protocol-ssrf-cache-race-and-graphql.md) | صدّ `SSRF` و `DNS Rebinding`، `Request Smuggling`، `Cache Poisoning`، سباقات الحزمة الواحدة، وميزانية `GraphQL`. |
+| 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover`، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
+| 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 60 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 60 ثغرة عبر 6 إصدارات (`Web 2021`/`2025`، `API 2023`، `CI/CD`، `Kubernetes`، `LLM`) بدفاعات Rust المعمارية. |
+
+---
+
+## المختبر العملي وأوامر التحقق
+
+> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-06-web-and-application-security`).
+
+### الحزمة المرجعية القابلة للتشغيل (`examples`)
+
+- بوابة دفاعات أمن الويب و `OWASP` تحت `#![forbid(unsafe_code)]` (`auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
+
+```bash
+cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security
+cargo run --locked --manifest-path ../examples/Cargo.toml -p level-06-web-security --example web_security_demo
+```
+
+### مختبر البداية العملي (`exercises`)
+
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (ثلاث وحدات بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`: `auth_access`، `injection_csrf`، `protocol_dos`).
+
+```bash
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security
+# أو تشغيل وحدة محددة:
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security auth_access
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security injection_csrf
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security protocol_dos
+```
+
+---
+
+## مشروع المرحلة وقائمة التحقق من الإتقان
+
+- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-06-web-security/`](../examples/level-06-web-security/) بإضافة قاعدة فحص أمنية جديدة لبوابة الويب (عزل مستأجرين `TenantScoped<T>` أو حارس `SSRF`/`GraphQL`/رفع ملفات بـ `Magic Bytes`) تحت `#![forbid(unsafe_code)]` وبلا أي `unwrap()` على مدخلات غير موثوقة.
+- **أمر معيار الإنجاز:**
+
+```bash
+cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security \
+  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings \
+  && cargo run --locked --manifest-path ../examples/Cargo.toml -p level-06-web-security --example web_security_demo
+```
+
+### قائمة الإتقان الذاتي
+
+- [ ] تجتاز جميع الوحدات الثلاث في `ex-06-web-security` بصفر `unsafe` وصفر `unwrap()` على مدخلات المستخدم.
+- [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
+- [ ] تفسّر لماذا لا تكفي قائمة حظر نطاقات ضد `SSRF` وكيف يغلق تثبيت `SocketAddr` ثغرة `DNS Rebinding`.
+- [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و `API 2023` بدفاع معماري محدد في Rust.
+
+---
+
+## التنقّل
+
+- **المستوى السابق:** [المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات](../level-05-web-and-databases/README.md)
+- **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
+- **المستوى التالي:** [المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات](../level-07-unsafe-ffi-and-miri/README.md)

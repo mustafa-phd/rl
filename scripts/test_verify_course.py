@@ -253,6 +253,7 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
             (root / "exercises" / "ex-01").mkdir(parents=True)
             (root / "exercises" / "ex-01" / "README.md").write_text("# Ex 01\n", encoding="utf-8")
             (root / "level-01").mkdir(parents=True)
+            (root / "level-01" / "README.md").write_text("# Level 1 Standalone\n", encoding="utf-8")
             (root / "level-01" / "01-intro.md").write_text("# Lesson 1\n", encoding="utf-8")
 
             doc_files, lessons = verify_course.collect_markdown_files(root)
@@ -268,9 +269,45 @@ class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
                     "examples/crate-b/README.md",
                     "exercises/ex-01/README.md",
                     "exercises/ex-02/README.md",
+                    "level-01/README.md",
                 ],
             )
             self.assertEqual(lesson_rels, ["level-01/01-intro.md"])
+
+    def test_level_readme_policy_and_relative_links_are_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_dir = root / "level-01-foundations"
+            level_dir.mkdir(parents=True)
+            (level_dir / "01-intro.md").write_text("# Intro\n", encoding="utf-8")
+            level_readme = level_dir / "README.md"
+            level_readme.write_text(
+                "# Level 1\n"
+                "- [Valid](./01-intro.md)\n"
+                "- [Broken](./missing.md)\n"
+                "Avoid rusqlite and wasm32 here.\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            text = level_readme.read_text(encoding="utf-8")
+            verify_course.verify_relative_links(level_readme, text, root, stats, errors)
+            verify_course.verify_course_exclusions(level_readme, text, root, errors)
+
+            self.assertEqual(stats.links_checked, 2)
+            self.assertTrue(
+                any("level-01-foundations/README.md:3: broken relative link './missing.md'" in e for e in errors)
+            )
+            self.assertTrue(
+                any("level-01-foundations/README.md:4" in e and "rusqlite" in e for e in errors)
+            )
+            self.assertTrue(
+                any("level-01-foundations/README.md:4" in e and "wasm32" in e for e in errors)
+            )
+            self.assertTrue(
+                all("Level 1 lesson" not in e for e in errors)
+            )
 
     def test_collect_policy_extra_files_includes_sh_and_excludes_target_git(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
