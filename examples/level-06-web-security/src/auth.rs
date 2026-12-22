@@ -680,8 +680,12 @@ impl LoginRateLimiter {
     /// يتحقق مما إذا كان الطلب (بعنوان `client_ip` واسم `account`) مسموحًا له بمحاولة دخول.
     ///
     /// - يفحص أولًا قفل `client_ip` في جدول `ip_records` (بلا قفل عالمي عند امتلاء الجدول).
-    /// - يفحص جدول الحسابات `records` **فقط** إذا كان `account_exists == true`.
-    /// - إذا كان `account_exists == false` لا يلمس جدول الحسابات أبدًا.
+    /// - إذا كان `account_exists == true` وكان الحساب متتبَّعًا بالفعل في `records`، يفحص قفله
+    ///   ويسمح بالمرور إذا لم يكن مقفلًا (حتى أثناء تشبّع الجدول).
+    /// - إذا لم يكن الحساب متتبَّعًا في `records` (سواء كان `account_exists` صحيحًا أو خاطئًا)،
+    ///   يفحص تشبّع جدول الحسابات عبر `saturated_unlock_at` ويرفض بشكل مغلق موحّد
+    ///   (`AccountLocked`) دون إدراج أي سجل في `records` — لمنع قناة تعداد المستخدمين
+    ///   (HTTP 429 مقابل HTTP 401) أثناء التشبّع.
     pub fn check_login_allowed(
         &self,
         client_ip: &str,
@@ -703,9 +707,11 @@ impl LoginRateLimiter {
                         return Err(AuthError::AccountLocked { unlock_at });
                     }
                 }
-            } else if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
-                return Err(AuthError::AccountLocked { unlock_at });
+                return Ok(());
             }
+        }
+        if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+            return Err(AuthError::AccountLocked { unlock_at });
         }
         Ok(())
     }
@@ -1572,10 +1578,12 @@ mod tests {
             Err(AuthError::AccountLocked { unlock_at: 1_060 })
         );
 
-        // Non-existent account is never tracked in records and does not trigger AccountLocked
-        assert!(limiter
-            .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_010)
-            .is_ok());
+        // Non-existent account also receives AccountLocked under saturation to prevent
+        // HTTP 429 vs 401 user enumeration, without inserting into `records`.
+        assert_eq!(
+            limiter.check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_010),
+            Err(AuthError::AccountLocked { unlock_at: 1_060 })
+        );
         assert!(limiter
             .record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010)
             .is_ok());
@@ -1586,9 +1594,13 @@ mod tests {
             .check_login_allowed("203.0.113.10", "acct1@example.com", true, 1_010)
             .is_ok());
 
-        // Once the oldest window expires at t=1060, untracked existing account is admitted again
+        // Once the oldest window expires at t=1060, untracked existing and non-existent
+        // accounts are both admitted again
         assert!(limiter
             .check_login_allowed("203.0.113.99", "acct3@example.com", true, 1_060)
+            .is_ok());
+        assert!(limiter
+            .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_060)
             .is_ok());
     }
 }

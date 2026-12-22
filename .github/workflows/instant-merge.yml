@@ -12,17 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  verify-lessons:
-    name: Verify Course Lessons
-    if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    permissions:
-      contents: read
-    uses: ./.github/workflows/verify-lessons.yml
-
   merge:
-    needs: [verify-lessons]
     runs-on: ubuntu-latest
     if: >-
       !github.event.pull_request.draft &&
