@@ -89,7 +89,11 @@ pub enum PathError {
 ///
 /// - يرفض المسار الفارغ (`Empty`)، وبايتات `NUL` (`NulByte`)، والمسارات المطلقة (`AbsolutePath`)،
 ///   ومكوّنات الصعود `..` عبر فواصل `/` و `\` (`ParentTraversal`).
-/// - يسمح بأسماء ملفات عادية تحتوي على نقطتين متتاليتين داخل الاسم مثل `"report..v1.txt"`.
+/// - يسمح بأسماء ملفات عادية تحتوي على نقطتين متتاليتين داخل الاسم مثل `"report..v1.txt"`،
+///   ويقبل مسارات تحتوي على مكوّن المجلد الحالي `.` مثل `"pub/./a.txt"` (سلوك طبيعي على Linux).
+/// - **نطاق وحدود الدالة:** تفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:`
+///   كما في `ex-01`/`ex-06`)، وتُعدّ **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه**
+///   لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا داخل طبقة VFS في النواة.
 pub fn validate_landlock_rel_path(path: &str) -> Result<&str, PathError> {
     if path.is_empty() {
         return Err(PathError::Empty);
@@ -184,6 +188,7 @@ mod tests {
             validate_landlock_rel_path("report..v1.txt"),
             Ok("report..v1.txt")
         );
+        assert_eq!(validate_landlock_rel_path("pub/./a.txt"), Ok("pub/./a.txt"));
 
         assert_eq!(validate_landlock_rel_path(""), Err(PathError::Empty));
         assert_eq!(

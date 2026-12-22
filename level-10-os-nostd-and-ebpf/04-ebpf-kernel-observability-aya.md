@@ -203,6 +203,7 @@ pub struct DropEvent {
 static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 
 #[map]
+// يشترط BPF_MAP_TYPE_RINGBUF حجمًا قوة للعدد 2 ومضاعفًا لحجم صفحة النظام (4096B على x86؛ و16KiB أو 64KiB على ARM64)
 static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 #[xdp]
@@ -221,7 +222,8 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     if start.checked_add(14).map_or(true, |p| p > end) {
         return Err(());
     }
-    // قراءة منفذ الوجهة بعد فحص الحدود ثم الاستعلام من خريطة HashMap وإرسال حدث عبر RingBuf
+    // قيمة توضيحية ثابتة للإيجاز؛ في الإنتاج اقرأ منفذ الوجهة بـ big-endian من
+    // `[start + off..start + off + 2]` بعد إثبات الحدود (`start + off + 2 <= end`)
     let dst_port: u16 = 23;
     // SAFETY: القراءة من HashMap عبر مفتاح مُهيَّأ صالحة داخل سياق XDP
     if unsafe { BLOCKED_PORTS.get(&dst_port) }.is_some() {
@@ -281,8 +283,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("program xdp_firewall not found")?
         .try_into()?;
     program.load()?;
-    // XdpFlags::default() يختار Native/Driver XDP؛ استخدم XdpFlags::SKB_MODE للمشغّلات غير الداعمة
-    program.attach(&iface, XdpFlags::default())?;
+    // XdpFlags::default() يترك للنواة اختيار الوضع (وقد يتراجع صامتًا إلى SKB)؛
+    // لفرض Native/Driver XDP صراحةً دون تراجع صامت استخدم XdpFlags::DRV_MODE (مقابل XdpFlags::SKB_MODE للاختبار/التراجع العام)
+    program.attach(&iface, XdpFlags::DRV_MODE)?;
 
     // تحديث خريطة السياسة (HashMap) ديناميكيًا من فضاء المستخدم دون إعادة تحميل البرنامج
     let mut blocked: HashMap<_, u16, u8> =
@@ -400,7 +403,7 @@ fn main() {}
 
 | نوع الخريطة (`BPF_MAP_TYPE_*`) | البنية والتزامن | الاستخدام الأمثل |
 | --- | --- | --- |
-| **`RingBuf`** (Linux `>= 5.8`) | مخزن حلقي واحد مشترك عبر جميع الأنوية بترتيب صارم ودون نسخ مزدوج | **الخيار الأول** لتدفق أحداث EDR/IDS وسجلات الشبكة إلى فضاء المستخدم |
+| **`RingBuf`** (Linux `>= 5.8`) | مخزن حلقي واحد مشترك عبر جميع الأنوية بترتيب صارم ودون نسخ مزدوج؛ **يشترط `with_byte_size` قوة للعدد 2 ومضاعفًا لحجم صفحة النظام** (`4096` على x86؛ حتى `16384` أو `65536` على ARM64/Apple Silicon/Linux) | **الخيار الأول** لتدفق أحداث EDR/IDS وسجلات الشبكة إلى فضاء المستخدم |
 | **`PerfEventArray`** | مخزن منفصل لكل نواة (أقدم؛ قد تصل الأحداث بترتيب مختلف بين الأنوية) | الأنظمة ذات الأنوية القديمة (`< 5.8`) فقط |
 | **`PerCpuArray`** | نسخة مستقلة لكل نواة — **بلا أقفال وبلا تنازع خطوط الكاش (No False Sharing)** | عدّادات الحزم (DDoS Metrics) ومخازن العمل المؤقتة لتجاوز حدّ 512B للمكدس |
 | **`HashMap`** | جدول تجزئة ديناميكي (مفتاح ← قيمة) | تتبع الاتصالات، قيود المعدل (Rate Limiting)، وسياسات لكل PID |
@@ -422,10 +425,12 @@ fn main() {}
 | **`Uprobe` / `Uretprobe`** | دوال فضاء المستخدم في الثنائيات والمكتبات المشتركة (مثل `SSL_write` / `SSL_read`) | فحص حمولة TLS غير المشفّرة قبل التشفير (Plaintext TLS Inspection) وتتبع تطبيقات الإنتاج بلا إعادة ترجمة |
 | **`LSM`** (`BPF_LSM`) | خطّافات أمن Linux (Linux Security Modules) | فرض سياسات منع نشطة داخل النواة (مثل إرجاع `-EPERM` لحظر `execve` من `/tmp`) |
 
+- **تحديث 2024–2026 (`sched_ext`):** منذ Linux 6.12، أتاح إطار **`sched_ext`** كتابة مجدولات مهام المعالج (CPU Task Schedulers) عبر eBPF، مع مجدولات إنتاجية مكتوبة بلغة Rust مثل **`scx_rusty`** و**`scx_lavd`**.
+
 ## مراقبة الأمن وبناء وكيل EDR/IDS (`Tracepoints` و `Kprobes` و `Uprobes` و `BPF_LSM`)
 
 عند بناء وكيل كشف استجابة لنقاط النهاية (**EDR/IDS**) لمراقبة `execve` و `openat` وحركة التطبيقات الحساسة:
-- **فضّل `Tracepoints` على `Kprobes` كلما أمكن:** نقاط التتبع مثل `syscalls/sys_enter_execve` و `syscalls/sys_enter_openat` توفّر واجهة مستقرة عبر إصدارات النواة، بينما تربط `Kprobes` نفسها بأسماء دوال نواة داخلية قد تتغيّر أو تُضمَّن (`inlined`) بين الإصدارات.
+- **فضّل `Tracepoints` على `Kprobes` — وفضّل `sched/sched_process_exec` على `syscalls/sys_enter_execve` في وكلاء EDR:** نقاط التتبع توفّر واجهة مستقرة عبر إصدارات النواة بعكس `Kprobes` المرتبطة بدوال داخلية قد تُضمَّن (`inlined`). وفي رصد التنفيذ تحديدًا، قراءة `filename` من مؤشّر فضاء المستخدم داخل `syscalls/sys_enter_execve` عرضة لثغرة **TOCTOU** (إذ يمكن لخيط ثانٍ تعديل المخزن النصي في فضاء المستخدم بعد قراءة الخطّاف وقبل نسخ النواة للمسار)، بينما يعمل خطّاف **`sched/sched_process_exec`** **بعد** تحميل الثنائية وتثبيت مسارها داخل النواة فلا يمكن تزويره.
 - **تتبّع فضاء المستخدم عبر `uprobe` / `uretprobe`:** عند الحاجة لرصد بيانات التطبيق قبل تشفيرها (مثل `libssl.so::SSL_write`/`SSL_read` أو أوامر الصدفة `bash::readline`)، يربط **`uprobe`** دخول الدالة و**`uretprobe`** عودتها دون تعديل الثنائية المستهدفة؛ لكن لأن كل استدعاء يُطلق فخّ نقطة توقّف برمجية (`int3`/`brk`) نحو النواة، اقصرها على الدوال الحساسة منخفضة التردد لتفادي استنزاف المعالج.
 - **الانتقال من الكشف إلى المنع عبر `BPF_LSM`:** خطّافات `Tracepoint`/`Kprobe`/`Uprobe` للمراقبة فقط؛ أما لمنع تنفيذ ملفات مشبوهة (مثل حظر تشغيل أي ثنائية من `/tmp` أو `/dev/shm`) فنربط خطّاف **`lsm/bprm_check_security`** الذي يستطيع إرجاع `-EPERM` لإيقاف التنفيذ داخل النواة قبل أن يبدأ!
 

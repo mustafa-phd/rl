@@ -392,8 +392,12 @@ pub enum PathError {
 /// 2. إذا احتوى `path.as_bytes()` على بايت صفري `0` (`\0`) فأعد `Err(PathError::NulByte)`.
 /// 3. إذا بدأ `path` بـ `'/'` أو `'\\'` فأعد `Err(PathError::AbsolutePath)`.
 /// 4. قسّم المسار عند `'/'` و `'\\'` (`path.split(['/', '\\'])`)؛ إذا كان أي مكوّن يساوي `".."`
-///    فأعد `Err(PathError::ParentTraversal)` (مع السماح بأسماء ملفات عادية تحوي نقطتين مثل `"report..v1.txt"`).
+///    فأعد `Err(PathError::ParentTraversal)` (مع السماح بأسماء ملفات عادية تحوي نقطتين مثل `"report..v1.txt"`
+///    ومسارات مثل `"pub/./a.txt"` الطبيعية على Linux).
 /// 5. وإلا أعد `Ok(path)`.
+///
+/// **ملاحظة نطاق:** تفترض هذه الدالة بيئة **Linux فقط** (لا تفحص بادئات أقراص Windows مثل `C:`
+/// كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه**.
 #[allow(unused_variables)]
 pub fn validate_landlock_rel_path(path: &str) -> Result<&str, PathError> {
     todo!("ارفض المسار الفارغ وبايتات NUL والمسارات المطلقة ومكوّنات .. ثم أعد Ok(path)")
