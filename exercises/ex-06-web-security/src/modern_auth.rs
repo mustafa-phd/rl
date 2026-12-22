@@ -582,6 +582,24 @@ mod tests {
         let mut other = RecoveryService::new();
         assert_eq!(recovery.session_version(7), 1);
 
+        // رفض معرّفات الرموز الفارغة أو المكوّنة من مسافات فقط
+        assert_eq!(
+            recovery.issue_email_verify(7, "").unwrap_err(),
+            ModernAuthError::EmptyTokenOrParameter
+        );
+        assert_eq!(
+            recovery.issue_email_verify(7, "   ").unwrap_err(),
+            ModernAuthError::EmptyTokenOrParameter
+        );
+        assert_eq!(
+            recovery.issue_password_reset(7, "").unwrap_err(),
+            ModernAuthError::EmptyTokenOrParameter
+        );
+        assert_eq!(
+            recovery.issue_password_reset(7, "   ").unwrap_err(),
+            ModernAuthError::EmptyTokenOrParameter
+        );
+
         let email_tok = recovery.issue_email_verify(7, "ev-1").unwrap();
         assert_eq!(email_tok.user_id(), 7);
         assert_eq!(email_tok.token_id(), "ev:7:ev-1");
@@ -660,6 +678,30 @@ mod tests {
             .unwrap();
 
         // رفض المعرّفات والتحدّيات الفارغة أو المكرّرة
+        assert_eq!(
+            verifier.register_credential(
+                "",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 0,
+                    is_synced_passkey: false,
+                    frozen: false,
+                },
+            ),
+            Err(ModernAuthError::EmptyTokenOrParameter)
+        );
+        assert_eq!(
+            verifier.register_credential(
+                "   ",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 0,
+                    is_synced_passkey: false,
+                    frozen: false,
+                },
+            ),
+            Err(ModernAuthError::EmptyTokenOrParameter)
+        );
         assert_eq!(
             verifier.register_credential(
                 "cred-hw",
@@ -786,6 +828,19 @@ mod tests {
             }),
             Err(ModernAuthError::CredentialOwnerMismatch)
         );
+        // عدم تطابق claimed_user_id مع expected_user_id المرتبط بالتحدّي
+        verifier
+            .issue_challenge("ch-user-mismatch", 7, true)
+            .unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                claimed_user_id: 99,
+                challenge: "ch-user-mismatch",
+                sign_count: 13,
+                ..valid
+            }),
+            Err(ModernAuthError::CredentialOwnerMismatch)
+        );
 
         // 7. كشف استنساخ المفتاح العتادي وتجميده فورًا ضد المحاولات اللاحقة
         verifier.issue_challenge("ch-6", 7, true).unwrap();
@@ -894,6 +949,10 @@ mod tests {
         assert_eq!(
             store.verify_and_rotate(&laptop, "val-1"),
             Err(ModernAuthError::RememberMeValidatorReused)
+        );
+        assert_eq!(
+            store.verify_and_rotate("sel-unknown:val-1", "val-new"),
+            Err(ModernAuthError::UnknownRememberMeSelector)
         );
 
         let (uid, rotated) = store.verify_and_rotate(&laptop, "val-2").unwrap();

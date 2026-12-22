@@ -191,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stripped_jpeg.len()
     );
 
-    // 5) Protocol, SSRF, HTTP Smuggling, Cache, Open Redirect, GraphQL & Concurrency (6.5 & 6.6)
+    // 5) Protocol, SSRF, HTTP Smuggling, Cache, Open Redirect, GraphQL & Concurrency (6.5, 6.5b & 6.6)
     let imds_v6 = IpAddr::from_str("::ffff:169.254.169.254")?;
     let public_ip = IpAddr::from_str("93.184.216.34")?;
     assert!(!is_safe_ssrf_ip(imds_v6));

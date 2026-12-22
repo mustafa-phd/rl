@@ -284,6 +284,16 @@ mod tests {
             "a b@company.com",
             "a\r\n@company.com",
             "älice@company.com",
+            ".alice@company.com",
+            "alice.@company.com",
+            "ali..ce@company.com",
+            "alice!@company.com",
+            "alice$bob@company.com",
+            "alice/bob@company.com",
+            "alice@-company.com",
+            "alice@company-.com",
+            "alice@comp_any.com",
+            "alice@comp!any.com",
         ] {
             assert_eq!(
                 CanonicalEmail::parse(invalid),
