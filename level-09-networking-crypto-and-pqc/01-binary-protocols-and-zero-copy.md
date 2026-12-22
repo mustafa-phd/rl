@@ -306,7 +306,7 @@ fn main() -> io::Result<()> {
 
 > **توحيد المهلة الإجمالية وحدّ إغراق الإطارات الفارغة (`len == 0`):** في الإنتاج يجب تمرير **`deadline: Instant`** واحد إلى `read_bounded_frame` (عبر `read_exact_with_deadline` الموضّحة أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس. كما أن السماح بإطارات فارغة (`len == 0` مثل إطارات `Ping`/`Keepalive`) دون سقف يفتح ثغرة **إغراق الإطارات الفارغة (`Empty-Frame / Ping Flood`)** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ لذا افرض حدًا لمعدل الإطارات لكل اتصال (**`MAX_FRAMES_PER_SEC`**) وافصل العميل المتجاوز فورًا.
 >
-> **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
+> **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وفكّ `QUIC Varint` القياسي (`decode_quic_varint`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص والمهلة الإجمالية ضد Slowloris (`read_bounded_frame_with_deadline`) في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
 >
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات أولًا، ثم فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ طول `Big-Endian`، ومعالجة البتر التدريجي الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
