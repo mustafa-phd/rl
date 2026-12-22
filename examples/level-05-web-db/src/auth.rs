@@ -996,9 +996,12 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     /// 1. رفض `alg: none` (بأي حالة أحرف) والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي استعلام `JWKS`.
     /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
     /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
-    ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، جلب `fetch_jwks().await` مرة واحدة
-    ///    (بأمان ضد الإلغاء: لا يُسجَّل وقت التبريد إلا بعد نجاح الجلب)، والتحقق من أن اللقطة
-    ///    غير فارغة وخالية من تكرار `kid` قبل نشرها عبر `send_replace`.
+    ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، وجلب `fetch_jwks().await` مرة واحدة:
+    ///    - **إلغاء المستقبل (`Cancel-Safety`):** إسقاط `.await` قبل اكتماله لا يختم التبريد،
+    ///      فيُعيد الطلب التالي المحاولة فورًا دون قفل التحديثات.
+    ///    - **فشل مكتمل أو حمولة مشوَّهة:** فور اكتمال `.await` يُسجَّل وقت التبريد قبل فحص الخطأ (`?`)
+    ///      وقبل رفض اللقطة الفارغة أو `kid` الفارغ/المكرر، مع الإبقاء على اللقطة المخزَّنة الصالحة
+    ///      دون مسحها عبر `send_replace`.
     /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (يرفض `HS256` حتى لو وُقّع ببايتات المفتاح العام).
     /// 5. التحقق من توقيع `Ed25519` والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
     pub async fn verify_jwt(
@@ -1055,11 +1058,16 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             }
         }
 
-        // أمان ضد الإلغاء (Cancel-Safe): لا نسجّل وقت التبريد قبل `.await` حتى لا يؤدي إلغاء
-        // المستقبل تحت `TimeoutLayer` إلى قفل التحديثات طوال فترة التبريد.
-        let refreshed = self.provider.fetch_jwks().await?;
+        // أمان ضد الإلغاء مقابل تضخيم الفشل: لا نسجّل وقت التبريد قبل `.await` (فإلغاء المستقبل
+        // تحت `TimeoutLayer` يترك `last_refresh` دون تغيير)، لكن فور اكتمال `fetch_jwks().await`
+        // نختم التبريد مباشرةً قبل `?` وقبل فحص صحة اللقطة حتى لا تتسبّب الأخطاء أو الحمولة
+        // المشوَّهة في إغراق مزوّد الهوية.
+        let fetch_res = self.provider.fetch_jwks().await;
+        *last_refresh = Some(self.clock.now());
+        let refreshed = fetch_res?;
 
-        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو مكررًا.
+        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو مكررًا
+        // قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
         if refreshed.is_empty() {
             return Err(AuthError::EmptyJwks);
         }
@@ -1075,7 +1083,6 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         }
 
         let new_snapshot = Arc::new(next_keys);
-        *last_refresh = Some(self.clock.now());
         self.keys_tx.send_replace(Arc::clone(&new_snapshot));
         drop(last_refresh);
 
@@ -2293,11 +2300,13 @@ mod tests {
         let sk_v1 = SigningKey::from_bytes(&[0x1A; 32]);
         let sk_v2 = SigningKey::from_bytes(&[0x2B; 32]);
 
+        let clock = Arc::new(ManualClock::new());
         let provider = MockJwksProvider::new(vec![]);
-        let verifier = JwksVerifier::new(
+        let verifier = JwksVerifier::with_clock(
             vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
             60,
             provider,
+            Arc::clone(&clock),
         );
 
         let claims = sample_jwt_claims();
@@ -2316,7 +2325,8 @@ mod tests {
             Ok(claims.clone())
         );
 
-        // 2. استلام قائمة تحوي kid مكررًا يُرفض دون مسح المفتاح الصالح kid-v1
+        // 2. بعد انقضاء التبريد: استلام قائمة تحوي kid مكررًا يُرفض دون مسح المفتاح الصالح kid-v1
+        clock.advance_secs(60);
         verifier.provider.set_keys(vec![
             (sk_v1.verifying_key(), "kid-dup".to_string()),
             (sk_v2.verifying_key(), "kid-dup".to_string()),
@@ -2330,6 +2340,114 @@ mod tests {
             verifier.verify_jwt(&tok_v1, &policy, None).await,
             Ok(claims)
         );
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        enum RefreshOutcome {
+            Failed,
+            Empty,
+            MissingKid(VerifyingKey),
+            DuplicateKid(VerifyingKey, VerifyingKey),
+        }
+
+        struct FaultyJwksProvider {
+            fetch_count: AtomicUsize,
+            outcome: RefreshOutcome,
+        }
+
+        impl FaultyJwksProvider {
+            fn new(outcome: RefreshOutcome) -> Self {
+                Self {
+                    fetch_count: AtomicUsize::new(0),
+                    outcome,
+                }
+            }
+
+            fn fetch_count(&self) -> usize {
+                self.fetch_count.load(Ordering::SeqCst)
+            }
+        }
+
+        impl JwksProvider for FaultyJwksProvider {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+                self.fetch_count.fetch_add(1, Ordering::SeqCst);
+                match &self.outcome {
+                    RefreshOutcome::Failed => {
+                        Err(AuthError::JwksRefreshFailed("upstream 503".to_string()))
+                    }
+                    RefreshOutcome::Empty => Ok(vec![]),
+                    RefreshOutcome::MissingKid(vk) => Ok(vec![JwkEntry::ed25519("", *vk)]),
+                    RefreshOutcome::DuplicateKid(vk1, vk2) => Ok(vec![
+                        JwkEntry::ed25519("kid-dup", *vk1),
+                        JwkEntry::ed25519("kid-dup", *vk2),
+                    ]),
+                }
+            }
+        }
+
+        let sk_v1 = SigningKey::from_bytes(&[0x5E; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x6F; 32]);
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+        let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+
+        let cases = [
+            (
+                RefreshOutcome::Failed,
+                AuthError::JwksRefreshFailed("upstream 503".to_string()),
+            ),
+            (RefreshOutcome::Empty, AuthError::EmptyJwks),
+            (
+                RefreshOutcome::MissingKid(sk_v2.verifying_key()),
+                AuthError::MissingKeyId,
+            ),
+            (
+                RefreshOutcome::DuplicateKid(sk_v1.verifying_key(), sk_v2.verifying_key()),
+                AuthError::DuplicateKeyId("kid-dup".to_string()),
+            ),
+        ];
+
+        for (outcome, expected_first_err) in cases {
+            let clock = Arc::new(ManualClock::new());
+            let verifier = JwksVerifier::with_clock(
+                vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+                60,
+                FaultyJwksProvider::new(outcome),
+                Arc::clone(&clock),
+            );
+
+            // 5 طلبات متتالية بـ kid مجهول تحت ساعة مجمَّدة وفترة تبريد 60 ثانية -> استدعاء واحد فقط.
+            assert_eq!(
+                verifier.verify_jwt(&tok_v2, &policy, None).await,
+                Err(expected_first_err.clone())
+            );
+            for _ in 0..4 {
+                assert_eq!(
+                    verifier.verify_jwt(&tok_v2, &policy, None).await,
+                    Err(AuthError::UnknownKeyId("kid-v2".to_string()))
+                );
+            }
+            assert_eq!(verifier.provider.fetch_count(), 1);
+
+            // الكاش الصالح يظل فعّالًا بعد كل فشل أو حمولة مشوَّهة.
+            assert_eq!(verifier.cached_key_count(), 1);
+            assert_eq!(
+                verifier.verify_jwt(&tok_v1, &policy, None).await,
+                Ok(claims.clone())
+            );
+
+            // بعد انقضاء التبريد (60s) يُسمح بمحاولة جديدة.
+            clock.advance_secs(60);
+            assert_eq!(
+                verifier.verify_jwt(&tok_v2, &policy, None).await,
+                Err(expected_first_err)
+            );
+            assert_eq!(verifier.provider.fetch_count(), 2);
+        }
     }
 
     #[tokio::test]

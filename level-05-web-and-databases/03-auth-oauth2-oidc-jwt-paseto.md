@@ -112,20 +112,22 @@ impl JwksCache {
 
     fn resolve_with_refresh<F>(&mut self, kid: &str, now_tick: u64, refresh: F) -> Result<(Alg, u64), &'static str>
     where
-        F: FnOnce() -> Vec<(&'static str, Alg, u64)>,
+        F: FnOnce() -> Result<Vec<(&'static str, Alg, u64)>, &'static str>,
     {
         if let Some(&entry) = self.keys.get(kid) { return Ok(entry); }
         if self.last_refresh_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
             return Err("unknown kid (refresh cooldown active)");
         }
         let fetched = refresh();
+        // ختم التبريد فور اكتمال الجلب (قبل فحص الخطأ أو الحمولة المشوَّهة) لمنع إغراق مزوّد الهوية
+        self.last_refresh_tick = Some(now_tick);
+        let fetched = fetched?;
         if fetched.is_empty() { return Err("empty jwks rejected"); }
         let mut next = HashMap::with_capacity(fetched.len());
         for (k, a, v) in fetched {
+            if k.is_empty() { return Err("empty kid in jwks rejected"); }
             if next.insert(k, (a, v)).is_some() { return Err("duplicate kid in jwks rejected"); }
         }
-        // تسجيل وقت التحديث فقط بعد نجاح الجلب والتحقق (آمن ضد الإلغاء والفشل)
-        self.last_refresh_tick = Some(now_tick);
         self.keys = next;
         self.keys.get(kid).copied().ok_or("unknown kid after refresh")
     }
@@ -136,12 +138,20 @@ fn main() {
     let mut refresh_calls = 0usize;
     let entry = jwks.resolve_with_refresh("key-2026-02", 1500, || {
         refresh_calls += 1;
-        vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)]
+        Ok(vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)])
     }).unwrap();
     assert_eq!((entry, refresh_calls), ((Alg::EdDsa, 4242), 1));
     // إغراق kid مجهول أثناء التبريد (1505 - 1500 < 30) لا يُشغّل التحديث
-    assert!(jwks.resolve_with_refresh("kid-attacker", 1505, || { refresh_calls += 1; vec![] }).is_err());
+    assert!(jwks.resolve_with_refresh("kid-attacker", 1505, || { refresh_calls += 1; Ok(vec![]) }).is_err());
     assert_eq!(refresh_calls, 1);
+    // فشل الجلب المكتمل يختم التبريد ويُبقي الكاش الصالح فعّالًا
+    assert_eq!(jwks.resolve_with_refresh("kid-missing", 1530, || { refresh_calls += 1; Err("idp 503") }), Err("idp 503"));
+    assert!(jwks.resolve_with_refresh("kid-missing", 1535, || { refresh_calls += 1; Err("idp 503") }).is_err());
+    assert_eq!(refresh_calls, 2);
+    // حمولة JWKS الفارغة أو المكررة تختم التبريد أيضًا دون مسح المفاتيح المخزَّنة
+    assert_eq!(jwks.resolve_with_refresh("kid-missing", 1560, || { refresh_calls += 1; Ok(vec![]) }), Err("empty jwks rejected"));
+    assert!(jwks.resolve_with_refresh("kid-missing", 1565, || { refresh_calls += 1; Ok(vec![]) }).is_err());
+    assert_eq!((refresh_calls, jwks.resolve_with_refresh("key-2026-01", 1565, || unreachable!())), (3, Ok((Alg::EdDsa, 9917))));
 
     let mut rev = RevocationStore::default();
     rev.revoke_until("jti-old-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
@@ -325,7 +335,7 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
             let snapshot = Arc::clone(&*state.jwks_tx.borrow());
             snapshot.get(&kid).map(|e| (e.alg, e.key.clone()))
         }
-        .ok_or(StatusCode::UNAUTHORIZED)?; // المسار البطيء: refresh_gate.lock().await ثم رفض JWKS الفارغ/kid المكرر قبل send_replace وتسجيل Instant بعد نجاح الجلب فقط
+        .ok_or(StatusCode::UNAUTHORIZED)?; // المسار البطيء: refresh_gate.lock().await ثم ختم Instant فور اكتمال fetch_jwks().await ورفض JWKS الفارغ/kid الفارغ أو المكرر قبل send_replace
 
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS (يرفض خلط EdDSA -> HS256 فورًا)
         let mut val = Validation::new(pinned_alg);
@@ -536,7 +546,9 @@ fn main() { let _ = bad_extract(); }
   - **`nonce`:** قيمة عشوائية يُرسلها التطبيق في طلب `/authorize` ويوقّعها المزوّد داخل `ID Token` لمنع **Replay Attack** واستبدال `ID Token`.
 - **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وتحصين التحديث (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**. عند ورود طلب:
   1. **المسار السريع (بلا انتظار):** يقرأ الطلب أحدث لقطة `Arc` من `watch` ويتحقق من توقيع `Ed25519` مباشرةً، حتى لو كان هناك تحديث `JWKS` شبكي بطيء قيد التنفيذ في مهمة أخرى.
-  2. **المسار البطيء (أحادي الرحلة + تبريد رتيب وآمن ضد الإلغاء):** عند غياب `kid`، تنتظر المهام المتنافسة خلف **`tokio::sync::Mutex<Option<Instant>>`**، فتعيد فحص اللقطة بعد أخذ القفل (**Single-Flight Deduplication**)، ثم تفحص مدة التبريد باستخدام **ساعة رتيبة (`Instant`)** لتجنّب قفزات **NTP** ومنع **تضخيم الحرمان من الخدمة (`DoS Amplification`)**. **تحصين حتمي:** سجّل `last_refresh` **فقط بعد نجاح `fetch_jwks().await`** (أو تراجع عنه عند الإلغاء/الفشل — **Cancel-Safe Cooldown**) حتى لا يُقفل التحديث عند إلغاء مهمة أو خطأ عابر، و **ارفض قوائم JWKS الفارغة (`[]`) أو أي `kid` مكرر قبل `send_replace`** للإبقاء على اللقطة الصالحة الحالية دون كسر المصادقة.
+  2. **المسار البطيء (أحادي الرحلة + تبريد رتيب وآمن ضد الإلغاء):** عند غياب `kid`، تنتظر المهام المتنافسة خلف **`tokio::sync::Mutex<Option<Instant>>`**، فتعيد فحص اللقطة بعد أخذ القفل (**Single-Flight Deduplication**)، ثم تفحص مدة التبريد بساعة رتيبة (**`Instant`**) لتجنّب قفزات **NTP** ومنع **تضخيم الحرمان من الخدمة (`DoS Amplification`)**. ميّز بوضوح بين حالتين عند **`fetch_jwks().await`**:
+     - **إلغاء المستقبل قبل اكتمال `.await` (`Cancel-Safety`):** لا تختم `last_refresh` قبل `.await`؛ فإذا أُسقط المستقبل تحت `TimeoutLayer` يظل `last_refresh` دون تغيير ويستطيع الطلب التالي إعادة المحاولة فورًا دون حظر.
+     - **اكتمال `.await` بفشل شبكي أو حمولة مشوَّهة:** اختم `last_refresh = Some(clock.now())` **فور عودة `.await`** قبل معالجة الخطأ (`?`) وقبل فحص الحمولة — فترك التبريد مفتوحًا عند تعطل مزوّد الهوية أو عودة `JWKS` فارغًا/مكررًا يتيح لطلبات `kid` مجهولة إغراق المزوّد المعطَّل. وبعد ختم التبريد، **ارفض القوائم الفارغة (`[]`) أو أي `kid` فارغ أو مكرر قبل `send_replace`** حتى تبقى اللقطة الصالحة المخزَّنة فعّالة دون انقطاع.
   3. **الدفاع ضد خلط الخوارزميات (`EdDSA -> HS256`):** لا تثق أبدًا بحقول `jku`/`x5u` ولا بـ `header.alg`؛ طابق `header.alg` بصرامة ضد `entry.alg` الموثوق في `JWKS` حتى يُرفض أي رمز `alg: "HS256"` موقَّع ببايتات المفتاح العام `Ed25519` فورًا بـ `UnsupportedAlgorithm`.
 
 ### 3. `JWT` (`RFC 7519`) مقابل `PASETO` (`v4.local` / `v4.public`) وتدوير `Refresh Token`

@@ -573,6 +573,12 @@ pub enum JwksResolveError {
     AlgorithmMismatch,
     /// فشل جلب مفاتيح `JWKS` من المصدر.
     RefreshFailed,
+    /// عادت قائمة مفاتيح `JWKS` فارغة (`[]`)، فتُرفض دون مسح الكاش الصالح.
+    EmptyJwks,
+    /// تحتوي استجابة `JWKS` على مدخل بمعرّف `kid` فارغ، فتُرفض دون مسح الكاش الصالح.
+    EmptyKeyId,
+    /// تحتوي استجابة `JWKS` على معرّف `kid` مكرر، فتُرفض دون مسح الكاش الصالح.
+    DuplicateKeyId,
 }
 
 /// كاش مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
@@ -605,10 +611,15 @@ impl JwksCache {
     /// 2. إن غاب `kid`:
     ///    - إن كان `last_refresh_unix` موجودًا و`now_unix.saturating_sub(last) < self.cooldown_secs`،
     ///      لا تستدعِ `refresh` وأعد فورًا `Err(JwksResolveError::UnknownKeyId)`.
-    ///    - وإلا سجّل `self.last_refresh_unix = Some(now_unix)`، استدعِ `refresh()` مرة واحدة:
-    ///      إن أعاد `None` فأعد `Err(JwksResolveError::RefreshFailed)`؛ وإن أعاد `Some(new_keys)`
-    ///      فاستبدل `self.keys` وأعد البحث عن `kid` مرة واحدة (إن ظل غائبًا أعد `UnknownKeyId`،
-    ///      وإلا طابق `header_alg == pinned_alg`).
+    ///    - وإلا استدعِ `refresh()` مرة واحدة، ثم **سجّل `self.last_refresh_unix = Some(now_unix)` فور عودتها**
+    ///      قبل فحص الفشل أو صحة الحمولة (حتى يظل التبريد فعّالًا بعد فشل الجلب أو الحمولة المشوَّهة):
+    ///      - إن أعادت `None` فأعد `Err(JwksResolveError::RefreshFailed)` دون مسح `self.keys`.
+    ///      - إن أعادت `Some(new_keys)`:
+    ///        - إن كانت فارغة فأعد `Err(JwksResolveError::EmptyJwks)` دون مسح `self.keys`.
+    ///        - ابنِ خريطة جديدة وتحقّق لكل `(k, alg)`: إن كان `k.is_empty()` فأعد `EmptyKeyId`،
+    ///          وإن تكرر `k` فأعد `DuplicateKeyId` — دائمًا دون مسح `self.keys`.
+    ///        - بعد نجاح كل الفحوصات فقط استبدل `self.keys` بالخريطة الجديدة، وأعد البحث عن `kid`
+    ///          (إن ظل غائبًا أعد `UnknownKeyId`، وإلا طابق `header_alg == pinned_alg`).
     pub fn resolve_and_pin_alg<F>(
         &mut self,
         _kid: &str,
@@ -620,7 +631,9 @@ impl JwksCache {
         F: FnOnce() -> Option<Vec<(String, String)>>,
     {
         let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
-        todo!("ابحث في الكاش، وحدث مرة واحدة بعد التبريد عند الغياب، وثبّت الخوارزمية ضد المفتاح")
+        todo!(
+            "ابحث في الكاش، وحدّث مرة واحدة بعد التبريد مع ختم last_refresh_unix فور عودة refresh()، وارفض القائمة الفارغة أو kid الفارغ/المكرر دون مسح self.keys، ثم ثبّت الخوارزمية"
+        )
     }
 }
 
@@ -1221,6 +1234,103 @@ mod tests {
             Err(JwksResolveError::UnknownKeyId)
         );
         assert_eq!(refresh_calls, 2);
+    }
+
+    #[test]
+    fn jwks_cache_rejects_malformed_jwks_preserves_cache_and_enforces_cooldown_after_failure() {
+        let mut cache = JwksCache::new(&[("k1", "EdDSA")], 30);
+        let mut refresh_calls = 0usize;
+
+        // 1. فشل الجلب (None) يُعيد RefreshFailed ويختم التبريد دون مسح k1
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_000, || {
+                refresh_calls += 1;
+                None
+            }),
+            Err(JwksResolveError::RefreshFailed)
+        );
+        assert_eq!(refresh_calls, 1);
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_010, || {
+                refresh_calls += 1;
+                None
+            }),
+            Err(JwksResolveError::UnknownKeyId)
+        );
+        assert_eq!(refresh_calls, 1);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 2_010, || unreachable!()),
+            Ok(())
+        );
+
+        // 2. قائمة فارغة [] تُرفض بـ EmptyJwks وتختم التبريد دون مسح k1
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_030, || {
+                refresh_calls += 1;
+                Some(vec![])
+            }),
+            Err(JwksResolveError::EmptyJwks)
+        );
+        assert_eq!(refresh_calls, 2);
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_040, || {
+                refresh_calls += 1;
+                Some(vec![])
+            }),
+            Err(JwksResolveError::UnknownKeyId)
+        );
+        assert_eq!(refresh_calls, 2);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 2_040, || unreachable!()),
+            Ok(())
+        );
+
+        // 3. مدخل بـ kid فارغ يُرفض بـ EmptyKeyId ويختم التبريد دون مسح k1
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_060, || {
+                refresh_calls += 1;
+                Some(vec![("".to_string(), "EdDSA".to_string())])
+            }),
+            Err(JwksResolveError::EmptyKeyId)
+        );
+        assert_eq!(refresh_calls, 3);
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_070, || {
+                refresh_calls += 1;
+                Some(vec![("".to_string(), "EdDSA".to_string())])
+            }),
+            Err(JwksResolveError::UnknownKeyId)
+        );
+        assert_eq!(refresh_calls, 3);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 2_070, || unreachable!()),
+            Ok(())
+        );
+
+        // 4. kid مكرر يُرفض بـ DuplicateKeyId ويختم التبريد دون مسح k1
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_090, || {
+                refresh_calls += 1;
+                Some(vec![
+                    ("k-dup".to_string(), "EdDSA".to_string()),
+                    ("k-dup".to_string(), "EdDSA".to_string()),
+                ])
+            }),
+            Err(JwksResolveError::DuplicateKeyId)
+        );
+        assert_eq!(refresh_calls, 4);
+        assert_eq!(
+            cache.resolve_and_pin_alg("missing", "EdDSA", 2_100, || {
+                refresh_calls += 1;
+                Some(vec![])
+            }),
+            Err(JwksResolveError::UnknownKeyId)
+        );
+        assert_eq!(refresh_calls, 4);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 2_100, || unreachable!()),
+            Ok(())
+        );
     }
 
     #[test]
