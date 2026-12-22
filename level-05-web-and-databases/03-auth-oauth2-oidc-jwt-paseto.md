@@ -265,7 +265,7 @@ fn main() {
 يربط المستخرج `FromRequestParts<Arc<AuthState>>` لقطة `JWKS` الخالية من الأقفال (`tokio::sync::watch`) بحارس التبريد (`refresh_gate`) وفحص `typ == "at+jwt"` و`exp - iat <= 900s` وفحص إلغاء `jti` قبل تسليم `VerifiedUser` لأي معالج `Axum`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و axum_extra و tower و jsonwebtoken و pasetors و oauth2 و openidconnect]
+// [خارجي: يتطلب axum = "0.8" و axum_extra و tokio و serde و jsonwebtoken و pasetors و oauth2 و openidconnect]
 use axum::{extract::FromRequestParts, http::{request::Parts, StatusCode}, routing::get, Router};
 use axum_extra::{headers::{authorization::Bearer, Authorization}, TypedHeader};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};

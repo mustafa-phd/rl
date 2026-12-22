@@ -119,7 +119,7 @@ fn main() {
 ### الحزم الإنتاجية في Rust (`sqlx`, `Command`, `Askama`, `ammonia`, `regex`)
 
 ```rust,ignore
-// [خارجي: يتطلب sqlx, ammonia, regex, std::process::Command]
+// [خارجي: يتطلب ammonia, regex, std::process::Command]
 use std::process::Command;
 
 // ✅ Command Injection Prevention: تمرير كل وسيط كعنصر مستقل بلا غلاف shell (لا sh -c!)
