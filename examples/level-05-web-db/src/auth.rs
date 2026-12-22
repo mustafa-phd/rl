@@ -130,6 +130,13 @@ pub enum AuthError {
     TokenRevoked(String),
     #[error("token jti claim is missing or empty")]
     MissingJti,
+    #[error(
+        "revocation store retention leeway ({store_leeway_secs}s) is shorter than JWT policy leeway ({policy_leeway_secs}s)"
+    )]
+    RevocationLeewayMismatch {
+        store_leeway_secs: u64,
+        policy_leeway_secs: u64,
+    },
     #[error("JWT header is missing required 'kid'")]
     MissingKeyId,
     #[error("unknown JWT key id '{0}'")]
@@ -703,6 +710,13 @@ fn enforce_jti_revocation(
     leeway_secs: u64,
     revocations: &dyn RevocationStore,
 ) -> Result<(), AuthError> {
+    let store_leeway_secs = revocations.retention_leeway_secs();
+    if store_leeway_secs < leeway_secs {
+        return Err(AuthError::RevocationLeewayMismatch {
+            store_leeway_secs,
+            policy_leeway_secs: leeway_secs,
+        });
+    }
     if jti.trim().is_empty() {
         return Err(AuthError::MissingJti);
     }
@@ -756,6 +770,9 @@ pub fn open_paseto_v4_local(
 pub trait RevocationStore: Send + Sync {
     /// يعيد `true` إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`.
     fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+
+    /// يعيد هامش الاحتفاظ بالثواني الذي يضمن المخزن بقاء قيود الإلغاء خلاله بعد انتهاء صلاحية الرمز (`exp`).
+    fn retention_leeway_secs(&self) -> u64;
 }
 
 /// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة
@@ -883,6 +900,10 @@ impl RevocationList {
 impl RevocationStore for RevocationList {
     fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
         RevocationList::is_revoked_at(self, jti, now_unix)
+    }
+
+    fn retention_leeway_secs(&self) -> u64 {
+        self.max_leeway_secs
     }
 }
 
@@ -1717,6 +1738,10 @@ mod tests {
             fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
                 self.entries.get(jti).is_some_and(|&exp| now_unix < exp)
             }
+
+            fn retention_leeway_secs(&self) -> u64 {
+                DEFAULT_JWT_MAX_LEEWAY_SECS
+            }
         }
 
         let hs_key = Hs256Key::new([0x46; 32]);
@@ -1795,6 +1820,153 @@ mod tests {
         assert!(bounded.is_revoked_at("jti-max", u64::MAX - 1));
         assert_eq!(bounded.prune_expired(u64::MAX - 1), 0);
         assert_eq!(bounded.prune_expired(u64::MAX), 1);
+    }
+
+    #[tokio::test]
+    async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_policy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SpyRevocationStore {
+            leeway_secs: u64,
+            lookup_calls: AtomicUsize,
+        }
+
+        impl RevocationStore for SpyRevocationStore {
+            fn is_revoked_at(&self, _jti: &str, _now_unix: u64) -> bool {
+                self.lookup_calls.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+
+            fn retention_leeway_secs(&self) -> u64 {
+                self.leeway_secs
+            }
+        }
+
+        let hs_key = Hs256Key::new([0x51; 32]);
+        let sk = SigningKey::from_bytes(&[0x52; 32]);
+        let provider =
+            MockJwksProvider::new(vec![(sk.verifying_key(), "kid-mismatch".to_string())]);
+        let jwks_verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-mismatch", sk.verifying_key())],
+            30,
+            provider,
+        );
+
+        let claims = sample_jwt_claims();
+        let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
+        let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-mismatch", &claims).unwrap();
+
+        // 1. مخزن بهامش 0 مع سياسة بهامش 30: يفشل بفشل مغلق حتى بعد تقليم القيد عند exp
+        // ويمنع بعث الرمز الملغى أثناء نافذة انحراف الساعة (claims.exp + 10)
+        let zero_store = RevocationList::with_max_leeway(0).unwrap();
+        assert_eq!(zero_store.retention_leeway_secs(), 0);
+        zero_store.revoke_until(&claims.jti, claims.exp);
+        assert_eq!(zero_store.prune_expired(claims.exp), 1);
+
+        let mut leeway_policy = sample_jwt_policy(claims.exp + 10);
+        leeway_policy.leeway_secs = 30;
+        let expected_err = Err(AuthError::RevocationLeewayMismatch {
+            store_leeway_secs: 0,
+            policy_leeway_secs: 30,
+        });
+
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &leeway_policy, &zero_store),
+            expected_err
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &leeway_policy, Some(&zero_store))
+                .await,
+            expected_err
+        );
+
+        // 2. حتى للرموز السليمة غير الملغاة، يجب أن يفشل التكوين غير المتطابق بفشل مغلق قبل استدعاء is_revoked_at
+        let spy_store = SpyRevocationStore {
+            leeway_secs: 5,
+            lookup_calls: AtomicUsize::new(0),
+        };
+        let mut active_policy = sample_jwt_policy(1_700_000_100);
+        active_policy.leeway_secs = 10;
+        let expected_spy_err = Err(AuthError::RevocationLeewayMismatch {
+            store_leeway_secs: 5,
+            policy_leeway_secs: 10,
+        });
+
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &active_policy, &spy_store),
+            expected_spy_err
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &active_policy, Some(&spy_store))
+                .await,
+            expected_spy_err
+        );
+        assert_eq!(spy_store.lookup_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
+        let hs_key = Hs256Key::new([0x53; 32]);
+        let sk = SigningKey::from_bytes(&[0x54; 32]);
+        let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-match".to_string())]);
+        let jwks_verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-match", sk.verifying_key())],
+            30,
+            provider,
+        );
+
+        let claims = sample_jwt_claims();
+        let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
+        let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-match", &claims).unwrap();
+
+        // تطابق تام: store_leeway_secs == policy.leeway_secs == 5
+        let exact_store = RevocationList::with_max_leeway(5).unwrap();
+        assert_eq!(exact_store.retention_leeway_secs(), 5);
+        let mut active_policy = sample_jwt_policy(1_700_000_100);
+        active_policy.leeway_secs = 5;
+
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &active_policy, &exact_store),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &active_policy, Some(&exact_store))
+                .await,
+            Ok(claims.clone())
+        );
+
+        // إلغاء الرمز ثم التقليم عند exp لا يزيل القيد قبل exp + 5، فيظل مرفوضًا أثناء نافذة الـ leeway
+        exact_store.revoke_until(&claims.jti, claims.exp);
+        assert_eq!(exact_store.prune_expired(claims.exp), 0);
+        let mut leeway_policy = sample_jwt_policy(claims.exp + 4);
+        leeway_policy.leeway_secs = 5;
+
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &leeway_policy, &exact_store),
+            Err(AuthError::TokenRevoked(claims.jti.clone()))
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &leeway_policy, Some(&exact_store))
+                .await,
+            Err(AuthError::TokenRevoked(claims.jti.clone()))
+        );
+
+        // مخزن أكبر من هامش السياسة: store_leeway_secs (10) > policy.leeway_secs (5)
+        let wider_store = RevocationList::with_max_leeway(10).unwrap();
+        assert_eq!(
+            verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &active_policy, &wider_store),
+            Ok(claims.clone())
+        );
+        assert_eq!(
+            jwks_verifier
+                .verify_jwt(&ed_token, &active_policy, Some(&wider_store))
+                .await,
+            Ok(claims)
+        );
     }
 
     struct MockJwksProvider {
