@@ -128,7 +128,8 @@ impl DurableJobStore {
         EnqueueOutcome::Enqueued(id)
     }
 
-    /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`).
+    /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`
+    /// بشرط `attempts < max_attempts`؛ أمّا العقود المنتهية التي استنفدت محاولاتها فتنتقل مباشرةً إلى `DeadLetter`).
     pub fn claim_next(
         &self,
         worker_id: &str,
@@ -136,14 +137,36 @@ impl DurableJobStore {
         now: Instant,
     ) -> Option<LeasedJob> {
         let mut inner = self.inner.lock().expect("job store mutex poisoned");
-        let candidate_id = inner.order.iter().copied().find(|id| {
-            inner.jobs.get(id).is_some_and(|job| match &job.status {
-                JobStatus::Queued => job.run_at <= now,
-                JobStatus::Leased { locked_until, .. } => *locked_until <= now,
-                JobStatus::Completed | JobStatus::DeadLetter { .. } => false,
-            })
-        })?;
+        let mut candidate_id = None;
 
+        for idx in 0..inner.order.len() {
+            let id = inner.order[idx];
+            let Some(job) = inner.jobs.get_mut(&id) else {
+                continue;
+            };
+            match &job.status {
+                JobStatus::Queued if job.run_at <= now => {
+                    candidate_id = Some(id);
+                    break;
+                }
+                JobStatus::Leased { locked_until, .. } if *locked_until <= now => {
+                    if job.attempts >= job.max_attempts {
+                        job.status = JobStatus::DeadLetter {
+                            last_error: format!(
+                                "lease expired after exhausting max_attempts ({})",
+                                job.max_attempts
+                            ),
+                        };
+                    } else {
+                        candidate_id = Some(id);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let candidate_id = candidate_id?;
         inner.next_lease_token += 1;
         let lease_token = inner.next_lease_token;
         let job = inner.jobs.get_mut(&candidate_id)?;
@@ -397,6 +420,8 @@ where
             // مهمة تمديد الإيجار الدورية (Heartbeat) طوال تنفيذ المهمة
             let hb_store = store_clone.clone();
             let hb_stop = CancellationToken::new();
+            // حارس RAII يضمن إلغاء نبض القلب فورًا حتى عند abort_all() أو panic داخل المعالج
+            let _hb_guard = hb_stop.clone().drop_guard();
             let hb_stop_child = hb_stop.clone();
             let hb_handle = tokio::spawn(async move {
                 loop {
@@ -654,5 +679,141 @@ mod tests {
         assert_eq!(store.get_job(1).unwrap().status, JobStatus::Completed);
         assert_eq!(store.get_job(2).unwrap().status, JobStatus::Queued);
         assert_eq!(store.get_job(2).unwrap().attempts, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aborted_worker_after_shutdown_grace_stops_heartbeat_and_allows_reclaim() {
+        let store = DurableJobStore::new();
+        let now = Instant::now();
+        store.enqueue("job:hung-abort", "hang", 3, now);
+
+        let cancel = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let started_h = Arc::clone(&started);
+
+        let lease_duration = Duration::from_millis(120);
+        let config = WorkerPoolConfig {
+            worker_id: "node-hung".to_string(),
+            max_concurrency: 1,
+            lease_duration,
+            heartbeat_interval: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_millis(40),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
+                let started = Arc::clone(&started_h);
+                async move {
+                    started.notify_one();
+                    // تجاهل إشارة الإيقاف لمحاكاة مهمة معلّقة تتجاوز shutdown_grace وتُوقف عبر abort_all()
+                    std::future::pending::<Result<(), String>>().await
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        cancel.cancel();
+        let _report = worker_task.await.unwrap();
+
+        // بعد إيقاف العامل يجب أن يتوقف نبض القلب فورًا عبر DropGuard فينتهي العقد وتُسترد المهمة
+        tokio::time::sleep(lease_duration + Duration::from_millis(60)).await;
+        let reclaimed = store
+            .claim_next("node-recovery", Duration::from_secs(5), Instant::now())
+            .expect("aborted job lease should expire once heartbeat stops");
+        assert_eq!(reclaimed.id, 1);
+        assert_eq!(reclaimed.attempt, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn panicking_handler_stops_heartbeat_and_allows_reclaim() {
+        let store = DurableJobStore::new();
+        let now = Instant::now();
+        store.enqueue("job:panic-handler", "boom", 3, now);
+
+        let cancel = CancellationToken::new();
+        let started = Arc::new(Notify::new());
+        let started_h = Arc::clone(&started);
+
+        let lease_duration = Duration::from_millis(120);
+        let config = WorkerPoolConfig {
+            worker_id: "node-panic".to_string(),
+            max_concurrency: 1,
+            lease_duration,
+            heartbeat_interval: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(10),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_millis(200),
+        };
+
+        let store_clone = store.clone();
+        let cancel_clone = cancel.clone();
+        let worker_task = tokio::spawn(async move {
+            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
+                let started = Arc::clone(&started_h);
+                async move {
+                    started.notify_one();
+                    panic!("simulated worker handler panic");
+                }
+            })
+            .await
+        });
+
+        started.notified().await;
+        cancel.cancel();
+        let _report = worker_task.await.unwrap();
+
+        // تفكيك المكدس عند panic يُسقط DropGuard فيتوقف نبض القلب وينتهي عقد الإيجار للاسترداد الآمن
+        tokio::time::sleep(lease_duration + Duration::from_millis(60)).await;
+        let reclaimed = store
+            .claim_next("node-recovery", Duration::from_secs(5), Instant::now())
+            .expect("panicked job lease should expire once heartbeat stops");
+        assert_eq!(reclaimed.id, 1);
+        assert_eq!(reclaimed.attempt, 2);
+    }
+
+    #[test]
+    fn expired_lease_moves_to_dlq_at_max_attempts_instead_of_reclaiming_forever() {
+        let store = DurableJobStore::new();
+        let t0 = Instant::now();
+        let lease = Duration::from_secs(5);
+
+        store.enqueue("poison:expired", "crash-loop", 2, t0);
+        store.enqueue("healthy:next", "ok", 2, t0 + Duration::from_secs(12));
+
+        // المحاولة 1: يُسحب العقد ثم ينهار العامل دون fail_or_dlq
+        let j1 = store.claim_next("worker-1", lease, t0).unwrap();
+        assert_eq!(j1.id, 1);
+        assert_eq!(j1.attempt, 1);
+
+        // المحاولة 2 (الأخيرة): ينتهي العقد فتُسترد المهمة ثم ينهار العامل مجددًا
+        let t1 = t0 + Duration::from_secs(6);
+        let j2 = store.claim_next("worker-2", lease, t1).unwrap();
+        assert_eq!(j2.id, 1);
+        assert_eq!(j2.attempt, 2);
+
+        // المحاولة 3: انتهى العقد وقد بلغت attempts == max_attempts (2)، فتنتقل إلى DLQ ويستمر المسح للمهمة التالية
+        let t2 = t1 + Duration::from_secs(6);
+        let next = store.claim_next("worker-3", lease, t2).unwrap();
+        assert_eq!(next.id, 2);
+        assert_eq!(next.attempt, 1);
+
+        let poison = store.get_job(1).unwrap();
+        assert_eq!(poison.attempts, 2);
+        assert!(matches!(
+            poison.status,
+            JobStatus::DeadLetter { ref last_error } if !last_error.is_empty()
+        ));
+
+        assert!(store.ack_completed(next.id, next.lease_token));
+        assert!(store
+            .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
+            .is_none());
     }
 }
