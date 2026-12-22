@@ -14,13 +14,13 @@
 //!    تحديث `JWKS` الديناميكي مع حارس التبريد (`JwksCache`)،
 //!    ونمط `Typestate` المختوم (`AuthToken<State>`) بـ `PhantomData<fn() -> State>`.
 //! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر مع كشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة (`IdempotencyStore`)،
-//!    وفحص `ETag` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
-//! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحارس الحجم والتحقق من التذييلات،
-//!    وفحص `Content-Type` و`CORS` (`Access-Control-Expose-Headers` ومنع `*` مع بيانات الاعتماد).
-//! 9. **التمرين 9 (درس 5.1ج — `graphql_guard`):** حارس `GraphQL` للعمق والأسماء المستعارة والتعقيد الموزون وحجب `Introspection` (مع السماح بـ `__typename`)،
+//!    وفحص `ETag` بوعي علامات الاقتباس وبايتات RFC 9110 `etagc` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
+//! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحارس الحجم والتحقق الصارم من مفاتيح `tchar` وقيم التذييلات،
+//!    وفحص `Content-Type` وسياسة `CORS` الكاملة (`allow_methods` و`allow_headers` و`expose_headers` ومنع `*` مع بيانات الاعتماد).
+//! 9. **التمرين 9 (درس 5.1ج — `graphql_guard`):** حارس `GraphQL` للعمق والأسماء المستعارة والتعقيد الموزون (ورقة: `cost * mult`؛ غير ورقة: `cost + children_cost * mult`) وحجب `Introspection` (مع السماح بـ `__typename`)،
 //!    وكشف المقاطع الدائرية مقابل المخططات الماسية، وتفويض الحقول، ومحمّل `DataLoader` (`RequestBatchLoader`).
-//! 10. **التمرين 10 (درس 5.3 — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وطول السرّ، والتحقق **MAC-first** بزمن ثابت،
-//!     وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
+//! 10. **التمرين 10 (درس 5.3 — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وأحرف `key_id` وطول السرّ، وبصمة `PAE` المرتبطة بالبادئة،
+//!     والتحقق **MAC-first** بزمن ثابت مع خطأ معتم (`InvalidKey`)، وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
 //! ```text

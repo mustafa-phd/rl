@@ -485,6 +485,8 @@ fn main() {
 
 **لماذا يفشل؟** معيار **RFC 9110** يشترط **المقارنة القوية** لـ `If-Match` (يرفض `W/"..."` بـ `412`) لأن وسمًا ضعيفًا لا يضمن تطابق البايتات، بينما يستخدم **المقارنة الضعيفة** في `If-None-Match` (`304`) فقط.
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 7 (`IdempotencyStore` و`EntityTag::parse` ببايتات `etagc` وتقسيم `If-None-Match`/`If-Match` الواعي للاقتباس و`paginate_keyset`) في [`ex-05-web-db::rest_patterns`](../exercises/ex-05-web-db/src/rest_patterns.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db rest_patterns`.
+
 ---
 
 ## مقارنة ركائز HTTP في Rust

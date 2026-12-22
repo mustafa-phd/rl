@@ -185,11 +185,16 @@ impl EntityTag {
         }
     }
 
-    /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) بعد قصّ المسافات، ويرفض غير المقتبس بـ `None`.
+    /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) بعد قصّ المسافات، وفق RFC 9110 §8.8.3:
     ///
-    /// تلميح: استخدم `strip_prefix("W/")` ثم `strip_prefix('"')?.strip_suffix('"')?`.
+    /// 1. البادئة الضعيفة حساسة لحالة الأحرف (`"W/"` فقط؛ تُرفض `"w/"`).
+    /// 2. يجب أن يكون الوسم محاطًا بعلامتَي اقتباس مزدوجتَين (`"..."`).
+    /// 3. تحقّق من كل بايت داخل الاقتباس وفق قواعد `etagc` (`0x21`، أو `0x23..=0x7E`، أو `0x80..=0xFF`)
+    ///    لرفض علامات الاقتباس الداخلية (`0x22`) والمسافات (`0x20`) ومحارف التحكم (`0x00..=0x1F` و`0x7F`).
+    ///
+    /// تلميح: استخدم `strip_prefix("W/")` ثم `strip_prefix('"')?.strip_suffix('"')?` ثم افحص بايتات `etagc`.
     pub fn parse(_raw: &str) -> Option<Self> {
-        todo!("حلّل وسم ETag قوي أو ضعيف مع رفض أي صيغة غير مقتبسة")
+        todo!("حلّل وسم ETag قوي أو ضعيف وتحقّق من بايتات RFC 9110 etagc داخل الاقتباس")
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان (`!weak`) ومتطابقان حرفيًا.
@@ -206,18 +211,21 @@ impl EntityTag {
 /// يقيّم ترويسة `If-None-Match` (المقارنة الضعيفة): يعيد `true` لإرجاع `304 Not Modified`.
 ///
 /// - القيمة `"*"` تطابق دائمًا.
-/// - وإلا قسّم الترويسة بـ `','` وحلّل كل عنصر عبر `EntityTag::parse`، وتحقق من وجود أي تطابق بـ `weak_eq`.
+/// - وإلا قسّم قائمة الوسوم بوعي علامات الاقتباس (قسّم على `','` **خارج** `"..."` فقط حتى لا تُفسَد
+///   الوسوم المحتوية على فواصل مثل `"v1,a", W/"v2,b"` — لا تستخدم `split(',')` الخام)،
+///   ثم حلّل كل عنصر عبر `EntityTag::parse` وتحقّق من وجود أي تطابق بـ `weak_eq`.
 pub fn is_not_modified(_if_none_match: &str, _current: &EntityTag) -> bool {
-    todo!("أعد true عند \"*\" أو تطابق أي ETag بالمقارنة الضعيفة")
+    todo!("أعد true عند \"*\" أو تطابق أي ETag (بتقسيم واعٍ للاقتباس) بالمقارنة الضعيفة")
 }
 
 /// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي:
 ///
 /// - القيمة `"*"` تنجح بـ `Ok(())`.
-/// - وإلا يجب تطابق أحد الوسوم بـ `strong_eq` (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
+/// - وإلا قسّم القائمة بوعي علامات الاقتباس (على `','` خارج `"..."` فقط) وحلّل كل عنصر عبر `EntityTag::parse`،
+///   ويجب تطابق أحد الوسوم بـ `strong_eq` (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
 pub fn enforce_if_match(_if_match: &str, _current: &EntityTag) -> Result<(), RestPatternError> {
     todo!(
-        "تحقق من \"*\" أو تطابق قوي مع current، وإلا أعد Err(RestPatternError::PreconditionFailed)"
+        "تحقق من \"*\" أو تطابق قوي مع current (بتقسيم واعٍ للاقتباس)، وإلا أعد Err(RestPatternError::PreconditionFailed)"
     )
 }
 
@@ -378,6 +386,47 @@ mod tests {
             enforce_if_match(r#""v41""#, &strong),
             Err(RestPatternError::PreconditionFailed)
         );
+
+        // تقسيم واعٍ للاقتباس يحفظ الفواصل داخل الوسوم ("v1,a", W/"v2,b")
+        let comma_tag = EntityTag::strong("v1,a");
+        let weak_comma_tag = EntityTag::weak("v2,b");
+        let header_list = r#""v1,a", W/"v2,b""#;
+        assert!(is_not_modified(header_list, &comma_tag));
+        assert!(is_not_modified(header_list, &weak_comma_tag));
+        assert!(!is_not_modified(header_list, &EntityTag::strong("v1")));
+        assert_eq!(enforce_if_match(header_list, &comma_tag), Ok(()));
+        assert_eq!(
+            enforce_if_match(header_list, &EntityTag::strong("v2,b")),
+            Err(RestPatternError::PreconditionFailed)
+        );
+
+        // قبول بايتات RFC 9110 etagc الصالحة (0x21، 0x23..=0x7E، 0x80..=0xFF)
+        assert_eq!(
+            EntityTag::parse(r#""!v1,a~""#),
+            Some(EntityTag::strong("!v1,a~"))
+        );
+        assert_eq!(
+            EntityTag::parse("\"v1,\u{00E9}\""),
+            Some(EntityTag::strong("v1,\u{00E9}"))
+        );
+
+        // رفض علامات الاقتباس الداخلية ومحارف التحكم والمسافات والبادئة غير القياسية w/
+        for malformed in [
+            r#""v1"a""#,
+            "\"v1\x00a\"",
+            "\"v1\ra\"",
+            "\"v1\na\"",
+            "\"v1\x7fa\"",
+            "\"v1 a\"",
+            r#"w/"v1""#,
+            r#""unterminated"#,
+        ] {
+            assert_eq!(
+                EntityTag::parse(malformed),
+                None,
+                "malformed ETag {malformed:?} must be rejected"
+            );
+        }
     }
 
     #[test]

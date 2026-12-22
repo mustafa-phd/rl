@@ -480,6 +480,8 @@ fn main() {
 
 **لماذا يفشل؟** حتى لو أرجع خادم `tonic-web` ترويسة `grpc-status: 7` (`PERMISSION_DENIED`)، سيُخفيها المتصفح عن عميل JavaScript ما لم يدرجها الخادم في `Access-Control-Expose-Headers`.
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 8 (`encode_grpc_web_frames` و`decode_grpc_web_frames` مع فحص `tchar` ومنع حقن التذييلات و`validate_grpc_web_cors`) في [`ex-05-web-db::grpc_web`](../exercises/ex-05-web-db/src/grpc_web.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db grpc_web`.
+
 ---
 
 ## مقارنة أدوار `tonic` و `tower::Layer`

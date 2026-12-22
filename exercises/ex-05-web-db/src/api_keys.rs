@@ -1,6 +1,7 @@
 //! التمرين 10 (درس 5.3): معمارية مفاتيح API الإنتاجية بصفر تبعيات خارجية:
-//! - تحليل بادئة البيئة (`sk_live_`/`sk_test_`) وفرض طول الجزء السري.
-//! - مقارنة بصمة MAC بزمن ثابت أولًا (**MAC-first**) قبل كشف حالة الإلغاء أو الانتهاء أو النطاقات.
+//! - تحليل بادئة البيئة (`sk_live_`/`sk_test_`) وحصر `key_id` بأحرف ASCII أبجدية رقمية أو `'-'` وفرض طول الجزء السري.
+//! - ربط `[env_prefix, key_id, secret]` ببصمة PAE مسبوقة الطول، والتحقق **MAC-first** بزمن ثابت مع خطأ معتم (`InvalidKey`)
+//!   ومقارنة وهمية عبر `std::hint::black_box` قبل كشف حالة الإلغاء أو الانتهاء أو النطاقات.
 //! - فحص النطاقات والصلاحية وتدوير المفاتيح بلا توقف عبر نافذة المفتاحين النشطين.
 
 #![forbid(unsafe_code)]
@@ -10,6 +11,14 @@ use std::collections::{HashMap, HashSet};
 /// الحد الأدنى لطول الجزء السري في مفتاح API (43 حرفًا تقابل 32 بايت Base64url = 256 بت).
 pub const MIN_SECRET_CHARS: usize = 43;
 
+/// يتحقق من أن `key_id` غير فارغ ويحتوي فقط على أحرف ASCII أبجدية رقمية أو `'-'`.
+fn is_valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty()
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// أخطاء تحليل والتحقق وتدوير مفاتيح API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyError {
@@ -17,17 +26,17 @@ pub enum ApiKeyError {
     MalformedFormat,
     /// طول الجزء السري أقل من الحد الأدنى المطلوب (`MIN_SECRET_CHARS`).
     WeakSecret,
-    /// معرّف المفتاح غير موجود في المخزن.
+    /// خطأ مصادقة معتم (`key_id` غير معروف أو اختلاف `env_prefix` أو فشل بصمة MAC).
+    InvalidKey,
+    /// معرّف المفتاح غير موجود في المخزن (في عمليات الإدارة مثل `rotate_with_grace` و`revoke`).
     UnknownKeyId,
     /// معرّف المفتاح الجديد مستخدم مسبقًا في المخزن.
     DuplicateKeyId,
-    /// فشلت مطابقة بصمة السرّ.
-    InvalidSecret,
-    /// المفتاح ملغًى صراحةً.
+    /// المفتاح ملغًى صراحةً (يُعاد بعد نجاح التحقق من MAC فقط).
     Revoked,
-    /// انتهت صلاحية المفتاح (`now_unix >= exp`).
+    /// انتهت صلاحية المفتاح (`now_unix >= exp`) (يُعاد بعد نجاح التحقق من MAC فقط).
     Expired,
-    /// المفتاح لا يملك النطاق المطلوب.
+    /// المفتاح لا يملك النطاق المطلوب (يُعاد بعد نجاح التحقق من MAC فقط).
     MissingScope(String),
 }
 
@@ -43,28 +52,47 @@ impl<'a> ParsedApiKey<'a> {
     /// يحلّل مفتاح API بالصيغة `sk_live_<key_id>_<secret>` أو `sk_test_<key_id>_<secret>`:
     ///
     /// 1. ارفض أي بادئة غير `"sk_live_"` أو `"sk_test_"` بـ `Err(ApiKeyError::MalformedFormat)`.
-    /// 2. افصل الباقي عند أول `'_'` عبر `split_once('_')`؛ إن لم توجد أو كان `key_id.is_empty()` أعد `MalformedFormat`.
+    /// 2. افصل الباقي عند أول `'_'` عبر `split_once('_')`؛ وتحقّق من `is_valid_key_id(key_id)`
+    ///    (غير فارغ، وأحرف ASCII أبجدية رقمية أو `'-'` فقط)، وإلا أعد `Err(ApiKeyError::MalformedFormat)`.
     /// 3. إذا كان `secret.len() < MIN_SECRET_CHARS` أعد `Err(ApiKeyError::WeakSecret)`.
     pub fn parse(_raw: &'a str) -> Result<Self, ApiKeyError> {
-        todo!("حلّل sk_live_/sk_test_ ثم key_id و secret مع فرض طول secret >= MIN_SECRET_CHARS")
+        todo!(
+            "حلّل sk_live_/sk_test_ وتحقّق من is_valid_key_id(key_id) و secret.len() >= MIN_SECRET_CHARS"
+        )
     }
 }
 
-/// دالة بصمة مفتاحية تعليمية (32 بايت) خالية من التبعيات لربط `pepper` و`key_id` و`secret`.
+/// دالة بصمة مفتاحية تعليمية (32 بايت) خالية من التبعيات تربط `pepper` مع `[env_prefix, key_id, secret]`
+/// بترميز **PAE** مسبوق الطول (`u64` بترتيب Little-Endian لكل عنصر) بدل اللصق بفاصل `':'`.
 ///
 /// > **ملاحظة أمنية:** هذه الدالة مخصّصة للتمرين الخالي من التبعيات فقط؛
 /// > في الإنتاج استخدم `HMAC-SHA256` الحقيقي مع `zeroize` كما في `examples/level-05-web-db/src/api_keys.rs`.
-pub fn educational_keyed_digest(pepper: &[u8; 32], key_id: &str, secret: &str) -> [u8; 32] {
+pub fn educational_keyed_digest(
+    pepper: &[u8; 32],
+    env_prefix: &str,
+    key_id: &str,
+    secret: &str,
+) -> [u8; 32] {
     let mut state = *pepper;
-    for (i, &b) in key_id
-        .as_bytes()
-        .iter()
-        .chain(std::iter::once(&b':'))
-        .chain(secret.as_bytes().iter())
-        .enumerate()
-    {
-        let idx = i % 32;
+    let parts: [&[u8]; 3] = [env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()];
+    let mut pos = 0usize;
+
+    let mut mix = |b: u8| {
+        let idx = pos % 32;
         state[idx] = state[idx].wrapping_add(b).rotate_left(3) ^ state[(idx + 13) % 32];
+        pos += 1;
+    };
+
+    for b in (parts.len() as u64).to_le_bytes() {
+        mix(b);
+    }
+    for part in parts {
+        for b in (part.len() as u64).to_le_bytes() {
+            mix(b);
+        }
+        for &b in part {
+            mix(b);
+        }
     }
     state
 }
@@ -129,7 +157,7 @@ impl ApiKeyStore {
         if env_prefix != "sk_live" && env_prefix != "sk_test" {
             return Err(ApiKeyError::MalformedFormat);
         }
-        if key_id.is_empty() || key_id.contains('_') {
+        if !is_valid_key_id(key_id) {
             return Err(ApiKeyError::MalformedFormat);
         }
         if secret.len() < MIN_SECRET_CHARS {
@@ -139,7 +167,7 @@ impl ApiKeyStore {
             return Err(ApiKeyError::DuplicateKeyId);
         }
 
-        let digest = educational_keyed_digest(&self.pepper, key_id, secret);
+        let digest = educational_keyed_digest(&self.pepper, env_prefix, key_id, secret);
         self.records.insert(
             key_id.to_string(),
             ApiKeyRecord {
@@ -158,13 +186,15 @@ impl ApiKeyStore {
     /// يتحقق من مفتاح API وفق ترتيب **MAC-first** لمنع تسريب حالة المفتاح لمهاجم لا يملك السرّ:
     ///
     /// 1. حلّل `raw_key` عبر `ParsedApiKey::parse`.
-    /// 2. ابحث عن `parsed.key_id` في `self.records` (`UnknownKeyId`) وتحقّق من تطابق `env_prefix` (`MalformedFormat`).
-    /// 3. **MAC-first:** احسب البصمة عبر `educational_keyed_digest(&self.pepper, parsed.key_id, parsed.secret)`
-    ///    وقارنها بـ `ct_digest_eq(&candidate, &record.digest)`؛ عند الفشل أعد `Err(ApiKeyError::InvalidSecret)` فورًا
-    ///    قبل فحص الإلغاء أو الانتهاء أو النطاقات!
-    /// 4. بعد ثبوت صحة السرّ: افحص `record.revoked` (`Revoked`)، ثم `expires_at_unix` (`now_unix >= exp` -> `Expired`)،
+    /// 2. **احسب البصمة أولًا:** احسب `candidate = educational_keyed_digest(&self.pepper, parsed.env_prefix, parsed.key_id, parsed.secret)`.
+    /// 3. ابحث عن `parsed.key_id` في `self.records`:
+    ///    - عند غياب السجل: نفّذ مقارنة وهمية ثابتة الزمن عبر `std::hint::black_box(ct_digest_eq(&candidate, &[0u8; 32]))`
+    ///      وأعد خطأ المصادقة المعتم `Err(ApiKeyError::InvalidKey)` (لا تكشف وجود أو غياب `key_id`!).
+    /// 4. **MAC-first:** قارن `ct_digest_eq(&candidate, &record.digest)` وتحقّق من `record.env_prefix == parsed.env_prefix`؛
+    ///    عند أي عدم تطابق أعد `Err(ApiKeyError::InvalidKey)` فورًا قبل فحص الإلغاء أو الانتهاء أو النطاقات!
+    /// 5. بعد ثبوت صحة البصمة والبادئة: افحص `record.revoked` (`Revoked`)، ثم `expires_at_unix` (`now_unix >= exp` -> `Expired`)،
     ///    ثم احتواء `record.scopes` على `required_scope` (`MissingScope`).
-    /// 5. أعد `Ok(VerifiedApiKey { ... })`.
+    /// 6. أعد `Ok(VerifiedApiKey { ... })`.
     pub fn verify(
         &self,
         _raw_key: &str,
@@ -173,7 +203,7 @@ impl ApiKeyStore {
     ) -> Result<VerifiedApiKey, ApiKeyError> {
         let _ = (&self.pepper, &self.records);
         todo!(
-            "حلّل المفتاح، طابق السجل و env_prefix، تحقّق من MAC أولًا بـ ct_digest_eq، ثم revoked/expired/scope"
+            "حلّل المفتاح، احسب MAC أولًا، نفّذ مقارنة وهمية بـ black_box عند غياب السجل، وأعد InvalidKey قبل revoked/expired/scope"
         )
     }
 
@@ -181,8 +211,8 @@ impl ApiKeyStore {
     ///
     /// 1. ابحث عن `old_key_id` (`UnknownKeyId`).
     /// 2. ارفض تدوير مفتاح ملغًى (`Revoked`) أو منتهي الصلاحية أصلًا (`now_unix >= exp` -> `Expired`).
-    /// 3. تحقّق من صلاحية `new_key_id` (غير فارغ، بلا `'_'` -> `MalformedFormat`) وعدم تكراره في `self.records` (`DuplicateKeyId`),
-    ///    ومن طول `new_secret >= MIN_SECRET_CHARS` (`WeakSecret`) قبل تعديل المفتاح القديم!
+    /// 3. تحقّق من صلاحية `new_key_id` عبر `is_valid_key_id` (غير فارغ، وأحرف ASCII أبجدية رقمية أو `'-'` فقط -> `MalformedFormat`)
+    ///    وعدم تكراره في `self.records` (`DuplicateKeyId`)، ومن طول `new_secret >= MIN_SECRET_CHARS` (`WeakSecret`) قبل تعديل المفتاح القديم!
     /// 4. قصّر انتهاء المفتاح القديم إلى `min(old_exp, now_unix.saturating_add(grace_window_secs))`
     ///    ليعمل المفتاحان معًا خلال النافذة، ثم أصدر المفتاح الجديد بنفس `env_prefix` و `owner_id` و `scopes` وبلا انتهاء (`None`).
     pub fn rotate_with_grace(
@@ -213,13 +243,13 @@ mod tests {
     const SECRET_BAD: &str = "ccccccccccccccccccccccccccccccccccccccccccc";
 
     #[test]
-    fn parse_api_key_enforces_env_prefix_and_secret_length() {
-        let valid = format!("sk_live_k01_{SECRET_V1}");
+    fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
+        let valid = format!("sk_live_k-01-Prod_{SECRET_V1}");
         assert_eq!(
             ParsedApiKey::parse(&valid),
             Ok(ParsedApiKey {
                 env_prefix: "sk_live",
-                key_id: "k01",
+                key_id: "k-01-Prod",
                 secret: SECRET_V1,
             })
         );
@@ -238,10 +268,12 @@ mod tests {
             ParsedApiKey::parse(&format!("pk_live_k01_{SECRET_V1}")),
             Err(ApiKeyError::MalformedFormat)
         );
-        assert_eq!(
-            ParsedApiKey::parse(&format!("sk_live__secret_{SECRET_V1}")),
-            Err(ApiKeyError::MalformedFormat)
-        );
+        for bad_id in ["", "k:01", "k/01", "k 01", "k.01", "مفتاح"] {
+            assert_eq!(
+                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{SECRET_V1}")),
+                Err(ApiKeyError::MalformedFormat)
+            );
+        }
         assert_eq!(
             ParsedApiKey::parse("sk_live_k01_too_short"),
             Err(ApiKeyError::WeakSecret)
@@ -249,12 +281,25 @@ mod tests {
     }
 
     #[test]
-    fn verify_checks_mac_first_in_constant_time_before_expiry_revocation_and_scopes() {
+    fn pae_digest_binds_env_prefix_and_prevents_concatenation_ambiguity() {
+        let pepper = [0x42; 32];
+        assert_ne!(
+            educational_keyed_digest(&pepper, "sk_live", "k01", SECRET_V1),
+            educational_keyed_digest(&pepper, "sk_test", "k01", SECRET_V1)
+        );
+        assert_ne!(
+            educational_keyed_digest(&pepper, "sk_live", "ab", "c"),
+            educational_keyed_digest(&pepper, "sk_live", "a", "bc")
+        );
+    }
+
+    #[test]
+    fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         let mut store = ApiKeyStore::new([0xA5; 32]);
         let key = store
             .issue(
                 "sk_live",
-                "k01",
+                "k-01",
                 "svc-billing",
                 SECRET_V1,
                 &["invoices:read"],
@@ -268,16 +313,27 @@ mod tests {
         // 1) نجاح بنطاق مسموح
         let verified = store.verify(&key, "invoices:read", 1_000).unwrap();
         assert_eq!(verified.owner_id, "svc-billing");
-        assert_eq!(verified.key_id, "k01");
+        assert_eq!(verified.key_id, "k-01");
 
-        // 2) MAC-first: سرّ مزوّر حتى بعد انتهاء الصلاحية ومع نطاق خاطئ يعيد InvalidSecret لا Expired/MissingScope!
-        let forged = format!("sk_live_k01_{SECRET_BAD}");
+        // 2) MAC-first: غياب key_id أو تبديل env_prefix أو سرّ مزوّر (حتى بعد انتهاء الصلاحية/نطاق خاطئ)
+        // يعيد نفس الخطأ المعتم InvalidKey دون كشف الحالة!
+        let unknown = format!("sk_live_k-unknown_{SECRET_BAD}");
+        assert_eq!(
+            store.verify(&unknown, "invoices:read", 1_000),
+            Err(ApiKeyError::InvalidKey)
+        );
+        let swapped_prefix = key.replacen("sk_live_", "sk_test_", 1);
+        assert_eq!(
+            store.verify(&swapped_prefix, "invoices:read", 1_000),
+            Err(ApiKeyError::InvalidKey)
+        );
+        let forged = format!("sk_live_k-01_{SECRET_BAD}");
         assert_eq!(
             store.verify(&forged, "admin:delete", 9_999),
-            Err(ApiKeyError::InvalidSecret)
+            Err(ApiKeyError::InvalidKey)
         );
 
-        // 3) بعد صحة السرّ: فحص النطاق والانتهاء والإلغاء
+        // 3) بعد صحة البصمة: فحص النطاق والانتهاء والإلغاء
         assert_eq!(
             store.verify(&key, "admin:delete", 1_000),
             Err(ApiKeyError::MissingScope("admin:delete".into()))
@@ -287,10 +343,10 @@ mod tests {
             Err(ApiKeyError::Expired)
         );
 
-        store.revoke("k01").unwrap();
+        store.revoke("k-01").unwrap();
         assert_eq!(
             store.verify(&forged, "invoices:read", 1_000),
-            Err(ApiKeyError::InvalidSecret)
+            Err(ApiKeyError::InvalidKey)
         );
         assert_eq!(
             store.verify(&key, "invoices:read", 1_000),
@@ -301,6 +357,13 @@ mod tests {
     #[test]
     fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
         let mut store = ApiKeyStore::new([0x5A; 32]);
+        for bad_id in ["", "k:01", "k_01", "k 01"] {
+            assert_eq!(
+                store.issue("sk_live", bad_id, "svc-billing", SECRET_V1, &["read"], None),
+                Err(ApiKeyError::MalformedFormat)
+            );
+        }
+
         let key_v1 = store
             .issue(
                 "sk_live",
@@ -312,7 +375,11 @@ mod tests {
             )
             .unwrap();
 
-        // رفض معرف مكرر أو سرّ ضعيف دون إتلاف المفتاح القديم
+        // رفض معرف غير صالح أو مكرر أو سرّ ضعيف دون إتلاف المفتاح القديم
+        assert_eq!(
+            store.rotate_with_grace("k01", "bad:id", SECRET_V2, 1_000, 300),
+            Err(ApiKeyError::MalformedFormat)
+        );
         assert_eq!(
             store.rotate_with_grace("k01", "k01", SECRET_V2, 1_000, 300),
             Err(ApiKeyError::DuplicateKeyId)

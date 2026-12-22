@@ -617,6 +617,8 @@ fn main() {
 }
 ```
 
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 10 (`ParsedApiKey::parse` و`ct_digest_eq` والتحقق **MAC-first** مع `InvalidKey` وتدوير `rotate_with_grace` في `ApiKeyStore`) في [`ex-05-web-db::api_keys`](../exercises/ex-05-web-db/src/api_keys.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys`.
+
 ### 6. المصفوفة المقارنة الشاملة لجميع أساليب الوصول والمصادقة الحديثة
 
 | أسلوب الوصول / المصادقة | الآلية الجوهرية | الحالة (`Stateful`/`Stateless`) | مقاومة السرقة وإعادة التشغيل (`Replay`) | الأنسب لـ | حزمة / نمط Rust | أخطر مطب شائع |
