@@ -193,6 +193,8 @@ fn main() { println!("{} | {}", verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]),
 <details><summary>تحقق من توقعك</summary>
 
 ستطبع **`true | false`**؛ تثبيت المفتاح العام مع مقارنة ثابتة الزمن يُسقط هجوم الرجل في المنتصف (**MITM**) فورًا بلا اعتماد على سلسلة CA خارجية.
+
+> **تنبيه إنتاجي (`verify_pinned_key`):** طيّ `XOR`/`OR` اليدوي هنا يوضّح الفكرة بلا تبعيات، **لكنّ LLVM قد يُحسّنه إلى مقارنة ذات دائرة قصر (short-circuiting) أو `memcmp`** فيسرّب التوقيت؛ في الإنتاج استخدم `subtle::ConstantTimeEq` كما في `verify_pinned_fingerprint` داخل [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
 </details>
 
 ## تحدي

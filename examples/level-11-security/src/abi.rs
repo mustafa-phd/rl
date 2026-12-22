@@ -58,7 +58,7 @@ fn is_v0_mangled(symbol: &str) -> bool {
                 || is_v0_path_tag(bytes[1])
                 || matches!(
                     bytes[1],
-                    b'A' | b'S' | b'T' | b'R' | b'Q' | b'P' | b'F' | b'K' | b'D' | b'B'
+                    b'A' | b'S' | b'T' | b'R' | b'Q' | b'P' | b'F' | b'O' | b'D' | b'B'
                 )
         }
         _ => false,
@@ -161,6 +161,10 @@ mod tests {
         assert_eq!(classify_rust_symbol("_RC7mycrate"), ManglingScheme::V0);
         assert_eq!(
             classify_rust_symbol("_RMCs1234_7mycrate3Foo"),
+            ManglingScheme::V0
+        );
+        assert_eq!(
+            classify_rust_symbol("_RYOhCs1234_7mycrate5Trait"),
             ManglingScheme::V0
         );
 
