@@ -1247,12 +1247,18 @@ fn parse_operation_variable_defaults(
     Err(ProtocolError::GraphQlMalformed)
 }
 
-/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL،
-/// مع حل المتغيرات `$var` عبر القيم الافتراضية المعلَنة أو الفشل المغلق بحد أعلى يتجاوز `max_cost`.
+/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL.
+///
+/// - عند غياب متغيرات وقت التشغيل (`runtime_vars == None`)، يفشل كل متغير `$var` بشكل مغلق عبر
+///   `unbounded_var_multiplier` لأن القيم الافتراضية المعلَنة في توقيع العملية لا تقيّد قيم JSON
+///   القادمة وقت التشغيل.
+/// - عند تمرير `runtime_vars == Some(vars)`، تُحل القيمة من `vars` أولًا ثم القيمة الافتراضية
+///   `var_defaults` فقط عند غياب المتغير من `vars`، وإلا يُفشل بشكل مغلق عبر `unbounded_var_multiplier`.
 fn parse_field_args_multiplier(
     tokens: &[GqlToken],
     pos: &mut usize,
     var_defaults: &HashMap<String, usize>,
+    runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
 ) -> Result<usize, ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
@@ -1297,10 +1303,14 @@ fn parse_field_args_multiplier(
                         }
                         Some(GqlToken::Dollar) => {
                             if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
-                                let resolved = var_defaults
-                                    .get(var_name)
-                                    .copied()
-                                    .unwrap_or(unbounded_var_multiplier);
+                                let resolved = match runtime_vars {
+                                    Some(vars) => vars
+                                        .get(var_name)
+                                        .or_else(|| var_defaults.get(var_name))
+                                        .copied()
+                                        .unwrap_or(unbounded_var_multiplier),
+                                    None => unbounded_var_multiplier,
+                                };
                                 multiplier = multiplier.max(resolved.max(1));
                                 *pos += 4;
                                 continue;
@@ -1339,6 +1349,7 @@ fn parse_selection_set(
     pos: &mut usize,
     base_depth: usize,
     var_defaults: &HashMap<String, usize>,
+    runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
 ) -> Result<SelectionSummary, ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
@@ -1380,6 +1391,7 @@ fn parse_selection_set(
                             pos,
                             base_depth,
                             var_defaults,
+                            runtime_vars,
                             unbounded_var_multiplier,
                         )?;
                         summary.local_depth = summary.local_depth.max(sub.local_depth);
@@ -1395,6 +1407,7 @@ fn parse_selection_set(
                             pos,
                             base_depth,
                             var_defaults,
+                            runtime_vars,
                             unbounded_var_multiplier,
                         )?;
                         summary.local_depth = summary.local_depth.max(sub.local_depth);
@@ -1429,6 +1442,7 @@ fn parse_selection_set(
                         tokens,
                         pos,
                         var_defaults,
+                        runtime_vars,
                         unbounded_var_multiplier,
                     )?
                 } else {
@@ -1443,6 +1457,7 @@ fn parse_selection_set(
                         pos,
                         current_depth,
                         var_defaults,
+                        runtime_vars,
                         unbounded_var_multiplier,
                     )?;
                     summary.local_depth = summary.local_depth.max(sub.local_depth);
@@ -1580,13 +1595,36 @@ fn expand_fragment_metrics(
     ))
 }
 
-/// يفحص وثيقة `GraphQL` كاملة وفق سياسة الإنتاج:
+/// يفحص وثيقة `GraphQL` كاملة وفق سياسة الإنتاج (تحليل ثابت بلا متغيرات وقت تشغيل):
 /// - يفرض حدود العمق والأسماء المستعارة وكائنات الإدخال (`check_graphql_budget`).
 /// - يرفض استعلامات `Introspection` (`__schema` / `__type`) عند تعطيلها.
 /// - يكتشف **المقاطع الدائرية (`Cyclic Fragments`)** مثل `fragment A { ...B } fragment B { ...A }`.
 /// - يحسب العمق والتكلفة والأسماء المستعارة **بعد توسعة المقاطع** لمنع التضخيم الأسي.
+/// - يفشل بشكل مغلق على كل متغير ترقيم (`first` / `last` / `limit: $var`) حتى لو أُعلنت قيمة
+///   افتراضية في توقيع العملية؛ للتحقق مع قيم متغيرات وقت التشغيل استخدم
+///   [`validate_graphql_document_with_variables`].
 pub fn validate_graphql_document(
     query: &str,
+    policy: &GraphQlPolicy,
+) -> Result<GraphQlDocReport, ProtocolError> {
+    validate_graphql_document_inner(query, None, policy)
+}
+
+/// يفحص وثيقة `GraphQL` كاملة مع خريطة متغيرات وقت التشغيل (`variables`) وفق سياسة الإنتاج:
+/// - يحل متغيرات الترقيم (`first` / `last` / `limit: $var`) من `variables` أولًا،
+///   ولا يرجع إلى القيمة الافتراضية المعلَنة في توقيع العملية إلا عند غياب المتغير من `variables`.
+/// - يفشل بشكل مغلق إذا لم تُمرَّر قيمة للمتغير ولم تُعلَن له قيمة افتراضية.
+pub fn validate_graphql_document_with_variables(
+    query: &str,
+    variables: &HashMap<String, usize>,
+    policy: &GraphQlPolicy,
+) -> Result<GraphQlDocReport, ProtocolError> {
+    validate_graphql_document_inner(query, Some(variables), policy)
+}
+
+fn validate_graphql_document_inner(
+    query: &str,
+    runtime_vars: Option<&HashMap<String, usize>>,
     policy: &GraphQlPolicy,
 ) -> Result<GraphQlDocReport, ProtocolError> {
     let base_stats = check_graphql_budget(
@@ -1640,6 +1678,7 @@ pub fn validate_graphql_document(
                     &mut pos,
                     0,
                     &empty_var_defaults,
+                    runtime_vars,
                     unbounded_var_multiplier,
                 )?;
                 if fragments.insert(frag_name, summary).is_some() {
@@ -1664,6 +1703,7 @@ pub fn validate_graphql_document(
                     &mut pos,
                     0,
                     &var_defaults,
+                    runtime_vars,
                     unbounded_var_multiplier,
                 )?;
                 operations.push(summary);
@@ -1674,6 +1714,7 @@ pub fn validate_graphql_document(
                     &mut pos,
                     0,
                     &empty_var_defaults,
+                    runtime_vars,
                     unbounded_var_multiplier,
                 )?;
                 operations.push(summary);
@@ -2825,12 +2866,61 @@ mod tests {
             Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
         );
 
-        // Variable pagination with small bounded default succeeds with exact cost:
-        // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 46
+        // Static validation fails closed even when small variable defaults are declared,
+        // because runtime JSON variables can override declared defaults.
         let var_ok =
             "query($u: Int = 5, $p: Int = 4) { users(first: $u) { posts(last: $p) { id title } } }";
-        let var_report = validate_graphql_document(var_ok, &policy).unwrap();
-        assert_eq!(var_report.estimated_cost, 46);
+        assert_eq!(
+            validate_graphql_document(var_ok, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Runtime variable validation: omitted variables fall back to small declared defaults:
+        // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 46
+        let empty_vars = HashMap::new();
+        let default_report =
+            validate_graphql_document_with_variables(var_ok, &empty_vars, &policy).unwrap();
+        assert_eq!(default_report.estimated_cost, 46);
+
+        // Runtime variable validation: small runtime overrides succeed with exact cost:
+        // users(1) + 2 * (posts(1) + 3 * (id(1) + title(1))) = 15
+        let small_vars = HashMap::from([("u".to_string(), 2usize), ("p".to_string(), 3usize)]);
+        let small_report =
+            validate_graphql_document_with_variables(var_ok, &small_vars, &policy).unwrap();
+        assert_eq!(small_report.estimated_cost, 15);
+
+        // Runtime variable validation: small runtime value resolves an unbounded variable
+        let bounded_runtime = HashMap::from([("n".to_string(), 10usize)]);
+        let bounded_report =
+            validate_graphql_document_with_variables(var_unbounded, &bounded_runtime, &policy)
+                .unwrap();
+        assert_eq!(bounded_report.estimated_cost, 11);
+
+        // Runtime variable validation: large runtime overrides reject small-default queries
+        let large_vars = HashMap::from([("u".to_string(), 1000usize)]);
+        assert_eq!(
+            validate_graphql_document_with_variables(var_ok, &large_vars, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        let small_default_override =
+            "query($n: Int = 1) { users(first: $n) { posts(first: $n) { id } } }";
+        let huge_vars = HashMap::from([("n".to_string(), 100_000usize)]);
+        assert_eq!(
+            validate_graphql_document_with_variables(small_default_override, &huge_vars, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+
+        // Malformed variable headers remain rejected as GraphQlMalformed
+        let malformed_vars = "query($) { id }";
+        assert_eq!(
+            validate_graphql_document(malformed_vars, &policy),
+            Err(ProtocolError::GraphQlMalformed)
+        );
+        assert_eq!(
+            validate_graphql_document_with_variables(malformed_vars, &empty_vars, &policy),
+            Err(ProtocolError::GraphQlMalformed)
+        );
     }
 
     #[test]
