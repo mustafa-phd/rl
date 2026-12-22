@@ -87,7 +87,7 @@ notes = "Reviewed zero-copy slice bounds and checked arithmetic; #![forbid(unsaf
 
 ### حقيقة هندسية دقيقة حول البناء القابل لإعادة الإنتاج (`Reproducible Builds`)
 - **`rustc` يتجاهل `SOURCE_DATE_EPOCH`:** ضبط هذا المتغير وحده لا يكفي لتطابق البايتات في Rust (بعكس بعض أدوات C/Debian).
-- للتطابق البتّي الحقيقي (`sha256sum` متطابق عبر آلتين)، يجب تثبيت **نفس نسخة `rustc` بالضبط** (عبر `rust-toolchain.toml`) و**نفس الـ target triple** و**`Cargo.lock` (`--locked`)**، وإعادة تعيين كل المسارات المضمّنة في رموز التصحيح وسلاسل الـ panic عبر **`--remap-path-prefix`** لكل من `$HOME` و `$PWD` و **`${CARGO_HOME:-$HOME/.cargo}`** (مهم جدًا إذا كان `CARGO_HOME` خارج `$HOME` كما في بيئات CI!).
+- للتطابق البتّي الحقيقي (`sha256sum` متطابق عبر آلتين)، يجب تثبيت **نفس نسخة `rustc` بالضبط** (عبر `rust-toolchain.toml`) و**نفس الـ target triple** و **`Cargo.lock` (`--locked`)**، وإعادة تعيين كل المسارات المضمّنة في رموز التصحيح وسلاسل الـ panic عبر **`--remap-path-prefix`** لكل من `$HOME` و `$PWD` و **`${CARGO_HOME:-$HOME/.cargo}`** (مهم جدًا إذا كان `CARGO_HOME` خارج `$HOME` كما في بيئات CI!).
 
 ---
 
@@ -237,7 +237,7 @@ cargo +nightly fuzz cmin parse_tlv                             # يقلّص ال
 cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash> # يقلّص ملف العطل إلى أصغر مدخل يعيد العطل
 cargo +nightly fuzz coverage parse_tlv                         # يولّد ملف تغطية profdata من الـ Corpus لكشف الفروع غير المختبرة
 # ملاحظة: استبدل `x86_64-unknown-linux-gnu` أدناه بالـ target triple الخاص بجهازك المضيف (مثل `aarch64-apple-darwin` على macOS Apple Silicon):
-llvm-cov show target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/parse_tlv \
+llvm-cov show fuzz/target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/parse_tlv \
     --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata > fuzz-coverage.html
 
 # 2) تدقيق الثغرات (RustSec) + السياسات والتراخيص + المراجعة البشرية (cargo-vet) + تضمين SBOM (cargo-auditable):

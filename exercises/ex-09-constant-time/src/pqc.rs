@@ -228,6 +228,9 @@ mod tests {
     fn hybrid_wire_budget_checks_mss_and_prevents_overflow() {
         // حصة العميل = 32 + 1184 = 1216 B؛ مع 200 B ترويسات = 1416 <= 1460 (MSS)
         assert!(hybrid_x25519_mlkem768_fits_mtu(200, 1460));
+        // الحد الدقيق: 1216 + 244 = 1460 (يتسع بالضبط)، و 1216 + 245 = 1461 (يتجاوز ببايت واحد)
+        assert!(hybrid_x25519_mlkem768_fits_mtu(244, 1460));
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(245, 1460));
         // مع 350 B ترويسات = 1566 > 1460 -> يتجزأ على حزمتين
         assert!(!hybrid_x25519_mlkem768_fits_mtu(350, 1460));
         // فيضان حسابي يجب أن يعيد false بأمان دون panic!

@@ -216,6 +216,9 @@ mod tests {
         let be_elf = sample_elf64(false, 0, 0, 0, 64);
         let be_summary = parse_elf64_magic_and_class(&be_elf).expect("valid BE ELF64");
         assert_eq!(be_summary.endianness, Endianness::Big);
+        assert_eq!(be_summary.e_type, 3);
+        assert_eq!(be_summary.machine, 0x3E);
+        assert_eq!(be_summary.entry_point, 0x401000);
         assert_eq!(be_summary.phnum, 0);
     }
 

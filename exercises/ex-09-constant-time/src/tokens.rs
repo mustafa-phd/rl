@@ -201,6 +201,67 @@ mod tests {
             ),
             Err(TokenValidationError::TokenNotYetValid)
         );
+
+        // مقبول عند غياب nbf (None)
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    nbf: None,
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+
+        // فرض saturating_add على exp + leeway_secs عند exp == u64::MAX مع leeway_secs > 0
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: u64::MAX,
+                    nbf: None,
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+
+        // فرض saturating_add على now_unix + leeway_secs عند الاقتراب من u64::MAX مع nbf == Some(u64::MAX)
+        let near_max_policy = JwtPolicy {
+            now_unix: u64::MAX - 10,
+            leeway_secs: 30,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: u64::MAX,
+                    nbf: Some(u64::MAX),
+                    ..ok_claims
+                },
+                &near_max_policy
+            ),
+            Ok(())
+        );
+
+        // عند now_unix == u64::MAX مع leeway_secs > 0 يجب ألا يفيض الحساب ويعيد TokenExpired
+        let max_now_policy = JwtPolicy {
+            now_unix: u64::MAX,
+            leeway_secs: 30,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: u64::MAX,
+                    nbf: Some(u64::MAX),
+                    ..ok_claims
+                },
+                &max_now_policy
+            ),
+            Err(TokenValidationError::TokenExpired)
+        );
     }
 
     #[test]

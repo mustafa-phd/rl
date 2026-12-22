@@ -126,6 +126,18 @@ mod tests {
 
     #[test]
     fn parse_bounded_frame_rejects_oversized_payload_before_slicing() {
+        // الحد الدقيق المسموح: len == MAX_PAYLOAD (1024 بايت حمولة => 1028 بايت إجمالًا)
+        let mut max_frame = Vec::with_capacity(4 + usize::from(MAX_PAYLOAD));
+        max_frame.extend_from_slice(&[0x01, 0x05]);
+        max_frame.extend_from_slice(&MAX_PAYLOAD.to_be_bytes());
+        max_frame.extend(std::iter::repeat_n(0xCD, usize::from(MAX_PAYLOAD)));
+        assert_eq!(max_frame.len(), 1028);
+        let (frame, rem) =
+            parse_bounded_frame(&max_frame).expect("exact MAX_PAYLOAD frame must parse");
+        assert_eq!(frame.header.len, MAX_PAYLOAD);
+        assert_eq!(frame.payload.len(), usize::from(MAX_PAYLOAD));
+        assert!(rem.is_empty());
+
         // len = 1025 > MAX_PAYLOAD (1024)، بلا أي بايتات حمولة
         let oversized_hdr = [0x01, 0x00, 0x04, 0x01];
         assert_eq!(

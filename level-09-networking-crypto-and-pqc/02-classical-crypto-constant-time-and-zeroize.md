@@ -330,7 +330,7 @@ fn derive_directional_keys(shared_secret: &[u8; 32], session_salt: &[u8]) -> (Ze
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `self.0.fill(0)` العادية داخل `Drop` غير كافية؟** محسّن LLVM يرى أن الذاكرة ستُحرّر فورًا بعد `Drop` ولا أحد سيقرؤها، فيحذف التصفير بالكامل (**Dead Store Elimination — DSE**).
-- **متى لا تكفي `ct_eq` البسيطة؟** `std::hint::black_box` ليست ضمانًا تشفيريًا رسميًا؛ في الإنتاج اعتمد **`subtle::ConstantTimeEq`** و**`subtle::ConditionallySelectable`**.
+- **متى لا تكفي `ct_eq` البسيطة؟** `std::hint::black_box` ليست ضمانًا تشفيريًا رسميًا؛ في الإنتاج اعتمد **`subtle::ConstantTimeEq`** و **`subtle::ConditionallySelectable`**.
 - **حدود التصفير عبر `Drop`:** نقل المفتاح بالقيمة (`Move` على الـ Stack) قد يترك نسخًا قديمة على الـ Stack أو في سجلات المعالج لا يصلها `Drop`، كما أن `Drop` لا يُنفَّذ عند `mem::forget` أو `panic = "abort"`، ولا يحمي من تسريب الذاكرة إلى ملف التبديل (`Swap`) أو `core dumps` (استخدم `Box<Zeroizing<[u8; 32]>>` لتقليل النسخ على الـ Stack و`mlock`/تعطيل `core dumps` للأسرار الحرجة).
 
 ## خطأ شائع
