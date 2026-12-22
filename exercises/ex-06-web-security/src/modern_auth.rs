@@ -27,18 +27,26 @@ pub enum ModernAuthError {
     EmptyTokenOrParameter,
     /// تم استهلاك الرمز مسبقًا.
     TokenAlreadyConsumed,
+    /// الرمز غير نشط في هذه الخدمة (تم إبطاله برمز أحدث أو صادر من نسخة أخرى).
+    TokenRevokedOrUnknown,
     /// الأصل (`origin`) غير مطابق حرفيًا.
     OriginMismatch,
     /// تجزئة `rpIdHash` غير مطابقة.
     RpIdHashMismatch,
     /// التحدّي غير معروف أو أُعيد استخدامه.
     UnknownOrReplayedChallenge,
+    /// معرّف المفتاح مسجَّل مسبقًا.
+    DuplicateCredential,
+    /// التحدّي نشط مسبقًا.
+    DuplicateChallenge,
     /// علم وجود المستخدم (`UP = 0x01`) غير مفعَّل.
     UserPresenceMissing,
     /// علم التحقق من المستخدم (`UV = 0x04`) مطلوب ولكنه غير مفعَّل.
     UserVerificationRequired,
     /// معرّف المفتاح غير معروف.
     UnknownCredential,
+    /// تم تجميد المفتاح مسبقًا بسبب اشتباه في استنساخه.
+    CredentialFrozen,
     /// المفتاح لا ينتمي إلى الحساب المطالَب به.
     CredentialOwnerMismatch,
     /// اشتباه في استنساخ مفتاح عتادي بسبب عدم تقدّم `signCount`.
@@ -46,19 +54,33 @@ pub enum ModernAuthError {
         stored_count: u32,
         received_count: u32,
     },
+    /// الخطوة الزمنية لرمز `TOTP` خارج نافذة الانحراف المسموحة حول الوقت الحالي.
+    TotpStepOutOfWindow {
+        current_step: u64,
+        max_skew: u64,
+        received_step: u64,
+    },
     /// إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أقدم.
     TotpReplayDetected {
         last_accepted_step: u64,
         received_step: u64,
     },
-    /// صيغة كوكي «تذكّرني» غير صالحة (`selector:validator`).
+    /// صيغة كوكي «تذكّرني» غير صالحة (`selector:validator` بلا مسافات أو `;` أو `CRLF`).
     MalformedRememberMeCookie,
+    /// معرّف `selector` مسجَّل مسبقًا.
+    DuplicateRememberMeSelector,
     /// معرّف `selector` غير معروف.
     UnknownRememberMeSelector,
+    /// محاولة تدوير كوكي «تذكّرني» بنفس `validator` الحالي (التدوير الذاتي مرفوض).
+    RememberMeValidatorReused,
     /// كشف سرقة كوكي «تذكّرني» مع إبطال كل جلسات المستخدم.
     RememberMeTheftDetected { user_id: u64 },
     /// حالة تدفق `OAuth` غير معروفة أو مستهلَكة.
     UnknownOAuthState,
+    /// حالة تدفق `OAuth` نشطة مسبقًا.
+    DuplicateOAuthState,
+    /// جلسة استدعاء `OAuth` لا تطابق الجلسة التي بدأت التدفق (`Login CSRF`).
+    OAuthSessionMismatch,
     /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ.
     MissingIssuer,
     /// عدم تطابق معرّف المصدِر `iss` (`OAuth Mix-Up`).
@@ -70,16 +92,26 @@ impl fmt::Display for ModernAuthError {
         match self {
             Self::EmptyTokenOrParameter => f.write_str("token or parameter must not be empty"),
             Self::TokenAlreadyConsumed => f.write_str("scoped token has already been consumed"),
+            Self::TokenRevokedOrUnknown => {
+                f.write_str("scoped token is revoked, superseded, or unknown to this service")
+            }
             Self::OriginMismatch => f.write_str("WebAuthn origin mismatch"),
             Self::RpIdHashMismatch => f.write_str("WebAuthn rpIdHash mismatch"),
             Self::UnknownOrReplayedChallenge => {
                 f.write_str("WebAuthn challenge is unknown or already consumed")
             }
+            Self::DuplicateCredential => {
+                f.write_str("WebAuthn credential id is already registered")
+            }
+            Self::DuplicateChallenge => f.write_str("WebAuthn challenge is already pending"),
             Self::UserPresenceMissing => f.write_str("WebAuthn user presence (UP) flag missing"),
             Self::UserVerificationRequired => {
                 f.write_str("WebAuthn user verification (UV) flag required")
             }
             Self::UnknownCredential => f.write_str("unknown WebAuthn credential"),
+            Self::CredentialFrozen => {
+                f.write_str("WebAuthn credential is frozen due to suspected cloning")
+            }
             Self::CredentialOwnerMismatch => {
                 f.write_str("WebAuthn credential does not belong to claimed user")
             }
@@ -90,6 +122,14 @@ impl fmt::Display for ModernAuthError {
                 f,
                 "cloned authenticator suspected (stored={stored_count}, received={received_count})"
             ),
+            Self::TotpStepOutOfWindow {
+                current_step,
+                max_skew,
+                received_step,
+            } => write!(
+                f,
+                "TOTP time step {received_step} is outside allowed skew window around {current_step} (+/- {max_skew})"
+            ),
             Self::TotpReplayDetected {
                 last_accepted_step,
                 received_step,
@@ -98,11 +138,21 @@ impl fmt::Display for ModernAuthError {
                 "TOTP replay detected (last={last_accepted_step}, received={received_step})"
             ),
             Self::MalformedRememberMeCookie => f.write_str("malformed remember-me cookie"),
+            Self::DuplicateRememberMeSelector => {
+                f.write_str("remember-me selector is already registered")
+            }
             Self::UnknownRememberMeSelector => f.write_str("unknown remember-me selector"),
+            Self::RememberMeValidatorReused => {
+                f.write_str("remember-me rotation must use a fresh validator")
+            }
             Self::RememberMeTheftDetected { user_id } => {
                 write!(f, "remember-me theft detected for user {user_id}")
             }
             Self::UnknownOAuthState => f.write_str("OAuth state is unknown or already consumed"),
+            Self::DuplicateOAuthState => f.write_str("OAuth state is already pending"),
+            Self::OAuthSessionMismatch => {
+                f.write_str("OAuth callback session does not match initiating session")
+            }
             Self::MissingIssuer => f.write_str("missing RFC 9207 issuer (iss) parameter"),
             Self::IssuerMismatch { expected, received } => {
                 write!(
@@ -189,11 +239,16 @@ impl<S: TokenScope> ScopedToken<S> {
     }
 }
 
-/// خدمة استرداد تفرض الاستهلاك الأحادي للرموز ورفع `session_version` عند إعادة تعيين كلمة المرور.
+/// خدمة استرداد تفرض الاستهلاك الأحادي، وإبطال الرمز النشط السابق عند إعادة الإصدار،
+/// والتحقق من مصدر الرمز، ورفع `session_version` عند إعادة تعيين كلمة المرور.
 #[derive(Debug, Default)]
 pub struct RecoveryService {
     #[allow(dead_code)]
     used_tokens: HashSet<String>,
+    #[allow(dead_code)]
+    active_email_verifies: HashMap<u64, String>,
+    #[allow(dead_code)]
+    active_password_resets: HashMap<u64, String>,
     #[allow(dead_code)]
     session_versions: HashMap<u64, u64>,
 }
@@ -210,42 +265,52 @@ impl RecoveryService {
     }
 
     /// يُصدر رمزًا مقصورًا على [`EmailVerifyScope`] بصيغة `ev:{user_id}:{trimmed_id}`.
-    /// ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`].
+    /// ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`]،
+    /// وسجّل الرمز كنشط في `active_email_verifies` مع إبطال أي رمز سابق لنفس المستخدم.
     pub fn issue_email_verify(
-        &self,
+        &mut self,
         _user_id: u64,
         _id: &str,
     ) -> Result<ScopedToken<EmailVerifyScope>, ModernAuthError> {
-        todo!("تحقق من عدم فراغ id وأنشئ ScopedToken<EmailVerifyScope> ببادئة ev:")
+        todo!(
+            "تحقق من عدم فراغ id وأبطل الرمز النشط السابق وسجّل الرمز الجديد في active_email_verifies"
+        )
     }
 
     /// يُصدر رمزًا مقصورًا على [`PasswordResetScope`] بصيغة `pr:{user_id}:{trimmed_id}`.
-    /// ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`].
+    /// ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`]،
+    /// وسجّل الرمز كنشط في `active_password_resets` مع إبطال أي رمز سابق لنفس المستخدم.
     pub fn issue_password_reset(
-        &self,
+        &mut self,
         _user_id: u64,
         _id: &str,
     ) -> Result<ScopedToken<PasswordResetScope>, ModernAuthError> {
-        todo!("تحقق من عدم فراغ id وأنشئ ScopedToken<PasswordResetScope> ببادئة pr:")
+        todo!(
+            "تحقق من عدم فراغ id وأبطل الرمز النشط السابق وسجّل الرمز الجديد في active_password_resets"
+        )
     }
 
-    /// يستهلك رمز [`EmailVerifyScope`] مرة واحدة فقط ويعيد `user_id` دون رفع `session_version`.
+    /// يستهلك رمز [`EmailVerifyScope`] النشط في هذه الخدمة مرة واحدة فقط ويعيد `user_id` دون رفع `session_version`.
+    /// ارفض الرمز المبطَل أو الصادر من نسخة أخرى بـ [`ModernAuthError::TokenRevokedOrUnknown`]،
+    /// والمستهلَك مسبقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
     pub fn complete_email_verify(
         &mut self,
         _token: ScopedToken<EmailVerifyScope>,
     ) -> Result<u64, ModernAuthError> {
         todo!(
-            "أدرج token.token_id في used_tokens؛ إذا كان موجودًا أعد TokenAlreadyConsumed وإلا أعد user_id"
+            "تحقق من وجود token.token_id في active_email_verifies، أزله، وأدرجه في used_tokens ثم أعد user_id"
         )
     }
 
-    /// يستهلك رمز [`PasswordResetScope`] مرة واحدة فقط، ويرفع `session_version` بمقدار 1 (من 1 إلى 2...)،
-    /// ويعيد الإصدار الجديد.
+    /// يستهلك رمز [`PasswordResetScope`] النشط في هذه الخدمة مرة واحدة فقط، ويرفع `session_version`
+    /// بمقدار 1 (من 1 إلى 2...)، ويعيد الإصدار الجديد.
     pub fn complete_password_reset(
         &mut self,
         _token: ScopedToken<PasswordResetScope>,
     ) -> Result<u64, ModernAuthError> {
-        todo!("استهلك الرمز في used_tokens وارفع session_versions[user_id] بـ saturating_add(1)")
+        todo!(
+            "تحقق من active_password_resets، استهلك الرمز في used_tokens وارفع session_versions[user_id] بـ saturating_add(1)"
+        )
     }
 }
 
@@ -265,9 +330,10 @@ pub struct StoredPasskey {
     pub owner_user_id: u64,
     pub last_sign_count: u32,
     pub is_synced_passkey: bool,
+    pub frozen: bool,
 }
 
-/// مدخلات تأكيد `WebAuthn` القادمة من العميل.
+/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `require_uv`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssertionInput<'a> {
     pub claimed_user_id: u64,
@@ -277,7 +343,14 @@ pub struct AssertionInput<'a> {
     pub challenge: &'a str,
     pub flags: u8,
     pub sign_count: u32,
-    pub require_uv: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingChallenge {
+    #[allow(dead_code)]
+    expected_user_id: u64,
+    #[allow(dead_code)]
+    require_uv: bool,
 }
 
 /// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
@@ -288,7 +361,7 @@ pub struct WebAuthnVerifier {
     #[allow(dead_code)]
     expected_rp_id_hash: [u8; 32],
     #[allow(dead_code)]
-    pending_challenges: HashSet<String>,
+    pending_challenges: HashMap<String, PendingChallenge>,
     #[allow(dead_code)]
     credentials: HashMap<String, StoredPasskey>,
 }
@@ -299,19 +372,29 @@ impl WebAuthnVerifier {
         Self {
             expected_origin: expected_origin.into(),
             expected_rp_id_hash,
-            pending_challenges: HashSet::new(),
+            pending_challenges: HashMap::new(),
             credentials: HashMap::new(),
         }
     }
 
-    /// يسجّل مفتاحًا مربوطًا بمالكه.
-    pub fn register_credential(&mut self, cred_id: impl Into<String>, key: StoredPasskey) {
-        self.credentials.insert(cred_id.into(), key);
+    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
+    pub fn register_credential(
+        &mut self,
+        _cred_id: impl Into<String>,
+        _key: StoredPasskey,
+    ) -> Result<(), ModernAuthError> {
+        todo!("تحقق من عدم فراغ cred_id وعدم تكراره في credentials ثم أدرجه")
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام.
-    pub fn issue_challenge(&mut self, challenge: impl Into<String>) {
-        self.pending_challenges.insert(challenge.into());
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة `require_uv`.
+    /// ارفض التحدّي الفارغ (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
+    pub fn issue_challenge(
+        &mut self,
+        _challenge: impl Into<String>,
+        _expected_user_id: u64,
+        _require_uv: bool,
+    ) -> Result<(), ModernAuthError> {
+        todo!("تحقق من عدم فراغ challenge وعدم تكراره واحفظ PendingChallenge في pending_challenges")
     }
 
     /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.
@@ -319,16 +402,22 @@ impl WebAuthnVerifier {
         self.credentials.get(cred_id).map(|k| k.last_sign_count)
     }
 
+    /// يعيد ما إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
+    pub fn is_credential_frozen(&self, cred_id: &str) -> Option<bool> {
+        self.credentials.get(cred_id).map(|k| k.frozen)
+    }
+
     /// يتحقق من تأكيد `WebAuthn` بالترتيب:
-    /// 1. مطابقة حرفية لـ `origin` (`OriginMismatch`).
-    /// 2. مقارنة ثابتة الزمن لـ `rp_id_hash` عبر `lab_ct_eq` (`RpIdHashMismatch`).
-    /// 3. استهلاك التحدّي لمرة واحدة من `pending_challenges` (`UnknownOrReplayedChallenge`).
-    /// 4. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند `require_uv` (`UserVerificationRequired`).
-    /// 5. وجود `credential_id` (`UnknownCredential`) وتطابق `owner_user_id == claimed_user_id` (`CredentialOwnerMismatch`).
-    /// 6. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` إذا كان `is_synced_passkey == true`،
-    ///    وإلا افرض `input.sign_count > stored.last_sign_count` (`ClonedAuthenticatorSuspected`) ثم حدّث العدّاد.
+    /// 1. استهلاك التحدّي لمرة واحدة أولًا من `pending_challenges` (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
+    /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` عبر `lab_ct_eq` (`RpIdHashMismatch`).
+    /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند `pending.require_uv` (`UserVerificationRequired`).
+    /// 4. تطابق `claimed_user_id == pending.expected_user_id`، وجود `credential_id` (`UnknownCredential`)،
+    ///    عدم تجميد المفتاح (`CredentialFrozen`)، وتطابق `owner_user_id == pending.expected_user_id` (`CredentialOwnerMismatch`).
+    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط إذا كان `is_synced_passkey == true`،
+    ///    وإلا إذا كان `input.sign_count <= stored.last_sign_count` فجمّد المفتاح (`stored.frozen = true`)
+    ///    وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
     pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-        todo!("طبّق خطوات التحقق الست لـ WebAuthnVerifier دون unwrap أو panic")
+        todo!("طبّق خطوات التحقق المحصَّنة لـ WebAuthnVerifier دون unwrap أو panic")
     }
 }
 
@@ -336,7 +425,8 @@ impl WebAuthnVerifier {
 // التمرين 3 (درس 6.1ب): حارس منع إعادة استخدام TOTP (TotpReplayGuard)
 // ============================================================================
 
-/// حارس يمنع إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أي نافذة أقدم لكل مستخدم.
+/// حارس يمنع إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أي نافذة أقدم لكل مستخدم،
+/// ويفرض حدود انحراف زمني مشبَعة حول `current_step` لمنع قفل الحساب بقيم مثل `u64::MAX`.
 #[derive(Debug, Default)]
 pub struct TotpReplayGuard {
     #[allow(dead_code)]
@@ -349,10 +439,22 @@ impl TotpReplayGuard {
         Self::default()
     }
 
-    /// يقبل `time_step` فقط إذا كان أكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم؛
-    /// وإلا يعيد [`ModernAuthError::TotpReplayDetected`].
-    pub fn accept_step(&mut self, _user_id: u64, _time_step: u64) -> Result<(), ModernAuthError> {
-        todo!("ارفض time_step <= last_accepted_step للمستخدم، وإلا احفظه وأعد Ok(())")
+    /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.
+    pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
+        self.last_accepted_step.get(&user_id).copied()
+    }
+
+    /// يقبل `time_step` فقط إذا كان ضمن `[current_step.saturating_sub(max_skew), current_step.saturating_add(max_skew)]`
+    /// (وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة) وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم
+    /// (وإلا [`ModernAuthError::TotpReplayDetected`]).
+    pub fn accept_step(
+        &mut self,
+        _user_id: u64,
+        _time_step: u64,
+        _current_step: u64,
+        _max_skew: u64,
+    ) -> Result<(), ModernAuthError> {
+        todo!("تحقق من حدود الانحراف بحساب مشبَع ثم ارفض time_step <= last_accepted_step")
     }
 }
 
@@ -382,7 +484,8 @@ impl RememberMeStore {
     }
 
     /// يُصدر كوكي `selector:validator` ويخزّن `lab_hash_validator(validator)` فقط.
-    /// ارفض `selector` أو `validator` الفارغين أو المحتويين على `:` بـ [`ModernAuthError::MalformedRememberMeCookie`].
+    /// ارفض `selector` أو `validator` الفارغين أو المحتويين على `:`, `;`, `\r`, `\n`, أو أي مسافة بيضاء
+    /// بـ [`ModernAuthError::MalformedRememberMeCookie`]، وارفض تكرار `selector` بـ [`ModernAuthError::DuplicateRememberMeSelector`].
     pub fn issue(
         &mut self,
         _user_id: u64,
@@ -390,22 +493,25 @@ impl RememberMeStore {
         _validator: &str,
     ) -> Result<String, ModernAuthError> {
         todo!(
-            "تحقق من selector و validator وخزّن التجزئة وأعد format!(\"{{selector}}:{{validator}}\")"
+            "تحقق من صلاحية selector و validator وعدم تكرار selector وخزّن التجزئة وأعد selector:validator"
         )
     }
 
     /// يتحقق من كوكي `selector:validator`:
-    /// - يحلّل الكوكي (`MalformedRememberMeCookie`) ويتحقق من عدم فراغ `new_validator` (`EmptyTokenOrParameter`).
+    /// - يحلّل الكوكي ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedRememberMeCookie`).
     /// - يبحث بـ `selector` (`UnknownRememberMeSelector`).
     /// - يقارن `lab_hash_validator(provided_validator)` بالمخزَّن بزمن ثابت (`lab_ct_eq`).
     /// - عند عدم التطابق: يُبطل **جميع** جلسات هذا المستخدم ويعيد `RememberMeTheftDetected { user_id }`.
-    /// - عند التطابق: يدوّر `validator_hash` إلى `lab_hash_validator(new_validator)` ويعيد `Ok((user_id, new_cookie))`.
+    /// - عند تطابق `new_validator` مع القيمة الحالية: يرفض التدوير الذاتي بـ `RememberMeValidatorReused` دون إبطال الجلسة.
+    /// - عند النجاح: يدوّر `validator_hash` إلى `lab_hash_validator(new_validator)` ويعيد `Ok((user_id, new_cookie))`.
     pub fn verify_and_rotate(
         &mut self,
         _cookie: &str,
         _new_validator: &str,
     ) -> Result<(u64, String), ModernAuthError> {
-        todo!("تحقق بزمن ثابت، دوّر عند النجاح، وأبطل جميع جلسات المستخدم عند كشف السرقة")
+        todo!(
+            "تحقق بزمن ثابت، ارفض التدوير الذاتي، دوّر عند النجاح، وأبطل جميع جلسات المستخدم عند السرقة"
+        )
     }
 
     /// يعيد عدد جلسات «تذكّرني» النشطة للمستخدم.
@@ -418,11 +524,19 @@ impl RememberMeStore {
 // التمرين 5 (درس 6.1ب): حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
 // ============================================================================
 
-/// حارس ضد `OAuth Mix-Up` يفرض التحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingOAuthState {
+    #[allow(dead_code)]
+    session_id: String,
+    #[allow(dead_code)]
+    expected_issuer: String,
+}
+
+/// حارس ضد `OAuth Mix-Up` و`Login CSRF` يربط `state` بالجلسة ويفرض التحقق الحرفي من `iss` وفق `RFC 9207`.
 #[derive(Debug, Default)]
 pub struct OAuthMixUpGuard {
     #[allow(dead_code)]
-    pending_states: HashMap<String, String>,
+    pending_states: HashMap<String, PendingOAuthState>,
 }
 
 impl OAuthMixUpGuard {
@@ -431,26 +545,30 @@ impl OAuthMixUpGuard {
         Self::default()
     }
 
-    /// يسجّل بداية تدفق `OAuth` بربط `state` بالمصدِر المتوقَّع `expected_issuer`.
-    /// ارفض القيم الفارغة بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`].
+    /// يسجّل بداية تدفق `OAuth` بربط `state` بـ `session_id` والمصدِر المتوقَّع `expected_issuer`.
+    /// ارفض القيم الفارغة بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`]
+    /// وارفض تكرار `state` النشط بـ [`ModernAuthError::DuplicateOAuthState`].
     pub fn start_flow(
         &mut self,
         _state: impl Into<String>,
+        _session_id: impl Into<String>,
         _expected_issuer: impl Into<String>,
     ) -> Result<(), ModernAuthError> {
-        todo!("تحقق من عدم فراغ state و expected_issuer واحفظهما في pending_states")
+        todo!("تحقق من عدم فراغ state و session_id و expected_issuer وعدم تكرار state واحفظها")
     }
 
-    /// يستهلك `state` لمرة واحدة (`UnknownOAuthState`) ويتحقق حرفيًا من `received_iss`:
-    /// - إذا كان `None` أو `Some("")` -> `MissingIssuer`.
-    /// - إذا لم يطابق `expected_issuer` حرفيًا -> `IssuerMismatch { expected, received }`.
+    /// يستهلك `state` لمرة واحدة أولًا (`UnknownOAuthState`) حتى عند الفشل:
+    /// - يتحقق من تطابق `session_id` عبر `lab_ct_eq` -> `OAuthSessionMismatch`.
+    /// - إذا كان `received_iss` يساوي `None` أو فارغًا بعد `trim()` -> `MissingIssuer`.
+    /// - إذا لم يطابق `expected_issuer` حرفيًا (بما في ذلك الشرطة المائلة اللاحقة) -> `IssuerMismatch`.
     /// - وإلا يعيد `Ok(expected_issuer)`.
     pub fn verify_callback(
         &mut self,
         _state: &str,
+        _session_id: &str,
         _received_iss: Option<&str>,
     ) -> Result<String, ModernAuthError> {
-        todo!("استهلك state وتحقق حرفيًا من معرّف المصدِر iss وفق RFC 9207")
+        todo!("استهلك state وتحقق من الجلسة ومن معرّف المصدِر iss حرفيًا وفق RFC 9207")
     }
 }
 
@@ -459,8 +577,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recovery_service_consumes_once_and_increments_session_version() {
+    fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens() {
         let mut recovery = RecoveryService::new();
+        let mut other = RecoveryService::new();
         assert_eq!(recovery.session_version(7), 1);
 
         let email_tok = recovery.issue_email_verify(7, "ev-1").unwrap();
@@ -469,40 +588,101 @@ mod tests {
         assert_eq!(recovery.complete_email_verify(email_tok), Ok(7));
         assert_eq!(recovery.session_version(7), 1);
 
+        // إعادة استخدام رمز تفعيل البريد المستهلَك تُرفض
+        let email_replay = recovery.issue_email_verify(7, "ev-1").unwrap();
+        assert_eq!(
+            recovery.complete_email_verify(email_replay),
+            Err(ModernAuthError::TokenAlreadyConsumed)
+        );
+
+        // إصدار رمز أحدث يُبطل الرمز النشط السابق لنفس المستخدم ونفس الغرض
+        let old_reset = recovery.issue_password_reset(7, "pr-old").unwrap();
+        let active_ev = recovery.issue_email_verify(7, "ev-active").unwrap();
         let reset_tok = recovery.issue_password_reset(7, "pr-1").unwrap();
+        assert_eq!(
+            recovery.complete_password_reset(old_reset),
+            Err(ModernAuthError::TokenRevokedOrUnknown)
+        );
         assert_eq!(recovery.complete_password_reset(reset_tok), Ok(2));
         assert_eq!(recovery.session_version(7), 2);
+        assert_eq!(recovery.complete_email_verify(active_ev), Ok(7));
 
         let replay = recovery.issue_password_reset(7, "pr-1").unwrap();
         assert_eq!(
             recovery.complete_password_reset(replay),
             Err(ModernAuthError::TokenAlreadyConsumed)
         );
+
+        // رمز من نسخة خدمة أخرى يُرفض
+        let foreign = other.issue_password_reset(7, "pr-foreign").unwrap();
+        assert_eq!(
+            recovery.complete_password_reset(foreign),
+            Err(ModernAuthError::TokenRevokedOrUnknown)
+        );
     }
 
     #[test]
-    fn webauthn_verifier_enforces_all_invariants_and_synced_passkeys() {
+    fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
         let rp_hash = [0xAB; 32];
         let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
-        verifier.register_credential(
-            "cred-hw",
-            StoredPasskey {
-                owner_user_id: 7,
-                last_sign_count: 10,
-                is_synced_passkey: false,
-            },
+        verifier
+            .register_credential(
+                "cred-hw",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 10,
+                    is_synced_passkey: false,
+                    frozen: false,
+                },
+            )
+            .unwrap();
+        verifier
+            .register_credential(
+                "cred-sync",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 0,
+                    is_synced_passkey: true,
+                    frozen: false,
+                },
+            )
+            .unwrap();
+        verifier
+            .register_credential(
+                "cred-hw-zero",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 0,
+                    is_synced_passkey: false,
+                    frozen: false,
+                },
+            )
+            .unwrap();
+
+        // رفض المعرّفات والتحدّيات الفارغة أو المكرّرة
+        assert_eq!(
+            verifier.register_credential(
+                "cred-hw",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 0,
+                    is_synced_passkey: false,
+                    frozen: false,
+                },
+            ),
+            Err(ModernAuthError::DuplicateCredential)
         );
-        verifier.register_credential(
-            "cred-sync",
-            StoredPasskey {
-                owner_user_id: 7,
-                last_sign_count: 0,
-                is_synced_passkey: true,
-            },
+        assert_eq!(
+            verifier.issue_challenge("   ", 7, true),
+            Err(ModernAuthError::EmptyTokenOrParameter)
         );
 
         // 1. تأكيد صالح ثم رفض إعادة التحدي
-        verifier.issue_challenge("ch-1");
+        verifier.issue_challenge("ch-1", 7, true).unwrap();
+        assert_eq!(
+            verifier.issue_challenge("ch-1", 7, true),
+            Err(ModernAuthError::DuplicateChallenge)
+        );
         let valid = AssertionInput {
             claimed_user_id: 7,
             credential_id: "cred-hw",
@@ -511,7 +691,6 @@ mod tests {
             challenge: "ch-1",
             flags: FLAG_UP | FLAG_UV,
             sign_count: 11,
-            require_uv: true,
         };
         assert_eq!(verifier.verify_assertion(&valid), Ok(()));
         assert_eq!(verifier.stored_sign_count("cred-hw"), Some(11));
@@ -520,8 +699,8 @@ mod tests {
             Err(ModernAuthError::UnknownOrReplayedChallenge)
         );
 
-        // 2. أصل مختلف
-        verifier.issue_challenge("ch-2");
+        // 2. أصل مختلف + استهلاك التحدي عند الفشل
+        verifier.issue_challenge("ch-2", 7, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 origin: "https://evil.example.com",
@@ -531,9 +710,17 @@ mod tests {
             }),
             Err(ModernAuthError::OriginMismatch)
         );
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                challenge: "ch-2",
+                sign_count: 12,
+                ..valid
+            }),
+            Err(ModernAuthError::UnknownOrReplayedChallenge)
+        );
 
         // 3. rpIdHash مختلف
-        verifier.issue_challenge("ch-3");
+        verifier.issue_challenge("ch-3", 7, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 rp_id_hash: [0xCD; 32],
@@ -544,8 +731,20 @@ mod tests {
             Err(ModernAuthError::RpIdHashMismatch)
         );
 
-        // 4. غياب UV عند اشتراطه
-        verifier.issue_challenge("ch-4");
+        // 4. غياب FLAG_UP
+        verifier.issue_challenge("ch-up", 7, true).unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                flags: FLAG_UV,
+                challenge: "ch-up",
+                sign_count: 12,
+                ..valid
+            }),
+            Err(ModernAuthError::UserPresenceMissing)
+        );
+
+        // 5. غياب UV عند اشتراطه على الخادم، وقبوله عند require_uv = false
+        verifier.issue_challenge("ch-4", 7, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 flags: FLAG_UP,
@@ -555,35 +754,78 @@ mod tests {
             }),
             Err(ModernAuthError::UserVerificationRequired)
         );
+        verifier.issue_challenge("ch-no-uv", 7, false).unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                flags: FLAG_UP,
+                challenge: "ch-no-uv",
+                sign_count: 12,
+                ..valid
+            }),
+            Ok(())
+        );
 
-        // 5. ربط عابر للحسابات
-        verifier.issue_challenge("ch-5");
+        // 6. مفتاح غير معروف وربط عابر للحسابات
+        verifier.issue_challenge("ch-unk", 7, true).unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                credential_id: "cred-missing",
+                challenge: "ch-unk",
+                sign_count: 13,
+                ..valid
+            }),
+            Err(ModernAuthError::UnknownCredential)
+        );
+        verifier.issue_challenge("ch-5", 99, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 claimed_user_id: 99,
                 challenge: "ch-5",
-                sign_count: 12,
+                sign_count: 13,
                 ..valid
             }),
             Err(ModernAuthError::CredentialOwnerMismatch)
         );
 
-        // 6. كشف استنساخ المفتاح العتادي
-        verifier.issue_challenge("ch-6");
+        // 7. كشف استنساخ المفتاح العتادي وتجميده فورًا ضد المحاولات اللاحقة
+        verifier.issue_challenge("ch-6", 7, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 challenge: "ch-6",
-                sign_count: 11,
+                sign_count: 12,
                 ..valid
             }),
             Err(ModernAuthError::ClonedAuthenticatorSuspected {
-                stored_count: 11,
-                received_count: 11,
+                stored_count: 12,
+                received_count: 12,
             })
         );
+        assert_eq!(verifier.is_credential_frozen("cred-hw"), Some(true));
+        verifier.issue_challenge("ch-frozen", 7, true).unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                challenge: "ch-frozen",
+                sign_count: 99,
+                ..valid
+            }),
+            Err(ModernAuthError::CredentialFrozen)
+        );
 
-        // 7. دعم مفاتيح Passkeys المتزامنة (0 -> 0)
-        verifier.issue_challenge("ch-sync");
+        // 8. رفض 0 -> 0 للمفتاح غير المتزامن، وقبولها لـ Passkey المتزامن
+        verifier.issue_challenge("ch-hw-zero", 7, true).unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                credential_id: "cred-hw-zero",
+                challenge: "ch-hw-zero",
+                sign_count: 0,
+                ..valid
+            }),
+            Err(ModernAuthError::ClonedAuthenticatorSuspected {
+                stored_count: 0,
+                received_count: 0,
+            })
+        );
+        verifier.issue_challenge("ch-sync", 7, true).unwrap();
         assert_eq!(
             verifier.verify_assertion(&AssertionInput {
                 credential_id: "cred-sync",
@@ -596,38 +838,72 @@ mod tests {
     }
 
     #[test]
-    fn totp_replay_guard_rejects_same_and_older_steps() {
+    fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
         let mut guard = TotpReplayGuard::new();
-        assert_eq!(guard.accept_step(7, 58_000_100), Ok(()));
+        assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
         assert_eq!(
-            guard.accept_step(7, 58_000_100),
+            guard.accept_step(7, u64::MAX, 58_000_100, 1),
+            Err(ModernAuthError::TotpStepOutOfWindow {
+                current_step: 58_000_100,
+                max_skew: 1,
+                received_step: u64::MAX,
+            })
+        );
+        assert_eq!(guard.last_accepted_step(7), Some(58_000_100));
+        assert_eq!(
+            guard.accept_step(7, 58_000_100, 58_000_100, 1),
             Err(ModernAuthError::TotpReplayDetected {
                 last_accepted_step: 58_000_100,
                 received_step: 58_000_100,
             })
         );
         assert_eq!(
-            guard.accept_step(7, 58_000_099),
+            guard.accept_step(7, 58_000_099, 58_000_100, 1),
             Err(ModernAuthError::TotpReplayDetected {
                 last_accepted_step: 58_000_100,
                 received_step: 58_000_099,
             })
         );
-        assert_eq!(guard.accept_step(8, 58_000_100), Ok(()));
-        assert_eq!(guard.accept_step(7, 58_000_101), Ok(()));
+        assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, 1), Ok(()));
+        assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
+        assert_eq!(guard.accept_step(9, 0, 0, 1), Ok(()));
+        assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
     }
 
     #[test]
-    fn remember_me_store_rotates_and_revokes_all_on_theft() {
+    fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         let mut store = RememberMeStore::new();
         let laptop = store.issue(42, "sel-laptop", "val-1").unwrap();
         let _phone = store.issue(42, "sel-phone", "val-phone").unwrap();
         let _other = store.issue(99, "sel-other", "val-other").unwrap();
         assert_eq!(store.active_sessions_for_user(42), 2);
 
+        // رفض تكرار selector والمحارف غير المسموحة والتدوير الذاتي
+        assert_eq!(
+            store.issue(42, "sel-laptop", "val-dup"),
+            Err(ModernAuthError::DuplicateRememberMeSelector)
+        );
+        assert_eq!(
+            store.issue(42, "sel;bad", "val-ok"),
+            Err(ModernAuthError::MalformedRememberMeCookie)
+        );
+        assert_eq!(
+            store.issue(42, "sel-crlf", "val\r\nbad"),
+            Err(ModernAuthError::MalformedRememberMeCookie)
+        );
+        assert_eq!(
+            store.verify_and_rotate(&laptop, "val-1"),
+            Err(ModernAuthError::RememberMeValidatorReused)
+        );
+
         let (uid, rotated) = store.verify_and_rotate(&laptop, "val-2").unwrap();
         assert_eq!(uid, 42);
         assert_eq!(rotated, "sel-laptop:val-2");
+
+        // إعادة التحقق من الكوكي المدوَّر نفسه تنجح
+        let (uid2, rotated2) = store.verify_and_rotate(&rotated, "val-3").unwrap();
+        assert_eq!(uid2, 42);
+        assert_eq!(rotated2, "sel-laptop:val-3");
 
         // إعادة استخدام الكوكي القديم = كشف سرقة وإبطال كل جلسات المستخدم 42
         assert_eq!(
@@ -639,36 +915,82 @@ mod tests {
     }
 
     #[test]
-    fn oauth_mixup_guard_verifies_rfc9207_exact_issuer() {
+    fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() {
         let mut guard = OAuthMixUpGuard::new();
         guard
-            .start_flow("st-1", "https://idp-a.example.com")
+            .start_flow("st-1", "sess-victim", "https://idp-a.example.com")
             .unwrap();
         assert_eq!(
-            guard.verify_callback("st-1", Some("https://idp-a.example.com")),
+            guard.start_flow("st-1", "sess-victim", "https://idp-a.example.com"),
+            Err(ModernAuthError::DuplicateOAuthState)
+        );
+        assert_eq!(
+            guard.verify_callback("st-1", "sess-victim", Some("https://idp-a.example.com")),
             Ok("https://idp-a.example.com".to_string())
         );
         assert_eq!(
-            guard.verify_callback("st-1", Some("https://idp-a.example.com")),
+            guard.verify_callback("st-1", "sess-victim", Some("https://idp-a.example.com")),
             Err(ModernAuthError::UnknownOAuthState)
         );
 
+        // Login CSRF: عدم تطابق الجلسة يرفض ويستهلك state
         guard
-            .start_flow("st-2", "https://idp-a.example.com")
+            .start_flow("st-csrf", "sess-victim", "https://idp-a.example.com")
             .unwrap();
         assert_eq!(
-            guard.verify_callback("st-2", Some("https://idp-evil.example.com")),
+            guard.verify_callback("st-csrf", "sess-evil", Some("https://idp-a.example.com")),
+            Err(ModernAuthError::OAuthSessionMismatch)
+        );
+        assert_eq!(
+            guard.verify_callback("st-csrf", "sess-victim", Some("https://idp-a.example.com")),
+            Err(ModernAuthError::UnknownOAuthState)
+        );
+
+        // Mix-Up + استهلاك state عند الفشل
+        guard
+            .start_flow("st-2", "sess-victim", "https://idp-a.example.com")
+            .unwrap();
+        assert_eq!(
+            guard.verify_callback("st-2", "sess-victim", Some("https://idp-evil.example.com")),
             Err(ModernAuthError::IssuerMismatch {
                 expected: "https://idp-a.example.com".to_string(),
                 received: "https://idp-evil.example.com".to_string(),
             })
         );
+        assert_eq!(
+            guard.verify_callback("st-2", "sess-victim", Some("https://idp-a.example.com")),
+            Err(ModernAuthError::UnknownOAuthState)
+        );
 
+        // دقة RFC 9207: الشرطة المائلة اللاحقة تُرفض
         guard
-            .start_flow("st-3", "https://idp-a.example.com")
+            .start_flow("st-slash", "sess-victim", "https://idp-a.example.com")
             .unwrap();
         assert_eq!(
-            guard.verify_callback("st-3", None),
+            guard.verify_callback(
+                "st-slash",
+                "sess-victim",
+                Some("https://idp-a.example.com/")
+            ),
+            Err(ModernAuthError::IssuerMismatch {
+                expected: "https://idp-a.example.com".to_string(),
+                received: "https://idp-a.example.com/".to_string(),
+            })
+        );
+
+        // iss مفقود أو مسافات فقط يُرفض كـ MissingIssuer
+        guard
+            .start_flow("st-3", "sess-victim", "https://idp-a.example.com")
+            .unwrap();
+        assert_eq!(
+            guard.verify_callback("st-3", "sess-victim", None),
+            Err(ModernAuthError::MissingIssuer)
+        );
+        guard
+            .start_flow("st-ws", "sess-victim", "https://idp-a.example.com")
+            .unwrap();
+        assert_eq!(
+            guard.verify_callback("st-ws", "sess-victim", Some("   ")),
             Err(ModernAuthError::MissingIssuer)
         );
     }

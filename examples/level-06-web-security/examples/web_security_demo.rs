@@ -84,9 +84,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             owner_user_id: 42,
             last_sign_count: 10,
             is_synced_passkey: false,
+            frozen: false,
         },
-    );
-    webauthn.issue_challenge("ch-demo-1");
+    )?;
+    webauthn.issue_challenge("ch-demo-1", 42, true)?;
     webauthn.verify_assertion(&AssertionInput {
         claimed_user_id: 42,
         credential_id: "cred-demo-hw",
@@ -95,12 +96,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         challenge: "ch-demo-1",
         flags: FLAG_UP | FLAG_UV,
         sign_count: 11,
-        require_uv: true,
     })?;
 
     let mut totp_guard = TotpReplayGuard::new();
-    totp_guard.accept_step(42, 58_000_200)?;
-    assert!(totp_guard.accept_step(42, 58_000_200).is_err());
+    totp_guard.accept_step(42, 58_000_200, 58_000_200, 1)?;
+    assert!(totp_guard
+        .accept_step(42, 58_000_200, 58_000_200, 1)
+        .is_err());
 
     let mut remember_me = RememberMeStore::new();
     let initial_cookie = remember_me.issue(42, "sel-demo", "val-demo-1")?;
@@ -109,9 +111,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(rotated_cookie, initial_cookie);
 
     let mut mixup_guard = OAuthMixUpGuard::new();
-    mixup_guard.start_flow("state-demo-1", "https://idp-a.example.com")?;
-    let verified_iss =
-        mixup_guard.verify_callback("state-demo-1", Some("https://idp-a.example.com"))?;
+    mixup_guard.start_flow(
+        "state-demo-1",
+        session.session_id(),
+        "https://idp-a.example.com",
+    )?;
+    let verified_iss = mixup_guard.verify_callback(
+        "state-demo-1",
+        session.session_id(),
+        Some("https://idp-a.example.com"),
+    )?;
     println!(
         "1b) Modern Auth: recovery_session_ver={session_ver}, webauthn=OK, totp_replay=BLOCKED, remember_me_rotated=OK, rfc9207_iss={verified_iss}"
     );
