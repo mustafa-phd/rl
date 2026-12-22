@@ -242,50 +242,61 @@ define noundef i64 @update_and_read(
 - إضافة الحقل صفري الحجم **`PhantomPinned`** (`std::marker::PhantomPinned`) تُسقط سمة `Unpin` (`!Unpin`)، فيمنع المترجم استدعاء `Pin::get_mut` أو `mem::swap` على `Pin<&mut Self>` وقت الترجمة!
 
 ```rust
-use std::cell::UnsafeCell;
+use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomPinned;
-use std::pin::{pin, Pin};
+use std::pin::Pin;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 // هيكل ذاتي الإشارة: `ptr` يشير إلى داخل `buf` في نفس التخصيص، و `PhantomPinned` يجعله `!Unpin`
 struct SelfRefBuf {
     buf: UnsafeCell<[u8; 16]>,
     len: usize,
-    ptr: Option<NonNull<u8>>,
+    ptr: Cell<Option<NonNull<u8>>>,
     _pin: PhantomPinned,
 }
 
 impl SelfRefBuf {
-    fn new(text: &[u8]) -> Self {
+    fn new(text: &[u8]) -> Pin<Rc<Self>> {
         let mut buf = [0u8; 16];
         let len = text.len().min(buf.len());
         buf[..len].copy_from_slice(&text[..len]);
-        Self { buf: UnsafeCell::new(buf), len, ptr: None, _pin: PhantomPinned }
-    }
-
-    fn init(self: Pin<&mut Self>) {
-        // SAFETY: لا ننقل `SelfRefBuf`؛ فقط نضبط المؤشّر الذاتي إلى داخل `self.buf` المثبّت مكانيًا.
-        let this = unsafe { self.get_unchecked_mut() };
-        let base = this.buf.get().cast::<u8>();
-        this.ptr = NonNull::new(base);
+        let pinned = Rc::pin(Self {
+            buf: UnsafeCell::new(buf),
+            len,
+            ptr: Cell::new(None),
+            _pin: PhantomPinned,
+        });
+        // تهيئة المؤشّر الذاتي عبر مرجع مشترك `Pin<&Self>` و `Cell::set` بصفر كتل `unsafe` ودون `&mut Self`.
+        let shared: Pin<&Self> = pinned.as_ref();
+        shared.ptr.set(NonNull::new(shared.buf.get().cast::<u8>()));
+        pinned
     }
 
     fn as_bytes(self: Pin<&Self>) -> &[u8] {
-        let p = self.ptr.expect("must call init() first");
-        // SAFETY: `self` مثبّت ولم يُنقل منذ `init()`، والمؤشّر مشتق من `UnsafeCell::get()` الصالح لطول `self.len`.
+        let p = self
+            .ptr
+            .get()
+            .expect("SelfRefBuf::new always initializes ptr");
+        // SAFETY: `self` مثبّت داخل `Pin<Rc<Self>>` ولم يُنقل منذ `new()`، ولا يمكن في Rust الآمن
+        // إنشاء `&mut Self` أو `Pin<&mut Self>`، والمؤشّر مشتق من `UnsafeCell::get()` الصالح لطول `self.len`.
         unsafe { std::slice::from_raw_parts(p.as_ptr(), self.len) }
     }
 }
 
 fn main() {
-    let mut pinned = pin!(SelfRefBuf::new(b"pinned-ok"));
-    pinned.as_mut().init();
-    assert_eq!(pinned.as_ref().as_bytes(), b"pinned-ok");
-    println!("self_ref={}", std::str::from_utf8(pinned.as_ref().as_bytes()).unwrap());
+    let pinned = SelfRefBuf::new(b"pinned-ok");
+    let cloned = pinned.clone();
+    assert_eq!(cloned.as_ref().as_bytes(), b"pinned-ok");
+    println!("self_ref={}", std::str::from_utf8(cloned.as_ref().as_bytes()).unwrap());
 }
 ```
 
-> **تحذير السلامة على `SelfRefBuf` / `PinnedSelfRef` (`&mut Self` وخطر `noalias` وحل `Cell` + `Pin<&Self>` و `Drop`):** في مثال `SelfRefBuf` أعلاه، بعد أن يربط `init(self: Pin<&mut Self>)` المؤشّر الذاتي `ptr` داخل `buf`، لا تُنشئ `&mut Self` جديدًا (ولا تستدعِ دالة أخرى تأخذ `Pin<&mut Self>`) وإلا أعاد المترجم وسم كامل الهيكل بـ `noalias`/`Unique` وأبطل `ptr` تحت **Stacked/Tree Borrows** حتى دون نقل الكائن. لتفادي هذا الفخ في الواجهة العامة، يعتمد [`PinnedSelfRef`](../examples/level-07-unsafe-miri/src/lib.rs) (والمختبر [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs)) على تخزين المؤشّر داخل **`Cell<Option<NonNull<u8>>>`** وجعل **`init(self: Pin<&Self>)`** تأخذ مرجعًا مشتركًا مثبّتًا دون `get_unchecked_mut`؛ بذلك لا يُعاد وسم `&mut Self` بـ `Unique`/`noalias` حتى عند استدعاء `init()` أكثر من مرة، وتبقى القراءة عبر `as_bytes(self: Pin<&Self>)` سليمةً لأن `buf` مغلّف داخل `UnsafeCell`. ومع ذلك، إذا ربط المستدعي الكائن بـ `let mut p = std::pin::pin!(...)` فيجب أن يتجنّب استدعاء `p.as_mut()` بعد `init()` حتى يستقر **`UnsafePinned<T>`** (RFC 3467). وإذا أضفتَ تطبيقًا لـ **`Drop`** على `SelfRefBuf` (أو `PinnedSelfRef`)، فيجب أن يتعامل بأمان مع الحالة **`ptr == None`** تحسّبًا لإسقاط الكائن دون استدعاء `init()` أبدًا.
+**لماذا نُعيد `Pin<Rc<Self>>` مباشرةً من `new` بدلًا من `Self` أو `Pin<Box<Self>>`؟** لأن `Pin<Rc<Self>>` يمنع إنشاء `&mut Self` أو `Pin<&mut Self>` على مستوى نظام الأنواع نفسه، فيُغلق باب `Aliasing UB` في Rust الآمن بالكامل إلى حين استقرار **`UnsafePinned<T>`** (RFC 3467):
+
+- **منع `DerefMut` وقت الترجمة:** لا يطبّق `Rc<T>` السمة `DerefMut`، ومع `PhantomPinned` (`!Unpin`) يرفض المترجم كلًّا من `as_mut()` و `Pin::into_inner()`، فلا يستطيع أي مستدعٍ آمن إعادة وسم الهيكل بـ `noalias`/`Unique` بعد تهيئة `ptr`.
+- **تجنّب إعادة وسم `Box` بـ `Unique` عند النقل:** على عكس `Rc<T>`، يطبّق `Box<T>` السمة `DerefMut` (فيسمح بـ `p.as_mut()` الآمن) ويحمل دلالة ملكية حصرية **`Unique`**؛ لذا فإن مجرد نقل `Pin<Box<Self>>` في **Stacked Borrows** يعيد وسم التخصيص بـ `Unique` ويُبطِل المؤشّر الذاتي الداخلي، بينما نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` ينقل مقبضًا مشتركًا غير موسوم بـ `Unique`.
+- **تهيئة ذرّية بلا حالة غير مهيّأة ولا `unsafe` في `new`:** إزالة دالة `init` العامة وتهيئة `ptr` داخل `new` عبر `Pin<&Self>` و `Cell::set` يضمنان عدم وجود كائن غير مهيّأ أبدًا — وهو النمط المعتمد نفسه في [`PinnedSelfRef`](../examples/level-07-unsafe-miri/src/lib.rs) والمختبر [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs).
 
 ### خطأ قريب إضافي: محاولة أخذ `&mut T` عبر `Pin::get_mut` لنوع يحوي `PhantomPinned`
 
