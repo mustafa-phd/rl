@@ -6,14 +6,14 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.5**) فوق قواعد النشر والتوافق الدلالي في [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، وأساسيات نظافة التبعيات وقت التطوير والبناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) التي يمتلك مرجعها الأساسي [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، كما يمتدّ فوق تأسيس **`tracing`** المحلي ومعقّمات LLVM في [8.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-08-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md). ويتخصص هذا الدرس في **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`OpenTelemetry`/`OTLP` و `W3C Trace Context`).
 
-### مستويات `SLSA` (Build Track Levels 1–3) وبيانات `in-toto`
-إطار **SLSA** (Supply-chain Levels for Software Artifacts) يقيس مدى صعوبة تزوير الثنائي بين المستودع المصدري وبيئة الإنتاج:
+### مستويات `SLSA v1.2` (`Build Track` و `Source Track` `L1`–`L3`) وبيانات `in-toto`
+إطار **SLSA** (Supply-chain Levels for Software Artifacts) وصل في **`SLSA v1.2`** (نوفمبر 2025) إلى مسارين متكاملين: **`Build Track` (`L1`–`L3`)** لحماية البناء وإثبات المصدر، و**`Source Track` (`L1`–`L3`)** المضاف حديثًا لتوثيق نزاهة المستودع المصدري وحماية الفروع والمراجعة قبل البناء. ويقيس مسار البناء مدى صعوبة تزوير الثنائي بين المستودع المصدري وبيئة الإنتاج:
 
-| مستوى SLSA | ما الضمان الفعلي الذي يقدّمه؟ | ماذا يمنع وما حدوده؟ |
+| مستوى SLSA (`Build Track`) | ما الضمان الفعلي الذي يقدّمه؟ | ماذا يمنع وما حدوده؟ |
 | --- | --- | --- |
 | **Level 1** | وجود **إثبات مصدر (`Provenance`)** يوثّق كيف وممَّ بُني الثنائي | يمنع أخطاء النشر العشوائية، لكنه **لا يمنع التلاعب** لأن الإثبات غير موقَّع من باني معزول |
 | **Level 2** | **خدمة بناء مستضافة (Hosted CI)** تُنتج إثبات مصدر **موقَّعًا** | يمنع تزوير الثنائي بعد البناء، لكن سكربت البناء قد يتمكّن من الوصول لبيئة التوقيع في الأنظمة غير المعزولة |
-| **Level 3** | **باني CI معزول ومؤقت (`Ephemeral / Isolated Builder`)** يُصدر إثباتًا **غير قابل للتزوير (`Non-falsifiable`)** | طبقة التحكم (Control Plane) هي التي تولّد وتوقّع بيان **`in-toto` Statement** (يربط `subject` وبصمته `SHA-256` بـ `builder.id` ورابط الـ Commit والمعاملات) بحيث لا يستطيع سكربت البناء نفسه تزوير الإثبات أو قراءة مفتاح التوقيع؛ لكن **SLSA v1.0 Build Level 3** لا يشترط بناءً مغلقًا (`Hermetic`) أو حتميًا (`Deterministic`) |
+| **Level 3** | **باني CI معزول ومؤقت (`Ephemeral / Isolated Builder`)** يُصدر إثباتًا **غير قابل للتزوير (`Non-falsifiable`)** | طبقة التحكم (Control Plane) هي التي تولّد وتوقّع بيان **`in-toto` Statement** (يربط `subject` وبصمته `SHA-256` بـ `builder.id` ورابط الـ Commit والمعاملات) بحيث لا يستطيع سكربت البناء نفسه تزوير الإثبات أو قراءة مفتاح التوقيع؛ لكن **SLSA Build Level 3 (`v1.0`–`v1.2`)** لا يشترط بناءً مغلقًا (`Hermetic`) أو حتميًا (`Deterministic`) |
 
 ### التوقيع بلا مفاتيح طويلة الأمد عبر `Sigstore` (`cosign` + `Fulcio` + `Rekor`)
 إدارة مفاتيح توقيع خاصة طويلة الأمد داخل خوادم CI مخاطرة كبرى (تسرّبها يتيح توقيع برمجيات خبيثة). يحلّ **`Sigstore`** ذلك بتوقيع قصير الأمد مبني على الهوية (**Keyless Signing**):
@@ -22,10 +22,12 @@
 3. **سجل الشفافية الثابت `Rekor`:** يوقّع `cosign` بيان `in-toto` الخاص بـ SLSA، ويُسجَّل التوقيع والشهادة والطابع الزمني الموثوق في **`Rekor`** (سجل شجرة ميركل قابل للإلحاق فقط **Append-Only Immutable Transparency Log**)، ثم **يُتلَف المفتاح الخاص المؤقت فورًا**!
 4. **التحقق قبل النشر (`cosign verify-blob-attestation`):** يتحقق المنشئ من إثبات الشمول في `Rekor` (أن التوقيع أُنشئ فعلًا أثناء صلاحية شهادة `Fulcio`) ويطابق بدقة `--certificate-oidc-issuer` و `--certificate-identity-regexp` (احذر من تعبيرات نمطية فضفاضة تقبل أي مستودع!).
 
-### مقارنة صيغ `SBOM` (`CycloneDX` مقابل `SPDX`) ودور `cargo-auditable`
-- **`CycloneDX` (OWASP):** صُمّمت من الأساس لأمن التطبيقات وتحليل الثغرات (تدعم **VEX** — Vulnerability Exploitability eXchange لبيان هل الثغرة قابلة للاستغلال فعلًا في سياقك)؛ تُولَّد في Rust عبر `cargo cyclonedx`.
-- **`SPDX` (Linux Foundation — معيار ISO/IEC 5962):** صُمّمت للامتثال القانوني وتتبع التراخيص وسلاسل الملكية الفكرية بجانب جرد الحزم؛ تُولَّد في Rust عبر `cargo-sbom`.
-- **`cargo-auditable` (القسم `.dep-v0` داخل الثنائي):** ملفات SBOM الخارجية قد تضيع أو تنفصل عن الثنائي المنشور؛ لذا يضغط **`cargo-auditable`** شجرة التبعيات وإصداراتها بصيغة JSON مضغوطة بـ zlib داخل قسم خاص **`(.dep-v0)`** في ثنائي **ELF / PE / Mach-O** نفسه (بكلفة بضعة كيلوبايتات فقط). وعند ظهور ثغرة CVE جديدة بعد أشهر، تفحص الثنائيات المنشورة مباشرةً بـ **`cargo audit bin ./edge-gw`** دون الحاجة للكود المصدري أو `Cargo.lock`!
+### مقارنة صيغ `SBOM` (`CycloneDX v1.7` مقابل `SPDX 3.0`) ودور `cargo-auditable`
+- **`CycloneDX v1.7`** (OWASP — معيار **ECMA-424** الطبعة الثانية، ديسمبر 2025): صُمّمت من الأساس لأمن التطبيقات وتحليل الثغرات (تدعم **VEX** — Vulnerability Exploitability eXchange لبيان هل الثغرة قابلة للاستغلال فعلًا في سياقك)؛ تُولَّد في Rust عبر `cargo cyclonedx`.
+- **`SPDX 3.0`** (Linux Foundation — امتداد لمعيار ISO/IEC 5962): صُمّمت للامتثال القانوني وتتبع التراخيص وسلاسل الملكية الفكرية بجانب جرد الحزم وملفات الأمن؛ تُولَّد في Rust عبر `cargo-sbom`.
+- **`cargo-auditable` (القسم `.dep-v0` داخل الثنائي):** ملفات SBOM الخارجية قد تضيع أو تنفصل عن الثنائي المنشور؛ لذا يضغط **`cargo-auditable`** شجرة تبعيات Rust وإصداراتها بصيغة JSON مضغوطة بـ zlib داخل قسم خاص **`(.dep-v0)`** في ثنائي **ELF / PE / Mach-O** نفسه (بكلفة بضعة كيلوبايتات فقط).
+  - **بقاء `.dep-v0` مع `strip = true`:** تجريد الرموز (`strip = true` أو `-C strip=symbols`) **لا يحذف القسم `.dep-v0`** لأنه قسم بيانات مخصّص لا جدول رموز؛ ويمكن التحقق من بقائه عبر `readelf -S target/release/edge-gw | grep dep-v0`.
+  - **حدود النطاق (حزم Rust فقط):** يتتبّع `cargo-auditable` حزم Rust من `Cargo.lock` فقط ولا يرصد مكتبات C الديناميكية المرتبطة بالنظام (مثل `libssl` أو `glibc`)؛ لذا يظل الفحص على مستوى صورة الحاوية عبر **`Trivy`** أو **`Syft`** ضروريًا لتغطية طبقة النظام الأساسي، بينما يفحص **`cargo audit bin ./edge-gw`** تبعيات Rust في الثنائيات المنشورة مباشرةً دون الحاجة للكود المصدري أو `Cargo.lock`.
 
 ---
 
@@ -73,6 +75,7 @@ mod supply_chain {
     impl ArtifactState for ProvenanceVerified {}
 
     pub struct SlsaAttestation {
+        pub artifact_name: &'static str,
         pub expected_sha256: &'static str,
         pub trusted_builder: &'static str,
     }
@@ -93,7 +96,11 @@ mod supply_chain {
             att: &SlsaAttestation,
             builder: &str,
         ) -> Result<Artifact<ProvenanceVerified>, &'static str> {
-            if self.sha256 == att.expected_sha256 && builder == att.trusted_builder {
+            // مطابقة اسم الثنائي تمنع استبدال إثبات مصدر (Provenance Substitution) بين ثنائيين مختلفين
+            if self.name == att.artifact_name
+                && self.sha256 == att.expected_sha256
+                && builder == att.trusted_builder
+            {
                 Ok(Artifact { name: self.name, sha256: self.sha256, _s: PhantomData })
             } else {
                 Err("SLSA provenance mismatch")
@@ -116,7 +123,11 @@ fn deploy(art: &Artifact<ProvenanceVerified>, parent: &OtelSpan) -> OtelSpan {
 }
 fn main() {
     let raw = Artifact::<Unverified>::new("edge-gw", "e3b0c442");
-    let att = SlsaAttestation { expected_sha256: "e3b0c442", trusted_builder: "github-actions-slsa3" };
+    let att = SlsaAttestation {
+        artifact_name: "edge-gw",
+        expected_sha256: "e3b0c442",
+        trusted_builder: "github-actions-slsa3",
+    };
     let verified = raw.verify(&att, "github-actions-slsa3").unwrap();
     let root = OtelSpan { trace_id: 0xABCD, span_id: 1, parent_id: None, op: "release" };
     let child = deploy(&verified, &root);
@@ -227,7 +238,8 @@ fn main() { deploy(&Artifact::new()); } // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `cargo-auditable` مهم بعد النشر؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) بقراءة القسم `.dep-v0` حتى دون الوصول لمجلد البناء الأصلي أو `Cargo.lock`.
+- **لماذا نتحقق من `provenance.artifact_name == self.name` داخل `Artifact::verify`؟** فحص البصمة والباني وحدهما لا يكفي إذا أعيد استخدام إثبات مصدر صالح لثنائي آخر عبر **استبدال الإثبات (`Provenance Substitution`)**؛ ربط اسم الثنائي في `SlsaProvenance` بـ `self.name` يُحكم التطابق بين الهوية والبصمة.
+- **لماذا `cargo-auditable` مهم بعد النشر — وما حدوده؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) بقراءة القسم `.dep-v0` (الذي **لا يُزال مع `strip = true`**، وتثبت بقاءه بـ `readelf -S`) دون الوصول لمجلد البناء أو `Cargo.lock`؛ لكنه يغطي حزم Rust فقط، فتظل أدوات مستوى الحاوية مثل **`Trivy`** و **`Syft`** لازمة لرصد مكتبات C الديناميكية (`libssl`/`glibc`).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع SLSA يثبت أن الثنائي بُني بأمان من Commit محدَّد في CI معزول، لكنه **لا يضمن خلو الكود المصدري نفسه من ثغرات أو تبعيات خبيثة** — لذا يتكامل مع مراجعة التبعيات (`cargo-vet`/`cargo-deny`) والاختبار العشوائي ([درس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **توازن كلفة المراقبة (Sampling & Batching):** تصدير 100% من مقاطع `OTLP` بشكل متزامن في مسار ساخن يرهق الشبكة ويزيد الكمون؛ استخدم **Head/Tail Sampling** و **`BatchSpanProcessor`** بطابور محدود خارج الخيط الحرج.
 

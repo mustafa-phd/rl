@@ -126,7 +126,9 @@ fn main() { corrupt_rodata(b"CONST"); }
 
 ## دليل Principal الهندسي لأعلام تحصين المترجم والرابط والعتاد (`Exploit Mitigations`)
 
-في الأنظمة الإنتاجية (خصوصًا عند ربط Rust بمكتبات C/C++ أو `unsafe` أو بناء مكونات نواة)، **افصل دائمًا بين الأعلام المستقرة (`-C` / Linker)** التي تعمل على `stable` دون مفاجآت، و**الأعلام الليلية (`-Z`)** التي تتطلب `nightly` وغالبًا `-Z build-std` مع مكوّن `rust-src`.
+في الأنظمة الإنتاجية (خصوصًا عند ربط Rust بمكتبات C/C++ أو `unsafe` أو بناء مكونات نواة)، **افصل دائمًا بين الأعلام المستقرة (`-C` / Linker)** التي تعمل على `stable` دون مفاجآت، و**الأعلام الليلية (`-Z`)** التي تتطلب `nightly`.
+
+> **حقيقة حرجة حول المكتبة القياسية `std` (`rustup`):** نسخ `std` المبنية مسبقًا التي يشحنها `rustup` تُبنى بتحصينات ثابتة فقط (`PIC`، `NX`، و `-z relro -z now` عند الربط). لذلك فإن تفعيل `CFI` أو `KCFI` أو `Intel CET` أو `ARM64 PAC+BTI` أو `Stack Protector` أو `Retpoline` ليشمل شيفرة `std` نفسها (لا حزمتك فقط) **يتطلب إعادة بناء `std` عبر `-Z build-std`** مع مكوّن `rust-src`.
 
 ### 1. المصفوفة الشاملة: الأعلام، العتاد، نموذج التهديد، وكلفة الأداء
 
@@ -136,12 +138,14 @@ fn main() { corrupt_rodata(b"CONST"); }
 | **`NX` / `DEP`** | **Stable** (افتراضي على Linux) | `-C link-arg=-Wl,-z,noexecstack` | بت `NX`/`XD` في جدول الصفحات | حقن وتنفيذ Shellcode على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** | `-C link-arg=-Wl,-z,relro,-z,now` | محمّل ديناميكي `ld.so` | اختطاف `GOT/PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع فقط، **0%** وقت التشغيل |
 | **Stack-Clash Probing** | **Stable** (افتراضي في LLVM لـ `x86_64`/`aarch64`) | مدمج تلقائيًا عبر LLVM inline stack probes (لمس كل صفحة `4 KiB`) | صفحة حراسة المكدس (`Guard Page`) في النواة | قفز إطار مكدس ضخم فوق صفحة الحراسة نحو الكومة (`Stack Clash`) | **~0%** للإطارات الصغيرة (تعليمة لمس لكل 4 KiB فقط للإطارات الكبيرة) |
-| **Spectre v2 (`Retpoline`)** | **Nightly (`-Z`)** (`x86_64`) | `-Z retpoline` (خيار `-C target-feature=+retpoline*` يُصدر تحذير عدم استقرار/إهمال في `rustc` ويجري التخلص منه لصالح `-Z retpoline` — `rust-lang/rust#162235`) | `x86_64` (بديل العتاد الحديث: **Intel eIBRS** / **ARM CSV2** + نواة `spectre_v2=on,spectre_bhi=on`) | تسميم `BTB` (`Branch Target Injection`)؛ بينما **BHI** يحتاج مسح `BHB` في النواة | ~5–15% في المسارات كثيفة الاستدعاءات غير المباشرة (أقل مع `eIBRS`) |
+| **Spectre v2 (`Retpoline`)** | **Nightly (`-Z`)** (`x86_64`) | `-Z retpoline` (تمرير `-C target-feature=+retpoline*` يُطلق تحذير توافق مستقبلي للميزات الداخلية/غير المستقرة المتجه ليصبح خطأً صارمًا وفق `rust-lang/rust#162235`، فاستخدم `-Z retpoline` الرسمي) | `x86_64` (بديل العتاد الحديث: **Intel eIBRS** / **ARM CSV2** + نواة `spectre_v2=on,spectre_bhi=on`) | تسميم `BTB` (`Branch Target Injection`)؛ بينما **BHI** يحتاج مسح `BHB` في النواة | ~5–15% في المسارات كثيفة الاستدعاءات غير المباشرة (أقل مع `eIBRS`) |
 | **`Stack Canaries`** | **Nightly (`-Z`)** | `-Z stack-protector=strong` (أو `all`) | `TLS` (`fs:0x28` على `x86_64`) + `__stack_chk_fail` | فيضان المكدس الخطي قبل `ret` | ~0.5–1% مع `strong`؛ ~2–5% مع `all` |
 | **Forward-Edge `CFI`** | **Nightly (`-Z`)** | `-Z sanitizer=cfi -C lto -C embed-bitcode=yes -C codegen-units=1` | أي CPU مدعوم (يتطلب LTO كامل و `-Z build-std`) | اختطاف الاستدعاءات غير المباشرة و Vtables (`JOP`/`COP`) | ~1–3% |
 | **Kernel `KCFI`** | **Nightly (`-Z`)** | `-Z sanitizer=kcfi -C panic=abort` | أي CPU مدعوم (**لا يتطلب LTO**، ويشترط `-C panic=abort`) | اختطاف الاستدعاءات غير المباشرة في النوى والوحدات المنفصلة | ~1–2% |
 | **`Intel CET`** (`x86_64`) | **Nightly (`-Z`)** | `-Z cf-protection=full` (يدمج `branch`=`IBT` + `return`=`SHSTK`) | Intel Tiger Lake+ (`IBT`+`SHSTK`) / AMD Zen 3+ (`SHSTK`)؛ Linux 6.6+ `CONFIG_X86_USER_SHADOW_STACK` | **IBT (`endbr64`)**: JOP/COP؛ **SHSTK**: ROP (يقارن عنوان العودة عتاديًا) | ~1–2% |
 | **`ARM64 PAC + BTI`** | **Nightly (`-Z`)** | `-Z branch-protection=bti,pac-ret` (خيارات: `,leaf`، `,b-key`) | **PAC**: ARMv8.3-A (`CONFIG_ARM64_PTR_AUTH`)؛ **BTI**: ARMv8.5-A (`CONFIG_ARM64_BTI`) | **BTI (`bti c/j`)**: JOP/COP؛ **PAC (`paciasp`/`autiasp`)**: ROP بتوقيع `x30` | ~1–3% (ومتوافق خلفيًا كـ `NOP` على معالجات ARMv8 الأقدم) |
+| **`Shadow Call Stack`** | **Nightly (`-Z`)** (`AArch64` / `RISC-V`) | `-Z sanitizer=shadow-call-stack` (مع `-Z build-std` لتغطية `std`) | سجل منصة مخصّص (`x18` على `AArch64`) يحفظ عناوين العودة في مكدس ظل منفصل | هجمات **ROP** وتلف عنوان العودة عند غياب أو تعطيل PAC العتادي | ~1–2% |
+| **`ARM64 MTE`** (`Memory Tagging Extension`) | دعم عتادي/نواة + مخصّص ذاكرة (`glibc`/Scudo) | تفعيل عبر النواة (`CONFIG_ARM64_MTE`، `PR_SET_TAGGED_ADDR_CTRL`) ومخصّص يدعم MTE (مع أوضاع `sync`/`async`/`asymm`) | **ARMv8.5-A** (`MTE`) + نواة Linux داعمة | كشف **Use-After-Free** و **Buffer Overflow** في حدود C/FFI و `unsafe` بوسم عتادي 4-بت لكل 16B | منخفضة (أقل في `async`/`asymm` للإنتاج) |
 
 ### 2. فروق معمارية حاسمة: `CFI` مقابل `KCFI`، و `Intel CET` مقابل `ARM PAC+BTI`
 
@@ -197,7 +201,7 @@ checksec --file=target/release/my_app                        # تقرير موح
 
 ### 2. **Spectre v2** (`Branch Target Injection`) و **BHI**
 
-يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**). تُقاوم برمجيًا على `x86_64` بعلم Nightly **`-Z retpoline`** (إذ يُصدر `-C target-feature=+retpoline*` تحذير عدم استقرار/إهمال في `rustc` ويجري التخلص منه لصالح `-Z retpoline` وفق `rust-lang/rust#162235`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
+يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**). تُقاوم برمجيًا على `x86_64` بعلم Nightly **`-Z retpoline`** (إذ يُطلق `-C target-feature=+retpoline*` تحذير ميزة داخلية/غير مستقرة متجهًا للرفض الصارم وفق `rust-lang/rust#162235`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
