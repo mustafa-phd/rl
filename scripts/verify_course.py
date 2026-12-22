@@ -16,9 +16,10 @@ Checks:
 3. Relative Markdown links and heading anchors in README.md, examples/README.md,
    exercises/README.md, and level-*/*.md resolve to existing files and headings.
 4. Core `len` instructional structure is present in every lesson file.
-5. Repo-wide policy exclusions (WebAssembly, Game Dev, Desktop GUI, `rusqlite`)
-   are enforced across all lessons, READMEs, `مصادر.txt`, `Cargo.toml`,
-   `examples/` and `exercises/` `.rs` files, and `.github/workflows/*.yml`/`.yaml`.
+5. Repo-wide policy exclusions (WebAssembly, Game Dev, Desktop GUI, `rusqlite`,
+   Windows Internals, macOS XNU) are enforced across all lessons, READMEs,
+   `مصادر.txt`, `Cargo.toml`, `examples/` and `exercises/` `.rs` files, `.sh`
+   scripts, and `.github/workflows/*.yml`/`.yaml`.
 """
 
 from __future__ import annotations
@@ -72,6 +73,14 @@ COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|\bwasi\b|webassem
 COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"\b(?:bevy|wgpu|ggez|macroquad|fyrox)\b", re.I)
 COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk(?:-rs|4)?|relm4?)\b", re.I)
 COURSE_FORBIDDEN_RUSQLITE_RE = re.compile(r"\brusqlite\b", re.I)
+COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE = re.compile(
+    r"\b(?:windows\s+internals|ntdll|ntoskrnl|winapi|windows-sys|windows-rs)\b",
+    re.I,
+)
+COURSE_FORBIDDEN_MACOS_XNU_RE = re.compile(
+    r"\b(?:macos\s+(?:xnu|internals)|xnu|mach_msg|iokit|kext)\b",
+    re.I,
+)
 README_OUT_OF_SCOPE_DISCLAIMER_RE = re.compile(
     r"^\s*-\s+\*\*خارج النطاق \(مستبعَد صراحةً\):\*\*"
 )
@@ -872,11 +881,11 @@ def verify_course_exclusions(
     is_root_readme = rel == pathlib.Path("README.md")
 
     for line_no, line in enumerate(text.splitlines(), 1):
-        allow_readme_wasm_disclaimer = is_root_readme and bool(
+        allow_readme_out_of_scope_disclaimer = is_root_readme and bool(
             README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
         )
         for m_wasm in COURSE_FORBIDDEN_WASM_RE.finditer(line):
-            if allow_readme_wasm_disclaimer and m_wasm.group(0).lower() == "webassembly":
+            if allow_readme_out_of_scope_disclaimer and m_wasm.group(0).lower() == "webassembly":
                 continue
             errors.append(
                 f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in {scope_label}"
@@ -892,6 +901,24 @@ def verify_course_exclusions(
         for m_rusqlite in COURSE_FORBIDDEN_RUSQLITE_RE.finditer(line):
             errors.append(
                 f"{rel}:{line_no}: forbidden rusqlite reference '{m_rusqlite.group(0)}' in {scope_label}"
+            )
+        for m_win in COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE.finditer(line):
+            if (
+                allow_readme_out_of_scope_disclaimer
+                and re.sub(r"\s+", " ", m_win.group(0).lower()) == "windows internals"
+            ):
+                continue
+            errors.append(
+                f"{rel}:{line_no}: forbidden Windows Internals reference '{m_win.group(0)}' in {scope_label}"
+            )
+        for m_mac in COURSE_FORBIDDEN_MACOS_XNU_RE.finditer(line):
+            if (
+                allow_readme_out_of_scope_disclaimer
+                and re.sub(r"\s+", " ", m_mac.group(0).lower()) == "macos xnu"
+            ):
+                continue
+            errors.append(
+                f"{rel}:{line_no}: forbidden macOS XNU reference '{m_mac.group(0)}' in {scope_label}"
             )
 
 
@@ -1163,8 +1190,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             errors,
                             max_lines=args.max_rust_block_lines,
                         )
-                        if should_skip_block(block) is None:
-                            verify_typestate_compliance(block, repo_root, errors)
+                        verify_typestate_compliance(block, repo_root, errors)
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 

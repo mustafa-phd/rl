@@ -72,6 +72,9 @@ jobs:
       - name: Run level-04-tokio raft_dst_sim example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 
+      - name: Run level-04-tokio durable_queue_and_blocking example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
+
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 

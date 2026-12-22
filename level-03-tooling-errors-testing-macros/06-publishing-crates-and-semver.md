@@ -81,9 +81,9 @@ fn main() { let _c = lib_v1::Config { port: 8080 }; } // E0063: missing field `t
 | إسقاط سمة تلقائية (`Send`/`Sync`) بإضافة حقل خاص مثل `Rc` أو `RefCell` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
 | تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV (`resolver = "3"`) يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
 
-## 1. نمط السمة المختومة (`Sealed Trait Pattern`)
+## 1. نمط السمة المختومة (`Sealed Trait Pattern`) وأثره على `SemVer`
 
-عندما تنشر سمة عامة (`pub trait`) تريد أن **يستدعيها** المستخدمون أو يضعوها قيدًا عامًا (`T: HashAlg`) دون أن يتمكنوا من **تطبيقها** على أنواعهم الخاصة، أضِف سمةً عليا عامة (`pub trait Sealed {}`) داخل **وحدة خاصة (`mod private`)**:
+لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [الدرس 2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md). نركز هنا على بُعد **النشر والتوافق الدلالي (`SemVer`)** عندما تنشر سمة عامة (`pub trait HashAlg: private::Sealed`) تريد أن يستدعيها المستخدمون أو يضعوها قيدًا عامًا دون أن يتمكنوا من تطبيقها خارجيًا:
 
 - **لماذا ينجح هذا النمط تحت RFC 2145 (منذ Rust 1.74.0)؟** استبدلت **RFC 2145** القاعدة القديمة `private_in_public` بثلاث قواعد أدق: **`private_interfaces`** (تسريب نوع خاص في توقيع عنصر عام)، و **`private_bounds`** (قيد سمة خاصة على عنصر عام)، و **`unnameable_types`** (تحذير اختياري `allow` لأنواع قابلة للوصول لكن غير قابلة للتسمية خارجيًا). لأن `private::Sealed` مُعلَنة بـ `pub trait Sealed` داخل `mod private`، فهي لا تخالف `private_bounds` مع استحالة تسميتها أو تطبيقها من أي حزمة خارجية.
 - **المكسب الدلالي (`SemVer`):** بما أنه يستحيل على أي مستخدم خارجي تطبيق `HashAlg`، يمكنك إضافة دوال جديدة (حتى بدون تنفيذ افتراضي!) أو تعديل تواقيعها الداخلية في إصدار **`MINOR`** دون كسر أي حزمة تابعة.
