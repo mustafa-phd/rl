@@ -8,7 +8,7 @@
 // 1) ماكرو تصريحي يبني HashMap بنظافة نطاقية (Hygiene) تمنع تصادم المتغيرات
 macro_rules! str_map {
     ( $( $k:expr => $v:expr ),* $(,)? ) => {{
-        let mut map = std::collections::HashMap::new();
+        let mut map = ::std::collections::HashMap::new();
         $( map.insert($k, $v); )*
         map
     }};
@@ -182,12 +182,12 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 #### ب) ماكرو السمة (`#[proc_macro_attribute]`)
 
-يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يعيد العنصر بعد تحويله أو تغليف جسمه مع الحفاظ على الرؤية والتوقيع و `async` والـ Generics:
+يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::std::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع الحفاظ على الرؤية والتوقيع الكامل للدالة:
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
 use proc_macro::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, LitStr};
 
 #[proc_macro_attribute]
@@ -204,13 +204,25 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let sig = &func.sig;
     let block = &func.block;
     let fn_name = &sig.ident;
+    let counter_ident = format_ident!(
+        "__AUDIT_CALL_COUNT_{}",
+        fn_name.to_string().trim_start_matches("r#").to_ascii_uppercase()
+    );
+    let info_fn = format_ident!("{}_audit_info", fn_name);
 
     quote! {
+        #[doc(hidden)]
+        static #counter_ident: ::std::sync::atomic::AtomicUsize =
+            ::std::sync::atomic::AtomicUsize::new(0);
+
+        #[allow(dead_code)]
+        #vis fn #info_fn() -> (&'static str, usize) {
+            (#tag, #counter_ident.load(::std::sync::atomic::Ordering::Relaxed))
+        }
+
         #(#attrs)*
         #vis #sig {
-            let __audit_tag: &'static str = #tag;
-            let __audit_fn: &'static str = stringify!(#fn_name);
-            let _ = (__audit_tag, __audit_fn);
+            #counter_ident.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
             #block
         }
     }
@@ -301,19 +313,22 @@ pub fn route_table(input: TokenStream) -> TokenStream {
   ```bash
   cargo expand --manifest-path examples/Cargo.toml -p level-03-derive --test derive_type_name
   ```
-- **اختبارات فشل الترجمة المرجعية بـ `trybuild`:** للتأكد من أن تشخيصات `syn::Error::new_spanned` ترفض المدخلات غير الصالحة وتُصدر رسالة الخطأ والموضع الدقيقين في كل تحديث، أضف `trybuild` تحت `[dev-dependencies]` واكتب اختبار UI يتحقق من ملفات `.stderr` الذهبية:
+- **اختبارات فشل الترجمة المرجعية بـ `trybuild`:** للتأكد من أن تشخيصات `syn::Error::new_spanned` ترفض المدخلات غير الصالحة وتُصدر رسالة الخطأ والموضع الدقيقين في كل تحديث، أضف `trybuild` تحت `[dev-dependencies]` واكتب اختبار UI يتحقق من ملفات `.stderr` الذهبية (كما في [`tests/ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
   ```rust
   // [خارجي: يتطلب trybuild تحت dev-dependencies وملفات tests/ui/*.rs + *.stderr]
   #[test]
   fn proc_macro_ui_diagnostics() {
       let t = trybuild::TestCases::new();
-      t.pass("tests/ui/valid_routes.rs");
+      t.pass("tests/ui/valid_macros.rs");
+      t.compile_fail("tests/ui/union_unsupported.rs");
+      t.compile_fail("tests/ui/empty_audit_tag.rs");
       t.compile_fail("tests/ui/invalid_method.rs");
       t.compile_fail("tests/ui/missing_leading_slash.rs");
   }
   ```
+  عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` المرجعية عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
 
-> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة التي تطبق الأنواع الثلاثة (`#[derive(TypeName)]` و `#[audit_call]` و `route_table!`) مع تشخيصات `syn::Error::new_spanned` واختبارات `compile_fail` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختبارات التكامل في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
+> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة التي تطبق الأنواع الثلاثة (`#[derive(TypeName)]` و `#[audit_call]` بعدّاد `AtomicUsize` و `route_table!`) مع تشخيصات `syn::Error::new_spanned` واختبارات `trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختبارات التكامل في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و [`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
