@@ -307,11 +307,14 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
         val.set_required_spec_claims(&["exp", "iat", "nbf", "iss", "aud", "sub", "jti"]);
 
         let data = decode::<AccessClaims>(bearer.token(), &key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        // سقف أقصى لعمر الرمز (exp - iat <= 900s) وفق RFC 8725
-        if data.claims.exp.saturating_sub(data.claims.iat) > 900 {
+        let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
+        // فحص عمر الرمز بصرامة (exp > iat، exp - iat <= 900s، ورفض iat المستقبلي) وفق RFC 8725
+        if data.claims.exp <= data.claims.iat
+            || data.claims.exp - data.claims.iat > 900
+            || data.claims.iat > now_unix.saturating_add(val.leeway)
+        {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
         // فحص إلغاء jti بفشل مغلق (رفض jti الفارغ والملغى)
         if data.claims.jti.trim().is_empty() || state.revocations.is_revoked_at(&data.claims.jti, now_unix) {
             return Err(StatusCode::UNAUTHORIZED);

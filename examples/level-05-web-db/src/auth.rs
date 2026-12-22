@@ -112,6 +112,8 @@ pub enum AuthError {
     InvalidTokenLifetime { iat: u64, exp: u64 },
     #[error("token lifetime {ttl_secs}s exceeds configured maximum {max_ttl_secs}s")]
     TokenLifetimeExceeded { ttl_secs: u64, max_ttl_secs: u64 },
+    #[error("token issued in the future at {iat} (now={now})")]
+    TokenIssuedInFuture { iat: u64, now: u64 },
     #[error("token expired at {exp} (now={now})")]
     TokenExpired { exp: u64, now: u64 },
     #[error("token not valid before {nbf} (now={now})")]
@@ -378,8 +380,14 @@ pub fn validate_oidc_claims(
         }
     }
 
-    validate_lifetime(claims.iat, claims.exp, policy.max_ttl_secs)?;
     token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
+    validate_lifetime(
+        claims.iat,
+        claims.exp,
+        policy.now_unix,
+        policy.leeway_secs,
+        policy.max_ttl_secs,
+    )?;
 
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
@@ -493,7 +501,13 @@ fn validate_jwt_header(
     )?)
 }
 
-fn validate_lifetime(iat: u64, exp: u64, max_ttl_secs: u64) -> Result<(), AuthError> {
+fn validate_lifetime(
+    iat: u64,
+    exp: u64,
+    now_unix: u64,
+    leeway_secs: u64,
+    max_ttl_secs: u64,
+) -> Result<(), AuthError> {
     if exp <= iat {
         return Err(AuthError::InvalidTokenLifetime { iat, exp });
     }
@@ -503,6 +517,9 @@ fn validate_lifetime(iat: u64, exp: u64, max_ttl_secs: u64) -> Result<(), AuthEr
             ttl_secs,
             max_ttl_secs,
         });
+    }
+    if iat > now_unix.saturating_add(leeway_secs) {
+        return Err(AuthError::TokenIssuedInFuture { iat, now: now_unix });
     }
     Ok(())
 }
@@ -529,7 +546,13 @@ fn decode_and_validate_jwt_claims(
         });
     }
 
-    validate_lifetime(claims.iat, claims.exp, policy.max_ttl_secs)?;
+    validate_lifetime(
+        claims.iat,
+        claims.exp,
+        policy.now_unix,
+        policy.leeway_secs,
+        policy.max_ttl_secs,
+    )?;
 
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(AuthError::TokenExpired {
@@ -2161,5 +2184,160 @@ mod tests {
             Ok(claims)
         );
         assert_eq!(verifier.provider.attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn jwt_and_oidc_reject_future_iat_and_enforce_leeway_and_overflow_bounds() {
+        let key = Hs256Key::new([0x88; 32]);
+        let now = 1_700_000_100;
+        let mut policy = sample_jwt_policy(now);
+        policy.leeway_secs = 5;
+        policy.max_ttl_secs = 900;
+
+        // 1. رمز مؤرّخ في المستقبل دون nbf (مثل iat = now + 365 يومًا) يُرفض بـ TokenIssuedInFuture
+        let post_dated_iat = now + 365 * 86_400;
+        let post_dated_claims = JwtClaims {
+            iat: post_dated_iat,
+            exp: post_dated_iat + 60,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let post_dated_tok = sign_jwt_hs256(&key, &post_dated_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&post_dated_tok, &key, &policy),
+            Err(AuthError::TokenIssuedInFuture {
+                iat: post_dated_iat,
+                now,
+            })
+        );
+
+        // 2. الحد الدقيق لهامش الساعة: iat == now_unix + leeway_secs يُقبل، و +1 يُرفض
+        let at_boundary_claims = JwtClaims {
+            iat: now + policy.leeway_secs,
+            exp: now + policy.leeway_secs + 60,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let at_boundary_tok = sign_jwt_hs256(&key, &at_boundary_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&at_boundary_tok, &key, &policy),
+            Ok(at_boundary_claims)
+        );
+
+        let past_boundary_claims = JwtClaims {
+            iat: now + policy.leeway_secs + 1,
+            exp: now + policy.leeway_secs + 61,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let past_boundary_tok = sign_jwt_hs256(&key, &past_boundary_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&past_boundary_tok, &key, &policy),
+            Err(AuthError::TokenIssuedInFuture {
+                iat: now + policy.leeway_secs + 1,
+                now,
+            })
+        );
+
+        // 3. أمان الفيضان عند u64::MAX: saturating_add لا يفيض ولا ينهار
+        let max_policy = JwtValidationPolicy {
+            now_unix: u64::MAX - 5,
+            leeway_secs: 10,
+            max_ttl_secs: 900,
+            ..policy.clone()
+        };
+        let max_claims = JwtClaims {
+            iat: u64::MAX - 1,
+            exp: u64::MAX,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let max_tok = sign_jwt_hs256(&key, &max_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&max_tok, &key, &max_policy),
+            Ok(max_claims)
+        );
+
+        // 4. التحقق نفسه عبر validate_oidc_claims: رفض iat المستقبلي وحد الهامش وأمان u64::MAX
+        let oidc_policy = OidcValidationPolicy {
+            expected_state: "state-iat".to_string(),
+            expected_nonce: "nonce-iat".to_string(),
+            expected_iss: "https://idp.example.test".to_string(),
+            expected_aud: "client-web".to_string(),
+            expected_azp: None,
+            now_unix: now,
+            leeway_secs: 5,
+            max_ttl_secs: 900,
+        };
+        let mut oidc_claims = OidcIdClaims {
+            sub: "user-iat".to_string(),
+            iss: "https://idp.example.test".to_string(),
+            aud: Audience::Single("client-web".to_string()),
+            azp: None,
+            nonce: "nonce-iat".to_string(),
+            iat: now + oidc_policy.leeway_secs,
+            exp: now + oidc_policy.leeway_secs + 60,
+            nbf: None,
+        };
+        assert_eq!(
+            validate_oidc_claims("state-iat", &oidc_claims, &oidc_policy),
+            Ok(())
+        );
+
+        oidc_claims.iat = now + oidc_policy.leeway_secs + 1;
+        oidc_claims.exp = oidc_claims.iat + 60;
+        assert_eq!(
+            validate_oidc_claims("state-iat", &oidc_claims, &oidc_policy),
+            Err(AuthError::TokenIssuedInFuture {
+                iat: now + oidc_policy.leeway_secs + 1,
+                now,
+            })
+        );
+
+        let max_oidc_policy = OidcValidationPolicy {
+            now_unix: u64::MAX - 5,
+            leeway_secs: 10,
+            ..oidc_policy
+        };
+        let max_oidc_claims = OidcIdClaims {
+            iat: u64::MAX - 1,
+            exp: u64::MAX,
+            ..oidc_claims
+        };
+        assert_eq!(
+            validate_oidc_claims("state-iat", &max_oidc_claims, &max_oidc_policy),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_rejects_future_iat_without_nbf() {
+        let sk = SigningKey::from_bytes(&[0x5E; 32]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-future", sk.verifying_key())],
+            60,
+            MockJwksProvider::new(vec![]),
+        );
+
+        let now = 1_700_000_100;
+        let mut policy = sample_jwt_policy(now);
+        policy.leeway_secs = 5;
+
+        let future_iat = now + 6;
+        let claims = JwtClaims {
+            iat: future_iat,
+            exp: future_iat + 60,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let tok = sign_jwt_eddsa_with_kid(&sk, "kid-future", &claims).unwrap();
+
+        assert_eq!(
+            verifier.verify_jwt(&tok, &policy, None).await,
+            Err(AuthError::TokenIssuedInFuture {
+                iat: future_iat,
+                now,
+            })
+        );
     }
 }
