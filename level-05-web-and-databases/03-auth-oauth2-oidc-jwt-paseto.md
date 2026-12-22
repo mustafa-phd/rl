@@ -300,8 +300,20 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
                 .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
         let header = decode_header(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?;
-        // تحصين RFC 8725: التحقق من header.typ (منع خلط at+jwt مع id_token/logout+jwt)
-        if header.typ.as_deref() != Some("at+jwt") {
+        // تحصين RFC 8725 / RFC 9068: تطبيع header.typ (إزالة بادئة application/ اختياريًا) ومقارنة غير حساسة لحالة الأحرف (يطابق token_primitives::jwt::normalize_jwt_typ)
+        let normalized_typ = header.typ.as_deref().and_then(|t| match t.split_once('/') {
+            Some((prefix, sub))
+                if prefix.eq_ignore_ascii_case("application")
+                    && !sub.is_empty()
+                    && !sub.contains('/') =>
+            {
+                Some(sub)
+            }
+            Some(_) => None,
+            None if !t.is_empty() => Some(t),
+            None => None,
+        });
+        if !normalized_typ.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) {
             return Err(StatusCode::UNAUTHORIZED);
         }
         let kid = header.kid.filter(|k| !k.is_empty()).ok_or(StatusCode::UNAUTHORIZED)?;
