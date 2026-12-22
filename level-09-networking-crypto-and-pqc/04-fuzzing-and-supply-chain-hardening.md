@@ -197,23 +197,27 @@ fuzz_target!(|msg: ProtocolMsg| {
 // [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> مع استعارة صفرية النسخ]
 use arbitrary::{Arbitrary, Result as ArbResult, Unstructured};
 
+const MAX_PAYLOAD: u16 = 1024;
+
 #[derive(Debug)]
 pub struct BoundedFrameSpec<'a> {
-    pub version: u8,
+    pub flags: u8,
     pub payload: &'a [u8],
 }
 
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
     fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
-        let version = u.int_in_range(0..=3)?;
-        let len = u.int_in_range(0..=1024)?;
+        let flags = u.arbitrary::<u8>()?;
+        let max_len = u.len().min(usize::from(MAX_PAYLOAD));
+        let len = u.int_in_range(0..=max_len)?;
         let payload = u.bytes(len)?; // يستعير شريحة &'a [u8] مباشرة من مخزن libFuzzer بلا نسخ!
-        Ok(Self { version, payload })
+        Ok(Self { flags, payload })
     }
 }
 ```
 
 - **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط الشريحة المستعارة `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`)؛ بذلك تتحقق حزمة `arbitrary` وقت الترجمة أن الهيكل الناتج لا يعيش أطول من عينة الاختبار الحالية، مع **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-crypto-pqc/src/fuzz_targets.rs`).
+- **لماذا نقيّد السقف بـ `u.len()`؟** تقييد الحد الأعلى بـ `u.len().min(usize::from(MAX_PAYLOAD))` يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة؛ دون هذا التقييد، يسحب `u.int_in_range(0..=1024)` أطوالًا تفوق حجم مدخلات `libFuzzer` الصغيرة فترفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد النطاق `0..=0` شريحةً فارغةً بنجاح).
 
 ```rust
 // [أداة: يتطلب cargo-fuzz على nightly — هدف اختبار تفاضلي (Differential Fuzzing)]
