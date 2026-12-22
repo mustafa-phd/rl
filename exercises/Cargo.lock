@@ -27,11 +27,11 @@ name = "ex-06-web-security"
 version = "0.1.0"
 
 [[package]]
-name = "ex-07-perf-swar"
+name = "ex-07-unsafe-ffi"
 version = "0.1.0"
 
 [[package]]
-name = "ex-08-unsafe-ffi"
+name = "ex-08-perf-swar"
 version = "0.1.0"
 
 [[package]]
