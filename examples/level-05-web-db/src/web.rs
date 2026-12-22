@@ -736,23 +736,26 @@ mod tests {
         use std::sync::Mutex;
 
         use crate::auth::{
-            sign_jwt_hs256_with_kid, AuthError, AuthToken, JwkEntry, JwksProvider, JwksVerifier,
-            Verified,
+            sign_jwt_eddsa_with_kid, sign_jwt_hs256_with_kid, AuthError, AuthToken,
+            Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider, JwksVerifier, Verified,
         };
 
         struct DynamicProvider {
             fetches: AtomicUsize,
-            keys: Mutex<Vec<([u8; 32], String)>>,
+            keys: Mutex<Vec<(Ed25519VerifyingKey, String)>>,
         }
 
         impl JwksProvider for DynamicProvider {
-            fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
                 self.fetches.fetch_add(1, Ordering::SeqCst);
-                let guard = self.keys.lock().unwrap();
-                Ok(guard
+                let entries = self
+                    .keys
+                    .lock()
+                    .unwrap()
                     .iter()
-                    .map(|(b, kid)| JwkEntry::hs256(kid.clone(), Hs256Key::new(*b)))
-                    .collect())
+                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .collect();
+                Ok(entries)
             }
         }
 
@@ -789,21 +792,25 @@ mod tests {
 
                 let verified = AuthToken::from_raw(raw)
                     .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
+                    .await
                     .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
                 Ok(Self(verified))
             }
         }
 
-        let k1 = [0xA1; 32];
-        let k2 = [0xB2; 32];
+        let sk1 = Ed25519SigningKey::from_bytes(&[0xA1; 32]);
+        let sk2 = Ed25519SigningKey::from_bytes(&[0xB2; 32]);
         let state = Arc::new(JwksAppState {
             verifier: JwksVerifier::new(
-                vec![JwkEntry::hs256("k1", Hs256Key::new(k1))],
+                vec![JwkEntry::ed25519("k1", sk1.verifying_key())],
                 60,
                 DynamicProvider {
                     fetches: AtomicUsize::new(0),
-                    keys: Mutex::new(vec![(k1, "k1".to_string()), (k2, "k2".to_string())]),
+                    keys: Mutex::new(vec![
+                        (sk1.verifying_key(), "k1".to_string()),
+                        (sk2.verifying_key(), "k2".to_string()),
+                    ]),
                 },
             ),
             revocations: RevocationList::new(),
@@ -828,7 +835,7 @@ mod tests {
         };
 
         // 1. مفتاح k2 غير موجود في الكاش الأولي -> تحديث واحد -> 200 OK
-        let tok_k2 = sign_jwt_hs256_with_kid(&Hs256Key::new(k2), "k2", &claims).unwrap();
+        let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
         let resp = app
             .clone()
             .oneshot(
@@ -844,8 +851,28 @@ mod tests {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], b"bob-7");
 
-        // 2. إغراق kid مجهول أثناء فترة التبريد -> 401 دون تكرار التحديث
-        let tok_unknown = sign_jwt_hs256_with_kid(&Hs256Key::new(k2), "k-evil", &claims).unwrap();
+        // 2. رفض هجوم خلط الخوارزميات EdDSA -> HS256 (توقيع HS256 ببايتات المفتاح العام k2) -> 401
+        let confused_hs_tok = sign_jwt_hs256_with_kid(
+            &Hs256Key::new(sk2.verifying_key().to_bytes()),
+            "k2",
+            &claims,
+        )
+        .unwrap();
+        let resp_confused = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header(header::AUTHORIZATION, format!("Bearer {confused_hs_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_confused.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. إغراق kid مجهول أثناء فترة التبريد -> 401 دون تكرار التحديث
+        let tok_unknown = sign_jwt_eddsa_with_kid(&sk2, "k-evil", &claims).unwrap();
         let resp_unknown = app
             .clone()
             .oneshot(
@@ -859,7 +886,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp_unknown.status(), StatusCode::UNAUTHORIZED);
 
-        // 3. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
+        // 4. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
         state.revocations.revoke_until(&claims.jti, claims.exp);
         let resp_revoked = app
             .oneshot(
@@ -872,5 +899,176 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp_revoked.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn axum_jwks_extractor_deduplicates_refresh_and_serves_cached_keys_during_slow_fetch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        use crate::auth::{
+            sign_jwt_eddsa_with_kid, AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey,
+            JwkEntry, JwksProvider, JwksVerifier, Verified,
+        };
+
+        struct SlowProvider {
+            fetches: Arc<AtomicUsize>,
+            fetch_started: Arc<Notify>,
+            release_fetch: Arc<Notify>,
+            keys: Vec<(Ed25519VerifyingKey, String)>,
+        }
+
+        impl JwksProvider for SlowProvider {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                self.fetch_started.notify_one();
+                self.release_fetch.notified().await;
+                Ok(self
+                    .keys
+                    .iter()
+                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .collect())
+            }
+        }
+
+        struct SlowJwksState {
+            verifier: JwksVerifier<SlowProvider>,
+            revocations: RevocationList,
+        }
+
+        struct SlowJwksUser(AuthToken<Verified>);
+
+        #[async_trait]
+        impl FromRequestParts<Arc<SlowJwksState>> for SlowJwksUser {
+            type Rejection = StatusCode;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &Arc<SlowJwksState>,
+            ) -> Result<Self, Self::Rejection> {
+                let raw = parts
+                    .headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .filter(|s| !s.is_empty())
+                    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+                let policy = JwtValidationPolicy {
+                    expected_iss: "https://auth.example.test".to_string(),
+                    expected_aud: "level-05-api".to_string(),
+                    now_unix: DEFAULT_AUTH_NOW_UNIX,
+                    leeway_secs: 0,
+                };
+
+                let verified = AuthToken::from_raw(raw)
+                    .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
+                    .await
+                    .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+                Ok(Self(verified))
+            }
+        }
+
+        let sk1 = Ed25519SigningKey::from_bytes(&[0xC1; 32]);
+        let sk2 = Ed25519SigningKey::from_bytes(&[0xC2; 32]);
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let fetch_started = Arc::new(Notify::new());
+        let release_fetch = Arc::new(Notify::new());
+
+        let state = Arc::new(SlowJwksState {
+            verifier: JwksVerifier::new(
+                vec![JwkEntry::ed25519("k1", sk1.verifying_key())],
+                60,
+                SlowProvider {
+                    fetches: Arc::clone(&fetches),
+                    fetch_started: Arc::clone(&fetch_started),
+                    release_fetch: Arc::clone(&release_fetch),
+                    keys: vec![
+                        (sk1.verifying_key(), "k1".to_string()),
+                        (sk2.verifying_key(), "k2".to_string()),
+                    ],
+                },
+            ),
+            revocations: RevocationList::new(),
+        });
+
+        let app = Router::new()
+            .route(
+                "/secure",
+                get(|SlowJwksUser(tok): SlowJwksUser| async move { tok.claims().sub.clone() }),
+            )
+            .with_state(state);
+
+        let claims = JwtClaims {
+            sub: "carol-9".to_string(),
+            iss: "https://auth.example.test".to_string(),
+            aud: "level-05-api".to_string(),
+            jti: "jti-slow-1".to_string(),
+            iat: DEFAULT_AUTH_NOW_UNIX - 10,
+            exp: DEFAULT_AUTH_NOW_UNIX + 600,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+        };
+
+        let tok_k1 = sign_jwt_eddsa_with_kid(&sk1, "k1", &claims).unwrap();
+        let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
+
+        // طلبان متزامنان للمفتاح المدوَّر k2 غير الموجود بعد في الكاش.
+        let app_a = app.clone();
+        let tok_a = tok_k2.clone();
+        let req_a = tokio::spawn(async move {
+            app_a
+                .oneshot(
+                    Request::builder()
+                        .uri("/secure")
+                        .header(header::AUTHORIZATION, format!("Bearer {tok_a}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        });
+
+        fetch_started.notified().await;
+
+        let app_b = app.clone();
+        let tok_b = tok_k2;
+        let req_b = tokio::spawn(async move {
+            app_b
+                .oneshot(
+                    Request::builder()
+                        .uri("/secure")
+                        .header(header::AUTHORIZATION, format!("Bearer {tok_b}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        });
+        tokio::task::yield_now().await;
+
+        // طلب يحمل المفتاح المخزَّن k1 ينجح فورًا أثناء تعليق التحديث البطيء.
+        let cached_resp = tokio::time::timeout(
+            Duration::from_millis(200),
+            app.oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_k1}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("cached key Axum request must not stall during slow JWKS refresh")
+        .unwrap();
+        assert_eq!(cached_resp.status(), StatusCode::OK);
+
+        // تحرير التحديث البطيء -> كلا الطلبَين المتزامنَين يعيدان 200 OK بعد جلب واحد فقط.
+        release_fetch.notify_one();
+        assert_eq!(req_a.await.unwrap(), StatusCode::OK);
+        assert_eq!(req_b.await.unwrap(), StatusCode::OK);
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
     }
 }

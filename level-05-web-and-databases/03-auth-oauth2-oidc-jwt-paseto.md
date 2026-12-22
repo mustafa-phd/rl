@@ -238,13 +238,8 @@ use pasetors::{claims::{Claims, ClaimsValidationRules}, keys::SymmetricKey, loca
 use std::{collections::HashMap, sync::Arc};
 
 struct JwksEntry {
-    alg: Algorithm,
-    key: DecodingKey,
-}
-
-struct JwksCacheState {
-    keys: HashMap<String, JwksEntry>,
-    last_refresh_unix: Option<u64>,
+    alg: Algorithm,    // مثبَّتة بـ Algorithm::EdDSA (غير متماثلة، لا HS256 أبدًا)
+    key: DecodingKey,  // مفتاح تحقق عام Ed25519 فقط
 }
 
 trait RevocationStore: Send + Sync {
@@ -252,9 +247,12 @@ trait RevocationStore: Send + Sync {
 }
 
 struct AuthState {
-    jwks: tokio::sync::RwLock<JwksCacheState>, // كاش JWKS محلي + حارس تبريد لمنع DoS
+    // لقطات قراءة حرة من القفل عبر watch حتى لا تنتظر الطلبات المخزَّنة أثناء تحديث الشبكة
+    jwks_tx: tokio::sync::watch::Sender<Arc<HashMap<String, JwksEntry>>>,
+    // بوابة غير متزامنة تسلسل التحديث البطيء وتطبّق التبريد دون حجب القارئين
+    refresh_gate: tokio::sync::Mutex<Option<u64>>,
     jwks_cooldown_secs: u64,
-    revocations: Arc<dyn RevocationStore>,     // مخزن إلغاء jti محدود بـ TTL
+    revocations: Arc<dyn RevocationStore>, // مخزن إلغاء jti محدود بـ TTL
     paseto_key: SymmetricKey<V4>,
 }
 
@@ -275,14 +273,14 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
         let header = decode_header(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?;
         let kid = header.kid.filter(|k| !k.is_empty()).ok_or(StatusCode::UNAUTHORIZED)?;
 
-        // البحث في الكاش المحلي أولًا، وعند غياب kid يُنفَّذ تحديث واحد فقط بعد انقضاء التبريد
+        // المسار السريع: استنساخ Arc لأحدث لقطة من watch دون أي قفل كتابة
         let (pinned_alg, key) = {
-            let cache = state.jwks.read().await;
-            cache.keys.get(&kid).map(|e| (e.alg, e.key.clone()))
+            let snapshot = Arc::clone(&*state.jwks_tx.borrow());
+            snapshot.get(&kid).map(|e| (e.alg, e.key.clone()))
         }
-        .ok_or(StatusCode::UNAUTHORIZED)?; // في الإنتاج: استدعِ refresh_jwks_if_cooldown_elapsed(&state) وأعد المحاولة مرة واحدة
+        .ok_or(StatusCode::UNAUTHORIZED)?; // في المسار البطيء: اقفل refresh_gate.lock().await ثم أعد الفحص وحدّث مرة واحدة بعد التبريد
 
-        // تثبيت الخوارزمية وفق المفتاح الموثوق في JWKS لا وفق header.alg غير الموثوق
+        // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS (يرفض خلط EdDSA -> HS256 فورًا)
         let mut val = Validation::new(pinned_alg);
         val.set_issuer(&["https://idp.example.com"]);
         val.set_audience(&["api.example.com"]);
@@ -456,7 +454,7 @@ fn main() { let _ = bad_extract(); }
 
 - **`PhantomData<fn() -> State>` بدل `PhantomData<State>`:** كما فصّلنا في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)، صيغة `PhantomData<State>` تخبر المترجم أن الهيكل **يملك** قيمة من `State` فتفعّل فحص التدمير (**Drop Check**) وتسرّب `!Send`/`!Sync` من `State` إلى `Token<State>`؛ بينما **`PhantomData<fn() -> State>`** تعبّر عن علامة نوع غير مالِكة (متغيرة طرديًا / Covariant) بصفر بايت وبلا كود تدمير (`Drop Glue`) وتحافظ دائمًا على `Send + Sync` داخل مهام `Tokio`/`Axum`.
 - **السمات المختومة (`mod sealed { pub trait Sealed {} }`) والحقول الخاصة:** تمنع أي حزمة خارجية من كتابة `impl TokenState for ForgedAdmin {}` أو بناء `Token<Verified>` مباشرةً عبر البنية الحرفية، وتُحصر بوابة الدخول في `Token::<Unverified>::from_raw` والانتقال الأفيني الوحيد `verify(self, ...)`.
-- **قيود `RevocationStore: Send + Sync` و`JwksProvider: Send + Sync`:** لأن حالة `Axum` تُشارَك داخل `Arc<AppState>` عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`)، وتُحمى بياناتها المتغيرة بـ `RwLock` (مسار سريع للقراءة المتزامنة وقفل كتابة محصور بالتحديث).
+- **قيود `RevocationStore: Send + Sync` و`JwksProvider: Send + Sync` والتحديث غير الحاجب:** لأن حالة `Axum` تُشارَك داخل `Arc<AppState>` عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`). لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<u64>>`** (انظر التنفيذ والاختبارات المتزامنة في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
 
 ---
 
@@ -477,10 +475,10 @@ fn main() { let _ = bad_extract(); }
 - **حماية `state` و`nonce`:**
   - **`state`:** قيمة عشوائية (256-bit) مربوطة بجلسة المتصفح (`HttpOnly` + `SameSite=Lax` Cookie) لمنع **Login CSRF** وربط استجابة `/callback` بنفس المتصفح الذي بدأ الدخول.
   - **`nonce`:** قيمة عشوائية يُرسلها التطبيق في طلب `/authorize` ويوقّعها المزوّد داخل `ID Token` لمنع **Replay Attack** واستبدال `ID Token`.
-- **تدوير `JWKS` الديناميكي وحارس التبريد (`Anti-DoS Cooldown`):** يجلب الخادم المفاتيح العامة من نقطة `jwks_uri` الموثوقة (المُكتشفة من `/.well-known/openid-configuration`) ويخزّنها في كاش محلي (`RwLock<HashMap<String, JwkEntry>>`) يربط كل `kid` بخوارزميته المثبّتة. عند ورود `kid` مجهول:
-  1. يفحص المحقّق فترة التبريد (`now_unix - last_refresh_unix < cooldown_secs`): إن كانت نشطة يرفض فورًا بفشل مغلق دون الاتصال بمزوّد الهوية، مما يمنع مهاجمًا يضخ `kid` عشوائية من توليد **تضخيم الحرمان من الخدمة (`DoS Amplification`)** ضد الـ IdP.
-  2. إن انقضت فترة التبريد، يُسجّل وقت التحديث فورًا (حتى تلتزم الإخفاقات المتكررة بالتبريد)، يجلب الـ `JWKS` مرة واحدة، ويعيد البحث عن `kid` مرة واحدة فقط؛ وإن ظل غائبًا يرفض بفشل مغلق.
-  3. **لا تثق أبدًا** بحقول `jku`/`x5u` ولا بخوارزمية `header.alg` لاختيار خوارزمية التحقق؛ طابق `header.alg` بصرامة ضد `entry.alg` الموثوق في `JWKS`.
+- **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وحارس التبريد (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**. عند ورود طلب:
+  1. **المسار السريع (بلا انتظار):** يقرأ الطلب أحدث لقطة `Arc` من `watch` ويتحقق من توقيع `Ed25519` مباشرةً، حتى لو كان هناك تحديث `JWKS` شبكي بطيء قيد التنفيذ في مهمة أخرى.
+  2. **المسار البطيء (أحادي الرحلة + تبريد):** عند غياب `kid`، تنتظر المهام المتنافسة خلف **`tokio::sync::Mutex<Option<u64>>`**، فتعيد فحص اللقطة بعد أخذ القفل (كي تنجح الطلبات المنتظرة من الجلب الأول دون تكراره — **Single-Flight Deduplication**)، ثم تفحص مدة التبريد (`now_unix - last_refresh_unix < cooldown_secs`) لمنع **تضخيم الحرمان من الخدمة (`DoS Amplification`)**، وتسجّل وقت التحديث قبل `fetch_jwks().await`، ثم تنشر اللقطة الجديدة عبر `watch`.
+  3. **الدفاع ضد خلط الخوارزميات (`EdDSA -> HS256`):** لا تثق أبدًا بحقول `jku`/`x5u` ولا بـ `header.alg`؛ طابق `header.alg` بصرامة ضد `entry.alg` الموثوق في `JWKS` حتى يُرفض أي رمز `alg: "HS256"` موقَّع ببايتات المفتاح العام `Ed25519` فورًا بـ `UnsupportedAlgorithm`.
 
 ### 3. `JWT` (`RFC 7519`) مقابل `PASETO` (`v4.local` / `v4.public`) وتدوير `Refresh Token`
 

@@ -64,7 +64,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها (CRUD ومنع SQL Injection والتراجع عند خرق القيود) ومعاملات `redb` ACID في [`examples/level-05-web-db`](../examples/level-05-web-db).
+> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها في الذاكرة وعلى القرص بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000`) و**`BEGIN IMMEDIATE`** مع اختبارات التزامن ومنع SQL Injection في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -219,7 +219,7 @@ fn main() { let _ = bad_fetch::<Row>(b"x"); }
 
 في SQLite/`libsql`، المعاملة الافتراضية **`BEGIN DEFERRED`** تبدأ كقفل قراءة (`SHARED`) ولا تطلب قفل الكتابة (`RESERVED`) إلا عند أول `INSERT`/`UPDATE`. إذا بدأت معاملتان `T1` و`T2` بـ `BEGIN DEFERRED`، وقرأتا صفًا ثم حاولتا الترقية للكتابة معًا، يدخل المحرّك في **Deadlock حتمي** فيُفشل إحداهما فورًا بـ **`SQLITE_BUSY` متجاهلًا `busy_timeout` بالكامل!**
 
-أما **`BEGIN IMMEDIATE`** فيحجز قفل الكتابة (`RESERVED`) **منذ السطر الأول للمعاملة**؛ فتنتظر `T2` بانتظام ضمن `busy_timeout` حتى تُكمل `T1` وتعتمد (`COMMIT`):
+أما **`BEGIN IMMEDIATE`** فيحجز قفل الكتابة (`RESERVED`) **منذ السطر الأول للمعاملة**؛ فتنتظر `T2` بانتظام ضمن `busy_timeout` حتى تُكمل `T1` وتعتمد (`COMMIT`) — راجع التنفيذ والاختبارات العملية على ملف مؤقت (`tempfile`) في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs) (`open_file` و`insert_batch_immediate`):
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
