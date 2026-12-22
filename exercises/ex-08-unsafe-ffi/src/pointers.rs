@@ -126,8 +126,8 @@ impl<T> TaggedPtr<T> {
     /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`].
     ///
     /// القواعد المطلوبة:
-    /// - تحقّق من `align_of::<T>() >= 2` ومن `tag <= Self::tag_mask()` ومن محاذاة العنوان
-    ///   (`target.as_ptr().addr() & mask == 0`) عبر `assert!`.
+    /// - تحقّق من `align_of::<T>() >= 2` ومن محاذاة العنوان (`target.as_ptr().addr() & mask == 0`)
+    ///   عبر `assert!`، وتحقّق من الوسم بـ `assert!(tag <= Self::tag_mask(), "tag خارج حدود القناع");`.
     /// - احسب المؤشر الموسوم بـ `target.as_ptr().map_addr(|addr| addr | tag)` ثم غلّفه بـ `NonNull`.
     #[allow(unused_variables)]
     pub fn new(target: NonNull<T>, tag: usize) -> Self {
@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "tag خارج حدود القناع")]
     fn tagged_ptr_rejects_tag_exceeding_alignment_bits() {
         let node = AlignedNode(1);
         let _ = TaggedPtr::from_ref(&node, 0b1000);
