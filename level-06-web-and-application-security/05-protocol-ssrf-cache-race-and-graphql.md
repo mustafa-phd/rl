@@ -679,38 +679,58 @@ fn main() {
 }
 ```
 
-### 6. أمن **`GraphQL`** (التضخيم، المقاطع الدائرية، الاستكشاف، وتفويض كل محلّل)
+### 6. أمن **`GraphQL`** (التضخيم، المقاطع الدائرية والماسية، الاستكشاف، وتفويض كل محلّل)
+
+> **المرجع التأسيسي القياسي:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينها الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` ومصفوفة التحصين القياسية (بما فيها `examples/level-05-web-db/src/graphql_guard.rs`)؛ ويبني هذا القسم عليها من زاوية الاستغلال المتقدم وكبح التضخيم الأسي وتفويض المحلّلات في `examples/level-06-web-security/src/protocol.rs`.
 
 | هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
 | --- | --- | --- |
 | **`Introspection` وتلميحات الحقول (`Field Suggestions`)** | استعلام `__schema` يكشف المخطط؛ وحتى بعد تعطيله، إرسال حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` فيُعيد بناء المخطط! | تعطيل Introspection (`.disable_introspection()`) **وحجب** تلميحات `Did you mean ...` في رسائل خطأ الإنتاج |
 | **`Batching` و`Aliasing` (تجاوز Rate Limit)** | مصفوفة JSON من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...) a2: verifyOtp(...)`) في طلب HTTP واحد لتخمين `OTP` | فرض `max_batch_size` صارم + `max_aliases` + تطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** لا طلبات HTTP |
-| **التداخل العميق والمقاطع الدائرية ومضاعفات الترقيم (`List Multipliers`)** | `user { friends { friends { ... } } }` أو مقاطع دائرية `fragment A on User { ...B }` أو **قنبلة مضاعِفة للترقيم** بعمق 3 فقط: `users(first: 10000) { posts(first: 10000) { id } }` (تُنتج `100,000,000` تنفيذ محلّل!) | فرض حدود العمق والتكلفة **بعد توسعة المقاطع** مع كشف الدورات (`DFS visiting set`) + **حساب التكلفة الضربية (`parent_multiplier * list_arg`)** في `validate_graphql_document` وسقف عمق كائنات الإدخال |
+| **التداخل العميق والمقاطع الدائرية والماسية ومضاعفات الترقيم** | مقاطع دائرية `fragment A on User { ...B }`، أو **قنبلة مقاطع ماسية لا دائرية (`Acyclic Fragment Bomb`)** تتضاعف إلى $2^{21}-1$ عقدة، أو قنبلة ترقيم بعمق 3 (`users(first: 10000) { posts(first: 10000) { id } }`) | فرض حدود العمق والتكلفة و**سقف العقد الموسَّعة (`max_expanded_nodes`)** بتخزين مؤقت (`memoization`) بزمن خطي $O(V+E)$ مع كشف الدورات + **حساب التكلفة الضربية (`parent_multiplier * list_arg`)** في `validate_graphql_document` |
 | **غياب التفويض على مستوى الحقل (`Field-Level Authz`)** | السماح للمستخدم بقراءة `user(id: 5) { name }` فينسى المطور حماية حقل `salary` أو `adminNotes` داخل نفس النوع `User` | تفويض صريح داخل **كل محلّل حقل (`Per-Resolver Guard`)** بمبدأ `Fail-Closed` (لا يكفي تفويض الاستعلام الجذري فقط!) |
 
 ```rust
 use std::collections::{HashMap, HashSet};
 
-fn detect_fragment_cycle<'a>(
-    name: &'a str,
+fn validate_fragment_graph<'a>(
+    root: &'a str,
     graph: &HashMap<&'a str, Vec<&'a str>>,
-    visiting: &mut HashSet<&'a str>,
-    visited: &mut HashSet<&'a str>,
-) -> Result<(), &'static str> {
-    if visited.contains(name) {
-        return Ok(());
-    }
-    if !visiting.insert(name) {
-        return Err("GraphQL cyclic fragment detected");
-    }
-    if let Some(children) = graph.get(name) {
-        for &child in children {
-            detect_fragment_cycle(child, graph, visiting, visited)?;
+    max_expanded_nodes: usize,
+) -> Result<usize, &'static str> {
+    fn dfs<'a>(
+        name: &'a str,
+        graph: &HashMap<&'a str, Vec<&'a str>>,
+        max_expanded_nodes: usize,
+        visiting: &mut HashSet<&'a str>,
+        memo: &mut HashMap<&'a str, usize>,
+    ) -> Result<usize, &'static str> {
+        if let Some(&cached) = memo.get(name) {
+            return Ok(cached);
         }
+        if !visiting.insert(name) {
+            return Err("GraphQL cyclic fragment detected");
+        }
+        let mut expanded = 1usize;
+        if let Some(children) = graph.get(name) {
+            for &child in children {
+                let child_count = dfs(child, graph, max_expanded_nodes, visiting, memo)?;
+                expanded = expanded.saturating_add(child_count);
+                if expanded > max_expanded_nodes {
+                    visiting.remove(name);
+                    return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
+                }
+            }
+        }
+        visiting.remove(name);
+        if expanded > max_expanded_nodes {
+            return Err("GraphQL acyclic fragment bomb exceeded max_expanded_nodes");
+        }
+        memo.insert(name, expanded);
+        Ok(expanded)
     }
-    visiting.remove(name);
-    visited.insert(name);
-    Ok(())
+
+    dfs(root, graph, max_expanded_nodes, &mut HashSet::new(), &mut HashMap::new())
 }
 
 fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool) -> Result<(), &'static str> {
@@ -724,15 +744,25 @@ fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool)
 
 fn main() {
     let cyclic: HashMap<&str, Vec<&str>> = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
-    assert!(detect_fragment_cycle("A", &cyclic, &mut HashSet::new(), &mut HashSet::new()).is_err());
+    assert!(validate_fragment_graph("A", &cyclic, 64).is_err());
 
-    let diamond: HashMap<&str, Vec<&str>> = HashMap::from([
+    // مخطط ماسي صغير ضمن السقف يُقبل (Root + L + Leaf + R + Leaf = 5 عقد موسَّعة)
+    let small_diamond: HashMap<&str, Vec<&str>> = HashMap::from([
         ("Root", vec!["L", "R"]),
         ("L", vec!["Leaf"]),
         ("R", vec!["Leaf"]),
         ("Leaf", vec![]),
     ]);
-    assert!(detect_fragment_cycle("Root", &diamond, &mut HashSet::new(), &mut HashSet::new()).is_ok());
+    assert_eq!(validate_fragment_graph("Root", &small_diamond, 64), Ok(5));
+
+    // قنبلة مقاطع ماسية لا دائرية (F0 -> [F1, F1] .. F10 -> [F11, F11]) تتضخم إلى 4095 عقدة وتُرفض بزمن O(V+E)
+    let diamond_bomb: HashMap<&str, Vec<&str>> = HashMap::from([
+        ("F0", vec!["F1", "F1"]), ("F1", vec!["F2", "F2"]), ("F2", vec!["F3", "F3"]),
+        ("F3", vec!["F4", "F4"]), ("F4", vec!["F5", "F5"]), ("F5", vec!["F6", "F6"]),
+        ("F6", vec!["F7", "F7"]), ("F7", vec!["F8", "F8"]), ("F8", vec!["F9", "F9"]),
+        ("F9", vec!["F10", "F10"]), ("F10", vec!["F11", "F11"]), ("F11", vec![]),
+    ]);
+    assert!(validate_fragment_graph("F0", &diamond_bomb, 128).is_err());
 
     assert!(authorize_field("User", "name", false, false).is_ok());
     assert!(authorize_field("User", "salary", false, true).is_ok());
@@ -753,7 +783,7 @@ fn main() {
     }
     assert!(graphql_multiplicative_cost(&[20, 10], 10_000).is_ok());
     assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
-    println!("GraphQL cycle detector, multiplicative cost & per-resolver field authz verified");
+    println!("GraphQL fragment-bomb guard, multiplicative cost & per-resolver field authz verified");
 }
 ```
 
