@@ -4,7 +4,7 @@
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti`). أما البدائيات السلكية التشفيرية وتأطير `PAE` وبناء `PASETO v4.local` بـ `nonce` طوله 32 بايت فيغطّيها المرجع القياسي في [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)، بينما يغوص [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) في الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`).
 >
-> **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
+> **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` و`src/api_keys.rs` لمعمارية مفاتيح API والتدوير بلا توقف — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
@@ -524,6 +524,96 @@ fn main() { let _ = bad_extract(); }
 - **استخدم مستخرج `FromRequestParts<S>` (`VerifiedUser` / `AdminClaims`):** عندما تريد أن يصرّح توقيع المعالج نفسه بنوع الهوية المطلوبة؛ أي مسار يطلب `VerifiedUser` يُجبر وقت الترجمة على التحقق، والمسارات العامة ببساطة لا تطلب المستخرج.
 - **استخدم طبقة `tower::Layer` (`middleware::from_fn_with_state`):** عندما تريد سياسة شاملة على مجموعة مسارات فرعية (`Router::nest("/api", ...).route_layer(...)`) مثل التحقق من المفتاح، حقن `VerifiedUser` في `req.extensions_mut()`، أو ربط تقييد المعدل بمعرّف المستأجر قبل وصول الطلب للمعالج.
 
+### 5. معمارية مفاتيح API الإنتاجية (`Production API Key Architecture`)
+
+مفتاح API العشوائي الساذج المخزّن كنص خام في قاعدة البيانات هو قنبلة أمنية؛ عند أول تسريب لنسخة احتياطية (`SQL Dump`) تصبح كل حسابات عملائك مكشوفة. التصميم الإنتاجي الحديث (المعتمد في Stripe وGitHub) يلتزم بست ركائز:
+
+1. **بادئة غير سرّية مميّزة وهيكلة ثلاثية (`sk_live_<key_id>_<secret>`):**
+   - البادئة **`sk_live_`** / **`sk_test_`** تمنع خلط مفاتيح الاختبار بالإنتاج وتمكّن أدوات المسح السري (`GitHub Secret Scanning` و`gitleaks`) من كشف التسريب وإلغائه آليًا خلال ثوانٍ.
+   - المعرّف العلني **`<key_id>`** يتيح البحث بـ `O(1)` عبر فهرس قاعدة البيانات (والتسجيل الآمن في السجلات `audit logs` دون كشف السرّ!).
+2. **إنتروبيا `CSPRNG` لا تقل عن `256 bit` (32 بايت):** يُولَّد `<secret>` من مولّد عشوائي تشفيري (`OsRng` / `getrandom`) ويُرمَّز بـ Base64url/Base62، ويُعرض للعميل **مرة واحدة فقط عند الإنشاء**.
+3. **تخزين البصمة المفتاحية فقط (`HMAC-SHA256` مع `Pepper` أو `SHA-256`) — ولماذا لا نحتاج `Argon2`/`bcrypt` هنا؟**
+   - لا تخزّن السرّ الخام أبدًا! خزّن `HMAC-SHA256(server_pepper, key_id || ":" || secret)` (أو `SHA-256(secret)`).
+   - **لماذا `HMAC-SHA256` السريع وليس `Argon2id`؟** لأن `Argon2id` صُمّم لإبطاء تخمين **كلمات مرور بشرية منخفضة الإنتروبيا** (`~40 bit`)؛ أما مفتاح عشوائي بـ **`256 bit`** ففضاء البحث فيه $2^{256}$ يستحيل تخمينه بالقوة الغاشمة حتى مع أسرع هاش، بينما تشغيل `Argon2id` على كل طلب API سيحرق المعالج ويفتح ثغرة `CPU DoS`!
+4. **تحقق ثابت الزمن (`subtle::ConstantTimeEq`):** قارن البصمة المحسوبة بالبصمة المخزّنة بزمن ثابت دائمًا لمنع تسريب أي معلومة عبر التوقيت.
+5. **أقل صلاحية وانتهاء وإلغاء (`Least-Privilege Scopes`, `Expiry`, `Revocation`):** اربط كل مفتاح بقائمة نطاقات ضيقة (`invoices:read`) وتاريخ انتهاء اختياري وحقل `revoked_at` للإلغاء الفوري.
+6. **التدوير بلا توقف (`Zero-Downtime Key Rotation`):** أصدر مفتاحًا جديدًا بـ `key_id` جديد مع تحديد **نافذة سماح زمنية (Dual-Active Window)** يُقبل خلالها المفتاحان القديم والجديد معًا، ثم ينتهي القديم تلقائيًا بعد تحديث العملاء دون لحظة انقطاع.
+
+```rust
+use std::collections::{HashMap, HashSet};
+
+// دالة تجزئة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 بمفتاح Pepper كما في examples/level-05-web-db/src/api_keys.rs)
+fn keyed_digest(pepper: u64, key_id: &str, secret: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ pepper;
+    for b in key_id.bytes().chain([b':']).chain(secret.bytes()) {
+        h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+    }
+    h
+}
+
+fn ct_eq_u64(a: u64, b: u64) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.to_le_bytes().iter().zip(b.to_le_bytes().iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+struct KeyRecord { digest: u64, scopes: HashSet<&'static str>, expires_at: Option<u64>, revoked: bool }
+
+struct MiniApiKeyStore { pepper: u64, records: HashMap<&'static str, KeyRecord> }
+impl MiniApiKeyStore {
+    fn issue(&mut self, key_id: &'static str, secret: &str, scopes: &[&'static str], exp: Option<u64>) -> String {
+        let digest = keyed_digest(self.pepper, key_id, secret);
+        self.records.insert(key_id, KeyRecord {
+            digest,
+            scopes: scopes.iter().copied().collect(),
+            expires_at: exp,
+            revoked: false,
+        });
+        format!("sk_live_{key_id}_{secret}")
+    }
+
+    fn verify(&self, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, &'static str> {
+        let rest = raw.strip_prefix("sk_live_").ok_or("bad prefix")?;
+        let (key_id, secret) = rest.split_once('_').ok_or("bad format")?;
+        let (&stored_id, rec) = self.records.get_key_value(key_id).ok_or("unknown key_id")?;
+        if rec.revoked { return Err("revoked"); }
+        if rec.expires_at.is_some_and(|e| now >= e) { return Err("expired"); }
+        if !ct_eq_u64(keyed_digest(self.pepper, stored_id, secret), rec.digest) { return Err("bad secret"); }
+        if !rec.scopes.contains(req_scope) { return Err("missing scope"); }
+        Ok(stored_id)
+    }
+}
+
+fn main() {
+    let mut store = MiniApiKeyStore { pepper: 0x9e37_79b9_7f4a_7c15, records: HashMap::new() };
+    let k1 = store.issue("k01", "entropy256bit_secret_v1_00000000000000000000", &["orders:read"], Some(1300));
+    let k2 = store.issue("k02", "entropy256bit_secret_v2_00000000000000000000", &["orders:read"], None);
+
+    // نافذة التدوير (now=1200): كلا المفتاحين يعمل بلا توقف
+    assert_eq!(store.verify(&k1, "orders:read", 1200), Ok("k01"));
+    assert_eq!(store.verify(&k2, "orders:read", 1200), Ok("k02"));
+    assert_eq!(store.verify(&k1, "admin:write", 1200), Err("missing scope"));
+    // بعد انتهاء نافذة السماح (now=1300): ينتهي k01 ويبقى k02
+    assert_eq!(store.verify(&k1, "orders:read", 1300), Err("expired"));
+    assert_eq!(store.verify(&k2, "orders:read", 1300), Ok("k02"));
+    println!("API key rotation & constant-time verify ok");
+}
+```
+
+### 6. المصفوفة المقارنة الشاملة لجميع أساليب الوصول والمصادقة الحديثة
+
+| أسلوب الوصول / المصادقة | الآلية الجوهرية | الحالة (`Stateful`/`Stateless`) | مقاومة السرقة وإعادة التشغيل (`Replay`) | الأنسب لـ | حزمة / نمط Rust | أخطر مطب شائع |
+| --- | --- | --- | --- | --- | --- | --- |
+| **1. API Keys** (بادئة + بصمة) | `sk_live_<id>_<secret>` + `HMAC-SHA256(pepper)` | Stateful (فحص `key_id`/إلغاء) | ضعيفة عند تسريب السرّ (رمز حامل بلا توقيع طلب) | تكاملات M2M بسيطة ومطوّرين | `hmac`/`sha2` + `subtle` + `zeroize` (`src/api_keys.rs`) | تخزين السرّ نصًا خامًا أو استخدام `Argon2` لكل طلب |
+| **2. HMAC Request Signing** | توقيع الطلب المعياري `(method, path, body_hash, timestamp, nonce)` | هجين (كاش `nonce` قصير) | **عالية جدًا** (يربط التوقيع بالحمولة ونافذة زمنية) | APIs عالية الحساسية (مثل AWS SigV4) | `hmac` + `sha2` + `subtle` | نسيان توقيع الـ Query/Body أو غياب نافذة زمنية |
+| **3. Bearer: `JWT` vs `PASETO v4`** | رمز موقَّع/مشفّر يحمل المطالبات (`exp`/`aud`/`jti`) | Stateless (مع قائمة إلغاء `jti` اختيارية) | متوسطة (قابل لإعادة الاستخدام إن سُرق حتى `exp`) | APIs موزّعة وOIDC (`JWT`) أو داخلية (`PASETO`) | `jsonwebtoken` / `pasetors` / `token-primitives` | قبول `alg: none` أو خلط `RS256/EdDSA → HS256` |
+| **4. `OAuth 2.0` / `OIDC` + `PKCE` + `DPoP`** | تفويض `Auth Code + S256` + ربط الرمز بمفتاح العميل (`DPoP` RFC 9449) | هجين (`Refresh` خادمي + `Access` قصير) | **عالية جدًا مع `DPoP`** (الرمز المسروق لا يعمل بلا المفتاح الخاص) | تطبيقات الويب (SPA/SSR) والجوال وتكامل الهوية | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh Token` في `localStorage` |
+| **5. Mutual TLS (`mTLS` / `SPIFFE`)** | مصادقة متبادلة بشهادات X.509 للعميل والخادم (RFC 8705) | Stateless في طبقة النقل (مع تدوير شهادات قصيرة) | **قصوى** (المفتاح الخاص لا يغادر العميل ولا يُرسَل كـ Bearer) | اتصال داخلي بين خدمات مصغّرة (`gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير آلي أو فحص SAN |
+| **6. Passkeys / `WebAuthn` (`FIDO2`)** | توقيع تحدّي عشوائي بمفتاح عام/خاص مربوط بنطاق `RP ID` | Stateful (تحدّي `challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** بحكم الربط التشفيري بـ Origin | تسجيل دخول البشر في المتصفح والتطبيقات | `webauthn-rs` | عدم فحص `origin`/`rpId` أو قبول إعادة استخدام `challenge` |
+| **7. Webhook Signature Verification** | ترويسة `HMAC-SHA256(secret, timestamp || "." || raw_body)` | Stateless (مع فحص نافذة زمنية ±5 د) | عالية ضد التزوير وReplay ضمن النافذة | استقبال أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` واحد + `hmac` + `subtle` | تحليل JSON قبل التحقق من البايتات الخام أو مقارنة `==` العادية |
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -630,4 +720,4 @@ fn main() {
 - ثبّت خوارزمية **`JWT`** صراحةً على الخادم مع `iss`/`aud`/`exp`/`nbf` وفحص إلغاء **`jti`** بفشل مغلق مع تقليم **TTL** وتدوير **`Refresh Token`** بكشف إعادة الاستخدام، وفضّل **`PASETO v4`** مع **`ImplicitAssertion`** للرموز الداخلية لإلغاء ثغرات مرونة الخوارزمية جذريًا.
 - ادمج المصادقة في **`Axum`** و**`Tower`** عبر **`FromRequestParts<S>`** ونمط **`Typestate` المختوم (`mod sealed` + `PhantomData<fn() -> State>`)** مع احترام قيد **`Pin<Box<dyn Future + Send>>`** لضمان سلامة الخيوط ومنع وصول أو تزوير الرموز غير المُتحقَّق منها وقت الترجمة.
 
-**المصادر:** [RFC 6749 — OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [RFC 9700 — OAuth 2.0 Security BCP](https://datatracker.ietf.org/doc/html/rfc9700), [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), [RFC 7519 — JWT](https://datatracker.ietf.org/doc/html/rfc7519), [PASETO Specification](https://paseto.io/), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/pasetors`](https://docs.rs/pasetors/), [`docs.rs/oauth2`](https://docs.rs/oauth2/), [`docs.rs/openidconnect`](https://docs.rs/openidconnect/), [`docs.rs/axum-extra`](https://docs.rs/axum-extra/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)
+**المصادر:** [RFC 6749 — OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749), [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636), [RFC 9700 — OAuth 2.0 Security BCP](https://datatracker.ietf.org/doc/html/rfc9700), [RFC 9449 — DPoP](https://datatracker.ietf.org/doc/html/rfc9449), [RFC 8705 — OAuth 2.0 mTLS](https://datatracker.ietf.org/doc/html/rfc8705), [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), [RFC 7519 — JWT](https://datatracker.ietf.org/doc/html/rfc7519), [W3C WebAuthn Level 2](https://www.w3.org/TR/webauthn-2/), [PASETO Specification](https://paseto.io/), [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/), [`docs.rs/pasetors`](https://docs.rs/pasetors/), [`docs.rs/oauth2`](https://docs.rs/oauth2/), [`docs.rs/openidconnect`](https://docs.rs/openidconnect/), [`docs.rs/axum-extra`](https://docs.rs/axum-extra/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)
