@@ -94,7 +94,7 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 }
 ```
 
-> **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` و`TimeoutLayer` و`ConcurrencyLimitLayer` و`LoadShedLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`src/web.rs`](../examples/level-05-web-db/src/web.rs)).
+> **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs)، و`GrpcStatusErrorLayer` المخصّصة في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، مع `TimeoutLayer` و`ConcurrencyLimitLayer` و`LoadShedLayer`) في [`examples/level-05-web-db`](../examples/level-05-web-db).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -162,7 +162,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 موجّه **`axum::Router`** يشترط أن تكون الخدمة النهائية **معصومة من الأخطاء (`Error = std::convert::Infallible`)** لأن HTTP يجب أن يُرجع دائمًا استجابة صالحة (مثل `408` أو `503` أو `500`) لا أن يُسقط اتصال TCP بخطأ غير مُعالَج.
 - طبقات مثل `TimeoutLayer` و`LoadShedLayer` و`RateLimitLayer` تحوّل خطأ الخدمة إلى **`BoxError`** (خدمة **Fallible**).
 - لذلك لا يقبل `Router::layer(...)` تركيبها مباشرةً!
-- هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (كما في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) و[`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم.
+- هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (كما في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم. أما في خدمات **`gRPC`** فينفّذ [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) طبقة مخصّصة هي **`GrpcStatusErrorLayer`** لتحويل `BoxError` إلى **`tonic::Status`** (`DEADLINE_EXCEEDED`/`RESOURCE_EXHAUSTED`/`INTERNAL`) مع إعادة `Error = Infallible`.
 - **لماذا يجب تخزين خطأ `poll_ready` واختصار `call`؟** إذا أعادت الخدمة الداخلية `Poll::Ready(Err(err))` في `poll_ready` (مثل `Overloaded` من `LoadShedLayer`)، فلا يجوز أبدًا تحويلها إلى `Poll::Ready(Ok(()))` ثم استدعاء `self.inner.call(req)` لأن ذلك يخرق عقد الضغط العكسي ثنائي الطور؛ بل يجب **حفظ الخطأ مؤقتًا (`pending_err`)** في `poll_ready`، ثم **اختصار `call`** وإرجاع رمز الخطأ المحوَّل مباشرةً دون لمس `self.inner.call`.
 
 النموذج الكامل التالي بـ `std` فقط يبني سمة `AsyncService` حقيقية بـ `poll_ready` + `BoxError` + `BoxFuture` + `HandleError` (`Infallible`) ويختبر اختصار `call` عند فشل الجاهزية دون أي حزمة خارجية:
