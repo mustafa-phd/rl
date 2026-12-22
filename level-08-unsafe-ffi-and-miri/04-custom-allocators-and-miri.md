@@ -5,7 +5,7 @@
 ## مثال عملي
 
 ```rust
-use std::alloc::{alloc, dealloc, Layout};
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::mem::MaybeUninit;
 
 // 1) تهيئة مصفوفة ثابتة بحجم 4 دون تهيئة مسبقة مزدوجة عبر MaybeUninit
@@ -23,7 +23,9 @@ fn manual_alloc_demo() -> u64 {
     let layout = Layout::new::<u64>();
     // SAFETY: الحجم غير صفري (`size_of::<u64>() == 8`) والـ Layout صالح.
     let ptr = unsafe { alloc(layout) as *mut u64 };
-    assert!(!ptr.is_null(), "فشل التخصيص");
+    if ptr.is_null() {
+        handle_alloc_error(layout); // بدل panic!/unwrap() التي قد تعيد الدخول إلى alloc عند نفاد الذاكرة
+    }
     unsafe {
         ptr.write(0x1337);          // write وليس `*ptr = ...` لتفادي drop لقيمة غير مهيأة!
         let val = ptr.read();
@@ -187,13 +189,15 @@ fn main() {
 }
 ```
 
+> **ملاحظة تصميمية على `OwnedBox<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على `OwnedBox<T>` ما لم يعبر حدود FFI؛ كما أن `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-08-unsafe-ffi/src/memory.rs) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **تفكيك عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها):**
   - **شرط `Sync` (`pub unsafe trait GlobalAlloc: Sync`):** يُخزَّن المخصّص العام في `static` مشترَك بين جميع الخيوط دون قفل خارجي، لذا يجب أن يكون آمنًا للاستدعاء المتزامن (باستخدام ذرّيات أو مزامنة محصّنة ضد إعادة الدخول).
   - **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لأي دالة في `GlobalAlloc` أن تُفرّغ `panic!` خارجها (إجهاض/UB)، وتمرير `Layout` بحجم `0` إلى `alloc` هو **UB**، كما أن تمرير `Layout` مختلف إلى `dealloc` هو **UB**.
   - **تدهور الدوال الافتراضية (`alloc_zeroed` و `realloc`):** يوفّر `GlobalAlloc` تنفيذًا افتراضيًا لكلٍ من `alloc_zeroed` (يستدعي `alloc` ثم يصفر البايتات يدويًا بدل صفحات الصفر من نظام التشغيل/`calloc`) و`realloc` (يستدعي `alloc` ثم `copy_nonoverlapping` ثم `dealloc` بدل التوسيع في المكان/`mremap`). عند تغليف `System` (مثل `CountingAllocator`)، أعد تطبيق `alloc_zeroed` و`realloc` بالتفويض المباشر إلى `System` لتجنب التدهور الصامت في الأداء ودقة العدّادات.
-  - **مخاطر إعادة الدخول في التخصيص والأقفال (`Allocation & Lock Re-entrancy`):** ليس `println!` وحده الممنوع داخل `alloc`/`dealloc` — بل **أي** عملية قد تخصّص ذاكرة (`Vec`، `String`، `Box`، `format!`، `eprintln!`، تهيئة `backtrace`، أو تنسيق `tracing`) أو تستحوذ على قفل غير قابل لإعادة الدخول يحمله الخيط نفسه أثناء التخصيص ستؤدي فورًا إلى استدعاء لا نهائي (Stack Overflow) أو جمود (Deadlock)!
+  - **مخاطر إعادة الدخول في التخصيص والأقفال (`Allocation & Lock Re-entrancy`) ومعالجة فشل التخصيص (`handle_alloc_error`):** ليس `println!` وحده الممنوع داخل `alloc`/`dealloc` — بل **أي** عملية قد تخصّص ذاكرة (`Vec`، `String`، `Box`، `format!`، `eprintln!`، تهيئة `backtrace`، أو تنسيق `tracing`) أو تستحوذ على قفل غير قابل لإعادة الدخول يحمله الخيط نفسه أثناء التخصيص ستؤدي فورًا إلى استدعاء لا نهائي (Stack Overflow) أو جمود (Deadlock)! وبالمثل، عند فشل التخصيص في مخصّص مخصّص أو غلاف مثل `RawBox`، استدعِ **`std::alloc::handle_alloc_error(layout)`** بدل `unwrap()` أو `panic!` لأن تفريغ الذعر وتنسيق رسالته قد يعيدان الدخول إلى `alloc`.
 - **حدود Miri (ما لا يغطيه):**
   - **لا ينفّذ دوال C الخارجية (`extern "C"`) ولا التجميع المضمّن (`asm!`):** اعزل حدود FFI و`asm!` في طبقة رقيقة واختبر المنطق الخام تحت Miri (واستخدم معقّمات LLVM في [8.5](05-sanitizers-tracing-and-core-dumps.md) لحدود C).
   - **محاكاة استكشافية لمسار واحد في التزامن مقابل `Loom`:** ينفّذ Miri مسارًا واحدًا في كل تشغيل ويستخدم محاكاة استكشافية لترتيب الذاكرة الضعيف (`weak-memory emulation`) مع `-Zmiri-preemption-rate`، لكنه **لا يفحص جميع تداخلات الخيوط الممكنة**؛ للتحقق الشامل من تداخلات التزامن الذرّي (`Relaxed`/`Acquire`/`Release`) استخدم أداة فحص النماذج **`loom`** بجانب Miri.

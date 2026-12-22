@@ -76,7 +76,9 @@ fn main() {
 | `&str` / `String` (طول صريح، بلا `\0`) | **`CStr`** (مستعار) / **`CString`** (مملوك، ينتهي بـ `\0`) | تمرير `&str.as_ptr()` لـ C يقرأ خارج الحدود لعدم وجود `\0`! |
 | `struct` عادي | **`#[repr(C)] struct`** | Rust يعيد ترتيب الحقول فيفسد التوافق مع C |
 | `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
-| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا |
+| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا (بشرط `panic = "unwind"`) |
+
+> **تحذير إنتاجي حاسم (`panic = "abort"`):** إذا بُنيت المكتبة (`cdylib`/`staticlib`) بالإعداد **`[profile.release] panic = "abort"`** فإن **`catch_unwind` لن يلتقط `panic!`** بل ستُنهي Rust كامل عملية المضيف (`host process`) فورًا! لذلك يجب أن تتجنّب حدود FFI الإنتاجية إطلاق `panic!` من الأساس (استخدم مثلًا **`checked_div`** و**`checked_add`** بدل `/` و`+`، وأعد رمز خطأ صريحًا).
 
 ## أنماط السلامة الخمسة عند حدود C/Rust FFI
 
@@ -206,8 +208,8 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-changed=wrapper.h");
-    println!("cargo:rustc-link-lib=mylib");
+    println!("cargo::rerun-if-changed=wrapper.h");
+    println!("cargo::rustc-link-lib=mylib");
 
     let bindings = bindgen::Builder::default()
         .header("wrapper.h")
@@ -243,6 +245,16 @@ sys_includes = ["stdint.h", "stddef.h"]
 cargo install --locked cbindgen
 cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 ```
+
+### 5 أفخاخ كلاسيكية عند حدود C FFI
+
+| الفخ الكلاسيكي | لماذا يسبّب UB أو عطلًا صامتًا؟ | البديل الهندسي السليم |
+| --- | --- | --- |
+| **1. دوال C متغيّرة الوسائط (`printf`, `ioctl`)** | تمرير أنواع غير متوافقة مع قواعد الترقية في C (`default argument promotions`) يفسد المكدّس والسجلات، وتعريف دوال variadic في Rust غير مستقر | غلّفها بدالة C ثابتة التوقيع (`snprintf` عبر غلاف C) أو استخدم ربطًا دقيقًا للـ `ioctl` لكل أمر |
+| **2. `setjmp` / `longjmp` عبر إطارات مكدّس Rust** | القفز يتجاوز تفريغ إطارات Rust ويسقط `Drop` ويُعدّ **UB فوريًا** بمجرد عبور إطار Rust | اعزل `setjmp`/`longjmp` بالكامل داخل كود C (مثل `libpng`/`libjpeg`) وأعِد كود خطأ عاديًا إلى Rust |
+| **3. معالجات الإشارات (`sigaction` و `async-signal-safety`)** | استدعاء `malloc` أو الأقفال (`Mutex`) أو `println!` داخل معالج إشارة يسبّب جمودًا (`Deadlock`) أو فساد كومة فوريًا | اقتصر داخل المعالج على عمليات `async-signal-safe` فقط (مثل الكتابة على `AtomicBool` أو `write` إلى pipe/self-pipe) |
+| **4. `fork()` ودوال C غير الآمنة للخيوط (`strtok`, `strerror`, `localtime`)** | بعد `fork()` في عملية متعددة الخيوط يبقى خيط واحد فقط حيًا وقد تظل أقفال الكومة/المكتبات مقفلة للأبد؛ كما تستخدم `strtok`/`strerror`/`localtime` مخازن ساكنة مشتركة تسبّب سباق بيانات | فضّل `posix_spawn`/`Command` بدل `fork()`، واستخدم البدائل الآمنة للخيوط (`strtok_r`, `strerror_r`, `localtime_r`) |
+| **5. بايتات الحشو غير المهيأة في `#[repr(C)]`** | قد يترك C بايتات الحشو (`padding`) غير مهيأة عند إرجاع هيكل `#[repr(C)]`؛ قراءتها كمصفوفة بايتات للنسخ أو التجزئة (`hash`/`memcmp`) = **UB فوري** | استقبل الهيكل في **`MaybeUninit<T>`** أو انسخ/جزّئ كل حقل صراحةً بدل قراءة التمثيل الخام للهيكل كـ `&[u8]` |
 
 ## خطأ شائع
 

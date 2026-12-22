@@ -39,6 +39,9 @@ impl<'a> AuditSpan<'a> {
     pub fn record_redacted(&self, ok: bool, detail: &str, secret_token: &str) -> String {
         // ثابت مكسور عمدًا: يسرّب `secret_token` الخام داخل السجل بدل حجبه!
         // أصلحه ليكتب `"secret":"[REDACTED]"` مع `"secret_len":secret_token.len()`.
+        // تنبيه أمني: بناء JSON عبر `format!` هنا للتبسيط التعليمي بصفر تبعيات فقط،
+        // وهو عرضة لحقن JSON / السجلات (JSON / Log Injection) إذا حوى `detail` المحارف `"` أو `\` أو `\n`؛
+        // في الإنتاج استخدم `serde_json` أو `tracing-subscriber` لتهريب المحارف بأمان.
         format!(
             "{{\"op\":\"{}\",\"req_id\":{},\"ok\":{},\"detail\":\"{}\",\"secret\":\"{}\",\"secret_len\":{}}}",
             self.op,

@@ -95,6 +95,9 @@ pub fn read_packed_len(header: &PackedHeader) -> u32 {
 /// - يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`).
 /// - حافظ على Provenance الأصلي باستخدام `ptr.addr()` و `ptr.map_addr(...)` و `ptr.with_addr(...)`
 ///   حتى ينجح الاختبار تحت `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
+/// - ملاحظة قابلية النقل (**CHERI**): تعمل `addr()` هنا لقراءة الوسم تحت `Stacked Borrows`،
+///   أمّا على معماريات القدرات العتادية مثل **CHERI** (128-بت) فإن **`map_addr`** (و`with_addr`)
+///   هي السبيل المحمول الوحيد للحفاظ على وسم القدرة العتادي (`hardware capability tag`).
 #[derive(Debug)]
 pub struct TaggedPtr<T> {
     #[allow(dead_code)]
@@ -176,6 +179,8 @@ impl<T> TaggedPtr<T> {
 ///   يُعيد وسم كامل الهيكل بـ `noalias`/`Unique` تحت **Stacked/Tree Borrows** ويُبطِل `ptr`.
 /// - تبقى القراءة عبر [`Self::as_bytes`]`(Pin<&Self>)` سليمةً لأنها مرجع مشترك ولأن `buf`
 ///   مغلّف بـ [`UnsafeCell`].
+/// - ملاحظة `Drop`: إذا أُضيف تطبيق لـ `Drop` على هذا الهيكل لاحقًا، فيجب أن يتعامل بأمان مع
+///   الحالة `ptr: None` تحسّبًا لإسقاط الكائن دون استدعاء [`Self::init`] أبدًا.
 pub struct PinnedSelfRef {
     #[allow(dead_code)]
     buf: UnsafeCell<[u8; 32]>,
