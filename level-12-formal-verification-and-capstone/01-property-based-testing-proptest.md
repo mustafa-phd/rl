@@ -201,7 +201,10 @@ struct RingBuffer<const N: usize> {
 }
 
 impl<const N: usize> RingBuffer<N> {
-    fn new() -> Self { Self { buf: [0; N], head: 0, len: 0 } }
+    fn new() -> Self {
+        const { assert!(N > 0, "RingBuffer capacity N must be > 0"); }
+        Self { buf: [0; N], head: 0, len: 0 }
+    }
     fn len(&self) -> usize { self.len }
 
     fn push(&mut self, val: u8) -> bool {
@@ -254,6 +257,8 @@ fn main() {
     println!("stateful model-based trace verified");
 }
 ```
+
+> **حراسة السعة الصفرية (`N == 0`) وقت الترجمة:** يفرض السطر `const { assert!(N > 0, ...); }` داخل `RingBuffer::new()` أن السعة `N` موجبة وقت الترجمة، فتُرفض أي محاولة لبناء `RingBuffer::<0>::new()` قبل تشغيل البرنامج. **لماذا؟** لأن العملية `% N` في `push` و `pop` تطلق `panic!` فوريًا (باقي القسمة على صفر) إن وُصل إليها عند `N == 0`؛ وحتى لو صادف أن الشروط `self.len == N` و `self.len == 0` تُرجع مبكرًا عند السعة الصفرية، فالاعتماد على ذلك ضمنيًا يترك الثابت هشًّا أمام أي دالة مساعدة أو تعديل لاحق يستخدم `% N` مباشرةً. (وفي الدرس [12.5](05-capstone-principal-systems-architecture.md) نرى النمط المكمّل في `RingQueue` الذي يُلغي `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة أصلًا.)
 
 وعند ربطه بـ `proptest!`، يتحول السطر الأخير إلى استراتيجية `vec(op_strategy(), 0..100)`؛ وإذا وُجدت علة التفاف بعد 47 عملية، يُقلّصها `proptest` تلقائيًا إلى أقصر تسلسل فاشل (مثل `[Push(0), Push(0), Pop, Push(1), Pop]`)!
 
