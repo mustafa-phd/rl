@@ -421,7 +421,7 @@ fn main() {}
 | --- | --- | --- |
 | **`XDP`** (`eXpress Data Path`) | أقرب نقطة لبطاقة الشبكة (قبل `sk_buff`) | صدّ هجمات DDoS وجدران حماية فائقة السرعة (`XDP_DROP` بملايين الحزم/ثانية) |
 | **`TC`** (`Traffic Control`) | طبقة الشبكة (دخول وخروج `Ingress/Egress`) | تعديل الحزم، تقييد السرعة (Rate Limiting)، ومراقبة الاتصالات الصادرة |
-| **`Tracepoint` / `Kprobe`** | استدعاءات النظام (`sys_enter_execve`, `openat`) | كشف الاختراق (**IDS/EDR**): تسجيل كل عملية مشبوهة فور تنفيذها وإرسالها عبر `RingBuf` |
+| **`Tracepoint` / `Kprobe`** | أحداث النواة واستدعاءات النظام (`sched/sched_process_exec`, `sys_enter_openat`) | كشف الاختراق (**IDS/EDR**): تسجيل كل عملية مشبوهة فور تنفيذها وإرسالها عبر `RingBuf` |
 | **`Uprobe` / `Uretprobe`** | دوال فضاء المستخدم في الثنائيات والمكتبات المشتركة (مثل `SSL_write` / `SSL_read`) | فحص حمولة TLS غير المشفّرة قبل التشفير (Plaintext TLS Inspection) وتتبع تطبيقات الإنتاج بلا إعادة ترجمة |
 | **`LSM`** (`BPF_LSM`) | خطّافات أمن Linux (Linux Security Modules) | فرض سياسات منع نشطة داخل النواة (مثل إرجاع `-EPERM` لحظر `execve` من `/tmp`) |
 
@@ -435,7 +435,7 @@ fn main() {}
 - **الانتقال من الكشف إلى المنع عبر `BPF_LSM`:** خطّافات `Tracepoint`/`Kprobe`/`Uprobe` للمراقبة فقط؛ أما لمنع تنفيذ ملفات مشبوهة (مثل حظر تشغيل أي ثنائية من `/tmp` أو `/dev/shm`) فنربط خطّاف **`lsm/bprm_check_security`** الذي يستطيع إرجاع `-EPERM` لإيقاف التنفيذ داخل النواة قبل أن يبدأ!
 
 ```rust
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد استدعاء execve وإرسال الحدث عبر RingBuf]
+// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد تنفيذ العمليات عبر sched/sched_process_exec وإرسال الحدث عبر RingBuf]
 #![no_std]
 #![no_main]
 
@@ -456,7 +456,7 @@ pub struct ExecEvent {
 static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 #[tracepoint]
-pub fn trace_execve(_ctx: TracePointContext) -> u32 {
+pub fn trace_process_exec(_ctx: TracePointContext) -> u32 {
     let pid_tgid = bpf_get_current_pid_tgid();
     if let Some(mut entry) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
         entry.write(ExecEvent {
@@ -476,7 +476,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 ```
 
-وفي محمّل `aya` بفضاء المستخدم (باستخدام نفس نمط `AsyncFd<RingBuf>` و`tokio::select!` الموضَّح في محمّل XDP أعلاه)، نربط نقطة التتبع ونستهلك أحداث `ExecEvent` بقراءة آمنة للبايتات دون اشتراط محاذاة المؤشّر:
+وفي محمّل `aya` بفضاء المستخدم (باستخدام نفس نمط `AsyncFd<RingBuf>` و`tokio::select!` الموضَّح في محمّل XDP أعلاه)، نربط نقطة التتبع **`sched/sched_process_exec`** ونستهلك أحداث `ExecEvent` بقراءة آمنة للبايتات دون اشتراط محاذاة المؤشّر:
 
 ```rust,ignore
 // [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم الموضَّح أعلاه]
@@ -484,11 +484,12 @@ use aya::{maps::RingBuf, programs::TracePoint, Ebpf};
 
 fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::error::Error>> {
     let tp: &mut TracePoint = ebpf
-        .program_mut("trace_execve")
-        .ok_or("program trace_execve not found")?
+        .program_mut("trace_process_exec")
+        .ok_or("program trace_process_exec not found")?
         .try_into()?;
     tp.load()?;
-    tp.attach("syscalls", "sys_enter_execve")?;
+    // نربط على sched/sched_process_exec (بعد تثبيت bprm/filename داخل النواة) لتفادي TOCTOU
+    tp.attach("sched", "sched_process_exec")?;
 
     let mut ring = RingBuf::try_from(ebpf.take_map("EXEC_EVENTS").ok_or("ringbuf not found")?)?;
     // في الإنتاج: غلّف `ring` بـ AsyncFd داخل حلقة tokio::select! كما في محمّل XDP أعلاه
@@ -502,6 +503,11 @@ fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 ```
+
+> **لماذا `sched/sched_process_exec` هنا (وحدود كل خطّاف ضد `TOCTOU`)؟**
+> - **`sched/sched_process_exec` (الافتراضي لكشف EDR):** يعمل **بعد** أن تنسخ النواة مسار الثنائية وتثبّته داخل بنية `linux_binprm` (`bprm`) المملوكة للنواة، لذا تظل قراءة `filename` محصّنة ضد **TOCTOU** حتى عند توسيع الحدث لاحقًا.
+> - **`syscalls/sys_enter_execve`:** لا يكون آمنًا من TOCTOU إلا إذا اقتصر على بيانات وصفية مملوكة للنواة حصريًا (مثل `pid`/`tid` عبر `bpf_get_current_pid_tgid()`) دون الوثوق أبدًا بمؤشّر `filename` القادم من فضاء المستخدم.
+> - **`lsm/bprm_check_security` (`BPF_LSM`):** هو الخطّاف المطلوب متى انتقلت من المراقبة السلبية إلى **المنع النشط** (إرجاع `-EPERM` لرفض التنفيذ قبل بدء العملية).
 
 ### اعتبارات نموذج التهديد (`Threat-Model Caveats`)
 
