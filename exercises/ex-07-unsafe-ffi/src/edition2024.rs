@@ -1,12 +1,12 @@
-//! تمارين درس 7.6: ميزات إصدار **Rust 2024**:
+//! تمارين درس 7.6: قواعد `unsafe` و FFI والمتانة في إصدار **Rust 2024**:
 //! - `unsafe_op_in_unsafe_fn` (عزل العمليات الخطرة داخل كتلة `unsafe { ... }` حتى داخل `unsafe fn`)
 //! - معاملا `&raw mut` و `&raw const`
-//! - التهيئة الكسولة والآمنة للخيوط بـ `std::sync::LazyLock` و `std::sync::OnceLock`
-//! - الالتقاط الدقيق لمدد الصلاحية في `impl Iterator + use<'a, T>`
+//! - قاعدة `static_mut_refs` (الوصول إلى `static mut` عبر `&raw mut`/`&raw const` دون مراجع `&`/`&mut`)
+//! - سمة الرابط الخطرة `#[unsafe(no_mangle)]` وكتلة `unsafe extern "C"` مع `safe fn`
 
-use std::sync::{LazyLock, OnceLock};
+use std::ffi::c_int;
 
-static RUNTIME_TAG: LazyLock<&'static str> = LazyLock::new(|| "rust-2024-lab");
+static mut RAW_LAB_COUNTER: u64 = 0;
 
 /// بدّل القيمتين المشار إليهما بـ `a` و `b` باستخدام `std::ptr::swap` داخل كتلة `unsafe` صريحة.
 ///
@@ -36,41 +36,59 @@ pub fn increment_via_raw_mut(value: &mut u64, delta: u64) -> u64 {
     todo!("أكمل الكتابة عبر &raw mut *value (+= delta) أولًا، ثم اشتق &raw const *value واقرأ القيمة")
 }
 
-/// أعد وسم بيئة التشغيل المهيّأ كسولًا عبر `std::sync::LazyLock`.
+/// أضف `delta` إلى العداد العالمي `RAW_LAB_COUNTER` (`static mut`) عبر `&raw mut` ثم اقرأه عبر `&raw const`.
 ///
-/// تلميح: اقرأ القيمة من الثابت `RUNTIME_TAG` (المعرَّف بـ `LazyLock::new(...)`) عبر `*RUNTIME_TAG`.
-pub fn default_runtime_tag() -> &'static str {
-    let _ = &RUNTIME_TAG;
-    todo!("أعد *RUNTIME_TAG المهيّأ عبر std::sync::LazyLock")
-}
-
-/// حاول تهيئة المنفذ داخل `OnceLock<u16>` مرة واحدة فقط، وأعد `(was_first, effective_port)`.
+/// قاعدة Rust 2024 (`static_mut_refs`):
+/// يرفض المترجم افتراضيًا إنشاء `&RAW_LAB_COUNTER` أو `&mut RAW_LAB_COUNTER` لأن المراجع
+/// إلى `static mut` تفرض وعد تفرد عالمي (`noalias`) يسهل خرقه؛ لذا نستخدم المؤشرات الخام
+/// `&raw mut RAW_LAB_COUNTER` و `&raw const RAW_LAB_COUNTER` داخل كتلة `unsafe { ... }` صريحة.
 ///
-/// القواعد المطلوبة:
-/// - استدعِ `cell.set(port).is_ok()` لتحديد هل كانت هذه هي التهيئة الأولى (`was_first`).
-/// - أعد القيمة الفعّالة المخزّنة داخل `cell` (`*cell.get().expect(...)`) والتي تظل ثابتة
-///   على أول قيمة ناجحة في كل استدعاء لاحق.
+/// تلميح: أكمل التحديث عبر `let write_ptr: *mut u64 = &raw mut RAW_LAB_COUNTER;`
+/// (`*write_ptr = (*write_ptr).wrapping_add(delta);`) قبل اشتقاق `let read_ptr: *const u64 = &raw const RAW_LAB_COUNTER;`
+/// وقراءة `*read_ptr` حتى لا يتداخل عمرا المؤشرين الخام عبر الكتابة تحت Miri.
+///
+/// # Safety
+/// يجب استدعاء هذه الدالة بشكل متسلسل (دون تزامن من خيوط أخرى) ودون وجود أي مرجع أو مؤشر
+/// آخر نشط يشير إلى `RAW_LAB_COUNTER` طوال الاستدعاء.
 #[allow(unused_variables)]
-pub fn init_once_port(cell: &OnceLock<u16>, port: u16) -> (bool, u16) {
-    todo!("استخدم cell.set(port) و cell.get() لإعادة (was_first, effective_port)")
+pub unsafe fn bump_static_mut_counter(delta: u64) -> u64 {
+    let _ = &raw const RAW_LAB_COUNTER;
+    todo!(
+        "حدّث RAW_LAB_COUNTER عبر &raw mut (بـ wrapping_add) ثم اقرأه عبر &raw const داخل كتلة unsafe صريحة"
+    )
 }
 
-/// أعد مكررًا يعطي أول `n` عناصر من `items` مع التقاط `'a` و `T` فقط (دون التقاط `'b`).
+/// دالة مُصدَّرة عبر C ABI باستخدام سمة الرابط الخطرة في Rust 2024 (`#[unsafe(no_mangle)]`).
 ///
-/// شرح التوقيع `T: 'a` و `+ use<'a, T>`:
-/// - القيد `T: 'a` يعني أن أي مراجع داخل النوع `T` نفسه تعيش على الأقل بقدر `'a` (وهو شرط
-///   لازم لوجود الشريحة `&'a [T]`).
-/// - في **Rust 2024**، يلتقط `-> impl Iterator` افتراضيًا **جميع** مدد الصلاحية والأنواع في
-///   النطاق بما فيها `'b`؛ كتابة `+ use<'a, T>` تستثني `'b` صراحةً فتسمح للمستدعي بإسقاط
-///   `_label` فورًا قبل استهلاك المكرر!
-pub fn take_first_n<'a, 'b, T: 'a>(
-    items: &'a [T],
-    _label: &'b str,
-    _n: usize,
-) -> impl Iterator<Item = &'a T> + use<'a, T> {
-    // ثابت مكسور عمدًا: يعيد 0 عناصر بدل أول `n` عناصر!
-    // أصلحه بإعادة `items.iter().take(n)`.
-    items.iter().take(0)
+/// القاعدة المطلوبة:
+/// أعد `x.wrapping_mul(2)` لتبقى الدالة كليّة (`Total`) على جميع قيم `c_int` دون فيضان غير
+/// معرّف أو تفريغ `panic!` عبر حدود C ABI، مما يتيح إعلانها كـ `safe fn` داخل `unsafe extern "C"`.
+///
+/// ملاحظة: البادئة `rl_ed2024_` تمنع تصادم رموز الرابط (`Symbol Collision`) في مساحات العمل.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub extern "C" fn rl_ed2024_double_wrapping(x: c_int) -> c_int {
+    // ثابت مكسور عمدًا (بدل `todo!()` لأن `panic!` داخل `extern "C"` يُجهض العملية بـ SIGABRT):
+    // أصلحه بإعادة `x.wrapping_mul(2)`.
+    0
+}
+
+mod ffi_bindings {
+    use std::ffi::c_int;
+
+    // في Rust 2024: كتلة `extern` نفسها تتطلب `unsafe` لتوثيق صحة تواقيع ABI عند المصدر،
+    // وتسمح بوسم الدوال الكليّة بـ `safe fn` حتى تُستدعى دون كتلة `unsafe` في موقع الاستدعاء.
+    unsafe extern "C" {
+        pub(super) safe fn rl_ed2024_double_wrapping(x: c_int) -> c_int;
+    }
+}
+
+/// استدعِ الرمز المُصدَّر `rl_ed2024_double_wrapping` عبر تصريح `safe fn` داخل `unsafe extern "C"`.
+///
+/// لاحظ أن الاستدعاء هنا آمن تمامًا دون كتلة `unsafe` لأن `rl_ed2024_double_wrapping` مُعلنة
+/// كـ `safe fn` داخل كتلة `unsafe extern "C"` وكليّة على جميع قيم `c_int`.
+pub fn double_via_safe_extern_c(x: c_int) -> c_int {
+    ffi_bindings::rl_ed2024_double_wrapping(x)
 }
 
 #[cfg(test)]
@@ -98,22 +116,24 @@ mod tests {
     }
 
     #[test]
-    fn lazy_lock_and_once_lock_initialize_once() {
-        assert_eq!(default_runtime_tag(), "rust-2024-lab");
-
-        let cell = OnceLock::new();
-        assert_eq!(init_once_port(&cell, 8080), (true, 8080));
-        assert_eq!(init_once_port(&cell, 9090), (false, 8080));
+    fn bump_static_mut_counter_uses_raw_ptrs_without_refs() {
+        // SAFETY: هذا هو الاختبار الوحيد الذي يصل إلى `RAW_LAB_COUNTER`، لذا يظل الوصول
+        // متسلسلًا وخاليًا من سباق البيانات حتى عند تشغيل اختبارات Cargo بالتوازي أو تحت Miri.
+        unsafe {
+            let first = bump_static_mut_counter(3);
+            let second = bump_static_mut_counter(4);
+            assert_eq!(first, 3);
+            assert_eq!(second, 7);
+        }
     }
 
     #[test]
-    fn take_first_n_allows_dropping_non_captured_label() {
-        let data = [10, 20, 30, 40];
-        let iter = {
-            let temp_label = String::from("drop-before-collect");
-            take_first_n(&data, &temp_label, 2)
-        };
-        let collected: Vec<i32> = iter.copied().collect();
-        assert_eq!(collected, vec![10, 20]);
+    fn double_via_safe_extern_c_wraps_without_ub() {
+        assert_eq!(double_via_safe_extern_c(21), 42);
+        assert_eq!(double_via_safe_extern_c(-9), -18);
+        assert_eq!(
+            double_via_safe_extern_c(c_int::MAX),
+            c_int::MAX.wrapping_mul(2)
+        );
     }
 }
