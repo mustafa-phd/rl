@@ -21,7 +21,8 @@
 ### دمج الـ Fuzzing مع مُطهّرات الذاكرة (`Sanitizers`)
 - **`ASan` (AddressSanitizer):** مفعَّل افتراضيًا في `cargo-fuzz`؛ يلتقط فورًا القراءة/الكتابة خارج الحدود و Use-After-Free داخل أي كتل `unsafe` أو مكتبات C المرتبطة عبر FFI.
 - **`UBSan` / `MSan`:** يكشف `UBSan` السلوك غير المعرّف في كود C/C++ المربوط عبر FFI، بينما يكشف `MSan` (MemorySanitizer) قراءة الذاكرة غير المهيَّأة عبر حدود FFI (يتطلب إعادة بناء تبعيات C/std بـ MSan).
-- **`overflow-checks = true`:** فعّله في ملف تعريف الـ fuzzing والـ release للأنظمة الأمنية؛ لأن فيضان الأعداد الصحيحة في `release` يلتف صمتًا (**Silent Wrap-Around**) دون `panic!` فيتخفّى عن الـ Fuzzer إن لم تُفعّل الفحوص!
+- **`overflow-checks = true` (مفعَّل في أهداف الـ Fuzzing):** تبني أهداف `cargo-fuzz` افتراضيًا مع **`overflow-checks = true`** لالتقاط فيضان الأعداد الصحيحة فورًا بدل الالتفاف الصامت (**Silent Wrap-Around**)؛ احرص كذلك على تفعيل `overflow-checks = true` في ملف تعريف `release` للأنظمة الأمنية حتى لا تتخفّى أخطاء الفيضان بعد الإنتاج!
+- **تحذير مهم (`cargo-fuzz` لا يكشف سباقات البيانات `Data Races`):** الـ Fuzzing مع `ASan` يختبر مسارًا أحادي الخيط لكل مدخل ولا يكتشف سباقات البيانات أو أخطاء التزامن في الكود المتوازي أو `unsafe`؛ لاكتشاف سباقات البيانات والتشابكات التزامنية استخدم **`TSan` (`-Z sanitizer=thread`)** أو الاختبار التزامني الشامل **`loom`** (كما في المستويين 4 و8).
 
 ---
 
@@ -235,6 +236,7 @@ cargo +nightly fuzz run parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>  # إع�
 cargo +nightly fuzz cmin parse_tlv                             # يقلّص الـ Corpus إلى أصغر مجموعة تحافظ على التغطية
 cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash> # يقلّص ملف العطل إلى أصغر مدخل يعيد العطل
 cargo +nightly fuzz coverage parse_tlv                         # يولّد ملف تغطية profdata من الـ Corpus لكشف الفروع غير المختبرة
+# ملاحظة: استبدل `x86_64-unknown-linux-gnu` أدناه بالـ target triple الخاص بجهازك المضيف (مثل `aarch64-apple-darwin` على macOS Apple Silicon):
 llvm-cov show target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/parse_tlv \
     --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata > fuzz-coverage.html
 
