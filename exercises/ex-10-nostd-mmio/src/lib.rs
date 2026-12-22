@@ -849,6 +849,7 @@ mod tests {
             validate_landlock_rel_path("report..v1.txt"),
             Ok("report..v1.txt")
         );
+        assert_eq!(validate_landlock_rel_path("pub/./a.txt"), Ok("pub/./a.txt"));
 
         assert_eq!(validate_landlock_rel_path(""), Err(PathError::Empty));
         assert_eq!(

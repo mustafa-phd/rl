@@ -27,7 +27,7 @@
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
 | 10.1 | [البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](./01-no-std-and-alloc.md) | الفصل بين `core` و `alloc` و `std`، `#[panic_handler]`، وبناء مخازن ثابتة السعة `FixedBuf<N>` على المكدس. |
-| 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | `read_volatile`/`write_volatile`، حواجز `DMA` (`compiler_fence`/`fence`)، وتأمين الأقسام الحرجة للمقاطعات. |
+| 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | `read_volatile`/`write_volatile`، تماسك `DMA` (`D-Cache Clean`/`Invalidate` وحواجز العتاد `dsb`/`dmb`)، وتأمين الأقسام الحرجة للمقاطعات. |
 | 10.2ب | [طبقة تجريد العتاد المحمولة (`embedded-hal`)](./02b-embedded-hal-drivers.md) | فصل منطق المشغّل عن الشريحة عبر `OutputPin`/`SpiDevice` واختباره حتميًا بـ `Mock`. |
 | 10.3 | [استدعاءات النظام والعزل الأمني](./03-syscalls-and-sandboxing.md) | استدعاءات النظام المباشرة، سلامة الواصفات (`OwnedFd`)، وعزل العمليات بـ `seccomp-bpf` و `Landlock` و `cap-std`. |
 | 10.4 | [تقنية `eBPF` ومراقبة النواة والشبكة بلغة Rust (`aya`)](./04-ebpf-kernel-observability-aya.md) | تصفية الحزم في `XDP`/`TC`، تتبع استدعاءات النظام، واجتياز قيود مدقّق `eBPF` في فحص حدود المؤشرات. |
