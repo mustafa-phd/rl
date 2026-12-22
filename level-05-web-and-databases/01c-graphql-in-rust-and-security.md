@@ -4,7 +4,7 @@
 
 > **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md). أما الاستغلال الهجومي المتقدم (Batching/Introspection Recon/SSRF/Race) من منظور الفريق الأحمر فمرجعه الأساسي في [6.5 هجمات البروتوكولات والذاكرة المخبأة والتزامن و`GraphQL`](../level-06-web-and-application-security/05-protocol-ssrf-cache-race-and-graphql.md).
 >
-> **الحزمة العملية المرافقة:** راجع وحدة [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) ضمن [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر:
+> **الحزمة العملية المرافقة:** راجع وحدة [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) ضمن [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
 
 ## النموذج الذهني: `GraphQL` مقابل `REST` مقابل `gRPC`
@@ -97,6 +97,8 @@ use async_graphql::{
     dataloader::{DataLoader, Loader},
     Context, EmptyMutation, EmptySubscription, Guard, InputObject, Object, Result, Schema, SimpleObject,
 };
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use axum::{extract::State, http::HeaderMap, routing::post, Router};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(SimpleObject)]
@@ -135,13 +137,42 @@ impl QueryRoot {
     }
 }
 
-fn build_hardened_schema() -> Schema<QueryRoot, EmptyMutation, EmptySubscription> {
+type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
+
+fn build_hardened_schema() -> AppSchema {
     Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         .limit_depth(6)           // منع الاستعلامات المتداخلة العميقة
         .limit_complexity(250)    // ميزانية تكلفة قصوى لكل استعلام
         .limit_recursive_depth(2) // تقييد الاستدعاءات المتكررة للمقاطع
-        .disable_introspection()  // تعطيل __schema/__type في الإنتاج
+        .disable_introspection()  // تعطيل __schema/__type في الإنتاج مع إبقاء __typename متاحًا
         .finish()
+}
+
+// معالج Axum يُنشئ DataLoader جديدًا وصلاحيات المستدعي لكل طلب على حدة (لا مشاركة عبر Arc<AppState>!)
+async fn graphql_handler(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    req: GraphQLRequest,
+) -> GraphQLResponse {
+    // في الإنتاج تُستخرَج الصلاحيات من JWT/جلسة موثَّقة عبر مستخرج FromRequestParts
+    let scopes = headers
+        .get("x-verified-scopes")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect())
+        .unwrap_or_default();
+
+    let req = req
+        .into_inner()
+        .data(DataLoader::new(AuthorLoader, tokio::spawn)) // يطابق ctx.data::<DataLoader<AuthorLoader>>()?
+        .data(CallerScopes(scopes));                       // يطابق ctx.data_opt::<CallerScopes>()
+
+    schema.execute(req).await.into()
+}
+
+fn graphql_router(schema: AppSchema) -> Router {
+    Router::new()
+        .route("/graphql", post(graphql_handler))
+        .with_state(schema)
 }
 ```
 
@@ -181,6 +212,16 @@ fn main() {
 4. **الاستعلامات المثبَّتة (`Persisted Queries` / `APQ` و`Allowlisted Documents`):** في الأنظمة عالية الحساسية أو لتفعيل كاش `GET`/CDN، لا تقبل استعلامات نصية حرة في الإنتاج؛ بل اسمح فقط بمعرّفات بصمات `SHA-256` مسجّلة مسبقًا أثناء بناء العميل (**Trusted Documents / Allowlist**).
 5. **التفويض على مستوى الحقل (`Field-Level Authorization`):** بوابة HTTP تتحقق من المصادقة (`401`) فقط؛ أما التفويض الدقيق (مثل حقل `User.ssn` أو `Order.internalNotes`) فيجب فرضه عبر **Guards داخل الـ Resolvers** لأن العميل قد يصل للكائن نفسه من عدة مسارات مختلفة في الرسم البياني!
 6. **تعطيل `Introspection` و`GraphiQL` في الإنتاج:** فعّل `.disable_introspection()` ولا تركّب مسار واجهة `GraphiQL` إلا خلف بوابة بيئة التطوير (`#[cfg(debug_assertions)]` أو علم بيئة صريح)، مع إخفاء رسائل أخطاء قاعدة البيانات الداخلية.
+
+### ثلاث ثغرات دقيقة في الحارس الساكن (وما يغلقها في `graphql_guard.rs`)
+
+حجب كل حقل يبدأ بـ `__` أو الاعتماد على كشف الدورات وحده يترك أعطالًا وثغرات DoS خفية؛ القاعدة العملية تفصل بين كل حالة بوضوح:
+
+| القاعدة | ما يُسمح به أو يُحسَب | ما يُرفض (ولماذا؟) |
+| --- | --- | --- |
+| **`__typename` مقابل `Introspection`** | يبقى **`__typename`** مسموحًا حتى عند تعطيل `Introspection` وفق **GraphQL Spec §4.1** لأن عملاء Apollo/Relay/urql يعتمدون عليه لتمييز أنواع `Union`/`Interface` وتطبيع الكاش. | يُرفض **`__schema`** و**`__type`** وسائر الحقول المحجوزة التي تبدأ بـ `__` لأنها تكشف المخطط الكامل للاستطلاع الهجومي. |
+| **مضاعف قوائم القيم البدائية (`Leaf Scalar Lists`)** | للعقد الورقية بلا أبناء (مثل `tags(first: 1000)`) تُحتسَب التكلفة كـ **`cost × list_multiplier`**، بينما تحتفظ قوائم الكائنات المتداخلة بـ **`cost + children_cost × list_multiplier`**. | ضرب `children_cost` وحده يُنتج `0` عند غياب الأبناء، فيسمح للمهاجم بطلب قوائم نصية/رقمية ضخمة دون استهلاك ميزانية التعقيد. |
+| **قنابل المقاطع الماسية اللا دائرية (`Acyclic Fragment Bombs`)** | فحص الدورات (`CyclicFragment`) يوقف الحلقات (`A -> B -> A`)، بينما يوقف **`validate_fragment_graph`** التوسع الأسي بحساب عدد العقد الموسَّعة عبر **التخزين المؤقت (`memoization`) والجمع المُشبَع (`saturating_add`)** بزمن خطي `O(V + E)`. | فحص الدورات وحده يمرّر مخططًا ماسيًا بلا دورات (`F1 -> [F2, F2]` حتى `F20 -> [F21, F21]`) يتضخم إلى **`2^21 - 1` عقدة** ويستنزف المعالج والذاكرة قبل التنفيذ. |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
