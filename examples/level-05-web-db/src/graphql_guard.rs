@@ -157,69 +157,85 @@ pub fn validate_selection_tree(
 
 /// يفحص مخطط انتشار المقاطع (`Fragment Spreads`) ضد الدورات (`CyclicFragment`)
 /// وضد قنابل المقاطع الماسية اللا دائرية (`FragmentExpansionExceeded`) بزمن خطي `O(V + E)`
-/// عبر التخزين المؤقت (`memoization`) والجمع المُشبَع (`saturating_add`).
+/// عبر مكدس عمل صريح على الكومة (`Vec`) مع التخزين المؤقت (`memoization`) والجمع المُشبَع
+/// (`saturating_add`)، دون أي استدعاء عودي يهدّد بتجاوز مكدس الخيط (`Stack Overflow`).
 pub fn validate_fragment_graph(
     graph: &HashMap<String, Vec<String>>,
     max_expanded_nodes: usize,
 ) -> Result<usize, GraphqlGuardError> {
-    let mut visiting = HashSet::new();
-    let mut memo = HashMap::new();
+    enum Frame<'a> {
+        Enter(&'a str),
+        Exit(&'a str),
+    }
 
-    fn dfs<'a>(
-        node: &'a str,
-        graph: &'a HashMap<String, Vec<String>>,
-        max_expanded_nodes: usize,
-        visiting: &mut HashSet<&'a str>,
-        memo: &mut HashMap<&'a str, usize>,
-    ) -> Result<usize, GraphqlGuardError> {
-        if let Some(&cached) = memo.get(node) {
-            return Ok(cached);
-        }
-        if !visiting.insert(node) {
-            return Err(GraphqlGuardError::CyclicFragment(node.to_string()));
+    let mut visiting: HashSet<&str> = HashSet::new();
+    let mut memo: HashMap<&str, usize> = HashMap::new();
+    let mut stack: Vec<Frame<'_>> = Vec::new();
+    let mut max_seen = 0usize;
+
+    for name in graph.keys() {
+        let root = name.as_str();
+        if let Some(&cached) = memo.get(root) {
+            max_seen = max_seen.max(cached);
+            continue;
         }
 
-        let mut expanded = 1usize;
-        if let Some(targets) = graph.get(node) {
-            for next in targets {
-                let child_expanded = dfs(next.as_str(), graph, max_expanded_nodes, visiting, memo)?;
-                expanded = expanded.saturating_add(child_expanded);
-                if expanded > max_expanded_nodes {
+        stack.push(Frame::Enter(root));
+        while let Some(frame) = stack.pop() {
+            match frame {
+                Frame::Enter(node) => {
+                    if memo.contains_key(node) {
+                        continue;
+                    }
+                    if !visiting.insert(node) {
+                        return Err(GraphqlGuardError::CyclicFragment(node.to_string()));
+                    }
+                    stack.push(Frame::Exit(node));
+                    if let Some(targets) = graph.get(node) {
+                        for next in targets.iter().rev() {
+                            let next_str = next.as_str();
+                            if !memo.contains_key(next_str) {
+                                stack.push(Frame::Enter(next_str));
+                            }
+                        }
+                    }
+                }
+                Frame::Exit(node) => {
                     visiting.remove(node);
-                    return Err(GraphqlGuardError::FragmentExpansionExceeded {
-                        expanded,
-                        max: max_expanded_nodes,
-                    });
+                    let mut expanded = 1usize;
+                    if let Some(targets) = graph.get(node) {
+                        for next in targets {
+                            if let Some(&child_expanded) = memo.get(next.as_str()) {
+                                expanded = expanded.saturating_add(child_expanded);
+                                if expanded > max_expanded_nodes {
+                                    return Err(GraphqlGuardError::FragmentExpansionExceeded {
+                                        expanded,
+                                        max: max_expanded_nodes,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if expanded > max_expanded_nodes {
+                        return Err(GraphqlGuardError::FragmentExpansionExceeded {
+                            expanded,
+                            max: max_expanded_nodes,
+                        });
+                    }
+                    memo.insert(node, expanded);
                 }
             }
         }
 
-        visiting.remove(node);
-        if expanded > max_expanded_nodes {
-            return Err(GraphqlGuardError::FragmentExpansionExceeded {
-                expanded,
-                max: max_expanded_nodes,
-            });
+        if let Some(&count) = memo.get(root) {
+            max_seen = max_seen.max(count);
         }
-        memo.insert(node, expanded);
-        Ok(expanded)
-    }
-
-    let mut max_seen = 0usize;
-    for name in graph.keys() {
-        let count = dfs(
-            name.as_str(),
-            graph,
-            max_expanded_nodes,
-            &mut visiting,
-            &mut memo,
-        )?;
-        max_seen = max_seen.max(count);
     }
     Ok(max_seen)
 }
 
-/// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) عبر DFS بثلاث حالات.
+/// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) عبر DFS تكراري بثلاث حالات
+/// على مكدس عمل صريح في الكومة (آمن ضد تجاوز المكدس حتى مع سلاسل خطية عميقة).
 pub fn detect_cyclic_fragments(
     graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {
@@ -560,5 +576,50 @@ mod tests {
             validate_selection_tree(&over_limit_nested, &cfg),
             Err(GraphqlGuardError::AliasLimitExceeded { aliases: 4, max: 3 })
         );
+    }
+
+    #[test]
+    fn deep_linear_fragment_chain_is_stack_safe_on_small_thread_stack() {
+        // تشغيل الاختبار داخل خيط بمكدس مضغوط (512 KiB) لإثبات انعدام الاستدعاء العودي
+        // مع سلسلة خطية من 20,000 مقطع (تُسبّب Stack Overflow فوريًا في DFS العودي).
+        let handle = std::thread::Builder::new()
+            .name("graphql-deep-chain-stack-test".into())
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                const CHAIN_LEN: usize = 20_000;
+                let mut chain = HashMap::with_capacity(CHAIN_LEN);
+                for i in 0..CHAIN_LEN {
+                    let next = if i + 1 < CHAIN_LEN {
+                        vec![format!("F{}", i + 1)]
+                    } else {
+                        vec![]
+                    };
+                    chain.insert(format!("F{i}"), next);
+                }
+
+                // 1) detect_cyclic_fragments (مع max_expanded_nodes == usize::MAX) يمر بلا تجاوز مكدس
+                assert_eq!(detect_cyclic_fragments(&chain), Ok(()));
+
+                // 2) validate_fragment_graph مع ميزانية محدودة يرفض السلسلة بخطأ منظم
+                assert_eq!(
+                    validate_fragment_graph(&chain, 1_000),
+                    Err(GraphqlGuardError::FragmentExpansionExceeded {
+                        expanded: 1_001,
+                        max: 1_000,
+                    })
+                );
+
+                // 3) إغلاق السلسلة بدورة في نهايتها يُكتَشف بـ CyclicFragment بلا تجاوز مكدس
+                chain.insert(format!("F{}", CHAIN_LEN - 1), vec!["F0".to_string()]);
+                assert!(matches!(
+                    detect_cyclic_fragments(&chain),
+                    Err(GraphqlGuardError::CyclicFragment(_))
+                ));
+            })
+            .expect("failed to spawn constrained-stack test thread");
+
+        handle
+            .join()
+            .expect("deep linear fragment chain overflowed or panicked on 512 KiB stack");
     }
 }
