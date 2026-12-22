@@ -530,6 +530,8 @@ fn toy_hash(input: &[u8]) -> [u8; 32] {
     out
 }
 
+// تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
+// لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
 fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {

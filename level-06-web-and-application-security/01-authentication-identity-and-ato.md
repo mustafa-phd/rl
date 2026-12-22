@@ -42,6 +42,8 @@ mod auth {
     }
 
     // مقارنة ثابتة الزمن (Constant-Time) لمنع هجمات التوقيت على رموز OTP
+    // تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
+    // لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
     fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         if a.len() != b.len() {
             return false;
@@ -335,6 +337,8 @@ impl OtpGuard {
         if self.consumed || self.failed_attempts >= self.max_attempts {
             return VerifyResult::LockedOrConsumed;
         }
+        // تحذير: حلقة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
+        // لأن المحسِّن (LLVM) قد يحوّل حلقة XOR/OR اليدوية إلى تفرّع مبكر عبر الأهداف.
         let same_len = self.secret.len() == candidate.len();
         let mut diff = 0u8;
         for (&a, &b) in self.secret.iter().zip(candidate.iter()) {

@@ -34,6 +34,8 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
+// تحذير: دالة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
+// لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
