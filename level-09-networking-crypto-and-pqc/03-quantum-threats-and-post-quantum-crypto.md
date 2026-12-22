@@ -301,7 +301,8 @@ use zeroize::Zeroizing;
 // 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
 let (dk, ek) = MlKem768::generate_keypair();
 let (ct, sender_ss) = ek.encapsulate();
-let receiver_ss = dk.decapsulate(&ct);
+let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
+let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
 
 // 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر HKDF-SHA256 مع ربط النص المشفّر والمفتاح العام وتصفير مفتاح الجلسة
 let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
