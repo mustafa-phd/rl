@@ -48,7 +48,7 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-11-security
 
 ### مختبر البداية العملي (`exercises`)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
 
 ```bash
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-11-hardening

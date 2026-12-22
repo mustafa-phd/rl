@@ -124,7 +124,7 @@ fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 | **`Noise_IK`** | `-> e, es, s, ss`, `<- e, ee, se` | يعرف المفتاح العام الثابت للخادم مسبقًا | **1-RTT** (أسلوب WireGuard): أنفاق VPN وخدمات مقترنة بمفاتيح مثبّتة (`Pinned Keys`) |
 | **`Noise_NK`** | `-> e, es`, `<- e, ee` | يعرف المفتاح العام الثابت للخادم فقط | عميل مجهول الهوية يتصل بخادم موثَّق بمفتاح مثبّت |
 
-- **مقاومة انتحال الهوية بعد تسريب المفتاح (`KCI Resistance — Key Compromise Impersonation`):** في `Noise_XX` و `Noise_IK`، حتى لو سرق مهاجم المفتاح الثابت الطويل الأمد للضحية `A`، لا يستطيع انتحال شخصية طرف آخر `B` تجاه `A`؛ لأن اشتقاق مفاتيح الجلسة يمزج ناتج تبادل **المفاتيح العابرة (`ee` و `se`/`es`)** الذي يتطلب معرفة المفتاح الثابت لـ `B`، مما يوفر حماية أقوى من مخططات المصادقة الساذجة.
+- **مقاومة انتحال الهوية بعد تسريب المفتاح (`KCI Resistance — Key Compromise Impersonation`):** في `Noise_XX` وبعد اكتمال مصافحة `Noise_IK`، حتى لو سرق مهاجم المفتاح الثابت الطويل الأمد للضحية `A`، لا يستطيع انتحال شخصية طرف آخر `B` تجاه `A`؛ لأن اشتقاق مفاتيح الجلسة يمزج ناتج تبادل **المفاتيح العابرة (`ee` و `se`/`es`)** الذي يتطلب معرفة المفتاح الثابت لـ `B`، مما يوفر حماية أقوى من مخططات المصادقة الساذجة. **قيد حرج في `Noise_IK`:** حمولة الرسالة الأولى (`0-RTT` payload) **معرّضة لهجوم KCI** وفق مواصفة إطار Noise القسم **7.6** (*Source Authentication Level 1*) إلى أن تمزج الرسالة الثانية عملية `se`؛ أما `Noise_NK` فمصمَّم لعميل مجهول الهوية بلا مفتاح ثابت للعميل.
 - **التأطير على السلك (`TCP Framing`) وتصفير النص الصريح (`Zeroizing`):** رسائل Noise هي إطارات منفصلة (`Vec<u8>` بحد أقصى `65535` بايت) وليست تدفق بايتات خام؛ لذا عند نقلها فوق **TCP** اقرن كل رسالة ببادئة طول **`u16` Big-Endian** (كما في [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)). وعند حمل بيانات حساسة، غلّف النص المفكوك (`plaintext`) في `zeroize::Zeroizing<Vec<u8>>` لتصفير الذاكرة تلقائيًا عند `Drop`.
 - **تثبيت هوية الطرف المقابل فور اكتمال `Noise_XX`:** مباشرةً بعد انتهاء المصافحة، اقرأ `remote_static_public_key()` وقارنها بالمفتاح المثبّت بزمن ثابت عبر `subtle::ConstantTimeEq` (تمامًا كما في `hardening::verify_pinned_fingerprint` داخل `examples/level-11-security`) قبل تبادل أي بيانات تطبيق.
 
@@ -134,7 +134,7 @@ fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 | --- | --- | --- |
 | **`rustls`** (**TLS 1.3**) | نقل TCP موثَّق بلا C/OpenSSL مع واجهة `SigningKey` مخصصة لـ HSM | خوادم HTTPS و gRPC و mTLS الإنتاجية |
 | **`quinn`** (**QUIC**) | نقل فوق UDP مشفّر بـ TLS 1.3 بلا Head-of-Line Blocking وتبديل شبكة سلس (`CID`) | شبكات متقلبة، HTTP/3، ووصلات منخفضة الكمون |
-| **`snow`** (**Noise Protocol**) | مصافحات خفيفة (`Noise_XX`, `Noise_IK`, `Noise_NK`) بمقاومة KCI بلا X.509 | شبكات P2P، أنفاق VPN مخصصة، وخدمات مقترنة |
+| **`snow`** (**Noise Protocol**) | مصافحات خفيفة بلا X.509: `Noise_XX` و `Noise_IK` (بمقاومة KCI بعد اكتمال المصافحة) بالإضافة إلى `Noise_NK` لعميل مجهول الهوية | شبكات P2P، أنفاق VPN مخصصة، وخدمات مقترنة |
 | **`cryptoki` (`PKCS#11`) / `tss-esapi` (`TPM 2.0`)** | تنفيذ التوقيع وفك التشفير داخل شريحة TPM أو HSM معزول | مفاتيح الجذر (Root CA)، هويات الأجهزة، ومفاتيح TLS الحساسة |
 
 ---
@@ -226,7 +226,7 @@ fn main() {
 
 ---
 
-- اعتمد حزم Rust النقية للنقل: **`rustls`** (TLS 1.3 بـ `1-RTT` و `Transcript Hash` و mTLS)، **`quinn`** (QUIC بلا HoL Blocking مع `CID Migration`)، و **`snow`** (`Noise_XX`/`Noise_IK`/`Noise_NK` بمقاومة KCI).
+- اعتمد حزم Rust النقية للنقل: **`rustls`** (TLS 1.3 بـ `1-RTT` و `Transcript Hash` و mTLS)، **`quinn`** (QUIC بلا HoL Blocking مع `CID Migration`)، و **`snow`** (`Noise_XX` و `Noise_IK` بمقاومة KCI بعد اكتمال المصافحة، و `Noise_NK` لعميل مجهول الهوية).
 - أبقِ المفاتيح الخاصة داخل **`HSM`/`TPM 2.0`/`PKCS#11`** (`CKA_EXTRACTABLE=FALSE`، `CKA_SENSITIVE=TRUE`، `PCR Sealing`، و `Envelope Encryption`) عبر مقابض معتمة (`Box<dyn Signer>` و `Arc<Mutex<Session>>`) بلا تصدير لـ RAM.
 - لا تستخدم `0-RTT` للعمليات غير المتكافئة التكرار، وطبّق سقوف معدل التوقيع وسياسات TPM وسجلات التدقيق للحد من خطر **Signing Oracle**.
 
