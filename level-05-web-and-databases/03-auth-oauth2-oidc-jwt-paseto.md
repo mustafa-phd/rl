@@ -532,21 +532,25 @@ fn main() { let _ = bad_extract(); }
    - البادئة **`sk_live_`** / **`sk_test_`** تمنع خلط مفاتيح الاختبار بالإنتاج وتمكّن أدوات المسح السري (`GitHub Secret Scanning` و`gitleaks`) من كشف التسريب وإلغائه آليًا خلال ثوانٍ.
    - المعرّف العلني **`<key_id>`** يتيح البحث بـ `O(1)` عبر فهرس قاعدة البيانات (والتسجيل الآمن في السجلات `audit logs` دون كشف السرّ!).
 2. **إنتروبيا `CSPRNG` لا تقل عن `256 bit` (32 بايت):** يُولَّد `<secret>` من مولّد عشوائي تشفيري (`OsRng` / `getrandom`) ويُرمَّز بـ Base64url/Base62، ويُعرض للعميل **مرة واحدة فقط عند الإنشاء**.
-3. **تخزين البصمة المفتاحية فقط (`HMAC-SHA256` مع `Pepper` أو `SHA-256`) — ولماذا لا نحتاج `Argon2`/`bcrypt` هنا؟**
-   - لا تخزّن السرّ الخام أبدًا! خزّن `HMAC-SHA256(server_pepper, key_id || ":" || secret)` (أو `SHA-256(secret)`).
+3. **تخزين البصمة المفتاحية فقط (`HMAC-SHA256` مع `Pepper` وربط `PAE`) — ولماذا لا نحتاج `Argon2`/`bcrypt` هنا؟**
+   - لا تخزّن السرّ الخام أبدًا! خزّن `HMAC-SHA256(server_pepper, PAE([env_prefix, key_id, secret]))` داخل مخزن مؤقّت يُصفَّر عند التحرير (`Zeroizing<Vec<u8>>`) حتى يرتبط الوسم بالبيئة وبمعرّف المفتاح بلا غموض لصق.
    - **لماذا `HMAC-SHA256` السريع وليس `Argon2id`؟** لأن `Argon2id` صُمّم لإبطاء تخمين **كلمات مرور بشرية منخفضة الإنتروبيا** (`~40 bit`)؛ أما مفتاح عشوائي بـ **`256 bit`** ففضاء البحث فيه $2^{256}$ يستحيل تخمينه بالقوة الغاشمة حتى مع أسرع هاش، بينما تشغيل `Argon2id` على كل طلب API سيحرق المعالج ويفتح ثغرة `CPU DoS`!
-4. **تحقق ثابت الزمن (`subtle::ConstantTimeEq`):** قارن البصمة المحسوبة بالبصمة المخزّنة بزمن ثابت دائمًا لمنع تسريب أي معلومة عبر التوقيت.
+4. **التحقق من البصمة أولًا وبزمن ثابت (`MAC-First` + `subtle::ConstantTimeEq`):** تحقّق من بصمة `HMAC` **قبل** فحص `revoked` أو `expires_at` أو `scopes`، ونفّذ مقارنة وهمية ثابتة الزمن عند غياب `key_id` مع إرجاع خطأ واحد معتم (`InvalidKey`) لأي فشل مصادقة.
+   - **لماذا تُنشئ الفحوصات السابقة للـ MAC كاشفًا (`State Oracle`)؟** لأن `key_id` قيمة غير سرّية تظهر في السجلات؛ فإذا أعاد الخادم `unknown` أو `revoked` أو `expired` قبل إثبات ملكية `<secret>` عبر الـ `MAC`، يستطيع مهاجم غير مصادَق فحص قائمة `key_id` مسرَّبة لمعرفة المفاتيح الحية والملغاة والمنتهية مجانًا. أرجِع `Revoked`/`Expired`/`MissingScope` **فقط بعد نجاح التحقق من الـ `MAC`**.
 5. **أقل صلاحية وانتهاء وإلغاء (`Least-Privilege Scopes`, `Expiry`, `Revocation`):** اربط كل مفتاح بقائمة نطاقات ضيقة (`invoices:read`) وتاريخ انتهاء اختياري وحقل `revoked_at` للإلغاء الفوري.
-6. **التدوير بلا توقف (`Zero-Downtime Key Rotation`):** أصدر مفتاحًا جديدًا بـ `key_id` جديد مع تحديد **نافذة سماح زمنية (Dual-Active Window)** يُقبل خلالها المفتاحان القديم والجديد معًا، ثم ينتهي القديم تلقائيًا بعد تحديث العملاء دون لحظة انقطاع.
+6. **التدوير بلا توقف (`Zero-Downtime Key Rotation`):** أصدر مفتاحًا جديدًا بـ `key_id` جديد مع تحديد **نافذة سماح زمنية (Dual-Active Window)** يُقبل خلالها المفتاحان القديم والجديد معًا، ثم ينتهي القديم تلقائيًا بعد تحديث العملاء دون لحظة انقطاع (مع منع تدوير أي مفتاح مُلغًى أو منتهٍ حتى لا يُبعَث إلى الحياة).
 
 ```rust
 use std::collections::{HashMap, HashSet};
+use std::hint::black_box;
 
-// دالة تجزئة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 بمفتاح Pepper كما في examples/level-05-web-db/src/api_keys.rs)
-fn keyed_digest(pepper: u64, key_id: &str, secret: &str) -> u64 {
+// دالة تجزئة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 فوق PAE بمفتاح Pepper كما في examples/level-05-web-db/src/api_keys.rs)
+fn keyed_digest(pepper: u64, env_prefix: &str, key_id: &str, secret: &str) -> u64 {
     let mut h = 0xcbf29ce484222325u64 ^ pepper;
-    for b in key_id.bytes().chain([b':']).chain(secret.bytes()) {
-        h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+    for part in [env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()] {
+        for b in (part.len() as u64).to_le_bytes().into_iter().chain(part.iter().copied()) {
+            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+        }
     }
     h
 }
@@ -564,7 +568,7 @@ struct KeyRecord { digest: u64, scopes: HashSet<&'static str>, expires_at: Optio
 struct MiniApiKeyStore { pepper: u64, records: HashMap<&'static str, KeyRecord> }
 impl MiniApiKeyStore {
     fn issue(&mut self, key_id: &'static str, secret: &str, scopes: &[&'static str], exp: Option<u64>) -> String {
-        let digest = keyed_digest(self.pepper, key_id, secret);
+        let digest = keyed_digest(self.pepper, "sk_live", key_id, secret);
         self.records.insert(key_id, KeyRecord {
             digest,
             scopes: scopes.iter().copied().collect(),
@@ -575,12 +579,20 @@ impl MiniApiKeyStore {
     }
 
     fn verify(&self, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, &'static str> {
-        let rest = raw.strip_prefix("sk_live_").ok_or("bad prefix")?;
+        let rest = raw.strip_prefix("sk_live_").ok_or("bad format")?;
         let (key_id, secret) = rest.split_once('_').ok_or("bad format")?;
-        let (&stored_id, rec) = self.records.get_key_value(key_id).ok_or("unknown key_id")?;
+        let candidate = keyed_digest(self.pepper, "sk_live", key_id, secret);
+
+        // MAC-أولًا: غياب key_id أو خطأ السرّ يُعيدان نفس الخطأ المعتم دون كشف الحالة
+        let Some((&stored_id, rec)) = self.records.get_key_value(key_id) else {
+            black_box(ct_eq_u64(candidate, 0));
+            return Err("invalid key");
+        };
+        if !ct_eq_u64(candidate, rec.digest) { return Err("invalid key"); }
+
+        // فحوصات الحالة بعد إثبات ملكية السرّ فقط (لا كاشف حالة قبل الـ MAC)
         if rec.revoked { return Err("revoked"); }
         if rec.expires_at.is_some_and(|e| now >= e) { return Err("expired"); }
-        if !ct_eq_u64(keyed_digest(self.pepper, stored_id, secret), rec.digest) { return Err("bad secret"); }
         if !rec.scopes.contains(req_scope) { return Err("missing scope"); }
         Ok(stored_id)
     }
@@ -595,10 +607,13 @@ fn main() {
     assert_eq!(store.verify(&k1, "orders:read", 1200), Ok("k01"));
     assert_eq!(store.verify(&k2, "orders:read", 1200), Ok("k02"));
     assert_eq!(store.verify(&k1, "admin:write", 1200), Err("missing scope"));
-    // بعد انتهاء نافذة السماح (now=1300): ينتهي k01 ويبقى k02
+    // سرّ مزوّر على مفتاح منتهٍ أو غير موجود يُعيد نفس الخطأ المعتم (لا كشف لحالة الانتهاء)
+    assert_eq!(store.verify("sk_live_k01_forged_secret", "orders:read", 1300), Err("invalid key"));
+    assert_eq!(store.verify("sk_live_k99_forged_secret", "orders:read", 1300), Err("invalid key"));
+    // بعد انتهاء نافذة السماح (now=1300) ومع السرّ الصحيح: ينتهي k01 ويبقى k02
     assert_eq!(store.verify(&k1, "orders:read", 1300), Err("expired"));
     assert_eq!(store.verify(&k2, "orders:read", 1300), Ok("k02"));
-    println!("API key rotation & constant-time verify ok");
+    println!("API key rotation & MAC-first constant-time verify ok");
 }
 ```
 

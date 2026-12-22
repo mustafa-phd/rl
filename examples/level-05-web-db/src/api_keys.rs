@@ -5,14 +5,23 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hint::black_box;
 
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{base64url_encode, compute_hs256_mac};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac, pae_encode};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// الحد الأدنى لإنتروبيا الجزء السري من مفتاح API (32 بايت = 256 بت).
 pub const MIN_API_KEY_SECRET_BYTES: usize = 32;
+
+/// يتحقق من أن `key_id` غير فارغ ويحتوي فقط على أحرف ASCII أبجدية رقمية أو `-`.
+fn is_valid_key_id(key_id: &str) -> bool {
+    !key_id.is_empty()
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
 
 /// مفتاح فلفل (`Pepper`) خادمي لحساب بصمة `HMAC-SHA256` لمفاتيح API — يُصفَّر تلقائيًا عند التحرير.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -24,11 +33,11 @@ impl ApiKeyPepper {
         Self(bytes)
     }
 
-    fn mac(&self, key_id: &str, secret: &str) -> [u8; 32] {
-        let mut msg = Vec::with_capacity(key_id.len() + secret.len() + 1);
-        msg.extend_from_slice(key_id.as_bytes());
-        msg.push(b':');
-        msg.extend_from_slice(secret.as_bytes());
+    fn mac(&self, env_prefix: &str, key_id: &str, secret: &str) -> [u8; 32] {
+        let msg = Zeroizing::new(
+            pae_encode(&[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()])
+                .expect("PAE encoding of API key components cannot overflow usize"),
+        );
         compute_hs256_mac(&self.0, &msg)
     }
 }
@@ -46,14 +55,16 @@ pub enum ApiKeyError {
     MalformedFormat,
     #[error("API key secret entropy is too short")]
     WeakSecret,
+    #[error("invalid API key")]
+    InvalidKey,
+    #[error("duplicate API key ID")]
+    DuplicateKeyId,
     #[error("unknown API key ID")]
     UnknownKeyId,
     #[error("API key has been revoked")]
     Revoked,
     #[error("API key has expired")]
     Expired,
-    #[error("API key digest verification failed")]
-    InvalidSecret,
     #[error("API key missing required scope: {0}")]
     MissingScope(String),
 }
@@ -95,9 +106,16 @@ impl<'a> ParsedApiKey<'a> {
         };
 
         let (key_id, secret) = rest.split_once('_').ok_or(ApiKeyError::MalformedFormat)?;
-        if key_id.is_empty() || secret.len() < 43 {
+        if !is_valid_key_id(key_id) {
+            return Err(ApiKeyError::MalformedFormat);
+        }
+
+        let decoded_secret =
+            Zeroizing::new(base64url_decode(secret).map_err(|_| ApiKeyError::MalformedFormat)?);
+        if decoded_secret.len() < MIN_API_KEY_SECRET_BYTES {
             return Err(ApiKeyError::WeakSecret);
         }
+
         Ok(Self {
             env_prefix,
             key_id,
@@ -154,12 +172,15 @@ impl ApiKeyStore {
         if env_prefix != "sk_live" && env_prefix != "sk_test" {
             return Err(ApiKeyError::MalformedFormat);
         }
-        if key_id.is_empty() || key_id.contains('_') {
+        if !is_valid_key_id(key_id) {
             return Err(ApiKeyError::MalformedFormat);
         }
+        if self.records.contains_key(key_id) {
+            return Err(ApiKeyError::DuplicateKeyId);
+        }
 
-        let secret_b64 = base64url_encode(secret_entropy);
-        let digest = self.pepper.mac(key_id, &secret_b64);
+        let secret_b64 = Zeroizing::new(base64url_encode(secret_entropy));
+        let digest = self.pepper.mac(env_prefix, key_id, &secret_b64);
         let record = ApiKeyRecord {
             key_id: key_id.to_string(),
             owner_id: owner_id.to_string(),
@@ -170,10 +191,14 @@ impl ApiKeyStore {
             revoked: false,
         };
         self.records.insert(key_id.to_string(), record);
-        Ok(IssuedApiKey(format!("{env_prefix}_{key_id}_{secret_b64}")))
+        Ok(IssuedApiKey(format!(
+            "{env_prefix}_{key_id}_{}",
+            secret_b64.as_str()
+        )))
     }
 
-    /// يتحقق من مفتاح API بزمن ثابت (`subtle::ConstantTimeEq`) مع فحص الانتهاء والإلغاء والنطاق المطلوب.
+    /// يتحقق من مفتاح API بنهج MAC-أولًا وبزمن ثابت (`subtle::ConstantTimeEq`)
+    /// قبل أي فحص لحالة السجل (`revoked` / `expires_at_unix` / `scopes`) لمنع كواشف الحالة.
     pub fn verify(
         &self,
         raw_key: &str,
@@ -181,24 +206,27 @@ impl ApiKeyStore {
         now_unix: u64,
     ) -> Result<VerifiedApiKey, ApiKeyError> {
         let parsed = ParsedApiKey::parse(raw_key)?;
-        let record = self
-            .records
-            .get(parsed.key_id)
-            .ok_or(ApiKeyError::UnknownKeyId)?;
+        let candidate = self
+            .pepper
+            .mac(parsed.env_prefix, parsed.key_id, parsed.secret);
 
-        if record.env_prefix != parsed.env_prefix {
-            return Err(ApiKeyError::MalformedFormat);
+        let Some(record) = self.records.get(parsed.key_id) else {
+            // مقارنة وهمية ثابتة الزمن عند غياب key_id لإخفاء وجود المفتاح وإرجاع خطأ واحد معتم
+            let dummy_digest = [0u8; 32];
+            black_box(candidate.ct_eq(&dummy_digest));
+            return Err(ApiKeyError::InvalidKey);
+        };
+
+        let mac_matches = bool::from(candidate.ct_eq(&record.digest));
+        if !mac_matches || record.env_prefix != parsed.env_prefix {
+            return Err(ApiKeyError::InvalidKey);
         }
+
         if record.revoked {
             return Err(ApiKeyError::Revoked);
         }
         if record.expires_at_unix.is_some_and(|exp| now_unix >= exp) {
             return Err(ApiKeyError::Expired);
-        }
-
-        let candidate = self.pepper.mac(parsed.key_id, parsed.secret);
-        if !bool::from(candidate.ct_eq(&record.digest)) {
-            return Err(ApiKeyError::InvalidSecret);
         }
         if !record.scopes.contains(required_scope) {
             return Err(ApiKeyError::MissingScope(required_scope.to_string()));
@@ -211,7 +239,8 @@ impl ApiKeyStore {
         })
     }
 
-    /// يبدأ تدويرًا بلا توقف: يُصدر مفتاحًا جديدًا مع إبقاء القديم نشطًا لنافذة سماح (`grace_window_secs`).
+    /// يبدأ تدويرًا بلا توقف: يتحقق من صلاحية المفتاح القديم وتوفّر `new_key_id` قبل أي تعديل،
+    /// ثم يُصدر المفتاح الجديد بصلاحية صريحة ويُبقي القديم نشطًا لنافذة سماح (`grace_window_secs`).
     pub fn rotate_with_grace(
         &mut self,
         old_key_id: &str,
@@ -219,17 +248,19 @@ impl ApiKeyStore {
         new_secret_entropy: &[u8; MIN_API_KEY_SECRET_BYTES],
         now_unix: u64,
         grace_window_secs: u64,
+        new_expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
         let (env_prefix, owner_id, scopes) = {
             let old = self
                 .records
-                .get_mut(old_key_id)
+                .get(old_key_id)
                 .ok_or(ApiKeyError::UnknownKeyId)?;
-            let grace_exp = now_unix.saturating_add(grace_window_secs);
-            old.expires_at_unix = Some(
-                old.expires_at_unix
-                    .map_or(grace_exp, |prev| prev.min(grace_exp)),
-            );
+            if old.revoked {
+                return Err(ApiKeyError::Revoked);
+            }
+            if old.expires_at_unix.is_some_and(|exp| now_unix >= exp) {
+                return Err(ApiKeyError::Expired);
+            }
             (
                 old.env_prefix.clone(),
                 old.owner_id.clone(),
@@ -237,15 +268,32 @@ impl ApiKeyStore {
             )
         };
 
+        if !is_valid_key_id(new_key_id) {
+            return Err(ApiKeyError::MalformedFormat);
+        }
+        if self.records.contains_key(new_key_id) {
+            return Err(ApiKeyError::DuplicateKeyId);
+        }
+
         let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-        self.issue(
+        let issued = self.issue(
             &env_prefix,
             new_key_id,
             &owner_id,
             new_secret_entropy,
             &scope_refs,
-            None,
-        )
+            new_expires_at_unix,
+        )?;
+
+        let grace_exp = now_unix.saturating_add(grace_window_secs);
+        if let Some(old) = self.records.get_mut(old_key_id) {
+            old.expires_at_unix = Some(
+                old.expires_at_unix
+                    .map_or(grace_exp, |prev| prev.min(grace_exp)),
+            );
+        }
+
+        Ok(issued)
     }
 
     /// يُبطِل مفتاحًا فورًا عند الاشتباه بتسريبه.
@@ -293,16 +341,16 @@ mod tests {
             Err(ApiKeyError::MissingScope("admin:delete".into()))
         );
 
-        // 3) رفض سرّ مزوّر بنفس key_id
+        // 3) رفض سرّ مزوّر بنفس key_id بخطأ واحد معتم
         let forged = format!("sk_live_k01_{}", base64url_encode(&[0xFF; 32]));
         assert_eq!(
             store.verify(&forged, "invoices:read", 1000),
-            Err(ApiKeyError::InvalidSecret)
+            Err(ApiKeyError::InvalidKey)
         );
 
         // 4) تدوير بلا توقف: نافذة سماح 300 ثانية (1000 -> 1300) يعمل فيها المفتاحان معًا
         let key_v2 = store
-            .rotate_with_grace("k01", "k02", &entropy_v2, 1000, 300)
+            .rotate_with_grace("k01", "k02", &entropy_v2, 1000, 300, Some(5000))
             .unwrap();
         assert!(store
             .verify(key_v1.expose_once(), "invoices:read", 1200)
@@ -311,7 +359,7 @@ mod tests {
             .verify(key_v2.expose_once(), "invoices:read", 1200)
             .is_ok());
 
-        // 5) بعد انتهاء نافذة السماح (1300): ينتهي k01 ويبقى k02 نشطًا
+        // 5) بعد انتهاء نافذة السماح (1300): ينتهي k01 ويبقى k02 نشطًا حتى انتهاء صلاحيته الصريحة
         assert_eq!(
             store.verify(key_v1.expose_once(), "invoices:read", 1300),
             Err(ApiKeyError::Expired)
@@ -319,6 +367,10 @@ mod tests {
         assert!(store
             .verify(key_v2.expose_once(), "invoices:read", 1300)
             .is_ok());
+        assert_eq!(
+            store.verify(key_v2.expose_once(), "invoices:read", 5000),
+            Err(ApiKeyError::Expired)
+        );
 
         // 6) الإلغاء الفوري لـ k02
         store.revoke("k02").unwrap();
@@ -329,13 +381,274 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_redacts_secrets_and_pepper() {
-        let pepper = ApiKeyPepper::new([0x99; 32]);
+    fn verify_hides_existence_prefix_revocation_and_expiry_oracles_before_mac() {
+        let mut store = ApiKeyStore::new(ApiKeyPepper::new([0xA5; 32]));
+        let secret_active = [0x11; 32];
+        let secret_revoked = [0x22; 32];
+        let secret_expired = [0x33; 32];
+        let wrong_secret_b64 = base64url_encode(&[0xEE; 32]);
+
+        let active_key = store
+            .issue(
+                "sk_live",
+                "k-active",
+                "svc-a",
+                &secret_active,
+                &["read"],
+                Some(2000),
+            )
+            .unwrap();
+        let revoked_key = store
+            .issue(
+                "sk_live",
+                "k-revoked",
+                "svc-a",
+                &secret_revoked,
+                &["read"],
+                Some(2000),
+            )
+            .unwrap();
+        store.revoke("k-revoked").unwrap();
+        let expired_key = store
+            .issue(
+                "sk_live",
+                "k-expired",
+                "svc-a",
+                &secret_expired,
+                &["read"],
+                Some(500),
+            )
+            .unwrap();
+
+        // 1) key_id غير موجود -> InvalidKey
+        let unknown = format!("sk_live_k-unknown_{wrong_secret_b64}");
+        assert_eq!(
+            store.verify(&unknown, "read", 1000),
+            Err(ApiKeyError::InvalidKey)
+        );
+
+        // 2) تبديل env_prefix مع نفس السر الحقيقي -> InvalidKey (مربوط تشفيريًا عبر PAE)
+        let swapped_prefix = active_key.expose_once().replacen("sk_live_", "sk_test_", 1);
+        assert_eq!(
+            store.verify(&swapped_prefix, "read", 1000),
+            Err(ApiKeyError::InvalidKey)
+        );
+
+        // 3) سر خاطئ على مفتاح مُلغًى -> InvalidKey (وليس Revoked!)
+        let forged_revoked = format!("sk_live_k-revoked_{wrong_secret_b64}");
+        assert_eq!(
+            store.verify(&forged_revoked, "read", 1000),
+            Err(ApiKeyError::InvalidKey)
+        );
+
+        // 4) سر خاطئ على مفتاح منتهي الصلاحية -> InvalidKey (وليس Expired!)
+        let forged_expired = format!("sk_live_k-expired_{wrong_secret_b64}");
+        assert_eq!(
+            store.verify(&forged_expired, "read", 1000),
+            Err(ApiKeyError::InvalidKey)
+        );
+
+        // 5) بعد إثبات السر الحقيقي عبر MAC: تُعاد أخطاء الحالة الدقيقة
+        assert_eq!(
+            store.verify(revoked_key.expose_once(), "read", 1000),
+            Err(ApiKeyError::Revoked)
+        );
+        assert_eq!(
+            store.verify(expired_key.expose_once(), "read", 1000),
+            Err(ApiKeyError::Expired)
+        );
+        assert_eq!(
+            store.verify(active_key.expose_once(), "write", 1000),
+            Err(ApiKeyError::MissingScope("write".into()))
+        );
+    }
+
+    #[test]
+    fn mac_binds_env_prefix_and_prevents_pae_concatenation_ambiguity() {
+        let pepper = ApiKeyPepper::new([0x42; 32]);
+        let secret = base64url_encode(&[0x77; 32]);
+
+        let live_mac = pepper.mac("sk_live", "k01", &secret);
+        let test_mac = pepper.mac("sk_test", "k01", &secret);
+        assert_ne!(live_mac, test_mac);
+
+        assert_ne!(
+            pepper.mac("sk_live", "ab", "c"),
+            pepper.mac("sk_live", "a", "bc")
+        );
+    }
+
+    #[test]
+    fn parse_validates_key_id_charset_and_base64url_secret_entropy() {
+        let valid_secret = base64url_encode(&[0xAB; MIN_API_KEY_SECRET_BYTES]);
+
+        // معرّفات تحتوي على أحرف ASCII أبجدية رقمية و '-' مقبولة
+        let raw_valid = format!("sk_live_k-01-Prod_{valid_secret}");
+        let parsed = ParsedApiKey::parse(&raw_valid).unwrap();
+        assert_eq!(parsed.env_prefix, "sk_live");
+        assert_eq!(parsed.key_id, "k-01-Prod");
+        assert_eq!(parsed.secret, valid_secret);
+
+        // key_id فارغ أو يحتوي على محارف غير مسموحة
+        for bad_id in ["", "k:01", "k/01", "k 01", "k.01", "مفتاح"] {
+            assert_eq!(
+                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{valid_secret}")),
+                Err(ApiKeyError::MalformedFormat)
+            );
+        }
+
+        // سرّ غير صالح بترميز Base64url (حشو '=' أو محارف '+'/'/'/'!')
+        let padded_secret = format!("{valid_secret}=");
+        assert_eq!(
+            ParsedApiKey::parse(&format!("sk_live_k01_{padded_secret}")),
+            Err(ApiKeyError::MalformedFormat)
+        );
+        let non_b64url = format!("{}!", &valid_secret[..42]);
+        assert_eq!(
+            ParsedApiKey::parse(&format!("sk_live_k01_{non_b64url}")),
+            Err(ApiKeyError::MalformedFormat)
+        );
+        let std_b64_chars = format!("{}+/", &valid_secret[..41]);
+        assert_eq!(
+            ParsedApiKey::parse(&format!("sk_live_k01_{std_b64_chars}")),
+            Err(ApiKeyError::MalformedFormat)
+        );
+
+        // سرّ بترميز Base64url صالح لكنه أقل من 32 بايت (31 بايت)
+        let short_secret = base64url_encode(&[0xAB; MIN_API_KEY_SECRET_BYTES - 1]);
+        assert_eq!(
+            ParsedApiKey::parse(&format!("sk_live_k01_{short_secret}")),
+            Err(ApiKeyError::WeakSecret)
+        );
+    }
+
+    #[test]
+    fn issue_rejects_duplicate_key_id_and_invalid_key_id_chars() {
+        let mut store = ApiKeyStore::new(ApiKeyPepper::new([0x5A; 32]));
+        let key_v1 = store
+            .issue("sk_live", "k-01", "owner-a", &[0x10; 32], &["read"], None)
+            .unwrap();
+
+        // رفض تكرار key_id دون استبدال السجل الأصلي
+        assert_eq!(
+            store
+                .issue("sk_live", "k-01", "owner-b", &[0x20; 32], &["admin"], None)
+                .unwrap_err(),
+            ApiKeyError::DuplicateKeyId
+        );
+        let verified = store.verify(key_v1.expose_once(), "read", 100).unwrap();
+        assert_eq!(verified.owner_id, "owner-a");
+
+        // رفض ':' و '_' و key_id الفارغ
+        for bad_id in ["", "k:01", "k_01", "k 01"] {
+            assert_eq!(
+                store
+                    .issue("sk_live", bad_id, "owner-a", &[0x10; 32], &["read"], None)
+                    .unwrap_err(),
+                ApiKeyError::MalformedFormat
+            );
+        }
+    }
+
+    #[test]
+    fn rotate_with_grace_guards_revoked_expired_duplicate_and_invalid_ids_without_mutation() {
+        let mut store = ApiKeyStore::new(ApiKeyPepper::new([0x33; 32]));
+
+        store
+            .issue(
+                "sk_live",
+                "k-rev",
+                "svc",
+                &[0x01; 32],
+                &["read"],
+                Some(5000),
+            )
+            .unwrap();
+        store.revoke("k-rev").unwrap();
+
+        store
+            .issue(
+                "sk_live",
+                "k-exp",
+                "svc",
+                &[0x02; 32],
+                &["read"],
+                Some(1000),
+            )
+            .unwrap();
+
+        store
+            .issue("sk_live", "k-ok", "svc", &[0x03; 32], &["read"], Some(5000))
+            .unwrap();
+
+        // 1) تدوير مفتاح مُلغًى مرفوض ولا يُنشئ المفتاح الجديد ولا يعدّل القديم
+        assert_eq!(
+            store
+                .rotate_with_grace("k-rev", "k-rev-2", &[0x11; 32], 1200, 300, Some(9000))
+                .unwrap_err(),
+            ApiKeyError::Revoked
+        );
+        assert!(!store.records.contains_key("k-rev-2"));
+        assert_eq!(store.records["k-rev"].expires_at_unix, Some(5000));
+
+        // 2) تدوير مفتاح منتهي الصلاحية مرفوض ولا يُنشئ المفتاح الجديد ولا يعدّل القديم
+        assert_eq!(
+            store
+                .rotate_with_grace("k-exp", "k-exp-2", &[0x12; 32], 1000, 300, Some(9000))
+                .unwrap_err(),
+            ApiKeyError::Expired
+        );
+        assert!(!store.records.contains_key("k-exp-2"));
+        assert_eq!(store.records["k-exp"].expires_at_unix, Some(1000));
+
+        // 3) تدوير إلى new_key_id مكرّر مرفوض دون تعديل expires_at_unix للقديم
+        assert_eq!(
+            store
+                .rotate_with_grace("k-ok", "k-exp", &[0x13; 32], 1200, 300, Some(9000))
+                .unwrap_err(),
+            ApiKeyError::DuplicateKeyId
+        );
+        assert_eq!(store.records["k-ok"].expires_at_unix, Some(5000));
+
+        // 4) تدوير إلى new_key_id غير صالح مرفوض دون تعديل expires_at_unix للقديم
+        assert_eq!(
+            store
+                .rotate_with_grace("k-ok", "bad:id", &[0x14; 32], 1200, 300, Some(9000))
+                .unwrap_err(),
+            ApiKeyError::MalformedFormat
+        );
+        assert_eq!(store.records["k-ok"].expires_at_unix, Some(5000));
+
+        // 5) التدوير الصالح يطبّق new_expires_at_unix الصريح ويُقلّص صلاحية القديم بنافذة السماح
+        let rotated = store
+            .rotate_with_grace("k-ok", "k-ok-2", &[0x15; 32], 1200, 300, Some(8000))
+            .unwrap();
+        assert_eq!(store.records["k-ok"].expires_at_unix, Some(1500));
+        assert_eq!(store.records["k-ok-2"].expires_at_unix, Some(8000));
+        assert!(store.verify(rotated.expose_once(), "read", 7999).is_ok());
+        assert_eq!(
+            store.verify(rotated.expose_once(), "read", 8000),
+            Err(ApiKeyError::Expired)
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets_and_pepper_and_types_zeroize() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<ApiKeyPepper>();
+        assert_zeroize_on_drop::<IssuedApiKey>();
+
+        let mut pepper = ApiKeyPepper::new([0x99; 32]);
         assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
-        let mut store = ApiKeyStore::new(pepper);
-        let key = store
+        pepper.zeroize();
+        assert_eq!(pepper.0, [0u8; 32]);
+
+        let mut store = ApiKeyStore::new(ApiKeyPepper::new([0x99; 32]));
+        let mut key = store
             .issue("sk_test", "t1", "ci-bot", &[0x55; 32], &["read"], None)
             .unwrap();
         assert_eq!(format!("{key:?}"), "IssuedApiKey([REDACTED])");
+        key.zeroize();
+        assert!(key.expose_once().is_empty());
     }
 }
