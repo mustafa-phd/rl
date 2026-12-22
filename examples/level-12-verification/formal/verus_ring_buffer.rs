@@ -16,13 +16,24 @@
 
 use vstd::prelude::*;
 
-verus! {
+pub mod ring_buffer {
+    use vstd::prelude::*;
+
+    verus! {
 
 /// إذن كتابة شبح خطّي (`Tracked` Ghost Resource):
 /// صفري الحجم وقت التشغيل ويُمحى قبل توليد كود الآلة، لكنه يخضع لمدقق الاستعارة
-/// (`Borrow Checker`) لإثبات عدم تزوير إذن الكتابة أو تكراره بين الخيوط/المكونات.
+/// (`Borrow Checker`) وخصوصية وحدة `ring_buffer` لإثبات عدم تزوير إذن الكتابة أو تكراره.
 pub tracked struct WritePermit {
-    pub ghost channel_id: nat,
+    ghost channel_id: nat,
+}
+
+impl WritePermit {
+    /// معرف القناة المنطقي المغلق (`closed spec fn`): يتيح فحص المطابقة في العقود
+    /// دون كشف الحقل الخاص أو السماح ببناء `WritePermit` خارج الوحدة.
+    pub closed spec fn channel_id(&self) -> nat {
+        self.channel_id
+    }
 }
 
 /// طابور حلقي محدود السعة بترتيب FIFO وتسلسل رتيب خالٍ من الفيضان.
@@ -143,7 +154,7 @@ impl BoundedRingBuffer {
             res.0.cap_spec() == cap as nat,
             res.0.channel_spec() == channel_id,
             res.0.next_seq_spec() == 0,
-            res.1@.channel_id == channel_id,
+            res.1@.channel_id() == channel_id,
     {
         let mut buf: Vec<u64> = Vec::new();
         let mut i: usize = 0;
@@ -194,7 +205,7 @@ impl BoundedRingBuffer {
     ) -> (res: Result<(), u64>)
         requires
             old(self).well_formed(),
-            permit.channel_id == old(self).channel_spec(),
+            permit.channel_id() == old(self).channel_spec(),
         ensures
             final(self).well_formed(),
             final(self).cap_spec() == old(self).cap_spec(),
@@ -327,7 +338,7 @@ impl BoundedRingBuffer {
     pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
         requires
             old(self).well_formed(),
-            permit.channel_id == old(self).channel_spec(),
+            permit.channel_id() == old(self).channel_spec(),
         ensures
             final(self).well_formed(),
             final(self).cap_spec() == old(self).cap_spec(),
@@ -354,9 +365,18 @@ impl BoundedRingBuffer {
     }
 }
 
-/// مثال برهان تطبيقي يثبت حفظ ترتيب FIFO والرتابة دون أي فيضان.
+    } // verus!
+} // pub mod ring_buffer
+
+use ring_buffer::{BoundedRingBuffer, WritePermit};
+
+verus! {
+
+/// مثال برهان تطبيقي خارج وحدة `ring_buffer` يثبت حفظ ترتيب FIFO والرتابة دون أي فيضان،
+/// مع التحقق من سلامة حدود الخصوصية عبر `pub closed spec fn channel_id()`.
 pub fn verified_roundtrip_demo() {
-    let (mut rb, Tracked(permit)) = BoundedRingBuffer::new(2, Ghost(42nat));
+    let (mut rb, Tracked(permit)): (BoundedRingBuffer, Tracked<WritePermit>) =
+        BoundedRingBuffer::new(2, Ghost(42nat));
     let s0 = rb.allocate_seq(Tracked(&permit));
     assert(s0 == Some(0u64));
 
