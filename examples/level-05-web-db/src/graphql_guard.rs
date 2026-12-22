@@ -20,6 +20,8 @@ pub enum GraphqlGuardError {
     ComplexityExceeded { cost: usize, max: usize },
     #[error("cyclic fragment spread detected involving '{0}'")]
     CyclicFragment(String),
+    #[error("fragment expansion count {expanded} exceeds maximum allowed {max}")]
+    FragmentExpansionExceeded { expanded: usize, max: usize },
     #[error("field '{field}' requires scope '{required_scope}'")]
     FieldUnauthorized {
         field: String,
@@ -102,7 +104,7 @@ pub fn validate_selection_tree(
         cfg: &QueryGuardConfig,
         aliases: &mut usize,
     ) -> Result<usize, GraphqlGuardError> {
-        if !cfg.allow_introspection && node.field.starts_with("__") {
+        if !cfg.allow_introspection && node.field.starts_with("__") && node.field != "__typename" {
             return Err(GraphqlGuardError::IntrospectionDisabled);
         }
         if depth > cfg.max_depth {
@@ -121,13 +123,17 @@ pub fn validate_selection_tree(
             }
         }
 
-        let mut children_cost = 0usize;
-        for child in &node.children {
-            children_cost = children_cost.saturating_add(walk(child, depth + 1, cfg, aliases)?);
-        }
-        let subtree_cost = node
-            .cost
-            .saturating_add(children_cost.saturating_mul(node.list_multiplier));
+        let multiplier = node.list_multiplier.max(1);
+        let subtree_cost = if node.children.is_empty() {
+            node.cost.saturating_mul(multiplier)
+        } else {
+            let mut children_cost = 0usize;
+            for child in &node.children {
+                children_cost = children_cost.saturating_add(walk(child, depth + 1, cfg, aliases)?);
+            }
+            node.cost
+                .saturating_add(children_cost.saturating_mul(multiplier))
+        };
         if subtree_cost > cfg.max_complexity {
             return Err(GraphqlGuardError::ComplexityExceeded {
                 cost: subtree_cost,
@@ -149,39 +155,75 @@ pub fn validate_selection_tree(
     Ok(total_cost)
 }
 
+/// يفحص مخطط انتشار المقاطع (`Fragment Spreads`) ضد الدورات (`CyclicFragment`)
+/// وضد قنابل المقاطع الماسية اللا دائرية (`FragmentExpansionExceeded`) بزمن خطي `O(V + E)`
+/// عبر التخزين المؤقت (`memoization`) والجمع المُشبَع (`saturating_add`).
+pub fn validate_fragment_graph(
+    graph: &HashMap<String, Vec<String>>,
+    max_expanded_nodes: usize,
+) -> Result<usize, GraphqlGuardError> {
+    let mut visiting = HashSet::new();
+    let mut memo = HashMap::new();
+
+    fn dfs<'a>(
+        node: &'a str,
+        graph: &'a HashMap<String, Vec<String>>,
+        max_expanded_nodes: usize,
+        visiting: &mut HashSet<&'a str>,
+        memo: &mut HashMap<&'a str, usize>,
+    ) -> Result<usize, GraphqlGuardError> {
+        if let Some(&cached) = memo.get(node) {
+            return Ok(cached);
+        }
+        if !visiting.insert(node) {
+            return Err(GraphqlGuardError::CyclicFragment(node.to_string()));
+        }
+
+        let mut expanded = 1usize;
+        if let Some(targets) = graph.get(node) {
+            for next in targets {
+                let child_expanded = dfs(next.as_str(), graph, max_expanded_nodes, visiting, memo)?;
+                expanded = expanded.saturating_add(child_expanded);
+                if expanded > max_expanded_nodes {
+                    visiting.remove(node);
+                    return Err(GraphqlGuardError::FragmentExpansionExceeded {
+                        expanded,
+                        max: max_expanded_nodes,
+                    });
+                }
+            }
+        }
+
+        visiting.remove(node);
+        if expanded > max_expanded_nodes {
+            return Err(GraphqlGuardError::FragmentExpansionExceeded {
+                expanded,
+                max: max_expanded_nodes,
+            });
+        }
+        memo.insert(node, expanded);
+        Ok(expanded)
+    }
+
+    let mut max_seen = 0usize;
+    for name in graph.keys() {
+        let count = dfs(
+            name.as_str(),
+            graph,
+            max_expanded_nodes,
+            &mut visiting,
+            &mut memo,
+        )?;
+        max_seen = max_seen.max(count);
+    }
+    Ok(max_seen)
+}
+
 /// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) عبر DFS بثلاث حالات.
 pub fn detect_cyclic_fragments(
     graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {
-    let mut visiting = HashSet::new();
-    let mut visited = HashSet::new();
-
-    fn dfs(
-        node: &str,
-        graph: &HashMap<String, Vec<String>>,
-        visiting: &mut HashSet<String>,
-        visited: &mut HashSet<String>,
-    ) -> Result<(), GraphqlGuardError> {
-        if visited.contains(node) {
-            return Ok(());
-        }
-        if !visiting.insert(node.to_string()) {
-            return Err(GraphqlGuardError::CyclicFragment(node.to_string()));
-        }
-        if let Some(targets) = graph.get(node) {
-            for next in targets {
-                dfs(next, graph, visiting, visited)?;
-            }
-        }
-        visiting.remove(node);
-        visited.insert(node.to_string());
-        Ok(())
-    }
-
-    for name in graph.keys() {
-        dfs(name, graph, &mut visiting, &mut visited)?;
-    }
-    Ok(())
+    validate_fragment_graph(graph, usize::MAX).map(|_| ())
 }
 
 /// حارس تفويض على مستوى الحقل داخل الـ Resolver (لا يكتفي بالتفويض عند بوابة HTTP).
@@ -370,5 +412,116 @@ mod tests {
         let cached = loader.load_many(&[1, 3]);
         assert_eq!(cached, vec![Some("Alice".into()), Some("Carol".into())]);
         assert_eq!(loader.batch_calls(), 1);
+    }
+
+    #[test]
+    fn typename_is_allowed_while_introspection_meta_fields_are_blocked() {
+        let cfg = QueryGuardConfig {
+            max_depth: 4,
+            max_aliases: 5,
+            max_complexity: 50,
+            allow_introspection: false,
+        };
+
+        // السماح بـ __typename وفق GraphQL Spec §4.1 (في الجذر وداخل الاختيارات المتداخلة)
+        let typename_query = vec![
+            SelectionNode::field("__typename", 1),
+            SelectionNode::field("node", 1).with_children(vec![
+                SelectionNode::field("__typename", 1),
+                SelectionNode::field("id", 1),
+            ]),
+        ];
+        assert_eq!(validate_selection_tree(&typename_query, &cfg), Ok(4));
+
+        // رفض __schema و __type وأي حقل محجوز آخر يبدأ بـ __
+        for blocked in ["__schema", "__type", "__reservedMeta"] {
+            let query = vec![SelectionNode::field(blocked, 1)];
+            assert_eq!(
+                validate_selection_tree(&query, &cfg),
+                Err(GraphqlGuardError::IntrospectionDisabled),
+                "expected {blocked} to be rejected when introspection is disabled"
+            );
+        }
+    }
+
+    #[test]
+    fn leaf_scalar_list_multiplier_is_charged_and_can_reject() {
+        let cfg = QueryGuardConfig {
+            max_depth: 4,
+            max_aliases: 5,
+            max_complexity: 50,
+            allow_introspection: false,
+        };
+
+        // قائمة قيم بدائية (Leaf Scalar List) ضمن الميزانية: 2 * 10 = 20
+        let ok_scalar_list = vec![SelectionNode::field("tags", 2).with_list_multiplier(10)];
+        assert_eq!(validate_selection_tree(&ok_scalar_list, &cfg), Ok(20));
+
+        // قائمة قيم بدائية تتجاوز الميزانية: 2 * 30 = 60 > 50
+        let oversized_scalar_list = vec![SelectionNode::field("tags", 2).with_list_multiplier(30)];
+        assert_eq!(
+            validate_selection_tree(&oversized_scalar_list, &cfg),
+            Err(GraphqlGuardError::ComplexityExceeded { cost: 60, max: 50 })
+        );
+
+        // قائمة كائنات متداخلة تحتوي قائمة قيم بدائية: 1 + 5 * (1 * 4) = 21
+        let nested_with_scalar_list = vec![SelectionNode::field("posts", 1)
+            .with_list_multiplier(5)
+            .with_children(vec![SelectionNode::field("tags", 1).with_list_multiplier(4)])];
+        assert_eq!(
+            validate_selection_tree(&nested_with_scalar_list, &cfg),
+            Ok(21)
+        );
+    }
+
+    #[test]
+    fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
+        // قنبلة مقاطع ماسية من 20 مستوى (F1 -> [F2, F2] ... F20 -> [F21, F21]):
+        // لا توجد أي دورة، لكن التوسع يبلغ 2^21 - 1 = 2,097,151 عقدة!
+        let mut diamond_20 = HashMap::new();
+        for level in 1..=20 {
+            let next = format!("F{}", level + 1);
+            diamond_20.insert(format!("F{level}"), vec![next.clone(), next]);
+        }
+        diamond_20.insert("F21".into(), vec![]);
+
+        let err = validate_fragment_graph(&diamond_20, 1_000).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GraphqlGuardError::FragmentExpansionExceeded {
+                    expanded,
+                    max: 1_000
+                } if expanded > 1_000
+            ),
+            "expected FragmentExpansionExceeded, got {err:?}"
+        );
+
+        // قنبلة ماسية من 64 مستوى لا تسبّب تجاوز عدد صحيح ولا وقتًا أسيًا بفضل memoization + saturating_add
+        let mut diamond_64 = HashMap::new();
+        for level in 1..=64 {
+            let next = format!("D{}", level + 1);
+            diamond_64.insert(format!("D{level}"), vec![next.clone(), next]);
+        }
+        diamond_64.insert("D65".into(), vec![]);
+        assert!(matches!(
+            validate_fragment_graph(&diamond_64, 10_000),
+            Err(GraphqlGuardError::FragmentExpansionExceeded { max: 10_000, .. })
+        ));
+
+        // استمرار كشف الدورات بخطأ مستقل CyclicFragment
+        let mut cyclic = HashMap::new();
+        cyclic.insert("A".into(), vec!["B".into()]);
+        cyclic.insert("B".into(), vec!["A".into()]);
+        assert!(matches!(
+            validate_fragment_graph(&cyclic, 1_000),
+            Err(GraphqlGuardError::CyclicFragment(_))
+        ));
+
+        // مخطط لا دائري صغير ضمن الميزانية (1 + 2 * 1 = 3 عقد)
+        let mut small_dag = HashMap::new();
+        small_dag.insert("Root".into(), vec!["Leaf".into(), "Leaf".into()]);
+        small_dag.insert("Leaf".into(), vec![]);
+        assert_eq!(validate_fragment_graph(&small_dag, 10), Ok(3));
     }
 }
