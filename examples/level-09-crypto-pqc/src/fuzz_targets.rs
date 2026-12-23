@@ -355,6 +355,10 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
 /// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`
 /// و `PAE` وبدائيات `token_primitives::jwt`) على مدخلات خام ومهيكَلة عبر `Unstructured` دون `panic!`.
 pub fn fuzz_tokens(data: &[u8]) {
+    let _ = fuzz_tokens_with_outcomes(data);
+}
+
+fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
     let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
     let policy = tokens::JwsValidationPolicy {
         expected_iss: "https://auth.example.internal".to_string(),
@@ -457,6 +461,7 @@ pub fn fuzz_tokens(data: &[u8]) {
 
     // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
     // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات السياسة الزمنية.
+    let mut structured_jws_outcome = None;
     let mut u_jws = Unstructured::new(data);
     if let (
         Ok(alg_sel),
@@ -467,6 +472,8 @@ pub fn fuzz_tokens(data: &[u8]) {
         Ok(now_unix),
         Ok(leeway_in_bounds),
         Ok(raw_leeway),
+        Ok(max_age_in_bounds),
+        Ok(raw_max_age),
         Ok(use_structured_claims),
     ) = (
         u_jws.arbitrary::<u8>(),
@@ -474,6 +481,8 @@ pub fn fuzz_tokens(data: &[u8]) {
         u_jws.arbitrary::<u8>(),
         u_jws.arbitrary::<u8>(),
         u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u64>(),
+        u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<u64>(),
         u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<u64>(),
@@ -508,9 +517,11 @@ pub fn fuzz_tokens(data: &[u8]) {
         } else {
             raw_leeway
         };
-        let max_token_age_secs = u_jws
-            .arbitrary::<u64>()
-            .unwrap_or(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
+        let max_token_age_secs = if max_age_in_bounds {
+            raw_max_age % (tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1)
+        } else {
+            raw_max_age
+        };
         let fuzzed_policy = tokens::JwsValidationPolicy {
             expected_iss: policy.expected_iss.clone(),
             expected_aud: policy.expected_aud.clone(),
@@ -572,12 +583,13 @@ pub fn fuzz_tokens(data: &[u8]) {
             let sig_b64 = tokens::base64url_encode(&mac);
             let signed_token = format!("{signing_input}.{sig_b64}");
 
-            if let Ok(claims) = tokens::verify_jws_hs256_with_typ(
+            let outcome = tokens::verify_jws_hs256_with_typ(
                 &signed_token,
                 &jws_key,
                 &fuzzed_policy,
                 expected_typ,
-            ) {
+            );
+            if let Ok(claims) = &outcome {
                 assert!(fuzzed_policy.leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
                 assert_eq!(claims.iss, fuzzed_policy.expected_iss);
                 assert!(claims.aud.contains(&fuzzed_policy.expected_aud));
@@ -606,6 +618,7 @@ pub fn fuzz_tokens(data: &[u8]) {
                     );
                 }
             }
+            structured_jws_outcome = Some(outcome);
         }
     }
 
@@ -682,6 +695,8 @@ pub fn fuzz_tokens(data: &[u8]) {
             assert_eq!(res, Ok(exp.saturating_add(leeway_secs)));
         }
     }
+
+    structured_jws_outcome
 }
 
 /// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`])
@@ -1384,23 +1399,24 @@ mod tests {
         // مدخلات حتمية تضمن تغطية مسار JWS المهيكَل (ترويسة صالحة ومشوَّهة، مطالبات خام JSON
         // تشمل nbf: null، ومطالبات مهيكَلة صالحة مع nbf و exp)، ومسار PASETO مع وبدون footer،
         // ومسار pae_encode، ومسار revocation_retain_until_unix داخل السقف وخارجه وعند u64::MAX.
-        let mut raw_nbf_null_input = [0u8; 64];
+        let nbf_null_json = br#"{"sub":"u","iss":"https://auth.example.internal","aud":"billing-api","iat":1,"exp":9999999,"nbf":null}"#;
+        let mut raw_jws_case = Vec::new();
         // alg_sel=0 ("HS256"), kid_sel=0 (pinned), typ_sel=1 ("at+jwt"), crit_sel=0 (None),
         // expected_typ_sel=1 (Some("at+jwt")), now_unix=0, leeway_in_bounds=1, raw_leeway=10,
-        // use_structured_claims=0 (raw claims bytes)
-        raw_nbf_null_input[0] = 0;
-        raw_nbf_null_input[1] = 0;
-        raw_nbf_null_input[2] = 1;
-        raw_nbf_null_input[3] = 0;
-        raw_nbf_null_input[4] = 1;
-        raw_nbf_null_input[13] = 1;
-        raw_nbf_null_input[14] = 10;
-        raw_nbf_null_input[22] = 0;
-        let nbf_null_json = br#"{"sub":"u","iss":"https://auth.example.internal","aud":"billing-api","iat":1,"exp":9999999,"nbf":null}"#;
-        let mut raw_jws_case = raw_nbf_null_input[..23].to_vec();
+        // max_age_in_bounds=1, raw_max_age=DEFAULT_JWT_MAX_TOKEN_AGE_SECS, use_structured_claims=0
+        raw_jws_case.extend_from_slice(&[0, 0, 1, 0, 1]);
+        raw_jws_case.extend_from_slice(&0u64.to_le_bytes()); // now_unix
+        raw_jws_case.push(1); // leeway_in_bounds = true
+        raw_jws_case.extend_from_slice(&10u64.to_le_bytes()); // raw_leeway -> 10
+        raw_jws_case.push(1); // max_age_in_bounds = true
+        raw_jws_case.extend_from_slice(&tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS.to_le_bytes()); // raw_max_age
+        raw_jws_case.push(0); // use_structured_claims = false (raw claims bytes)
         raw_jws_case.push(nbf_null_json.len() as u8);
         raw_jws_case.extend_from_slice(nbf_null_json);
-        fuzz_tokens(&raw_jws_case);
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&raw_jws_case),
+            Some(Err(tokens::TokenError::InvalidJson))
+        );
 
         // عينة مهيكَلة بـ use_structured_claims=1 تضمن بلوغ Ok(claims) مع nbf: Some(...) و exp صالح
         let mut valid_structured_case = Vec::new();
@@ -1408,16 +1424,93 @@ mod tests {
         valid_structured_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
         valid_structured_case.push(1); // leeway_in_bounds = true
         valid_structured_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
+        valid_structured_case.push(1); // max_age_in_bounds = true
+        valid_structured_case.extend_from_slice(&3_600u64.to_le_bytes()); // raw_max_age -> 3600
         valid_structured_case.push(1); // use_structured_claims = true
         valid_structured_case.push(1); // iss = expected_iss
-        valid_structured_case.push(1); // aud = expected_aud
+        valid_structured_case.push(0); // aud = JwtAudience::Single(expected_aud)
         valid_structured_case.push(4); // sub len
         valid_structured_case.extend_from_slice(b"u-42");
         valid_structured_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
         valid_structured_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
         valid_structured_case.push(1); // nbf = Some(...)
         valid_structured_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
-        fuzz_tokens(&valid_structured_case);
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&valid_structured_case),
+            Some(Ok(tokens::JwtClaims {
+                sub: "u-42".to_string(),
+                iss: "https://auth.example.internal".to_string(),
+                aud: tokens::JwtAudience::Single("billing-api".to_string()),
+                iat: 1_750_000_000,
+                exp: 1_750_000_600,
+                nbf: Some(1_750_000_050),
+            }))
+        );
+
+        // عينة مهيكَلة بـ aud = 1 لتغطية JwtAudience::Multiple
+        let mut valid_multi_aud_case = Vec::new();
+        valid_multi_aud_case.extend_from_slice(&[0, 0, 1, 0, 1]);
+        valid_multi_aud_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
+        valid_multi_aud_case.push(1); // leeway_in_bounds = true
+        valid_multi_aud_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
+        valid_multi_aud_case.push(1); // max_age_in_bounds = true
+        valid_multi_aud_case.extend_from_slice(&3_600u64.to_le_bytes()); // raw_max_age -> 3600
+        valid_multi_aud_case.push(1); // use_structured_claims = true
+        valid_multi_aud_case.push(1); // iss = expected_iss
+        valid_multi_aud_case.push(1); // aud = JwtAudience::Multiple([extra, expected_aud])
+        valid_multi_aud_case.push(5); // extra aud len
+        valid_multi_aud_case.extend_from_slice(b"other");
+        valid_multi_aud_case.push(4); // sub len
+        valid_multi_aud_case.extend_from_slice(b"u-42");
+        valid_multi_aud_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
+        valid_multi_aud_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
+        valid_multi_aud_case.push(1); // nbf = Some(...)
+        valid_multi_aud_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&valid_multi_aud_case),
+            Some(Ok(tokens::JwtClaims {
+                sub: "u-42".to_string(),
+                iss: "https://auth.example.internal".to_string(),
+                aud: tokens::JwtAudience::Multiple(vec![
+                    "other".to_string(),
+                    "billing-api".to_string(),
+                ]),
+                iat: 1_750_000_000,
+                exp: 1_750_000_600,
+                nbf: Some(1_750_000_050),
+            }))
+        );
+
+        // عينة مهيكَلة تتجاوز max_token_age_secs (مع raw_max_age = 0 تحت max_age_in_bounds = true)
+        let mut over_age_case = Vec::new();
+        over_age_case.extend_from_slice(&[0, 0, 1, 0, 1]);
+        over_age_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
+        over_age_case.push(1); // leeway_in_bounds = true
+        over_age_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
+        over_age_case.push(1); // max_age_in_bounds = true
+        over_age_case.extend_from_slice(&0u64.to_le_bytes()); // raw_max_age -> 0
+        over_age_case.push(1); // use_structured_claims = true
+        over_age_case.push(1); // iss = expected_iss
+        over_age_case.push(0); // aud = JwtAudience::Single(expected_aud)
+        over_age_case.push(4); // sub len
+        over_age_case.extend_from_slice(b"u-42");
+        over_age_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
+        over_age_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
+        over_age_case.push(1); // nbf = Some(...)
+        over_age_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&over_age_case),
+            Some(Err(tokens::TokenError::TokenLifetimeExceeded {
+                lifetime_secs: 600,
+                max_token_age_secs: 0,
+            }))
+        ));
+
+        // مدخل قصير لا يُسبّب panic! (Unstructured يملأ القراءات البدائية بأصفار وينتج رمزًا مشوَّهًا)
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&[0u8; 10]),
+            Some(Err(tokens::TokenError::MalformedToken))
+        );
 
         // عينة تغطي PASETO v4.local بحمولة و footer و implicit_assertion غير فارغة + pae_encode
         let mut paseto_and_pae_case = vec![0x33u8; tokens::PASETO_V4_LOCAL_NONCE_LEN];
