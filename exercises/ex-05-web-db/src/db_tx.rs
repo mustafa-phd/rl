@@ -15,7 +15,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// أخطاء ربط الاستعلامات وتهيئة `PRAGMA` والأقفال ومعاملات `ACID`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,11 +28,15 @@ pub enum DbTxError {
     ZeroBusyTimeout,
     /// لم يُفعَّل `PRAGMA foreign_keys = ON` في تسلسل تهيئة الاتصال.
     MissingForeignKeys,
-    /// اختناق ترقية قفل الكتابة (`SHARED -> RESERVED`) في `BEGIN DEFERRED` مع وجود قارئ/كاتب آخر؛
-    /// يُعيد SQLite حينها `SQLITE_BUSY` فورًا متجاهلًا `busy_timeout`.
+    /// اختناق ترقية قفل الكتابة (`SHARED -> RESERVED`) في `BEGIN DEFERRED` عندما تحجز معاملة أخرى
+    /// قفل `RESERVED` بالفعل؛ يُعيد SQLite حينها `SQLITE_BUSY` فورًا متجاهلًا `busy_timeout`.
     WriteUpgradeDeadlock,
     /// قفل الكتابة محجوز ومهلة `busy_timeout == 0`، فرفض `BEGIN IMMEDIATE` الحجز فورًا.
     WriteLockBusy,
+    /// محاولة بدء معاملة بمعرّف نشط أو منتظر بالفعل في المنسّق.
+    TransactionAlreadyActive(u64),
+    /// محاولة ترقية معاملة غير نشطة (غير مسجّلة أو مُحرَّرة أو ما زالت منتظِرة في طابور الكُتّاب).
+    UnknownTransaction(u64),
     /// خرق قيد التفرد (`UNIQUE`) على المفتاح المذكور.
     DuplicateKey(String),
 }
@@ -165,20 +169,32 @@ pub enum TxBehavior {
     Immediate,
 }
 
+/// حالة قفل كل معاملة نشطة داخل `LockCoordinator`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxLockState {
+    /// معاملة `BEGIN DEFERRED` تحمل قفل قراءة مشتركًا (`SHARED`) فقط.
+    Shared,
+    /// معاملة `BEGIN DEFERRED` بدأت بقفل `SHARED` ثم رُقّيت بنجاح إلى `RESERVED` (وتظل تُحتسَب ضمن القراء النشطين).
+    UpgradedReserved,
+    /// معاملة `BEGIN IMMEDIATE` حجزت قفل الكتابة (`RESERVED`) مباشرةً دون احتسابها كقارئ `SHARED`.
+    ImmediateReserved,
+}
+
 /// نتيجة محاولة حجز أو ترقية قفل الكتابة في المنسّق.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriterLockOutcome {
-    /// حُجز القفل فورًا دون انتظار.
+    /// حُجز القفل المطلوب فورًا دون انتظار.
     Acquired,
-    /// كان قفل الكتابة محجوزًا لكن `BEGIN IMMEDIATE` انتظر ضمن `busy_timeout` ثم استحوذ عليه بانتظام.
-    WaitedThenAcquired,
+    /// كان قفل الكتابة (`RESERVED`) محجوزًا، فاصطفّت معاملة `BEGIN IMMEDIATE` في طابور الانتظار (FIFO) ضمن `busy_timeout`.
+    Queued,
 }
 
-/// نموذج حتمي لأقفال القراءة/الكتابة في SQLite / `libsql` لتوضيح سبب تفضيل `BEGIN IMMEDIATE`
-/// على `BEGIN DEFERRED` في معاملات القراءة ثم الكتابة.
+/// نموذج حتمي لأقفال القراءة/الكتابة في SQLite / `libsql` يتتبّع حالة كل معاملة في جدول أقفال
+/// (`BTreeMap<u64, TxLockState>`) وطابور انتظار FIFO لكُتّاب `BEGIN IMMEDIATE` (`VecDeque<u64>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockCoordinator {
-    active_shared_readers: usize,
+    tx_locks: BTreeMap<u64, TxLockState>,
+    writer_queue: VecDeque<u64>,
     reserved_writer: Option<u64>,
     busy_timeout_ms: u64,
 }
@@ -187,20 +203,30 @@ impl LockCoordinator {
     /// أنشئ منسّق أقفال بمهلة انتظار `busy_timeout_ms` (بالمللي ثانية).
     pub fn new(busy_timeout_ms: u64) -> Self {
         Self {
-            active_shared_readers: 0,
+            tx_locks: BTreeMap::new(),
+            writer_queue: VecDeque::new(),
             reserved_writer: None,
             busy_timeout_ms,
         }
     }
 
-    /// عدد المعاملات التي تحمل قفل القراءة المشترك (`SHARED`) حاليًا.
-    pub const fn active_shared_readers(&self) -> usize {
-        self.active_shared_readers
+    /// عدد المعاملات التي تحمل قفل القراءة المشترك (`SHARED`) حاليًا
+    /// (مشتقٌّ من المعاملات ذات الحالة `TxLockState::Shared` أو `TxLockState::UpgradedReserved` فقط).
+    pub fn active_shared_readers(&self) -> usize {
+        self.tx_locks
+            .values()
+            .filter(|state| matches!(state, TxLockState::Shared | TxLockState::UpgradedReserved))
+            .count()
     }
 
     /// معرّف المعاملة المالكة لقفل الكتابة (`RESERVED`) حاليًا إن وُجدت.
     pub const fn reserved_writer(&self) -> Option<u64> {
         self.reserved_writer
+    }
+
+    /// عدد معاملات `BEGIN IMMEDIATE` المصطفّة حاليًا في طابور انتظار قفل الكتابة (FIFO).
+    pub fn waiting_writers(&self) -> usize {
+        self.writer_queue.len()
     }
 
     /// مهلة الانتظار المضبوطة عبر `PRAGMA busy_timeout`.
@@ -210,14 +236,17 @@ impl LockCoordinator {
 
     /// ابدأ معاملة جديدة بالمعرّف `_tx_id` والسلوك `_behavior`:
     ///
+    /// - إذا كان `_tx_id` مسجّلًا بالفعل في `self.tx_locks` أو منتظرًا في `self.writer_queue`،
+    ///   أعد `Err(DbTxError::TransactionAlreadyActive(tx_id))`.
     /// - في حالة `TxBehavior::Deferred`:
-    ///   زد `self.active_shared_readers` بمقدار `1` وأعد `Ok(WriterLockOutcome::Acquired)`.
+    ///   سجّل `self.tx_locks.insert(tx_id, TxLockState::Shared)` وأعد `Ok(WriterLockOutcome::Acquired)`.
     /// - في حالة `TxBehavior::Immediate`:
-    ///   - إذا كان `self.reserved_writer` يساوي `None` (أو `Some(tx_id)`):
-    ///     اضبط `self.reserved_writer = Some(tx_id)` وأعد `Ok(WriterLockOutcome::Acquired)`.
-    ///   - إذا كان محجوزًا لمعاملة أخرى:
-    ///     - إن كان `self.busy_timeout_ms > 0`: أعد `Ok(WriterLockOutcome::WaitedThenAcquired)`
-    ///       (تمثيل الانتظار المنضبط دون اختناق ترقية).
+    ///   - إذا كان `self.reserved_writer` يساوي `None`:
+    ///     اضبط `self.reserved_writer = Some(tx_id)` وسجّل `TxLockState::ImmediateReserved` في `self.tx_locks`
+    ///     ثم أعد `Ok(WriterLockOutcome::Acquired)`.
+    ///   - إذا كان `self.reserved_writer` محجوزًا لمعاملة أخرى:
+    ///     - إن كان `self.busy_timeout_ms > 0`: ادفع `tx_id` إلى نهاية `self.writer_queue`
+    ///       وأعد `Ok(WriterLockOutcome::Queued)`.
     ///     - إن كان `self.busy_timeout_ms == 0`: أعد `Err(DbTxError::WriteLockBusy)`.
     pub fn begin(
         &mut self,
@@ -225,30 +254,39 @@ impl LockCoordinator {
         _behavior: TxBehavior,
     ) -> Result<WriterLockOutcome, DbTxError> {
         todo!(
-            "نمذج BEGIN DEFERRED (قفل SHARED) مقابل BEGIN IMMEDIATE (حجز RESERVED مع busy_timeout)"
+            "ارفض tx_id المكرر بـ TransactionAlreadyActive، وسجّل Deferred كـ Shared أو Immediate كـ ImmediateReserved/Queued ضمن busy_timeout"
         )
     }
 
-    /// حاول ترقية معاملة `BEGIN DEFERRED` من قفل `SHARED` إلى قفل الكتابة `RESERVED`:
+    /// حاول ترقية معاملة `BEGIN DEFERRED` نشطة من قفل `SHARED` إلى قفل الكتابة `RESERVED`:
     ///
-    /// - إذا كانت `self.reserved_writer == Some(tx_id)`: أعد `Ok(WriterLockOutcome::Acquired)`.
-    /// - إذا كان هناك كاتب آخر (`self.reserved_writer.is_some()`) أو أكثر من قارئ مشترك
-    ///   (`self.active_shared_readers > 1`): أعد `Err(DbTxError::WriteUpgradeDeadlock)` فورًا
-    ///   حتى لو كان `self.busy_timeout_ms > 0` (لأن SQLite لا ينتظر في اختناق الترقية!).
-    /// - وإلا: اضبط `self.reserved_writer = Some(tx_id)` وأعد `Ok(WriterLockOutcome::Acquired)`.
+    /// - إذا لم تكن `tx_id` موجودة في `self.tx_locks` (غير معروفة أو مُحرَّرة أو ما زالت في `writer_queue`):
+    ///   أعد `Err(DbTxError::UnknownTransaction(tx_id))`.
+    /// - إذا كانت المعاملة تملك `RESERVED` بالفعل (`TxLockState::UpgradedReserved` أو `TxLockState::ImmediateReserved`):
+    ///   أعد `Ok(WriterLockOutcome::Acquired)`.
+    /// - إذا كانت المعاملة في حالة `TxLockState::Shared`:
+    ///   - إذا كان `self.reserved_writer.is_some()` (معاملة أخرى تحجز `RESERVED` بالفعل):
+    ///     أعد `Err(DbTxError::WriteUpgradeDeadlock)` فورًا حتى لو كان `self.busy_timeout_ms > 0`
+    ///     (لأن SQLite لا ينتظر في اختناق الترقية!).
+    ///   - وإلا (`self.reserved_writer` يساوي `None` حتى مع وجود قراء `SHARED` آخرين):
+    ///     اضبط `self.reserved_writer = Some(tx_id)` وحدّث حالتها إلى `TxLockState::UpgradedReserved`
+    ///     وأعد `Ok(WriterLockOutcome::Acquired)`.
     pub fn upgrade_to_write(&mut self, _tx_id: u64) -> Result<WriterLockOutcome, DbTxError> {
         todo!(
-            "ارفض الترقية بـ WriteUpgradeDeadlock عند وجود قارئ/كاتب آخر، وإلا احجز reserved_writer"
+            "تحقق من وجود tx_id في tx_locks (وإلا UnknownTransaction)، واسمح بأول ترقية عند خلو reserved_writer، وارفض الترقية الثانية بـ WriteUpgradeDeadlock"
         )
     }
 
     /// حرّر أقفال المعاملة `_tx_id` عند الانتهاء (`COMMIT` أو `ROLLBACK`):
     ///
-    /// - إذا كان `self.reserved_writer == Some(tx_id)` اجعله `None`.
-    /// - أنقص `self.active_shared_readers` بأمان عبر `saturating_sub(1)`.
+    /// - احذف `tx_id` من `self.tx_locks` ومن `self.writer_queue` (إن كانت منتظِرة في الطابور).
+    /// - إذا كان `self.reserved_writer == Some(tx_id)`:
+    ///   اجعله `None`، ثم إذا وُجد كاتب منتظر في مقدّمة `self.writer_queue.pop_front()`،
+    ///   رقّهِ فورًا إلى `self.reserved_writer = Some(next_tx)` وسجّله في `self.tx_locks` بحالة `TxLockState::ImmediateReserved`.
+    /// - استدعاء `release` لمعرّف غير معروف أو مُحرَّر مسبقًا يجب أن يكون عملية آمنة بلا أثر (no-op).
     pub fn release(&mut self, _tx_id: u64) {
         todo!(
-            "حرّر reserved_writer إن كان مملوكًا لـ tx_id وأنقص active_shared_readers بـ saturating_sub(1)"
+            "احذف tx_id من tx_locks و writer_queue، وحرّر reserved_writer مع ترقية أول كاتب منتظر بـ pop_front إن وُجد"
         )
     }
 }
@@ -461,7 +499,8 @@ mod tests {
 
     #[test]
     fn begin_deferred_upgrade_deadlocks_while_begin_immediate_serializes() {
-        // 1. معاملتان BEGIN DEFERRED تقرآن ثم تحاول إحداهما الترقية للكتابة -> Deadlock فوري!
+        // 1. معاملتان BEGIN DEFERRED تقرآن معًا: تنجح الأولى في الترقية إلى RESERVED،
+        //    وتفشل الثانية فورًا بـ WriteUpgradeDeadlock حتى مع busy_timeout > 0!
         let mut deferred_coord = LockCoordinator::new(5000);
         assert_eq!(
             deferred_coord.begin(1, TxBehavior::Deferred),
@@ -474,25 +513,49 @@ mod tests {
         assert_eq!(deferred_coord.active_shared_readers(), 2);
         assert_eq!(
             deferred_coord.upgrade_to_write(1),
+            Ok(WriterLockOutcome::Acquired)
+        );
+        assert_eq!(deferred_coord.reserved_writer(), Some(1));
+        assert_eq!(deferred_coord.active_shared_readers(), 2);
+        assert_eq!(
+            deferred_coord.upgrade_to_write(2),
             Err(DbTxError::WriteUpgradeDeadlock)
         );
         deferred_coord.release(1);
+        assert_eq!(deferred_coord.reserved_writer(), None);
+        assert_eq!(deferred_coord.active_shared_readers(), 1);
         deferred_coord.release(2);
         assert_eq!(deferred_coord.active_shared_readers(), 0);
 
-        // 2. BEGIN IMMEDIATE مع busy_timeout > 0 يسلسل الكاتبين بانتظام بلا Deadlock
+        // 2. BEGIN IMMEDIATE مع busy_timeout > 0 يصطف الكتّاب في طابور FIFO ويُرقّي التالي عند release
         let mut immediate_coord = LockCoordinator::new(5000);
         assert_eq!(
             immediate_coord.begin(10, TxBehavior::Immediate),
             Ok(WriterLockOutcome::Acquired)
         );
         assert_eq!(immediate_coord.reserved_writer(), Some(10));
+        assert_eq!(immediate_coord.waiting_writers(), 0);
         assert_eq!(
             immediate_coord.begin(11, TxBehavior::Immediate),
-            Ok(WriterLockOutcome::WaitedThenAcquired)
+            Ok(WriterLockOutcome::Queued)
         );
+        assert_eq!(immediate_coord.reserved_writer(), Some(10));
+        assert_eq!(immediate_coord.waiting_writers(), 1);
+        assert_eq!(
+            immediate_coord.begin(12, TxBehavior::Immediate),
+            Ok(WriterLockOutcome::Queued)
+        );
+        assert_eq!(immediate_coord.waiting_writers(), 2);
+
         immediate_coord.release(10);
+        assert_eq!(immediate_coord.reserved_writer(), Some(11));
+        assert_eq!(immediate_coord.waiting_writers(), 1);
+        immediate_coord.release(11);
+        assert_eq!(immediate_coord.reserved_writer(), Some(12));
+        assert_eq!(immediate_coord.waiting_writers(), 0);
+        immediate_coord.release(12);
         assert_eq!(immediate_coord.reserved_writer(), None);
+        assert_eq!(immediate_coord.waiting_writers(), 0);
 
         // 3. BEGIN IMMEDIATE مع busy_timeout == 0 يرفض الكاتب الثاني فورًا بـ WriteLockBusy
         let mut no_wait_coord = LockCoordinator::new(0);
@@ -504,6 +567,80 @@ mod tests {
             no_wait_coord.begin(21, TxBehavior::Immediate),
             Err(DbTxError::WriteLockBusy)
         );
+        assert_eq!(no_wait_coord.reserved_writer(), Some(20));
+        assert_eq!(no_wait_coord.waiting_writers(), 0);
+    }
+
+    #[test]
+    fn lock_coordinator_preserves_readers_and_rejects_invalid_transitions() {
+        let mut coord = LockCoordinator::new(5000);
+
+        // تداخل قارئ Deferred مع كاتب Immediate + كاتب ثانٍ في الطابور
+        assert_eq!(
+            coord.begin(1, TxBehavior::Deferred),
+            Ok(WriterLockOutcome::Acquired)
+        );
+        assert_eq!(
+            coord.begin(10, TxBehavior::Immediate),
+            Ok(WriterLockOutcome::Acquired)
+        );
+        assert_eq!(
+            coord.begin(11, TxBehavior::Immediate),
+            Ok(WriterLockOutcome::Queued)
+        );
+        assert_eq!(coord.active_shared_readers(), 1);
+        assert_eq!(coord.reserved_writer(), Some(10));
+        assert_eq!(coord.waiting_writers(), 1);
+
+        // رفض المعرّفات المكررة (سواء النشطة أو المنتظِرة في الطابور)
+        assert_eq!(
+            coord.begin(1, TxBehavior::Deferred),
+            Err(DbTxError::TransactionAlreadyActive(1))
+        );
+        assert_eq!(
+            coord.begin(11, TxBehavior::Immediate),
+            Err(DbTxError::TransactionAlreadyActive(11))
+        );
+
+        // رفض ترقية معاملة غير نشطة أو ما زالت في طابور الانتظار
+        assert_eq!(
+            coord.upgrade_to_write(999),
+            Err(DbTxError::UnknownTransaction(999))
+        );
+        assert_eq!(
+            coord.upgrade_to_write(11),
+            Err(DbTxError::UnknownTransaction(11))
+        );
+        // ومحاولة ترقية قارئ Deferred أثناء وجود كاتب RESERVED تُفشل بـ Deadlock فوري
+        assert_eq!(
+            coord.upgrade_to_write(1),
+            Err(DbTxError::WriteUpgradeDeadlock)
+        );
+
+        // تحرير معرّف غير معروف لا يغيّر أي حالة (no-op)
+        coord.release(999);
+        assert_eq!(coord.active_shared_readers(), 1);
+        assert_eq!(coord.reserved_writer(), Some(10));
+        assert_eq!(coord.waiting_writers(), 1);
+
+        // تحرير الكاتب Immediate يرقّي الكاتب التالي دون المساس بعداد القراء المشتركين
+        coord.release(10);
+        assert_eq!(coord.reserved_writer(), Some(11));
+        assert_eq!(coord.waiting_writers(), 0);
+        assert_eq!(coord.active_shared_readers(), 1);
+
+        // إعادة تحرير المعرّف المُحرَّر مسبقًا لا تؤثر في القراء أو الكاتب الحالي
+        coord.release(10);
+        assert_eq!(coord.reserved_writer(), Some(11));
+        assert_eq!(coord.active_shared_readers(), 1);
+
+        // تحرير الكاتب 11 يبقي القارئ 1 نشطًا حتى يُحرَّر هو نفسه
+        coord.release(11);
+        assert_eq!(coord.reserved_writer(), None);
+        assert_eq!(coord.active_shared_readers(), 1);
+
+        coord.release(1);
+        assert_eq!(coord.active_shared_readers(), 0);
     }
 
     #[test]
