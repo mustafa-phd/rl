@@ -21,18 +21,19 @@
   - **`SSPP`:** عندما يدمج الخادم مدخل المستخدم نصيًا داخل طلب HTTP داخلي (`http://internal/users?name={user}&role=user`)، يرسل المهاجم `alice%26role=admin%23` فيقرأ الخادم الداخلي `role=admin` ويقطع بقية الاستعلام! **الدفاع:** ابنِ الاستعلامات الداخلية دائمًا عبر مرمِّز مهيكل (`reqwest::RequestBuilder::query(&[("name", user)])` أو `url::form_urlencoded`)، لا `format!` أبدًا.
 - **أمن الـ `Webhooks` (توقيع `HMAC` على الجسم الخام + نافذة الطابع الزمني + منع إعادة التشغيل `Nonce`):**
   - **خطأ قاتل:** فك تسلسل JSON ثم إعادة تسلسله قبل حساب `HMAC` (تغيير المسافات أو ترتيب المفاتيح يكسر التوقيع أو يفتح ثغرات تفاوت محلّلات!).
-  - **المعيار الصحيح:** احسب `HMAC-SHA256` على **البايتات الخام للطلب (`axum::body::Bytes`)** مسبوقةً بالطابع الزمني (`{timestamp}.{raw_body}`)، تحقّق من **حداثة الطابع الزمني** (`|now - ts| <= 300s`)، خزّن **`event_id`/`nonce`** في مخزن بـ `TTL > 300s` لرفض إعادة التشغيل داخل النافذة نفسها، وقارن التوقيع بزمن ثابت (`subtle::ConstantTimeEq`).
+  - **المعيار الصحيح:** احسب `HMAC-SHA256` على **البايتات الخام للطلب (`axum::body::Bytes`)** مع ربط الطابع الزمني و`nonce` مسبوقًا بطوله داخل مدخل `MAC` الموقع (لمنع إعادة تشغيل التوقيع بـ `nonce` مزوَّر)، تحقّق من **حداثة الطابع الزمني** (`|now - ts| <= 300s`)، خزّن **`event_id`/`nonce`** في مخزن بـ `TTL > 300s`، وقارن التوقيع بزمن ثابت (`subtle::ConstantTimeEq`).
 
 ```rust
 use std::collections::HashSet;
 
 // تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
 // `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
-fn webhook_mac(secret: &[u8], timestamp: i64, raw_body: &[u8]) -> u64 {
+fn webhook_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> u64 {
     let ts_bytes = timestamp.to_be_bytes();
+    let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();
     let len_bytes = (raw_body.len() as u64).to_be_bytes();
     let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [secret, &ts_bytes, &len_bytes, raw_body] {
+    for part in [secret, &ts_bytes, &nonce_len_bytes, nonce.as_bytes(), &len_bytes, raw_body] {
         for &b in part {
             acc ^= b as u64;
             acc = acc.wrapping_mul(0x100000001b3);
@@ -53,7 +54,7 @@ fn verify_webhook(
     if now_unix.abs_diff(timestamp) > 300 {
         return Err("webhook timestamp outside 5m freshness window");
     }
-    let expected = format!("{:016x}", webhook_mac(secret, timestamp, raw_body));
+    let expected = format!("{:016x}", webhook_mac(secret, timestamp, nonce, raw_body));
     // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
     // لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
     let diff = expected
@@ -74,13 +75,17 @@ fn main() {
     let secret = b"whsec_prod_key";
     let body = br#"{"event":"invoice.paid","amount":500}"#;
     let ts = 1_760_000_000i64;
-    let sig = format!("{:016x}", webhook_mac(secret, ts, body));
+    let sig = format!("{:016x}", webhook_mac(secret, ts, "evt_1", body));
     let mut seen = HashSet::new();
     assert!(verify_webhook(secret, ts + 20, ts, "evt_1", body, &sig, &mut seen).is_ok());
     assert!(verify_webhook(secret, ts + 25, ts, "evt_1", body, &sig, &mut seen).is_err());
+    assert_eq!(
+        verify_webhook(secret, ts + 26, ts, "evt_forged", body, &sig, &mut seen),
+        Err("invalid webhook HMAC over raw body")
+    );
     assert!(verify_webhook(secret, ts + 400, ts, "evt_2", body, &sig, &mut seen).is_err());
     let extreme_ts = ts.wrapping_sub(i64::MIN);
-    let extreme_sig = format!("{:016x}", webhook_mac(secret, extreme_ts, body));
+    let extreme_sig = format!("{:016x}", webhook_mac(secret, extreme_ts, "evt_3", body));
     assert!(verify_webhook(secret, ts, extreme_ts, "evt_3", body, &extreme_sig, &mut seen).is_err());
     println!("Webhook raw-body HMAC + timestamp + nonce replay guard verified");
 }
