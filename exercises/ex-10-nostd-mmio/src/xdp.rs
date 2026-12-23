@@ -128,6 +128,7 @@ mod tests {
         let (alt_telnet_udp, len_u) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 0, 2323);
         let (https_tcp, len_h) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 443);
         let (telnet_with_opts, len_o) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 0, 23);
+        let (https_with_opts, len_ho) = build_ipv4_packet(&[], 6, IPPROTO_TCP, 0, 443);
 
         assert_eq!(xdp_filter_packet(&telnet_tcp[..len_t]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&alt_telnet_udp[..len_u]), XdpAction::Drop);
@@ -135,6 +136,10 @@ mod tests {
         assert_eq!(
             xdp_filter_packet(&telnet_with_opts[..len_o]),
             XdpAction::Drop
+        );
+        assert_eq!(
+            xdp_filter_packet(&https_with_opts[..len_ho]),
+            XdpAction::Pass
         );
 
         // وسم 802.1Q مفرد (0x8100) + IPv4
@@ -250,15 +255,40 @@ mod tests {
         arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
         assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
 
-        // بروتوكول ICMP (1) داخل IPv4 سليم -> Pass
+        // بروتوكول ICMP (1) داخل IPv4 سليم -> Pass، لكن المبتور أو المجزّأ غير الأولي -> Drop
         let (icmp, len_icmp) = build_ipv4_packet(&[], 5, 1, 0, 23);
         assert_eq!(xdp_filter_packet(&icmp[..len_icmp]), XdpAction::Pass);
+        assert_eq!(
+            xdp_filter_packet(&icmp[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        let (trunc_icmp_opts, _) = build_ipv4_packet(&[], 6, 1, 0, 23);
+        assert_eq!(
+            xdp_filter_packet(&trunc_icmp_opts[..ETH_HLEN + 6 * 4 - 1]),
+            XdpAction::Drop
+        );
+
+        let (mut frag_icmp, len_frag_icmp) = build_ipv4_packet(&[], 5, 1, 0, 23);
+        frag_icmp[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0001u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&frag_icmp[..len_frag_icmp]),
+            XdpAction::Drop
+        );
 
         // شظية IPv4 غير أولية (frag_offset != 0) تُسقط Fail-Closed حتى لو طابقت البايتات منفذًا مسموحًا (443)
         let (mut frag_non_initial, len_frag) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
         frag_non_initial[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0001u16.to_be_bytes());
         assert_eq!(
             xdp_filter_packet(&frag_non_initial[..len_frag]),
+            XdpAction::Drop
+        );
+
+        let (mut frag_high_bits, len_frag_high) =
+            build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        frag_high_bits[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0100u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&frag_high_bits[..len_frag_high]),
             XdpAction::Drop
         );
 

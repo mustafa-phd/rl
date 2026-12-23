@@ -113,6 +113,7 @@ mod tests {
 
         assert!(shared.wait_ready(TX_READY, 4));
         assert!(shared.wait_ready(TX_READY | DMA_EN, 4));
+        assert!(!shared.wait_ready(DMA_EN, 4));
         assert!(!shared.wait_ready(TX_READY, 0));
     }
 }
