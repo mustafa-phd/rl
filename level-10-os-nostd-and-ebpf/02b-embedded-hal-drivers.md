@@ -68,6 +68,20 @@ fn main() {}
 
 ## المعمارية رباعية الطبقات لـ Embedded Rust
 
+```text
+  [4. Driver (مشغّل محمول)]    TempSensor<SPI, LED> (صفر كود خاص بالشريحة)
+               │ Monomorphization (Zero-Cost)
+               ▼
+  [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
+        ┌──────┴──────┬──────────────────┐
+        ▼             ▼                  ▼
+  [2. MCU HAL]   [Linux SBC HAL]   [CI Test Mock]
+   (nrf-hal)       (rppal)       (embedded-hal-mock)
+        │
+        ▼
+  [1. PAC (svd2rust)] ──> سجلات MMIO الفيزيائية (read_volatile / write_volatile)
+```
+
 تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
 
 | الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |

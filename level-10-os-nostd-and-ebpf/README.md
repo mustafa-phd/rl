@@ -38,9 +38,11 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- مكتبة `#![no_std]` صفرية التبعيات (`FixedBuf`، `VolatileReg`، `hal`، `sandbox`، `SecureFrame`، ومرشّح `xdp` لـ `802.1Q`/`QinQ`/`IPv4`/`IPv6`): [`../examples/level-10-nostd/`](../examples/level-10-nostd/)
+> **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-10-nostd-mmio` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
+
+- مكتبة `#![no_std]` صفرية التبعيات (`FixedBuf`، `VolatileReg`، `hal`، `sandbox`، `SecureFrame`، ومرشّح `xdp` لـ `802.1Q`/`QinQ`/`IPv4`/`IPv6` — مرجع مقارنة): [`../examples/level-10-nostd/`](../examples/level-10-nostd/)
 
 ```bash
 cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
@@ -55,14 +57,12 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 ```
 
-### مختبر البداية العملي (`exercises` — 11 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 16 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) (بناء `#![no_std]` نقي بصفر تبعيات خارجية عبر 5 وحدات مرتّبة وفق الدروس):
-  - [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs): `FixedBuf<N>` مع `core::fmt::Write` وحماية الفيضان بلا Heap (`#[forbid(unsafe_code)]`).
-  - [`mmio`](../exercises/ex-10-nostd-mmio/src/mmio.rs): `VolatileReg<u32>` (`set_bits`، `clear_bits`، `wait_ready`) — الوحدة الوحيدة المسموح لها بـ `unsafe`.
-  - [`hal`](../exercises/ex-10-nostd-mmio/src/hal.rs): `OutputPin`، `SpiDevice`، `TempSensor`، و `pulse_reset` (`#[forbid(unsafe_code)]`).
-  - [`sandbox`](../exercises/ex-10-nostd-mmio/src/sandbox.rs): `eval_seccomp_filter` و `validate_landlock_rel_path` (`#[forbid(unsafe_code)]`).
-  - [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs): `xdp_filter_packet` لـ `802.1Q`/`QinQ` و `IPv4`/`IPv6` بسياسة Fail-Closed (`#[forbid(unsafe_code)]`).
+- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) وتضم **16 اختبارًا فاشلًا عمدًا** في بناء `#![no_std]` نقي بصفر تبعيات خارجية:
+  - **11 تمرينًا أساسيًا** عبر 5 وحدات: [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs)، [`mmio`](../exercises/ex-10-nostd-mmio/src/mmio.rs) (الوحدة الوحيدة المسموح لها بـ `unsafe`)، [`hal`](../exercises/ex-10-nostd-mmio/src/hal.rs)، [`sandbox`](../exercises/ex-10-nostd-mmio/src/sandbox.rs)، و [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs).
+  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-10-nostd-mmio/drills/`](../exercises/ex-10-nostd-mmio/drills/) (يختبرها `drills_compile_and_pass`).
+  - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate`).
 
 ```bash
 cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
@@ -73,19 +73,20 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-10-nostd/`](../examples/level-10-nostd/) بمشغّل سجل عتادي أو مرشّح حزم `#![no_std]` ثابت السعة (`FixedBuf` + `VolatileReg` أو قاعدة تصفية `XDP`/`seccomp`) بلا أي تخصيص `Heap` أو تبعيات خارجية.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة استيعاب الحزم وتفويض المسارات غير المحلولة في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate` بآلة حالة مختومة `Unrestricted -> Confined` + `FixedBuf` + `seccomp` + `Landlock` + `XDP` تحت `#![no_std]` و`#[forbid(unsafe_code)]`)، وأكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-10-nostd-mmio/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-10-nostd/`](../examples/level-10-nostd/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd \
-  && cargo test --manifest-path examples/Cargo.toml -p level-10-nostd \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings
+cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio \
+  && cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع اختبارات `ex-10-nostd-mmio`.
-- [ ] تجتاز حزمة `level-10-nostd` فحص `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع الاختبارات الـ 16 (التمارين الـ 11 + `drills_compile_and_pass` + اختبارات `milestone.rs`) في `ex-10-nostd-mmio`.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-10-nostd-mmio/drills/` (`#![no_std]`، سمات Rust 2024، `unsafe_op_in_unsafe_fn`، Typestate، و`E0515`).
+- [ ] تجتاز الحزمة المرجعية `level-10-nostd` فحص `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
 - [ ] تفسّر لماذا لا تكفي القراءة العادية مع `MMIO` ولماذا لا يغني `volatile` وحده عن الذرّيات بين النوى.
 - [ ] تكتب فحوصات حدود صريحة لحزم `XDP` وسياسات `seccomp-bpf`/`Landlock` ترفض الافتراضي غير المصرَّح به (`Default-Deny`).
 

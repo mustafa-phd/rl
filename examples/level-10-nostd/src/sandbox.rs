@@ -195,6 +195,12 @@ mod tests {
             validate_landlock_rel_path("report..v1.txt"),
             Ok("report..v1.txt")
         );
+        assert_eq!(validate_landlock_rel_path("..hidden"), Ok("..hidden"));
+        assert_eq!(validate_landlock_rel_path("notes.."), Ok("notes.."));
+        assert_eq!(
+            validate_landlock_rel_path("pub/..hidden"),
+            Ok("pub/..hidden")
+        );
         assert_eq!(validate_landlock_rel_path("pub/./a.txt"), Ok("pub/./a.txt"));
 
         assert_eq!(validate_landlock_rel_path(""), Err(PathError::Empty));

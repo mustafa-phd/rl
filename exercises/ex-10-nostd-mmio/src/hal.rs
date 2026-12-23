@@ -37,25 +37,25 @@ impl<SPI: SpiDevice, LED: OutputPin> TempSensor<SPI, LED> {
 
     /// اقرأ درجة الحرارة عبر SPI ثم تحكّم بدبوس الإنذار `alert_led`.
     ///
-    /// القواعد المطلوبة:
-    /// 1. نفّذ `self.spi.transfer(&mut rx, &[0x01, 0x00])` مع `let mut rx = [0u8; 2];`
-    ///    وحوّل أي خطأ إلى `DriverError::Spi`.
-    /// 2. درجة الحرارة المقروءة هي `rx[1]`:
-    ///    - إذا كانت `rx[1] >= limit`: استدعِ `self.alert_led.set_high()` (الخطأ → `DriverError::Pin`).
-    ///    - وإلا: استدعِ `self.alert_led.set_low()` (الخطأ → `DriverError::Pin`).
-    /// 3. أعد `Ok(rx[1])`.
-    #[allow(unused_variables)]
+    /// العقد البروتوكولي:
+    /// 1. أرسل أمر القراءة ذي البايتَين `[0x01, 0x00]` واستقبل بايتَين عبر `SpiDevice::transfer`
+    ///    (حوّل أي عطل ناقل إلى `DriverError::Spi`).
+    /// 2. درجة الحرارة المقروءة تقع في البايت الثاني من الاستجابة (`rx[1]`):
+    ///    - فعّل الإنذار (`high`) عند بلوغ أو تجاوز العتبة `limit` (`>=`)، وإلا أطفئه (`low`)،
+    ///      مع تحويل أي عطل دبوس إلى `DriverError::Pin`.
+    /// 3. أعد درجة الحرارة المقروءة عند النجاح.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn poll_and_alert(&mut self, limit: u8) -> Result<u8, DriverError> {
-        todo!("اقرأ عبر self.spi.transfer ثم اضبط self.alert_led حسب حدّ limit")
+        todo!("نفّذ قراءة المستشعر عبر SPI والتحكم بدبوس الإنذار وفق العقد البروتوكولي")
     }
 }
 
-/// أرسل نبضة إعادة ضبط (Reset Pulse) على دبوس إخراج: `set_low()` ثم `set_high()`.
+/// أرسل نبضة إعادة ضبط (Reset Pulse) على دبوس إخراج: خفض (`low`) ثم رفع (`high`).
 ///
-/// تلميح: أوقف التنفيذ فورًا بـ `?` إذا فشل `set_low()` دون استدعاء `set_high()`.
-#[allow(unused_variables)]
+/// إذا فشل الخفض الأولي يجب التوقف فورًا وتمرير الخطأ دون محاولة رفع الدبوس.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    todo!("استدعِ pin.set_low()? ثم pin.set_high()")
+    todo!("نفّذ نبضة إعادة الضبط مع تمرير أخطاء العتاد فورًا")
 }
 
 #[cfg(test)]

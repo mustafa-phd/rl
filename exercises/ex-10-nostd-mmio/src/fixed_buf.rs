@@ -55,25 +55,21 @@ impl<const N: usize> FixedBuf<N> {
         core::str::from_utf8(self.as_bytes()).unwrap_or("")
     }
 
-    /// أضف بايتًا واحدًا إلى المخزن أو أعد `Err(BufFull)` عند الامتلاء (`self.len >= N`).
-    #[allow(unused_variables)]
+    /// أضف بايتًا واحدًا إلى المخزن أو أعد `Err(BufFull)` عند امتلاء السعة `N`.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn push_byte(&mut self, byte: u8) -> Result<(), BufFull> {
-        todo!("تحقق من self.len >= N ثم اكتب البايت وزد self.len بمقدار 1")
+        todo!("نفّذ إضافة البايت وفق ثابت السعة في تعليق التوثيق")
     }
 
-    /// انسخ شريحة `bytes` بالكامل أو ارفضها بـ `Err(BufFull)` دون كتابة جزئية.
-    ///
-    /// تلميح: تحقّق من `bytes.len() > self.remaining()` (وليس `self.len + bytes.len() > N`)
-    /// لتفادي فيضان `usize`، ثم استخدم `copy_from_slice` وزد `self.len`.
-    #[allow(unused_variables)]
+    /// انسخ شريحة `bytes` بالكامل أو ارفضها بـ `Err(BufFull)` دون كتابة جزئية ودون فيضان حسابي.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), BufFull> {
-        todo!("تحقق من السعة المتبقية دون فيضان ثم انسخ الشريحة بالكامل")
+        todo!("نفّذ نسخ الشريحة بالكامل مع حماية الفيضان وعدم الكتابة الجزئية")
     }
 
-    /// فرّغ المخزن لإعادة استخدامه (`self.len = 0`) دون إعادة تخصيص.
+    /// فرّغ المخزن لإعادة استخدامه دون إعادة تخصيص.
     pub fn clear(&mut self) {
-        // ثابت مكسور عمدًا: لا يعيد self.len إلى الصفر!
-        // أصلحه بتصفير self.len.
+        // ثابت مكسور عمدًا: لا يفرّغ المخزن!
     }
 }
 
@@ -84,11 +80,10 @@ impl<const N: usize> Default for FixedBuf<N> {
 }
 
 impl<const N: usize> Write for FixedBuf<N> {
-    /// طبّق التنسيق النصي لـ `write!` عبر تفويض `self.push_slice(s.as_bytes())`
-    /// وتحويل خطأ `BufFull` إلى `fmt::Error`.
-    #[allow(unused_variables)]
+    /// طبّق التنسيق النصي لـ `core::fmt::Write` مع تحويل خطأ الامتلاء إلى `fmt::Error` دون كتابة جزئية.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        todo!("استدعِ self.push_slice(s.as_bytes()).map_err(|_| fmt::Error)")
+        todo!("نفّذ Write::write_str فوق FixedBuf دون تخصيص Heap")
     }
 }
 

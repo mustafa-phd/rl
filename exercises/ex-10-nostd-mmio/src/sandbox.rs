@@ -34,18 +34,16 @@ pub const WORKER_ALLOWED_SYSCALLS: [u32; 4] = [0, 1, 11, 231];
 
 /// قيّم استدعاء نظام عبر مرشّح `seccomp-bpf` بقائمة بيضاء صارمة (`Default-Deny`).
 ///
-/// القواعد المطلوبة بالترتيب:
-/// 1. تحقّق **أولًا** من `data.arch == AuditArch::X86_64`؛ أي معمارية أخرى (مثل `I386Compat`
-///    عبر `int 0x80` حيث الرقم 11 هو `execve`!) تُعاد لها `SeccompVerdict::KillProcess` فورًا.
-/// 2. ارفض أي استدعاء يحمل بتّ `X32_SYSCALL_BIT` (`(data.nr & X32_SYSCALL_BIT) != 0`) بـ `KillProcess`.
-/// 3. إذا طابق `data.nr` أحد أرقام `WORKER_ALLOWED_SYSCALLS` فأعد `SeccompVerdict::Allow`.
-/// 4. إذا كان `data.nr == SYS_STATX` فأعد `SeccompVerdict::Errno(ENOSYS)`.
-/// 5. أي استدعاء آخر (مثل `execve=59` أو `socket=41`) يُقابل افتراضيًا بـ `SeccompVerdict::KillProcess`.
-#[allow(unused_variables)]
+/// الثوابت الأمنية بالترتيب:
+/// 1. التحقق **أولًا** من تطابق معمارية `AuditArch::X86_64`؛ أي معمارية أخرى (مثل `I386Compat`
+///    عبر `int 0x80` حيث الرقم `11` هو `execve`!) تُقابل بـ `SeccompVerdict::KillProcess` فورًا.
+/// 2. رفض أي استدعاء يحمل بتّ `X32_SYSCALL_BIT` بـ `SeccompVerdict::KillProcess`.
+/// 3. السماح فقط بأرقام `WORKER_ALLOWED_SYSCALLS`، وإعادة `SeccompVerdict::Errno(ENOSYS)`
+///    لاستدعاء `SYS_STATX` الاختياري.
+/// 4. قتل العملية افتراضيًا (`SeccompVerdict::KillProcess`) لأي استدعاء خارج القائمة البيضاء.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
-    todo!(
-        "تحقّق أولًا من AuditArch::X86_64 وغياب X32_SYSCALL_BIT ثم افحص القائمة البيضاء وإلا أعد KillProcess"
-    )
+    todo!("نفّذ سياسة seccomp-bpf وفق الثوابت الأمنية بالترتيب")
 }
 
 /// أخطاء التحقق من احتواء المسار النسبي بأسلوب Landlock / `RESOLVE_BENEATH`.
@@ -63,20 +61,19 @@ pub enum PathError {
 
 /// تحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب Landlock (`#![no_std]` نقي).
 ///
-/// القواعد المطلوبة بالترتيب:
-/// 1. إذا كان `path.is_empty()` فأعد `Err(PathError::Empty)`.
-/// 2. إذا احتوى `path.as_bytes()` على بايت صفري `0` (`\0`) فأعد `Err(PathError::NulByte)`.
-/// 3. إذا بدأ `path` بـ `'/'` أو `'\\'` فأعد `Err(PathError::AbsolutePath)`.
-/// 4. قسّم المسار عند `'/'` و `'\\'` (`path.split(['/', '\\'])`)؛ إذا كان أي مكوّن يساوي `".."`
-///    فأعد `Err(PathError::ParentTraversal)` (مع السماح بأسماء ملفات عادية تحوي نقطتين مثل `"report..v1.txt"`
-///    ومسارات مثل `"pub/./a.txt"` الطبيعية على Linux).
-/// 5. وإلا أعد `Ok(path)`.
+/// أولوية الرفض المطلوبة:
+/// 1. المسار الفارغ → `Err(PathError::Empty)`.
+/// 2. احتواء أي بايت صفري `NUL` (`\0`) → `Err(PathError::NulByte)`.
+/// 3. المسارات المطلقة البادئة بـ `/` أو `\` → `Err(PathError::AbsolutePath)`.
+/// 4. أي مكوّن مسار كامل يساوي `".."` عبر فواصل `/` أو `\` → `Err(PathError::ParentTraversal)`،
+///    مع قبول أسماء الملفات الصالحة التي تضم نقطتين ضمن اسمها (مثل `"report..v1.txt"` و`"..hidden"` و`"notes.."`)
+///    وقبول مكوّن المجلد الحالي `"."`.
 ///
 /// **ملاحظة نطاق:** تفترض هذه الدالة بيئة **Linux فقط** (لا تفحص بادئات أقراص Windows مثل `C:`
 /// كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه**.
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn validate_landlock_rel_path(path: &str) -> Result<&str, PathError> {
-    todo!("ارفض المسار الفارغ وبايتات NUL والمسارات المطلقة ومكوّنات .. ثم أعد Ok(path)")
+    todo!("نفّذ فحص احتواء المسار النسبي وفق أولوية الرفض المحددة")
 }
 
 #[cfg(test)]
@@ -164,6 +161,12 @@ mod tests {
         assert_eq!(
             validate_landlock_rel_path("report..v1.txt"),
             Ok("report..v1.txt")
+        );
+        assert_eq!(validate_landlock_rel_path("..hidden"), Ok("..hidden"));
+        assert_eq!(validate_landlock_rel_path("notes.."), Ok("notes.."));
+        assert_eq!(
+            validate_landlock_rel_path("pub/..hidden"),
+            Ok("pub/..hidden")
         );
         assert_eq!(validate_landlock_rel_path("pub/./a.txt"), Ok("pub/./a.txt"));
 
