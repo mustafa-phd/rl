@@ -386,7 +386,6 @@ struct PendingChallenge {
 }
 
 /// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
-#[derive(Debug)]
 pub struct WebAuthnVerifier {
     #[allow(dead_code)]
     expected_origin: String,
@@ -396,6 +395,18 @@ pub struct WebAuthnVerifier {
     pending_challenges: HashMap<String, PendingChallenge>,
     #[allow(dead_code)]
     credentials: HashMap<String, StoredPasskey>,
+}
+
+impl fmt::Debug for WebAuthnVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebAuthnVerifier")
+            .field("expected_origin", &self.expected_origin)
+            .field("expected_rp_id_hash", &"[REDACTED]")
+            .field("pending_challenges", &"[REDACTED]")
+            .field("pending_challenges_count", &self.pending_challenges.len())
+            .field("credentials_count", &self.credentials.len())
+            .finish()
+    }
 }
 
 impl WebAuthnVerifier {
@@ -493,7 +504,7 @@ impl TotpReplayGuard {
 // التمرين 4 (درس 6.1ج): مخزن «تذكّرني» وكشف السرقة (RememberMeStore)
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct RememberMeRecord {
     #[allow(dead_code)]
     user_id: u64,
@@ -501,11 +512,29 @@ struct RememberMeRecord {
     validator_hash: [u8; 8],
 }
 
+impl fmt::Debug for RememberMeRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RememberMeRecord")
+            .field("user_id", &self.user_id)
+            .field("validator_hash", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// مخزن جلسات «تذكّرني» بنمط `selector:validator` مع تدوير فوري وكشف سرقة.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RememberMeStore {
     #[allow(dead_code)]
     records: HashMap<String, RememberMeRecord>,
+}
+
+impl fmt::Debug for RememberMeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RememberMeStore")
+            .field("records", &"[REDACTED]")
+            .field("records_count", &self.records.len())
+            .finish()
+    }
 }
 
 impl RememberMeStore {
@@ -553,7 +582,7 @@ impl RememberMeStore {
 // التمرين 5 (درس 6.1ج): حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct PendingOAuthState {
     #[allow(dead_code)]
     session_id: String,
@@ -561,11 +590,29 @@ struct PendingOAuthState {
     expected_issuer: String,
 }
 
+impl fmt::Debug for PendingOAuthState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingOAuthState")
+            .field("session_id", &"[REDACTED]")
+            .field("expected_issuer", &self.expected_issuer)
+            .finish()
+    }
+}
+
 /// حارس ضد `OAuth Mix-Up` و`Login CSRF` يربط `state` بالجلسة ويفرض التحقق الحرفي من `iss` وفق `RFC 9207`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct OAuthMixUpGuard {
     #[allow(dead_code)]
     pending_states: HashMap<String, PendingOAuthState>,
+}
+
+impl fmt::Debug for OAuthMixUpGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthMixUpGuard")
+            .field("pending_states", &"[REDACTED]")
+            .field("pending_states_count", &self.pending_states.len())
+            .finish()
+    }
 }
 
 impl OAuthMixUpGuard {
@@ -762,6 +809,10 @@ mod tests {
 
         // 1. تأكيد صالح ثم رفض إعادة التحدي
         verifier.issue_challenge("ch-1", 7, true).unwrap();
+        let verifier_debug = format!("{verifier:?}");
+        assert!(verifier_debug.contains("[REDACTED]"));
+        assert!(!verifier_debug.contains("ch-1"));
+        assert!(!verifier_debug.contains("171"));
         assert_eq!(
             verifier.issue_challenge("ch-1", 7, true),
             Err(ModernAuthError::DuplicateChallenge)
@@ -1024,6 +1075,19 @@ mod tests {
     fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         let mut store = RememberMeStore::new();
         let laptop = store.issue(42, "sel-laptop", "val-1").unwrap();
+        let store_debug = format!("{store:?}");
+        assert!(store_debug.contains("[REDACTED]"));
+        assert!(!store_debug.contains("sel-laptop"));
+        assert!(!store_debug.contains("val-1"));
+        let rec_debug = format!(
+            "{:?}",
+            RememberMeRecord {
+                user_id: 42,
+                validator_hash: [0xDE, 0xAD, 0xBE, 0xEF, 1, 2, 3, 4],
+            }
+        );
+        assert!(rec_debug.contains("[REDACTED]"));
+        assert!(!rec_debug.contains("222"));
         let _phone = store.issue(42, "sel-phone", "val-phone").unwrap();
         let _other = store.issue(99, "sel-other", "val-other").unwrap();
         assert_eq!(store.active_sessions_for_user(42), 2);
@@ -1135,6 +1199,19 @@ mod tests {
         guard
             .start_flow("st-1", "sess-victim", "https://idp-a.example.com")
             .unwrap();
+        let guard_debug = format!("{guard:?}");
+        assert!(guard_debug.contains("[REDACTED]"));
+        assert!(!guard_debug.contains("st-1"));
+        assert!(!guard_debug.contains("sess-victim"));
+        let pending_debug = format!(
+            "{:?}",
+            PendingOAuthState {
+                session_id: "sess-victim".to_string(),
+                expected_issuer: "https://idp-a.example.com".to_string(),
+            }
+        );
+        assert!(pending_debug.contains("[REDACTED]"));
+        assert!(!pending_debug.contains("sess-victim"));
         assert_eq!(
             guard.start_flow("st-1", "sess-victim", "https://idp-a.example.com"),
             Err(ModernAuthError::DuplicateOAuthState)

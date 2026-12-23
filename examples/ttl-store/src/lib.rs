@@ -163,21 +163,14 @@ where
         self.expiry_queue.peek().map(|Reverse(e)| &e.key)
     }
 
-    /// يعيد أقرب وقت انتهاء (`expires_at_unix`) لسجل حيّ في المخزن.
+    /// يعيد أقرب وقت انتهاء (`expires_at_unix`) لسجل مؤقت حيّ في المخزن بزمن `O(1)`.
     ///
-    /// المسار السريع `O(1)` عند تطابق قمة الكومة مع جيل السجل الحالي؛ وإلا يفحص السجلات الحية.
+    /// يعتمد على ثابت بقاء قمة الكومة حيّة (`live-heap-top invariant`) بعد كل عملية تعديل،
+    /// ولا يعيد السجلات الدائمة (`expires_at_unix == None`).
     pub fn earliest_live_expiry(&self) -> Option<u64> {
-        if let Some(Reverse(top)) = self.expiry_queue.peek()
-            && let Some(rec) = self.entries.get(&top.key)
-            && rec.generation == top.generation
-            && rec.expires_at_unix == Some(top.expires_at_unix)
-        {
-            return Some(top.expires_at_unix);
-        }
-        self.entries
-            .values()
-            .filter_map(|entry| entry.expires_at_unix)
-            .min()
+        self.expiry_queue
+            .peek()
+            .map(|Reverse(top)| top.expires_at_unix)
     }
 
     /// يقلّم جميع السجلات المؤقتة التي انقضى وقت انتهائها (`expires_at_unix <= now_unix`)
@@ -200,6 +193,7 @@ where
                 removed += 1;
             }
         }
+        self.pop_stale_heap_top();
         removed
     }
 
@@ -249,16 +243,65 @@ where
             }));
             self.compact_expiry_queue_if_needed();
         }
+        self.pop_stale_heap_top();
         Some(generation)
     }
 
-    /// يزيل المفتاح من الخريطة فورًا (تُتجاهل مدخلاته القديمة في كومة الانتهاء تلقائيًا عبر الجيل).
+    /// يزيل المفتاح من الخريطة فورًا مع الحفاظ على ثابت بقاء قمة كومة الانتهاء حيّة.
     pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries.remove(key).map(|entry| entry.value)
+        let removed = self.entries.remove(key).map(|entry| entry.value);
+        if removed.is_some() {
+            self.pop_stale_heap_top();
+        }
+        removed
+    }
+
+    /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً (لا يُخلي السجلات الدائمة أبدًا)،
+    /// ويعيد `true` إذا أُخلي سجل بالفعل مع الحفاظ على ثابت قمة الكومة الحيّة.
+    pub fn evict_one_soonest(&mut self) -> bool {
+        while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
+            if self.is_live_expiry_entry(&candidate) {
+                self.entries.remove(&candidate.key);
+                self.pop_stale_heap_top();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً الذي يطابق `predicate` (لا يُخلي السجلات الدائمة أبدًا)،
+    /// ويعيد `true` إذا أُخلي سجل بالفعل مع الحفاظ على ثابت قمة الكومة الحيّة.
+    pub fn evict_soonest_matching<F>(&mut self, mut predicate: F) -> bool
+    where
+        F: FnMut(&V) -> bool,
+    {
+        let mut skipped = Vec::new();
+        let mut evicted = false;
+
+        while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
+            let Some(rec) = self.entries.get(&candidate.key) else {
+                continue;
+            };
+            if rec.generation != candidate.generation
+                || rec.expires_at_unix != Some(candidate.expires_at_unix)
+            {
+                continue;
+            }
+            if predicate(&rec.value) {
+                self.entries.remove(&candidate.key);
+                evicted = true;
+                break;
+            }
+            skipped.push(Reverse(candidate));
+        }
+
+        self.expiry_queue.extend(skipped);
+        self.pop_stale_heap_top();
+        evicted
     }
 
     fn insert_without_prune(
@@ -298,21 +341,23 @@ where
             },
         );
         self.compact_expiry_queue_if_needed();
+        self.pop_stale_heap_top();
         Ok(generation)
     }
 
-    fn evict_one_soonest(&mut self) -> bool {
-        while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
-            let is_live = self.entries.get(&candidate.key).is_some_and(|rec| {
-                rec.generation == candidate.generation
-                    && rec.expires_at_unix == Some(candidate.expires_at_unix)
-            });
-            if is_live {
-                self.entries.remove(&candidate.key);
-                return true;
+    fn is_live_expiry_entry(&self, item: &ExpiryEntry<K>) -> bool {
+        self.entries.get(&item.key).is_some_and(|rec| {
+            rec.generation == item.generation && rec.expires_at_unix == Some(item.expires_at_unix)
+        })
+    }
+
+    fn pop_stale_heap_top(&mut self) {
+        while let Some(Reverse(top)) = self.expiry_queue.peek() {
+            if self.is_live_expiry_entry(top) {
+                break;
             }
+            self.expiry_queue.pop();
         }
-        false
     }
 
     fn compact_expiry_queue_if_needed(&mut self) {
@@ -433,5 +478,82 @@ mod tests {
             evict_store.insert("a".to_string(), 1, 100, 50),
             Err(CapacityExceeded)
         );
+    }
+
+    #[test]
+    fn earliest_live_expiry_stays_live_in_o1_after_stale_top_mutations() {
+        let mut store = BoundedTtlStore::new(6, OverflowPolicy::RejectOnFull);
+        store.insert("k1".to_string(), 1, 1_100, 1_000).unwrap();
+        store.insert("k2".to_string(), 2, 1_200, 1_000).unwrap();
+        store.insert("k3".to_string(), 3, 1_300, 1_000).unwrap();
+        store.insert_permanent("perm".to_string(), 99).unwrap();
+
+        assert_eq!(store.earliest_live_expiry(), Some(1_100));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k1"));
+
+        // Removing the heap top eagerly pops stale top so k2 becomes the live top
+        assert_eq!(store.remove("k1"), Some(1));
+        assert_eq!(store.earliest_live_expiry(), Some(1_200));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k2"));
+
+        // Extending k2's expiry past k3 eagerly pops k2's stale top entry so k3 is now top
+        store.update_expiry("k2", Some(1_500)).unwrap();
+        assert_eq!(store.earliest_live_expiry(), Some(1_300));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k3"));
+
+        // Converting k3 to permanent eagerly pops k3's stale entry so k2 (1_500) is top
+        store.update_expiry("k3", None).unwrap();
+        assert_eq!(store.earliest_live_expiry(), Some(1_500));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k2"));
+
+        // Overwriting k2 via insert with a later expiry updates the live top cleanly
+        store.insert("k2".to_string(), 20, 1_900, 1_000).unwrap();
+        assert_eq!(store.earliest_live_expiry(), Some(1_900));
+
+        // Overwriting k2 as permanent leaves only permanent entries -> None
+        store.insert_permanent("k2".to_string(), 200).unwrap();
+        assert_eq!(store.earliest_live_expiry(), None);
+        assert_eq!(store.peek_expiry_key(), None);
+    }
+
+    #[test]
+    fn evict_soonest_matching_skips_non_matching_and_permanent_entries() {
+        let mut store = BoundedTtlStore::new(5, OverflowPolicy::RejectOnFull);
+        store.insert_permanent("perm".to_string(), false).unwrap();
+        store
+            .insert("locked-soon".to_string(), true, 1_020, 1_000)
+            .unwrap();
+        store
+            .insert("unlocked-mid".to_string(), false, 1_050, 1_000)
+            .unwrap();
+        store
+            .insert("unlocked-late".to_string(), false, 1_090, 1_000)
+            .unwrap();
+
+        // Evict soonest unlocked (`!*locked`) entry: skips locked-soon (1_020) and evicts unlocked-mid (1_050)
+        assert!(store.evict_soonest_matching(|locked| !*locked));
+        assert_eq!(store.get("unlocked-mid"), None);
+        assert_eq!(store.get("locked-soon"), Some(&true));
+        assert_eq!(store.get("unlocked-late"), Some(&false));
+        assert_eq!(store.get("perm"), Some(&false));
+        assert_eq!(store.earliest_live_expiry(), Some(1_020));
+
+        // Second matching eviction removes unlocked-late (1_090) and never touches permanent entry
+        assert!(store.evict_soonest_matching(|locked| !*locked));
+        assert_eq!(store.get("unlocked-late"), None);
+        assert_eq!(store.get("perm"), Some(&false));
+        assert_eq!(store.earliest_live_expiry(), Some(1_020));
+
+        // No temporary unlocked entries left -> returns false without touching permanent entry
+        assert!(!store.evict_soonest_matching(|locked| !*locked));
+        assert_eq!(store.get("locked-soon"), Some(&true));
+        assert_eq!(store.get("perm"), Some(&false));
+
+        // Fallback evict_one_soonest evicts locked-soon and still preserves permanent entry
+        assert!(store.evict_one_soonest());
+        assert_eq!(store.get("locked-soon"), None);
+        assert_eq!(store.get("perm"), Some(&false));
+        assert_eq!(store.earliest_live_expiry(), None);
+        assert!(!store.evict_one_soonest());
     }
 }

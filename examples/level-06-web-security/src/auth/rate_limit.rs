@@ -101,7 +101,7 @@ impl LoginRateLimiter {
             ip_max_failures: ip_max_failures.max(1),
             ip_window_secs: ip_window_secs.max(1),
             ip_lockout_secs: ip_lockout_secs.max(1),
-            ip_records: BoundedTtlStore::new(ip_max_entries.max(1), OverflowPolicy::EvictSoonest),
+            ip_records: BoundedTtlStore::new(ip_max_entries.max(1), OverflowPolicy::RejectOnFull),
         }
     }
 
@@ -190,6 +190,16 @@ impl LoginRateLimiter {
             self.ip_records.update_expiry(client_ip, Some(new_exp));
             locked
         } else {
+            if self.ip_records.len() >= self.ip_records.max_entries() {
+                self.ip_records.prune_expired(now_unix);
+                if self.ip_records.len() >= self.ip_records.max_entries()
+                    && !self
+                        .ip_records
+                        .evict_soonest_matching(|s| s.locked_until.is_none_or(|u| u <= now_unix))
+                {
+                    let _ = self.ip_records.evict_one_soonest();
+                }
+            }
             let mut ip_state = FailureState {
                 window_start: now_unix,
                 failures: 0,

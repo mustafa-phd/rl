@@ -7,6 +7,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use super::SecretMapKey;
+
 /// أخطاء التحقق من تأكيدات `WebAuthn` / `Passkeys`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum WebAuthnError {
@@ -109,16 +111,13 @@ struct PendingChallenge {
 pub struct WebAuthnVerifier {
     expected_origin: String,
     expected_rp_id_hash: [u8; 32],
-    pending_challenges: HashMap<String, PendingChallenge>,
+    pending_challenges: HashMap<SecretMapKey, PendingChallenge>,
     credentials: HashMap<String, StoredPasskey>,
 }
 
 impl Drop for WebAuthnVerifier {
     fn drop(&mut self) {
         self.expected_rp_id_hash.zeroize();
-        for (mut challenge, _) in self.pending_challenges.drain() {
-            challenge.zeroize();
-        }
         for (mut cred_id, _) in self.credentials.drain() {
             cred_id.zeroize();
         }
@@ -174,11 +173,11 @@ impl WebAuthnVerifier {
         expected_user_id: u64,
         require_uv: bool,
     ) -> Result<(), WebAuthnError> {
-        let challenge = challenge.into();
-        if challenge.trim().is_empty() {
+        let challenge = SecretMapKey::new(challenge);
+        if challenge.as_str().trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }
-        if self.pending_challenges.contains_key(&challenge) {
+        if self.pending_challenges.contains_key(challenge.as_str()) {
             return Err(WebAuthnError::DuplicateChallenge);
         }
         self.pending_challenges.insert(

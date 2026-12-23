@@ -28,6 +28,8 @@ pub enum WebhookError {
     InvalidSignature,
     #[error("webhook nonce replay rejected")]
     ReplayedNonce,
+    #[error("webhook nonce replay store capacity exceeded")]
+    NonceCapacityExceeded,
     #[error("webhook nonce store lock poisoned")]
     StatePoisoned,
 }
@@ -61,8 +63,10 @@ fn i64_to_ordered_u64(ts: i64) -> u64 {
 /// - يفحص الحداثة عبر `now_unix.abs_diff(timestamp) <= max_skew_secs` بلا خطر فيضان `i64::MIN`.
 /// - يقارن وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) **قبل** لمس مخزن `nonce`
 ///   حتى لا يستطيع المهاجم إخلاء `nonces` صالحة بطلبات مزوَّرة.
-/// - يحدّ حجم مخزن `seen_nonces` بسياسة **FIFO**؛ وفي بيئات الإنتاج الموزَّعة يُستبدل بمخزن
-///   مشترك مع قيد `UNIQUE` و `TTL > max_skew_secs`.
+/// - يحدّ حجم مخزن `seen_nonces` بسياسة **الرفض المغلق (`RejectOnFull`)** بعد تقليم الـ `nonces`
+///   المنتهية صلاحيتها (يرفض الطلبات الجديدة بـ [`WebhookError::NonceCapacityExceeded`] بدل إخلاء
+///   `nonces` حيّة وقبول إعادة التشغيل)؛ وفي بيئات الإنتاج الموزَّعة يُستبدل بمخزن مشترك
+///   مع قيد `UNIQUE` و `TTL > max_skew_secs`.
 #[derive(Debug)]
 pub struct WebhookVerifier {
     secret: WebhookSecret,
@@ -90,7 +94,7 @@ impl WebhookVerifier {
             secret,
             max_skew_secs,
             state: Mutex::new(WebhookNonceState {
-                store: BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::EvictSoonest),
+                store: BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::RejectOnFull),
             }),
         })
     }
@@ -144,9 +148,10 @@ impl WebhookVerifier {
             return Err(WebhookError::ReplayedNonce);
         }
 
-        let _ = guard
+        guard
             .store
-            .insert(Arc::from(nonce), (), expires_at_ordered, now_ordered);
+            .insert(Arc::from(nonce), (), expires_at_ordered, now_ordered)
+            .map_err(|_| WebhookError::NonceCapacityExceeded)?;
         Ok(())
     }
 

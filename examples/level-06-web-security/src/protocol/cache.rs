@@ -124,7 +124,7 @@ pub fn canonicalize_cache_key(
         || req.path.contains('?')
         || req.path.contains(';')
         || req.path.contains("//")
-        || req.path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || req.path.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || req
             .path
             .split('/')
@@ -155,7 +155,7 @@ pub fn canonicalize_cache_key(
                 || decoded_seg.contains('?')
                 || decoded_seg.contains(';')
                 || decoded_seg.contains("//")
-                || decoded_seg.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || decoded_seg.bytes().any(|b| b <= 0x20 || b == 0x7f)
                 || decoded_seg == "."
                 || decoded_seg == ".."
                 || decoded_seg
