@@ -356,6 +356,22 @@ impl OidcAudience {
             Self::Multiple(auds) => auds.iter().any(|aud| aud == expected),
         }
     }
+
+    /// عدد الجماهير المُعلَنة في المطالبة.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(auds) => auds.len(),
+        }
+    }
+
+    /// يعيد `true` إذا كانت مطالبة الجمهور فارغة.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(aud) => aud.is_empty(),
+            Self::Multiple(auds) => auds.is_empty(),
+        }
+    }
 }
 
 impl From<&str> for OidcAudience {
@@ -376,14 +392,55 @@ impl From<Vec<String>> for OidcAudience {
     }
 }
 
-/// مطالبات رمز الهوية `OIDC ID Token` المبسّطة.
+/// مطالبات رمز الهوية `OIDC ID Token` المبسّطة (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcClaims {
     pub iss: String,
     pub aud: OidcAudience,
+    pub azp: Option<String>,
     pub nonce: String,
+    pub iat: Option<u64>,
     pub exp: u64,
     pub nbf: Option<u64>,
+}
+
+/// سياسة التحقق الحتمية لمطالبات رد نداء `OIDC` (مطابقة لـ OIDC Core §3.1.3.7 و`token-primitives`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcValidationPolicy {
+    pub expected_state: String,
+    pub expected_nonce: String,
+    pub expected_iss: String,
+    pub expected_aud: String,
+    /// الطرف المفوَّض المتوقّع (`azp`) عند تعدد الجماهير؛ إن كان `None` يُفترض أنه `expected_aud`.
+    pub expected_azp: Option<String>,
+    pub now_unix: u64,
+    /// هامش انحراف الساعة المسموح به بالثواني (يجب ألّا يتجاوز `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
+    pub leeway_secs: u64,
+    /// السقف الأقصى المسموح به لعمر الرمز بالثواني (افتراضيًا `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`).
+    pub max_token_age_secs: u64,
+}
+
+impl OidcValidationPolicy {
+    /// ينشئ سياسة تحقق `OIDC` بالقيم الافتراضية الآمنة (`expected_azp: None`، `leeway_secs: 0`،
+    /// و`max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+    pub fn new(
+        expected_state: impl Into<String>,
+        expected_nonce: impl Into<String>,
+        expected_iss: impl Into<String>,
+        expected_aud: impl Into<String>,
+        now_unix: u64,
+    ) -> Self {
+        Self {
+            expected_state: expected_state.into(),
+            expected_nonce: expected_nonce.into(),
+            expected_iss: expected_iss.into(),
+            expected_aud: expected_aud.into(),
+            expected_azp: None,
+            now_unix,
+            leeway_secs: 0,
+            max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        }
+    }
 }
 
 /// أخطاء التحقق من رد نداء `OIDC` ومطالبات الهوية.
@@ -397,30 +454,51 @@ pub enum OidcError {
     IssuerMismatch,
     /// الجمهور `aud` غير مطابق للعميل المتوقّع.
     AudienceMismatch,
-    /// انتهت صلاحية الرمز (`now_unix >= exp`).
+    /// رمز متعدد الجماهير (`aud.len() > 1`) يفتقر إلى مطالبة الطرف المفوَّض `azp` (OIDC Core §3.1.3.7).
+    MissingAuthorizedParty,
+    /// مطالبة الطرف المفوَّض `azp` لا تطابق العميل المتوقّع (`expected_azp.unwrap_or(expected_aud)`).
+    InvalidAuthorizedParty,
+    /// هامش انحراف الساعة `leeway_secs` يتجاوز السقف القياسي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
+    ExcessiveLeeway,
+    /// نافذة زمنية فارغة أو معكوسة (`nbf >= exp`).
+    InvalidTimeWindow,
+    /// طابع الإصدار `iat` غير صالح (`iat >= exp` أو `iat > now_unix.saturating_add(leeway_secs)`).
+    InvalidIssuedAt,
+    /// انتهت صلاحية الرمز (`now_unix >= exp.saturating_add(leeway_secs)`).
     Expired,
-    /// الرمز غير صالح بعد (`now_unix < nbf`).
+    /// الرمز غير صالح بعد (`now_unix.saturating_add(leeway_secs) < nbf`).
     NotYetValid,
+    /// تجاوز عمر الرمز أو المدة المتبقية سقف `max_token_age_secs`.
+    TokenLifetimeExceeded,
 }
 
-/// تحقّق من ثوابت رد نداء `OIDC` بالترتيب التالي:
+/// تحقّق من ثوابت رد نداء `OIDC` وفق OIDC Core 1.0 §3.1.3.7 و`token-primitives` بالترتيب التالي:
 ///
-/// 1. ارفض `state` الفارغ أو غير المطابق بـ `Err(OidcError::StateMismatch)`.
-/// 2. ارفض `nonce` الفارغ أو غير المطابق بـ `Err(OidcError::NonceMismatch)`.
-/// 3. ارفض `claims.iss != expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
-/// 4. ارفض `!claims.aud.contains(expected_aud)` بـ `Err(OidcError::AudienceMismatch)`.
-/// 5. ارفض `now_unix >= claims.exp` بـ `Err(OidcError::Expired)`.
-/// 6. إذا وُجد `claims.nbf` وكان `now_unix < nbf`، أعد `Err(OidcError::NotYetValid)`.
+/// 1. ارفض `state` الفارغ أو غير المطابق (`policy.expected_state != received_state`) بـ `Err(OidcError::StateMismatch)`.
+/// 2. ارفض `nonce` الفارغ أو غير المطابق (`policy.expected_nonce != claims.nonce`) بـ `Err(OidcError::NonceMismatch)`.
+/// 3. ارفض `claims.iss != policy.expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
+/// 4. ارفض `!claims.aud.contains(&policy.expected_aud)` بـ `Err(OidcError::AudienceMismatch)`.
+/// 5. **الطرف المفوَّض `azp` (OIDC Core §3.1.3.7):** حدّد `effective_azp = policy.expected_azp.as_deref().unwrap_or(&policy.expected_aud)`:
+///    - إذا كان `claims.aud.len() > 1`: يجب وجود `claims.azp` (وإلا `MissingAuthorizedParty`) ومطابقته لـ `effective_azp` (وإلا `InvalidAuthorizedParty`).
+///    - إذا كان `claims.aud.len() <= 1` ووُجد `claims.azp = Some(azp)`: يجب مطابقته لـ `effective_azp` (وإلا `InvalidAuthorizedParty`).
+/// 6. **الحدود الزمنية وسقف العمر الثلاثي (بحسابات مشبعة دون فيضان):**
+///    - ارفض `policy.leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` بـ `Err(OidcError::ExcessiveLeeway)`.
+///    - إذا وُجد `claims.nbf = Some(nbf)` وكان `nbf >= claims.exp`، أعد `Err(OidcError::InvalidTimeWindow)`.
+///    - إذا وُجد `claims.iat = Some(iat)` وكان `iat >= claims.exp || iat > policy.now_unix.saturating_add(policy.leeway_secs)`، أعد `Err(OidcError::InvalidIssuedAt)`.
+///    - ارفض `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` بـ `Err(OidcError::Expired)`.
+///    - إذا وُجد `claims.nbf = Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`، أعد `Err(OidcError::NotYetValid)`.
+///    - افرض سقف العمر `policy.max_token_age_secs` (افتراضيًا `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`):
+///      - عند `claims.iat = Some(iat)`: ارفض `claims.exp.saturating_sub(iat) > policy.max_token_age_secs` أو
+///        `policy.now_unix.saturating_sub(iat) > policy.max_token_age_secs` بـ `Err(OidcError::TokenLifetimeExceeded)`.
+///      - عند `claims.iat = None`: ارفض `claims.exp.saturating_sub(policy.now_unix) > policy.max_token_age_secs` بـ `Err(OidcError::TokenLifetimeExceeded)`.
 pub fn validate_oidc_callback(
-    _expected_state: &str,
     _received_state: &str,
-    _expected_nonce: &str,
     _claims: &OidcClaims,
-    _expected_iss: &str,
-    _expected_aud: &str,
-    _now_unix: u64,
+    _policy: &OidcValidationPolicy,
 ) -> Result<(), OidcError> {
-    todo!("تحقق بالترتيب من state و nonce و iss و aud و exp و nbf")
+    todo!(
+        "تحقق بالترتيب من state و nonce و iss و aud و azp والحدود الزمنية (leeway و nbf < exp و iat و exp و nbf وسقف max_token_age_secs الثلاثي)"
+    )
 }
 
 /// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
@@ -532,8 +610,11 @@ pub enum JtiRevocationError {
     },
 }
 
-/// السقف الأقصى الافتراضي لهامش انحراف الساعة المضاف لقائمة إلغاء `jti` (30 ثانية).
+/// السقف الأقصى الافتراضي لهامش انحراف الساعة المضاف لقائمة إلغاء `jti` وتحقق `OIDC` (30 ثانية).
 pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
+
+/// السقف الأقصى الافتراضي الموحّد لعمر رمز `JWT`/`OIDC` بالثواني (3600 ثانية = ساعة واحدة).
+pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
 /// مخزن في الذاكرة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء شامل لهامش الساعة (`TTL + leeway`) وتقليم دوري.
 #[derive(Debug)]
@@ -1062,151 +1143,318 @@ mod tests {
         let claims = OidcClaims {
             iss: "https://idp.example.test".to_string(),
             aud: OidcAudience::from("client-1"),
+            azp: None,
             nonce: "nonce-123".to_string(),
+            iat: Some(1_000),
             exp: 2_000,
             nbf: Some(1_000),
         };
-
-        assert_eq!(
-            validate_oidc_callback(
-                "state-ok",
-                "state-ok",
-                "nonce-123",
-                &claims,
-                "https://idp.example.test",
-                "client-1",
-                1_500,
-            ),
-            Ok(())
+        let policy = OidcValidationPolicy::new(
+            "state-ok",
+            "nonce-123",
+            "https://idp.example.test",
+            "client-1",
+            1_500,
         );
+        assert_eq!(policy.max_token_age_secs, DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
+        assert_eq!(claims.aud.len(), 1);
+        assert!(!claims.aud.is_empty());
 
+        assert_eq!(validate_oidc_callback("state-ok", &claims, &policy), Ok(()));
+
+        // رفض state و nonce و iss و aud غير المطابقة
         assert_eq!(
-            validate_oidc_callback(
-                "state-ok",
-                "state-bad",
-                "nonce-123",
-                &claims,
-                "https://idp.example.test",
-                "client-1",
-                1_500,
-            ),
+            validate_oidc_callback("state-bad", &claims, &policy),
+            Err(OidcError::StateMismatch)
+        );
+        assert_eq!(
+            validate_oidc_callback("", &claims, &policy),
             Err(OidcError::StateMismatch)
         );
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-other",
                 &claims,
-                "https://idp.example.test",
-                "client-1",
-                1_500,
+                &OidcValidationPolicy {
+                    expected_nonce: "nonce-other".to_string(),
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::NonceMismatch)
         );
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
                 &claims,
-                "https://other.example.test",
-                "client-1",
-                1_500,
+                &OidcValidationPolicy {
+                    expected_iss: "https://other.example.test".to_string(),
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::IssuerMismatch)
         );
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
                 &claims,
-                "https://idp.example.test",
-                "client-2",
-                1_500,
+                &OidcValidationPolicy {
+                    expected_aud: "client-2".to_string(),
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::AudienceMismatch)
-        );
-        let multi_aud_claims = OidcClaims {
-            aud: OidcAudience::from(vec!["client-other".to_string(), "client-1".to_string()]),
-            ..claims.clone()
-        };
-        assert_eq!(
-            validate_oidc_callback(
-                "state-ok",
-                "state-ok",
-                "nonce-123",
-                &multi_aud_claims,
-                "https://idp.example.test",
-                "client-1",
-                1_500,
-            ),
-            Ok(())
         );
         let empty_aud_claims = OidcClaims {
             aud: OidcAudience::Multiple(Vec::new()),
             ..claims.clone()
         };
+        assert!(empty_aud_claims.aud.is_empty());
         assert_eq!(
-            validate_oidc_callback(
-                "state-ok",
-                "state-ok",
-                "nonce-123",
-                &empty_aud_claims,
-                "https://idp.example.test",
-                "client-1",
-                1_500,
-            ),
+            validate_oidc_callback("state-ok", &empty_aud_claims, &policy),
             Err(OidcError::AudienceMismatch)
         );
+
+        // OIDC Core 1.0 §3.1.3.7: الرمز متعدد الجماهير يتطلب azp مطابقًا للعميل
+        let multi_aud_without_azp = OidcClaims {
+            aud: OidcAudience::from(vec!["client-other".to_string(), "client-1".to_string()]),
+            azp: None,
+            ..claims.clone()
+        };
+        assert_eq!(multi_aud_without_azp.aud.len(), 2);
+        assert_eq!(
+            validate_oidc_callback("state-ok", &multi_aud_without_azp, &policy),
+            Err(OidcError::MissingAuthorizedParty)
+        );
+
+        let multi_aud_valid_azp = OidcClaims {
+            azp: Some("client-1".to_string()),
+            ..multi_aud_without_azp.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &multi_aud_valid_azp, &policy),
+            Ok(())
+        );
+
+        let multi_aud_bad_azp = OidcClaims {
+            azp: Some("client-other".to_string()),
+            ..multi_aud_without_azp.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &multi_aud_bad_azp, &policy),
+            Err(OidcError::InvalidAuthorizedParty)
+        );
+
+        // عند تحديد expected_azp صراحةً تُطابَق به مطالبة azp
+        let custom_azp_policy = OidcValidationPolicy {
+            expected_azp: Some("client-other".to_string()),
+            ..policy.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &multi_aud_bad_azp, &custom_azp_policy),
+            Ok(())
+        );
+
+        // حتى مع جمهور مفرد: وجود azp غير مطابق يُرفض
+        let single_aud_bad_azp = OidcClaims {
+            azp: Some("client-evil".to_string()),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &single_aud_bad_azp, &policy),
+            Err(OidcError::InvalidAuthorizedParty)
+        );
+        let single_aud_valid_azp = OidcClaims {
+            azp: Some("client-1".to_string()),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &single_aud_valid_azp, &policy),
+            Ok(())
+        );
+
+        // سقف هامش انحراف الساعة <= DEFAULT_JWT_MAX_LEEWAY_SECS
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
                 &claims,
-                "https://idp.example.test",
-                "client-1",
-                1_999,
+                &OidcValidationPolicy {
+                    leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+                    ..policy.clone()
+                },
+            ),
+            Err(OidcError::ExcessiveLeeway)
+        );
+
+        // رفض النوافذ الزمنية الفارغة أو المعكوسة (nbf >= exp)
+        let inverted_window = OidcClaims {
+            nbf: Some(2_000),
+            exp: 2_000,
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &inverted_window, &policy),
+            Err(OidcError::InvalidTimeWindow)
+        );
+        let reversed_window = OidcClaims {
+            nbf: Some(2_500),
+            exp: 2_000,
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &reversed_window, &policy),
+            Err(OidcError::InvalidTimeWindow)
+        );
+
+        // رفض iat >= exp أو iat في المستقبل بعد now + leeway
+        let iat_after_exp = OidcClaims {
+            iat: Some(2_000),
+            exp: 2_000,
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &iat_after_exp, &policy),
+            Err(OidcError::InvalidIssuedAt)
+        );
+        let future_iat = OidcClaims {
+            iat: Some(1_531),
+            exp: 2_000,
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                &future_iat,
+                &OidcValidationPolicy {
+                    leeway_secs: 30,
+                    ..policy.clone()
+                },
+            ),
+            Err(OidcError::InvalidIssuedAt)
+        );
+
+        // حدود exp و nbf الدقيقة
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                &claims,
+                &OidcValidationPolicy {
+                    now_unix: 1_999,
+                    ..policy.clone()
+                },
             ),
             Ok(())
         );
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
                 &claims,
-                "https://idp.example.test",
-                "client-1",
-                2_000,
+                &OidcValidationPolicy {
+                    now_unix: 2_000,
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::Expired)
         );
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
                 &claims,
-                "https://idp.example.test",
-                "client-1",
-                2_001,
+                &OidcValidationPolicy {
+                    now_unix: 2_001,
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::Expired)
         );
+        let not_yet_valid_claims = OidcClaims {
+            iat: Some(900),
+            nbf: Some(1_000),
+            ..claims.clone()
+        };
         assert_eq!(
             validate_oidc_callback(
                 "state-ok",
-                "state-ok",
-                "nonce-123",
-                &claims,
-                "https://idp.example.test",
-                "client-1",
-                999,
+                &not_yet_valid_claims,
+                &OidcValidationPolicy {
+                    now_unix: 999,
+                    ..policy.clone()
+                },
             ),
             Err(OidcError::NotYetValid)
+        );
+
+        // سقف العمر الثلاثي (مطابق لـ token-primitives):
+        // 1) exp - iat > max_token_age_secs
+        let long_lived_claims = OidcClaims {
+            iat: Some(1_000),
+            exp: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1,
+            nbf: Some(1_000),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &long_lived_claims, &policy),
+            Err(OidcError::TokenLifetimeExceeded)
+        );
+
+        // 2) now - iat > max_token_age_secs داخل نافذة هامش ما بعد انتهاء exp
+        let exact_max_ttl_claims = OidcClaims {
+            iat: Some(1_000),
+            exp: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            nbf: Some(1_000),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                &exact_max_ttl_claims,
+                &OidcValidationPolicy {
+                    now_unix: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 10,
+                    leeway_secs: 30,
+                    ..policy.clone()
+                },
+            ),
+            Err(OidcError::TokenLifetimeExceeded)
+        );
+
+        // 3) غياب iat (iat: None): الفحص الاحتياطي exp - now <= max_token_age_secs
+        let no_iat_valid = OidcClaims {
+            iat: None,
+            exp: 1_500 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            nbf: Some(1_000),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &no_iat_valid, &policy),
+            Ok(())
+        );
+        let no_iat_too_long = OidcClaims {
+            iat: None,
+            exp: 1_500 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1,
+            nbf: Some(1_000),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback("state-ok", &no_iat_too_long, &policy),
+            Err(OidcError::TokenLifetimeExceeded)
+        );
+
+        // أمان الفيضان عند u64::MAX
+        let max_exp_claims = OidcClaims {
+            iat: None,
+            exp: u64::MAX,
+            nbf: Some(1_000),
+            ..claims
+        };
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                &max_exp_claims,
+                &OidcValidationPolicy {
+                    leeway_secs: 30,
+                    ..policy
+                },
+            ),
+            Err(OidcError::TokenLifetimeExceeded)
         );
     }
 
