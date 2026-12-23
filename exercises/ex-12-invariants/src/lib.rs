@@ -10,6 +10,8 @@
 //! 7. **التمرين 7 (مشروع التخرج — درس 12.5):** الطابور الحلقي `RingQueue<T, N>` بضغط عكسي صريح وترتيب FIFO عبر دورات الالتفاف.
 //! 8. **التمرين 8 (مشروع التخرج — درس 12.5):** محلّل ترويسة إطار ثنائي Big-Endian (`parse_frame_header`) بلا `panic!`.
 //! 9. **التمرين 9 (درس 12.4 — آلة الحالة المختومة):** آلة الحالة `SealedTx<S>` باستخدام `mod sealed` و `PhantomData<fn() -> S>` لمنع الانتقالات غير الصالحة وتزوير الحالات وقت الترجمة.
+//! 10. **تدريبات تشخيص المترجم (`drills/`):** 4 ملفات مستقلة تفشل ترجمتها عمدًا على فخاخ حراسة الثوابت وقت الترجمة.
+//! 11. **تحدي الإنجاز المعماري (`milestone`):** دفتر ثوابت مختوم + طابور إغلاق منظّم + حزمة خصائص حتمية في `src/milestone.rs`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -20,6 +22,8 @@
 
 use core::marker::PhantomData;
 
+pub mod milestone;
+
 // ============================================================================
 // التمرين 1 (درس 12.1): خصائص `Roundtrip` و `Idempotence` (`rle_encode`/`rle_decode` و `normalize_spaces`)
 // ============================================================================
@@ -27,50 +31,49 @@ use core::marker::PhantomData;
 /// رمّز شريحة البايتات `input` بترميز طول التكرار (`Run-Length Encoding`) إلى أزواج `(byte, count)`.
 ///
 /// - يجب أن يحقق كل زوج ناتج الثابت `1 <= count <= u8::MAX`.
-/// - ادمج البايتات المتتالية المتماثلة في زوج واحد حتى `u8::MAX` (255)، ثم افتح زوجًا جديدًا عند التجاوز.
-/// - للشريحة الفارغة `&[]` أعد متجهًا فارغًا `Vec::new()`.
+/// - ادمج البايتات المتتالية المتماثلة في زوج واحد حتى `u8::MAX` (255)، ثم افتح زوجًا جديدًا عند التجاوز
+///   (لا يجوز وجود زوجين متجاورين بنفس البايت إلا إذا بلغ عدّاد الأول `u8::MAX`).
+/// - للشريحة الفارغة `&[]` أعد متجهًا فارغًا.
 pub fn rle_encode(_input: &[u8]) -> Vec<(u8, u8)> {
-    todo!("رمّز البايتات المتتالية إلى أزواج (val, count) بحيث 1 <= count <= u8::MAX")
+    todo!("نفّذ ترميز RLE وفق ثوابت العدّاد والدمج المحدّدة في المواصفة")
 }
 
-/// فك ترميز أزواج `(byte, count)` الناتجة من `rle_encode` لاستعادة البايتات الأصلية.
+/// فك ترميز أزواج `(byte, count)` لاستعادة البايتات الأصلية.
 ///
 /// - يجب أن تتحقق خاصية الرحلة الكاملة (`Roundtrip`): `rle_decode(&rle_encode(x)) == x` لأي شريحة `x`.
+/// - أي زوج بعدّاد صفري `(byte, 0)` لا يُنتج أي بايتات ولا يسبّب `panic!`.
 pub fn rle_decode(_encoded: &[(u8, u8)]) -> Vec<u8> {
-    todo!("كرّر كل قيمة val بمقدار count مرة لإعادة بناء شريحة البايتات الأصلية")
+    todo!("نفّذ فك ترميز RLE لاستعادة الشريحة الأصلية بدقة")
 }
 
-/// طبّع المسافات البيضاء في النص `s` إلى مسافة واحدة بين الكلمات مع إزالة المسافات الطرفية.
+/// طبّع المسافات البيضاء في النص `s` إلى مسافة ASCII مفردة (`' '`) بين الكلمات مع إزالة المسافات الطرفية.
 ///
+/// - يتعامل مع جميع محارف المسافات البيضاء في Unicode (بما فيها `\t` و `\n` و `\r`).
 /// - يجب أن تتحقق خاصية عدم التغيّر بالتكرار (`Idempotence`):
 ///   `normalize_spaces(&normalize_spaces(s)) == normalize_spaces(s)`.
-///
-/// تلميح: استخدم `s.split_whitespace().collect::<Vec<_>>().join(" ")`.
 pub fn normalize_spaces(_s: &str) -> String {
-    todo!("طبّع المسافات المتتالية والطرفية عبر split_whitespace و join(\" \")")
+    todo!("نفّذ تطبيع المسافات البيضاء وفق خاصية Idempotence")
 }
 
 // ============================================================================
 // التمرين 2 (درس 12.2): الحساب المحدود الخالي من الفيضان (`safe_midpoint` و `clamp_u32`)
 // ============================================================================
 
-/// احسب نقطة المنتصف بين `a` و `b` من نوع `u32` دون أي خطر فيضان (`overflow`).
+/// احسب نقطة المنتصف الصحيحة السفلية `floor((a + b) / 2)` بين `a` و `b` من نوع `u32` دون أي فيضان.
 ///
-/// - يجب أن تعمل الدالة حتى عند `a = u32::MAX` و `b = u32::MAX`.
-/// - يجب أن تكون النتيجة تبديلية: `safe_midpoint(a, b) == safe_midpoint(b, a)`.
-///
-/// تلميح: تجنّب `(a + b) / 2`؛ قارن بين `a` و `b` ثم استخدم `lo + (hi - lo) / 2`.
+/// - يجب أن تتطابق النتيجة مع القسمة الصحيحة على الأعداد الرياضية غير المحدودة لكل `(a, b)` في `0..=u32::MAX`.
+/// - يجب أن تكون الدالة تبديلية (`safe_midpoint(a, b) == safe_midpoint(b, a)`) وخالية من أي `panic!`.
 pub fn safe_midpoint(_a: u32, _b: u32) -> u32 {
-    todo!("احسب نقطة المنتصف بين a و b دون فيضان باستخدام lo + (hi - lo) / 2")
+    todo!("احسب نقطة المنتصف الدقيقة بين a و b دون فيضان على كامل مجال u32")
 }
 
 /// قيّد القيمة `val` ضمن النطاق المغلق `[lo, hi]` مع فرض الشرط المسبق `lo <= hi`.
 ///
-/// - تحقّق من الشرط المسبق عبر `assert!(lo <= hi)` (المكافئ التشغيلي لعقد `#[kani::requires(lo <= hi)]`).
+/// - عند انتهاك الشرط المسبق (`lo > hi`) يجب أن تطلق الدالة `panic!` (المكافئ التشغيلي لـ `#[kani::requires(lo <= hi)]`).
 /// - تضمن النتيجة `res` ثلاث خصائص: `res >= lo`، و `res <= hi`، وإذا كان `lo <= val && val <= hi` فإن `res == val`.
 /// - يجب أن تعمل على الحدود القصوى (`0` و `u32::MAX`) دون أي فيضان.
 pub fn clamp_u32(_val: u32, _lo: u32, _hi: u32) -> u32 {
-    todo!("تحقق من assert!(lo <= hi) ثم قيّد val ضمن [lo, hi]")
+    todo!("افرض الشرط المسبق lo <= hi ثم قيّد val ضمن [lo, hi]")
 }
 
 // ============================================================================
@@ -80,13 +83,13 @@ pub fn clamp_u32(_val: u32, _lo: u32, _hi: u32) -> u32 {
 /// ابحث ثنائيًا عن `target` داخل شريحة مرتّبة تصاعديًا `slice` مع فحوص `debug_assert!` للعقود.
 ///
 /// العقود المطلوبة (محاكاة `requires` / `invariant` / `ensures` في Rust القياسي):
-/// - **الشرط المسبق (`requires`):** تحقّق عبر `debug_assert!(slice.windows(2).all(|w| w[0] <= w[1]))`.
-/// - **ثابت الحلقة (`invariant`):** حافظ على النطاق نصف المفتوح `lo <= hi && hi <= slice.len()` عبر `debug_assert!`،
-///   واحسب المنتصف دون فيضان (`let mid = lo + (hi - lo) / 2`) بحيث يتناقص `hi - lo` بصرامة في كل دورة (`decreases`).
-/// - **الشرط اللاحق (`ensures`):** قبل إرجاع `Some(idx)` تحقّق عبر `debug_assert!(slice[idx] == target)`،
+/// - **الشرط المسبق (`requires`):** افرض في وضع التطوير (`debug_assert!`) أن الشريحة غير متناقصة.
+/// - **ثابت الحلقة (`invariant` والتوقف `decreases`):** حافظ على نطاق بحث نصف مفتوح صالح داخل حدود الشريحة
+///   ينكمش طوله بصرامة في كل دورة مع حساب المنتصف دون فيضان.
+/// - **الشرط اللاحق (`ensures`):** عند إرجاع `Some(idx)` تحقّق عبر `debug_assert!` أن `slice[idx] == target`،
 ///   وعند غياب `target` أعد `None`.
 pub fn binary_search_sorted(_slice: &[u32], _target: u32) -> Option<usize> {
-    todo!("أضف debug_assert! للشرط المسبق وثابت الحلقة والشرط اللاحق ونفّذ البحث الثنائي")
+    todo!("نفّذ البحث الثنائي مع فحوص العقود debug_assert! للشرط المسبق وثابت الحلقة والشرط اللاحق")
 }
 
 // ============================================================================
@@ -112,9 +115,9 @@ impl<const N: usize> BoundedIndex<N> {
 
 /// اقرأ العنصر المقابل للفهرس المحروس `idx` من المصفوفة `table` دون إمكانية تجاوز الحدود.
 ///
-/// تلميح: بما أن `BoundedIndex<N>` يفرض `idx.get() < N` عند الإنشاء، فإن `table[idx.get()]` آمن دائمًا.
+/// - يضمن النوع `BoundedIndex<N>` عند الإنشاء أن `idx.get() < N` دائمًا.
 pub fn read_slot<T: Copy, const N: usize>(_table: &[T; N], _idx: BoundedIndex<N>) -> T {
-    todo!("اقرأ العنصر table[idx.get()] بعد حراسة الثابت idx < N في BoundedIndex::new")
+    todo!("اقرأ العنصر المقابل للفهرس المحروس idx من المصفوفة table")
 }
 
 // ============================================================================
@@ -140,11 +143,9 @@ impl PositiveBalance {
     ///
     /// - إذا حدث فيضان سالب (`amount > self.0`) أو أصبحت النتيجة `0`، أعد `None`.
     /// - وإلا أعد `Some(PositiveBalance)` بالقيمة المتبقية.
-    ///
-    /// تلميح: ادمج `self.0.checked_sub(amount)` مع `Self::new`.
     #[allow(clippy::should_implement_trait)]
     pub fn sub(self, _amount: u64) -> Option<Self> {
-        todo!("استخدم self.0.checked_sub(amount).and_then(Self::new) لرفض الصفر والفيضان السالب")
+        todo!("نفّذ الخصم الآمن مع رفض الصفر والفيضان السالب")
     }
 }
 
@@ -178,7 +179,7 @@ impl ValidRange {
 
     /// طول النطاق `end - start`؛ يستحيل حدوث `underflow` لأن الثابت `start <= end` محروس عند الإنشاء.
     pub fn len(&self) -> u32 {
-        todo!("أعد self.end - self.start بعد فرض الثابت start <= end في ValidRange::new")
+        todo!("احسب طول النطاق المحروس دون فيضان سالب")
     }
 
     /// يعيد `true` إذا كان النطاق فارغًا (`start == end`).
@@ -239,24 +240,20 @@ impl<T, const N: usize> RingQueue<T, N> {
     /// أضف عنصرًا إلى ذيل الطابور بضغط عكسي صريح.
     ///
     /// - إذا كان الطابور ممتلئًا (`self.len == N`، بما في ذلك `N == 0`)، أعد `Err(item)` دون `panic!`.
-    /// - وإلا خزّن `Some(item)` في `self.buf[self.tail]`، وحدّث `self.tail` بالتفاف شرطي دون `% N`
-    ///   (عبر دالة مساعدة `advance`: `let next = idx + 1; if next == N { 0 } else { next }`)،
-    ///   وزد `self.len` بمقدار 1 ثم أعد `Ok(())`.
+    /// - وإلا خزّن العنصر في موقع الذيل، والتفّ بالمؤشر ضمن `[0, N)` دون خطر القسمة على صفر،
+    ///   وزِد `len` بمقدار `1` ثم أعد `Ok(())`.
     pub fn try_push(&mut self, _item: T) -> Result<(), T> {
         let _ = (&self.buf, self.head, self.tail);
-        todo!("تحقق من self.len == N لإرجاع Err(item)، ثم خزّن العنصر وحدّث tail و len")
+        todo!("نفّذ try_push وفق ثوابت السعة والالتفاف والضغط العكسي")
     }
 
     /// أخرج أقدم عنصر من مقدمة الطابور بترتيب FIFO.
     ///
     /// - إذا كان الطابور فارغًا (`self.len == 0`)، أعد `None`.
-    /// - وإلا اسحب العنصر عبر `self.buf[self.head].take()`، وحدّث `self.head` بالتفاف شرطي دون `% N`
-    ///   (عبر دالة مساعدة `advance`: `let next = idx + 1; if next == N { 0 } else { next }`)،
-    ///   وأنقص `self.len` بمقدار 1.
+    /// - وإلا أخرج العنصر من موقع المقدمة مع ترك الخانة فارغة، والتفّ بالمؤشر ضمن `[0, N)`
+    ///   دون خطر القسمة على صفر، وأنقص `len` بمقدار `1`.
     pub fn try_pop(&mut self) -> Option<T> {
-        todo!(
-            "تحقق من self.len == 0 لإرجاع None، ثم اسحب self.buf[self.head].take() وحدّث head و len"
-        )
+        todo!("نفّذ try_pop بترتيب FIFO وفق ثوابت الالتفاف")
     }
 }
 
@@ -399,29 +396,40 @@ impl SealedTx<Draft> {
     /// - عند `signature_valid == true`: أعد `Ok(SealedTx<Signed>)` بنفس `id` و `amount`.
     /// - عند `signature_valid == false`: أعد `Err(self)` لإبقاء المعاملة في حالة `Draft`.
     pub fn sign(self, _signature_valid: bool) -> Result<SealedTx<Signed>, Self> {
-        todo!(
-            "عند signature_valid == true انقل (id, amount) إلى SealedTx<Signed>، وإلا أعد Err(self)"
-        )
+        todo!("نفّذ الانتقال الخطّي من Draft إلى Signed عند صلاحية التوقيع")
     }
 }
 
 impl SealedTx<Signed> {
     /// اعتمد المعاملة الموقّعة بالانتقال الخطّي (`Move`) إلى [`Committed`].
     pub fn commit(self) -> SealedTx<Committed> {
-        todo!("انقل (id, amount) من SealedTx<Signed> إلى SealedTx<Committed>")
+        todo!("نفّذ الانتقال الخطّي من Signed إلى Committed")
     }
 }
 
 impl SealedTx<Committed> {
     /// أعد إيصال المعاملة المعتمدة فقط كزوج `(id, amount)`.
     pub fn receipt(&self) -> (u64, u64) {
-        todo!("أعد (self.id, self.amount) للمعاملة المعتمدة")
+        todo!("أعد إيصال المعاملة المعتمدة")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
 
     #[test]
     fn rle_roundtrip_and_nonzero_count_property() {
@@ -452,6 +460,12 @@ mod tests {
                 encoded.iter().all(|&(_, count)| count >= 1),
                 "يجب أن يكون كل عدّاد في RLE أكبر من أو يساوي 1"
             );
+            assert!(
+                encoded
+                    .windows(2)
+                    .all(|w| w[0].0 != w[1].0 || w[0].1 == u8::MAX),
+                "يجب دمج البايتات المتتالية المتماثلة حتى u8::MAX دون تجزئة غير مبرّرة"
+            );
             assert_eq!(
                 rle_decode(&encoded),
                 sample,
@@ -459,11 +473,29 @@ mod tests {
             );
         }
 
+        assert_eq!(rle_decode(&[(0x42, 0)]), Vec::<u8>::new());
         assert_eq!(
             rle_encode(&[1, 1, 1, 2, 2, 3]),
             vec![(1, 3), (2, 2), (3, 1)]
         );
         assert_eq!(rle_encode(&over_max), vec![(0xAA, 255), (0xAA, 45)]);
+
+        let mut seed = 0x51EE_1201u64;
+        for _ in 0..64 {
+            let len = (xorshift64(&mut seed) % 96) as usize;
+            let mut input = Vec::with_capacity(len);
+            for _ in 0..len {
+                input.push((xorshift64(&mut seed) % 5) as u8);
+            }
+            let encoded = rle_encode(&input);
+            assert!(encoded.iter().all(|&(_, count)| count >= 1));
+            assert!(
+                encoded
+                    .windows(2)
+                    .all(|w| w[0].0 != w[1].0 || w[0].1 == u8::MAX)
+            );
+            assert_eq!(rle_decode(&encoded), input);
+        }
     }
 
     #[test]
@@ -493,12 +525,25 @@ mod tests {
     fn safe_midpoint_handles_boundaries_and_symmetry_without_overflow() {
         assert_eq!(safe_midpoint(10, 20), 15);
         assert_eq!(safe_midpoint(20, 10), 15);
+        assert_eq!(safe_midpoint(1, 2), 1);
         assert_eq!(safe_midpoint(0, 0), 0);
         assert_eq!(safe_midpoint(u32::MAX, u32::MAX), u32::MAX);
+        assert_eq!(safe_midpoint(u32::MAX, u32::MAX - 1), u32::MAX - 1);
         assert_eq!(safe_midpoint(u32::MAX - 2, u32::MAX), u32::MAX - 1);
         assert_eq!(safe_midpoint(u32::MAX, u32::MAX - 2), u32::MAX - 1);
         assert_eq!(safe_midpoint(0, u32::MAX), u32::MAX / 2);
         assert_eq!(safe_midpoint(u32::MAX, 0), u32::MAX / 2);
+
+        let mut seed = 0xA11C_1202u64;
+        for _ in 0..256 {
+            let a = xorshift64(&mut seed) as u32;
+            let b = (xorshift64(&mut seed) >> 32) as u32;
+            let oracle = ((u64::from(a) + u64::from(b)) / 2) as u32;
+            let ab = safe_midpoint(a, b);
+            let ba = safe_midpoint(b, a);
+            assert_eq!(ab, oracle);
+            assert_eq!(ab, ba);
+        }
     }
 
     #[test]
@@ -526,6 +571,23 @@ mod tests {
                 assert_eq!(res, val);
             }
             assert_eq!(res, expected);
+            assert_eq!(clamp_u32(res, lo, hi), res);
+        }
+
+        let mut seed = 0xB0B_1202u64;
+        for _ in 0..128 {
+            let a = xorshift64(&mut seed) as u32;
+            let b = xorshift64(&mut seed) as u32;
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            let v1 = xorshift64(&mut seed) as u32;
+            let v2 = xorshift64(&mut seed) as u32;
+            let c1 = clamp_u32(v1, lo, hi);
+            let c2 = clamp_u32(v2, lo, hi);
+            assert!(c1 >= lo && c1 <= hi);
+            assert_eq!(clamp_u32(c1, lo, hi), c1);
+            if v1 <= v2 {
+                assert!(c1 <= c2);
+            }
         }
 
         // الشرط المسبق lo <= hi يجب أن يطلق panic! عند مخالفته
@@ -547,6 +609,16 @@ mod tests {
         assert_eq!(binary_search_sorted(&xs, 7), None);
         assert_eq!(binary_search_sorted(&xs, 22), None);
         assert_eq!(binary_search_sorted(&xs, u32::MAX), None);
+
+        let large: Vec<u32> = (0..65u32).map(|i| i * 3 + 1).collect();
+        for (idx, &val) in large.iter().enumerate() {
+            assert_eq!(binary_search_sorted(&large, val), Some(idx));
+            assert_eq!(binary_search_sorted(&large, val - 1), None);
+        }
+        assert_eq!(
+            binary_search_sorted(&large, large[large.len() - 1] + 1),
+            None
+        );
 
         let dups = [1, 4, 4, 4, 9, 9];
         let idx4 = binary_search_sorted(&dups, 4).expect("يجب إيجاد القيمة المكررة 4");
@@ -634,6 +706,28 @@ mod tests {
         }
         assert!(q.is_empty());
         assert_eq!(q.try_pop(), None);
+
+        // نموذج مرجعي ذو حالة (Stateful VecDeque Oracle) عبر 500 عملية التفاف متتابعة
+        let mut sut: RingQueue<u16, 5> = RingQueue::new();
+        let mut model: VecDeque<u16> = VecDeque::with_capacity(5);
+        let mut seed = 0xD00D_1207u64;
+        for step in 0..500u16 {
+            if xorshift64(&mut seed).is_multiple_of(2) {
+                let sut_res = sut.try_push(step);
+                let model_res = if model.len() < 5 {
+                    model.push_back(step);
+                    Ok(())
+                } else {
+                    Err(step)
+                };
+                assert_eq!(sut_res, model_res);
+            } else {
+                assert_eq!(sut.try_pop(), model.pop_front());
+            }
+            assert_eq!(sut.len(), model.len());
+            assert_eq!(sut.is_empty(), model.is_empty());
+            assert_eq!(sut.is_full(), model.len() == 5);
+        }
     }
 
     #[test]
@@ -692,6 +786,30 @@ mod tests {
                 payload_len: 1024,
             })
         );
+
+        // شريحة أطول من الترويسة (ترويسة + بايتات حمولة) وطول حمولة صفري وأولوية الأخطاء
+        let with_trailing = [b'R', b'L', 1, 9, 0, 0, 0, 1, 0, 0, 0xDE, 0xAD];
+        assert_eq!(
+            parse_frame_header(&with_trailing),
+            Ok(FrameHeader {
+                version: 1,
+                kind: 9,
+                seq: 1,
+                payload_len: 0,
+            })
+        );
+        assert_eq!(
+            parse_frame_header(&[b'X', b'X', 9, 0, 0]),
+            Err(FrameError::Truncated)
+        );
+        assert_eq!(
+            parse_frame_header(&[b'X', b'X', 9, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
+            Err(FrameError::InvalidMagic)
+        );
+        assert_eq!(
+            parse_frame_header(&[b'R', b'L', 9, 0, 0, 0, 0, 0, 0xFF, 0xFF]),
+            Err(FrameError::UnsupportedVersion(9))
+        );
     }
 
     #[test]
@@ -724,5 +842,62 @@ mod tests {
         assert_eq!(committed.id(), 7);
         assert_eq!(committed.amount(), 500);
         assert_eq!(committed.receipt(), (7, 500));
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_private_witness_constructor.rs",
+            "02_sealed_typestate_transition.rs",
+            "03_const_generic_bounds_token.rs",
+            "04_zero_sized_proof_token_linear.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_12_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
     }
 }

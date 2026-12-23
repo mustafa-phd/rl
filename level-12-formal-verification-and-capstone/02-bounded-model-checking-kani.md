@@ -64,8 +64,8 @@ mod verification {
 - **`#[kani::proof]` (نقطة دخول البرهان):** سمة إجرائية تُسجّل الدالة كـ **حزمة تحقق (`Proof Harness`)** شبيهة بـ `#[test]`، لكن بدل تشغيلها بقيمة ملموسة، يبدأ Kani التنفيذ الرمزي من هذه الدالة ويحوّل جميع مساراتها الممكنة إلى صيغة منطقية (`CNF`) لمحرك SAT/SMT.
 - **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا كتبنا `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
-- **تطبيق عملي قابل للتشغيل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و`clamp_u32` و`RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/)؛ شغّل `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification` أو `cargo kani -Z function-contracts -Z stubbing` (مطابقًا لـ [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
-- **مختبر بداية عملي (`Starter Lab`):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و`clamp_u32`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **حزمة مرجعية للمقارنة بعد الحل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و`clamp_u32` و`RingBuffer` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/)؛ شغّل `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification` أو `cargo kani -Z function-contracts -Z stubbing` (مطابقًا لـ [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و`clamp_u32`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -240,7 +240,20 @@ cargo kani --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete
 
 ### 6. قراءة حالات تقرير Kani وتشخيص انفجار الحالات (`State Explosion Triage`)
 
-عند تشغيل `cargo kani` في خط أنابيب CI، يمرّ الكود عبر السلسلة **`rustc MIR -> GotoC -> CBMC -> SAT Solver (CaDiCaL / Kissat)`** ويُخرج حالة محددة لكل فحص:
+عند تشغيل `cargo kani` في خط أنابيب CI، يمرّ الكود عبر سلسلة التحويل الرمزي التالية ويُخرج حالة محددة لكل فحص:
+
+```text
+  Rust Source (#[kani::proof])
+        │
+        ▼  rustc --cfg kani
+     [ MIR ] ──► [ GotoC ] ──► [ CBMC Unwinding (N) ] ──► [ SAT: CaDiCaL / Kissat ]
+                                                                   │
+                                       ┌───────────────────────────┴───────────────────────────┐
+                                       ▼                                                       ▼
+                            [ SUCCESS + cover! SATISFIED ]                    [ FAILURE + Counterexample ]
+                            برهان كامل ضمن حد unwind(N)                       ──► --concrete-playback
+                                                                                  (يولّد #[test] حتمي لـ CI)
+```
 
 | حالة الفحص في تقرير Kani | المعنى الهندسي الدقيق | الإجراء المطلوب |
 | --- | --- | --- |

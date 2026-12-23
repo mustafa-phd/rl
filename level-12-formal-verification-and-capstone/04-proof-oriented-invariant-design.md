@@ -51,7 +51,9 @@ cargo asm --release my_crate::read_slot
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
 
 - **`BoundedIndex<const N: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `N` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `BoundedIndex<4>` و `BoundedIndex<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك فهرسة `[u32; 4]` بفهرس `BoundedIndex<8>`!
-- **الانتقالات المختومة (`Transaction<S: TxState>` بـ `PhantomData<fn() -> S>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Draft → Signed → Committed`) من فرضية يحتاج المدقّق الصوري لإثباتها وقت التشغيل إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي (لتفاصيل `E0392`، التباين، منع تسرّب `!Send`/`!Sync`، وختم `mod sealed` راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
+- **الانتقالات المختومة (`Transaction<S: TxState>` بـ `PhantomData<fn() -> S>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Draft → Signed → Committed`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
+  - **لماذا `PhantomData<fn() -> S>` بدل `PhantomData<S>`؟** لأن `PhantomData<S>` يُشبع خطأ `E0392` (معامل نوع غير مستخدَم) لكنه يعامل الهيكل كأنه **يملك** قيمة من `S`؛ فإذا كان `S` غير `Send`/`Sync` تسرب ذلك إلى `Transaction<S>`. أما `PhantomData<fn() -> S>` فهو علامة صفرية الحجم (`0` بايت) ترضي `E0392` دون ملكية ودون تسريب `!Send`/`!Sync`.
+  - **لماذا `pub struct Draft(());` بحقل خاص مع `mod sealed`؟** إخفاء الحقل `()` يمنع الشيفرة الخارجية من بناء `Committed(())` مباشرةً (`E0451`)، بينما تمنع السمة الخاصة `mod sealed { pub trait Sealed {} }` أي حزمة خارجية من تنفيذ `TxState` لنوع مزوّر (لمزيد من التوسّع الاختياري راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 - **`(v > 0).then_some(Self(v))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(v)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
 
 ### خطأ قريب (Near-Miss)
@@ -72,14 +74,29 @@ fn main() {
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (`Representation Invariant`)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
-- **حزمة مرافقة في المستودع:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و**Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و**Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
-- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **حزمة مرجعية للمقارنة بعد الحل:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و**Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و**Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` مع **4 تدريبات تشخيص أخطاء مترجم** في `drills/` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
 
 ---
 
 ## تطبيق `Sealed Typestate` لتقليص عبء البرهان الصوري (`Transaction<S>`)
 
-بتطبيق قواعد `Typestate` المختوم من [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md) على آلة المعاملات `Transaction<S>`، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية (مثل اعتماد معاملة غير موقّعة أو إعادة توقيعها)، فلا يبقى على `Kani`/`Verus`/`Creusot` سوى إثبات منطق التوقيع والمبالغ نفسه:
+بتطبيق قواعد `Typestate` المختوم أعلاه على آلة المعاملات `Transaction<S>`، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية (مثل اعتماد معاملة غير موقّعة أو إعادة توقيعها)، فلا يبقى على `Kani`/`Verus`/`Creusot` سوى إثبات منطق التوقيع والمبالغ نفسه:
+
+```text
+  تدفق الانتقالات الخطّية (Move Semantics) المحروس وقت الترجمة:
+
+  Transaction<Draft> ── sign(true) ──► Transaction<Signed> ── commit() ──► Transaction<Committed>
+         │     ▲                                                                   │
+   sign(false) │ (يُعيد Draft)                                                receipt()
+         └─────┘                                                             (مسموح هنا فقط)
+
+  ✘ draft.commit()          => خطأ ترجمة E0599 (الانتقال غير معرّف على Draft)
+  ✘ Committed(())           => خطأ ترجمة E0451 (حقل العلامة خاص)
+  ✘ impl TxState for Forged => خطأ ترجمة (mod sealed يمنع التزوير)
+```
+
+وفيما يلي التنفيذ الكامل لآلة الحالة المختومة `Transaction<S>` بصفر كلفة تشغيل للعلامة (`size_of == 16` بايت فقط):
 
 ```rust
 mod tx {

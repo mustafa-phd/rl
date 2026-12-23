@@ -18,7 +18,7 @@
 
 - **لمن هذا الكورس؟** لمهندسي الأنظمة الحرجة، مهندسي أمن البروتوكولات، ومطوّري Rust المتقدمين الراغبين في إتقان البرهان الصوري وتصميم الأنظمة عالية الموثوقية.
 - **المتطلبات المسبقة:** إتقان نظام أنواع Rust (`Typestate`/`Newtype`) والاختبارات وأساسيات التزامن والبروتوكولات الثنائية (مراجعة اختيارية: [المستوى 2](../level-02-domain-and-abstractions/README.md) و [المستوى 9](../level-09-networking-crypto-and-pqc/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس 12.1–12.4 لتصعد هرم الثقة تدريجيًا (`proptest` → `Kani` → `Verus`/`Creusot` → تصميم الثوابت)، ثم طبّق `ex-12-invariants` وأكمل مشروع التخرج في الدرس 12.5 و `level-12-verification`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 12.1–12.4 لتصعد هرم الثقة تدريجيًا (`proptest` → `Kani` → `Verus`/`Creusot` → تصميم الثوابت)، ثم نفّذ مختبر البداية `ex-12-invariants` (التمارين + `drills/` + تحدي الإنجاز `src/milestone.rs`)، وأخيرًا قارن حلّك بالحزمة المرجعية `level-12-verification` في الدرس 12.5.
 
 ---
 
@@ -38,9 +38,11 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- نظام التحقق والتخرج رباعي الوحدات (`protocol`، `queue` (`RingQueue`)، `service`، `fuzz`) مع حزم برهان `Kani` وملفات `Verus` (`formal/verus_ring_buffer.rs`) و `Creusot` (`formal/creusot_bounded_counter.rs`): [`../examples/level-12-verification/`](../examples/level-12-verification/)
+> **تنبيه منهجي:** الحزمة التالية **مرجع للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-12-invariants` (التمارين وملفات `drills/` وتحدي الإنجاز `src/milestone.rs`) بنفسك قبل مراجعتها.
+
+- نظام التحقق والتخرج رباعي الوحدات (`protocol`، `queue` (`RingQueue`)، `service`، `fuzz`) مع حزم برهان `Kani` وملفات `Verus` (`formal/verus_ring_buffer.rs`) و `Creusot` (`formal/creusot_bounded_counter.rs`) — مرجع مقارنة: [`../examples/level-12-verification/`](../examples/level-12-verification/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification
@@ -61,9 +63,9 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification 
 ./examples/level-12-verification/verify_formal.sh --only creusot --strict
 ```
 
-### مختبر البداية العملي (`exercises` — 12 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع التخرج غير المحلول (`exercises` — 16 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
+- الحزمة: [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم **16 تمرينًا فاشلًا عمدًا**: النواة (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`)، و**4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
@@ -73,20 +75,21 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
 
 ## مشروع التخرج وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Capstone Deliverable):** وسّع [`../examples/level-12-verification/`](../examples/level-12-verification/) بخاصية `proptest` جديدة وحزمة برهان `#[kani::proof]` (وعقد `Verus`/`Creusot` عند تثبيتهما) تثبت انعدام الفيضان والـ `panic!` وحفظ ثوابت السعة والطول على نواة `RingQueue`/البروتوكول.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Capstone Milestone):** أكمل مشروع التخرج غير المحلول في `exercises/ex-12-invariants/src/milestone.rs` (دفتر الثوابت `Ledger` مع آلة الحالة المختومة `TransferRequest<S>` لحفظ الكتلة النقدية والرتابة التسلسلية، وطابور الإغلاق المنظّم `DrainQueue`، وحزمة الخصائص الحتمية)، وأكمل التمارين الأساسية و**4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-12-invariants/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-12-verification/`](../examples/level-12-verification/) وشغّل `verify_formal.sh`.
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-./examples/level-12-verification/verify_formal.sh \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-12-verification --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-12-invariants --all-targets -- -D warnings \
+  && ./examples/level-12-verification/verify_formal.sh
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-12-invariants` و `level-12-verification` ومثال `capstone_system`.
-- [ ] تكتب خاصية `proptest` تكشف ثغرات الحدود تلقائيًا عبر `Shrinking` دون الاعتماد على أمثلة يدوية فقط.
+- [ ] تجتاز جميع الاختبارات الـ 16 في `ex-12-invariants` (التمارين الأساسية + `drills_compile_and_pass` + `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-12-invariants/drills/` وتفهم سبب كل خطأ (`E0603`/`E0599`/`E0308`/`E0382`).
 - [ ] تميّز بدقة بين ضمانات `proptest` (عشوائي)، `Kani` (محدود)، و `Verus`/`Creusot` (استنتاجي غير محدود).
-- [ ] تفصل النواة المنطقية النقية عن طبقة I/O لتصغير مساحة البرهان وفرض الثوابت في نظام الأنواع.
+- [ ] تفصل النواة المنطقية النقية عن طبقة I/O وتفرض الثوابت عبر `Sealed Typestate` و`DrainQueue` بصفر تحذيرات `clippy -D warnings`.
 
 ---
 
