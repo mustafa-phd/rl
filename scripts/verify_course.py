@@ -129,7 +129,7 @@ REVOCATION_STORE_TRAIT_RE = re.compile(r"\btrait\s+RevocationStore\b[^{]*\{")
 RETENTION_LEEWAY_FN_RE = re.compile(r"\bfn\s+retention_leeway_secs\s*\(")
 JWT_CLAIMS_STRUCT_RE = re.compile(r"\bstruct\s+\w*Claims\w*\s*(?:<[^>]*>)?\s*\{")
 JWT_CLAIMS_FIELD_RE = re.compile(r"\b(?:sub|iss|aud|exp|iat|nbf)\s*:")
-JWT_AUD_STRING_RE = re.compile(r"\baud\s*:\s*String\b")
+JWT_AUD_STRING_RE = re.compile(r"\baud\s*:\s*(?:String|&\s*(?:'[A-Za-z_]\w*\s+)?str)\b")
 JWT_TIMESTAMP_USIZE_RE = re.compile(r"\b(exp|iat|nbf)\s*:\s*usize\b")
 PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
     r"\bpasetors::(?:[\w:]*\bImplicitAssertion\b|\{[^}]*\bImplicitAssertion\b)"
@@ -726,6 +726,15 @@ def verify_security_drift_guardrails(
                 "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
             )
 
+    verify_jwt_claims_guardrails(code, loc, errors)
+
+
+def verify_jwt_claims_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject single-string `aud` (`String`, `&str`, `&'a str`) and `usize` timestamps on JWT Claims structs."""
     for cm in JWT_CLAIMS_STRUCT_RE.finditer(code):
         body = _extract_brace_body(code, cm.end() - 1)
         if body is None:
@@ -735,7 +744,8 @@ def verify_security_drift_guardrails(
         if JWT_AUD_STRING_RE.search(body):
             errors.append(
                 f"{loc}: security-drift lint: JWT `Claims` struct must model `aud` as an "
-                "RFC 7519 `Audience` enum (`One(String)` / `Many(Vec<String>)`), not `aud: String`"
+                "RFC 7519 `Audience` enum (`Single`/`Multiple` or `One`/`Many`), not "
+                "`aud: String`, `aud: &'a str`, or `aud: &str`"
             )
         usize_ts = sorted({m.group(1) for m in JWT_TIMESTAMP_USIZE_RE.finditer(body)})
         if usize_ts:
@@ -744,6 +754,18 @@ def verify_security_drift_guardrails(
                 f"{loc}: security-drift lint: JWT `Claims` struct must use `u64` for "
                 f"Unix timestamps instead of {fields}"
             )
+
+
+def verify_rust_file_jwt_claims_guardrails(
+    rs_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Run JWT `Claims` audience and timestamp guardrails on `.rs` files in `examples/` and `exercises/`."""
+    rel = rs_file.relative_to(repo_root)
+    code = strip_line_comments(text)
+    verify_jwt_claims_guardrails(code, str(rel), errors)
 
 
 def _extract_brace_body(code: str, open_brace_idx: int) -> Optional[str]:
@@ -1596,6 +1618,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             for extra_file in policy_extra_files:
                 extra_text = extra_file.read_text(encoding="utf-8")
                 verify_course_exclusions(extra_file, extra_text, repo_root, errors)
+                if extra_file.suffix == ".rs":
+                    verify_rust_file_jwt_claims_guardrails(
+                        extra_file, extra_text, repo_root, errors
+                    )
             verify_exercise_security_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")

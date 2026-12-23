@@ -21,11 +21,28 @@ pub struct JwtHeaderView<'a> {
     pub kid: &'a str,
 }
 
+/// عرض مستعار لمطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: نص مفرد أو شريحة نصوص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwtAudienceView<'a> {
+    Single(&'a str),
+    Multiple(&'a [&'a str]),
+}
+
+impl JwtAudienceView<'_> {
+    /// يعيد `true` إذا كانت مطالبة الجمهور تحتوي على `expected` حرفيًا.
+    pub fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(aud) => *aud == expected,
+            Self::Multiple(auds) => auds.contains(&expected),
+        }
+    }
+}
+
 /// عرض مستعار لمطالبات `JWT` القياسية (`iss`, `aud`, `exp`, `nbf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtClaimsView<'a> {
     pub iss: &'a str,
-    pub aud: &'a str,
+    pub aud: JwtAudienceView<'a>,
     pub exp: u64,
     pub nbf: Option<u64>,
 }
@@ -86,7 +103,7 @@ pub fn validate_jwt_header(
 /// 1. إذا كان `policy.leeway_secs > MAX_LEEWAY_SECS` أعد `Err(TokenValidationError::ExcessiveLeeway)`
 ///    قبل أي حساب على `exp` أو `nbf` (حتى لا يخفي هامش سماح مفرط رمزًا منتهي الصلاحية).
 /// 2. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
-/// 3. إذا كان `claims.aud != policy.expected_aud` أعد `Err(TokenValidationError::InvalidAudience)`.
+/// 3. إذا كان `!claims.aud.contains(policy.expected_aud)` أعد `Err(TokenValidationError::InvalidAudience)`.
 /// 4. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
 /// 5. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
 ///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
@@ -233,7 +250,7 @@ mod tests {
 
         let ok_claims = JwtClaimsView {
             iss: "https://idp.internal",
-            aud: "orders-api",
+            aud: JwtAudienceView::Single("orders-api"),
             exp: 2_100,
             nbf: Some(1_950),
         };
@@ -261,7 +278,49 @@ mod tests {
         assert_eq!(
             validate_jwt_claims(
                 &JwtClaimsView {
-                    aud: "other-api",
+                    aud: JwtAudienceView::Single("other-api"),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidAudience)
+        );
+
+        // قبول مصفوفة جماهير RFC 7519 تحتوي الجمهور المتوقّع، ورفض غير المطابقة أو الفارغة
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    aud: JwtAudienceView::Multiple(&["analytics-api", "orders-api"]),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    aud: JwtAudienceView::Multiple(&["analytics-api", "billing-api"]),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidAudience)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    aud: JwtAudienceView::Multiple(&[]),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidAudience)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    aud: JwtAudienceView::Single(""),
                     ..ok_claims
                 },
                 &policy

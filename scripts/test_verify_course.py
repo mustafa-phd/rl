@@ -1447,6 +1447,94 @@ struct Claims {
             self.assertTrue(any("Audience" in e for e in bad_errors))
             self.assertTrue(any("u64" in e for e in bad_errors))
 
+            borrowed_aud_block = self._make_block(
+                root,
+                """
+struct JwtClaimsView<'a> {
+    iss: &'a str,
+    aud: &'a str,
+    exp: u64,
+}
+""",
+                rel_path="level-09-networking-crypto-and-pqc/02b-tokens.md",
+            )
+            borrowed_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(borrowed_aud_block, root, borrowed_errors)
+            self.assertEqual(len(borrowed_errors), 1)
+            self.assertIn("Audience", borrowed_errors[0])
+
+    def test_rust_file_jwt_claims_guardrails_scans_examples_and_exercises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ok_rs = root / "examples" / "level-09-crypto-pqc" / "src" / "tokens.rs"
+            ok_rs.parent.mkdir(parents=True, exist_ok=True)
+            ok_text = """
+pub struct JwtClaims {
+    pub sub: String,
+    pub iss: String,
+    pub aud: JwtAudience,
+    pub exp: u64,
+}
+"""
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_jwt_claims_guardrails(ok_rs, ok_text, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ok_ex_rs = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ok_ex_rs.parent.mkdir(parents=True, exist_ok=True)
+            ok_ex_text = """
+pub struct JwtClaimsView<'a> {
+    pub iss: &'a str,
+    pub aud: JwtAudienceView<'a>,
+    pub exp: u64,
+}
+"""
+            ok_ex_errors: list[str] = []
+            verify_course.verify_rust_file_jwt_claims_guardrails(
+                ok_ex_rs, ok_ex_text, root, ok_ex_errors
+            )
+            self.assertEqual(ok_ex_errors, [])
+
+            for label, bad_text in [
+                (
+                    "owned String",
+                    """
+pub struct JwtClaims {
+    pub sub: String,
+    pub iss: String,
+    pub aud: String,
+    pub exp: u64,
+}
+""",
+                ),
+                (
+                    "borrowed &'a str",
+                    """
+pub struct JwtClaimsView<'a> {
+    pub iss: &'a str,
+    pub aud: &'a str,
+    pub exp: u64,
+}
+""",
+                ),
+                (
+                    "borrowed &str",
+                    """
+pub struct JwtClaimsView {
+    pub iss: &str,
+    pub aud: &str,
+    pub exp: u64,
+}
+""",
+                ),
+            ]:
+                bad_errors: list[str] = []
+                verify_course.verify_rust_file_jwt_claims_guardrails(
+                    ok_rs, bad_text, root, bad_errors
+                )
+                self.assertEqual(len(bad_errors), 1, f"expected 1 error for {label}")
+                self.assertIn("Audience", bad_errors[0])
+
     def test_exercise_cors_canonical_port_parity_guardrail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

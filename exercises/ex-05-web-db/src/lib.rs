@@ -331,11 +331,46 @@ pub fn verify_pkce_challenge_ct(_expected_b64: &str, _derived_b64: &str) -> bool
     todo!("قارن السلسلتين بزمن ثابت باستخدام طي XOR على البايتات مع رفض السلاسل الفارغة")
 }
 
+/// مطالبة الجمهور (`aud`) في `OIDC ID Token` وفق RFC 7519 §4.1.3: نص مفرد أو قائمة نصوص.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OidcAudience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl OidcAudience {
+    /// يعيد `true` إذا كانت مطالبة الجمهور تحتوي على `expected` حرفيًا.
+    pub fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(aud) => aud == expected,
+            Self::Multiple(auds) => auds.iter().any(|aud| aud == expected),
+        }
+    }
+}
+
+impl From<&str> for OidcAudience {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_string())
+    }
+}
+
+impl From<String> for OidcAudience {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<Vec<String>> for OidcAudience {
+    fn from(value: Vec<String>) -> Self {
+        Self::Multiple(value)
+    }
+}
+
 /// مطالبات رمز الهوية `OIDC ID Token` المبسّطة.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcClaims {
     pub iss: String,
-    pub aud: String,
+    pub aud: OidcAudience,
     pub nonce: String,
     pub exp: u64,
     pub nbf: Option<u64>,
@@ -363,7 +398,7 @@ pub enum OidcError {
 /// 1. ارفض `state` الفارغ أو غير المطابق بـ `Err(OidcError::StateMismatch)`.
 /// 2. ارفض `nonce` الفارغ أو غير المطابق بـ `Err(OidcError::NonceMismatch)`.
 /// 3. ارفض `claims.iss != expected_iss` بـ `Err(OidcError::IssuerMismatch)`.
-/// 4. ارفض `claims.aud != expected_aud` بـ `Err(OidcError::AudienceMismatch)`.
+/// 4. ارفض `!claims.aud.contains(expected_aud)` بـ `Err(OidcError::AudienceMismatch)`.
 /// 5. ارفض `now_unix >= claims.exp` بـ `Err(OidcError::Expired)`.
 /// 6. إذا وُجد `claims.nbf` وكان `now_unix < nbf`، أعد `Err(OidcError::NotYetValid)`.
 pub fn validate_oidc_callback(
@@ -1016,7 +1051,7 @@ mod tests {
     fn oidc_callback_validates_state_nonce_and_time_claims() {
         let claims = OidcClaims {
             iss: "https://idp.example.test".to_string(),
-            aud: "client-1".to_string(),
+            aud: OidcAudience::from("client-1"),
             nonce: "nonce-123".to_string(),
             exp: 2_000,
             nbf: Some(1_000),
@@ -1079,6 +1114,38 @@ mod tests {
                 &claims,
                 "https://idp.example.test",
                 "client-2",
+                1_500,
+            ),
+            Err(OidcError::AudienceMismatch)
+        );
+        let multi_aud_claims = OidcClaims {
+            aud: OidcAudience::from(vec!["client-other".to_string(), "client-1".to_string()]),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &multi_aud_claims,
+                "https://idp.example.test",
+                "client-1",
+                1_500,
+            ),
+            Ok(())
+        );
+        let empty_aud_claims = OidcClaims {
+            aud: OidcAudience::Multiple(Vec::new()),
+            ..claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_callback(
+                "state-ok",
+                "state-ok",
+                "nonce-123",
+                &empty_aud_claims,
+                "https://idp.example.test",
+                "client-1",
                 1_500,
             ),
             Err(OidcError::AudienceMismatch)
