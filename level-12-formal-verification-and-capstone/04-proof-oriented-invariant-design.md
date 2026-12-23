@@ -4,53 +4,53 @@
 
 وبالتوازي مع ذلك، ميّز بدقة بين **ثوابت السلامة (`Safety Invariants`)** و **ثوابت الصلاحية (`Validity Invariants`)** قبل تطبيق **هرم الثقة المتدرج**.
 
-**خريطة الدرس:** نبدأ بمثال `BoundedIndex<const N: usize>` والفرق بين ضمان النوع وحذف LLVM لفحص الحدود، ثم نطبّق `Sealed Typestate` مع `PhantomData<fn() -> S>` ومبدأ `Parse, Don't Validate`، ثم نميّز بين ثوابت السلامة والصلاحية، ونختم بنمط النواة الوظيفية والغلاف الإمرائي.
+**خريطة الدرس:** نبدأ بمثال `CheckedSlot<const N: usize>` والفرق بين ضمان النوع وحذف LLVM لفحص الحدود، ثم نطبّق `Sealed Typestate` مع `PhantomData<fn() -> S>` ومبدأ `Parse, Don't Validate`، ثم نميّز بين ثوابت السلامة والصلاحية، ونختم بنمط النواة الوظيفية والغلاف الإمرائي.
 
-## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`BoundedIndex<N>`) يضمن عدم الـ `panic!`
+## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`CheckedSlot<N>`) يضمن عدم الـ `panic!`
 
 ```rust
-// ثابت رياضي محروس بالنوع: أي قيمة من BoundedIndex<N> مضمونة دائمًا أن تكون < N
+// ثابت رياضي محروس بالنوع: أي قيمة من CheckedSlot<N> مضمونة دائمًا أن تكون < N
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct BoundedIndex<const N: usize>(usize);
+struct CheckedSlot<const N: usize>(usize);
 
-impl<const N: usize> BoundedIndex<N> {
+impl<const N: usize> CheckedSlot<N> {
     // بوابة الإنشاء الوحيدة (Constructor Invariant): تُفحص مرة واحدة عند البناء!
-    fn new(idx: usize) -> Option<Self> {
+    fn try_new(idx: usize) -> Option<Self> {
         (idx < N).then_some(Self(idx))
     }
-    fn get(self) -> usize { self.0 }
+    fn index(self) -> usize { self.0 }
 }
 
 // نواة نقية سهلة البرهنة (بلا I/O ولا Heap ولا panic!)
-fn read_slot<T: Copy, const N: usize>(table: &[T; N], idx: BoundedIndex<N>) -> T {
-    // يضمن النوع BoundedIndex<N> استحالة وقوع panic! هنا منطقيًا لأن idx < N محروس بالبوابة؛
+fn lookup_slot<T: Copy, const N: usize>(table: &[T; N], slot: CheckedSlot<N>) -> T {
+    // يضمن النوع CheckedSlot<N> استحالة وقوع panic! هنا منطقيًا لأن idx < N محروس بالبوابة؛
     // أما حذف LLVM لتعليمة فحص الحدود (Bounds-Check Elision) فيعتمد على التضمين (Inlining)
     // ورؤية المترجم لشرط البناء، ويجب التحقق منه فعليًا عبر `cargo asm --release`!
-    table[idx.get()]
+    table[slot.index()]
 }
 
 fn main() {
     let table = [10u32, 20, 30, 40];
-    let idx = BoundedIndex::<4>::new(2).unwrap();
-    assert_eq!(read_slot(&table, idx), 30);
-    assert!(BoundedIndex::<4>::new(4).is_none());
-    println!("proof-oriented BoundedIndex verified");
+    let slot = CheckedSlot::<4>::try_new(2).unwrap();
+    assert_eq!(lookup_slot(&table, slot), 30);
+    assert!(CheckedSlot::<4>::try_new(4).is_none());
+    println!("proof-oriented CheckedSlot verified");
 }
 ```
 
 **تصحيح هندسي حاسم (النوع مقابل مُحسِّن LLVM):**
 
-- يضمن `BoundedIndex<N>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `idx < N`، **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!**
-- إذا فُصلت `read_slot` عن `BoundedIndex::new` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < N` ويُبقي `panic_bounds_check`؛ تحقّق دائمًا بـ **`cargo asm --release`** ([الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
+- يضمن `CheckedSlot<N>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `idx < N`، **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!**
+- إذا فُصلت `lookup_slot` عن `CheckedSlot::try_new` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < N` ويُبقي `panic_bounds_check`؛ تحقّق دائمًا بـ **`cargo asm --release`** ([الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
 
 ```bash
 # إذا ظهر `core::panicking::panic_bounds_check` في الناتج ففحص الحدود ما زال موجودًا!
-cargo asm --release my_crate::read_slot
+cargo asm --release my_crate::lookup_slot
 ```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
 
-- **`BoundedIndex<const N: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `N` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `BoundedIndex<4>` و `BoundedIndex<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك فهرسة `[u32; 4]` بفهرس `BoundedIndex<8>`!
+- **`CheckedSlot<const N: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `N` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `CheckedSlot<4>` و `CheckedSlot<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك فهرسة `[u32; 4]` بفهرس `CheckedSlot<8>`!
 - **الانتقالات المختومة (`Transaction<S: TxState>` بـ `PhantomData<fn() -> S>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Draft → Signed → Committed`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
   - **لماذا `PhantomData<fn() -> S>` بدل `PhantomData<S>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<S>` و `PhantomData<fn() -> S>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `S`، لكن بينهما فارقان حاسمان:
     - **`PhantomData<S>`** يخبر المترجم أن الهيكل **يملك** قيمة من `S`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `S` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `S` إلى `Transaction<S>` (فيمنع نقل المعاملة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
