@@ -9,7 +9,7 @@
 //! - [`aead`] (الدرس 9.2): تشفير مصادَق `AES-256-GCM`، مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`)،
 //!   مقارنة ثابتة الزمن بـ `subtle`، وتصفير تلقائي للأسرار عبر `zeroize` (`ZeroizeOnDrop`).
 //! - [`pqc`] (الدرس 9.3): تغليف المفاتيح بـ `ML-KEM-768` (FIPS 203)، اشتقاق هجين بـ `HKDF-SHA256`
-//!   مع ربط [`pqc::SuiteId`] والنص المغلّف وربط الأدوار القياسي (`ct_X || pk_X`) عبر
+//!   مع ربط [`pqc::SuiteId`] والنص المغلّف ([`MlKem768Ciphertext`] بطول `1088` بايت) وربط الأدوار القياسي (`ct_X || pk_X`) عبر
 //!   [`HybridKeyBinding`] و [`SecP256r1PublicKey`] و [`derive_hybrid_session_key_with_roles`]،
 //!   والتوقيع الرقمي ما بعد الكمّي بـ `ML-DSA-65` (FIPS 204).
 //! - [`fuzz_targets`] (الدرس 9.4): أهداف اختبار عشوائي خام وواعية بالبنية (`#[derive(Arbitrary)]`)
@@ -58,5 +58,8 @@ pub mod fuzz_targets;
 pub mod pqc;
 pub mod tokens;
 
-pub use pqc::{HybridKeyBinding, SecP256r1PublicKey, derive_hybrid_session_key_with_roles};
+pub use pqc::{
+    HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecP256r1PublicKey,
+    derive_hybrid_session_key_with_roles,
+};
 pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};

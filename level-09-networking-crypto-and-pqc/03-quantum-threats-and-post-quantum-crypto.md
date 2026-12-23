@@ -257,8 +257,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     ];
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
+    msg.extend_from_slice(data); msg.push(0x80);
     while (msg.len() % 64) != 56 { msg.push(0); }
     msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
     for block in msg.chunks_exact(64) {
@@ -284,33 +283,31 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     zeroize_vec(&mut msg);
     let mut out = [0u8; 32];
     for (chunk, word) in out.chunks_exact_mut(4).zip(h) { chunk.copy_from_slice(&word.to_be_bytes()); }
-    zeroize_slice(&mut h);
-    out
+    zeroize_slice(&mut h); out
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u16)]
+const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088; // FIPS 203: طول النص المغلّف الثابت لـ ML-KEM-768
+#[derive(Clone, Copy)] struct MlKem768Ciphertext<'a>(&'a [u8; ML_KEM_768_CIPHERTEXT_LEN]);
+impl<'a> MlKem768Ciphertext<'a> {
+    fn try_from_bytes(b: &'a [u8]) -> Result<Self, &'static str> { b.try_into().map(Self).map_err(|_| "ML-KEM-768 ciphertext must be 1088 bytes") }
+    const fn as_bytes(&self) -> &'a [u8; ML_KEM_768_CIPHERTEXT_LEN] { self.0 }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] #[repr(u16)]
 enum KemSuite { X25519MlKem768 = 0x11EC } // المعرّف القياسي لـ X25519MLKEM768 في TLS 1.3
-
 fn combine_hybrid_secrets(
-    suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32], ct_binding: &[u8], context: &[u8],
+    suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32], ct: MlKem768Ciphertext<'_>, context: &[u8],
 ) -> Result<[u8; 32], &'static str> {
-    if context.is_empty() || ct_binding.is_empty() { return Err("context and ciphertext binding must not be empty"); }
+    if context.is_empty() { return Err("context must not be empty"); }
     let mut ikm = ZeroizingBuffer([0u8; 64]);
-    ikm.0[..32].copy_from_slice(x25519_ss);
-    ikm.0[32..].copy_from_slice(mlkem_ss);
-    let mut transcript = Vec::with_capacity(128 + context.len() + ct_binding.len());
+    ikm.0[..32].copy_from_slice(x25519_ss); ikm.0[32..].copy_from_slice(mlkem_ss);
+    let mut transcript = Vec::with_capacity(128 + context.len() + ML_KEM_768_CIPHERTEXT_LEN);
     transcript.extend_from_slice(b"hybrid-kdf-sha256-v1");
     transcript.extend_from_slice(&(suite as u16).to_be_bytes());
-    for part in [context, ct_binding, &ikm.0[..32], &ikm.0[32..]] {
+    for part in [context, ct.as_bytes().as_slice(), &ikm.0[..32], &ikm.0[32..]] {
         transcript.extend_from_slice(&(part.len() as u64).to_be_bytes());
         transcript.extend_from_slice(part);
     }
-    let out = sha256(&transcript);
-    zeroize_vec(&mut transcript);
-    Ok(out)
+    let out = sha256(&transcript); zeroize_vec(&mut transcript); Ok(out)
 }
-
 fn main() {
     let nist_abc: [u8; 32] = [
         0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
@@ -318,16 +315,16 @@ fn main() {
     ];
     assert_eq!(sha256(b"abc"), nist_abc);
     let (classical, pqc) = ([0x11u8; 32], [0x22u8; 32]);
-    let (ct_a, ct_b) = (b"mlkem768-ct-session-a", b"mlkem768-ct-session-b");
+    let (raw_a, raw_b) = ([0xAAu8; ML_KEM_768_CIPHERTEXT_LEN], [0xBBu8; ML_KEM_768_CIPHERTEXT_LEN]);
+    let (ct_a, ct_b) = (MlKem768Ciphertext::try_from_bytes(&raw_a).unwrap(), MlKem768Ciphertext::try_from_bytes(&raw_b).unwrap());
     let key_v1 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
     let key_v1_repeat = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v1").unwrap();
     let key_v2 = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"tls13-hybrid-v2").unwrap();
     let key_other_ct = combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_b, b"tls13-hybrid-v1").unwrap();
     assert_eq!(key_v1, key_v1_repeat);
-    assert!(key_v1 != classical && key_v1 != pqc);
-    assert_ne!(key_v1, key_v2);       // سياق مختلف => مفتاح مختلف (Domain Separation)
-    assert_ne!(key_v1, key_other_ct); // نص مشفّر مختلف => مفتاح مختلف (Ciphertext Binding)
-    assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, b"", b"ctx").is_err());
+    assert!(key_v1 != classical && key_v1 != pqc && key_v1 != key_v2 && key_v1 != key_other_ct);
+    assert!(MlKem768Ciphertext::try_from_bytes(&raw_a[..1087]).is_err());
+    assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"").is_err());
     println!("hybrid SHA-256 key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768);
 }
 ```
@@ -397,11 +394,12 @@ FixedOutput::finalize_into(expand, (&mut *session_key).into());
 - **منع خلط المجموعات وقت الترجمة في Rust ([`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs)):**
   - **مجموعات موسومة بالنوع (`Suite-Tagged Enum`):** لا تقبل `derive_hybrid_session_key_with_roles` معامل `SuiteId` منفصلًا، بل تقرأ المعرّف مباشرةً من `HybridKeyBinding::X25519MlKem768` (`&[u8; 32]`) أو `HybridKeyBinding::SecP256r1MlKem768` (`SecP256r1PublicKey`)؛ فيصبح إقران `SecP256r1MlKem768` بمفاتيح `X25519` خطأ ترجمة مستحيل الوقوع.
   - **تحقّق تأطير `SEC1` قبل الاشتقاق:** تقبل `SecP256r1PublicKey::try_from_sec1_bytes` مفاتيح `33` بايت ببادئة `0x02`/`0x03` أو `65` بايت ببادئة `0x04` فقط، وترفض أي طول أو بادئة غير صالحة قبل الوصول إلى `HKDF-Expand`.
+  - **فرض طول النص المغلّف لـ `ML-KEM-768` وقت الترجمة (`MlKem768Ciphertext`):** يُغلِّف `MlKem768Ciphertext<'a>` مرجع مصفوفة ثابت الحجم `&'a [u8; 1088]` (`ML_KEM_768_CIPHERTEXT_LEN`) في كلا متغيّري `HybridKeyBinding`، فيرفض المترجم شرائح `&[u8]` الخام، بينما ترفض `MlKem768Ciphertext::try_from_bytes` (وكذلك `derive_hybrid_session_key` و`combine_hybrid_sha256`) أي طول لا يساوي `1088` بايت بالضبط (`PqcError::InvalidCiphertextLength`).
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hmac::<Sha256>`، و `(&mut *session_key).into()`)
 
 - **`#[repr(u16)] enum KemSuite { X25519MlKem768 = 0x11EC }`:** يُثبّت التمثيل الذاكري للمميّز (Discriminant) بحجم `u16` بالضبط ليتطابق مع معرّف البروتوكول على السلك، ويتيح التحويل الصريح `suite as u16` إلى بايتات الشبكة `.to_be_bytes()`.
-- **`&[u8; 32]` مقابل `&[u8]` في توقيع `combine_hybrid_secrets`:** استخدام مرجع مصفوفة ثابتة الحجم `&[u8; 32]` لـ `x25519_ss` و `mlkem_ss` يفرض طول السرّ المشترك (32 بايت) وقت الترجمة بلا فحص طول يدوي، بينما تقبل `ct_binding: &[u8]` و `context: &[u8]` أطوالًا متغيرة.
+- **`&[u8; 32]` و`MlKem768Ciphertext<'_>` مقابل `&[u8]` في توقيع `combine_hybrid_secrets`:** استخدام `&[u8; 32]` لـ `x25519_ss` و`mlkem_ss` والنوع الغلافي `MlKem768Ciphertext<'_>` (فوق `&[u8; 1088]`) لـ `ct` يفرض أطوال الأسرار المشتركة والنص المغلّف لـ `ML-KEM-768` وقت الترجمة بلا فحص طول متكرر داخل المُجمِّع، بينما تبقى `context: &[u8]` شريحةً مرنة الطول لوسم السياق.
 - **`Result<[u8; 32], &'static str>`:** يُعيد المصفوفة الناتجة بالقيمة على المكدّس بلا تخصيص Heap، ويستخدم سلسلة نصية ثابتة `&'static str` للخطأ محفوظة في مقطع `.rodata` طوال عمر البرنامج.
 - **`out.chunks_exact_mut(4).zip(h)`:** يجزّئ مصفوفة الـ 32 بايت إلى 8 شرائح متساوية الحجم `&mut [u8]` (كل منها 4 بايتات بالضبط) لكتابة كلمات حالة SHA-256 الثماني بترتيب Big-Endian دون فحص حدود متكرر داخل الحلقة.
 - **صياغة Turbofish في `Hmac::<Sha256>::new_from_slice(...)` و `SigningKey::<MlDsa65>::generate()`:** الرمز `::<T>` يحدّد معامل النوع العام (خوارزمية التجزئة أو مجموعة معاملات NIST) صراحةً عندما لا يستطيع المترجم استنتاجه من الوسائط وحدها.

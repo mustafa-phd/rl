@@ -14,7 +14,9 @@ use crate::framing::{self, MAX_PAYLOAD};
 use crate::pqc;
 use crate::tokens;
 use arbitrary::{Arbitrary, Unstructured};
+use std::collections::HashSet;
 use std::io::{Cursor, ErrorKind};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 fn take_bounded_bytes<'a>(u: &mut Unstructured<'a>, max_len: usize) -> arbitrary::Result<&'a [u8]> {
@@ -241,11 +243,12 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
 
 /// دالة هدف Fuzzing لاشتقاق المفاتيح الهجينة ما بعد الكمّية ([`pqc::derive_hybrid_session_key`]
 /// و [`pqc::derive_hybrid_session_key_with_roles`] و [`pqc::combine_hybrid_sha256`]
-/// و [`pqc::SecP256r1PublicKey::try_from_sec1_bytes`]) عبر مدخلات `Unstructured` محدودة السقف.
+/// و [`pqc::MlKem768Ciphertext::try_from_bytes`] و [`pqc::SecP256r1PublicKey::try_from_sec1_bytes`])
+/// عبر مدخلات `Unstructured` محدودة السقف.
 ///
-/// تتحقق من أخطاء `EmptyDomainLabel` و `EmptyCiphertext` و `InvalidSecP256r1PublicKey` الدقيقة،
-/// ومن الحتمية عبر `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) وربط الأدوار عند
-/// المدخلات الصالحة.
+/// تتحقق من أخطاء `EmptyDomainLabel` و `InvalidCiphertextLength` و `InvalidSecP256r1PublicKey`
+/// الدقيقة، ومن الحتمية عبر `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) وربط الأدوار
+/// عند المدخلات الصالحة ذات النص المغلّف القياسي (`1088` بايت).
 pub fn fuzz_pqc_kdf(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let Ok(suite_bit) = u.arbitrary::<bool>() else {
@@ -278,6 +281,24 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         return;
     };
 
+    // فحص ثوابت طول النص المغلّف لـ ML-KEM-768 (1088 بايت بالضبط) على مدخلات عشوائية غير موثوقة.
+    match pqc::MlKem768Ciphertext::try_from_bytes(kem_ciphertext) {
+        Ok(ct) => {
+            assert_eq!(kem_ciphertext.len(), pqc::ML_KEM_768_CIPHERTEXT_LEN);
+            assert_eq!(ct.as_bytes().as_slice(), kem_ciphertext);
+        }
+        Err(err) => {
+            assert_ne!(kem_ciphertext.len(), pqc::ML_KEM_768_CIPHERTEXT_LEN);
+            assert_eq!(
+                err,
+                pqc::PqcError::InvalidCiphertextLength {
+                    expected: pqc::ML_KEM_768_CIPHERTEXT_LEN,
+                    actual: kem_ciphertext.len(),
+                }
+            );
+        }
+    }
+
     // فحص ثوابت تأطير SEC1 على مدخلات عشوائية غير موثوقة.
     let raw_sec1_candidate = take_bounded_bytes(&mut u, 70).unwrap_or(info);
     match pqc::SecP256r1PublicKey::try_from_sec1_bytes(raw_sec1_candidate) {
@@ -293,7 +314,8 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         }
     }
 
-    let hkdf_res = pqc::derive_hybrid_session_key(
+    // التحقق من رفض الطول غير القياسي أو التسمية الفارغة في derive_hybrid_session_key على الشريحة الخام.
+    let raw_hkdf_res = pqc::derive_hybrid_session_key(
         suite,
         &classical_shared,
         &pqc_shared,
@@ -301,19 +323,74 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         domain_label,
         info,
     );
+    if domain_label.is_empty() {
+        assert_eq!(raw_hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if kem_ciphertext.len() != pqc::ML_KEM_768_CIPHERTEXT_LEN {
+        assert_eq!(
+            raw_hkdf_res.unwrap_err(),
+            pqc::PqcError::InvalidCiphertextLength {
+                expected: pqc::ML_KEM_768_CIPHERTEXT_LEN,
+                actual: kem_ciphertext.len(),
+            }
+        );
+    } else {
+        assert!(raw_hkdf_res.is_ok());
+    }
+
+    // التحقق من رفض الطول غير القياسي أو السياق الفارغ في combine_hybrid_sha256 على الشريحة الخام.
+    let raw_sha_res = pqc::combine_hybrid_sha256(
+        suite,
+        &classical_shared,
+        &pqc_shared,
+        kem_ciphertext,
+        domain_label,
+    );
+    if domain_label.is_empty() {
+        assert_eq!(raw_sha_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if kem_ciphertext.len() != pqc::ML_KEM_768_CIPHERTEXT_LEN {
+        assert_eq!(
+            raw_sha_res.unwrap_err(),
+            pqc::PqcError::InvalidCiphertextLength {
+                expected: pqc::ML_KEM_768_CIPHERTEXT_LEN,
+                actual: kem_ciphertext.len(),
+            }
+        );
+    } else {
+        assert!(raw_sha_res.is_ok());
+    }
+
+    // بناء نص مغلّف صالح بطول 1088 بايت لتمرين مسارات الاشتقاق الحقيقية دائمًا.
+    let mut valid_kem_ct = [0u8; pqc::ML_KEM_768_CIPHERTEXT_LEN];
+    if kem_ciphertext.len() == pqc::ML_KEM_768_CIPHERTEXT_LEN {
+        valid_kem_ct.copy_from_slice(kem_ciphertext);
+    } else {
+        for (idx, dst) in valid_kem_ct.iter_mut().enumerate() {
+            *dst = kem_ciphertext
+                .get(idx)
+                .copied()
+                .unwrap_or_else(|| classical_shared[idx % 32] ^ pqc_shared[(idx + 7) % 32]);
+        }
+    }
+    let typed_kem_ct = pqc::MlKem768Ciphertext::from_array(&valid_kem_ct);
+
+    let hkdf_res = pqc::derive_hybrid_session_key(
+        suite,
+        &classical_shared,
+        &pqc_shared,
+        &valid_kem_ct,
+        domain_label,
+        info,
+    );
     let raw_hkdf_pair = if domain_label.is_empty() {
         assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
         None
-    } else if kem_ciphertext.is_empty() {
-        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
-        None
     } else {
-        let key1 = hkdf_res.expect("valid HKDF inputs must derive a hybrid session key");
+        let key1 = hkdf_res.expect("valid 1088-byte HKDF inputs must derive a hybrid session key");
         let key2 = pqc::derive_hybrid_session_key(
             suite,
             &classical_shared,
             &pqc_shared,
-            kem_ciphertext,
+            &valid_kem_ct,
             domain_label,
             info,
         )
@@ -322,7 +399,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             other_suite,
             &classical_shared,
             &pqc_shared,
-            kem_ciphertext,
+            &valid_kem_ct,
             domain_label,
             info,
         )
@@ -345,7 +422,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     let x25519_binding = pqc::HybridKeyBinding::X25519MlKem768 {
         initiator_public: &initiator_x25519,
         responder_public: &responder_x25519,
-        kem_ciphertext,
+        kem_ciphertext: typed_kem_ct,
         transcript_context: info,
     };
     assert_eq!(x25519_binding.suite_id(), pqc::SuiteId::X25519MlKem768);
@@ -364,7 +441,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     let p256_binding = pqc::HybridKeyBinding::SecP256r1MlKem768 {
         initiator_public: p256_init_pk,
         responder_public: p256_resp_pk,
-        kem_ciphertext,
+        kem_ciphertext: typed_kem_ct,
         transcript_context: info,
     };
     assert_eq!(p256_binding.suite_id(), pqc::SuiteId::SecP256r1MlKem768);
@@ -387,9 +464,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             pqc::PqcError::EmptyDomainLabel
         );
         assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-    } else if kem_ciphertext.is_empty() {
-        assert_eq!(role_x25519_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
-        assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
     } else {
         let kx1 = role_x25519_res.expect("valid X25519 role-pinned derivation must succeed");
         let kx2 = pqc::derive_hybrid_session_key_with_roles(
@@ -425,7 +499,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
                 pqc::HybridKeyBinding::X25519MlKem768 {
                     initiator_public: &responder_x25519,
                     responder_public: &initiator_x25519,
-                    kem_ciphertext,
+                    kem_ciphertext: typed_kem_ct,
                     transcript_context: info,
                 },
             )
@@ -441,20 +515,18 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         suite,
         &classical_shared,
         &pqc_shared,
-        kem_ciphertext,
+        &valid_kem_ct,
         domain_label,
     );
     if domain_label.is_empty() {
         assert_eq!(sha_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-    } else if kem_ciphertext.is_empty() {
-        assert_eq!(sha_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
     } else {
-        let sha1 = sha_res.expect("valid SHA-256 combiner inputs must derive a hybrid key");
+        let sha1 = sha_res.expect("valid 1088-byte SHA-256 combiner inputs must derive a key");
         let sha2 = pqc::combine_hybrid_sha256(
             suite,
             &classical_shared,
             &pqc_shared,
-            kem_ciphertext,
+            &valid_kem_ct,
             domain_label,
         )
         .expect("repeated SHA-256 hybrid derivation must succeed");
@@ -462,7 +534,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             other_suite,
             &classical_shared,
             &pqc_shared,
-            kem_ciphertext,
+            &valid_kem_ct,
             domain_label,
         )
         .expect("alternate SuiteId SHA-256 derivation must succeed");
@@ -588,18 +660,27 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
     }
 
     // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
-    // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات السياسة الزمنية.
+    // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
+    // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs: None و with_separate_leeways).
     let mut structured_jws_outcome = None;
     let mut u_jws = Unstructured::new(data);
     if let (
         Ok(alg_sel),
         Ok(kid_sel),
         Ok(typ_sel),
+        Ok(jku_sel),
+        Ok(x5u_sel),
         Ok(crit_sel),
         Ok(expected_typ_sel),
+        Ok(pin_kid),
+        Ok(allow_jku_hosts),
         Ok(now_unix),
         Ok(leeway_in_bounds),
         Ok(raw_leeway),
+        Ok(use_separate_leeways),
+        Ok(iat_leeway_in_bounds),
+        Ok(raw_iat_leeway),
+        Ok(has_max_age),
         Ok(max_age_in_bounds),
         Ok(raw_max_age),
         Ok(use_structured_claims),
@@ -609,9 +690,17 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         u_jws.arbitrary::<u8>(),
         u_jws.arbitrary::<u8>(),
         u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<bool>(),
+        u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<u64>(),
         u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<u64>(),
+        u_jws.arbitrary::<bool>(),
+        u_jws.arbitrary::<bool>(),
+        u_jws.arbitrary::<u64>(),
+        u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<bool>(),
         u_jws.arbitrary::<u64>(),
         u_jws.arbitrary::<bool>(),
@@ -621,15 +710,32 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             2 => "none".to_string(),
             _ => take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
         };
-        let kid = match kid_sel % 3 {
-            0 | 1 => PINNED_KID.to_string(),
-            _ => take_bounded_string(&mut u_jws, 32).unwrap_or_default(),
+        let kid = match kid_sel % 5 {
+            0 => None,
+            1 | 2 => Some(PINNED_KID.to_string()),
+            3 => Some("../../etc/passwd".to_string()),
+            _ => Some(take_bounded_string(&mut u_jws, 32).unwrap_or_default()),
         };
         let typ = match typ_sel % 4 {
             0 => None,
             1 => Some("at+jwt".to_string()),
             2 => Some("JWT".to_string()),
             _ => Some(take_bounded_string(&mut u_jws, 24).unwrap_or_default()),
+        };
+        let jku = match jku_sel % 8 {
+            0..=2 => None,
+            3 => Some("https://auth.example.com/jwks.json".to_string()),
+            4 => Some("https://[2001:db8::1]:8443/jwks.json".to_string()),
+            5 => Some("https://169.254.169.254/latest/meta-data/".to_string()),
+            6 => Some("http://auth.example.com/jwks.json".to_string()),
+            _ => Some(take_bounded_string(&mut u_jws, 64).unwrap_or_default()),
+        };
+        let x5u = match x5u_sel % 7 {
+            0..=2 => None,
+            3 => Some("https://auth.example.com:8443/cert.pem".to_string()),
+            4 => Some("https://[2001:db8::1]/cert.pem".to_string()),
+            5 => Some("https://evil.example/cert.pem".to_string()),
+            _ => Some(take_bounded_string(&mut u_jws, 64).unwrap_or_default()),
         };
         let crit = match crit_sel % 4 {
             0..=2 => None,
@@ -647,27 +753,44 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         } else {
             raw_leeway
         };
-        let max_token_age_secs = if max_age_in_bounds {
-            raw_max_age % (tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1)
+        let iat_leeway_secs = if iat_leeway_in_bounds {
+            raw_iat_leeway % (tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1)
         } else {
-            raw_max_age
+            raw_iat_leeway
         };
-        let fuzzed_policy = tokens::JwtValidationPolicy::strict(
+        let max_token_age_secs = if has_max_age {
+            Some(if max_age_in_bounds {
+                raw_max_age % (tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1)
+            } else {
+                raw_max_age
+            })
+        } else {
+            None
+        };
+        let mut fuzzed_policy = tokens::JwtValidationPolicy::strict(
             policy.expected_iss,
             policy.expected_aud,
             expected_typ,
             now_unix,
             leeway_secs,
-            Some(max_token_age_secs),
-        )
-        .with_pinned_kid(PINNED_KID);
+            max_token_age_secs,
+        );
+        if pin_kid {
+            fuzzed_policy = fuzzed_policy.with_pinned_kid(PINNED_KID);
+        }
+        if allow_jku_hosts {
+            fuzzed_policy = fuzzed_policy.with_allowed_jku_hosts(&allowed_hosts);
+        }
+        if use_separate_leeways {
+            fuzzed_policy = fuzzed_policy.with_separate_leeways(leeway_secs, iat_leeway_secs);
+        }
 
         let header = tokens::JwtHeader {
             alg,
-            kid: Some(kid),
+            kid,
             typ,
-            jku: None,
-            x5u: None,
+            jku,
+            x5u,
             crit,
         };
         let claims_bytes: Vec<u8> = if use_structured_claims {
@@ -688,7 +811,11 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                 ),
             };
             let sub = take_bounded_string(&mut u_jws, 32).unwrap_or_default();
-            let iat = Some(u_jws.arbitrary::<u64>().unwrap_or(0));
+            let iat = if u_jws.arbitrary::<bool>().unwrap_or(true) {
+                Some(u_jws.arbitrary::<u64>().unwrap_or(0))
+            } else {
+                None
+            };
             let exp = u_jws.arbitrary::<u64>().unwrap_or(0);
             let nbf = if u_jws.arbitrary::<bool>().unwrap_or(false) {
                 Some(u_jws.arbitrary::<u64>().unwrap_or(0))
@@ -725,6 +852,22 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             );
             if let Ok(claims) = &outcome {
                 assert!(fuzzed_policy.exp_nbf_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+                assert!(fuzzed_policy.iat_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+                if let Some(pinned) = fuzzed_policy.pinned_kid {
+                    assert_eq!(header.kid.as_deref(), Some(pinned));
+                }
+                if let Some(ref url) = header.jku {
+                    assert!(token_primitives::is_allowed_https_url(
+                        url,
+                        fuzzed_policy.allowed_jku_hosts
+                    ));
+                }
+                if let Some(ref url) = header.x5u {
+                    assert!(token_primitives::is_allowed_https_url(
+                        url,
+                        fuzzed_policy.allowed_jku_hosts
+                    ));
+                }
                 assert_eq!(claims.iss, fuzzed_policy.expected_iss);
                 assert!(claims.aud.contains(fuzzed_policy.expected_aud));
                 if let Some(iat) = claims.iat {
@@ -738,6 +881,8 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                         assert!(claims.exp.saturating_sub(iat) <= max_age);
                         assert!(fuzzed_policy.now_unix.saturating_sub(iat) <= max_age);
                     }
+                } else if let Some(max_age) = fuzzed_policy.max_token_age_secs {
+                    assert!(claims.exp.saturating_sub(fuzzed_policy.now_unix) <= max_age);
                 }
                 assert!(
                     fuzzed_policy.now_unix
@@ -1096,6 +1241,55 @@ fn elf64_program_headers_oracle(
     Some(out)
 }
 
+/// محلّل مرجعي مبسّط لجدول ترويسات المقاطع `ELF64` (`Section Header Table`) للاختبار التفاضلي (`Differential Oracle`).
+fn elf64_section_table_oracle<'a>(raw: &'a [u8], hdr: &binary_vm::Elf64Header) -> Option<&'a [u8]> {
+    if hdr.e_shnum == 0 {
+        return Some(&[]);
+    }
+    if hdr.e_shoff < binary_vm::ELF64_HEADER_LEN as u64
+        || hdr.e_shentsize < binary_vm::ELF64_SHDR_MIN_SIZE
+    {
+        return None;
+    }
+    let table_bytes = u64::from(hdr.e_shnum).checked_mul(u64::from(hdr.e_shentsize))?;
+    let start = usize::try_from(hdr.e_shoff).ok()?;
+    let len = usize::try_from(table_bytes).ok()?;
+    let end = start.checked_add(len)?;
+    raw.get(start..end)
+}
+
+/// محلّل مرجعي مبسّط لصيغة الترويسة الاختيارية `PE` (`PE32` / `PE32+`) للاختبار التفاضلي (`Differential Oracle`).
+fn pe_optional_header_format_oracle(
+    raw: &[u8],
+    coff: &binary_vm::PeCoffHeader,
+) -> Option<binary_vm::PeFormat> {
+    if coff.pe_offset < binary_vm::PE_DOS_HEADER_MIN_LEN {
+        return None;
+    }
+    let opt_start = coff
+        .pe_offset
+        .checked_add(4)?
+        .checked_add(binary_vm::PE_COFF_HEADER_LEN)?;
+    let opt_len = usize::from(coff.size_of_optional_header);
+    if opt_len < 2 {
+        return None;
+    }
+    let opt_end = opt_start.checked_add(opt_len)?;
+    let opt = raw.get(opt_start..opt_end)?;
+    let magic = u16::from_le_bytes([opt[0], opt[1]]);
+    match magic {
+        binary_vm::PE32_OPTIONAL_MAGIC if opt_len >= binary_vm::PE32_OPTIONAL_HEADER_MIN_LEN => {
+            Some(binary_vm::PeFormat::Pe32)
+        }
+        binary_vm::PE32_PLUS_OPTIONAL_MAGIC
+            if opt_len >= binary_vm::PE32_PLUS_OPTIONAL_HEADER_MIN_LEN =>
+        {
+            Some(binary_vm::PeFormat::Pe32Plus)
+        }
+        _ => None,
+    }
+}
+
 /// محلّل مرجعي مبسّط لجدول مقاطع `PE/COFF` (`Section Table`) للاختبار التفاضلي (`Differential Oracle`).
 fn pe_section_table_oracle<'a>(raw: &'a [u8], coff: &binary_vm::PeCoffHeader) -> Option<&'a [u8]> {
     if coff.pe_offset < binary_vm::PE_DOS_HEADER_MIN_LEN
@@ -1119,8 +1313,8 @@ fn pe_section_table_oracle<'a>(raw: &'a [u8], coff: &binary_vm::PeCoffHeader) ->
 }
 
 /// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
-/// (بما في ذلك جداول `Program Headers` و `Section Table`) بالمحلّلات المرجعية المبسّطة
-/// لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
+/// (بما في ذلك جداول `Program Headers` و `Section Table` وصيغة `OptionalHeader`)
+/// بالمحلّلات المرجعية المبسّطة لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
 pub fn fuzz_differential_binary(data: &[u8]) {
     let elf_hdr = binary_vm::parse_elf64_header(data).ok();
     assert_eq!(
@@ -1134,6 +1328,11 @@ pub fn fuzz_differential_binary(data: &[u8]) {
             elf64_program_headers_oracle(data, &hdr),
             "ELF64 program headers differential mismatch"
         );
+        assert_eq!(
+            hdr.section_table(data).ok(),
+            elf64_section_table_oracle(data, &hdr),
+            "ELF64 section table differential mismatch"
+        );
     }
 
     let pe_coff = binary_vm::parse_pe_coff_header(data).ok();
@@ -1143,6 +1342,11 @@ pub fn fuzz_differential_binary(data: &[u8]) {
         "PE/COFF differential mismatch"
     );
     if let Some(coff) = pe_coff {
+        assert_eq!(
+            coff.optional_header_format(data).ok(),
+            pe_optional_header_format_oracle(data, &coff),
+            "PE/COFF optional header format differential mismatch"
+        );
         assert_eq!(
             coff.section_table(data).ok(),
             pe_section_table_oracle(data, &coff),
@@ -1188,7 +1392,16 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                 );
             }
         }
-        let _ = hdr.section_table(data);
+        if let Ok(sec_table) = hdr.section_table(data) {
+            assert_eq!(
+                sec_table.len(),
+                usize::from(hdr.e_shnum) * usize::from(hdr.e_shentsize)
+            );
+            if hdr.e_shnum > 0 {
+                assert!(hdr.e_shoff >= binary_vm::ELF64_HEADER_LEN as u64);
+                assert!(hdr.e_shentsize >= binary_vm::ELF64_SHDR_MIN_SIZE);
+            }
+        }
     }
     if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
         assert!(pe_off >= binary_vm::PE_DOS_HEADER_MIN_LEN);
@@ -1202,10 +1415,161 @@ pub fn fuzz_parse_binary(data: &[u8]) {
             .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
             .expect("validated COFF end");
         assert!(min_end <= data.len());
-        let _ = coff.optional_header_format(data);
-        let _ = coff.section_table(data);
+        if let Ok(fmt) = coff.optional_header_format(data) {
+            let opt_len = usize::from(coff.size_of_optional_header);
+            match fmt {
+                binary_vm::PeFormat::Pe32 => {
+                    assert!(opt_len >= binary_vm::PE32_OPTIONAL_HEADER_MIN_LEN);
+                }
+                binary_vm::PeFormat::Pe32Plus => {
+                    assert!(opt_len >= binary_vm::PE32_PLUS_OPTIONAL_HEADER_MIN_LEN);
+                }
+            }
+        }
+        if let Ok(sec_table) = coff.section_table(data) {
+            assert_eq!(
+                sec_table.len(),
+                usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN
+            );
+        }
     }
     fuzz_differential_binary(data);
+}
+
+/// دالة هدف Fuzzing لمولّد الـ `Nonce` الحتمي الرتيب ([`aead::NonceSequence`]):
+/// تتحقق من رتابة أرقام التسلسل وتفرّد كل `Nonce` ومطابقة [`aead::derive_nonce`]
+/// وسقف إعادة توليد المفتاح ([`aead::AeadError::RekeyRequired`]) ورفض فيضان العداد
+/// ([`aead::AeadError::NonceOverflow`]).
+pub fn fuzz_nonce_sequence(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mode) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let steps = usize::from(u.arbitrary::<u8>().unwrap_or(8) % 48);
+
+    let (mut seq_gen, mut expected_next_seq) = match mode % 3 {
+        0 => {
+            let limit = u64::from(u.arbitrary::<u8>().unwrap_or(4) % 32);
+            (aead::NonceSequence::with_limit(static_iv, limit), Some(0))
+        }
+        1 => {
+            let back = u64::from(u.arbitrary::<u8>().unwrap_or(2) % 16);
+            let start = u64::MAX.saturating_sub(back);
+            (
+                aead::NonceSequence::starting_at(static_iv, start),
+                Some(start),
+            )
+        }
+        _ => {
+            let start = u.arbitrary::<u64>().unwrap_or(0);
+            (
+                aead::NonceSequence::starting_at(static_iv, start),
+                Some(start),
+            )
+        }
+    };
+
+    let mut seen_nonces = HashSet::with_capacity(steps);
+    let mut prev_seq: Option<u64> = None;
+    let mut expected_emitted = 0u64;
+
+    for _ in 0..steps {
+        let res = seq_gen.next_nonce();
+        if expected_emitted >= seq_gen.max_messages() {
+            assert_eq!(res, Err(aead::AeadError::RekeyRequired));
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        } else if let Some(exp_seq) = expected_next_seq {
+            let (nonce, seq) = res.expect("NonceSequence below limit and u64::MAX must succeed");
+            assert_eq!(seq, exp_seq);
+            if let Some(prev) = prev_seq {
+                assert!(seq > prev);
+            }
+            assert_eq!(nonce, aead::derive_nonce(&static_iv, seq));
+            assert!(
+                seen_nonces.insert(nonce),
+                "NonceSequence must never emit duplicate nonces"
+            );
+            prev_seq = Some(seq);
+            expected_next_seq = seq.checked_add(1);
+            expected_emitted += 1;
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        } else {
+            assert_eq!(res, Err(aead::AeadError::NonceOverflow));
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        }
+    }
+}
+
+/// دالة هدف Fuzzing للتوقيع الرقمي ما بعد الكمّي `ML-DSA-65` ([`pqc::MlDsa65Signer`]
+/// و [`pqc::verify_ml_dsa_65`]) مع تخزين زوج المفاتيح مؤقتًا في [`OnceLock`] لتسريع التكرارات.
+///
+/// تتحقق من جولة التوقيع والتحقق في الوضعين المُحصَّن والحتمي، ومن حد السياق القياسي (255 بايت
+/// وفق FIPS 204)، ومن رفض العبث بالرسالة أو السياق.
+pub fn fuzz_ml_dsa_65(data: &[u8]) {
+    static SIGNER: OnceLock<pqc::MlDsa65Signer> = OnceLock::new();
+    let signer = SIGNER.get_or_init(pqc::MlDsa65Signer::generate);
+    let vk = signer.verifying_key();
+
+    let mut u = Unstructured::new(data);
+    let Ok(deterministic) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(message) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(context) = take_bounded_bytes(&mut u, 300) else {
+        return;
+    };
+
+    if context.len() > 255 {
+        assert_eq!(
+            signer.sign_with_context(message, context).unwrap_err(),
+            pqc::PqcError::InvalidContextLength
+        );
+        assert_eq!(
+            signer
+                .sign_deterministic_with_context(message, context)
+                .unwrap_err(),
+            pqc::PqcError::InvalidContextLength
+        );
+        return;
+    }
+
+    let sig = if deterministic {
+        let sig1 = signer
+            .sign_deterministic_with_context(message, context)
+            .expect("valid ML-DSA-65 deterministic signing must succeed");
+        let sig2 = signer
+            .sign_deterministic_with_context(message, context)
+            .expect("repeated ML-DSA-65 deterministic signing must succeed");
+        assert_eq!(sig1.encode(), sig2.encode());
+        sig1
+    } else {
+        signer
+            .sign_with_context(message, context)
+            .expect("valid ML-DSA-65 hedged signing must succeed")
+    };
+
+    assert!(pqc::verify_ml_dsa_65(&vk, message, context, &sig));
+
+    let mut tampered_msg = message.to_vec();
+    if let Some(first) = tampered_msg.first_mut() {
+        *first ^= 0x01;
+    } else {
+        tampered_msg.push(0x01);
+    }
+    assert!(!pqc::verify_ml_dsa_65(&vk, &tampered_msg, context, &sig));
+
+    let mut tampered_ctx = context.to_vec();
+    if tampered_ctx.len() < 255 {
+        tampered_ctx.push(0x01);
+    } else {
+        tampered_ctx[0] ^= 0x01;
+    }
+    assert!(!pqc::verify_ml_dsa_65(&vk, message, &tampered_ctx, &sig));
 }
 
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة
@@ -1450,6 +1814,10 @@ mod tests {
             fuzz_pqc_kdf(&buf[..len]);
             fuzz_tokens(&buf[..len]);
             fuzz_aead_open(&buf[..len]);
+            fuzz_nonce_sequence(&buf[..len]);
+            if case < 4 {
+                fuzz_ml_dsa_65(&buf[..len]);
+            }
             fuzz_protocol_msg(&buf[..len]);
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
@@ -1667,23 +2035,115 @@ mod tests {
         fuzz_parse_binary(&same_page_wx);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_structured_jws_fuzz_input(
+        alg_sel: u8,
+        kid_sel: u8,
+        typ_sel: u8,
+        jku_sel: u8,
+        x5u_sel: u8,
+        crit_sel: u8,
+        expected_typ_sel: u8,
+        pin_kid: bool,
+        allow_jku_hosts: bool,
+        now_unix: u64,
+        leeway_in_bounds: bool,
+        raw_leeway: u64,
+        use_separate_leeways: bool,
+        iat_leeway_in_bounds: bool,
+        raw_iat_leeway: u64,
+        has_max_age: bool,
+        max_age_in_bounds: bool,
+        raw_max_age: u64,
+        use_structured_claims: bool,
+    ) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&[
+            alg_sel,
+            kid_sel,
+            typ_sel,
+            jku_sel,
+            x5u_sel,
+            crit_sel,
+            expected_typ_sel,
+            u8::from(pin_kid),
+            u8::from(allow_jku_hosts),
+        ]);
+        buf.extend_from_slice(&now_unix.to_le_bytes());
+        buf.push(u8::from(leeway_in_bounds));
+        buf.extend_from_slice(&raw_leeway.to_le_bytes());
+        buf.push(u8::from(use_separate_leeways));
+        buf.push(u8::from(iat_leeway_in_bounds));
+        buf.extend_from_slice(&raw_iat_leeway.to_le_bytes());
+        buf.push(u8::from(has_max_age));
+        buf.push(u8::from(max_age_in_bounds));
+        buf.extend_from_slice(&raw_max_age.to_le_bytes());
+        buf.push(u8::from(use_structured_claims));
+        buf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_structured_claims(
+        buf: &mut Vec<u8>,
+        match_iss: bool,
+        aud_mode: u8,
+        extra_aud: Option<&[u8]>,
+        sub: &[u8],
+        iat: Option<u64>,
+        exp: u64,
+        nbf: Option<u64>,
+    ) {
+        buf.push(u8::from(match_iss));
+        buf.push(aud_mode);
+        if let Some(extra) = extra_aud {
+            buf.push(extra.len() as u8);
+            buf.extend_from_slice(extra);
+        }
+        buf.push(sub.len() as u8);
+        buf.extend_from_slice(sub);
+        if let Some(iat_val) = iat {
+            buf.push(1);
+            buf.extend_from_slice(&iat_val.to_le_bytes());
+        } else {
+            buf.push(0);
+        }
+        buf.extend_from_slice(&exp.to_le_bytes());
+        if let Some(nbf_val) = nbf {
+            buf.push(1);
+            buf.extend_from_slice(&nbf_val.to_le_bytes());
+        } else {
+            buf.push(0);
+        }
+    }
+
     #[test]
     fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
         // مدخلات حتمية تضمن تغطية مسار JWS المهيكَل (ترويسة صالحة ومشوَّهة، مطالبات خام JSON
-        // تشمل nbf: null، ومطالبات مهيكَلة صالحة مع nbf و exp)، ومسار PASETO مع وبدون footer،
-        // ومسار pae_encode، ومسار revocation_retain_until_unix داخل السقف وخارجه وعند u64::MAX.
+        // تشمل nbf: null، ومطالبات مهيكَلة صالحة مع nbf و exp، و jku/x5u، و iat: None،
+        // و kid غير مثبّت/غائب، و max_token_age_secs: None، و with_separate_leeways)،
+        // ومسار PASETO مع وبدون footer، ومسار pae_encode، ومسار revocation_retain_until_unix.
         let nbf_null_json = br#"{"sub":"u","iss":"https://auth.example.internal","aud":"billing-api","iat":1,"exp":9999999,"nbf":null}"#;
-        let mut raw_jws_case = Vec::new();
-        // alg_sel=0 ("HS256"), kid_sel=0 (pinned), typ_sel=1 ("at+jwt"), crit_sel=0 (None),
-        // expected_typ_sel=1 (Some("at+jwt")), now_unix=0, leeway_in_bounds=1, raw_leeway=10,
-        // max_age_in_bounds=1, raw_max_age=DEFAULT_JWT_MAX_TOKEN_AGE_SECS, use_structured_claims=0
-        raw_jws_case.extend_from_slice(&[0, 0, 1, 0, 1]);
-        raw_jws_case.extend_from_slice(&0u64.to_le_bytes()); // now_unix
-        raw_jws_case.push(1); // leeway_in_bounds = true
-        raw_jws_case.extend_from_slice(&10u64.to_le_bytes()); // raw_leeway -> 10
-        raw_jws_case.push(1); // max_age_in_bounds = true
-        raw_jws_case.extend_from_slice(&tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS.to_le_bytes()); // raw_max_age
-        raw_jws_case.push(0); // use_structured_claims = false (raw claims bytes)
+        let mut raw_jws_case = build_structured_jws_fuzz_input(
+            0, // HS256
+            1, // pinned kid
+            1, // at+jwt
+            0, // jku = None
+            0, // x5u = None
+            0, // crit = None
+            1, // expected = at+jwt
+            true,
+            false,
+            0,
+            true,
+            10,
+            false,
+            true,
+            10,
+            true,
+            true,
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            false,
+        );
         raw_jws_case.push(nbf_null_json.len() as u8);
         raw_jws_case.extend_from_slice(nbf_null_json);
         assert_eq!(
@@ -1691,23 +2151,38 @@ mod tests {
             Some(Err(tokens::TokenError::Jwt(tokens::JwtError::InvalidJson)))
         );
 
-        // عينة مهيكَلة بـ use_structured_claims=1 تضمن بلوغ Ok(claims) مع nbf: Some(...) و exp صالح
-        let mut valid_structured_case = Vec::new();
-        valid_structured_case.extend_from_slice(&[0, 0, 1, 0, 1]); // HS256, pinned kid, at+jwt, crit=None, expected=at+jwt
-        valid_structured_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
-        valid_structured_case.push(1); // leeway_in_bounds = true
-        valid_structured_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
-        valid_structured_case.push(1); // max_age_in_bounds = true
-        valid_structured_case.extend_from_slice(&3_600u64.to_le_bytes()); // raw_max_age -> 3600
-        valid_structured_case.push(1); // use_structured_claims = true
-        valid_structured_case.push(1); // iss = expected_iss
-        valid_structured_case.push(0); // aud = JwtAudience::Single(expected_aud)
-        valid_structured_case.push(4); // sub len
-        valid_structured_case.extend_from_slice(b"u-42");
-        valid_structured_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
-        valid_structured_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
-        valid_structured_case.push(1); // nbf = Some(...)
-        valid_structured_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        // عينة مهيكَلة صالحة مع nbf: Some(...) و exp صالح
+        let mut valid_structured_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut valid_structured_case,
+            true,
+            0,
+            None,
+            b"u-42",
+            Some(1_750_000_000),
+            1_750_000_600,
+            Some(1_750_000_050),
+        );
         assert_eq!(
             fuzz_tokens_with_outcomes(&valid_structured_case),
             Some(Ok(tokens::JwtClaims {
@@ -1722,24 +2197,37 @@ mod tests {
         );
 
         // عينة مهيكَلة بـ aud = 1 لتغطية JwtAudience::Multiple
-        let mut valid_multi_aud_case = Vec::new();
-        valid_multi_aud_case.extend_from_slice(&[0, 0, 1, 0, 1]);
-        valid_multi_aud_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
-        valid_multi_aud_case.push(1); // leeway_in_bounds = true
-        valid_multi_aud_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
-        valid_multi_aud_case.push(1); // max_age_in_bounds = true
-        valid_multi_aud_case.extend_from_slice(&3_600u64.to_le_bytes()); // raw_max_age -> 3600
-        valid_multi_aud_case.push(1); // use_structured_claims = true
-        valid_multi_aud_case.push(1); // iss = expected_iss
-        valid_multi_aud_case.push(1); // aud = JwtAudience::Multiple([extra, expected_aud])
-        valid_multi_aud_case.push(5); // extra aud len
-        valid_multi_aud_case.extend_from_slice(b"other");
-        valid_multi_aud_case.push(4); // sub len
-        valid_multi_aud_case.extend_from_slice(b"u-42");
-        valid_multi_aud_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
-        valid_multi_aud_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
-        valid_multi_aud_case.push(1); // nbf = Some(...)
-        valid_multi_aud_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        let mut valid_multi_aud_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut valid_multi_aud_case,
+            true,
+            1,
+            Some(b"other"),
+            b"u-42",
+            Some(1_750_000_000),
+            1_750_000_600,
+            Some(1_750_000_050),
+        );
         assert_eq!(
             fuzz_tokens_with_outcomes(&valid_multi_aud_case),
             Some(Ok(tokens::JwtClaims {
@@ -1756,23 +2244,38 @@ mod tests {
             }))
         );
 
-        // عينة مهيكَلة تتجاوز max_token_age_secs (مع raw_max_age = 0 تحت max_age_in_bounds = true)
-        let mut over_age_case = Vec::new();
-        over_age_case.extend_from_slice(&[0, 0, 1, 0, 1]);
-        over_age_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
-        over_age_case.push(1); // leeway_in_bounds = true
-        over_age_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
-        over_age_case.push(1); // max_age_in_bounds = true
-        over_age_case.extend_from_slice(&0u64.to_le_bytes()); // raw_max_age -> 0
-        over_age_case.push(1); // use_structured_claims = true
-        over_age_case.push(1); // iss = expected_iss
-        over_age_case.push(0); // aud = JwtAudience::Single(expected_aud)
-        over_age_case.push(4); // sub len
-        over_age_case.extend_from_slice(b"u-42");
-        over_age_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
-        over_age_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
-        over_age_case.push(1); // nbf = Some(...)
-        over_age_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        // عينة مهيكَلة تتجاوز max_token_age_secs (مع raw_max_age = 0)
+        let mut over_age_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            0,
+            true,
+        );
+        append_structured_claims(
+            &mut over_age_case,
+            true,
+            0,
+            None,
+            b"u-42",
+            Some(1_750_000_000),
+            1_750_000_600,
+            Some(1_750_000_050),
+        );
         assert!(matches!(
             fuzz_tokens_with_outcomes(&over_age_case),
             Some(Err(tokens::TokenError::Jwt(
@@ -1782,6 +2285,422 @@ mod tests {
                 }
             )))
         ));
+
+        // 1) jku و x5u مع with_allowed_jku_hosts (روابط IPv6 + منفذ مثبّت مسموحة) ورفض SSRF
+        let mut allowed_jku_x5u_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            4, // jku = https://[2001:db8::1]:8443/jwks.json
+            4, // x5u = https://[2001:db8::1]/cert.pem
+            0,
+            1,
+            true,
+            true, // allow_jku_hosts = true
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut allowed_jku_x5u_case,
+            true,
+            0,
+            None,
+            b"u-ipv6",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&allowed_jku_x5u_case),
+            Some(Ok(claims)) if claims.sub == "u-ipv6"
+        ));
+
+        let mut ssrf_jku_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            5, // jku = https://169.254.169.254/latest/meta-data/
+            0,
+            0,
+            1,
+            true,
+            true,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut ssrf_jku_case,
+            true,
+            0,
+            None,
+            b"u-ssrf",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&ssrf_jku_case),
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::UntrustedKeyUrl
+            )))
+        );
+
+        let mut untrusted_x5u_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            5, // x5u = https://evil.example/cert.pem
+            0,
+            1,
+            true,
+            true,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut untrusted_x5u_case,
+            true,
+            0,
+            None,
+            b"u-x5u",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&untrusted_x5u_case),
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::UntrustedKeyUrl
+            )))
+        );
+
+        // 2) iat: None داخل السقف وخارجه
+        let mut no_iat_ok_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut no_iat_ok_case,
+            true,
+            0,
+            None,
+            b"u-noiat",
+            None,
+            1_750_000_600,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&no_iat_ok_case),
+            Some(Ok(claims)) if claims.iat.is_none()
+        ));
+
+        let mut no_iat_over_age_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            300,
+            true,
+        );
+        append_structured_claims(
+            &mut no_iat_over_age_case,
+            true,
+            0,
+            None,
+            b"u-noiat2",
+            None,
+            1_750_000_600,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&no_iat_over_age_case),
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::TokenLifetimeExceeded {
+                    lifetime_secs: 500,
+                    max_token_age_secs: 300,
+                }
+            )))
+        ));
+
+        // 3) kid غير مثبّت (pin_kid = false)، و header.kid = None، و kid غير آمن
+        let mut unpinned_no_kid_case = build_structured_jws_fuzz_input(
+            0,
+            0, // header.kid = None
+            1,
+            0,
+            0,
+            0,
+            1,
+            false, // pin_kid = false
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut unpinned_no_kid_case,
+            true,
+            0,
+            None,
+            b"u-nokid",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&unpinned_no_kid_case),
+            Some(Ok(claims)) if claims.sub == "u-nokid"
+        ));
+
+        let mut pinned_missing_kid_case = build_structured_jws_fuzz_input(
+            0,
+            0, // header.kid = None
+            1,
+            0,
+            0,
+            0,
+            1,
+            true, // pin_kid = true
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut pinned_missing_kid_case,
+            true,
+            0,
+            None,
+            b"u-misskid",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&pinned_missing_kid_case),
+            Some(Err(tokens::TokenError::Jwt(tokens::JwtError::MissingKeyId)))
+        );
+
+        let mut unpinned_unsafe_kid_case = build_structured_jws_fuzz_input(
+            0,
+            3, // header.kid = Some("../../etc/passwd")
+            1,
+            0,
+            0,
+            0,
+            1,
+            false, // pin_kid = false
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut unpinned_unsafe_kid_case,
+            true,
+            0,
+            None,
+            b"u-badkid",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&unpinned_unsafe_kid_case),
+            Some(Err(tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)))
+        );
+
+        // 4) max_token_age_secs = None مع عمر طويل للرمز
+        let mut no_max_age_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            false, // has_max_age = false
+            true,
+            0,
+            true,
+        );
+        append_structured_claims(
+            &mut no_max_age_case,
+            true,
+            0,
+            None,
+            b"u-long",
+            Some(1_750_000_000),
+            1_750_100_000,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&no_max_age_case),
+            Some(Ok(claims)) if claims.sub == "u-long"
+        ));
+
+        // 5) with_separate_leeways: exp_nbf_leeway=5 و iat_leeway=25 (يقبل iat=now+20)
+        // وحالة iat_leeway=31 تتجاوز السقف (ExcessiveLeeway)
+        let mut sep_leeway_ok = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            5,
+            true, // separate leeways
+            true,
+            25,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut sep_leeway_ok,
+            true,
+            0,
+            None,
+            b"u-sep",
+            Some(1_750_000_120),
+            1_750_000_600,
+            None,
+        );
+        assert!(matches!(
+            fuzz_tokens_with_outcomes(&sep_leeway_ok),
+            Some(Ok(claims)) if claims.sub == "u-sep"
+        ));
+
+        let mut sep_leeway_excessive = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            5,
+            true,  // separate leeways
+            false, // iat_leeway out of bounds
+            tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut sep_leeway_excessive,
+            true,
+            0,
+            None,
+            b"u-sep2",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&sep_leeway_excessive),
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::ExcessiveLeeway {
+                    leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+                    max_leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS,
+                }
+            )))
+        );
 
         // مدخل قصير لا يُسبّب panic! (Unstructured يملأ القراءات البدائية بأصفار وينتج رمزًا مشوَّهًا)
         assert_eq!(
@@ -1841,7 +2760,7 @@ mod tests {
         // 1) مدخل فارغ -> domain_label فارغ -> EmptyDomainLabel
         fuzz_pqc_kdf(&[]);
 
-        // 2) kem_ciphertext فارغ مع domain_label غير فارغ -> EmptyCiphertext
+        // 2) kem_ciphertext فارغ مع domain_label غير فارغ -> InvalidCiphertextLength (actual=0)
         let mut empty_ct = vec![1u8]; // suite_bit = true (X25519MlKem768)
         empty_ct.extend_from_slice(&[0x11u8; 32]); // classical_shared
         empty_ct.extend_from_slice(&[0x22u8; 32]); // pqc_shared
@@ -1850,28 +2769,34 @@ mod tests {
         empty_ct.extend_from_slice(b"dom");
         fuzz_pqc_kdf(&empty_ct);
 
-        // 3) مدخل صالح بالكامل لكلا معرّفي SuiteId مع مفاتيح مبادر/مستجيب مختلفة ومتساوية
-        for suite_bit in [0u8, 1u8] {
-            for equal_roles in [false, true] {
-                let mut valid = vec![suite_bit];
-                valid.extend_from_slice(&[0x11u8; 32]); // classical_shared
-                valid.extend_from_slice(&[0x22u8; 32]); // pqc_shared
-                valid.push(8); // kem_ciphertext len = 8
-                valid.extend_from_slice(b"mlkem-ct");
-                valid.push(6); // domain_label len = 6
-                valid.extend_from_slice(b"pqc-v1");
-                valid.push(4); // info len = 4
-                valid.extend_from_slice(b"info");
-                valid.push(33); // raw_sec1_candidate len = 33 (compressed SEC1)
-                valid.push(0x02);
-                valid.extend_from_slice(&[0x33u8; 32]);
-                valid.extend_from_slice(&[0x44u8; 32]); // initiator_x25519
-                valid.extend_from_slice(if equal_roles {
-                    &[0x44u8; 32]
-                } else {
-                    &[0x55u8; 32]
-                }); // responder_x25519
-                fuzz_pqc_kdf(&valid);
+        // 3) تمرين أطوال نص مغلّف حدودية (1087، 1088، 1089) بالإضافة إلى شريحة قصيرة
+        for ct_len in [8usize, 1087, 1088, 1089] {
+            for suite_bit in [0u8, 1u8] {
+                for equal_roles in [false, true] {
+                    let mut case = vec![suite_bit];
+                    case.extend_from_slice(&[0x11u8; 32]); // classical_shared
+                    case.extend_from_slice(&[0x22u8; 32]); // pqc_shared
+                    if ct_len <= 255 {
+                        case.push(ct_len as u8);
+                    } else {
+                        case.extend_from_slice(&(ct_len as u16).to_le_bytes());
+                    }
+                    case.extend(std::iter::repeat_n(0xABu8, ct_len));
+                    case.push(6); // domain_label len = 6
+                    case.extend_from_slice(b"pqc-v1");
+                    case.push(4); // info len = 4
+                    case.extend_from_slice(b"info");
+                    case.push(33); // raw_sec1_candidate len = 33 (compressed SEC1)
+                    case.push(0x02);
+                    case.extend_from_slice(&[0x33u8; 32]);
+                    case.extend_from_slice(&[0x44u8; 32]); // initiator_x25519
+                    case.extend_from_slice(if equal_roles {
+                        &[0x44u8; 32]
+                    } else {
+                        &[0x55u8; 32]
+                    }); // responder_x25519
+                    fuzz_pqc_kdf(&case);
+                }
             }
         }
     }
@@ -2032,6 +2957,114 @@ mod tests {
         assert_eq!(coff_zero.section_table(&zero_sec_ok), Ok(&[][..]));
         fuzz_differential_binary(&zero_sec_ok);
         fuzz_differential_binary(&zero_sec_ok[..200]);
+
+        // 6) ELF64 section_table: جدول مقاطع صالح، متداخل مع الترويسة (<64)، صغير المدخل (<64)، ومبتور
+        let mut elf_with_sections = make_elf(0, 256);
+        elf_with_sections[40..48].copy_from_slice(&128u64.to_le_bytes()); // e_shoff = 128
+        elf_with_sections[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize = 64
+        elf_with_sections[60..62].copy_from_slice(&2u16.to_le_bytes()); // e_shnum = 2
+        elf_with_sections[62..64].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx = 1 < 2
+        let hdr_sec = binary_vm::parse_elf64_header(&elf_with_sections).unwrap();
+        assert_eq!(
+            hdr_sec.section_table(&elf_with_sections).unwrap().len(),
+            128
+        );
+        fuzz_parse_binary(&elf_with_sections);
+
+        let mut elf_overlap_shoff = elf_with_sections.clone();
+        elf_overlap_shoff[40..48].copy_from_slice(&32u64.to_le_bytes());
+        fuzz_parse_binary(&elf_overlap_shoff);
+
+        let mut elf_small_shentsize = elf_with_sections.clone();
+        elf_small_shentsize[58..60].copy_from_slice(&32u16.to_le_bytes());
+        fuzz_parse_binary(&elf_small_shentsize);
+
+        fuzz_parse_binary(&elf_with_sections[..255]);
+
+        // 7) PE optional_header_format: PE32 (0x010B)، PE32+ (0x020B)، مبتور، و magic خاطئ
+        let mut pe32 = make_pe(0, 96, 200);
+        pe32[104..106].copy_from_slice(&binary_vm::PE32_OPTIONAL_MAGIC.to_le_bytes());
+        assert_eq!(
+            binary_vm::parse_pe_coff_header(&pe32)
+                .unwrap()
+                .optional_header_format(&pe32),
+            Ok(binary_vm::PeFormat::Pe32)
+        );
+        fuzz_parse_binary(&pe32);
+
+        let mut pe32_plus = make_pe(0, 112, 216);
+        pe32_plus[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+        assert_eq!(
+            binary_vm::parse_pe_coff_header(&pe32_plus)
+                .unwrap()
+                .optional_header_format(&pe32_plus),
+            Ok(binary_vm::PeFormat::Pe32Plus)
+        );
+        fuzz_parse_binary(&pe32_plus);
+
+        let mut pe32_short = make_pe(0, 95, 200);
+        pe32_short[104..106].copy_from_slice(&binary_vm::PE32_OPTIONAL_MAGIC.to_le_bytes());
+        fuzz_parse_binary(&pe32_short);
+
+        let mut pe_bad_magic = make_pe(0, 112, 216);
+        pe_bad_magic[104..106].copy_from_slice(&0x030Bu16.to_le_bytes());
+        fuzz_parse_binary(&pe_bad_magic);
+    }
+
+    #[test]
+    fn fuzz_nonce_sequence_covers_monotonic_rekey_and_overflow() {
+        // 1) mode=0 (with_limit): limit=0 و limit=3 مع 10 خطوات لتغطية RekeyRequired
+        for limit in [0u8, 3u8] {
+            let mut input = vec![0x11u8; 12]; // static_iv
+            input.push(0); // mode = 0 (with_limit)
+            input.push(10); // steps = 10
+            input.push(limit); // limit
+            fuzz_nonce_sequence(&input);
+        }
+
+        // 2) mode=1 (starting_at near u64::MAX): يبلغ u64::MAX ثم يطلق NonceOverflow
+        let mut overflow_input = vec![0x22u8; 12];
+        overflow_input.push(1); // mode = 1 (near u64::MAX)
+        overflow_input.push(10); // steps = 10
+        overflow_input.push(2); // start = u64::MAX - 2
+        fuzz_nonce_sequence(&overflow_input);
+
+        // 3) mode=2 (starting_at arbitrary) ومدخل قصير فارغ
+        let mut arbitrary_start = vec![0x33u8; 12];
+        arbitrary_start.push(2);
+        arbitrary_start.push(6);
+        arbitrary_start.extend_from_slice(&42u64.to_le_bytes());
+        fuzz_nonce_sequence(&arbitrary_start);
+        fuzz_nonce_sequence(&[]);
+    }
+
+    #[test]
+    fn fuzz_ml_dsa_65_covers_hedged_deterministic_context_bounds_and_tamper() {
+        // 1) الوضع المُحصَّن (deterministic=false) مع رسالة وسياق صالحَين
+        let mut hedged = vec![0u8]; // deterministic = false
+        hedged.push(5);
+        hedged.extend_from_slice(b"hello");
+        hedged.push(4);
+        hedged.extend_from_slice(b"ctx1");
+        fuzz_ml_dsa_65(&hedged);
+
+        // 2) الوضع الحتمي (deterministic=true) مع رسالة فارغة وسياق بطول 255 بايت (الحد الأقصى القياسي)
+        let mut max_ctx = vec![1u8]; // deterministic = true
+        max_ctx.extend_from_slice(&0u16.to_le_bytes()); // message len = 0 (bound = 256 -> u16)
+        max_ctx.extend_from_slice(&255u16.to_le_bytes()); // context len = 255 (bound = 300 -> u16)
+        max_ctx.extend(std::iter::repeat_n(0x5Au8, 255));
+        fuzz_ml_dsa_65(&max_ctx);
+
+        // 3) سياق بطول 256 بايت (> 255) يجب أن يرفضه كلا وضعي التوقيع بـ InvalidContextLength
+        let mut over_ctx = vec![0u8];
+        over_ctx.extend_from_slice(&3u16.to_le_bytes());
+        over_ctx.extend_from_slice(b"msg");
+        over_ctx.extend_from_slice(&256u16.to_le_bytes());
+        over_ctx.extend(std::iter::repeat_n(0xAAu8, 256));
+        fuzz_ml_dsa_65(&over_ctx);
+
+        // 4) مدخل فارغ لا يُسبّب panic
+        fuzz_ml_dsa_65(&[]);
     }
 
     #[test]

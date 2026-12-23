@@ -16,6 +16,9 @@ use ml_kem::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+/// الطول القياسي الثابت للنص المغلّف في `ML-KEM-768` (FIPS 203 — 1088 بايت).
+pub const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088;
+
 /// معرّف مجموعة التشفير الهجين (`Crypto-Agility`) يُربط داخل `HKDF` لمنع هجمات التخفيض والخلط.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
@@ -33,6 +36,8 @@ pub enum PqcError {
     EmptyDomainLabel,
     #[error("ML-KEM ciphertext binding must not be empty")]
     EmptyCiphertext,
+    #[error("ML-KEM-768 ciphertext must be exactly {expected} bytes (got {actual})")]
+    InvalidCiphertextLength { expected: usize, actual: usize },
     #[error("SecP256r1 public key must be a 33-byte (0x02/0x03) or 65-byte (0x04) SEC1 encoding")]
     InvalidSecP256r1PublicKey,
     #[error("ML-DSA context must be at most 255 bytes")]
@@ -120,9 +125,61 @@ impl<'a> SecP256r1PublicKey<'a> {
     }
 }
 
+/// نص مغلّف لـ `ML-KEM-768` (FIPS 203) مضمون الطول (`1088` بايت بالضبط) وقت الترجمة.
+///
+/// يمنع تمرير شرائح خام `&[u8]` ذات أطوال غير صالحة إلى [`HybridKeyBinding`]،
+/// ويوفر بناءً صفري النسخ من مصفوفة ثابتة الحجم ([`Self::from_array`]) أو تحققًا
+/// صريحًا عند حدود الشبكة ([`Self::try_from_bytes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MlKem768Ciphertext<'a>(&'a [u8; ML_KEM_768_CIPHERTEXT_LEN]);
+
+impl<'a> MlKem768Ciphertext<'a> {
+    /// يُنشئ [`MlKem768Ciphertext`] صفري النسخ من مرجع مصفوفة بطول `1088` بايت بالضبط.
+    #[must_use]
+    pub const fn from_array(bytes: &'a [u8; ML_KEM_768_CIPHERTEXT_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// يُنشئ [`MlKem768Ciphertext`] بعد التحقق من أن طول الشريحة يساوي [`ML_KEM_768_CIPHERTEXT_LEN`] (`1088` بايت) بالضبط.
+    ///
+    /// يُعيد [`PqcError::InvalidCiphertextLength`] لأي طول آخر (بما في ذلك `0` أو `1087` أو `1089`).
+    pub fn try_from_bytes(bytes: &'a [u8]) -> Result<Self, PqcError> {
+        let array: &'a [u8; ML_KEM_768_CIPHERTEXT_LEN] =
+            bytes
+                .try_into()
+                .map_err(|_| PqcError::InvalidCiphertextLength {
+                    expected: ML_KEM_768_CIPHERTEXT_LEN,
+                    actual: bytes.len(),
+                })?;
+        Ok(Self(array))
+    }
+
+    /// يُعيد مرجع المصفوفة الخام بطول `1088` بايت للنص المغلّف.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &'a [u8; ML_KEM_768_CIPHERTEXT_LEN] {
+        self.0
+    }
+}
+
 /// ربط مفاتيح المصافحة الهجينة بترتيب أدوار ثابت (`ct_X || pk_X`) وموسوم بمعرّف المجموعة
 /// (`Suite-Tagged`) على مستوى النوع لمنع خلط مفاتيح مجموعة مع معرّف مجموعة أخرى وقت الترجمة،
-/// ولمنع تعارض اشتقاق المفاتيح بين الطرفين وهجمات الانعكاس واستبدال المفتاح العام.
+/// ولمنع تعارض اشتقاق المفاتيح بين الطرفين وهجمات الانعكاس واستبدال المفتاح العام،
+/// مع فرض طول النص المغلّف لـ `ML-KEM-768` (`1088` بايت) عبر [`MlKem768Ciphertext`].
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::HybridKeyBinding;
+///
+/// let init_pk = [0xA1u8; 32];
+/// let resp_pk = [0xB2u8; 32];
+/// let raw_ct: &[u8] = b"not-1088-bytes";
+/// // ❌ خطأ ترجمة E0308: `kem_ciphertext` يشترط `MlKem768Ciphertext` (1088 بايت) لا `&[u8]` خام
+/// let _binding = HybridKeyBinding::X25519MlKem768 {
+///     initiator_public: &init_pk,
+///     responder_public: &resp_pk,
+///     kem_ciphertext: raw_ct,
+///     transcript_context: b"ctx",
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HybridKeyBinding<'a> {
     /// ربط مصافحة `X25519 + ML-KEM-768` (`SuiteId::X25519MlKem768` = `0x11EC`).
@@ -131,8 +188,8 @@ pub enum HybridKeyBinding<'a> {
         initiator_public: &'a [u8; 32],
         /// المفتاح العام لـ `X25519` الخاص بالمستجيب (`pk_X` — 32 بايت، صاحب مفتاح تغليف `ML-KEM`).
         responder_public: &'a [u8; 32],
-        /// النص المغلّف لـ `ML-KEM-768` (`kem_ciphertext`).
-        kem_ciphertext: &'a [u8],
+        /// النص المغلّف لـ `ML-KEM-768` (`1088` بايت بالضبط وفق FIPS 203).
+        kem_ciphertext: MlKem768Ciphertext<'a>,
         /// سياق نص المصافحة أو وسم الغرض (`transcript_context`) لربط الجلسة ومنع الخلط.
         transcript_context: &'a [u8],
     },
@@ -142,8 +199,8 @@ pub enum HybridKeyBinding<'a> {
         initiator_public: SecP256r1PublicKey<'a>,
         /// المفتاح العام لـ `SecP256r1` الخاص بالمستجيب (`pk_X` — ترميز `SEC1` بطول 33 أو 65 بايت).
         responder_public: SecP256r1PublicKey<'a>,
-        /// النص المغلّف لـ `ML-KEM-768` (`kem_ciphertext`).
-        kem_ciphertext: &'a [u8],
+        /// النص المغلّف لـ `ML-KEM-768` (`1088` بايت بالضبط وفق FIPS 203).
+        kem_ciphertext: MlKem768Ciphertext<'a>,
         /// سياق نص المصافحة أو وسم الغرض (`transcript_context`) لربط الجلسة ومنع الخلط.
         transcript_context: &'a [u8],
     },
@@ -169,7 +226,7 @@ impl<'a> HybridKeyBinding<'a> {
             } => (
                 initiator_public.as_slice(),
                 responder_public.as_slice(),
-                kem_ciphertext,
+                kem_ciphertext.as_bytes().as_slice(),
                 transcript_context,
             ),
             Self::SecP256r1MlKem768 {
@@ -180,7 +237,7 @@ impl<'a> HybridKeyBinding<'a> {
             } => (
                 initiator_public.as_bytes(),
                 responder_public.as_bytes(),
-                kem_ciphertext,
+                kem_ciphertext.as_bytes().as_slice(),
                 transcript_context,
             ),
         }
@@ -209,9 +266,6 @@ pub fn derive_hybrid_session_key_with_roles(
 
     if domain_label.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
-    }
-    if kem_ciphertext.is_empty() {
-        return Err(PqcError::EmptyCiphertext);
     }
 
     let mut ikm = Zeroizing::new([0u8; 64]);
@@ -267,9 +321,8 @@ pub fn derive_hybrid_session_key(
     if domain_label.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
     }
-    if kem_ciphertext.is_empty() {
-        return Err(PqcError::EmptyCiphertext);
-    }
+    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
+    let kem_ct_bytes = kem_ciphertext.as_bytes().as_slice();
 
     // Zeroizing يضمن تصفير مادة المفتاح المدمجة فور انتهاء الدالة حتى في حال الخطأ.
     let mut ikm = Zeroizing::new([0u8; 64]);
@@ -278,7 +331,7 @@ pub fn derive_hybrid_session_key(
 
     let suite_be = (suite as u16).to_be_bytes();
     let info_len_be = (info.len() as u64).to_be_bytes();
-    let ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
+    let ct_len_be = (kem_ct_bytes.len() as u64).to_be_bytes();
 
     // كتابة مادة المفتاح المشتق مباشرة داخل `SecretKey` دون نسخة وسطية غير مصفَّرة على المكدس.
     // للتوافق مع X-Wing يجب أن يتضمن `info` كلا المفتاحين العامّين لـ X25519 (pk_X/ct_X) أو transcript_hash.
@@ -286,7 +339,7 @@ pub fn derive_hybrid_session_key(
         hkdf_sha256_single_block(
             domain_label,
             &ikm[..],
-            &[&suite_be, &info_len_be, info, &ct_len_be, kem_ciphertext],
+            &[&suite_be, &info_len_be, info, &ct_len_be, kem_ct_bytes],
             okm,
         )
     })
@@ -308,9 +361,8 @@ pub fn combine_hybrid_sha256(
     if context.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
     }
-    if kem_ciphertext.is_empty() {
-        return Err(PqcError::EmptyCiphertext);
-    }
+    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
+    let kem_ct_bytes = kem_ciphertext.as_bytes().as_slice();
 
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(classical_shared);
@@ -321,8 +373,8 @@ pub fn combine_hybrid_sha256(
     hasher.update((suite as u16).to_be_bytes());
     hasher.update((context.len() as u64).to_be_bytes());
     hasher.update(context);
-    hasher.update((kem_ciphertext.len() as u64).to_be_bytes());
-    hasher.update(kem_ciphertext);
+    hasher.update((kem_ct_bytes.len() as u64).to_be_bytes());
+    hasher.update(kem_ct_bytes);
     hasher.update((classical_shared.len() as u64).to_be_bytes());
     hasher.update(&ikm[..32]);
     hasher.update((pqc_shared.len() as u64).to_be_bytes());
@@ -509,18 +561,28 @@ mod tests {
             .unwrap_err(),
             PqcError::EmptyDomainLabel
         );
-        assert_eq!(
-            derive_hybrid_session_key(
-                SuiteId::X25519MlKem768,
-                &classical,
-                pqc_ss.as_bytes(),
-                b"",
-                b"X25519-MLKEM768-v1",
-                b"session-key"
-            )
-            .unwrap_err(),
-            PqcError::EmptyCiphertext
-        );
+        for invalid_len in [
+            0usize,
+            ML_KEM_768_CIPHERTEXT_LEN - 1,
+            ML_KEM_768_CIPHERTEXT_LEN + 1,
+        ] {
+            let bad_ct = vec![0xAAu8; invalid_len];
+            assert_eq!(
+                derive_hybrid_session_key(
+                    SuiteId::X25519MlKem768,
+                    &classical,
+                    pqc_ss.as_bytes(),
+                    &bad_ct,
+                    b"X25519-MLKEM768-v1",
+                    b"session-key"
+                )
+                .unwrap_err(),
+                PqcError::InvalidCiphertextLength {
+                    expected: ML_KEM_768_CIPHERTEXT_LEN,
+                    actual: invalid_len,
+                }
+            );
+        }
     }
 
     #[test]
@@ -561,14 +623,14 @@ mod tests {
     fn hybrid_sha256_combiner_is_deterministic_and_binds_context_and_ciphertext() {
         let classical = [0x11u8; 32];
         let pqc = [0x22u8; 32];
-        let ct_a = b"mlkem768-ct-session-a";
-        let ct_b = b"mlkem768-ct-session-b";
+        let ct_a = [0xAAu8; ML_KEM_768_CIPHERTEXT_LEN];
+        let ct_b = [0xBBu8; ML_KEM_768_CIPHERTEXT_LEN];
 
         let k1 = combine_hybrid_sha256(
             SuiteId::X25519MlKem768,
             &classical,
             &pqc,
-            ct_a,
+            &ct_a,
             b"tls13-hybrid-v1",
         )
         .unwrap();
@@ -576,7 +638,7 @@ mod tests {
             SuiteId::X25519MlKem768,
             &classical,
             &pqc,
-            ct_a,
+            &ct_a,
             b"tls13-hybrid-v1",
         )
         .unwrap();
@@ -584,7 +646,7 @@ mod tests {
             SuiteId::X25519MlKem768,
             &classical,
             &pqc,
-            ct_a,
+            &ct_a,
             b"tls13-hybrid-v2",
         )
         .unwrap();
@@ -592,7 +654,7 @@ mod tests {
             SuiteId::X25519MlKem768,
             &classical,
             &pqc,
-            ct_b,
+            &ct_b,
             b"tls13-hybrid-v1",
         )
         .unwrap();
@@ -602,16 +664,51 @@ mod tests {
         assert!(!constant_time_eq(k1.as_bytes(), k_other_ct.as_bytes()));
         assert!(!constant_time_eq(k1.as_bytes(), &classical));
         assert!(!constant_time_eq(k1.as_bytes(), &pqc));
+        for invalid_len in [
+            0usize,
+            ML_KEM_768_CIPHERTEXT_LEN - 1,
+            ML_KEM_768_CIPHERTEXT_LEN + 1,
+        ] {
+            let bad_ct = vec![0xCCu8; invalid_len];
+            assert_eq!(
+                combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, &bad_ct, b"ctx")
+                    .unwrap_err(),
+                PqcError::InvalidCiphertextLength {
+                    expected: ML_KEM_768_CIPHERTEXT_LEN,
+                    actual: invalid_len,
+                }
+            );
+        }
         assert_eq!(
-            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, b"", b"ctx")
-                .unwrap_err(),
-            PqcError::EmptyCiphertext
-        );
-        assert_eq!(
-            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, ct_a, b"")
+            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, &ct_a, b"")
                 .unwrap_err(),
             PqcError::EmptyDomainLabel
         );
+    }
+
+    #[test]
+    fn ml_kem_768_ciphertext_enforces_exact_fips203_length() {
+        let valid_arr = [0x5Au8; ML_KEM_768_CIPHERTEXT_LEN];
+        let from_arr = MlKem768Ciphertext::from_array(&valid_arr);
+        let from_slice = MlKem768Ciphertext::try_from_bytes(&valid_arr).unwrap();
+        assert_eq!(from_arr, from_slice);
+        assert_eq!(from_slice.as_bytes(), &valid_arr);
+
+        for invalid_len in [
+            0usize,
+            32,
+            ML_KEM_768_CIPHERTEXT_LEN - 1,
+            ML_KEM_768_CIPHERTEXT_LEN + 1,
+        ] {
+            let bad = vec![0x5Au8; invalid_len];
+            assert_eq!(
+                MlKem768Ciphertext::try_from_bytes(&bad).unwrap_err(),
+                PqcError::InvalidCiphertextLength {
+                    expected: ML_KEM_768_CIPHERTEXT_LEN,
+                    actual: invalid_len,
+                }
+            );
+        }
     }
 
     #[test]
@@ -632,22 +729,24 @@ mod tests {
         hkdf_sha256_single_block(&rfc_salt, &rfc_ikm, &[&rfc_info[..]], &mut rfc_okm).unwrap();
         assert!(constant_time_eq(rfc_okm.as_slice(), &expected_rfc_okm));
 
-        // التحقق من تطابق derive_hybrid_session_key بايتًا ببايت مع RFC 5869 HKDF-SHA256.
+        // التحقق من تطابق derive_hybrid_session_key بايتًا ببايت مع RFC 5869 HKDF-SHA256
+        // لنص مغلّف قياسي بطول 1088 بايت (ML-KEM-768 / FIPS 203).
         let classical = [0x11u8; 32];
         let pqc = [0x22u8; 32];
+        let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
         let derived = derive_hybrid_session_key(
             SuiteId::X25519MlKem768,
             &classical,
             &pqc,
-            b"mlkem768-ct-kat",
+            &kem_ct,
             b"X25519-MLKEM768-v1",
             b"session-key",
         )
         .unwrap();
         let expected_hybrid_okm: [u8; 32] = [
-            0xbf, 0xea, 0xc1, 0x7d, 0xe4, 0xcf, 0x43, 0x2b, 0x15, 0xcd, 0x47, 0x97, 0x07, 0x55,
-            0x62, 0x87, 0x50, 0x28, 0x5c, 0x20, 0x07, 0x74, 0x81, 0xe4, 0xa6, 0xd7, 0xbd, 0x0d,
-            0x70, 0xfc, 0x36, 0xaa,
+            0xee, 0xc6, 0xe9, 0x79, 0x86, 0xd1, 0x5b, 0x9b, 0x74, 0x7a, 0xa0, 0xc9, 0xfa, 0x5f,
+            0x18, 0x4c, 0x25, 0x15, 0x51, 0xb1, 0xfb, 0x91, 0x2f, 0x2b, 0xa1, 0x14, 0xff, 0xef,
+            0x6b, 0xa9, 0xf1, 0xc6,
         ];
         assert!(constant_time_eq(derived.as_bytes(), &expected_hybrid_okm));
     }
@@ -706,7 +805,7 @@ mod tests {
         let binding = HybridKeyBinding::X25519MlKem768 {
             initiator_public: &initiator_x25519_pub,
             responder_public: &responder_x25519_pub,
-            kem_ciphertext: kem_ct.as_slice(),
+            kem_ciphertext: MlKem768Ciphertext::try_from_bytes(kem_ct.as_slice()).unwrap(),
             transcript_context: transcript,
         };
         assert_eq!(binding.suite_id(), SuiteId::X25519MlKem768);
@@ -750,10 +849,11 @@ mod tests {
         let init_pk = SecP256r1PublicKey::try_from_sec1_bytes(&init_compressed_raw).unwrap();
         let resp_pk = SecP256r1PublicKey::try_from_sec1_bytes(&resp_uncompressed_raw).unwrap();
 
+        let kem_ct_typed = MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap();
         let canonical_binding = HybridKeyBinding::SecP256r1MlKem768 {
             initiator_public: init_pk,
             responder_public: resp_pk,
-            kem_ciphertext: &kem_ct,
+            kem_ciphertext: kem_ct_typed,
             transcript_context: b"p256-handshake-v1",
         };
         assert_eq!(canonical_binding.suite_id(), SuiteId::SecP256r1MlKem768);
@@ -779,7 +879,7 @@ mod tests {
             HybridKeyBinding::SecP256r1MlKem768 {
                 initiator_public: resp_pk,
                 responder_public: init_pk,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: b"p256-handshake-v1",
             },
         )
@@ -801,6 +901,7 @@ mod tests {
         let domain = b"X25519-MLKEM768-v1";
         let transcript = b"handshake-transcript-v1";
 
+        let kem_ct_typed = MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap();
         let canonical_key = derive_hybrid_session_key_with_roles(
             &x25519_shared,
             pqc_ss.as_bytes(),
@@ -808,7 +909,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &initiator_x25519_pub,
                 responder_public: &responder_x25519_pub,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: transcript,
             },
         )
@@ -822,7 +923,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &responder_x25519_pub,
                 responder_public: &initiator_x25519_pub,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: transcript,
             },
         )
@@ -854,10 +955,13 @@ mod tests {
         let p256_init = SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_raw).unwrap();
         let p256_resp = SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_raw).unwrap();
 
+        let kem_ct_typed = MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap();
+        let altered_ct_typed = MlKem768Ciphertext::try_from_bytes(&altered_ct).unwrap();
+
         let base_binding = HybridKeyBinding::X25519MlKem768 {
             initiator_public: &initiator_x25519_pub,
             responder_public: &responder_x25519_pub,
-            kem_ciphertext: &kem_ct,
+            kem_ciphertext: kem_ct_typed,
             transcript_context: b"handshake-transcript-v1",
         };
         let base_key = derive_hybrid_session_key_with_roles(
@@ -875,7 +979,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &substituted_initiator,
                 responder_public: &responder_x25519_pub,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: b"handshake-transcript-v1",
             },
         )
@@ -887,7 +991,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &initiator_x25519_pub,
                 responder_public: &substituted_responder,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: b"handshake-transcript-v1",
             },
         )
@@ -899,7 +1003,7 @@ mod tests {
             HybridKeyBinding::SecP256r1MlKem768 {
                 initiator_public: p256_init,
                 responder_public: p256_resp,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: b"handshake-transcript-v1",
             },
         )
@@ -911,7 +1015,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &initiator_x25519_pub,
                 responder_public: &responder_x25519_pub,
-                kem_ciphertext: &altered_ct,
+                kem_ciphertext: altered_ct_typed,
                 transcript_context: b"handshake-transcript-v1",
             },
         )
@@ -923,7 +1027,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &initiator_x25519_pub,
                 responder_public: &responder_x25519_pub,
-                kem_ciphertext: &kem_ct,
+                kem_ciphertext: kem_ct_typed,
                 transcript_context: b"handshake-transcript-v2",
             },
         )
@@ -960,21 +1064,6 @@ mod tests {
             .unwrap_err(),
             PqcError::EmptyDomainLabel
         );
-        assert_eq!(
-            derive_hybrid_session_key_with_roles(
-                &x25519_shared,
-                pqc_ss.as_bytes(),
-                b"X25519-MLKEM768-v1",
-                HybridKeyBinding::X25519MlKem768 {
-                    initiator_public: &initiator_x25519_pub,
-                    responder_public: &responder_x25519_pub,
-                    kem_ciphertext: b"",
-                    transcript_context: b"handshake-transcript-v1",
-                },
-            )
-            .unwrap_err(),
-            PqcError::EmptyCiphertext
-        );
     }
 
     #[test]
@@ -983,7 +1072,7 @@ mod tests {
         let pqc_shared = [0x22u8; 32];
         let initiator_x25519_public = [0xA1u8; 32];
         let responder_x25519_public = [0xB2u8; 32];
-        let kem_ct = b"mlkem768-lesson-9-3-kat-ct";
+        let kem_ct = [0x44u8; ML_KEM_768_CIPHERTEXT_LEN];
         let domain_label = b"X25519-MLKEM768-v1";
         let transcript_context = b"level-09-session-key";
 
@@ -1020,7 +1109,7 @@ mod tests {
             HybridKeyBinding::X25519MlKem768 {
                 initiator_public: &initiator_x25519_public,
                 responder_public: &responder_x25519_public,
-                kem_ciphertext: kem_ct,
+                kem_ciphertext: MlKem768Ciphertext::from_array(&kem_ct),
                 transcript_context,
             },
         )
