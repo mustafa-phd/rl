@@ -907,7 +907,8 @@ mod tests {
                         (sk2.verifying_key(), "k2".to_string()),
                     ]),
                 },
-            ),
+            )
+            .unwrap(),
             revocations: RevocationList::new(),
             now_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
         });
@@ -1084,7 +1085,8 @@ mod tests {
                         (sk2.verifying_key(), "k2".to_string()),
                     ],
                 },
-            ),
+            )
+            .unwrap(),
             revocations: RevocationList::new(),
         });
 

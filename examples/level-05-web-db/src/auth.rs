@@ -29,7 +29,7 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{AlgorithmPolicy, JwtError, JwtHeaderPolicy, PrimitiveError};
+use token_primitives::{JwtError, JwtHeaderPolicy, PrimitiveError};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -512,18 +512,12 @@ fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
 
 fn validate_jwt_header(
     header: &JwtHeader,
-    algorithm_policy: AlgorithmPolicy<'_>,
+    allowed_algorithms: &[&str],
     policy: &JwtValidationPolicy,
 ) -> Result<(), AuthError> {
     token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
-    let header_policy = match algorithm_policy {
-        AlgorithmPolicy::AllowList(algs) => {
-            JwtHeaderPolicy::with_allowlist(algs, Some(&policy.expected_typ))
-        }
-        AlgorithmPolicy::DeferredToKeyEntry => {
-            JwtHeaderPolicy::deferred_to_key_entry(Some(&policy.expected_typ))
-        }
-    };
+    let header_policy =
+        JwtHeaderPolicy::with_allowlist(allowed_algorithms, Some(&policy.expected_typ));
     Ok(token_primitives::validate_jwt_header(
         header,
         &header_policy,
@@ -700,7 +694,7 @@ pub fn verify_jwt_hs256(
     let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
     let header = decode_jwt_header(header_b64)?;
 
-    validate_jwt_header(&header, AlgorithmPolicy::AllowList(&["HS256"]), policy)?;
+    validate_jwt_header(&header, &["HS256"], policy)?;
 
     verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
 }
@@ -1002,34 +996,61 @@ pub struct JwksVerifier<P: JwksProvider, C: MonotonicClock = SystemMonotonicCloc
     clock: C,
 }
 
+fn build_validated_jwks_map(
+    entries: Vec<JwkEntry>,
+    allow_empty: bool,
+) -> Result<HashMap<String, JwkEntry>, AuthError> {
+    if !allow_empty && entries.is_empty() {
+        return Err(AuthError::EmptyJwks);
+    }
+    let mut keys = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        if entry.kid.is_empty() {
+            return Err(AuthError::MissingKeyId);
+        }
+        token_primitives::validate_safe_kid(&entry.kid)?;
+        if keys.contains_key(&entry.kid) {
+            return Err(AuthError::DuplicateKeyId(entry.kid));
+        }
+        keys.insert(entry.kid.clone(), entry);
+    }
+    Ok(keys)
+}
+
 impl<P: JwksProvider> JwksVerifier<P, SystemMonotonicClock> {
     /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
-    pub fn new(initial_keys: Vec<JwkEntry>, cooldown_secs: u64, provider: P) -> Self {
+    ///
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
+    /// فارغة (`vec![]`) لبدء التشغيل الكسول الذي يجلب المفاتيح عند أول طلب.
+    pub fn new(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        provider: P,
+    ) -> Result<Self, AuthError> {
         Self::with_clock(initial_keys, cooldown_secs, provider, SystemMonotonicClock)
     }
 }
 
 impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) لتسهيل الاختبارات الحتمية دون انتظار حقيقي.
+    ///
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
+    /// فارغة (`vec![]`) لبدء التشغيل الكسول.
     pub fn with_clock(
         initial_keys: Vec<JwkEntry>,
         cooldown_secs: u64,
         provider: P,
         clock: C,
-    ) -> Self {
-        let keys: HashMap<String, JwkEntry> = initial_keys
-            .into_iter()
-            .filter(|entry| token_primitives::validate_safe_kid(&entry.kid).is_ok())
-            .map(|entry| (entry.kid.clone(), entry))
-            .collect();
+    ) -> Result<Self, AuthError> {
+        let keys = build_validated_jwks_map(initial_keys, true)?;
         let (keys_tx, _keys_rx) = watch::channel(Arc::new(keys));
-        Self {
+        Ok(Self {
             keys_tx,
             refresh_gate: AsyncMutex::new(None),
             cooldown: Duration::from_secs(cooldown_secs),
             provider,
             clock,
-        }
+        })
     }
 
     /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة كاش.
@@ -1058,11 +1079,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
         let header = decode_jwt_header(header_b64)?;
 
-        validate_jwt_header(
-            &header,
-            AlgorithmPolicy::AllowList(JwkAlgorithm::SUPPORTED_ALGORITHMS),
-            policy,
-        )?;
+        validate_jwt_header(&header, JwkAlgorithm::SUPPORTED_ALGORITHMS, policy)?;
 
         let kid = header
             .kid
@@ -1115,22 +1132,9 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         *last_refresh = Some(self.clock.now());
         let refreshed = fetch_res?;
 
-        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو مكررًا
+        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو غير آمن أو مكررًا
         // قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
-        if refreshed.is_empty() {
-            return Err(AuthError::EmptyJwks);
-        }
-        let mut next_keys = HashMap::with_capacity(refreshed.len());
-        for entry in refreshed {
-            if entry.kid.is_empty() {
-                return Err(AuthError::MissingKeyId);
-            }
-            token_primitives::validate_safe_kid(&entry.kid)?;
-            if next_keys.contains_key(&entry.kid) {
-                return Err(AuthError::DuplicateKeyId(entry.kid));
-            }
-            next_keys.insert(entry.kid.clone(), entry);
-        }
+        let next_keys = build_validated_jwks_map(refreshed, false)?;
 
         let new_snapshot = Arc::new(next_keys);
         self.keys_tx.send_replace(Arc::clone(&new_snapshot));
@@ -1697,7 +1701,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-leeway", sk.verifying_key())],
             30,
             provider,
-        );
+        )
+        .unwrap();
 
         let claims = sample_jwt_claims();
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
@@ -1780,7 +1785,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-raw", sk.verifying_key())],
             30,
             provider,
-        );
+        )
+        .unwrap();
 
         let claims = sample_jwt_claims();
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
@@ -1879,7 +1885,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-mismatch", sk.verifying_key())],
             30,
             provider,
-        );
+        )
+        .unwrap();
 
         let claims = sample_jwt_claims();
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
@@ -1944,7 +1951,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-match", sk.verifying_key())],
             30,
             provider,
-        );
+        )
+        .unwrap();
 
         let claims = sample_jwt_claims();
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
@@ -2051,7 +2059,8 @@ mod tests {
             30,
             provider,
             Arc::clone(&clock),
-        );
+        )
+        .unwrap();
         let revocations = RevocationList::new();
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2174,7 +2183,8 @@ mod tests {
             30,
             provider,
             Arc::clone(&clock),
-        );
+        )
+        .unwrap();
         let revocations = RevocationList::new();
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2246,19 +2256,22 @@ mod tests {
         let fetch_started = Arc::new(Notify::new());
         let release_fetch = Arc::new(Notify::new());
 
-        let verifier = Arc::new(JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
-            30,
-            SlowGatedJwksProvider {
-                fetch_count: AtomicUsize::new(0),
-                fetch_started: Arc::clone(&fetch_started),
-                release_fetch: Arc::clone(&release_fetch),
-                keys: vec![
-                    (sk_v1.verifying_key(), "kid-v1".to_string()),
-                    (sk_v2.verifying_key(), "kid-v2".to_string()),
-                ],
-            },
-        ));
+        let verifier = Arc::new(
+            JwksVerifier::new(
+                vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+                30,
+                SlowGatedJwksProvider {
+                    fetch_count: AtomicUsize::new(0),
+                    fetch_started: Arc::clone(&fetch_started),
+                    release_fetch: Arc::clone(&release_fetch),
+                    keys: vec![
+                        (sk_v1.verifying_key(), "kid-v1".to_string()),
+                        (sk_v2.verifying_key(), "kid-v2".to_string()),
+                    ],
+                },
+            )
+            .unwrap(),
+        );
 
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2306,7 +2319,7 @@ mod tests {
 
         let sk = SigningKey::from_bytes(&[0x77; 32]);
         let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-1".to_string())]);
-        let verifier = JwksVerifier::new(vec![], 15, provider);
+        let verifier = JwksVerifier::new(vec![], 15, provider).unwrap();
         let revocations = RevocationList::new();
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2565,7 +2578,8 @@ mod tests {
             60,
             provider,
             Arc::clone(&clock),
-        );
+        )
+        .unwrap();
 
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2684,7 +2698,8 @@ mod tests {
                 60,
                 FaultyJwksProvider::new(outcome),
                 Arc::clone(&clock),
-            );
+            )
+            .unwrap();
 
             // 5 طلبات متتالية بـ kid مجهول تحت ساعة مجمَّدة وفترة تبريد 60 ثانية -> استدعاء واحد فقط.
             assert_eq!(
@@ -2747,18 +2762,21 @@ mod tests {
         let sk_v2 = SigningKey::from_bytes(&[0x4D; 32]);
         let first_started = Arc::new(Notify::new());
 
-        let verifier = Arc::new(JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
-            60,
-            CancellableProvider {
-                attempts: AtomicUsize::new(0),
-                first_started: Arc::clone(&first_started),
-                keys: vec![
-                    (sk_v1.verifying_key(), "kid-v1".to_string()),
-                    (sk_v2.verifying_key(), "kid-v2".to_string()),
-                ],
-            },
-        ));
+        let verifier = Arc::new(
+            JwksVerifier::new(
+                vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+                60,
+                CancellableProvider {
+                    attempts: AtomicUsize::new(0),
+                    first_started: Arc::clone(&first_started),
+                    keys: vec![
+                        (sk_v1.verifying_key(), "kid-v1".to_string()),
+                        (sk_v2.verifying_key(), "kid-v2".to_string()),
+                    ],
+                },
+            )
+            .unwrap(),
+        );
 
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
@@ -2913,7 +2931,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-future", sk.verifying_key())],
             60,
             MockJwksProvider::new(vec![]),
-        );
+        )
+        .unwrap();
 
         let now = 1_700_000_100;
         let mut policy = sample_jwt_policy(now);
@@ -2976,7 +2995,8 @@ mod tests {
             vec![JwkEntry::ed25519("kid-ok", sk.verifying_key())],
             60,
             MockJwksProvider::new(vec![]),
-        );
+        )
+        .unwrap();
         let policy = sample_jwt_policy(1_700_000_100);
 
         let none_hdr =
@@ -3084,29 +3104,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn jwks_verifier_filters_unsafe_initial_kids_and_preserves_cache_on_unsafe_refresh() {
+    async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsafe_refresh() {
         let sk_valid = SigningKey::from_bytes(&[0x8C; 32]);
         let sk_unsafe = SigningKey::from_bytes(&[0x9D; 32]);
         let sk_missing = SigningKey::from_bytes(&[0xAE; 32]);
         let claims = sample_jwt_claims();
         let policy = sample_jwt_policy(1_700_000_100);
 
-        // الباني `with_clock` يصفي معرّفات `kid` غير الآمنة ويبقى غير قابل للفشل.
+        // البانيان `new` و `with_clock` يرفضان `kid` الفارغ أو غير الآمن أو المكرر بفشل مغلق.
         let clock = Arc::new(ManualClock::new());
+        assert_eq!(
+            JwksVerifier::new(
+                vec![JwkEntry::ed25519("", sk_unsafe.verifying_key())],
+                60,
+                MockJwksProvider::new(vec![]),
+            )
+            .err(),
+            Some(AuthError::MissingKeyId)
+        );
+        for unsafe_kid in [".", "../../etc/passwd", "bad kid"] {
+            assert_eq!(
+                JwksVerifier::with_clock(
+                    vec![
+                        JwkEntry::ed25519("kid-valid", sk_valid.verifying_key()),
+                        JwkEntry::ed25519(unsafe_kid, sk_unsafe.verifying_key()),
+                    ],
+                    60,
+                    MockJwksProvider::new(vec![]),
+                    Arc::clone(&clock),
+                )
+                .err(),
+                Some(AuthError::UnsafeKid),
+                "constructor must reject unsafe initial kid {unsafe_kid:?}"
+            );
+        }
+        assert_eq!(
+            JwksVerifier::new(
+                vec![
+                    JwkEntry::ed25519("kid-dup", sk_valid.verifying_key()),
+                    JwkEntry::ed25519("kid-dup", sk_unsafe.verifying_key()),
+                ],
+                60,
+                MockJwksProvider::new(vec![]),
+            )
+            .err(),
+            Some(AuthError::DuplicateKeyId("kid-dup".to_string()))
+        );
+
+        // القائمة المبدئية الفارغة مقبولة لبدء التشغيل الكسول.
+        let lazy_verifier = JwksVerifier::with_clock(
+            vec![],
+            60,
+            MockJwksProvider::new(vec![]),
+            Arc::clone(&clock),
+        )
+        .unwrap();
+        assert_eq!(lazy_verifier.cached_key_count(), 0);
+
         let verifier = JwksVerifier::with_clock(
-            vec![
-                JwkEntry::ed25519("kid-valid", sk_valid.verifying_key()),
-                JwkEntry::ed25519(".", sk_unsafe.verifying_key()),
-                JwkEntry::ed25519("../../etc/passwd", sk_unsafe.verifying_key()),
-                JwkEntry::ed25519("", sk_unsafe.verifying_key()),
-            ],
+            vec![JwkEntry::ed25519("kid-valid", sk_valid.verifying_key())],
             60,
             MockJwksProvider::new(vec![
                 (sk_missing.verifying_key(), "kid-new".to_string()),
                 (sk_unsafe.verifying_key(), ".".to_string()),
             ]),
             Arc::clone(&clock),
-        );
+        )
+        .unwrap();
         assert_eq!(verifier.cached_key_count(), 1);
 
         let valid_tok = sign_jwt_eddsa_with_kid(&sk_valid, "kid-valid", &claims).unwrap();
