@@ -92,6 +92,19 @@ struct QueueState<const N: usize> {
     report: ServiceReport,
 }
 
+impl<const N: usize> QueueState<N> {
+    /// التحقق الموحّد من دورة حياة الخدمة: يقدّم `WorkerExited` على `ShuttingDown`.
+    const fn check_open(&self) -> Result<(), ServiceError> {
+        if self.worker_failed {
+            return Err(ServiceError::WorkerExited);
+        }
+        if self.closed {
+            return Err(ServiceError::ShuttingDown);
+        }
+        Ok(())
+    }
+}
+
 /// حارس إسقاط (`Drop` Guard) داخل مهمة العامل يضمن عند حدوث `panic!` أو إلغاء مفاجئ
 /// إغلاق الطابور وتسجيل فشل العامل وإيقاظ المنتِجين المنتظرين فورًا بدل التعليق حتى المهلة.
 struct WorkerExitGuard<const N: usize> {
@@ -133,10 +146,16 @@ pub struct ServiceHandle<const N: usize> {
 impl<const N: usize> ServiceHandle<N> {
     /// فك ترميز إطار ثنائي خام وإدراجه في الطابور الحلقي المحدود وفق سياسة الضغط العكسي.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
+        {
+            let state = self.lock_state();
+            state.check_open()?;
+        }
+
         let frame = match decode_exact(raw) {
             Ok(frame_ref) => frame_ref.to_owned_frame(),
             Err(err) => {
                 let mut state = self.lock_state();
+                state.check_open()?;
                 state.report.frames_rejected_protocol += 1;
                 return Err(ServiceError::Protocol(err));
             }
@@ -159,12 +178,7 @@ impl<const N: usize> ServiceHandle<N> {
         match self.shared.config.backpressure {
             BackpressurePolicy::RejectWhenFull => {
                 let mut state = self.lock_state();
-                if state.worker_failed {
-                    return Err(ServiceError::WorkerExited);
-                }
-                if state.closed {
-                    return Err(ServiceError::ShuttingDown);
-                }
+                state.check_open()?;
                 match state.queue.try_push(frame) {
                     Ok(()) => {
                         state.report.frames_accepted += 1;
@@ -188,12 +202,7 @@ impl<const N: usize> ServiceHandle<N> {
 
                     {
                         let mut state = self.lock_state();
-                        if state.worker_failed {
-                            return Err(ServiceError::WorkerExited);
-                        }
-                        if state.closed {
-                            return Err(ServiceError::ShuttingDown);
-                        }
+                        state.check_open()?;
                         match state.queue.try_push(frame) {
                             Ok(()) => {
                                 state.report.frames_accepted += 1;
@@ -214,6 +223,7 @@ impl<const N: usize> ServiceHandle<N> {
                         Some(target) => {
                             if tokio::time::timeout_at(target, notified).await.is_err() {
                                 let mut state = self.lock_state();
+                                state.check_open()?;
                                 state.report.frames_rejected_backpressure += 1;
                                 return Err(ServiceError::BackpressureTimeout);
                             }
@@ -1021,5 +1031,61 @@ mod tests {
         assert_eq!(report.frames_accepted, 2);
         assert_eq!(report.frames_processed, 2);
         assert_eq!(report.frames_rejected_backpressure, 1);
+    }
+
+    #[tokio::test]
+    async fn malformed_submit_after_shutdown_returns_shutting_down_without_mutating_metrics() {
+        let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
+        let handle = service.handle();
+
+        let valid = Frame::new(FrameKind::Heartbeat, 1, vec![])
+            .unwrap()
+            .encode()
+            .unwrap();
+        handle.submit_raw(&valid).await.unwrap();
+
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 1);
+        assert_eq!(report.frames_processed, 1);
+        assert_eq!(report.frames_rejected_protocol, 0);
+
+        // إرسال إطار تالف بعد الإغلاق يجب أن يعيد ShuttingDown دون تعديل عدادات البروتوكول
+        assert_eq!(
+            handle.submit_raw(b"bad").await,
+            Err(ServiceError::ShuttingDown)
+        );
+        assert_eq!(handle.snapshot(), report);
+        assert_eq!(handle.snapshot().frames_rejected_protocol, 0);
+    }
+
+    #[tokio::test]
+    async fn malformed_submit_after_worker_panic_returns_worker_exited_without_mutating_metrics() {
+        let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |frame| async move {
+            if frame.seq == 1 {
+                panic!("simulated worker panic before malformed submit");
+            }
+        });
+        let handle = service.handle();
+
+        let trigger = Frame::new(FrameKind::Command, 1, vec![0xAA])
+            .unwrap()
+            .encode()
+            .unwrap();
+        handle.submit_raw(&trigger).await.unwrap();
+
+        while !service.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            tokio::task::yield_now().await;
+        }
+
+        let before = handle.snapshot();
+        assert_eq!(before.frames_rejected_protocol, 0);
+
+        // إرسال إطار تالف بعد انهيار العامل يجب أن يعيد WorkerExited دون تعديل العدادات
+        assert_eq!(
+            handle.submit_raw(b"bad").await,
+            Err(ServiceError::WorkerExited)
+        );
+        assert_eq!(handle.snapshot(), before);
+        assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
     }
 }

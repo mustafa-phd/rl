@@ -217,6 +217,7 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
         permit.id() == old(self).id_spec(),
     ensures
         final(self).well_formed(),
+        final(self).cap_spec() == old(self).cap_spec(),
         final(self).id_spec() == old(self).id_spec(),
         final(self).view() == old(self).view(),
         match res {
@@ -366,7 +367,7 @@ impl BoundedCounter {
     /// الثابت التمثيلي (`Invariant`): في Creusot v0.16.0 يُكتب بـ `#[logic(open)]` ويعيد `bool` (بلا `#[predicate]`)
     #[logic(open)]
     pub fn invariant(self) -> bool {
-        pearlite! { self.used_spec() <= self.limit_spec() }
+        pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }
 }
 
@@ -394,7 +395,7 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 
 > **لماذا لا تكفي معادلة حفظ المجموع وحدها؟** لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان بنجاح (**Underspecification**)! اكتمال هذه البنود هو ما يمكّن المستدعي المعياري (`transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
 >
-> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، بينما يبني المستدعي براهينه على العقد المجرد وحده.
+> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، وتضمين الحد الأدنى `0 <= self.used_spec()` صراحةً في `invariant()` لأن المستدعي الخارجي يرى النوع `Int` ولا يستنتج عدم السالبية من الحقل المخفي `u64`.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
 

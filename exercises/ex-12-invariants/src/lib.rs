@@ -239,7 +239,8 @@ impl<T, const N: usize> RingQueue<T, N> {
     /// أضف عنصرًا إلى ذيل الطابور بضغط عكسي صريح.
     ///
     /// - إذا كان الطابور ممتلئًا (`self.len == N`، بما في ذلك `N == 0`)، أعد `Err(item)` دون `panic!`.
-    /// - وإلا خزّن `Some(item)` في `self.buf[self.tail]`، حدّث `self.tail = (self.tail + 1) % N`،
+    /// - وإلا خزّن `Some(item)` في `self.buf[self.tail]`، وحدّث `self.tail` بالتفاف شرطي دون `% N`
+    ///   (عبر دالة مساعدة `advance`: `let next = idx + 1; if next == N { 0 } else { next }`)،
     ///   وزد `self.len` بمقدار 1 ثم أعد `Ok(())`.
     pub fn try_push(&mut self, _item: T) -> Result<(), T> {
         let _ = (&self.buf, self.head, self.tail);
@@ -249,7 +250,8 @@ impl<T, const N: usize> RingQueue<T, N> {
     /// أخرج أقدم عنصر من مقدمة الطابور بترتيب FIFO.
     ///
     /// - إذا كان الطابور فارغًا (`self.len == 0`)، أعد `None`.
-    /// - وإلا اسحب العنصر عبر `self.buf[self.head].take()`، حدّث `self.head = (self.head + 1) % N`،
+    /// - وإلا اسحب العنصر عبر `self.buf[self.head].take()`، وحدّث `self.head` بالتفاف شرطي دون `% N`
+    ///   (عبر دالة مساعدة `advance`: `let next = idx + 1; if next == N { 0 } else { next }`)،
     ///   وأنقص `self.len` بمقدار 1.
     pub fn try_pop(&mut self) -> Option<T> {
         todo!(
