@@ -40,7 +40,7 @@ pub struct Proposal {
 }
 
 /// صوت نسخة واحدة في مرحلة وجولة محددتَين.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vote {
     pub view: View,
     pub phase: Phase,
@@ -48,32 +48,93 @@ pub struct Vote {
     pub voter: ReplicaId,
 }
 
+/// مجموعة موقّعين مضغوطة ومشتقّة من `Copy` مدعومة بقناع بتّات `u128` (حتى 128 نسخة).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SignerSet(u128);
+
+impl SignerSet {
+    /// الحد الأقصى لعدد النسخ المدعومة في قناع البتّات `u128`.
+    pub const MAX_REPLICAS: usize = u128::BITS as usize;
+
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// يُدرج نسخة في المجموعة ويعيد `true` إذا كانت جديدة وضمن النطاق `0..MAX_REPLICAS`.
+    pub const fn insert(&mut self, replica: ReplicaId) -> bool {
+        if replica >= Self::MAX_REPLICAS {
+            return false;
+        }
+        let bit = 1u128 << replica;
+        let was_absent = (self.0 & bit) == 0;
+        self.0 |= bit;
+        was_absent
+    }
+
+    pub const fn contains(self, replica: ReplicaId) -> bool {
+        replica < Self::MAX_REPLICAS && (self.0 & (1u128 << replica)) != 0
+    }
+
+    /// يتحقّق بعملية بتّية `O(1)` أن جميع الموقّعين ينتمون للنطاق `0..node_count`.
+    pub const fn all_within(self, node_count: usize) -> bool {
+        if node_count >= Self::MAX_REPLICAS {
+            return true;
+        }
+        let valid_mask = (1u128 << node_count) - 1;
+        (self.0 & !valid_mask) == 0
+    }
+}
+
+impl<const N: usize> From<[ReplicaId; N]> for SignerSet {
+    fn from(replicas: [ReplicaId; N]) -> Self {
+        let mut set = Self::new();
+        for replica in replicas {
+            assert!(
+                replica < Self::MAX_REPLICAS,
+                "replica id {replica} exceeds SignerSet capacity ({})",
+                Self::MAX_REPLICAS
+            );
+            set.insert(replica);
+        }
+        set
+    }
+}
+
 /// شهادة نصاب (`QC`) تُثبت حصول كتلة في `(view, phase)` على `>= quorum` من الأصوات المتميزة.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuorumCertificate {
     pub view: View,
     pub phase: Phase,
     pub block_id: BlockId,
-    pub signers: BTreeSet<ReplicaId>,
+    pub signers: SignerSet,
 }
 
 impl QuorumCertificate {
     /// يتحقّق من تطابق المرحلة، وصلاحية جميع الموقّعين كأعضاء في العنقود (`signer < node_count`)،
-    /// واكتمال نصاب الموقّعين المتميزين (`BTreeSet` يمنع التكرار تلقائيًا).
+    /// واكتمال نصاب الموقّعين المتميزين (`SignerSet` يمنع التكرار تلقائيًا).
     ///
     /// ملاحظة: يتعمّد هذا المحاكي إغفال التحقق التشفيري من التواقيع (مثل BLS/Ed25519)
     /// ويركّز على ثوابت النصاب وقواعد البروتوكول الحتمية.
     pub fn is_valid(&self, expected_phase: Phase, quorum_size: usize, node_count: usize) -> bool {
         quorum_size > 0
+            && node_count <= SignerSet::MAX_REPLICAS
             && self.phase == expected_phase
             && self.signers.len() >= quorum_size
-            && self.signers.iter().all(|&signer| signer < node_count)
+            && self.signers.all_within(node_count)
     }
 }
 
 /// دليل تشفيري/منطقي على ازدواجية التصويت (Equivocation): نفس النسخة صوّتت لكتلتين مختلفتين
 /// في نفس `(view, phase)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EquivocationEvidence {
     pub replica: ReplicaId,
     pub view: View,
@@ -108,7 +169,7 @@ impl EquivocationDetector {
                     second_block: vote.block_id,
                 };
                 self.flagged_byzantine.insert(vote.voter);
-                self.evidences.push(evidence.clone());
+                self.evidences.push(evidence);
                 return Some(evidence);
             }
             return None;
@@ -152,7 +213,11 @@ impl BftReplica {
         quorum_size: usize,
         node_count: usize,
     ) -> Self {
-        assert!(node_count >= 1, "node_count must be at least 1");
+        assert!(
+            (1..=SignerSet::MAX_REPLICAS).contains(&node_count),
+            "node_count must be within 1..={}",
+            SignerSet::MAX_REPLICAS
+        );
         assert!(id < node_count, "replica id must be < node_count");
         assert!(
             quorum_size > 0 && quorum_size <= node_count,
@@ -255,7 +320,7 @@ impl BftReplica {
                 .as_ref()
                 .is_none_or(|current_lock| prepare_qc.view > current_lock.view);
             if should_advance_lock {
-                self.locked_qc = Some(prepare_qc.clone());
+                self.locked_qc = Some(*prepare_qc);
             }
         }
         Some(Vote {
@@ -299,7 +364,11 @@ impl BftCluster {
         byzantine_nodes: BTreeSet<ReplicaId>,
         quorum_size: usize,
     ) -> Self {
-        assert!(node_count >= 4, "BFT cluster requires at least 4 replicas");
+        assert!(
+            (4..=SignerSet::MAX_REPLICAS).contains(&node_count),
+            "BFT cluster requires 4..={} replicas",
+            SignerSet::MAX_REPLICAS
+        );
         assert!(
             quorum_size > 0 && quorum_size <= node_count,
             "quorum_size must be within 1..=node_count"
@@ -340,7 +409,7 @@ impl BftCluster {
 
     /// يُشغّل جولة صادقة يقترح فيها القائد كتلة واحدة لجميع النسخ الصادقة.
     pub fn run_honest_view(&mut self, proposal: &Proposal) -> ViewOutcome {
-        let mut prepare_signers = BTreeSet::new();
+        let mut prepare_signers = SignerSet::new();
         let mut new_equivocations = Vec::new();
 
         for replica in self.replicas.values_mut() {
@@ -368,7 +437,7 @@ impl BftCluster {
                 block_id: proposal.block_id,
                 signers: prepare_signers,
             };
-            let mut commit_signers = BTreeSet::new();
+            let mut commit_signers = SignerSet::new();
             for replica in self.replicas.values_mut() {
                 if replica.behavior == ReplicaBehavior::Honest
                     && let Some(vote) = replica.vote_commit(&prepare_qc)
@@ -457,7 +526,7 @@ impl BftCluster {
             "equivocation requires two distinct blocks"
         );
 
-        let mut prepare_votes: BTreeMap<BlockId, BTreeSet<ReplicaId>> = BTreeMap::new();
+        let mut prepare_votes: BTreeMap<BlockId, SignerSet> = BTreeMap::new();
         let mut new_equivocations = Vec::new();
 
         // المرحلة 1 (Prepare): الصادقة تصوّت لكتلة واحدة فقط؛ البيزنطية تصوّت لكلا الكتلتين
@@ -511,20 +580,20 @@ impl BftCluster {
 
         let mut prepare_qcs = Vec::new();
         for &block_id in &[block_a, block_b] {
-            if let Some(signers) = prepare_votes.get(&block_id)
+            if let Some(&signers) = prepare_votes.get(&block_id)
                 && signers.len() >= self.quorum_size
             {
                 prepare_qcs.push(QuorumCertificate {
                     view,
                     phase: Phase::Prepare,
                     block_id,
-                    signers: signers.clone(),
+                    signers,
                 });
             }
         }
 
         // المرحلة 2 (Commit): كل مجموعة صادقة تستلم Prepare QC الخاص بها وتصوّت Commit
-        let mut commit_votes: BTreeMap<BlockId, BTreeSet<ReplicaId>> = BTreeMap::new();
+        let mut commit_votes: BTreeMap<BlockId, SignerSet> = BTreeMap::new();
         for qc in &prepare_qcs {
             let targets = if qc.block_id == block_a {
                 honest_split_a
@@ -561,14 +630,14 @@ impl BftCluster {
 
         let mut commit_qcs = Vec::new();
         for &block_id in &[block_a, block_b] {
-            if let Some(signers) = commit_votes.get(&block_id)
+            if let Some(&signers) = commit_votes.get(&block_id)
                 && signers.len() >= self.quorum_size
             {
                 let qc = QuorumCertificate {
                     view,
                     phase: Phase::Commit,
                     block_id,
-                    signers: signers.clone(),
+                    signers,
                 };
                 let targets = if block_id == block_a {
                     honest_split_a
@@ -712,9 +781,9 @@ mod tests {
 
         let out_v1 = cluster.run_honest_view(&v1_proposal);
         assert_eq!(out_v1.commit_qcs.len(), 1);
-        let lock_qc_v1 = out_v1.prepare_qcs[0].clone();
+        let lock_qc_v1 = out_v1.prepare_qcs[0];
         for id in 0..3 {
-            assert_eq!(cluster.replicas()[&id].locked_qc, Some(lock_qc_v1.clone()));
+            assert_eq!(cluster.replicas()[&id].locked_qc, Some(lock_qc_v1));
         }
 
         // مقترح متعارض في جولة أعلى بدون justify_qc يُرفض من جميع النسخ الصادقة المقفولة
@@ -733,7 +802,7 @@ mod tests {
             view: 2,
             block_id: 0xBB,
             payload: "tx:conflict:b".to_string(),
-            justify_qc: Some(lock_qc_v1.clone()),
+            justify_qc: Some(lock_qc_v1),
         };
         let out_v2_stale = cluster.run_honest_view(&v2_stale_justify);
         assert!(out_v2_stale.prepare_qcs.is_empty());
@@ -744,13 +813,13 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: BTreeSet::from([0, 1]),
+            signers: SignerSet::from([0, 1]),
         };
         let wrong_phase_qc = QuorumCertificate {
             view: 2,
             phase: Phase::Commit,
             block_id: 0xBB,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         let rejected = cluster.run_view_sequence(&[
             Proposal {
@@ -804,7 +873,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: BTreeSet::from([1, 2, 3]),
+            signers: SignerSet::from([1, 2, 3]),
         };
         let out_v3 = cluster.run_honest_view(&Proposal {
             view: 3,
@@ -838,7 +907,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0x10,
-            signers: BTreeSet::from([0, 1]),
+            signers: SignerSet::from([0, 1]),
         };
         assert_eq!(replica.vote_commit(&under_quorum_qc), None);
         assert_eq!(replica.locked_qc, None);
@@ -848,7 +917,7 @@ mod tests {
             view: 2,
             phase: Phase::Commit,
             block_id: 0x10,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         assert_eq!(replica.vote_commit(&commit_phase_qc), None);
         assert_eq!(replica.locked_qc, None);
@@ -858,19 +927,19 @@ mod tests {
             view: 3,
             phase: Phase::Prepare,
             block_id: 0x33,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         let vote_v3 = replica.vote_commit(&qc_v3).expect("valid v3 prepare QC");
         assert_eq!(vote_v3.view, 3);
         assert_eq!(vote_v3.phase, Phase::Commit);
-        assert_eq!(replica.locked_qc, Some(qc_v3.clone()));
+        assert_eq!(replica.locked_qc, Some(qc_v3));
 
         // شهادة Prepare صالحة من جولة أقدم (view = 1) تُرفض قبل تعديل voted_in أو locked_qc
         let older_qc_v1 = QuorumCertificate {
             view: 1,
             phase: Phase::Prepare,
             block_id: 0x11,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         assert_eq!(replica.vote_commit(&older_qc_v1), None);
         assert!(
@@ -879,7 +948,7 @@ mod tests {
         );
         assert_eq!(
             replica.locked_qc,
-            Some(qc_v3.clone()),
+            Some(qc_v3),
             "locked_qc must never downgrade to an older view"
         );
 
@@ -888,7 +957,7 @@ mod tests {
             view: 3,
             phase: Phase::Prepare,
             block_id: 0x99,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         assert_eq!(replica.vote_commit(&conflicting_same_view_qc), None);
         assert_eq!(replica.locked_qc, Some(qc_v3));
@@ -898,7 +967,7 @@ mod tests {
             view: 4,
             phase: Phase::Prepare,
             block_id: 0x44,
-            signers: BTreeSet::from([0, 1, 2]),
+            signers: SignerSet::from([0, 1, 2]),
         };
         assert!(replica.vote_commit(&qc_v4).is_some());
         assert_eq!(replica.locked_qc, Some(qc_v4));
@@ -916,20 +985,20 @@ mod tests {
             justify_qc: None,
         });
         assert_eq!(out_v1.commit_qcs.len(), 1);
-        let lock_qc_v1 = out_v1.prepare_qcs[0].clone();
+        let lock_qc_v1 = out_v1.prepare_qcs[0];
 
         // هجوم خصومي: شهادة تبرير صالحة من جولة 2 للكتلة 0xCC بينما المقترح يطلب التصويت للكتلة 0xBB
         let mismatched_justify_qc = QuorumCertificate {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xCC,
-            signers: BTreeSet::from([1, 2, 3]),
+            signers: SignerSet::from([1, 2, 3]),
         };
         let adversarial_proposal = Proposal {
             view: 3,
             block_id: 0xBB,
             payload: "tx:adversarial:mismatched".to_string(),
-            justify_qc: Some(mismatched_justify_qc.clone()),
+            justify_qc: Some(mismatched_justify_qc),
         };
 
         let out_v3 = cluster.run_honest_view(&adversarial_proposal);
@@ -941,7 +1010,7 @@ mod tests {
 
         for id in 0..3 {
             let replica = &cluster.replicas()[&id];
-            assert_eq!(replica.locked_qc, Some(lock_qc_v1.clone()));
+            assert_eq!(replica.locked_qc, Some(lock_qc_v1));
             assert_eq!(replica.committed.get(&3), None);
         }
 
@@ -960,7 +1029,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: BTreeSet::from([0, 1, 99]),
+            signers: SignerSet::from([0, 1, 99]),
         };
         assert!(!forged_qc.is_valid(Phase::Prepare, 3, 4));
 
@@ -968,7 +1037,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: BTreeSet::from([0, 1, 3]),
+            signers: SignerSet::from([0, 1, 3]),
         };
         assert!(valid_qc.is_valid(Phase::Prepare, 3, 4));
 
@@ -980,7 +1049,7 @@ mod tests {
             view: 2,
             phase: Phase::Commit,
             block_id: 0xBB,
-            signers: BTreeSet::from([0, 1, 4]),
+            signers: SignerSet::from([0, 1, 4]),
         };
         replica.observe_commit_qc(&forged_commit_qc);
         assert!(replica.committed.is_empty());
@@ -995,7 +1064,7 @@ mod tests {
             view: 1,
             phase: Phase::Prepare,
             block_id: 0x11,
-            signers: BTreeSet::from([0, 1, 3]),
+            signers: SignerSet::from([0, 1, 3]),
         };
         assert!(delayed_prepare_qc_v1.is_valid(Phase::Prepare, cluster.quorum_size(), 4));
 
@@ -1007,10 +1076,10 @@ mod tests {
             justify_qc: None,
         });
         assert_eq!(out_v2.commit_qcs.len(), 1);
-        let lock_qc_v2 = out_v2.prepare_qcs[0].clone();
+        let lock_qc_v2 = out_v2.prepare_qcs[0];
 
         // وصول شهادة Prepare المتأخرة من الجولة 1 بعد الإقفال على الجولة 2
-        let mut commit_signers_v1 = BTreeSet::new();
+        let mut commit_signers_v1 = SignerSet::new();
         for (&id, replica) in &mut cluster.replicas {
             let vote = replica.vote_commit(&delayed_prepare_qc_v1);
             if replica.behavior == ReplicaBehavior::Honest {
@@ -1022,7 +1091,7 @@ mod tests {
                     !replica.voted_in.contains_key(&(1, Phase::Commit)),
                     "honest replica {id} must not record a stale Commit vote"
                 );
-                assert_eq!(replica.locked_qc, Some(lock_qc_v2.clone()));
+                assert_eq!(replica.locked_qc, Some(lock_qc_v2));
             }
             if let Some(v) = vote {
                 commit_signers_v1.insert(v.voter);
@@ -1039,5 +1108,86 @@ mod tests {
             assert_eq!(replica.committed.get(&1), None);
             assert_eq!(replica.committed.get(&2), Some(&0x22));
         }
+    }
+
+    #[test]
+    fn bft_value_types_implement_copy_and_send_sync() {
+        fn assert_copy<T: Copy>() {}
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_copy::<Vote>();
+        assert_copy::<SignerSet>();
+        assert_copy::<QuorumCertificate>();
+        assert_copy::<EquivocationEvidence>();
+
+        assert_send_sync::<Vote>();
+        assert_send_sync::<SignerSet>();
+        assert_send_sync::<QuorumCertificate>();
+        assert_send_sync::<EquivocationEvidence>();
+        assert_send_sync::<BftReplica>();
+        assert_send_sync::<BftCluster>();
+    }
+
+    #[test]
+    fn signer_set_boundary_indices_and_out_of_range_guards() {
+        let mut set = SignerSet::new();
+        assert!(set.is_empty());
+        assert_eq!(set.len(), 0);
+        assert!(set.all_within(0));
+
+        // الحدود الحرجة لقناع البتّات u128: 0 و 63 و 64 و 127
+        for &idx in &[0usize, 63, 64, 127] {
+            assert!(!set.contains(idx));
+            assert!(set.insert(idx), "first insert of {idx} must return true");
+            assert!(
+                !set.insert(idx),
+                "duplicate insert of {idx} must return false"
+            );
+            assert!(set.contains(idx));
+        }
+        assert!(!set.is_empty());
+        assert_eq!(set.len(), 4);
+
+        // القيم خارج النطاق (>= 128) تُرفض بأمان دون إزاحة خاطئة أو تغيير في المجموعة
+        assert!(!set.insert(128));
+        assert!(!set.insert(usize::MAX));
+        assert!(!set.contains(128));
+        assert!(!set.contains(usize::MAX));
+        assert_eq!(set.len(), 4);
+
+        // فحص all_within عند الحدود 64 و 127 و 128
+        let low_half = SignerSet::from([0, 63]);
+        assert!(low_half.all_within(64));
+        assert!(!low_half.all_within(63));
+
+        let with_64 = SignerSet::from([0, 63, 64]);
+        assert!(!with_64.all_within(64));
+        assert!(with_64.all_within(65));
+
+        assert!(!set.all_within(127));
+        assert!(set.all_within(128));
+
+        // التحقق من QuorumCertificate::is_valid عند الحد الأقصى 128 ورفض 129
+        let qc = QuorumCertificate {
+            view: 1,
+            phase: Phase::Prepare,
+            block_id: 7,
+            signers: set,
+        };
+        assert!(qc.is_valid(Phase::Prepare, 4, 128));
+        assert!(!qc.is_valid(Phase::Prepare, 4, 127));
+        assert!(!qc.is_valid(Phase::Prepare, 4, 129));
+    }
+
+    #[test]
+    #[should_panic(expected = "BFT cluster requires 4..=128 replicas")]
+    fn bft_cluster_rejects_more_than_128_replicas() {
+        let _ = BftCluster::new(129, BTreeSet::new(), 86);
+    }
+
+    #[test]
+    #[should_panic(expected = "node_count must be within 1..=128")]
+    fn bft_replica_rejects_more_than_128_replicas() {
+        let _ = BftReplica::new(0, ReplicaBehavior::Honest, 86, 129);
     }
 }
