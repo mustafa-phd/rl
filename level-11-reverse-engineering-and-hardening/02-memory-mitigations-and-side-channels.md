@@ -116,8 +116,73 @@ fn main() {
 
 - **الطرح الدائري (`wrapping_sub`):** في `0u8.wrapping_sub(cond as u8)` وفي `size.wrapping_sub(1).wrapping_sub(index)` نحتاج التفاف المتمّم الثنائي (modulo $2^W$) عن قصد، بينما المشغّل `-` العادي يُحدث `panic!` في بناء Debug عند الفيضان السفلي.
 - **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما `array_index_mask_nospec` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
-- **حجب `Debug` وتصفير الأسرار عند `Drop`:** عند تغليف شريحة سرّية `&'a mut [u8]`، طبّق `fmt::Debug` ليكتب نصًا محجوبًا (مثل `"SecretBuf([REDACTED])"`) بدل بايتات السر، وفي `Drop::drop` صفّر الشريحة بـ `fill(0)` متبوعةً بـ `std::hint::black_box(&*self.bytes)` و `compiler_fence(Ordering::SeqCst)` لتعطيل حذف الكتابة الميتة (`DSE`)، وفي الإنتاج استعمل `zeroize::Zeroizing`.
 - **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
+
+### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `SecretBuf<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
+
+**المبدأ الجوهري:** تصفير مخزن سرّي بـ `fill(0)` وحده داخل `Drop` غير مضمون؛ لأن مُحسِّن LLVM يرى أن الذاكرة لن تُقرأ بعدها فيحذف التصفير عبر **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)**، كما أن اشتقاق `#[derive(Debug)]` يسرّب بايتات السر الخام إلى السجلات (`tracing`/`OTLP`) ورسائل الذعر (`panic!`).
+
+لحلّ المشكلتين ذاتيًا تحت `#![forbid(unsafe_code)]` نُغلّف شريحة المستدعي داخل **حارس `RAII` مستعار** `SecretBuf<'a>` يمسك استعارة حصرية `&'a mut [u8]`:
+
+- **العمر المستعار `'a` (`&'a mut [u8]`):** يمنع أي قراءة متوازية أو استعارة متداخلة للسر أثناء نشاط الحارس، ويضمن تشغيل `Drop::drop` حتميًا فور انتهاء النطاق (حتى عند العودة المبكرة بـ `?` أو فك المكدس).
+- **حجب `fmt::Debug`:** ننفّذ `fmt::Debug for SecretBuf<'_>` يدويًا ليكتب `"SecretBuf([REDACTED])"` عبر `f.write_str(...)` بحيث يحجب كلا الصيغتين `{:?}` و `{:#?}` دون لمس بايتات السر.
+- **مقاومة `DSE` بلا `unsafe`:** بعد `self.bytes.fill(0)` نمرّر الشريحة إلى **`std::hint::black_box(&*self.bytes)`** (لإظهار الأثر الجانبي للمُحسِّن) ثم نستدعي **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع المترجم من إعادة ترتيب التصفير أو حذفه قبل تحرير الإطار.
+
+```rust
+use std::fmt;
+use std::hint::black_box;
+use std::sync::atomic::{Ordering, compiler_fence};
+
+struct SecretBuf<'a> {
+    bytes: &'a mut [u8],
+}
+
+impl<'a> SecretBuf<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes
+    }
+}
+
+impl fmt::Debug for SecretBuf<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretBuf([REDACTED])")
+    }
+}
+
+impl Drop for SecretBuf<'_> {
+    fn drop(&mut self) {
+        self.bytes.fill(0);
+        black_box(&*self.bytes);
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+fn main() {
+    let mut backing = [0xDE, 0xAD, 0xBE, 0xEF];
+    {
+        let secret = SecretBuf::new(&mut backing);
+        assert_eq!(secret.as_bytes(), &[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(format!("{secret:?}"), "SecretBuf([REDACTED])");
+        assert_eq!(format!("{secret:#?}"), "SecretBuf([REDACTED])");
+    } // هنا يُنفَّذ Drop تلقائيًا فيُصفّر `backing` ويمنع DSE
+    assert_eq!(backing, [0u8; 4]);
+    println!("SecretBuf redaction & drop zeroization verified");
+}
+```
+
+يوضّح الجدول التالي الفارق العملي بين مستويات تصفير الذاكرة وحدّ الانتقال إلى الإنتاج:
+
+| الأسلوب | الآلية ضد `DSE` | حدود الضمان ومتى تستخدمه؟ |
+| --- | --- | --- |
+| `buf.fill(0)` وحده في `Drop` | **لا يوجد** | **غير آمن أمنيًا:** قد يحذف LLVM الحلقة كاملة عند عدم وجود قراءة لاحقة |
+| `SecretBuf<'a>` (`fill(0)` + `black_box` + `compiler_fence(SeqCst)`) | أفضل جهد تحت `#![forbid(unsafe_code)]` بلا تبعيات | تعليمي ونظيف لحراس الشرائح المستعارة؛ `black_box` ليس التزامًا رسميًا في معيار اللغة ضد كل تحسينات العتاد/المكدس |
+| **`zeroize::Zeroizing<T>`** (مثل `SecretMaterial` في `examples/level-11-security`) | `core::ptr::write_volatile` + `compiler_fence(SeqCst)` + مسح سعة `Vec` الاحتياطية | **المعيار الإنتاجي الإلزامي** لمفاتيح الجلسات والبيانات السرية (مع العلم أن نسخ المكدس/السجلات العابرة تظل خارج ضمان `Drop` وحده) |
+
+> **فخ شائع (`#[derive(Debug)]`):** إضافة `#[derive(Debug)]` إلى أي بنية تحمل شريحة أو مفتاحًا سريًا تطبع البايتات الخام فورًا عند `tracing::debug!(?secret)` أو `assert_eq!`؛ احجبها دائمًا بتطبيق `fmt::Debug` يدويًا.
 
 ```rust
 // [خارجي: يتطلب حزمة subtle = "2"]
@@ -300,4 +365,4 @@ fn main() {
 - ميّز بين أعلام التحصين المستقرة (`PIE`, `NX`, `Full RELRO`, و Stack-Clash probing الافتراضي) وأعلام `nightly` (`-Z retpoline`, `-Z stack-protector`, `-Z sanitizer=cfi/kcfi`, `-Z cf-protection=full`, `-Z branch-protection=bti,pac-ret`)، وتحقّق من الثنائي الناتج فعليًا بـ `readelf` (مع `-lW`) و `objdump` و `checksec`.
 - تذكّر أن دفاعات تدفق التحكم لا توقف **Data-Only Attacks**، وأن المسارات التشفيرية الحساسة تتطلب `subtle` وتعليمات العتاد (`AES-NI`/`ARMv8 AES`) لا `black_box` وحده.
 
-**المصادر:** [Linux Kernel `nospec.h` & Spectre Mitigation](https://docs.kernel.org/admin-guide/hw-vuln/spectre.html)، [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`, `cf-protection`, `branch-protection`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI Design](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [ARMv8.3-A PAC & ARMv8.5-A BTI in Linux](https://docs.kernel.org/arch/arm64/pointer-authentication.html)، [Intel CET Shadow Stack in Linux](https://docs.kernel.org/arch/x86/shstk.html)، [`subtle` Docs](https://docs.rs/subtle/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Linux Kernel `nospec.h` & Spectre Mitigation](https://docs.kernel.org/admin-guide/hw-vuln/spectre.html)، [rustc Exploit Mitigations (`cfi`, `kcfi`, `stack-protector`, `cf-protection`, `branch-protection`)](https://doc.rust-lang.org/rustc/exploit-mitigations.html)، [LLVM CFI Design](https://clang.llvm.org/docs/ControlFlowIntegrity.html)، [ARMv8.3-A PAC & ARMv8.5-A BTI in Linux](https://docs.kernel.org/arch/arm64/pointer-authentication.html)، [Intel CET Shadow Stack in Linux](https://docs.kernel.org/arch/x86/shstk.html)، [`subtle` Docs](https://docs.rs/subtle/)، [`zeroize` Docs](https://docs.rs/zeroize/) | **السابق:** [11.1 الهندسة العكسية ولغة التجميع](01-reverse-engineering-and-assembly.md) | **التالي:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **الدليل:** [دليل المستوى](./README.md)
