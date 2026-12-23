@@ -95,16 +95,15 @@ impl SelectionNode {
 
 /// يفحص شجرة اختيار `GraphQL` ويعيد التكلفة الكلية عند النجاح:
 ///
-/// 1. **حجب الاستكشاف (GraphQL Spec §4.1):** إذا كان `!cfg.allow_introspection` وبدأ `node.field` بـ `"__"`
-///    وكان `node.field != "__typename"` -> أعد `Err(GraphqlGuardError::IntrospectionDisabled)`.
+/// 1. **حجب الاستكشاف (GraphQL Spec §4.1):** عندما يكون الاستكشاف معطّلًا، ارفض أي حقل يبدأ بـ `"__"`
+///    باستثناء `"__typename"` بخطأ `IntrospectionDisabled`.
 ///    (يُسمح بـ `"__typename"` لأنه ضروري لتمييز الاتحادات والواجهات في العميل دون كشف المخطط).
-/// 2. **العمق:** يبدأ الجذر بعمق `1`؛ إذا كان `depth > cfg.max_depth` -> `DepthExceeded { depth, max }`.
-/// 3. **الأسماء المستعارة:** لكل عقدة تحمل `alias.is_some()` زد العدّاد؛ وإذا تجاوز `cfg.max_aliases` -> `AliasLimitExceeded`.
-/// 4. **التعقيد الموزون (بما فيه القوائم السلمية):** اجعل `multiplier = node.list_multiplier.max(1)`:
-///    - للعقدة الورقية (`node.children.is_empty()`): `subtree_cost = node.cost.saturating_mul(multiplier)`.
-///    - للعقدة غير الورقية (`!node.children.is_empty()`): احسب `children_cost` كمجموع تكاليف الأبناء (بجمع مشبع)،
-///      ثم `subtree_cost = node.cost.saturating_add(children_cost.saturating_mul(multiplier))`.
-///    - إذا تجاوز `subtree_cost` أو `total_cost` السقف `cfg.max_complexity` -> `ComplexityExceeded`.
+/// 2. **العمق:** يبدأ الجذر بعمق `1`؛ عند تجاوز `max_depth` أعد `DepthExceeded`.
+/// 3. **الأسماء المستعارة:** احسب كل عقدة تحمل اسمًا مستعارًا؛ عند تجاوز `max_aliases` أعد `AliasLimitExceeded`.
+/// 4. **التعقيد الموزون (بما فيه القوائم السلمية):** عامل المضاعف لا يقل عن `1`:
+///    - للعقدة الورقية (بلا أبناء): التكلفة هي `cost * multiplier` بحساب مشبَع.
+///    - للعقدة غير الورقية: التكلفة هي `cost + children_cost * multiplier` بحساب مشبَع.
+///    - عند تجاوز تكلفة أي عقدة فرعية أو التكلفة الكلية لسقف `max_complexity` أعد `ComplexityExceeded`.
 pub fn validate_selection_tree(
     _roots: &[SelectionNode],
     _cfg: &QueryGuardConfig,
@@ -174,11 +173,10 @@ where
 
     /// يجلب دفعة مفاتيح مع إزالة التكرار والكاش الداخلي:
     ///
-    /// 1. اجمع المفاتيح غير الموجودة في `self.cache` دون تكرار وبترتيب أول ظهور.
-    /// 2. إذا كانت قائمة المفقودات غير فارغة: زد `self.batch_calls` بمقدار `1`،
-    ///    استدعِ `(self.batch_fn)(&missing)`، وخزّن لكل مفتاح مفقود `loaded.get(&k).cloned()`
-    ///    (تخزين `None` يمنع إعادة الاستعلام عن مفاتيح غير موجودة!).
-    /// 3. أعد `Vec<Option<V>>` مطابقًا لترتيب `keys` وطولها.
+    /// 1. اجمع المفاتيح الغائبة عن الكاش الداخلي دون تكرار وبترتيب أول ظهور.
+    /// 2. إذا وُجدت مفاتيح غائبة: زد عدّاد `batch_calls` بمقدار `1`، واستدعِ دالة الدفعة مرة واحدة فقط،
+    ///    وخزّن في الكاش كل نتيجة موجبة (`Some`) وسالبة (`None`) لمنع إعادة الاستعلام عن مفاتيح غير موجودة.
+    /// 3. أعد قائمة `Vec<Option<V>>` مطابقة لترتيب `keys` وطولها.
     pub fn load_many(&mut self, _keys: &[K]) -> Vec<Option<V>> {
         let _ = (&self.cache, &self.batch_fn, self.batch_calls);
         todo!("implement RequestBatchLoader::load_many")

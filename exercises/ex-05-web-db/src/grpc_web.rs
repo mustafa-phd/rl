@@ -113,36 +113,33 @@ pub enum GrpcWebFrame {
 /// يرمّز سلسلة إطارات `gRPC-Web` بالصيغة السلكية: `[1-byte flag][4-byte big-endian length][payload]`
 /// مع فرض قواعد التذييل الطرفي والدفاع ضد حقن التذييلات:
 ///
-/// 1. **إطار `Data(payload)`:** إن كان إطار `Trailers` قد سبق، أعد `Err(GrpcWebError::FrameAfterTrailers)`.
-///    حوّل `payload.len()` عبر `u32::try_from` (وإلا `Err(GrpcWebError::FrameLengthOverflow { len })`)،
-///    ثم اكتب العلم `0x00` والطول بـ 4 بايت `Big-Endian` ثم البايتات.
-/// 2. **إطار `Trailers(headers)`:** إن كان إطار `Trailers` قد سبق، أعد `Err(GrpcWebError::DuplicateTrailers)`.
+/// 1. **إطار `Data(payload)`:** إن كان إطار `Trailers` قد سبق، أعد `FrameAfterTrailers`.
+///    تحقّق أن طول الحمولة يسع داخل `u32` (وإلا `FrameLengthOverflow`)،
+///    ثم اكتب العلم `0x00` والطول بـ 4 بايت `Big-Endian` متبوعًا بالحمولة.
+/// 2. **إطار `Trailers(headers)`:** إن كان إطار `Trailers` قد سبق، أعد `DuplicateTrailers`.
 ///    لكل زوج `(k, v)`:
 ///    - تحقّق أن `k` غير فارغ وجميع بايتاته ضمن محارف **RFC 9110 `tchar`** (`A-Z`, `a-z`, `0-9`,
-///      `! # $ % & ' * + - . ^ _ \` | ~`)؛ وإلا أعد `Err(GrpcWebError::InvalidTrailerKey(k.clone()))`.
+///      `! # $ % & ' * + - . ^ _ \` | ~`)؛ وإلا أعد `InvalidTrailerKey`.
 ///    - تحقّق أن `v` خالٍ من `\r` و`\n` و`\0` و`0x7F` ومحارف التحكم `< 0x20` (باستثناء `\t`)؛
-///      وإلا أعد `Err(GrpcWebError::InvalidTrailerValue(k.to_ascii_lowercase()))`.
-///    - اجمع كل سطر بصيغة `"{}: {}\r\n"` بعد تحويل المفتاح لأحرف صغيرة (`to_ascii_lowercase()`),
-///      حوّل الطول عبر `u32::try_from` (`FrameLengthOverflow`)، ثم اكتبه بعلم `0x80` وطول 4 بايت `Big-Endian`.
+///      وإلا أعد `InvalidTrailerValue` باسم المفتاح بأحرف صغيرة.
+///    - اجمع كل سطر بصيغة `"<lowercase-key>: <value>\r\n"`، تحقّق من سعة الطول في `u32` (`FrameLengthOverflow`)،
+///      ثم اكتبه بعلم `0x80` وطول 4 بايت `Big-Endian`.
 pub fn encode_grpc_web_frames(_frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
     todo!("implement encode_grpc_web_frames")
 }
 
 /// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية:
 ///
-/// 1. **قبل أي تخصيص:** إذا كان `input.len() > limits.max_total_bytes`، أعد فورًا
-///    `Err(GrpcWebError::TotalBytesExceeded { total: input.len(), max: limits.max_total_bytes })`.
-/// 2. داخل الحلقة: إذا كان `frames.len() >= limits.max_frames`، أعد
-///    `Err(GrpcWebError::TooManyFrames { max: limits.max_frames })`.
-/// 3. اقتطع ترويسة 5 بايت (`split_at_checked(5)` -> `TruncatedHeader`) واقرأ `flag` و `len` (`u32::from_be_bytes`).
-/// 4. إذا كان `len > limits.max_frame_bytes`، أعد `Err(GrpcWebError::FrameTooLarge { len, max: limits.max_frame_bytes })`.
-/// 5. اقتطع الحمولة (`split_at_checked(len)` -> `TruncatedPayload`).
-/// 6. لعلم `0x00`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::FrameAfterTrailers)`؛ وإلا أضف `GrpcWebFrame::Data(payload.to_vec())`.
-/// 7. لعلم `0x80`: إذا سبق إطار تذييلات أعد `Err(GrpcWebError::DuplicateTrailers)`؛ وإلا تحقّق من `UTF-8` (`InvalidTrailersUtf8`)،
-///    وقسّم النص غير الفارغ بعد `strip_suffix("\r\n")` على `"\r\n"`؛ ارفض الأسطر الفارغة أو المحتوية على `\r`/`\n` منفرد
+/// 1. **قبل أي تخصيص:** إذا تجاوز الطول الإجمالي للمدخل `max_total_bytes`، أعد فورًا `TotalBytesExceeded`.
+/// 2. عند بلوغ عدد الإطارات المفكّكة سقف `max_frames`، أعد `TooManyFrames`.
+/// 3. اقرأ ترويسة 5 بايت (علم 1 بايت + طول `Big-Endian` من 4 بايت؛ وإلا `TruncatedHeader`).
+/// 4. إذا تجاوز الطول المعلن `max_frame_bytes` أعد `FrameTooLarge`؛ وإذا نقصت الحمولة أعد `TruncatedPayload`.
+/// 5. لعلم `0x00`: ارفض وجوده بعد إطار تذييلات (`FrameAfterTrailers`)، وإلا أضف إطار بيانات.
+/// 6. لعلم `0x80`: ارفض تكرار التذييلات (`DuplicateTrailers`)، تحقّق من صحة `UTF-8` (`InvalidTrailersUtf8`)،
+///    اقطع `"\r\n"` الختامية الاختيارية وقسّم الأسطر على `"\r\n"`؛ ارفض الأسطر الفارغة أو المحتوية على `\r`/`\n` منفرد
 ///    أو الفاقدة لـ `':'` بـ `MalformedTrailerLine`، وتحقق من `tchar` للمفتاح (`InvalidTrailerKey`)
-///    وعدم وجود `\r`/`\n`/`\0`/محارف تحكم في القيمة بعد قصّ `' '`/`'\t'` (`InvalidTrailerValue`)، وطبّع الاسم لأحرف صغيرة.
-/// 8. أي علم آخر -> `Err(GrpcWebError::UnsupportedFlag(other))`.
+///    وسلامة القيمة بعد قصّ المسافات/الجدولة (`InvalidTrailerValue`) مع تطبيع المفتاح لأحرف صغيرة.
+/// 7. أي علم آخر -> `UnsupportedFlag`.
 pub fn decode_grpc_web_frames(
     _input: &[u8],
     _limits: GrpcWebDecodeLimits,

@@ -128,10 +128,8 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 pub struct EnvSecret(String);
 
 impl EnvSecret {
-    /// بوابة الإنشاء: ارفض السلسلة الفارغة أو المكوّنة من مسافات فقط بـ `None`.
-    ///
-    /// - إذا كان `raw.trim().is_empty()`، أعد `None`.
-    /// - وإلا أعد `Some(Self(raw.to_string()))`.
+    /// بوابة الإنشاء: ارفض السلسلة الفارغة أو المكوّنة من مسافات بيضاء فقط بإرجاع `None`،
+    /// وإلا غلّف القيمة الأصلية داخل `EnvSecret`.
     pub fn from_non_empty(raw: &str) -> Option<Self> {
         // ثابت مكسور عمدًا: يقبل الأسرار الفارغة أو المليئة بالمسافات دون تحقق! أصلحه.
         Some(Self(raw.to_string()))
@@ -309,9 +307,9 @@ pub enum PkceError {
 
 /// تحقّق من التزام `code_verifier` بقواعد RFC 7636:
 ///
-/// - الطول بين `43` و `128` بايت شاملةً (`43..=128`)؛ وإلا أعد `Err(PkceError::InvalidLength(len))`.
-/// - كل بايت يجب أن يكون حرفًا مسموحًا (`is_ascii_alphanumeric()` أو `'-' | '.' | '_' | '~'`)؛
-///   وإلا أعد `Err(PkceError::DisallowedByte(byte))`.
+/// - يجب أن يقع الطول بالبايت ضمن النطاق `43..=128` شاملةً؛ وإلا أعد `InvalidLength(len)`.
+/// - يجب أن ينتمي كل بايت إلى مجموعة أحرف `unreserved` (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`)؛
+///   وإلا أعد `DisallowedByte(byte)` لأول بايت مخالف.
 pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
     todo!("implement validate_pkce_verifier")
 }
@@ -499,10 +497,9 @@ pub enum JwtHeaderError {
 
 /// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و `alg: none` وحقن `kid`:
 ///
-/// 1. إذا كان `alg.trim().eq_ignore_ascii_case("none")`، أعد `Err(JwtHeaderError::AlgNoneRejected)`.
-/// 2. إذا كان `alg != pinned_alg`، أعد `Err(JwtHeaderError::AlgorithmMismatch)`.
-/// 3. إذا كان `kid` يساوي `None` أو فشل [`validate_safe_kid`] (مثل `""` أو `"."` أو `"../etc/passwd"`
-///    أو مسافات أو طول `> 128`) أو لم يكن موجودًا داخل `allowed_kids`، أعد `Err(JwtHeaderError::InvalidKeyId)`.
+/// 1. ارفض `"none"` بأي حالة أحرف وبعد قصّ المسافات المحيطة بخطأ `AlgNoneRejected`.
+/// 2. ارفض أي خوارزمية لا تطابق `pinned_alg` حرفيًا بخطأ `AlgorithmMismatch`.
+/// 3. ارفض غياب `kid` أو فشله في قواعد الأمان ([`validate_safe_kid`]) أو عدم وجوده ضمن `allowed_kids` بخطأ `InvalidKeyId`.
 /// 4. وإلا أعد `Ok(())`.
 pub fn guard_jwt_header(
     _alg: &str,
@@ -658,13 +655,11 @@ impl JtiRevocationStore {
 
     /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة هامش ساعة `policy_leeway_secs` بفشل مغلق (`Fail-Closed`):
     ///
-    /// 1. إذا كان `self.max_leeway_secs < policy_leeway_secs`، أعد فورًا
-    ///    `Err(JtiRevocationError::LeewayMismatch { store_leeway_secs: self.max_leeway_secs, policy_leeway_secs })`
+    /// 1. إذا كان هامش الاحتفاظ في المخزن أصغر من `policy_leeway_secs`، أعد فورًا `LeewayMismatch`
     ///    **قبل** فحص `jti` أو الاستعلام في المخزن.
-    /// 2. إذا كان `jti.trim().is_empty()`، أعد `Err(JtiRevocationError::MissingJti)`.
-    /// 3. احسب اللحظة المُزاحة للخلف `effective_now = now_unix.saturating_sub(policy_leeway_secs)`؛
-    ///    إذا وُجد `jti` في `self.entries` وكان `effective_now < retain_until_unix`،
-    ///    أعد `Err(JtiRevocationError::Revoked)`.
+    /// 2. إذا كان `jti` فارغًا أو مسافات بيضاء فقط، أعد `MissingJti`.
+    /// 3. أزِح الوقت الحالي للخلف بمقدار `policy_leeway_secs` بحساب مشبَع دون فيضان سالب؛
+    ///    إذا وُجد قيد للـ `jti` ولم ينقضِ موعد احتفاظه بعد، أعد `Revoked`.
     /// 4. وإلا أعد `Ok(())`.
     pub fn check_allowed(
         &self,
@@ -714,23 +709,8 @@ pub enum JwksResolveError {
 /// - يرفض `kid` الفارغ بـ `Err(JwksResolveError::EmptyKeyId)`.
 /// - يرفض `"."` أو `".."` أو أي طول يتجاوز `128` بايت أو أي محرف خارج `[A-Za-z0-9._-]`
 ///   (بما في ذلك `/` و`\` و`\0` والمسافات) بـ `Err(JwksResolveError::UnsafeKeyId)`.
-pub fn validate_safe_kid(kid: &str) -> Result<(), JwksResolveError> {
-    if kid.is_empty() {
-        return Err(JwksResolveError::EmptyKeyId);
-    }
-    if kid == "."
-        || kid.len() > 128
-        || kid.contains("..")
-        || kid.contains('/')
-        || kid.contains('\\')
-        || kid.contains('\0')
-        || !kid
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(JwksResolveError::UnsafeKeyId);
-    }
-    Ok(())
+pub fn validate_safe_kid(_kid: &str) -> Result<(), JwksResolveError> {
+    todo!("implement validate_safe_kid")
 }
 
 /// كاش مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
@@ -749,25 +729,10 @@ impl JwksCache {
     /// - يرفض أي `kid` فارغ (`EmptyKeyId`) أو غير آمن (`UnsafeKeyId`) أو مكرر (`DuplicateKeyId`)،
     ///   وأي خوارزمية مبدئية غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`).
     pub fn try_new(
-        initial_keys: &[(&str, &str)],
-        cooldown_secs: u64,
+        _initial_keys: &[(&str, &str)],
+        _cooldown_secs: u64,
     ) -> Result<Self, JwksResolveError> {
-        let mut keys = HashMap::with_capacity(initial_keys.len());
-        for &(kid, alg) in initial_keys {
-            validate_safe_kid(kid)?;
-            if !SUPPORTED_JWKS_ALGORITHMS.contains(&alg) {
-                return Err(JwksResolveError::UnsupportedAlgorithm);
-            }
-            if keys.contains_key(kid) {
-                return Err(JwksResolveError::DuplicateKeyId);
-            }
-            keys.insert(kid.to_string(), alg.to_string());
-        }
-        Ok(Self {
-            keys,
-            cooldown_secs,
-            last_refresh_unix: None,
-        })
+        todo!("implement JwksCache::try_new")
     }
 
     /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ كاش `JWKS` بفشل مغلق.
@@ -780,25 +745,21 @@ impl JwksCache {
 
     /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`:
     ///
-    /// 1. **حارس ما قبل الكاش (`Pre-Lookup Gate`):** قبل أي بحث في `self.keys` أو استدعاء `refresh()`
-    ///    أو ختم `last_refresh_unix`:
-    ///    - إن لم تكن `header_alg` ضمن `SUPPORTED_JWKS_ALGORITHMS`، أعد فورًا `Err(JwksResolveError::UnsupportedAlgorithm)`.
-    ///    - تحقّق من أمان `kid` عبر `validate_safe_kid(kid)?` (يرفض الفارغ بـ `EmptyKeyId` وغير الآمن بـ `UnsafeKeyId`).
-    /// 2. **المسار السريع:** إن وُجد `kid` في `self.keys`: طابق `header_alg == pinned_alg`
+    /// 1. **حارس ما قبل الكاش (`Pre-Lookup Gate`):** قبل أي بحث في الكاش أو استدعاء `refresh`
+    ///    أو تحديث طابع آخر تحديث:
+    ///    - ارفض أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` بـ `UnsupportedAlgorithm`.
+    ///    - تحقّق من أمان `kid` عبر [`validate_safe_kid`] (`EmptyKeyId` أو `UnsafeKeyId`).
+    /// 2. **المسار السريع:** إن وُجد `kid` في الكاش، طابق `header_alg` مع الخوارزمية المثبّتة
     ///    (وإلا `AlgorithmMismatch`) دون استدعاء `refresh`.
     /// 3. **المسار البطيء (عند غياب `kid`):**
-    ///    - إن كان `last_refresh_unix` موجودًا و`now_unix.saturating_sub(last) < self.cooldown_secs`،
-    ///      لا تستدعِ `refresh` وأعد فورًا `Err(JwksResolveError::UnknownKeyId)`.
-    ///    - وإلا استدعِ `refresh()` مرة واحدة، ثم **سجّل `self.last_refresh_unix = Some(now_unix)` فور عودتها**
-    ///      قبل فحص الفشل أو صحة الحمولة (حتى يظل التبريد فعّالًا بعد فشل الجلب أو الحمولة المشوَّهة):
-    ///      - إن أعادت `None` فأعد `Err(JwksResolveError::RefreshFailed)` دون مسح `self.keys`.
-    ///      - إن أعادت `Some(new_keys)`:
-    ///        - إن كانت فارغة فأعد `Err(JwksResolveError::EmptyJwks)` دون مسح `self.keys`.
-    ///        - ابنِ خريطة جديدة وتحقّق لكل `(k, alg)`: افحص `validate_safe_kid(&k)?`، وارفض أي
-    ///          `alg` خارج `SUPPORTED_JWKS_ALGORITHMS` بـ `UnsupportedAlgorithm`، وارفض تكرار `k`
-    ///          بـ `DuplicateKeyId` — دائمًا دون مسح `self.keys`.
-    ///        - بعد نجاح كل الفحوصات فقط استبدل `self.keys` بالخريطة الجديدة، وأعد البحث عن `kid`
-    ///          (إن ظل غائبًا أعد `UnknownKeyId`، وإلا طابق `header_alg == pinned_alg`).
+    ///    - إذا لم تنقضِ فترة التبريد `cooldown_secs` منذ آخر تحديث (بحساب مشبَع)، لا تستدعِ `refresh`
+    ///      وأعد فورًا `UnknownKeyId`.
+    ///    - وإلا استدعِ `refresh` مرة واحدة، وسجّل وقت التحديث الجديد **فور عودتها**
+    ///      قبل فحص الفشل أو صحة الحمولة حتى يظل التبريد فعّالًا بعد الفشل أو الحمولة المشوَّهة:
+    ///      - عند غياب النتيجة (`None`) أعد `RefreshFailed` مع الحفاظ على الكاش الحالي.
+    ///      - عند عودة قائمة فارغة أعد `EmptyJwks` دون مسح الكاش الحالي.
+    ///      - تحقّق من كل مدخل جديد (أمان `kid`، دعم الخوارزمية، عدم تكرار `kid`) قبل استبدال الكاش الحالي.
+    ///      - بعد نجاح جميع الفحوصات فقط استبدل الكاش وأعد البحث عن `kid` ومطابقة الخوارزمية.
     pub fn resolve_and_pin_alg<F>(
         &mut self,
         _kid: &str,

@@ -228,18 +228,13 @@ impl LockCoordinator {
 
     /// ابدأ معاملة جديدة بالمعرّف `_tx_id` والسلوك `_behavior`:
     ///
-    /// - إذا كان `_tx_id` مسجّلًا بالفعل في `self.tx_locks` أو منتظرًا في `self.writer_queue`،
-    ///   أعد `Err(DbTxError::TransactionAlreadyActive(tx_id))`.
-    /// - في حالة `TxBehavior::Deferred`:
-    ///   سجّل `self.tx_locks.insert(tx_id, TxLockState::Shared)` وأعد `Ok(WriterLockOutcome::Acquired)`.
+    /// - إذا كان المعرّف نشطًا بالفعل أو منتظرًا في طابور الكُتّاب، أعد `TransactionAlreadyActive`.
+    /// - في حالة `TxBehavior::Deferred`: سجّل المعاملة بحالة قراءة مشتركة `Shared` وأعد `Acquired`.
     /// - في حالة `TxBehavior::Immediate`:
-    ///   - إذا كان `self.reserved_writer` يساوي `None`:
-    ///     اضبط `self.reserved_writer = Some(tx_id)` وسجّل `TxLockState::ImmediateReserved` في `self.tx_locks`
-    ///     ثم أعد `Ok(WriterLockOutcome::Acquired)`.
-    ///   - إذا كان `self.reserved_writer` محجوزًا لمعاملة أخرى:
-    ///     - إن كان `self.busy_timeout_ms > 0`: ادفع `tx_id` إلى نهاية `self.writer_queue`
-    ///       وأعد `Ok(WriterLockOutcome::Queued)`.
-    ///     - إن كان `self.busy_timeout_ms == 0`: أعد `Err(DbTxError::WriteLockBusy)`.
+    ///   - إذا لم يوجد كاتب محجوز حاليًا: احجز قفل الكتابة للمعاملة بحالة `ImmediateReserved` وأعد `Acquired`.
+    ///   - إذا كان قفل الكتابة محجوزًا لمعاملة أخرى:
+    ///     - عند `busy_timeout_ms > 0`: أضف المعاملة إلى نهاية طابور الانتظار (FIFO) وأعد `Queued`.
+    ///     - عند `busy_timeout_ms == 0`: ارفض فورًا بـ `WriteLockBusy`.
     pub fn begin(
         &mut self,
         _tx_id: u64,
@@ -267,10 +262,9 @@ impl LockCoordinator {
 
     /// حرّر أقفال المعاملة `_tx_id` عند الانتهاء (`COMMIT` أو `ROLLBACK`):
     ///
-    /// - احذف `tx_id` من `self.tx_locks` ومن `self.writer_queue` (إن كانت منتظِرة في الطابور).
-    /// - إذا كان `self.reserved_writer == Some(tx_id)`:
-    ///   اجعله `None`، ثم إذا وُجد كاتب منتظر في مقدّمة `self.writer_queue.pop_front()`،
-    ///   رقّهِ فورًا إلى `self.reserved_writer = Some(next_tx)` وسجّله في `self.tx_locks` بحالة `TxLockState::ImmediateReserved`.
+    /// - أزل المعاملة من جدول الأقفال النشطة ومن طابور الانتظار إن كانت منتظِرة فيه.
+    /// - إذا كانت المعاملة تحمل قفل الكتابة (`RESERVED`)، حرّر القفل؛ وإذا وُجد كاتب منتظر في مقدّمة طابور FIFO،
+    ///   رقّهِ فورًا ليصبح الكاتب المحجوز بحالة `ImmediateReserved`.
     /// - استدعاء `release` لمعرّف غير معروف أو مُحرَّر مسبقًا يجب أن يكون عملية آمنة بلا أثر (no-op).
     pub fn release(&mut self, _tx_id: u64) {
         todo!("implement LockCoordinator::release")
@@ -359,12 +353,11 @@ impl AcidWriteTx<'_> {
 }
 
 impl Drop for AcidWriteTx<'_> {
-    /// عند إسقاط معاملة لم تُعتمَد (`!self.committed`):
-    /// فرّغ `self.staged.clear()` وزد `self.log.rolled_back_txs += 1` (دون `panic!` أبدًا داخل `Drop`).
+    /// عند إسقاط معاملة لم تُعتمَد، تراجع تلقائيًا بتفريغ الكتابات المجهّزة وزيادة عدّاد التراجعات بمقدار 1
+    /// (دون `panic!` أبدًا داخل `Drop`).
     fn drop(&mut self) {
         if !self.committed {
-            // ثابت مكسور عمدًا (آمن من Double-Panic أثناء التراجع):
-            // أفرغ self.staged وزد self.log.rolled_back_txs بمقدار 1 لإتمام التراجع التلقائي.
+            // ثابت مكسور عمدًا (آمن من Double-Panic أثناء التراجع): أكمل التراجع التلقائي هنا.
             let _ = (&self.log.rolled_back_txs, &self.staged);
         }
     }

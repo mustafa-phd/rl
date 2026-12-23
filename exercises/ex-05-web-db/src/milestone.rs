@@ -187,32 +187,25 @@ impl HardenedGateway {
     /// ينفّذ طلبًا معاملاتيًا عبر خط الأنابيب المحصَّن بالترتيب الإلزامي:
     ///
     /// 1. **المصادقة أولًا:**
-    ///    - `GatewayAuth::ApiKey`: تحقّق عبر `self.api_keys.verify(...)` (أخطاء -> `GatewayError::ApiKey`).
-    ///    - `GatewayAuth::BearerToken`: أنشئ `AuthToken::from_raw(&subject, &jti)` ثم استدعِ
-    ///      `verify(&self.revocations, req.now_unix, self.config.policy_leeway_secs)` (أخطاء -> `GatewayError::Bearer`).
+    ///    - `GatewayAuth::ApiKey`: تحقّق عبر `ApiKeyStore` (`MAC-First`) وحوّل الأخطاء إلى `GatewayError::ApiKey`.
+    ///    - `GatewayAuth::BearerToken`: أنشئ رمزًا غير مُتحقَّق منه وانتقل به إلى الحالة المُتحقَّق منها عبر
+    ///      مخزن إلغاء `jti` وهامش السياسة، وحوّل الأخطاء إلى `GatewayError::Bearer`.
     /// 2. **حراسة الحمولة قبل حجز التكافؤ أو القفل:**
-    ///    - `GatewayPayload::Graphql`: استدعِ `validate_selection_tree(&roots, &self.config.graphql)`
-    ///      (أخطاء -> `GatewayError::Graphql`).
-    ///    - `GatewayPayload::GrpcWeb`: استدعِ `GrpcWebContentType::parse(&content_type)` ثم
-    ///      `decode_grpc_web_frames(&wire_bytes, self.config.grpc_web)` (أخطاء -> `GatewayError::GrpcWeb`).
-    /// 3. **بصمة الحمولة المعيارية وحجز `IdempotencyStore::begin`:**
-    ///    - ابنِ جسمًا حتميًا يمثّل `req.writes` (مثل `k=v\n` لكل زوج) وميّز بين الحمولات المختلفة.
-    ///    - استدعِ `self.idempotency.begin(&req.tenant_id, &req.idempotency_key, &req.method, &req.path, &body, req.now_unix)`
-    ///      (أخطاء -> `GatewayError::Idempotency`).
-    ///    - عند `IdempotencyDecision::Replay(cached)` أعد `Ok(GatewayOutcome::Replayed(cached))` فورًا
-    ///      دون لمس `LockCoordinator` أو `AcidKvLog`.
+    ///    - `GatewayPayload::Graphql`: افحص شجرة الاختيار بإعدادات `GraphQL` وحوّل الأخطاء إلى `GatewayError::Graphql`.
+    ///    - `GatewayPayload::GrpcWeb`: افحص `Content-Type` ثم فكّ الإطارات السلكية بالحدود المضبوطة
+    ///      وحوّل الأخطاء إلى `GatewayError::GrpcWeb`.
+    /// 3. **بصمة الحمولة المعيارية وحجز التكافؤ (`IdempotencyStore`):**
+    ///    - ابنِ جسمًا حتميًا يمثّل جميع أزواج `req.writes` بحيث يميّز أي اختلاف في المفاتيح أو القيم.
+    ///    - ابدأ حجز التكافؤ للمستأجر والمفتاح والطريقة والمسار والوقت (الأخطاء -> `GatewayError::Idempotency`).
+    ///    - عند قرار الإعادة (`Replay`) أعد `GatewayOutcome::Replayed` فورًا دون لمس القفل أو قاعدة البيانات.
     /// 4. **حجز قفل `BEGIN IMMEDIATE` وتنفيذ الكتابة الذرّية:**
-    ///    - خصّص `tx_id` فريدًا (`self.next_tx_id += 1`) وحاول `self.locks.begin(tx_id, TxBehavior::Immediate)`:
-    ///      - إذا لم تكن النتيجة `Ok(WriterLockOutcome::Acquired)` (سواء `Queued` أو `Err(_)`):
-    ///        حرّر `tx_id` من `self.locks.release(tx_id)`، وأبطل تذكرة التكافؤ عبر `let _ = self.idempotency.abort(lease);`،
-    ///        وأعد `Err(GatewayError::WriteLockContended)`.
-    ///    - نفّذ `self.kv_log.insert_batch_atomic(&pairs)`:
-    ///      - حرّر القفل دائمًا عبر `self.locks.release(tx_id)`.
-    ///      - عند فشل الكتابة (`Err(db_err)`): أبطل تذكرة التكافؤ عبر `let _ = self.idempotency.abort(lease);`
-    ///        وأعد `Err(GatewayError::Db(db_err))`.
-    ///      - عند النجاح: ابنِ `CachedResponse { status: 201, body: format!("committed:{}", req.writes.len()).into_bytes() }`،
-    ///        أكمل التذكرة عبر `self.idempotency.complete(lease, response.clone()).map_err(GatewayError::Idempotency)?`،
-    ///        وأعد `Ok(GatewayOutcome::Executed(response))`.
+    ///    - خصّص معرّف معاملة فريدًا واطلب قفل كتابة فوريًا (`TxBehavior::Immediate`):
+    ///      - إذا لم يُمنح القفل فورًا (اصطفاف أو خطأ): حرّر المعرّف من منسّق الأقفال، وأبطل تذكرة التكافؤ،
+    ///        وأعد `GatewayError::WriteLockContended`.
+    ///    - نفّذ الإدراج الدفعي الذرّي في `AcidKvLog` وحرّر قفل المعاملة دائمًا بعد المحاولة:
+    ///      - عند فشل الكتابة: أبطل تذكرة التكافؤ وأعد `GatewayError::Db`.
+    ///      - عند النجاح: أنشئ استجابة مخبّأة بحالة `201` وجسم نصي `"committed:<writes_count>"`،
+    ///        وأتمّ تذكرة التكافؤ، وأعد `GatewayOutcome::Executed`.
     pub fn execute_transactional(
         &mut self,
         _req: &GatewayRequest,

@@ -105,7 +105,7 @@ fn main() { find_user("a@b.com"); }
 في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) نكتب:
 `pub const AUDIT_TABLE: TableDefinition<u64, &str> = TableDefinition::new("audit_log");`
 
-كيف يحفظ `TableDefinition` اسم الجدول فقط (`&'a str`) ومع ذلك يمنع المترجم إدراج مفتاح `&str` بدل `u64` في `audit_log`؟ الجواب هو **`PhantomData<fn() -> (K, V)>`** — علامة نوع صفرية الحجم (**ZST**) وغير مالِكة (بلا Drop Check ولا تسرّب لـ `!Send`/`!Sync` كما في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)) لا تستهلك بايتًا واحدًا في الذاكرة لكنها تشهد للمترجم بنوعي المفتاح والقيمة المرتبطَين بالجدول:
+كيف يحفظ `TableDefinition` اسم الجدول فقط (`&'a str`) ومع ذلك يمنع المترجم إدراج مفتاح `&str` بدل `u64` في `audit_log`؟ الجواب هو **`PhantomData<fn() -> (K, V)>`** — علامة نوع صفرية الحجم (**ZST**) وغير مالِكة (بلا `Drop Check` ولا تسرّب `!Send`/`!Sync`؛ وقراءة اختيارية في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)) تشهد للمترجم بنوعي المفتاح والقيمة المرتبطَين بالجدول:
 
 ```rust
 use std::marker::PhantomData;
@@ -290,6 +290,64 @@ fn main() {
     assert_eq!(simulate_two_writers(TxMode::Immediate), LockOutcome::WaitedThenCommitted);
 }
 ```
+
+### 2ب. تمهيد ذاتي: دلالات `Drop` للتراجع التلقائي في المعاملات (`RAII Rollback`)
+
+في Rust تضمن سمة **`Drop`** تنفيذ دالة `drop(&mut self)` تلقائيًا لحظة خروج مقبض المعاملة من النطاق — سواء بانتهاء الدالة طبيعيًا، أو بخروج مبكر عبر معامل **`?`** عند أول خطأ، أو حتى أثناء التفاف المكدس (`Unwinding`). هكذا تضمن معاملات `sqlx` و `libsql` و `redb` وتمرين `AcidWriteTx` (`db_tx.rs`) عدم ترك معاملة مفتوحة أو بيانات جزئية أبدًا.
+
+- **استهلاك الملكية في `commit(self)`:** تأخذ `commit` القيمة **`self` بالملكية** لا بالاستعارة، فتعتمد الكتابات وتضبط `self.committed = true` قبل انتهاء عمر المقبض؛ وبذلك يصبح استدعاء أي عملية أخرى على المعاملة بعد `commit()` خطأ ترجمة (`E0382`).
+- **مسار التراجع التلقائي في `Drop`:** إذا خرج المقبض دون استدعاء `commit(self)` (مثل فشل `insert_unique` عبر `?`)، يجد `drop(&mut self)` أن `!self.committed` فيفرّغ الكتابات المجهّزة (`staged`) ويسجّل التراجع تلقائيًا.
+- **قاعدة ذهبية (لا `panic!` داخل `Drop` أبدًا):** إذا وقع `panic!` ثانٍ داخل `Drop` أثناء التفاف المكدس من `panic!` أول، يُجهض البرنامج فورًا (`abort`)؛ لذلك يجب أن يكون كود `Drop` خاليًا تمامًا من `unwrap()` و `panic!`.
+
+```rust
+struct MiniLog { committed: Vec<&'static str>, rollbacks: usize }
+
+struct WriteGuard<'a> {
+    log: &'a mut MiniLog,
+    staged: Vec<&'static str>,
+    committed: bool,
+}
+
+impl WriteGuard<'_> {
+    fn stage(&mut self, item: &'static str) -> Result<(), &'static str> {
+        if item.is_empty() { return Err("empty item"); }
+        self.staged.push(item);
+        Ok(())
+    }
+
+    fn commit(mut self) {
+        self.log.committed.append(&mut self.staged);
+        self.committed = true;
+    }
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.staged.clear();
+            self.log.rollbacks += 1;
+        }
+    }
+}
+
+fn try_batch(log: &mut MiniLog, items: &[&'static str]) -> Result<(), &'static str> {
+    let mut tx = WriteGuard { log, staged: Vec::new(), committed: false };
+    for &item in items { tx.stage(item)?; } // خروج مبكر عبر `?` يُسقط tx ويُفعّل Drop!
+    tx.commit();
+    Ok(())
+}
+
+fn main() {
+    let mut log = MiniLog { committed: Vec::new(), rollbacks: 0 };
+    assert!(try_batch(&mut log, &["ok", ""]).is_err());
+    assert!(log.committed.is_empty() && log.rollbacks == 1);
+    assert!(try_batch(&mut log, &["a", "b"]).is_ok());
+    assert_eq!(log.committed, vec!["a", "b"]);
+}
+```
+
+- اجعل `commit(self)` يستهلك مقبض المعاملة بالملكية ليكون التراجع التلقائي عبر `Drop` هو السلوك الافتراضي الآمن.
+- لا تستدعِ `panic!` أو `unwrap()` داخل `Drop` أبدًا لتفادي إجهاض العملية عند `Double-Panic`.
 
 ### 3. دورة حياة مزامنة **Turso Embedded Replicas** (`libsql`)
 

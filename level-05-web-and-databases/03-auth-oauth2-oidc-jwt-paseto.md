@@ -9,7 +9,7 @@
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti` و`JWT` مقابل `PASETO v4`).
 
 - **مفاتيح API وأساليب الوصول الحديثة:** راجع [الدرس 5.3ب: معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md).
-- **البدائيات السلكية التشفيرية وتأطير `PAE` و`PASETO v4.local` (`nonce` 32 بايت):** راجع [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **تأطير `PAE` ومعادلة `PKCE S256`:** مشروحة ذاتيًا داخل هذا الدرس أدناه (وقراءة تعمّقية اختيارية للبدائيات السلكية التشفيرية في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 - **الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`):** راجع [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 - **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
@@ -557,13 +557,69 @@ fn main() { let _ = bad_extract(); }
 
 **لماذا يفشل؟** لأن `token` (`Rc<String>`) يعيش عبر نقطة `.await` فيصبح جزءًا من آلة حالة الـ `Future`، فيفقد الـ `Future` سمة `Send` ويرفضه المترجم برسالة غير مرقّمة `error: future cannot be sent between threads safely` (لأن `Rc<String>` لا يمكن إرساله بأمان بين الخيوط)؛ استخدم `Arc<String>` أو أَسقط `Rc` قبل `.await`.
 
-### 2. لماذا `PhantomData<fn() -> State>` و`mod sealed` وقيود `Send + Sync` في محقّق المصادقة؟
+### 2. تمهيد ذاتي: `mod sealed` و `pub struct State(());` و `PhantomData<fn() -> State>` وقيود `Send + Sync`
 
-- **`PhantomData<fn() -> State>` بدل `PhantomData<State>`:** كما فصّلنا في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)، صيغة `PhantomData<State>` تخبر المترجم أن الهيكل **يملك** قيمة من `State` فتفعّل فحص التدمير (**Drop Check**) وتسرّب `!Send`/`!Sync` من `State` إلى `Token<State>`؛ بينما **`PhantomData<fn() -> State>`** تعبّر عن علامة نوع غير مالِكة (متغيرة طرديًا / Covariant) بصفر بايت وبلا كود تدمير (`Drop Glue`) وتحافظ دائمًا على `Send + Sync` داخل مهام `Tokio`/`Axum`.
-- **السمات المختومة (`mod sealed { pub trait Sealed {} }`) والحقول الخاصة:** تمنع أي حزمة خارجية من كتابة `impl TokenState for ForgedAdmin {}` أو بناء `Token<Verified>` مباشرةً عبر البنية الحرفية، وتُحصر بوابة الدخول في `Token::<Unverified>::from_raw` والانتقال الأفيني الوحيد `verify(self, ...)`.
+يمنع نمط **`Typestate` المختوم** وصول رمز غير مُتحقَّق منه إلى معالج محمي **وقت الترجمة** وبصفر كلفة تشغيلية عبر ثلاث ركائز متكاملة (قراءة تعمّقية اختيارية في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)):
+
+| المفهوم | الشكل الآمن في Rust | الخطأ الذي يمنعه وقت الترجمة |
+| --- | --- | --- |
+| **سمة مختومة (`Sealed Trait`)** | `mod sealed { pub trait Sealed {} }` مع `pub trait TokenState: sealed::Sealed {}` | يمنع أي حزمة خارجية من تزوير حالة جديدة عبر `impl TokenState for FakeAdmin {}`. |
+| **علامة حالة خاصة (`Private ZST`)** | `pub struct Verified(());` بدل `pub struct Verified;` | الحقل الخاص `()` يمنع أي كود خارجي من إنشاء `Verified` مباشرة (`E0451`) مع الحفاظ على حجم `0` بايت. |
+| **شاهد التباين (`PhantomData`)** | `PhantomData<fn() -> State>` بدل `PhantomData<State>` | يعرّف شاهدًا غير مالك (متغيرًا طرديًا / Covariant) بلا `Drop Check` ولا يسرّب `!Send`/`!Sync` إلى `Token<State>`. |
+
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
   - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
   - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<tokio::time::Instant>>`** (انظر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
+
+يُثبت المثال المختصر أدناه كيف يحصر `mod sealed` و `pub struct State(());` و `PhantomData<fn() -> State>` الانتقال إلى الحالة المُتحقَّق منها مع بقاء `Token<State>` قابلًا للإرسال والمشاركة (`Send + Sync`):
+
+```rust
+mod auth_primer {
+    use std::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait TokenState: sealed::Sealed {}
+
+    pub struct Unverified(());
+    pub struct Verified(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl TokenState for Unverified {}
+    impl TokenState for Verified {}
+
+    pub struct Token<State: TokenState> {
+        subject: String,
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl Token<Unverified> {
+        pub fn from_raw(subject: &str) -> Self {
+            Self { subject: subject.to_string(), _state: PhantomData }
+        }
+        pub fn verify(self, valid: bool) -> Result<Token<Verified>, &'static str> {
+            if !valid { return Err("invalid token"); }
+            Ok(Token { subject: self.subject, _state: PhantomData })
+        }
+    }
+
+    impl Token<Verified> {
+        pub fn subject(&self) -> &str { &self.subject }
+    }
+}
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn main() {
+    assert_send_sync::<auth_primer::Token<auth_primer::Verified>>();
+    let verified = auth_primer::Token::from_raw("user-42").verify(true).unwrap();
+    assert_eq!(verified.subject(), "user-42");
+}
+```
+
+- اختِم سمة الحالة بـ `mod sealed { pub trait Sealed {} }`، واستخدم `pub struct State(());` لمنع الإنشاء الخارجي (`E0451`).
+- اختر `PhantomData<fn() -> State>` دائمًا للحالات الشبحية داخل خدمات `async` حتى لا تسرّب قيود `Drop Check` أو `!Send`/`!Sync`.
 
 ---
 
@@ -571,9 +627,46 @@ fn main() { let _ = bad_extract(); }
 
 ### 1. `OAuth 2.0 Authorization Code + PKCE (S256)` و `OpenID Connect Core` (ملخّص تطبيقي)
 
-- **التدفق المعتمد وحده (`RFC 9700`):** يُلغي معيار **OAuth 2.0 Security BCP** كلًا من **Implicit Flow** و **ROPC**، ويفرض **Authorization Code + PKCE (`S256`)** حتى على العملاء السريّين (**Confidential Clients**): يولّد العميل `code_verifier` عشوائيًا (43–128 محرفًا)، ويرسل بصمة `S256` في `/authorize` (مع رفض `plain` دائمًا)، وتُطابَق `redirect_uri` حرفيًا (`==`) دون Wildcards. *(للمعادلة التشفيرية الكاملة لـ `PKCE S256` ومقارنة البصمة ثابتة الزمن، راجع المرجع القياسي في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).*
+- **التدفق المعتمد وحده (`RFC 9700`):** يُلغي معيار **OAuth 2.0 Security BCP** كلًا من **Implicit Flow** و **ROPC**، ويفرض **Authorization Code + PKCE (`S256`)** حتى على العملاء السريّين (**Confidential Clients**): يولّد العميل `code_verifier` عشوائيًا (`43..=128` محرفًا من أحرف `unreserved`)، ويحسب التحدي بالمعادلة **`code_challenge = BASE64URL_NOPAD(SHA256(ASCII(code_verifier)))`**، ويقارن التحدي عند التبادل بزمن ثابت دون خروج مبكر (مع رفض `plain` ومطابقة `redirect_uri` حرفيًا `==`).
 - **`ID Token` مقابل `Access Token` ومفتاح الهوية `(iss, sub)`:** يثبت `ID Token` هوية المستخدم لتطبيقك ولا يُمرَّر لـ APIs خارجية، بينما يفوّض `Access Token` الوصول للـ Resource Server. اربط حساب المستخدم في قاعدة بياناتك دائمًا بالزوج **`(iss, sub)` معًا** (وليس `sub` وحده أبدًا) لمنع **Account Takeover** عند تعدّد مزوّدي الهوية (`IdPs`).
-- **دور `state` و `nonce` باختصار:** يربط **`state`** (عشوائي `256-bit` في `HttpOnly; SameSite=Lax` Cookie) استجابة `/callback` بنفس المتصفح ضد **Login CSRF**، بينما يُوقَّع **`nonce`** داخل `ID Token` لمنع إعادة تشغيله (**Replay**) *(التفاصيل التشفيرية في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
+- **دور `state` و `nonce` باختصار:** يربط **`state`** (عشوائي `256-bit` في `HttpOnly; SameSite=Lax` Cookie) استجابة `/callback` بنفس المتصفح ضد **Login CSRF**، بينما يُوقَّع **`nonce`** داخل `ID Token` لمنع إعادة تشغيله (**Replay**) *(قراءة تعمّقية اختيارية في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
+
+### 1ب. تمهيد ذاتي: التأطير السلكي مسبوق الطول (`PAE` و `u64::to_be_bytes` / `u64::to_le_bytes`)
+
+لماذا تفشل التجزئة أو التوقيع فوق حقول ملتصقة مباشرةً (`"ab" + "c"` مقابل `"a" + "bc"`) أو مفصولة بفاصل `:`؟ لأن المهاجم يستطيع إزاحة الحدود بين الحقول فيتطابق توقيع حقلَين مختلفَين (**Concatenation Ambiguity**). الحل الهندسي هو **التأطير مسبوق الطول (Length-Prefixed Wire Framing)**: كتابة عدد الحقول ثم طول كل حقل بعرض ثابت قبل بايتاته، فيصبح الترميز حقنًا أحاديًا (**Injective**) لا يلتبس أبدًا حتى لو احتوت الحقول فواصل أو بايتات صفرية.
+
+- **تأطير `PAE` في `PASETO` ومفاتيح API (`api_keys.rs`):** يكتب عدد الأجزاء كـ `u64::to_le_bytes()` (8 بايت Little-Endian)، ثم لكل جزء يكتب طوله `u64::to_le_bytes()` متبوعًا ببايتاته الخام.
+- **التأطير الشبكي القياسي (`gRPC-Web` و TLV):** تعتمد بروتوكولات الشبكة ترتيب **`Big-Endian`** (`u32::to_be_bytes()` في ترويسة `gRPC-Web` ذات 5 بايت، أو `u64::to_be_bytes()` للإطارات 64 بت)؛ القاعدة المشتركة واحدة: **الطول الثابت يسبق الحمولة دائمًا** لمنع التباس الحدود.
+
+```rust
+fn pae_encode_le(pieces: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+    for piece in pieces {
+        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+        out.extend_from_slice(piece);
+    }
+    out
+}
+
+fn frame_be(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn main() {
+    // اللصق الساذج يتصادم: "ab"+"c" == "a"+"bc"
+    assert_eq!(format!("{}{}", "ab", "c"), format!("{}{}", "a", "bc"));
+    // بينما تأطير PAE مسبوق الطول يفرّق بينهما حتميًا
+    assert_ne!(pae_encode_le(&[b"ab", b"c"]), pae_encode_le(&[b"a", b"bc"]));
+    assert_eq!(&frame_be(b"hi")[..8], &2u64.to_be_bytes());
+}
+```
+
+- لا تلصق الحقول بفاصل نصي قبل حساب `HMAC` أو التوقيع؛ سبّق كل حقل بطوله بعرض ثابت (`to_le_bytes` في `PAE` أو `to_be_bytes` في الإطارات الشبكية).
+- تحقّق دائمًا من حدود الطول المعلن قبل تخصيص الذاكرة عند فك الإطارات لمنع هجمات استنزاف الذاكرة (`OOM DoS`).
 
 ### 2. تدوير `JWKS` غير المتماثل بلقطات `watch` وتحصين التحديث (`Anti-DoS Cooldown`)
 
@@ -606,7 +699,7 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 | **الربط السياقي (`Implicit Assertions`)** | غير مدمج؛ أي ربط بمستأجر أو مسار يتطلب كتابته داخل الـ Payload | **`ImplicitAssertion`:** بيانات إضافية تدخل في المصادقة التشفيرية (`AAD`/توقيع) **دون إرسالها داخل الرمز** (مثل `tenant_id` أو `service_id`) |
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و **OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
 
-- **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (لجدول هجمات `JWT` الكامل راجع المرجع القياسي في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)، ولتفاصيل السلك التشفيري لـ `JWS`/`JWE`/`PAE` و`DPoP`/`mTLS` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
+- **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (قراءة تعمّقية اختيارية: جدول هجمات `JWT` في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) والتفاصيل التشفيرية لـ `JWS`/`JWE`/`DPoP`/`mTLS` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
   - **فحص `iss` و `aud`/`azp` والادعاءات الزمنية (`exp`/`nbf`/`iat`):** افحص دائمًا `iss` (المُصدِر) و `aud` (مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3** والتحقق من **`azp`** في **OIDC** عند تعدد الجمهور)، و `exp` بهامش ساعة ضيق ≤ 30 ثانية (`DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، و `nbf` مع فرض ثابت **`nbf < exp`** (مطابقًا لـ `token_primitives::validate_jwt_temporal_claims` لرفض النوافذ الفارغة أو المعكوسة تحت هامش `2 * leeway`).
   - **سقف العمر الأقصى الثلاثي ورفض `null` الصريح:** افرض سقف العمر (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` افتراضيًا بحسابات `saturating_sub`: `exp - iat <= max_age` و `now - iat <= max_age` عند وجود `iat` لإغلاق فجوة هامش ما بعد الانتهاء، أو `exp - now <= max_age` عند غياب `iat`) لمنع قبول رموز طويلة العمر غير مقصودة؛ وارفض القيمة الصريحة **`null`** في المطالبات الاختيارية (**`"nbf": null`** عبر `deserialize_non_null_u64` و **`"azp": null`** عبر `deserialize_non_null_string` مع الإبقاء على غياب الحقل كـ `None` عبر `#[serde(default)]`).
   - تحقّق صراحةً من **`header.typ`** (بمقارنة غير حساسة لحالة الأحرف مثل `AT+JWT` مقابل `at+jwt` وفق RFC 7515 / RFC 9068) لمنع خلط أنواع الرموز بين **`at+jwt`** و **`id_token`** و **`logout+jwt`**، وارفض أي امتدادات **`header.crit`** (بما فيها `crit: null` و `crit: []`) وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
