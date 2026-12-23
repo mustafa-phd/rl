@@ -2,7 +2,7 @@
 
 #![no_implicit_prelude]
 
-use ::level_03_derive::{audit_call, route_table, TypeName};
+use ::level_03_derive::{TypeName, audit_call, route_table};
 
 #[derive(TypeName)]
 struct HygieneReport;

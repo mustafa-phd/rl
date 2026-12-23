@@ -18,7 +18,7 @@ use token_primitives::{
 };
 
 pub use token_primitives::{
-    JwtAudience, JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience, JwtHeader,
     MIN_OAUTH_STATE_ENTROPY_BITS,
 };
 
@@ -658,22 +658,19 @@ impl LoginRateLimiter {
         account_exists: bool,
         now_unix: u64,
     ) -> Result<(), AuthError> {
-        if let Some(ip_state) = self.ip_records.get(client_ip) {
-            if let Some(unlock_at) = ip_state.locked_until {
-                if now_unix < unlock_at {
-                    return Err(AuthError::IpRateLimited { unlock_at });
-                }
-            }
+        if let Some(ip_state) = self.ip_records.get(client_ip)
+            && let Some(unlock_at) = ip_state.locked_until
+            && now_unix < unlock_at
+        {
+            return Err(AuthError::IpRateLimited { unlock_at });
         }
-        if account_exists {
-            if let Some(acct_state) = self.records.get(account) {
-                if let Some(unlock_at) = acct_state.locked_until {
-                    if now_unix < unlock_at {
-                        return Err(AuthError::AccountLocked { unlock_at });
-                    }
-                }
-                return Ok(());
+        if account_exists && let Some(acct_state) = self.records.get(account) {
+            if let Some(unlock_at) = acct_state.locked_until
+                && now_unix < unlock_at
+            {
+                return Err(AuthError::AccountLocked { unlock_at });
             }
+            return Ok(());
         }
         if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
             return Err(AuthError::AccountLocked { unlock_at });
@@ -805,10 +802,10 @@ impl LoginRateLimiter {
     /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
     pub fn check_allowed(&self, key: &str, now_unix: u64) -> Result<(), AuthError> {
         if let Some(state) = self.records.get(key) {
-            if let Some(unlock_at) = state.locked_until {
-                if now_unix < unlock_at {
-                    return Err(AuthError::AccountLocked { unlock_at });
-                }
+            if let Some(unlock_at) = state.locked_until
+                && now_unix < unlock_at
+            {
+                return Err(AuthError::AccountLocked { unlock_at });
             }
             return Ok(());
         }
@@ -1561,9 +1558,11 @@ mod tests {
         );
 
         // Legitimate existing user `alice@example.com` has 1 prior failed attempt
-        assert!(limiter
-            .record_login_failure("203.0.113.10", "alice@example.com", true, 1_000)
-            .is_ok());
+        assert!(
+            limiter
+                .record_login_failure("203.0.113.10", "alice@example.com", true, 1_000)
+                .is_ok()
+        );
         assert_eq!(limiter.tracked_keys_len(), 1);
 
         // Attacker floods 2,000 non-existent usernames across 500 botnet IPs
@@ -1579,13 +1578,17 @@ mod tests {
         assert_eq!(limiter.tracked_keys_len(), 1);
 
         // Legitimate existing user from a legitimate IP is NOT locked out and NOT evicted
-        assert!(limiter
-            .check_login_allowed("203.0.113.10", "alice@example.com", true, 1_010)
-            .is_ok());
+        assert!(
+            limiter
+                .check_login_allowed("203.0.113.10", "alice@example.com", true, 1_010)
+                .is_ok()
+        );
         // A brand-new legitimate user from a fresh IP can also log in freely
-        assert!(limiter
-            .check_login_allowed("203.0.113.99", "bob@example.com", true, 1_010)
-            .is_ok());
+        assert!(
+            limiter
+                .check_login_allowed("203.0.113.99", "bob@example.com", true, 1_010)
+                .is_ok()
+        );
 
         // Single-IP flood of non-existent usernames still rate-limits that attacker IP
         let mut ip_blocked = false;
@@ -1619,15 +1622,21 @@ mod tests {
         let attacker_ip = "203.0.113.50";
 
         // Attacker accumulates 3 failed attempts from attacker_ip across multiple accounts
-        assert!(limiter
-            .record_login_failure(attacker_ip, "victim1@example.com", true, 1_000)
-            .is_ok());
-        assert!(limiter
-            .record_login_failure(attacker_ip, "victim2@example.com", true, 1_001)
-            .is_ok());
-        assert!(limiter
-            .record_login_failure(attacker_ip, "attacker@example.com", true, 1_002)
-            .is_ok());
+        assert!(
+            limiter
+                .record_login_failure(attacker_ip, "victim1@example.com", true, 1_000)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .record_login_failure(attacker_ip, "victim2@example.com", true, 1_001)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .record_login_failure(attacker_ip, "attacker@example.com", true, 1_002)
+                .is_ok()
+        );
 
         // Attacker performs a valid login on their own account; account record resets, IP counter MUST NOT reset
         limiter.record_login_success(attacker_ip, "attacker@example.com");
@@ -1659,12 +1668,16 @@ mod tests {
         );
 
         // Saturate the account table with 2 active existing accounts
-        assert!(limiter
-            .record_login_failure("203.0.113.10", "acct1@example.com", true, 1_000)
-            .is_ok());
-        assert!(limiter
-            .record_login_failure("203.0.113.11", "acct2@example.com", true, 1_005)
-            .is_ok());
+        assert!(
+            limiter
+                .record_login_failure("203.0.113.10", "acct1@example.com", true, 1_000)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .record_login_failure("203.0.113.11", "acct2@example.com", true, 1_005)
+                .is_ok()
+        );
         assert_eq!(limiter.tracked_keys_len(), 2);
 
         // Untracked existing account fails closed with AccountLocked while table is saturated
@@ -1679,24 +1692,32 @@ mod tests {
             limiter.check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_010),
             Err(AuthError::AccountLocked { unlock_at: 1_060 })
         );
-        assert!(limiter
-            .record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010)
-            .is_ok());
+        assert!(
+            limiter
+                .record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010)
+                .is_ok()
+        );
         assert_eq!(limiter.tracked_keys_len(), 2);
 
         // Already-tracked unlocked existing account remains allowed
-        assert!(limiter
-            .check_login_allowed("203.0.113.10", "acct1@example.com", true, 1_010)
-            .is_ok());
+        assert!(
+            limiter
+                .check_login_allowed("203.0.113.10", "acct1@example.com", true, 1_010)
+                .is_ok()
+        );
 
         // Once the oldest window expires at t=1060, untracked existing and non-existent
         // accounts are both admitted again
-        assert!(limiter
-            .check_login_allowed("203.0.113.99", "acct3@example.com", true, 1_060)
-            .is_ok());
-        assert!(limiter
-            .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_060)
-            .is_ok());
+        assert!(
+            limiter
+                .check_login_allowed("203.0.113.99", "acct3@example.com", true, 1_060)
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_060)
+                .is_ok()
+        );
     }
 
     #[test]

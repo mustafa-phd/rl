@@ -331,11 +331,12 @@ mod tests {
         );
 
         // 2) رفض تجاوز العمق (عمق 4 > 3)
-        let deep = vec![
-            SelectionNode::field("org", 1).with_children(vec![SelectionNode::field("team", 1)
+        let deep =
+            vec![SelectionNode::field("org", 1).with_children(
+                vec![SelectionNode::field("team", 1)
                 .with_children(vec![SelectionNode::field("member", 1)
-                    .with_children(vec![SelectionNode::field("email", 1)])])]),
-        ];
+                    .with_children(vec![SelectionNode::field("email", 1)])])],
+            )];
         assert_eq!(
             validate_selection_tree(&deep, &cfg),
             Err(GraphqlGuardError::DepthExceeded { depth: 4, max: 3 })
@@ -353,18 +354,22 @@ mod tests {
         );
 
         // 4) رفض تضخم التعقيد مع مضاعف القائمة (1 + 20 * 3 = 61 > 50)
-        let costly = vec![SelectionNode::field("orders", 1)
-            .with_list_multiplier(20)
-            .with_children(vec![SelectionNode::field("items", 3)])];
+        let costly = vec![
+            SelectionNode::field("orders", 1)
+                .with_list_multiplier(20)
+                .with_children(vec![SelectionNode::field("items", 3)]),
+        ];
         assert_eq!(
             validate_selection_tree(&costly, &cfg),
             Err(GraphqlGuardError::ComplexityExceeded { cost: 61, max: 50 })
         );
 
         // 5) استعلام سليم ضمن الميزانية
-        let ok_query = vec![SelectionNode::field("orders", 1)
-            .with_list_multiplier(5)
-            .with_children(vec![SelectionNode::field("total", 2)])];
+        let ok_query = vec![
+            SelectionNode::field("orders", 1)
+                .with_list_multiplier(5)
+                .with_children(vec![SelectionNode::field("total", 2)]),
+        ];
         assert_eq!(validate_selection_tree(&ok_query, &cfg), Ok(11));
     }
 
@@ -481,9 +486,13 @@ mod tests {
         );
 
         // قائمة كائنات متداخلة تحتوي قائمة قيم بدائية: 1 + 5 * (1 * 4) = 21
-        let nested_with_scalar_list = vec![SelectionNode::field("posts", 1)
-            .with_list_multiplier(5)
-            .with_children(vec![SelectionNode::field("tags", 1).with_list_multiplier(4)])];
+        let nested_with_scalar_list = vec![
+            SelectionNode::field("posts", 1)
+                .with_list_multiplier(5)
+                .with_children(vec![
+                    SelectionNode::field("tags", 1).with_list_multiplier(4),
+                ]),
+        ];
         assert_eq!(
             validate_selection_tree(&nested_with_scalar_list, &cfg),
             Ok(21)

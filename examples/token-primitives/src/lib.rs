@@ -24,25 +24,25 @@
 
 pub mod jwt;
 pub use jwt::{
-    decode_jwt_header, deserialize_non_null_crit, deserialize_non_null_string,
-    deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
+    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience,
+    JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+    MIN_OAUTH_STATE_ENTROPY_BITS, decode_jwt_header, deserialize_non_null_crit,
+    deserialize_non_null_string, deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
     revocation_retain_until_unix, split_jwt_parts, validate_jwt_header, validate_jwt_leeway,
-    validate_jwt_temporal_claims, validate_safe_kid, AlgorithmPolicy, JwtAudience, JwtError,
-    JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS,
-    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    validate_jwt_temporal_claims, validate_safe_kid,
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use blake2::{
-    digest::{
-        consts::{U32, U56},
-        Mac as Blake2Mac,
-    },
     Blake2bMac,
+    digest::{
+        Mac as Blake2Mac,
+        consts::{U32, U56},
+    },
 };
 use chacha20::{
-    cipher::{KeyIvInit, StreamCipher},
     XChaCha20,
+    cipher::{KeyIvInit, StreamCipher},
 };
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use sha2::{Digest as Sha2Digest, Sha256};
@@ -119,9 +119,9 @@ impl fmt::Display for PrimitiveError {
             Self::InvalidPasetoHeader => {
                 f.write_str("invalid PASETO header (expected 'v4.local.')")
             }
-            Self::PasetoPayloadTooShort => {
-                f.write_str("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")
-            }
+            Self::PasetoPayloadTooShort => f.write_str(
+                "PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC",
+            ),
             Self::PasetoEncryptionFailed => f.write_str("PASETO v4.local encryption failed"),
             Self::PasetoDecryptionFailed => {
                 f.write_str("PASETO v4.local authentication or decryption failed")
@@ -552,8 +552,8 @@ mod tests {
     #[test]
     fn hmac_and_sha256_zeroize_on_drop_components() {
         use hmac::digest::{
-            block_api::{Buffer, CoreProxy},
             CtOutput,
+            block_api::{Buffer, CoreProxy},
         };
 
         fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}

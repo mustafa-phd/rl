@@ -14,14 +14,13 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
-    base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
-    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
-    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_jwt_temporal_claims,
-    validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtAudience, JwtError, JwtHeader,
-    JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PasetoLocalKey, PrimitiveError,
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN,
+    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience,
+    JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+    MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
+    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, PrimitiveError, base64url_decode,
+    base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge, deserialize_non_null_crit,
+    deserialize_non_null_string, deserialize_non_null_u64, open_paseto_v4_local, pae_encode,
+    seal_paseto_v4_local, validate_jwt_temporal_claims, validate_pkce_verifier, verify_pkce_s256,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -209,17 +208,23 @@ impl fmt::Display for TokenError {
                 "JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s"
             ),
             Self::InvalidIssuer { expected, actual } => {
-                write!(f, "JWT issuer mismatch: got '{actual}', expected '{expected}'")
+                write!(
+                    f,
+                    "JWT issuer mismatch: got '{actual}', expected '{expected}'"
+                )
             }
             Self::InvalidAudience { expected, actual } => {
-                write!(f, "JWT audience mismatch: got '{actual}', expected '{expected}'")
+                write!(
+                    f,
+                    "JWT audience mismatch: got '{actual}', expected '{expected}'"
+                )
             }
             Self::InvalidPasetoHeader => {
                 f.write_str("invalid PASETO header (expected 'v4.local.')")
             }
-            Self::PasetoPayloadTooShort => {
-                f.write_str("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")
-            }
+            Self::PasetoPayloadTooShort => f.write_str(
+                "PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC",
+            ),
             Self::PasetoEncryptionFailed => f.write_str("PASETO v4.local encryption failed"),
             Self::PasetoDecryptionFailed => {
                 f.write_str("PASETO v4.local authentication or decryption failed")

@@ -3,25 +3,25 @@
 //! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
+    BoxError, Json, Router,
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
-    http::{header, request::Parts, StatusCode},
+    http::{StatusCode, header, request::Parts},
     routing::{get, post},
-    BoxError, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use tower::{
-    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
+    ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer,
 };
 
 use crate::auth::{
-    verify_jwt_hs256_with_revocation, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList,
+    Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList, verify_jwt_hs256_with_revocation,
 };
 #[cfg(test)]
 use crate::libsql_store::LibsqlError;
@@ -333,7 +333,7 @@ mod tests {
     use super::*;
     use crate::auth::Audience;
     use axum::body::Body;
-    use axum::http::{header, Request};
+    use axum::http::{Request, header};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
 
@@ -827,12 +827,12 @@ mod tests {
 
     #[tokio::test]
     async fn axum_jwks_extractor_supports_dynamic_key_rotation_and_cooldown() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::auth::{
-            sign_jwt_eddsa_with_kid, sign_jwt_hs256_with_kid, AuthError, AuthToken,
-            Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider, JwksVerifier, Verified,
+            AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider,
+            JwksVerifier, Verified, sign_jwt_eddsa_with_kid, sign_jwt_hs256_with_kid,
         };
 
         struct DynamicProvider {
@@ -1003,8 +1003,8 @@ mod tests {
         use tokio::sync::Notify;
 
         use crate::auth::{
-            sign_jwt_eddsa_with_kid, AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey,
-            JwkEntry, JwksProvider, JwksVerifier, Verified,
+            AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider,
+            JwksVerifier, Verified, sign_jwt_eddsa_with_kid,
         };
 
         struct SlowProvider {
@@ -1352,7 +1352,7 @@ mod tests {
 
     #[tokio::test]
     async fn axum_extractor_with_leeway_rejects_revoked_token_across_leeway_window() {
-        use crate::auth::{sign_jwt_hs256, DEFAULT_JWT_MAX_LEEWAY_SECS};
+        use crate::auth::{DEFAULT_JWT_MAX_LEEWAY_SECS, sign_jwt_hs256};
 
         struct LeewayState {
             auth_key: Hs256Key,

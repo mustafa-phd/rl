@@ -8,15 +8,15 @@ publish.workspace = true
 [dependencies]
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 arbitrary = { version = "1.5", features = ["derive"] }
-hmac = { version = "0.13", features = ["zeroize"] }
+hmac = { workspace = true }
 ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { version = "0.11", features = ["zeroize"] }
-subtle = "2.6"
+sha2 = { workspace = true }
+subtle = { workspace = true }
 token-primitives = { path = "../token-primitives" }
-zeroize = { version = "1.9", features = ["derive"] }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

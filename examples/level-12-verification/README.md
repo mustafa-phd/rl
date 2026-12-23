@@ -61,7 +61,7 @@ cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml
 أو داخل حاوية معزولة:
 
 ```bash
-docker run --rm -v "$PWD:/work" -w /work rust:1.85-bookworm bash -lc \
+docker run --rm -v "$PWD:/work" -w /work rust:1.100-bookworm bash -lc \
   "cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup && cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification"
 ```
 

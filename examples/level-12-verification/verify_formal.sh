@@ -15,6 +15,7 @@ set -euo pipefail
 STRICT_MODE=0
 ONLY_PROVER=""
 CREUSOT_STD_VERSION="${CREUSOT_STD_VERSION:-0.16.0}"
+RUST_DOCKER_IMAGE="${RUST_DOCKER_IMAGE:-rust:1.100-bookworm}"
 TMP_CREUSOT_DIR=""
 
 cleanup() {
@@ -144,15 +145,15 @@ if [ "$RUN_KANI" -eq 1 ]; then
     else
         MISSING_OPTIONAL=1
         STATUS_KANI="SKIP (not installed)"
-        cat <<'EOF'
+        cat <<EOF
 [SKIP] Kani is not installed in this environment.
   Reproducible local installation:
     cargo install --locked kani-verifier --version 0.68.0
     cargo kani setup
     cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification
 
-  Or run inside a clean Rust container:
-    docker run --rm -v "$PWD:/work" -w /work rust:1.85-bookworm bash -lc \
+  Or run inside a clean Rust container (override with RUST_DOCKER_IMAGE=...):
+    docker run --rm -v "\$PWD:/work" -w /work ${RUST_DOCKER_IMAGE} bash -lc \\
       "cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup && cargo kani -Z function-contracts -Z stubbing --manifest-path examples/Cargo.toml -p level-12-verification"
 EOF
     fi

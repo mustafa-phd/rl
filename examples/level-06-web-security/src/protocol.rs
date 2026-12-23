@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use token_primitives::parse_strict_port;
 
@@ -636,10 +636,10 @@ pub fn validate_h2_downgrade_headers(
         }
     }
 
-    if let Some(cl) = declared_cl {
-        if cl != actual_body_len {
-            return Err(ProtocolError::HttpSmugglingRejected);
-        }
+    if let Some(cl) = declared_cl
+        && cl != actual_body_len
+    {
+        return Err(ProtocolError::HttpSmugglingRejected);
     }
 
     Ok(())
@@ -1926,10 +1926,10 @@ fn validate_graphql_document_inner(
     let tokens = tokenize_graphql(query)?;
     if !policy.allow_introspection {
         for tok in &tokens {
-            if let GqlToken::Ident(id) = tok {
-                if id == "__schema" || id == "__type" {
-                    return Err(ProtocolError::GraphQlIntrospectionDisabled);
-                }
+            if let GqlToken::Ident(id) = tok
+                && (id == "__schema" || id == "__type")
+            {
+                return Err(ProtocolError::GraphQlIntrospectionDisabled);
             }
         }
     }
@@ -2587,20 +2587,24 @@ mod tests {
         assert!(
             validate_cache_response_headers(true, Some("no-store, private"), None, &[]).is_ok()
         );
-        assert!(validate_cache_response_headers(
-            true,
-            Some(r#"no-store, private, x-note="a\"b, c""#),
-            None,
-            &[]
-        )
-        .is_ok());
-        assert!(validate_cache_response_headers(
-            true,
-            Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
-            None,
-            &[]
-        )
-        .is_ok());
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some(r#"no-store, private, x-note="a\"b, c""#),
+                None,
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
+                None,
+                &[]
+            )
+            .is_ok()
+        );
         assert_eq!(
             validate_cache_response_headers(true, None, None, &[]),
             Err(ProtocolError::CachePolicyViolation)
@@ -2652,20 +2656,24 @@ mod tests {
                 "expected authenticated Cache-Control violation for {bad_auth_cc:?}"
             );
         }
-        assert!(validate_cache_response_headers(
-            false,
-            Some("public, max-age=60"),
-            Some("Accept-Encoding, Accept-Language"),
-            &["Accept-Language"]
-        )
-        .is_ok());
-        assert!(validate_cache_response_headers(
-            false,
-            None,
-            Some("Accept-Encoding, Accept-Language"),
-            &["Accept-Language"]
-        )
-        .is_ok());
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("Accept-Encoding, Accept-Language"),
+                &["Accept-Language"]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                false,
+                None,
+                Some("Accept-Encoding, Accept-Language"),
+                &["Accept-Language"]
+            )
+            .is_ok()
+        );
         assert_eq!(
             validate_cache_response_headers(
                 false,
@@ -2692,31 +2700,37 @@ mod tests {
             validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[])
                 .is_ok()
         );
-        assert!(validate_cache_response_headers(
-            false,
-            Some("public, max-age=60"),
-            Some(" \tAccept-Encoding\t , Accept-Language "),
-            &["Accept-Encoding", "Accept-Language"]
-        )
-        .is_ok());
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some(" \tAccept-Encoding\t , Accept-Language "),
+                &["Accept-Encoding", "Accept-Language"]
+            )
+            .is_ok()
+        );
         assert!(
             validate_cache_response_headers(true, Some("no-store, private"), Some("*"), &[])
                 .is_ok()
         );
-        assert!(validate_cache_response_headers(
-            true,
-            Some("no-store, private"),
-            Some("Accept-Encoding, Accept-Language"),
-            &[]
-        )
-        .is_ok());
-        assert!(validate_cache_response_headers(
-            true,
-            Some("no-store, private"),
-            Some(" \tAccept-Encoding\t , Accept-Language "),
-            &[]
-        )
-        .is_ok());
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some("no-store, private"),
+                Some("Accept-Encoding, Accept-Language"),
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some("no-store, private"),
+                Some(" \tAccept-Encoding\t , Accept-Language "),
+                &[]
+            )
+            .is_ok()
+        );
         for bad_vary in [
             // CRLF injection
             "Accept-Language\r\n",
@@ -3267,15 +3281,17 @@ mod tests {
             Ok(Http1Framing::NoBody)
         );
         // Valid HTTP/2 `te: trailers` and single `host`
-        assert!(validate_h2_downgrade_headers(
-            &[
-                ("host", "app.example.com"),
-                ("te", "trailers"),
-                ("content-length", "4")
-            ],
-            4
-        )
-        .is_ok());
+        assert!(
+            validate_h2_downgrade_headers(
+                &[
+                    ("host", "app.example.com"),
+                    ("te", "trailers"),
+                    ("content-length", "4")
+                ],
+                4
+            )
+            .is_ok()
+        );
 
         // HTTP/1.1 missing Host, duplicate Host, unterminated headers, HTTP/1.0 Transfer-Encoding
         for bad_http1 in [
@@ -3551,12 +3567,14 @@ mod tests {
         }
 
         // Custom port allowlist permits explicitly listed ports and rejects others
-        assert!(validate_safe_redirect_with_ports(
-            "https://app.example.com:8443/home",
-            &allowed,
-            &[443, 8443]
-        )
-        .is_ok());
+        assert!(
+            validate_safe_redirect_with_ports(
+                "https://app.example.com:8443/home",
+                &allowed,
+                &[443, 8443]
+            )
+            .is_ok()
+        );
         assert_eq!(
             validate_safe_redirect_with_ports(
                 "https://app.example.com:8080/home",
@@ -3570,12 +3588,14 @@ mod tests {
         let ipv6_allowed = ["[::1]", "[2001:db8::1]"];
         assert!(validate_safe_redirect("https://[::1]/home", &ipv6_allowed).is_ok());
         assert!(validate_safe_redirect("https://[2001:db8::1]:443/home", &ipv6_allowed).is_ok());
-        assert!(validate_safe_redirect_with_ports(
-            "https://[2001:db8::1]:8443/home",
-            &ipv6_allowed,
-            &[443, 8443]
-        )
-        .is_ok());
+        assert!(
+            validate_safe_redirect_with_ports(
+                "https://[2001:db8::1]:8443/home",
+                &ipv6_allowed,
+                &[443, 8443]
+            )
+            .is_ok()
+        );
         for bad_ipv6 in [
             "https://[::1]:8080/home",
             "https://[::2]/home",

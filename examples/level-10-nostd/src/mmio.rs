@@ -3,7 +3,7 @@
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ptr;
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 
 /// غلاف سجل MMIO محاكى في الذاكرة (RAM) يعتمد على `UnsafeCell<T>` لمنع المحسّن (LLVM)
 /// من افتراض ثبات القيمة خلف `&self` أو حذف/دمج القراءات والكتابات.

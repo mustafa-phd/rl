@@ -7,15 +7,15 @@
 //! > ملاحظة: نعزل استدعاءات `libc` الخارجية (`abs`) في هذا المثال حتى تبقى اختبارات المكتبة
 //! > في `src/lib.rs` (بما فيها دوال Rust المصدَّرة بـ `extern "C"`) قابلة للتحقق الكامل تحت **Miri**.
 
-use std::ffi::{c_int, CString};
+use std::ffi::{CString, c_int};
 use std::mem;
 use std::ptr;
 
 use level_07_unsafe_miri::{
-    ffi_add_checked, ffi_bool_from_u8, ffi_bytes_from_raw, ffi_ctx_create, ffi_ctx_destroy,
-    ffi_ctx_destroy_count, ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback, FfiCallback,
-    FfiSliceError, FfiStatus, OpaqueCContext, OpaqueHandle, PacketStat, FFI_ERR_NULL,
-    FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK,
+    FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,
+    OpaqueCContext, OpaqueHandle, PacketStat, ffi_add_checked, ffi_bool_from_u8,
+    ffi_bytes_from_raw, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count, ffi_guarded_div,
+    ffi_inspect_cstr, ffi_invoke_callback,
 };
 
 // إعلان دالة من مكتبة C القياسية (libc) بصيغة Rust 2024 الصريحة `unsafe extern "C"`.

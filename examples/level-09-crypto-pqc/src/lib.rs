@@ -57,4 +57,4 @@ pub mod fuzz_targets;
 pub mod pqc;
 pub mod tokens;
 
-pub use pqc::{derive_hybrid_session_key_with_roles, HybridKeyBinding};
+pub use pqc::{HybridKeyBinding, derive_hybrid_session_key_with_roles};

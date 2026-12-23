@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unicodedata
 import urllib.parse
 from typing import Dict, List, Optional, Set, Tuple
@@ -196,6 +197,15 @@ EX09_TOKEN_LIFETIME_VECTORS = (
 SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b")
 SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
 CARGO_TOML_PACKAGE_NAME_RE = re.compile(r'^\s*name\s*=\s*"([^"]+)"', re.M)
+REQUIRED_WORKSPACE_EDITION = "2024"
+REQUIRED_WORKSPACE_RESOLVER = "3"
+ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"warn", "deny", "forbid"})
+ZEROIZE_REQUIRED_CRYPTO_CRATES = ("hmac", "sha2")
+MIN_LEVEL12_DOCKER_RUST_VERSION = (1, 88)
+RUST_BOOKWORM_IMAGE_RE = re.compile(r"\brust:(\d+)\.(\d+)-bookworm\b")
+RUST_DOCKER_IMAGE_OVERRIDE_RE = re.compile(
+    r'\bRUST_DOCKER_IMAGE\s*=\s*"\$\{RUST_DOCKER_IMAGE:-rust:\d+\.\d+-bookworm\}"'
+)
 
 
 @dataclasses.dataclass
@@ -1521,6 +1531,181 @@ def verify_index_and_manifest_parity(
     verify_ex05_module_readme_parity(repo_root, errors)
 
 
+def _extract_lint_level(lint_entry: object) -> Optional[str]:
+    """Return the lint level string from a Cargo `[workspace.lints.*]` entry."""
+    if isinstance(lint_entry, str):
+        return lint_entry
+    if isinstance(lint_entry, dict):
+        level = lint_entry.get("level")
+        if isinstance(level, str):
+            return level
+    return None
+
+
+def _dep_enables_zeroize(
+    dep_spec: object,
+    ws_deps: Dict[str, object],
+    crate_name: str,
+) -> bool:
+    """Return True if a Cargo dependency specification enables the `zeroize` feature."""
+    if not isinstance(dep_spec, dict):
+        return False
+    features = dep_spec.get("features")
+    if isinstance(features, list) and "zeroize" in features:
+        return True
+    if dep_spec.get("workspace") is True:
+        ws_spec = ws_deps.get(crate_name)
+        if isinstance(ws_spec, dict):
+            ws_features = ws_spec.get("features")
+            if isinstance(ws_features, list) and "zeroize" in ws_features:
+                return True
+    return False
+
+
+def verify_workspace_manifest_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Rust 2024 edition, resolver 3, workspace lint inheritance, crypto zeroize features, and Level 12 Docker pins."""
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        manifest = ws_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        manifest_rel = f"{ws_name}/Cargo.toml"
+        try:
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{manifest_rel}: manifest-hygiene lint: invalid TOML: {exc}")
+            continue
+
+        ws_table = data.get("workspace")
+        if not isinstance(ws_table, dict):
+            errors.append(f"{manifest_rel}: manifest-hygiene lint: missing [workspace] table")
+            continue
+
+        resolver = ws_table.get("resolver")
+        if resolver != REQUIRED_WORKSPACE_RESOLVER:
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace] resolver must be "
+                f"'{REQUIRED_WORKSPACE_RESOLVER}', found {resolver!r}"
+            )
+
+        ws_pkg = ws_table.get("package")
+        ws_edition = ws_pkg.get("edition") if isinstance(ws_pkg, dict) else None
+        if ws_edition != REQUIRED_WORKSPACE_EDITION:
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace.package] edition must be "
+                f"'{REQUIRED_WORKSPACE_EDITION}', found {ws_edition!r}"
+            )
+
+        ws_lints = ws_table.get("lints")
+        ws_rust_lints = ws_lints.get("rust") if isinstance(ws_lints, dict) else None
+        unsafe_op_level = (
+            _extract_lint_level(ws_rust_lints.get("unsafe_op_in_unsafe_fn"))
+            if isinstance(ws_rust_lints, dict)
+            else None
+        )
+        if unsafe_op_level not in ALLOWED_UNSAFE_OP_LINT_LEVELS:
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace.lints.rust] must set "
+                f"unsafe_op_in_unsafe_fn to one of {sorted(ALLOWED_UNSAFE_OP_LINT_LEVELS)}, "
+                f"found {unsafe_op_level!r}"
+            )
+
+        ws_deps_raw = ws_table.get("dependencies")
+        ws_deps: Dict[str, object] = ws_deps_raw if isinstance(ws_deps_raw, dict) else {}
+
+        members = ws_table.get("members")
+        if not isinstance(members, list):
+            continue
+        for member in members:
+            if not isinstance(member, str):
+                continue
+            member_manifest = ws_dir / member / "Cargo.toml"
+            if not member_manifest.is_file():
+                continue
+            member_rel = f"{ws_name}/{member}/Cargo.toml"
+            try:
+                mdata = tomllib.loads(member_manifest.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as exc:
+                errors.append(f"{member_rel}: manifest-hygiene lint: invalid TOML: {exc}")
+                continue
+
+            mpkg = mdata.get("package")
+            medition = mpkg.get("edition") if isinstance(mpkg, dict) else None
+            valid_edition = medition == REQUIRED_WORKSPACE_EDITION or (
+                isinstance(medition, dict) and medition.get("workspace") is True
+            )
+            if not valid_edition:
+                errors.append(
+                    f"{member_rel}: manifest-hygiene lint: [package] edition must inherit "
+                    f"workspace or be '{REQUIRED_WORKSPACE_EDITION}', found {medition!r}"
+                )
+
+            mlints = mdata.get("lints")
+            if not (isinstance(mlints, dict) and mlints.get("workspace") is True):
+                errors.append(
+                    f"{member_rel}: manifest-hygiene lint: missing '[lints] workspace = true' inheritance"
+                )
+
+            for dep_section in ("dependencies", "dev-dependencies"):
+                deps = mdata.get(dep_section)
+                if not isinstance(deps, dict):
+                    continue
+                for crypto_crate in ZEROIZE_REQUIRED_CRYPTO_CRATES:
+                    if crypto_crate in deps and not _dep_enables_zeroize(
+                        deps[crypto_crate], ws_deps, crypto_crate
+                    ):
+                        errors.append(
+                            f"{member_rel}: manifest-hygiene lint: [{dep_section}] '{crypto_crate}' "
+                            "must enable the 'zeroize' feature (directly or via [workspace.dependencies])"
+                        )
+
+    # Level 12 Docker image pin hygiene
+    l12_dir = repo_root / "examples" / "level-12-verification"
+    l12_readme = l12_dir / "README.md"
+    l12_script = l12_dir / "verify_formal.sh"
+    pinned_tags_by_file: Dict[str, Set[str]] = {}
+    for fpath in (l12_readme, l12_script):
+        if not fpath.is_file():
+            continue
+        rel = fpath.relative_to(repo_root).as_posix()
+        text = fpath.read_text(encoding="utf-8")
+        matches = list(RUST_BOOKWORM_IMAGE_RE.finditer(text))
+        if not matches:
+            errors.append(
+                f"{rel}: manifest-hygiene lint: missing pinned 'rust:<major>.<minor>-bookworm' "
+                "Docker image tag"
+            )
+            continue
+        tags: Set[str] = set()
+        for m in matches:
+            ver = (int(m.group(1)), int(m.group(2)))
+            tag = m.group(0)
+            tags.add(tag)
+            if ver < MIN_LEVEL12_DOCKER_RUST_VERSION:
+                errors.append(
+                    f"{rel}: manifest-hygiene lint: stale Docker image pin '{tag}' "
+                    f"(minimum supported is rust:{MIN_LEVEL12_DOCKER_RUST_VERSION[0]}."
+                    f"{MIN_LEVEL12_DOCKER_RUST_VERSION[1]}-bookworm)"
+                )
+        pinned_tags_by_file[rel] = tags
+        if fpath == l12_script and not RUST_DOCKER_IMAGE_OVERRIDE_RE.search(text):
+            errors.append(
+                f"{rel}: manifest-hygiene lint: verify_formal.sh must support optional "
+                'RUST_DOCKER_IMAGE override (e.g. RUST_DOCKER_IMAGE="${RUST_DOCKER_IMAGE:-rust:1.100-bookworm}")'
+            )
+
+    if len(pinned_tags_by_file) == 2:
+        tag_sets = list(pinned_tags_by_file.values())
+        if tag_sets[0] != tag_sets[1]:
+            errors.append(
+                "examples/level-12-verification: manifest-hygiene lint: Docker image pin mismatch "
+                f"between README.md ({sorted(tag_sets[0])}) and verify_formal.sh ({sorted(tag_sets[1])})"
+            )
+
+
 def verify_ex05_module_readme_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -2777,6 +2962,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
             verify_index_and_manifest_parity(repo_root, errors)
+            verify_workspace_manifest_hygiene(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")

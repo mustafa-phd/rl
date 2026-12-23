@@ -9,9 +9,9 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::thread;
-use tokio::sync::{oneshot, Semaphore, TryAcquireError};
+use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
 /// أخطاء تنفيذ المهام الحاجبة أو الحسابية المعزولة.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,17 +163,19 @@ impl DedicatedCpuPool {
             let rx = Arc::clone(&shared_rx);
             let handle = thread::Builder::new()
                 .name(format!("dedicated-cpu-{idx}"))
-                .spawn(move || loop {
-                    let next_job = {
-                        let guard = rx.lock().expect("cpu pool receiver mutex poisoned");
-                        guard.recv()
-                    };
-                    match next_job {
-                        Ok(job) => {
-                            // عزل الانهيار لكل مهمة حتى يبقى الخيط حيًا في الحلقة؛ إسقاط reply_tx يُعيد WorkerPanicked
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                .spawn(move || {
+                    loop {
+                        let next_job = {
+                            let guard = rx.lock().expect("cpu pool receiver mutex poisoned");
+                            guard.recv()
+                        };
+                        match next_job {
+                            Ok(job) => {
+                                // عزل الانهيار لكل مهمة حتى يبقى الخيط حيًا في الحلقة؛ إسقاط reply_tx يُعيد WorkerPanicked
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                            Err(_) => break, // إغلاق المرسِل ينهي خيط المعالج بنظافة
                         }
-                        Err(_) => break, // إغلاق المرسِل ينهي خيط المعالج بنظافة
                     }
                 })
                 .expect("failed to spawn dedicated CPU worker thread");
@@ -237,8 +239,8 @@ impl Drop for DedicatedCpuPool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Barrier;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -10,3 +10,6 @@ default = []
 # ميزة إضافية (Additive) تفعّل دالة وسوم التدقيق دون كسر البناء الافتراضي تحت Feature Unification
 audit-tags = []
 
+[lints]
+workspace = true
+

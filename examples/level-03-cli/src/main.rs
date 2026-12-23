@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use level_03_core_lib::{filter_lines, ServiceConfig};
+use level_03_core_lib::{ServiceConfig, filter_lines};
 use level_03_derive::TypeName;
 use serde::{Deserialize, Serialize};
 

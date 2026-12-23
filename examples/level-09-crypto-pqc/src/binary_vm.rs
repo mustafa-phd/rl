@@ -1220,7 +1220,9 @@ mod tests {
         // (10 - 3) * 6 = 42
         assert_eq!(
             run_vm(
-                &[OP_PUSH_U8, 10, OP_PUSH_U8, 3, OP_SUB, OP_PUSH_U8, 6, OP_MUL, OP_HALT],
+                &[
+                    OP_PUSH_U8, 10, OP_PUSH_U8, 3, OP_SUB, OP_PUSH_U8, 6, OP_MUL, OP_HALT
+                ],
                 100,
                 0
             ),
@@ -1604,9 +1606,11 @@ mod tests {
             run_vm(&mid_instruction_jmp, 20, 0),
             Err(VmError::InvalidJumpTarget)
         );
-        assert!(VmError::InvalidJumpTarget
-            .to_string()
-            .contains("jump target"));
+        assert!(
+            VmError::InvalidJumpTarget
+                .to_string()
+                .contains("jump target")
+        );
 
         // القفزات المشروطة (OP_JZ و OP_JNZ) إلى منتصف معامل فوري تُرفض أيضًا عند دخول run_vm
         let mid_instruction_jz = [OP_PUSH_U8, 0, OP_JZ, 5, OP_PUSH_U8, OP_HALT];
@@ -1637,9 +1641,11 @@ mod tests {
         assert_eq!(verify_jump_targets(&oversized), Err(VmError::CodeTooLarge));
         assert_eq!(run_vm(&oversized, 100, 0), Err(VmError::CodeTooLarge));
         assert_eq!(run_vm(&oversized, 0, 0), Err(VmError::CodeTooLarge));
-        assert!(VmError::CodeTooLarge
-            .to_string()
-            .contains(&MAX_CODE_LEN.to_string()));
+        assert!(
+            VmError::CodeTooLarge
+                .to_string()
+                .contains(&MAX_CODE_LEN.to_string())
+        );
 
         // 3) تعليمات عند ip >= 256: تنفيذ متسلسل وقفز صالح من ip >= 256 إلى بداية تعليمة < 256
         let mut long_prog = Vec::with_capacity(300);
@@ -1996,9 +2002,11 @@ mod tests {
                 Err(BinaryParseError::OverlappingHeaderRegion)
             );
         }
-        assert!(BinaryParseError::OverlappingHeaderRegion
-            .to_string()
-            .contains("ELF64"));
+        assert!(
+            BinaryParseError::OverlappingHeaderRegion
+                .to_string()
+                .contains("ELF64")
+        );
     }
 
     #[test]

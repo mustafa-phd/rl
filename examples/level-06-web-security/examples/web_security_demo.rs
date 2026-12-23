@@ -6,29 +6,29 @@
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
 use level_06_web_security::access::{
-    sanitize_csv_cell, Actor, PageRequest, Role, Secret, TenantScoped,
+    Actor, PageRequest, Role, Secret, TenantScoped, sanitize_csv_cell,
 };
 use level_06_web_security::auth::{
-    sign_jwt_hs256, validate_jwt_hs256, AuthSession, CanonicalEmail, JwtClaims, JwtHeader,
-    JwtPolicy, LoginRateLimiter,
+    AuthSession, CanonicalEmail, JwtClaims, JwtHeader, JwtPolicy, LoginRateLimiter, sign_jwt_hs256,
+    validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
-    require_json_content_type, validate_origin_or_referer, verify_fetch_metadata, CsrfTokenManager,
-    SecurityHeaders,
+    CsrfTokenManager, SecurityHeaders, require_json_content_type, validate_origin_or_referer,
+    verify_fetch_metadata,
 };
 use level_06_web_security::injection::{
-    escape_html, safe_join_relative_path, strip_jpeg_exif_metadata, validate_image_upload,
-    OrderByClause,
+    OrderByClause, escape_html, safe_join_relative_path, strip_jpeg_exif_metadata,
+    validate_image_upload,
 };
 use level_06_web_security::modern_auth::{
-    compute_rp_id_hash, AssertionInput, OAuthMixUpGuard, RecoveryService, RememberMeStore,
-    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, FLAG_UP, FLAG_UV,
+    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RecoveryService, RememberMeStore,
+    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
-    canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing,
-    validate_cache_response_headers, validate_graphql_document, validate_safe_redirect,
     AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule,
-    GraphQlLimits, GraphQlPolicy, IdempotentReservationGuard,
+    GraphQlLimits, GraphQlPolicy, IdempotentReservationGuard, canonicalize_cache_key,
+    check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
+    validate_graphql_document, validate_safe_redirect,
 };
 use std::net::IpAddr;
 use std::path::Path;
@@ -100,9 +100,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut totp_guard = TotpReplayGuard::new();
     totp_guard.accept_step(42, 58_000_200, 58_000_200, 1)?;
-    assert!(totp_guard
-        .accept_step(42, 58_000_200, 58_000_200, 1)
-        .is_err());
+    assert!(
+        totp_guard
+            .accept_step(42, 58_000_200, 58_000_200, 1)
+            .is_err()
+    );
 
     let mut remember_me = RememberMeStore::new();
     let initial_cookie = remember_me.issue(42, "sel-demo", "val-demo-1")?;
@@ -251,9 +253,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
     let mut field_authz = FieldAuthzPolicy::new();
     field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
-    assert!(field_authz
-        .authorize_field("User", "salary", false, false)
-        .is_err());
+    assert!(
+        field_authz
+            .authorize_field("User", "salary", false, false)
+            .is_err()
+    );
 
     // Race Conditions: IdempotentReservationGuard + AtomicQuotaGuard (CAS)
     let guard = IdempotentReservationGuard::new(100);
@@ -263,8 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cas_rem = cas_quota.try_consume(20)?;
     println!(
         "5) Protocol: imds_v6_blocked=true, framing={ok_framing:?}, cache_key={cache_key}, redirect={redirect}, gql_depth={}/{}, reserve={r1:?} -> replay={r2:?}, cas_rem={cas_rem}",
-        gql.max_depth_seen,
-        gql_doc.estimated_cost
+        gql.max_depth_seen, gql_doc.estimated_cost
     );
 
     Ok(())

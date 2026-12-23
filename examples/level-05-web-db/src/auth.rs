@@ -32,15 +32,15 @@ use thiserror::Error;
 use token_primitives::{
     JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError,
 };
-use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
-    pae_encode, revocation_retain_until_unix, JwtAudience as Audience, JwtHeader, PasetoLocalKey,
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience as Audience,
+    JwtHeader, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
+    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, pae_encode,
+    revocation_retain_until_unix,
 };
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
@@ -348,13 +348,13 @@ pub fn validate_oidc_claims(
                 actual: azp.clone(),
             });
         }
-    } else if let Some(ref azp) = claims.azp {
-        if azp != expected_azp {
-            return Err(AuthError::InvalidAuthorizedParty {
-                expected: expected_azp.to_string(),
-                actual: azp.clone(),
-            });
-        }
+    } else if let Some(ref azp) = claims.azp
+        && azp != expected_azp
+    {
+        return Err(AuthError::InvalidAuthorizedParty {
+            expected: expected_azp.to_string(),
+            actual: azp.clone(),
+        });
     }
 
     validate_temporal_and_max_ttl(
@@ -1046,10 +1046,10 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             );
         }
 
-        if let Some(last_ts) = *last_refresh {
-            if self.clock.now().saturating_duration_since(last_ts) < self.cooldown {
-                return Err(AuthError::UnknownKeyId(kid.to_string()));
-            }
+        if let Some(last_ts) = *last_refresh
+            && self.clock.now().saturating_duration_since(last_ts) < self.cooldown
+        {
+            return Err(AuthError::UnknownKeyId(kid.to_string()));
         }
 
         // أمان ضد الإلغاء مقابل تضخيم الفشل: لا نسجّل وقت التبريد قبل `.await` (فإلغاء المستقبل

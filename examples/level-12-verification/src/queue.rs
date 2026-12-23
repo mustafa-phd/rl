@@ -114,11 +114,7 @@ impl<T, const N: usize> RingQueue<T, N> {
     #[inline]
     const fn advance(idx: usize) -> usize {
         let next = idx + 1;
-        if next == N {
-            0
-        } else {
-            next
-        }
+        if next == N { 0 } else { next }
     }
 }
 

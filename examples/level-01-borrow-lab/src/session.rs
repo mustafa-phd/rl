@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use crate::error::LineError;
 use crate::normalize::NormalizedEvent;
-use crate::parser::{safe_utf8_preview, Level};
+use crate::parser::{Level, safe_utf8_preview};
 
 /// مقاييس قراءة وتدقيق تُحدَّث داخليًا عبر `RefCell` أثناء الاستعلامات المرجعية `&self`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

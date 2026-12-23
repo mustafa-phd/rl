@@ -192,10 +192,10 @@ impl BftReplica {
         justify_qc: Option<&QuorumCertificate>,
     ) -> Option<Vote> {
         if self.behavior == ReplicaBehavior::Honest {
-            if let Some(qc) = justify_qc {
-                if qc.block_id != block_id {
-                    return None;
-                }
+            if let Some(qc) = justify_qc
+                && qc.block_id != block_id
+            {
+                return None;
             }
             if let Some(ref lock) = self.locked_qc {
                 if view < lock.view {
@@ -237,13 +237,12 @@ impl BftReplica {
             return None;
         }
         if self.behavior == ReplicaBehavior::Honest {
-            if let Some(ref current_lock) = self.locked_qc {
-                if prepare_qc.view < current_lock.view
+            if let Some(ref current_lock) = self.locked_qc
+                && (prepare_qc.view < current_lock.view
                     || (prepare_qc.view == current_lock.view
-                        && prepare_qc.block_id != current_lock.block_id)
-                {
-                    return None;
-                }
+                        && prepare_qc.block_id != current_lock.block_id))
+            {
+                return None;
             }
             let key = (prepare_qc.view, Phase::Commit);
             if let Some(&existing) = self.voted_in.get(&key) {
@@ -347,17 +346,17 @@ impl BftCluster {
         let mut new_equivocations = Vec::new();
 
         for replica in self.replicas.values_mut() {
-            if replica.behavior == ReplicaBehavior::Honest {
-                if let Some(vote) = replica.vote_prepare(
+            if replica.behavior == ReplicaBehavior::Honest
+                && let Some(vote) = replica.vote_prepare(
                     proposal.view,
                     proposal.block_id,
                     proposal.justify_qc.as_ref(),
-                ) {
-                    if let Some(ev) = self.detector.observe(&vote) {
-                        new_equivocations.push(ev);
-                    }
-                    prepare_signers.insert(vote.voter);
+                )
+            {
+                if let Some(ev) = self.detector.observe(&vote) {
+                    new_equivocations.push(ev);
                 }
+                prepare_signers.insert(vote.voter);
             }
         }
 
@@ -373,13 +372,13 @@ impl BftCluster {
             };
             let mut commit_signers = BTreeSet::new();
             for replica in self.replicas.values_mut() {
-                if replica.behavior == ReplicaBehavior::Honest {
-                    if let Some(vote) = replica.vote_commit(&prepare_qc) {
-                        if let Some(ev) = self.detector.observe(&vote) {
-                            new_equivocations.push(ev);
-                        }
-                        commit_signers.insert(vote.voter);
+                if replica.behavior == ReplicaBehavior::Honest
+                    && let Some(vote) = replica.vote_commit(&prepare_qc)
+                {
+                    if let Some(ev) = self.detector.observe(&vote) {
+                        new_equivocations.push(ev);
                     }
+                    commit_signers.insert(vote.voter);
                 }
             }
             prepare_qcs.push(prepare_qc);
@@ -465,27 +464,25 @@ impl BftCluster {
 
         // المرحلة 1 (Prepare): الصادقة تصوّت لكتلة واحدة فقط؛ البيزنطية تصوّت لكلا الكتلتين
         for &id in honest_split_a {
-            if let Some(replica) = self.replicas.get_mut(&id) {
-                if let Some(vote) =
+            if let Some(replica) = self.replicas.get_mut(&id)
+                && let Some(vote) =
                     replica.vote_prepare(view, block_a, proposal_a.justify_qc.as_ref())
-                {
-                    if let Some(ev) = self.detector.observe(&vote) {
-                        new_equivocations.push(ev);
-                    }
-                    prepare_votes.entry(block_a).or_default().insert(vote.voter);
+            {
+                if let Some(ev) = self.detector.observe(&vote) {
+                    new_equivocations.push(ev);
                 }
+                prepare_votes.entry(block_a).or_default().insert(vote.voter);
             }
         }
         for &id in honest_split_b {
-            if let Some(replica) = self.replicas.get_mut(&id) {
-                if let Some(vote) =
+            if let Some(replica) = self.replicas.get_mut(&id)
+                && let Some(vote) =
                     replica.vote_prepare(view, block_b, proposal_b.justify_qc.as_ref())
-                {
-                    if let Some(ev) = self.detector.observe(&vote) {
-                        new_equivocations.push(ev);
-                    }
-                    prepare_votes.entry(block_b).or_default().insert(vote.voter);
+            {
+                if let Some(ev) = self.detector.observe(&vote) {
+                    new_equivocations.push(ev);
                 }
+                prepare_votes.entry(block_b).or_default().insert(vote.voter);
             }
         }
 
@@ -516,15 +513,15 @@ impl BftCluster {
 
         let mut prepare_qcs = Vec::new();
         for &block_id in &[block_a, block_b] {
-            if let Some(signers) = prepare_votes.get(&block_id) {
-                if signers.len() >= self.quorum_size {
-                    prepare_qcs.push(QuorumCertificate {
-                        view,
-                        phase: Phase::Prepare,
-                        block_id,
-                        signers: signers.clone(),
-                    });
-                }
+            if let Some(signers) = prepare_votes.get(&block_id)
+                && signers.len() >= self.quorum_size
+            {
+                prepare_qcs.push(QuorumCertificate {
+                    view,
+                    phase: Phase::Prepare,
+                    block_id,
+                    signers: signers.clone(),
+                });
             }
         }
 
@@ -537,55 +534,55 @@ impl BftCluster {
                 honest_split_b
             };
             for &id in targets {
-                if let Some(replica) = self.replicas.get_mut(&id) {
-                    if let Some(vote) = replica.vote_commit(qc) {
-                        if let Some(ev) = self.detector.observe(&vote) {
-                            new_equivocations.push(ev);
-                        }
-                        commit_votes
-                            .entry(qc.block_id)
-                            .or_default()
-                            .insert(vote.voter);
+                if let Some(replica) = self.replicas.get_mut(&id)
+                    && let Some(vote) = replica.vote_commit(qc)
+                {
+                    if let Some(ev) = self.detector.observe(&vote) {
+                        new_equivocations.push(ev);
                     }
+                    commit_votes
+                        .entry(qc.block_id)
+                        .or_default()
+                        .insert(vote.voter);
                 }
             }
             for &id in &byzantine_ids {
-                if let Some(replica) = self.replicas.get_mut(&id) {
-                    if let Some(vote) = replica.vote_commit(qc) {
-                        if let Some(ev) = self.detector.observe(&vote) {
-                            new_equivocations.push(ev);
-                        }
-                        commit_votes
-                            .entry(qc.block_id)
-                            .or_default()
-                            .insert(vote.voter);
+                if let Some(replica) = self.replicas.get_mut(&id)
+                    && let Some(vote) = replica.vote_commit(qc)
+                {
+                    if let Some(ev) = self.detector.observe(&vote) {
+                        new_equivocations.push(ev);
                     }
+                    commit_votes
+                        .entry(qc.block_id)
+                        .or_default()
+                        .insert(vote.voter);
                 }
             }
         }
 
         let mut commit_qcs = Vec::new();
         for &block_id in &[block_a, block_b] {
-            if let Some(signers) = commit_votes.get(&block_id) {
-                if signers.len() >= self.quorum_size {
-                    let qc = QuorumCertificate {
-                        view,
-                        phase: Phase::Commit,
-                        block_id,
-                        signers: signers.clone(),
-                    };
-                    let targets = if block_id == block_a {
-                        honest_split_a
-                    } else {
-                        honest_split_b
-                    };
-                    for &id in targets {
-                        if let Some(replica) = self.replicas.get_mut(&id) {
-                            replica.observe_commit_qc(&qc);
-                        }
+            if let Some(signers) = commit_votes.get(&block_id)
+                && signers.len() >= self.quorum_size
+            {
+                let qc = QuorumCertificate {
+                    view,
+                    phase: Phase::Commit,
+                    block_id,
+                    signers: signers.clone(),
+                };
+                let targets = if block_id == block_a {
+                    honest_split_a
+                } else {
+                    honest_split_b
+                };
+                for &id in targets {
+                    if let Some(replica) = self.replicas.get_mut(&id) {
+                        replica.observe_commit_qc(&qc);
                     }
-                    commit_qcs.push(qc);
                 }
+                commit_qcs.push(qc);
             }
         }
 

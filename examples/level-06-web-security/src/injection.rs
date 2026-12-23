@@ -565,10 +565,9 @@ pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
         if let JpegPart::Segment {
             marker, payload, ..
         } = part
+            && is_jpeg_metadata_segment(marker, payload)
         {
-            if is_jpeg_metadata_segment(marker, payload) {
-                has_metadata = true;
-            }
+            has_metadata = true;
         }
     })?;
     Ok(has_metadata)

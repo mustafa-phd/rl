@@ -5,14 +5,14 @@
 use std::time::Duration;
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::FromRequestParts,
-    http::{header, request::Parts, Request, StatusCode},
+    http::{Request, StatusCode, header, request::Parts},
     routing::post,
-    Json, Router,
 };
 use serde::Deserialize;
-use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder, ServiceExt};
+use tower::{ServiceBuilder, ServiceExt, limit::ConcurrencyLimitLayer};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 
 // --- مقتطف الدرس 6.2: DTO صارم مع #[serde(deny_unknown_fields)] ومستخرج هوية موثَّق ---
@@ -165,7 +165,7 @@ async fn lesson_6_6_hardened_router_enforces_body_limit_and_timeout_status() {
 
 #[test]
 fn exercise_06_cors_canonical_port_parity() {
-    use level_06_web_security::csrf::{validate_cors_policy, CsrfError};
+    use level_06_web_security::csrf::{CsrfError, validate_cors_policy};
     use std::path::Path;
 
     let vectors = [":0443", ":00080", ":+443"];

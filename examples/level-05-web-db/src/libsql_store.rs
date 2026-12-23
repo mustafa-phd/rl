@@ -5,7 +5,7 @@
 use std::ops::Deref;
 use std::path::Path;
 
-use libsql::{params, Builder, Connection, Database, Transaction, TransactionBehavior};
+use libsql::{Builder, Connection, Database, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Mutex, MutexGuard};
@@ -497,8 +497,8 @@ mod tests {
 
     async fn assert_zero_dirty_reads_during_failing_batches(store: std::sync::Arc<LibsqlStore>) {
         use std::sync::{
-            atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         };
         use tokio::sync::Barrier;
 

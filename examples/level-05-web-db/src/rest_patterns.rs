@@ -17,7 +17,9 @@ pub enum RestPatternError {
     EmptyTenantId,
     #[error("idempotency key must not be empty")]
     EmptyIdempotencyKey,
-    #[error("idempotency store capacity reached; retry after active keys expire (503 Service Unavailable)")]
+    #[error(
+        "idempotency store capacity reached; retry after active keys expire (503 Service Unavailable)"
+    )]
     StoreCapacityExceeded,
     #[error("idempotency key is currently locked by an in-flight request (409 Conflict)")]
     InFlightConflict,
@@ -103,10 +105,11 @@ impl IdempotencyState {
             let Some(Reverse(expired)) = self.expiry_queue.pop() else {
                 break;
             };
-            if let Some(rec) = self.entries.get(&expired.scoped_key) {
-                if rec.generation == expired.generation && rec.expires_at_unix <= now_unix {
-                    self.entries.remove(&expired.scoped_key);
-                }
+            if let Some(rec) = self.entries.get(&expired.scoped_key)
+                && rec.generation == expired.generation
+                && rec.expires_at_unix <= now_unix
+            {
+                self.entries.remove(&expired.scoped_key);
             }
         }
     }

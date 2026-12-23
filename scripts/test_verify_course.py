@@ -3033,5 +3033,182 @@ impl Door<Locked> {
             self.assertEqual(doc_errors, [])
 
 
+class TestWorkspaceManifestHygiene(unittest.TestCase):
+    def _create_compliant_workspaces(self, root: pathlib.Path) -> None:
+        (root / "examples" / "sec-crate").mkdir(parents=True)
+        (root / "examples" / "Cargo.toml").write_text(
+            '[workspace]\n'
+            'resolver = "3"\n'
+            'members = ["sec-crate"]\n\n'
+            '[workspace.package]\n'
+            'edition = "2024"\n\n'
+            '[workspace.dependencies]\n'
+            'hmac = { version = "0.13", features = ["zeroize"] }\n'
+            'sha2 = { version = "0.11", features = ["zeroize"] }\n\n'
+            '[workspace.lints.rust]\n'
+            'unsafe_op_in_unsafe_fn = "warn"\n',
+            encoding="utf-8",
+        )
+        (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
+            '[package]\n'
+            'name = "sec-crate"\n'
+            'version = "0.1.0"\n'
+            'edition.workspace = true\n\n'
+            '[dependencies]\n'
+            'hmac = { workspace = true }\n'
+            'sha2 = { workspace = true }\n\n'
+            '[lints]\n'
+            'workspace = true\n',
+            encoding="utf-8",
+        )
+
+        (root / "exercises" / "ex-01").mkdir(parents=True)
+        (root / "exercises" / "Cargo.toml").write_text(
+            '[workspace]\n'
+            'resolver = "3"\n'
+            'members = ["ex-01"]\n\n'
+            '[workspace.package]\n'
+            'edition = "2024"\n\n'
+            '[workspace.lints.rust]\n'
+            'unsafe_op_in_unsafe_fn = "warn"\n',
+            encoding="utf-8",
+        )
+        (root / "exercises" / "ex-01" / "Cargo.toml").write_text(
+            '[package]\n'
+            'name = "ex-01"\n'
+            'version = "0.1.0"\n'
+            'edition.workspace = true\n\n'
+            '[lints]\n'
+            'workspace = true\n',
+            encoding="utf-8",
+        )
+
+        l12_dir = root / "examples" / "level-12-verification"
+        l12_dir.mkdir(parents=True)
+        (l12_dir / "README.md").write_text(
+            "```bash\ndocker run --rm -v \"$PWD:/work\" -w /work rust:1.100-bookworm bash -lc true\n```\n",
+            encoding="utf-8",
+        )
+        (l12_dir / "verify_formal.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            'RUST_DOCKER_IMAGE="${RUST_DOCKER_IMAGE:-rust:1.100-bookworm}"\n'
+            'echo "docker run --rm -v \\"$PWD:/work\\" -w /work ${RUST_DOCKER_IMAGE} bash -lc true"\n',
+            encoding="utf-8",
+        )
+
+    def test_compliant_workspaces_and_level12_docker_pin_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_stale_edition_resolver_and_missing_unsafe_op_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'resolver = "2"\n'
+                'members = ["sec-crate"]\n\n'
+                '[workspace.package]\n'
+                'edition = "2021"\n\n'
+                '[workspace.dependencies]\n'
+                'hmac = { version = "0.13", features = ["zeroize"] }\n'
+                'sha2 = { version = "0.11", features = ["zeroize"] }\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-01" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "ex-01"\n'
+                'version = "0.1.0"\n'
+                'edition = "2021"\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(any("examples/Cargo.toml" in e and "resolver must be '3'" in e for e in errors))
+            self.assertTrue(any("examples/Cargo.toml" in e and "edition must be '2024'" in e for e in errors))
+            self.assertTrue(any("examples/Cargo.toml" in e and "unsafe_op_in_unsafe_fn" in e for e in errors))
+            self.assertTrue(any("exercises/ex-01/Cargo.toml" in e and "edition must inherit" in e for e in errors))
+            self.assertTrue(
+                any("exercises/ex-01/Cargo.toml" in e and "[lints] workspace = true" in e for e in errors)
+            )
+
+    def test_rejects_missing_zeroize_feature_on_hmac_and_sha2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            # Direct declarations without zeroize
+            (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "sec-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n\n'
+                '[dependencies]\n'
+                'hmac = "0.13"\n'
+                'sha2 = { version = "0.11" }\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(any("'hmac'" in e and "zeroize" in e for e in errors))
+            self.assertTrue(any("'sha2'" in e and "zeroize" in e for e in errors))
+
+            # Workspace-inherited declarations where workspace omits zeroize
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'resolver = "3"\n'
+                'members = ["sec-crate"]\n\n'
+                '[workspace.package]\n'
+                'edition = "2024"\n\n'
+                '[workspace.dependencies]\n'
+                'hmac = "0.13"\n'
+                'sha2 = "0.11"\n\n'
+                '[workspace.lints.rust]\n'
+                'unsafe_op_in_unsafe_fn = "warn"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "sec-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n\n'
+                '[dependencies]\n'
+                'hmac = { workspace = true }\n'
+                'sha2 = { workspace = true }\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            ws_errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, ws_errors)
+            self.assertTrue(any("'hmac'" in e and "zeroize" in e for e in ws_errors))
+            self.assertTrue(any("'sha2'" in e and "zeroize" in e for e in ws_errors))
+
+    def test_rejects_stale_mismatched_or_non_overridable_level12_docker_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            l12_dir = root / "examples" / "level-12-verification"
+            (l12_dir / "README.md").write_text(
+                "docker run --rm rust:1.85-bookworm bash\n",
+                encoding="utf-8",
+            )
+            (l12_dir / "verify_formal.sh").write_text(
+                "#!/usr/bin/env bash\n"
+                "docker run --rm rust:1.90-bookworm bash\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(any("stale Docker image pin 'rust:1.85-bookworm'" in e for e in errors))
+            self.assertTrue(any("RUST_DOCKER_IMAGE override" in e for e in errors))
+            self.assertTrue(any("Docker image pin mismatch" in e for e in errors))
+
+
 if __name__ == "__main__":
     unittest.main()

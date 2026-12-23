@@ -44,7 +44,7 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{parse_macro_input, Data, DeriveInput, Ident, ItemFn, LitStr, Token};
+use syn::{Data, DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
 
 /// يولّد دالة `pub fn type_name() -> &'static str` تعيد اسم الهيكل أو التعداد وقت الترجمة
 /// مع إزالة بادئة المعرّفات الخام (`r#`) إن وُجدت.

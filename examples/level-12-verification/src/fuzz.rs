@@ -20,7 +20,7 @@
 //! });
 //! ```
 
-use crate::protocol::{decode_exact, decode_frame, encode_frame, Frame, FrameKind, HEADER_LEN};
+use crate::protocol::{Frame, FrameKind, HEADER_LEN, decode_exact, decode_frame, encode_frame};
 use crate::queue::RingQueue;
 
 /// ملخص إحصائي لتشغيل هدف الـ Fuzzing.

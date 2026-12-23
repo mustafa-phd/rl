@@ -7,14 +7,14 @@ publish.workspace = true
 
 [dependencies]
 getrandom = "0.4"
-hmac = "0.13"
+hmac = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = "0.11"
-subtle = "2.6"
+sha2 = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
-zeroize = { version = "1.9", features = ["derive"] }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 axum = "0.8"

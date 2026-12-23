@@ -20,16 +20,16 @@ mod sync {
     #[cfg(all(loom, test))]
     pub use loom::cell::UnsafeCell;
     #[cfg(all(loom, test))]
-    pub use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-    #[cfg(all(loom, test))]
     pub use loom::sync::Arc;
+    #[cfg(all(loom, test))]
+    pub use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
     #[cfg(all(loom, test))]
     pub use loom::thread;
 
     #[cfg(not(all(loom, test)))]
-    pub use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-    #[cfg(not(all(loom, test)))]
     pub use std::sync::Arc;
+    #[cfg(not(all(loom, test)))]
+    pub use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
     #[cfg(not(all(loom, test)))]
     pub use std::thread;
 
@@ -49,7 +49,7 @@ mod sync {
     }
 }
 
-use crate::sync::{thread, Arc, AtomicU8, AtomicUsize, Ordering, UnsafeCell};
+use crate::sync::{Arc, AtomicU8, AtomicUsize, Ordering, UnsafeCell, thread};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 #[derive(Debug)]

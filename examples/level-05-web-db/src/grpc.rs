@@ -274,8 +274,8 @@ mod tests {
     use tokio::sync::Notify;
     use tonic::Code;
     use tower::{
-        limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer,
-        ServiceBuilder,
+        ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer,
+        timeout::TimeoutLayer,
     };
 
     use super::*;
@@ -475,8 +475,8 @@ mod tests {
     #[tokio::test]
     async fn build_retry_client_stack_compiles_and_retries_idempotent_requests() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use tower::retry::{Policy, RetryLayer};
         use tower::ServiceExt;
+        use tower::retry::{Policy, RetryLayer};
 
         #[derive(Clone)]
         struct RetryOncePolicy {
