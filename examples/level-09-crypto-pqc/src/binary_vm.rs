@@ -162,10 +162,17 @@ impl fmt::Display for BinaryParseError {
                 )
             }
             Self::InvalidSectionStringIndex { shstrndx, shnum } => {
-                write!(
-                    f,
-                    "invalid ELF64 e_shstrndx {shstrndx} (must be < e_shnum {shnum})"
-                )
+                if *shnum == 0 {
+                    write!(
+                        f,
+                        "invalid ELF64 e_shstrndx {shstrndx} (must be 0 / SHN_UNDEF when e_shnum == 0)"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "invalid ELF64 e_shstrndx {shstrndx} (must be < e_shnum {shnum})"
+                    )
+                }
             }
             Self::TooManySections(count) => {
                 write!(
@@ -352,7 +359,7 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         e_shstrndx: read_u16(62..64)?,
     };
 
-    if parsed.e_shnum > 0 && parsed.e_shstrndx >= parsed.e_shnum {
+    if parsed.e_shstrndx != 0 && parsed.e_shstrndx >= parsed.e_shnum {
         return Err(BinaryParseError::InvalidSectionStringIndex {
             shstrndx: parsed.e_shstrndx,
             shnum: parsed.e_shnum,
@@ -1687,6 +1694,31 @@ mod tests {
                 shnum: 2,
             })
         );
+
+        // 1ب) عند e_shnum == 0 يُقبل e_shstrndx == 0 (SHN_UNDEF) وتُرفض أي قيمة غير صفرية (1 و 0xFFFF / SHN_XINDEX)
+        let mut zero_sections_ok = sample_elf64_le();
+        zero_sections_ok[40..48].copy_from_slice(&0u64.to_le_bytes()); // e_shoff = 0
+        zero_sections_ok[58..60].copy_from_slice(&0u16.to_le_bytes()); // e_shentsize = 0
+        zero_sections_ok[60..62].copy_from_slice(&0u16.to_le_bytes()); // e_shnum = 0
+        zero_sections_ok[62..64].copy_from_slice(&0u16.to_le_bytes()); // e_shstrndx = 0
+        let parsed_zero = parse_elf64_header(&zero_sections_ok).unwrap();
+        assert_eq!(parsed_zero.e_shnum, 0);
+        assert_eq!(parsed_zero.e_shstrndx, 0);
+
+        for invalid_shstrndx in [1u16, 0xFFFFu16] {
+            let mut zero_sections_bad = zero_sections_ok.clone();
+            zero_sections_bad[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
+            let err = parse_elf64_header(&zero_sections_bad).unwrap_err();
+            assert_eq!(
+                err,
+                BinaryParseError::InvalidSectionStringIndex {
+                    shstrndx: invalid_shstrndx,
+                    shnum: 0,
+                }
+            );
+            let msg = err.to_string();
+            assert!(msg.contains("SHN_UNDEF") && msg.contains("e_shnum == 0"));
+        }
 
         // بناء ملف ELF64 بشريحتين PT_LOAD للتحقق من المحاذاة والفيضان والتداخل
         let make_two_load_elf = |s0: (u64, u64, u64, u64, u64), s1: (u64, u64, u64, u64, u64)| {
