@@ -104,11 +104,13 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
 ///   دون أي تخصيص على الكومة.
 /// - **عدم الحساسية لحالة الأحرف وحدود المفتاح:** طابق `secret` بأي حالة أحرف (`secret`, `SECRET`, `Secret`)
 ///   عند حدّ كلمة أو لاحقة مفتاح مثل `api_secret` (وارفض الالتصاق الأبجدي مثل `notasecret=1`).
-/// - **المسافات والفواصل:** ادعم الفاصلين `=` و `:` مع مسافات أفقية اختيارية (`' '` أو `'\t'`) قبلهما أو بعدهما
-///   حتى لا تتسرّب قيمة مثل `"secret= top123"` أو `"secret=\t  xyz"`.
+/// - **المسافات والفواصل والمفاتيح المقتبسة:** ادعم الفاصلين `=` و `:` مع مسافات أفقية اختيارية
+///   (`' '` أو `'\t'`) قبلهما أو بعدهما حتى لا تتسرّب قيمة مثل `"secret= top123"` أو `"secret=\t  xyz"`،
+///   وادعم المفاتيح المقتبسة مثل JSON (`{"secret": "..."}` و `{"api_secret": "..."}` و `{'secret': '...'}`)
+///   عند وجود علامة اقتباس فاتحة مطابقة قبل المفتاح.
 /// - **القيم المقتبسة والمحدَّدة بفواصل:** احجب كامل القيمة داخل `"..."` أو `'...'` (بما فيها المسافات)،
 ///   أو استهلك القيمة غير المقتبسة حتى مسافة بيضاء أو أحد الفواصل `;`, `,`, `&`, `)`, `]`, `}`.
-/// - حافظ على حالة أحرف المفتاح والفاصل في الناتج واستبدل القيمة بـ `"[REDACTED]"`.
+/// - حافظ على حالة أحرف المفتاح وعلامة الاقتباس الختامية (إن وُجدت) والفاصل في الناتج واستبدل القيمة بـ `"[REDACTED]"`.
 /// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و `"secret= "` دون `panic!`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
@@ -164,18 +166,23 @@ pub fn split_borrow_add(
     todo!("أكمل split_borrow_add دون unsafe")
 }
 
-/// إيصال إثبات لا يُنشأ إلا من داخل [`apply_generic`]؛ حقله الخاص يمنع تجاوز
-/// استدعاء `apply_generic` على مستوى نظام الأنواع.
+/// إيصال إثبات لا يُنشأ إلا من داخل [`apply_generic`]؛ يحمل عنوان المؤشر الهدف
+/// لمنع تجاوز استدعاء `apply_generic` أو تمرير قيمة وهمية على مستوى نظام الأنواع والهوية.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReborrowReceipt(usize);
 
-/// دالة مساعدة عامة تقبل أي `T` بالقيمة وتُعيد نتيجة الإغلاق مقترنة بإيصال [`ReborrowReceipt`].
+/// دالة مساعدة عامة تقبل أي `T: DerefMut` بالقيمة وتُعيد نتيجة الإغلاق مقترنة بإيصال [`ReborrowReceipt`]
+/// مربوط بهوية عنوان المخزن الهدف (`std::ptr::from_mut`).
 ///
 /// تمرير `r: &mut String` مباشرةً إلى معامل عام `T` ينقله (`Move`) بدل إعادة استعارته تلقائيًا،
-/// ما لم يُجرِ المستدعي إعادة استعارة صريحة.
-pub fn apply_generic<T, R, F: FnOnce(T) -> R>(val: T, f: F) -> (R, ReborrowReceipt) {
+/// ما لم يُجرِ المستدعي إعادة استعارة صريحة (`&mut *buf`).
+pub fn apply_generic<T: std::ops::DerefMut, R, F: FnOnce(T) -> R>(
+    mut val: T,
+    f: F,
+) -> (R, ReborrowReceipt) {
+    let target_addr = std::ptr::from_mut(&mut *val).cast::<()>().addr();
     let result = f(val);
-    (result, ReborrowReceipt(std::mem::size_of::<T>()))
+    (result, ReborrowReceipt(target_addr))
 }
 
 /// ألحِق `first` بـ `buf` عبر تمرير `buf` إلى [`apply_generic`] دون استهلاكه،
@@ -532,6 +539,32 @@ mod tests {
 
         assert_eq!(redact_secret_cow("secret="), "secret=[REDACTED]");
         assert_eq!(redact_secret_cow("secret= "), "secret=[REDACTED]");
+
+        // المفاتيح المقتبسة في JSON أو بالاقتباس المفرد مع الحفاظ على Cow::Borrowed للنظيف.
+        let json_secret = redact_secret_cow(r#"{"secret": "my_secret_123"}"#);
+        assert!(matches!(json_secret, Cow::Owned(_)));
+        assert!(!json_secret.contains("my_secret_123"));
+        assert_eq!(json_secret, r#"{"secret":[REDACTED]}"#);
+
+        let json_api_secret =
+            redact_secret_cow(r#"{"api_secret": "eyJhbGciOiJIUzI1NiJ9", "user": "alice"}"#);
+        assert!(matches!(json_api_secret, Cow::Owned(_)));
+        assert!(!json_api_secret.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert_eq!(
+            json_api_secret,
+            r#"{"api_secret":[REDACTED], "user": "alice"}"#
+        );
+
+        let single_quoted_key = redact_secret_cow("{'secret': 'my_secret_123'}");
+        assert!(matches!(single_quoted_key, Cow::Owned(_)));
+        assert!(!single_quoted_key.contains("my_secret_123"));
+        assert_eq!(single_quoted_key, "{'secret':[REDACTED]}");
+
+        let clean_json = redact_secret_cow(r#"{"user": "alice", "notasecret": "public"}"#);
+        assert!(matches!(clean_json, Cow::Borrowed(_)));
+
+        let mismatched_quote = redact_secret_cow(r#"'secret": "mismatched""#);
+        assert!(matches!(mismatched_quote, Cow::Borrowed(_)));
     }
 
     #[test]
@@ -589,9 +622,10 @@ mod tests {
         log.push_str("auth");
         let ptr_before = log.as_ptr();
         let r: &mut String = &mut log;
+        let expected_receipt = ReborrowReceipt(std::ptr::from_mut(r).addr());
         let (len, receipt) = reborrow_through_generic(r, ":ok", ":done");
-        // التحقق من أن `apply_generic` استُدعيت فعليًا بمرجع `&mut String` وليس بقيمة وهمية.
-        assert_eq!(receipt, ReborrowReceipt(std::mem::size_of::<&mut String>()));
+        // التحقق من أن `apply_generic` استُدعيت فعليًا على `log` نفسه وليس على `String::new()` وهمي.
+        assert_eq!(receipt, expected_receipt);
         // يظل r قابلًا للاستخدام بعد العودة أيضًا دون إعادة تخصيص غير ضرورية.
         r.push('!');
         assert_eq!(len, 12);

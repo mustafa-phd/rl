@@ -70,7 +70,8 @@ pub struct ScanReport {
 ///      ويحمل `MESSAGE` بقية السطر، ويفشل السطر إذا كان أي حقل فارغًا بعد `trim()`.
 ///    - أي سطر لا يطابق الصيغة يُضاف رقمه إلى `rejected_lines` دون `panic!`.
 /// 4. **حجب الأسرار الصفري النسخ:** احجب أي نمط مفتاح `secret` (غير حسّاس لحالة الأحرف،
-///    مع مسافات اختيارية حول `=` أو `:` وقيم مقتبسة أو محدّدة بفواصل) داخل `MESSAGE` باستخدام `Cow<'a, str>`،
+///    بما في ذلك المفاتيح المقتبسة في JSON مثل `{"secret": "..."}` مع مسافات اختيارية حول `=` أو `:`
+///    وقيم مقتبسة أو محدّدة بفواصل) داخل `MESSAGE` باستخدام `Cow<'a, str>`،
 ///    وزِد `redacted_lines` فقط عندما يحدث حجب فعلي (`Cow::Owned`).
 /// 5. **معاينة `UTF-8` آمنة:** اقتطع كل رسالة محجوبة إلى حدّ `max_preview_bytes` بايت عند حدّ حرف صالح
 ///    وخزّنها في `previews` بالترتيب نفسه.
@@ -143,7 +144,10 @@ corrupted_line_without_pipes
 AUDIT|auth-svc|SECRET= top_9912 ok=1
 WARN|auth-svc|api_secret=\"my top secret\" user=alice
    
-ERROR| |خدمة فارغة";
+ERROR| |خدمة فارغة
+INFO|auth-svc|ok|pipe|msg
+WARN|auth-svc|{\"secret\": \"json_tok_77\"}
+ERROR|auth-svc|   ";
         fs::write(&log_path, content).expect("كتابة ملف السجل المؤقت");
 
         let empty_result = scan_log_file(&base, "auth-svc", "empty.log", 12);
@@ -159,12 +163,12 @@ ERROR| |خدمة فارغة";
 
         let report = result.expect("يجب أن ينجح فحص الملف المؤقت");
         assert_eq!(report.path, log_path);
-        assert_eq!(report.valid_lines, 3);
-        assert_eq!(report.rejected_lines, vec![2, 5, 6]);
-        assert_eq!(report.redacted_lines, 2);
+        assert_eq!(report.valid_lines, 5);
+        assert_eq!(report.rejected_lines, vec![2, 5, 6, 9]);
+        assert_eq!(report.redacted_lines, 3);
 
         // السطر 1: "مرحبا🦀 تسجيل سليم" مقصوص عند 12 بايت => "مرحبا" (10 بايتات لأن 🦀 يحتاج 4 بايتات).
-        assert_eq!(report.previews.len(), 3);
+        assert_eq!(report.previews.len(), 5);
         assert_eq!(report.previews[0], "مرحبا");
 
         // السطر 3 و 4: لا يجوز تسريب أي جزء من الأسرار في المعاينات.
@@ -172,5 +176,12 @@ ERROR| |خدمة فارغة";
         assert!(report.previews[1].starts_with("SECRET=[REDA"));
         assert!(!report.previews[2].contains("my top secret"));
         assert!(report.previews[2].starts_with("api_secret=["));
+
+        // السطر 7: رسالة صالحة تحتوي `|` تثبت التحليل الصفري عبر `split_once('|')`.
+        assert_eq!(report.previews[3], "ok|pipe|msg");
+
+        // السطر 8: حجب سر داخل مفتاح JSON مقتبس دون تسريب.
+        assert!(!report.previews[4].contains("json_tok_77"));
+        assert!(report.previews[4].starts_with(r#"{"secret":[R"#));
     }
 }

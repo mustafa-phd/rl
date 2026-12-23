@@ -174,6 +174,43 @@ mod tests {
     }
 
     #[test]
+    fn redact_token_handles_json_and_single_quoted_keys() {
+        let json_simple = redact_token(r#"{"token": "my_secret_123"}"#);
+        assert!(matches!(json_simple, Cow::Owned(_)));
+        assert!(!json_simple.contains("my_secret_123"));
+        assert_eq!(json_simple, r#"{"token":[REDACTED]}"#);
+
+        let json_access =
+            redact_token(r#"{"access_token": "eyJhbGciOiJIUzI1NiJ9", "user": "alice"}"#);
+        assert!(matches!(json_access, Cow::Owned(_)));
+        assert!(!json_access.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert_eq!(
+            json_access,
+            r#"{"access_token":[REDACTED], "user": "alice"}"#
+        );
+
+        let single_quoted = redact_token("{'token': 'my_secret_123'}");
+        assert!(matches!(single_quoted, Cow::Owned(_)));
+        assert!(!single_quoted.contains("my_secret_123"));
+        assert_eq!(single_quoted, "{'token':[REDACTED]}");
+
+        let spaced_json = redact_token(r#"{"auth-token" : "tok_99"}"#);
+        assert!(matches!(spaced_json, Cow::Owned(_)));
+        assert!(!spaced_json.contains("tok_99"));
+        assert_eq!(spaced_json, r#"{"auth-token":[REDACTED]}"#);
+
+        // كائن JSON نظيف أو مفتاح غير مطابق أو علامات اقتباس غير متطابقة يبقى Cow::Borrowed.
+        let clean_json = redact_token(r#"{"user": "alice", "notatoken": "public"}"#);
+        assert!(matches!(clean_json, Cow::Borrowed(_)));
+
+        let unmatched_quote = redact_token(r#"token": "no_opening_quote""#);
+        assert!(matches!(unmatched_quote, Cow::Borrowed(_)));
+
+        let mismatched_quote = redact_token(r#"'token": "mismatched_quotes""#);
+        assert!(matches!(mismatched_quote, Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn redact_token_handles_unicode_horizontal_whitespace_and_newline_boundaries() {
         let nbsp_after_eq = redact_token("token=\u{00A0}sec123");
         assert!(matches!(nbsp_after_eq, Cow::Owned(_)));

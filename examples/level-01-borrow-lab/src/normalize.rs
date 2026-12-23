@@ -87,14 +87,32 @@ fn scan_secret_value_end(input: &str, val_start: usize) -> usize {
     }
 }
 
+/// يتحقّق إن كان المفتاح الذي يبدأ عند `key_start` مسبوقًا بعلامة اقتباس فاتحة مطابقة لـ `quote`
+/// عبر أحرف اسم مفتاح صالحة (مثل `"token"` أو `"access_token"` أو `'auth-token'`).
+fn has_matching_opening_quote(input: &str, key_start: usize, quote: u8) -> bool {
+    let quote_char = quote as char;
+    for ch in input[..key_start].chars().rev() {
+        if ch == quote_char {
+            return true;
+        }
+        if !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')) {
+            return false;
+        }
+    }
+    false
+}
+
 /// يحجب قيم مفاتيح `token` (غير حسّاسة لحالة الأحرف، مثل `token=` و `TOKEN=` و `api_token=`
-/// و `token:`) بالنسخ عند الكتابة (`Cow<'a, str>`).
+/// و `token:` والمفاتيح المقتبسة مثل JSON `{"token": "..."}` و `{'token': '...'}`)
+/// بالنسخ عند الكتابة (`Cow<'a, str>`).
 ///
 /// - **المسار السريع (Fast Path):** يمسح النص مباشرةً دون أي تخصيص (`to_ascii_lowercase()` ممنوع هنا)
 ///   ويُعيد `Cow::Borrowed(input)` إن لم يُعثر على أي نمط مفتاح-قيمة صالح لـ `token`.
-/// - **المسار المحجوب:** يتخطّى المسافات الأفقية قبل/بعد الفاصل (`=` أو `:`) ويستهلك القيم المقتبسة
-///   (`"..."` أو `'...'`) أو غير المقتبسة حتى المسافة أو فواصل الاستعلام/الحاويات (`;`, `,`, `&`, `)`, `]`, `}`)،
-///   مع الحفاظ على حالة أحرف المفتاح والفاصل دون تسريب أي جزء من السر.
+/// - **المسار المحجوب:** يسمح بعلامة اقتباس ختامية اختيارية (`"` أو `'`) بعد المفتاح عند وجود
+///   علامة اقتباس فاتحة مطابقة قبله، ويتخطّى المسافات الأفقية قبل/بعد الفاصل (`=` أو `:`)،
+///   ويستهلك القيم المقتبسة (`"..."` أو `'...'`) أو غير المقتبسة حتى المسافة أو فواصل الاستعلام/الحاويات
+///   (`;`, `,`, `&`, `)`, `]`, `}`)، مع الحفاظ على حالة أحرف المفتاح وعلامة الاقتباس الختامية والفاصل
+///   دون تسريب أي جزء من السر.
 pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
     const KEY: &[u8] = b"token";
     let bytes = input.as_bytes();
@@ -111,7 +129,15 @@ pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
         if bytes[idx..idx + KEY.len()].eq_ignore_ascii_case(KEY)
             && is_key_boundary_before(input, idx)
         {
-            let sep_pos = skip_horizontal_ws(input, idx + KEY.len());
+            let after_key = idx + KEY.len();
+            let key_end = if matches!(bytes[after_key], b'"' | b'\'')
+                && has_matching_opening_quote(input, idx, bytes[after_key])
+            {
+                after_key + 1
+            } else {
+                after_key
+            };
+            let sep_pos = skip_horizontal_ws(input, key_end);
             if sep_pos < bytes.len() && matches!(bytes[sep_pos], b'=' | b':') {
                 let sep = bytes[sep_pos] as char;
                 let val_start = skip_horizontal_ws(input, sep_pos + 1);
@@ -119,7 +145,7 @@ pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
 
                 let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
                 buf.push_str(&input[last_copied..idx]);
-                buf.push_str(&input[idx..idx + KEY.len()]);
+                buf.push_str(&input[idx..key_end]);
                 buf.push(sep);
                 buf.push_str("[REDACTED]");
 
