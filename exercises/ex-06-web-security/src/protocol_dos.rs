@@ -1107,6 +1107,9 @@ mod tests {
             "/account/settings/x.css%20",
             "/account/profile%2fstatic.js",
             "/account/settings;v=1.png",
+            "/account.css",
+            "/account.js",
+            "/account;v=1.png",
             "/%61ccount/settings/x.css",
             "/static/..;/account/settings/x.css",
             "/docs/%252e%252e/secret",
@@ -1123,19 +1126,21 @@ mod tests {
             );
         }
 
-        // Segment-boundary prefix check: /accountant/logo.css is NOT under /account/
-        assert_eq!(
-            canonicalize_cache_key(
-                &CacheKeyRequest {
-                    path: "/accountant/logo.css",
-                    query: None,
-                    ..ok_req
-                },
-                &policy
-            )
-            .unwrap(),
-            "GET https://app.example.com/accountant/logo.css"
-        );
+        // Segment-boundary prefix check: sibling paths like /accountant/logo.css and /account-public/logo.css are NOT under /account
+        for sibling_path in ["/accountant/logo.css", "/account-public/logo.css"] {
+            assert_eq!(
+                canonicalize_cache_key(
+                    &CacheKeyRequest {
+                        path: sibling_path,
+                        query: None,
+                        ..ok_req
+                    },
+                    &policy
+                )
+                .unwrap(),
+                format!("GET https://app.example.com{sibling_path}")
+            );
+        }
 
         // Encoded slash (%2F) must stay distinct from literal '/'
         let enc_slash = canonicalize_cache_key(

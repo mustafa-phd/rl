@@ -225,7 +225,6 @@ impl TokenScope for EmailVerifyScope {}
 impl TokenScope for PasswordResetScope {}
 
 /// رمز استرداد مقترن بغرضه وقت الترجمة (`!Clone` / `!Copy`) ليُستهلك مرة واحدة فقط.
-#[derive(Debug)]
 pub struct ScopedToken<S: TokenScope> {
     #[allow(dead_code)]
     user_id: u64,
@@ -233,6 +232,15 @@ pub struct ScopedToken<S: TokenScope> {
     token_id: String,
     #[allow(dead_code)]
     _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: TokenScope> fmt::Debug for ScopedToken<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedToken")
+            .field("user_id", &self.user_id)
+            .field("token_id", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl<S: TokenScope> ScopedToken<S> {
@@ -249,7 +257,7 @@ impl<S: TokenScope> ScopedToken<S> {
 
 /// خدمة استرداد تفرض الاستهلاك الأحادي، وإبطال الرمز النشط السابق عند إعادة الإصدار،
 /// والتحقق من مصدر الرمز، ورفع `session_version` عند إعادة تعيين كلمة المرور.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RecoveryService {
     #[allow(dead_code)]
     used_tokens: HashSet<String>,
@@ -259,6 +267,26 @@ pub struct RecoveryService {
     active_password_resets: HashMap<u64, String>,
     #[allow(dead_code)]
     session_versions: HashMap<u64, u64>,
+}
+
+impl fmt::Debug for RecoveryService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoveryService")
+            .field("used_tokens", &"[REDACTED]")
+            .field("used_tokens_count", &self.used_tokens.len())
+            .field("active_email_verifies", &"[REDACTED]")
+            .field(
+                "active_email_verifies_count",
+                &self.active_email_verifies.len(),
+            )
+            .field("active_password_resets", &"[REDACTED]")
+            .field(
+                "active_password_resets_count",
+                &self.active_password_resets.len(),
+            )
+            .field("session_versions_count", &self.session_versions.len())
+            .finish()
+    }
 }
 
 impl RecoveryService {

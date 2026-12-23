@@ -7,6 +7,7 @@
 //! - [`AuthSession`]: آلة حالة `Typestate` باستخدام `PhantomData` تمنع تنفيذ العمليات الحساسة قبل `MFA`.
 //! - [`constant_time_eq`] و [`LoginRateLimiter`]: مقارنة ثابتة الزمن ومقاومة التخمين بالقوة الغاشمة.
 
+use secret_primitives::SecretString;
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv6Addr;
@@ -223,10 +224,19 @@ impl AuthState for MfaVerified {}
 /// struct ForgedState;
 /// fn accept(_session: AuthSession<ForgedState>) {} // ❌ خطأ ترجمة: ForgedState لا ينفّذ AuthState
 /// ```
-#[derive(Debug)]
 pub struct AuthSession<State: AuthState> {
-    session_id: String,
+    session_id: SecretString,
     _state: PhantomData<fn() -> State>,
+}
+
+impl<State: AuthState> ZeroizeOnDrop for AuthSession<State> {}
+
+impl<State: AuthState> fmt::Debug for AuthSession<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session_id", &self.session_id)
+            .finish()
+    }
 }
 
 /// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
@@ -305,7 +315,7 @@ impl AuthSession<Unauthenticated> {
     /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها.
     pub fn new(session_id: impl Into<String>) -> Self {
         Self {
-            session_id: session_id.into(),
+            session_id: SecretString::new(session_id),
             _state: PhantomData,
         }
     }
@@ -340,7 +350,7 @@ impl AuthSession<PasswordVerified> {
             return Err(AuthError::InvalidMfaCode);
         }
         Ok(AuthSession {
-            session_id: format!("rot-{}", self.session_id),
+            session_id: SecretString::new(format!("rot-{}", self.session_id.as_str())),
             _state: PhantomData,
         })
     }
@@ -349,12 +359,12 @@ impl AuthSession<PasswordVerified> {
 impl AuthSession<MfaVerified> {
     /// عملية حساسة متاحة **فقط** لجلسة اجتازت `MFA` بالكامل.
     pub fn perform_privileged_action(&self, action: &str) -> String {
-        format!("{}:{action}", self.session_id)
+        format!("{}:{action}", self.session_id.as_str())
     }
 
     /// يعيد معرّف الجلسة الموثَّقة.
     pub fn session_id(&self) -> &str {
-        &self.session_id
+        self.session_id.as_str()
     }
 }
 
@@ -1494,5 +1504,35 @@ mod tests {
         assert!(Arc::ptr_eq(&acct_key_before, acct_key_after));
         assert_eq!(ip_state.failures, 2);
         assert_eq!(acct_state.failures, 2);
+    }
+
+    #[test]
+    fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<AuthSession<Unauthenticated>>();
+        assert_zeroize_on_drop::<AuthSession<PasswordVerified>>();
+        assert_zeroize_on_drop::<AuthSession<MfaVerified>>();
+
+        let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
+        let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+
+        let unauth = AuthSession::new("secret-session-token-42");
+        let unauth_debug = format!("{unauth:?}");
+        assert!(unauth_debug.contains("[REDACTED]"));
+        assert!(!unauth_debug.contains("secret-session-token-42"));
+
+        let pwd_ok = unauth
+            .verify_password("correct-horse-battery-staple", &pwd_verifier)
+            .unwrap();
+        let pwd_debug = format!("{pwd_ok:?}");
+        assert!(pwd_debug.contains("[REDACTED]"));
+        assert!(!pwd_debug.contains("secret-session-token-42"));
+
+        let mfa_ok = pwd_ok.verify_mfa("482910", &mfa_verifier).unwrap();
+        let mfa_debug = format!("{mfa_ok:?}");
+        assert!(mfa_debug.contains("[REDACTED]"));
+        assert!(!mfa_debug.contains("secret-session-token-42"));
+        assert!(!mfa_debug.contains("rot-secret-session-token-42"));
     }
 }

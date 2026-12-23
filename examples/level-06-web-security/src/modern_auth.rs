@@ -57,7 +57,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء المصادقة الحديثة واسترداد الحسابات والهوية المؤسسية.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -449,12 +449,37 @@ struct PendingChallenge {
 /// 5. ملكية `credential_id` للحساب المرتبط بالتحدّي وحالة عدم التجميد (`!frozen`).
 /// 6. كشف الاستنساخ عبر `signCount` وتجميد المفتاح فورًا قبل رفض الطلب،
 ///    مع دعم مفاتيح Passkeys المتزامنة (`0 -> 0`).
-#[derive(Debug)]
 pub struct WebAuthnVerifier {
     expected_origin: String,
     expected_rp_id_hash: [u8; 32],
     pending_challenges: HashMap<String, PendingChallenge>,
     credentials: HashMap<String, StoredPasskey>,
+}
+
+impl Drop for WebAuthnVerifier {
+    fn drop(&mut self) {
+        self.expected_rp_id_hash.zeroize();
+        for (mut challenge, _) in self.pending_challenges.drain() {
+            challenge.zeroize();
+        }
+        for (mut cred_id, _) in self.credentials.drain() {
+            cred_id.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for WebAuthnVerifier {}
+
+impl fmt::Debug for WebAuthnVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebAuthnVerifier")
+            .field("expected_origin", &self.expected_origin)
+            .field("expected_rp_id_hash", &"[REDACTED]")
+            .field("pending_challenges", &"[REDACTED]")
+            .field("pending_challenges_count", &self.pending_challenges.len())
+            .field("credentials_count", &self.credentials.len())
+            .finish()
+    }
 }
 
 impl WebAuthnVerifier {
@@ -632,23 +657,52 @@ impl TotpReplayGuard {
 // 4. مخزن «تذكّرني» بنمط Selector + Hashed Validator وكشف السرقة (RememberMeStore)
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct RememberMeRecord {
+    #[zeroize(skip)]
     user_id: u64,
-    validator_hash: Zeroizing<[u8; 32]>,
+    validator_hash: CtDigest32,
+}
+
+impl fmt::Debug for RememberMeRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RememberMeRecord")
+            .field("user_id", &self.user_id)
+            .field("validator_hash", &self.validator_hash)
+            .finish()
+    }
 }
 
 /// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator`.
 ///
-/// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`Zeroizing`].
+/// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`CtDigest32`].
 /// - تُقارن التجزئة بزمن ثابت عبر [`subtle::ConstantTimeEq`].
 /// - يرفض تكرار `selector`، ويفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`)، ويرفض التدوير الذاتي.
 /// - عند النجاح يُدوَّر `validator` فورًا.
 /// - عند تطابق `selector` مع خطأ `validator` يُكتشَف اختراق السلسلة فتُبطَل **جميع**
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RememberMeStore {
     records: HashMap<String, RememberMeRecord>,
+}
+
+impl Drop for RememberMeStore {
+    fn drop(&mut self) {
+        for (mut selector, _record) in self.records.drain() {
+            selector.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for RememberMeStore {}
+
+impl fmt::Debug for RememberMeStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RememberMeStore")
+            .field("records", &"[REDACTED]")
+            .field("records_count", &self.records.len())
+            .finish()
+    }
 }
 
 impl RememberMeStore {
@@ -657,9 +711,8 @@ impl RememberMeStore {
         Self::default()
     }
 
-    fn hash_validator(validator: &str) -> Zeroizing<[u8; 32]> {
-        let digest: [u8; 32] = Sha256::digest(validator.as_bytes()).into();
-        Zeroizing::new(digest)
+    fn hash_validator(validator: &str) -> CtDigest32 {
+        CtDigest32::new(Sha256::digest(validator.as_bytes()).into())
     }
 
     fn is_valid_cookie_component(part: &str) -> bool {
@@ -728,11 +781,7 @@ impl RememberMeStore {
                 .get(selector)
                 .ok_or(ModernAuthError::UnknownRememberMeSelector)?;
             let provided_hash = Self::hash_validator(provided_validator);
-            let is_match = bool::from(
-                provided_hash
-                    .as_slice()
-                    .ct_eq(record.validator_hash.as_slice()),
-            );
+            let is_match = bool::from(provided_hash.ct_eq(&record.validator_hash));
             (record.user_id, is_match)
         };
 
@@ -744,7 +793,7 @@ impl RememberMeStore {
 
         let new_hash = Self::hash_validator(new_validator);
         if let Some(record) = self.records.get_mut(selector) {
-            if bool::from(new_hash.as_slice().ct_eq(record.validator_hash.as_slice())) {
+            if bool::from(new_hash.ct_eq(&record.validator_hash)) {
                 return Err(ModernAuthError::RememberMeValidatorReused);
             }
             // تدوير validator فورًا لمنع إعادة استخدام الكوكي القديم
@@ -771,17 +820,46 @@ impl RememberMeStore {
 // 5. حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingOAuthState {
-    session_id: String,
+    session_id: SecretString,
     expected_issuer: String,
+}
+
+impl ZeroizeOnDrop for PendingOAuthState {}
+
+impl fmt::Debug for PendingOAuthState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingOAuthState")
+            .field("session_id", &self.session_id)
+            .field("expected_issuer", &self.expected_issuer)
+            .finish()
+    }
 }
 
 /// حارس ضد هجوم `OAuth Mix-Up` و`Login CSRF` عبر ربط `state` بمعرّف الجلسة
 /// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct OAuthMixUpGuard {
     pending_states: HashMap<String, PendingOAuthState>,
+}
+
+impl Drop for OAuthMixUpGuard {
+    fn drop(&mut self) {
+        for (mut state, _pending) in self.pending_states.drain() {
+            state.zeroize();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for OAuthMixUpGuard {}
+
+impl fmt::Debug for OAuthMixUpGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthMixUpGuard")
+            .field("pending_states", &"[REDACTED]")
+            .field("pending_states_count", &self.pending_states.len())
+            .finish()
+    }
 }
 
 impl OAuthMixUpGuard {
@@ -819,10 +897,10 @@ impl OAuthMixUpGuard {
         expected_issuer: impl Into<String>,
     ) -> Result<(), ModernAuthError> {
         let state = state.into();
-        let session_id = session_id.into();
+        let session_id = SecretString::new(session_id);
         let expected_issuer = expected_issuer.into();
         if state.trim().is_empty()
-            || session_id.trim().is_empty()
+            || session_id.as_str().trim().is_empty()
             || expected_issuer.trim().is_empty()
         {
             return Err(ModernAuthError::EmptyTokenOrParameter);
@@ -1657,5 +1735,46 @@ mod tests {
             OAuthMixUpGuard::verify_issuer("https://idp-a.example.com", Some("   ")),
             Err(ModernAuthError::MissingIssuer)
         );
+    }
+
+    #[test]
+    fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<WebAuthnVerifier>();
+        assert_zeroize_on_drop::<RememberMeRecord>();
+        assert_zeroize_on_drop::<RememberMeStore>();
+        assert_zeroize_on_drop::<PendingOAuthState>();
+        assert_zeroize_on_drop::<OAuthMixUpGuard>();
+
+        let (mut webauthn, _rp_hash) = make_verifier();
+        webauthn
+            .issue_challenge("secret-webauthn-challenge-xyz", 7, true)
+            .unwrap();
+        let webauthn_debug = format!("{webauthn:?}");
+        assert!(webauthn_debug.contains("[REDACTED]"));
+        assert!(!webauthn_debug.contains("secret-webauthn-challenge-xyz"));
+
+        let mut remember_me = RememberMeStore::new();
+        remember_me
+            .issue(7, "sel-secret-999", "val-secret-888")
+            .unwrap();
+        let remember_debug = format!("{remember_me:?}");
+        assert!(remember_debug.contains("[REDACTED]"));
+        assert!(!remember_debug.contains("sel-secret-999"));
+        assert!(!remember_debug.contains("val-secret-888"));
+
+        let mut oauth = OAuthMixUpGuard::new();
+        oauth
+            .start_flow(
+                "oauth-state-secret-111",
+                "oauth-session-secret-222",
+                "https://idp-a.example.com",
+            )
+            .unwrap();
+        let oauth_debug = format!("{oauth:?}");
+        assert!(oauth_debug.contains("[REDACTED]"));
+        assert!(!oauth_debug.contains("oauth-state-secret-111"));
+        assert!(!oauth_debug.contains("oauth-session-secret-222"));
     }
 }
