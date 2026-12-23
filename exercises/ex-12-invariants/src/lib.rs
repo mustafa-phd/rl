@@ -360,14 +360,14 @@ impl TxState for Committed {}
 /// - **علامة الحالة (`PhantomData<fn() -> S>`):** تفصل الحالة عن الملكية فلا تُسرّب `!Send`/`!Sync` وتبقى صفرية الحجم.
 /// - **انتقالات خطّية (`Move`):** كل انتقال يستهلك `self` بالقيمة ليمنع إعادة استخدام الحالة القديمة.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use ex_12_invariants::TxState;
 ///
 /// struct Forged;
 /// impl TxState for Forged {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use ex_12_invariants::SealedTx;
 ///
 /// let draft = SealedTx::new_draft(1, 500);

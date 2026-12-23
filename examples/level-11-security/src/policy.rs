@@ -184,14 +184,14 @@ impl ArtifactState for ProvenanceVerified {}
 /// استخدام `PhantomData<fn() -> State>` يفصل علامة الحالة عن الملكية فلا يسرّب `!Send`/`!Sync`
 /// إلى الهيكل، بينما تمنع `mod sealed` حقن حالات مزوّرة خارج الوحدة:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use level_11_security::policy::ArtifactState;
 ///
 /// struct ForgedState;
 /// impl ArtifactState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// use level_11_security::policy::{deploy_verified, Artifact};
 ///
 /// let raw = Artifact::new("edge-gateway", b"\x7fELF-unverified".to_vec());

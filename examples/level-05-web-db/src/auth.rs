@@ -872,7 +872,7 @@ impl TokenState for Verified {
 ///
 /// يمنع استنساخ `AuthToken<Unverified>` للحفاظ على الاستهلاك الأفيني أحادي الاستخدام:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use level_05_web_db::auth::AuthToken;
 ///
 /// let raw = AuthToken::from_raw("eyJ.eyJ.sig");

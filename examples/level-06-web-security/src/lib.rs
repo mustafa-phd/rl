@@ -53,7 +53,7 @@
 //!
 //! التحقق وقت الترجمة من استحالة استدعاء عملية حساسة قبل إتمام `MFA`:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0599
 //! use level_06_web_security::auth::{AuthSession, ConstantTimePasswordVerifier};
 //!
 //! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");

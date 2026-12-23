@@ -210,14 +210,14 @@ impl AuthState for MfaVerified {}
 /// جلسة مصادقة مختومة بنمط `Typestate` تضمن وقت الترجمة عدم تجاوز خطوة `MFA`
 /// وتمنع تزوير حالات خارجية عبر `mod sealed` مع الحفاظ على `Send + Sync` عبر `PhantomData<fn() -> State>`.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use level_06_web_security::auth::AuthState;
 ///
 /// struct ForgedState;
 /// impl AuthState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use level_06_web_security::auth::AuthSession;
 ///
 /// struct ForgedState;

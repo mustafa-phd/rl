@@ -82,7 +82,7 @@ pub struct DispatchReceipt {
 
 /// بوابة نشر وتحصين متكاملة محروسة بآلة حالة مختومة (`Pending -> Attested -> Admitted`).
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use ex_11_hardening::milestone::{HardenedReleaseGate, Pending};
 /// use ex_11_hardening::{CgroupV2, IsolationPolicy};
 ///

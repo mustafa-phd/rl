@@ -6629,12 +6629,19 @@ DOCTEST_FN_MAIN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(", r
 DOCTEST_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
 
 
+UNCODED_COMPILE_FAIL_MARKER_RE = re.compile(
+    r"^(?:<!--\s*)?verify:\s*uncoded-compile-fail(?:\s*-->)?$",
+    re.IGNORECASE,
+)
+
+
 @dataclasses.dataclass(frozen=True)
 class CompileFailDoctest:
     file_path: pathlib.Path
     line_no: int
     expected_codes: Tuple[str, ...]
     body: str
+    allow_uncoded: bool = False
 
 
 def extract_drill_header_error_codes(text: str) -> List[Tuple[int, str]]:
@@ -6751,7 +6758,7 @@ def extract_compile_fail_doctests(
     file_path: pathlib.Path,
     text: str,
 ) -> List[CompileFailDoctest]:
-    """Extract `compile_fail,E....` fenced doctests from `///` and `//!` doc comments."""
+    """Extract `compile_fail` fenced doctests (coded and bare) from `///` and `//!` doc comments."""
     results: List[CompileFailDoctest] = []
     lines = text.splitlines()
     in_fence = False
@@ -6760,17 +6767,20 @@ def extract_compile_fail_doctests(
     fence_prefix = ""
     fence_start_line = 0
     expected_codes: List[str] = []
+    allow_uncoded = False
     body_lines: List[str] = []
+    pending_uncoded_prefix = ""
 
     def _reset() -> None:
         nonlocal in_fence, fence_char, fence_len, fence_prefix, fence_start_line
-        nonlocal expected_codes, body_lines
+        nonlocal expected_codes, allow_uncoded, body_lines
         in_fence = False
         fence_char = ""
         fence_len = 0
         fence_prefix = ""
         fence_start_line = 0
         expected_codes = []
+        allow_uncoded = False
         body_lines = []
 
     for line_no, raw_line in enumerate(lines, start=1):
@@ -6782,12 +6792,14 @@ def extract_compile_fail_doctests(
             prefix = "//!"
 
         if not prefix:
+            pending_uncoded_prefix = ""
             if in_fence:
                 _reset()
             continue
 
         if in_fence and prefix != fence_prefix:
             _reset()
+            pending_uncoded_prefix = ""
 
         doc_line = stripped[3:]
         if doc_line.startswith(" "):
@@ -6795,23 +6807,31 @@ def extract_compile_fail_doctests(
 
         if in_fence:
             if _is_fence_close(doc_line, fence_char, fence_len):
-                if expected_codes:
-                    results.append(
-                        CompileFailDoctest(
-                            file_path=file_path,
-                            line_no=fence_start_line,
-                            expected_codes=tuple(expected_codes),
-                            body="\n".join(body_lines) + "\n",
-                        )
+                results.append(
+                    CompileFailDoctest(
+                        file_path=file_path,
+                        line_no=fence_start_line,
+                        expected_codes=tuple(expected_codes),
+                        body="\n".join(body_lines) + "\n",
+                        allow_uncoded=allow_uncoded,
                     )
+                )
                 _reset()
             else:
                 body_lines.append(doc_line)
+            pending_uncoded_prefix = ""
+            continue
+
+        if UNCODED_COMPILE_FAIL_MARKER_RE.fullmatch(doc_line.strip()):
+            pending_uncoded_prefix = prefix
             continue
 
         opened = _parse_fence_open(doc_line)
         if opened is None:
+            pending_uncoded_prefix = ""
             continue
+        marker_matches = pending_uncoded_prefix == prefix
+        pending_uncoded_prefix = ""
         f_char, f_len, info = opened
         tokens = [tok.strip() for tok in re.split(r"[,\s]+", info) if tok.strip()]
         lower_tokens = [tok.lower() for tok in tokens]
@@ -6821,14 +6841,14 @@ def extract_compile_fail_doctests(
                 upper = tok.upper()
                 if re.fullmatch(r"E\d{4}", upper) and upper not in codes:
                     codes.append(upper)
-            if codes:
-                in_fence = True
-                fence_char = f_char
-                fence_len = f_len
-                fence_prefix = prefix
-                fence_start_line = line_no
-                expected_codes = codes
-                body_lines = []
+            in_fence = True
+            fence_char = f_char
+            fence_len = f_len
+            fence_prefix = prefix
+            fence_start_line = line_no
+            expected_codes = codes
+            allow_uncoded = marker_matches
+            body_lines = []
 
     return results
 
@@ -7004,8 +7024,28 @@ def verify_compile_fail_doctests(
     if not doctests:
         return
 
-    grouped: Dict[Optional[pathlib.Path], List[Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = {}
+    coded_doctests: List[CompileFailDoctest] = []
     for dt in doctests:
+        rel = dt.file_path.relative_to(repo_root).as_posix()
+        if not dt.expected_codes:
+            if dt.allow_uncoded:
+                if verbose:
+                    print(f"  [OK uncoded compile_fail doctest] {rel}:{dt.line_no}")
+            else:
+                errors.append(
+                    f"{rel}:{dt.line_no}: bare `compile_fail` doctest without pinned E#### error code; "
+                    "pin the expected error code (e.g. ```compile_fail,E0277) or annotate an intentionally "
+                    "uncoded diagnostic with `/// verify: uncoded-compile-fail` (or `//! verify: uncoded-compile-fail`) "
+                    "immediately above the fence"
+                )
+            continue
+        coded_doctests.append(dt)
+
+    if not coded_doctests:
+        return
+
+    grouped: Dict[Optional[pathlib.Path], List[Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = {}
+    for dt in coded_doctests:
         owner = _find_owning_crate_and_workspace(dt.file_path, repo_root)
         if owner is None:
             grouped.setdefault(None, []).append((dt, None))

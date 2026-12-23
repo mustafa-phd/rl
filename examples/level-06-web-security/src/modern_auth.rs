@@ -31,7 +31,7 @@
 //!
 //! محاولة تمرير رمز تفعيل البريد إلى دالة إعادة تعيين كلمة المرور تفشل وقت الترجمة:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0308
 //! use level_06_web_security::modern_auth::RecoveryService;
 //!
 //! let mut recovery = RecoveryService::new();
@@ -42,7 +42,7 @@
 //!
 //! ومحاولة اختراع نطاق رمز خارجي تفشل أيضًا بسبب السمة المغلقة (`Sealed`):
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use level_06_web_security::modern_auth::TokenScope;
 //!
 //! struct ForgedScope;

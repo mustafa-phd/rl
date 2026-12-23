@@ -4,6 +4,7 @@
 //! - `route_table! { ... }`: ماكرو دالّي (`#[proc_macro]`) بمحلّل `syn::parse::Parse` مخصّص يولّد موجّه `match` صفري التكلفة.
 //!
 //! # رفض وسم فارغ في `#[audit_call]` بتشخيص دقيق الموضع
+//! verify: uncoded-compile-fail
 //! ```compile_fail
 //! use level_03_derive::audit_call;
 //!
@@ -15,6 +16,7 @@
 //! ```
 //!
 //! # رفض طريقة HTTP غير مدعومة في `route_table!` بتشخيص دقيق الموضع
+//! verify: uncoded-compile-fail
 //! ```compile_fail
 //! use level_03_derive::route_table;
 //!
@@ -27,6 +29,7 @@
 //! ```
 //!
 //! # رفض مسار لا يبدأ بـ `/` في `route_table!`
+//! verify: uncoded-compile-fail
 //! ```compile_fail
 //! use level_03_derive::route_table;
 //!

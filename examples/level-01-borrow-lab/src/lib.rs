@@ -24,6 +24,7 @@
 //! ويتحقق هذا الاختبار من أن `*mut T` مع `PhantomData<&'a T>` يبقى ثابتًا (`Invariant`) في `T`
 //! ولا يقبل تقصير `&'static str` إلى `&'b str`:
 //!
+//! verify: uncoded-compile-fail
 //! ```compile_fail
 //! use std::marker::PhantomData;
 //!

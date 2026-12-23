@@ -64,7 +64,7 @@ pub enum LedgerError {
 
 /// طلب تحويل محروس بآلة حالة مختومة (`Sealed Typestate`) بصفر كلفة تشغيل للعلامة.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use ex_12_invariants::milestone::TransferState;
 ///
 /// struct Forged;
