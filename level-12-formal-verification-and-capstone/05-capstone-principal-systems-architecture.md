@@ -209,7 +209,9 @@ notified.as_mut().enable();
 
 ### 5. `VerifiedTx<State>` ونمط `Sealed Typestate` ودورة الإغلاق المنظّم (`Graceful Drain`)
 
-- يُطبّق المشروع الختامي (`level-12-verification`) آلة حالة المعاملات `VerifiedTx<State>` بنفس عقد `Typestate` المختوم المشروح ذاتيًا في [الدرس 12.4](04-proof-oriented-invariant-design.md) (`PhantomData<fn() -> S>` + `mod sealed` + حقل علامة خاص `()` بـ 0 بايت) لفرض تسلسل التحقق والاعتماد وقت الترجمة ومنع تزوير الحالات عبر حدود الحزم.
+- يُطبّق المشروع الختامي (`level-12-verification`) آلة حالة المعاملات `VerifiedTx<State>` بعقد `Typestate` المختوم المشروح بالكامل في [الدرس 12.4](04-proof-oriented-invariant-design.md):
+  - **`PhantomData<fn() -> S>` (`0` بايت):** يُشبع خطأ المعامل غير المستخدَم `E0392` مع الحفاظ على التغاير الطردي (`Covariance`) دون ملكية لـ `S`، فلا يُفعّل قيود `dropck` ولا يُسرّب `!Send`/`!Sync` إلى مهام `Tokio` أو طوابير التخرج.
+  - **`mod sealed { pub trait Sealed {} }` + حقل علامة خاص `()`:** يمنع أي شيفرة خارجية من تنفيذ سمة الحالة لنوع مزوّر أو بناء حالة `Committed(())` مباشرةً (`E0451`)، فيفرض تسلسل التحقق والاعتماد وقت الترجمة بصفر كلفة تشغيل.
 - وتُغلق خدمة التخرج (`CapstoneService`) مسار التشغيل بدورة حياة صريحة تمنع الجمود (`Deadlock`) وفقدان الإطارات المقبولة عبر `WorkerExitGuard` (`Drop` Guard) عند تعثّر العامل:
 
 ```text

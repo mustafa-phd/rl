@@ -3,7 +3,7 @@
 //! الهدف: بناء نواة نقية خالية من `unsafe` وبصفر تبعيات خارجية تُجسّد مبادئ الدروس 12.1–12.5:
 //! 1. **التمرين 1 (درس 12.1 — الاختبار الخصائصي):** `rle_encode`/`rle_decode` (خاصية `Roundtrip`) و `normalize_spaces` (خاصية `Idempotence`).
 //! 2. **التمرين 2 (درس 12.2 — الحساب المحدود الخالي من الفيضان):** `safe_midpoint` لحساب المنتصف بين عددين `u32` دون فيضان، و `clamp_u32` لتقييد قيمة ضمن `[lo, hi]`.
-//! 3. **التمرين 3 (درس 12.3 — العقود وثوابت الحلقات):** `binary_search_sorted` مع فحوص `debug_assert!` للشرط المسبق وثابت الحلقة والشرط اللاحق.
+//! 3. **التمرين 3 (درس 12.3 — العقود وثوابت الحلقات):** `binary_search_sorted_with_trace` و `binary_search_sorted` مع فحوص `debug_assert!` للشرط المسبق وثابت الحلقة والشرط اللاحق وتتبّع خطوات التناقص الصارم.
 //! 4. **التمرين 4 (درس 12.4):** `BoundedIndex<N>` و `read_slot` لحراسة ثابت الفهرس `idx < N` بالنوع.
 //! 5. **التمرين 5 (درس 12.4):** `PositiveBalance::sub` لرفض الصفر والفيضان السالب (`underflow`).
 //! 6. **التمرين 6 (درس 12.4):** `ValidRange` لفرض الثابت `start <= end` وحساب `len` دون فيضان سالب.
@@ -77,19 +77,29 @@ pub fn clamp_u32(_val: u32, _lo: u32, _hi: u32) -> u32 {
 }
 
 // ============================================================================
-// التمرين 3 (درس 12.3): العقود وثابت الحلقة (`binary_search_sorted`)
+// التمرين 3 (درس 12.3): العقود وثابت الحلقة (`binary_search_sorted_with_trace` و `binary_search_sorted`)
 // ============================================================================
 
-/// ابحث ثنائيًا عن `target` داخل شريحة مرتّبة تصاعديًا `slice` مع فحوص `debug_assert!` للعقود.
+/// ابحث ثنائيًا عن `target` داخل شريحة مرتّبة تصاعديًا `slice` مع تتبّع خطوات ثابت الحلقة وفحوص `debug_assert!` للعقود.
 ///
 /// العقود المطلوبة (محاكاة `requires` / `invariant` / `ensures` في Rust القياسي):
 /// - **الشرط المسبق (`requires`):** افرض في وضع التطوير (`debug_assert!`) أن الشريحة غير متناقصة.
-/// - **ثابت الحلقة (`invariant` والتوقف `decreases`):** حافظ على نطاق بحث نصف مفتوح صالح داخل حدود الشريحة
-///   ينكمش طوله بصرامة في كل دورة مع حساب المنتصف دون فيضان.
-/// - **الشرط اللاحق (`ensures`):** عند إرجاع `Some(idx)` تحقّق عبر `debug_assert!` أن `slice[idx] == target`،
+/// - **ثابت الحلقة (`invariant` والتوقف `decreases`):** ابدأ بالنطاق نصف المفتوح `[lo, hi) = [0, slice.len())`؛
+///   في كل دورة احسب `mid` ضمن `[lo, hi)` دون فيضان، واستدعِ `on_step(lo, mid, hi)`،
+///   ثم قلّص النطاق بصرامة (`hi - lo` يتناقص في كل دورة) مع حفظ `lo <= mid < hi <= slice.len()`.
+/// - **الشرط اللاحق (`ensures`):** عند إرجاع `Some(idx)` تحقّق عبر `debug_assert!` أن `slice[idx] == *target`،
 ///   وعند غياب `target` أعد `None`.
-pub fn binary_search_sorted(_slice: &[u32], _target: u32) -> Option<usize> {
-    todo!("نفّذ البحث الثنائي مع فحوص العقود debug_assert! للشرط المسبق وثابت الحلقة والشرط اللاحق")
+pub fn binary_search_sorted_with_trace<T: Ord, F: FnMut(usize, usize, usize)>(
+    _slice: &[T],
+    _target: &T,
+    _on_step: F,
+) -> Option<usize> {
+    todo!("نفّذ البحث الثنائي مع فحوص العقود debug_assert! واستدعاء on_step(lo, mid, hi) في كل دورة")
+}
+
+/// ابحث ثنائيًا عن `target` داخل شريحة `u32` مرتّبة تصاعديًا عبر التفويض إلى [`binary_search_sorted_with_trace`].
+pub fn binary_search_sorted(slice: &[u32], target: u32) -> Option<usize> {
+    binary_search_sorted_with_trace(slice, &target, |_, _, _| {})
 }
 
 // ============================================================================
@@ -596,36 +606,126 @@ mod tests {
 
     #[test]
     fn binary_search_sorted_handles_empty_boundaries_duplicates_and_missing() {
-        assert_eq!(binary_search_sorted(&[], 0), None);
-        assert_eq!(binary_search_sorted(&[7], 7), Some(0));
-        assert_eq!(binary_search_sorted(&[7], 6), None);
-        assert_eq!(binary_search_sorted(&[7], 8), None);
+        fn assert_traced_search<T: Ord + core::fmt::Debug>(
+            slice: &[T],
+            target: &T,
+        ) -> Option<usize> {
+            let mut steps: Vec<(usize, usize, usize)> = Vec::new();
+            let result = binary_search_sorted_with_trace(slice, target, |lo, mid, hi| {
+                steps.push((lo, mid, hi));
+            });
 
-        let xs = [2, 5, 9, 14, 21];
-        assert_eq!(binary_search_sorted(&xs, 2), Some(0));
+            if slice.is_empty() {
+                assert!(
+                    steps.is_empty(),
+                    "الشريحة الفارغة لا يجب أن تُنفّذ أي دورة بحث"
+                );
+                assert_eq!(result, None);
+                return result;
+            }
+
+            assert!(
+                !steps.is_empty(),
+                "يجب استدعاء on_step(lo, mid, hi) في كل دورة بحث ثنائي (لا يجوز التحايل عبر slice.binary_search)"
+            );
+            let max_steps = (slice.len().ilog2() as usize) + 1;
+            assert!(
+                steps.len() <= max_steps,
+                "عدد دورات البحث الثنائي ({}) يجب ألا يتجاوز floor(log2({})) + 1 = {}",
+                steps.len(),
+                slice.len(),
+                max_steps
+            );
+
+            let (first_lo, _, first_hi) = steps[0];
+            assert_eq!(first_lo, 0, "يجب أن يبدأ نطاق البحث من lo == 0");
+            assert_eq!(
+                first_hi,
+                slice.len(),
+                "يجب أن يبدأ نطاق البحث عند hi == slice.len()"
+            );
+
+            for &(lo, mid, hi) in &steps {
+                assert!(
+                    lo <= mid && mid < hi && hi <= slice.len(),
+                    "انتهاك ثابت الحلقة: lo={lo}, mid={mid}, hi={hi}, len={}",
+                    slice.len()
+                );
+            }
+
+            for pair in steps.windows(2) {
+                let (prev_lo, _, prev_hi) = pair[0];
+                let (lo, _, hi) = pair[1];
+                assert!(
+                    lo >= prev_lo && hi <= prev_hi,
+                    "يجب أن يبقى النطاق متداخلًا: [{lo}, {hi}) ليس ضمن [{prev_lo}, {prev_hi})"
+                );
+                assert!(
+                    (hi - lo) < (prev_hi - prev_lo),
+                    "يجب أن يتناقص طول النطاق hi - lo بصرامة: {} لم يصغر عن {}",
+                    hi - lo,
+                    prev_hi - prev_lo
+                );
+            }
+
+            let &(last_lo, last_mid, last_hi) = steps.last().expect("توجد خطوة واحدة على الأقل");
+            match result {
+                Some(idx) => {
+                    assert_eq!(slice[idx], *target, "الشرط اللاحق: slice[idx] == target");
+                    assert_eq!(
+                        last_mid, idx,
+                        "يجب أن تنتهي آخر دورة تتبّع عند الفهرس المُعاد"
+                    );
+                }
+                None => {
+                    assert!(
+                        last_hi - last_lo <= 2,
+                        "عند غياب العنصر يجب أن ينكمش النطاق حتى الانتهاء الفعلي للحلقة"
+                    );
+                }
+            }
+
+            result
+        }
+
+        assert_eq!(assert_traced_search::<u32>(&[], &0), None);
+        assert_eq!(binary_search_sorted(&[], 0), None);
+        assert_eq!(assert_traced_search(&[7u32], &7), Some(0));
+        assert_eq!(assert_traced_search(&[7u32], &6), None);
+        assert_eq!(assert_traced_search(&[7u32], &8), None);
+
+        let xs = [2u32, 5, 9, 14, 21];
+        assert_eq!(assert_traced_search(&xs, &2), Some(0));
+        assert_eq!(assert_traced_search(&xs, &9), Some(2));
+        assert_eq!(assert_traced_search(&xs, &21), Some(4));
+        assert_eq!(assert_traced_search(&xs, &0), None);
+        assert_eq!(assert_traced_search(&xs, &7), None);
+        assert_eq!(assert_traced_search(&xs, &22), None);
+        assert_eq!(assert_traced_search(&xs, &u32::MAX), None);
         assert_eq!(binary_search_sorted(&xs, 9), Some(2));
-        assert_eq!(binary_search_sorted(&xs, 21), Some(4));
-        assert_eq!(binary_search_sorted(&xs, 0), None);
         assert_eq!(binary_search_sorted(&xs, 7), None);
-        assert_eq!(binary_search_sorted(&xs, 22), None);
-        assert_eq!(binary_search_sorted(&xs, u32::MAX), None);
 
         let large: Vec<u32> = (0..65u32).map(|i| i * 3 + 1).collect();
         for (idx, &val) in large.iter().enumerate() {
-            assert_eq!(binary_search_sorted(&large, val), Some(idx));
-            assert_eq!(binary_search_sorted(&large, val - 1), None);
+            assert_eq!(assert_traced_search(&large, &val), Some(idx));
+            assert_eq!(assert_traced_search(&large, &(val - 1)), None);
         }
         assert_eq!(
-            binary_search_sorted(&large, large[large.len() - 1] + 1),
+            assert_traced_search(&large, &(large[large.len() - 1] + 1)),
             None
         );
 
-        let dups = [1, 4, 4, 4, 9, 9];
-        let idx4 = binary_search_sorted(&dups, 4).expect("يجب إيجاد القيمة المكررة 4");
+        let dups = [1u32, 4, 4, 4, 9, 9];
+        let idx4 = assert_traced_search(&dups, &4).expect("يجب إيجاد القيمة المكررة 4");
         assert_eq!(dups[idx4], 4);
-        let idx9 = binary_search_sorted(&dups, 9).expect("يجب إيجاد القيمة المكررة 9");
+        let idx9 = assert_traced_search(&dups, &9).expect("يجب إيجاد القيمة المكررة 9");
         assert_eq!(dups[idx9], 9);
-        assert_eq!(binary_search_sorted(&dups, 5), None);
+        assert_eq!(assert_traced_search(&dups, &5), None);
+
+        // تحقّق من التعميم على T: Ord عبر شريحة نصوص مرتّبة
+        let words = ["alpha", "beta", "gamma", "omega"];
+        assert_eq!(assert_traced_search(&words, &"gamma"), Some(2));
+        assert_eq!(assert_traced_search(&words, &"delta"), None);
 
         // الشرط المسبق (debug_assert!) يجب أن يرفض الشريحة غير المرتّبة في وضع التطوير
         #[cfg(debug_assertions)]
