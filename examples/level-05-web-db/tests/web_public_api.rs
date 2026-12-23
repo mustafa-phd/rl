@@ -3,13 +3,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     body::Body,
+    extract::FromRequestParts as _,
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt as _;
 use level_05_web_db::{
     auth::{Audience, Hs256Key, JwtClaims, RevocationList, sign_jwt_hs256},
     libsql_store::LibsqlStore,
-    web::{AppState, DEFAULT_AUTH_NOW_UNIX, MeResponse, build_router},
+    web::{AppState, AuthenticatedUser, DEFAULT_AUTH_NOW_UNIX, MeResponse, build_router},
 };
 use tower::ServiceExt as _;
 
@@ -185,4 +186,41 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
         .await
         .unwrap();
     assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_parts() {
+    let state = Arc::new(AppState::with_fixed_clock(
+        LibsqlStore::open_in_memory().await.unwrap(),
+        Hs256Key::new([0x6E; 32]),
+        "https://issuer.extractor.test",
+        "extractor-api",
+        RevocationList::new(),
+        DEFAULT_AUTH_NOW_UNIX,
+    ));
+
+    let expected_claims = JwtClaims {
+        sub: "extractor-user-42".to_string(),
+        iss: state.auth_issuer.clone(),
+        aud: Audience::Single(state.auth_audience.clone()),
+        jti: Some("jti-extractor-42".to_string()),
+        iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+        exp: DEFAULT_AUTH_NOW_UNIX + 300,
+        nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+    };
+    let token = sign_jwt_hs256(&state.auth_key, &expected_claims).unwrap();
+
+    let (mut parts, _body) = Request::builder()
+        .uri("/me")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(())
+        .unwrap()
+        .into_parts();
+
+    let user = AuthenticatedUser::from_request_parts(&mut parts, &state)
+        .await
+        .expect("يجب أن ينجح مستخرج AuthenticatedUser لرمز Bearer صالح");
+
+    assert_eq!(user.claims(), &expected_claims);
+    assert_eq!(user.into_claims(), expected_claims);
 }

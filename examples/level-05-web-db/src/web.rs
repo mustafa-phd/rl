@@ -151,8 +151,40 @@ pub struct MeResponse {
 
 /// مستخرج `Axum` عبر `FromRequestParts` يتحقق من ترويسة `Authorization: Bearer <jwt>`
 /// ويفرض تثبيت `HS256` وصلاحية `iss`/`aud`/`exp`/`nbf` وعدم وجود `jti` في قائمة الإلغاء.
+///
+/// الحقل الداخلي خاص لمنع تزوير [`AuthenticatedUser`] من خارج وحدة `web` وتجاوز
+/// [`FromRequestParts`]:
+///
+/// ```compile_fail,E0451
+/// use level_05_web_db::auth::{Audience, JwtClaims};
+/// use level_05_web_db::web::AuthenticatedUser;
+///
+/// let forged_claims = JwtClaims {
+///     sub: String::from("admin"),
+///     iss: String::from("https://issuer.example"),
+///     aud: Audience::Single(String::from("api")),
+///     jti: Some(String::from("jti-forged")),
+///     iat: Some(1_700_000_000),
+///     exp: 1_700_000_600,
+///     nbf: Some(1_700_000_000),
+/// };
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي `0` خاص فلا يمكن بناء AuthenticatedUser مباشرةً
+/// let _forged = AuthenticatedUser { 0: forged_claims };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticatedUser(pub JwtClaims);
+pub struct AuthenticatedUser(JwtClaims);
+
+impl AuthenticatedUser {
+    /// يعيد مرجعًا للقراءة فقط إلى ادعاءات الرمز الموثَّق (`JwtClaims`).
+    pub fn claims(&self) -> &JwtClaims {
+        &self.0
+    }
+
+    /// يستهلك المستخرج ويعيد ملكية ادعاءات الرمز الموثَّق (`JwtClaims`).
+    pub fn into_claims(self) -> JwtClaims {
+        self.0
+    }
+}
 
 /// يستخرج رمز `Bearer` من ترويسة `Authorization` بمطابقة غير حساسة لحالة الأحرف
 /// لمخطط المصادقة (`Bearer`/`bearer`/`BEARER`) وفق RFC 9110 §11.1.
@@ -196,7 +228,8 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
     }
 }
 
-async fn me(AuthenticatedUser(claims): AuthenticatedUser) -> Json<MeResponse> {
+async fn me(user: AuthenticatedUser) -> Json<MeResponse> {
+    let claims = user.into_claims();
     Json(MeResponse {
         sub: claims.sub,
         iss: claims.iss,

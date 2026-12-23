@@ -3639,6 +3639,88 @@ pub fn outer_unhardened() {
             self.assertTrue(any("nbf >= exp" in e for e in errors))
             self.assertTrue(any("bounded token lifetime" in e for e in errors))
 
+    def test_rs_file_rejects_pub_fields_on_from_request_parts_and_security_tuple_structs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-05-web-db" / "src" / "extractors.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            bad_text = """
+pub struct AuthenticatedUser(pub JwtClaims);
+
+impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
+    type Rejection = StatusCode;
+}
+
+pub struct SessionActor {
+    pub user_id: u64,
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for SessionActor {
+    type Rejection = StatusCode;
+}
+
+pub struct VerifiedToken(pub String);
+pub struct ValidatedOrigin(pub String);
+pub struct AuthorizedScope(pub String);
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, bad_text, root, errors)
+            self.assertEqual(len(errors), 5)
+            self.assertTrue(any("`AuthenticatedUser`" in e and "FromRequestParts" in e for e in errors))
+            self.assertTrue(any("`SessionActor`" in e and "FromRequestParts" in e for e in errors))
+            self.assertTrue(any("`VerifiedToken`" in e and "tuple struct" in e for e in errors))
+            self.assertTrue(any("`ValidatedOrigin`" in e and "tuple struct" in e for e in errors))
+            self.assertTrue(any("`AuthorizedScope`" in e and "tuple struct" in e for e in errors))
+
+    def test_rs_file_allows_private_extractors_non_extractor_results_and_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-05-web-db" / "src" / "safe_extractors.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            good_text = """
+/// ```compile_fail,E0451
+/// pub struct AuthenticatedForged(pub String);
+/// ```
+pub struct AuthenticatedUser(JwtClaims);
+
+impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
+    type Rejection = StatusCode;
+}
+
+struct LocalActor {
+    user_id: u64,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for LocalActor {
+    type Rejection = StatusCode;
+}
+
+pub struct Verified(());
+pub struct VerifiedOrigin(String);
+
+pub struct VerifiedApiKey<'a> {
+    pub key_id: &'a str,
+    pub scopes: Vec<String>,
+}
+
+pub struct VerifiedGatewayRequest<'a> {
+    pub tenant: &'a str,
+}
+
+pub struct VerifiedExemptTuple(pub String); // security-drift-lint: allow
+
+pub struct ExemptExtractor {
+    pub claims: JwtClaims, // security-drift-lint: allow
+}
+
+impl FromRequestParts<Arc<AppState>> for ExemptExtractor {
+    type Rejection = StatusCode;
+}
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, good_text, root, errors)
+            self.assertEqual(errors, [])
+
 
 class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
     def test_recursive_submodules_satisfy_exercise_security_parity(self) -> None:
