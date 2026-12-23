@@ -136,31 +136,45 @@ mod tests {
         );
 
         let mut seen_terms = BTreeSet::new();
+        let mut prev_term = 0_u64;
         for &(term, leader) in &first {
             assert!(
                 (1..=16).contains(&term),
                 "رقم الدورة {term} يجب أن يكون ضمن النطاق 1..=16"
             );
+            assert!(
+                term > prev_term,
+                "يجب أن تكون أرقام الدورات مرتّبة تصاعديًا بحتمية"
+            );
+            prev_term = term;
             assert!(leader < 3);
             assert!(seen_terms.insert(term), "لا يجوز وجود قائدين في نفس الدورة");
         }
 
-        let mut expected = Vec::new();
-        let mut rng = 2026_u64;
-        let quorum = 3 / 2 + 1;
-        for term in 1..=16_u64 {
-            let mut counts = BTreeMap::new();
-            for _ in 0..3 {
-                let candidate = (next_splitmix64(&mut rng) as usize) % 3;
-                *counts.entry(candidate).or_insert(0_usize) += 1;
-            }
-            if let Some((&winner, _)) = counts.iter().find(|&(_, &votes)| votes >= quorum) {
-                expected.push((term, winner));
-            }
-        }
+        const EXPECTED_SEED_2026_3_16: &[(u64, usize)] = &[
+            (1, 2),
+            (2, 0),
+            (4, 1),
+            (5, 2),
+            (6, 1),
+            (8, 1),
+            (9, 2),
+            (12, 2),
+            (13, 2),
+            (14, 1),
+            (15, 1),
+        ];
         assert_eq!(
-            first, expected,
-            "الأثر الناتج يجب أن يطابق بالضبط خوارزمية next_splitmix64 ونصاب BTreeMap"
+            first.as_slice(),
+            EXPECTED_SEED_2026_3_16,
+            "الأثر الناتج يجب أن يطابق المتجه المرجعي الحتمي للبذرة 2026"
+        );
+
+        const EXPECTED_SEED_42_5_10: &[(u64, usize)] = &[(8, 3), (10, 0)];
+        assert_eq!(
+            seeded_dst_election_trace(42, 5, 10).as_slice(),
+            EXPECTED_SEED_42_5_10,
+            "الأثر الناتج يجب أن يطابق المتجه المرجعي الحتمي للبذرة 42 مع 5 عقد"
         );
 
         let distinct_traces: BTreeSet<Vec<(u64, usize)>> = (1..=8)

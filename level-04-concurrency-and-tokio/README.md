@@ -64,12 +64,13 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 26 اختبارًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا: 27 قياسيًا + 4 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **26 اختبارًا** (تمارين الخيوط النطاقية، الضغط العكسي، الذرّيات و `CAS`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST`، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **31 اختبارًا** (**27** اختبارًا في الوضع القياسي: تمارين الخيوط النطاقية بحواجز تزامن، الضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST` بمتجهات مرجعية حتمية، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs` — بالإضافة إلى **4** اختبارات فحص نماذج شاملة بـ `loom` تكشف `Ordering::Relaxed` وغياب `fence(Ordering::Acquire)` حتميًا):
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
+RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics
 ```
 
 ---
@@ -81,12 +82,13 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
+  && RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics \
   && cargo clippy --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 26 في `ex-04-atomics` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتقارنها بـ `level-04-loom` عبر `RUSTFLAGS="--cfg loom"`.
+- [ ] تجتاز جميع الاختبارات الـ 31 في `ex-04-atomics` (27 قياسيًا تشمل `drills_compile_and_pass` و `milestone::tests::*` + 4 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 5 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
