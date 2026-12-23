@@ -164,10 +164,10 @@ pub struct Unverified(());
 
 /// حالة ثنائي اجتاز التحقق من الباني الموثوق وبصمة `SHA-256` ووجود `SBOM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 ///
-/// ```compile_fail,E0451
+/// ```compile_fail,E0423
 /// use level_11_security::policy::ProvenanceVerified;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
 /// let _forged = ProvenanceVerified(());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

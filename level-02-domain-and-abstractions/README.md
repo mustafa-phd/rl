@@ -79,7 +79,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate \
 ### قائمة الإتقان الذاتي
 
 - [ ] تجتاز جميع الاختبارات الـ 23 في `ex-02-typestate` (التمارين الأساسية، `drills_compile_and_pass`، و`milestone::tests::*`) دون تعديل أي تأكيد اختبار.
-- [ ] تصلح ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-02-typestate/drills/` وتشرح سبب كل خطأ (`E0451`/`E0038`/`E0392`/`E0525`/`E0597`).
+- [ ] تصلح ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-02-typestate/drills/` وتشرح سبب كل خطأ (`E0451`/`E0038`/`E0392`/`E0507`/`E0597`).
 - [ ] تصمّم آلة حالة `Typestate` داخل `mod` مع `mod sealed` وحقول خاصة و`PhantomData<fn() -> S>` دون تسريب `!Send` أو قيد `State: Debug` الزائف.
 - [ ] تختار بين `impl Trait` و`dyn Trait` (مع `where Self: Sized`)، وبين `HashMap` و`BTreeMap` و`BinaryHeap` بمبرر قياسي للأداء والذاكرة والأمن.
 

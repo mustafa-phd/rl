@@ -1,4 +1,4 @@
-//! تدريب 02 — تجاوز غلاف `Newtype` المحصَّن للأصل (`VerifiedOrigin`) عند ترقية `WebSocket` (`E0308` / `E0451`).
+//! تدريب 02 — تجاوز غلاف `Newtype` المحصَّن للأصل (`VerifiedOrigin`) عند ترقية `WebSocket` (`E0308` / `E0423`).
 //!
 //! المهمة: أصلح دالة `main` بحيث تمرّر الأصل الخام عبر بوابة التحقق `VerifiedOrigin::parse`
 //! (وتتحقق من رفض الأصل الخبيث `https://evil.example`) قبل استدعاء `accept_websocket_upgrade`،
@@ -36,7 +36,7 @@ fn main() {
     let allowlist = ["https://app.example.com"];
     let raw_origin = String::from("https://app.example.com");
 
-    // خطأ مقصود 1 (E0451): محاولة بناء الغلاف مباشرة وتجاوز التحقق من قائمة السماح (CSWSH!).
+    // خطأ مقصود 1 (E0423): محاولة بناء هيكل الصف مباشرة بحقله الخاص وتجاوز التحقق من قائمة السماح (CSWSH!).
     let forged = VerifiedOrigin(raw_origin.clone());
 
     // خطأ مقصود 2 (E0308): تمرير سلسلة خام غير مفحوصة مكان `&VerifiedOrigin`.

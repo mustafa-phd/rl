@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import pathlib
 import re
 import shlex
@@ -308,6 +309,8 @@ class Stats:
     nearmiss_ok: int = 0
     skipped: int = 0
     links_checked: int = 0
+    drills_ok: int = 0
+    compile_fail_doctests_ok: int = 0
     miri_ok: int = 0
     miri_skipped: int = 0
 
@@ -4502,6 +4505,469 @@ def collect_policy_extra_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     return extra
 
 
+RUSTC_ERROR_CODE_RE = re.compile(r"\bE\d{4}\b")
+RUSTC_EMITTED_ERROR_CODE_RE = re.compile(r"error\[(E\d{4})\]")
+DOCTEST_FN_MAIN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(", re.M)
+DOCTEST_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
+
+
+@dataclasses.dataclass(frozen=True)
+class CompileFailDoctest:
+    file_path: pathlib.Path
+    line_no: int
+    expected_codes: Tuple[str, ...]
+    body: str
+
+
+def extract_drill_header_error_codes(text: str) -> List[Tuple[int, str]]:
+    """Return deduplicated (line_no, E0xxx) pairs cited in leading `//!` drill header comments."""
+    claimed: List[Tuple[int, str]] = []
+    seen: Set[str] = set()
+    in_header = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("//!"):
+            in_header = True
+            for code in RUSTC_ERROR_CODE_RE.findall(stripped):
+                if code not in seen:
+                    seen.add(code)
+                    claimed.append((line_no, code))
+        elif not stripped:
+            if in_header:
+                break
+        else:
+            break
+    return claimed
+
+
+def collect_exercise_drill_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
+    """Return sorted `exercises/*/drills/*.rs` paths under `repo_root`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return []
+    return sorted(
+        path
+        for path in exercises_dir.glob("*/drills/*.rs")
+        if path.is_file()
+    )
+
+
+def verify_drill_file(
+    drill_path: pathlib.Path,
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Compile a drill with `rustc --edition 2024 -D warnings` and verify claimed header codes."""
+    rel = drill_path.relative_to(repo_root).as_posix()
+    text = drill_path.read_text(encoding="utf-8")
+    claimed = extract_drill_header_error_codes(text)
+
+    out_path = tmp_dir / "drill_bin"
+    cmd = [
+        "rustc",
+        "--edition",
+        REQUIRED_WORKSPACE_EDITION,
+        "-D",
+        "warnings",
+        str(drill_path),
+        "-o",
+        str(out_path),
+    ]
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        errors.append(f"{rel}:1: rustc timed out after 30s while verifying drill")
+        return
+
+    if comp.returncode == 0:
+        errors.append(
+            f"{rel}:1: drill unexpectedly compiled cleanly under "
+            f"rustc --edition {REQUIRED_WORKSPACE_EDITION} -D warnings"
+        )
+        return
+
+    emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
+    emitted_set = set(emitted)
+    failed = False
+    for line_no, expected_code in claimed:
+        if expected_code not in emitted_set:
+            observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+            errors.append(
+                f"{rel}:{line_no}: drill header cites {expected_code}, but "
+                f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
+                f"({first_diagnostic_line(comp.stderr)})"
+            )
+            failed = True
+
+    if not failed:
+        stats.drills_ok += 1
+        if verbose:
+            print(f"  [OK drill] {rel}")
+
+
+def verify_exercise_drills(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Compile every `exercises/*/drills/*.rs` file and verify claimed diagnostic codes."""
+    for drill_path in collect_exercise_drill_files(repo_root):
+        verify_drill_file(drill_path, repo_root, tmp_dir, stats, errors, verbose=verbose)
+
+
+def extract_compile_fail_doctests(
+    file_path: pathlib.Path,
+    text: str,
+) -> List[CompileFailDoctest]:
+    """Extract `compile_fail,E....` fenced doctests from `///` and `//!` doc comments."""
+    results: List[CompileFailDoctest] = []
+    lines = text.splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_prefix = ""
+    fence_start_line = 0
+    expected_codes: List[str] = []
+    body_lines: List[str] = []
+
+    def _reset() -> None:
+        nonlocal in_fence, fence_char, fence_len, fence_prefix, fence_start_line
+        nonlocal expected_codes, body_lines
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        fence_prefix = ""
+        fence_start_line = 0
+        expected_codes = []
+        body_lines = []
+
+    for line_no, raw_line in enumerate(lines, start=1):
+        stripped = raw_line.lstrip()
+        prefix = ""
+        if stripped.startswith("///") and not stripped.startswith("////"):
+            prefix = "///"
+        elif stripped.startswith("//!"):
+            prefix = "//!"
+
+        if not prefix:
+            if in_fence:
+                _reset()
+            continue
+
+        if in_fence and prefix != fence_prefix:
+            _reset()
+
+        doc_line = stripped[3:]
+        if doc_line.startswith(" "):
+            doc_line = doc_line[1:]
+
+        if in_fence:
+            if _is_fence_close(doc_line, fence_char, fence_len):
+                if expected_codes:
+                    results.append(
+                        CompileFailDoctest(
+                            file_path=file_path,
+                            line_no=fence_start_line,
+                            expected_codes=tuple(expected_codes),
+                            body="\n".join(body_lines) + "\n",
+                        )
+                    )
+                _reset()
+            else:
+                body_lines.append(doc_line)
+            continue
+
+        opened = _parse_fence_open(doc_line)
+        if opened is None:
+            continue
+        f_char, f_len, info = opened
+        tokens = [tok.strip() for tok in re.split(r"[,\s]+", info) if tok.strip()]
+        lower_tokens = [tok.lower() for tok in tokens]
+        if "compile_fail" in lower_tokens:
+            codes = []
+            for tok in tokens:
+                upper = tok.upper()
+                if re.fullmatch(r"E\d{4}", upper) and upper not in codes:
+                    codes.append(upper)
+            if codes:
+                in_fence = True
+                fence_char = f_char
+                fence_len = f_len
+                fence_prefix = prefix
+                fence_start_line = line_no
+                expected_codes = codes
+                body_lines = []
+
+    return results
+
+
+def prepare_doctest_source(body: str) -> str:
+    """Apply rustdoc hidden-line stripping and `fn main()` wrapping to a doctest body."""
+    unhidden_lines: List[str] = []
+    for line in body.splitlines():
+        if line == "#":
+            unhidden_lines.append("")
+        elif line.startswith("# "):
+            unhidden_lines.append(line[2:])
+        else:
+            unhidden_lines.append(line)
+
+    unhidden = "\n".join(unhidden_lines) + "\n"
+    if DOCTEST_FN_MAIN_RE.search(unhidden):
+        return unhidden
+
+    crate_attrs: List[str] = []
+    body_stmts: List[str] = []
+    for line in unhidden_lines:
+        if DOCTEST_CRATE_ATTR_RE.match(line):
+            crate_attrs.append(line)
+        else:
+            body_stmts.append(line)
+
+    parts: List[str] = []
+    if crate_attrs:
+        parts.append("\n".join(crate_attrs))
+    parts.append("fn main() {")
+    parts.extend(body_stmts)
+    parts.append("}")
+    return "\n".join(parts) + "\n"
+
+
+def _find_owning_crate_and_workspace(
+    rs_file: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Optional[Tuple[pathlib.Path, str, str]]:
+    """Return `(manifest_path, package_name, lib_name)` for `rs_file`, or `None` if standalone."""
+    resolved_root = repo_root.resolve()
+    crate_manifest: Optional[pathlib.Path] = None
+    package_name = ""
+    lib_name = ""
+
+    cur = rs_file.resolve().parent
+    while True:
+        candidate = cur / "Cargo.toml"
+        if candidate.is_file():
+            data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            pkg = data.get("package")
+            if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+                crate_manifest = candidate
+                package_name = pkg["name"]
+                lib_cfg = data.get("lib")
+                if isinstance(lib_cfg, dict) and isinstance(lib_cfg.get("name"), str):
+                    lib_name = lib_cfg["name"].replace("-", "_")
+                else:
+                    lib_name = package_name.replace("-", "_")
+                break
+        if cur == resolved_root or cur.parent == cur:
+            break
+        cur = cur.parent
+
+    if crate_manifest is None:
+        return None
+
+    workspace_manifest = crate_manifest
+    cur = crate_manifest.parent.parent
+    while True:
+        candidate = cur / "Cargo.toml"
+        if candidate.is_file():
+            data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            if isinstance(data.get("workspace"), dict):
+                workspace_manifest = candidate
+                break
+        if cur == resolved_root or cur.parent == cur:
+            break
+        cur = cur.parent
+
+    return (workspace_manifest, package_name, lib_name)
+
+
+def _build_crate_metadata_for_doctests(
+    manifest_path: pathlib.Path,
+    package_names: List[str],
+    target_dir: pathlib.Path,
+) -> Tuple[Dict[str, pathlib.Path], List[pathlib.Path], Optional[str]]:
+    """Run `cargo check --lib` into `target_dir` and return `({lib_name: artifact}, dep_dirs, err)`."""
+    cmd = ["cargo", "check"]
+    if (manifest_path.parent / "Cargo.lock").is_file():
+        cmd.append("--locked")
+    cmd.extend(
+        [
+            "--manifest-path",
+            str(manifest_path),
+            "--lib",
+            "--message-format=json",
+            "--target-dir",
+            str(target_dir),
+        ]
+    )
+    for pkg in sorted(set(package_names)):
+        cmd.extend(["-p", pkg])
+
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return {}, [], "cargo check timed out after 300s"
+
+    if comp.returncode != 0:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        return {}, [], detail
+
+    artifacts: Dict[str, pathlib.Path] = {}
+    dep_dirs: Set[pathlib.Path] = set()
+    default_deps = target_dir / "debug" / "deps"
+    if default_deps.is_dir():
+        dep_dirs.add(default_deps)
+
+    for line in comp.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        filenames = msg.get("filenames") or []
+        for fname in filenames:
+            parent = pathlib.Path(fname).parent
+            if parent.is_dir():
+                dep_dirs.add(parent)
+        target = msg.get("target") or {}
+        kinds = target.get("kind") or []
+        if not any(k in ("lib", "rlib", "proc-macro") for k in kinds):
+            continue
+        name = target.get("name")
+        if not isinstance(name, str):
+            continue
+        lib_key = name.replace("-", "_")
+        for fname in filenames:
+            if fname.endswith((".rmeta", ".rlib")):
+                artifacts[lib_key] = pathlib.Path(fname)
+                break
+
+    return artifacts, sorted(dep_dirs), None
+
+
+def verify_compile_fail_doctests(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Verify `compile_fail,E....` doctests in `examples/` and `exercises/` with `rustc --edition 2024`."""
+    doctests: List[CompileFailDoctest] = []
+    for root_name in ("examples", "exercises"):
+        code_root = repo_root / root_name
+        if not code_root.is_dir():
+            continue
+        for rs_file in sorted(code_root.rglob("*.rs")):
+            rel = rs_file.relative_to(repo_root)
+            if any(part in ("target", ".git", "drills") for part in rel.parts):
+                continue
+            text = rs_file.read_text(encoding="utf-8")
+            doctests.extend(extract_compile_fail_doctests(rs_file, text))
+
+    if not doctests:
+        return
+
+    grouped: Dict[Optional[pathlib.Path], List[Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = {}
+    for dt in doctests:
+        owner = _find_owning_crate_and_workspace(dt.file_path, repo_root)
+        if owner is None:
+            grouped.setdefault(None, []).append((dt, None))
+        else:
+            manifest_path, pkg_name, lib_name = owner
+            grouped.setdefault(manifest_path, []).append((dt, (pkg_name, lib_name)))
+
+    src_path = tmp_dir / "doctest_check.rs"
+    out_path = tmp_dir / "doctest_check.rmeta"
+
+    for ws_idx, (manifest_path, items) in enumerate(
+        sorted(grouped.items(), key=lambda kv: "" if kv[0] is None else str(kv[0]))
+    ):
+        artifacts: Dict[str, pathlib.Path] = {}
+        dep_dirs: List[pathlib.Path] = []
+        if manifest_path is not None:
+            target_dir = tmp_dir / f"doctest_target_{ws_idx}"
+            pkg_names = [owner[0] for _, owner in items if owner is not None]
+            artifacts, dep_dirs, build_err = _build_crate_metadata_for_doctests(
+                manifest_path, pkg_names, target_dir
+            )
+            if build_err is not None:
+                rel_manifest = manifest_path.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel_manifest}: failed to build library metadata for compile_fail doctests "
+                    f"({build_err})"
+                )
+                continue
+
+        for dt, owner in items:
+            rel = dt.file_path.relative_to(repo_root).as_posix()
+            src_path.write_text(prepare_doctest_source(dt.body), encoding="utf-8")
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--emit=metadata",
+                "--crate-type=bin",
+                str(src_path),
+                "-o",
+                str(out_path),
+            ]
+            if owner is not None:
+                _, lib_name = owner
+                artifact = artifacts.get(lib_name)
+                if artifact is None:
+                    errors.append(
+                        f"{rel}:{dt.line_no}: could not locate compiled library metadata for "
+                        f"crate '{lib_name}'"
+                    )
+                    continue
+                cmd.extend(["--extern", f"{lib_name}={artifact}"])
+                for dep_dir in dep_dirs:
+                    cmd.extend(["-L", f"dependency={dep_dir}"])
+
+            try:
+                comp = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            except subprocess.TimeoutExpired:
+                errors.append(
+                    f"{rel}:{dt.line_no}: rustc timed out after 30s while verifying compile_fail doctest"
+                )
+                continue
+
+            if comp.returncode == 0:
+                errors.append(
+                    f"{rel}:{dt.line_no}: compile_fail doctest declaring "
+                    f"{','.join(dt.expected_codes)} unexpectedly compiled cleanly"
+                )
+                continue
+
+            emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
+            emitted_set = set(emitted)
+            failed = False
+            for expected_code in dt.expected_codes:
+                if expected_code not in emitted_set:
+                    observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+                    errors.append(
+                        f"{rel}:{dt.line_no}: compile_fail doctest declares {expected_code}, but "
+                        f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
+                        f"({first_diagnostic_line(comp.stderr)})"
+                    )
+                    failed = True
+
+            if not failed:
+                stats.compile_fail_doctests_ok += 1
+                if verbose:
+                    print(f"  [OK compile_fail doctest] {rel}:{dt.line_no}")
+
+
 def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
     crate_dir = tmp_dir / "miri_check"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
@@ -4837,6 +5303,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
+                verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+            verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
             verify_index_and_manifest_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
@@ -4855,6 +5323,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Near-miss blocks  : {stats.nearmiss_ok} failed as expected")
         print(f"Skipped blocks    : {stats.skipped} (external/tool/nightly/bare-metal)")
         print(f"Relative links    : {stats.links_checked} verified")
+        print(f"Exercise drills   : {stats.drills_ok} verified")
+        print(f"Doctest codes     : {stats.compile_fail_doctests_ok} verified")
     if run_miri:
         print(f"Miri unsafe blocks: {stats.miri_ok} passed ({stats.miri_skipped} skipped)")
 

@@ -55,7 +55,7 @@ cargo asm --release my_crate::read_slot
   - **لماذا `PhantomData<fn() -> S>` بدل `PhantomData<S>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<S>` و `PhantomData<fn() -> S>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `S`، لكن بينهما فارقان حاسمان:
     - **`PhantomData<S>`** يخبر المترجم أن الهيكل **يملك** قيمة من `S`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `S` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `S` إلى `Transaction<S>` (فيمنع نقل المعاملة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
     - **`PhantomData<fn() -> S>`** يمثّل مؤشّر دالة يُعيد `S` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `S`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `S`!
-  - **لماذا `pub struct Draft(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع الشيفرة الخارجية من بناء `Committed(())` مباشرةً (**`E0451`**)، بينما تجعل السمة الخاصة `mod sealed { pub trait Sealed {} }` كسمةٍ فائقة (`pub trait TxState: sealed::Sealed {}`) تنفيذ `TxState` محصورًا داخل الوحدة الحالية فقط، فيستحيل على أي حزمة خارجية تزوير حالة جديدة (قراءة إضافية اختيارية: [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
+  - **لماذا `pub struct Draft(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Committed(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `TxState` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 - **`(v > 0).then_some(Self(v))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(v)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
 
 ### خطأ قريب (Near-Miss)
@@ -94,7 +94,7 @@ fn main() {
          └─────┘                                                             (مسموح هنا فقط)
 
   ✘ draft.commit()          => خطأ ترجمة E0599 (الانتقال غير معرّف على Draft)
-  ✘ Committed(())           => خطأ ترجمة E0451 (حقل العلامة خاص)
+  ✘ Committed(())           => خطأ ترجمة E0423 (هيكل صف بحقل خاص؛ والهياكل المسماة تُصدر E0451)
   ✘ impl TxState for Forged => خطأ ترجمة (mod sealed يمنع التزوير)
 ```
 

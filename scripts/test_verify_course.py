@@ -5359,5 +5359,156 @@ class TestWorkspaceCargoCommandValidation(unittest.TestCase):
             self.assertTrue(any("unknown '--features missing_feat'" in e for e in errors))
 
 
+class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
+    def test_drill_matching_error_code_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drill = root / "exercises" / "ex-demo" / "drills" / "01_move_in_fnmut.rs"
+            drill.parent.mkdir(parents=True)
+            drill.write_text(
+                "//! تدريب: نقل قيمة مملوكة داخل `FnMut` (`E0507`).\n\n"
+                "fn run<F: FnMut()>(mut f: F) { f(); }\n"
+                "fn main() {\n"
+                "    let s = String::from(\"ok\");\n"
+                "    run(|| { let _moved = s; });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_exercise_drills(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.drills_ok, 1)
+
+    def test_drill_mismatched_error_code_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drill = root / "exercises" / "ex-demo" / "drills" / "02_wrong_code.rs"
+            drill.parent.mkdir(parents=True)
+            drill.write_text(
+                "//! تدريب: ادعاء خاطئ بالرمز (`E0525`).\n\n"
+                "fn run<F: FnMut()>(mut f: F) { f(); }\n"
+                "fn main() {\n"
+                "    let s = String::from(\"ok\");\n"
+                "    run(|| { let _moved = s; });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_exercise_drills(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(stats.drills_ok, 0)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("exercises/ex-demo/drills/02_wrong_code.rs:1", errors[0])
+            self.assertIn("E0525", errors[0])
+            self.assertIn("E0507", errors[0])
+
+    def test_drill_uncoded_diagnostic_passes_without_code_and_fails_with_fake_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drill_ok = root / "exercises" / "ex-demo" / "drills" / "03_uncoded_ok.rs"
+            drill_bad = root / "exercises" / "ex-demo" / "drills" / "04_uncoded_fake.rs"
+            drill_ok.parent.mkdir(parents=True)
+            body = (
+                "use std::marker::PhantomData;\n"
+                "struct Inv<T>(PhantomData<*mut T>);\n"
+                "fn shrink<'a>(x: Inv<&'static str>) -> Inv<&'a str> { x }\n"
+                "fn main() { let _ = shrink(Inv(PhantomData)); }\n"
+            )
+            drill_ok.write_text(
+                "//! تدريب: خطأ غير مرقّم (`lifetime may not live long enough`).\n\n" + body,
+                encoding="utf-8",
+            )
+            drill_bad.write_text(
+                "//! تدريب: ادعاء كاذب برمز (`E0597`).\n\n" + body,
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_exercise_drills(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(stats.drills_ok, 1)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("04_uncoded_fake.rs:1", errors[0])
+            self.assertIn("E0597", errors[0])
+            self.assertIn("uncoded diagnostic", errors[0])
+
+    def test_drill_unexpectedly_compiling_cleanly_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drill = root / "exercises" / "ex-demo" / "drills" / "05_clean.rs"
+            drill.parent.mkdir(parents=True)
+            drill.write_text("//! تدريب سليم بالخطأ.\nfn main() {}\n", encoding="utf-8")
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_exercise_drills(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(stats.drills_ok, 0)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("unexpectedly compiled cleanly", errors[0])
+
+    def test_compile_fail_doctests_distinguish_tuple_e0423_and_braced_e0451(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "mini-fsm"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "mini-fsm"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+            lib_rs.write_text(
+                "/// Tuple struct marker with private field.\n"
+                "///\n"
+                "/// ```compile_fail,E0423\n"
+                "/// use mini_fsm::Committed;\n"
+                "/// let _ = Committed(());\n"
+                "/// ```\n"
+                "pub struct Committed(());\n\n"
+                "/// Braced struct with private field.\n"
+                "///\n"
+                "/// ```compile_fail,E0451\n"
+                "/// use mini_fsm::Session;\n"
+                "/// let _ = Session { secret: 1 };\n"
+                "/// ```\n"
+                "pub struct Session {\n"
+                "    secret: u8,\n"
+                "}\n\n"
+                "impl Session {\n"
+                "    pub fn new() -> Self { Self { secret: 0 } }\n"
+                "    pub fn secret(&self) -> u8 { self.secret }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.compile_fail_doctests_ok, 2)
+
+            # Now introduce a mismatched E0451 tag on the tuple struct and confirm failure.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8").replace("compile_fail,E0423", "compile_fail,E0451", 1),
+                encoding="utf-8",
+            )
+            stats_bad = verify_course.Stats()
+            errors_bad: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_bad, errors_bad
+                )
+            self.assertEqual(stats_bad.compile_fail_doctests_ok, 1)
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("examples/mini-fsm/src/lib.rs:3", errors_bad[0])
+            self.assertIn("E0451", errors_bad[0])
+            self.assertIn("E0423", errors_bad[0])
+
+
 if __name__ == "__main__":
     unittest.main()

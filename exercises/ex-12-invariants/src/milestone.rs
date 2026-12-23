@@ -32,9 +32,10 @@ pub struct Pending(());
 pub struct Authorized(());
 /// الحالة النهائية: طلب تحويل مُسوَّى نهائيًا على الدفتر.
 ///
-/// ```compile_fail,E0451
+/// ```compile_fail,E0423
 /// use ex_12_invariants::milestone::Settled;
 ///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
 /// let _forged = Settled(());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

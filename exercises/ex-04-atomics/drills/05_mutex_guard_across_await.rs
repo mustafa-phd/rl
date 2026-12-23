@@ -1,4 +1,4 @@
-//! تدريب 05 — الإمساك بـ `std::sync::MutexGuard` عبر نقطة `.await` (`E0277`: `!Send`).
+//! تدريب 05 — الإمساك بـ `std::sync::MutexGuard` عبر نقطة `.await` (خطأ غير مرقّم: `future cannot be sent between threads safely` / `!Send`).
 //!
 //! المهمة: في أوقات التشغيل متعددة الخيوط (`Work-Stealing`) يجب أن يكون الـ `Future` محققًا لـ `Send`.
 //! أصلح `record_and_yield` بحيث يُحرَّر `MutexGuard` قبل نقطة `.await` مع الحفاظ على النتيجة نفسها.
