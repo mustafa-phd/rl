@@ -602,7 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn request_fingerprint_is_deterministic_streaming_and_boundary_safe() {
+    fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
+        // 0) بصمة الطلب المتدفقة (SHA-256) حتمية، حساسة لتغيير الحمولة، ومحمية من التباس الحدود
         let mut sha = StreamingSha256::new();
         sha.update(b"abc");
         assert_eq!(
@@ -624,10 +625,7 @@ mod tests {
             IdempotencyStore::request_fingerprint("PO", "ST/a", b"b"),
             IdempotencyStore::request_fingerprint("POST", "/a", b"b")
         );
-    }
 
-    #[test]
-    fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
         let mut store = IdempotencyStore::new(600, 2);
         let body = br#"{"amount":500,"currency":"USD"}"#;
 
