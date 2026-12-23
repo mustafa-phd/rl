@@ -89,7 +89,8 @@ impl Drop for ChannelHandle {
 
 /// مؤشر بيانات وصفية موسوم يلتزم بقواعد **Strict Provenance** (بدون `usize -> *const T`).
 ///
-/// - يتطلب `align_of::<T>() >= 4` (قناع لا يقل عن `0b11`).
+/// - يتطلب `align_of::<T>() >= 4` (قناع لا يقل عن `0b11`)؛ وإلا تطلق [`Self::from_ref`]
+///   ذعرًا برسالة تحتوي `"محاذاة البوابة غير كافية"`.
 /// - يطلق ذعرًا برسالة تحتوي `"وسم البوابة خارج النطاق"` إذا تجاوز `tag` القناع المتاح.
 #[derive(Debug)]
 pub struct TaggedMeta<T> {
@@ -269,6 +270,41 @@ mod tests {
         assert_eq!(updated.untagged_ptr(), std::ptr::from_ref(&meta));
         // SAFETY: `meta` حيّ والمؤشر حافظ على Provenance الأصلي.
         assert_eq!(unsafe { updated.as_ref() }.stream_id, 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "محاذاة البوابة غير كافية")]
+    fn milestone_tagged_meta_rejects_align_one_u8() {
+        let byte: u8 = 0xAB;
+        let _ = TaggedMeta::from_ref(&byte, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "محاذاة البوابة غير كافية")]
+    fn milestone_tagged_meta_rejects_align_two_u16() {
+        let half: u16 = 0x1234;
+        let _ = TaggedMeta::from_ref(&half, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "وسم البوابة خارج النطاق")]
+    fn milestone_tagged_meta_from_ref_rejects_out_of_range_tag() {
+        let meta = FrameMeta {
+            stream_id: 7,
+            flags: 0xAA,
+        };
+        let _ = TaggedMeta::from_ref(&meta, 0b1000);
+    }
+
+    #[test]
+    #[should_panic(expected = "وسم البوابة خارج النطاق")]
+    fn milestone_tagged_meta_with_tag_rejects_out_of_range_tag() {
+        let meta = FrameMeta {
+            stream_id: 7,
+            flags: 0xAA,
+        };
+        let tagged = TaggedMeta::from_ref(&meta, 0b001);
+        let _ = tagged.with_tag(0b1000);
     }
 
     #[test]
