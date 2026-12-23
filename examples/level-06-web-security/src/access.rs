@@ -139,14 +139,21 @@ fn is_csv_ignorable_leading_char(c: char) -> bool {
         || c.is_control()
         || matches!(
             c,
-            '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
         )
 }
 
 /// يعقّم خلية CSV لمنع حقن الصيغ (CSV / Formula Injection) في Excel و LibreOffice.
 ///
 /// أي خلية تبدأ بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`) أو بمسافات أو
-/// محارف تحكم/تنسيق خفية (`\u{FEFF}` BOM، `\u{200B}` ZWSP، `\u{200C}`، `\u{200D}`، `\u{2060}`،
+/// محارف تحكم/تنسيق خفية (`\u{00AD}` soft hyphen، `\u{061C}` ALM، `\u{FEFF}` BOM،
+/// `\u{200B}..=\u{200F}`، `\u{202A}..=\u{202E}`، `\u{2060}`، `\u{2066}..=\u{2069}`،
 /// أو `char::is_control()`) تسبق بادئة صيغة (`=`, `+`, `-`, `@`) تُسبَق بعلامة `'`.
 ///
 /// # افتراض التصدير (RFC 4180)
@@ -278,16 +285,25 @@ mod tests {
         assert_eq!(sanitize_csv_cell("normal value"), "normal value");
         assert_eq!(sanitize_csv_cell(""), "");
 
-        // Invisible format/control prefixes (BOM, ZWSP, ZWNJ, ZWJ, WJ, NUL, C0 controls) before formulas
+        // Invisible format/control prefixes (soft hyphen, ALM, BOM, ZWSP, ZWNJ, ZWJ, LRM, RLM,
+        // bidi embeddings/overrides/isolates, WJ, NUL, C0 controls) before formulas
         for bypassed in [
+            "\u{00AD}=1+1",
+            "\u{061C}=1+1",
             "\u{FEFF}=1+1",
             "\u{200B}+1+1",
             "\u{200C}-2+3",
             "\u{200D}@SUM(A1:A2)",
+            "\u{200E}=1+1",
+            "\u{200F}+1+1",
+            "\u{202A}-2+3",
+            "\u{202E}=CMD|' /C calc'!A0",
             "\u{2060}=HYPERLINK(\"http://evil\")",
+            "\u{2066}=1+1",
+            "\u{2069}@SUM(A1:A2)",
             "\0=CMD|' /C calc'!A0",
             "\x01\x02 =1+1",
-            "\u{FEFF}\u{200B}  =1+1",
+            "\u{FEFF}\u{200B}\u{202E}  =1+1",
         ] {
             assert_eq!(
                 sanitize_csv_cell(bypassed),
@@ -295,8 +311,9 @@ mod tests {
                 "expected invisible/control prefix before formula to be neutralized: {bypassed:?}"
             );
         }
-        // Benign text with BOM/ZWSP and no formula prefix remains unchanged
+        // Benign text with BOM/bidi format chars and no formula prefix remains unchanged
         assert_eq!(sanitize_csv_cell("\u{FEFF}hello"), "\u{FEFF}hello");
+        assert_eq!(sanitize_csv_cell("\u{200F}مرحبا"), "\u{200F}مرحبا");
     }
 
     #[test]

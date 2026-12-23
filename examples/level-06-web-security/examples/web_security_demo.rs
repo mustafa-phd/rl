@@ -180,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let png_fmt = validate_image_upload(&minimal_png, 1024)?;
     let synthetic_jpeg = [
         0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', b'S', b'!',
-        0xFF, 0xD9,
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
     ];
     let stripped_jpeg = strip_jpeg_exif_metadata(&synthetic_jpeg)?;
     println!(

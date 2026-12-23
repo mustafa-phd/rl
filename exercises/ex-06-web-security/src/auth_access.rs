@@ -238,7 +238,8 @@ impl<T> fmt::Display for Secret<T> {
 /// القواعد المطلوبة:
 /// - إذا بدأ النص بأحد المحارف الخطرة (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`)،
 ///   أو إذا بدأ النص بعد تجاهل المسافات الطرفية البادئة ومحارف التحكم (`char::is_control()` مثل `\0`)
-///   ومحارف التنسيق الخفية (مثل BOM `\u{FEFF}` و ZWSP `\u{200B}` و `\u{200C}` و `\u{200D}` و `\u{2060}`)
+///   ومحارف التنسيق الخفية (مثل `\u{00AD}` soft hyphen و `\u{061C}` ALM و BOM `\u{FEFF}`
+///   و `\u{200B}..=\u{200F}` و `\u{202A}..=\u{202E}` و `\u{2060}` و `\u{2066}..=\u{2069}`)
 ///   بأحد بادئات الصيغ (`=`, `+`, `-`, `@`):
 ///   أعد سلسلة مسبوقة بعلامة اقتباس مفردة `'` (أي `format!("'{cell}")`).
 /// - خلاف ذلك (بما يشمل النص الفارغ والنص العادي أو المبدوء بمسافة/BOM تليها أحرف عادية):
@@ -411,16 +412,25 @@ mod tests {
         assert_eq!(sanitize_csv_cell("normal value"), "normal value");
         assert_eq!(sanitize_csv_cell(""), "");
 
-        // Invisible format/control prefixes (BOM, ZWSP, ZWNJ, ZWJ, WJ, NUL, C0 controls) before formulas
+        // Invisible format/control prefixes (soft hyphen, ALM, BOM, ZWSP, ZWNJ, ZWJ, LRM, RLM,
+        // bidi embeddings/overrides/isolates, WJ, NUL, C0 controls) before formulas
         for bypassed in [
+            "\u{00AD}=1+1",
+            "\u{061C}=1+1",
             "\u{FEFF}=1+1",
             "\u{200B}+1+1",
             "\u{200C}-2+3",
             "\u{200D}@SUM(A1:A2)",
+            "\u{200E}=1+1",
+            "\u{200F}+1+1",
+            "\u{202A}-2+3",
+            "\u{202E}=CMD|' /C calc'!A0",
             "\u{2060}=HYPERLINK(\"http://evil\")",
+            "\u{2066}=1+1",
+            "\u{2069}@SUM(A1:A2)",
             "\0=CMD|' /C calc'!A0",
             "\x01\x02 =1+1",
-            "\u{FEFF}\u{200B}  =1+1",
+            "\u{FEFF}\u{200B}\u{202E}  =1+1",
         ] {
             assert_eq!(
                 sanitize_csv_cell(bypassed),
@@ -429,5 +439,6 @@ mod tests {
             );
         }
         assert_eq!(sanitize_csv_cell("\u{FEFF}hello"), "\u{FEFF}hello");
+        assert_eq!(sanitize_csv_cell("\u{200F}مرحبا"), "\u{200F}مرحبا");
     }
 }
