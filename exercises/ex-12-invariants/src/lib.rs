@@ -392,6 +392,50 @@ impl<S: TxState> SealedTx<S> {
     }
 }
 
+/// سمة التحقق من توقيع معاملة [`SealedTx`] المرتبطة مباشرةً بـ `(id, amount)` وشريحة التوقيع.
+///
+/// تمنع العمى المنطقي (`bool` خام) وتفرض التحقق الفعلي من التوقيع قبل إصدار `SealedTx<Signed>`.
+pub trait TxSignatureVerifier {
+    /// يتحقق من صحة `signature` للمعاملة ذات المعرّف `id` والقيمة `amount`.
+    fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
+}
+
+/// مدقّق توقيع حتمي بصفر تبعيات خارجية يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyedTxVerifier {
+    key: u64,
+}
+
+impl KeyedTxVerifier {
+    /// يُنشئ مدقّق توقيع مرتبطًا بمفتاح سري.
+    pub const fn new(key: u64) -> Self {
+        Self { key }
+    }
+
+    /// يحسب وسم التوقيع الحتمي المربوط بـ `(id, amount)` والمفتاح السري.
+    pub const fn compute_tag(&self, id: u64, amount: u64) -> [u8; 8] {
+        let mixed = self.key.wrapping_add(id.rotate_left(17))
+            ^ amount.rotate_right(13)
+            ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed.to_be_bytes()
+    }
+}
+
+impl TxSignatureVerifier for KeyedTxVerifier {
+    fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool {
+        if signature.len() != 8 {
+            return false;
+        }
+        let expected = self.compute_tag(id, amount);
+        // مقارنة تجميعية للتمرين الخالي من التبعيات؛ في الإنتاج استخدم `subtle::ConstantTimeEq` مع توقيع/HMAC حقيقي.
+        let mut diff = 0u8;
+        for (e, s) in expected.iter().zip(signature.iter()) {
+            diff |= e ^ s;
+        }
+        diff == 0
+    }
+}
+
 impl SealedTx<Draft> {
     /// بوابة الإنشاء الوحيدة: تُنشئ معاملة في حالة المسودة [`Draft`].
     pub const fn new_draft(id: u64, amount: u64) -> Self {
@@ -402,11 +446,19 @@ impl SealedTx<Draft> {
         }
     }
 
-    /// وقّع المسودة بالانتقال الخطّي (`Move`):
-    /// - عند `signature_valid == true`: أعد `Ok(SealedTx<Signed>)` بنفس `id` و `amount`.
-    /// - عند `signature_valid == false`: أعد `Err(self)` لإبقاء المعاملة في حالة `Draft`.
-    pub fn sign(self, _signature_valid: bool) -> Result<SealedTx<Signed>, Self> {
-        todo!("نفّذ الانتقال الخطّي من Draft إلى Signed عند صلاحية التوقيع")
+    /// وقّع المسودة بالانتقال الخطّي (`Move`) المرتبط بمدقّق التوقيع [`TxSignatureVerifier`]:
+    /// - عند اجتياز `verifier.verify_tx_signature(self.id, self.amount, signature)`:
+    ///   أعد `Ok(SealedTx<Signed>)` بنفس `id` و `amount`.
+    /// - عند فشل التحقق: أعد `Err(self)` لإبقاء المعاملة في حالة `Draft` دون تعديل.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+    pub fn sign(
+        self,
+        signature: &[u8],
+        verifier: &impl TxSignatureVerifier,
+    ) -> Result<SealedTx<Signed>, Self> {
+        todo!(
+            "تحقّق من التوقيع عبر verifier.verify_tx_signature ثم انقل المعاملة إلى Signed أو أعد Err(self)"
+        )
     }
 }
 
@@ -928,16 +980,23 @@ mod tests {
             core::mem::size_of::<(u64, u64)>()
         );
 
+        let verifier = KeyedTxVerifier::new(0x5EED_CAFE_1204_2026);
         let draft = SealedTx::new_draft(7, 500);
+
         let draft = draft
-            .sign(false)
-            .expect_err("التوقيع غير الصالح يجب أن يُبقي المعاملة في حالة Draft");
+            .sign(&[], &verifier)
+            .expect_err("التوقيع الفارغ يجب أن يُبقي المعاملة في حالة Draft");
+        let wrong_amount_sig = verifier.compute_tag(7, 501);
+        let draft = draft
+            .sign(&wrong_amount_sig, &verifier)
+            .expect_err("التوقيع المربوط بمبلغ مختلف يجب أن يُرفض ويُبقي المعاملة في Draft");
         assert_eq!(draft.id(), 7);
         assert_eq!(draft.amount(), 500);
 
+        let valid_sig = verifier.compute_tag(7, 500);
         let signed = draft
-            .sign(true)
-            .expect("التوقيع الصالح يجب أن ينقل المعاملة إلى Signed");
+            .sign(&valid_sig, &verifier)
+            .expect("التوقيع الصالح المربوط بـ (id, amount) يجب أن ينقل المعاملة إلى Signed");
         let committed = signed.commit();
         assert_eq!(committed.id(), 7);
         assert_eq!(committed.amount(), 500);
