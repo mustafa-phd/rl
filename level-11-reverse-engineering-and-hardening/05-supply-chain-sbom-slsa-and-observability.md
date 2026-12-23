@@ -84,82 +84,82 @@
 ## مثال عملي: بوابة تحقق `SLSA` بـ Typestate + نشر سياق تتبّع `OTLP`
 
 ```rust
-mod supply_chain {
+mod release_gate {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait ArtifactState: sealed::Sealed {}
+    pub trait BundleState: sealed::Sealed {}
 
-    pub struct Unverified(());
-    pub struct ProvenanceVerified(());
+    pub struct DraftBundle(());
+    pub struct SignedBundle(());
 
-    impl sealed::Sealed for Unverified {}
-    impl sealed::Sealed for ProvenanceVerified {}
-    impl ArtifactState for Unverified {}
-    impl ArtifactState for ProvenanceVerified {}
+    impl sealed::Sealed for DraftBundle {}
+    impl sealed::Sealed for SignedBundle {}
+    impl BundleState for DraftBundle {}
+    impl BundleState for SignedBundle {}
 
-    pub struct SlsaAttestation {
-        pub artifact_name: &'static str,
-        pub expected_sha256: &'static str,
-        pub trusted_builder: &'static str,
+    pub struct BuildPolicy {
+        pub bundle_name: &'static str,
+        pub expected_digest: &'static str,
+        pub trusted_issuer: &'static str,
     }
 
-    pub struct Artifact<S: ArtifactState> {
+    pub struct ReleaseBundle<S: BundleState> {
         name: &'static str,
-        sha256: &'static str,
+        digest: &'static str,
         _s: PhantomData<fn() -> S>,
     }
 
-    impl Artifact<Unverified> {
-        pub fn new(name: &'static str, sha256: &'static str) -> Self {
-            Self { name, sha256, _s: PhantomData }
+    impl ReleaseBundle<DraftBundle> {
+        pub fn new(name: &'static str, digest: &'static str) -> Self {
+            Self { name, digest, _s: PhantomData }
         }
 
-        pub fn verify(
+        pub fn attest(
             self,
-            att: &SlsaAttestation,
-            builder: &str,
-        ) -> Result<Artifact<ProvenanceVerified>, &'static str> {
-            // مطابقة اسم الثنائي تمنع استبدال إثبات مصدر (Provenance Substitution) بين ثنائيين مختلفين
-            if self.name == att.artifact_name
-                && self.sha256 == att.expected_sha256
-                && builder == att.trusted_builder
+            policy: &BuildPolicy,
+            issuer: &str,
+        ) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
+            // مطابقة اسم الحزمة تمنع استبدال إثبات مصدر (Provenance Substitution) بين ثنائيين مختلفين
+            if self.name == policy.bundle_name
+                && self.digest == policy.expected_digest
+                && issuer == policy.trusted_issuer
             {
-                Ok(Artifact { name: self.name, sha256: self.sha256, _s: PhantomData })
+                Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData })
             } else {
                 Err("SLSA provenance mismatch")
             }
         }
     }
 
-    impl Artifact<ProvenanceVerified> {
+    impl ReleaseBundle<SignedBundle> {
         pub fn name(&self) -> &'static str {
             self.name
         }
     }
 }
 
-use supply_chain::{Artifact, ProvenanceVerified, SlsaAttestation, Unverified};
+use release_gate::{BuildPolicy, DraftBundle, ReleaseBundle, SignedBundle};
 
 struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
-fn deploy(art: &Artifact<ProvenanceVerified>, parent: &OtelSpan) -> OtelSpan {
-    OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: art.name() }
+fn promote(bundle: &ReleaseBundle<SignedBundle>, parent: &OtelSpan) -> OtelSpan {
+    OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: bundle.name() }
 }
 fn main() {
-    let raw = Artifact::<Unverified>::new("edge-gw", "e3b0c442");
-    let att = SlsaAttestation {
-        artifact_name: "edge-gw",
-        expected_sha256: "e3b0c442",
-        trusted_builder: "github-actions-slsa3",
+    let raw = ReleaseBundle::<DraftBundle>::new("edge-gw", "e3b0c442");
+    let policy = BuildPolicy {
+        bundle_name: "edge-gw",
+        expected_digest: "e3b0c442",
+        trusted_issuer: "github-actions-slsa3",
     };
-    let verified = raw.verify(&att, "github-actions-slsa3").unwrap();
+    let signed = raw.attest(&policy, "github-actions-slsa3").unwrap();
     let root = OtelSpan { trace_id: 0x4bf92f3577b34da6a3ce929d0e0e4736_u128, span_id: 1, parent_id: None, op: "release" };
-    let child = deploy(&verified, &root);
+    let child = promote(&signed, &root);
     assert_eq!((child.trace_id, child.parent_id, child.op), (0x4bf92f3577b34da6a3ce929d0e0e4736_u128, Some(1), "edge-gw"));
-    println!("SLSA verified & OTLP child span={} parent={:?}", child.span_id, child.parent_id);
+    println!("SLSA attested & OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 }
 ```
 
@@ -299,48 +299,47 @@ fn main() {
 
 ## تحدي
 
-اكتب `parse_traceparent(hdr: &str) -> Option<(&str, &str)>` تتحقق من 4 أجزاء مفصولة بـ `'-'` وفق معيار W3C Trace Context Level 1: الإصدار `"00"` (محرفان)، و`trace-id` بطول 32، و`parent-id` بطول 16، و`trace-flags` بطول 2، بحيث تكون جميع المحارف ASCII ست عشرية صغيرة (`0-9` و`a-f`) مع رفض القيم الصفرية بالكامل لـ `trace-id` أو `parent-id` ورفض أي أجزاء إضافية بلا `panic!`، واختبر الحالات الصالحة والفاسدة في `main`.
+اكتب `parse_span_link(hdr: &str) -> Option<(&str, &str, bool)>` تتحقق من رابط تتبّع مهيكل بصيغة `v1:<span_id>:<shard_id>:<sampled>` (4 أجزاء مفصولة بـ `':'`): الإصدار `"v1"`، و`span_id` بطول 16 محرفًا ست عشريًا صغيرًا غير صفري بالكامل، و`shard_id` بطول 8 محارف ست عشرية صغيرة غير صفرية بالكامل، و`sampled` (`"0"` أو `"1"`)، مع رفض أي أجزاء إضافية بلا `panic!`، واختبر الحالات الصالحة والفاسدة في `main`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn is_nonzero_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && s.bytes().any(|b| b != b'0')
 }
-fn parse_traceparent(hdr: &str) -> Option<(&str, &str)> {
-    let mut p = hdr.split('-');
-    let (ver, tid, pid, flags) = (p.next()?, p.next()?, p.next()?, p.next()?);
-    if p.next().is_some()
-        || ver != "00"
-        || !is_lower_hex(tid, 32)
-        || !is_lower_hex(pid, 16)
-        || !is_lower_hex(flags, 2)
-        || tid.bytes().all(|b| b == b'0')
-        || pid.bytes().all(|b| b == b'0')
+
+fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
+    let mut parts = hdr.split(':');
+    let (ver, span_id, shard_id, sampled_str) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || ver != "v1"
+        || !is_nonzero_lower_hex(span_id, 16)
+        || !is_nonzero_lower_hex(shard_id, 8)
     {
         return None;
     }
-    Some((tid, pid))
+    let sampled = match sampled_str {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    Some((span_id, shard_id, sampled))
 }
+
 fn main() {
     assert_eq!(
-        parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        Some(("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")),
+        parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1"),
+        Some(("00f067aa0ba902b7", "1a2b3c4d", true)),
     );
-    // أطوال خاطئة أو إصدار غير مدعوم أو أجزاء ناقصة/إضافية
-    assert_eq!(parse_traceparent("00-4bf92f35-00f067aa-01"), None);
-    assert_eq!(parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra"), None);
-    // محارف غير ست عشرية أو أحرف كبيرة أو رايات (flags) غير صالحة
-    assert_eq!(parse_traceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e473z-00f067aa0ba902b7-01"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0F"), None);
-    // معرّفات صفرية بالكامل (مرفوضة وفق W3C)
-    assert_eq!(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01"), None);
-    assert_eq!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"), None);
-    println!("W3C traceparent parser verified");
+    assert_eq!(parse_span_link("v2:00f067aa0ba902b7:1a2b3c4d:1"), None);
+    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1:extra"), None);
+    assert_eq!(parse_span_link("v1:00F067AA0BA902B7:1a2b3c4d:1"), None);
+    assert_eq!(parse_span_link("v1:0000000000000000:1a2b3c4d:1"), None);
+    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:00000000:0"), None);
+    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:2"), None);
+    println!("structured span link parser verified");
 }
 ```
 </details>

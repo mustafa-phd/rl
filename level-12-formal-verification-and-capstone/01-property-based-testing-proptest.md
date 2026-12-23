@@ -27,9 +27,13 @@
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
 fn decode_u32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
 
-// دالة تطبيع (Idempotent): تطبيقها مرتين يعطي نفس نتيجة تطبيقها مرة واحدة
-fn normalize_spaces(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+// دالة تطبيع (Idempotent): تحوّل أي نص إلى معرّف URL قياسي (slug)، وتطبيقها مرتين يطابق تطبيقها مرة واحدة
+fn canonicalize_slug(s: &str) -> String {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn main() {
@@ -39,9 +43,9 @@ fn main() {
     }
 
     // 2) خاصية Idempotence: f(f(x)) == f(x)
-    for sample in ["  rust   lang ", "\thello\t\tworld\n", ""] {
-        let once = normalize_spaces(sample);
-        let twice = normalize_spaces(&once);
+    for sample in ["  Rust__2024!! ", "---Hello   World---", ""] {
+        let once = canonicalize_slug(sample);
+        let twice = canonicalize_slug(&once);
         assert_eq!(once, twice);
     }
     println!("roundtrip & idempotence properties verified");
@@ -345,40 +349,46 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `rle_encode(s: &[u8]) -> Vec<(u8, u8)>` (ترميز طول التكرار Run-Length Encoding لكتل حتى 255) ودالة `rle_decode(enc: &[(u8, u8)]) -> Vec<u8>`، ثم اختبر خاصية **Roundtrip** (`rle_decode(&rle_encode(x)) == x`) وخاصية **عدم وجود عدّاد صفري** (`cnt >= 1`) على 5 عينات تشمل الشريحة الفارغة وعنصرًا واحدًا وتكرارًا يتجاوز 255 عنصرًا (مثل 300 بايت متماثل).
+اكتب دالة `delta_encode(vals: &[u16]) -> Vec<u16>` (ترميز الفروق الدائرية عبر `wrapping_sub`) ودالة `delta_decode(deltas: &[u16]) -> Vec<u16>` (إعادة البناء عبر `wrapping_add`)، ثم اختبر خاصية **Roundtrip** (`delta_decode(&delta_encode(x)) == x`) وخاصية **حفظ الطول** (`enc.len() == x.len()`) على 5 عينات تشمل الشريحة الفارغة وعنصرًا واحدًا وتسلسلًا يلتف عبر `u16::MAX` و`0`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn rle_encode(input: &[u8]) -> Vec<(u8, u8)> {
-    let mut out = Vec::new();
-    for &b in input {
-        match out.last_mut() {
-            Some((val, cnt)) if *val == b && *cnt < u8::MAX => *cnt += 1,
-            _ => out.push((b, 1)),
-        }
+fn delta_encode(vals: &[u16]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(vals.len());
+    let mut prev = 0u16;
+    for &v in vals {
+        out.push(v.wrapping_sub(prev));
+        prev = v;
     }
     out
 }
 
-fn rle_decode(enc: &[(u8, u8)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for &(val, cnt) in enc {
-        for _ in 0..cnt { out.push(val); }
+fn delta_decode(deltas: &[u16]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(deltas.len());
+    let mut acc = 0u16;
+    for &d in deltas {
+        acc = acc.wrapping_add(d);
+        out.push(acc);
     }
     out
 }
 
 fn main() {
-    let long_run = vec![0xAAu8; 300];
-    let samples: [&[u8]; 5] = [&[], &[7], &[1, 1, 1, 2, 2, 3], &[9, 8, 9, 8], &long_run];
+    let samples: [&[u16]; 5] = [
+        &[],
+        &[42],
+        &[10, 12, 15, 15, 20],
+        &[u16::MAX - 1, u16::MAX, 0, 1],
+        &[500, 100, 60_000, 0],
+    ];
     for sample in samples {
-        let enc = rle_encode(sample);
-        assert!(enc.iter().all(|&(_, cnt)| cnt >= 1));
-        assert_eq!(rle_decode(&enc), sample);
+        let enc = delta_encode(sample);
+        assert_eq!(enc.len(), sample.len());
+        assert_eq!(delta_decode(&enc), sample);
     }
-    println!("RLE roundtrip & non-zero count invariants ok");
+    println!("delta roundtrip & length invariants ok");
 }
 ```
 

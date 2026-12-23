@@ -319,68 +319,68 @@ fn main() {
 
 ## توقّع النتيجة
 
-لماذا تضمن دالة `PositiveBalance::sub` أن الرصيد لن ينزل أبدًا إلى `0` أو يفيض؟
+لماذا تضمن دالة `NonZeroQuota::consume` أن الحصة لن تنزل أبدًا إلى `0` أو تفيض؟
 
 ```rust
-mod ledger {
+mod quota {
     #[derive(Debug, PartialEq)]
-    pub struct PositiveBalance(u64); // الثابت المحروس: القيمة دائمًا > 0
+    pub struct NonZeroQuota(u64); // الثابت المحروس: القيمة دائمًا > 0
 
-    impl PositiveBalance {
+    impl NonZeroQuota {
         pub fn new(v: u64) -> Option<Self> { (v > 0).then_some(Self(v)) }
-        pub fn sub(self, amount: u64) -> Option<Self> {
-            self.0.checked_sub(amount).and_then(Self::new)
+        pub fn consume(self, units: u64) -> Option<Self> {
+            self.0.checked_sub(units).and_then(Self::new)
         }
-        pub fn get(&self) -> u64 { self.0 }
+        pub fn remaining(&self) -> u64 { self.0 }
     }
 }
 
 fn main() {
-    let b = ledger::PositiveBalance::new(100).unwrap();
-    println!("sub 100 -> {:?}, sub 40 -> {:?}",
-        ledger::PositiveBalance::new(100).unwrap().sub(100),
-        b.sub(40).map(|x| x.get()));
+    let q = quota::NonZeroQuota::new(100).unwrap();
+    println!("consume 100 -> {:?}, consume 40 -> {:?}",
+        quota::NonZeroQuota::new(100).unwrap().consume(100),
+        q.consume(40).map(|x| x.remaining()));
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-ستطبع **`sub 100 -> None, sub 40 -> Some(60)`**؛ لأن `checked_sub` يمنع الفيضان السالب، ثم تمرّ النتيجة عبر بوابة `Self::new` (`(v > 0).then_some(...)`) التي ترفض `0`، فلا يمكن أبدًا بناء `PositiveBalance(0)` في أي مكان بالبرنامج!
+ستطبع **`consume 100 -> None, consume 40 -> Some(60)`**؛ لأن `checked_sub` يمنع الفيضان السالب، ثم تمرّ النتيجة عبر بوابة `Self::new` (`(v > 0).then_some(...)`) التي ترفض `0`، فلا يمكن أبدًا بناء `NonZeroQuota(0)` في أي مكان بالبرنامج!
 
 </details>
 
 ## تحدي
 
-صمّم وحدة `mod range` فيها هيكل `ValidRange { start: u32, end: u32 }` بحقول خاصة يحرس الثابت `start <= end`، مع دالتي `ValidRange::new(start, end) -> Option<Self>` و `len(&self) -> u32` (مضمونة بلا فيضان!)، واختبره على نطاق صالح وآخر مقلوب.
+صمّم وحدة `mod interval` فيها هيكل `ClosedInterval { lo: u32, hi: u32 }` بحقول خاصة يحرس الثابت `lo <= hi`، مع دالتي `ClosedInterval::new(lo, hi) -> Option<Self>` و `span(&self) -> u32` (مضمونة بلا فيضان!)، واختبره على نطاق صالح وآخر مقلوب.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-mod range {
+mod interval {
     #[derive(Debug, PartialEq)]
-    pub struct ValidRange {
-        start: u32,
-        end: u32,
+    pub struct ClosedInterval {
+        lo: u32,
+        hi: u32,
     }
 
-    impl ValidRange {
-        pub fn new(start: u32, end: u32) -> Option<Self> {
-            (start <= end).then_some(Self { start, end })
+    impl ClosedInterval {
+        pub fn new(lo: u32, hi: u32) -> Option<Self> {
+            (lo <= hi).then_some(Self { lo, hi })
         }
-        // يستحيل حدوث underflow لأن الثابت start <= end محروس في النوع!
-        pub fn len(&self) -> u32 {
-            self.end - self.start
+        // يستحيل حدوث underflow لأن الثابت lo <= hi محروس في النوع!
+        pub fn span(&self) -> u32 {
+            self.hi - self.lo
         }
     }
 }
 
 fn main() {
-    assert!(range::ValidRange::new(10, 5).is_none());
-    let r = range::ValidRange::new(10, 25).unwrap();
-    assert_eq!(r.len(), 15);
-    println!("ValidRange len={} invariant preserved", r.len());
+    assert!(interval::ClosedInterval::new(10, 5).is_none());
+    let iv = interval::ClosedInterval::new(10, 25).unwrap();
+    assert_eq!(iv.span(), 15);
+    println!("ClosedInterval span={} invariant preserved", iv.span());
 }
 ```
 

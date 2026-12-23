@@ -74,10 +74,8 @@ SOURCE_BOILERPLATE_RE = re.compile(r"[\s،,؛;·•/|:\-–—()\[\]«»\"'؟?!.
 DEFAULT_MAX_UNLINKED_SOURCE_CHARS = 24
 DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13))
 DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
-DEFAULT_ANTI_SPOILER_LEVEL_MAPPINGS: Tuple[Tuple[str, str], ...] = (
-    ("level-04-concurrency-and-tokio", "exercises/ex-04-atomics/src"),
-    ("level-06-web-and-application-security", "exercises/ex-06-web-security/src"),
-)
+ANTI_SPOILER_LEVEL_DIR_RE = re.compile(r"^level-(\d{2})-.+$")
+ANTI_SPOILER_EXERCISE_DIR_RE = re.compile(r"^ex-(\d{2})-.+$")
 DEFAULT_MAX_RUST_BLOCK_LINES = 100
 DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
@@ -4026,23 +4024,297 @@ def extract_free_fn_definitions(code: str) -> Set[str]:
     return found
 
 
+def discover_anti_spoiler_level_mappings(
+    repo_root: pathlib.Path,
+    errors: Optional[List[str]] = None,
+) -> List[Tuple[str, str]]:
+    """Deterministically pair every `level-NN-*` directory with `exercises/ex-NN-*/src`.
+
+    Reports an error (when `errors` is provided) if duplicate level numbers exist,
+    if a `level-NN-*` directory has no matching `exercises/ex-NN-*` crate, if an
+    `exercises/ex-NN-*` crate has no matching `level-NN-*` directory, or if a paired
+    exercise crate lacks a `src/` directory.
+    """
+    level_dirs: Dict[str, List[pathlib.Path]] = {}
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        m = ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name)
+        if m is not None:
+            level_dirs.setdefault(m.group(1), []).append(entry)
+
+    exercise_dirs: Dict[str, List[pathlib.Path]] = {}
+    exercises_root = repo_root / "exercises"
+    if exercises_root.is_dir():
+        for entry in sorted(exercises_root.iterdir()):
+            if not entry.is_dir():
+                continue
+            m = ANTI_SPOILER_EXERCISE_DIR_RE.match(entry.name)
+            if m is not None:
+                exercise_dirs.setdefault(m.group(1), []).append(entry)
+
+    all_nums = sorted(set(level_dirs.keys()) | set(exercise_dirs.keys()))
+    mappings: List[Tuple[str, str]] = []
+    for num in all_nums:
+        lvl_list = level_dirs.get(num, [])
+        ex_list = exercise_dirs.get(num, [])
+        if len(lvl_list) > 1:
+            if errors is not None:
+                names = ", ".join(p.name for p in lvl_list)
+                errors.append(
+                    f"anti-spoiler lint: duplicate level-{num}-* directories found: {names}"
+                )
+            continue
+        if len(ex_list) > 1:
+            if errors is not None:
+                names = ", ".join(f"exercises/{p.name}" for p in ex_list)
+                errors.append(
+                    f"anti-spoiler lint: duplicate exercises/ex-{num}-* directories found: {names}"
+                )
+            continue
+        if lvl_list and not ex_list:
+            if errors is not None:
+                errors.append(
+                    f"{lvl_list[0].name}: anti-spoiler lint: level directory has no matching "
+                    f"exercises/ex-{num}-* crate"
+                )
+            continue
+        if ex_list and not lvl_list:
+            if errors is not None:
+                errors.append(
+                    f"exercises/{ex_list[0].name}: anti-spoiler lint: exercise crate has no matching "
+                    f"level-{num}-* directory"
+                )
+            continue
+        lvl_dir = lvl_list[0]
+        ex_dir = ex_list[0]
+        ex_src = ex_dir / "src"
+        if not ex_src.is_dir():
+            if errors is not None:
+                errors.append(
+                    f"exercises/{ex_dir.name}: anti-spoiler lint: paired exercise crate is missing "
+                    "its src/ directory"
+                )
+            continue
+        mappings.append((lvl_dir.name, f"exercises/{ex_dir.name}/src"))
+    return mappings
+
+
+def _is_impl_item_start(masked: str, pos: int) -> bool:
+    """Return True if `impl` at `pos` starts an `impl` item rather than an `impl Trait` type."""
+    j = pos - 1
+    while j >= 0 and masked[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    prev_ch = masked[j]
+    if prev_ch in (";", "{", "}", "]"):
+        return True
+    if _is_ident_char(prev_ch):
+        k = j
+        while k >= 0 and _is_ident_char(masked[k]):
+            k -= 1
+        prev_word = masked[k + 1 : j + 1]
+        if prev_word in ("unsafe", "default"):
+            return True
+    return False
+
+
+def _parse_impl_target_type(header: str) -> Optional[str]:
+    """Extract the target type identifier from an `impl` header (inherent or trait impl)."""
+    s = header.strip()
+    if not s:
+        return None
+    if s.startswith("<"):
+        angle_depth = 0
+        idx = 0
+        while idx < len(s):
+            if s[idx] == "<":
+                angle_depth += 1
+            elif s[idx] == ">":
+                angle_depth -= 1
+                if angle_depth == 0:
+                    s = s[idx + 1 :].strip()
+                    break
+            idx += 1
+    s = re.split(r"\bwhere\b", s, maxsplit=1)[0].strip()
+    angle_depth = 0
+    for_pos = -1
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            angle_depth = max(0, angle_depth - 1)
+        elif angle_depth == 0 and s[i : i + 3] == "for":
+            before_ok = i == 0 or not _is_ident_char(s[i - 1])
+            after_ok = i + 3 == len(s) or not _is_ident_char(s[i + 3])
+            if before_ok and after_ok:
+                for_pos = i
+                break
+        i += 1
+    if for_pos != -1:
+        s = s[for_pos + 3 :].strip()
+    base = s.split("<", 1)[0].strip()
+    idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
+    return idents[-1] if idents else None
+
+
+def _scan_impl_methods_in_masked(
+    masked: str,
+    *,
+    top_level_only: bool,
+    require_todo: bool,
+) -> Set[Tuple[str, str]]:
+    """Scan masked Rust code for `(Type, method)` definitions inside `impl` blocks."""
+    n = len(masked)
+    found: Set[Tuple[str, str]] = set()
+    depth = 0
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if (
+            (not top_level_only or depth == 0)
+            and ch == "i"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+            and masked[i : i + 4] == "impl"
+            and (i + 4 == n or not _is_ident_char(masked[i + 4]))
+            and _is_impl_item_start(masked, i)
+        ):
+            j = i + 4
+            while j < n and masked[j] not in "{;":
+                j += 1
+            if j < n and masked[j] == "{":
+                target_type = _parse_impl_target_type(masked[i + 4 : j])
+                b_depth = 0
+                k = j
+                while k < n:
+                    if masked[k] == "{":
+                        b_depth += 1
+                    elif masked[k] == "}":
+                        b_depth -= 1
+                        if b_depth == 0:
+                            break
+                    k += 1
+                if target_type is not None:
+                    impl_body = masked[j + 1 : k]
+                    bn = len(impl_body)
+                    bi = 0
+                    bd = 0
+                    while bi < bn:
+                        bch = impl_body[bi]
+                        if (
+                            bd == 0
+                            and bch == "f"
+                            and (bi == 0 or not _is_ident_char(impl_body[bi - 1]))
+                        ):
+                            mf = _FN_DEF_RE.match(impl_body, bi)
+                            if mf is not None:
+                                fn_name = mf.group(1)
+                                fj = mf.end()
+                                fbrace = -1
+                                while fj < bn:
+                                    if impl_body[fj] == "{":
+                                        fbrace = fj
+                                        break
+                                    if impl_body[fj] == ";":
+                                        break
+                                    fj += 1
+                                if fbrace != -1:
+                                    fd = 0
+                                    fk = fbrace
+                                    while fk < bn:
+                                        if impl_body[fk] == "{":
+                                            fd += 1
+                                        elif impl_body[fk] == "}":
+                                            fd -= 1
+                                            if fd == 0:
+                                                break
+                                        fk += 1
+                                    fbody = impl_body[fbrace : fk + 1]
+                                    if not require_todo or _TODO_MACRO_RE.search(fbody):
+                                        found.add((target_type, fn_name))
+                                    bi = fk + 1
+                                    continue
+                        if bch == "{":
+                            bd += 1
+                        elif bch == "}":
+                            bd = max(0, bd - 1)
+                        bi += 1
+                i = k + 1
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        i += 1
+    return found
+
+
+def collect_exercise_todo_impl_methods(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Collect top-level `impl` method stubs containing `todo!(` from `exercise_src_dir/*.rs`.
+
+    Covers both inherent `impl Type` and trait `impl Trait for Type` blocks at brace depth 0.
+    Returns a mapping of `{(TypeName, method_name): source_path_str}`.
+    """
+    stubs: Dict[Tuple[str, str], str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+        for pair in sorted(
+            _scan_impl_methods_in_masked(masked, top_level_only=True, require_todo=True)
+        ):
+            stubs[pair] = rel
+    return stubs
+
+
+def extract_impl_method_definitions(code: str) -> Set[Tuple[str, str]]:
+    """Extract `(TypeName, method_name)` definitions from `impl` blocks in Rust code."""
+    masked = _mask_rust_strings_and_comments(code)
+    return _scan_impl_methods_in_masked(masked, top_level_only=False, require_todo=False)
+
+
 def verify_lesson_exercise_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
-    level_mappings: Sequence[Tuple[str, str]] = DEFAULT_ANTI_SPOILER_LEVEL_MAPPINGS,
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> None:
-    """Fail if any positive fenced `rust` block in configured level lessons defines an unsolved
-    top-level free `pub fn` `todo!()` stub from that level's exercise crate.
+    """Fail if any positive fenced `rust` block in level lessons defines an unsolved
+    exercise stub (either a top-level free `pub fn` or a type-qualified `impl` method
+    containing `todo!`) from that level's exercise crate.
 
-    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and ignores `impl`/`trait` methods.
+    Auto-discovers all `level-NN-*` <-> `exercises/ex-NN-*/src` pairs when
+    `level_mappings` is None, reporting any unpaired level or exercise crate.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and unrelated types.
     """
-    for level_dir_rel, exercise_src_rel in level_mappings:
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, errors
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
         exercise_src_dir = repo_root / exercise_src_rel
         if not level_dir.is_dir() or not exercise_src_dir.is_dir():
             continue
-        todo_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
-        if not todo_stubs:
+        todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        todo_impl_stubs = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
+        if not todo_free_stubs and not todo_impl_stubs:
             continue
         for md_file in sorted(level_dir.glob("*.md")):
             if not md_file.is_file() or md_file.name == "README.md":
@@ -4056,12 +4328,22 @@ def verify_lesson_exercise_anti_spoilers(
                 expectation, _ = classify_block(block)
                 if expectation in ("compile_fail", "runtime_fail"):
                     continue
-                defined_fns = extract_free_fn_definitions(block.body)
-                for fn_name in sorted(defined_fns & todo_stubs.keys()):
-                    errors.append(
-                        f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
-                        f"defines unsolved exercise stub 'fn {fn_name}' from {todo_stubs[fn_name]}"
-                    )
+                if todo_free_stubs:
+                    defined_fns = extract_free_fn_definitions(block.body)
+                    for fn_name in sorted(defined_fns & todo_free_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise stub 'fn {fn_name}' from "
+                            f"{todo_free_stubs[fn_name]}"
+                        )
+                if todo_impl_stubs:
+                    defined_impls = extract_impl_method_definitions(block.body)
+                    for type_name, method_name in sorted(defined_impls & todo_impl_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise impl stub 'impl {type_name}::{method_name}' "
+                            f"from {todo_impl_stubs[(type_name, method_name)]}"
+                        )
 
 
 def verify_ci_example_parity(

@@ -110,24 +110,24 @@ impl IoUringSim {
         n
     }
 }
-struct CgroupV2 { mem_max_kb: u64, pids_max: u32, mem_used_kb: u64, pids_used: u32 }
-impl CgroupV2 {
-    fn try_admit(&mut self, kb: u64, pids: u32) -> Result<(), &'static str> {
-        let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM (memory.max)")?;
-        let next_pids = self.pids_used.checked_add(pids).filter(|&t| t <= self.pids_max).ok_or("EAGAIN (pids.max)")?;
+struct ContainerQuota { mem_limit_kb: u64, task_limit: u32, mem_used_kb: u64, tasks_used: u32 }
+impl ContainerQuota {
+    fn reserve_budget(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
+        let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_limit_kb).ok_or("ENOMEM (memory.max)")?;
+        let next_tasks = self.tasks_used.checked_add(tasks).filter(|&t| t <= self.task_limit).ok_or("EAGAIN (pids.max)")?;
         self.mem_used_kb = next_mem;
-        self.pids_used = next_pids;
+        self.tasks_used = next_tasks;
         Ok(())
     }
 }
 fn main() {
     let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
     assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
-    let mut cg = CgroupV2 { mem_max_kb: 65_536, pids_max: 16, mem_used_kb: 0, pids_used: 0 };
-    assert!(cg.try_admit(8192, 1).is_ok() && cg.try_admit(70_000, 1).is_err());
-    assert!(cg.try_admit(u64::MAX, 0).is_err() && cg.try_admit(u64::MAX - 8191, 0).is_err());
-    assert!(cg.try_admit(1024, u32::MAX).is_err() && cg.mem_used_kb == 8192);
-    println!("io_uring batch + cgroup v2 limits verified");
+    let mut quota = ContainerQuota { mem_limit_kb: 65_536, task_limit: 16, mem_used_kb: 0, tasks_used: 0 };
+    assert!(quota.reserve_budget(8192, 1).is_ok() && quota.reserve_budget(70_000, 1).is_err());
+    assert!(quota.reserve_budget(u64::MAX, 0).is_err() && quota.reserve_budget(u64::MAX - 8191, 0).is_err());
+    assert!(quota.reserve_budget(1024, u32::MAX).is_err() && quota.mem_used_kb == 8192);
+    println!("io_uring batch + container quota limits verified");
 }
 ```
 

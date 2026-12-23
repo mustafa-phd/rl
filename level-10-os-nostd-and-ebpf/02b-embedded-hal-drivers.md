@@ -11,25 +11,25 @@
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
 trait SpiDevice { type Error; fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>; }
 
-// مشغّل مستشعر محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
-struct TempSensor<SPI, LED> { spi: SPI, alert_led: LED }
-impl<SPI: SpiDevice, LED: OutputPin> TempSensor<SPI, LED> {
-    fn poll_and_alert(&mut self, limit: u8) -> Result<u8, &'static str> {
+// مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
+struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
+impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
+    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, &'static str> {
         let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[0x01, 0x00]).map_err(|_| "spi")?;
-        if rx[1] >= limit { self.alert_led.set_high().map_err(|_| "led")?; }
-        else { self.alert_led.set_low().map_err(|_| "led")?; }
+        self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(|_| "spi")?;
+        if rx[1] > max_kpa { self.valve_pin.set_high().map_err(|_| "pin")?; }
+        else { self.valve_pin.set_low().map_err(|_| "pin")?; }
         Ok(rx[1])
     }
 }
 struct MockSpi(u8);
 impl SpiDevice for MockSpi { type Error = (); fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), ()> { r[1] = self.0; Ok(()) } }
-struct MockLed(bool);
-impl OutputPin for MockLed { type Error = (); fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), ()> { self.0 = false; Ok(()) } }
+struct MockValve(bool);
+impl OutputPin for MockValve { type Error = (); fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), ()> { self.0 = false; Ok(()) } }
 fn main() {
-    let mut s = TempSensor { spi: MockSpi(82), alert_led: MockLed(false) };
-    assert_eq!((s.poll_and_alert(75).unwrap(), s.alert_led.0), (82, true));
-    println!("temp=82C | alert_led={}", s.alert_led.0);
+    let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
+    assert_eq!((g.sample_and_flag(100).unwrap(), g.valve_pin.0), (120, true));
+    println!("pressure=120kPa | valve_open={}", g.valve_pin.0);
 }
 ```
 
@@ -258,14 +258,18 @@ fn main() { let mut led = Led(true); check(60, &mut led); println!("led_on={}", 
 
 ## تحدي
 
-اكتب `pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` تضبط الدبوس على `low` ثم `high`، واختبرها بـ `MockPin(Vec<bool>)` للتحقق أن التسلسل `[false, true]`.
+اكتب `strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` تُصدر نبضة إغلاق على خط التحكم بتسلسل `high` ثم `low` ثم `high`، واختبرها بـ `MockPin(Vec<bool>)` للتحقق أن التسلسل `[true, false, true]`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
-fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> { pin.set_low()?; pin.set_high() }
+fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
+    pin.set_high()?;
+    pin.set_low()?;
+    pin.set_high()
+}
 struct MockPin(Vec<bool>);
 impl OutputPin for MockPin {
     type Error = ();
@@ -274,9 +278,9 @@ impl OutputPin for MockPin {
 }
 fn main() {
     let mut pin = MockPin(Vec::new());
-    pulse_reset(&mut pin).unwrap();
-    assert_eq!(pin.0, vec![false, true]);
-    println!("pulse={:?}", pin.0);
+    strobe_latch(&mut pin).unwrap();
+    assert_eq!(pin.0, vec![true, false, true]);
+    println!("strobe={:?}", pin.0);
 }
 ```
 

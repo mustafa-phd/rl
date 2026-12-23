@@ -72,29 +72,29 @@ fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
     Ok(Frame { seq, payload })
 }
 
-struct RingQueue<T, const N: usize> {
-    buf: [Option<T>; N],
-    head: usize,
-    tail: usize,
-    len: usize,
+struct BoundedFifo<T, const N: usize> {
+    slots: [Option<T>; N],
+    read_idx: usize,
+    write_idx: usize,
+    count: usize,
 }
 
-impl<T, const N: usize> RingQueue<T, N> {
+impl<T, const N: usize> BoundedFifo<T, N> {
     fn new() -> Self {
-        Self { buf: core::array::from_fn(|_| None), head: 0, tail: 0, len: 0 }
+        Self { slots: core::array::from_fn(|_| None), read_idx: 0, write_idx: 0, count: 0 }
     }
-    fn try_push(&mut self, item: T) -> Result<(), T> {
-        if self.len == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء
-        self.buf[self.tail] = Some(item);
-        self.tail = if self.tail + 1 == N { 0 } else { self.tail + 1 };
-        self.len += 1;
+    fn enqueue(&mut self, item: T) -> Result<(), T> {
+        if self.count == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء
+        self.slots[self.write_idx] = Some(item);
+        self.write_idx = if self.write_idx + 1 == N { 0 } else { self.write_idx + 1 };
+        self.count += 1;
         Ok(())
     }
-    fn try_pop(&mut self) -> Option<T> {
-        if self.len == 0 { return None; }
-        let item = self.buf[self.head].take();
-        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
-        self.len -= 1;
+    fn dequeue(&mut self) -> Option<T> {
+        if self.count == 0 { return None; }
+        let item = self.slots[self.read_idx].take();
+        self.read_idx = if self.read_idx + 1 == N { 0 } else { self.read_idx + 1 };
+        self.count -= 1;
         item
     }
 }
@@ -104,11 +104,11 @@ fn main() {
     let frame = decode_frame(&wire_ok).expect("valid frame");
     assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
 
-    let mut q: RingQueue<u16, 2> = RingQueue::new();
-    assert_eq!(q.try_push(frame.seq), Ok(()));
-    assert_eq!(q.try_push(8), Ok(()));
-    assert_eq!(q.try_push(9), Err(9)); // رفض صريح بدل OOM أو panic!
-    assert_eq!(q.try_pop(), Some(7));
+    let mut q: BoundedFifo<u16, 2> = BoundedFifo::new();
+    assert_eq!(q.enqueue(frame.seq), Ok(()));
+    assert_eq!(q.enqueue(8), Ok(()));
+    assert_eq!(q.enqueue(9), Err(9)); // رفض صريح بدل OOM أو panic!
+    assert_eq!(q.dequeue(), Some(7));
     println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
 }
 ```

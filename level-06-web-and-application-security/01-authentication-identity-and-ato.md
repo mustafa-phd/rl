@@ -19,28 +19,31 @@
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct CanonicalEmail(String);
+struct NormalizedAddress {
+    canonical: String,
+    mailbox_key: String, // يزيل لاحقة `+tag` لمنع إنشاء حسابات مكررة بالبريد نفسه
+}
 
-impl CanonicalEmail {
-    fn parse(raw: &str) -> Result<Self, &'static str> {
+impl NormalizedAddress {
+    fn from_input(raw: &str) -> Result<Self, &'static str> {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.len() > 254 {
-            return Err("invalid email");
+            return Err("invalid address");
         }
         if !trimmed.is_ascii()
             || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
         {
-            return Err("invalid email");
+            return Err("invalid address");
         }
         let mut parts = trimmed.split('@');
-        let (local, domain) = (parts.next().ok_or("invalid email")?, parts.next().ok_or("invalid email")?);
+        let (local, domain) = (parts.next().ok_or("invalid address")?, parts.next().ok_or("invalid address")?);
         if parts.next().is_some() || local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
-            return Err("invalid email");
+            return Err("invalid address");
         }
         if local.starts_with('.') || local.ends_with('.') || local.contains("..")
             || !local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
         {
-            return Err("invalid email");
+            return Err("invalid address");
         }
         if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') || domain.contains("..")
             || !domain.split('.').all(|label| {
@@ -48,21 +51,28 @@ impl CanonicalEmail {
                     && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
         {
-            return Err("invalid email");
+            return Err("invalid address");
         }
-        Ok(Self(format!("{}@{}", local.to_ascii_lowercase(), domain.to_ascii_lowercase())))
+        let local_lc = local.to_ascii_lowercase();
+        let domain_lc = domain.to_ascii_lowercase();
+        let base_local = local_lc.split('+').next().unwrap_or(&local_lc);
+        Ok(Self {
+            canonical: format!("{local_lc}@{domain_lc}"),
+            mailbox_key: format!("{base_local}@{domain_lc}"),
+        })
     }
 }
 
 fn main() {
-    let email = CanonicalEmail::parse("  Admin@Company.COM ").unwrap();
-    assert_eq!(email, CanonicalEmail("admin@company.com".into()));
-    assert!(CanonicalEmail::parse("alice\u{200B}@company.com").is_err()); // Unicode خفي
-    assert!(CanonicalEmail::parse("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
-    assert!(CanonicalEmail::parse("al ice@company.com").is_err());       // مسافة داخلية
-    assert!(CanonicalEmail::parse(&format!("a@{}.com", "x".repeat(64))).is_err()); // مقطع DNS > 63
-    assert!(CanonicalEmail::parse(&format!("{}@example.com", "a".repeat(245))).is_err()); // > 254 بايت
-    println!("CanonicalEmail verified: {}", email.0);
+    let addr = NormalizedAddress::from_input("  Admin+ops@Company.COM ").unwrap();
+    assert_eq!(addr.canonical, "admin+ops@company.com");
+    assert_eq!(addr.mailbox_key, "admin@company.com");
+    assert!(NormalizedAddress::from_input("alice\u{200B}@company.com").is_err()); // Unicode خفي
+    assert!(NormalizedAddress::from_input("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
+    assert!(NormalizedAddress::from_input("al ice@company.com").is_err());       // مسافة داخلية
+    assert!(NormalizedAddress::from_input(&format!("a@{}.com", "x".repeat(64))).is_err()); // مقطع DNS > 63
+    assert!(NormalizedAddress::from_input(&format!("{}@example.com", "a".repeat(245))).is_err()); // > 254 بايت
+    println!("NormalizedAddress verified: {} (key={})", addr.canonical, addr.mailbox_key);
 }
 ```
 
@@ -87,24 +97,24 @@ fn main() {
 يُترجِم الكود التالي هذا المخطط إلى وحدة `auth` معزولة بـ `mod sealed` ومقارنة ثابتة الزمن للرمز:
 
 ```rust
-mod auth {
+mod step_up {
     use std::marker::PhantomData;
 
     mod sealed { pub trait Sealed {} }
-    pub trait AuthState: sealed::Sealed {}
+    pub trait TrustTier: sealed::Sealed {}
 
-    pub struct PasswordVerified(());
-    pub struct MfaVerified(());
-    impl sealed::Sealed for PasswordVerified {}
-    impl sealed::Sealed for MfaVerified {}
-    impl AuthState for PasswordVerified {}
-    impl AuthState for MfaVerified {}
+    pub struct BasicTier(());
+    pub struct StepUpTier(());
+    impl sealed::Sealed for BasicTier {}
+    impl sealed::Sealed for StepUpTier {}
+    impl TrustTier for BasicTier {}
+    impl TrustTier for StepUpTier {}
 
-    pub struct AuthSession<State: AuthState> {
-        user_id: u64,
-        tenant_id: u64,
-        session_token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
-        _state: PhantomData<fn() -> State>,
+    pub struct ElevatedSession<Tier: TrustTier> {
+        actor_id: u64,
+        org_id: u64,
+        token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
+        _tier: PhantomData<fn() -> Tier>,
     }
 
     // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
@@ -115,40 +125,44 @@ mod auth {
         std::hint::black_box(diff) == 0
     }
 
-    impl AuthSession<PasswordVerified> {
-        pub fn from_password(user_id: u64, tenant_id: u64) -> Self {
-            Self { user_id, tenant_id, session_token: format!("pre-mfa-{user_id}"), _state: PhantomData }
+    impl ElevatedSession<BasicTier> {
+        pub fn start(actor_id: u64, org_id: u64) -> Self {
+            Self { actor_id, org_id, token: format!("basic-{actor_id}"), _tier: PhantomData }
         }
 
-        pub fn verify_mfa(self, expected_otp: &[u8], provided_otp: &[u8]) -> Result<AuthSession<MfaVerified>, &'static str> {
-            if !ct_eq(expected_otp, provided_otp) { return Err("invalid OTP"); }
-            Ok(AuthSession {
-                user_id: self.user_id,
-                tenant_id: self.tenant_id,
-                session_token: format!("rot-{}-{}", self.tenant_id, self.user_id),
-                _state: PhantomData,
+        pub fn elevate_with_code(
+            self,
+            expected_code: &[u8],
+            provided_code: &[u8],
+        ) -> Result<ElevatedSession<StepUpTier>, &'static str> {
+            if !ct_eq(expected_code, provided_code) { return Err("invalid step-up code"); }
+            Ok(ElevatedSession {
+                actor_id: self.actor_id,
+                org_id: self.org_id,
+                token: format!("stepup-{}-{}", self.org_id, self.actor_id),
+                _tier: PhantomData,
             })
         }
     }
 
-    impl AuthSession<MfaVerified> {
-        pub fn user_id(&self) -> u64 { self.user_id }
-        pub fn tenant_id(&self) -> u64 { self.tenant_id }
-        pub fn session_token(&self) -> &str { &self.session_token }
+    impl ElevatedSession<StepUpTier> {
+        pub fn actor_id(&self) -> u64 { self.actor_id }
+        pub fn org_id(&self) -> u64 { self.org_id }
+        pub fn token(&self) -> &str { &self.token }
     }
 }
 
-use auth::{AuthSession, MfaVerified};
+use step_up::{ElevatedSession, StepUpTier};
 
-fn change_primary_email(session: &AuthSession<MfaVerified>, new_email: &str) -> String {
-    format!("tenant={} user={} token={} -> {new_email}", session.tenant_id(), session.user_id(), session.session_token())
+fn rotate_signing_key(session: &ElevatedSession<StepUpTier>, key_id: &str) -> String {
+    format!("org={} actor={} token={} -> {key_id}", session.org_id(), session.actor_id(), session.token())
 }
 
 fn main() {
-    let step1 = AuthSession::from_password(42, 7);
-    let step2 = step1.verify_mfa(b"482910", b"482910").unwrap();
-    let audit = change_primary_email(&step2, "admin@company.com");
-    assert!(audit.contains("rot-7-42"));
+    let basic = ElevatedSession::start(42, 7);
+    let elevated = basic.elevate_with_code(b"482910", b"482910").unwrap();
+    let audit = rotate_signing_key(&elevated, "kms-key-2026");
+    assert!(audit.contains("stepup-7-42"));
     println!("{audit}");
 }
 ```
@@ -171,30 +185,30 @@ fn main() {
 ```rust
 use std::fmt;
 
-struct Secret<T>(T);
+struct Redacted<T>(T);
 
-impl<T> Secret<T> {
-    fn new(val: T) -> Self { Self(val) }
-    fn expose_secret(&self) -> &T { &self.0 }
+impl<T> Redacted<T> {
+    fn wrap(val: T) -> Self { Self(val) }
+    fn reveal(&self) -> &T { &self.0 }
 }
 
-impl<T> fmt::Debug for Secret<T> {
+impl<T> fmt::Debug for Redacted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
-impl<T> fmt::Display for Secret<T> {
+impl<T> fmt::Display for Redacted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
 fn main() {
-    let tok = Secret::new("sk_live_secret_token");
+    let tok = Redacted::wrap("sk_live_secret_token");
     assert_eq!(format!("{tok:?}"), "[REDACTED]");
     assert_eq!(format!("{tok}"), "[REDACTED]");
-    assert_eq!(*tok.expose_secret(), "sk_live_secret_token");
+    assert_eq!(*tok.reveal(), "sk_live_secret_token");
 }
 ```
 

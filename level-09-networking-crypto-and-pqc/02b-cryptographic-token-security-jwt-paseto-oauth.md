@@ -238,31 +238,35 @@ fn main() {
 
 ### الخطوة 3: تأطير ما قبل المصادقة القياسي (`PAE` في `PASETO v4`) لمنع غموض اللصق
 
-بدل لصق الحقول نصيًا بفاصل مثل `.` أو `|`، يسبق **`PAE` (`Pre-Authentication Encoding`)** عددَ القطع وطولَ كل قطعة بصيغة `LE64` ثابتة الطول مع حساب طول محمي من الفيضان بـ `checked_mul`/`checked_add`:
+بدل لصق الحقول نصيًا بفاصل مثل `.` أو `|`، يسبق تأطير ما قبل المصادقة (مثل **`PAE`** في `PASETO v4` عبر `LE64`، أو تأطير السجلات التشفيرية المفصولة بالنطاق عبر `BE32` أدناه) كلّ حقل بطوله الصريح مع حساب طول محمي من الفيضان بـ `checked_add`:
 
 ```rust
-// LE64(count) || LE64(len(p0)) || p0 || LE64(len(p1)) || p1 ...
-fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
-    let total_len = pieces
-        .iter()
-        .try_fold(header_len, |acc, p| acc.checked_add(p.len()))?;
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-    for piece in pieces {
-        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-        out.extend_from_slice(piece);
+// نموذج موازٍ: تأطير سجل مصادقة مفصول بالنطاق بـ BE32(len) لكل زوج (مفتاح، قيمة)
+// DOMAIN || BE32(count) || [BE32(len(k)) || k || BE32(len(v)) || v]...
+fn encode_kv_transcript(domain: &[u8], pairs: &[(&str, &[u8])]) -> Option<Vec<u8>> {
+    let mut total = domain.len().checked_add(4)?;
+    for &(k, v) in pairs {
+        total = total.checked_add(4)?.checked_add(k.len())?.checked_add(4)?.checked_add(v.len())?;
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(domain);
+    out.extend_from_slice(&u32::try_from(pairs.len()).ok()?.to_be_bytes());
+    for &(k, v) in pairs {
+        out.extend_from_slice(&u32::try_from(k.len()).ok()?.to_be_bytes());
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(&u32::try_from(v.len()).ok()?.to_be_bytes());
+        out.extend_from_slice(v);
     }
     Some(out)
 }
 
 fn main() {
-    // PAE يفرّق حتميًا بين ["ab", "c"] و ["a", "bc"] رغم تطابق لصقهما الخام "abc"
-    let a = pae_encode(&[b"ab", b"c"]).unwrap();
-    let b = pae_encode(&[b"a", b"bc"]).unwrap();
+    // البادئة الطولية تفرّق حتميًا بين ("ab", "c") و ("a", "bc") رغم تطابق لصقهما الخام "abc"
+    let a = encode_kv_transcript(b"auth.v1\0", &[("ab", b"c")]).unwrap();
+    let b = encode_kv_transcript(b"auth.v1\0", &[("a", b"bc")]).unwrap();
     assert_ne!(a, b);
-    assert_eq!(a.len(), 8 + 8 + 2 + 8 + 1);
-    println!("PASETO PAE framing verified ({} bytes)", a.len());
+    assert_eq!(a.len(), 8 + 4 + 4 + 2 + 4 + 1);
+    println!("domain-separated length-prefixed framing verified ({} bytes)", a.len());
 }
 ```
 
@@ -585,42 +589,39 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Option<Vec<u8>>` تبني مخزن ما قبل التوقيع القياسي لـ **`PASETO v4.public`** (`PAE(["v4.public.", payload, footer, implicit])`) باستخدام `u64::to_le_bytes()` وحساب طول محمي من الفيضان (`checked_mul`/`checked_add`/`try_fold`)، وتحقّق في `main` من أن:
-1. البايتات الثمانية الأولى تساوي `4u64.to_le_bytes()`.
-2. تغيير تقسيم البايتات بين `payload` و`footer` (`("ab", "c")` مقابل `("a", "bc")`) يُنتج مصفوفتين مختلفتين تمامًا.
-3. تغيير `implicit` وحده يغيّر الناتج التشفيري رغم ثبات `payload` و`footer`.
+اكتب دالة `frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Option<Vec<u8>>` تبني غلاف بيانات مصادَقة (`AAD`) مسبوقًا بالطول بصيغة **`BE16(version) || BE32(len(kid)) || kid || BE32(len(body)) || body || BE32(len(ctx)) || ctx`** مع حساب طول محمي من الفيضان (`checked_add`)، وتحقّق في `main` من أن:
+1. البايتين الأولين يساويان `version.to_be_bytes()`.
+2. تغيير تقسيم البايتات بين `kid` و`body` (`("ab", "c")` مقابل `("a", "bc")`) يُنتج مصفوفتين مختلفتين تمامًا.
+3. تغيير `ctx` وحده يغيّر الناتج التشفيري رغم ثبات `kid` و`body`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
-    let total = pieces
+fn frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Option<Vec<u8>> {
+    let fields = [kid, body, ctx];
+    let total = fields
         .iter()
-        .try_fold(header_len, |acc, p| acc.checked_add(p.len()))?;
+        .try_fold(2usize, |acc, f| acc.checked_add(4)?.checked_add(f.len()))?;
     let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-    for piece in pieces {
-        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-        out.extend_from_slice(piece);
+    out.extend_from_slice(&version.to_be_bytes());
+    for field in fields {
+        let len = u32::try_from(field.len()).ok()?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(field);
     }
     Some(out)
 }
 
-fn pae_v4_public(payload: &[u8], footer: &[u8], implicit: &[u8]) -> Option<Vec<u8>> {
-    pae_encode(&[b"v4.public.", payload, footer, implicit])
-}
-
 fn main() {
-    let m1 = pae_v4_public(b"ab", b"c", b"tenant:1").unwrap();
-    let m2 = pae_v4_public(b"a", b"bc", b"tenant:1").unwrap();
-    let m3 = pae_v4_public(b"ab", b"c", b"tenant:2").unwrap();
+    let m1 = frame_aad_envelope(4, b"ab", b"c", b"tenant:1").unwrap();
+    let m2 = frame_aad_envelope(4, b"a", b"bc", b"tenant:1").unwrap();
+    let m3 = frame_aad_envelope(4, b"ab", b"c", b"tenant:2").unwrap();
 
-    assert_eq!(&m1[..8], &4u64.to_le_bytes());
-    assert_ne!(m1, m2, "PAE must prevent payload/footer boundary ambiguity");
-    assert_ne!(m1, m3, "Implicit assertion must bind token to context");
-    println!("pae_v4_public len = {}", m1.len());
+    assert_eq!(&m1[..2], &4u16.to_be_bytes());
+    assert_ne!(m1, m2, "Length-prefixed AAD must prevent field boundary ambiguity");
+    assert_ne!(m1, m3, "Context bytes must bind envelope to tenant");
+    println!("frame_aad_envelope len = {}", m1.len());
 }
 ```
 

@@ -10,31 +10,30 @@
 
 ## مثال عملي
 
-يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمقارنة ثابتة الزمن (`ct_eq`)، واختيار شرطي بلا تفرّع (`ct_select`)، وحاوية مفتاح سري تصفّر ذاكرتها عبر `ptr::write_volatile` و`compiler_fence` داخل `Drop`:
+يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمطابقة وسم 16 بايت بزمن ثابت (`ct_tag_match_mask`)، وتبديل شرطي بلا تفرّع على كلمات `u32` (`ct_cswap_u32` المستخدم في سلّم Montgomery)، وحاوية مفتاح سري تصفّر ذاكرتها عبر `ptr::write_volatile` و`compiler_fence` داخل `Drop`:
 
 ```rust
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
 
-// 1) مثال تعليمي لمقارنة ثابتة الزمن (Constant-Time) لمصفوفات متساوية الطول:
-// لا تتوقف مبكرًا عند أول بايت مختلف؛ في الإنتاج استخدم `subtle::ConstantTimeEq`
-// لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات المترجم!
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+// 1) مطابقة وسم 16 بايت بزمن ثابت تُعيد قناعًا (0xFF عند التطابق، 0x00 عند الاختلاف):
+// في الإنتاج استخدم `subtle::ConstantTimeEq` لأن `black_box` تلميح قياس أداء لا ضمانًا تشفيريًا رسميًا!
+fn ct_tag_match_mask(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
+    for (&x, &y) in expected.iter().zip(actual.iter()) {
         diff |= std::hint::black_box(x ^ y); // يراكم كل الاختلافات دون تفرّع شرطي مبكر
     }
-    std::hint::black_box(diff) == 0
+    let is_zero = u8::from(std::hint::black_box(diff) == 0);
+    0u8.wrapping_sub(is_zero) // 0xFF إذا تساوت جميع البايتات، وإلا 0x00
 }
 
-// 2) اختيار شرطي بلا تفرّع (Branchless Select): choice=1 يختار `a`، choice=0 يختار `b`
+// 2) تبديل شرطي بلا تفرّع (Branchless Conditional Swap): swap=1 يبدّل x و y، swap=0 يبقيهما
 // في الإنتاج استخدم `subtle::ConditionallySelectable` لمنع LLVM من إعادة تحويل القناع إلى `if`
-fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
-    let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1)); // 0xFF أو 0x00
-    (a & mask) | (b & !mask)
+fn ct_cswap_u32(swap: u8, x: &mut u32, y: &mut u32) {
+    let mask = 0u32.wrapping_sub(u32::from(std::hint::black_box(swap & 1)));
+    let delta = (*x ^ *y) & mask;
+    *x ^= delta;
+    *y ^= delta;
 }
 
 // 3) حاوية سرّ تصفّر ذاكرتها تلقائيًا عند الخروج من النطاق (مثل حزمة `zeroize`)
@@ -42,7 +41,9 @@ struct SecretKey([u8; 32]);
 
 impl SecretKey {
     fn new(bytes: [u8; 32]) -> Self { Self(bytes) }
-    fn as_bytes(&self) -> &[u8; 32] { &self.0 }
+    fn tag_prefix(&self) -> &[u8; 16] {
+        self.0[..16].try_into().expect("32-byte key always has 16-byte prefix")
+    }
 }
 
 impl Drop for SecretKey {
@@ -57,20 +58,24 @@ impl Drop for SecretKey {
 
 fn main() {
     let key = SecretKey::new([0xAA; 32]);
-    let candidate = [0xAA; 32];
-    let wrong = [0xAB; 32];
-    assert!(ct_eq(key.as_bytes(), &candidate));
-    assert!(!ct_eq(key.as_bytes(), &wrong));
-    assert_eq!(ct_select(1, 0x42, 0x99), 0x42);
-    assert_eq!(ct_select(0, 0x42, 0x99), 0x99);
-    println!("constant-time check passed; key will zeroize on drop");
+    let same_tag = [0xAA; 16];
+    let bad_tag = [0xAB; 16];
+    assert_eq!(ct_tag_match_mask(key.tag_prefix(), &same_tag), 0xFF);
+    assert_eq!(ct_tag_match_mask(key.tag_prefix(), &bad_tag), 0x00);
+
+    let (mut left, mut right) = (0x1122_3344u32, 0xAABB_CCDDu32);
+    ct_cswap_u32(0, &mut left, &mut right);
+    assert_eq!((left, right), (0x1122_3344, 0xAABB_CCDD));
+    ct_cswap_u32(1, &mut left, &mut right);
+    assert_eq!((left, right), (0xAABB_CCDD, 0x1122_3344));
+    println!("constant-time tag mask & cswap passed; key will zeroize on drop");
 } // هنا يُستدعى Drop وتُمسح الـ 32 بايت حتميًا
 ```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
 
-- **`for (&x, &y) in a.iter().zip(b.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
-- **`let mask = 0u8.wrapping_sub(choice & 1);`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u8.wrapping_sub(0) == 0x00` و `0u8.wrapping_sub(1) == 0xFF` بلا أي تفرّع شرطي (`if`)؛ ثم يختار `(a & mask) | (b & !mask)` أحد البايتين بعمليات بتّية ثابتة الزمن.
+- **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
+- **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن.
 - **`struct SecretKey([u8; 32]);` (Newtype بلا `Debug` وبـ `impl Drop`):** تغليف المصفوفة في هيكل صفّي (Tuple Struct) يخفي الحقل `.0` ويمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند خروج المفتاح من النطاق حتى أثناء فك المكدّس (`unwinding`).
 - **`unsafe { ptr::write_volatile(byte, 0); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u8` ضمنيًا إلى مؤشّر خام `*mut u8`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
 - **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.

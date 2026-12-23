@@ -14,13 +14,13 @@ use core::ptr;
 
 // محاكاة سجل MMIO في الذاكرة (RAM) عبر UnsafeCell<T> لمنع افتراض ثبات القيمة خلف &self
 #[repr(transparent)]
-struct VolatileReg<T>(UnsafeCell<T>);
+struct HwCell<T>(UnsafeCell<T>);
 
-impl<T: Copy> VolatileReg<T> {
+impl<T: Copy> HwCell<T> {
     fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
 
     // read_volatile يمنع المترجم من افتراض أن قيمة السجل لم تتغير خارجيًا بواسطة العتاد!
-    fn read(&self) -> T {
+    fn load(&self) -> T {
         let addr: *const T = self.0.get();
         // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>`، مما يجيز القراءة
         // لـ `T: Copy` حتى مع تغيّر السجل داخليًا أو خارجيًا أثناء وجود `&self`.
@@ -28,7 +28,7 @@ impl<T: Copy> VolatileReg<T> {
     }
 
     // write_volatile يمنع المترجم من حذف الكتابة المكررة (مثل إرسال بايتين متتاليين لـ UART)
-    fn write(&mut self, val: T) {
+    fn store(&mut self, val: T) {
         let addr: *mut T = self.0.get();
         // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
         unsafe { ptr::write_volatile(addr, val); }
@@ -40,14 +40,14 @@ const TX_READY: u32 = 1 << 0;
 const ENABLE_IRQ: u32 = 1 << 1;
 
 fn main() {
-    let mut ctrl = VolatileReg::new(TX_READY);
-    assert_ne!(ctrl.read() & TX_READY, 0);
-    ctrl.write(ctrl.read() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
-    println!("UART CTRL = {:#06b}", ctrl.read());
+    let mut ctrl = HwCell::new(TX_READY);
+    assert_ne!(ctrl.load() & TX_READY, 0);
+    ctrl.store(ctrl.load() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
+    println!("UART CTRL = {:#06b}", ctrl.load());
 }
 ```
 
-### نسخة مكتبة `#![no_std]` حقيقية (`VolatileReg` بدون `std`)
+### نسخة مكتبة `#![no_std]` حقيقية (`HwCell` بدون `std`)
 
 ```rust
 #![no_std]
@@ -57,43 +57,43 @@ use core::hint::spin_loop;
 use core::ptr;
 
 #[repr(transparent)]
-pub struct VolatileReg<T>(UnsafeCell<T>);
+pub struct HwCell<T>(UnsafeCell<T>);
 
-impl<T: Copy> VolatileReg<T> {
+impl<T: Copy> HwCell<T> {
     pub const fn new(init: T) -> Self {
         Self(UnsafeCell::new(init))
     }
 
-    pub fn read(&self) -> T {
+    pub fn load(&self) -> T {
         let addr: *const T = self.0.get();
         // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
         unsafe { ptr::read_volatile(addr) }
     }
 
-    pub fn write(&mut self, val: T) {
+    pub fn store(&mut self, val: T) {
         let addr: *mut T = self.0.get();
         // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
         unsafe { ptr::write_volatile(addr, val) };
     }
 
-    pub fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
-        let next = f(self.read());
-        self.write(next);
+    pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.load());
+        self.store(next);
     }
 }
 
-impl VolatileReg<u32> {
-    pub fn set_bits(&mut self, mask: u32) {
-        self.modify(|val| val | mask);
+impl HwCell<u32> {
+    pub fn enable_mask(&mut self, mask: u32) {
+        self.update(|val| val | mask);
     }
 
-    pub fn clear_bits(&mut self, mask: u32) {
-        self.modify(|val| val & !mask);
+    pub fn disable_mask(&mut self, mask: u32) {
+        self.update(|val| val & !mask);
     }
 
-    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
-        for _ in 0..max_polls {
-            if (self.read() & mask) != 0 {
+    pub fn poll_until_set(&self, mask: u32, max_spins: usize) -> bool {
+        for _ in 0..max_spins {
+            if (self.load() & mask) != 0 {
                 return true;
             }
             spin_loop();
@@ -388,7 +388,7 @@ fn main() {
 
 ## تحدي
 
-باستخدام دالة `VolatileReg::modify`، أضف كتلة `impl VolatileReg<u32>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn set_bits(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn clear_bits(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
+باستخدام دالة `HwCell::update`، أضف كتلة `impl HwCell<u32>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn enable_mask(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -398,36 +398,36 @@ use core::cell::UnsafeCell;
 use core::ptr;
 
 #[repr(transparent)]
-struct VolatileReg<T>(UnsafeCell<T>);
+struct HwCell<T>(UnsafeCell<T>);
 
-impl<T: Copy> VolatileReg<T> {
+impl<T: Copy> HwCell<T> {
     const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
 
-    fn read(&self) -> T {
+    fn load(&self) -> T {
         let addr: *const T = self.0.get();
         // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
         unsafe { ptr::read_volatile(addr) }
     }
 
-    fn write(&mut self, val: T) {
+    fn store(&mut self, val: T) {
         let addr: *mut T = self.0.get();
         // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
         unsafe { ptr::write_volatile(addr, val); }
     }
 
-    fn modify<F: FnOnce(T) -> T>(&mut self, f: F) {
-        let next = f(self.read());
-        self.write(next);
+    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.load());
+        self.store(next);
     }
 }
 
-impl VolatileReg<u32> {
-    fn set_bits(&mut self, mask: u32) {
-        self.modify(|val| val | mask);
+impl HwCell<u32> {
+    fn enable_mask(&mut self, mask: u32) {
+        self.update(|val| val | mask);
     }
 
-    fn clear_bits(&mut self, mask: u32) {
-        self.modify(|val| val & !mask);
+    fn disable_mask(&mut self, mask: u32) {
+        self.update(|val| val & !mask);
     }
 }
 
@@ -436,12 +436,12 @@ fn main() {
     const ENABLE_IRQ: u32 = 1 << 1;
     const DMA_EN: u32 = 1 << 2;
 
-    let mut ctrl = VolatileReg::new(TX_READY);
-    ctrl.set_bits(ENABLE_IRQ | DMA_EN);
-    assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
-    ctrl.clear_bits(ENABLE_IRQ);
-    assert_eq!(ctrl.read(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
-    println!("mmio bits = {:#06b}", ctrl.read());
+    let mut ctrl = HwCell::new(TX_READY);
+    ctrl.enable_mask(ENABLE_IRQ | DMA_EN);
+    assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
+    ctrl.disable_mask(ENABLE_IRQ);
+    assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
+    println!("mmio bits = {:#06b}", ctrl.load());
 }
 ```
 

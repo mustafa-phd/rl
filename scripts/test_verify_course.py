@@ -7130,6 +7130,169 @@ class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):
             verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
             self.assertEqual(errors, [])
 
+    def test_auto_discovers_all_12_levels_deterministically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            expected: list[tuple[str, str]] = []
+            for idx in range(1, 13):
+                lvl = f"level-{idx:02d}-topic-{idx:02d}"
+                ex = f"exercises/ex-{idx:02d}-crate-{idx:02d}/src"
+                (root / lvl).mkdir(parents=True)
+                (root / ex).mkdir(parents=True)
+                expected.append((lvl, ex))
+            errors: list[str] = []
+            discovered = verify_course.discover_anti_spoiler_level_mappings(root, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(discovered, expected)
+
+    def test_reports_orphan_level_and_orphan_exercise_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Paired level 01
+            (root / "level-01-foundations").mkdir(parents=True)
+            (root / "exercises" / "ex-01-ownership" / "src").mkdir(parents=True)
+            # Orphan level 02 (no matching ex-02-*)
+            (root / "level-02-orphan").mkdir(parents=True)
+            # Orphan exercise crate 03 (no matching level-03-*)
+            (root / "exercises" / "ex-03-orphan" / "src").mkdir(parents=True)
+            # Paired level 04 missing src/
+            (root / "level-04-missing-src").mkdir(parents=True)
+            (root / "exercises" / "ex-04-missing-src").mkdir(parents=True)
+
+            errors: list[str] = []
+            discovered = verify_course.discover_anti_spoiler_level_mappings(root, errors)
+            self.assertEqual(discovered, [("level-01-foundations", "exercises/ex-01-ownership/src")])
+            self.assertEqual(len(errors), 3)
+            self.assertTrue(any("level-02-orphan" in e and "ex-02-*" in e for e in errors))
+            self.assertTrue(any("exercises/ex-03-orphan" in e and "level-03-*" in e for e in errors))
+            self.assertTrue(any("exercises/ex-04-missing-src" in e and "src/" in e for e in errors))
+
+    def test_detects_free_fn_spoilers_in_levels_9_to_12(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cases = [
+                (
+                    "level-09-networking-crypto-and-pqc",
+                    "exercises/ex-09-constant-time/src",
+                    "02-crypto.md",
+                    "ct_eq",
+                    'pub fn ct_eq(_a: &[u8], _b: &[u8]) -> bool { todo!("implement") }\n',
+                    "# L9\n\n```rust\nfn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }\nfn main() {}\n```\n",
+                ),
+                (
+                    "level-10-os-nostd-and-ebpf",
+                    "exercises/ex-10-nostd-mmio/src",
+                    "03-seccomp.md",
+                    "eval_seccomp_filter",
+                    'pub fn eval_seccomp_filter(_arch: u32, _nr: u32) -> bool { todo!("implement") }\n',
+                    "# L10\n\n```rust\nfn eval_seccomp_filter(a: u32, n: u32) -> bool { a == n }\nfn main() {}\n```\n",
+                ),
+                (
+                    "level-11-reverse-engineering-and-hardening",
+                    "exercises/ex-11-hardening/src",
+                    "01-re.md",
+                    "rotl32",
+                    'pub fn rotl32(_x: u32, _n: u32) -> u32 { todo!("implement") }\n',
+                    "# L11\n\n```rust\nfn rotl32(x: u32, n: u32) -> u32 { x.rotate_left(n) }\nfn main() {}\n```\n",
+                ),
+                (
+                    "level-12-formal-verification-and-capstone",
+                    "exercises/ex-12-invariants/src",
+                    "02-kani.md",
+                    "safe_midpoint",
+                    'pub fn safe_midpoint(_a: u32, _b: u32) -> u32 { todo!("implement") }\n',
+                    "# L12\n\n```rust\nfn safe_midpoint(a: u32, b: u32) -> u32 { a + (b - a) / 2 }\nfn main() {}\n```\n",
+                ),
+            ]
+            for lvl, ex_src, lesson_name, _, ex_rs, lesson_md in cases:
+                self._seed_level_and_exercise(root, lvl, ex_src, ex_rs, lesson_md, lesson_name=lesson_name)
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 4)
+            for lvl, _, lesson_name, fn_name, _, _ in cases:
+                self.assertTrue(
+                    any(f"{lvl}/{lesson_name}:3:" in e and f"fn {fn_name}" in e for e in errors),
+                    f"missing spoiler error for {fn_name} in {errors}",
+                )
+
+    def test_detects_type_qualified_impl_method_spoilers_and_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            exercise_rs = (
+                "pub struct FixedBuf<const N: usize> { buf: [u8; N], len: usize }\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    pub const fn new() -> Self { Self { buf: [0; N], len: 0 } }\n"
+                '    pub fn push_byte(&mut self, _b: u8) -> bool { todo!("implement") }\n'
+                "}\n"
+                "impl<const N: usize> core::fmt::Write for FixedBuf<N> {\n"
+                '    fn write_str(&mut self, _s: &str) -> core::fmt::Result { todo!("implement") }\n'
+                "}\n"
+            )
+            lesson_md = (
+                "# Level 10.1\n\n"
+                "```rust\n"
+                "struct FixedBuf<const N: usize> { buf: [u8; N], len: usize }\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    fn new() -> Self { Self { buf: [0; N], len: 0 } }\n"
+                "    fn push_byte(&mut self, b: u8) -> bool { self.buf[0] = b; true }\n"
+                "}\n"
+                "impl<const N: usize> core::fmt::Write for FixedBuf<N> {\n"
+                "    fn write_str(&mut self, _s: &str) -> core::fmt::Result { Ok(()) }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// Unrelated type sharing the same method names is allowed\n"
+                "struct RingLog<const N: usize> { len: usize }\n"
+                "impl<const N: usize> RingLog<N> {\n"
+                "    fn push_byte(&mut self, _b: u8) -> bool { self.len += 1; true }\n"
+                "}\n"
+                "impl<const N: usize> core::fmt::Write for RingLog<N> {\n"
+                "    fn write_str(&mut self, _s: &str) -> core::fmt::Result { Ok(()) }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// ❌ compile-fail near-miss is exempt\n"
+                "struct FixedBuf<const N: usize>;\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    fn push_byte(&mut self, _b: u8) -> bool { true }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// ❌ [runtime] runtime near-miss is exempt\n"
+                "struct FixedBuf<const N: usize>;\n"
+                "impl<const N: usize> FixedBuf<N> {\n"
+                "    fn push_byte(&mut self, _b: u8) -> bool { panic!() }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n"
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-10-os-nostd-and-ebpf",
+                "exercises/ex-10-nostd-mmio/src",
+                exercise_rs,
+                lesson_md,
+                lesson_name="01-no-std.md",
+            )
+            impl_stubs = verify_course.collect_exercise_todo_impl_methods(
+                root / "exercises" / "ex-10-nostd-mmio" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(
+                set(impl_stubs.keys()),
+                {("FixedBuf", "push_byte"), ("FixedBuf", "write_str")},
+            )
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("impl FixedBuf::push_byte" in e and "01-no-std.md:3:" in e for e in errors))
+            self.assertTrue(any("impl FixedBuf::write_str" in e and "01-no-std.md:3:" in e for e in errors))
+
 
 class TestExerciseSymbolDriftGuardrail(unittest.TestCase):
     def _seed_exercise_crate(
