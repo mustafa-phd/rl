@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 3) نقل عمل حسابي إلى spawn_blocking حتى لا نحجب خيوط المنفّذ
-    let sum = compute_sum_blocking(1_000).await;
+    let sum = compute_sum_blocking(1_000).await?;
     println!("مجموع 1..=1000 عبر spawn_blocking = {sum}");
 
     // إغلاق المرسل يُنهي العامل بنظافة

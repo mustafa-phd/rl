@@ -8,6 +8,7 @@ use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
     DurableJobStore, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
 };
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -16,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1) تقييد spawn_blocking بـ Semaphore (سقف 2) لمنع انفجار الخيوط الحاجبة
-    let blocking_pool = BoundedBlockingPool::new(2);
+    let blocking_pool = BoundedBlockingPool::new(const { NonZeroUsize::new(2).unwrap() });
     let sum = blocking_pool
         .run_blocking(|| (1..=10_000u64).sum::<u64>())
         .await?;
@@ -26,7 +27,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // 2) مجمّع أنوية CPU مخصّص مع الرد عبر tokio::sync::oneshot
-    let cpu_pool = DedicatedCpuPool::new(2, 8);
+    let cpu_pool = DedicatedCpuPool::new(
+        const { NonZeroUsize::new(2).unwrap() },
+        const { NonZeroUsize::new(8).unwrap() },
+    )?;
     let hash_like = cpu_pool
         .try_compute(|| (0..50_000u64).fold(0u64, |acc, x| acc.wrapping_mul(31).wrapping_add(x)))
         .await?;
@@ -36,10 +40,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3) طابور مهام دائم (Idempotency + Leases + Heartbeat + DLQ + Graceful Shutdown)
     let store = DurableJobStore::new();
     let now = Instant::now();
-    store.enqueue("order:101:email", "send-receipt", 3, now);
+    let three_attempts = const { NonZeroU32::new(3).unwrap() };
+    let two_attempts = const { NonZeroU32::new(2).unwrap() };
+    store.enqueue("order:101:email", "send-receipt", three_attempts, now);
     // إدراج مكرر بنفس مفتاح عدم التكرار يُتجاهل بأمان
-    let dup = store.enqueue("order:101:email", "send-receipt", 3, now);
-    store.enqueue("order:102:poison", "poison-payload", 2, now);
+    let dup = store.enqueue("order:101:email", "send-receipt", three_attempts, now);
+    store.enqueue("order:102:poison", "poison-payload", two_attempts, now);
     println!("نتيجة الإدراج المكرر: {dup:?}");
 
     let cancel = CancellationToken::new();
@@ -50,10 +56,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = WorkerPoolConfig {
         worker_id: "worker-primary".to_string(),
-        max_concurrency: 2,
+        max_concurrency: const { NonZeroUsize::new(2).unwrap() },
         lease_duration: Duration::from_secs(2),
         heartbeat_interval: Duration::from_millis(50),
-        poll_interval: Duration::from_millis(10),
         base_backoff: Duration::from_millis(10),
         max_backoff: Duration::from_millis(40),
         shutdown_grace: Duration::from_secs(1),
@@ -68,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let attempts_seen = Arc::clone(&attempts_seen_h);
             async move {
                 let count = attempts_seen.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                let res = if job.payload == "poison-payload" {
+                let res = if job.payload.as_ref() == "poison-payload" {
                     Err("malformed payload".to_string())
                 } else {
                     Ok(())
