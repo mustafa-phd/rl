@@ -47,7 +47,10 @@ use chacha20::{
     cipher::{KeyIvInit, StreamCipher},
 };
 use hmac::Hmac;
-pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes, constant_time_eq};
+pub use secret_primitives::{
+    CtDigest32, NonceDomain, OneTimeNonce, PasetoLocalNonce, PasetoLocalNonceDomain, SecretBuffer,
+    SecretKeyBytes, constant_time_eq,
+};
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
 use std::marker::PhantomData;
@@ -611,24 +614,36 @@ fn compute_paseto_v4_local_tag(
 /// يصادق هذا البناء على الترويسة (`v4.local.`)، والـ `nonce` (32 بايت)، والنص المشفّر،
 /// والتذييل الاختياري (`footer`)، والادعاء الضمني (`implicit_assertion`) معًا دون السماح بأي عبث.
 ///
-/// **قاعدة أمنية:** يجب تمرير `nonce` عشوائي تشفيريًا بطول 32 بايت لكل رمز في الإنتاج؛
-/// وتمريره كمعامل صريح هنا يتيح اختبارات حتمية بلا تقلّب.
+/// **قاعدة أمنية:** تستهلك هذه الدالة [`PasetoLocalNonce`] بالملكية (`move`) لمنع إعادة
+/// استخدام نفس الـ `nonce` مرتين تحت نفس المفتاح وقت الترجمة؛ وتتيح [`PasetoLocalNonce::from_bytes`]
+/// اختبارات حتمية لمتجهات المواصفة دون تقلّب.
+///
+/// ```compile_fail,E0382
+/// use token_primitives::{PasetoLocalKey, PasetoLocalNonce, seal_paseto_v4_local};
+///
+/// let key = PasetoLocalKey::new([0x77u8; 32]);
+/// let nonce = PasetoLocalNonce::from_bytes([0x12u8; 32]);
+/// let _t1 = seal_paseto_v4_local(&key, nonce, b"msg-1", b"", b"").unwrap();
+/// // ❌ خطأ ترجمة E0382: تم استهلاك الـ nonce بالنقل ولا يمكن إعادة استخدامه
+/// let _t2 = seal_paseto_v4_local(&key, nonce, b"msg-2", b"", b"").unwrap();
+/// ```
 pub fn seal_paseto_v4_local(
     key: &PasetoLocalKey,
-    nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
+    nonce: PasetoLocalNonce,
     plaintext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<String, PrimitiveError> {
+    let nonce_bytes = nonce.as_bytes();
     let (enc_key, xnonce_bytes, auth_key) =
-        derive_paseto_v4_local_keys(key, nonce, PrimitiveError::PasetoEncryptionFailed)?;
+        derive_paseto_v4_local_keys(key, nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
 
     let body_len = PASETO_V4_LOCAL_NONCE_LEN
         .checked_add(plaintext.len())
         .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
         .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
     let mut body = Zeroizing::new(Vec::with_capacity(body_len));
-    body.extend_from_slice(nonce);
+    body.extend_from_slice(nonce_bytes);
     body.extend_from_slice(plaintext);
 
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
@@ -638,7 +653,7 @@ pub fn seal_paseto_v4_local(
 
     let tag = compute_paseto_v4_local_tag(
         &auth_key,
-        nonce,
+        nonce_bytes,
         &body[PASETO_V4_LOCAL_NONCE_LEN..],
         footer,
         implicit_assertion,
@@ -874,12 +889,12 @@ mod tests {
     #[test]
     fn paseto_v4_local_uses_32_byte_nonce_and_rejects_tampering() {
         let key = PasetoLocalKey::new([0x77u8; 32]);
-        let nonce = [0x12u8; PASETO_V4_LOCAL_NONCE_LEN];
+        let nonce = PasetoLocalNonce::from_bytes([0x12u8; PASETO_V4_LOCAL_NONCE_LEN]);
         let payload = br#"{"sub":"user-42"}"#;
         let footer = br#"{"kid":"k4.lid.1"}"#;
         let implicit = b"tenant=acme";
 
-        let token = seal_paseto_v4_local(&key, &nonce, payload, footer, implicit).unwrap();
+        let token = seal_paseto_v4_local(&key, nonce, payload, footer, implicit).unwrap();
         assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
 
         let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
@@ -920,9 +935,9 @@ mod tests {
         let key = PasetoLocalKey::new(key_bytes);
 
         // 4-E-1: حمولة فارغة بلا تذييل ولا ادعاء ضمني
-        let nonce_zero = [0u8; PASETO_V4_LOCAL_NONCE_LEN];
+        let nonce_zero = PasetoLocalNonce::from_bytes([0u8; PASETO_V4_LOCAL_NONCE_LEN]);
         let expected_4e1 = "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACJ9-FQi28Bj60m8wi4FU0K5kNSrzOWAn0jlvUK52fM_A";
-        let tok_4e1 = seal_paseto_v4_local(&key, &nonce_zero, b"", b"", b"").unwrap();
+        let tok_4e1 = seal_paseto_v4_local(&key, nonce_zero, b"", b"", b"").unwrap();
         assert_eq!(tok_4e1, expected_4e1);
         let (pt_4e1, footer_4e1) = open_paseto_v4_local(&key, expected_4e1, b"").unwrap();
         assert!(pt_4e1.is_empty());
@@ -937,7 +952,14 @@ mod tests {
         let payload_5 = br#"{"data":"this is a signed message","exp":"2022-01-01T00:00:00+00:00"}"#;
         let footer_5 = br#"{"kid":"zVhMiPBP9fQp2RzvjOrientohQCrpa16vcnAeroGJwRt"}"#;
         let expected_4e5 = "v4.local.RXQsl21oT_hOvcDeWYCal82i9kyE_aGbDt56TCgxIxxEwglrNPoNKK5hze3aGsXm9duFHfVDd7tvb5QCXS4wcqDv3HwJey7I29wr7p4HOB2Sk4qXR7_16--D1scu6kL7g7QaHRu_9mIa3n2WCDjtd8E7sEcVvmsICLMtqUHKCsq75f7heg.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
-        let tok_4e5 = seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, b"").unwrap();
+        let tok_4e5 = seal_paseto_v4_local(
+            &key,
+            PasetoLocalNonce::from_bytes(nonce_5),
+            payload_5,
+            footer_5,
+            b"",
+        )
+        .unwrap();
         assert_eq!(tok_4e5, expected_4e5);
         let (pt_4e5, footer_4e5) = open_paseto_v4_local(&key, expected_4e5, b"").unwrap();
         assert_eq!(pt_4e5.as_bytes(), payload_5);
@@ -946,8 +968,14 @@ mod tests {
         // 4-E-6: حمولة مع تذييل وادعاء ضمني
         let implicit_6 = br#"{"test-vector":"4-E-6"}"#;
         let expected_4e6 = "v4.local.RXQsl21oT_hOvcDeWYCal82i9kyE_aGbDt56TCgxIxxEwglrNPoNKK5hze3aGsXm9duFHfVDd7tvb5QCXS4wcqDv3HwJey7I29wr7p4HOB2Sk4qXR7_16--D1scu6kL7g7QaHRvfcYGeRBqGKdqkh0SB3FnL8J641sUxsW5QqZ026TzDnA.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
-        let tok_4e6 =
-            seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, implicit_6).unwrap();
+        let tok_4e6 = seal_paseto_v4_local(
+            &key,
+            PasetoLocalNonce::from_bytes(nonce_5),
+            payload_5,
+            footer_5,
+            implicit_6,
+        )
+        .unwrap();
         assert_eq!(tok_4e6, expected_4e6);
         let (pt_4e6, footer_4e6) = open_paseto_v4_local(&key, expected_4e6, implicit_6).unwrap();
         assert_eq!(pt_4e6.as_bytes(), payload_5);

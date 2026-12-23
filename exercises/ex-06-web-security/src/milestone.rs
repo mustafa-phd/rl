@@ -15,22 +15,119 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use crate::auth_access::Role;
+use crate::auth_access::{AuthSession, MfaVerified, Role};
+
+/// معرّف مستأجر قوي النوع (`#[repr(transparent)]`) يمنع الخلط بين معرّف المستأجر
+/// ومعرّف المستخدم وقت الترجمة:
+///
+/// ```compile_fail,E0308
+/// use ex_06_web_security::milestone::{ResourceTarget, TenantId, UserId};
+///
+/// let tenant = TenantId::new(10);
+/// let user = UserId::new(42);
+/// // ❌ خطأ ترجمة E0308: لا يمكن تبديل TenantId و UserId
+/// let _bad = ResourceTarget {
+///     tenant_id: user,
+///     owner_id: tenant,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct TenantId(u64);
+
+impl TenantId {
+    /// ينشئ معرّف مستأجر قوي النوع.
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// يعيد القيمة العددية الداخلية عند الحاجة الصريحة (مثل تمريرها إلى دالة عزل المستأجرين).
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for TenantId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tenant:{}", self.0)
+    }
+}
+
+/// معرّف مستخدم قوي النوع (`#[repr(transparent)]`) يمنع الخلط بين معرّف المستخدم ومعرّف المستأجر.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct UserId(u64);
+
+impl UserId {
+    /// ينشئ معرّف مستخدم قوي النوع.
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// يعيد القيمة العددية الداخلية عند الحاجة الصريحة.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for UserId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "user:{}", self.0)
+    }
+}
+
+/// حالة مصادقة الفاعل المربوطة مباشرةً بنمط الحالة المغلق [`AuthSession<MfaVerified>`]
+/// من وحدة `auth_access` بدل علم منطقي خام (`bool`).
+///
+/// يمنع المترجم تمرير جلسة لم تجتز `MFA` (مثل `AuthSession<PasswordVerified>`) إلى
+/// [`ActorAuth::Verified`] وقت الترجمة:
+///
+/// ```compile_fail,E0308
+/// use ex_06_web_security::auth_access::{AuthSession, PasswordVerified};
+/// use ex_06_web_security::milestone::ActorAuth;
+///
+/// fn require_verified<'a>(session: &'a AuthSession<PasswordVerified>) -> ActorAuth<'a> {
+///     // ❌ خطأ ترجمة E0308: ActorAuth::Verified يتطلب AuthSession<MfaVerified> فقط
+///     ActorAuth::Verified(session)
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub enum ActorAuth<'a> {
+    /// جلسة مصادَق عليها أوليًا فقط ولم تجتز `MFA` بعد.
+    PendingMfa,
+    /// جلسة موثَّقة بـ `MFA` مقترنة بمرجع إلى [`AuthSession<MfaVerified>`].
+    Verified(&'a AuthSession<MfaVerified>),
+}
+
+impl<'a> ActorAuth<'a> {
+    /// يعيد `true` فقط إذا حمل الفاعل جلسة [`AuthSession<MfaVerified>`].
+    pub const fn is_mfa_verified(self) -> bool {
+        matches!(self, Self::Verified(_))
+    }
+
+    /// يعيد مرجع الجلسة الموثَّقة بـ `MFA` إن وُجدت.
+    pub const fn verified_session(self) -> Option<&'a AuthSession<MfaVerified>> {
+        match self {
+            Self::Verified(session) => Some(session),
+            Self::PendingMfa => None,
+        }
+    }
+}
 
 /// بيانات الفاعل المصادَق عليه في بوابة الطلبات.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActorContext {
-    pub tenant_id: u64,
-    pub user_id: u64,
+#[derive(Debug, Clone, Copy)]
+pub struct ActorContext<'a> {
+    pub tenant_id: TenantId,
+    pub user_id: UserId,
     pub role: Role,
-    pub mfa_verified: bool,
+    pub auth: ActorAuth<'a>,
 }
 
 /// بيانات المورد المستهدَف للتحقق من عزل المستأجرين وملكية المورد.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceTarget {
-    pub tenant_id: u64,
-    pub owner_id: u64,
+    pub tenant_id: TenantId,
+    pub owner_id: UserId,
 }
 
 /// سياسة البوابة الأمنية الثابتة المحدَّدة على الخادم.
@@ -57,7 +154,7 @@ pub struct GatewayRequest<'a> {
     pub sec_fetch_site: Option<&'a str>,
     pub sec_fetch_mode: Option<&'a str>,
     pub origin: Option<&'a str>,
-    pub actor: Option<ActorContext>,
+    pub actor: Option<ActorContext<'a>>,
     pub target_resource: Option<ResourceTarget>,
     pub upload_relative_path: Option<&'a str>,
     pub order_by: Option<(&'a str, &'a str)>,
@@ -118,15 +215,15 @@ impl std::error::Error for GatewayRejection {}
 ///
 /// 1. **التحقق من المسارات الإدارية (`Patch Bypass`):** إذا كان المسار يستهدف نطاق `/admin`
 ///    (بما يشمل محاولات التمويه مثل `/public/..;/admin` أو `/%61dmin`)، ارفض بـ
-///    [`GatewayRejection::Forbidden`] ما لم يكن الفاعل مصادَقًا عليه بـ `mfa_verified == true`
+///    [`GatewayRejection::Forbidden`] ما لم يكن الفاعل مصادَقًا عليه بـ `actor.auth.is_mfa_verified()`
 ///    ودوره `Role::Admin`.
 /// 2. **المصادقة وعزل المستأجرين:**
 ///    - إذا كان `req.actor.is_none()` و `req.target_resource.is_some()` -> [`GatewayRejection::Forbidden`] (فشل مغلق لطلب مورد محمي بلا هوية).
 ///    - عند وجود `actor`:
-///      - إذا كان `!actor.mfa_verified` -> [`GatewayRejection::MfaRequired`].
+///      - إذا كان `!actor.auth.is_mfa_verified()` (أي [`ActorAuth::PendingMfa`]) -> [`GatewayRejection::MfaRequired`].
 ///      - عند وجود `target_resource`:
 ///        - إذا اختلف `actor.tenant_id != target.tenant_id` -> [`GatewayRejection::NotFound`] (`404` دائمًا، حتى للمشرف!).
-///        - إذا تطابق المستأجر ولم يكن الفاعل هو المالك ولا `Role::Admin` -> [`GatewayRejection::Forbidden`].
+///        - إذا تطابق المستأجر ولم يكن `actor.user_id == target.owner_id` ولا `Role::Admin` -> [`GatewayRejection::Forbidden`].
 /// 3. **دفاع `CSRF` و `CORS` لجميع الطلبات:**
 ///    - حوّل `req.method` إلى أحرف ASCII كبيرة (`req.method.to_ascii_uppercase()`) ثم تحقّق من سياسة
 ///      `Fetch Metadata` عبر `injection_csrf::verify_fetch_metadata` (ما يحظر طلبات `GET`/`HEAD` العابرة
@@ -161,7 +258,18 @@ pub fn evaluate_gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth_access::{ConstantTimeOtpVerifier, ConstantTimePasswordVerifier};
     use std::str::FromStr;
+
+    fn verified_mfa_session() -> AuthSession<MfaVerified> {
+        let pwd = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
+        let otp = ConstantTimeOtpVerifier::new("482910");
+        AuthSession::new("sess-milestone")
+            .verify_password("correct-horse-battery-staple", &pwd)
+            .expect("test password must verify")
+            .verify_mfa("482910", &otp)
+            .expect("test MFA must verify")
+    }
 
     fn test_policy() -> GatewayPolicy<'static> {
         GatewayPolicy {
@@ -174,7 +282,9 @@ mod tests {
         }
     }
 
-    fn base_authenticated_post() -> GatewayRequest<'static> {
+    fn base_authenticated_post<'a>(
+        mfa_session: &'a AuthSession<MfaVerified>,
+    ) -> GatewayRequest<'a> {
         GatewayRequest {
             method: "POST",
             scheme: "https",
@@ -187,14 +297,14 @@ mod tests {
             sec_fetch_mode: Some("cors"),
             origin: Some("https://app.example.com"),
             actor: Some(ActorContext {
-                tenant_id: 10,
-                user_id: 42,
+                tenant_id: TenantId::new(10),
+                user_id: UserId::new(42),
                 role: Role::Member,
-                mfa_verified: true,
+                auth: ActorAuth::Verified(mfa_session),
             }),
             target_resource: Some(ResourceTarget {
-                tenant_id: 10,
-                owner_id: 42,
+                tenant_id: TenantId::new(10),
+                owner_id: UserId::new(42),
             }),
             upload_relative_path: Some("invoices/t10/inv-1.png"),
             order_by: Some(("created_at", "desc")),
@@ -209,7 +319,8 @@ mod tests {
     #[test]
     fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404() {
         let policy = test_policy();
-        let req = base_authenticated_post();
+        let mfa_session = verified_mfa_session();
+        let req = base_authenticated_post(&mfa_session);
 
         let admitted = evaluate_gateway(&req, &policy).expect("hardened request must pass");
         assert_eq!(
@@ -225,7 +336,7 @@ mod tests {
         // غياب MFA يُرفض قبل التفويض
         let mut no_mfa = req;
         no_mfa.actor = Some(ActorContext {
-            mfa_verified: false,
+            auth: ActorAuth::PendingMfa,
             ..req.actor.unwrap()
         });
         assert_eq!(
@@ -236,10 +347,10 @@ mod tests {
         // التجاوز العابر للمستأجرين (حتى من مشرف) يُخفى كـ 404 NotFound لمنع التعداد
         let mut cross_tenant_admin = req;
         cross_tenant_admin.actor = Some(ActorContext {
-            tenant_id: 20,
-            user_id: 1,
+            tenant_id: TenantId::new(20),
+            user_id: UserId::new(1),
             role: Role::Admin,
-            mfa_verified: true,
+            auth: ActorAuth::Verified(&mfa_session),
         });
         assert_eq!(
             evaluate_gateway(&cross_tenant_admin, &policy),
@@ -249,10 +360,10 @@ mod tests {
         // عضو آخر داخل نفس المستأجر يُرفض بـ Forbidden (BOLA)
         let mut same_tenant_bola = req;
         same_tenant_bola.actor = Some(ActorContext {
-            tenant_id: 10,
-            user_id: 99,
+            tenant_id: TenantId::new(10),
+            user_id: UserId::new(99),
             role: Role::Member,
-            mfa_verified: true,
+            auth: ActorAuth::Verified(&mfa_session),
         });
         assert_eq!(
             evaluate_gateway(&same_tenant_bola, &policy),
@@ -280,7 +391,8 @@ mod tests {
     #[test]
     fn milestone_blocks_csrf_origin_spoofing_and_admin_patch_bypass() {
         let policy = test_policy();
-        let base = base_authenticated_post();
+        let mfa_session = verified_mfa_session();
+        let base = base_authenticated_post(&mfa_session);
 
         // CSRF: cross-site POST يُرفض
         let mut csrf_req = base;
@@ -316,10 +428,10 @@ mod tests {
 
         let mut admin_ok = bypass_member;
         admin_ok.actor = Some(ActorContext {
-            tenant_id: 10,
-            user_id: 1,
+            tenant_id: TenantId::new(10),
+            user_id: UserId::new(1),
             role: Role::Admin,
-            mfa_verified: true,
+            auth: ActorAuth::Verified(&mfa_session),
         });
         assert!(evaluate_gateway(&admin_ok, &policy).is_ok());
 
@@ -333,7 +445,7 @@ mod tests {
 
         let mut admin_no_mfa = admin_ok;
         admin_no_mfa.actor = Some(ActorContext {
-            mfa_verified: false,
+            auth: ActorAuth::PendingMfa,
             ..admin_ok.actor.unwrap()
         });
         assert_eq!(
@@ -359,7 +471,8 @@ mod tests {
     #[test]
     fn milestone_blocks_ssrf_open_redirect_path_traversal_and_sqli() {
         let policy = test_policy();
-        let base = base_authenticated_post();
+        let mfa_session = verified_mfa_session();
+        let base = base_authenticated_post(&mfa_session);
 
         // SSRF: AWS IMDS و IPv4-mapped IPv6
         for ssrf_ip in ["169.254.169.254", "::ffff:169.254.169.254", "127.0.0.1"] {
@@ -491,7 +604,8 @@ mod tests {
         );
 
         // استجابة مصادَق عليها بتوجيه Cache-Control غير آمن تُرفض
-        let mut leaky_auth = base_authenticated_post();
+        let mfa_session = verified_mfa_session();
+        let mut leaky_auth = base_authenticated_post(&mfa_session);
         leaky_auth.response_cache_control = Some(r#"no-cache="X-Foo, no-store, private""#);
         assert_eq!(
             evaluate_gateway(&leaky_auth, &policy),

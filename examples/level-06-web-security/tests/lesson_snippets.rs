@@ -263,7 +263,10 @@ fn lesson_6_1b_and_6_3_hmac_0_13_key_init_and_csrf_u64_parity() {
 
     let manager = CsrfTokenManager::try_new(secret.to_vec()).expect("valid 32-byte secret");
     let issued = manager
-        .issue_token_with_nonce(session_id, &nonce)
+        .issue_token_with_nonce(
+            session_id,
+            level_06_web_security::csrf::CsrfNonce::from_bytes(nonce),
+        )
         .expect("token issuance must succeed");
     let (nonce_hex, expected_mac_hex) = issued.split_once('.').expect("nonce.mac format");
 

@@ -9,6 +9,7 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
+pub use secret_primitives::CsrfNonce;
 use secret_primitives::{CtDigest32, SecretBuffer};
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -71,18 +72,32 @@ impl CsrfTokenManager {
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
     pub fn issue_token(&self, session_id: &str) -> Result<String, CsrfError> {
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| CsrfError::RngFailed)?;
-        self.issue_token_with_nonce(session_id, &nonce)
+        let nonce = CsrfNonce::try_from_writer(|out| {
+            getrandom::fill(out).map_err(|_| CsrfError::RngFailed)
+        })?;
+        self.issue_token_with_nonce(session_id, nonce)
     }
 
-    /// يولّد رمز CSRF بنونس محدد (مفيد للاختبارات الحتمية).
+    /// يولّد رمز CSRF بنونس أفيني أحادي الاستخدام (مفيد للاختبارات الحتمية).
+    ///
+    /// تستهلك الدالة [`CsrfNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
+    /// مرتين وقت الترجمة:
+    ///
+    /// ```compile_fail,E0382
+    /// use level_06_web_security::csrf::{CsrfNonce, CsrfTokenManager};
+    ///
+    /// let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+    /// let nonce = CsrfNonce::from_bytes([0xAB; 16]);
+    /// let _tok_a = mgr.issue_token_with_nonce("sess-1", nonce).unwrap();
+    /// // ❌ خطأ ترجمة E0382: تم استهلاك الـ CsrfNonce بالنقل ولا يمكن إعادة استخدامه
+    /// let _tok_b = mgr.issue_token_with_nonce("sess-2", nonce).unwrap();
+    /// ```
     pub fn issue_token_with_nonce(
         &self,
         session_id: &str,
-        nonce: &[u8; 16],
+        nonce: CsrfNonce,
     ) -> Result<String, CsrfError> {
-        let nonce_hex = hex_encode(nonce);
+        let nonce_hex = hex_encode(nonce.as_slice());
         let mac = self.compute_mac(session_id, &nonce_hex);
         Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
     }
@@ -614,9 +629,13 @@ mod tests {
     #[test]
     fn length_prefixed_hmac_prevents_boundary_confusion() {
         let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
-        let nonce = [0xAB; 16];
-        let tok_a = mgr.issue_token_with_nonce("sess:1", &nonce).unwrap();
-        let tok_b = mgr.issue_token_with_nonce("sess", &nonce).unwrap();
+        let nonce_bytes = [0xAB; 16];
+        let tok_a = mgr
+            .issue_token_with_nonce("sess:1", CsrfNonce::from_bytes(nonce_bytes))
+            .unwrap();
+        let tok_b = mgr
+            .issue_token_with_nonce("sess", CsrfNonce::from_bytes(nonce_bytes))
+            .unwrap();
         assert_ne!(tok_a, tok_b);
         assert!(mgr.verify_double_submit("sess:1", &tok_a, &tok_a).is_ok());
         assert_eq!(

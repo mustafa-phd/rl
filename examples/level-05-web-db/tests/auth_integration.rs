@@ -280,7 +280,14 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
     let footer = br#"{"kid":"k1"}"#;
     let implicit = b"tenant=acme";
 
-    let token = seal_paseto_v4_local(&key, &nonce, plaintext, footer, implicit).unwrap();
+    let token = seal_paseto_v4_local(
+        &key,
+        level_05_web_db::auth::PasetoLocalNonce::from_bytes(nonce),
+        plaintext,
+        footer,
+        implicit,
+    )
+    .unwrap();
     assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
 
     let (opened, opened_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
@@ -289,7 +296,14 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
     assert_eq!(opened_footer, footer);
 
     // بدون تذييل
-    let no_footer_token = seal_paseto_v4_local(&key, &nonce, plaintext, b"", implicit).unwrap();
+    let no_footer_token = seal_paseto_v4_local(
+        &key,
+        level_05_web_db::auth::PasetoLocalNonce::from_bytes([0x23; PASETO_LOCAL_NONCE_LEN]),
+        plaintext,
+        b"",
+        implicit,
+    )
+    .unwrap();
     let (opened2, opened_footer2) = open_paseto_v4_local(&key, &no_footer_token, implicit).unwrap();
     assert_eq!(opened2.as_bytes(), plaintext);
     assert!(opened_footer2.is_empty());

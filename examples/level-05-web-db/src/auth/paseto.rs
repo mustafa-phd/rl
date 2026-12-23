@@ -1,15 +1,18 @@
 //! رموز `PASETO v4.local` المتوافقة سلكيًا (مفوَّضة إلى `token-primitives`).
 
+pub use token_primitives::PasetoLocalNonce;
 use token_primitives::{PASETO_V4_LOCAL_NONCE_LEN, PasetoLocalKey, PrimitiveError, SecretBuffer};
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
 pub const PASETO_LOCAL_NONCE_LEN: usize = PASETO_V4_LOCAL_NONCE_LEN;
 
-/// يشفّر حمولة في رمز محلي متوافق سلكيًا مع `PASETO v4.local` (32-byte nonce
+/// يشفّر حمولة في رمز محلي متوافق سلكيًا مع `PASETO v4.local` (32-byte affine nonce
 /// مع اشتقاق `BLAKE2b` المفتاحي و `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE`) المفوَّض إلى `token-primitives`.
+///
+/// تستهلك الدالة [`PasetoLocalNonce`] بالملكية (`move`) لمنع إعادة استخدام الـ `nonce` وقت الترجمة.
 pub fn seal_paseto_v4_local(
     key: &PasetoLocalKey,
-    nonce: &[u8; PASETO_LOCAL_NONCE_LEN],
+    nonce: PasetoLocalNonce,
     plaintext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],

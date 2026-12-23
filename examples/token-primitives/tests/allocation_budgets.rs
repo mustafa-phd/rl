@@ -190,8 +190,15 @@ fn assert_paseto_v4_local_constant_allocs() {
     let footer = br#"{"kid":"k4.lid.1"}"#;
     let implicit = b"tenant=acme";
 
-    let (tok_no_footer, seal_no_footer_delta) =
-        measure_allocs(|| seal_paseto_v4_local(&key, &nonce, payload, b"", implicit));
+    let (tok_no_footer, seal_no_footer_delta) = measure_allocs(|| {
+        seal_paseto_v4_local(
+            &key,
+            token_primitives::PasetoLocalNonce::from_bytes(nonce),
+            payload,
+            b"",
+            implicit,
+        )
+    });
     let tok_no_footer = tok_no_footer.expect("seal without footer should succeed");
     assert_eq!(
         seal_no_footer_delta,
@@ -202,8 +209,15 @@ fn assert_paseto_v4_local_constant_allocs() {
         "seal_paseto_v4_local without footer should use <= 2 allocations: {seal_no_footer_delta:?}"
     );
 
-    let (tok_with_footer, seal_with_footer_delta) =
-        measure_allocs(|| seal_paseto_v4_local(&key, &nonce, payload, footer, implicit));
+    let (tok_with_footer, seal_with_footer_delta) = measure_allocs(|| {
+        seal_paseto_v4_local(
+            &key,
+            token_primitives::PasetoLocalNonce::from_bytes(nonce),
+            payload,
+            footer,
+            implicit,
+        )
+    });
     let tok_with_footer = tok_with_footer.expect("seal with footer should succeed");
     assert_eq!(
         seal_with_footer_delta,

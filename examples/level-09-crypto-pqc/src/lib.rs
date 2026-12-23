@@ -42,7 +42,7 @@
 //! let static_iv = [0x24u8; 12];
 //! let mut nonces = aead::NonceSequence::new(static_iv);
 //! let (nonce, seq) = nonces.next_nonce().unwrap();
-//! let ct = aead::seal_aes_256_gcm(&session_key, &nonce, b"hdr-v1", b"hello pqc").unwrap();
+//! let ct = aead::seal_aes_256_gcm(&session_key, nonce, b"hdr-v1", b"hello pqc").unwrap();
 //! let wire = framing::encode_frame(1, 0x01, &ct).unwrap();
 //! let (frame, rest) = framing::parse_frame(&wire).unwrap();
 //! assert!(rest.is_empty());
@@ -62,4 +62,4 @@ pub use pqc::{
     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecP256r1PublicKey,
     derive_hybrid_session_key_with_roles,
 };
-pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};
+pub use secret_primitives::{AesGcmNonce, CtDigest32, OneTimeNonce, SecretBuffer, SecretKeyBytes};
