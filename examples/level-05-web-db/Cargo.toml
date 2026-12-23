@@ -27,6 +27,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 http-body-util = "0.1"
+rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
 tempfile = "3"
 

@@ -1,10 +1,10 @@
 # مساحة عمل المشاريع المرجعية الكاملة (`examples/`)
 
-مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع والوحدات المرجعية الإنتاجية القابلة للبناء والتشغيل والاختبار المحلي للمرجع الهندسي الشامل في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 20 (المستويات 1–12 والحزم المشتركة `secret-primitives` و `token-primitives` و `ttl-store` و `rl-test-utils`) ونطاق كل منها وأمر التحقق المعتمد له.
+مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع والوحدات المرجعية الإنتاجية القابلة للبناء والتشغيل والاختبار المحلي للمرجع الهندسي الشامل في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 21 (المستويات 1–12 والحزم المشتركة `secret-primitives` و `token-primitives` و `ttl-store` و `rl-alloc-counter` و `rl-test-utils`) ونطاق كل منها وأمر التحقق المعتمد له.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية في الوضع الافتراضي دون إنترنت، ومع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (20 حزمة)
+## محتوى مساحة العمل (21 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -27,11 +27,12 @@
 | **`secret-primitives`** | مشترك (المستويات 5 و 6 و 9 و 11) | مكتبة بدائيات نظافة الأسرار تحت `#![forbid(unsafe_code)]` (`zeroize` و `subtle` فقط): `SecretKeyBytes<N>`، `SecretBuffer`، `SecretString`، و `CtDigest32` مع `ZeroizeOnDrop` وحجب `Debug` ومقارنة ثابتة الزمن | `cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives` |
 | **`token-primitives`** | مشترك (المستويات 5 و 6 و 9) | مكتبة بدائيات رموز تشفيرية مشتركة تحت `#![forbid(unsafe_code)]`: ترميز `Base64`/`Base64url` و`hex`، وسم `HMAC-SHA256`، تأطير `PAE`، تشفير `PASETO v4.local`، والتحقق من `PKCE S256` بزمن ثابت والتحقق الصارم من `JWT` (`jwt`) (يُعاد تصديرها من `level-09-crypto-pqc::tokens` وتفوّض إليها حزمتا المستويين 5 و 6) | `cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives` |
 | **`ttl-store`** | مشترك (المستويان 5 و 6) | مخزن TTL محصور السعة بصفر تبعيات خارجية تحت `#![forbid(unsafe_code)]`: `BoundedTtlStore<K, V>` وسياسات الامتلاء `OverflowPolicy::{RejectOnFull, EvictSoonest}` لتخزين مفاتيح التكافؤ وإلغاء الرموز ومحدّدات المعدل ومضادات إعادة تشغيل Webhooks | `cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store` |
+| **`rl-alloc-counter`** | مشترك (`dev-dependencies` فقط) | حزمة معزولة بصفر تبعيات خارجية للتنفيذ الوحيد المدقَّق لـ `GlobalAlloc` عبر `CountingAllocator` و `AllocStats` و `AllocDelta` و `measure_allocs` و `assert_zero_allocs` | `cargo test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter` |
 | **`rl-test-utils`** | مشترك (`dev-dependencies` فقط) | حزمة أدوات اختبار وقت الترجمة تحت `#![no_std]` و`#![forbid(unsafe_code)]`: `assert_send_sync` و`assert_send_sync_static`، و`assert_zeroize_on_drop` تحت ميزة `zeroize` الاختيارية | `cargo test --locked --manifest-path examples/Cargo.toml -p rl-test-utils --all-features` |
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 20 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 21 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc
