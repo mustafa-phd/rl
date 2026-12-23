@@ -402,28 +402,54 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `safe_prefix(s: &str, max_bytes: usize) -> &str` تقتطع أطول بادئة من `s` لا يتجاوز طولها بالبايتات `max_bytes` **دون التسبب بأي `panic!`** (باستخدام `floor_char_boundary` أو البحث العكسي بـ `is_char_boundary`)، واختبرها مع `"سلام"` وحدود `3` و `4` و `10`.
+اكتب دالة `split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str)` تقسّم `s` إلى زوج `(head, tail)` عند أقرب حدّ حرف `UTF-8` صالح يساوي أو يتجاوز `min_bytes` **دون أي `panic!`** (بالتقدّم عبر `is_char_boundary` أو `ceil_char_boundary` ثم `s.split_at(cut)`).
+
+- أعد `("", s)` عند `min_bytes == 0`، وأعد `(s, "")` عند `min_bytes >= s.len()`.
+- اختبرها على نص عربي وإيموجي بـ 4 بايتات ونص فارغ، عند إزاحات وسط الحروف والحدود الدقيقة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn safe_prefix(s: &str, max_bytes: usize) -> &str {
-    if max_bytes >= s.len() {
-        return s;
+fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {
+    if min_bytes >= s.len() {
+        return (s, "");
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
+    let mut cut = min_bytes;
+    // نتقدّم 3 بايتات على الأكثر حتى نخرج من بايتات التكملة (10xxxxxx)
+    while !s.is_char_boundary(cut) {
+        cut += 1;
     }
-    &s[..end]
+    s.split_at(cut)
 }
 
 fn main() {
-    assert_eq!(safe_prefix("سلام", 3), "س");   // 2 بايت (البايت 3 داخل حرف 'ل')
-    assert_eq!(safe_prefix("سلام", 4), "سل");  // 4 بايتات
-    assert_eq!(safe_prefix("سلام", 10), "سلام");
-    println!("safe_prefix verified: '{}'", safe_prefix("سلام", 3));
+    // نص عربي: كل حرف = 2 بايت ("سلام" = 8 بايتات)
+    assert_eq!(split_at_ceil_boundary("سلام", 0), ("", "سلام"));
+    assert_eq!(split_at_ceil_boundary("سلام", 1), ("س", "لام"));  // وسط 'س' -> يرتفع إلى 2
+    assert_eq!(split_at_ceil_boundary("سلام", 3), ("سل", "ام"));  // وسط 'ل' -> يرتفع إلى 4
+    assert_eq!(split_at_ceil_boundary("سلام", 4), ("سل", "ام"));  // حدّ دقيق
+    assert_eq!(split_at_ceil_boundary("سلام", 8), ("سلام", ""));  // مساوٍ للطول
+    assert_eq!(split_at_ceil_boundary("سلام", 10), ("سلام", "")); // يتجاوز الطول
+
+    // إيموجي بـ 4 بايتات: 'ع' (2) + '🦀' (4) + '!' (1) = 7 بايتات
+    let emoji = "ع🦀!";
+    assert_eq!(split_at_ceil_boundary(emoji, 0), ("", "ع🦀!"));
+    assert_eq!(split_at_ceil_boundary(emoji, 2), ("ع", "🦀!"));   // حدّ دقيق
+    assert_eq!(split_at_ceil_boundary(emoji, 3), ("ع🦀", "!"));   // وسط الإيموجي -> يرتفع إلى 6
+    assert_eq!(split_at_ceil_boundary(emoji, 5), ("ع🦀", "!"));   // آخر بايت تكملة في الإيموجي
+    assert_eq!(split_at_ceil_boundary(emoji, 6), ("ع🦀", "!"));   // حدّ دقيق
+    assert_eq!(split_at_ceil_boundary(emoji, 7), ("ع🦀!", ""));
+    assert_eq!(split_at_ceil_boundary(emoji, 20), ("ع🦀!", ""));
+
+    // سلسلة فارغة
+    assert_eq!(split_at_ceil_boundary("", 0), ("", ""));
+    assert_eq!(split_at_ceil_boundary("", 5), ("", ""));
+
+    // يطابق ceil_char_boundary القياسية
+    let (head, tail) = split_at_ceil_boundary(emoji, 3);
+    assert_eq!((head, tail), emoji.split_at(emoji.ceil_char_boundary(3)));
+    println!("split_at_ceil_boundary verified: head='{head}' | tail='{tail}'");
 }
 ```
 
