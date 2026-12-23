@@ -171,18 +171,28 @@ pub fn split_borrow_add(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReborrowReceipt(usize);
 
-/// دالة مساعدة عامة تقبل أي `T: DerefMut` بالقيمة وتُعيد نتيجة الإغلاق مقترنة بإيصال [`ReborrowReceipt`]
-/// مربوط بهوية عنوان المخزن الهدف (`std::ptr::from_mut`).
+/// تمرير مرجع متغير (`&mut`) إلى معامل عام `T` ينقله بالقيمة (`Move`) بدل إعادة استعارته تلقائيًا.
 ///
-/// تمرير `r: &mut String` مباشرةً إلى معامل عام `T` ينقله (`Move`) بدل إعادة استعارته تلقائيًا،
-/// ما لم يُجرِ المستدعي إعادة استعارة صريحة (`&mut *buf`).
-pub fn apply_generic<T: std::ops::DerefMut, R, F: FnOnce(T) -> R>(
-    mut val: T,
-    f: F,
-) -> (R, ReborrowReceipt) {
+/// - **لماذا يحدث النقل؟** المرجع المتغير `&mut` ليس `Copy`، والمترجم لا يُدرج إعادة استعارة ضمنية
+///   إلا حين يكون نوع المعامل المتوقَّع مرجعًا متغيرًا صريحًا (`&mut _`)؛ أمّا المعامل العام `T`
+///   فيقبل القيمة بالملكية مباشرةً.
+/// - **سلوك الدالة:** تقبل أي `T: DerefMut` بالقيمة، تنفّذ الإغلاق `f` (بلا قيمة عائدة)،
+///   وتُعيد [`ReborrowReceipt`] مربوطًا بعنوان المخزن الهدف (`std::ptr::from_mut`) فقط.
+///   لإبقاء المرجع الأصلي صالحًا بعدها، يحتاج المستدعي إلى إعادة استعارة صريحة قبل التمرير.
+///
+/// ```compile_fail,E0382
+/// use ex_01_ownership::apply_generic;
+///
+/// let mut text = String::from("ok");
+/// let r: &mut String = &mut text;
+/// // ❌ خطأ ترجمة E0382: تمرير `r` مباشرةً إلى معامل عام `T` ينقله بدل إعادة استعارته تلقائيًا
+/// let _receipt = apply_generic(r, |s| s.push('!'));
+/// r.push('?');
+/// ```
+pub fn apply_generic<T: std::ops::DerefMut, F: FnOnce(T)>(mut val: T, f: F) -> ReborrowReceipt {
     let target_addr = std::ptr::from_mut(&mut *val).cast::<()>().addr();
-    let result = f(val);
-    (result, ReborrowReceipt(target_addr))
+    f(val);
+    ReborrowReceipt(target_addr)
 }
 
 /// ألحِق `first` بـ `buf` عبر تمرير `buf` إلى [`apply_generic`] دون استهلاكه،
@@ -200,7 +210,7 @@ pub fn reborrow_through_generic(
     first: &str,
     second: &str,
 ) -> (usize, ReborrowReceipt) {
-    let _ = apply_generic::<&mut String, (), fn(&mut String)>;
+    let _ = apply_generic::<&mut String, fn(&mut String)>;
     todo!("أكمل reborrow_through_generic مع تمرير buf إلى apply_generic وإرجاع الإيصال")
 }
 
