@@ -7,9 +7,11 @@
 //! 2. **مجمّع أنوية معالج ثابت (`DedicatedCpuPool`) مع `tokio::sync::oneshot`**: عزل الحسابات الكثيفة
 //!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة المفاعِل (`Reactor`) واستنزاف خيوط الحجب.
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
@@ -22,6 +24,8 @@ pub enum BlockingError {
     Closed,
     /// انهار التنفيذ داخل الخيط العامل (`panic!`) أو انقطع المرسِل قبل إرسال النتيجة.
     WorkerPanicked,
+    /// فشل نظام التشغيل في إنشاء خيط عامل جديد.
+    ThreadSpawnFailed(String),
 }
 
 impl fmt::Display for BlockingError {
@@ -30,6 +34,9 @@ impl fmt::Display for BlockingError {
             Self::Overloaded => write!(f, "blocking/CPU pool is overloaded (load shed)"),
             Self::Closed => write!(f, "blocking/CPU pool is closed"),
             Self::WorkerPanicked => write!(f, "blocking/CPU worker panicked"),
+            Self::ThreadSpawnFailed(err) => {
+                write!(f, "failed to spawn dedicated CPU worker thread: {err}")
+            }
         }
     }
 }
@@ -65,10 +72,9 @@ pub struct BoundedBlockingPool {
 
 impl BoundedBlockingPool {
     /// إنشاء مجمّع حاجب محدود بسقف `max_concurrent` مهمة متزامنة.
-    pub fn new(max_concurrent: usize) -> Self {
-        assert!(max_concurrent > 0, "max_concurrent must be greater than 0");
+    pub fn new(max_concurrent: NonZeroUsize) -> Self {
         Self {
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            semaphore: Arc::new(Semaphore::new(max_concurrent.get())),
             active: Arc::new(AtomicUsize::new(0)),
             peak_active: Arc::new(AtomicUsize::new(0)),
         }
@@ -141,51 +147,101 @@ impl BoundedBlockingPool {
 
 type CpuJob = Box<dyn FnOnce() + Send + 'static>;
 
+struct CpuQueueState {
+    queue: VecDeque<CpuJob>,
+    capacity: usize,
+    closed: bool,
+}
+
+struct CpuQueue {
+    state: Mutex<CpuQueueState>,
+    available: Condvar,
+}
+
+impl CpuQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(CpuQueueState {
+                queue: VecDeque::with_capacity(capacity),
+                capacity,
+                closed: false,
+            }),
+            available: Condvar::new(),
+        }
+    }
+
+    fn close(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.closed = true;
+        drop(guard);
+        self.available.notify_all();
+    }
+}
+
 /// مجمّع خيوط CPU مخصّص ثابت الحجم (يمثّل معمارية `rayon::ThreadPool` + `tokio::sync::oneshot` بلا تبعيات إضافية).
 ///
 /// يفصل الحسابات الكثيفة على المعالج عن خيوط Tokio وخيوط `spawn_blocking`، ويفرض ضغطًا عكسيًا عبر طابور محدود.
 pub struct DedicatedCpuPool {
-    tx: Option<std_mpsc::SyncSender<CpuJob>>,
+    queue: Arc<CpuQueue>,
     workers: Vec<thread::JoinHandle<()>>,
 }
 
 impl DedicatedCpuPool {
     /// إنشاء مجمّع بعدد ثابت من خيوط المعالج `num_threads` وسعة طابور محدودة `queue_capacity`.
-    pub fn new(num_threads: usize, queue_capacity: usize) -> Self {
-        assert!(num_threads > 0, "num_threads must be greater than 0");
-        assert!(queue_capacity > 0, "queue_capacity must be greater than 0");
-
-        let (tx, rx) = std_mpsc::sync_channel::<CpuJob>(queue_capacity);
-        let shared_rx = Arc::new(Mutex::new(rx));
+    pub fn new(
+        num_threads: NonZeroUsize,
+        queue_capacity: NonZeroUsize,
+    ) -> Result<Self, BlockingError> {
+        let num_threads = num_threads.get();
+        let queue = Arc::new(CpuQueue::new(queue_capacity.get()));
         let mut workers = Vec::with_capacity(num_threads);
 
         for idx in 0..num_threads {
-            let rx = Arc::clone(&shared_rx);
-            let handle = thread::Builder::new()
+            let worker_queue = Arc::clone(&queue);
+            let spawn_res = thread::Builder::new()
                 .name(format!("dedicated-cpu-{idx}"))
                 .spawn(move || {
                     loop {
                         let next_job = {
-                            let guard = rx.lock().expect("cpu pool receiver mutex poisoned");
-                            guard.recv()
+                            let mut guard = worker_queue
+                                .state
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            loop {
+                                if let Some(job) = guard.queue.pop_front() {
+                                    break Some(job);
+                                }
+                                if guard.closed {
+                                    break None;
+                                }
+                                guard = worker_queue
+                                    .available
+                                    .wait(guard)
+                                    .unwrap_or_else(PoisonError::into_inner);
+                            }
                         };
                         match next_job {
-                            Ok(job) => {
+                            Some(job) => {
                                 // عزل الانهيار لكل مهمة حتى يبقى الخيط حيًا في الحلقة؛ إسقاط reply_tx يُعيد WorkerPanicked
                                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                             }
-                            Err(_) => break, // إغلاق المرسِل ينهي خيط المعالج بنظافة
+                            None => break, // إغلاق الطابور وتفريغه ينهي خيط المعالج بنظافة
                         }
                     }
-                })
-                .expect("failed to spawn dedicated CPU worker thread");
-            workers.push(handle);
+                });
+            match spawn_res {
+                Ok(handle) => workers.push(handle),
+                Err(err) => {
+                    queue.close();
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    return Err(BlockingError::ThreadSpawnFailed(err.to_string()));
+                }
+            }
         }
 
-        Self {
-            tx: Some(tx),
-            workers,
-        }
+        Ok(Self { queue, workers })
     }
 
     /// إرسال مهمة حسابية إلى مجمّع المعالج المخصّص واستلام النتيجة عبر `tokio::sync::oneshot`.
@@ -196,7 +252,6 @@ impl DedicatedCpuPool {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let tx = self.tx.as_ref().ok_or(BlockingError::Closed)?;
         let (reply_tx, reply_rx) = oneshot::channel::<R>();
 
         let job: CpuJob = Box::new(move || {
@@ -204,16 +259,28 @@ impl DedicatedCpuPool {
             let _ = reply_tx.send(output);
         });
 
-        match tx.try_send(job) {
-            Ok(()) => reply_rx.await.map_err(|_| BlockingError::WorkerPanicked),
-            Err(std_mpsc::TrySendError::Full(_)) => Err(BlockingError::Overloaded),
-            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(BlockingError::Closed),
+        {
+            let mut guard = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.closed {
+                return Err(BlockingError::Closed);
+            }
+            if guard.queue.len() >= guard.capacity {
+                return Err(BlockingError::Overloaded);
+            }
+            guard.queue.push_back(job);
         }
+        self.queue.available.notify_one();
+
+        reply_rx.await.map_err(|_| BlockingError::WorkerPanicked)
     }
 
-    /// إغلاق القناة والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب مفاعِل Tokio.
+    /// إغلاق الطابور والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب مفاعِل Tokio.
     pub async fn shutdown(mut self) {
-        self.tx.take();
+        self.queue.close();
         let workers = std::mem::take(&mut self.workers);
         if workers.is_empty() {
             return;
@@ -229,9 +296,9 @@ impl DedicatedCpuPool {
 
 impl Drop for DedicatedCpuPool {
     fn drop(&mut self) {
-        // إغلاق القناة وفصل مقابض الخيوط دون `worker.join()` المتزامن لتجنب حجب خيوط Tokio عند الخروج المبكر.
+        // إغلاق الطابور وفصل مقابض الخيوط دون `worker.join()` المتزامن لتجنب حجب خيوط Tokio عند الخروج المبكر.
         // للانتظار النظيف حتى انتهاء جميع خيوط المعالج استخدم `cpu_pool.shutdown().await`.
-        self.tx.take();
+        self.queue.close();
         self.workers.clear();
     }
 }
@@ -245,9 +312,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bounded_spawn_blocking_respects_cap_and_releases_on_panic() {
-        let cap = 2;
+        let cap = const { NonZeroUsize::new(2).unwrap() };
         let pool = BoundedBlockingPool::new(cap);
-        let barrier = Arc::new(Barrier::new(cap));
+        let barrier = Arc::new(Barrier::new(cap.get()));
 
         // 1) تشغيل 4 مهام حاجبة مع حاجز ثنائي يثبت تزامن مهمتين فعليًا دون تجاوز السقف 2
         let mut handles = Vec::new();
@@ -268,9 +335,9 @@ mod tests {
             results.push(handle.await.unwrap().unwrap());
         }
         assert_eq!(results, vec![0, 10, 20, 30]);
-        assert_eq!(pool.peak_active(), cap);
+        assert_eq!(pool.peak_active(), cap.get());
         assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available_permits(), cap);
+        assert_eq!(pool.available_permits(), cap.get());
 
         // 2) التحقق من تحرير التصريح عبر RAII حتى عند حدوث panic داخل الإغلاق الحاجب
         let panicked = pool
@@ -278,12 +345,12 @@ mod tests {
             .await;
         assert_eq!(panicked, Err(BlockingError::WorkerPanicked));
         assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available_permits(), cap);
+        assert_eq!(pool.available_permits(), cap.get());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn try_run_blocking_sheds_load_when_saturated() {
-        let pool = BoundedBlockingPool::new(1);
+        let pool = BoundedBlockingPool::new(NonZeroUsize::MIN);
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
 
@@ -315,7 +382,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dedicated_cpu_pool_isolates_compute_and_returns_via_oneshot() {
-        let cpu_pool = DedicatedCpuPool::new(2, 4);
+        let cpu_pool = DedicatedCpuPool::new(
+            const { NonZeroUsize::new(2).unwrap() },
+            const { NonZeroUsize::new(4).unwrap() },
+        )
+        .unwrap();
 
         let (thread_name, checksum) = cpu_pool
             .try_compute(|| {
@@ -336,10 +407,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dedicated_cpu_pool_survives_more_panics_than_worker_threads() {
-        let num_threads = 2;
-        let cpu_pool = DedicatedCpuPool::new(num_threads, 4);
+        let num_threads = const { NonZeroUsize::new(2).unwrap() };
+        let cpu_pool =
+            DedicatedCpuPool::new(num_threads, const { NonZeroUsize::new(4).unwrap() }).unwrap();
 
-        for idx in 0..(num_threads + 2) {
+        for idx in 0..(num_threads.get() + 2) {
             let panicked: Result<u64, BlockingError> = cpu_pool
                 .try_compute(move || panic!("simulated CPU worker panic #{idx}"))
                 .await;
@@ -351,9 +423,71 @@ mod tests {
         cpu_pool.shutdown().await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dedicated_cpu_pool_sheds_load_when_bounded_queue_is_full() {
+        let cpu_pool =
+            Arc::new(DedicatedCpuPool::new(NonZeroUsize::MIN, NonZeroUsize::MIN).unwrap());
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let release_barrier = Arc::new(Barrier::new(2));
+
+        let pool_first = Arc::clone(&cpu_pool);
+        let release_worker = Arc::clone(&release_barrier);
+        let first = tokio::spawn(async move {
+            pool_first
+                .try_compute(move || {
+                    let _ = started_tx.send(());
+                    release_worker.wait();
+                    10u32
+                })
+                .await
+        });
+
+        // العامل الوحيد الآن مشغول بالمهمة الأولى
+        started_rx.await.unwrap();
+
+        // المهمة الثانية تشغل الخانة الوحيدة في الطابور المحدود (capacity = 1)
+        let pool_second = Arc::clone(&cpu_pool);
+        let second = tokio::spawn(async move { pool_second.try_compute(|| 20u32).await });
+
+        // ننتظر حتى تُدرج المهمة الثانية في الطابور
+        while cpu_pool
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .queue
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+
+        // المهمة الثالثة تُرفض فورًا بـ Overloaded دون حجب أو Deadlock
+        assert_eq!(
+            cpu_pool.try_compute(|| 30u32).await,
+            Err(BlockingError::Overloaded)
+        );
+
+        tokio::task::spawn_blocking(move || {
+            release_barrier.wait();
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(first.await.unwrap(), Ok(10));
+        assert_eq!(second.await.unwrap(), Ok(20));
+
+        let owned = Arc::try_unwrap(cpu_pool)
+            .ok()
+            .expect("sole owner before shutdown");
+        owned.shutdown().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_tasks() {
-        let cpu_pool = Arc::new(DedicatedCpuPool::new(1, 2));
+        let cpu_pool = Arc::new(
+            DedicatedCpuPool::new(NonZeroUsize::MIN, const { NonZeroUsize::new(2).unwrap() })
+                .unwrap(),
+        );
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let release_barrier = Arc::new(Barrier::new(2));
         let finished = Arc::new(AtomicBool::new(false));
@@ -405,7 +539,13 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dedicated_cpu_pool_shutdown_joins_workers_off_reactor() {
-        let cpu_pool = Arc::new(DedicatedCpuPool::new(2, 4));
+        let cpu_pool = Arc::new(
+            DedicatedCpuPool::new(
+                const { NonZeroUsize::new(2).unwrap() },
+                const { NonZeroUsize::new(4).unwrap() },
+            )
+            .unwrap(),
+        );
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let release_barrier = Arc::new(Barrier::new(2));
         let finished = Arc::new(AtomicBool::new(false));

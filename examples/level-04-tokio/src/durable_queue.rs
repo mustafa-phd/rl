@@ -12,12 +12,13 @@
 //! - **مجمّع عمّال محدود وإيقاف آمن (`Semaphore` + `JoinSet` + `CancellationToken`)**: إيقاف سحب
 //!   عقود جديدة عند `SIGTERM` وتصريف المهام الجارية أو تحرير عقودها صراحةً دون فقدان صامت.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -42,11 +43,11 @@ pub enum JobStatus {
 #[derive(Debug, Clone)]
 pub struct JobRecord {
     pub id: u64,
-    pub idempotency_key: String,
-    pub payload: String,
+    pub idempotency_key: Arc<str>,
+    pub payload: Arc<str>,
     pub status: JobStatus,
     pub attempts: u32,
-    pub max_attempts: u32,
+    pub max_attempts: NonZeroU32,
     pub run_at: Instant,
 }
 
@@ -54,11 +55,11 @@ pub struct JobRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeasedJob {
     pub id: u64,
-    pub idempotency_key: String,
-    pub payload: String,
+    pub idempotency_key: Arc<str>,
+    pub payload: Arc<str>,
     pub lease_token: u64,
     pub attempt: u32,
-    pub max_attempts: u32,
+    pub max_attempts: NonZeroU32,
 }
 
 /// نتيجة محاولة إدراج مهمة بمفتاح عدم تكرار.
@@ -80,15 +81,17 @@ pub enum FailOutcome {
 struct StoreInner {
     next_id: u64,
     next_lease_token: u64,
-    order: VecDeque<u64>,
+    queued_index: BTreeSet<(Instant, u64)>,
+    leased_index: BTreeSet<(Instant, u64)>,
     jobs: HashMap<u64, JobRecord>,
-    by_idempotency_key: HashMap<String, u64>,
+    by_idempotency_key: HashMap<Arc<str>, u64>,
 }
 
 /// مخزن طابور دائم داخل الذاكرة يحاكي دلالات ACID والقيود الفريدة (`UNIQUE`) وعقود الإيجار (`SKIP LOCKED`).
 #[derive(Clone, Default)]
 pub struct DurableJobStore {
     inner: Arc<Mutex<StoreInner>>,
+    notify: Arc<Notify>,
 }
 
 impl DurableJobStore {
@@ -99,93 +102,108 @@ impl DurableJobStore {
     /// إدراج مهمة جديدة مع فرض فهرس فريد على `idempotency_key` (كالكتابة داخل نفس معاملة Outbox).
     pub fn enqueue(
         &self,
-        idempotency_key: impl Into<String>,
-        payload: impl Into<String>,
-        max_attempts: u32,
+        idempotency_key: impl Into<Arc<str>>,
+        payload: impl Into<Arc<str>>,
+        max_attempts: NonZeroU32,
         now: Instant,
     ) -> EnqueueOutcome {
-        assert!(max_attempts > 0, "max_attempts must be greater than 0");
-        let key = idempotency_key.into();
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
+        let key: Arc<str> = idempotency_key.into();
+        let payload: Arc<str> = payload.into();
+        let id = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if let Some(&existing_id) = inner.by_idempotency_key.get(&key) {
-            return EnqueueOutcome::Duplicate(existing_id);
-        }
+            if let Some(&existing_id) = inner.by_idempotency_key.get(key.as_ref()) {
+                return EnqueueOutcome::Duplicate(existing_id);
+            }
 
-        inner.next_id += 1;
-        let id = inner.next_id;
-        let record = JobRecord {
-            id,
-            idempotency_key: key.clone(),
-            payload: payload.into(),
-            status: JobStatus::Queued,
-            attempts: 0,
-            max_attempts,
-            run_at: now,
+            inner.next_id += 1;
+            let id = inner.next_id;
+            let record = JobRecord {
+                id,
+                idempotency_key: Arc::clone(&key),
+                payload,
+                status: JobStatus::Queued,
+                attempts: 0,
+                max_attempts,
+                run_at: now,
+            };
+            inner.by_idempotency_key.insert(key, id);
+            inner.jobs.insert(id, record);
+            inner.queued_index.insert((now, id));
+            id
         };
-        inner.by_idempotency_key.insert(key, id);
-        inner.jobs.insert(id, record);
-        inner.order.push_back(id);
+        self.notify.notify_one();
         EnqueueOutcome::Enqueued(id)
     }
 
     /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`
     /// بشرط `attempts < max_attempts`؛ أمّا العقود المنتهية التي استنفدت محاولاتها فتنتقل مباشرةً إلى `DeadLetter`).
+    ///
+    /// يعمل بزمن `O(log M)` فوق الفهارس النشطة فقط (`queued_index` و`leased_index`) دون مسح السجلات المكتملة أو الميتة.
     pub fn claim_next(
         &self,
         worker_id: &str,
         lease_duration: Duration,
         now: Instant,
     ) -> Option<LeasedJob> {
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut candidate_id = None;
 
-        for idx in 0..inner.order.len() {
-            let id = inner.order[idx];
+        // 1) فحص العقود النشطة المنتهية أولًا (تُسترد أو تُنقل نهائيًا إلى DLQ وتُزال من الفهرس النشط)
+        while let Some(&(locked_until, id)) = inner.leased_index.first() {
+            if locked_until > now {
+                break;
+            }
+            inner.leased_index.pop_first();
             let Some(job) = inner.jobs.get_mut(&id) else {
                 continue;
             };
-            match &job.status {
-                JobStatus::Queued if job.run_at <= now => {
-                    candidate_id = Some(id);
-                    break;
-                }
-                JobStatus::Leased { locked_until, .. } if *locked_until <= now => {
-                    if job.attempts >= job.max_attempts {
-                        job.status = JobStatus::DeadLetter {
-                            last_error: format!(
-                                "lease expired after exhausting max_attempts ({})",
-                                job.max_attempts
-                            ),
-                        };
-                    } else {
-                        candidate_id = Some(id);
-                        break;
-                    }
-                }
-                _ => {}
+            if job.attempts >= job.max_attempts.get() {
+                job.status = JobStatus::DeadLetter {
+                    last_error: format!(
+                        "lease expired after exhausting max_attempts ({})",
+                        job.max_attempts
+                    ),
+                };
+            } else {
+                candidate_id = Some(id);
+                break;
             }
+        }
+
+        // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نسحب أقرب مهمة جاهزة من الفهرس النشط للطابور
+        if candidate_id.is_none()
+            && let Some(&(run_at, id)) = inner.queued_index.first()
+            && run_at <= now
+        {
+            inner.queued_index.pop_first();
+            candidate_id = Some(id);
         }
 
         let candidate_id = candidate_id?;
         inner.next_lease_token += 1;
         let lease_token = inner.next_lease_token;
-        let job = inner.jobs.get_mut(&candidate_id)?;
-        job.attempts += 1;
-        job.status = JobStatus::Leased {
-            owner: worker_id.to_string(),
-            lease_token,
-            locked_until: now + lease_duration,
+        let locked_until = now + lease_duration;
+        let leased_job = {
+            let job = inner.jobs.get_mut(&candidate_id)?;
+            job.attempts += 1;
+            job.status = JobStatus::Leased {
+                owner: worker_id.to_string(),
+                lease_token,
+                locked_until,
+            };
+            LeasedJob {
+                id: job.id,
+                idempotency_key: Arc::clone(&job.idempotency_key),
+                payload: Arc::clone(&job.payload),
+                lease_token,
+                attempt: job.attempts,
+                max_attempts: job.max_attempts,
+            }
         };
+        inner.leased_index.insert((locked_until, candidate_id));
 
-        Some(LeasedJob {
-            id: job.id,
-            idempotency_key: job.idempotency_key.clone(),
-            payload: job.payload.clone(),
-            lease_token,
-            attempt: job.attempts,
-            max_attempts: job.max_attempts,
-        })
+        Some(leased_job)
     }
 
     /// تمديد إيجار مهمة جارية (`Heartbeat`) بشرط تطابق رمز التسييج `lease_token`.
@@ -196,39 +214,52 @@ impl DurableJobStore {
         lease_duration: Duration,
         now: Instant,
     ) -> bool {
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
-        let Some(job) = inner.jobs.get_mut(&job_id) else {
-            return false;
-        };
-        match &mut job.status {
-            JobStatus::Leased {
-                lease_token: active_token,
-                locked_until,
-                ..
-            } if *active_token == lease_token => {
-                *locked_until = now + lease_duration;
-                true
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let new_locked_until = now + lease_duration;
+        let old_locked_until = {
+            let Some(job) = inner.jobs.get_mut(&job_id) else {
+                return false;
+            };
+            match &mut job.status {
+                JobStatus::Leased {
+                    lease_token: active_token,
+                    locked_until,
+                    ..
+                } if *active_token == lease_token => {
+                    let old = *locked_until;
+                    *locked_until = new_locked_until;
+                    old
+                }
+                _ => return false,
             }
-            _ => false,
-        }
+        };
+        inner.leased_index.remove(&(old_locked_until, job_id));
+        inner.leased_index.insert((new_locked_until, job_id));
+        true
     }
 
     /// تأكيد اكتمال المهمة بعد حفظ الأثر الجانبي (`ACK after commit`) مع تسييج `lease_token`.
     pub fn ack_completed(&self, job_id: u64, lease_token: u64) -> bool {
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
-        let Some(job) = inner.jobs.get_mut(&job_id) else {
-            return false;
-        };
-        match &job.status {
-            JobStatus::Leased {
-                lease_token: active_token,
-                ..
-            } if *active_token == lease_token => {
-                job.status = JobStatus::Completed;
-                true
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let old_locked_until = {
+            let Some(job) = inner.jobs.get_mut(&job_id) else {
+                return false;
+            };
+            match &job.status {
+                JobStatus::Leased {
+                    lease_token: active_token,
+                    locked_until,
+                    ..
+                } if *active_token == lease_token => {
+                    let old = *locked_until;
+                    job.status = JobStatus::Completed;
+                    old
+                }
+                _ => return false,
             }
-            _ => false,
-        }
+        };
+        inner.leased_index.remove(&(old_locked_until, job_id));
+        true
     }
 
     /// تسجيل فشل محاولة: إعادة الجدولة بتراجع أُسّي أو النقل إلى DLQ عند بلوغ `max_attempts`.
@@ -240,56 +271,97 @@ impl DurableJobStore {
         backoff_delay: Duration,
         now: Instant,
     ) -> FailOutcome {
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
-        let Some(job) = inner.jobs.get_mut(&job_id) else {
-            return FailOutcome::StaleLeaseIgnored;
-        };
-        let valid_lease = matches!(
-            &job.status,
-            JobStatus::Leased {
-                lease_token: active_token,
-                ..
-            } if *active_token == lease_token
-        );
-        if !valid_lease {
-            return FailOutcome::StaleLeaseIgnored;
-        }
-
-        if job.attempts >= job.max_attempts {
-            job.status = JobStatus::DeadLetter {
-                last_error: error_msg.into(),
+        let outcome = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let old_locked_until = {
+                let Some(job) = inner.jobs.get(&job_id) else {
+                    return FailOutcome::StaleLeaseIgnored;
+                };
+                match &job.status {
+                    JobStatus::Leased {
+                        lease_token: active_token,
+                        locked_until,
+                        ..
+                    } if *active_token == lease_token => *locked_until,
+                    _ => return FailOutcome::StaleLeaseIgnored,
+                }
             };
-            FailOutcome::MovedToDlq
-        } else {
-            job.status = JobStatus::Queued;
-            job.run_at = now + backoff_delay;
-            FailOutcome::Rescheduled
-        }
+            inner.leased_index.remove(&(old_locked_until, job_id));
+
+            let Some(job) = inner.jobs.get_mut(&job_id) else {
+                return FailOutcome::StaleLeaseIgnored;
+            };
+            if job.attempts >= job.max_attempts.get() {
+                job.status = JobStatus::DeadLetter {
+                    last_error: error_msg.into(),
+                };
+                FailOutcome::MovedToDlq
+            } else {
+                let run_at = now + backoff_delay;
+                job.status = JobStatus::Queued;
+                job.run_at = run_at;
+                inner.queued_index.insert((run_at, job_id));
+                FailOutcome::Rescheduled
+            }
+        };
+        self.notify.notify_one();
+        outcome
     }
 
     /// تحرير مبكر لعقد الإيجار عند الإيقاف الآمن (`Graceful Shutdown`) دون احتساب محاولة فاشلة جديدة.
     pub fn release_lease(&self, job_id: u64, lease_token: u64, now: Instant) -> bool {
-        let mut inner = self.inner.lock().expect("job store mutex poisoned");
-        let Some(job) = inner.jobs.get_mut(&job_id) else {
-            return false;
+        let released = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let old_locked_until = {
+                let Some(job) = inner.jobs.get_mut(&job_id) else {
+                    return false;
+                };
+                match &job.status {
+                    JobStatus::Leased {
+                        lease_token: active_token,
+                        locked_until,
+                        ..
+                    } if *active_token == lease_token => {
+                        let old = *locked_until;
+                        job.attempts = job.attempts.saturating_sub(1);
+                        job.status = JobStatus::Queued;
+                        job.run_at = now;
+                        old
+                    }
+                    _ => return false,
+                }
+            };
+            inner.leased_index.remove(&(old_locked_until, job_id));
+            inner.queued_index.insert((now, job_id));
+            true
         };
-        match &job.status {
-            JobStatus::Leased {
-                lease_token: active_token,
-                ..
-            } if *active_token == lease_token => {
-                job.attempts = job.attempts.saturating_sub(1);
-                job.status = JobStatus::Queued;
-                job.run_at = now;
-                true
-            }
-            _ => false,
+        if released {
+            self.notify.notify_one();
         }
+        released
+    }
+
+    /// أقرب موعد استحقاق في الفهارس النشطة (`run_at` لمهمة مجدولة أو `locked_until` لعقد نشط).
+    /// يعيد `None` عند فراغ الطابور النشط لتمكين العامل الخامل من الانتظار الصامت عبر `Notify`.
+    pub fn next_wake_deadline(&self) -> Option<Instant> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_queued = inner.queued_index.first().map(|&(t, _)| t);
+        let next_leased = inner.leased_index.first().map(|&(t, _)| t);
+        match (next_queued, next_leased) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    /// مستقبل إشعار يُوقِظ العامل فورًا عند إدراج أو تحرير أو إعادة جدولة مهمة.
+    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
     }
 
     /// قراءة لقطة من سجل مهمة لأغراض الفحص والاختبار.
     pub fn get_job(&self, job_id: u64) -> Option<JobRecord> {
-        let inner = self.inner.lock().expect("job store mutex poisoned");
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.jobs.get(&job_id).cloned()
     }
 }
@@ -324,10 +396,9 @@ pub fn full_jitter_backoff(
 #[derive(Debug, Clone)]
 pub struct WorkerPoolConfig {
     pub worker_id: String,
-    pub max_concurrency: usize,
+    pub max_concurrency: NonZeroUsize,
     pub lease_duration: Duration,
     pub heartbeat_interval: Duration,
-    pub poll_interval: Duration,
     pub base_backoff: Duration,
     pub max_backoff: Duration,
     pub shutdown_grace: Duration,
@@ -369,12 +440,7 @@ where
     H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), String>> + Send + 'static,
 {
-    assert!(
-        config.max_concurrency > 0,
-        "max_concurrency must be greater than 0"
-    );
-
-    let semaphore = Arc::new(Semaphore::new(config.max_concurrency));
+    let semaphore = Arc::new(Semaphore::new(config.max_concurrency.get()));
     let handler = Arc::new(handler);
     let mut join_set: JoinSet<TaskOutcome> = JoinSet::new();
     let mut report = WorkerRunReport::default();
@@ -397,14 +463,32 @@ where
             },
         };
 
+        // تسجيل الاهتمام بالإشعار قبل فحص المخزن لمنع أي فقدان للإيقاظ (Lost Wakeup)
+        let notified = store.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         let Some(job) = store.claim_next(&config.worker_id, config.lease_duration, Instant::now())
         else {
-            // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا ثم ننتظر poll_interval أو الإلغاء
+            // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق دون polling ثابت
             drop(permit);
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(config.poll_interval) => continue,
+            match store.next_wake_deadline() {
+                Some(deadline) => {
+                    let wake_at = tokio::time::Instant::from_std(deadline);
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        _ = &mut notified => continue,
+                        _ = tokio::time::sleep_until(wake_at) => continue,
+                    }
+                }
+                None => {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        _ = &mut notified => continue,
+                    }
+                }
             }
         };
 
@@ -522,15 +606,19 @@ fn record_outcome(report: &mut WorkerRunReport, outcome: TaskOutcome) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Notify;
+
+    const ATTEMPTS_2: NonZeroU32 = NonZeroU32::new(2).unwrap();
+    const ATTEMPTS_3: NonZeroU32 = NonZeroU32::new(3).unwrap();
+    const CONCURRENCY_1: NonZeroUsize = NonZeroUsize::MIN;
+    const CONCURRENCY_2: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
     #[test]
     fn idempotency_key_deduplicates_duplicate_enqueues() {
         let store = DurableJobStore::new();
         let now = Instant::now();
 
-        let first = store.enqueue("order:1001:receipt", "payload-a", 3, now);
-        let second = store.enqueue("order:1001:receipt", "payload-a-dup", 3, now);
+        let first = store.enqueue("order:1001:receipt", "payload-a", ATTEMPTS_3, now);
+        let second = store.enqueue("order:1001:receipt", "payload-a-dup", ATTEMPTS_3, now);
 
         assert_eq!(first, EnqueueOutcome::Enqueued(1));
         assert_eq!(second, EnqueueOutcome::Duplicate(1));
@@ -542,7 +630,7 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(10);
 
-        store.enqueue("invoice:42", "send-email", 3, t0);
+        store.enqueue("invoice:42", "send-email", ATTEMPTS_3, t0);
 
         // 1) العامل الأول يسحب المهمة ثم "يتعطل" دون ACK
         let lease1 = store.claim_next("worker-a", lease, t0).unwrap();
@@ -580,7 +668,7 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(10);
 
-        store.enqueue("video:transcode:9", "4k.mp4", 3, t0);
+        store.enqueue("video:transcode:9", "4k.mp4", ATTEMPTS_3, t0);
         let claimed = store.claim_next("worker-slow", lease, t0).unwrap();
 
         // عند الثانية 7 يمدّد العامل الحي إيجاره 10 ثوانٍ إضافية (حتى الثانية 17)
@@ -601,7 +689,7 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(5);
 
-        store.enqueue("poison:7", "malformed-json", 2, t0);
+        store.enqueue("poison:7", "malformed-json", ATTEMPTS_2, t0);
 
         // المحاولة 1: تفشل فتُعاد جدولتها مع تراجع أُسّي
         let j1 = store.claim_next("worker-1", lease, t0).unwrap();
@@ -650,8 +738,8 @@ mod tests {
     async fn graceful_shutdown_drains_inflight_and_releases_cancelled_leases() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:ok", "fast", 3, now);
-        store.enqueue("job:slow-cancel", "wait-for-shutdown", 3, now);
+        store.enqueue("job:ok", "fast", ATTEMPTS_3, now);
+        store.enqueue("job:slow-cancel", "wait-for-shutdown", ATTEMPTS_3, now);
 
         let cancel = CancellationToken::new();
         let started_slow = Arc::new(Notify::new());
@@ -664,10 +752,9 @@ mod tests {
 
         let config = WorkerPoolConfig {
             worker_id: "node-1".to_string(),
-            max_concurrency: 2,
+            max_concurrency: CONCURRENCY_2,
             lease_duration: Duration::from_secs(5),
             heartbeat_interval: Duration::from_millis(20),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(100),
             shutdown_grace: Duration::from_secs(2),
@@ -682,7 +769,7 @@ mod tests {
                 let seen = Arc::clone(&seen_h);
                 async move {
                     seen.fetch_add(1, Ordering::AcqRel);
-                    if job.payload == "fast" {
+                    if job.payload.as_ref() == "fast" {
                         completed_fast.notify_one();
                         Ok(())
                     } else {
@@ -715,7 +802,7 @@ mod tests {
     async fn aborted_worker_after_shutdown_grace_stops_heartbeat_and_allows_reclaim() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:hung-abort", "hang", 3, now);
+        store.enqueue("job:hung-abort", "hang", ATTEMPTS_3, now);
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -724,10 +811,9 @@ mod tests {
         let lease_duration = Duration::from_millis(120);
         let config = WorkerPoolConfig {
             worker_id: "node-hung".to_string(),
-            max_concurrency: 1,
+            max_concurrency: CONCURRENCY_1,
             lease_duration,
             heartbeat_interval: Duration::from_millis(20),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(40),
@@ -764,7 +850,7 @@ mod tests {
     async fn panicking_handler_stops_heartbeat_and_allows_reclaim() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:panic-handler", "boom", 3, now);
+        store.enqueue("job:panic-handler", "boom", ATTEMPTS_3, now);
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -773,10 +859,9 @@ mod tests {
         let lease_duration = Duration::from_millis(120);
         let config = WorkerPoolConfig {
             worker_id: "node-panic".to_string(),
-            max_concurrency: 1,
+            max_concurrency: CONCURRENCY_1,
             lease_duration,
             heartbeat_interval: Duration::from_millis(20),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(200),
@@ -814,8 +899,13 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(5);
 
-        store.enqueue("poison:expired", "crash-loop", 2, t0);
-        store.enqueue("healthy:next", "ok", 2, t0 + Duration::from_secs(12));
+        store.enqueue("poison:expired", "crash-loop", ATTEMPTS_2, t0);
+        store.enqueue(
+            "healthy:next",
+            "ok",
+            ATTEMPTS_2,
+            t0 + Duration::from_secs(12),
+        );
 
         // المحاولة 1: يُسحب العقد ثم ينهار العامل دون fail_or_dlq
         let j1 = store.claim_next("worker-1", lease, t0).unwrap();
@@ -853,8 +943,8 @@ mod tests {
     async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:victim", "victim", 3, now);
-        store.enqueue("job:sibling", "sibling", 3, now);
+        store.enqueue("job:victim", "victim", ATTEMPTS_3, now);
+        store.enqueue("job:sibling", "sibling", ATTEMPTS_3, now);
 
         let cancel = CancellationToken::new();
         let victim_started = Arc::new(Notify::new());
@@ -871,10 +961,9 @@ mod tests {
 
         let config = WorkerPoolConfig {
             worker_id: "node-1".to_string(),
-            max_concurrency: 2,
+            max_concurrency: CONCURRENCY_2,
             lease_duration: Duration::from_secs(5),
             heartbeat_interval: Duration::from_millis(20),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -890,7 +979,7 @@ mod tests {
                 let sibling_done = Arc::clone(&sibling_done_h);
                 let sibling_saw_cancel = Arc::clone(&sibling_saw_cancel_h);
                 async move {
-                    if job.payload == "victim" {
+                    if job.payload.as_ref() == "victim" {
                         victim_started.notify_one();
                         stop.cancelled().await;
                         victim_cancelled.notify_one();
@@ -958,7 +1047,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_lease_on_ack_completed_counts_as_fenced_only() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-ack", "ack", 3, Instant::now());
+        store.enqueue("job:stale-ack", "ack", ATTEMPTS_3, Instant::now());
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -971,10 +1060,9 @@ mod tests {
 
         let config = WorkerPoolConfig {
             worker_id: "node-1".to_string(),
-            max_concurrency: 1,
+            max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
             heartbeat_interval: Duration::from_secs(60),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1032,7 +1120,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_lease_on_release_lease_counts_as_fenced_not_released_on_shutdown() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-release", "release", 3, Instant::now());
+        store.enqueue("job:stale-release", "release", ATTEMPTS_3, Instant::now());
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1040,10 +1128,9 @@ mod tests {
 
         let config = WorkerPoolConfig {
             worker_id: "node-1".to_string(),
-            max_concurrency: 1,
+            max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
             heartbeat_interval: Duration::from_secs(60),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1095,7 +1182,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_lease_on_fail_or_dlq_counts_as_fenced_not_retried() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-fail", "fail", 3, Instant::now());
+        store.enqueue("job:stale-fail", "fail", ATTEMPTS_3, Instant::now());
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1108,10 +1195,9 @@ mod tests {
 
         let config = WorkerPoolConfig {
             worker_id: "node-1".to_string(),
-            max_concurrency: 1,
+            max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
             heartbeat_interval: Duration::from_secs(60),
-            poll_interval: Duration::from_millis(10),
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1196,5 +1282,167 @@ mod tests {
             ),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn claim_next_stays_constant_work_after_10000_completed_jobs() {
+        let store = DurableJobStore::new();
+        let t0 = Instant::now();
+        let lease = Duration::from_secs(5);
+
+        // 1) إدراج وإكمال 10,000 مهمة لتكديس تاريخ كبير من السجلات المنتهية
+        for i in 0..10_000u64 {
+            let key = format!("history:{i}");
+            let outcome = store.enqueue(key, "completed-payload", ATTEMPTS_2, t0);
+            assert_eq!(outcome, EnqueueOutcome::Enqueued(i + 1));
+            let claimed = store.claim_next("worker-hist", lease, t0).unwrap();
+            assert_eq!(claimed.id, i + 1);
+            assert!(store.ack_completed(claimed.id, claimed.lease_token));
+        }
+
+        // التحقق أن الفهارس النشطة فارغة تمامًا رغم وجود 10,000 سجل مكتمل في المخزن
+        {
+            let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(inner.jobs.len(), 10_000);
+            assert!(
+                inner.queued_index.is_empty(),
+                "completed jobs must not remain in queued_index"
+            );
+            assert!(
+                inner.leased_index.is_empty(),
+                "completed jobs must not remain in leased_index"
+            );
+        }
+        assert_eq!(store.next_wake_deadline(), None);
+
+        // 2) إضافة مهمة نشطة واحدة والتحقق من عمل O(log M) ومشاركة Arc<str> دون نسخ سلسل نصية
+        let active_key: Arc<str> = Arc::from("active:after-10k");
+        let active_payload: Arc<str> = Arc::from("zero-copy-payload");
+        let EnqueueOutcome::Enqueued(active_id) = store.enqueue(
+            Arc::clone(&active_key),
+            Arc::clone(&active_payload),
+            ATTEMPTS_2,
+            t0,
+        ) else {
+            panic!("expected new active job to be enqueued");
+        };
+
+        let claimed = store.claim_next("worker-active", lease, t0).unwrap();
+        assert_eq!(claimed.id, active_id);
+        assert!(Arc::ptr_eq(&claimed.idempotency_key, &active_key));
+        assert!(Arc::ptr_eq(&claimed.payload, &active_payload));
+
+        {
+            let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(inner.queued_index.is_empty());
+            assert_eq!(inner.leased_index.len(), 1);
+        }
+
+        assert!(store.ack_completed(claimed.id, claimed.lease_token));
+        assert_eq!(store.next_wake_deadline(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_polling() {
+        let store = DurableJobStore::new();
+        assert_eq!(store.next_wake_deadline(), None);
+
+        let cancel = CancellationToken::new();
+        let processed_tx = Arc::new(Notify::new());
+        let processed_count = Arc::new(AtomicUsize::new(0));
+
+        let processed_tx_h = Arc::clone(&processed_tx);
+        let processed_count_h = Arc::clone(&processed_count);
+
+        let config = WorkerPoolConfig {
+            worker_id: "node-notify".to_string(),
+            max_concurrency: CONCURRENCY_1,
+            lease_duration: Duration::from_secs(30),
+            heartbeat_interval: Duration::from_secs(15),
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(1),
+        };
+
+        let worker_task = tokio::spawn(run_bounded_worker_pool(
+            store.clone(),
+            config,
+            cancel.clone(),
+            move |_job, _stop| {
+                let processed_tx = Arc::clone(&processed_tx_h);
+                let processed_count = Arc::clone(&processed_count_h);
+                async move {
+                    processed_count.fetch_add(1, Ordering::AcqRel);
+                    processed_tx.notify_one();
+                    Ok(())
+                }
+            },
+        ));
+
+        // إتاحة الفرصة للمجمّع ليدخل حالة الانتظار الصامت على Notify (لا يوجد أي مؤقّت polling)
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // 1) الإيقاظ الفوري عند enqueue
+        let t_enq = Instant::now();
+        store.enqueue("wake:enqueue", "p1", ATTEMPTS_3, t_enq);
+        tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
+            .await
+            .expect("idle worker must wake immediately on enqueue");
+        assert_eq!(processed_count.load(Ordering::Acquire), 1);
+
+        // 2) الإيقاظ الفوري عند release_lease (مهمة مؤجّرة مسبقًا تُحرَّر الآن)
+        let t_rel = Instant::now();
+        store.enqueue(
+            "wake:release",
+            "p2",
+            ATTEMPTS_3,
+            t_rel + Duration::from_secs(60),
+        );
+        let manual_lease = store
+            .claim_next(
+                "external-worker",
+                Duration::from_secs(60),
+                t_rel + Duration::from_secs(60),
+            )
+            .expect("manual lease for release test");
+        assert!(store.release_lease(manual_lease.id, manual_lease.lease_token, Instant::now()));
+        tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
+            .await
+            .expect("idle worker must wake immediately on release_lease");
+        assert_eq!(processed_count.load(Ordering::Acquire), 2);
+
+        // 3) الإيقاظ الفوري عند fail_or_dlq (إعادة جدولة بتأخير 0)
+        let t_fail = Instant::now();
+        store.enqueue(
+            "wake:fail",
+            "p3",
+            ATTEMPTS_3,
+            t_fail + Duration::from_secs(60),
+        );
+        let manual_lease2 = store
+            .claim_next(
+                "external-worker",
+                Duration::from_secs(60),
+                t_fail + Duration::from_secs(60),
+            )
+            .expect("manual lease for fail_or_dlq test");
+        assert_eq!(
+            store.fail_or_dlq(
+                manual_lease2.id,
+                manual_lease2.lease_token,
+                "transient",
+                Duration::ZERO,
+                Instant::now()
+            ),
+            FailOutcome::Rescheduled
+        );
+        tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
+            .await
+            .expect("idle worker must wake immediately on fail_or_dlq");
+        assert_eq!(processed_count.load(Ordering::Acquire), 3);
+
+        cancel.cancel();
+        let report = worker_task.await.unwrap();
+        assert_eq!(report.completed, 3);
     }
 }

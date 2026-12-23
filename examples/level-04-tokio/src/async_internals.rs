@@ -9,7 +9,7 @@
 use bytes::BytesMut;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex as StdMutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, mpsc as std_mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
@@ -107,7 +107,7 @@ impl TimerFuture {
         thread::spawn(move || {
             thread::sleep(delay);
             let waker = {
-                let mut st = reactor_state.lock().expect("timer state poisoned");
+                let mut st = reactor_state.lock().unwrap_or_else(PoisonError::into_inner);
                 st.completed = true;
                 st.waker.take()
             };
@@ -123,7 +123,7 @@ impl Future for TimerFuture {
     type Output = &'static str;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.state.lock().expect("timer state poisoned");
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if st.completed {
             Poll::Ready("woken-by-reactor")
         } else {

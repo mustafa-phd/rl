@@ -15,11 +15,12 @@ pub mod durable_queue;
 pub mod raft_dst;
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// أمر يُرسل إلى عامل خلفي عبر `mpsc` مع قناة `oneshot` لإرجاع الرد مباشرة.
@@ -44,7 +45,7 @@ pub async fn append_without_holding_lock_across_await(
     value: u32,
 ) -> usize {
     let len = {
-        let mut guard = data.lock().expect("mutex poisoned");
+        let mut guard = data.lock().unwrap_or_else(PoisonError::into_inner);
         guard.push(value);
         guard.len()
     }; // سقوط MutexGuard هنا قبل أي نقطة .await
@@ -53,10 +54,8 @@ pub async fn append_without_holding_lock_across_await(
 }
 
 /// نقل عمل حسابي كثيف إلى `spawn_blocking` حتى لا يحجب خيوط منفّذ Tokio.
-pub async fn compute_sum_blocking(n: u64) -> u64 {
-    tokio::task::spawn_blocking(move || (1..=n).sum())
-        .await
-        .expect("blocking task panicked")
+pub async fn compute_sum_blocking(n: u64) -> Result<u64, JoinError> {
+    tokio::task::spawn_blocking(move || (1..=n).sum()).await
 }
 
 /// تشغيل عامل طلب/رد عبر قناة `mpsc` محدودة السعة (Backpressure) + `oneshot` لكل رد.
@@ -209,7 +208,7 @@ impl Drop for ActiveCountGuard {
 /// أو إلغائها أو حدوث panic داخل `work(item).await`.
 pub async fn run_with_semaphore_limit<I, F, Fut, T>(
     items: I,
-    max_concurrent: usize,
+    max_concurrent: NonZeroUsize,
     work: F,
 ) -> BoundedRunStats<T>
 where
@@ -219,9 +218,7 @@ where
     Fut: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    assert!(max_concurrent > 0, "max_concurrent must be greater than 0");
-
-    let semaphore = Arc::new(Semaphore::new(max_concurrent));
+    let semaphore = Arc::new(Semaphore::new(max_concurrent.get()));
     let active = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
     let work = Arc::new(work);
@@ -268,7 +265,7 @@ mod tests {
 
         let (a, b) = tokio::join!(t1, t2);
         assert_eq!(a.unwrap(), 42);
-        assert_eq!(b.unwrap(), 5_050);
+        assert_eq!(b.unwrap().unwrap(), 5_050);
     }
 
     #[tokio::test]
@@ -441,8 +438,8 @@ mod tests {
     #[tokio::test]
     async fn semaphore_acquire_owned_caps_active_concurrency() {
         // حاجز ثنائي حتمي (بلا sleep): يثبت تزامن مهمتين فعليًا دون تجاوز السقف (2) عبر 6 مهام
-        let limit = 2;
-        let barrier = Arc::new(tokio::sync::Barrier::new(limit));
+        let limit = const { NonZeroUsize::new(2).unwrap() };
+        let barrier = Arc::new(tokio::sync::Barrier::new(limit.get()));
 
         let stats = run_with_semaphore_limit(0..6u32, limit, move |n| {
             let barrier = Arc::clone(&barrier);
@@ -454,7 +451,7 @@ mod tests {
         .await;
 
         assert_eq!(stats.results, vec![0, 2, 4, 6, 8, 10]);
-        assert_eq!(stats.max_observed_concurrency, limit);
+        assert_eq!(stats.max_observed_concurrency, limit.get());
     }
 
     #[tokio::test]
