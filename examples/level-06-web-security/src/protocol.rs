@@ -878,8 +878,124 @@ pub fn canonicalize_cache_key(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheControlDirective {
+    name: String,
+    has_value: bool,
+}
+
+fn is_http_ows(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+fn is_forbidden_cache_control_ctl(b: u8) -> bool {
+    (b <= 0x1F && b != b'\t') || b == 0x7F
+}
+
+/// يحلّل قيمة ترويسة `Cache-Control` وفق قواعد RFC 9111 Section 5.2:
+/// `cache-directive = token [ "=" ( token / quoted-string ) ]`
+/// مع تتبّع حدود السلاسل المقتبسة (`quoted-string`) وأزواج الهروب (`quoted-pair`)
+/// ورفض بايتات التحكم والرموز غير الصالحة.
+fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, ProtocolError> {
+    let bytes = raw.as_bytes();
+    if bytes.iter().any(|&b| is_forbidden_cache_control_ctl(b)) {
+        return Err(ProtocolError::CachePolicyViolation);
+    }
+
+    let mut directives = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() && is_http_ows(bytes[i]) {
+        i += 1;
+    }
+
+    if i == bytes.len() {
+        return Ok(directives);
+    }
+
+    loop {
+        let name_start = i;
+        while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+            i += 1;
+        }
+        if i == name_start {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
+        let name = raw[name_start..i].to_ascii_lowercase();
+
+        let has_value = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            if i == bytes.len() {
+                return Err(ProtocolError::CachePolicyViolation);
+            }
+
+            if bytes[i] == b'"' {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => {
+                            i += 1;
+                            if i >= bytes.len() {
+                                return Err(ProtocolError::CachePolicyViolation);
+                            }
+                            i += 1;
+                        }
+                        b'"' => {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                        _ => {
+                            i += 1;
+                        }
+                    }
+                }
+                if !closed {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+            } else {
+                let val_start = i;
+                while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+                    i += 1;
+                }
+                if i == val_start {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+            }
+            true
+        } else {
+            false
+        };
+
+        directives.push(CacheControlDirective { name, has_value });
+
+        while i < bytes.len() && is_http_ows(bytes[i]) {
+            i += 1;
+        }
+
+        if i == bytes.len() {
+            break;
+        }
+
+        if bytes[i] == b',' {
+            i += 1;
+            while i < bytes.len() && is_http_ows(bytes[i]) {
+                i += 1;
+            }
+            if i == bytes.len() {
+                return Err(ProtocolError::CachePolicyViolation);
+            }
+        } else {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
+    }
+
+    Ok(directives)
+}
+
 /// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
-/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` معًا ويرفض `public` و `s-maxage` و `max-age`.
+/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
 /// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`.
 pub fn validate_cache_response_headers(
     is_authenticated: bool,
@@ -887,26 +1003,41 @@ pub fn validate_cache_response_headers(
     vary: Option<&str>,
     influencing_headers: &[&str],
 ) -> Result<(), ProtocolError> {
-    let cc_directives: HashSet<String> = cache_control
-        .unwrap_or("")
-        .split(',')
-        .map(|directive| {
-            directive
-                .split_once('=')
-                .map_or(directive, |(name, _)| name)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
+    let directives = match cache_control {
+        Some(raw) => parse_cache_control(raw)?,
+        None => Vec::new(),
+    };
 
     if is_authenticated {
-        if !cc_directives.contains("no-store")
-            || !cc_directives.contains("private")
-            || cc_directives.contains("public")
-            || cc_directives.contains("s-maxage")
-            || cc_directives.contains("max-age")
-        {
+        if directives.is_empty() {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
+
+        let mut has_unqualified_no_store = false;
+        let mut has_unqualified_private = false;
+
+        for directive in &directives {
+            match directive.name.as_str() {
+                "no-store" => {
+                    if directive.has_value {
+                        return Err(ProtocolError::CachePolicyViolation);
+                    }
+                    has_unqualified_no_store = true;
+                }
+                "private" => {
+                    if directive.has_value {
+                        return Err(ProtocolError::CachePolicyViolation);
+                    }
+                    has_unqualified_private = true;
+                }
+                "public" | "s-maxage" | "max-age" => {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+                _ => {}
+            }
+        }
+
+        if !has_unqualified_no_store || !has_unqualified_private {
             return Err(ProtocolError::CachePolicyViolation);
         }
         return Ok(());
@@ -2429,16 +2560,64 @@ mod tests {
         assert!(
             validate_cache_response_headers(true, Some("no-store, private"), None, &[]).is_ok()
         );
+        assert!(validate_cache_response_headers(
+            true,
+            Some(r#"no-store, private, x-note="a\"b, c""#),
+            None,
+            &[]
+        )
+        .is_ok());
+        assert!(validate_cache_response_headers(
+            true,
+            Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
+            None,
+            &[]
+        )
+        .is_ok());
+        assert_eq!(
+            validate_cache_response_headers(true, None, None, &[]),
+            Err(ProtocolError::CachePolicyViolation)
+        );
         assert_eq!(
             validate_cache_response_headers(true, Some("public, max-age=300"), None, &[]),
             Err(ProtocolError::CachePolicyViolation)
         );
         for bad_auth_cc in [
+            "",
+            "   \t  ",
             "no-store, private, s-maxage=3600",
             "no-store, private, s-maxage",
             "no-store, private, max-age=60",
             "no-store, private, S-MaxAge = 60",
             "no-store, private, max-age",
+            // RFC 9111 §5.2: quoted-string comma smuggling
+            r#"no-cache="X-Foo, no-store, private, X-Bar""#,
+            // RFC 9111 §5.2.2.7: field-qualified private (alone & duplicated)
+            r#"no-store, private="Set-Cookie""#,
+            r#"no-store, private, private="Set-Cookie""#,
+            // RFC 9111 §5.2.2.5: parameterized no-store (alone & duplicated)
+            "no-store=1, private",
+            "no-store, no-store=1, private",
+            // Escaped backslash before closing quote exposes forbidden directive
+            r#"no-store, private, x-note="a\\", max-age=0"#,
+            // Malformed syntax: unclosed quote, dangling backslash, trailing garbage
+            r#"no-store, private, x-note="unclosed"#,
+            r#"no-store, private, x-note="dangling\"#,
+            r#"no-store, private, x-note="ok"garbage"#,
+            r#"no-store, private, x-note="ok" garbage"#,
+            // Control bytes (0x00..=0x1F except HTAB, plus 0x7F)
+            "no-store, private\r\n",
+            "no-store, private, x-note=\"a\x00b\"",
+            "no-store, private, x-note=\"a\x1fb\"",
+            "no-store, private, x-note=\"a\x7fb\"",
+            // Whitespace around '=' or bare '=' or empty tokens
+            "no-store, private, x-ext =1",
+            "no-store, private, x-ext= 1",
+            "no-store, private, x-ext=",
+            "no-store, private, x-ext=, foo",
+            "no-store, , private",
+            ", no-store, private",
+            "no-store, private,",
         ] {
             assert_eq!(
                 validate_cache_response_headers(true, Some(bad_auth_cc), None, &[]),
@@ -2453,6 +2632,22 @@ mod tests {
             &["Accept-Language"]
         )
         .is_ok());
+        assert!(validate_cache_response_headers(
+            false,
+            None,
+            Some("Accept-Encoding, Accept-Language"),
+            &["Accept-Language"]
+        )
+        .is_ok());
+        assert_eq!(
+            validate_cache_response_headers(
+                false,
+                Some(r#"public, x-bad="unclosed"#),
+                Some("Accept-Encoding"),
+                &["Accept-Encoding"]
+            ),
+            Err(ProtocolError::CachePolicyViolation)
+        );
         assert_eq!(
             validate_cache_response_headers(
                 false,
