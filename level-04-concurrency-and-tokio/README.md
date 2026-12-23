@@ -39,10 +39,12 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزم المرجعية القابلة للتشغيل (`examples`)
+### الحزم المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- فحص التداخلات الشامل بالذرّيات عبر `loom`: [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST`: [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+> **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
+
+- فحص التداخلات الشامل بالذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
@@ -62,9 +64,9 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي (`exercises` — 21 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 26 اختبارًا)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) (الخيوط النطاقية، الضغط العكسي، الذرّيات و `CAS`، `Future`/`Pin`، انضباط أقفال `Async`، ونصاب `Raft`/`BFT` و `DST`).
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **26 اختبارًا** (تمارين الخيوط النطاقية، الضغط العكسي، الذرّيات و `CAS`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST`، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
@@ -74,18 +76,18 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** ابنِ فوق [`../examples/level-04-tokio/`](../examples/level-04-tokio/) مجمّع عمّال غير متزامن (`Bounded Worker Pool`) يفرض ضغطًا عكسيًا عبر `Semaphore` ومهلة زمنية لكل مهمة وإيقافًا آمنًا عبر `watch`/`CancellationToken` دون فقدان المهام الجارية.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ منسّق المهام المتزامن والمسيَّج بالنصاب غير المحلول في `exercises/ex-04-atomics/src/milestone.rs` (`BoundedPermitPool`، `MilestoneFrameBuffer`/`MilestoneFrameFuture`، `FencedTaskCoordinator`، و `submit_fenced_async`)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-04-atomics/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين في `examples/level-04-loom/` و `examples/level-04-tokio/`.
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-04-tokio \
-  && RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-04-tokio -p level-04-loom --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-04-atomics` وتتحقق من تداخلات `level-04-loom` بـ `RUSTFLAGS="--cfg loom"`.
+- [ ] تجتاز جميع الاختبارات الـ 26 في `ex-04-atomics` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتقارنها بـ `level-04-loom` عبر `RUSTFLAGS="--cfg loom"`.
+- [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 5 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
 - [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`، وتصمّم فروع `tokio::select!` آمنةً للإلغاء (`read_buf`/`BytesMut`/`tokio::pin!`).
