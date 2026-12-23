@@ -52,9 +52,9 @@ cargo test --manifest-path examples/Cargo.toml -p token-primitives
 cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 41 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **41 اختبارًا فاشلًا عمدًا** (تشمل التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، إلى جانب اختبارَي التكامل في `tests/tlv_differential.rs` واختبارات مشروع المرحلة `src/milestone.rs` واختبار ملفات التشخيص الـ 4 في `drills/`).
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا فاشلًا عمدًا** (تشمل التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، إلى جانب اختبارات التكامل الـ 3 في `tests/tlv_differential.rs` واختبارات مشروع المرحلة `src/milestone.rs` واختبار ملفات التشخيص الـ 4 في `drills/`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 41 في `ex-09-constant-time` (بما فيها اختبارات `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs`) دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (بما فيها اختبارات `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs`) دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.

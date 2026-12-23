@@ -642,6 +642,93 @@ mod tests {
         );
     }
 
+    fn build_complete_packet_with_override(
+        pkce: &[u8; 32],
+        override_tag: u8,
+        override_val: &[u8],
+    ) -> Vec<u8> {
+        let exp_be = 2_600u64.to_be_bytes();
+        let nbf_be = 1_950u64.to_be_bytes();
+        let iat_be = 1_950u64.to_be_bytes();
+        let fields: [(u8, &[u8]); 10] = [
+            (TAG_MAC, &[0xAA; 32]),
+            (TAG_JWT_ALG, b"HS256"),
+            (TAG_JWT_KID, b"gw-key-2026.v1"),
+            (TAG_JWT_ISS, b"https://idp.internal"),
+            (TAG_JWT_AUD, b"pqc-gateway"),
+            (TAG_JWT_EXP, &exp_be),
+            (TAG_JWT_NBF, &nbf_be),
+            (TAG_JWT_IAT, &iat_be),
+            (TAG_PKCE_DIGEST, pkce),
+            (TAG_COMMAND, b"ping"),
+        ];
+
+        let mut payload = Vec::new();
+        for (tag, default_val) in fields {
+            let val = if tag == override_tag {
+                override_val
+            } else {
+                default_val
+            };
+            encode_tlv(&mut payload, tag, val);
+        }
+        encode_frame(PROTOCOL_VERSION, 0, &payload)
+    }
+
+    #[test]
+    fn milestone_rejects_malformed_utf8_jwt_string_fields_on_complete_packet() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // حزمة مكتملة بجميع الحقول لكن بايتات UTF-8 غير صالحة في كل حقل نصي على حدة
+        let invalid_utf8: &[u8] = &[0xFF, 0xFE, 0x80];
+        for tag in [TAG_JWT_ALG, TAG_JWT_KID, TAG_JWT_ISS, TAG_JWT_AUD] {
+            let wire = build_complete_packet_with_override(&pkce, tag, invalid_utf8);
+            assert_eq!(
+                verify_gateway_packet(&wire, &hybrid, &policy),
+                Err(GatewayError::MalformedField(tag)),
+                "invalid UTF-8 in TLV tag 0x{tag:02X} must return MalformedField(0x{tag:02X})"
+            );
+        }
+    }
+
+    #[test]
+    fn milestone_rejects_malformed_fixed_length_pkce_and_time_fields_on_complete_packet() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // حزمة مكتملة بجميع الحقول لكن بطول خاطئ لـ TAG_PKCE_DIGEST (ليس 32 بايت)
+        // أو لحقول الوقت TAG_JWT_EXP / TAG_JWT_NBF / TAG_JWT_IAT (ليست 8 بايتات)
+        let bad_cases: [(u8, &[u8]); 5] = [
+            (TAG_PKCE_DIGEST, &[0x42u8; 31]),
+            (TAG_PKCE_DIGEST, &[0x42u8; 33]),
+            (TAG_JWT_EXP, &[0u8; 4]),
+            (TAG_JWT_NBF, &[0u8; 7]),
+            (TAG_JWT_IAT, &[0u8; 9]),
+        ];
+        for (tag, bad_val) in bad_cases {
+            let wire = build_complete_packet_with_override(&pkce, tag, bad_val);
+            assert_eq!(
+                verify_gateway_packet(&wire, &hybrid, &policy),
+                Err(GatewayError::MalformedField(tag)),
+                "wrong length ({} bytes) for TLV tag 0x{tag:02X} must return MalformedField(0x{tag:02X})",
+                bad_val.len()
+            );
+        }
+    }
+
     #[test]
     fn milestone_rejects_missing_required_tlv_field() {
         let classical = [0x11u8; 32];
