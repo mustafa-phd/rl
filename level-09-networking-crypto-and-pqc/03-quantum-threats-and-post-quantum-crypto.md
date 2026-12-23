@@ -308,14 +308,14 @@ let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519MLKEM768").expect("vali
 extract.update(&ikm[..]);
 FixedOutput::finalize_into(extract, (&mut *prk).into());
 
-// Expand (كتلة واحدة 32 بايت): ربط النص المشفّر ومفتاحَي X25519 العامّين وكتابة OKM مباشرة في session_key
+// Expand (كتلة واحدة 32 بايت): ربط النص المشفّر ومفتاحَي X25519 العامّين بترتيب أدوار ثابت (ct_X || pk_X) وكتابة OKM مباشرة في session_key
 let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
 let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
 for chunk in [
     b"session-key".as_slice(),
     ct.as_slice(),
-    peer_x25519_public.as_bytes(),
-    our_x25519_public.as_bytes(),
+    initiator_x25519_public.as_bytes(), // ct_X: المفتاح العام للمبادر أولًا
+    responder_x25519_public.as_bytes(), // pk_X: المفتاح العام للمستجيب ثانيًا
 ] {
     expand.update(chunk);
 }
@@ -328,7 +328,11 @@ FixedOutput::finalize_into(expand, (&mut *session_key).into());
 >
 > **ملاحظة صياغية (`(&mut *prk).into()` و `(&mut *session_key).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` دون نقل أو نسخ السرّ، بحيث تبقى حماية التصفير التلقائي عند `Drop` فعّالة.
 >
-> **شرط ربط المفاتيح الكلاسيكية في `derive_hybrid_session_key` (التوافق مع `X-Wing`):** عند استدعاء `derive_hybrid_session_key` (في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs)) خارج طبقة TLS، يجب على المستدعي تمرير **المفتاحين العامّين لـ `X25519` لكلا الطرفين (`pk_X` و `ct_X`)** — أو تجزئة نص المصافحة الكامل **`transcript_hash`** — داخل معامل **`info`** لمواءمة معيار **`X-Wing`** ومنع هجمات استبدال المفتاح الكلاسيكي (`Key-Substitution / Re-binding`).
+> **لماذا يجب تثبيت ترتيب المفتاحين بالدور (`ct_X || pk_X`) لا بالنسبة للطرف (`peer || our`)؟**
+> **القاعدة:** ثبّت دائمًا المفتاح العام للمبادر (`initiator_x25519_public` = `ct_X`) قبل المفتاح العام للمستجيب (`responder_x25519_public` = `pk_X`) داخل `HKDF-Expand` (أو مرّر بصمة نص مصافحة كامل `transcript_hash` يثبّت الدورَين).
+> - **فشل الترتيب النسبي (`peer || our`):** يعكس كل طرف موقع المفتاحين عن الآخر، فيحسب `HMAC-SHA256` على تسلسلَين متعاكسَين من البايتات ويشتق كل طرف مفتاح جلسة مختلفًا في كل مصافحة.
+> - **صدّ هجمات الانعكاس والاستبدال (`X-Wing`):** الترتيب القياسي غير التبديلي `ct_X || pk_X` يضمن تطابق مفتاح الطرفين في المصافحة السليمة، بينما يُنتج مفتاحًا مختلفًا فور عكس الدورَين (هجوم الانعكاس) أو تبديل أي بت في أحد المفتاحين الكلاسيكيين (`Key-Substitution / Re-binding`).
+> - **فرض الثابت عبر النوع في Rust:** استخدم `derive_hybrid_session_key_with_roles` مع البنية المطبَّعة `HybridKeyBinding` في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) لأي مصافحة مستقلة خارج طبقة TLS؛ فهي تُلزم المستدعي بتسمية `initiator_x25519_public` و`responder_x25519_public` وتُمرّرهما دائمًا بالترتيب القياسي `ct_X || pk_X` ببادئات طول صريحة.
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hmac::<Sha256>`، و `(&mut *session_key).into()`)
 
