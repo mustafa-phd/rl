@@ -1,4 +1,4 @@
-//! تدريب 04 — عدم التغاير (`Invariant`) عبر `PhantomData<*mut T>` ومنع تسرب العمر (`E0597`).
+//! تدريب 04 — عدم التغاير (`Invariant`) عبر `PhantomData<*mut T>` ومنع تقليص العمر (خطأ غير مرقّم: `lifetime may not live long enough`).
 //!
 //! المهمة: لأن `ReadOnlySlot<T>` لا يتيح أي كتابة بل قراءة فقط، فإن استخدام `PhantomData<*mut T>`
 //! جعله غير متغاير (`Invariant`) ومنع تقليص عمر `&'static str` إلى عمر محلي `&'a str`.

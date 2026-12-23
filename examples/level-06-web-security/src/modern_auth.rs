@@ -176,10 +176,10 @@ pub struct EmailVerifyScope(());
 
 /// نطاق رمز إعادة تعيين كلمة المرور (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 ///
-/// ```compile_fail,E0451
+/// ```compile_fail,E0423
 /// use level_06_web_security::modern_auth::PasswordResetScope;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
 /// let _forged = PasswordResetScope(());
 /// ```
 #[derive(Debug)]
