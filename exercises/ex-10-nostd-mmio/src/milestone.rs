@@ -160,7 +160,7 @@ impl<const LOG_CAP: usize> TelemetryGate<Confined, LOG_CAP> {
 mod tests {
     use super::*;
     use crate::sandbox::{AuditArch, ENOSYS, SYS_STATX, X32_SYSCALL_BIT};
-    use crate::xdp::{ETH_P_8021Q, ETH_P_IPV4, IPPROTO_TCP};
+    use crate::xdp::{ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_TCP, IPPROTO_UDP};
 
     fn build_vlan_ipv4_tcp(dst_port: u16) -> [u8; 42] {
         let mut pkt = [0u8; 42];
@@ -172,6 +172,44 @@ mod tests {
         pkt
     }
 
+    fn build_ipv6_tcp(dst_port: u16) -> [u8; 58] {
+        let mut pkt = [0u8; 58];
+        pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+        pkt[14] = 6 << 4;
+        pkt[20] = IPPROTO_TCP;
+        pkt[56..58].copy_from_slice(&dst_port.to_be_bytes());
+        pkt
+    }
+
+    fn build_ipv4_udp(dst_port: u16) -> [u8; 38] {
+        let mut pkt = [0u8; 38];
+        pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+        pkt[14] = 0x45;
+        pkt[23] = IPPROTO_UDP;
+        pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
+        pkt
+    }
+
+    fn build_ipv4_non_initial_fragment(dst_port: u16) -> [u8; 38] {
+        let mut pkt = [0u8; 38];
+        pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+        pkt[14] = 0x45;
+        pkt[20..22].copy_from_slice(&0x0001u16.to_be_bytes());
+        pkt[23] = IPPROTO_TCP;
+        pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
+        pkt
+    }
+
+    fn read_milestone_prod_stripped() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("milestone.rs");
+        let raw_src =
+            std::fs::read_to_string(&path).expect("قراءة src/milestone.rs للتحقق من التفويض");
+        let prod_src = crate::source_guards::production_source(&raw_src);
+        crate::source_guards::strip_rust_comments(prod_src)
+    }
+
     const ALLOWED_READ: SeccompData = SeccompData {
         arch: AuditArch::X86_64,
         nr: 0,
@@ -179,13 +217,17 @@ mod tests {
 
     #[test]
     fn milestone_lockdown_and_packet_filtering_integrate_seccomp_xdp_and_fixed_buf() {
-        let mut gate = TelemetryGate::<Unrestricted, 64>::new()
+        let mut gate = TelemetryGate::<Unrestricted, 128>::new()
             .lockdown()
-            .expect("64B يتسع لسطر العزل");
+            .expect("128B يتسع لأسطر العزل والترشيح");
         assert_eq!(gate.audit_log(), "gate:locked\n");
 
         let https_pkt = build_vlan_ipv4_tcp(443);
         let telnet_pkt = build_vlan_ipv4_tcp(23);
+        let ipv6_https_pkt = build_ipv6_tcp(443);
+        let ipv6_telnet_pkt = build_ipv6_tcp(23);
+        let udp_blocked_pkt = build_ipv4_udp(2323);
+        let ipv4_frag_pkt = build_ipv4_non_initial_fragment(443);
 
         assert_eq!(
             gate.inspect_packet(ALLOWED_READ, &https_pkt),
@@ -200,12 +242,45 @@ mod tests {
             gate.inspect_packet(ALLOWED_READ, &https_pkt[..37]),
             Ok(XdpAction::Drop)
         );
+        // IPv6 (ETH_P_IPV6): منفذ 443 يمرّ ومنفذ 23 يُسقَط
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &ipv6_https_pkt),
+            Ok(XdpAction::Pass)
+        );
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &ipv6_telnet_pkt),
+            Ok(XdpAction::Drop)
+        );
+        // UDP (IPPROTO_UDP) على منفذ محظور 2323 -> Drop
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &udp_blocked_pkt),
+            Ok(XdpAction::Drop)
+        );
+        // شظية IPv4 غير أولية (frag_offset != 0) حتى على منفذ 443 -> Fail-Closed (Drop)
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &ipv4_frag_pkt),
+            Ok(XdpAction::Drop)
+        );
 
-        assert_eq!(gate.passed_count(), 1);
-        assert_eq!(gate.dropped_count(), 2);
+        assert_eq!(gate.passed_count(), 2);
+        assert_eq!(gate.dropped_count(), 5);
         assert_eq!(
             gate.audit_log(),
-            "gate:locked\nxdp=pass\nxdp=drop\nxdp=drop\n"
+            "gate:locked\nxdp=pass\nxdp=drop\nxdp=drop\nxdp=pass\nxdp=drop\nxdp=drop\nxdp=drop\n"
+        );
+
+        // حراس منع الاختصارات: ثوابت الحزمة وتفويض `inspect_packet` إلى `eval_seccomp_filter` و`xdp_filter_packet`
+        crate::source_guards::assert_crate_safety_invariants();
+        let stripped = read_milestone_prod_stripped();
+        let inspect_body = crate::source_guards::extract_fn_body(&stripped, "inspect_packet")
+            .expect("تعذّر استخراج جسم `TelemetryGate::inspect_packet` من `src/milestone.rs`");
+        assert!(
+            inspect_body.contains("eval_seccomp_filter"),
+            "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `eval_seccomp_filter`."
+        );
+        assert!(
+            inspect_body.contains("xdp_filter_packet"),
+            "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `xdp_filter_packet`."
         );
     }
 
@@ -282,6 +357,22 @@ mod tests {
         assert_eq!(
             gate.audit_log(),
             "gate:locked\npath=ok:pub/..hidden\npath=ok:notes..\n"
+        );
+
+        // حراس منع الاختصارات: ثوابت الحزمة وتفويض `authorize_artifact_path` إلى `eval_seccomp_filter` و`validate_landlock_rel_path`
+        crate::source_guards::assert_crate_safety_invariants();
+        let stripped = read_milestone_prod_stripped();
+        let auth_body = crate::source_guards::extract_fn_body(&stripped, "authorize_artifact_path")
+            .expect(
+                "تعذّر استخراج جسم `TelemetryGate::authorize_artifact_path` من `src/milestone.rs`",
+            );
+        assert!(
+            auth_body.contains("eval_seccomp_filter"),
+            "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `eval_seccomp_filter`."
+        );
+        assert!(
+            auth_body.contains("validate_landlock_rel_path"),
+            "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `validate_landlock_rel_path`."
         );
     }
 

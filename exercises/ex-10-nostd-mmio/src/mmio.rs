@@ -213,6 +213,33 @@ mod tests {
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
         ctrl.clear_bits(1 << 7);
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+
+        // حارس منع الاختصارات على شيفرة الإنتاج في `src/mmio.rs` (قبل `#[cfg(test)]`)
+        let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("mmio.rs");
+        let raw_src =
+            std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من ثوابت MMIO");
+        let prod_src = crate::source_guards::production_source(&raw_src);
+        let stripped = crate::source_guards::strip_rust_comments(prod_src);
+
+        let read_body = crate::source_guards::extract_fn_body(&stripped, "read")
+            .expect("تعذّر استخراج جسم `VolatileReg::read` من `src/mmio.rs`");
+        assert!(
+            read_body.contains("read_volatile"),
+            "انتهاك MMIO: يجب أن تستخدم `VolatileReg::read` الدالة `read_volatile` بدل فك المرجعية الخام."
+        );
+
+        let write_body = crate::source_guards::extract_fn_body(&stripped, "write")
+            .expect("تعذّر استخراج جسم `VolatileReg::write` من `src/mmio.rs`");
+        assert!(
+            write_body.contains("write_volatile"),
+            "انتهاك MMIO: يجب أن تستخدم `VolatileReg::write` الدالة `write_volatile` بدل الكتابة غير المتطايرة."
+        );
+
+        if let Err(msg) = crate::source_guards::check_safety_comments_for_unsafe_blocks(prod_src) {
+            panic!("src/mmio.rs: {msg}");
+        }
     }
 
     #[test]
@@ -254,5 +281,21 @@ mod tests {
         assert!(shared.wait_ready(TX_READY | DMA_EN, 4));
         assert!(!shared.wait_ready(DMA_EN, 4));
         assert!(!shared.wait_ready(TX_READY, 0));
+
+        // حارس منع الاختصارات: التحقق من استخدام `spin_loop` داخل `VolatileReg::wait_ready`
+        let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("mmio.rs");
+        let raw_src =
+            std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من spin_loop");
+        let prod_src = crate::source_guards::production_source(&raw_src);
+        let stripped = crate::source_guards::strip_rust_comments(prod_src);
+
+        let wait_body = crate::source_guards::extract_fn_body(&stripped, "wait_ready")
+            .expect("تعذّر استخراج جسم `VolatileReg::wait_ready` من `src/mmio.rs`");
+        assert!(
+            wait_body.contains("spin_loop"),
+            "انتهاك الانتظار النشط: يجب استدعاء `core::hint::spin_loop()` داخل `VolatileReg::wait_ready`."
+        );
     }
 }
