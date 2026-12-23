@@ -39,11 +39,13 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزم المرجعية القابلة للتشغيل (`examples`)
+### الحزم المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- المكتبة الأساسية (`thiserror` و `serde` وميزات اختيارية): [`../examples/level-03-core-lib/`](../examples/level-03-core-lib/)
-- حزمة الماكروز الإجرائية (`#[derive(TypeName)]`، `#[audit_call]`، `route_table!`، واختبارات `trybuild`): [`../examples/level-03-derive/`](../examples/level-03-derive/)
-- أداة سطر الأوامر (`clap` و `anyhow` وإخراج JSON): [`../examples/level-03-cli/`](../examples/level-03-cli/)
+> **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-03-errors-and-macros` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
+
+- المكتبة الأساسية (`thiserror` و `serde` وميزات اختيارية — مرجع مقارنة): [`../examples/level-03-core-lib/`](../examples/level-03-core-lib/)
+- حزمة الماكروز الإجرائية (`#[derive(TypeName)]`، `#[audit_call]`، `route_table!`، واختبارات `trybuild` — مرجع مقارنة): [`../examples/level-03-derive/`](../examples/level-03-derive/)
+- أداة سطر الأوامر (`clap` و `anyhow` وإخراج JSON — مرجع مقارنة): [`../examples/level-03-cli/`](../examples/level-03-cli/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
@@ -53,9 +55,9 @@ cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
 printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### مختبر البداية العملي (`exercises` — 19 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 25 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) (حدود الرؤية والميزات الإضافية، `ConfigError`، المحاكاة عبر `Clock`، التدفقات، ماكروز `sum_squared!`/`kv_pairs!`، وتوافق `SemVer`).
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا** (تمارين الرؤية والميزات، `ConfigError`، المحاكاة عبر `Clock`، التدفقات، `sum_squared!`/`kv_pairs!`، توافق `SemVer`، **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros
@@ -66,20 +68,21 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع ثلاثية الحزم [`../examples/level-03-core-lib/`](../examples/level-03-core-lib/) و [`../examples/level-03-derive/`](../examples/level-03-derive/) و [`../examples/level-03-cli/`](../examples/level-03-cli/) بإضافة خيار تصفية جديد عبر `clap` مع إخراج JSON نقي على `stdout`، وتشخيصات واضحة على `stderr`، ورمز خروج صريح.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ خط أنابيب التحقق والتشخيص الحتمي للسياسات غير المحلول في `exercises/ex-03-errors-and-macros/src/milestone.rs` (هرمية `PolicyError`، وماكرو `policy_rules!` نظيف النطاق، وتدفق `validate_policy_stream` بفصل `stdout`/`stderr` وتفريغ صريح)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-03-errors-and-macros/drills/` — ثم قارن حلّك بالحزم المرجعية الثلاث في `examples/level-03-*`.
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-targets --all-features -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-03-errors-and-macros` بالوضعين الافتراضي و `--all-features`.
-- [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror`) وأخطاء التطبيقات (`anyhow`) دون تسريب تفاصيل داخلية.
-- [ ] تكتب ماكرو إجرائيًا يُصدر رسائل خطأ دقيقة عند الموضع الصحيح عبر `syn::Error::new_spanned` وتتحقق منها بـ `trybuild`.
-- [ ] تفهم قواعد التغييرات الكاسرة في `SemVer` ومتى تضع `#[non_exhaustive]` على الهياكل والتعدادات العامة.
+- [ ] تجتاز جميع الاختبارات الـ 25 (التمارين الأساسية، `drills_compile_and_pass`، `milestone::tests::*`، و `semver_boundary`) بالوضعين الافتراضي و `--all-features` بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0277`/`E0117`/`private_interfaces`).
+- [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
+- [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وماكرو إجرائيًا بتشخيصات `syn::Error::new_spanned` واختبارات `trybuild`.
+- [ ] تفهم قواعد التغييرات الكاسرة في `SemVer`، و `#[non_exhaustive]`، وقاعدة اليتيم (`Orphan Rule`)، وحارس `Send + Sync`.
 
 ---
 
