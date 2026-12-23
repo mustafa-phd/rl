@@ -33,7 +33,7 @@ use token_primitives::{
     JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
@@ -1124,8 +1124,12 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// سمة مختومة (`Sealed Trait`) تحصر حالات `AuthToken<State>` في الحالات الشرعية داخل هذه الوحدة.
-pub trait TokenState: sealed::Sealed {}
+/// سمة مختومة (`Sealed Trait`) تحصر حالات `AuthToken<State>` في الحالات الشرعية داخل هذه الوحدة
+/// وتربط كل حالة بحمولتها الخاصة وقت الترجمة دون أي `enum` تشغيلي أو `unreachable!()`.
+pub trait TokenState: sealed::Sealed {
+    /// نوع الحمولة المملوكة حصريًا لهذه الحالة.
+    type Payload;
+}
 
 /// علامة حالة الرمز الخام غير المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارج الوحدة).
 #[derive(Debug, PartialEq, Eq)]
@@ -1137,45 +1141,66 @@ pub struct Verified(());
 
 impl sealed::Sealed for Unverified {}
 impl sealed::Sealed for Verified {}
-impl TokenState for Unverified {}
-impl TokenState for Verified {}
-
-#[derive(Clone, PartialEq, Eq)]
-enum TokenPayload {
-    Raw(String),
-    Verified(JwtClaims),
+impl TokenState for Unverified {
+    type Payload = Zeroizing<String>;
+}
+impl TokenState for Verified {
+    type Payload = JwtClaims;
 }
 
-impl fmt::Debug for TokenPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Raw(_) => f.debug_tuple("Raw").field(&"[REDACTED]").finish(),
-            Self::Verified(claims) => f.debug_tuple("Verified").field(claims).finish(),
-        }
-    }
-}
-
-/// غلاف `Typestate` محصّن للرمز يحفظ الحقول خاصة ويستخدم `PhantomData<fn() -> State>`
-/// غير المالِكة حتى لا يفرض Drop Check ولا يسرّب `!Send`/`!Sync`.
-#[derive(Clone, PartialEq, Eq)]
+/// غلاف `Typestate` محصّن للرمز يخزّن حمولة الحالة مباشرةً عبر `State::Payload`
+/// ويستخدم `PhantomData<fn() -> State>` غير المالِكة حتى لا يسرّب `!Send`/`!Sync`.
+///
+/// يمنع استنساخ `AuthToken<Unverified>` للحفاظ على الاستهلاك الأفيني أحادي الاستخدام:
+///
+/// ```compile_fail
+/// use level_05_web_db::auth::AuthToken;
+///
+/// let raw = AuthToken::from_raw("eyJ.eyJ.sig");
+/// // ❌ لا يُترجم: AuthToken<Unverified> لا ينفّذ Clone للحفاظ على الاستهلاك الأفيني
+/// let _dup = raw.clone();
+/// ```
 pub struct AuthToken<State: TokenState> {
-    payload: TokenPayload,
+    payload: State::Payload,
     _state: PhantomData<fn() -> State>,
 }
 
-impl<State: TokenState> fmt::Debug for AuthToken<State> {
+impl fmt::Debug for AuthToken<Unverified> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthToken")
-            .field("payload", &self.payload)
+        f.write_str("AuthToken<Unverified>([REDACTED])")
+    }
+}
+
+impl fmt::Debug for AuthToken<Verified> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AuthToken<Verified>")
+            .field(&self.payload)
             .finish()
     }
 }
 
+impl Clone for AuthToken<Verified> {
+    fn clone(&self) -> Self {
+        Self {
+            payload: self.payload.clone(),
+            _state: PhantomData,
+        }
+    }
+}
+
+impl PartialEq for AuthToken<Verified> {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
+}
+
+impl Eq for AuthToken<Verified> {}
+
 impl AuthToken<Unverified> {
-    /// بوابة الدخول الوحيدة: تغليف رمز خام قادم من ترويسة `Authorization`.
+    /// بوابة الدخول الوحيدة: تغليف رمز خام قادم من ترويسة `Authorization` داخل `Zeroizing<String>`.
     pub fn from_raw(raw: impl Into<String>) -> Self {
         Self {
-            payload: TokenPayload::Raw(raw.into()),
+            payload: Zeroizing::new(raw.into()),
             _state: PhantomData,
         }
     }
@@ -1188,13 +1213,11 @@ impl AuthToken<Unverified> {
         policy: &JwtValidationPolicy,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<AuthToken<Verified>, AuthError> {
-        let raw = match self.payload {
-            TokenPayload::Raw(raw) => raw,
-            TokenPayload::Verified(_) => unreachable!("Unverified token always holds Raw payload"),
-        };
-        let claims = verifier.verify_jwt(&raw, policy, revocations).await?;
+        let claims = verifier
+            .verify_jwt(&self.payload, policy, revocations)
+            .await?;
         Ok(AuthToken {
-            payload: TokenPayload::Verified(claims),
+            payload: claims,
             _state: PhantomData,
         })
     }
@@ -1203,10 +1226,7 @@ impl AuthToken<Unverified> {
 impl AuthToken<Verified> {
     /// يعيد المطالبات الموثَّقة للرمز (متاحة فقط على `AuthToken<Verified>` وقت الترجمة).
     pub fn claims(&self) -> &JwtClaims {
-        match &self.payload {
-            TokenPayload::Verified(claims) => claims,
-            TokenPayload::Raw(_) => unreachable!("Verified token always holds Verified claims"),
-        }
+        &self.payload
     }
 }
 
@@ -2294,15 +2314,10 @@ mod tests {
         let policy = sample_jwt_policy(1_700_000_100);
 
         let raw = sign_jwt_eddsa_with_kid(&sk, "kid-1", &claims).unwrap();
-        assert_eq!(
-            format!("{:?}", TokenPayload::Raw(raw.clone())),
-            "Raw(\"[REDACTED]\")"
-        );
 
         let unverified = AuthToken::from_raw(raw.clone());
         let unverified_dbg = format!("{unverified:?}");
-        assert!(unverified_dbg.contains("[REDACTED]"));
-        assert!(unverified_dbg.contains("Raw(\"[REDACTED]\")"));
+        assert_eq!(unverified_dbg, "AuthToken<Unverified>([REDACTED])");
         assert!(!unverified_dbg.contains(&raw));
         for segment in raw.split('.') {
             assert!(!unverified_dbg.contains(segment));

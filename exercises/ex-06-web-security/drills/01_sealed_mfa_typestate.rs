@@ -30,6 +30,53 @@ mod auth {
         _state: PhantomData<fn() -> State>,
     }
 
+    fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        std::hint::black_box(diff) == 0
+    }
+
+    pub trait PasswordVerifier {
+        fn verify_password(&self, password: &str) -> bool;
+    }
+
+    pub trait MfaVerifier {
+        fn verify_mfa(&self, otp_code: &str) -> bool;
+    }
+
+    pub struct ConstantTimePasswordVerifier(String);
+
+    impl ConstantTimePasswordVerifier {
+        pub fn new(expected: impl Into<String>) -> Self {
+            Self(expected.into())
+        }
+    }
+
+    impl PasswordVerifier for ConstantTimePasswordVerifier {
+        fn verify_password(&self, password: &str) -> bool {
+            constant_time_eq(self.0.as_bytes(), password.as_bytes())
+        }
+    }
+
+    pub struct ConstantTimeOtpVerifier(String);
+
+    impl ConstantTimeOtpVerifier {
+        pub fn new(expected: impl Into<String>) -> Self {
+            Self(expected.into())
+        }
+    }
+
+    impl MfaVerifier for ConstantTimeOtpVerifier {
+        fn verify_mfa(&self, otp_code: &str) -> bool {
+            constant_time_eq(self.0.as_bytes(), otp_code.as_bytes())
+        }
+    }
+
     impl AuthSession<Unauthenticated> {
         pub fn new(session_id: impl Into<String>) -> Self {
             Self {
@@ -38,8 +85,12 @@ mod auth {
             }
         }
 
-        pub fn verify_password(self, ok: bool) -> Result<AuthSession<PasswordVerified>, &'static str> {
-            if ok {
+        pub fn verify_password(
+            self,
+            password: &str,
+            verifier: &impl PasswordVerifier,
+        ) -> Result<AuthSession<PasswordVerified>, &'static str> {
+            if verifier.verify_password(password) {
                 Ok(AuthSession {
                     session_id: self.session_id,
                     _state: PhantomData,
@@ -51,8 +102,12 @@ mod auth {
     }
 
     impl AuthSession<PasswordVerified> {
-        pub fn verify_mfa(self, ok: bool) -> Result<AuthSession<MfaVerified>, &'static str> {
-            if ok {
+        pub fn verify_mfa(
+            self,
+            otp_code: &str,
+            verifier: &impl MfaVerifier,
+        ) -> Result<AuthSession<MfaVerified>, &'static str> {
+            if verifier.verify_mfa(otp_code) {
                 Ok(AuthSession {
                     session_id: format!("rot-{}", self.session_id),
                     _state: PhantomData,
@@ -70,7 +125,9 @@ mod auth {
     }
 }
 
-use auth::{AuthSession, MfaVerified};
+use auth::{
+    AuthSession, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified,
+};
 
 fn execute_privileged(session: &AuthSession<MfaVerified>) -> String {
     session.rotate_signing_keys()
@@ -80,8 +137,11 @@ fn main() {
     // خطأ مقصود 1 (E0423): محاولة إنشاء علامة الحالة المغلقة `MfaVerified(())` خارج وحدة `auth`.
     let _forged_marker = MfaVerified(());
 
+    let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
+    let _mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+
     let pwd_only = AuthSession::new("sess-42")
-        .verify_password(true)
+        .verify_password("s3cr3t-pass", &pwd_verifier)
         .expect("password ok");
 
     // خطأ مقصود 2 (E0308): محاولة استدعاء العملية الحساسة قبل اجتياز `MFA`.

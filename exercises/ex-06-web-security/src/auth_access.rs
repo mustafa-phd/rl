@@ -128,26 +128,98 @@ pub struct AuthSession<State: SessionState> {
     _state: PhantomData<fn() -> State>,
 }
 
+/// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
+///
+/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي.
+pub trait PasswordVerifier {
+    /// يتحقق من مطابقة كلمة المرور المقدَّمة بزمن ثابت.
+    fn verify_password(&self, password: &str) -> bool;
+}
+
+/// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
+pub trait MfaVerifier {
+    /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
+    fn verify_mfa(&self, otp_code: &str) -> bool;
+}
+
+/// مدقّق كلمة مرور تعليمي (بصفر تبعيات) يعتمد على [`constant_time_eq`] ويحجب السر في `Debug`.
+pub struct ConstantTimePasswordVerifier {
+    expected_password: String,
+}
+
+impl ConstantTimePasswordVerifier {
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
+    pub fn new(expected_password: impl Into<String>) -> Self {
+        Self {
+            expected_password: expected_password.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimePasswordVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimePasswordVerifier([REDACTED])")
+    }
+}
+
+impl PasswordVerifier for ConstantTimePasswordVerifier {
+    fn verify_password(&self, password: &str) -> bool {
+        constant_time_eq(self.expected_password.as_bytes(), password.as_bytes())
+    }
+}
+
+/// مدقّق `OTP`/`MFA` تعليمي (بصفر تبعيات) يعتمد على [`constant_time_eq`] ويحجب الرمز في `Debug`.
+pub struct ConstantTimeOtpVerifier {
+    expected_code: String,
+}
+
+impl ConstantTimeOtpVerifier {
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
+    pub fn new(expected_code: impl Into<String>) -> Self {
+        Self {
+            expected_code: expected_code.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimeOtpVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimeOtpVerifier([REDACTED])")
+    }
+}
+
+impl MfaVerifier for ConstantTimeOtpVerifier {
+    fn verify_mfa(&self, otp_code: &str) -> bool {
+        constant_time_eq(self.expected_code.as_bytes(), otp_code.as_bytes())
+    }
+}
+
 impl AuthSession<Unauthenticated> {
     /// يُنشئ جلسة جديدة في حالة `Unauthenticated`.
     pub fn new(_session_id: impl Into<String>) -> Self {
         todo!("أكمل AuthSession::new وفق المواصفة")
     }
 
-    /// ينقل الجلسة إلى `PasswordVerified` فقط إذا كان `password_ok == true`،
+    /// ينقل الجلسة إلى `PasswordVerified` فقط إذا نجح `verifier.verify_password(password)`،
     /// وإلا يعيد `Err(AuthError::InvalidCredentials)`.
     pub fn verify_password(
         self,
-        _password_ok: bool,
+        _password: &str,
+        _verifier: &impl PasswordVerifier,
     ) -> Result<AuthSession<PasswordVerified>, AuthError> {
         todo!("أكمل AuthSession::verify_password وفق المواصفة")
     }
 }
 
 impl AuthSession<PasswordVerified> {
-    /// ينقل الجلسة إلى `MfaVerified` فقط إذا كان `mfa_ok == true`،
+    /// ينقل الجلسة إلى `MfaVerified` فقط إذا نجح `verifier.verify_mfa(otp_code)`
+    /// مع تدوير معرّف الجلسة إلى `format!("rot-{}", self.session_id)` لمنع تثبيت الجلسة،
     /// وإلا يعيد `Err(AuthError::InvalidMfaCode)`.
-    pub fn verify_mfa(self, _mfa_ok: bool) -> Result<AuthSession<MfaVerified>, AuthError> {
+    pub fn verify_mfa(
+        self,
+        _otp_code: &str,
+        _verifier: &impl MfaVerifier,
+    ) -> Result<AuthSession<MfaVerified>, AuthError> {
         todo!("أكمل AuthSession::verify_mfa وفق المواصفة")
     }
 }
@@ -346,26 +418,32 @@ mod tests {
 
     #[test]
     fn test_mfa_typestate_session() {
+        let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
+        let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+
         assert_eq!(
-            AuthSession::new("s1").verify_password(false).unwrap_err(),
+            AuthSession::new("s1")
+                .verify_password("wrong-password", &pwd_verifier)
+                .unwrap_err(),
             AuthError::InvalidCredentials
         );
 
         let pwd_ok = AuthSession::new("s1")
-            .verify_password(true)
+            .verify_password("correct-horse-battery-staple", &pwd_verifier)
             .expect("password should succeed");
         assert_eq!(
-            pwd_ok.verify_mfa(false).unwrap_err(),
+            pwd_ok.verify_mfa("000000", &mfa_verifier).unwrap_err(),
             AuthError::InvalidMfaCode
         );
 
         let mfa_ok = AuthSession::new("s2")
-            .verify_password(true)
+            .verify_password("correct-horse-battery-staple", &pwd_verifier)
             .expect("password should succeed")
-            .verify_mfa(true)
+            .verify_mfa("482910", &mfa_verifier)
             .expect("MFA should succeed");
-        assert_eq!(mfa_ok.session_id(), "s2");
-        assert_eq!(mfa_ok.perform_privileged_action("export"), "s2:export");
+        assert_ne!(mfa_ok.session_id(), "s2");
+        assert_eq!(mfa_ok.session_id(), "rot-s2");
+        assert_eq!(mfa_ok.perform_privileged_action("export"), "rot-s2:export");
     }
 
     #[test]

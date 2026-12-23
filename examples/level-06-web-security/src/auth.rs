@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv6Addr;
 use subtle::ConstantTimeEq;
@@ -16,6 +17,7 @@ use thiserror::Error;
 use token_primitives::{
     AlgorithmPolicy, JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
 };
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use token_primitives::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience, JwtHeader,
@@ -436,6 +438,78 @@ pub struct AuthSession<State: AuthState> {
     _state: PhantomData<fn() -> State>,
 }
 
+/// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
+///
+/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي.
+pub trait PasswordVerifier {
+    /// يتحقق من مطابقة كلمة المرور المقدَّمة بالثوابت الأمنية (مثل المقارنة ثابتة الزمن أو `Argon2id`).
+    fn verify_password(&self, password: &str) -> bool;
+}
+
+/// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
+pub trait MfaVerifier {
+    /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
+    fn verify_mfa(&self, otp_code: &str) -> bool;
+}
+
+/// مدقّق كلمة مرور مرجعي بزمن ثابت عبر `subtle::ConstantTimeEq` مع تصفير تلقائي عند الإسقاط
+/// وحجب كامل في `Debug`.
+///
+/// > **تنبيه إنتاجي:** في الأنظمة الإنتاجية يجب استبداله بمدقّق `Argon2id` مقابل التجزئة المخزّنة.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct ConstantTimePasswordVerifier {
+    expected_password: String,
+}
+
+impl ConstantTimePasswordVerifier {
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
+    pub fn new(expected_password: impl Into<String>) -> Self {
+        Self {
+            expected_password: expected_password.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimePasswordVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimePasswordVerifier([REDACTED])")
+    }
+}
+
+impl PasswordVerifier for ConstantTimePasswordVerifier {
+    fn verify_password(&self, password: &str) -> bool {
+        constant_time_eq(self.expected_password.as_bytes(), password.as_bytes())
+    }
+}
+
+/// مدقّق `OTP`/`MFA` مرجعي بزمن ثابت عبر [`verify_otp_constant_time`] مع تصفير تلقائي عند الإسقاط
+/// وحجب كامل في `Debug`.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct ConstantTimeOtpVerifier {
+    expected_code: String,
+}
+
+impl ConstantTimeOtpVerifier {
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
+    pub fn new(expected_code: impl Into<String>) -> Self {
+        Self {
+            expected_code: expected_code.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimeOtpVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimeOtpVerifier([REDACTED])")
+    }
+}
+
+impl MfaVerifier for ConstantTimeOtpVerifier {
+    fn verify_mfa(&self, otp_code: &str) -> bool {
+        verify_otp_constant_time(&self.expected_code, otp_code)
+    }
+}
+
 impl AuthSession<Unauthenticated> {
     /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها.
     pub fn new(session_id: impl Into<String>) -> Self {
@@ -445,12 +519,13 @@ impl AuthSession<Unauthenticated> {
         }
     }
 
-    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط عند صحة كلمة المرور.
+    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط بعد اجتياز مدقّق [`PasswordVerifier`].
     pub fn verify_password(
         self,
-        password_ok: bool,
+        password: &str,
+        verifier: &impl PasswordVerifier,
     ) -> Result<AuthSession<PasswordVerified>, AuthError> {
-        if !password_ok {
+        if !verifier.verify_password(password) {
             return Err(AuthError::InvalidCredentials);
         }
         Ok(AuthSession {
@@ -461,13 +536,20 @@ impl AuthSession<Unauthenticated> {
 }
 
 impl AuthSession<PasswordVerified> {
-    /// ينقل الجلسة إلى `MfaVerified` فقط عند نجاح التحقق متعدد العوامل.
-    pub fn verify_mfa(self, mfa_ok: bool) -> Result<AuthSession<MfaVerified>, AuthError> {
-        if !mfa_ok {
+    /// ينقل الجلسة إلى `MfaVerified` فقط بعد اجتياز مدقّق [`MfaVerifier`]،
+    /// مع تدوير معرّف الجلسة (`rot-{session_id}`) لمنع هجمات تثبيت الجلسة (`Session Fixation`).
+    ///
+    /// > في الإنتاج يُستبدل التدوير الحتمي بمعرّف عشوائي جديد من `CSPRNG` بطول ≥ 128 بت.
+    pub fn verify_mfa(
+        self,
+        otp_code: &str,
+        verifier: &impl MfaVerifier,
+    ) -> Result<AuthSession<MfaVerified>, AuthError> {
+        if !verifier.verify_mfa(otp_code) {
             return Err(AuthError::InvalidMfaCode);
         }
         Ok(AuthSession {
-            session_id: self.session_id,
+            session_id: format!("rot-{}", self.session_id),
             _state: PhantomData,
         })
     }
@@ -1027,16 +1109,39 @@ mod tests {
             std::mem::size_of::<String>()
         );
 
-        assert!(AuthSession::new("s1").verify_password(false).is_err());
-        let pwd_ok = AuthSession::new("s1").verify_password(true).unwrap();
-        assert!(pwd_ok.verify_mfa(false).is_err());
+        let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
+        let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+        assert_eq!(
+            format!("{pwd_verifier:?}"),
+            "ConstantTimePasswordVerifier([REDACTED])"
+        );
+        assert_eq!(
+            format!("{mfa_verifier:?}"),
+            "ConstantTimeOtpVerifier([REDACTED])"
+        );
+
+        assert_eq!(
+            AuthSession::new("s1")
+                .verify_password("wrong-password", &pwd_verifier)
+                .unwrap_err(),
+            AuthError::InvalidCredentials
+        );
+        let pwd_ok = AuthSession::new("s1")
+            .verify_password("correct-horse-battery-staple", &pwd_verifier)
+            .unwrap();
+        assert_eq!(
+            pwd_ok.verify_mfa("000000", &mfa_verifier).unwrap_err(),
+            AuthError::InvalidMfaCode
+        );
 
         let mfa_ok = AuthSession::new("s2")
-            .verify_password(true)
+            .verify_password("correct-horse-battery-staple", &pwd_verifier)
             .unwrap()
-            .verify_mfa(true)
+            .verify_mfa("482910", &mfa_verifier)
             .unwrap();
-        assert_eq!(mfa_ok.perform_privileged_action("export"), "s2:export");
+        assert_ne!(mfa_ok.session_id(), "s2");
+        assert_eq!(mfa_ok.session_id(), "rot-s2");
+        assert_eq!(mfa_ok.perform_privileged_action("export"), "rot-s2:export");
 
         assert!(verify_otp_constant_time("482910", "482910"));
         assert!(!verify_otp_constant_time("482910", "482911"));
