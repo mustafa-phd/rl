@@ -454,7 +454,7 @@ pub fn canonicalize_cache_key(
 ///    - ارفض أي ظهور لـ `private="..."` (مثل `private="Set-Cookie"`) أو `no-store=...` (حتى مع تكرار غير مقيّد)،
 ///      وارفض أي ظهور لـ `public` أو `s-maxage` أو `max-age` (بقيمة أو بدون قيمة).
 /// 4. **قواعد الاستجابة غير المصادَق عليها (`is_authenticated == false`):**
-///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`.
+///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`، أو أن تحتوي على الرمز العام `*` (`Vary: *` أو `Vary: *, Accept-Encoding`) الذي يستوفي جميع الترويسات المؤثّرة وفق `RFC 9110 §12.5.5` و `RFC 9111 §4.1` بعد اجتياز تحليل `Vary` الصارم.
 pub fn validate_cache_response_headers(
     _is_authenticated: bool,
     _cache_control: Option<&str>,
@@ -1249,6 +1249,25 @@ mod tests {
             validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[])
                 .is_ok()
         );
+        // RFC 9110 §12.5.5 & RFC 9111 §4.1: Vary: * satisfies all influencing headers
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("*"),
+                &["Accept-Encoding", "Accept-Language"]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("*, Accept-Encoding"),
+                &["Accept-Encoding", "X-Custom-Lang"]
+            )
+            .is_ok()
+        );
         assert_eq!(
             validate_cache_response_headers(
                 false,
@@ -1281,6 +1300,8 @@ mod tests {
             "Accept:Encoding",
             "Accept-Encoding;q=1",
             "Accept-Encoding\u{00A0}",
+            "*, ",
+            "*, Bad\r\nHeader",
         ] {
             assert_eq!(
                 validate_cache_response_headers(
@@ -1291,6 +1312,16 @@ mod tests {
                 ),
                 Err(ProtocolError::CachePolicyViolation),
                 "expected unauthenticated Vary rejection for {bad_vary:?}"
+            );
+            assert_eq!(
+                validate_cache_response_headers(
+                    false,
+                    Some("public, max-age=60"),
+                    Some(bad_vary),
+                    &["Accept-Encoding"]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected unauthenticated Vary rejection with influencing headers for {bad_vary:?}"
             );
             assert_eq!(
                 validate_cache_response_headers(

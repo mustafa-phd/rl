@@ -1026,7 +1026,7 @@ fn parse_vary(raw: &str) -> Result<HashSet<String>, ProtocolError> {
 
 /// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
 /// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
-/// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`.
+/// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`، أو استخدام `Vary: *` الذي يستوفي جميع الترويسات المؤثّرة وفق RFC 9110 Section 12.5.5 و RFC 9111 Section 4.1.
 pub fn validate_cache_response_headers(
     is_authenticated: bool,
     cache_control: Option<&str>,
@@ -1077,9 +1077,11 @@ pub fn validate_cache_response_headers(
         return Ok(());
     }
 
-    for &hdr in influencing_headers {
-        if !vary_tokens.contains(&hdr.to_ascii_lowercase()) {
-            return Err(ProtocolError::CachePolicyViolation);
+    if !vary_tokens.contains("*") {
+        for &hdr in influencing_headers {
+            if !vary_tokens.contains(&hdr.to_ascii_lowercase()) {
+                return Err(ProtocolError::CachePolicyViolation);
+            }
         }
     }
 
@@ -2700,6 +2702,25 @@ mod tests {
             validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[])
                 .is_ok()
         );
+        // RFC 9110 §12.5.5 & RFC 9111 §4.1: Vary: * satisfies all influencing headers
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("*"),
+                &["Accept-Encoding", "Accept-Language"]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("*, Accept-Encoding"),
+                &["Accept-Encoding", "X-Custom-Lang"]
+            )
+            .is_ok()
+        );
         assert!(
             validate_cache_response_headers(
                 false,
@@ -2753,6 +2774,9 @@ mod tests {
             "Accept/Encoding",
             "Accept-Encoding;q=1",
             "Accept-Encoding\u{00A0}",
+            // Malformed wildcard combinations must still fail closed in parse_vary
+            "*, ",
+            "*, Bad\r\nHeader",
         ] {
             assert_eq!(
                 validate_cache_response_headers(
@@ -2763,6 +2787,16 @@ mod tests {
                 ),
                 Err(ProtocolError::CachePolicyViolation),
                 "expected unauthenticated Vary violation for {bad_vary:?}"
+            );
+            assert_eq!(
+                validate_cache_response_headers(
+                    false,
+                    Some("public, max-age=60"),
+                    Some(bad_vary),
+                    &["Accept-Encoding"]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected unauthenticated Vary violation with influencing headers for {bad_vary:?}"
             );
             assert_eq!(
                 validate_cache_response_headers(
