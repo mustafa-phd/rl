@@ -47,11 +47,10 @@ fn main() {
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:**
-> - تحقّق من دوال C ABI المصدَّرة ومساعدات سلامة FFI (`PacketStat` و `ffi_inspect_cstr` و `ffi_add_checked` و `ffi_guarded_div` و `checked_ffi_slice` و `FfiStatus` و `ffi_bool_from_u8` و `ffi_bytes_from_raw` و `OpaqueCContext`/`OpaqueHandle` و `ffi_invoke_callback`) تحت **Miri** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs):
->   `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`
-> - شغّل مثال حدود C FFI المعزول (مع استدعاء `libc::abs`) في [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs):
->   `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`
+> **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
+
+- **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`ffi_bytes_from_raw` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
+- **مثال حدود C FFI المعزول (`libc::abs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -180,7 +179,9 @@ fn main() {
 }
 ```
 
-> **تحذير `Option::Ord` عند فحص فيضان الشرائح (`checked_mul`):** لا تقارن ناتج `checked_mul` أو `checked_add` أو `checked_sub` بـ `<= Some(...)` أو `< Some(...)`! لأن `Option<T>` يشتق `Ord` بترتيب **`None < Some(_)`**، فعند حدوث فيضان (مثل `len = usize::MAX` مع `T = u64`) يعيد `checked_mul` القيمة **`None`** فتتحقق المقارنة `None <= Some(isize::MAX as usize)` بوصفها **`true`** وتُمرِّر طولًا فائضًا إلى `slice::from_raw_parts` (**UB فوري**). استخدم دائمًا **`len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`** كي يُرفض `None` صراحةً بوصفه `false`.
+> **تحذير `Option::Ord` عند فحص فيضان الشرائح (`checked_mul`):** لا تقارن ناتج `checked_mul`/`checked_add`/`checked_sub` بـ `<= Some(...)` أو `< Some(...)`! لأن `Option<T>` يشتق `Ord` بترتيب **`None < Some(_)`**، فعند الفيضان (`len = usize::MAX` مع `T = u64`) يعيد `checked_mul` القيمة **`None`** فتتحقق `None <= Some(isize::MAX as usize)` كـ **`true`** ويحدث **UB فوري** في `slice::from_raw_parts`.
+
+- **القاعدة الآمنة:** استخدم دائمًا **`len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`** كي يُرفض `None` صراحةً بوصفه `false`.
 
 ## تفكيك التواقيع: `PhantomData` و `#[repr(transparent)]` وفخ `'a` غير المقيدة
 
@@ -333,7 +334,10 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_slice_from_ffi` و `FfiInspectResult` و `ffi_inspect_cstr` (`CStr::from_ptr`) و `ffi_guarded_div` (`catch_unwind` و `out.write`) و `FfiStatus` (`TryFrom<c_int>`) و `OpaqueHandle` (`#[repr(transparent)]` حول `NonNull<OpaqueCContext>` مع `Drop` و NPO) من اختبارات فاشلة بصفر تبعيات ومتوافقة مع Miri في [`ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs):**
+
+- **التمارين (بصفر تبعيات ومتوافقة مع Miri):** طبّق `safe_slice_from_ffi`، `FfiInspectResult`، `ffi_inspect_cstr` (`CStr::from_ptr`)، `ffi_guarded_div` (`catch_unwind` و`out.write`)، `FfiStatus` (`TryFrom<c_int>`)، و`OpaqueHandle` (`#[repr(transparent)]` حول `NonNull<OpaqueCContext>` مع `Drop` و NPO).
+- **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 

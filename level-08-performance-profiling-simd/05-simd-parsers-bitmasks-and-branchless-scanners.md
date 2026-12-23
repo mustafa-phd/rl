@@ -55,9 +55,8 @@ fn main() {
 - **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
 - **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]`:** تُصرّف الدالة فقط على `x86_64` وتُفعّل تعليمات `AVX2` داخلها. وكما فصّلنا في [8.4 المعالجة المتجهية (`SIMD`)](04-simd-vectorization-and-intrinsics.md)، يجوز منذ **Rust 1.86** وضع `#[target_feature]` على دالة آمنة (`fn` دون `unsafe` عندما لا تفرض الدالة شروط أمان إضافية)، بينما يظل استدعاؤها من مستدعٍ لا يفعّل `avx2` يتطلب كتلة **`unsafe { ... }`** مسبوقة بفحص **`is_x86_feature_detected!("avx2")`** لأن تنفيذها على معالج بلا `AVX2` يسبّب **`SIGILL` / UB**.
 
-> **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) — شغّل: `cargo test --manifest-path examples/Cargo.toml -p level-08-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و `prefix_xor` و `count_structural_commas` و `compute_escaped_mask_u64` ومُحقِّق `validate_utf8_3lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` الصفري النسخ في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+- **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و`scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و[`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance` و`cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و`prefix_xor` و`count_structural_commas` و`compute_escaped_mask_u64` و`validate_utf8_3lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -497,7 +496,9 @@ fn main() {
 }
 ```
 
-> **التطبيق الكامل بمسار `AVX2` واختبارات حدود 32/64 بايت وتغطية `aarch64`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق الشامل مع `std::str::from_utf8`). لاحظ أن **`scanner.rs`** و **`gigatoken.rs`** يملكان مسارات **`ARM64 NEON`** أصلية على `aarch64` (`Apple Silicon` / `AWS Graviton`)، بينما يعود كلٌّ من **`utf8.rs`** و **`simdxml.rs`** حاليًا إلى المسار المحمول (`portable`) على `aarch64` — ويُعدّ نقل `utf8.rs` و `simdxml.rs` إلى `NEON` (عبر `vqtbl1q_u8` و `vpaddq_u8`) تمرينًا توسعيًا ممتازًا للمتعلّم!
+> **التطبيق الكامل بمسار `AVX2` وتغطية `aarch64`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و`validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
+
+- **ملاحظة معمارية (`ARM64 NEON`):** يملك **`scanner.rs`** و **`gigatoken.rs`** مسارات **`ARM64 NEON`** أصلية على `aarch64` (`Apple Silicon`/`AWS Graviton`)، بينما يعود **`utf8.rs`** و **`simdxml.rs`** حاليًا إلى المسار المحمول (`portable`) — ويُعدّ نقلهما إلى `NEON` (`vqtbl1q_u8` و`vpaddq_u8`) تمرينًا توسعيًا ممتازًا.
 
 ### أ.3 معمارية المرحلة 2 في `simdjson`: شريط `u64` المفهرَس للقفز، تحليل الأعداد (`Eisel-Lemire`)، و `On-Demand`
 
@@ -549,11 +550,10 @@ fn main() {
 }
 ```
 
-> **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل قياسات الماسحات الثلاثة في [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
->
-> **القاعدة الأمنية لـ `simdxml` ضد `XXE` و `Billion-Laughs` وحدّ `<!DOCTYPE ... [...]>`:** تجاهل توسعة `DTD` والكيانات (`<!ENTITY ...>`) يمنع **تنفيذ** ثغرات **XXE** (قراءة ملفات/SSRF عبر كيانات خارجية) و **Billion-Laughs** (`XML Bomb` — تضخيم الذاكرة أسيًا عبر كيانات متداخلة) بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)). **لكن انتبه للحد الدقيق في `simdxml.rs`:** تصريح مثل `<!DOCTYPE foo [ <!ENTITY a "x"> ]>` يحتوي على علامة `>` داخلية داخل `[ ... ]`، فتُحلّله المرحلة 1 كـ `StartTag` يُغلَق عند **أول `>` داخلية** ما **يفسد تأطير الشريط المسطّح (`Flat Tape Framing`)** لما بعده! لذلك **يجب على المرحلة 2 رفض `<!DOCTYPE` و `<!ENTITY` صراحةً (`Err`)** على أي مدخل XML غير موثوق.
->
-> **عقد إنهاء المرحلة 2 للمدخلات المبتورة (`unclosed` / `unterminated`):** رغم أن المرحلة 1 في `scanner.rs` و `simdxml.rs` تُكمل المسح دائمًا بزمن خطي **`O(n)`** دون أي `panic!` حتى على المدخلات المشوّهة أو المبتورة، **يجب على المرحلة 2 إرجاع `Err` صريح عند بقاء أي نص أو وسم أو تعليق أو مقطع `CDATA` غير مغلق عند نهاية الملف** (مثل `prev_in_string != 0` في JSON، أو وسم `<tag` أو تعليق `<!--` غير مُنهى في XML).
+- **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
+- **القاعدة الأمنية لـ `simdxml` ضد `XXE` و`Billion-Laughs`:** تجاهل توسعة `DTD` والكيانات (`<!ENTITY ...>`) يمنع تنفيذ **XXE** و**Billion-Laughs** (`XML Bomb`) بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
+- **حدّ `<!DOCTYPE ... [...]>` في `simdxml.rs`:** تصريح مثل `<!DOCTYPE foo [ <!ENTITY a "x"> ]>` يحتوي على `>` داخلية فتُغلِقها المرحلة 1 كـ `StartTag` وتُفسد **تأطير الشريط المسطّح (`Flat Tape Framing`)** لما بعده؛ لذا **يجب على المرحلة 2 رفض `<!DOCTYPE` و`<!ENTITY` صراحةً (`Err`)** على أي XML غير موثوق.
+- **عقد إنهاء المرحلة 2 للمدخلات المبتورة (`unclosed`/`unterminated`):** رغم إكمال المرحلة 1 بزمن خطي **`O(n)`** دون `panic!`، **يجب على المرحلة 2 إرجاع `Err`** عند بقاء أي نص أو وسم أو تعليق أو `CDATA` غير مغلق عند نهاية الملف (`prev_in_string != 0` في JSON أو `<tag`/`<!--` غير مُنهى في XML).
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
@@ -579,14 +579,12 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ 1 (قناع الذيل):** حشو الذيل بأصفار `[0u8; 64]` ثم نسيان تقنيع النتائج بـ `& valid` (فتُطابق الأصفار الوهمية أو تفسد ترحيل `prev_in_string`).
-> **التصحيح:** قنّع دائمًا نتائج الذيل بـ `valid = (1u64 << rem.len()) - 1` حتى لا تتسرب أي بتات خارج طول المدخل الفعلي.
->
-> **الخطأ 2 (التهريب خارج النصوص والحد الدقيق لحالة `\"` المشوّهة):** تطبيق حالة `escaped` في الماسح التقليدي (`scan_naive`) حتى عندما تكون `in_string == false` يُسقط الرمز `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة البتّية لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
-> **التصحيح والحد المعماري للمرحلة 1:** احصر معالجة `\` داخل `in_string == true` في الماسح المرجعي، واعلم أن هناك **تباينًا معروفًا وموثّقًا في المرحلة 1** عند ورود **`\"` خارج أي نص** (مثل `[b'\\', b'"', b'{']` الموثّق في اختبارات [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)): لأن المرحلة 1 تحسب `escaped_mask` بلا تفرّع قبل معرفة `in_string`، فإنها تعتبر `"` مُهرَّبة وتُصدر `{` بينما يرى `scan_naive` أن `"` فتحت نصًا! هذا لا يؤثر على أي JSON صالح (لأن `\` غير قانونية خارج النصوص وتُرفَض في المرحلة 2) ويُشكّل حدًّا أمنيًا واضحًا: **لا تعتمد على مخرجات المرحلة 1 وحدها دون تحقق المرحلة 2 على مدخلات غير موثوقة**.
->
-> **الخطأ 3 (صيغة Mycroft في `eq_mask_u64` دون حماية الاستلاف):** استخدام `x.wrapping_sub(LO) & !x & HI` لتوليد قناع لكل بايت؛ فيُضيء استلاف البايت المطابق بتًا كاذبًا على `target ^ 1` المجاور (مثل `-` بعد `,` في `[1,-2]` أو `#` بعد `"` في `{"a":"#{"}`).
-> **التصحيح:** استخدم الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`، وأعد التحقق من البايت الفعلي في المرحلة 2 (`Option<TokenKind>`) كخط دفاع ثانٍ.
+- **الخطأ 1 (قناع الذيل):** حشو الذيل بأصفار `[0u8; 64]` ثم نسيان تقنيع النتائج بـ `& valid` (فتُطابق الأصفار الوهمية أو تفسد ترحيل `prev_in_string`).
+  - **التصحيح:** قنّع دائمًا نتائج الذيل بـ `valid = (1u64 << rem.len()) - 1` حتى لا تتسرب بتات خارج طول المدخل الفعلي.
+- **الخطأ 2 (التهريب خارج النصوص وحالة `\"` المشوّهة):** تطبيق حالة `escaped` في `scan_naive` عندما `in_string == false` يُسقط `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
+  - **التصحيح والحد المعماري للمرحلة 1:** احصر معالجة `\` داخل `in_string == true` في الماسح المرجعي. وهناك **تباين موثّق في المرحلة 1** عند ورود **`\"` خارج أي نص** (`[b'\\', b'"', b'{']` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)): لأن المرحلة 1 تحسب `escaped_mask` قبل معرفة `in_string` فتعتبر `"` مُهرَّبة وتُصدر `{` بينما يراها `scan_naive` بداية نص؛ لا يؤثر ذلك على أي JSON صالح (`\` مرفوضة خارج النصوص في المرحلة 2) ويؤكد القاعدة: **لا تعتمد على المرحلة 1 دون تحقق المرحلة 2 على مدخلات غير موثوقة**.
+- **الخطأ 3 (صيغة Mycroft في `eq_mask_u64` دون حماية الاستلاف):** استخدام `x.wrapping_sub(LO) & !x & HI`؛ فيُضيء استلاف البايت المطابق بتًا كاذبًا على `target ^ 1` المجاور (مثل `-` بعد `,` في `[1,-2]` أو `#` بعد `"` في `{"a":"#{"}`).
+  - **التصحيح:** استخدم الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`، وأعد التحقق من البايت الفعلي في المرحلة 2 (`Option<TokenKind>`) كخط دفاع ثانٍ.
 
 ## توقّع النتيجة
 

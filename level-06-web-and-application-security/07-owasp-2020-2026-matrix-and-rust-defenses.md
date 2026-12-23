@@ -6,11 +6,8 @@
 
 **خريطة الدرس:** نبدأ بنموذج Rust قابل للتشغيل لبوابة تحقق معماري (`SecurityPolicyGate`) تفحص ضوابط OWASP الأساسية قبل نشر الخدمة، ثم نستعرض **الجداول السبعة الكاملة (70 ثغرة — 10 لكل إصدار، شاملة `Agentic Applications 2026` `ASI01–ASI10`)**، ونختم بأخطاء التطبيق الشائعة وسؤال توقّع وتحدٍ عملي.
 
-> **تطبيق ومختبر عملي مرافق:** راجع الحزمة المرجعية الشاملة لضوابط `OWASP` في [`src/lib.rs`](../examples/level-06-web-security/src/lib.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مجموعة التمارين الـ **27** الكاملة للمستوى 6 عبر الوحدات الأربع ([`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs)) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+- **الحزمة المرجعية لضوابط `OWASP`:** راجع [`src/lib.rs`](../examples/level-06-web-security/src/lib.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر البداية (`Starter Lab` — 27 تمرينًا):** طبّق الوحدات الأربع ([`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs)) في [`ex-06-web-security`](../exercises/ex-06-web-security/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: بوابة سياسة أمنية (`SecurityPolicyGate`) تربط مخاطر `OWASP` بفحص حتمي
 

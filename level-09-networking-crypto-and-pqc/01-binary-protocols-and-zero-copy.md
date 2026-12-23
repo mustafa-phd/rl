@@ -313,13 +313,10 @@ fn main() -> io::Result<()> {
 }
 ```
 
-> **توحيد المهلة الإجمالية وحدّ إغراق الإطارات الفارغة (`len == 0`):** في الإنتاج يجب تمرير **`deadline: Instant`** واحد إلى `read_bounded_frame` (عبر `read_exact_with_deadline` الموضّحة أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس. كما أن السماح بإطارات فارغة (`len == 0` مثل إطارات `Ping`/`Keepalive`) دون سقف يفتح ثغرة **إغراق الإطارات الفارغة (`Empty-Frame / Ping Flood`)** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ لذا افرض حدًا لمعدل الإطارات لكل اتصال (**`MAX_FRAMES_PER_SEC`**) وافصل العميل المتجاوز فورًا.
->
-> **تطبيق عملي قابل للتشغيل:** جرّب محلّل الإطارات الصفري النسخ (`parse_frame` / `parse_tlv`) وفكّ `QUIC Varint` القياسي (`decode_quic_varint`) وتأطير TCP المحلي مع رفض التجاوز قبل التخصيص والمهلة الإجمالية ضد Slowloris (`read_bounded_frame_with_deadline`) في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات أولًا، ثم فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ طول `Big-Endian`، ومعالجة البتر التدريجي الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
+- **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_bounded_frame` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
+- **حدّ إغراق الإطارات الفارغة (`len == 0`):** السماح بإطارات `Ping`/`Keepalive` فارغة بلا سقف يفتح ثغرة **`Empty-Frame / Ping Flood`** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ افرض سقفًا لكل اتصال (**`MAX_FRAMES_PER_SEC`**) وافصل المتجاوز فورًا.
+- **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` / `parse_tlv` وفكّ `QUIC Varint` القياسي (`decode_quic_varint`) و`read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات، فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ `Big-Endian`، ومعالجة البتر الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 2. آلة الحالة التراكمية للقراءات الجزئية غير الحاجزة (`Non-Blocking State Machine`)
 
@@ -556,7 +553,10 @@ fn main() {
 | **الإطار الثنائي (`Frame`)** | ترويسة طول ثابت + حمولة بترتيب **Big-Endian** وسقف `MAX_PAYLOAD` | استخدم `from_be_bytes` و`split_at_checked` دائمًا |
 | **DNS (الطبقة 7)** | ترجمة الأسماء لعناوين عبر UDP/TCP على المنفذ `53` | يزوّدك بعناوين `IP` قبل الاتصال، ويعود لـ TCP (`TC` bit) عند تجاوز حجم رد UDP |
 
-> **حدود الملكية والترابط المنهجي:** يمتلك هذا الدرس (**9.1**) المرجع الأساسي لتنسيق السلك الثنائي، التحليل الصفري النسخ (`Cursor<'a>` / `zerocopy`)، آلات حالة تأطير TCP، وهندسة `MTU`/`MSS`. أما التشريح المعماري العميق لبروتوكولات النقل المشفّرة (**TLS 1.3** عبر `rustls`، و **QUIC** و`0-RTT Replay` عبر `quinn`، وأنماط **Noise** `XX`/`IK`/`NK` ومقاومة KCI عبر `snow`) وإدارة المفاتيح العتادية (`HSM`/`TPM 2.0`/`PKCS#11`) فمرجعها الأساسي في [11.3 النقل الآمن والمفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`9.1`):** تنسيق السلك الثنائي، التحليل الصفري النسخ (`Cursor<'a>` / `zerocopy`)، آلات حالة تأطير TCP، وهندسة `MTU`/`MSS`.
+- **النقل المشفّر والمفاتيح العتادية:** يغطّي [11.3 النقل الآمن والمفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) تشريح **TLS 1.3** (`rustls`) و**QUIC**/`0-RTT Replay` (`quinn`) وأنماط **Noise** `XX`/`IK`/`NK` ومقاومة KCI (`snow`) وإدارة `HSM`/`TPM 2.0`/`PKCS#11`.
 
 ### اختيار طبقة النقل الآمن فوق السلك (`TLS 1.3` / `QUIC` / `Noise`)
 

@@ -4,10 +4,10 @@
 
 **خريطة الدرس:** نبدأ بنموذج `ScopedToken<S>` بسمة مغلقة لمنع خلط نطاق رموز الاسترداد، ثم نفصّل استرداد الحساب والروابط السحرية (`POST` و`CVE-2026-55075`)، ثم أنماط الهوية المؤسسية و`M2M` (`mTLS`، `DPoP`، `RFC 9207`، `Remember-Me`، `SCIM`، و`(iss, sub)`).
 
-> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**. أما بناء مستخرجات `Axum`/`Tower` وتدفقات `OIDC` الأساسية فيغطّيه [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، وتغطّي معمارية مفاتيح API ومصفوفة أساليب الوصول السبعة [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي البنية السلكية التشفيرية لـ `JOSE`/`PASETO`/`PKCE` [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
->
-> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (`ScopedToken<S>` + `RecoveryService`، `RememberMeStore`، و`OAuthMixUpGuard` وفق `RFC 9207`)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`
+> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**.
+
+- **الدروس المرتبطة:** مستخرجات `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JOSE`/`PASETO`/`PKCE` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الحزمة المرجعية ومختبر البداية:** راجع `ScopedToken<S>` + `RecoveryService` و`RememberMeStore` و`OAuthMixUpGuard` (`RFC 9207`) في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ScopedToken<S>`) وإبطال الجلسات
 

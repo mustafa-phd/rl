@@ -332,16 +332,17 @@ expand.update(&[0x01u8]);
 FixedOutput::finalize_into(expand, (&mut *session_key).into());
 ```
 
-> **فخ شائع — لماذا تتجنب الحزمة `hkdf 0.12` وتبني `Extract + Expand` فوق `Hmac<Sha256>`؟**
-> لسببين عمليين حاسمين: أولًا، حزمة **`hkdf 0.12`** غير متوافقة مع سمة **`digest 0.11`** التي تعتمدها **`sha2 0.11`** و **`hmac 0.13`**؛ وثانيًا، تحتفظ `hkdf::Hkdf` بمخزن `PRK` داخلي غير مُصفَّر عند `Drop` مما يُبقي مادة مفتاح وسيطة في الذاكرة. التنفيذ المباشر لـ RFC 5869 فوق `Hmac<Sha256>` مع ميزة `zeroize` يكتب `PRK` داخل `Zeroizing<[u8; 32]>` ويكتب `OKM` مباشرةً في `session_key` عبر `FixedOutput::finalize_into` بلا أي نسخة سرية متبقية.
->
-> **ملاحظة صياغية (`(&mut *prk).into()` و `(&mut *session_key).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` دون نقل أو نسخ السرّ، بحيث تبقى حماية التصفير التلقائي عند `Drop` فعّالة.
->
-> **لماذا يجب تثبيت ترتيب المفتاحين بالدور (`ct_X || pk_X`) لا بالنسبة للطرف (`peer || our`)؟**
-> **القاعدة:** ثبّت دائمًا المفتاح العام للمبادر (`initiator_x25519_public` = `ct_X`) قبل المفتاح العام للمستجيب (`responder_x25519_public` = `pk_X`) داخل `HKDF-Expand` (أو مرّر بصمة نص مصافحة كامل `transcript_hash` يثبّت الدورَين).
-> - **فشل الترتيب النسبي (`peer || our`):** يعكس كل طرف موقع المفتاحين عن الآخر، فيحسب `HMAC-SHA256` على تسلسلَين متعاكسَين من البايتات ويشتق كل طرف مفتاح جلسة مختلفًا في كل مصافحة.
-> - **صدّ هجمات الانعكاس والاستبدال (`X-Wing`):** الترتيب القياسي غير التبديلي `ct_X || pk_X` يضمن تطابق مفتاح الطرفين في المصافحة السليمة، بينما يُنتج مفتاحًا مختلفًا فور عكس الدورَين (هجوم الانعكاس) أو تبديل أي بت في أحد المفتاحين الكلاسيكيين (`Key-Substitution / Re-binding`).
-> - **فرض الثابت عبر النوع في Rust:** استخدم `derive_hybrid_session_key_with_roles` مع البنية المطبَّعة `HybridKeyBinding` في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) لأي مصافحة مستقلة خارج طبقة TLS؛ فهي تُلزم المستدعي بتسمية `initiator_x25519_public` و`responder_x25519_public` وتُمرّرهما دائمًا بالترتيب القياسي `ct_X || pk_X` ببادئات طول صريحة.
+**فخ شائع — لماذا تتجنب `hkdf 0.12` وتبني `Extract + Expand` فوق `Hmac<Sha256>`؟**
+
+- **توافق `digest 0.11` وتصفير `PRK`:** حزمة `hkdf 0.12` غير متوافقة مع `digest 0.11` (`sha2 0.11` و`hmac 0.13`)، وتحتفظ بمخزن `PRK` داخلي غير مُصفَّر عند `Drop`. التنفيذ المباشر لـ RFC 5869 فوق `Hmac<Sha256>` مع `zeroize` يكتب `PRK` في `Zeroizing<[u8; 32]>` و`OKM` مباشرةً في `session_key` عبر `FixedOutput::finalize_into` بلا نسخة سرية متبقية.
+- **ملاحظة صياغية (`(&mut *prk).into()` و`(&mut *session_key).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` دون نقل أو نسخ السرّ، فتبقى حماية التصفير التلقائي عند `Drop` فعّالة.
+
+**تثبيت ترتيب المفتاحين بالدور (`ct_X || pk_X`) لا بالنسبة للطرف (`peer || our`):**
+
+- **القاعدة:** ثبّت دائمًا المفتاح العام للمبادر (`initiator_x25519_public` = `ct_X`) قبل المفتاح العام للمستجيب (`responder_x25519_public` = `pk_X`) داخل `HKDF-Expand` (أو مرّر `transcript_hash` يثبّت الدورَين).
+- **فشل الترتيب النسبي (`peer || our`):** يعكس كل طرف موقع المفتاحين عن الآخر، فيحسب `HMAC-SHA256` على تسلسلَين متعاكسَين ويشتق كل طرف مفتاح جلسة مختلفًا في كل مصافحة.
+- **صدّ الانعكاس والاستبدال (`X-Wing`):** الترتيب غير التبديلي `ct_X || pk_X` يضمن تطابق المفتاح في المصافحة السليمة، ويُنتج مفتاحًا مختلفًا عند عكس الدورَين أو تبديل أي بت (`Key-Substitution / Re-binding`).
+- **فرض الثابت عبر النوع في Rust:** استخدم `derive_hybrid_session_key_with_roles` مع `HybridKeyBinding` في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) لأي مصافحة مستقلة خارج TLS؛ فهي تُلزم المستدعي بتسمية `initiator_x25519_public` و`responder_x25519_public` وتُمرّرهما دائمًا بترتيب `ct_X || pk_X` ببادئات طول صريحة.
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hmac::<Sha256>`، و `(&mut *session_key).into()`)
 
@@ -381,11 +382,8 @@ assert!(!vk.verify_with_context(msg, b"other-context", &sig));
 
 > **ملاحظة صياغية (معامل النوع `::<MlDsa65>` — Turbofish):** نحدّد مجموعة المعاملات صراحةً بصيغة `::<MlDsa65>` لأن `generate()` لا تأخذ معاملات تكفي المترجم لاستنتاج ما إذا كان المطلوب `MlDsa44` أم `MlDsa65` أم `MlDsa87`.
 
-> **تطبيق عملي قابل للتشغيل:** نفّذ الكود الحقيقي والمترجَم لتغليف `ML-KEM-768` (FIPS 203) والدمج الهجين عبر `HKDF-SHA256` وتوقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` (ربط وسم المجموعة والسرَّين الكلاسيكي والكمّي والنص المشفّر بالأطوال بلا غموض لصق)، و`fips_param_sizes` (أحجام NIST FIPS 203/204/205)، و`hybrid_x25519_mlkem768_fits_mtu` (فحص ميزانية السلك بـ `checked_add`) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
+- **تطبيق عملي قابل للتشغيل:** نفّذ الكود الحقيقي والمترجَم لتغليف `ML-KEM-768` (FIPS 203) والدمج الهجين عبر `HKDF-SHA256` وتوقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` (ربط وسم المجموعة والسرَّين الكلاسيكي والكمّي والنص المشفّر بالأطوال بلا غموض لصق)، و`fips_param_sizes` (أحجام NIST FIPS 203/204/205)، و`hybrid_x25519_mlkem768_fits_mtu` (`checked_add`) بصفر تبعيات في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
 

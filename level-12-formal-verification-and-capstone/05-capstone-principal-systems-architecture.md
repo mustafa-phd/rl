@@ -113,20 +113,16 @@ fn main() {
 }
 ```
 
-> **النظام الكامل القابل للتشغيل في المستودع:** استعرض الوحدات الإنتاجية الكاملة في حزمة [`level-12-verification`](../examples/level-12-verification/):
-> - البروتوكول المؤطَّر ومجموع التحقق `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
-> - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-> - خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-12-verification/src/service.rs)
-> - محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
-> - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
-> - مواصفات التحقق الاستنتاجي (`Verus`/`Creusot`) وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
->
-> شغّل الاختبارات والمثال عبر:
-> `./examples/level-12-verification/verify_formal.sh`
-> أو مباشرةً عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification`
-> و `cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
->
-> **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+**النظام الكامل القابل للتشغيل في المستودع:** استعرض الوحدات الإنتاجية الكاملة في [`level-12-verification`](../examples/level-12-verification/):
+
+- البروتوكول المؤطَّر ومجموع التحقق `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+- الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
+- خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-12-verification/src/service.rs)
+- محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
+- المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
+- مواصفات التحقق الاستنتاجي (`Verus`/`Creusot`) وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
+- **التشغيل:** شغّل `./examples/level-12-verification/verify_formal.sh` أو مباشرةً `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification` و`cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
+- **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 

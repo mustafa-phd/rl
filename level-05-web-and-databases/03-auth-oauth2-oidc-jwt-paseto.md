@@ -6,10 +6,12 @@
 
 **خريطة الدرس:** نبدأ ببناء خط أنابيب `PKCE`/`OIDC`/`JWKS` و`Token<State>` المختوم ثم تكامل `Axum`/`Tower` الإنتاجي، ثم نشرح `BoxFuture` و`PhantomData<fn() -> State>`، ونفصّل `OAuth 2.0` و`OIDC` ومقارنة `JWT` ضد `PASETO v4` وإلغاء `jti`.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti` و`JWT` مقابل `PASETO v4`). وتغطّي [الدرس 5.3ب: معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) تصميم مفاتيح API والتدوير بلا توقف ومصفوفة الأساليب السبعة. أما البدائيات السلكية التشفيرية وتأطير `PAE` وبناء `PASETO v4.local` بـ `nonce` طوله 32 بايت فيغطّيها المرجع القياسي في [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)، بينما يغوص [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) في الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`).
->
-> **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **هندسة وبناء** خط أنابيب المصادقة والتفويض داخل `Axum`/`Tower` (تدفقات `OAuth 2.0` و`OIDC` ومستخرجات `FromRequestParts` وقائمة إلغاء `jti` و`JWT` مقابل `PASETO v4`).
+
+- **مفاتيح API وأساليب الوصول الحديثة:** راجع [الدرس 5.3ب: معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md).
+- **البدائيات السلكية التشفيرية وتأطير `PAE` و`PASETO v4.local` (`nonce` 32 بايت):** راجع [الدرس 9.2ب: أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الاستغلال الهجومي المتقدم (`SAML XSW`، `Pre-Hijacking`، تجاوز `MFA`، و`ATO`):** راجع [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+- **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
 

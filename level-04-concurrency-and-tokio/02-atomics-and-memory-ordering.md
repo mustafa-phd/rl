@@ -391,7 +391,10 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter` (`compare_exchange_weak`) و `OnceSignal` (`Release`/`Acquire`) و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`) من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`، ثم جرّب فحص التداخلات الشامل لـ CAS و `UnsafeCell` في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) عبر `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
+> **مختبر بداية عملي (`Starter Lab`) وفحص `loom`:**
+
+- **مختبر البدء (بصفر تبعيات):** طبّق `BoundedCounter` (`compare_exchange_weak`) و `OnceSignal` (`Release`/`Acquire`) و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`) في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+- **فحص التداخلات الشامل (`loom`):** جرّب CAS و `UnsafeCell` في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) عبر `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
 
 ---
 

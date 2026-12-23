@@ -68,7 +68,10 @@ verus! {
 }
 ```
 
-> **لماذا يُعد شرط الانتماء `exists|i: int| 0 <= i < s.len() && res == s[i]` ضروريًا رياضيًا؟** لو كتبت `forall|i: int| 0 <= i < s.len() ==> res >= s[i]` وحدها، فإن دالة معطوبة تُرجع **`u64::MAX`** دائمًا (دون قراءة الشريحة أصلًا!) ستجتاز البرهان بنجاح لأن `u64::MAX >= s[i]` صحيحة دائمًا! إضافة `exists` في كلٍّ من `ensures` وثابت الحلقة `invariant` تُغلق هذا العقد الناقص (**Underspecification**) وتُثبت أن `res` هو فعلًا القيمة العظمى داخل `s`. كما أن `use vstd::prelude::*;` ضروري لاستيراد الماكرو `verus!` وأنواع المواصفات القياسية (`int`, `Seq`, `View`).
+**لماذا يُعد شرط الانتماء `exists|i: int| 0 <= i < s.len() && res == s[i]` ضروريًا رياضيًا؟**
+
+- **إغلاق العقد الناقص (`Underspecification`):** لو كتبت `forall|i: int| 0 <= i < s.len() ==> res >= s[i]` وحدها، فإن دالة معطوبة تُرجع **`u64::MAX`** دائمًا (دون قراءة الشريحة!) تجتاز البرهان لأن `u64::MAX >= s[i]` صحيحة دائمًا؛ إضافة `exists` في `ensures` و`invariant` تُثبت أن `res` هو فعلًا القيمة العظمى داخل `s`.
+- **استيراد التوطئة:** السطر `use vstd::prelude::*;` ضروري لاستيراد الماكرو `verus!` وأنواع المواصفات القياسية (`int`, `Seq`, `View`).
 
 ### تفكيك صياغة Rust للتحقق الاستنتاجي من المبادئ الأولى
 
@@ -86,12 +89,12 @@ verus! {
   - بينما يمثّل **`^x`** (تُقرأ *final value* أو *prophecy of `x`*) القيمة **النهائية** التي سيحملها المتغير عند **انتهاء الاستعارة الحصرية**.
   - لماذا يعمل هذا بأناقة فريدة في Rust؟ لأن نظام الملكية يضمن عدم وجود أي مرجع آخر يقرأ أو يكتب إلى `x` طوال عمر `&mut T` (لا `Aliasing`)؛ فبمجرد انتهاء الاستعارة تُربط النبوءة `^x` بقيمتها النهائية وتنتقل بسلاسة إلى الدالة المستدعية دون الحاجة إلى منطق فصل معقّد للذاكرة!
 
-> **حزمة مرافقة ومواصفات صورية جاهزة في المستودع:** توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) كل طبقات التحقق جنبًا إلى جنب:
-> - اختبارات `proptest` وحزم **Kani** (`#[cfg(kani)]`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)، و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
-> - مواصفات استنتاجية مستقلة جاهزة للتشغيل: [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ **Verus** و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ **Creusot**.
-> - سكربت التحقق الموحّد [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) لتشغيل Rust/`proptest` تلقائيًا مع كشف وتنفيذ `kani`/`verus`/`creusot` إن وُجدت.
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+**حزمة مرافقة ومواصفات صورية جاهزة في المستودع:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) كل طبقات التحقق جنبًا إلى جنب:
+
+- اختبارات `proptest` وحزم **Kani** (`#[cfg(kani)]`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)، و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
+- مواصفات استنتاجية مستقلة جاهزة للتشغيل: [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ **Verus** و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ **Creusot**.
+- سكربت التحقق الموحّد [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) لتشغيل Rust/`proptest` تلقائيًا مع كشف وتنفيذ `kani`/`verus`/`creusot` إن وُجدت.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ---
 
@@ -400,9 +403,10 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 }
 ```
 
-> **لماذا لا تكفي معادلة حفظ المجموع وحدها؟** لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان بنجاح (**Underspecification**)! اكتمال هذه البنود هو ما يمكّن المستدعي المعياري (`transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
->
-> **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد الدالة العامة (`pub fn`) جزءٌ من الواجهة البرمجية التي يراها المستدعي خارج الوحدة؛ فإذا قرأ العقد حقلًا خاصًا مباشرةً (مثل `self.cap` في Verus أو `self.used@` في Creusot)، يرفض المدقّق البرهان فورًا لأنه يُسرّب التمثيل الداخلي ويكسر التغليف (**Encapsulation**). الحل القياسي هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، وتضمين الحد الأدنى `0 <= self.used_spec()` صراحةً في `invariant()` لأن المستدعي الخارجي يرى النوع `Int` ولا يستنتج عدم السالبية من الحقل المخفي `u64`.
+**ضوابط صياغة العقود العامة والتغليف:**
+
+- **لماذا لا تكفي معادلة حفظ المجموع وحدها؟** لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان (**Underspecification**)! اكتمال هذه البنود هو ما يمكّن `transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
+- **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد `pub fn` جزء من الواجهة العامة؛ فإن قرأ حقلًا خاصًا مباشرةً (`self.cap` في Verus أو `self.used@` في Creusot) رفضه المدقّق لكسره التغليف (**Encapsulation**). الحل هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، وتضمين `0 <= self.used_spec()` صراحةً في `invariant()` لأن المستدعي الخارجي يرى `Int` لا `u64`.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**
 

@@ -16,8 +16,7 @@
 - **`AFL++` (`Forkserver` و `Persistent Mode`):** بدل تشغيل عملية جديدة بـ `execve` لكل مدخل (بطيء جدًا)، يوقف `AFL++` العملية بعد التهيئة ويستنسخها بـ `fork()` (**Forkserver**)، وفي الوضع المستمر (**Persistent Mode — `__AFL_LOOP`**) يختبر آلاف المدخلات داخل نفس العملية دون `fork` ليصل إلى عشرات آلاف التنفيذات في الثانية.
 
 ### الاختبار الواعي بالبنية (`Structure-Aware Fuzzing` بـ `arbitrary::Arbitrary`)
-عندما تختبر بروتوكولًا معقّدًا (مثل شجرة AST أو آلة حالة TCP/TLS أو أوامر قاعدة بيانات)، يضيع 99% من وقت الـ Fuzzer الخام (`&[u8]`) في توليد بايتات ترفضها أول طبقة (Magic Bytes أو Checksum أو طول الإطار).
-حزمة **`arbitrary`** تحل المشكلة بتحويل تيار بايتات `libFuzzer` عبر `Unstructured` إلى **أنواع Rust صالحة البنية (`struct`/`enum`)** تلقائيًا؛ فيصل الفاحص مباشرة إلى أعماق آلة الحالة والمنطق الداخلي، مع إبقاء هدف `&[u8]` منفصلًا لاختبار المحلّل الخام نفسه.
+عند اختبار بروتوكول معقّد (شجرة AST، آلة حالة TCP/TLS، أو أوامر قاعدة بيانات)، يضيع 99% من وقت الـ Fuzzer الخام (`&[u8]`) في بايتات ترفضها أول طبقة (Magic Bytes أو Checksum أو طول الإطار). تحوّل **`arbitrary`** تيار `libFuzzer` عبر `Unstructured` إلى أنواع Rust صالحة البنية (`struct`/`enum`) ليصل الفاحص إلى أعماق آلة الحالة، مع إبقاء هدف `&[u8]` منفصلًا لاختبار المحلّل الخام.
 - **اختراق جدار الـ MAC التشفيري (`256-bit`) بمفاتيح اختبار:**
   - **مشكلة المدخلات الخام:** في دوال التحقق المصادَق مثل `JWS HS256` (`HMAC-SHA256`) و `PASETO v4.local` (`BLAKE2b-256`)، يرفض فحص الوسم المدخلات العشوائية باحتمال فشل شبه يقيني ($1 - 2^{-256}$) قبل وصولها إلى محلّل JSON أو قواعد الصلاحية الزمنية (`exp`/`nbf`/`leeway`) أو فك تشفير `XChaCha20`.
   - **الحل المهيكَل:** يبني الهدف الواعي بالبنية الترويسة والحمولة والسياسة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل استدعاء دالة التحقق؛ بذلك يختبر المسار الخام متانة الصيغة السلكية بينما يخترق المسار المهيكَل جدار الـ MAC إلى عمق المحلّل والسياسة (راجع `fuzz_tokens` و `fuzz_read_bounded_frame` و `fuzz_pqc_kdf` في `examples/level-09-crypto-pqc/src/fuzz_targets.rs`).
@@ -37,7 +36,11 @@
 
 ## 2. تحصين سلسلة التوريد بمستوى مهندس أمن رئيسي (`Principal Supply-Chain Hardening`)
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**9.4**) هو المرجع الأساسي للاختبار العشوائي (`cargo-fuzz`/`AFL++`/`Arbitrary`) ونظافة سلسلة التوريد **أثناء التطوير والبناء** (`Cargo.lock`/`--locked`، نموذج تهديد `build.rs`/`proc-macro`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج). في محور الاختبار والمعقّمات يكمّل هذا الدرس أساسيات اختبارات `Cargo` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md)، وتفاصيل تشغيل معقّمات LLVM (`ASan`/`TSan`/`MSan`) في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md)، والاختبار الخصائصي للثوابت في [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md). وفي محور سلسلة التوريد يبني فوق قواعد النشر و`SemVer` في [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، بينما يرجع توثيق الإصدارات **بعد البناء** (`SLSA Levels 1–3`، `Sigstore`، `SBOM`، `cargo-auditable`) والمراقبة الموزَّعة (`OpenTelemetry`/`OTLP`) إلى [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`9.4`):** الاختبار العشوائي (`cargo-fuzz`/`AFL++`/`Arbitrary`) ونظافة سلسلة التوريد **أثناء التطوير والبناء** (`Cargo.lock`/`--locked`، تهديد `build.rs`/`proc-macro`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
+- **الاختبار والمعقّمات:** يكمّل أساسيات `Cargo` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md)، ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md)، والاختبار الخصائصي في [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md).
+- **سلسلة التوريد والمراقبة:** يبني فوق [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، بينما يغطّي توثيق الإصدارات **بعد البناء** (`SLSA Levels 1–3`، `Sigstore`، `SBOM`، `cargo-auditable`) و`OpenTelemetry`/`OTLP` [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 ### نموذج التهديد الأخطر في منظومة Cargo: `build.rs` و `proc-macro`
 كثير من المطورين يظن أن مجرد تشغيل `cargo check` أو `cargo build` آمن طالما لم يشغّل الثنائي الناتج. **هذا خطأ قاتل!**
@@ -272,11 +275,8 @@ cargo +1.85.0 build --release --locked --target x86_64-unknown-linux-gnu
 sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 ```
 
-> **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-09-crypto-pqc/src/fuzz_targets.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل تيار `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) من اختبارات فاشلة بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
+- **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-09-crypto-pqc/src/fuzz_targets.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
 

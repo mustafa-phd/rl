@@ -4,11 +4,8 @@
 
 **خريطة الدرس:** نبدأ بدفاعات التوافر (`No-Panic Parsing` وحارس `Zip Bomb`) ثم تطبيع المسار ضد `Patch Bypass`، ثم طبقات `tower_http`، ونفصّل `Subdomain Takeover` و`IIS Tilde` و`HashDoS`/`Slowloris` ومنع تجاوز الترقيعات.
 
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لضوابط البروتوكول ومنع تجاوز الحدود بلا `panic!` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+- **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول ومنع تجاوز الحدود بلا `panic!` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 

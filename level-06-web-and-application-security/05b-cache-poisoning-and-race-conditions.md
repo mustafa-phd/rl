@@ -4,11 +4,10 @@
 
 **خريطة الدرس:** نبدأ بحارس مسار وترويسات الكاش وتطبيع الاستعلام ضد `Cache Poisoning/Deception` وتحقق ترويستَي الاستجابة (`Cache-Control` و `Vary` وفق `RFC 9111/9110`)، ثم نعرض خطأ قريبًا لتهريب التوجيهات عبر `split(',')`، ثم نعالج شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و `Idempotency`.
 
-> **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
->
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`
+> **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج](05c-routing-webhooks-and-graphql-security.md).
+
+- **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
 
 ## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
 

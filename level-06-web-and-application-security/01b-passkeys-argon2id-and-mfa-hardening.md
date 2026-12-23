@@ -4,11 +4,11 @@
 
 **خريطة الدرس:** نبدأ بمحقّق `WebAuthn` (الأصل، التحدّي، و`signCount`) وحارس منع إعادة استخدام `TOTP`، ثم نعرض `Argon2id + Pepper + Dummy Hash`، ثم نفصّل `Passkeys` وتخزين كلمات المرور و`HIBP` ورشّ الكلمات ومزالق `MFA`/`RFC 8628`.
 
-> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**. أما استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات فيغطّيها [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
->
-> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (`WebAuthnVerifier` و`TotpReplayGuard`)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`
+> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
+
+- **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`TotpReplayGuard` في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
+- **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
 

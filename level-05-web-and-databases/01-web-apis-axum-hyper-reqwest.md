@@ -6,7 +6,10 @@
 
 **خريطة الدرس:** نبدأ بنموذج موجّه `Axum` وحدّ التزامن المعزول عن مسار الصحة، ثم نفكّك المستخرجات وأنماط REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، `Keyset`، و`RFC 9457`)، ونختم بـ `reqwest`، جاهزية السحابة، وفشل الأسرار المغلق (`Fail-Closed`).
 
-> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق وقت التشغيل غير المتزامن ومزالق حجب الخيوط والإيقاف الآمن المشروحة بمرجعية كاملة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md). أما تشريح `tower::Service` و `poll_ready` وطبقات الوسيط وبناء خدمات `gRPC` عبر `tonic` فمرجعها الأساسي في [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق أساسيات وقت التشغيل غير المتزامن.
+
+- **وقت التشغيل `Tokio` وحجب الخيوط والإيقاف الآمن:** راجع [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md).
+- **تشريح `tower::Service` و `poll_ready` وخدمات `gRPC` بـ `tonic`:** راجع [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
 
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
 

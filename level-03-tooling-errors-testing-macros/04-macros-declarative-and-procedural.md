@@ -358,7 +358,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
   ```
   عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` المرجعية عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
 
-> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة التي تطبق الأنواع الثلاثة (`#[derive(TypeName)]` و `#[audit_call]` بعدّاد `AtomicUsize` و `route_table!`) مع تشخيصات `syn::Error::new_spanned` واختبارات `trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) واختبارات التكامل في [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و [`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
+> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة (`#[derive(TypeName)]`، `#[audit_call]` بـ `AtomicUsize`، و `route_table!`) مع `syn::Error::new_spanned` و`trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و[`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و[`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```

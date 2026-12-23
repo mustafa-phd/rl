@@ -247,7 +247,10 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تمارين قواعد `unsafe` و FFI في Rust 2024: `swap_with_raw_ptrs` (`unsafe_op_in_unsafe_fn`)، `increment_via_raw_mut` (`&raw mut`/`&raw const`)، `bump_static_mut_counter` (`static_mut_refs` عبر `&raw mut`/`&raw const`)، و`double_via_safe_extern_c` مع `rl_ed2024_double_wrapping` (`#[unsafe(no_mangle)]` و`unsafe extern "C"` مع `safe fn`) في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/edition2024.rs`](../exercises/ex-07-unsafe-ffi/src/edition2024.rs):**
+
+- **التمارين (قواعد `unsafe` و FFI في Rust 2024):** طبّق `swap_with_raw_ptrs` (`unsafe_op_in_unsafe_fn`)، `increment_via_raw_mut` (`&raw mut`/`&raw const`)، `bump_static_mut_counter` (`static_mut_refs`)، و`double_via_safe_extern_c` مع `rl_ed2024_double_wrapping` (`#[unsafe(no_mangle)]` و`unsafe extern "C"` مع `safe fn`).
+- **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 

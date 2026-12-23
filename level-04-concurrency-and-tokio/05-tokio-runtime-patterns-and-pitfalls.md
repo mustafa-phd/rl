@@ -2,7 +2,10 @@
 
 **Tokio** هو وقت التشغيل (Async Runtime) القياسي لخدمات الشبكة عالية الأداء في Rust؛ يجمع بين **مُجدوِل يسرق العمل (Work-Stealing)** و**مفاعل أحداث (`mio` فوق `epoll`/`kqueue`/`IOCP`)** مع `tokio::spawn` وأربع قنوات متخصصة و`tokio::select!` والإيقاف الآمن، وتجاوره خيارات مثل **`smol`** الخفيف، بينما يُعدّ **`async-std`** قديمًا ومتوقّفًا.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**4.5**) هو المرجع الأساسي لمعمارية وقت تشغيل **`Tokio`** (مُجدوِل Work-Stealing، القنوات، `tokio::select!`، الضغط العكسي، والإيقاف الآمن). لبناء خدمات ويب إنتاجية فوق `Tokio` عبر `Axum`/`hyper`/`reqwest` راجع [5.1 واجهات الويب و HTTP](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md)، ولبناء خدمات `gRPC` وطبقات الوسيط عبر `tonic` و `tower::Service` راجع [5.1ب خدمات gRPC وطبقات الوسيط](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**4.5**) هو المرجع الأساسي لمعمارية **`Tokio`** (مُجدوِل Work-Stealing، القنوات، `tokio::select!`، الضغط العكسي، والإيقاف الآمن).
+
+- **خدمات الويب فوق `Tokio` (`Axum`/`hyper`/`reqwest`):** راجع [5.1 واجهات الويب و HTTP](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md).
+- **خدمات `gRPC` وطبقات الوسيط (`tonic`/`tower::Service`):** راجع [5.1ب خدمات gRPC وطبقات الوسيط](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 
 **خريطة الدرس:** نبدأ بمثال خدمة Tokio الإنتاجية (`Spawn` + `Channels` + `select!` + إيقاف سلس)، ثم نقارن `Tokio` و`smol`، ونعالج عزل المهام الحاجبة (`spawn_blocking`/`rayon`) وطوابير المهام الدائمة ونمط `Transactional Outbox`.
 
@@ -582,7 +585,7 @@ fn main() {
 ```
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) و `CancelSafeFrameAccumulator` و `CancelSafeFrameFuture` (إسقاط `Future` مثبَّت بـ `Pin` في منتصف الإطار واستئناف القراءة دون فقدان البايتات) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics async_locks::`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send`) و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` (إسقاط `Future` مثبَّت بـ `Pin` دون فقدان بايتات) في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics async_locks::`.
 
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.

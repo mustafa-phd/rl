@@ -76,6 +76,8 @@ DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
 DEFAULT_MAX_LESSON_TABLE_ROW_CHARS = 550
 DEFAULT_MAX_LESSON_BULLET_CHARS = 600
 DEFAULT_MAX_LESSON_PROSE_CHARS = 450
+DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS = 450
+DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS = 600
 DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS = 400
 DEFAULT_POST_TABLE_LOOKAHEAD_LINES = 4
 DEFAULT_POST_TABLE_OVERLAP_THRESHOLD = 0.36
@@ -85,6 +87,7 @@ DEFAULT_POST_TABLE_HIGH_MIN_SHARED_TOKENS = 5
 MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+")
 MARKDOWN_HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
 MARKDOWN_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
+BLOCKQUOTE_PREFIX_RE = re.compile(r"^\s*(?:>[ \t]?)+")
 HTML_WRAPPER_LINE_RE = re.compile(r"^\s*</?[a-zA-Z][^>]*>")
 MARKDOWN_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$")
 OVERLAP_TOKEN_RE = re.compile(r"[a-zA-Z0-9_\u0600-\u06FF]+")
@@ -3196,6 +3199,19 @@ def _is_lesson_file(rel: pathlib.Path) -> bool:
     )
 
 
+def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
+    if _is_lesson_file(rel):
+        return "lesson"
+    rel_posix = rel.as_posix()
+    if rel_posix in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return "README"
+    if len(rel.parts) == 2 and rel.parts[0].startswith("level-") and rel.name == "README.md":
+        return "level README"
+    if len(rel.parts) == 3 and rel.parts[0] in ("examples", "exercises") and rel.name == "README.md":
+        return "README"
+    return None
+
+
 def verify_lesson_bullet_length(
     file_path: pathlib.Path,
     text: str,
@@ -3203,22 +3219,28 @@ def verify_lesson_bullet_length(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
 ) -> None:
-    """Enforce the len bullet-length ceiling on list items in lessons."""
+    """Enforce the len bullet-length ceiling on list items in lessons and READMEs."""
     if max_chars <= 0:
         return
     rel = file_path.relative_to(repo_root)
-    if not _is_lesson_file(rel):
+    label = _course_doc_label(rel)
+    if label is None:
         return
     rel_posix = rel.as_posix()
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
         stripped = raw_line.strip()
         if not stripped or "**المصادر:**" in raw_line:
             continue
-        if stripped.startswith("|") or MARKDOWN_HEADING_RE.match(stripped) or MARKDOWN_HR_RE.match(stripped):
+        if (
+            stripped.startswith("|")
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        ):
             continue
         if MARKDOWN_LIST_ITEM_RE.match(raw_line) and len(raw_line) > max_chars:
             errors.append(
-                f"{rel_posix}:{line_no}: lesson bullet has {len(raw_line)} chars "
+                f"{rel_posix}:{line_no}: {label} bullet has {len(raw_line)} chars "
                 f"(exceeds len guardrail limit of {max_chars} chars); split into nested "
                 "sub-bullets with bold lead-ins or a concise table"
             )
@@ -3231,32 +3253,170 @@ def verify_lesson_prose_length(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_PROSE_CHARS,
 ) -> None:
-    """Enforce the len prose-length ceiling on standalone prose lines in lessons."""
+    """Enforce the len prose-length ceiling on logical prose paragraphs in lessons and READMEs."""
     if max_chars <= 0:
         return
     rel = file_path.relative_to(repo_root)
-    if not _is_lesson_file(rel):
+    label = _course_doc_label(rel)
+    if label is None:
         return
     rel_posix = rel.as_posix()
+
+    para_lines: List[Tuple[int, str]] = []
+    prev_line_no: Optional[int] = None
+
+    def _flush_paragraph() -> None:
+        nonlocal para_lines
+        if not para_lines:
+            return
+        if len(para_lines) == 1:
+            start_ln, raw = para_lines[0]
+            char_len = len(raw)
+            loc = f"{rel_posix}:{start_ln}"
+        else:
+            start_ln = para_lines[0][0]
+            end_ln = para_lines[-1][0]
+            joined = " ".join(line.strip() for _, line in para_lines)
+            char_len = len(joined)
+            loc = f"{rel_posix}:{start_ln}-{end_ln}"
+        if char_len > max_chars:
+            errors.append(
+                f"{loc}: {label} prose paragraph has {char_len} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into crisp "
+                "2-3 sentence paragraphs or structured bullets"
+            )
+        para_lines = []
+
     for line_no, raw_line in strip_fenced_blocks_for_links(text):
         stripped = raw_line.strip()
-        if not stripped or "**المصادر:**" in raw_line:
-            continue
-        if (
-            stripped.startswith("|")
+        is_excluded = (
+            not stripped
+            or "**المصادر:**" in raw_line
+            or stripped.startswith("|")
             or stripped.startswith(">")
             or MARKDOWN_HEADING_RE.match(stripped)
             or MARKDOWN_HR_RE.match(stripped)
             or MARKDOWN_LIST_ITEM_RE.match(raw_line)
             or HTML_WRAPPER_LINE_RE.match(raw_line)
+        )
+        if is_excluded:
+            _flush_paragraph()
+            continue
+        if para_lines and prev_line_no is not None and line_no != prev_line_no + 1:
+            _flush_paragraph()
+        para_lines.append((line_no, raw_line))
+        prev_line_no = line_no
+    _flush_paragraph()
+
+
+def verify_blockquote_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_line_chars: int = DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS,
+    max_bullet_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
+    max_block_chars: int = DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
+) -> None:
+    """Enforce len ceilings on blockquote lines, quoted bullets, and contiguous blocks."""
+    if max_line_chars <= 0 and max_bullet_chars <= 0 and max_block_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+
+    block_parts: List[str] = []
+    block_start_line: Optional[int] = None
+    block_end_line: Optional[int] = None
+    prev_bq_line: Optional[int] = None
+    in_quoted_fence = False
+    q_fence_char = ""
+    q_fence_len = 0
+
+    def _flush_block() -> None:
+        nonlocal block_parts, block_start_line, block_end_line, in_quoted_fence, q_fence_char, q_fence_len
+        if block_parts and max_block_chars > 0 and block_start_line is not None and block_end_line is not None:
+            joined = " ".join(block_parts)
+            if len(joined) > max_block_chars:
+                loc = (
+                    f"{rel_posix}:{block_start_line}"
+                    if block_start_line == block_end_line
+                    else f"{rel_posix}:{block_start_line}-{block_end_line}"
+                )
+                errors.append(
+                    f"{loc}: {label} blockquote block has {len(joined)} chars "
+                    f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
+                    "callout or convert into structured bullets or a compact table"
+                )
+        block_parts = []
+        block_start_line = None
+        block_end_line = None
+        in_quoted_fence = False
+        q_fence_char = ""
+        q_fence_len = 0
+
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        stripped = raw_line.strip()
+        if not stripped.startswith(">"):
+            _flush_block()
+            prev_bq_line = None
+            continue
+
+        if prev_bq_line is not None and line_no != prev_bq_line + 1:
+            _flush_block()
+        prev_bq_line = line_no
+
+        inner = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
+        inner_stripped = inner.strip()
+
+        if in_quoted_fence:
+            if _is_fence_close(inner, q_fence_char, q_fence_len):
+                in_quoted_fence = False
+                q_fence_char = ""
+                q_fence_len = 0
+            continue
+
+        opened = _parse_fence_open(inner)
+        if opened is not None:
+            q_fence_char, q_fence_len, _ = opened
+            in_quoted_fence = True
+            continue
+
+        if not inner_stripped:
+            continue
+
+        if (
+            "**المصادر:**" in raw_line
+            or inner_stripped.startswith("|")
+            or MARKDOWN_HEADING_RE.match(inner_stripped)
+            or MARKDOWN_HR_RE.match(inner_stripped)
+            or HTML_WRAPPER_LINE_RE.match(inner)
         ):
             continue
-        if len(raw_line) > max_chars:
-            errors.append(
-                f"{rel_posix}:{line_no}: lesson prose paragraph has {len(raw_line)} chars "
-                f"(exceeds len guardrail limit of {max_chars} chars); split into crisp "
-                "2-3 sentence paragraphs or structured bullets"
-            )
+
+        if MARKDOWN_LIST_ITEM_RE.match(inner):
+            if max_bullet_chars > 0 and len(raw_line) > max_bullet_chars:
+                errors.append(
+                    f"{rel_posix}:{line_no}: {label} quoted bullet has {len(raw_line)} chars "
+                    f"(exceeds len guardrail limit of {max_bullet_chars} chars); convert to "
+                    "unquoted structured bullets or split into concise items"
+                )
+        else:
+            if max_line_chars > 0 and len(raw_line) > max_line_chars:
+                errors.append(
+                    f"{rel_posix}:{line_no}: {label} blockquote line has {len(raw_line)} chars "
+                    f"(exceeds len guardrail limit of {max_line_chars} chars); tighten callout "
+                    "or convert multi-point note to bullets or a table"
+                )
+
+        if block_start_line is None:
+            block_start_line = line_no
+        block_end_line = line_no
+        block_parts.append(inner_stripped)
+
+    _flush_block()
 
 
 def verify_closing_takeaway_length(
@@ -3696,7 +3856,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=int,
         default=DEFAULT_MAX_LESSON_BULLET_CHARS,
         help=(
-            "Maximum allowed characters per list item in level-*/*.md lessons "
+            "Maximum allowed characters per list item (including quoted bullets) in lessons and READMEs "
             f"(default: {DEFAULT_MAX_LESSON_BULLET_CHARS}; 0 disables)."
         ),
     )
@@ -3705,8 +3865,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=int,
         default=DEFAULT_MAX_LESSON_PROSE_CHARS,
         help=(
-            "Maximum allowed characters per standalone prose line in level-*/*.md lessons "
+            "Maximum allowed characters per logical prose paragraph in lessons and READMEs "
             f"(default: {DEFAULT_MAX_LESSON_PROSE_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-blockquote-line-chars",
+        type=int,
+        default=DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS,
+        help=(
+            "Maximum allowed characters per non-fenced blockquote prose line in lessons and READMEs "
+            f"(default: {DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-blockquote-block-chars",
+        type=int,
+        default=DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
+        help=(
+            "Maximum allowed characters per contiguous blockquote block in lessons and READMEs "
+            f"(default: {DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS}; 0 disables)."
         ),
     )
     parser.add_argument(
@@ -3781,6 +3959,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_all_features_flag_usage(
                     md_file, text, repo_root, crate_features_map, errors
                 )
+                verify_lesson_bullet_length(
+                    md_file,
+                    text,
+                    repo_root,
+                    errors,
+                    max_chars=args.max_lesson_bullet_chars,
+                )
+                verify_lesson_prose_length(
+                    md_file,
+                    text,
+                    repo_root,
+                    errors,
+                    max_chars=args.max_lesson_prose_chars,
+                )
+                verify_blockquote_length(
+                    md_file,
+                    text,
+                    repo_root,
+                    errors,
+                    max_line_chars=args.max_blockquote_line_chars,
+                    max_bullet_chars=args.max_lesson_bullet_chars,
+                    max_block_chars=args.max_blockquote_block_chars,
+                )
                 if is_lesson:
                     verify_lesson_readme_backlink(md_file, text, repo_root, errors)
                     verify_len_structure(
@@ -3798,20 +3999,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                         repo_root,
                         errors,
                         max_chars=args.max_lesson_table_row_chars,
-                    )
-                    verify_lesson_bullet_length(
-                        md_file,
-                        text,
-                        repo_root,
-                        errors,
-                        max_chars=args.max_lesson_bullet_chars,
-                    )
-                    verify_lesson_prose_length(
-                        md_file,
-                        text,
-                        repo_root,
-                        errors,
-                        max_chars=args.max_lesson_prose_chars,
                     )
                     verify_closing_takeaway_length(
                         md_file,

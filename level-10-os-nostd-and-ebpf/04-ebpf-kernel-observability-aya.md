@@ -6,7 +6,10 @@
 
 **خريطة الدرس:** نبدأ بالنموذج الذهني لمدقّق **eBPF**، ثم نبني مرشّح `XDP` متدرّجًا (`VLAN` ثم `IPv4`/`IPv6` والمنافذ) وبرنامج `aya-ebpf` حقيقي مع `ptr_at`، ثم نفصّل خرائط `Maps` و`Tracepoints`/`BPF_LSM` ونختم بتحدٍ عملي.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**10.4**) هو المرجع الأساسي لبرمجة **eBPF** داخل نواة Linux بلغة Rust (`aya`، `XDP`/`TC`، `Tracepoints`/`Kprobes`، `BPF_LSM`، وقيود المدقّق). أما عزل العمليات والحاويات متعدد الطبقات في Linux (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، إسقاط `Capabilities`) ونموذج الإدخال/الإخراج غير المتزامن **`io_uring`** فمرجعها الأساسي في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`10.4`):** برمجة **eBPF** داخل نواة Linux بلغة Rust (`aya`، `XDP`/`TC`، `Tracepoints`/`Kprobes`، `BPF_LSM`، وقيود المدقّق).
+- **عزل الحاويات و`io_uring`:** مرجع **الـ 8 `Namespaces`** و`pivot_root` و **`Cgroups v2`** وإسقاط `Capabilities` و **`io_uring`** في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
 ## النموذج الذهني لمدقّق eBPF قبل كتابة أي شيفرة
 
@@ -169,11 +172,12 @@ fn main() {
 }
 ```
 
-> **تنبيه أمني للإنتاج (تجزئة IPv4 وترويسات IPv6 الامتدادية):** يرفض هذا المرشّح **شظايا IPv4 غير الأولية** (`frag_offset != 0`) بسياسة إغلاق آمن (**Fail-Closed** عبر `XdpAction::Drop`) لأنها لا تحمل ترويسة L4، مع إبقاء الحزم غير المجزّأة (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000` و`frag_offset == 0`) خاضعة للتحليل الطبيعي. في المقابل، لا يزال المرشّح التعليمي يُعيد `XdpAction::Pass` لأي `next_header` في IPv6 غير `TCP` (6) أو `UDP` (17)، ما يسمح للمهاجم بتجاوز حظر المنافذ عبر إدراج **ترويسات امتداد IPv6** (`Hop-by-Hop=0`، `Routing=43`، `Fragment=44`، `Destination Options=60`) قبل TCP/UDP؛ لذا يجب في جدران حماية XDP الإنتاجية تتبّع سلسلة ترويسات الامتداد بحلقة محدودة السقف (يقبلها المدقّق) أو تطبيق سياسة إغلاق آمن (**Fail-Closed** بإسقاطها عبر `XdpAction::Drop`) بدل تمريرها بـ `XdpAction::Pass`.
->
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`parse_xdp_packet` مع استخراج عناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+**تنبيه أمني للإنتاج (تجزئة IPv4 وترويسات IPv6 الامتدادية):**
+
+- **تجزئة IPv4:** يرفض هذا المرشّح **شظايا IPv4 غير الأولية** (`frag_offset != 0`) بسياسة **Fail-Closed** (`XdpAction::Drop`) لخلوّها من ترويسة L4، مع تحليل الحزم غير المجزّأة (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000` و`frag_offset == 0`) طبيعيًا.
+- **ترويسات امتداد IPv6:** يُعيد المرشّح التعليمي `XdpAction::Pass` لأي `next_header` غير `TCP` (6) أو `UDP` (17)، ما يتيح تجاوز حظر المنافذ عبر `Hop-by-Hop=0` أو `Routing=43` أو `Fragment=44` أو `Destination Options=60`؛ في جدران XDP الإنتاجية تتبّع السلسلة بحلقة محدودة السقف (يقبلها المدقّق) أو طبّق **Fail-Closed** (`XdpAction::Drop`).
+- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في `#![no_std]` (`parse_xdp_packet` لعناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** مع `#[panic_handler]`
 
@@ -369,7 +373,7 @@ fn main() {}
 
 ## بنية الآلة الافتراضية لـ eBPF وأسرار المدقّق (`Verifier Internals`)
 
-> **تشبيه وحدوده:** تخيّل **مدقّق eBPF (Verifier)** كـ **مراجع طيران صارم يفحص خطة الرحلة رياضيًا قبل الإقلاع**: إذا لم يستطع إثبات أن الطائرة لن تنفد من الوقود ولن تخرج عن المسار الجوي في *أي* سيناريو ممكن، يمنع الإقلاع بالكامل. **أين ينكسر التشبيه؟** المراجع البشري قد يتفهم طرقًا ملتوية؛ أما مدقّق eBPF فيعمل بالتفسير المجرّد (Abstract Interpretation) على مستوى تعليمات الآلة، لذا قد يرفض كودًا *سليمًا منطقيًا* إذا أعاد المحسّن (LLVM) ترتيبه بشكل يضيع معه إثبات الحدود!
+> **تشبيه وحدوده:** مدقّق eBPF (Verifier) كمراجع طيران يفحص خطة الرحلة رياضيًا قبل الإقلاع: إن لم يثبت عدم نفاد الوقود والبقاء ضمن المسار في *أي* سيناريو، منع الإقلاع. **أين ينكسر التشبيه؟** يعمل المدقّق بالتفسير المجرّد (Abstract Interpretation) على تعليمات الآلة، لذا قد يرفض كودًا *سليمًا منطقيًا* إذا أعاد LLVM ترتيبه فأضاع إثبات الحدود!
 
 ### 1. السجلات والمكدس والترجمة الفورية (VM Architecture)
 
@@ -522,10 +526,11 @@ fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::erro
 }
 ```
 
-> **لماذا `sched/sched_process_exec` هنا (وحدود كل خطّاف ضد `TOCTOU`)؟**
-> - **`sched/sched_process_exec` (الافتراضي لكشف EDR):** يعمل **بعد** أن تنسخ النواة مسار الثنائية وتثبّته داخل بنية `linux_binprm` (`bprm`) المملوكة للنواة، لذا تظل قراءة `filename` محصّنة ضد **TOCTOU** حتى عند توسيع الحدث لاحقًا.
-> - **`syscalls/sys_enter_execve`:** لا يكون آمنًا من TOCTOU إلا إذا اقتصر على بيانات وصفية مملوكة للنواة حصريًا (مثل `pid`/`tid` عبر `bpf_get_current_pid_tgid()`) دون الوثوق أبدًا بمؤشّر `filename` القادم من فضاء المستخدم.
-> - **`lsm/bprm_check_security` (`BPF_LSM`):** هو الخطّاف المطلوب متى انتقلت من المراقبة السلبية إلى **المنع النشط** (إرجاع `-EPERM` لرفض التنفيذ قبل بدء العملية).
+**لماذا `sched/sched_process_exec` هنا (وحدود كل خطّاف ضد `TOCTOU`)؟**
+
+- **`sched/sched_process_exec` (الافتراضي لكشف EDR):** يعمل **بعد** أن تنسخ النواة مسار الثنائية وتثبّته داخل بنية `linux_binprm` (`bprm`) المملوكة للنواة، لذا تظل قراءة `filename` محصّنة ضد **TOCTOU** حتى عند توسيع الحدث لاحقًا.
+- **`syscalls/sys_enter_execve`:** لا يكون آمنًا من TOCTOU إلا إذا اقتصر على بيانات وصفية مملوكة للنواة حصريًا (مثل `pid`/`tid` عبر `bpf_get_current_pid_tgid()`) دون الوثوق أبدًا بمؤشّر `filename` القادم من فضاء المستخدم.
+- **`lsm/bprm_check_security` (`BPF_LSM`):** هو الخطّاف المطلوب متى انتقلت من المراقبة السلبية إلى **المنع النشط** (إرجاع `-EPERM` لرفض التنفيذ قبل بدء العملية).
 
 ### اعتبارات نموذج التهديد (`Threat-Model Caveats`)
 

@@ -4,13 +4,15 @@
 
 **خريطة الدرس:** نبدأ بالبنية السلكية لـ `JWS`/`JWE` وتأطير `PAE` وبناء `PASETO v4.local` وتحدي `PKCE S256`، ثم نفكّك تثبيت الخوارزمية و`kid`/`JWKS` وربط `DPoP`/`mTLS`، ونختم بمزالق التحقق وتحدٍ عملي.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **البنية السلكية التشفيرية وبدائيات التحقق** (صيغ `JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` التشفيري، وتدوير `JWKS`). أما دمجها في وسطاء ومستخرجات `Axum`/`Tower` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، وتغطّي مفاتيح API ومصفوفة أساليب الوصول السبعة [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي الاستغلال الهجومي للويب والاستيلاء على الحسابات (`OWASP`/`ATO`) [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+**حدود الملكية المعمارية في الدورة:**
 
-> **تطبيق ومختبر عملي مرافق:** استكشف التنفيذ القابل للتشغيل والمتوافق سلكيًا لـ `JWS HS256` الصارم وتأطير `PAE` و`PASETO v4.local` (اشتقاق `BLAKE2b` المفتاحي + `XChaCha20` + وسم `BLAKE2b-256`) وتحدي `PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (التي تُعيد تصدير البدائيات السلكية المشتركة من [`token-primitives`](../examples/token-primitives/) المستخدمة أيضًا في المستويين 5 و6) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
->
-> وطبّق تمارين التحقق الصارم من الرموز وتأطير `PAE` والمقارنة ثابتة الزمن لـ `PKCE S256` في [`src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs) ضمن [`ex-09-constant-time`](../exercises/ex-09-constant-time/) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
+- **نطاق هذا الدرس (`9.2ب`):** البنية السلكية التشفيرية وبدائيات التحقق (`JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256`، وتدوير `JWKS`).
+- **التكامل مع الويب والهجوم:** يغطّي دمجها في وسطاء ومستخرجات `Axum`/`Tower` [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API ومصفوفة أساليب الوصول السبعة [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والاستغلال الهجومي للويب و`OWASP`/`ATO` [الدرس 6.1: ثغرات المصادقة والهوية](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+
+**التطبيق والمختبر العملي المرافق:**
+
+- **تنفيذ قابل للتشغيل:** استكشف التنفيذ المتوافق سلكيًا لـ `JWS HS256` وتأطير `PAE` و`PASETO v4.local` (`BLAKE2b` المفتاحي + `XChaCha20` + وسم `BLAKE2b-256`) و`PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/) المشتركة مع المستويين 5 و6) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **مختبر بداية عملي:** طبّق التحقق الصارم من الرموز وتأطير `PAE` والمقارنة ثابتة الزمن لـ `PKCE S256` في [`src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs) ضمن [`ex-09-constant-time`](../exercises/ex-09-constant-time/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ## مثال عملي متدرّج: بدائيات التحقق التشفيري من الرموز بـ `std` فقط
 
@@ -297,8 +299,11 @@ fn main() {
 | **JWE** | RFC 7516 | `Header . Encrypted_Key . IV . Ciphertext . Auth_Tag` (5 أجزاء) | **السرية + المصادقة (`AEAD`)** — تُخفي المطالبات الحساسة على السلك |
 
 > **حقيقة سلكية حاسمة:** يُحسَب توقيع `JWS` فوق بايتات `ASCII(BASE64URL(Header) || "." || BASE64URL(Payload))` **قبل** فك JSON. لماذا؟ لأن JSON غير قياسي (`Non-Canonical`): المسافات وترتيب المفاتيح وتكرارها قد تتغيّر عند إعادة التسلسل، فتوقيع التمثيل السلكي الخام يمنع التلاعب بين المُحلِّلات.
->
-> **سلوك `serde_json` مع المفاتيح المكررة (`Duplicate JSON Keys`):** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (مثل `JwtHeader` و`JwsHeader` و`JwtClaims`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما **`serde_json::Value`** والخرائط (`HashMap`/`BTreeMap`) وحقول `#[serde(flatten)]` فتستبدل المفتاح المكرر بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins`، مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`) بين بوابة API وخدمة التحقق الخلفية. **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة لرفض المفاتيح المكررة في كليهما، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader`/`JwsHeader`، كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون حمولات المطالبات (`JwtClaims`/`Claims`) لإبقاء مطالبات الامتداد القياسية وفق **RFC 7519** مقبولة، وتجنّب `Value` و`#[serde(flatten)]`، ولا تلجأ إلى `serde_with::rust::maps_duplicate_key_is_error` أو `serde::de::Visitor` مخصّص إلا عند الاضطرار لخرائط ديناميكية.
+
+**سلوك `serde_json` مع المفاتيح المكررة (`Duplicate JSON Keys`):**
+
+- **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader`، `JwsHeader`، `JwtClaims`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
+- **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader`/`JwsHeader` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لإبقاء مطالبات الامتداد وفق **RFC 7519** مقبولة، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `serde_with::rust::maps_duplicate_key_is_error` أو `serde::de::Visitor` مخصّص.
 
 ### الثوابت التشفيرية الإلزامية للتحقق من `JOSE` (`RFC 8725` و`RFC 7515 §4.1.11`)
 
@@ -366,9 +371,10 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 }
 ```
 
-> **تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
-> - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء مُحقِّق `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-> - **تشديد `sign_jws_hs256` و`verify_jws_hs256` (`kid` و`crit` و`header.typ`):** يفرض `sign_jws_hs256` و`sign_jws_hs256_with_typ` التحقق عبر **`validate_safe_kid`** قبل التوقيع لمنع إصدار رموز بمعرّف `kid` غير آمن، كما يرفض `verify_jws_hs256` (و`verify_jws_hs256_with_typ`) **أي** ترويسة تحتوي حقل **`crit`** — بما في ذلك المصفوفة الفارغة **`crit: []`** التي يحظرها **RFC 7515 §4.1.11** صراحةً — لعدم دعم امتدادات حرجة، بينما يوفّر `verify_jws_hs256_with_typ` (مع `sign_jws_hs256_with_typ` عند التوقيع) التحقق الاختياري من **`header.typ`** (مثل اشتراط `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
+**تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
+
+- **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
+- **تشديد `sign_jws_hs256` و`verify_jws_hs256` (`kid` و`crit` و`header.typ`):** يفرض `sign_jws_hs256` و`sign_jws_hs256_with_typ` التحقق عبر **`validate_safe_kid`** قبل التوقيع، ويرفض `verify_jws_hs256` (و`verify_jws_hs256_with_typ`) **أي** ترويسة تحتوي حقل **`crit`** — بما في ذلك **`crit: []`** المحظورة في **RFC 7515 §4.1.11** — بينما يوفّر `verify_jws_hs256_with_typ` التحقق الاختياري من **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
 
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 

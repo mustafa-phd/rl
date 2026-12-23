@@ -313,7 +313,10 @@ fn main() {
 
 </details>
 
-> **تطبيق عملي:** جرّب الشرائح ومدد الصلاحية عبر الوحدات المترابطة (`EventView<'a>` و `ParserCursor<'a>` و `AuditSession<'a>`) في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و [`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، وماسح السجلات [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `take_field` و `measure_transformed_local` و `IndexArena`).
+> **تطبيق عملي:** جرّب الشرائح ومدد الصلاحية (`EventView<'a>` و `ParserCursor<'a>` و `AuditSession<'a>`) عبر المشاريع والمختبرات التالية:
+
+- **المشاريع المرجعية:** [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و [`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، وماسح السجلات [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
+- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `take_field` و `measure_transformed_local` و `IndexArena`).
 
 ---
 

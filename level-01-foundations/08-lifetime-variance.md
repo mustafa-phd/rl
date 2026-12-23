@@ -414,7 +414,10 @@ fn main() {
 
 </details>
 
-> **تطبيق عملي:** راجع التعايش بين `RefCell` (الثابت في `T`) والعروض المستعارة `'a` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `QueryCounter` و `parse_kv_records` و `split_borrow_add` و `reborrow_through_generic` و `measure_transformed_local`).
+> **تطبيق عملي:** راجع التعايش بين `RefCell` (الثابت في `T`) والعروض المستعارة `'a` عبر المشاريع والمختبرات التالية:
+
+- **المشاريع المرجعية:** [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs)) و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
+- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `QueryCounter` و `parse_kv_records` و `split_borrow_add` و `reborrow_through_generic` و `measure_transformed_local`).
 
 ---
 

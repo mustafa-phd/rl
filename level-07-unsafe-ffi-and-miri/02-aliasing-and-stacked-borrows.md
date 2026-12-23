@@ -433,7 +433,10 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `SharedCounter` (`UnsafeCell<u64>`) و `write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut`/`&raw const` و `write_unaligned`/`read_unaligned`) و `TaggedPtr` (وسم المؤشّرات بواجهات **Strict Provenance**: `addr`/`with_addr`/`map_addr`) و `PinnedSelfRef` (`PhantomPinned`/`Pin`/`UnsafeCell`) من اختبارات فاشلة بصفر تبعيات في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم تحقّق بـ Miri عبر `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+> **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs):**
+
+- **التمارين (بصفر تبعيات):** طبّق `SharedCounter` (`UnsafeCell<u64>`)، و`write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw mut`/`&raw const` و`write_unaligned`/`read_unaligned`)، و`TaggedPtr` (**Strict Provenance**: `addr`/`with_addr`/`map_addr`)، و`PinnedSelfRef` (`PhantomPinned`/`Pin`/`UnsafeCell`).
+- **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 

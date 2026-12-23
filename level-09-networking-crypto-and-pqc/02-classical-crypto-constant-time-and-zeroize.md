@@ -2,7 +2,9 @@
 
 أمان الذاكرة في Rust **لا يمنع تلقائيًا هجمات القنوات الجانبية (Timing & Cache Side-Channels)** ولا يمنع محسّن LLVM من حذف تصفير المفاتيح أو تحويل المقارنات إلى تفرّعات تكشف الأسرار؛ لبناء تشفير إنتاجي آمن يجب الجمع بين **العمليات ثابتة الزمن (`subtle`)**، و**تصفير الذاكرة المقاوم للحذف (`zeroize`)**، و**تشفير مصادَق (`AEAD`) بـ `AAD` صريح وفرادة صارمة للـ `Nonce`**، و**هرمية مفاتيح مشتقة بـ `HKDF` ومحميّة داخل حدود عتادية (`HSM`/`TPM`/`KMS`)**.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**9.2**) هو المرجع الأساسي لبدائيات التشفير ثابتة الزمن (`subtle`)، وتصفير الأسرار (`zeroize`)، وهندسة `AEAD`/`Nonce`/`HKDF`. أما دفاعات المترجم والعتاد ضد استغلال الذاكرة (`PIE`/`ASLR`, `NX`, `Full RELRO`, `Stack Canaries`, `CFI`/`KCFI`, `Intel CET`/`ARM PAC+BTI`) وتشريح القنوات الجانبية التخمينية للمعالج (`Spectre v1/v2` و `lfence`/`csdb`) فمرجعها الأساسي في [11.2 دفاعات استغلال الذاكرة والقنوات الجانبية](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
+> **حدود الملكية والترابط المنهجي:**
+> - **نطاق هذا الدرس (`9.2`):** بدائيات التشفير ثابتة الزمن (`subtle`)، وتصفير الأسرار (`zeroize`)، وهندسة `AEAD`/`Nonce`/`HKDF`.
+> - **دفاعات الذاكرة والقنوات التخمينية:** مرجع `PIE`/`ASLR` و`NX` و`Full RELRO` و`Stack Canaries` و`CFI`/`KCFI` و`Intel CET`/`ARM PAC+BTI` و`Spectre v1/v2` (`lfence`/`csdb`) في [11.2 دفاعات استغلال الذاكرة والقنوات الجانبية](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 
 **خريطة الدرس:** نبدأ بمثال المقارنة ثابتة الزمن وتصفير الأسرار، ثم نشرح ميكانيكا القنوات الجانبية وتحسينات LLVM، وهندسة `AEAD` (`AAD` و`Nonce`)، ونختم بهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
 
@@ -138,13 +140,9 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 | التوقيع الرقمي وتبادل المفاتيح | **Ed25519** / **X25519** | `ed25519-dalek` / `x25519-dalek` / `ring` |
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
-> **تطبيق عملي قابل للتشغيل:** اختبر التشفير المصادَق `AES-256-GCM` ورفض التلاعب بالـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن حزمة [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`
->
-> **توجيه استدعاء `open_aes_256_gcm` (`Vec<u8>`):** تعيد دالة فك التشفير `open_aes_256_gcm` ناتجها في `Vec<u8>` قياسي؛ لذلك يجب على المستدعي في الإنتاج: (1) **تغليف النص المفكوك الحساس فورًا بـ `Zeroizing::new(...)`** لضمان تصفيره (مع سعته الاحتياطية) عند الخروج من النطاق، و(2) **فرض سقف صريح `MAX_PLAINTEXT`** (مثل فحص `ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل تمرير مدخلات غير موثوقة لتفادي تضخيم الذاكرة (`OOM DoS`).
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` من اختبارات فاشلة عمدًا (بصفر تبعيات خارجية، للتدريب التعليمي قبل استخدام `subtle` و`zeroize` في الإنتاج) داخل [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`
+- **تطبيق عملي قابل للتشغيل:** اختبر `AES-256-GCM` ورفض التلاعب بـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **توجيه استدعاء `open_aes_256_gcm` (`Vec<u8>`):** تعيد الدالة `Vec<u8>` قياسيًا؛ في الإنتاج: (1) غلّف النص المفكوك الحساس فورًا بـ `Zeroizing::new(...)` لتصفيره وسعته الاحتياطية عند `Drop`، و(2) افرض سقفًا صريحًا `MAX_PLAINTEXT` (مثل `ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
 
@@ -317,12 +315,13 @@ fn derive_directional_keys(shared_secret: &[u8; 32], session_salt: &[u8]) -> (Ze
 ```
 
 > **ملاحظة صياغية (`&mut *c2s_key` عبر `DerefMut`):** يفكّ `*c2s_key` غلاف `Zeroizing<[u8; 32]>` عبر سمة `DerefMut` ويأخذ مرجعًا قابلًا للتعديل `&mut [u8]` على المصفوفة الداخلية مباشرةً دون نقل أو نسخ المفتاح، فتبقى حماية التصفير التلقائي عند `Drop` سليمة.
->
-> **تحذير إنتاجي (`hkdf 0.12` مقابل نمط `Hmac<Sha256>` + `Zeroizing`):** لا تعتمد الحزمة `hkdf 0.12` في كود الإنتاج الحديث لسببين مباشرين:
-> 1. **بقاء `PRK` بلا تصفير في الذاكرة:** تحتفظ `hkdf::Hkdf` ببايتات `PRK` الداخلية دون تصفيرها عند `Drop`، مما يترك مادة مفتاح وسيطة مكشوفة في الذاكرة بعد انتهاء الاشتقاق.
-> 2. **كسر التوافق مع `digest 0.11`:** حزمة `hkdf 0.12` غير متوافقة مع سمة `digest 0.11` التي تعتمدها `sha2 0.11` و`hmac 0.13`.
->
-> **البديل الموصى به:** نفّذ مرحلتي **RFC 5869** (`Extract` + `Expand`) مباشرةً فوق `Hmac<Sha256>` مع تغليف `PRK` والمفاتيح المشتقة بـ `Zeroizing`؛ راجع التطبيق العملي الكامل في [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](03-quantum-threats-and-post-quantum-crypto.md).
+
+**تحذير إنتاجي (`hkdf 0.12` مقابل نمط `Hmac<Sha256>` + `Zeroizing`):** لا تعتمد `hkdf 0.12` في الإنتاج الحديث لسببين:
+
+1. **بقاء `PRK` بلا تصفير في الذاكرة:** تحتفظ `hkdf::Hkdf` ببايتات `PRK` الداخلية دون تصفيرها عند `Drop`، مما يترك مادة مفتاح وسيطة مكشوفة بعد الاشتقاق.
+2. **كسر التوافق مع `digest 0.11`:** حزمة `hkdf 0.12` غير متوافقة مع سمة `digest 0.11` التي تعتمدها `sha2 0.11` و`hmac 0.13`.
+
+- **البديل الموصى به:** نفّذ مرحلتي **RFC 5869** (`Extract` + `Expand`) مباشرةً فوق `Hmac<Sha256>` مع تغليف `PRK` والمفاتيح المشتقة بـ `Zeroizing`؛ راجع التطبيق العملي الكامل في [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](03-quantum-threats-and-post-quantum-crypto.md).
 
 ### 2. السرية الأمامية التامة (`Forward Secrecy — PFS`) وعتبات تدوير المفاتيح (`Key Rotation`)
 

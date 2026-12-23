@@ -383,11 +383,10 @@ tokio::spawn(async move {
 });
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`block_on_reactor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
-> `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
->
-> **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يفصّل الدرس 4.5 جدولة `Work-Stealing`، قيود `Send` عبر `.await` واختيار الأقفال، وسلامة الإلغاء (`Cancel Safety`) في `tokio::select!`، وعزل `spawn_blocking`/`rayon` وطوابير المهام الدائمة.
+> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`block_on_reactor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
+
+- **أوامر التشغيل:** `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
+- **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يفصّل جدولة `Work-Stealing`، وقيود `Send` عبر `.await` واختيار الأقفال، وسلامة الإلغاء (`Cancel Safety`) في `tokio::select!`، وعزل `spawn_blocking`/`rayon` وطوابير المهام الدائمة.
 
 ---
 
