@@ -199,7 +199,9 @@ PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
 )
 SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
 EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
-CT_EQ_HELPER_NAME_RE = re.compile(r"^(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$")
+CT_EQ_HELPER_NAME_RE = re.compile(
+    r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$"
+)
 CT_SELECT_SWAP_HELPER_NAME_RE = re.compile(r"^(?:ct_select|ct_swap)(?:_[A-Za-z0-9_]+)?$")
 STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
 IMPORTED_HINT_MOD_RE = re.compile(

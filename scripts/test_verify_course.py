@@ -2438,6 +2438,53 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             self.assertEqual(len(cfg_errors), 1)
             self.assertIn("fn constant_time_eq", cfg_errors[0])
 
+    def test_prefixed_constant_time_helper_requires_black_box_or_subtle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            unhardened_prefixed = (
+                "fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() {\n"
+                "        return false;\n"
+                "    }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) {\n"
+                "        diff |= x ^ y;\n"
+                "    }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, unhardened_prefixed, root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("fn lab_ct_eq", bad_errors[0])
+
+            hardened_and_test = (
+                "fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() {\n"
+                "        return false;\n"
+                "    }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) {\n"
+                "        diff |= std::hint::black_box(x ^ y);\n"
+                "    }\n"
+                "    std::hint::black_box(diff) == 0\n"
+                "}\n"
+                "#[test]\n"
+                "fn test_lab_ct_eq() {\n"
+                "    assert!(lab_ct_eq(b\"ok\", b\"ok\"));\n"
+                "}\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, hardened_and_test, root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
     def test_constant_time_helper_thin_wrapper_delegation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

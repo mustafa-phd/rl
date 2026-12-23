@@ -42,7 +42,7 @@ fn main() {
 
 ### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
 
-### كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟
+#### كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟
 
 يجمع المثال المستقل أدناه `compute_mac` مع مقارنة `ct_eq` ثابتة الزمن (للمرجع القياسي لبدائيات الزمن الثابت و`subtle::ConstantTimeEq` راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)) ومع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
 
