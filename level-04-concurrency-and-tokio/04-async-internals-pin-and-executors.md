@@ -286,10 +286,13 @@ impl TimerFuture {
         let reactor_state = Arc::clone(&state);
         thread::spawn(move || {
             thread::sleep(delay); // محاكاة انتظار النواة (epoll_wait / timer wheel) داخل الـ Reactor
-            let mut st = reactor_state.lock().unwrap();
-            st.completed = true;
-            if let Some(waker) = st.waker.take() {
-                waker.wake(); // إيقاظ الـ Executor عبر دفع المهمة لطابور الجاهزية
+            let waker = {
+                let mut st = reactor_state.lock().unwrap();
+                st.completed = true;
+                st.waker.take()
+            }; // يسقط MutexGuard هنا قبل استدعاء wake()
+            if let Some(waker) = waker {
+                waker.wake(); // إيقاظ الـ Executor عبر دفع المهمة لطابور الجاهزية بعد تحرير القفل
             }
         });
         Self { state }
@@ -342,6 +345,8 @@ fn main() {
 }
 ```
 
+> **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات السطرية أو المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على نفس الخيط؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)** عند محاولة حجز القفل نفسه داخل `poll()`.
+
 > **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` قبل `Poll::Pending` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** كما في `FetchAndSumMachine` أو `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU (`Busy-Spin`)**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى الـ Reactor يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة للأبد.
 
 ### تفكيك `RawWakerVTable` (ما الذي يخفيه `std::task::Wake` داخليًا؟)
@@ -378,7 +383,7 @@ tokio::spawn(async move {
 });
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`MiniExecutor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
+> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`block_on_reactor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
 > `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
 >
@@ -424,7 +429,7 @@ fn main() {
 
 ## تحدي
 
-عدّل هيكل `Countdown` ليبني `SumFuture { n: u32, acc: u32 }` يجمع الأرقام من `n` حتى `1` (في كل `poll` يضيف `n` إلى `acc` وينقص `n` ثم ينادي `cx.waker().wake_by_ref()` ويعيد `Poll::Pending`) ويعيد `Poll::Ready(acc)` عند `n == 0`، وشغّله بمنفّذ استطلاع آمن بصفر `unsafe` (`Waker::noop()`) لقيمة `n = 4` (النتيجة `10`).
+ابنِ هيكلًا مستقلًا `SumFuture { n: u32, acc: u32 }` يطبّق `Future<Output = u32>` ليجمع الأرقام من `n` حتى `1`: في كل استدعاء لـ `poll`، إذا كان `n == 0` يُعيد `Poll::Ready(acc)`، وإلّا يضيف `n` إلى `acc` ويُنقص `n` بمقدار 1 ثم يستدعي `cx.waker().wake_by_ref()` ويُعيد `Poll::Pending`. ثم شغّله بمنفّذ استطلاع محلي آمن بصفر `unsafe` (`std::pin::pin!` + `Waker::noop()`) لقيمة `n = 4` وتحقق أن النتيجة `10`.
 
 <details>
 <summary>الحل المقترح</summary>

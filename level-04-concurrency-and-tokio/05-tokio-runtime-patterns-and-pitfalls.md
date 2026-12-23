@@ -95,9 +95,17 @@ fn main() {
 }
 ```
 
-**التصحيح الدقيق وفخ تمديد عمر المؤقّتات (Temporary Lifetime Extension):**
-- **التصحيح:** احصر القفل داخل كتلة ضيّقة `{ let mut guard = counter.lock().unwrap(); *guard += 1; }` **قبل** `.await`، فلا يدخل `MutexGuard` أصلًا في حالة الـ `enum` المعلّقة.
-- **فخ شائع في Rust 2021:** كتابة `if *counter.lock().unwrap() > 0 { do_io().await; }` تُبقي الـ `MutexGuard` المؤقّت حيًا حتى نهاية كتلة `if` فتكسر `Send`! انسخ القيمة أولًا في متغير محلي: `let active = *counter.lock().unwrap() > 0; if active { do_io().await; }`.
+**التصحيح الدقيق وقواعد عمر المؤقّتات (`Temporary Lifetime Extension` في Rust 2021 و 2024):**
+- **التصحيح العام:** احصر القفل داخل كتلة ضيّقة `{ let mut guard = counter.lock().unwrap(); *guard += 1; }` أو انسخ القيمة في متغير محلي **قبل** `.await`، فلا يدخل `MutexGuard` أصلًا في حالة الـ `enum` المعلّقة.
+
+| التعبير حول `.await` | Rust 2021 | Rust 2024 | السبب والتحقق عبر `rustc` |
+| --- | --- | --- | --- |
+| `if *counter.lock().unwrap() > 0 { do_io().await; }` | **آمن (`Send`)** | **آمن (`Send`)** | شرط `if` العادي يُسقط `MutexGuard` المؤقّت **قبل** دخول جسم الكتلة |
+| `if let Some(v) = *opt.lock().unwrap() { do_io(v).await; }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يمدّد `if let` عمر المؤقّت في تعبير الفحص (`scrutinee`) طوال فرع المطابقة عبر `.await` |
+| `match *opt.lock().unwrap() { Some(v) => do_io(v).await, None => {} }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يُبقي `match` مؤقّت تعبير الفحص حيًا عبر جميع الأذرع حتى نهاية التعبير |
+| `if let Some(_) = *opt.lock().unwrap() {} else { do_io().await; }` | **يفشل (`!Send`)** | **آمن (`Send`)** | عالجت Rust 2024 فرع **`else` فقط** بإسقاط المؤقّت قبله، بينما يظل فرع المطابقة `!Send` |
+
+- **النمط الآمن الموحّد عبر الإصدارَين:** انسخ القيمة أولًا في متغير محلي قبل `if let` أو `match`: `let maybe_val = *opt.lock().unwrap(); if let Some(v) = maybe_val { do_io(v).await; }`؛ فيسقط `MutexGuard` عند الفاصلة المنقوطة ويبقى الـ `Future` محقِّقًا لـ `Send` في 2021 و 2024.
 
 | الخيار | سمة `Send` للحارس | التكلفة والميكانيكا | متى تختاره؟ |
 | --- | --- | --- | --- |
