@@ -70,7 +70,9 @@ fn main() {
 
 ## النموذج الذهني من المبادئ الأولى: ما هي `'a` فعلًا؟
 
-في Rust، `'a` **معامل عام (Generic Parameter)** تمامًا مثل `T` في `fn f<T>(x: T)`، لكنه لا يمثّل نوعًا بل **منطقة (Region)** من مخطط تدفق التحكم (CFG) يكون فيها المرجع صالحًا. عند التحقق من السلامة، يختار المستدعي (Caller) نطاقًا فعليًا لـ `'a`، ثم **يمحو المترجم كل مدد الصلاحية بالكامل (Lifetime Erasure)** قبل توليد كود الآلة — صفر بايتات وصفر دورات معالج وقت التشغيل. ولهذا السبب تحديدًا تشترط السمة **`std::any::Any: 'static`**؛ لأن **`TypeId`** يُحسَب بلا مدد صلاحية، فلو سُمح بتمييز الأنواع وقت التشغيل لمراجع مؤقتة لتطابق `TypeId` بين `&'short T` و`&'static T` وانهارت سلامة التحويل (`downcast`).
+في Rust، `'a` **معامل عام (Generic Parameter)** تمامًا مثل `T` في `fn f<T>(x: T)`، لكنه لا يمثّل نوعًا بل **منطقة (Region)** من مخطط تدفق التحكم (CFG) يكون فيها المرجع صالحًا. عند التحقق من السلامة، يختار المستدعي (Caller) نطاقًا فعليًا لـ `'a`، ثم **يمحو المترجم كل مدد الصلاحية بالكامل (Lifetime Erasure)** قبل توليد كود الآلة — صفر بايتات وصفر دورات معالج وقت التشغيل.
+
+ولهذا السبب تحديدًا تشترط السمة **`std::any::Any: 'static`**؛ لأن **`TypeId`** يُحسَب بلا مدد صلاحية، فلو سُمح بتمييز الأنواع وقت التشغيل لمراجع مؤقتة لتطابق `TypeId` بين `&'short T` و `&'static T` وانهارت سلامة التحويل (`downcast`).
 
 > **تشبيه وحدوده:** تخيّل `'a` كـ **تاريخ انتهاء صلاحية مطبوع على بطاقة دخول مؤقتة**: البطاقة لا تُبقي المبنى مفتوحًا لثانية إضافية، بل تمنع الحارس من السماح لك بالدخول بعد إغلاق المبنى. **أين ينكسر التشبيه؟** تاريخ الانتهاء في الواقع يُفحَص وقت الدخول (Runtime)، أما `'a` في Rust فتُثبَت رياضيًا **وقت الترجمة فقط** ولا وجود لها في الملف التنفيذي النهائي.
 
@@ -311,11 +313,13 @@ fn main() {
 
 </details>
 
+> **تطبيق عملي:** جرّب الشرائح ومدد الصلاحية عبر الوحدات المترابطة (`EventView<'a>` و `ParserCursor<'a>` و `AuditSession<'a>`) في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و [`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، وماسح السجلات [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `take_field` و `measure_transformed_local` و `IndexArena`).
+
 ---
 
 - `'a` معامل منطقة (Region) وقت الترجمة يربط عمر المخرج بالمدخلات ويُمحى تمامًا في الثنائي النهائي — ولا يُطيل عمر أي متغير.
 - قواعد Elision الثلاث (مدة مستقلة لكل مدخل، مدخل واحد ← المخرج، `&self` ← المخرج) تعفيك من كتابة `'a` إلا عند الغموض أو فصل عمر المخرج في `struct<'a>`.
-- `T: 'static` تعني خلوّ `T` من المراجع المؤقتة (لذا `String: 'static` صحيحة)، و`'a: 'b` تعني أن `'a` تعيش بقدر `'b` على الأقل.
-- **NLL** ينهي الاستعارة عند آخر استخدام فعلي لها في CFG، و**HRTB (`for<'a>`)** يتيح لتوقيع دالة قبول إغلاق يعمل مع أي مدة تختارها الدالة داخليًا؛ وجرّب الشرائح ومدد الصلاحية عبر الوحدات المترابطة (`EventView<'a>` و `ParserCursor<'a>` و `AuditSession<'a>`) في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و [`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، وماسح السجلات [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `take_field` و `measure_transformed_local` و `IndexArena`).
+- `T: 'static` تعني خلوّ `T` من المراجع المؤقتة (لذا `String: 'static` صحيحة)، و `'a: 'b` تعني أن `'a` تعيش بقدر `'b` على الأقل.
+- **NLL** ينهي الاستعارة عند آخر استخدام فعلي لها في CFG، و **HRTB (`for<'a>`)** يتيح لتوقيع دالة قبول إغلاق يعمل مع أي مدة تختارها الدالة داخليًا.
 
 **المصادر:** [The Rust Programming Language (Ch. 10.3)](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)، [The Rustonomicon (Lifetimes & HRTBs)](https://doc.rust-lang.org/nomicon/lifetimes.html)، [Common Rust Lifetime Misconceptions](https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md) | **السابق:** [1.4 الاستعارة (`&T`/`&mut T`) والشرائح والسلاسل](04-borrowing-and-slices.md) | **التالي:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md)

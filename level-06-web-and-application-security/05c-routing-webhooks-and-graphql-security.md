@@ -331,7 +331,9 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/\evil.com`، و`/%5cevil.com` / `/%5Cevil.com` (بعد فك ترميز واحد)، و`/%255cevil.com` (بعد فك ترميز مزدوج)، و`/%2f%2fevil.com` تنقلب جميعها إلى `//evil.com`، كما يُرفض `/%c2%85/evil.com` (حرف التحكم Unicode `U+0085 NEXT LINE`) عبر فحص `char::is_control()` و`char::is_whitespace()` عبر جميع طبقات فك الترميز!
+يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`).
+
+السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/\evil.com`، و`/%5cevil.com` / `/%5Cevil.com` (بعد فك ترميز واحد)، و`/%255cevil.com` (بعد فك ترميز مزدوج)، و`/%2f%2fevil.com` تنقلب جميعها إلى `//evil.com`، كما يُرفض `/%c2%85/evil.com` (حرف التحكم Unicode `U+0085 NEXT LINE`) عبر فحص `char::is_control()` و`char::is_whitespace()` عبر جميع طبقات فك الترميز!
 </details>
 
 ## تحدي

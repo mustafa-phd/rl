@@ -135,7 +135,9 @@ fn main() {
 
 ### فخّ `IterMut<'a, T>` عند إغفال `PhantomData<&'a mut T>`
 
-إذا بنيت مكرّرًا تعديليًا فوق مؤشّر طردي مثل `*const T` أو `NonNull<T>` مع `PhantomData<&'a T>` (أو `PhantomData<&'a ()>`) دون **`PhantomData<&'a mut T>`**، فسيرث الهيكل تباينًا **طرديًا (`Covariant`)** خاطئًا في `T` (بخلاف `*mut T` الثابت أصلًا في `T`، والذي يظل محتاجًا لـ `PhantomData<&'a mut T>` لربط `'a` والملكية المنطقية للاستعارة)، فيسمح بتقصير `IterMut<'a, &'static str>` إلى `IterMut<'a, &'short str>` ثم الكتابة فيها بمرجع قصير العمر عبر `&mut T` (**Use-After-Free**)! لذلك يجب أن يحمل أي مكرّر تعديلي `PhantomData<&'a mut T>` ليفرض **الثبات (`Invariant`)** في `T` ويربط `'a`:
+إذا بنيت مكرّرًا تعديليًا فوق مؤشّر طردي مثل `*const T` أو `NonNull<T>` مع `PhantomData<&'a T>` (أو `PhantomData<&'a ()>`) دون **`PhantomData<&'a mut T>`**، فسيرث الهيكل تباينًا **طرديًا (`Covariant`)** خاطئًا في `T` (بخلاف `*mut T` الثابت أصلًا في `T`، والذي يظل محتاجًا لـ `PhantomData<&'a mut T>` لربط `'a` والملكية المنطقية للاستعارة).
+
+يسمح هذا الخطأ بتقصير `IterMut<'a, &'static str>` إلى `IterMut<'a, &'short str>` ثم الكتابة فيها بمرجع قصير العمر عبر `&mut T` (**Use-After-Free**)! لذلك يجب أن يحمل أي مكرّر تعديلي `PhantomData<&'a mut T>` ليفرض **الثبات (`Invariant`)** في `T` ويربط `'a`:
 
 ```rust
 use std::marker::PhantomData;
@@ -307,7 +309,9 @@ fn main() {
 
 المرجع الحصري `&mut T` **لا يطبّق `Copy`** (لأن نسخه سيصنع مرجعين تعديليين لنفس البيانات ويكسر الحصرية!). إذن كيف نستطيع تمرير `r: &mut String` إلى دالة ثم استخدام `r` مرة أخرى في السطر التالي؟
 
-السر هو **إعادة الاستعارة التلقائية (`Implicit Reborrow`)**: عندما يرى المترجم أن الموضع المستقبِل يتطلب نوعًا مرجعيًا صريحًا مثل `&mut String` — سواءً في معامل دالة `fn f(x: &mut String)` أو في إعلان متغير بنوع صريح **`let r2: &mut String = r;`** — يحوّل تلقائيًا تمرير `r` إلى **`&mut *r`** (استعارة فرعية أقصر عمرًا فتعود `r` صالحة بعد آخر استخدام لـ `r2`). أما عند غياب النوع المرجعي الصريح — مثل **`let r2 = r;`** أو تمرير `r` إلى دالة عامة **`fn consume<T>(x: T)`** — فلا يطبّق المترجم إعادة استعارة تلقائية بل **ينقل ملكية `r` (`Move`)** إلا إذا كتبت `&mut *r` صراحةً:
+السر هو **إعادة الاستعارة التلقائية (`Implicit Reborrow`)**: عندما يرى المترجم أن الموضع المستقبِل يتطلب نوعًا مرجعيًا صريحًا مثل `&mut String` — سواءً في معامل دالة `fn f(x: &mut String)` أو في إعلان متغير بنوع صريح **`let r2: &mut String = r;`** — يحوّل تلقائيًا تمرير `r` إلى **`&mut *r`** (استعارة فرعية أقصر عمرًا فتعود `r` صالحة بعد آخر استخدام لـ `r2`).
+
+أما عند غياب النوع المرجعي الصريح — مثل **`let r2 = r;`** أو تمرير `r` إلى دالة عامة **`fn consume<T>(x: T)`** — فلا يطبّق المترجم إعادة استعارة تلقائية بل **ينقل ملكية `r` (`Move`)** إلا إذا كتبت `&mut *r` صراحةً:
 
 ```rust
 fn append_tag(buf: &mut String) {
@@ -410,11 +414,13 @@ fn main() {
 
 </details>
 
+> **تطبيق عملي:** راجع التعايش بين `RefCell` (الثابت في `T`) والعروض المستعارة `'a` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `QueryCounter` و `parse_kv_records` و `split_borrow_add` و `reborrow_through_generic` و `measure_transformed_local`).
+
 ---
 
 - **`Covariant`** (`&'a T`، `Box<T>`، `Vec<T>`): يسمح بتمرير مدة أطول (`'static`) مكان مدة أقصر (`'a`) لأن الوصول للقراءة أو الملكية الحصرية.
 - **`Invariant`** (`&'a mut T` في `T`، `UnsafeCell<T>`، `Cell<T>`، `RefCell<T>`، `*mut T`): يمنع تغيير عمر `T` لحماية المراجع من التلف عند الكتابة (Use-After-Free).
 - **`Contravariant`** (`fn(T)` في `T`): دالة تقبل أي عمر (`&'a str`) تصلح حيث يُطلب عمر أطول (`&'static str`).
-- استخدم **`PhantomData`** لضبط التباين في الهياكل العامة بدون كلفة، و **`for<'a>`** عندما تحتاج الدالة تمرير مراجع محلية لمؤشر دالة أو إغلاق، وتذكّر أن **`dropck`** يمنع أي `Drop` من رؤية مرجع معلّق، وأن **`&mut *r`** يعيد الاستعارة بدل نقل `&mut T` في الدوال العامة؛ وراجع التطبيق العملي للتعايش بين `RefCell` (الثابت في `T`) والعروض المستعارة `'a` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `QueryCounter` و `parse_kv_records` و `split_borrow_add` و `reborrow_through_generic` و `measure_transformed_local`).
+- استخدم **`PhantomData`** لضبط التباين بلا كلفة، و **`for<'a>`** لتمرير مراجع محلية لإغلاق، وتذكّر أن **`dropck`** يمنع `Drop` من رؤية مرجع معلّق، وأن **`&mut *r`** يعيد الاستعارة في الدوال العامة.
 
 **المصادر:** [The Rustonomicon (Subtyping and Variance)](https://doc.rust-lang.org/nomicon/subtyping.html)، [The Rustonomicon (PhantomData)](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rustonomicon (Drop Check & HRTBs)](https://doc.rust-lang.org/nomicon/dropck.html)، [The Rust Reference (Subtyping)](https://doc.rust-lang.org/reference/subtyping.html) | **السابق:** [1.7 أدوات اليوم الأول والتنقيح](07-day-one-tooling-and-debugging.md) | **التالي:** [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)

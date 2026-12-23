@@ -1,6 +1,8 @@
 # 5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)
 
-يقدّم **`GraphQL`** نموذج **رسم بياني واحد مقيّد بالأنواع (Single Typed Graph)** فوق نقطة نهاية `HTTP` واحدة حيث يحدّد العميل الحقول المطلوبة بالضبط؛ وفي Rust يُبنى الإنتاجي منه عادةً بنهج **Code-First** عبر **`async-graphql`** فوق **`Axum`** مع **`DataLoader`** على نطاق الطلب للقضاء على مشكلة **`N+1`**، ومصفوفة تحصين إلزامية ضد هجمات طبقة الاستعلام (**حدود العمق والتعقيد والأسماء المستعارة والمقاطع الدائرية، الاستعلامات المثبَّتة `Persisted Queries`، التفويض على مستوى الحقل داخل الـ Resolver، وتعطيل `Introspection` و`GraphiQL` في الإنتاج**).
+يقدّم **`GraphQL`** نموذج **رسم بياني واحد مقيّد بالأنواع (Single Typed Graph)** فوق نقطة نهاية `HTTP` واحدة حيث يحدّد العميل الحقول المطلوبة بالضبط؛ وفي Rust يُبنى الإنتاجي منه عادةً بنهج **Code-First** عبر **`async-graphql`** فوق **`Axum`** مع **`DataLoader`** على نطاق الطلب للقضاء على مشكلة **`N+1`**.
+
+يتطلب الإنتاج مصفوفة تحصين إلزامية ضد هجمات طبقة الاستعلام: **حدود العمق والتعقيد والأسماء المستعارة والمقاطع الدائرية، الاستعلامات المثبَّتة `Persisted Queries`، التفويض على مستوى الحقل داخل الـ Resolver، وتعطيل `Introspection` و `GraphiQL` في الإنتاج**.
 
 > **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md). أما الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race) من منظور الفريق الأحمر فمرجعه الأساسي في [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 >

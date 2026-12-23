@@ -121,7 +121,9 @@ fn main() {
 ### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
 
 - **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` أو `vtable`.
-- **تعداد `KeyMaterial` بدل `&[u8]` الخام وتصفير `HmacSecret` عند `Drop`:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط بين المفاتيح (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير. ولأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح السري عالقة في الذاكرة المحرَّرة (`Heap`/`Stack`) أو ملفات تفريغ النواة (`Core Dumps`).
+- **تعداد `KeyMaterial` بدل `&[u8]` الخام وتصفير `HmacSecret` عند `Drop`:**
+  - **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
+  - **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
 
 ### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومقارنة `PKCE S256` ثابتة الزمن
 
@@ -302,10 +304,14 @@ fn main() {
 
 > **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الخمس القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
 
-- **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية؛ عند التحقق عبر `JWKS` افرض **`AlgorithmPolicy::AllowList`** بقائمة الخوارزميات غير المتماثلة المدعومة (مثل `JwkAlgorithm::SUPPORTED_ALGORITHMS` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) أو `Validation::new(Algorithm::EdDSA)`) **قبل** أي بحث في كاش `JWKS` أو إعادة جلب عن بُعد (يرفض `AllowList` القائمة الفارغة بفشل مغلق، وتُرفض القيمة `" none "` بعد إزالة الفراغات أولًا كـ `AlgNoneForbidden` وتُرفض قيم `alg` الفارغة أو الحاوية على مسافات أو محارف تحكّم كـ `DisallowedAlgorithm`)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
+- **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):**
+  - **قائمة السماح قبل `JWKS`:** تجاهل `header.alg` في قرار اختيار الخوارزمية؛ عند التحقق عبر `JWKS` افرض **`AlgorithmPolicy::AllowList`** بقائمة الخوارزميات غير المتماثلة المدعومة (مثل `JwkAlgorithm::SUPPORTED_ALGORITHMS` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) أو `Validation::new(Algorithm::EdDSA)`) **قبل** أي بحث في كاش `JWKS` أو إعادة جلب عن بُعد.
+  - **رفض القيم الشاذة وربط `kid`:** يرفض `AllowList` القائمة الفارغة بفشل مغلق، وتُرفض القيمة `" none "` بعد إزالة الفراغات أولًا كـ `AlgNoneForbidden` وتُرفض قيم `alg` الفارغة أو الحاوية على مسافات أو محارف تحكّم كـ `DisallowedAlgorithm`، مع ربط كل `kid` بنوع مفتاحه ورفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]`، وارفض القيمة الصريحة `null` في الحقول الاختيارية عبر محلّلات مخصّصة (`deserialize_non_null_string` لـ `typ`/`kid`/`jku`/`x5u`، و`deserialize_non_null_crit` لـ `crit: null` بجانب رفض `crit: []` وأي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، و`deserialize_non_null_u64` لحقل `JwtClaims.nbf` بحيث يُفكّ غياب `nbf` إلى `None` بينما يفشل `"nbf": null` الصريح بفشل مغلق).
 - **تثبيت المضيف والمنفذ في روابط `jku`/`x5u` (`is_allowed_https_url`):** حصّر الروابط في `https://` فقط، وقارن قيود المضيف بالمنفذ `443` افتراضيًا (أو `host:port` صريحًا)، مع دعم عناوين **IPv6** المحصورة بأقواس مربعة قياسيًا وفق **RFC 3986** (`[2001:db8::1]` و`[2001:db8::1]:8443`) ورفض الأقواس المشوَّهة ومعرّفات النطاق (`Zone IDs`) والمنافذ ذات الأصفار البادئة مثل `:000443`.
-- **تطبيع `typ` والساعة الضيّقة والاتساق الزمني وسقف العمر (`validate_jwt_temporal_claims`):** طبّع `header.typ` بإزالة بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf`/`iat` مع **`nbf < exp`** و **`iat < exp`** و **`iat <= now + leeway`** وهامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وسقف أقصى لعمر الرمز **`max_token_age_secs`** (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` افتراضيًا بحسابات `saturating_sub` على `exp - iat` و`now - iat` عند وجود `iat`، أو `exp - now` عند غيابه) و`saturating_add` لمنع قبول النوافذ المعكوسة أو الرموز المؤرّخة في المستقبل أو الرموز طويلة الأمد بشكل مفرط.
+- **تطبيع `typ` والساعة الضيّقة والاتساق الزمني وسقف العمر (`validate_jwt_temporal_claims`):**
+  - **تطبيع `header.typ`:** أزل بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**).
+  - **الادعاءات الزمنية وسقف العمر:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` مع **`nbf < exp`** و **`iat < exp`** و **`iat <= now + leeway`** وهامش انحراف ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وسقف أقصى لعمر الرمز **`max_token_age_secs`** (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` بحسابات `saturating_sub` على `exp - iat` و`now - iat` أو `exp - now` عند غياب `iat`) و`saturating_add` لمنع النوافذ المعكوسة أو الرموز المستقبلية أو طويلة الأمد.
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
@@ -421,7 +427,9 @@ fn main() {
 
 ### 3. الخلاصة التشفيرية لاختيار `PASETO v4` مقابل `JWT`/`JOSE`
 
-تشفيريًا، يُلغي **`PASETO v4`** تفاوض الخوارزميات ويؤطّر المدخلات بـ `PAE` مع `Implicit Assertion` للرموز الداخلية (`First-Party`)، بينما يظل **`JWT`/`JOSE`** مطلوبًا للتكامل القياسي الخارجي (`OIDC`/`Federation`) بشرط تثبيت الخوارزمية ورفض `crit`/`jku`/`x5u` *(لجدول المقارنة المعمارية الكامل راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ولمصفوفة أساليب الوصول السبعة راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md))*.
+تشفيريًا، يُلغي **`PASETO v4`** تفاوض الخوارزميات ويؤطّر المدخلات بـ `PAE` مع `Implicit Assertion` للرموز الداخلية (`First-Party`)، بينما يظل **`JWT`/`JOSE`** مطلوبًا للتكامل القياسي الخارجي (`OIDC`/`Federation`) بشرط تثبيت الخوارزمية ورفض `crit`/`jku`/`x5u`.
+
+*(لجدول المقارنة المعمارية الكامل راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ولمصفوفة أساليب الوصول السبعة راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).*
 
 ```rust
 // [خارجي: يتطلب حزمة pasetors = "0.7" (الميزات الافتراضية)]

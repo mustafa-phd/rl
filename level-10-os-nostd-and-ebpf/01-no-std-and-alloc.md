@@ -126,7 +126,9 @@ fn main() { let _ = thread::current(); }
 
 ## تشريح الإقلاع المجرد ومخطط الرابط (`Bare-Metal Boot & Linker Script`)
 
-في تطبيق `std` عادي، يُحمّل نظام التشغيل ملف `ELF` في الذاكرة ويهيّئ المكدّس ويستدعي `crt0` قبل `main()`. أما على عتاد مجرد (Bare-Metal) عند تشغيل الطاقة (**Power-On Reset**)، فلا يوجد محمّل نظام تشغيل؛ ففي متحكمات **ARM Cortex-M** يقرأ العتاد جدول المتجهات (Vector Table) مباشرةً من ذاكرة **`Flash` (ROM)** ليهيّئ مؤشّر المكدّس (**Stack Pointer — `SP`**) عند أعلى عنوان في **`RAM`** ثم يقفز إلى معالج الإقلاع (**Reset Handler**)، بينما تُهيّئ معماريات `x86_64` و`AArch64` و`RISC-V` سجل `SP` برمجيًا في كود التجميع الابتدائي (Startup Assembly) أو الـ Firmware قبل دخول كود Rust؛ وفي جميع الحالات يُجهّز كود الإقلاع أقسام الذاكرة قبل `_start`:
+في تطبيق `std` عادي، يُحمّل نظام التشغيل ملف `ELF` في الذاكرة ويهيّئ المكدّس ويستدعي `crt0` قبل `main()`. أما على عتاد مجرد (Bare-Metal) عند تشغيل الطاقة (**Power-On Reset**)، فلا يوجد محمّل نظام تشغيل.
+
+في متحكمات **ARM Cortex-M** يقرأ العتاد جدول المتجهات مباشرةً من **`Flash` (ROM)** ليهيّئ مؤشّر المكدّس (**`SP`**) عند أعلى عنوان في **`RAM`** ثم يقفز إلى معالج الإقلاع (**Reset Handler**)، بينما تُهيّئ معماريات `x86_64` و`AArch64` و`RISC-V` سجل `SP` برمجيًا في كود التجميع الابتدائي أو الـ Firmware قبل تجهيز أقسام الذاكرة التالية:
 
 | القسم (Section) | موقعه في الثنائي (`LMA`) | موقعه وقت التشغيل (`VMA`) | ما الذي يحويه؟ | ماذا يفعل كود الإقلاع قبل `_start`؟ |
 | --- | --- | --- | --- | --- |
@@ -344,7 +346,9 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** في Rust لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يمكن لـ `self.len + bytes.len()` أن يتجاوز `usize::MAX - 1` لشريحتين صالحتين)، لكن صيغة `bytes.len() > N - self.len` **نمط دفاعي** يبقى آمنًا من الالتفاف (Overflow) حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.len <= N` استحالة حدوث Underflow — وهو نفس النهج المعتمد في [`examples/level-10-nostd/src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) و[`exercises/ex-10-nostd-mmio/src/fixed_buf.rs`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs).
+- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟**
+  - **ثابت الشرائح في Rust:** لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يتجاوز `self.len + bytes.len()` القيمة `usize::MAX - 1` لشريحتين صالحتين).
+  - **النمط الدفاعي ضد Overflow:** تبقى صيغة `bytes.len() > N - self.len` آمنة من الالتفاف حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.len <= N` استحالة Underflow — وهو النهج نفسه في [`examples/level-10-nostd/src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) و[`exercises/ex-10-nostd-mmio/src/fixed_buf.rs`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs).
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
 ## خطأ شائع

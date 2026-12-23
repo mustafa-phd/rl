@@ -1,6 +1,8 @@
 # 5.1 واجهات الويب و `HTTP`: `Axum` و `hyper` و `reqwest`
 
-في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`** مع طبقات **`tower`** للـ **`DefaultBodyLimit`** و **`LoadShedLayer`** و **`ConcurrencyLimitLayer`** و **`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
+في منظومة الويب بـ Rust، يوفّر **`hyper`** محرك HTTP/1.1 و HTTP/2 منخفض المستوى، ويبني **`Axum`** فوقه موجّهًا (Router) ومستخرجات مقيّدة بالأنواع (**`FromRequestParts`** مقابل **`FromRequest`**) واستجابات موحّدة عبر **`impl IntoResponse`** ومشاركة حالة آمنة بـ **`State<Arc<T>>`**.
+
+تتكامل مع `Axum` طبقات **`tower`** للـ **`DefaultBodyLimit`** و **`LoadShedLayer`** و **`ConcurrencyLimitLayer`** و **`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
 **خريطة الدرس:** نبدأ بنموذج موجّه `Axum` وحدّ التزامن المعزول عن مسار الصحة، ثم نفكّك المستخرجات وأنماط REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، `Keyset`، و`RFC 9457`)، ونختم بـ `reqwest`، جاهزية السحابة، وفشل الأسرار المغلق (`Fail-Closed`).
 
@@ -235,7 +237,9 @@ fn main() {
 
 ### 2. `impl IntoResponse` (التوحيد الساكن للأنواع مقابل فخ تفرّع `if`/`else`)
 
-أي نوع يطبّق سمة `IntoResponse` (`fn into_response(self) -> Response`) يصلح كمخرج لمعالج `Axum`: مثل `StatusCode` أو `(StatusCode, Json<T>)` أو `Result<T, E>` (بشرط أن يطبّق كلاهما `IntoResponse`). كتابة **`-> impl IntoResponse`** في توقيع المعالج تعني **نوعًا ملموسًا واحدًا مخفيًا (Opaque Return Type)** يُحسَم وقت الترجمة بلا `Box` ولا `vtable`؛ لكنها **ليست** تعدّد أشكال ديناميكيًا (`dyn`)، لذا يجب أن تُرجع جميع فروع `if`/`else` النوع الملموس نفسه.
+أي نوع يطبّق سمة `IntoResponse` (`fn into_response(self) -> Response`) يصلح كمخرج لمعالج `Axum`: مثل `StatusCode` أو `(StatusCode, Json<T>)` أو `Result<T, E>` (بشرط أن يطبّق كلاهما `IntoResponse`).
+
+كتابة **`-> impl IntoResponse`** في توقيع المعالج تعني **نوعًا ملموسًا واحدًا مخفيًا (Opaque Return Type)** يُحسَم وقت الترجمة بلا `Box` ولا `vtable`؛ لكنها **ليست** تعدّد أشكال ديناميكيًا (`dyn`)، لذا يجب أن تُرجع جميع فروع `if`/`else` النوع الملموس نفسه.
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -396,7 +400,9 @@ fn main() {
 
 **كيف تصمّم `Idempotency-Key` إنتاجيًا لعمليات `POST` الحساسة (كالدفع والطلبات)؟**
 1. **عزل المستأجر وربط البصمة (`Tenant Scoping + Request Hash Binding`):** قيّد كل سجل بزوج غير فارغ **`(tenant_id, idempotency_key)`** (وارفض أي `tenant_id` فارغ فورًا)، وضمّن `tenant_id` داخل بصمة `HMAC-SHA256(tenant_id || method || path || body)` حتى لا يرى مستأجر استجابة مستأجر آخر أو خطأ `PayloadMismatch` عند تشابه المفاتيح. إن أعاد نفس المستأجر المفتاح بحمولة مختلفة، ارفضه فورًا بـ **`409 Conflict` / `422 Unprocessable Content`**.
-2. **قفل ذرّي وتسييج بالجيل عبر تذكرة ملكية (`Atomic Lock + Opaque Lease Fencing`):** أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` مع رقم جيل متزايد (`generation`) قبل تنفيذ الأثر الجانبي، وأعِد للعامل تذكرة ملكية معتمة وأحادية النقل (**`IdempotencyLease`** بلا `Copy`/`Clone`). أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` بدل تنفيذ عمليتَي خصم متوازيتين؛ وعند استدعاء `complete` أو `abort` تُستهلك التذكرة ويُتحقَّق من وجود السجل وتطابق `generation` وحالة `InFlight`، وإلا يُرفض العامل المتعثر بعد انتهاء `TTL` بخطأ **`StaleLease`** دون الكتابة فوق استجابة عامل أحدث أو حذفها.
+2. **قفل ذرّي وتسييج بالجيل عبر تذكرة ملكية (`Atomic Lock + Opaque Lease Fencing`):**
+   - أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` مع رقم جيل متزايد (`generation`) قبل تنفيذ الأثر الجانبي، وأعِد للعامل تذكرة ملكية معتمة وأحادية النقل (**`IdempotencyLease`** بلا `Copy`/`Clone`).
+   - أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` بدل تنفيذ عمليتَي خصم متوازيتين؛ وعند استدعاء `complete` أو `abort` تُستهلك التذكرة ويُتحقَّق من وجود السجل وتطابق `generation` وحالة `InFlight`، وإلا يُرفض العامل المتعثر بعد انتهاء `TTL` بخطأ **`StaleLease`** دون الكتابة فوق استجابة عامل أحدث أو حذفها.
 3. **سعة مقيّدة وكومة انتهاء صغرى (`Bounded Capacity + Min-Heap Expiry`):** في المخازن داخل الذاكرة، اضبط حدًا أقصى صارمًا (**`max_entries`**) وقلّم السجلات المنتهية عبر كومة صغرى (**`BinaryHeap<Reverse<_>>`**) مرتّبة بـ `(expires_at_unix, generation)` مع ضغط دوري لحذف الأجيال القديمة، بحيث يُخلى أقرب مفتاح انتهاءً أولًا حتى بعد تراجع ساعة النظام (تعديلات NTP) دون مسح الخريطة كاملة. عند بلوغ `max_entries` بسجلات نشطة غير منتهية، أعد خطأ سعة صريحًا (`503`) **ولا تطرد** سجلات `InFlight` أو `Completed` الحيّة صمتًا لأن ذلك يكسر ضمان التكافؤ؛ وحرّر القفل فقط عند فشل عابر قبل وقوع الأثر الجانبي.
 
 ### 3. استراتيجيات إصدار الواجهات (`Versioning`) ومنع انجراف العقد (`OpenAPI` / `utoipa`)
@@ -519,7 +525,9 @@ fn main() {
 الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
 
 - **`/healthz` (Liveness) مقابل `/readyz` (Readiness) وعزل المسابير (`SRE Probe Isolation`):** `/healthz` يثبت أن العملية حيّة (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص جاهزية التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها). **اعزل `/healthz` (و`/readyz`) دائمًا خارج `LoadShedLayer` و`ConcurrencyLimitLayer`** باستخدام `Router::merge` أو `Router::nest` حتى لا تعيد مسابير الصحة `503` تحت الضغط العالي فتُطلق **عاصفة إعادة تشغيل في Kubernetes (`CrashLoop Storm`)**.
-- **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار (`Fail-Closed`):** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط. **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة حرجة (**CWE-798: Hardcoded Credentials**) وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
+- **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار (`Fail-Closed`):**
+  - **فشل مغلق للأسرار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط.
+  - **حظر البدائل الصلبة (CWE-798):** **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة **Hardcoded Credentials** وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust

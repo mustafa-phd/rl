@@ -243,7 +243,9 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 **لماذا يُعد هذا النمط معيارًا في نوى الأنظمة والأمن؟**
 1. **حساب الذيل بلا فيضان (`tail = if len < cap - head { head + len } else { len - (cap - head) }`):** في التنفيذ الكامل داخل [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، لا نكتب `(head + len) % cap` لأن جمع `head + len` قد يفيض عند قيم `usize` القريبة من `usize::MAX`؛ بل نستخدم الطرح الآمن ثم نبرهن في كتلة `proof { ... }` تطابقه مع `slot_index(len)`.
 2. **فصل `Ghost<Seq<u64>>` عن زوج القدرة `GhostVarAuth<()>` / `GhostVar<()>`:** المتغير `model: Ghost<Seq<u64>>` نموذج FIFO قابل للنسخ تُقارَن به كل عملية `try_push`/`try_pop`، بينما يخصّص `BoundedRingBuffer::new(cap)` زوجًا خطيًا فريدًا عبر `GhostVarAuth::new(())` — فيحتفظ الطابور بـ `Tracked<GhostVarAuth<()>>` ويُغلَّف `GhostVar<()>` داخل `WritePermit` — بحيث تشترط `try_push` و`allocate_seq` تطابق `permit.id() == old(self).id_spec()` مع **0 بايت** في الثنائي النهائي!
-3. **لماذا لا يكفي إغلاق الوحدة (`pub mod ring_buffer`) وحده لمنع تزوير الإذن؟** لو أُخفي حقل `ghost channel_id: nat` داخل الوحدة لكن ظل المُنشئ يقبل معرفًا يختاره المستدعي (`BoundedRingBuffer::new(cap, Ghost(channel_id))`) مع كشف المعرف عبر `channel_spec()`، لاستطاع أي مستدعٍ خارجي لديه `&mut rb` استدعاء `BoundedRingBuffer::new(1, Ghost(rb.channel_spec()))` لإصدار `WritePermit` ثانٍ مزوّر يطابق `rb` ويجتاز العقد! إزالة المعامل الخارجي وتوليد زوج `(GhostVarAuth<()>, GhostVar<()>)` داخليًا عبر `GhostVarAuth::new(())` يُنتج موقع مورد فريدًا (`vstd::resource::Loc`) لكل طابور، فلا يستطيع أي طابور وهمي مطابقة `rb.id_spec()`، بينما تضمن خصوصية `token: GhostVar<()>` وخطّية `Tracked` استحالة بناء الإذن أو نسخه خارج الوحدة.
+3. **لماذا لا يكفي إغلاق الوحدة (`pub mod ring_buffer`) وحده لمنع تزوير الإذن؟**
+   - **ثغرة تمرير المعرّف خارجيًا:** لو أُخفي حقل `ghost channel_id: nat` داخل الوحدة لكن ظل المُنشئ يقبل معرفًا يختاره المستدعي (`BoundedRingBuffer::new(cap, Ghost(channel_id))`) مع كشف المعرف عبر `channel_spec()`، لاستطاع أي مستدعٍ خارجي لديه `&mut rb` استدعاء `BoundedRingBuffer::new(1, Ghost(rb.channel_spec()))` لإصدار `WritePermit` ثانٍ مزوّر يطابق `rb` ويجتاز العقد!
+   - **الحل بتوليد مورد فريد داخليًا:** إزالة المعامل الخارجي وتوليد زوج `(GhostVarAuth<()>, GhostVar<()>)` داخليًا عبر `GhostVarAuth::new(())` يُنتج موقع مورد فريدًا (`vstd::resource::Loc`) لكل طابور، فلا يستطيع أي طابور وهمي مطابقة `rb.id_spec()`، بينما تضمن خصوصية `token: GhostVar<()>` وخطّية `Tracked` استحالة بناء الإذن أو نسخه خارج الوحدة.
 
 ### خطأ قريب (Near-Miss)
 
@@ -344,7 +346,9 @@ verus! {
 
 ### 1. عقد **Creusot** باستخدام نبوءة Pearlite (`*x` و `^x`) والنموذج العميق (`@`)
 
-في **Creusot** (`v0.16.0` مع `creusot-std = "=0.16.0"`) تكتب العقود بلغة **Pearlite** داخل سمات Rust (`#[requires]`، `#[ensures]`، `#[invariant]`، `#[variant]`، `#[logic(open)]`، `#[logic(open(self))]`)، ويُترجمها المحرك إلى **Why3** الذي يوزّع التزامات البرهان على **Z3** و **CVC5** و **Alt-Ergo**. قوته الفريدة تظهر عند التعامل مع **مراجع حصرية متعددة (`&mut`)** كما في تحويل رصيد حصة مع إثبات **حفظ المجموع الكلي** (الملف الكامل في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)):
+في **Creusot** (`v0.16.0` مع `creusot-std = "=0.16.0"`) تكتب العقود بلغة **Pearlite** داخل سمات Rust (`#[requires]`، `#[ensures]`، `#[invariant]`، `#[variant]`، `#[logic(open)]`، `#[logic(open(self))]`)، ويُترجمها المحرك إلى **Why3** الذي يوزّع التزامات البرهان على **Z3** و **CVC5** و **Alt-Ergo**.
+
+وتظهر قوته الفريدة عند التعامل مع **مراجع حصرية متعددة (`&mut`)** كما في تحويل رصيد حصة مع إثبات **حفظ المجموع الكلي** (الملف الكامل في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs)):
 
 ```rust
 // [أداة: يتطلب مدقّق Creusot v0.16.0 (creusot-std = "=0.16.0") فوق Why3]

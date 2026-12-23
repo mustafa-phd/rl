@@ -1,6 +1,8 @@
 # 6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust
 
-تحويل قوائم **`OWASP`** من تقارير نظرية إلى **حواجز هندسية ملموسة في الشيفرة (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`)؛ تغطي هذه المصفوفة المرجعية **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026** (الويب 2021، سلسلة `CI/CD`، `Kubernetes`، واجهات `API 2023`، تطبيقات `LLM/GenAI`، إصدار الويب الأحدث **`OWASP Top 10:2025`**، والتطبيقات الوكيلة **`Agentic Applications 2026` (`ASI01–ASI10`)**)، مع ربط كل خطر بآلية فشله ودفاعه المعماري المباشر في Rust.
+تحويل قوائم **`OWASP`** من تقارير نظرية إلى **حواجز هندسية ملموسة في الشيفرة (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`).
+
+تغطي هذه المصفوفة المرجعية **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026** (الويب 2021، سلسلة `CI/CD`، `Kubernetes`، واجهات `API 2023`، تطبيقات `LLM/GenAI`، إصدار الويب الأحدث **`OWASP Top 10:2025`**، والتطبيقات الوكيلة **`Agentic Applications 2026` (`ASI01–ASI10`)**)، مع ربط كل خطر بآلية فشله ودفاعه المعماري المباشر في Rust.
 
 **خريطة الدرس:** نبدأ بنموذج Rust قابل للتشغيل لبوابة تحقق معماري (`SecurityPolicyGate`) تفحص ضوابط OWASP الأساسية قبل نشر الخدمة، ثم نستعرض **الجداول السبعة الكاملة (70 ثغرة — 10 لكل إصدار، شاملة `Agentic Applications 2026` `ASI01–ASI10`)**، ونختم بأخطاء التطبيق الشائعة وسؤال توقّع وتحدٍ عملي.
 
@@ -402,7 +404,9 @@ fn main() {
 
 ## تحدي
 
-اكتب `enum LlmToolCall` مغلقًا (`SearchDocs { query: String }` و `GetOrderStatus { order_id: u64 }`) يمثّل الدفاع ضد **`LLM06: Excessive Agency`** ودالة `dispatch_llm_tool(raw_name: &str, raw_arg: &str, tenant_id: u64) -> Result<String, &'static str>` تحلّل الطلب إلى `LlmToolCall` وترفض أي أداة خارج القائمة البيضاء (مثل `"drop_table"` أو `"run_shell"`) وتربط التنفيذ بـ `tenant_id` لمنع **`LLM08` / `API1`**. اختبر الحالات المسموحة والمرفوضة في `main`.
+اكتب `enum LlmToolCall` مغلقًا (`SearchDocs { query: String }` و `GetOrderStatus { order_id: u64 }`) يمثّل الدفاع ضد **`LLM06: Excessive Agency`**.
+
+ثم اكتب دالة `dispatch_llm_tool(raw_name: &str, raw_arg: &str, tenant_id: u64) -> Result<String, &'static str>` تحلّل الطلب إلى `LlmToolCall` وترفض أي أداة خارج القائمة البيضاء (مثل `"drop_table"` أو `"run_shell"`) وتربط التنفيذ بـ `tenant_id` لمنع **`LLM08` / `API1`**، واختبر الحالات المسموحة والمرفوضة في `main`.
 
 <details><summary>الحل المقترح</summary>
 

@@ -1,6 +1,8 @@
 # 5.2 قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql` (Turso), `Diesel`, `redb`
 
-الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و **القيود عالية الرتبة `for<'r>` (HRTBs)** و **`cargo sqlx prepare`** في `sqlx`، مع هندسة تزامن إنتاجية بـ **`WAL` mode** و **`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و **`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
+الوصول الآمن لقواعد البيانات في Rust يرتكز على **الاستعلامات المعلَّمة (Parameterized Queries)** لمنع **SQL Injection**، والضمانات الصارمة وقت الترجمة عبر **شواهد `PhantomData`** في `redb::TableDefinition` و **القيود عالية الرتبة `for<'r>` (HRTBs)** و **`cargo sqlx prepare`** في `sqlx`.
+
+يغطي الدرس هندسة التزامن الإنتاجية بـ **`WAL` mode** و **`BEGIN IMMEDIATE`** ومزامنة **Turso Embedded Replicas** وترحيلات بلا توقف بنمط **`Expand-and-Contract`** عبر أربع فئات: **`sqlx`**، **`Diesel`**، **`libsql` / [Turso](https://github.com/tursodatabase/turso)**، و **`redb`** / **`sled`** (Rust نقي بلا تبعيات C).
 
 **خريطة الدرس:** نبدأ بمثال الاستعلام المعلَّم الآمن ضد `SQL Injection`، ثم نشرح التوقيعات وميكانيكا قواعد البيانات الإنتاجية (تجمّع الاتصالات والمعاملات)، ونقارن `sqlx` و`libsql` و`Diesel` و`redb` ونموذج المسؤولية المشتركة.
 
@@ -324,7 +326,10 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟** اختر **`redb`** لتخزين KV/مفاتيح مرتّبة بملف واحد و **صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C؛ وتنبّه أن **`redb::Database::create`** يفرض **قفل عملية واحدة — كاتب واحد / قارئون متعددون** داخل نفس العملية فلا يُشارك الملف بين عدة عمليات متزامنة)، و **`libsql`** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي، و **`sqlx`/`Diesel`** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و **`Expand-and-Contract` Migrations**.
+- **متى تختار `redb` مقابل `libsql` (Turso) مقابل `sqlx`/`Diesel`؟**
+  - **`redb`:** لتخزين KV/مفاتيح مرتّبة بملف واحد و **صفر تبعيات C** (ممتاز للترجمة المتقاطعة والأمان ضد ثغرات الذاكرة في C؛ وتنبّه أن **`redb::Database::create`** يفرض **قفل عملية واحدة — كاتب واحد / قارئون متعددون** داخل نفس العملية فلا يُشارك الملف بين عدة عمليات متزامنة).
+  - **`libsql` (Turso):** عند حاجتك لاستعلامات SQL محلية غير متزامنة (`WAL` + `BEGIN IMMEDIATE`) أو **نسخ مضمَّنة متزامنة** مع **Turso** بزمن استجابة محلي.
+  - **`sqlx`/`Diesel`:** لقواعد بيانات خادم-عميل تقليدية متعددة العقد مع **Connection Pool** و **`Expand-and-Contract` Migrations**.
 - **متى تتوقف مزايا `WAL`؟** ملف `-wal` يعتمد على ذاكرة مشتركة محلية (`-shm`)؛ لا تضع قاعدة بيانات SQLite/`libsql` في وضع `WAL` على نظام ملفات شبكي مثل **NFS** حيث لا تعمل أقفال الذاكرة المشتركة بأمان، وإلا تعرّضت لتلف البيانات.
 - **الترقيم بالمفتاح (`Keyset / Cursor Pagination`) بدل `OFFSET`:** تجنّب `OFFSET` في الجداول الكبيرة لأنه يمسح الصفوف المتجاهَلة بتعقيد خطي وينجرف عند الإدراج المتزامن؛ استخدم الترقيم بالمؤشر (`WHERE id > $1 ORDER BY id LIMIT $2`) لزمن ثابت عبر الفهرس.
 - **ضبط مهل `sqlx` (`acquire_timeout` و`statement_timeout`):** اضبط **`acquire_timeout`** على `PgPoolOptions` لمنع تعليق الطلبات عند امتلاء المجمّع، وفعّل **`statement_timeout`** لكل اتصال (عبر `after_connect` أو خيارات الاتصال) لقطع الاستعلامات البطيئة قبل استنزاف المجمّع بأكمله.

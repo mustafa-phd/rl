@@ -3489,5 +3489,243 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             self.assertTrue(any("Docker image pin mismatch" in e for e in errors))
 
 
+class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
+    def _minimal_lesson(self, body: str, closing: str = "- خلاصة قصيرة.\n") -> str:
+        return (
+            "# عنوان الدرس\n\n"
+            "> **خريطة الدرس:** خريطة مختصرة.\n\n"
+            f"{body}\n\n"
+            "## مثال عملي\n\n"
+            "```rust\n"
+            "// [خارجي: مثال]\n"
+            "fn demo() {}\n"
+            "```\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details>\n<summary>الحل</summary>\n\nالحل.\n\n</details>\n\n"
+            "> **تطبيق عملي:** راجع [المثال](../examples/demo/README.md).\n\n"
+            "---\n\n"
+            f"{closing}\n"
+            "**المصادر:** [Rust Reference](https://doc.rust-lang.org/reference/) | [الرئيسية](../README.md)\n"
+        )
+
+    def test_bullet_length_boundary_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-test.md"
+            lesson.parent.mkdir(parents=True)
+
+            exact_bullet = "- " + ("a" * 598)  # 600 chars
+            over_bullet = "- " + ("b" * 599)   # 601 chars
+            fenced_bullet = "```text\n- " + ("c" * 700) + "\n```"
+            footer_line = "- **المصادر:** " + ("d" * 700)
+
+            lesson.write_text(
+                f"{exact_bullet}\n{fenced_bullet}\n{footer_line}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_bullet_length(lesson, lesson.read_text(encoding="utf-8"), root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(f"{exact_bullet}\n{over_bullet}\n", encoding="utf-8")
+            errors_over: list[str] = []
+            verify_course.verify_lesson_bullet_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_over
+            )
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-01-foundations/01-test.md:2", errors_over[0])
+            self.assertIn("601 chars", errors_over[0])
+
+            # Disabled with max_chars=0
+            errors_disabled: list[str] = []
+            verify_course.verify_lesson_bullet_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_disabled, max_chars=0
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_prose_length_boundary_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-02-domain" / "01-prose.md"
+            lesson.parent.mkdir(parents=True)
+
+            exact_prose = "x" * 450
+            over_prose = "y" * 451
+            long_blockquote = "> **خريطة الدرس:** " + ("q" * 600)
+            long_table = "| " + ("t" * 500) + " |"
+            long_heading = "## " + ("h" * 500)
+            long_html = "<summary>" + ("s" * 500) + "</summary>"
+            long_footer = "**المصادر:** [Doc](https://example.com/" + ("u" * 500) + ")"
+            long_fenced = "```text\n" + ("f" * 600) + "\n```"
+
+            lesson.write_text(
+                "\n".join(
+                    [
+                        exact_prose,
+                        long_blockquote,
+                        long_table,
+                        long_heading,
+                        long_html,
+                        long_footer,
+                        long_fenced,
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, lesson.read_text(encoding="utf-8"), root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(f"{exact_prose}\n\n{over_prose}\n", encoding="utf-8")
+            errors_over: list[str] = []
+            verify_course.verify_lesson_prose_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_over
+            )
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-02-domain/01-prose.md:3", errors_over[0])
+            self.assertIn("451 chars", errors_over[0])
+
+    def test_closing_takeaway_length_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "05-lifetimes.md"
+            lesson.parent.mkdir(parents=True)
+
+            body_bullet_500 = "- " + ("m" * 498)  # 500 chars above --- (allowed for body bullets)
+            exact_takeaway = "- " + ("k" * 398)   # 400 chars below ---
+            over_takeaway = "- " + ("z" * 399)    # 401 chars below ---
+
+            text_ok = (
+                f"{body_bullet_500}\n\n"
+                "---\n\n"
+                f"{exact_takeaway}\n\n"
+                "**المصادر:** [Rust](https://doc.rust-lang.org/)\n"
+            )
+            errors_ok: list[str] = []
+            verify_course.verify_closing_takeaway_length(lesson, text_ok, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            text_bad = (
+                f"{body_bullet_500}\n\n"
+                "---\n\n"
+                f"{over_takeaway}\n\n"
+                "**المصادر:** [Rust](https://doc.rust-lang.org/)\n"
+            )
+            errors_bad: list[str] = []
+            verify_course.verify_closing_takeaway_length(lesson, text_bad, root, errors_bad)
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("401 chars", errors_bad[0])
+
+    def test_post_table_duplication_detection_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-sec" / "06-dos.md"
+            lesson.parent.mkdir(parents=True)
+
+            table = (
+                "| الهجوم | الحماية |\n"
+                "|---|---|\n"
+                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n"
+            )
+            dup_bullet = (
+                "- **حظر `AES-CBC` وتعطيل `heapdump`:** استبدل `AES-CBC` بـ `AEAD` (`AES-256-GCM`) "
+                "وعطّل `actuator` و `pprof` في الإنتاج.\n"
+            )
+            non_dup_bullet = (
+                "- **ملاحظة معمارية منفصلة:** راجع فصل مراقبة الأداء لاختيار أداة القياس المناسبة لبيئة الاختبار.\n"
+            )
+
+            # Duplicate within 4 lines below table -> flagged
+            errors_dup: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{dup_bullet}", root, errors_dup
+            )
+            self.assertEqual(len(errors_dup), 1)
+            self.assertIn("post-table bullet duplicates preceding table", errors_dup[0])
+
+            # Non-duplicative bullet -> passes
+            errors_clean: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{non_dup_bullet}", root, errors_clean
+            )
+            self.assertEqual(errors_clean, [])
+
+            # Bullet separated by heading -> passes
+            errors_heading: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n### قسم جديد\n{dup_bullet}", root, errors_heading
+            )
+            self.assertEqual(errors_heading, [])
+
+            # Bullet more than 4 lines below table -> passes
+            errors_far: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n\n\n\n\n{dup_bullet}", root, errors_far
+            )
+            self.assertEqual(errors_far, [])
+
+            # Disabled -> passes
+            errors_disabled: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{dup_bullet}", root, errors_disabled, enabled=False
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_cli_flags_enforce_by_default_and_disable_with_zero_or_no_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "README.md").write_text(
+                "# Course\n\n- [Demo](level-01-foundations/01-demo.md)\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "demo").mkdir(parents=True)
+            (root / "examples" / "demo" / "README.md").write_text("# Demo\n", encoding="utf-8")
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            body = (
+                ("p" * 460) + "\n\n"
+                "- " + ("b" * 610) + "\n\n"
+                "| الهجوم | الحماية |\n"
+                "|---|---|\n"
+                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n\n"
+                "- **حظر `AES-CBC` وتعطيل `heapdump`:** استبدل `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وعطّل `actuator` و `pprof` في الإنتاج."
+            )
+            closing = "- " + ("t" * 410) + "\n"
+            lesson.write_text(self._minimal_lesson(body, closing=closing), encoding="utf-8")
+
+            stdout_def, stderr_def = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_def), contextlib.redirect_stderr(stderr_def):
+                rc_def = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_def, 1)
+            err_text = stderr_def.getvalue()
+            self.assertIn("lesson prose paragraph has 460 chars", err_text)
+            self.assertIn("lesson bullet has 612 chars", err_text)
+            self.assertIn("closing takeaway bullet has 412 chars", err_text)
+            self.assertIn("post-table bullet duplicates preceding table", err_text)
+
+            stdout_off, stderr_off = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_off), contextlib.redirect_stderr(stderr_off):
+                rc_off = verify_course.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--max-lesson-bullet-chars",
+                        "0",
+                        "--max-lesson-prose-chars",
+                        "0",
+                        "--max-closing-takeaway-chars",
+                        "0",
+                        "--no-check-post-table-duplication",
+                    ]
+                )
+            self.assertEqual(rc_off, 0, f"Unexpected errors: {stderr_off.getvalue()}")
+
+
 if __name__ == "__main__":
     unittest.main()
