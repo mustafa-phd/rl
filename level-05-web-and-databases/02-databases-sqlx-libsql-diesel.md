@@ -256,6 +256,17 @@ fn main() { let _ = bad_fetch::<Row>(b"x"); }
 
 في SQLite/`libsql`، المعاملة الافتراضية **`BEGIN DEFERRED`** تبدأ كقفل قراءة (`SHARED`) ولا تطلب قفل الكتابة (`RESERVED`) إلا عند أول `INSERT`/`UPDATE`. إذا بدأت معاملتان `T1` و`T2` بـ `BEGIN DEFERRED`، وقرأتا صفًا ثم حاولتا الترقية للكتابة معًا، يدخل المحرّك في **Deadlock حتمي** فيُفشل إحداهما فورًا بـ **`SQLITE_BUSY` متجاهلًا `busy_timeout` بالكامل!**
 
+```text
+BEGIN DEFERRED (اختناق ترقية حتمي):
+  T1: BEGIN ──► [SHARED] ──► SELECT ──► INSERT (يرتقي إلى RESERVED) ──► COMMIT
+  T2: BEGIN ──► [SHARED] ──► SELECT ──► INSERT ──X SQLITE_BUSY فوري (يتجاهل busy_timeout!)
+
+BEGIN IMMEDIATE (تسلسل كتابة منضبط مع WAL):
+  T1: BEGIN IMMEDIATE ──► [RESERVED فورًا] ──► SELECT/INSERT ──► COMMIT (يحرّر القفل)
+  T2: BEGIN IMMEDIATE ──► (ينتظر FIFO ضمن busy_timeout=5000ms) ──► [RESERVED] ──► COMMIT
+  R1: SELECT (قارئ متزامن) ──► يقرأ لقطة WAL المعتمدة بلا حجب للكاتب
+```
+
 أما **`BEGIN IMMEDIATE`** فيحجز قفل الكتابة (`RESERVED`) **منذ السطر الأول للمعاملة**؛ فتنتظر `T2` بانتظام ضمن `busy_timeout` حتى تُكمل `T1` وتعتمد (`COMMIT`) — راجع التنفيذ والاختبارات العملية على ملف مؤقت (`tempfile`) في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs) (`open_file` و`insert_batch_immediate`):
 
 ```rust

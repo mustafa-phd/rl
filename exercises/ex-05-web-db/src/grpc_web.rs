@@ -95,13 +95,11 @@ pub enum GrpcWebContentType {
 }
 
 impl GrpcWebContentType {
-    /// يحلّل ترويسة `Content-Type` (مع تجاهل معاملات مثل `; charset=utf-8` وحالة الأحرف).
-    ///
-    /// تلميح: خذ الجزء قبل `';'` عبر `split(';').next()`, ثم `trim().to_ascii_lowercase()`.
+    /// يحلّل ترويسة `Content-Type` (مع تجاهل معاملات مثل `; charset=utf-8` وحالة الأحرف):
+    /// يقبل `application/grpc-web`, `application/grpc-web+proto`, `application/grpc-web-text`,
+    /// و`application/grpc-web-text+proto`، ويرفض غيرها بـ `UnsupportedContentType`.
     pub fn parse(_header_value: &str) -> Result<Self, GrpcWebError> {
-        todo!(
-            "ميّز application/grpc-web[+proto] و application/grpc-web-text[+proto] وإلا UnsupportedContentType"
-        )
+        todo!("implement GrpcWebContentType::parse")
     }
 }
 
@@ -127,9 +125,7 @@ pub enum GrpcWebFrame {
 ///    - اجمع كل سطر بصيغة `"{}: {}\r\n"` بعد تحويل المفتاح لأحرف صغيرة (`to_ascii_lowercase()`),
 ///      حوّل الطول عبر `u32::try_from` (`FrameLengthOverflow`)، ثم اكتبه بعلم `0x80` وطول 4 بايت `Big-Endian`.
 pub fn encode_grpc_web_frames(_frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
-    todo!(
-        "رمّز الإطارات مع التحقق من التذييل الطرفي (FrameAfterTrailers/DuplicateTrailers) و tchar ومنع حقن CR/LF/NUL و u32 overflow"
-    )
+    todo!("implement encode_grpc_web_frames")
 }
 
 /// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية:
@@ -151,9 +147,7 @@ pub fn decode_grpc_web_frames(
     _input: &[u8],
     _limits: GrpcWebDecodeLimits,
 ) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
-    todo!(
-        "فك الإطارات مع فحص max_total_bytes و max_frames و max_frame_bytes والأعلام والتذييل الطرفي (FrameAfterTrailers/DuplicateTrailers) وصحة مفاتيح وقيم التذييلات"
-    )
+    todo!("implement decode_grpc_web_frames")
 }
 
 /// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (`Preflight` + `Expose-Headers`).
@@ -177,9 +171,7 @@ pub struct GrpcWebCorsPolicy {
 /// 5. يجب أن تتضمن `expose_headers` كلا الترويستين `"grpc-status"` و `"grpc-message"` (دون حساسية لحالة الأحرف وبعد `trim()`),
 ///    وإلا أعد `Err(GrpcWebError::MissingExposedHeader(missing))`.
 pub fn validate_grpc_web_cors(_policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebError> {
-    todo!(
-        "تحقق من منع '*' مع credentials في origin و allow_headers، ومن POST و x-grpc-web و content-type و grpc-status و grpc-message"
-    )
+    todo!("implement validate_grpc_web_cors")
 }
 
 #[cfg(test)]

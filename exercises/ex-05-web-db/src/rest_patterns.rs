@@ -120,12 +120,8 @@ impl IdempotencyStore {
     ///    - إن كانت حالته `InFlight` -> `Err(RestPatternError::InFlightConflict)`.
     ///    - إن كانت حالته `Completed(resp)` -> `Ok(IdempotencyDecision::Replay(resp.clone()))`.
     /// 4. إن لم يوجد سجل وبلغ المخزن السقف (`entries.len() >= self.max_entries`) -> `Err(RestPatternError::CapacityExceeded)`.
-    /// 5. زد `self.next_generation = self.next_generation.wrapping_add(1)`، أدرج سجلًا بحالة `InFlight`
-    ///    وجيل `generation` وانتهاء `now_unix.saturating_add(self.ttl_secs)`، وأعد
-    ///    `Ok(IdempotencyDecision::Proceed(IdempotencyLease { scoped_key, generation }))`.
-    ///
-    /// تلميح: استخدم `self.entries.retain(|_, rec| rec.expires_at_unix > now_unix);` للتقليم قبل فحص السعة
-    /// حتى تُخلى السجلات المنتهية مبكرًا حتى بعد تراجع ساعة النظام.
+    /// 5. احجز سجلًا جديدًا بحالة `InFlight` وجيل فريد متزايد وانتهاء `now_unix.saturating_add(self.ttl_secs)`،
+    ///    وأعد `Ok(IdempotencyDecision::Proceed(lease))`.
     pub fn begin(
         &mut self,
         _tenant_id: &str,
@@ -151,9 +147,7 @@ impl IdempotencyStore {
                 body: Vec::new(),
             }),
         );
-        todo!(
-            "تحقق من tenant_id و key، قلّم السجلات المنتهية، افحص التطابق/التعارض/الإعادة، ثم احجز ضمن السعة وأعد Proceed(IdempotencyLease)"
-        )
+        todo!("implement IdempotencyStore::begin")
     }
 
     /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `lease.scoped_key` وطابق `lease.generation`
@@ -164,18 +158,14 @@ impl IdempotencyStore {
         _response: CachedResponse,
     ) -> Result<(), RestPatternError> {
         let _ = (&_lease.scoped_key, _lease.generation);
-        todo!(
-            "تحقق من وجود السجل وتطابق generation وحالة EntryState::InFlight ثم حدّثه إلى Completed(response) وإلا أعد Err(RestPatternError::StaleLease)"
-        )
+        todo!("implement IdempotencyStore::complete")
     }
 
     /// يحرّر الحجز عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `lease.scoped_key`
     /// وطابق `lease.generation` وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)`.
     pub fn abort(&mut self, _lease: IdempotencyLease) -> Result<(), RestPatternError> {
         let _ = (&_lease.scoped_key, _lease.generation);
-        todo!(
-            "تحقق من وجود السجل وتطابق generation وحالة EntryState::InFlight ثم احذفه وأعد Ok(()) وإلا أعد Err(RestPatternError::StaleLease)"
-        )
+        todo!("implement IdempotencyStore::abort")
     }
 }
 
@@ -218,20 +208,18 @@ impl EntityTag {
     /// 2. يجب أن يكون الوسم محاطًا بعلامتَي اقتباس مزدوجتَين (`"..."`).
     /// 3. تحقّق من كل بايت داخل الاقتباس وفق قواعد `etagc` (`0x21`، أو `0x23..=0x7E`، أو `0x80..=0xFF`)
     ///    لرفض علامات الاقتباس الداخلية (`0x22`) والمسافات (`0x20`) ومحارف التحكم (`0x00..=0x1F` و`0x7F`).
-    ///
-    /// تلميح: استخدم `strip_prefix("W/")` ثم `strip_prefix('"')?.strip_suffix('"')?` ثم افحص بايتات `etagc`.
     pub fn parse(_raw: &str) -> Option<Self> {
-        todo!("حلّل وسم ETag قوي أو ضعيف وتحقّق من بايتات RFC 9110 etagc داخل الاقتباس")
+        todo!("implement EntityTag::parse")
     }
 
-    /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان (`!weak`) ومتطابقان حرفيًا.
+    /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
     pub fn strong_eq(&self, _other: &Self) -> bool {
-        todo!("أعد !self.weak && !other.weak && self.tag == other.tag")
+        todo!("implement EntityTag::strong_eq")
     }
 
     /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة `tag` بغض النظر عن علم `weak`.
     pub fn weak_eq(&self, _other: &Self) -> bool {
-        todo!("أعد self.tag == other.tag")
+        todo!("implement EntityTag::weak_eq")
     }
 }
 
@@ -239,21 +227,18 @@ impl EntityTag {
 ///
 /// - القيمة `"*"` تطابق دائمًا.
 /// - وإلا قسّم قائمة الوسوم بوعي علامات الاقتباس (قسّم على `','` **خارج** `"..."` فقط حتى لا تُفسَد
-///   الوسوم المحتوية على فواصل مثل `"v1,a", W/"v2,b"` — لا تستخدم `split(',')` الخام)،
-///   ثم حلّل كل عنصر عبر `EntityTag::parse` وتحقّق من وجود أي تطابق بـ `weak_eq`.
+///   الوسوم المحتوية على فواصل مثل `"v1,a", W/"v2,b"`) وتحقّق من وجود أي تطابق بالمقارنة الضعيفة.
 pub fn is_not_modified(_if_none_match: &str, _current: &EntityTag) -> bool {
-    todo!("أعد true عند \"*\" أو تطابق أي ETag (بتقسيم واعٍ للاقتباس) بالمقارنة الضعيفة")
+    todo!("implement is_not_modified")
 }
 
 /// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي:
 ///
 /// - القيمة `"*"` تنجح بـ `Ok(())`.
-/// - وإلا قسّم القائمة بوعي علامات الاقتباس (على `','` خارج `"..."` فقط) وحلّل كل عنصر عبر `EntityTag::parse`،
-///   ويجب تطابق أحد الوسوم بـ `strong_eq` (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
+/// - وإلا قسّم القائمة بوعي علامات الاقتباس وتحقّق من تطابق أحد الوسوم بالمقارنة القوية
+///   (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
 pub fn enforce_if_match(_if_match: &str, _current: &EntityTag) -> Result<(), RestPatternError> {
-    todo!(
-        "تحقق من \"*\" أو تطابق قوي مع current (بتقسيم واعٍ للاقتباس)، وإلا أعد Err(RestPatternError::PreconditionFailed)"
-    )
+    todo!("implement enforce_if_match")
 }
 
 /// مؤشر ترقيم صفحات بالمفتاح (`Keyset Cursor`) بصيغة نصية حتمية `"<created_at_unix>:<id>"`.
@@ -270,10 +255,8 @@ impl KeysetCursor {
     }
 
     /// يفك ترميز المؤشر من الصيغة `"<created_at_unix>:<id>"` ويرفض أي صيغة فاسدة بـ `InvalidCursor`.
-    ///
-    /// تلميح: استخدم `split_once(':')` وتحقق من نجاح `parse::<u64>()` لكلا الطرفين.
     pub fn decode(_token: &str) -> Result<Self, RestPatternError> {
-        todo!("حلّل created_at_unix:id إلى KeysetCursor أو أعد Err(RestPatternError::InvalidCursor)")
+        todo!("implement KeysetCursor::decode")
     }
 }
 
@@ -305,9 +288,7 @@ pub fn paginate_keyset(
     _limit: usize,
     _max_limit: usize,
 ) -> Result<CursorPage<TimelineEvent>, RestPatternError> {
-    todo!(
-        "نفّذ Keyset Pagination مع قصّ limit ضمن 1..=max_limit.max(1) وتوليد next_cursor عند وجود المزيد"
-    )
+    todo!("implement paginate_keyset")
 }
 
 #[cfg(test)]

@@ -87,17 +87,17 @@ impl LibsqlPositionalQuery {
 
     /// اربط قيمة نصية (`LibsqlParam::Text`) في الموضع التالي دون تعديل نص SQL.
     pub fn bind_text(self, _value: &str) -> Self {
-        todo!("حوّل self إلى mut self وأضف LibsqlParam::Text(value.to_string()) ثم أعد self")
+        todo!("implement LibsqlPositionalQuery::bind_text")
     }
 
     /// اربط قيمة عددية (`LibsqlParam::Int`) في الموضع التالي.
     pub fn bind_int(self, _value: i64) -> Self {
-        todo!("حوّل self إلى mut self وأضف LibsqlParam::Int(value) ثم أعد self")
+        todo!("implement LibsqlPositionalQuery::bind_int")
     }
 
     /// اربط قيمة `NULL` (`LibsqlParam::Null`) في الموضع التالي.
     pub fn bind_null(self) -> Self {
-        todo!("حوّل self إلى mut self وأضف LibsqlParam::Null ثم أعد self")
+        todo!("implement LibsqlPositionalQuery::bind_null")
     }
 
     /// تحقّق أن جميع العناصر النائبة الموضعية (`?1`، `?2`، ...) في `self.sql`
@@ -110,21 +110,15 @@ impl LibsqlPositionalQuery {
     ///   وأن `max_idx == self.params.len()`؛ وإلا أعد
     ///   `Err(DbTxError::PlaceholderMismatch { expected: max_idx, provided: self.params.len() })`.
     pub fn validate_placeholders(&self) -> Result<(), DbTxError> {
-        todo!(
-            "افحص مواضع ?1/?2/... في self.sql وتحقق من عدم وجود ?0 أو فجوات وتطابق max_idx مع self.params.len()"
-        )
+        todo!("implement LibsqlPositionalQuery::validate_placeholders")
     }
 }
 
 /// ابنِ استعلام إدراج عنصر في جدول `items` بأسلوب `libsql` المرجعي:
 /// `"INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id"`
 /// مع ربط `_name` في `?1` و `_role` في `?2` دون أي دمج نصي (`format!`).
-///
-/// راجع المرجع الحي في `examples/level-05-web-db/src/libsql_store.rs`.
 pub fn build_libsql_insert_item(_name: &str, _role: &str) -> LibsqlPositionalQuery {
-    todo!(
-        "أنشئ LibsqlPositionalQuery بقالب INSERT ... VALUES (?1, ?2) RETURNING id واربط name و role"
-    )
+    todo!("implement build_libsql_insert_item")
 }
 
 // ============================================================================
@@ -155,9 +149,7 @@ pub enum PragmaCmd {
 /// لماذا؟ كل اتصال جديد يبدأ بـ `busy_timeout = 0`؛ تشغيل `PRAGMA journal_mode = WAL` أولًا
 /// ينهار فورًا بـ `SQLITE_BUSY` إذا كان هناك كاتب نشط آخر.
 pub fn validate_startup_pragmas(_cmds: &[PragmaCmd]) -> Result<(), DbTxError> {
-    todo!(
-        "تحقق من BusyTimeout(> 0) قبل JournalModeWal ومن تفعيل ForeignKeys(true) في تسلسل التهيئة"
-    )
+    todo!("implement validate_startup_pragmas")
 }
 
 /// سلوك بدء المعاملة في SQLite / `libsql`.
@@ -253,9 +245,7 @@ impl LockCoordinator {
         _tx_id: u64,
         _behavior: TxBehavior,
     ) -> Result<WriterLockOutcome, DbTxError> {
-        todo!(
-            "ارفض tx_id المكرر بـ TransactionAlreadyActive، وسجّل Deferred كـ Shared أو Immediate كـ ImmediateReserved/Queued ضمن busy_timeout"
-        )
+        todo!("implement LockCoordinator::begin")
     }
 
     /// حاول ترقية معاملة `BEGIN DEFERRED` نشطة من قفل `SHARED` إلى قفل الكتابة `RESERVED`:
@@ -272,9 +262,7 @@ impl LockCoordinator {
     ///     اضبط `self.reserved_writer = Some(tx_id)` وحدّث حالتها إلى `TxLockState::UpgradedReserved`
     ///     وأعد `Ok(WriterLockOutcome::Acquired)`.
     pub fn upgrade_to_write(&mut self, _tx_id: u64) -> Result<WriterLockOutcome, DbTxError> {
-        todo!(
-            "تحقق من وجود tx_id في tx_locks (وإلا UnknownTransaction)، واسمح بأول ترقية عند خلو reserved_writer، وارفض الترقية الثانية بـ WriteUpgradeDeadlock"
-        )
+        todo!("implement LockCoordinator::upgrade_to_write")
     }
 
     /// حرّر أقفال المعاملة `_tx_id` عند الانتهاء (`COMMIT` أو `ROLLBACK`):
@@ -285,9 +273,7 @@ impl LockCoordinator {
     ///   رقّهِ فورًا إلى `self.reserved_writer = Some(next_tx)` وسجّله في `self.tx_locks` بحالة `TxLockState::ImmediateReserved`.
     /// - استدعاء `release` لمعرّف غير معروف أو مُحرَّر مسبقًا يجب أن يكون عملية آمنة بلا أثر (no-op).
     pub fn release(&mut self, _tx_id: u64) {
-        todo!(
-            "احذف tx_id من tx_locks و writer_queue، وحرّر reserved_writer مع ترقية أول كاتب منتظر بـ pop_front إن وُجد"
-        )
+        todo!("implement LockCoordinator::release")
     }
 }
 
@@ -341,12 +327,10 @@ impl AcidKvLog {
 
     /// أدرج دفعة كاملة من الأزواج `(key, value)` داخل معاملة `ACID` واحدة:
     ///
-    /// - افتح `let mut tx = self.begin_write();`.
-    /// - أدرج كل زوج عبر `tx.insert_unique(k, v)?`.
-    /// - عند فشل أي عنصر (مثل مفتاح مكرر)، يسقط `tx` تلقائيًا فيتراجع كل ما سُجّل قبله دون حفظ جزئي.
-    /// - عند نجاح الجميع، استدعِ `tx.commit()` وأعد `Ok(())`.
+    /// - عند فشل أي عنصر (مثل مفتاح مكرر)، يجب أن تتراجع المعاملة بالكامل دون حفظ جزئي.
+    /// - عند نجاح الجميع، تُعتمَد الكتابات ذرّيًا.
     pub fn insert_batch_atomic(&mut self, _entries: &[(&str, &str)]) -> Result<(), DbTxError> {
-        todo!("افتح begin_write وأدرج كل عنصر عبر insert_unique ثم اعتمد بـ commit()")
+        todo!("implement AcidKvLog::insert_batch_atomic")
     }
 }
 
@@ -363,18 +347,14 @@ impl AcidWriteTx<'_> {
     ///
     /// - إذا كان `_key` موجودًا في `self.log.committed` أو في `self.staged`،
     ///   أعد `Err(DbTxError::DuplicateKey(key.to_string()))` دون تعديل الحالة.
-    /// - وإلا ادفع `(key.to_string(), value.to_string())` إلى `self.staged` وأعد `Ok(())`.
+    /// - وإلا جهّز الزوج داخل المعاملة وأعد `Ok(())`.
     pub fn insert_unique(&mut self, _key: &str, _value: &str) -> Result<(), DbTxError> {
-        todo!("تحقق من عدم وجود key في committed أو staged ثم أضفه إلى self.staged")
+        todo!("implement AcidWriteTx::insert_unique")
     }
 
-    /// اعتمد جميع الكتابات المجهّزة ذرّيًا في `self.log.committed`:
-    ///
-    /// - حوّل `self` إلى `mut self`.
-    /// - انقل جميع أزواج `self.staged.drain(..)` إلى `self.log.committed`.
-    /// - اضبط `self.committed = true` حتى لا يُنفّذ `Drop` التراجع التلقائي.
+    /// اعتمد جميع الكتابات المجهّزة ذرّيًا في `self.log.committed` دون تفعيل التراجع عند `Drop`.
     pub fn commit(self) {
-        todo!("انقل self.staged إلى self.log.committed واضبط self.committed = true")
+        todo!("implement AcidWriteTx::commit")
     }
 }
 

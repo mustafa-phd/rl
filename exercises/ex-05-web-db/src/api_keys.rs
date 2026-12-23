@@ -56,9 +56,7 @@ impl<'a> ParsedApiKey<'a> {
     ///    (غير فارغ، وأحرف ASCII أبجدية رقمية أو `'-'` فقط)، وإلا أعد `Err(ApiKeyError::MalformedFormat)`.
     /// 3. إذا كان `secret.len() < MIN_SECRET_CHARS` أعد `Err(ApiKeyError::WeakSecret)`.
     pub fn parse(_raw: &'a str) -> Result<Self, ApiKeyError> {
-        todo!(
-            "حلّل sk_live_/sk_test_ وتحقّق من is_valid_key_id(key_id) و secret.len() >= MIN_SECRET_CHARS"
-        )
+        todo!("implement ParsedApiKey::parse")
     }
 }
 
@@ -99,19 +97,12 @@ pub fn educational_keyed_digest(
 
 /// قارن بصمتَين بطول 32 بايت بزمن ثابت (دون خروج مبكر).
 ///
-/// راكم `diff |= std::hint::black_box(x ^ y)` على كامل 32 بايت ثم أعد
-/// `std::hint::black_box(diff) == 0`.
-///
 /// > **ملاحظة أمنية مهمة:** `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا؛
-/// > وحلقة `XOR` اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
+/// > وحلقة المقارنة اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
 /// > قد يُحسّن مترجم LLVM الحلقة اليدوية إلى خروج مبكر (`early exit`) يكسر ثبات الزمن،
 /// > بينما يجب في الشيفرة الإنتاجية استخدام `subtle::ConstantTimeEq` (كما في `examples/level-05-web-db/src/api_keys.rs`).
 pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
-    // ملاحظة: حلقة XOR اليدوية للتمرين التعليمي الخالي من التبعيات فقط وقد يحسّنها LLVM إلى خروج مبكر؛
-    // في الإنتاج استخدم `subtle::ConstantTimeEq` كما في `api_keys.rs`.
-    todo!(
-        "اجمع فروق البايتات عبر diff |= std::hint::black_box(x ^ y) على كامل 32 بايت ثم أعد std::hint::black_box(diff) == 0"
-    )
+    todo!("implement ct_digest_eq")
 }
 
 /// سجل مفتاح API المخزّن (بصمة فقط — دون تخزين السرّ الخام أبدًا).
@@ -208,9 +199,7 @@ impl ApiKeyStore {
         _now_unix: u64,
     ) -> Result<VerifiedApiKey, ApiKeyError> {
         let _ = (&self.pepper, &self.records);
-        todo!(
-            "حلّل المفتاح، احسب MAC أولًا، نفّذ مقارنة وهمية بـ black_box عند غياب السجل، وأعد InvalidKey قبل revoked/expired/scope"
-        )
+        todo!("implement ApiKeyStore::verify")
     }
 
     /// يدوّر مفتاحًا نشطًا بلا توقف عبر نافذة سماح (`grace_window_secs`) مع حراس السلامة:
@@ -229,14 +218,12 @@ impl ApiKeyStore {
         _now_unix: u64,
         _grace_window_secs: u64,
     ) -> Result<String, ApiKeyError> {
-        todo!(
-            "تحقّق من حراس التدوير قبل تعديل old، قصّر انتهاء old إلى نافذة السماح، ثم أصدر المفتاح الجديد"
-        )
+        todo!("implement ApiKeyStore::rotate_with_grace")
     }
 
     /// يُبطِل مفتاحًا فورًا عند الاشتباه بتسريبه.
     pub fn revoke(&mut self, _key_id: &str) -> Result<(), ApiKeyError> {
-        todo!("ابحث عن key_id (أو UnknownKeyId) واضبط revoked = true")
+        todo!("implement ApiKeyStore::revoke")
     }
 }
 

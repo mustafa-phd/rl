@@ -109,47 +109,33 @@ pub fn validate_selection_tree(
     _roots: &[SelectionNode],
     _cfg: &QueryGuardConfig,
 ) -> Result<usize, GraphqlGuardError> {
-    todo!(
-        "افحص الاستكشاف (مع السماح بـ __typename) والعمق والأسماء المستعارة والتعقيد (ورقة: cost * mult؛ غير ورقة: cost + children_cost * mult)"
-    )
+    todo!("implement validate_selection_tree")
 }
 
 /// يفحص مخطط انتشار المقاطع (`Fragment Spreads`) ضد الدورات (`CyclicFragment`)
 /// وضد قنابل المقاطع الماسية اللا دائرية (`FragmentExpansionExceeded`) بزمن خطي `O(V + E)`
-/// عبر مكدس عمل صريح على الكومة (`Vec`) دون أي استدعاء عودي يهدّد بتجاوز مكدس الخيط:
+/// وبعمق مكدس خيط ثابت `O(1)` (دون استدعاء عودي يهدّد بـ Stack Overflow على السلاسل الطويلة):
 ///
-/// 1. استخدم مكدس عمل صريحًا `Vec<Frame>` بإطارات `Enter(&str)` و `Exit(&str)`، ومجموعة `visiting: HashSet<&str>`
-///    للمسار النشط حاليًا، وخريطة تخزين مؤقت `memo: HashMap<&str, usize>` لعدد العقد المتوسّعة لكل مقطع مكتمل.
-/// 2. عند `Enter(node)`: إذا كان `node` في `memo` فتجاوزه؛ وإذا كان في `visiting` فأعد
-///    `Err(GraphqlGuardError::CyclicFragment(node.to_string()))`؛ وإلا ادفع `Exit(node)` ثم `Enter(next)` للأبناء غير المحفوظين.
-/// 3. عند `Exit(node)`: أزل `node` من `visiting` واحسب `expanded = 1` مضافًا إليه `memo[next]` لكل ابن عبر
-///    **`saturating_add`** (حتى لا يفيض `usize` في المخططات الماسية من 64 مستوى قبل الرفض).
-///    إذا تجاوز `expanded` السقف `max_expanded_nodes` في أي خطوة، أعد
-///    `Err(GraphqlGuardError::FragmentExpansionExceeded { expanded, max: max_expanded_nodes })`؛
-///    وإلا احفظ `memo.insert(node, expanded)`.
-/// 4. أعد `Ok(max_seen)` وهو أكبر عدد عقد متوسّعة عبر جميع جذور `graph` (أو `0` إذا كان المخطط فارغًا).
+/// - أي دورة (`A -> B -> A` أو `A -> A`) تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
+/// - عدد العقد المتوسّعة لكل مقطع هو `1` مضافًا إليه مجموع العقد المتوسّعة لأبنائه بحساب مشبَع؛
+///   عند تجاوز `max_expanded_nodes` في أي خطوة أعد `Err(GraphqlGuardError::FragmentExpansionExceeded { expanded, max: max_expanded_nodes })`.
+/// - أعد `Ok(max_seen)` وهو أكبر عدد عقد متوسّعة عبر جميع جذور `graph` (أو `0` للمخطط الفارغ).
 pub fn validate_fragment_graph(
     _graph: &HashMap<String, Vec<String>>,
     _max_expanded_nodes: usize,
 ) -> Result<usize, GraphqlGuardError> {
-    todo!(
-        "نفّذ DFS تكراريًا على مكدس عمل صريح (Vec بإطارات Enter/Exit) مع visiting و memo و saturating_add لرفض الدورات وقنابل المقاطع الماسية بزمن O(V + E)"
-    )
+    todo!("implement validate_fragment_graph")
 }
 
-/// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) باستخدام DFS تكراري بثلاث حالات
-/// على مكدس عمل صريح في الكومة (`Vec`) لمنع تجاوز مكدس الخيط (`Stack Overflow`) على السلاسل الخطية العميقة:
+/// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) بعمق مكدس خيط ثابت `O(1)`
+/// لمنع تجاوز المكدس (`Stack Overflow`) على السلاسل الخطية العميقة:
 ///
 /// - **الدورة (`Cycle`)** مثل `A -> B -> A` أو `A -> A` تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
 /// - **المخطط الماسي (`Diamond DAG`)** مثل `A -> [B, C]` و `B -> [D]` و `C -> [D]` صالح ويجب أن يعيد `Ok(())`.
-///
-/// تلميح: يمكنك تفويضها مباشرةً إلى `validate_fragment_graph(graph, usize::MAX).map(|_| ())`.
 pub fn detect_cyclic_fragments(
     _graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {
-    todo!(
-        "نفّذ DFS تكراريًا على مكدس عمل صريح (Vec بإطارات Enter/Exit) أو فوّض إلى validate_fragment_graph(graph, usize::MAX)"
-    )
+    todo!("implement detect_cyclic_fragments")
 }
 
 /// حارس تفويض على مستوى الحقل داخل الـ Resolver.
@@ -161,7 +147,7 @@ pub fn require_field_scope(
     _required_scope: &str,
     _caller_scopes: &[&str],
 ) -> Result<(), GraphqlGuardError> {
-    todo!("تحقق من وجود required_scope داخل caller_scopes وإلا أعد FieldUnauthorized")
+    todo!("implement require_field_scope")
 }
 
 /// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش إيجابي وسلبي لمنع `N+1`).
@@ -195,9 +181,7 @@ where
     /// 3. أعد `Vec<Option<V>>` مطابقًا لترتيب `keys` وطولها.
     pub fn load_many(&mut self, _keys: &[K]) -> Vec<Option<V>> {
         let _ = (&self.cache, &self.batch_fn, self.batch_calls);
-        todo!(
-            "اجمع المفاتيح المفقودة بلا تكرار، استدعِ batch_fn مرة واحدة وخزّن النتائج (بما فيها None) ثم أعدها بترتيب keys"
-        )
+        todo!("implement RequestBatchLoader::load_many")
     }
 
     /// عدد الاستدعاءات الفعلية لـ `batch_fn` (يثبت القضاء على `N+1`).
