@@ -132,6 +132,12 @@ mod tests {
         };
         assert_eq!(validate_jwt_header(&valid, "key-2026-01"), Ok(()));
 
+        let valid_mixed = JwtHeaderView {
+            alg: "HS256",
+            kid: "Key-2026_01.v1",
+        };
+        assert_eq!(validate_jwt_header(&valid_mixed, "Key-2026_01.v1"), Ok(()));
+
         for bad_alg in ["none", "None", "RS256", "HS512", ""] {
             let hdr = JwtHeaderView {
                 alg: bad_alg,
@@ -171,6 +177,8 @@ mod tests {
             ".",
             "..",
             "../x",
+            "a..b",
+            "key..1",
             "key/1",
             "key\\1",
             "key with space",
