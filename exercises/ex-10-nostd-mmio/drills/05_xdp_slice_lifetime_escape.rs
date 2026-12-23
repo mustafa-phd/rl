@@ -25,5 +25,6 @@ fn main() {
     assert_eq!(l3.len(), IPV4_MIN_HLEN);
     assert_eq!(l3[0], 0x45);
     assert_eq!(l3[9], 6);
+    assert_eq!(l3.as_ptr(), frame[ETH_HLEN..].as_ptr());
     assert_eq!(extract_l3_header(&frame[..20]), None);
 }
