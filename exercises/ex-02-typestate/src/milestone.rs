@@ -45,11 +45,13 @@ impl ReleaseId {
     }
 }
 
-/// طبّع وسم البيئة (إزالة المسافات الطرفية وتحويل الأحرف إلى صغيرة).
+/// طبّع وسم البيئة (إزالة المسافات الطرفية وتحويل جميع الأحرف إلى صيغتها الصغيرة وفق Unicode).
 ///
 /// العقد:
-/// - إذا كان النص نظيفًا أصلًا (بلا مسافات طرفية ولا أحرف تحتاج تصغيرًا)، أعد `Cow::Borrowed(raw)`.
-/// - وإلا أعد النسخة المطبَّعة داخل `Cow::Owned`.
+/// - إذا كان النص نظيفًا أصلًا — أي بلا مسافات طرفية ولا يحتوي على أي محرف يتغيّر عند
+///   تحويله إلى أحرف صغيرة وفق Unicode (بما في ذلك أحرف Titlecase مثل `ǅ` (`U+01C5`)
+///   التي تعيد `is_uppercase()` لها `false` رغم تغيّرها عند التصغير) — أعد `Cow::Borrowed(raw)`.
+/// - وإلا أعد النسخة المطبَّعة (مشذّبة ومصغّرة وفق Unicode) داخل `Cow::Owned`.
 pub fn normalize_env_tag<'a>(_raw: &'a str) -> Cow<'a, str> {
     todo!("طبّع وسم البيئة بصفر تخصيص عند النظافة وبالتخصيص فقط عند التغيير")
 }
@@ -302,6 +304,17 @@ mod tests {
 
         let empty = normalize_env_tag("   ");
         assert_eq!(empty.as_ref(), "");
+
+        // الحرف `ǅ` (U+01C5) هو حرف Titlecase في Unicode: الدالة `is_uppercase()` تعيد `false` له،
+        // لكن التحويل إلى أحرف صغيرة ينتج `ǆ` (U+01C6)، لذا يجب التخصيص لا الاستعارة.
+        let title_single = normalize_env_tag("ǅ");
+        assert!(matches!(title_single, Cow::Owned(ref s) if s == "ǆ"));
+
+        let title_tagged = normalize_env_tag("ǅ-prod");
+        assert!(matches!(title_tagged, Cow::Owned(ref s) if s == "ǆ-prod"));
+
+        let already_lower = normalize_env_tag("ǆ-prod");
+        assert!(matches!(already_lower, Cow::Borrowed("ǆ-prod")));
     }
 
     #[test]
