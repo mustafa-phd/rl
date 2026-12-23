@@ -984,6 +984,7 @@ def _verify_typestate_code(
     check_sealed_unit_markers: bool = False,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
+    code = _mask_rust_strings_and_comments(code)
     mod_spans = _find_mod_spans(code)
     zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
     has_generic_typestate_struct = False
@@ -1205,9 +1206,8 @@ def verify_typestate_compliance(
 
     rel = block.file_path.relative_to(repo_root)
     loc = f"{rel}:{block.line_no}"
-    code = strip_line_comments(block.body)
     _verify_typestate_code(
-        code,
+        block.body,
         loc,
         errors,
         require_inline_mod=True,
@@ -1236,9 +1236,8 @@ def verify_rust_file_typestate_compliance(
     if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
     filtered_raw = _strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
-    code = strip_line_comments(filtered_raw)
     _verify_typestate_code(
-        code,
+        filtered_raw,
         rel.as_posix(),
         errors,
         require_inline_mod=False,
@@ -1671,7 +1670,7 @@ def _verify_security_drift_code(
             )
             _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
-    if JWT_CASE_SENSITIVE_TYP_RE.search(code):
+    if JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
         errors.append(
             f'{loc}: security-drift lint: header.typ must not be compared case-sensitively '
             'against "at+jwt"; normalize optional "application/" prefix and compare with '
@@ -2072,7 +2071,7 @@ def verify_rust_file_security_drift_guardrails(
     if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(text):
         return
     filtered_raw = _strip_rust_file_exemptions(text)
-    code = strip_line_comments(filtered_raw)
+    code = _mask_rust_strings_and_comments(filtered_raw)
     _verify_security_drift_code(
         filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
     )
@@ -4072,7 +4071,7 @@ def verify_ex05_module_readme_parity(
     lvl5_readme = repo_root / "level-05-web-and-databases" / "README.md"
     if not ex05_lib.is_file() or not lvl5_readme.is_file():
         return
-    lib_code = strip_line_comments(ex05_lib.read_text(encoding="utf-8"))
+    lib_code = _mask_rust_strings_and_comments(ex05_lib.read_text(encoding="utf-8"))
     readme_text = lvl5_readme.read_text(encoding="utf-8")
     for mod_name in EX05_PUB_MOD_RE.findall(lib_code):
         if not re.search(rf"\b{re.escape(mod_name)}\b", readme_text):
@@ -4929,7 +4928,6 @@ PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
     {
         ("level-01-foundations/06-utf8-strings-and-os-paths.md", "IndexArena"),
         ("level-01-foundations/06-utf8-strings-and-os-paths.md", "ScanReport"),
-        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "safe_join"),
         ("level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md", "IdempotencyLease"),
         ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "JwksCache"),
         ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "OidcAudience"),
@@ -5051,6 +5049,7 @@ def verify_lesson_prose_symbol_drift(
 
     generic_exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
     legacy_exempt = exempt_pairs or frozenset()
+    used_exemptions: Set[Tuple[str, str]] = set()
 
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
@@ -5125,8 +5124,10 @@ def verify_lesson_prose_symbol_drift(
                             ident in seen_on_line
                             or ident not in watched
                             or ident in active_idents
-                            or (rel_md, ident) in legacy_exempt
                         ):
+                            continue
+                        if (rel_md, ident) in legacy_exempt:
+                            used_exemptions.add((rel_md, ident))
                             continue
                         seen_on_line.add(ident)
                         kind, rel_src = watched[ident]
@@ -5153,8 +5154,10 @@ def verify_lesson_prose_symbol_drift(
                             ident in seen_on_line
                             or ident not in watched
                             or ident in active_idents
-                            or (rel_md, ident) in legacy_exempt
                         ):
+                            continue
+                        if (rel_md, ident) in legacy_exempt:
+                            used_exemptions.add((rel_md, ident))
                             continue
                         seen_on_line.add(ident)
                         kind, rel_src = watched[ident]
@@ -5163,6 +5166,13 @@ def verify_lesson_prose_symbol_drift(
                             f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
                             f"align with the lesson snippet or annotate as an exercises/examples diagram"
                         )
+
+    for rel_md, ident in sorted(legacy_exempt - used_exemptions):
+        errors.append(
+            f"{rel_md}: prose-symbol-drift lint: stale legacy exemption `{ident}` in "
+            "PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS no longer matches any drift occurrence; "
+            "remove it"
+        )
 
 
 _L08_REPR_C_STRUCT_RE = re.compile(
@@ -5223,9 +5233,17 @@ def verify_level08_abi_and_anti_spoilers(
     layout_rs = repo_root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
     if layout_rs.is_file():
         src = layout_rs.read_text(encoding="utf-8")
-        parts = src.split("#[cfg(test)]", 1)
-        prod_src = parts[0]
-        test_src = parts[1] if len(parts) > 1 else ""
+        masked_src = _mask_rust_strings_and_comments(src)
+        cfg_test_match = re.search(r"#\[cfg\(\s*test\s*\)\]", masked_src)
+        if cfg_test_match is not None:
+            split_idx = cfg_test_match.start()
+            prod_src = masked_src[:split_idx]
+            test_src = masked_src[split_idx:]
+            raw_test_src = src[split_idx:]
+        else:
+            prod_src = masked_src
+            test_src = ""
+            raw_test_src = ""
         rel_layout = layout_rs.relative_to(repo_root).as_posix()
 
         for match in _L08_REPR_C_STRUCT_RE.finditer(prod_src):
@@ -5233,10 +5251,14 @@ def verify_level08_abi_and_anti_spoilers(
             c_abi_guard_re = re.compile(
                 rf"#\[deny\(\s*improper_ctypes_definitions\s*\)\]\s*"
                 rf"(?:#\[[^\]]*\]\s*)*"
-                rf"(?:pub\s+)?(?:unsafe\s+)?extern\s+\"C\"\s+fn\s+[A-Za-z_][A-Za-z0-9_]*\s*"
+                rf"(?:pub\s+)?(?:unsafe\s+)?extern(\s+)fn\s+[A-Za-z_][A-Za-z0-9_]*\s*"
                 rf"\([^)]*\b{re.escape(struct_name)}\b"
             )
-            if not c_abi_guard_re.search(test_src):
+            has_c_abi_guard = any(
+                strip_line_comments(raw_test_src[cm.start(1) : cm.end(1)]).strip() == '"C"'
+                for cm in c_abi_guard_re.finditer(test_src)
+            )
+            if not has_c_abi_guard:
                 errors.append(
                     f"{rel_layout}: level-08 ABI guard lint: `#[repr(C)] pub struct {struct_name}` "
                     f"must have a `#[deny(improper_ctypes_definitions)] extern \"C\" fn` proof "
@@ -5416,7 +5438,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
 ) -> None:
     """Reject embedded drill solution bindings (`valid_0*` / `valid_drill*`) across
     `exercises/*/{src,tests}/`, detect working `rustc --edition 2024` raw-string drill
-    solutions in `exercises/*/src/`, ensure `exercises/ex-05-web-db/src/` stays free of
+    solutions in `exercises/*/{src,tests}/`, ensure `exercises/ex-05-web-db/src/` stays free of
     the drill harness engine, and prevent Level 5 lessons from mirroring `ex-05-web-db`
     auth stubs or drill solutions."""
     exercises_dir = repo_root / "exercises"
@@ -5458,7 +5480,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"`exercises/ex-05-web-db/src/`; keep drill verification "
                                     f"under `exercises/ex-05-web-db/tests/`"
                                 )
-                        if subdir_name == "src" and crate_drill_symbols:
+                        if crate_drill_symbols:
                             for raw_line_no, raw_body in _extract_multiline_raw_strings(content):
                                 masked_raw = _mask_rust_strings_and_comments(raw_body)
                                 if not _RAW_DRILL_FN_MAIN_RE.search(masked_raw):
@@ -6412,6 +6434,7 @@ def _extract_yaml_jobs_metadata(
     """Extract per-job `if` expression, `permissions` mapping, and step `run` scripts from a workflow."""
     lines = workflow_text.splitlines()
     jobs: Dict[str, Dict[str, object]] = {}
+    workflow_perms: Dict[str, str] = {}
     in_jobs = False
     jobs_indent = 0
     job_key_indent: Optional[int] = None
@@ -6434,9 +6457,38 @@ def _extract_yaml_jobs_metadata(
                 job_key_indent = None
                 current_job = None
                 job_prop_indent = None
-            else:
+                i += 1
+                continue
+            top_perm_m = re.match(r"^permissions\s*:(.*)$", stripped)
+            if top_perm_m is not None:
                 in_jobs = False
                 current_job = None
+                rest = _strip_yaml_comment(top_perm_m.group(1)).strip()
+                if rest:
+                    workflow_perms = {"__scalar__": rest.strip("'\"")}
+                    i += 1
+                    continue
+                perms_map: Dict[str, str] = {}
+                i += 1
+                while i < n:
+                    p_raw = lines[i]
+                    p_stripped = p_raw.strip()
+                    if not p_stripped or p_stripped.startswith("#"):
+                        i += 1
+                        continue
+                    p_indent = len(p_raw) - len(p_raw.lstrip(" "))
+                    if p_indent <= indent:
+                        break
+                    kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", p_stripped)
+                    if kv is not None:
+                        perms_map[kv.group(1)] = (
+                            _strip_yaml_comment(kv.group(2)).strip().strip("'\"")
+                        )
+                    i += 1
+                workflow_perms = perms_map
+                continue
+            in_jobs = False
+            current_job = None
             i += 1
             continue
 
@@ -6451,7 +6503,11 @@ def _extract_yaml_jobs_metadata(
             jm = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
             if jm is not None:
                 current_job = jm.group(1)
-                jobs[current_job] = {"if": "", "permissions": {}}
+                jobs[current_job] = {
+                    "if": "",
+                    "permissions": None,
+                    "run_scripts": [],
+                }
                 job_prop_indent = None
             i += 1
             continue
@@ -6513,7 +6569,61 @@ def _extract_yaml_jobs_metadata(
                 jobs[current_job]["permissions"] = perms
                 continue
 
+            if re.match(r"^steps\s*:\s*$", stripped):
+                steps_indent = indent
+                run_scripts = jobs[current_job]["run_scripts"]
+                assert isinstance(run_scripts, list)
+                i += 1
+                while i < n:
+                    sln = lines[i]
+                    s_stripped = sln.strip()
+                    if not s_stripped or s_stripped.startswith("#"):
+                        i += 1
+                        continue
+                    s_indent = len(sln) - len(sln.lstrip(" "))
+                    if s_indent <= steps_indent and not s_stripped.startswith("-"):
+                        break
+                    if s_stripped.startswith("-") and s_indent >= steps_indent:
+                        step_dash_indent = s_indent
+                        after_dash = s_stripped[1:]
+                        dash_ws = len(after_dash) - len(after_dash.lstrip(" "))
+                        first_key_indent = step_dash_indent + 1 + max(dash_ws, 1)
+                        first_content = after_dash.strip()
+                        step_run: Optional[str] = None
+                        i += 1
+                        if first_content:
+                            m_run = re.match(r"^run\s*:\s*(.*)$", first_content)
+                            if m_run:
+                                step_run, i = _parse_yaml_run_scalar(
+                                    m_run.group(1), lines, i, first_key_indent
+                                )
+                        while i < n:
+                            kln = lines[i]
+                            k_stripped = kln.strip()
+                            if not k_stripped or k_stripped.startswith("#"):
+                                i += 1
+                                continue
+                            k_indent = len(kln) - len(kln.lstrip(" "))
+                            if k_indent <= step_dash_indent:
+                                break
+                            m_run = re.match(r"^run\s*:\s*(.*)$", k_stripped)
+                            if m_run:
+                                step_run, i = _parse_yaml_run_scalar(
+                                    m_run.group(1), lines, i + 1, k_indent
+                                )
+                            else:
+                                i += 1
+                        if step_run is not None:
+                            run_scripts.append(step_run)
+                        continue
+                    i += 1
+                continue
+
         i += 1
+
+    for meta in jobs.values():
+        if meta["permissions"] is None:
+            meta["permissions"] = dict(workflow_perms)
 
     return jobs
 
@@ -6584,41 +6694,62 @@ def verify_workflow_policy(
             f"{merge_rel}: workflow-policy lint: instant-merge workflow defines no jobs"
         )
     else:
-        has_guarded_job = False
         has_write_perms = False
-        for _job_name, meta in jobs_meta.items():
+        gh_merge_cmd_count = 0
+        unsafe_gh_merge_jobs: List[str] = []
+        for job_name, meta in jobs_meta.items():
             if_expr = str(meta.get("if", ""))
-            if (
+            has_guard = (
                 "!github.event.pull_request.draft" in if_expr
                 and "github.event.pull_request.head.repo.full_name == github.repository" in if_expr
-            ):
-                has_guarded_job = True
-            perms = meta.get("permissions")
-            if isinstance(perms, dict):
-                if perms.get("contents") == "write" and perms.get("pull-requests") == "write":
-                    has_write_perms = True
-        if not has_guarded_job:
-            errors.append(
-                f"{merge_rel}: workflow-policy lint: merge job `if:` must guard against draft PRs "
-                "(`!github.event.pull_request.draft`) and external forks "
-                "(`github.event.pull_request.head.repo.full_name == github.repository`)"
             )
+            perms = meta.get("permissions")
+            job_has_any_write = False
+            job_has_merge_write_perms = False
+            if isinstance(perms, dict):
+                if perms.get("__scalar__") == "write-all":
+                    job_has_any_write = True
+                    job_has_merge_write_perms = True
+                else:
+                    if any(v == "write" for k, v in perms.items() if k != "__scalar__"):
+                        job_has_any_write = True
+                    if perms.get("contents") == "write" and perms.get("pull-requests") == "write":
+                        job_has_merge_write_perms = True
+            if job_has_merge_write_perms:
+                has_write_perms = True
+
+            run_scripts = meta.get("run_scripts", [])
+            job_invokes_gh_merge = False
+            job_has_unsafe_gh_merge = False
+            if isinstance(run_scripts, list):
+                for run_script in run_scripts:
+                    for cmd in _split_shell_logical_commands(str(run_script)):
+                        if re.search(r"\bgh\s+pr\s+merge\b", cmd):
+                            job_invokes_gh_merge = True
+                            gh_merge_cmd_count += 1
+                            if not re.search(r"--match-head-commit\b", cmd):
+                                job_has_unsafe_gh_merge = True
+
+            if (job_has_any_write or job_invokes_gh_merge) and not has_guard:
+                errors.append(
+                    f"{merge_rel}: workflow-policy lint: job '{job_name}' holds write permissions "
+                    "or invokes `gh pr merge` without guarding `if:` against draft PRs "
+                    "(`!github.event.pull_request.draft`) and external forks "
+                    "(`github.event.pull_request.head.repo.full_name == github.repository`)"
+                )
+            if job_has_unsafe_gh_merge:
+                unsafe_gh_merge_jobs.append(job_name)
+
         if not has_write_perms:
             errors.append(
                 f"{merge_rel}: workflow-policy lint: merge job must declare "
                 "`contents: write` and `pull-requests: write` permissions"
             )
-
-    step_runs = _extract_workflow_step_runs(merge_text)
-    has_safe_gh_merge = any(
-        re.search(r"\bgh\s+pr\s+merge\b[^\n]*--match-head-commit\b", run_script)
-        for _env, run_script in step_runs
-    )
-    if not has_safe_gh_merge:
-        errors.append(
-            f"{merge_rel}: workflow-policy lint: instant-merge workflow must invoke "
-            "`gh pr merge` with `--match-head-commit`"
-        )
+        if gh_merge_cmd_count == 0 or unsafe_gh_merge_jobs:
+            errors.append(
+                f"{merge_rel}: workflow-policy lint: instant-merge workflow must invoke "
+                "`gh pr merge` with `--match-head-commit`"
+            )
 
 
 def verify_exercise_readme_inventory(

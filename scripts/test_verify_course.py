@@ -1115,6 +1115,87 @@ class TestTypestateComplianceLint(unittest.TestCase):
                 rc_ok = verify_course.main(["--root", str(root)])
             self.assertEqual(rc_ok, 0)
 
+    def test_masks_rust_literals_preserves_lifetimes_and_rejects_block_comment_sealed_decoy(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Compliant typestate block with string, raw-string, byte-string, C-string,
+            # char-literal braces, and lifetimes ('a, 'static) — must pass with 0 errors.
+            compliant = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait SessionState: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    pub struct Authenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl sealed::Sealed for Authenticated {}\n"
+                "    impl SessionState for Unauthenticated {}\n"
+                "    impl SessionState for Authenticated {}\n"
+                "    pub struct Session<'a, S: SessionState> {\n"
+                "        user: &'a str,\n"
+                "        tag: &'static str,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl<'a> Session<'a, Unauthenticated> {\n"
+                "        pub fn new(user: &'a str) -> Self {\n"
+                "            let _s1 = \"pub struct Authenticated(pub ());\";\n"
+                "            let _s2 = r#\"pub struct Unauthenticated; pub struct Session<S> { pub user: u8, _s: PhantomData<S> }\"#;\n"
+                "            let _b1 = b\"pub struct Authenticated {}\";\n"
+                "            let _b2 = br#\"pub struct Unauthenticated();\"#;\n"
+                "            let _c1 = c\"pub struct Authenticated;\";\n"
+                "            let _c2 = cr#\"pub struct Authenticated(pub ());\"#;\n"
+                "            let _ch_open = '{';\n"
+                "            let _ch_close = '}';\n"
+                "            let _bch = b'{';\n"
+                "            Self { user, tag: \"ok\", _s: PhantomData }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, compliant), root, errors
+            )
+            self.assertEqual(errors, [])
+
+            # Block-comment `/* mod sealed { pub trait Sealed {} } */` decoy must NOT satisfy mod sealed.
+            decoy_sealed = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    /* mod sealed { pub trait Sealed {} } */\n"
+                "    pub trait SessionState {}\n"
+                "    pub struct Authenticated(());\n"
+                "    impl SessionState for Authenticated {}\n"
+                "    pub struct Session<S: SessionState> {\n"
+                "        user: String,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl Session<Authenticated> { pub fn user(&self) -> &str { &self.user } }\n"
+                "}\n"
+            )
+            decoy_errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, decoy_sealed), root, decoy_errors
+            )
+            self.assertTrue(
+                any("`mod sealed`" in e and "Session" in e for e in decoy_errors),
+                decoy_errors,
+            )
+
+            # Real publicly constructible marker outside literals is still caught.
+            real_regression = compliant.replace(
+                "pub struct Authenticated(());", "pub struct Authenticated(pub ());", 1
+            )
+            reg_errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, real_regression), root, reg_errors
+            )
+            self.assertEqual(len(reg_errors), 1)
+            self.assertIn("Authenticated", reg_errors[0])
+
 
 class TestCompanionCrateLinks(unittest.TestCase):
     def test_lesson_with_valid_examples_link_passes(self) -> None:
@@ -3721,6 +3802,37 @@ impl FromRequestParts<Arc<AppState>> for ExemptExtractor {
             verify_course.verify_rust_file_security_drift_guardrails(rs_file, good_text, root, errors)
             self.assertEqual(errors, [])
 
+    def test_rs_file_masks_string_decoys_while_preserving_at_jwt_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-06-web-security" / "src" / "masked.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            safe_with_decoys = (
+                "pub fn test_fixture() -> &'static str {\n"
+                '    let _ = "use pasetors::ImplicitAssertion;";\n'
+                '    let _ = r#"trait RevocationStore { fn is_revoked_at(&self) -> bool; }"#;\n'
+                '    let _ = "pub struct VerifiedToken(pub String);";\n'
+                '    /* if header.typ.as_deref() != Some("at+jwt") {} */\n'
+                '    "ok"\n'
+                "}\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, safe_with_decoys, root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            with_real_at_jwt = (
+                safe_with_decoys
+                + '\npub fn bad_typ(header_typ: Option<&str>) -> bool { header.typ.as_deref() == Some("at+jwt") }\n'
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, with_real_at_jwt, root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("header.typ", bad_errors[0])
+
 
 class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
     def test_recursive_submodules_satisfy_exercise_security_parity(self) -> None:
@@ -4373,6 +4485,25 @@ class TestIndexAndManifestParity(unittest.TestCase):
             self.assertTrue(any("missing level heading '## المستوى 2:'" in e for e in errors))
             self.assertTrue(any("unexpected level heading '## المستوى 9:'" in e for e in errors))
 
+    def test_ex05_module_readme_parity_ignores_string_and_block_comment_pub_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex05_lib = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            lvl5_readme = root / "level-05-web-and-databases" / "README.md"
+            ex05_lib.parent.mkdir(parents=True, exist_ok=True)
+            lvl5_readme.parent.mkdir(parents=True, exist_ok=True)
+            ex05_lib.write_text(
+                "pub mod real_mod;\n"
+                "/* pub mod block_comment_mod; */\n"
+                'const DECOY: &str = "pub mod string_literal_mod;";\n'
+                'const RAW_DECOY: &str = r#"pub mod raw_string_mod;"#;\n',
+                encoding="utf-8",
+            )
+            lvl5_readme.write_text("Module: `real_mod`\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_ex05_module_readme_parity(root, errors)
+            self.assertEqual(errors, [])
+
 
 class TestRustFileTypestateCompliance(unittest.TestCase):
     def test_compliant_crate_file_passes_without_inline_mod_wrapper(self) -> None:
@@ -4503,6 +4634,72 @@ impl UnhardenedDoor<Locked> {
                 rs_file, f"// typestate-lint: allow-file\n{mixed_code}", root, allow_file_errors
             )
             self.assertEqual(allow_file_errors, [])
+
+    def test_crate_file_ignores_marker_literals_and_rejects_block_comment_sealed_and_real_markers(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "exercises" / "ex-02-typestate" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            code_with_literals = """
+use std::marker::PhantomData;
+mod sealed { pub trait Sealed {} }
+pub trait State: sealed::Sealed {}
+pub struct Locked(());
+pub struct Unlocked(());
+impl sealed::Sealed for Locked {}
+impl sealed::Sealed for Unlocked {}
+impl State for Locked {}
+impl State for Unlocked {}
+pub struct Door<'a, S: State> {
+    label: &'a str,
+    _state: PhantomData<fn() -> S>,
+}
+impl<'a> Door<'a, Locked> {
+    pub fn check_fixtures() {
+        let _s = "pub struct Unlocked(pub ());";
+        let _r = r#"pub struct Locked;"#;
+        let _b = b"pub struct Unlocked {}";
+        let _br = br#"pub struct Locked();"#;
+        let _c = c"pub struct Unlocked(pub ());";
+        let _cr = cr#"pub struct Locked;"#;
+        let _open = '{';
+        let _close = '}';
+    }
+}
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, code_with_literals, root, errors
+            )
+            self.assertEqual(errors, [])
+
+            # Block-commented `mod sealed` decoy must fail.
+            block_comment_sealed = code_with_literals.replace(
+                "mod sealed { pub trait Sealed {} }",
+                "/* mod sealed { pub trait Sealed {} } */",
+                1,
+            )
+            decoy_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, block_comment_sealed, root, decoy_errors
+            )
+            self.assertTrue(
+                any("`mod sealed`" in e and "Door" in e for e in decoy_errors),
+                decoy_errors,
+            )
+
+            # Real regression outside string literals must still fail.
+            real_bad = code_with_literals.replace(
+                "pub struct Unlocked(());", "pub struct Unlocked(pub ());", 1
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, real_bad, root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("Unlocked", bad_errors[0])
 
 
 class TestWorkspaceManifestHygiene(unittest.TestCase):
@@ -8087,6 +8284,39 @@ class TestLessonProseSymbolDrift(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def test_reports_stale_prose_symbol_drift_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                "# Sample Lesson\n\n"
+                "```rust\n"
+                "struct FixedBuf<const N: usize> { used: usize }\n"
+                "fn main() { let _ = FixedBuf::<8> { used: 0 }; }\n"
+                "```\n\n"
+                "Clean prose mentioning `FixedBuf<N>`.\n"
+            )
+            self._create_fixture(root, lesson)
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_symbol_drift(
+                root,
+                errors,
+                exempt_pairs=frozenset(
+                    {("level-10-os-nostd-and-ebpf/01-sample.md", "pulse_reset")}
+                ),
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertIn("stale legacy exemption `pulse_reset`", errors[0])
+
+    def test_real_repo_prose_symbol_drift_has_zero_stale_exemptions(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_lesson_prose_symbol_drift(
+            repo_root,
+            errors,
+            exempt_pairs=verify_course.PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
+        )
+        self.assertEqual(errors, [])
+
 
 class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
     def _create_valid_fixture(self, root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
@@ -8151,6 +8381,32 @@ class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
                 "    use super::*;\n"
                 "    #[test]\n"
                 "    fn layout_check() { assert_eq!(std::mem::size_of::<CompactRecord>(), 16); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_level08_abi_and_anti_spoilers(root, errors)
+            self.assertTrue(any("improper_ctypes_definitions" in e for e in errors), errors)
+            self.assertTrue(any("offset_of!(CompactRecord" in e for e in errors), errors)
+
+    def test_commented_cfg_test_and_commented_or_non_c_abi_guards_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            layout_rs, _ = self._create_valid_fixture(root)
+            # Commented-out #[cfg(test)] before struct definition must not hide the struct,
+            # and commented-out guards inside #[cfg(test)] must not satisfy the check.
+            layout_rs.write_text(
+                "// #[cfg(test)]\n"
+                "#[repr(C)]\n"
+                "pub struct CompactRecord { pub tag: u8, pub timestamp: u64, pub flags: u8 }\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    /* #[deny(improper_ctypes_definitions)]\n"
+                '       extern "C" fn fake_c_abi(r: CompactRecord) -> CompactRecord { r }\n'
+                "       let _ = offset_of!(CompactRecord, tag); */\n"
+                '    const DECOY: &str = "#[deny(improper_ctypes_definitions)] extern \\"C\\" fn s(r: CompactRecord) {} offset_of!(CompactRecord, tag)";\n'
+                "    #[deny(improper_ctypes_definitions)]\n"
+                '    extern "Rust" fn wrong_abi(r: CompactRecord) -> CompactRecord { r }\n'
                 "}\n",
                 encoding="utf-8",
             )
@@ -8617,6 +8873,87 @@ class TestWorkflowPolicyGuard(unittest.TestCase):
             verify_course.verify_workflow_policy(root, errors)
             self.assertTrue(any("--match-head-commit" in e for e in errors), errors)
 
+    def test_rejects_unguarded_multi_job_and_commented_gh_merge_and_allows_line_continuation(
+        self,
+    ) -> None:
+        # 1. Multi-job workflow where a second job has write perms without `if:` guard.
+        multi_job_write = (
+            self._VALID_INSTANT_MERGE_YML
+            + "  helper:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    permissions:\n"
+            "      contents: write\n"
+            "    steps:\n"
+            "      - run: echo hi\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, multi_job_write)
+            errors: list[str] = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(
+                any("helper" in e and "draft" in e for e in errors),
+                errors,
+            )
+
+        # 2. Multi-job workflow where an unguarded job invokes `gh pr merge`.
+        multi_job_merge = (
+            "name: Instant Merge PRs\n\n"
+            "on:\n"
+            "  pull_request:\n\n"
+            "jobs:\n"
+            "  guard_only:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    if: >-\n"
+            "      !github.event.pull_request.draft &&\n"
+            "      github.event.pull_request.head.repo.full_name == github.repository\n"
+            "    steps:\n"
+            "      - run: echo guarded\n"
+            "  sneaky_merge:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    permissions:\n"
+            "      contents: write\n"
+            "      pull-requests: write\n"
+            "    steps:\n"
+            "      - run: gh pr merge \"$PR_URL\" --squash --match-head-commit \"$HEAD_SHA\"\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, multi_job_merge)
+            errors = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(
+                any("sneaky_merge" in e and "draft" in e for e in errors),
+                errors,
+            )
+
+        # 3. Commented `# gh pr merge --match-head-commit` must not satisfy policy.
+        commented_merge = self._VALID_INSTANT_MERGE_YML.replace(
+            'gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$HEAD_SHA"',
+            '# gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA"\n'
+            '          gh pr merge "$PR_URL" --squash --delete-branch',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, commented_merge)
+            errors = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(any("--match-head-commit" in e for e in errors), errors)
+
+        # 4. Backslash line continuation with `--match-head-commit` on the next line passes.
+        continued_merge = self._VALID_INSTANT_MERGE_YML.replace(
+            'gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$HEAD_SHA"',
+            'gh pr merge "$PR_URL" \\\n'
+            '            --squash --delete-branch \\\n'
+            '            --match-head-commit "$HEAD_SHA"',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, continued_merge)
+            errors = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertEqual(errors, [])
+
 
 class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
     def _setup_loom_workspace(self, root: pathlib.Path) -> None:
@@ -8809,6 +9146,36 @@ class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
             errors = []
             verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
             self.assertTrue(any("valid_drill01" in e for e in errors), errors)
+
+    def test_rejects_compilable_raw_string_drill_solution_in_exercise_tests_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-09-demo" / "drills"
+            tests_dir = root / "exercises" / "ex-09-demo" / "tests"
+            drills_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (drills_dir / "01_sample_drill.rs").write_text(
+                "fn solve_demo_widget(x: u32) -> u32 { x }\nfn main() { assert_eq!(solve_demo_widget(2), 2); }\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "drill_harness.rs").write_text(
+                '#[test]\nfn hidden_in_tests() {\n    let sneaky = r#"\n'
+                "fn solve_demo_widget(x: u32) -> u32 { x + 1 }\n"
+                "fn main() { assert_eq!(solve_demo_widget(1), 2); }\n"
+                '"#;\n    let _ = sneaky;\n}\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-09-demo/tests/drill_harness.rs" in e
+                    and "compiles cleanly" in e
+                    and "solve_demo_widget" in e
+                    for e in errors
+                ),
+                errors,
+            )
 
 
 class TestAntiSpoilerParserFixes(unittest.TestCase):
