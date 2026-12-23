@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv6Addr;
+use std::sync::Arc;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -406,12 +407,12 @@ pub struct LoginRateLimiter {
     window_secs: u64,
     lockout_secs: u64,
     max_entries: usize,
-    records: HashMap<String, FailureState>,
+    records: HashMap<Arc<str>, FailureState>,
     ip_max_failures: u32,
     ip_window_secs: u64,
     ip_lockout_secs: u64,
     ip_max_entries: usize,
-    ip_records: HashMap<String, FailureState>,
+    ip_records: HashMap<Arc<str>, FailureState>,
 }
 
 impl LoginRateLimiter {
@@ -510,7 +511,7 @@ impl LoginRateLimiter {
                     .iter()
                     .min_by_key(|(_, s)| s.locked_until.unwrap_or(s.window_start))
             })
-            .map(|(k, _)| k.clone());
+            .map(|(k, _)| Arc::clone(k));
         if let Some(k) = victim_key {
             self.ip_records.remove(&k);
         }
@@ -567,31 +568,38 @@ impl LoginRateLimiter {
         now_unix: u64,
     ) -> Result<(), AuthError> {
         // 1) طبقة IP/Subnet
-        if !self.ip_records.contains_key(client_ip) && self.ip_records.len() >= self.ip_max_entries
-        {
-            let ip_window = self.ip_window_secs;
-            self.ip_records
-                .retain(|_, state| !Self::is_expired(state, now_unix, ip_window));
+        let ip_locked = if let Some(ip_entry) = self.ip_records.get_mut(client_ip) {
+            Self::increment_failure_state(
+                ip_entry,
+                now_unix,
+                self.ip_max_failures,
+                self.ip_window_secs,
+                self.ip_lockout_secs,
+            )
+        } else {
             if self.ip_records.len() >= self.ip_max_entries {
-                self.evict_one_ip_entry();
+                let ip_window = self.ip_window_secs;
+                self.ip_records
+                    .retain(|_, state| !Self::is_expired(state, now_unix, ip_window));
+                if self.ip_records.len() >= self.ip_max_entries {
+                    self.evict_one_ip_entry();
+                }
             }
-        }
-
-        let ip_entry = self
-            .ip_records
-            .entry(client_ip.to_string())
-            .or_insert(FailureState {
+            let mut ip_state = FailureState {
                 window_start: now_unix,
                 failures: 0,
                 locked_until: None,
-            });
-        let ip_locked = Self::increment_failure_state(
-            ip_entry,
-            now_unix,
-            self.ip_max_failures,
-            self.ip_window_secs,
-            self.ip_lockout_secs,
-        );
+            };
+            let locked = Self::increment_failure_state(
+                &mut ip_state,
+                now_unix,
+                self.ip_max_failures,
+                self.ip_window_secs,
+                self.ip_lockout_secs,
+            );
+            self.ip_records.insert(Arc::from(client_ip), ip_state);
+            locked
+        };
 
         // 2) طبقة الحساب: تُخصَّص فقط للحسابات الموجودة فعليًا
         let acct_locked = if account_exists {
@@ -691,40 +699,40 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
-        if !self.records.contains_key(key) && self.records.len() >= self.max_entries {
-            self.prune_expired(now_unix);
-            if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
-                return Err(AuthError::AccountLocked { unlock_at });
+        let locked = if let Some(entry) = self.records.get_mut(key) {
+            Self::increment_failure_state(
+                entry,
+                now_unix,
+                self.max_failures,
+                self.window_secs,
+                self.lockout_secs,
+            )
+        } else {
+            if self.records.len() >= self.max_entries {
+                self.prune_expired(now_unix);
+                if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
+                    return Err(AuthError::AccountLocked { unlock_at });
+                }
             }
-        }
+            let mut state = FailureState {
+                window_start: now_unix,
+                failures: 0,
+                locked_until: None,
+            };
+            let locked = Self::increment_failure_state(
+                &mut state,
+                now_unix,
+                self.max_failures,
+                self.window_secs,
+                self.lockout_secs,
+            );
+            self.records.insert(Arc::from(key), state);
+            locked
+        };
 
-        let entry = self.records.entry(key.to_string()).or_insert(FailureState {
-            window_start: now_unix,
-            failures: 0,
-            locked_until: None,
-        });
-
-        if let Some(unlock_at) = entry.locked_until {
-            if now_unix < unlock_at {
-                return Err(AuthError::AccountLocked { unlock_at });
-            }
-            entry.locked_until = None;
-            entry.failures = 0;
-            entry.window_start = now_unix;
-        }
-
-        if now_unix.saturating_sub(entry.window_start) >= self.window_secs {
-            entry.window_start = now_unix;
-            entry.failures = 0;
-        }
-
-        entry.failures = entry.failures.saturating_add(1);
-        if entry.failures >= self.max_failures {
-            let unlock_at = now_unix.saturating_add(self.lockout_secs);
-            entry.locked_until = Some(unlock_at);
+        if let Some(unlock_at) = locked {
             return Err(AuthError::AccountLocked { unlock_at });
         }
-
         Ok(())
     }
 
@@ -1474,5 +1482,46 @@ mod tests {
                 "expected malformed URL '{bad_url}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn login_rate_limiter_reuses_arc_keys_in_place_on_repeated_failures() {
+        let mut limiter =
+            LoginRateLimiter::with_ip_and_account_limits(3, 60, 120, 4, 5, 60, 120, 4);
+        assert_eq!(
+            limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_000),
+            Ok(())
+        );
+        let ip_key_before = Arc::clone(
+            limiter
+                .ip_records
+                .get_key_value("203.0.113.10")
+                .expect("ip key must exist")
+                .0,
+        );
+        let acct_key_before = Arc::clone(
+            limiter
+                .records
+                .get_key_value("alice@example.com")
+                .expect("account key must exist")
+                .0,
+        );
+
+        assert_eq!(
+            limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_001),
+            Ok(())
+        );
+        let (ip_key_after, ip_state) = limiter
+            .ip_records
+            .get_key_value("203.0.113.10")
+            .expect("ip key must remain");
+        let (acct_key_after, acct_state) = limiter
+            .records
+            .get_key_value("alice@example.com")
+            .expect("account key must remain");
+        assert!(Arc::ptr_eq(&ip_key_before, ip_key_after));
+        assert!(Arc::ptr_eq(&acct_key_before, acct_key_after));
+        assert_eq!(ip_state.failures, 2);
+        assert_eq!(acct_state.failures, 2);
     }
 }

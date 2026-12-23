@@ -20,8 +20,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::parse_strict_port;
@@ -2296,8 +2296,8 @@ pub enum ReservationOutcome {
 struct GuardState {
     remaining: u64,
     max_keys: usize,
-    seen_keys: HashMap<String, u64>,
-    key_order: VecDeque<String>,
+    seen_keys: HashMap<Arc<str>, u64>,
+    key_order: VecDeque<Arc<str>>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
@@ -2366,9 +2366,9 @@ impl IdempotentReservationGuard {
         }
 
         guard.remaining -= amount;
-        let key_owned = idempotency_key.to_string();
-        guard.seen_keys.insert(key_owned.clone(), amount);
-        guard.key_order.push_back(key_owned);
+        let key_shared: Arc<str> = Arc::from(idempotency_key);
+        guard.seen_keys.insert(Arc::clone(&key_shared), amount);
+        guard.key_order.push_back(key_shared);
         Ok(ReservationOutcome::Reserved {
             remaining: guard.remaining,
         })
@@ -2447,8 +2447,8 @@ impl fmt::Debug for WebhookSecret {
 #[derive(Debug)]
 struct WebhookNonceState {
     max_nonces: usize,
-    seen_nonces: HashSet<String>,
-    nonce_order: VecDeque<String>,
+    seen_nonces: HashSet<Arc<str>>,
+    nonce_order: VecDeque<Arc<str>>,
 }
 
 /// مدقّق `Webhooks` إنتاجي بـ `HMAC-SHA256` مسبوق بالطول (`Length-Prefixed`) مع نافذة حداثة
@@ -2551,9 +2551,9 @@ impl WebhookVerifier {
             }
         }
 
-        let owned_nonce = nonce.to_string();
-        guard.seen_nonces.insert(owned_nonce.clone());
-        guard.nonce_order.push_back(owned_nonce);
+        let shared_nonce: Arc<str> = Arc::from(nonce);
+        guard.seen_nonces.insert(Arc::clone(&shared_nonce));
+        guard.nonce_order.push_back(shared_nonce);
         Ok(())
     }
 
@@ -2614,7 +2614,6 @@ fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
     use std::str::FromStr;
-    use std::sync::Arc;
     use std::thread;
 
     #[test]
@@ -4301,5 +4300,42 @@ mod tests {
             verifier.verify(ts + 2, ts, "evt_1", body, &valid_sig_1),
             Ok(())
         );
+    }
+
+    #[test]
+    fn reservation_guard_and_webhook_verifier_share_arc_keys_between_table_and_fifo_queue() {
+        let guard = IdempotentReservationGuard::with_max_keys(100, 4);
+        assert_eq!(
+            guard.reserve("res-key-1", 25),
+            Ok(ReservationOutcome::Reserved { remaining: 75 })
+        );
+        {
+            let state = guard.state.lock().unwrap();
+            let (map_key, _) = state
+                .seen_keys
+                .get_key_value("res-key-1")
+                .expect("reservation key must exist");
+            let queue_key = state.key_order.front().expect("queue key must exist");
+            assert!(Arc::ptr_eq(map_key, queue_key));
+            assert_eq!(Arc::strong_count(map_key), 2);
+        }
+
+        let verifier = WebhookVerifier::try_with_config(vec![0xEFu8; 32], 300, 4).unwrap();
+        let ts = 1_760_000_000i64;
+        let sig = verifier.sign(ts, "nonce-shared-1", b"payload").unwrap();
+        assert_eq!(
+            verifier.verify(ts, ts, "nonce-shared-1", b"payload", &sig),
+            Ok(())
+        );
+        {
+            let state = verifier.state.lock().unwrap();
+            let set_key = state
+                .seen_nonces
+                .get("nonce-shared-1")
+                .expect("nonce must exist");
+            let queue_key = state.nonce_order.front().expect("queue nonce must exist");
+            assert!(Arc::ptr_eq(set_key, queue_key));
+            assert_eq!(Arc::strong_count(set_key), 2);
+        }
     }
 }
