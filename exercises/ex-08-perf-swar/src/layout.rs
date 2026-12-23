@@ -1,31 +1,31 @@
 //! # وحدة تخطيط الذاكرة ومحاذاة الكاش (`layout` — درس 8.1)
 //!
-//! تحتوي هذه الوحدة على ثلاثة تمارين لتخطيط الذاكرة ومحلية الكاش:
-//! 1. تقليص حشو `#[repr(C)]` في [`CompactRecord`] (`24 B -> 16 B`).
-//! 2. عزل سطر الكاش في [`CachePaddedSlot`] بمحاذاة `128 B` لمنع `False Sharing`.
-//! 3. التحويل من `AoS` ([`ParticleAos`]) إلى `SoA` ([`ParticleSoa`]) وتحديث المواضع في [`update_positions_soa`] دون لمس حقل `masses`.
+//! تغطي هذه الوحدة ثلاث ركائز لتخطيط الذاكرة ومحلية الكاش:
+//! 1. تقليص الحشو في [`CompactRecord`] مع الحفاظ على `#[repr(C)]`.
+//! 2. عزل سطر الكاش في [`CachePaddedSlot`] لمنع التشارك الزائف (`False Sharing`).
+//! 3. التحويل من `AoS` ([`ParticleAos`]) إلى `SoA` ([`ParticleSoa`]) وتحديث المواضع في [`update_positions_soa`].
 
 use std::sync::atomic::AtomicU64;
 
-/// سجلّ ذو تخطيط C ثابت (`#[repr(C)]`) يحتوي حشوًا مهدرًا عمدًا (24 بايت).
+/// سجلّ ذو تخطيط `#[repr(C)]` ثابت.
 ///
-/// المطلوب: أعد ترتيب الحقول من الأكبر محاذاة إلى الأصغر مع الإبقاء على `#[repr(C)]`
-/// حتى ينخفض `size_of::<CompactRecord>()` من `24` بايت إلى `16` بايت دون تغيير أسماء الحقول.
+/// العقد المطلوب:
+/// - حافظ على `#[repr(C)]` وعلى أسماء الحقول وأنواعها كما هي.
+/// - قلّص `size_of::<CompactRecord>()` إلى `16` بايت بمحاذاة `8` بايت عبر إزالة الحشو المهدر.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct CompactRecord {
-    // ثابت مكسور عمدًا: 1 + (7 pad) + 8 + 1 + (7 pad) = 24 بايت.
     pub tag: u8,
     pub timestamp: u64,
     pub flags: u8,
 }
 
-/// عدّاد ذرّي معزول بمحاذاة 128 بايت لمنع التشارك الزائف (`False Sharing`) مع مُجلِب الكاش المكاني (Spatial Prefetcher) على `x86_64` ومعالجات Apple Silicon.
+/// عدّاد ذرّي معزول لمنع التشارك الزائف (`False Sharing`) مع المُجلِب المكاني على `x86_64` ومعالجات `ARM64`.
 ///
-/// المطلوب: أضف سمة المحاذاة `#[repr(align(128))]` حتى يصبح كلٌّ من
-/// `align_of::<CachePaddedSlot>()` و `size_of::<CachePaddedSlot>()` مساويًا لـ `128` بايت.
+/// العقد المطلوب:
+/// - يجب أن يساوي كلٌّ من `align_of::<CachePaddedSlot>()` و `size_of::<CachePaddedSlot>()` القيمة `128` بايت.
+/// - يجب أن تفصل مسافة لا تقل عن `128` بايت بين أي عنصرَين متجاورَين داخل مصفوفة `[CachePaddedSlot; N]`.
 #[derive(Debug)]
-// ثابت مكسور عمدًا: المحاذاة الحالية 8 بايت فقط؛ أضف #[repr(align(128))].
 pub struct CachePaddedSlot {
     pub counter: AtomicU64,
 }
@@ -61,24 +61,30 @@ pub struct ParticleSoa {
 impl ParticleSoa {
     /// حوّل شريحة جُسَيمات من تخطيط `AoS` ([`ParticleAos`]) إلى تخطيط `SoA` ([`ParticleSoa`]).
     ///
-    /// المطلوب:
-    /// - احجز السعة مسبقًا بـ `Vec::with_capacity(particles.len())` لكل حقل لتجنّب إعادة التخصيص.
-    /// - انسخ كل حقل (`x`, `y`, `vx`, `vy`, `mass`) إلى عموده المقابل بنفس الترتيب.
-    #[allow(unused_variables)]
+    /// العقد المطلوب:
+    /// - احفظ ترتيب العناصر في جميع الأعمدة الخمسة دون فقدان أو تبديل.
+    /// - تعامل مع الشريحة الفارغة بأمان بإرجاع أعمدة فارغة.
+    /// - تفادَ إعادة التخصيص المتكررة أثناء بناء الأعمدة.
+    #[expect(
+        unused_variables,
+        reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+    )]
     pub fn from_aos(particles: &[ParticleAos]) -> Self {
-        todo!("احجز خمسة متجهات بسعة particles.len() ووزّع حقول ParticleAos إلى أعمدة ParticleSoa")
+        todo!("حوّل شريحة AoS إلى هيكل ParticleSoa")
     }
 }
 
-/// حدّث مواضع الجُسَيمات بنمط `SoA`: احسب `x += vx * dt` و `y += vy * dt` دون لمس عمود `masses`.
+/// حدّث مواضع الجُسَيمات بنمط `SoA` وفق المعادلة `x += vx * dt` و `y += vy * dt`.
 ///
-/// المطلوب:
-/// - مرّر على `particles.xs.iter_mut().zip(&particles.vxs)` ثم `particles.ys.iter_mut().zip(&particles.vys)`
-///   بأمان دون `panic!` حتى لو اختلفت أطوال الأعمدة أو كانت فارغة.
-/// - لا تعدّل `particles.masses` أبدًا (هذا جوهر ميزة `SoA`: تخطّي الحقول الباردة خارج الكاش).
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - حدّث كل موضع حتى أصغر طول مشترك لكل محور (`xs`/`vxs` و `ys`/`vys`) دون `panic!` عند اختلاف الأطوال أو الفراغ.
+/// - لا تقرأ أو تعدّل عمود `masses` إطلاقًا (تبقى قيمه متطابقة بتًّا لبتّ).
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn update_positions_soa(particles: &mut ParticleSoa, dt: f32) {
-    todo!("حدّث xs و ys عبر zip مع vxs و vys دون لمس masses")
+    todo!("حدّث موضعي xs و ys بنمط SoA دون المساس بـ masses")
 }
 
 #[cfg(test)]
@@ -103,10 +109,17 @@ mod tests {
 
     #[test]
     fn cache_padded_slot_aligned_to_cache_line() {
-        let slot = CachePaddedSlot::new(42);
-        assert_eq!(slot.counter.load(Ordering::Relaxed), 42);
+        let slots = [CachePaddedSlot::new(42), CachePaddedSlot::new(99)];
+        assert_eq!(slots[0].counter.load(Ordering::Relaxed), 42);
+        assert_eq!(slots[1].counter.load(Ordering::Relaxed), 99);
         assert_eq!(align_of::<CachePaddedSlot>(), 128);
         assert_eq!(size_of::<CachePaddedSlot>(), 128);
+
+        let addr0 = (&raw const slots[0]) as usize;
+        let addr1 = (&raw const slots[1]) as usize;
+        assert_eq!(addr0 % 128, 0);
+        assert_eq!(addr1 % 128, 0);
+        assert!(addr1.saturating_sub(addr0) >= 128);
     }
 
     #[test]
@@ -140,11 +153,12 @@ mod tests {
         assert_eq!(soa.vxs, vec![0.5, -1.0]);
         assert_eq!(soa.vys, vec![1.5, 0.25]);
         assert_eq!(soa.masses, vec![4.0, 9.0]);
+        assert!(soa.xs.capacity() >= aos.len());
+        assert!(soa.masses.capacity() >= aos.len());
     }
 
     #[test]
     fn update_positions_soa_matches_aos_and_leaves_masses_untouched() {
-        // قيم بقوى دقيقة للعدد 2 في IEEE-754 لتكون المقارنة بـ assert_eq! دقيقة بلا تقريب.
         let mut aos = vec![
             ParticleAos {
                 x: 1.0,
@@ -158,7 +172,7 @@ mod tests {
                 y: 0.25,
                 vx: 2.0,
                 vy: 0.5,
-                mass: 25.0,
+                mass: -0.0,
             },
             ParticleAos {
                 x: 8.0,
@@ -169,9 +183,8 @@ mod tests {
             },
         ];
         let mut soa = ParticleSoa::from_aos(&aos);
-        let original_masses = soa.masses.clone();
+        let original_mass_bits: Vec<u32> = soa.masses.iter().map(|m| m.to_bits()).collect();
 
-        // خطوة زمنية صفرية لا تغيّر المواضع
         update_positions_soa(&mut soa, 0.0);
         assert_eq!(soa.xs, vec![1.0, -4.0, 8.0]);
         assert_eq!(soa.ys, vec![2.0, 0.25, -3.0]);
@@ -185,9 +198,10 @@ mod tests {
 
         let expected_xs: Vec<f32> = aos.iter().map(|p| p.x).collect();
         let expected_ys: Vec<f32> = aos.iter().map(|p| p.y).collect();
+        let current_mass_bits: Vec<u32> = soa.masses.iter().map(|m| m.to_bits()).collect();
         assert_eq!(soa.xs, expected_xs);
         assert_eq!(soa.ys, expected_ys);
-        assert_eq!(soa.masses, original_masses);
+        assert_eq!(current_mass_bits, original_mass_bits);
     }
 
     #[test]
@@ -203,5 +217,9 @@ mod tests {
         assert_eq!(soa.xs, vec![5.0, 2.0, 3.0]);
         assert_eq!(soa.ys, vec![5.0]);
         assert_eq!(soa.masses, vec![99.0]);
+
+        let mut empty = ParticleSoa::from_aos(&[]);
+        update_positions_soa(&mut empty, 1.0);
+        assert!(empty.xs.is_empty());
     }
 }

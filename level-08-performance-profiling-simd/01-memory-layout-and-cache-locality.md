@@ -52,12 +52,12 @@ fn main() {
 كل سمة تخطيط في Rust تغيّر عقدًا مباشرًا بين المترجم والعتاد:
 
 - **`#[repr(C)]`:** يُلزم المترجم بترتيب الحقول في الذاكرة **بنفس ترتيب كتابتها** وإدراج حشو (`Padding`) لمحاذاة كل حقل وفق قواعد C ABI؛ ضروري لـ FFI وتخطيطات الشبكة/العتاد الثابتة، لكنه قد يُضخّم الهيكل إن لم تُرتّب حقوله من الأكبر محاذاة إلى الأصغر.
-- **`#[repr(align(N))]` والتركيب `#[repr(C, align(64))]`:** يرفع `align(N)` الحد الأدنى لمحاذاة النوع إلى `N` بايت (يجب أن يكون `N` قوة للعدد 2 مثل `64` أو `128`)، ويُقرّب `size_of::<T>()` تلقائيًا إلى مضاعف `N` كي تبقى عناصر المصفوفة `[T; K]` محاذيةً جميعها. وعند دمج **`#[repr(C, align(64))]`** تحصل في آنٍ واحد على ترتيب حقول حتمي متوافق مع C/DMA وعلى محاذاة سطر كاش كاملة (64 بايت)، وهو النمط القياسي لموصّفات الحلقات (`Ring Descriptors`) في الشبكات وعتاد PCIe.
-- **`#[repr(u8)]` (أو `#[repr(C, u8)]`) للتعدادات:** يُجبر المميّز (`Discriminant`) في `enum` على أخذ عرض بايت واحد (`u8`) بالضبط بدل العرض الافتراضي الذي يختاره المترجم، فيُقلّص حجم التعدادات الصغرى ويضمن تطابق القيم الرقمية عبر حدود FFI والبروتوكولات الثنائية.
-- **`#[repr(packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع Rust عادي `&s.field` على حقل غير محاذًى لأن مراجع Rust تحمل شرط محاذاة صارمًا (إخلاله سلوك غير معرّف `UB`، ويمنعه المترجم بالخطأ `E0793`)، لذا استخرج مؤشرًا خامًا عبر `&raw const` / `&raw mut` كما في البند التالي.
-- **`#[repr(transparent)]`:** يُطبّق فقط على `struct` أو `enum` ذي متغير واحد يحوي **حقلًا واحدًا غير صفري الحجم** (وأي عدد من الحقول صفرية الحجم ذات المحاذاة `1` أي `1-ZST` مثل `PhantomData`)؛ يضمن أن الغلاف (`Newtype`) يمتلك نفس الحجم والمحاذاة و **اتفاقية التمرير في السجلات (ABI)** تمامًا كالحقل الداخلي، فيمنح أمان أنواع صفري التكلفة حتى عبر حدود FFI.
-- **عامل Turbofish (`::<T>`):** في `size_of::<PaddedC>()` و `align_of::<CachePaddedCounter>()` لا توجد معاملات للدالة كي يستنتج المترجم النوع `T`، فنمرّره صراحةً عبر `::<T>`. يُقيّم المترجم القيمتين وقت الترجمة ويضعهما كثوابت فورية (`Immediate Constants`) في كود الآلة بلا أي تكلفة تشغيلية.
-- **`&raw const place` / `&raw mut place` و `std::ptr::addr_of!(place)`:** يولّدان مؤشرًا خامًا `*const Field` أو `*mut Field` مباشرةً إلى عنوان الحقل **دون إنشاء مرجع وسيط `&Field` أو `&mut Field`**؛ وتُعدّ صيغة `&raw const`/`&raw mut` (المستقرّة منذ Rust 1.82 والأساسية في Edition 2024 — راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)) البديل اللغوي المباشر لـ `std::ptr::addr_of!` / `addr_of_mut!` قبل تمرير المؤشر إلى `std::ptr::read_unaligned`.
+- **`#[repr(align(N))]` و `#[repr(C, align(64))]`:** يرفع `align(N)` الحد الأدنى للمحاذاة إلى `N` (قوة للعدد 2 مثل `64` أو `128`)، ويُقرّب `size_of::<T>()` لمضاعف `N` لتبقى عناصر `[T; K]` محاذيةً. ويمنح **`#[repr(C, align(64))]`** ترتيب حقول حتميًا لـ C/DMA مع محاذاة سطر كاش كاملة لموصّفات الحلقات (`Ring Descriptors`).
+- **`#[repr(u8)]` (أو `#[repr(C, u8)]`) للتعدادات:** يُجبر المميّز (`Discriminant`) في `enum` على أخذ عرض بايت واحد (`u8`) بالضبط بدل العرض الافتراضي، فيُقلّص حجم التعدادات الصغرى ويضمن تطابق القيم الرقمية عبر حدود FFI والبروتوكولات الثنائية.
+- **`#[repr(C, packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع `&s.field` على حقل غير محاذًى لأن مراجع Rust تشترط المحاذاة (`UB` وخطأ `E0793`)، لذا استخرج مؤشرًا خامًا عبر `&raw const` / `&raw mut`.
+- **`#[repr(transparent)]`:** يُطبّق فقط على `struct` أو `enum` يحوي **حقلًا واحدًا غير صفري الحجم** (وأي حقول `1-ZST` مثل `PhantomData`)؛ يضمن تطابق الحجم والمحاذاة و ABI مع الحقل الداخلي، فيمنح أمان أنواع صفري التكلفة حتى عبر FFI.
+- **عامل Turbofish (`::<T>`):** في `size_of::<PaddedC>()` و `align_of::<CachePaddedCounter>()` نمرّر `::<T>` صراحةً لعدم وجود معاملات يُستنتج منها النوع؛ وتُقيَّم القيمتان وقت الترجمة كثوابت فورية بلا أي تكلفة تشغيلية.
+- **`&raw const` / `&raw mut` و `std::ptr::addr_of!`:** يولّدان مؤشرًا خامًا (`*const`/`*mut`) إلى الحقل **دون إنشاء مرجع وسيط**؛ وصيغة `&raw` المستقرّة منذ Rust 1.82 والأساسية في Edition 2024 (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)) هي الأساس قبل `std::ptr::read_unaligned`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -94,6 +94,35 @@ fn main() {
 | **AoS** (`Vec<Particle>`) | `[x0,y0,mass0, x1,y1,mass1, ...]` | عند قراءة كل حقول الكائن الواحد معًا (وصول عشوائي لكائن فردي) |
 | **SoA** (`struct Particles { xs: Vec<f32>, ys: Vec<f32> }`) | `[x0,x1,x2,...]` ثم `[y0,y1,y2,...]` | عند معالجة حقل واحد عبر ملايين العناصر — **كثافة كاش قصوى + تمهيد مثالي لـ SIMD** |
 | **False Sharing** | عدّادان لخيطين مختلفين يقعان في نفس سطر الكاش (64B) أو زوج الجلب المكاني (128B) | يسبّب ارتداد السطر عبر بروتوكول MESI (**Cache Line Bouncing**) — يُحل بـ `#[repr(align(128))]` |
+
+#### مخطط معماري: التشارك الزائف (`False Sharing`) مقابل عزل سطر الكاش و `AoS` مقابل `SoA`
+
+```text
+[1] False Sharing (بدون عزل) مقابل #[repr(align(128))]:
+
+  Unpadded (64B Cache Line واحدة يتنازع عليها Core 0 و Core 1):
+  +----------+----------+--------------------------------------------+
+  | ctr_0 8B | ctr_1 8B | ... بقية سطر الكاش (48B) ...               |
+  +----------+----------+--------------------------------------------+
+       ^          ^
+    Core 0 (W)  Core 1 (W)  ==>  MESI Invalidate / Cache-Line Bouncing!
+
+  #[repr(align(128))] (كل عدّاد في نطاق 128B مستقل — يمنع Spatial Prefetcher):
+  |<------------ 128B (Core 0) ----------->|<------------ 128B (Core 1) ----------->|
+  +----------+-----------------------------+----------+-----------------------------+
+  | ctr_0 8B |        padding 120B         | ctr_1 8B |        padding 120B         |
+  +----------+-----------------------------+----------+-----------------------------+
+
+[2] AoS مقابل SoA داخل سطر كاش L1d (64 بايت) عند تحديث المواضع فقط (x += vx * dt):
+
+  AoS — Vec<Particle { x, y, vx, vy, mass }> (20B/عنصر؛ 3 عناصر فقط/سطر + mass مهدرة):
+  | x0 y0 vx0 vy0 [mass0] | x1 y1 vx1 vy1 [mass1] | x2 y2 vx2 vy2 [mass2] | .. |
+                   ^^^^^                   ^^^^^                   ^^^^^  حقول باردة تلوّث L1d!
+
+  SoA — ParticlesSoa { xs, ys, vxs, vys, masses } (16 قيمة f32 متجاورة في كل سطر 64B!):
+  xs : | x0  | x1  | x2  | x3  | x4  | x5  | x6  | x7  | ... (16x f32 => تحميل AVX2/NEON مباشر)
+  vxs: | vx0 | vx1 | vx2 | vx3 | vx4 | vx5 | vx6 | vx7 | ... (عمود masses لا يدخل L1d أصلًا!)
+```
 
 ### 2. ترابط مجموعات الكاش (`Cache-Set Associativity`) وتصادمات قوى العدد 2
 
@@ -196,7 +225,7 @@ fn main() {
 
 - **`Prime+Probe`:** يملأ المهاجم (على نفس النواة الفيزيائية عبر SMT أو بعد تبديل السياق) جميع طرق مجموعة كاش معيّنة في `L1d` ببياناته (`Prime`)، ثم ينتظر تنفيذ الضحية، ثم يعيد قياس زمن قراءة بياناته (`Probe`)؛ أي مجموعة ازداد زمن قراءتها قد طُردت بفعل وصول الضحية، ما يكشف بتّات `Set Index` من العنوان المعتمد على السر!
 - **`Flush+Reload`:** عندما تشترك الذاكرة (مكتبة مشتركة أو صفحة مقروءة فقط)، يطرد المهاجم سطرًا محددًا بتعليمة `clflush` (`Flush`) ثم يقيس زمن إعادة تحميله (`Reload`): إصابة L1/L3 (`~30` دورة) تثبت أن الضحية قرأت ذلك الفهرس، وإخفاق DRAM (`~200+` دورة) ينفيه.
-- **القاعدة الهندسية للأمن والأداء معًا:** لا تفهرس مصفوفات الذاكرة بقيم سرية أبدًا (لا `table[secret]`). استبدل جداول البحث الذاكرية في الشيفرات التشفيرية بحسابات **ثابتة الزمن (`Constant-Time`)** داخل السجلات فقط (بتّات مقطّعة `Bitsliced` أو تعليمات `AES-NI`/`vpshufb`، كما نفصّل في [8.4](04-simd-vectorization-and-intrinsics.md) و [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md)).
+- **القاعدة الهندسية للأمن والأداء معًا:** لا تفهرس مصفوفات الذاكرة بقيم سرية أبدًا (لا `table[secret]`). استبدل جداول البحث الذاكرية بحسابات **ثابتة الزمن (`Constant-Time`)** داخل السجلات (`Bitsliced` أو `AES-NI`/`vpshufb`؛ راجع [8.4](04-simd-vectorization-and-intrinsics.md) و [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)).
 
 > **تطبيق عملي (`level-08-performance`):** جرّب `ParticleAos`/`ParticlesSoa`، و`CachePaddedCounters` (128B)، و`cache_set_index`/`count_unique_cache_sets`/`strided_sum_u64` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و[`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
@@ -209,14 +238,14 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `#[repr(align(128))]` (أو `crossbeam_utils::CachePadded`) أدق من 64 بايت في الإنتاج؟** بروتوكول تماسك الكاش (MESI) يعمل على سطر 64 بايت، لكن معالجات `x86_64` تفعّل **المُجلِب المكاني (Adjacent Cache-Line Spatial Prefetcher)** الذي يجلب زوجَي سطور (128 بايت) معًا، كما أن معالجات Apple Silicon تستخدم سطور كاش 128 بايت؛ لذا العزل بـ 128 بايت يمنع False Sharing على جميع المعماريات. استخدمه فقط على البيانات المتنازَع على كتابتها بين خيوط متعددة (عدّادات أو مؤشرات `head`/`tail`) لا على مصفوفات ضخمة.
+- **لماذا `#[repr(align(128))]` أدق من 64 بايت في الإنتاج؟** يعمل MESI على سطر 64 بايت، لكن معالجات `x86_64` تفعّل **المُجلِب المكاني (Adjacent Cache-Line Prefetcher)** الذي يجلب 128 بايت معًا، كما تستخدم Apple Silicon سطور 128 بايت؛ لذا العزل بـ 128 بايت يحمي جميع المعماريات. طبّقه على العدّادات المتنازَع عليها فقط لا على مصفوفات ضخمة.
 - **تضخّم الـ `enum` وحلّه بـ `Box<T>` (Enum Variant Boxing):** حجم أي `enum` يساوي حجم **أكبر حالة فيه** زائد المميّز؛ فإذا كانت حالة نادرة تحمل `[u8; 512]` فستدفع كل الحالات الشائعة 512+ بايت! تغليف الحالة الضخمة النادرة بـ `Large(Box<[u8; 512]>)` يقلّص حجم الـ `enum` إلى حجم مؤشر واحد ويضاعف العناصر داخل L1/L2.
 - **خطر `#[repr(packed)]` والقراءة الآمنة غير المحاذاة:** لقراءة حقل داخل هيكل `#[repr(packed)]` دون UB، استخرج عنوانه بمؤشر خام مباشرةً عبر `&raw const hdr.len` (أو `std::ptr::addr_of!(hdr.len)`) ثم اقرأه بـ `std::ptr::read_unaligned` (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)):
 
 ```rust
 use std::ptr::read_unaligned;
 
-#[repr(packed)]
+#[repr(C, packed)]
 struct WireHeader { tag: u8, len: u32 }
 
 fn main() {
@@ -291,4 +320,4 @@ fn main() {
 - تجنّب خطوات قوى العدد 2 (مثل 4096B) لمنع **Cache-Set Conflict Misses**، وتجنّب مطاردة المؤشرات لإبقاء المُجلِب العتادي فعّالًا، وفكّر بصفحات `2 MiB` للبيانات الضخمة العشوائية.
 - استخدم **`#[repr(align(128))]`** لعزل العدّادات المتنازَع عليها ومنع **False Sharing**، ومع `#[repr(packed)]` اقرأ الحقول عبر **`&raw const`/`&raw mut`** (أو `std::ptr::addr_of!`) و `read_unaligned` (كما في [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)).
 
-**المصادر:** Ulrich Drepper — *What Every Programmer Should Know About Memory*، Hennessy & Patterson — *Computer Architecture: A Quantitative Approach*، [*The Rust Performance Book*](https://nnethercote.github.io/perf-book/)، [*The Rust Reference (Type Layout)*](https://doc.rust-lang.org/reference/type-layout.html)، [*Rust Atomics and Locks (Ch. 7 — Cache Coherence)*](https://mara.nl/atomics/foreword.html) | **السابق:** [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) | **التالي:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Ulrich Drepper — *What Every Programmer Should Know About Memory*](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf)، [Hennessy & Patterson — *Computer Architecture: A Quantitative Approach*](https://www.elsevier.com/books-and-journals/book-companion/9780128119051)، [*The Rust Performance Book*](https://nnethercote.github.io/perf-book/)، [*The Rust Reference (Type Layout)*](https://doc.rust-lang.org/reference/type-layout.html)، [*Rust Atomics and Locks (Ch. 7 — Cache Coherence)*](https://mara.nl/atomics/foreword.html) | **السابق:** [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) | **التالي:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **الدليل:** [دليل المستوى](./README.md)

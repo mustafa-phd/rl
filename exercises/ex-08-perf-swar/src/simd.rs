@@ -1,73 +1,78 @@
 //! # وحدة المعالجة المتجهية (`simd` — درس 8.4)
 //!
 //! هذه هي الوحدة **الوحيدة** في المختبر المسموح لها باستخدام `unsafe` (معزولًا خلف واجهات آمنة
-//! وتوثيق `// SAFETY:` صريح)، بينما تفرض الوحدات الثلاث الأخرى `#[forbid(unsafe_code)]`.
+//! وتوثيق `// SAFETY:` صريح)، بينما تفرض الوحدات الأخرى `#[forbid(unsafe_code)]`.
 //!
 //! التمارين:
-//! 1. [`dot_product_auto_simd`]: ضرب نقطي آمن صديق للتحويل التلقائي عبر `as_chunks::<8>()` و 8 مجمّعات.
+//! 1. [`dot_product_auto_simd`]: ضرب نقطي آمن صديق للتحويل التلقائي (كسر تبعية الجمع العشري).
 //! 2. [`add_slices_i32_scalar`] و [`add_slices_i32_simd`]: جمع شريحتَي `i32` مع رفع فحص الميزة
-//!    (`Dispatch Hoisting`) وقت التشغيل إلى `AVX2` (`x86_64`) أو `NEON` (`aarch64`) ومسار قياسي احتياطي.
+//!    (`Dispatch Hoisting`) وقت التشغيل ومسار قياسي احتياطي مطابق في حالات الفيضان.
 
-/// احسب الضرب النقطي لشريحتَين من `f32` بنمط صديق للتحويل التلقائي (`Auto-Vectorization`)
-/// باستخدام `as_chunks::<8>()` و 8 مجمّعات مستقلة `[0.0f32; 8]`.
+/// احسب الضرب النقطي لشريحتَين من `f32` بنمط آمن صديق للتحويل التلقائي (`Auto-Vectorization`).
 ///
-/// المطلوب:
-/// - تعامل مع الشرائح الفارغة والأطوال غير المتساوية بأمان دون `panic!` عبر اقتطاع الطول إلى `n = a.len().min(b.len())`.
-/// - قسّم `&a[..n]` و `&b[..n]` عبر `as_chunks::<8>()` واجمع حاصل ضرب كل كتلة في مصفوفة `acc = [0.0f32; 8]`.
-/// - اجمع الذيل المتبقي (`a_rem.iter().zip(b_rem)`) وأضفه إلى `acc.into_iter().sum::<f32>()`.
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - اقتطع الطول إلى `min(a.len(), b.len())` دون `panic!` عند الفراغ أو اختلاف الأطوال.
+/// - اكسر تبعية الجمع العشري بمجمّعات عمودية متعددة على كتل ثابتة الطول مع معالجة الذيل غير المحاذى.
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
-    todo!("استخدم a.len().min(b.len()) و as_chunks::<8>() و 8 مجمّعات [0.0f32; 8] مع معالجة الذيل")
+    todo!("نفّذ الضرب النقطي الصديق للتحويل التلقائي مع معالجة الذيل")
 }
 
-/// جمع شريحتَي `i32` قياسيًا (`wrapping_add`) كخط أساس ومسار احتياطي آمن لجميع المعماريات.
+/// جمع شريحتَي `i32` قياسيًا بدلالة التفاف الفيضان (`wrapping_add`) كخط أساس آمن لجميع المعماريات.
 ///
-/// المطلوب:
-/// - احسب `n = a.len().min(b.len()).min(out.len())`.
-/// - اكتب `x.wrapping_add(y)` في `out[..n]` دون لمس أي عناصر خارج `..n`.
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - عالج العناصر حتى `min(a.len(), b.len(), out.len())` فقط ولا تلمس أي عنصر خارج هذا الحد.
+/// - التزم بدلالة التفاف الفيضان المطابقة لتعليمات العتاد المتجهية.
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!("اجمع a و b بـ wrapping_add في out حتى n = a.len().min(b.len()).min(out.len())")
+    todo!("نفّذ الجمع القياسي الملتف لشريحتَي i32")
 }
 
-/// نواة `AVX2` لجمع شريحتَي `i32` بكتل 8 عناصر (`256-bit`) مع ذيل قياسي.
+/// نواة `AVX2` لجمع شريحتَي `i32` بكتل 256-بت مع ذيل قياسي.
 ///
 /// # Safety
-/// يجب استدعاء هذه الدالة فقط بعد التحقق وقت التشغيل من دعم المعالج لـ `avx2`
-/// عبر `std::arch::is_x86_feature_detected!("avx2")`.
+/// يجب استدعاء هذه الدالة فقط بعد التحقق وقت التشغيل من دعم المعالج لـ `avx2`.
 ///
-/// تلميح التطبيق (انظر `examples/level-08-performance/src/lib.rs`):
-/// - قسّم الشرائح بـ `as_chunks::<8>()` و `as_chunks_mut::<8>()`.
-/// - استخدم `_mm256_loadu_si256` و `_mm256_add_epi32` و `_mm256_storeu_si256` مع كتل `unsafe`
-///   وتعليقات `// SAFETY:` صريحة (التحميل والتخزين غير المحاذى `loadu`/`storeu` آمن لأي محاذاة `i32`).
-/// - عالج الذيل (`a_rem`, `b_rem`, `out_rem`) بـ `wrapping_add`.
+/// العقد المطلوب:
+/// - تعامل بأمان مع الشرائح غير المحاذية لحدود 32 بايت والأطوال غير المضاعفة لـ 8.
+/// - التزم بقاعدة `unsafe_op_in_unsafe_fn` (Edition 2024) ووثّق كل كتلة `unsafe` بـ `// SAFETY:`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(unused_variables)]
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!(
-        "نفّذ نواة AVX2 عبر as_chunks::<8>() و _mm256_loadu_si256 / _mm256_add_epi32 / _mm256_storeu_si256"
-    )
+    todo!("نفّذ نواة AVX2 لجمع شرائح i32 غير المحاذية مع الذيل")
 }
 
-/// نواة `NEON` لجمع شريحتَي `i32` بكتل 4 عناصر (`128-bit`) مع ذيل قياسي.
+/// نواة `NEON` لجمع شريحتَي `i32` بكتل 128-بت مع ذيل قياسي.
 ///
 /// # Safety
 /// تعليمات `neon` إلزامية ومضمونة على جميع معالجات `aarch64`.
 ///
-/// تلميح التطبيق:
-/// - قسّم الشرائح بـ `as_chunks::<4>()` و `as_chunks_mut::<4>()`.
-/// - استخدم `vld1q_s32` و `vaddq_s32` و `vst1q_s32` مع تعليقات `// SAFETY:` صريحة ثم عالج الذيل بـ `wrapping_add`.
+/// العقد المطلوب:
+/// - تعامل بأمان مع الشرائح غير المحاذية والأطوال غير المضاعفة لـ 4.
+/// - التزم بقاعدة `unsafe_op_in_unsafe_fn` (Edition 2024) ووثّق كل كتلة `unsafe` بـ `// SAFETY:`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-#[allow(unused_variables)]
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!("نفّذ نواة NEON عبر as_chunks::<4>() و vld1q_s32 / vaddq_s32 / vst1q_s32")
+    todo!("نفّذ نواة NEON لجمع شرائح i32 مع الذيل")
 }
 
 /// جمع شريحتَي `i32` مع رفع فحص ميزة العتاد (`Dispatch Hoisting`) مرة واحدة خارج الحلقة:
-/// - على `x86_64`: يفحص `is_x86_feature_detected!("avx2")` ويوجه إلى `add_slices_i32_avx2` أو [`add_slices_i32_scalar`].
-/// - على `aarch64`: يوجه إلى `add_slices_i32_neon`.
+/// - على `x86_64`: يوجّه إلى نواة `AVX2` عند توفرها وإلا إلى [`add_slices_i32_scalar`].
+/// - على `aarch64`: يوجّه إلى نواة `NEON`.
 /// - على بقية المعماريات: يستخدم المسار القياسي الآمن [`add_slices_i32_scalar`].
 pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
@@ -101,19 +106,12 @@ mod tests {
 
     #[test]
     fn dot_product_auto_simd_handles_empty_chunks_tails_and_mismatched_lengths() {
-        // ملاحظة: استخدام `assert_eq!` هنا آمن لأن مدخلات الاختبار قوى دقيقة للعدد `2` في معيار
-        // IEEE-754 (تمثيل ثنائي بلا تقريب)، أما الكسور العشرية الاعتباطية فقد تختلف في آخر بت (ULP)
-        // عند تغيّر ترتيب الجمع بين المسار القياسي والمجمّعات المتجهية.
-        // شرائح فارغة
         assert_eq!(dot_product_auto_simd(&[], &[]), 0.0);
         assert_eq!(dot_product_auto_simd(&[], &[1.0, 2.0, 3.0]), 0.0);
         assert_eq!(dot_product_auto_simd(&[1.0, 2.0, 3.0], &[]), 0.0);
 
-        // كتل 8 عناصر بالضبط ومضاعفاتها
         assert_eq!(dot_product_auto_simd(&[1.0; 8], &[2.0; 8]), 16.0);
         assert_eq!(dot_product_auto_simd(&[0.5; 16], &[4.0; 16]), 32.0);
-
-        // ذيول غير من مضاعفات 8 وشرائح فرعية غير محاذية
         assert_eq!(
             dot_product_auto_simd(&[1.5, -2.0, 4.0], &[2.0, 3.0, -0.5]),
             -5.0
@@ -125,7 +123,6 @@ mod tests {
         let expected_sub: f32 = a[1..18].iter().zip(&b[2..19]).map(|(x, y)| x * y).sum();
         assert_eq!(dot_product_auto_simd(&a[1..18], &b[2..19]), expected_sub);
 
-        // أطوال غير متساوية: يقتطع حتى min(a.len(), b.len()) دون panic
         assert_eq!(
             dot_product_auto_simd(
                 &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
@@ -143,14 +140,14 @@ mod tests {
 
         let a = [1, -5, i32::MAX, i32::MIN];
         let b = [2, 10, 1, -1];
-        let mut out = [0; 4];
+        let mut out = [77; 6];
         add_slices_i32_scalar(&a, &b, &mut out);
-        assert_eq!(out, [3, 5, i32::MIN, i32::MAX]);
+        assert_eq!(out, [3, 5, i32::MIN, i32::MAX, 77, 77]);
     }
 
     #[test]
     fn add_slices_i32_simd_handles_empty_exact_chunks_and_tails() {
-        for len in [0usize, 1, 3, 4, 7, 8, 9, 16, 23, 33] {
+        for len in [0usize, 1, 3, 4, 7, 8, 9, 15, 16, 17, 23, 32, 33, 64, 65] {
             let a: Vec<i32> = (0..len).map(|i| (i as i32) * 3 - 7).collect();
             let b: Vec<i32> = (0..len).map(|i| (i as i32) * -2 + 11).collect();
             let mut got = vec![0i32; len];
@@ -168,7 +165,6 @@ mod tests {
         let b: Vec<i32> = (0..30).map(|i| i * -3 + 1).collect();
         let mut out = [999i32; 25];
 
-        // شرائح فرعية غير محاذية وأطوال غير متساوية (n = min(19, 17, 15) = 15)
         add_slices_i32_simd(&a[1..20], &b[3..20], &mut out[2..17]);
 
         assert_eq!(out[0], 999);

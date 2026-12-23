@@ -51,9 +51,9 @@ fn main() {
 - **`&mut Vec<T>` مقابل `&mut [T]`:**
   - شريحة **`&mut [T]`** مؤشر سمين `(ptr, len)` فقط؛ تتيح تعديل العناصر الموجودة في مكانها (`buf[i] = x`)، لكنها **تعجز عن تغيير الطول** (`push`/`clear`/`reserve`) لأنها لا تملك حقل `capacity`.
   - مرجع **`&mut Vec<T>`** يمنح وصولًا حصريًا لرأس المتجه الكامل `(ptr, len, cap)`، ما يتيح تفريغه بـ `clear()` وإعادة ملئه داخل حلقة ساخنة مع الاحتفاظ بنفس كتلة الـ Heap المحجوزة.
-- **`std::fmt::Write` مقابل `std::io::Write`:** سمة **`std::fmt::Write`** تكتب نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` عبر `write_str(&mut self, s: &str) -> fmt::Result` (تُرجع `<String as fmt::Write>::write_str` القيمة `Ok(())` دائمًا، وتُعالَج حالة نفاد الذاكرة `OOM` عبر معالج أخطاء التخصيص لا عبر `Err(fmt::Error)`)، بلا `io::Error` ولا استدعاءات نظام؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
+- **`std::fmt::Write` مقابل `std::io::Write`:** تكتب **`std::fmt::Write`** نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` (`write_str` ترجع `Ok(())` دائمًا بلا `io::Error` ولا استدعاءات نظام، وتُعالَج OOM عبر معالج التخصيص)؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
 - **تعميم الثوابت `StackBuf<const N: usize>`:** الثابت العام `const N: usize` يصبح جزءًا من النوع وقت الترجمة، فتُخزَّن المصفوفة `[u8; N]` على المكدّس مباشرةً بلا أي تخصيص Heap، ويُنتج المترجم نسخةً مخصّصة (`Monomorphized`) لكل حجم مستخدَم (`StackBuf<32>` نوع مستقل عن `StackBuf<64>`).
-- **حذف مدد الصلاحية في `&mut self` (`alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`):** وفق القاعدة الثالثة لحذف مدد الصلاحية (Lifetime Elision)، عندما يكون أحد المدخلات `&self` أو `&mut self` فإن المخرج المرجعي يرث عمر `self` تلقائيًا (`fn alloc_bytes<'a>(&'a mut self, data: &[u8], align: usize) -> Option<&'a mut [u8]>`). هذا الربط يجعل استدعاء `arena.reset()` (`&mut self`) خطأ ترجمة طالما بقيت أي شريحة مستعارة حية، فيمنع `Use-After-Reset` وقت الترجمة!
+- **حذف مدد الصلاحية في `&mut self` (`alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`):** يرث المخرج المرجعي عمر `self` تلقائيًا وفق قاعدة Lifetime Elision الثالثة، فيمنع المترجم استدعاء `arena.reset()` (`&mut self`) طالما بقيت أي شريحة مستعارة حية، مما يمنع `Use-After-Reset` وقت الترجمة!
 - **`#[global_allocator]` و `#[inline(never)]`:** تُسند سمة `#[global_allocator]` مخصّصًا بديلًا (مثل `jemalloc`/`mimalloc` أو `dhat::Alloc`) على مستوى الثنائي الكامل؛ أما `#[inline(never)]` فتمنع تضمين دالة باردة (مثل تنسيق رسالة خطأ أو مسار فحص نادر) داخل حلقة ساخنة للحفاظ على كثافة `L1 I-Cache` وإبقاء رمزها واضحًا في `perf`/Flamegraphs.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs):
@@ -89,6 +89,19 @@ fn main() {
 ## أنماط المكدّس والساحة (`Stack Buffer` و `Bump Arena`) وميكانيكا المخصّصات
 
 ### 1. مخزن المكدّس (`Stack Buffer`) ونمط الساحة (`Bump Arena`) المرتبط بالعمر
+
+```text
+[1] مسار Cow<'_, str> الصفري التخصيص:
+  input: &str --+--> (لا يوجد '\t') --> Cow::Borrowed(input)   [0 alloc, نفس العنوان!]
+                +--> (يوجد '\t')    --> Cow::Owned(String)     [1 alloc عند الحاجة فقط]
+
+[2] مخصّص الساحة (BumpArena) وتقييد العمر بـ &mut self:
+  storage: [ header (6B) | pad (2B) | body (12B) | ........... مساحة حرة ........... ]
+           ^                         ^            ^                                  ^
+           0                         8            cursor=20                          cap=256
+  s1: &'a mut [u8] حيّة ==> arena.reset() مرفوض وقت الترجمة (E0502)!
+  بعد سقوط s1           ==> arena.reset() يُعيد cursor = 0 بتكلفة O(1) بلا free().
+```
 
 عندما تكون الأحجام صغيرة ومحدودة السقف (مثل ترويسة بطول ≤ 64 بايت)، يزيل **مخزن المكدّس** الـ Heap تمامًا؛ وعندما تُنشأ مئات الكائنات قصيرة العمر لطلب واحد ثم تُهدم دفعة واحدة، يحوّل **مخصّص الساحة (`Bump Arena`)** كل تخصيص إلى **تحريك مؤشر واحد `O(1)`** مع تحرير جماعي فوري بـ `reset()`. لاحظ كيف يضمن مدقّق الاستعارة (`Borrow Checker`) أن أي شريحة مستعارة من الساحة لا يمكن أن تعيش بعد استدعاء `reset(&mut self)`:
 
@@ -176,7 +189,7 @@ fn main() {
 
 - **لماذا لا تكفي `buf.fill(0)` قبل `drop`؟** يرى محسّن **LLVM** أن المخزن لن يُقرأ مجددًا قبل تحريره، فيحذف حلقة التصفير بالكامل كـ **حذف كتابة ميتة (`Dead-Store Elimination — DSE`)**!
 - **الحل الآمن:** استخدم حزمة **`zeroize`** (`Zeroize` / `ZeroizeOnDrop`) في الإنتاج، أو على مستوى `std` اكتب كل بايت عبر **`std::ptr::write_volatile`** متبوعًا بحاجز مترجم **`compiler_fence(Ordering::SeqCst)`** لمنع LLVM من حذف التصفير أو إعادة ترتيبه:
-- **حدّ مهم في `secure_zeroize`:** تمنع `write_volatile` مع `compiler_fence(Ordering::SeqCst)` محسّن LLVM من حذف التصفير (`DSE`) على المخزن `buf` نفسه، **لكنها لا تمسح النسخ المتبقية من السر في سجلات المعالج (`Registers`)، ولا نسخ التسريب إلى المكدّس (`Stack Spills`)، ولا مخازن الـ Heap القديمة التي تركتها استدعاءات `realloc` السابقة عند نمو `Vec`**؛ لذلك احتفظ بالأسرار دائمًا داخل مخازن ثابتة السعة (`Zeroizing<[u8; 32]>` أو `Box<[u8; 32]>`) وتجنّب نمو `Vec` للبيانات السرية.
+- **حدّ مهم في `secure_zeroize`:** تمنع `write_volatile` مع `compiler_fence(Ordering::SeqCst)` حذف التصفير (`DSE`) على المخزن `buf` نفسه، لكنها لا تمسح النسخ المتبقية في سجلات المعالج أو تسريب المكدّس (`Stack Spills`) أو مخازن `realloc` السابقة عند نمو `Vec`؛ لذا احفظ الأسرار داخل مخازن ثابتة السعة (`Zeroizing<[u8; 32]>`).
 
 ```rust
 use std::ptr::write_volatile;
@@ -264,7 +277,7 @@ fn main() {
 
 - **فكّ الحلقات (`Loop Unrolling`):** يقلّل عبء عدّاد الحلقة والقفزات الشرطية ويكشف لـ LLVM وجدولة المعالج تعليمات مستقلة للتنفيذ المتوازي. لكن **المبالغة في الفكّ (مثل عامل 16× أو 32×)** تُغرق السجلات المعمارية فتسبّب تسريبًا إلى المكدّس (`Register Spilling`) وتضخّمًا يُخرج الحلقة من كاش التعليمات الدقيقة (`uOp Cache` / `L1 I-Cache`)، فيتحوّل التسريع إلى تباطؤ `Frontend Bound`.
 - **توقّفات تمرير الكتابة إلى القراءة (`Store-to-Load Forwarding Stalls`):**
-  - **آلية التمرير ومتى تتعطل:** عندما تكتب تعليمة قيمةً إلى الذاكرة ثم تقرؤها تعليمة تالية فورًا من نفس العنوان، يمرّرها المعالج مباشرةً من **مخزن الكتابات (`Store Buffer`)** خلال ~4–5 دورات. لكن عند **القراءة الأعرض من الكتابة السابقة أو المتداخلة جزئيًا معها** (مثل كتابة أربعة حقول `u8`/`u16` على المكدّس ثم قراءتها كـ `u64` واحد، أو كتابة غير محاذاة تعبر حدّ 8 بايت) يفشل التمرير ويتوقف خط الأنابيب **`~10–15+` دورة** بانتظار إفراغ المخزن إلى L1d!
+  - **آلية التمرير ومتى تتعطل:** عند قراءة عنوان كُتب لتوّه، يمرّره المعالج من **مخزن الكتابات (`Store Buffer`)** خلال ~4–5 دورات. لكن **القراءة الأعرض من الكتابة السابقة أو المتداخلة جزئيًا** (كتابة أربعة `u8` ثم قراءتها كـ `u64` واحد) تُفشل التمرير وتوقف خط الأنابيب **`~10–15+` دورة** حتى يُفرَّغ المخزن إلى L1d!
   - **القاعدة:** طابق عرض الكتابة مع عرض القراءة (أو جمّع البايتات داخل سجل عبر الإزاحة والـ `OR` قبل كتابتها ككلمة واحدة).
 
 ## مقارنة تقنيات إزالة التخصيص وتحسين المسار الساخن
@@ -283,7 +296,7 @@ fn main() {
 
 - **ما دور `#[inline]` و `#[cold]`؟** `#[inline]` يُتيح للمترجم دمج دالة صغيرة عبر حدود الحزم (`Cross-Crate Inlining`)، بينما `#[cold]` يخبر LLVM أن مسار الخطأ نادر الحدوث فينقله بعيدًا ليحافظ على كثافة `L1 I-Cache` وتنبؤ التفرعات في المسار الساخن.
 - **حدود مخزن المكدّس ومخصّص الساحة:** لا تضع مصفوفات ضخمة (عشرات الكيلوبايت) على المكدّس لئلا تسبّب `Stack Overflow` أو نسخًا باهظًا عند النقل؛ وفي مخصّص الساحة تذكّر أن تحرير الكائنات الفردية قبل `reset()` غير ممكن وأن دوال `Drop` المعقدة لا تُستدعى تلقائيًا لكائنات الساحة الخام.
-- **المخصّص العام (`jemalloc` / `mimalloc`) وإعدادات `[profile.release]` و PGO:** في الخوادم متعددة الخيوط، استبدال مخصّص النظام عبر `#[global_allocator]` بـ **`jemalloc`** (`tikv-jemallocator`) أو **`mimalloc`** يقلّل التنازع والتجزئة. وبعد تنظيف المسار الساخن، ارفع كفاءة الشفرة المولّدة في `Cargo.toml` بـ `lto = "thin"` (أو `true`)، و `codegen-units = 1`، و `panic = "abort"`، و **PGO** (`-C profile-generate` ثم `-C profile-use` لزيادة نموذجية 5%–15%).
+- **المخصّص العام (`jemalloc` / `mimalloc`) و `[profile.release]` و PGO:** في الخوادم متعددة الخيوط، استبدال مخصّص النظام عبر `#[global_allocator]` بـ **`jemalloc`** أو **`mimalloc`** يقلّل التنازع والتجزئة. وبعد تنظيف المسار الساخن، فعّل `lto = "thin"` و `codegen-units = 1` و `panic = "abort"` و **PGO** (`-C profile-generate`/`-C profile-use`) مع القياس.
 
 ## خطأ شائع
 
@@ -348,4 +361,4 @@ fn main() {
 - استخدم **`Cow<'_, str>`** (`ToOwned`) لتجنب النسخ غير الضروري، ومخازن المكدّس للأحجام الصغيرة، و **`BumpArena`** / `bumpalo` لكائنات الطلب الواحد.
 - انتبه لتجزئة الـ Heap والتحرير عبر خيوط مختلفة؛ وبدّل المخصّص بـ `jemalloc`/`mimalloc` ثم فعّل `lto` و `panic = "abort"` و PGO مع التحقق بالقياس.
 
-**المصادر:** [*The Rust Performance Book* (Heap Allocations, Inlining)](https://nnethercote.github.io/perf-book/)، David Drysdale — [*Effective Rust*](https://effective-rust.com/)، Brendan Gregg — *Systems Performance*، أوراق `jemalloc` (Jason Evans) و `mimalloc` (Daan Leijen) | **السابق:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **التالي:** [8.4 المعالجة المتجهية (`SIMD`): Auto-Vectorization و `std::simd` و `std::arch`](04-simd-vectorization-and-intrinsics.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [*The Rust Performance Book* (Heap Allocations, Inlining)](https://nnethercote.github.io/perf-book/)، David Drysdale — [*Effective Rust*](https://effective-rust.com/)، [Brendan Gregg — *Systems Performance*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، وورقتا [`jemalloc` (Jason Evans)](https://people.freebsd.org/~jasone/jemalloc/bsdcan2006/jemalloc.pdf) و [`mimalloc` (Daan Leijen)](https://www.microsoft.com/en-us/research/publication/mimalloc-free-list-sharding-in-action/) | **السابق:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **التالي:** [8.4 المعالجة المتجهية (`SIMD`): Auto-Vectorization و `std::simd` و `std::arch`](04-simd-vectorization-and-intrinsics.md) | **الدليل:** [دليل المستوى](./README.md)

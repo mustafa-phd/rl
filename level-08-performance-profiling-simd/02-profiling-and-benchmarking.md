@@ -81,10 +81,10 @@ perf stat -M TopdownL1 ./target/profiling/my-service
 RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
 
 # فحص تعليمات التجميع المولّدة لدالة محددة (للتحقق من Inlining أو SIMD):
-cargo asm --lib -p level-08-performance sum_squares
+cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares
 
 # تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية) دون تشغيل المعالج الهدف:
-cargo asm --lib -p level-08-performance sum_squares | llvm-mca -mcpu=znver4
+cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares | llvm-mca -mcpu=znver4
 
 # بديل حديث لـ cargo-flamegraph يعمل بسلاسة على Linux و macOS مع واجهة Firefox Profiler:
 samply record ./target/profiling/my-service
@@ -139,6 +139,27 @@ fn main() {
 | **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
 | **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **PGO** |
 | **4. Backend Bound** | الواجهة الخلفية مسدودة: إما **Memory Bound** (انتظار L1/L2/L3/DRAM/TLB) أو **Core Bound** (ازدحام وحدات التنفيذ/سلاسل التبعية) | `IPC` منخفض (`< 1.0`) + ارتفاع `LLC-load-misses` أو `dTLB-load-misses` | لـ **Memory Bound**: `SoA`، تقليص الهياكل، تجنّب خطوات قوى 2؛ لـ **Core Bound**: كسر سلاسل التبعية بمجمّعات متعددة (`ILP`) |
+
+#### مخطط معماري: شجرة فرز خانات خط الأنابيب (`Top-Down TMA`) وحاجز `black_box`
+
+```text
+                      Pipeline Slots (4-6 uOps / Cycle)
+                                      |
+          +---------------------------+---------------------------+
+          | (uOp issued?)                                         | (Not issued)
+          v                                                       v
+    [Issued uOps]                                         [Not Issued]
+      /       \                                             /        \
+     v         v                                           v          v
+[Retiring]  [Bad Speculation]                     [Frontend Bound]  [Backend Bound]
+ (هدفنا!)    (Branch Miss / Clear)                 (I-Cache / iTLB)   /          \
+              -> Branchless / CMOV                  -> #[cold]/PGO   v            v
+                                                              [Memory Bound]  [Core Bound]
+                                                               (SoA/Padding)   (ILP / SIMD)
+
+  دور std::hint::black_box (حاجز مترجم فقط — ليس Memory Fence):
+  input --> black_box(&data) --> [LLVM Optimizer يمنع Constant Folding & DCE] --> sum_squares() --> black_box(res)
+```
 
 ### 2. ضبط الضوضاء وقابلية التكرار (`Benchmark Noise Control`)
 
@@ -277,7 +298,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 نفس الانضباط الإحصائي الذي نطبّقه هنا لعزل ضوضاء القياس في `criterion` (مقارنة توزيعَين، قصّ القيم الشاذة، واختبار الفرضيات) هو بالضبط الأساس الذي تبني عليه أداة **`dudect`** (وحزمة **`dudect-bencher`** في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
 
 - **كيف تعمل `dudect`؟** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مثلًا مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
-- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يعني وجود دليل إحصائي قوي (احتمال الصدفة `< 0.001%`) على **تسرّب توقيت يعتمد على السر** (بسبب تفرّع خفي أو إخفاق كاش أو تحويل محسّن LLVM لقناع بتّي إلى فرع). راجع التفاصيل الكاملة للتحقق من التوقيت الثابت وحماية الشيفرات التشفيرية في [9.2 التشفير الكلاسيكي والثابت الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2 تخفيفات الذاكرة والقنوات الجانبية](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
+- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (احتمال الصدفة `< 0.001%`) وجود **تسرّب توقيت يعتمد على السر** بسبب تفرّع خفي أو إخفاق كاش أو تحويل LLVM لقناع إلى فرع. راجع [9.2 التشفير الثابت الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2 تخفيفات الذاكرة](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 
 ### 7. «ماذا تتوقّع أن ترى» — جدول مرجعي توضيحي لقياسات المستوى 8
 
@@ -369,4 +390,4 @@ fn main() {
 - طبّق **Top-Down (`TMA`)** عبر `perf stat` لتمييز **Bad Speculation** و **Frontend Bound** و **Backend (Memory/Core) Bound** بدل التخمين.
 - افهم التقاط **`FnMut`** لتجنب `data.clone()` المدمّر داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
 
-**المصادر:** Brendan Gregg — *Systems Performance (2nd ed.)*، Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Brendan Gregg — *Systems Performance (2nd ed.)*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، [Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*](https://ieeexplore.ieee.org/document/6844459)، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)
