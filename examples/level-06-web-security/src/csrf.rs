@@ -416,9 +416,10 @@ mod tests {
         let mgr = CsrfTokenManager::new(b"csrf-hmac-master-secret-32-bytes".to_vec());
         let token = mgr.issue_token("sess-alpha").unwrap();
 
-        assert!(mgr
-            .verify_double_submit("sess-alpha", &token, &token)
-            .is_ok());
+        assert!(
+            mgr.verify_double_submit("sess-alpha", &token, &token)
+                .is_ok()
+        );
         // Session fixation / cross-session replay fails
         assert_eq!(
             mgr.verify_double_submit("sess-beta", &token, &token),
@@ -451,12 +452,14 @@ mod tests {
         assert!(
             validate_origin_or_referer(Some("https://app.example.com"), None, &allowed).is_ok()
         );
-        assert!(validate_origin_or_referer(
-            None,
-            Some("https://app.example.com/settings/profile"),
-            &allowed
-        )
-        .is_ok());
+        assert!(
+            validate_origin_or_referer(
+                None,
+                Some("https://app.example.com/settings/profile"),
+                &allowed
+            )
+            .is_ok()
+        );
         assert_eq!(
             validate_origin_or_referer(Some("null"), None, &allowed),
             Err(CsrfError::UntrustedOrigin)
@@ -505,13 +508,17 @@ mod tests {
         );
 
         let headers = SecurityHeaders::strict_default();
-        assert!(headers
-            .as_slice()
-            .contains(&("Content-Security-Policy", "frame-ancestors 'none'")));
+        assert!(
+            headers
+                .as_slice()
+                .contains(&("Content-Security-Policy", "frame-ancestors 'none'"))
+        );
         assert!(headers.as_slice().contains(&("X-Frame-Options", "DENY")));
-        assert!(headers
-            .as_slice()
-            .contains(&("X-Content-Type-Options", "nosniff")));
+        assert!(
+            headers
+                .as_slice()
+                .contains(&("X-Content-Type-Options", "nosniff"))
+        );
     }
 
     #[test]
@@ -662,15 +669,17 @@ mod tests {
         assert!(verify_fetch_metadata("GET", None, None).is_ok());
 
         // Fallback helper routes missing Sec-Fetch-Site on POST to strict Origin verification
-        assert!(verify_fetch_metadata_or_origin(
-            "POST",
-            None,
-            None,
-            Some("https://app.example.com"),
-            None,
-            &allowed
-        )
-        .is_ok());
+        assert!(
+            verify_fetch_metadata_or_origin(
+                "POST",
+                None,
+                None,
+                Some("https://app.example.com"),
+                None,
+                &allowed
+            )
+            .is_ok()
+        );
         assert_eq!(
             verify_fetch_metadata_or_origin("POST", None, None, None, None, &allowed),
             Err(CsrfError::UntrustedOrigin)
@@ -708,15 +717,17 @@ mod tests {
         for safe in ["GET", "HEAD", "OPTIONS"] {
             assert!(verify_fetch_metadata(safe, Some("none"), Some("navigate")).is_ok());
             assert!(verify_fetch_metadata(safe, Some("none"), None).is_ok());
-            assert!(verify_fetch_metadata_or_origin(
-                safe,
-                Some("none"),
-                Some("navigate"),
-                None,
-                None,
-                &allowed
-            )
-            .is_ok());
+            assert!(
+                verify_fetch_metadata_or_origin(
+                    safe,
+                    Some("none"),
+                    Some("navigate"),
+                    None,
+                    None,
+                    &allowed
+                )
+                .is_ok()
+            );
         }
 
         // Mutating methods with Sec-Fetch-Site: none fail closed in verify_fetch_metadata

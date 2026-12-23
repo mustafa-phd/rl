@@ -521,14 +521,14 @@ impl<'a> XmlScanState<'a> {
 
     #[inline]
     fn finish(mut self, input: &'a [u8]) -> XmlTape<'a> {
-        if let ScanMode::Text { text_start } = self.mode {
-            if text_start < input.len() {
-                self.tape.push(XmlToken {
-                    kind: XmlTokenKind::Text,
-                    pos: text_start,
-                    slice: &input[text_start..],
-                });
-            }
+        if let ScanMode::Text { text_start } = self.mode
+            && text_start < input.len()
+        {
+            self.tape.push(XmlToken {
+                kind: XmlTokenKind::Text,
+                pos: text_start,
+                slice: &input[text_start..],
+            });
         }
         self.tape
     }

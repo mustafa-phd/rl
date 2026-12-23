@@ -1,8 +1,8 @@
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use level_08_performance::{
-    format_batch_alloc, format_batch_reuse, increment_cache_padded_counters,
-    increment_unpadded_counters, sample_particles_aos, sum_squares, update_positions_aos,
-    update_positions_soa, CachePaddedCounters, ParticlesSoa, UnpaddedCounters,
+    CachePaddedCounters, ParticlesSoa, UnpaddedCounters, format_batch_alloc, format_batch_reuse,
+    increment_cache_padded_counters, increment_unpadded_counters, sample_particles_aos,
+    sum_squares, update_positions_aos, update_positions_soa,
 };
 use std::hint::black_box;
 

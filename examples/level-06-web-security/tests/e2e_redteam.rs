@@ -16,24 +16,24 @@
 //! 11. `Global Login DoS` (flooding non-existent usernames while a legitimate user still logs in)
 
 use axum::{
+    Json, Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
-    http::{header, HeaderMap, Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode, header},
     routing::{get, post},
-    Json, Router,
 };
 use level_06_web_security::access::{Actor, Role, Secret, TenantScoped};
 use level_06_web_security::auth::{
-    constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256, AuthError,
-    CanonicalEmail, JwtClaims, JwtHeader, JwtPolicy, LoginRateLimiter,
+    AuthError, CanonicalEmail, JwtClaims, JwtHeader, JwtPolicy, LoginRateLimiter, constant_time_eq,
+    dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
-    require_json_content_type, verify_fetch_metadata_or_origin, CsrfTokenManager,
+    CsrfTokenManager, require_json_content_type, verify_fetch_metadata_or_origin,
 };
 use level_06_web_security::injection::{safe_join_relative_path, validate_image_upload};
 use level_06_web_security::protocol::{
-    validate_safe_redirect, validate_ssrf_socket_addr, IdempotentReservationGuard,
-    ReservationOutcome,
+    IdempotentReservationGuard, ReservationOutcome, validate_safe_redirect,
+    validate_ssrf_socket_addr,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

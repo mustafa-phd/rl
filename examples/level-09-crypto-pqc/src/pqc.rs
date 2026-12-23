@@ -3,15 +3,15 @@
 //! - `HKDF-SHA256` لدمج السرّ الكلاسيكي وما بعد الكمّي مع فصل النطاق (`Domain Separation`).
 //! - `ML-DSA-65` (FIPS 204) للتوقيع الرقمي ما بعد الكمّي مع ربط السياق.
 
-use crate::aead::{constant_time_eq, SecretKey};
-use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+use crate::aead::{SecretKey, constant_time_eq};
+use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
 use ml_dsa::{
-    common::getrandom::SysRng, ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey,
-    VerifyingKey,
+    ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey, VerifyingKey,
+    common::getrandom::SysRng,
 };
 use ml_kem::{
-    kem::{Decapsulate, Encapsulate, Kem},
     MlKem768,
+    kem::{Decapsulate, Encapsulate, Kem},
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -800,8 +800,8 @@ mod tests {
     #[test]
     fn hmac_and_sha256_zeroize_on_drop_components() {
         use hmac::digest::{
-            block_api::{Buffer, CoreProxy},
             CtOutput,
+            block_api::{Buffer, CoreProxy},
         };
         use zeroize::ZeroizeOnDrop;
 

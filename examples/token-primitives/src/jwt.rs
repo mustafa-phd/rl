@@ -403,23 +403,23 @@ pub fn validate_jwt_temporal_claims(
     validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
     validate_jwt_leeway(policy.iat_leeway_secs)?;
 
-    if let Some(nbf) = claims.nbf {
-        if nbf >= claims.exp {
-            return Err(JwtError::InvalidTimeWindow {
-                nbf,
-                exp: claims.exp,
-            });
-        }
+    if let Some(nbf) = claims.nbf
+        && nbf >= claims.exp
+    {
+        return Err(JwtError::InvalidTimeWindow {
+            nbf,
+            exp: claims.exp,
+        });
     }
 
-    if let Some(iat) = claims.iat {
-        if iat >= claims.exp || iat > policy.now_unix.saturating_add(policy.iat_leeway_secs) {
-            return Err(JwtError::InvalidIssuedAt {
-                iat,
-                exp: claims.exp,
-                now: policy.now_unix,
-            });
-        }
+    if let Some(iat) = claims.iat
+        && (iat >= claims.exp || iat > policy.now_unix.saturating_add(policy.iat_leeway_secs))
+    {
+        return Err(JwtError::InvalidIssuedAt {
+            iat,
+            exp: claims.exp,
+            now: policy.now_unix,
+        });
     }
 
     if policy.now_unix >= claims.exp.saturating_add(policy.exp_nbf_leeway_secs) {
@@ -429,13 +429,13 @@ pub fn validate_jwt_temporal_claims(
         });
     }
 
-    if let Some(nbf) = claims.nbf {
-        if policy.now_unix.saturating_add(policy.exp_nbf_leeway_secs) < nbf {
-            return Err(JwtError::TokenNotYetValid {
-                nbf,
-                now: policy.now_unix,
-            });
-        }
+    if let Some(nbf) = claims.nbf
+        && policy.now_unix.saturating_add(policy.exp_nbf_leeway_secs) < nbf
+    {
+        return Err(JwtError::TokenNotYetValid {
+            nbf,
+            now: policy.now_unix,
+        });
     }
 
     if let Some(max_age) = policy.max_token_age_secs {
@@ -631,10 +631,10 @@ pub fn validate_jwt_header(
         return Err(JwtError::UnsupportedCriticalHeader(crit.clone()));
     }
 
-    if policy.validate_kid_chars {
-        if let Some(ref kid) = header.kid {
-            validate_safe_kid(kid)?;
-        }
+    if policy.validate_kid_chars
+        && let Some(ref kid) = header.kid
+    {
+        validate_safe_kid(kid)?;
     }
 
     for url in [&header.jku, &header.x5u].into_iter().flatten() {

@@ -836,12 +836,16 @@ mod tests {
             Err(AuthError::TaskNotFound(TaskId::new(999)?))
         );
 
-        assert!(AuthError::InvalidCredentials
-            .to_string()
-            .contains("المصادقة"));
-        assert!(AuthError::DuplicateTask(TaskId::new(1)?)
-            .to_string()
-            .contains('1'));
+        assert!(
+            AuthError::InvalidCredentials
+                .to_string()
+                .contains("المصادقة")
+        );
+        assert!(
+            AuthError::DuplicateTask(TaskId::new(1)?)
+                .to_string()
+                .contains('1')
+        );
         let role_err = AuthError::InsufficientRole {
             required: Role::Editor,
             actual: Role::Viewer,

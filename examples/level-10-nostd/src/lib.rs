@@ -83,16 +83,16 @@ pub mod xdp;
 
 pub use fixed_buf::{BufFull, FixedBuf};
 pub use frame::{
-    compute_xor_tag, FrameState, KernelErr, SecureFrame, Unverified, Verified, HYBRID_PQC_SUITE_ID,
+    FrameState, HYBRID_PQC_SUITE_ID, KernelErr, SecureFrame, Unverified, Verified, compute_xor_tag,
 };
-pub use hal::{pulse_reset, DriverError, OutputPin, SpiDevice, TempSensor};
-pub use mmio::{dma_fence, wait_ready, VolatileReg};
+pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
+pub use mmio::{VolatileReg, dma_fence, wait_ready};
 pub use sandbox::{
-    eval_seccomp_filter, validate_landlock_rel_path, AuditArch, PathError, SeccompData,
-    SeccompVerdict, ENOSYS, SYS_STATX, WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT,
+    AuditArch, ENOSYS, PathError, SYS_STATX, SeccompData, SeccompVerdict, WORKER_ALLOWED_SYSCALLS,
+    X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
 pub use xdp::{
-    parse_xdp_packet, xdp_filter_packet, L3Info, ParseError, ParsedPacket, XdpAction,
     BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_TCP,
-    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_VLAN_TAGS, VLAN_TAG_LEN,
+    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_HLEN, L3Info, L4_PORTS_LEN, MAX_VLAN_TAGS, ParseError,
+    ParsedPacket, VLAN_TAG_LEN, XdpAction, parse_xdp_packet, xdp_filter_packet,
 };

@@ -9,7 +9,7 @@
 use bytes::BytesMut;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{mpsc as std_mpsc, Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, mpsc as std_mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;

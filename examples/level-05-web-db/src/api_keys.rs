@@ -352,21 +352,27 @@ mod tests {
         let key_v2 = store
             .rotate_with_grace("k01", "k02", &entropy_v2, 1000, 300, Some(5000))
             .unwrap();
-        assert!(store
-            .verify(key_v1.expose_once(), "invoices:read", 1200)
-            .is_ok());
-        assert!(store
-            .verify(key_v2.expose_once(), "invoices:read", 1200)
-            .is_ok());
+        assert!(
+            store
+                .verify(key_v1.expose_once(), "invoices:read", 1200)
+                .is_ok()
+        );
+        assert!(
+            store
+                .verify(key_v2.expose_once(), "invoices:read", 1200)
+                .is_ok()
+        );
 
         // 5) بعد انتهاء نافذة السماح (1300): ينتهي k01 ويبقى k02 نشطًا حتى انتهاء صلاحيته الصريحة
         assert_eq!(
             store.verify(key_v1.expose_once(), "invoices:read", 1300),
             Err(ApiKeyError::Expired)
         );
-        assert!(store
-            .verify(key_v2.expose_once(), "invoices:read", 1300)
-            .is_ok());
+        assert!(
+            store
+                .verify(key_v2.expose_once(), "invoices:read", 1300)
+                .is_ok()
+        );
         assert_eq!(
             store.verify(key_v2.expose_once(), "invoices:read", 5000),
             Err(ApiKeyError::Expired)

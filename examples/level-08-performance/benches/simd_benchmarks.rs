@@ -1,4 +1,4 @@
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use level_08_performance::{
     add_i32x8, add_slices_i32_scalar, add_slices_i32_simd, dot_product_auto_simd,
     dot_product_scalar, dot_product_wide, strided_sum_u64,

@@ -5,7 +5,7 @@ mod common;
 use std::io::{BufReader, BufWriter};
 
 use level_03_core_lib::{
-    build_token, filter_lines, is_expired, parse_port, percent, ConfigError, ServiceConfig,
+    ConfigError, ServiceConfig, build_token, filter_lines, is_expired, parse_port, percent,
 };
 
 #[test]

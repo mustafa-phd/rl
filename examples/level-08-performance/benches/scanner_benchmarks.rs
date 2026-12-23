@@ -1,4 +1,4 @@
-use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use level_08_performance::gigatoken::{sample_gigatoken_payload, tokenize_naive, tokenize_simd};
 use level_08_performance::scanner::{sample_json_payload, scan_naive, scan_simd, scan_swar};
 use level_08_performance::simdxml::{sample_xml_payload, scan_xml_naive, scan_xml_simd};

@@ -505,7 +505,9 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         };
         let crit = match crit_sel % 4 {
             0..=2 => None,
-            _ => Some(vec![take_bounded_string(&mut u_jws, 16).unwrap_or_default()]),
+            _ => Some(vec![
+                take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
+            ]),
         };
         let expected_typ = match expected_typ_sel % 3 {
             0 => None,
@@ -624,33 +626,27 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
 
     // 2) مسار PASETO v4.local الواعي بالبنية عبر Unstructured: يختم ويفتح ثم يتحقق من رفض العبث.
     let mut u_paseto = Unstructured::new(data);
-    if let Ok(nonce) = u_paseto.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() {
-        if let (Ok(plaintext), Ok(footer), Ok(implicit_assertion)) = (
+    if let Ok(nonce) = u_paseto.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>()
+        && let (Ok(plaintext), Ok(footer), Ok(implicit_assertion)) = (
             take_bounded_bytes(&mut u_paseto, 256),
             take_bounded_bytes(&mut u_paseto, 128),
             take_bounded_bytes(&mut u_paseto, 128),
-        ) {
-            if let Ok(sealed) = tokens::seal_paseto_v4_local(
-                &paseto_key,
-                &nonce,
-                plaintext,
-                footer,
-                implicit_assertion,
-            ) {
-                let (opened_pt, opened_footer) =
-                    tokens::open_paseto_v4_local(&paseto_key, &sealed, implicit_assertion)
-                        .expect("sealed PASETO v4.local token must open with matching assertion");
-                assert_eq!(opened_pt.as_slice(), plaintext);
-                assert_eq!(opened_footer.as_slice(), footer);
+        )
+        && let Ok(sealed) =
+            tokens::seal_paseto_v4_local(&paseto_key, &nonce, plaintext, footer, implicit_assertion)
+    {
+        let (opened_pt, opened_footer) =
+            tokens::open_paseto_v4_local(&paseto_key, &sealed, implicit_assertion)
+                .expect("sealed PASETO v4.local token must open with matching assertion");
+        assert_eq!(opened_pt.as_slice(), plaintext);
+        assert_eq!(opened_footer.as_slice(), footer);
 
-                let mut tampered_assertion = implicit_assertion.to_vec();
-                tampered_assertion.push(0xFF);
-                assert_eq!(
-                    tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion),
-                    Err(tokens::PrimitiveError::PasetoDecryptionFailed)
-                );
-            }
-        }
+        let mut tampered_assertion = implicit_assertion.to_vec();
+        tampered_assertion.push(0xFF);
+        assert_eq!(
+            tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion),
+            Err(tokens::PrimitiveError::PasetoDecryptionFailed)
+        );
     }
 
     // 3) اختبار ترميز PAE القياسي والتحقق من صيغة الطول الدقيقة: 8 + sum(8 + piece.len()).
@@ -715,16 +711,16 @@ pub fn fuzz_aead_open(data: &[u8]) {
     let mut u = Unstructured::new(data);
     if let (Ok(key_bytes), Ok(nonce)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>()) {
         let remaining = u.len();
-        if let Ok(aad_len) = u.int_in_range(0..=remaining) {
-            if let Ok(aad) = u.bytes(aad_len) {
-                let ct_len = u.len();
-                if let Ok(ciphertext) = u.bytes(ct_len) {
-                    let key = aead::SecretKey::new(key_bytes);
-                    if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
-                        let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, &pt)
-                            .expect("decrypted AES-256-GCM plaintext must re-seal");
-                        assert_eq!(re_sealed.as_slice(), ciphertext);
-                    }
+        if let Ok(aad_len) = u.int_in_range(0..=remaining)
+            && let Ok(aad) = u.bytes(aad_len)
+        {
+            let ct_len = u.len();
+            if let Ok(ciphertext) = u.bytes(ct_len) {
+                let key = aead::SecretKey::new(key_bytes);
+                if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
+                    let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, &pt)
+                        .expect("decrypted AES-256-GCM plaintext must re-seal");
+                    assert_eq!(re_sealed.as_slice(), ciphertext);
                 }
             }
         }

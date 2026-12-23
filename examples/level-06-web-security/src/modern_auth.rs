@@ -103,7 +103,9 @@ pub enum ModernAuthError {
     #[error("WebAuthn credential does not belong to claimed user")]
     CredentialOwnerMismatch,
     /// اشتباه في استنساخ مفتاح عتادي بسبب عدم تقدّم `signCount`.
-    #[error("cloned authenticator suspected (stored signCount={stored_count}, received={received_count})")]
+    #[error(
+        "cloned authenticator suspected (stored signCount={stored_count}, received={received_count})"
+    )]
     ClonedAuthenticatorSuspected {
         stored_count: u32,
         received_count: u32,
@@ -551,13 +553,13 @@ impl TotpReplayGuard {
                 received_step: time_step,
             });
         }
-        if let Some(&prev) = self.last_accepted_step.get(&user_id) {
-            if time_step <= prev {
-                return Err(ModernAuthError::TotpReplayDetected {
-                    last_accepted_step: prev,
-                    received_step: time_step,
-                });
-            }
+        if let Some(&prev) = self.last_accepted_step.get(&user_id)
+            && time_step <= prev
+        {
+            return Err(ModernAuthError::TotpReplayDetected {
+                last_accepted_step: prev,
+                received_step: time_step,
+            });
         }
         self.last_accepted_step.insert(user_id, time_step);
         Ok(())
@@ -1354,9 +1356,11 @@ mod tests {
         assert_eq!(store.active_sessions_for_user(42), 0);
         // جلسات المستخدمين الآخرين لا تتأثر
         assert_eq!(store.active_sessions_for_user(99), 1);
-        assert!(store
-            .verify_and_rotate(&cookie_other_user, "val-other-rotated")
-            .is_ok());
+        assert!(
+            store
+                .verify_and_rotate(&cookie_other_user, "val-other-rotated")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1456,9 +1460,11 @@ mod tests {
         }
 
         // الجلسة الأصلية لم تتأثر بالمحاولات المشوّهة ويمكن تدويرها بقيمة RFC 6265 صالحة
-        assert!(store
-            .verify_and_rotate(&valid_cookie, "val!#+-9<[]~")
-            .is_ok());
+        assert!(
+            store
+                .verify_and_rotate(&valid_cookie, "val!#+-9<[]~")
+                .is_ok()
+        );
     }
 
     // ---- 5. OAuthMixUpGuard (RFC 9207) ----

@@ -549,9 +549,11 @@ mod tests {
         assert_eq!(lease1.attempt, 1);
 
         // قبل انتهاء الإيجار لا يمكن لعامل آخر سحبها
-        assert!(store
-            .claim_next("worker-b", lease, t0 + Duration::from_secs(5))
-            .is_none());
+        assert!(
+            store
+                .claim_next("worker-b", lease, t0 + Duration::from_secs(5))
+                .is_none()
+        );
 
         // 2) بعد انتهاء locked_until يستردها العامل الثاني برمز تسييج جديد
         let t_reclaim = t0 + Duration::from_secs(11);
@@ -586,9 +588,11 @@ mod tests {
         assert!(store.renew_lease(claimed.id, claimed.lease_token, lease, t_hb));
 
         // عند الثانية 12 (بعد الإيجار الأصلي 10s لكن قبل 17s) لا تُسترد المهمة
-        assert!(store
-            .claim_next("worker-other", lease, t0 + Duration::from_secs(12))
-            .is_none());
+        assert!(
+            store
+                .claim_next("worker-other", lease, t0 + Duration::from_secs(12))
+                .is_none()
+        );
     }
 
     #[test]
@@ -635,9 +639,11 @@ mod tests {
             }
         );
         // لم تعد تُسحب من الطابور
-        assert!(store
-            .claim_next("worker-1", lease, t_retry + Duration::from_secs(60))
-            .is_none());
+        assert!(
+            store
+                .claim_next("worker-1", lease, t_retry + Duration::from_secs(60))
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -836,9 +842,11 @@ mod tests {
         ));
 
         assert!(store.ack_completed(next.id, next.lease_token));
-        assert!(store
-            .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
-            .is_none());
+        assert!(
+            store
+                .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

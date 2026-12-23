@@ -6,7 +6,7 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    run_bounded_worker_pool, DurableJobStore, JobStatus, WorkerPoolConfig,
+    DurableJobStore, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};

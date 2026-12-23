@@ -2,8 +2,8 @@
 //! وتصفير الأسرار تلقائيًا عند التحرير (`zeroize::ZeroizeOnDrop`).
 
 use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit, Payload},
 };
 use std::fmt;
 use subtle::ConstantTimeEq;

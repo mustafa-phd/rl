@@ -72,7 +72,7 @@ mod tests {
     use super::*;
     use crate::error::ParseErrorKind;
     use crate::normalize::redact_token;
-    use crate::parser::{safe_utf8_preview, Level, ParserCursor};
+    use crate::parser::{Level, ParserCursor, safe_utf8_preview};
     use std::borrow::Cow;
 
     #[test]

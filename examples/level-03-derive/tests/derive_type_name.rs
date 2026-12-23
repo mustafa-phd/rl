@@ -1,6 +1,6 @@
 //! اختبارات التكامل للماكروز الإجرائية الثلاثة: `#[derive(TypeName)]` و `#[audit_call]` و `route_table!`.
 
-use level_03_derive::{audit_call, route_table, TypeName};
+use level_03_derive::{TypeName, audit_call, route_table};
 
 #[derive(TypeName)]
 struct AuditReport;

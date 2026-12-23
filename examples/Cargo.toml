@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "level-01-log-scanner",
     "level-01-borrow-lab",
@@ -21,23 +21,28 @@ members = [
 ]
 
 [workspace.package]
-edition = "2021"
+edition = "2024"
 license = "MIT"
 publish = false
 
 [workspace.dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+hmac = { version = "0.13", features = ["zeroize"] }
 quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = { version = "0.11", features = ["zeroize"] }
+subtle = "2.6"
 syn = { version = "2", features = ["derive"] }
 thiserror = "2"
 trybuild = "1"
+zeroize = { version = "1.9", features = ["derive"] }
 
 [workspace.lints.rust]
 # يسمح بسمتَي #[cfg(kani)] و #[cfg(loom)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
+unsafe_op_in_unsafe_fn = "warn"
 
 [profile.profiling]
 inherits = "release"

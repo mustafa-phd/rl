@@ -1322,13 +1322,13 @@ impl SimCluster {
         // 1) Election Safety: قائد واحد على الأكثر في كل دورة
         let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
         for node in self.nodes.values() {
-            if node.role == Role::Leader {
-                if let Some(prev) = active_leaders.insert(node.current_term, node.id) {
-                    panic!(
-                        "Election Safety violated: term {} has leaders {prev} and {}",
-                        node.current_term, node.id
-                    );
-                }
+            if node.role == Role::Leader
+                && let Some(prev) = active_leaders.insert(node.current_term, node.id)
+            {
+                panic!(
+                    "Election Safety violated: term {} has leaders {prev} and {}",
+                    node.current_term, node.id
+                );
             }
         }
 

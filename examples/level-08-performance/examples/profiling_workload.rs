@@ -8,7 +8,7 @@
 //! ```
 
 use level_08_performance::{
-    dot_product_wide, format_batch_reuse, sample_particles_aos, update_positions_soa, ParticlesSoa,
+    ParticlesSoa, dot_product_wide, format_batch_reuse, sample_particles_aos, update_positions_soa,
 };
 use std::hint::black_box;
 use std::time::Instant;
