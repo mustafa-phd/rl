@@ -57,7 +57,12 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي (`exercises`)
 
-- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) (بناء `#![no_std]` نقي بصفر تبعيات خارجية).
+- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) (بناء `#![no_std]` نقي بصفر تبعيات خارجية عبر 5 وحدات مرتّبة وفق الدروس):
+  - [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs): `FixedBuf<N>` مع `core::fmt::Write` وحماية الفيضان بلا Heap (`#[forbid(unsafe_code)]`).
+  - [`mmio`](../exercises/ex-10-nostd-mmio/src/mmio.rs): `VolatileReg<u32>` (`set_bits`، `clear_bits`، `wait_ready`) — الوحدة الوحيدة المسموح لها بـ `unsafe`.
+  - [`hal`](../exercises/ex-10-nostd-mmio/src/hal.rs): `OutputPin`، `SpiDevice`، `TempSensor`، و `pulse_reset` (`#[forbid(unsafe_code)]`).
+  - [`sandbox`](../exercises/ex-10-nostd-mmio/src/sandbox.rs): `eval_seccomp_filter` و `validate_landlock_rel_path` (`#[forbid(unsafe_code)]`).
+  - [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs): `xdp_filter_packet` لـ `802.1Q`/`QinQ` و `IPv4`/`IPv6` بسياسة Fail-Closed (`#[forbid(unsafe_code)]`).
 
 ```bash
 cargo check --locked --manifest-path ../exercises/Cargo.toml -p ex-10-nostd-mmio

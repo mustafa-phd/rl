@@ -94,7 +94,7 @@ pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) ->
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg` ودالتَي `wait_ready` و `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `set_bits` و `clear_bits` و `wait_ready` فوق `VolatileReg<u32>` في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `set_bits` و `clear_bits` و `wait_ready` فوق `VolatileReg<u32>` في [`ex-10-nostd-mmio` (`mmio.rs`)](../exercises/ex-10-nostd-mmio/src/mmio.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### خطأ قريب (Near-Miss)
 

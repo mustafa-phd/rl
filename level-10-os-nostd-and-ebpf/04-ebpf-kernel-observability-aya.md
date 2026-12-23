@@ -171,7 +171,7 @@ fn main() {
 >
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`parse_xdp_packet` مع استخراج عناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** مع `#[panic_handler]`
 
