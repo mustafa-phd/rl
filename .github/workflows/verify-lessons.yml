@@ -158,6 +158,14 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 
+      - name: Run Miri on level-07-unsafe-miri counting_allocator example
+        run: cargo +nightly miri run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
+
+      - name: Run Miri on level-07-unsafe-miri counting_allocator example (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri run --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
+
       - name: Run Miri on level-10-nostd
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
