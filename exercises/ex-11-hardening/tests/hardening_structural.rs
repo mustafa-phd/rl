@@ -8,6 +8,12 @@
 //!    حواجز منع حذف الكتابة الميتة (`DSE`)، وإلزام وجود `black_box` و `compiler_fence`.
 //! 4. اختبار فك المكدس عند الذعر (`catch_unwind` + `AssertUnwindSafe`) للتحقق من أن `SecretBuf`
 //!    يصفّر الشريحة الخلفية بالكامل حتى أثناء `panic unwind`.
+//! 5. فحص بنيوي لدالة `lookup_policy_flag` في `src/milestone.rs`: إلزام التقييد ضد `Spectre v1`
+//!    (`spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع قناع `&`)
+//!    ومنع `.get(` المجردة أو الفهرسة المباشرة غير المقنَّعة.
+//! 6. فحص بنيوي لدالة `dispatch_with_secret` في `src/milestone.rs`: إلزام تغليف `ephemeral_token`
+//!    داخل `SecretBuf` والتحقق بزمن ثابت (`verify_pinned_fingerprint` أو تراكم بتّي مع `black_box`)
+//!    ومنع المقارنات قصيرة الدائرة والخروج المبكر داخل الحلقات.
 
 #![forbid(unsafe_code)]
 
@@ -406,6 +412,8 @@ fn strip_slice_suffixes(mut tail: &str) -> &str {
     loop {
         if let Some(rest) = tail.strip_prefix(".as_slice()") {
             tail = rest;
+        } else if let Some(rest) = tail.strip_prefix(".as_bytes()") {
+            tail = rest;
         } else if let Some(rest) = tail.strip_prefix(".as_ref()") {
             tail = rest;
         } else if tail.starts_with('[') {
@@ -541,11 +549,118 @@ fn has_loop_early_exit(body: &str) -> bool {
     false
 }
 
-fn load_production_lib_source() -> String {
+/// يكشف وجود معامل `AND` البتّي الثنائي (`&`) مع استبعاد `&&` والمراجع الأحادية مثل `&slice`.
+fn contains_bitwise_and(body: &str) -> bool {
+    let bytes = body.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'&' {
+            continue;
+        }
+        let prev_is_amp = i > 0 && bytes[i - 1] == b'&';
+        let next_is_amp = i + 1 < bytes.len() && bytes[i + 1] == b'&';
+        if prev_is_amp || next_is_amp {
+            continue;
+        }
+        let prev_non_ws = bytes[..i]
+            .iter()
+            .rev()
+            .copied()
+            .find(|c| !c.is_ascii_whitespace());
+        if prev_non_ws.is_some_and(|c| is_ident_byte(c) || c == b')' || c == b']') {
+            return true;
+        }
+    }
+    false
+}
+
+/// يكشف الفهرسة المباشرة غير المقنَّعة مثل `policy_table[index]` داخل نص مضغوط المسافات.
+fn has_direct_unmasked_slice_index(compact: &str, slice_ident: &str, index_ident: &str) -> bool {
+    let bytes = compact.as_bytes();
+    let mut from = 0usize;
+
+    while let Some(rel) = compact[from..].find(slice_ident) {
+        let pos = from + rel;
+        let after = pos + slice_ident.len();
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        from = after;
+
+        if !(before_ok && after_ok) || !compact[after..].starts_with('[') {
+            continue;
+        }
+
+        let bracket_tail = &compact[after..];
+        let mut depth = 0usize;
+        for (rel_i, ch) in bracket_tail.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = &bracket_tail[1..rel_i];
+                        if inner == index_ident {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    false
+}
+
+/// يتحقق من تمرير المعرّف المطلوب (مثل `ephemeral_token`) داخل استدعاء `SecretBuf::new(...)`.
+fn secret_buf_wraps_ident(compact: &str, ident: &str) -> bool {
+    let needle = "SecretBuf::new(";
+    let mut from = 0usize;
+
+    while let Some(rel) = compact[from..].find(needle) {
+        let args_start = from + rel + needle.len();
+        let mut depth = 1usize;
+        let mut args_end = None;
+        for (rel_i, ch) in compact[args_start..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        args_end = Some(args_start + rel_i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = args_end {
+            let args = &compact[args_start..end];
+            if contains_keyword_token(args, ident) {
+                return true;
+            }
+            from = end + 1;
+        } else {
+            break;
+        }
+    }
+
+    false
+}
+
+fn load_production_source(rel_path: &str) -> String {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lib_raw = fs::read_to_string(manifest_dir.join("src/lib.rs"))
-        .expect("قراءة src/lib.rs للفحص البنيوي");
-    strip_cfg_test_blocks(&strip_comments_and_literals(&lib_raw))
+    let raw = fs::read_to_string(manifest_dir.join(rel_path))
+        .unwrap_or_else(|e| panic!("قراءة {rel_path} للفحص البنيوي: {e}"));
+    strip_cfg_test_blocks(&strip_comments_and_literals(&raw))
+}
+
+fn load_production_lib_source() -> String {
+    load_production_source("src/lib.rs")
+}
+
+fn load_production_milestone_source() -> String {
+    load_production_source("src/milestone.rs")
 }
 
 #[test]
@@ -638,5 +753,83 @@ fn secret_buf_zeroizes_backing_slice_on_panic_unwind() {
     assert_eq!(
         backing, [0u8; 8],
         "SecretBuf::drop يجب أن تصفّر الشريحة الخلفية بالكامل حتى أثناء فك المكدس (panic unwind)"
+    );
+}
+
+#[test]
+fn milestone_lookup_policy_flag_enforces_spectre_masking_structure() {
+    let milestone_code = load_production_milestone_source();
+    let (params, body) = extract_fn_params_and_body(&milestone_code, "lookup_policy_flag")
+        .expect("تعذّر العثور على الدالة lookup_policy_flag في src/milestone.rs");
+    let compact = compact_ws(&body);
+
+    assert!(
+        !compact.contains(".get("),
+        "lookup_policy_flag في src/milestone.rs يجب ألا تستخدم `.get()` المجردة بل القراءة المقنّعة ضد Spectre v1"
+    );
+
+    let uses_spectre_helper = contains_keyword_token(&body, "spectre_safe_get")
+        || contains_keyword_token(&body, "spectre_safe_get_with_mask");
+    let uses_mask_nospec = contains_keyword_token(&body, "array_index_mask_nospec");
+
+    let direct_unmasked_index =
+        params
+            .first()
+            .zip(params.get(1))
+            .is_some_and(|(table_param, index_param)| {
+                has_direct_unmasked_slice_index(&compact, table_param, index_param)
+            });
+    assert!(
+        !direct_unmasked_index,
+        "lookup_policy_flag في src/milestone.rs يجب ألا تفهرس شريحة السياسة مباشرةً دون تطبيق قناع Spectre v1"
+    );
+
+    assert!(
+        uses_spectre_helper || (uses_mask_nospec && contains_bitwise_and(&body)),
+        "lookup_policy_flag في src/milestone.rs يجب أن تستخدم `spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع قناع `&` البتّي"
+    );
+}
+
+#[test]
+fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structure() {
+    let milestone_code = load_production_milestone_source();
+    let (params, body) = extract_fn_params_and_body(&milestone_code, "dispatch_with_secret")
+        .expect("تعذّر العثور على الدالة dispatch_with_secret في src/milestone.rs");
+    let compact = compact_ws(&body);
+
+    let wraps_ephemeral_in_secret_buf = params
+        .get(1)
+        .is_some_and(|ephemeral_param| secret_buf_wraps_ident(&compact, ephemeral_param));
+    assert!(
+        wraps_ephemeral_in_secret_buf,
+        "dispatch_with_secret في src/milestone.rs يجب أن تغلّف رمز التفويض العابر (`ephemeral_token`) داخل `SecretBuf::new(...)` لضمان تصفيره حتميًا عند الخروج"
+    );
+
+    let token_params = params.iter().take(2);
+    let direct_token_eq = token_params
+        .into_iter()
+        .any(|param| has_equality_op_on_ident(&compact, param))
+        || compact.contains(".as_bytes()==")
+        || compact.contains(".as_bytes()!=");
+    assert!(
+        !direct_token_eq
+            && !compact.contains(".eq(")
+            && !compact.contains("PartialEq::eq")
+            && !compact.contains(".all(")
+            && !compact.contains(".any("),
+        "dispatch_with_secret في src/milestone.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على معاملات الرمز"
+    );
+
+    assert!(
+        !has_loop_early_exit(&body),
+        "dispatch_with_secret في src/milestone.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break`) داخل حلقة مقارنة الرمز"
+    );
+
+    let uses_ct_helper = contains_keyword_token(&body, "verify_pinned_fingerprint");
+    let uses_inline_ct =
+        body.contains('^') && body.contains('|') && contains_keyword_token(&body, "black_box");
+    assert!(
+        uses_ct_helper || uses_inline_ct,
+        "dispatch_with_secret في src/milestone.rs يجب أن تتحقق من الرمز بزمن ثابت عبر `verify_pinned_fingerprint` أو عبر تراكم بتّي (`^` و `|`) مع `black_box`"
     );
 }
