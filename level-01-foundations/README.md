@@ -41,7 +41,7 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-01-foundations`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزم المرجعية القابلة للتشغيل (`examples`)
 
@@ -49,10 +49,10 @@
 - مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow`، `RefCell`، تقسيم الشرائح، ومدد الصلاحية): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
-cargo run --manifest-path ../examples/Cargo.toml -p level-01-log-scanner
-cargo test --manifest-path ../examples/Cargo.toml -p level-01-log-scanner
-cargo run --manifest-path ../examples/Cargo.toml -p level-01-borrow-lab
-cargo test --manifest-path ../examples/Cargo.toml -p level-01-borrow-lab
+cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner
+cargo test --manifest-path examples/Cargo.toml -p level-01-log-scanner
+cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab
+cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 ```
 
 ### مختبر البداية العملي (`exercises` — 14 تمرينًا فاشلًا عمدًا)
@@ -60,7 +60,7 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-01-borrow-lab
 - الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-01-ownership
+cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
 ```
 
 ---
@@ -71,10 +71,10 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-01-ownership
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo run --manifest-path ../examples/Cargo.toml -p level-01-log-scanner \
-  && cargo test --manifest-path ../examples/Cargo.toml -p level-01-borrow-lab \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-01-log-scanner -p level-01-borrow-lab --all-targets -- -D warnings \
-  && cargo fmt --manifest-path ../examples/Cargo.toml --all -- --check
+cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner \
+  && cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner -p level-01-borrow-lab --all-targets -- -D warnings \
+  && cargo fmt --manifest-path examples/Cargo.toml --all -- --check
 ```
 
 ### قائمة الإتقان الذاتي

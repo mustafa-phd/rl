@@ -37,7 +37,7 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-03-tooling-errors-testing-macros`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزم المرجعية القابلة للتشغيل (`examples`)
 
@@ -46,20 +46,20 @@
 - أداة سطر الأوامر (`clap` و `anyhow` وإخراج JSON): [`../examples/level-03-cli/`](../examples/level-03-cli/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-03-core-lib --all-features
-cargo test --manifest-path ../examples/Cargo.toml -p level-03-core-lib --no-default-features
-cargo test --manifest-path ../examples/Cargo.toml -p level-03-derive -p level-03-cli
-cargo run --manifest-path ../examples/Cargo.toml -p level-03-cli -- --help
-printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path ../examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
+cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
+cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
+cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli
+cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
+printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 19 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) (حدود الرؤية والميزات الإضافية، `ConfigError`، المحاكاة عبر `Clock`، التدفقات، ماكروز `sum_squared!`/`kv_pairs!`، وتوافق `SemVer`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-03-errors-and-macros
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-03-errors-and-macros --all-features
+cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros
+cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features
 ```
 
 ---
@@ -70,8 +70,8 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-03-errors-and-macros --
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-features \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-derive -p level-03-cli --all-targets --all-features -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

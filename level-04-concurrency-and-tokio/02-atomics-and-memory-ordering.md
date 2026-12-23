@@ -400,4 +400,4 @@ fn main() {
 - لنشر هياكل غير ذرّية عبر `&self` لا غنى عن `UnsafeCell<T>` مع قيود `Send`/`Sync` الدقيقة لتجنّب UB تحت Miri، واستخدم `loom` لكشف أخطاء `Relaxed` التي تخفيها معالجات x86-64.
 - افصل العدّادات الساخنة بـ `#[repr(align(128))]` لتفادي False Sharing عبر x86-64 و Apple Silicon، وتذكّر أن `fetch_*` تُرجع القيمة القديمة.
 
-**المصادر:** [Rust Atomics and Locks (Ch. 2–5)](https://mara.nl/atomics/foreword.html)، [loom crate](https://docs.rs/loom/latest/loom/)، [The Rust Reference](https://doc.rust-lang.org/reference/) | **السابق:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](01-threads-channels-and-sync.md) | **التالي:** [4.3 الأنماط الخالية من الأقفال](03-lock-free-patterns.md)
+**المصادر:** [Rust Atomics and Locks (Ch. 2–5)](https://mara.nl/atomics/foreword.html)، [loom crate](https://docs.rs/loom/latest/loom/)، [The Rust Reference](https://doc.rust-lang.org/reference/) | **السابق:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](01-threads-channels-and-sync.md) | **التالي:** [4.3 الأنماط الخالية من الأقفال](03-lock-free-patterns.md) | **الدليل:** [دليل المستوى](./README.md)

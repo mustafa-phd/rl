@@ -37,7 +37,7 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-09-networking-crypto-and-pqc`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزم المرجعية القابلة للتشغيل (`examples`)
 
@@ -45,17 +45,17 @@
 - مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc
-cargo test --manifest-path ../examples/Cargo.toml -p token-primitives
-cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
+cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
+cargo test --manifest-path examples/Cargo.toml -p token-primitives
+cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 29 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) (التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، مُجمِّع `PQC` الهجين، `fuzz_parse_tlv`، `parse_elf64_magic_and_class`، `Vm::exec_bounded`، و `PAE`/`JWT`/`PKCE`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-09-constant-time
+cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 ```
 
 ---
@@ -66,10 +66,10 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-09-constant-time
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc \
-  && cargo test --manifest-path ../examples/Cargo.toml -p token-primitives \
-  && cargo run --locked --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --example secure_session \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc \
+  && cargo test --manifest-path examples/Cargo.toml -p token-primitives \
+  && cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

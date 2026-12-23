@@ -1896,6 +1896,314 @@ def verify_index_and_manifest_parity(
     verify_ex05_module_readme_parity(repo_root, errors)
 
 
+ROOT_MANIFEST_PARENT_RE = re.compile(r"--manifest-path(?:\s+|=)\.\./")
+PARENT_EXAMPLES_SCRIPT_RE = re.compile(r"(?:^|[\s`&;|(])\.\./examples/[^\s`'\")]+\.sh\b")
+LEVEL_CD_INSTRUCTION_RE = re.compile(r"\bcd\s+level-\d{2}(?:-[A-Za-z0-9_-]+)?\b")
+TEST_ATTR_LINE_RE = re.compile(r"^\s*#\[test\]", re.M)
+ARABIC_EXERCISE_COUNT_RE = re.compile(r"(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)")
+EX_CRATE_LEVEL_RE = re.compile(r"^ex-(\d{2})-")
+CARGO_PACKAGE_ARG_RE = re.compile(r"(?:^|\s)(?:-p|--package)(?:\s+|=)([A-Za-z0-9_-]+)")
+MARKDOWN_LINK_TARGET_SUB_RE = re.compile(r"\]\([^)]*\)")
+
+
+def verify_root_manifest_paths(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject parent-relative `--manifest-path ../`, `../examples/*.sh`, and `cd level-NN-...` in level docs."""
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+        return
+
+    is_level_readme = rel.name == "README.md"
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if in_fence:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                continue
+            if ROOT_MANIFEST_PARENT_RE.search(line):
+                errors.append(
+                    f"{rel}:{line_no}: root-path lint: parent-relative '--manifest-path ../' "
+                    "is forbidden; use repository-root paths ('examples/Cargo.toml' or 'exercises/Cargo.toml')"
+                )
+            if PARENT_EXAMPLES_SCRIPT_RE.search(line):
+                errors.append(
+                    f"{rel}:{line_no}: root-path lint: parent-relative '../examples/*.sh' "
+                    "script invocation is forbidden; use repository-root './examples/...' path"
+                )
+            if is_level_readme and LEVEL_CD_INSTRUCTION_RE.search(line):
+                errors.append(
+                    f"{rel}:{line_no}: root-path lint: 'cd level-NN-...' is forbidden in level READMEs; "
+                    "document repository-root execution instead"
+                )
+            continue
+
+        opened = _parse_fence_open(line)
+        if opened is not None:
+            in_fence = True
+            fence_char, fence_len, _info = opened
+            continue
+
+        line_no_md_links = MARKDOWN_LINK_TARGET_SUB_RE.sub("]()", line)
+        if ROOT_MANIFEST_PARENT_RE.search(line_no_md_links):
+            errors.append(
+                f"{rel}:{line_no}: root-path lint: parent-relative '--manifest-path ../' "
+                "is forbidden; use repository-root paths ('examples/Cargo.toml' or 'exercises/Cargo.toml')"
+            )
+        if PARENT_EXAMPLES_SCRIPT_RE.search(line_no_md_links):
+            errors.append(
+                f"{rel}:{line_no}: root-path lint: parent-relative '../examples/*.sh' "
+                "script invocation is forbidden; use repository-root './examples/...' path"
+            )
+        if is_level_readme and LEVEL_CD_INSTRUCTION_RE.search(line_no_md_links):
+            errors.append(
+                f"{rel}:{line_no}: root-path lint: 'cd level-NN-...' is forbidden in level READMEs; "
+                "document repository-root execution instead"
+            )
+
+
+def verify_lesson_readme_backlink(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require every lesson under `level-*/*.md` (when sibling `README.md` exists) to link to `./README.md` or `README.md`."""
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    if not (file_path.parent / "README.md").is_file():
+        return
+
+    for _line_no, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            target = raw_target.split()[0].strip("<>")
+            raw_path = target.split("#", 1)[0]
+            if raw_path in ("./README.md", "README.md"):
+                return
+
+    errors.append(
+        f"{rel}: nav-parity lint: lesson is missing a relative back-link to './README.md' "
+        "(level syllabus guide)"
+    )
+
+
+def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
+    """Count `#[test]` attributes across `.rs` files in `src/` and `tests/` of an exercise crate."""
+    total = 0
+    for subdir_name in ("src", "tests"):
+        subdir = crate_dir / subdir_name
+        if not subdir.is_dir():
+            continue
+        for rs_file in sorted(subdir.rglob("*.rs")):
+            if not rs_file.is_file():
+                continue
+            rs_text = rs_file.read_text(encoding="utf-8")
+            total += len(TEST_ATTR_LINE_RE.findall(rs_text))
+    return total
+
+
+def verify_exercise_test_counts(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify declared exercise counts in `exercises/README.md` and `level-NN-*/README.md` match disk `#[test]` counts."""
+    exercises_dir = repo_root / "exercises"
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    if not members:
+        return
+
+    exercises_readme = exercises_dir / "README.md"
+    exercises_readme_lines = (
+        exercises_readme.read_text(encoding="utf-8").splitlines()
+        if exercises_readme.is_file()
+        else []
+    )
+
+    level_readmes_by_num: Dict[str, pathlib.Path] = {}
+    for lvl_readme in sorted(repo_root.glob("level-*/README.md")):
+        if not lvl_readme.is_file():
+            continue
+        m = LEVEL_DIR_NUM_RE.match(lvl_readme.parent.name)
+        if m:
+            level_readmes_by_num[f"{int(m.group(1)):02d}"] = lvl_readme
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        if not (crate_dir / "Cargo.toml").is_file():
+            continue
+        actual_count = _count_crate_test_functions(crate_dir)
+
+        if exercises_readme_lines:
+            crate_row = next(
+                (
+                    line
+                    for line in exercises_readme_lines
+                    if line.lstrip().startswith("|")
+                    and re.search(rf"\b{re.escape(member)}\b", line)
+                ),
+                None,
+            )
+            if crate_row is not None:
+                count_m = ARABIC_EXERCISE_COUNT_RE.search(crate_row)
+                if not count_m:
+                    errors.append(
+                        f"exercises/README.md: exercise-count lint: missing declared test count "
+                        f"for '{member}' (expected {actual_count})"
+                    )
+                else:
+                    declared = int(count_m.group(1))
+                    if declared != actual_count:
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: declared test count for "
+                            f"'{member}' ({declared}) does not match #[test] count on disk ({actual_count})"
+                        )
+
+        lvl_m = EX_CRATE_LEVEL_RE.match(member)
+        if not lvl_m:
+            continue
+        lvl_readme = level_readmes_by_num.get(lvl_m.group(1))
+        if lvl_readme is None:
+            continue
+        lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
+        lvl_text = lvl_readme.read_text(encoding="utf-8")
+        heading_m = re.search(r"^###\s+مختبر البداية العملي[^\n]*", lvl_text, re.M)
+        if not heading_m:
+            errors.append(
+                f"{lvl_rel}: exercise-count lint: missing '### مختبر البداية العملي' heading "
+                f"for '{member}' (expected {actual_count})"
+            )
+            continue
+        count_m = ARABIC_EXERCISE_COUNT_RE.search(heading_m.group(0))
+        if not count_m:
+            errors.append(
+                f"{lvl_rel}: exercise-count lint: missing declared test count in exercises heading "
+                f"for '{member}' (expected {actual_count})"
+            )
+        else:
+            declared = int(count_m.group(1))
+            if declared != actual_count:
+                errors.append(
+                    f"{lvl_rel}: exercise-count lint: declared test count for '{member}' "
+                    f"({declared}) does not match #[test] count on disk ({actual_count})"
+                )
+
+
+def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
+    """Map each workspace crate name in `examples/` and `exercises/` to whether it defines `[features]`."""
+    features_map: Dict[str, bool] = {}
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        if not members:
+            continue
+        for member in members:
+            manifest = ws_dir / member / "Cargo.toml"
+            if not manifest.is_file():
+                continue
+            try:
+                data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError:
+                continue
+            pkg = data.get("package")
+            pkg_name = pkg.get("name") if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) else member
+            raw_features = data.get("features")
+            has_features = isinstance(raw_features, dict) and len(raw_features) > 0
+            features_map[pkg_name] = has_features
+            features_map[member] = has_features
+    return features_map
+
+
+def _check_all_features_command(
+    cmd_text: str,
+    rel: pathlib.Path,
+    line_no: int,
+    crate_features_map: Dict[str, bool],
+    errors: List[str],
+) -> None:
+    """Validate `--all-features` usage on individual command segments."""
+    if "--all-features" not in cmd_text:
+        return
+    for segment in re.split(r"&&|\|\||;|\|", cmd_text):
+        if "--all-features" not in segment:
+            continue
+        if "--workspace" in segment:
+            continue
+        pkgs = CARGO_PACKAGE_ARG_RE.findall(segment)
+        known_pkgs = [p for p in pkgs if p in crate_features_map]
+        if not known_pkgs:
+            continue
+        if not any(crate_features_map[p] for p in known_pkgs):
+            joined = ", ".join(known_pkgs)
+            errors.append(
+                f"{rel}:{line_no}: all-features lint: '--all-features' passed to crate(s) "
+                f"without a [features] table in Cargo.toml: {joined}"
+            )
+
+
+def verify_all_features_flag_usage(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    crate_features_map: Dict[str, bool],
+    errors: List[str],
+) -> None:
+    """Reject `--all-features` on `-p <crate>` commands in Markdown when the crate defines no `[features]` section."""
+    if not crate_features_map or "--all-features" not in text:
+        return
+    rel = file_path.relative_to(repo_root)
+    lines = text.splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    buf = ""
+    buf_start_line = 0
+
+    for line_no, line in enumerate(lines, start=1):
+        if in_fence:
+            if _is_fence_close(line, fence_char, fence_len):
+                if buf:
+                    _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
+                    buf = ""
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                continue
+            stripped = line.rstrip()
+            if not buf:
+                buf_start_line = line_no
+            if stripped.endswith("\\"):
+                buf += stripped[:-1] + " "
+            else:
+                buf += stripped
+                _check_all_features_command(buf, rel, buf_start_line, crate_features_map, errors)
+                buf = ""
+            continue
+
+        opened = _parse_fence_open(line)
+        if opened is not None:
+            in_fence = True
+            fence_char, fence_len, _info = opened
+            buf = ""
+            continue
+
+        for m in INLINE_CODE_RE.finditer(line):
+            span = m.group(0).strip("`")
+            _check_all_features_command(span, rel, line_no, crate_features_map, errors)
+
+
 def _extract_lint_level(lint_entry: object) -> Optional[str]:
     """Return the lint level string from a Cargo `[workspace.lints.*]` entry."""
     if isinstance(lint_entry, str):
@@ -3446,6 +3754,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     heading_cache: Dict[pathlib.Path, Set[str]] = {}
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
+    crate_features_map = collect_crate_features_map(repo_root) if run_standard else {}
 
     with tempfile.TemporaryDirectory(prefix="verify_course_") as tmp:
         tmp_dir = pathlib.Path(tmp)
@@ -3468,7 +3777,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_standalone_framing(md_file, text, repo_root, errors)
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
                 verify_heading_table_spacing(md_file, text, repo_root, errors)
+                verify_root_manifest_paths(md_file, text, repo_root, errors)
+                verify_all_features_flag_usage(
+                    md_file, text, repo_root, crate_features_map, errors
+                )
                 if is_lesson:
+                    verify_lesson_readme_backlink(md_file, text, repo_root, errors)
                     verify_len_structure(
                         md_file,
                         text,
@@ -3588,6 +3902,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
             verify_index_and_manifest_parity(repo_root, errors)
+            verify_exercise_test_counts(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
 

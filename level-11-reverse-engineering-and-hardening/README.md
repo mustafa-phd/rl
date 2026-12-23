@@ -36,22 +36,22 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-11-reverse-engineering-and-hardening`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع `compile_fail`، ومحلّل `W3C traceparent`): [`../examples/level-11-security/`](../examples/level-11-security/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-11-security
+cargo test --manifest-path examples/Cargo.toml -p level-11-security
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 11 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-11-hardening
+cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
 ```
 
 ---
@@ -62,8 +62,8 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-11-hardening
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-11-security \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-11-security --all-targets -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-11-security \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-11-security --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

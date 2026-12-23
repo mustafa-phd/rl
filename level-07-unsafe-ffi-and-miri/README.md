@@ -37,34 +37,34 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-07-unsafe-ffi-and-miri`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - مختبر `unsafe` و `C FFI` و `Miri` و `GlobalAlloc` و `tracing`: [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri
-cargo run --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary
-cargo run --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
-cargo run --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans
+cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary
+cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
+cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans
 ```
 
 ### التحقق الصارم عبر `Miri` (يتطلب `nightly` + مكونَي `miri` و `rust-src`)
 
 ```bash
-cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri
+cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
-  cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri
+  cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 23 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) (متوافقة مع `Rust 2024` و `Miri` بصفر تبعيات خارجية).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-07-unsafe-ffi
-cargo +nightly miri test --manifest-path ../exercises/Cargo.toml -p ex-07-unsafe-ffi
+cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
+cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
 ```
 
 ---
@@ -76,8 +76,8 @@ cargo +nightly miri test --manifest-path ../exercises/Cargo.toml -p ex-07-unsafe
 
 ```bash
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
-  cargo +nightly miri test --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri --lib \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-07-unsafe-miri --all-targets -- -D warnings
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

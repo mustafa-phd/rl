@@ -37,17 +37,17 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-05-web-and-databases`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - خدمة الويب وقواعد البيانات المتكاملة (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs`، `api_keys.rs`، `libsql_store.rs`، و `redb`): [`../examples/level-05-web-db/`](../examples/level-05-web-db/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-05-web-db
+cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 44 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تشمل التمارين 1–6 (مستخرجات الويب، الضغط العكسي، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة، مجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS` و `AuthToken<State>`) بالإضافة إلى التمارين 7–11 المستقلة:
   - **التمرين 7 (`rest_patterns`):** [`../exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) — `IdempotencyStore`، `ETag` (`etagc` وتقسيم واعٍ للاقتباس)، وترقيم `KeysetCursor`.
@@ -57,13 +57,13 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-05-web-db
   - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db
 # أو تشغيل وحدة واحدة من التمارين 7–11:
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db rest_patterns
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db grpc_web
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db graphql_guard
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db api_keys
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db db_tx
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db rest_patterns
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db grpc_web
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx
 ```
 
 ---
@@ -74,8 +74,8 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db db_tx
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-05-web-db \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-05-web-db \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
