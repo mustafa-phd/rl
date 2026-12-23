@@ -235,12 +235,19 @@ fn verify_caller_using_contract() {
 عندما يكتشف Kani علة، قد ترغب في حفظ المثال المضاد كاختبار `#[test]` قياسي يعمل بـ `cargo test` داخل CI دون الحاجة لتثبيت Kani في كل مسار بناء:
 
 ```bash
-# يطبع اختبار #[test] جاهزًا يحوي القيم الملموسة التي كسرت البرهان:
+# لتشغيل --concrete-playback على حزمة الدرس (prove_ceil_div_all_u32) داخل مشروعك:
 cargo kani --harness prove_ceil_div_all_u32 -Z concrete-playback --concrete-playback=print
 
-# أو يدرجه تلقائيًا داخل الملف المصدري بجانب الحزمة:
-cargo kani --harness prove_ceil_div_all_u32 -Z concrete-playback --concrete-playback=inplace
+# أو لتجربته مباشرةً على الحزمة المرجعية الجاهزة في هذا المستودع (prove_safe_midpoint_all_u32):
+cargo kani --manifest-path examples/Cargo.toml -p level-12-verification \
+  --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=print
+
+# ولإدراج الاختبار المولَّد تلقائيًا داخل الملف المصدري بجانب الحزمة، بدّل print إلى inplace:
+cargo kani --manifest-path examples/Cargo.toml -p level-12-verification \
+  --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=inplace
 ```
+
+> **تمييز مرجعي:** الحزمة `prove_ceil_div_all_u32` أعلاه مثال مستقل لهذا الدرس، بينما تعيش الحزمة `prove_safe_midpoint_all_u32` داخل الحزمة المرجعية [`examples/level-12-verification/src/lib.rs`](../examples/level-12-verification/src/lib.rs)؛ لذا نمرّر `--manifest-path examples/Cargo.toml -p level-12-verification` عند استهدافها مباشرةً.
 
 بهذه الطريقة يُغلق المسار الهندسي بالكامل: **Kani يكتشف المثال المضاد النادر** ← **`--concrete-playback` يثبّته كاختبار وحدة سريع** يعمل في كل `git push`.
 
