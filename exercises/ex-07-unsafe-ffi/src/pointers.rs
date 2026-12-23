@@ -297,18 +297,16 @@ mod tests {
         assert_eq!(read_packed_len(&hdr), u32::MAX);
 
         // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` (أو `addr_of_mut!`) و`write_unaligned` داخل `write_packed_len`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
-        let write_body = crate::test_guards::extract_fn_body(&prod_src, "write_packed_len")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        let write_body = parsed
+            .fn_body("write_packed_len")
             .expect("يجب أن تبقى الدالة write_packed_len معرّفة في pointers.rs");
-        let normalized_body = crate::test_guards::normalize_whitespace(write_body);
         assert!(
-            normalized_body.contains("&raw mut")
-                || normalized_body.contains("& raw mut")
-                || write_body.contains("addr_of_mut!"),
+            write_body.has_raw_ref_mut() || write_body.contains_macro_call("addr_of_mut"),
             "يجب أن تستخدم write_packed_len المؤشر الخام `&raw mut` (أو `addr_of_mut!`) بدل الإسناد المباشر للحقل المضغوط"
         );
         assert!(
-            write_body.contains("write_unaligned"),
+            write_body.contains_call("write_unaligned"),
             "يجب أن تستخدم write_packed_len الدالة `write_unaligned` للكتابة غير المحاذاة عبر المؤشر الخام"
         );
     }
@@ -337,8 +335,8 @@ mod tests {
         assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
 
         // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedPtr`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
-        crate::test_guards::assert_strict_provenance(&prod_src, "TaggedPtr");
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        parsed.assert_strict_provenance("TaggedPtr");
     }
 
     #[test]
@@ -412,22 +410,22 @@ mod tests {
         assert_eq!(truncated.as_ref().as_bytes(), &[b'X'; 32]);
 
         // فحص ثوابت المصدر: التحقق من بقاء `#[forbid(unsafe_code)]` وخلو جسم `PinnedSelfRef::new` من أي `unsafe`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
-        let impl_blocks =
-            crate::test_guards::extract_inherent_impl_blocks(&prod_src, "PinnedSelfRef");
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        let impl_blocks = parsed.inherent_impls("PinnedSelfRef");
         assert!(
             !impl_blocks.is_empty(),
             "يجب أن يبقى التطبيق `impl PinnedSelfRef` معرّفًا في pointers.rs"
         );
-        let impl_src = impl_blocks.join("\n");
-        assert!(
-            crate::test_guards::fn_has_attr(&impl_src, "new", "#[forbid(unsafe_code)]"),
-            "يجب الإبقاء على السمة `#[forbid(unsafe_code)]` على `PinnedSelfRef::new` لضمان عقد انعدام `unsafe`"
-        );
-        let new_body = crate::test_guards::extract_fn_body(&impl_src, "new")
+        let new_body = impl_blocks
+            .iter()
+            .find_map(|block| block.method_body("new"))
             .expect("يجب أن تبقى الدالة PinnedSelfRef::new معرّفة داخل impl PinnedSelfRef");
         assert!(
-            !crate::test_guards::contains_keyword(new_body, "unsafe"),
+            new_body.has_attr("#[forbid(unsafe_code)]"),
+            "يجب الإبقاء على السمة `#[forbid(unsafe_code)]` على `PinnedSelfRef::new` لضمان عقد انعدام `unsafe`"
+        );
+        assert!(
+            !new_body.has_unsafe_block() && !new_body.is_unsafe_fn(),
             "لا يجوز استخدام أي كتلة أو رمز `unsafe` داخل `PinnedSelfRef::new`"
         );
     }

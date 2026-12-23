@@ -155,11 +155,12 @@ mod tests {
             "يجب أن تستخدم squared_l2_distance_auto_simd 8 مجمّعات عمودية مستقلة لكسر تبعية الجمع العشري"
         );
 
-        let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
-        let l2_body = extract_fn_body(&prod_src, "squared_l2_distance_auto_simd")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("simd.rs"));
+        let l2_body = parsed
+            .fn_body("squared_l2_distance_auto_simd")
             .expect("يجب أن تبقى الدالة squared_l2_distance_auto_simd معرّفة في simd.rs");
         assert!(
-            l2_body.contains("as_chunks"),
+            l2_body.contains_call("as_chunks"),
             "يجب أن تستخدم squared_l2_distance_auto_simd التقطيع الثابت as_chunks::<8>() على كتل 8 عناصر"
         );
     }
@@ -192,162 +193,82 @@ mod tests {
         // فحص ثوابت المصدر: السماح بتفويض الذيل القياسي مع اشتراط تعليمات التحميل/المقارنة/التخزين المتجهية ومنع تفويض الشريحة الكاملة
         verify_simd_source_guards();
 
-        let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
-        let avx2_body = extract_fn_body(&prod_src, "max_slices_i32_avx2")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("simd.rs"));
+        let avx2_body = parsed
+            .fn_body("max_slices_i32_avx2")
             .expect("يجب أن تبقى الدالة max_slices_i32_avx2 معرّفة في simd.rs");
         assert!(
-            !has_whole_slice_scalar_delegation(avx2_body),
+            !has_whole_slice_scalar_delegation(&avx2_body),
             "يُمنع تفويض الشريحة الكاملة في max_slices_i32_avx2 إلى max_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "x86_64")]
         assert!(
-            uses_avx2_intrinsics(avx2_body),
+            uses_avx2_intrinsics(&avx2_body),
             "يجب أن تستخدم max_slices_i32_avx2 تعليمات التحميل والحد الأقصى الموقَّع والتخزين المتجهية (_mm256_loadu_si256 و _mm256_max_epi32 و _mm256_storeu_si256)"
         );
 
-        let neon_body = extract_fn_body(&prod_src, "max_slices_i32_neon")
+        let neon_body = parsed
+            .fn_body("max_slices_i32_neon")
             .expect("يجب أن تبقى الدالة max_slices_i32_neon معرّفة في simd.rs");
         assert!(
-            !has_whole_slice_scalar_delegation(neon_body),
+            !has_whole_slice_scalar_delegation(&neon_body),
             "يُمنع تفويض الشريحة الكاملة في max_slices_i32_neon إلى max_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "aarch64")]
         assert!(
-            uses_neon_intrinsics(neon_body),
+            uses_neon_intrinsics(&neon_body),
             "يجب أن تستخدم max_slices_i32_neon تعليمات التحميل والحد الأقصى الموقَّع والتخزين المتجهية (vld1q_s32 و vmaxq_s32 و vst1q_s32)"
         );
     }
 
-    fn has_whole_slice_scalar_delegation(body: &str) -> bool {
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        compact.contains("max_slices_i32_scalar(a,b,out)")
+    fn has_whole_slice_scalar_delegation(body: &ex_guard_kit::FnBody) -> bool {
+        body.has_call_with_exact_ident_args("max_slices_i32_scalar", &["a", "b", "out"])
     }
 
-    fn uses_avx2_intrinsics(body: &str) -> bool {
-        body.contains("_mm256_loadu_si256")
-            && body.contains("_mm256_max_epi32")
-            && body.contains("_mm256_storeu_si256")
+    fn uses_avx2_intrinsics(body: &ex_guard_kit::FnBody) -> bool {
+        body.contains_call("_mm256_loadu_si256")
+            && body.contains_call("_mm256_max_epi32")
+            && body.contains_call("_mm256_storeu_si256")
     }
 
-    fn uses_neon_intrinsics(body: &str) -> bool {
-        body.contains("vld1q_s32") && body.contains("vmaxq_s32") && body.contains("vst1q_s32")
+    fn uses_neon_intrinsics(body: &ex_guard_kit::FnBody) -> bool {
+        body.contains_call("vld1q_s32")
+            && body.contains_call("vmaxq_s32")
+            && body.contains_call("vst1q_s32")
     }
 
     fn verify_simd_source_guards() {
-        let valid_avx2_with_tail = r#"{
-            let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
-            let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
-            _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), _mm256_max_epi32(va, vb));
-            max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
-        }"#;
-        assert!(uses_avx2_intrinsics(valid_avx2_with_tail));
-        assert!(!has_whole_slice_scalar_delegation(valid_avx2_with_tail));
+        let valid_avx2_with_tail = ex_guard_kit::FnBody::parse_block(
+            r#"{
+                let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
+                let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
+                _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), _mm256_max_epi32(va, vb));
+                max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+            }"#,
+        )
+        .expect("تحليل عيّنة AVX2");
+        assert!(uses_avx2_intrinsics(&valid_avx2_with_tail));
+        assert!(!has_whole_slice_scalar_delegation(&valid_avx2_with_tail));
 
-        let valid_neon_with_tail = r#"{
-            let va = vld1q_s32(a.as_ptr().add(i));
-            let vb = vld1q_s32(b.as_ptr().add(i));
-            vst1q_s32(out.as_mut_ptr().add(i), vmaxq_s32(va, vb));
-            max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
-        }"#;
-        assert!(uses_neon_intrinsics(valid_neon_with_tail));
-        assert!(!has_whole_slice_scalar_delegation(valid_neon_with_tail));
+        let valid_neon_with_tail = ex_guard_kit::FnBody::parse_block(
+            r#"{
+                let va = vld1q_s32(a.as_ptr().add(i));
+                let vb = vld1q_s32(b.as_ptr().add(i));
+                vst1q_s32(out.as_mut_ptr().add(i), vmaxq_s32(va, vb));
+                max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+            }"#,
+        )
+        .expect("تحليل عيّنة NEON");
+        assert!(uses_neon_intrinsics(&valid_neon_with_tail));
+        assert!(!has_whole_slice_scalar_delegation(&valid_neon_with_tail));
 
-        let whole_slice_fallback =
-            "{\n    max_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}";
-        assert!(has_whole_slice_scalar_delegation(whole_slice_fallback));
-        assert!(!uses_avx2_intrinsics(whole_slice_fallback));
-        assert!(!uses_neon_intrinsics(whole_slice_fallback));
-    }
-
-    fn strip_comments_and_tests(src: &str) -> String {
-        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let bytes = head.as_bytes();
-        let mut out = String::with_capacity(head.len());
-        let mut i = 0;
-        let mut block_depth = 0usize;
-        let mut in_string = false;
-
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    out.push(' ');
-                    i += 4;
-                    continue;
-                }
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
-                    out.push(' ');
-                    i += 3;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch = head[i..].chars().next().expect("valid utf-8 char");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-        let needle = format!("fn {fn_name}");
-        let start = src.find(&needle)?;
-        let rest = &src[start + needle.len()..];
-        let open_rel = rest.find('{')?;
-        let body_start = start + needle.len() + open_rel;
-        let mut depth = 0usize;
-        for (offset, ch) in src[body_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&src[body_start..=body_start + offset]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        let whole_slice_fallback = ex_guard_kit::FnBody::parse_block(
+            "{\n    max_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}",
+        )
+        .expect("تحليل عيّنة التفويض القياسي");
+        assert!(has_whole_slice_scalar_delegation(&whole_slice_fallback));
+        assert!(!uses_avx2_intrinsics(&whole_slice_fallback));
+        assert!(!uses_neon_intrinsics(&whole_slice_fallback));
     }
 
     #[test]

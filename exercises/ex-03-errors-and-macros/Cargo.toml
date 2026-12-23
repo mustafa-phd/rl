@@ -12,6 +12,7 @@ default = []
 audit-tags = []
 
 [dev-dependencies]
+ex-guard-kit.workspace = true
 rl-test-utils = { path = "../../examples/rl-test-utils" }
 
 [lints]

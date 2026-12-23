@@ -1,0 +1,306 @@
+//! الاختبارات الذاتية الشاملة لحزمة `ex-guard-kit` (`harness = false`).
+//!
+//! تغطي جميع حالات حافة إصدار Rust 2024:
+//! - نصوص `c"..."` و`cr#"..."#` و`br#"..."#` و`r#"..."#`
+//! - المحارف متعددة البايتات (`'ع'`, `'🦀'`, `'\u{22}'`, `b'"'`) مقابل مدد الصلاحية (`'a`, `'static`)
+//! - التعليقات الكتلية المتداخلة `/* outer /* inner */ tail */`
+//! - تجريد `#[cfg(test)]` على مستوى الـ AST ورفض محاولات التحايل بـ `#[cfg(test)]` داخل تعليق أو نص
+//! - سمات Rust 2024 `#[unsafe(link_section = "...")]` و`#[unsafe(no_mangle)]`
+//! - فحص أذرع `match` الشاملة (`_` والربط العام) مقابل المتغيرات الصريحة
+//! - فحص الخروج المبكر داخل الحلقات والمقارنة قصيرة الدائرة والعمليات البتّية
+//! - فحص تعليقات `// SAFETY:` فوق كتل `unsafe { ... }`
+//! - مشغّل التدريبات `DrillSuite` (ثنائي، مكتبة `#![no_std]`، وحارس مصدري، وتنظيف RAII)
+
+#![forbid(unsafe_code)]
+
+use ex_guard_kit::{DrillSuite, FnBody, ParsedSource, check_safety_comments_for_unsafe_blocks};
+use std::fs;
+use std::path::PathBuf;
+
+fn test_rust2024_literals_comments_and_lifetimes() {
+    let src = r##"
+// decoy_ident in line comment
+/* outer /* nested_decoy */ tail_decoy */
+pub fn alpha<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
+    let _s1 = "decoy_ident";
+    let _s2 = r#"nested_decoy"#;
+    let _s3 = b"byte_decoy";
+    let _s4 = br#"raw_byte_decoy"#;
+    let _s5 = c"c_str_decoy";
+    let _s6 = cr#"raw_c_str_decoy"#;
+    let _c1 = 'ع';
+    let _c2 = '🦀';
+    let _c3 = '\u{22}';
+    let _c4 = '"';
+    let _c5 = b'"';
+    let _c6 = '{';
+    let _c7 = '}';
+    let _ = (buf, tag);
+    "ok"
+}
+
+#[cfg(test)]
+mod tests {
+    fn hidden_in_tests() {
+        let _ = decoy_ident();
+    }
+}
+"##;
+
+    let parsed = ParsedSource::parse(src).expect("must parse Rust 2024 edge-case source");
+
+    for decoy in [
+        "decoy_ident",
+        "nested_decoy",
+        "tail_decoy",
+        "byte_decoy",
+        "raw_byte_decoy",
+        "c_str_decoy",
+        "raw_c_str_decoy",
+        "hidden_in_tests",
+    ] {
+        assert!(
+            !parsed.contains_ident(decoy),
+            "AST must not report decoy `{decoy}` from comments, literals, or #[cfg(test)]"
+        );
+    }
+
+    assert!(parsed.has_static_or_static_lifetime());
+    assert!(!parsed.has_string_literal("c_str_decoy"));
+    assert!(parsed.has_string_literal("ok"));
+
+    let body = parsed
+        .unique_fn_body("edge.rs", "alpha")
+        .expect("must extract unique fn alpha");
+    assert_eq!(body.param_names(), vec!["buf", "tag"]);
+    assert!(!body.contains_ident("decoy_ident"));
+    assert!(body.contains_ident("buf"));
+}
+
+fn test_unsafe_attrs_and_extern_fn() {
+    let valid_src = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn exported_symbol(flag: bool) -> u32 {
+    u32::from(flag)
+}
+"#;
+    let parsed = ParsedSource::parse(valid_src).expect("valid Rust 2024 attrs");
+    assert!(parsed.has_unsafe_attr("no_mangle", None));
+    assert!(parsed.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!parsed.has_unsafe_attr("link_section", Some(".data")));
+    assert!(parsed.has_extern_fn("C", "exported_symbol", true));
+    assert!(!parsed.has_extern_fn("Rust", "exported_symbol", true));
+
+    let spoofed_src = r##"
+pub fn fake() {
+    let _ = r#"#[unsafe(no_mangle)] #[unsafe(link_section = ".text")] pub extern "C" fn exported_symbol"#;
+}
+"##;
+    let spoofed = ParsedSource::parse(spoofed_src).expect("spoofed source parses");
+    assert!(!spoofed.has_unsafe_attr("no_mangle", None));
+    assert!(!spoofed.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!spoofed.has_extern_fn("C", "exported_symbol", true));
+}
+
+fn test_safety_comments_and_cfg_test_spoofing() {
+    let valid = r#"
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    // SAFETY: المؤشر صالح ومُحاذى وفق عقد المتصل.
+    unsafe { core::ptr::read_volatile(p) }
+}
+
+#[cfg(test)]
+mod tests {
+    fn test_only_helper(p: *const u32) -> u32 {
+        unsafe { core::ptr::read_volatile(p) }
+    }
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(valid).is_ok(),
+        "valid SAFETY comment + cfg(test) block must pass"
+    );
+
+    let comment_bypass = r#"
+// #[cfg(test)]
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(comment_bypass).is_err(),
+        "comment containing #[cfg(test)] must not hide undocumented unsafe block"
+    );
+
+    let string_bypass = r#"
+const DECOY: &str = "
+#[cfg(test)]
+";
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(string_bypass).is_err(),
+        "multiline string containing #[cfg(test)] must not hide undocumented unsafe block"
+    );
+
+    let c_string_bypass = r##"
+const DECOY: &core::ffi::CStr = c"#[cfg(test)]";
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+"##;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(c_string_bypass).is_err(),
+        "c-string containing #[cfg(test)] must not hide undocumented unsafe block"
+    );
+}
+
+fn test_wildcard_match_arms_and_control_flow() {
+    let exhaustive = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        Color::Blue => false,
+    }
+}
+"#;
+    let p_ex = ParsedSource::parse(exhaustive).unwrap();
+    let b_ex = p_ex.fn_body("check").unwrap();
+    assert!(b_ex.has_match_on_ident("c"));
+    assert!(!b_ex.has_wildcard_match_arm());
+    assert!(p_ex.contains_variant_path("Color", "Red"));
+
+    let with_wild = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        _ => false,
+    }
+}
+"#;
+    let p_w = ParsedSource::parse(with_wild).unwrap();
+    assert!(p_w.fn_body("check").unwrap().has_wildcard_match_arm());
+
+    let with_catchall_ident = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        other => { let _ = other; false }
+    }
+}
+"#;
+    let p_id = ParsedSource::parse(with_catchall_ident).unwrap();
+    assert!(p_id.fn_body("check").unwrap().has_wildcard_match_arm());
+
+    let loop_early = FnBody::parse_block(
+        r#"
+        if a.len() != b.len() { return false; }
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            if x != y { return false; }
+        }
+        true
+        "#,
+    )
+    .unwrap();
+    assert!(loop_early.has_loop_early_exit());
+    assert!(!loop_early.has_equality_on_ident("a", false));
+
+    let loop_ct = FnBody::parse_block(
+        r#"
+        if a.len() != b.len() { return false; }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        std::hint::black_box(diff) == 0
+        "#,
+    )
+    .unwrap();
+    assert!(!loop_ct.has_loop_early_exit());
+    assert!(loop_ct.has_bitwise_op("^"));
+    assert!(loop_ct.has_bitwise_op("|="));
+    assert!(!loop_ct.has_bitwise_op("&"));
+    assert!(!loop_ct.has_equality_on_ident("a", false));
+}
+
+fn test_calls_drop_and_strict_provenance() {
+    let src = r#"
+struct Handle(*mut u8);
+impl Handle {
+    fn tag_addr(&self) -> usize { self.0.addr() }
+    fn with_tag(&self, tag: usize) -> *mut u8 { self.0.map_addr(|a| a | tag) }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        zeroize_mem(self.0);
+    }
+}
+fn bare_ref() {
+    let _ = core::ptr::read_volatile::<u32>;
+}
+"#;
+    let parsed = ParsedSource::parse(src).unwrap();
+    parsed.assert_strict_provenance("Handle");
+    assert!(!parsed.has_custom_drop_excluding("Handle"));
+    assert!(parsed.has_custom_drop_excluding("OtherType"));
+
+    let drop_body = parsed.drop_impl_body("Handle").expect("Handle::drop");
+    assert!(drop_body.contains_call("zeroize_mem"));
+
+    let bare = parsed.fn_body("bare_ref").unwrap();
+    assert!(
+        !bare.contains_call("read_volatile"),
+        "bare function item path must not count as a call expression"
+    );
+}
+
+fn test_drill_suite_runner_and_raii_cleanup() {
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_self_test");
+    let drills_dir: PathBuf = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    fs::write(
+        drills_dir.join("ok_bin.rs"),
+        "fn main() { assert_eq!(2 + 2, 4); }\n",
+    )
+    .unwrap();
+    fs::write(
+        drills_dir.join("ok_nostd.rs"),
+        "#![no_std]\npub fn add(a: u32, b: u32) -> u32 { a.wrapping_add(b) }\n",
+    )
+    .unwrap();
+
+    let suite = DrillSuite::new("self_test", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary("ok_bin.rs")
+        .add_nostd_lib("ok_nostd.rs")
+        .with_source_guard(|file, raw| {
+            let parsed = ParsedSource::parse(raw)?;
+            if file == "ok_nostd.rs" && !parsed.has_inner_attr("#![no_std]") {
+                return Err("missing #![no_std]".to_string());
+            }
+            Ok(())
+        });
+
+    let failures = suite.run_collecting_errors();
+    assert!(
+        failures.is_empty(),
+        "DrillSuite self-test failed unexpectedly: {failures:?}"
+    );
+}
+
+fn main() {
+    test_rust2024_literals_comments_and_lifetimes();
+    test_unsafe_attrs_and_extern_fn();
+    test_safety_comments_and_cfg_test_spoofing();
+    test_wildcard_match_arms_and_control_flow();
+    test_calls_drop_and_strict_provenance();
+    test_drill_suite_runner_and_raii_cleanup();
+    println!("ex-guard-kit self-tests: all 6 groups passed.");
+}

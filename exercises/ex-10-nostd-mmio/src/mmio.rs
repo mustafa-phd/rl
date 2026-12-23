@@ -242,10 +242,10 @@ mod tests {
             .join("mmio.rs");
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من ثوابت MMIO");
-        let prod_masked = rl_test_utils::source_guards::production_source(&raw_src);
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(&raw_src);
 
         if let Err(msg) = crate::verify_unique_fn_calls(
-            &prod_masked,
+            &parsed,
             "src/mmio.rs",
             "read",
             &[(
@@ -257,7 +257,7 @@ mod tests {
         }
 
         if let Err(msg) = crate::verify_unique_fn_calls(
-            &prod_masked,
+            &parsed,
             "src/mmio.rs",
             "write",
             &[(
@@ -268,9 +268,7 @@ mod tests {
             panic!("{msg}");
         }
 
-        if let Err(msg) =
-            rl_test_utils::source_guards::check_safety_comments_for_unsafe_blocks(&raw_src)
-        {
+        if let Err(msg) = ex_guard_kit::check_safety_comments_for_unsafe_blocks(&raw_src) {
             panic!("src/mmio.rs: {msg}");
         }
     }
@@ -321,10 +319,10 @@ mod tests {
             .join("mmio.rs");
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من spin_loop");
-        let prod_masked = rl_test_utils::source_guards::production_source(&raw_src);
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(&raw_src);
 
         if let Err(msg) = crate::verify_unique_fn_calls(
-            &prod_masked,
+            &parsed,
             "src/mmio.rs",
             "wait_ready",
             &[(

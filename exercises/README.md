@@ -1,10 +1,12 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** مستقلة بأسلوب **Rustlings** (**Rust 2024 Edition** على **`rustc 1.100.1+`**) بصفر تبعيات خارجية في الوضع الافتراضي (`cargo test` دون إنترنت)، ومع تبعية `loom = "0.7"` اختيارية فقط تحت `RUSTFLAGS="--cfg loom"` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، لكن اختباراته تفشل عمدًا عبر `todo!()` أو ثابت مكسور حتى تُصلحه بنفسك.
+مساحة عمل **Cargo Workspace** مستقلة بأسلوب **Rustlings** (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضمّ **(13 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل، وحزمة أدوات الاختبار والحراس الداخلية **`ex-guard-kit`** (`[dev-dependencies]` فقط)، إضافةً إلى `loom = "0.7"` اختياريًا تحت `RUSTFLAGS="--cfg loom"` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، لكن اختباراته تفشل عمدًا عبر `todo!()` أو ثابت مكسور حتى تُصلحه بنفسك.
 
 ## كيف تعمل المختبرات؟
 
-1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ توثيق `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 12، إلى جانب وحدات `src/*.rs` إضافية في الحزم متعددة الوحدات، واختبارات التكامل `ex-03-errors-and-macros/tests/semver_boundary.rs` و`ex-05-web-db/tests/drill_harness.rs` و`ex-06-web-security/tests/drills.rs` و`ex-09-constant-time/tests/tlv_differential.rs` و`ex-11-hardening/tests/hardening_structural.rs`).
+1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ توثيق `src/lib.rs` و`src/milestone.rs` والوحدات الإضافية في `src/*.rs`:
+   - **تغطية `src/milestone.rs`:** موجودة في جميع مختبرات المستويات الـ 12 (`ex-01-ownership`، `ex-02-typestate`، `ex-03-errors-and-macros`، `ex-04-atomics`، `ex-05-web-db`، `ex-06-web-security`، `ex-07-unsafe-ffi`، `ex-08-perf-swar`، `ex-09-constant-time`، `ex-10-nostd-mmio`، `ex-11-hardening`، `ex-12-invariants`).
+   - **اختبارات التكامل:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-06-web-security/tests/drills.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-11-hardening/tests/hardening_structural.rs`، والاختبارات الذاتية `ex-guard-kit/tests/guard_kit_tests.rs`.
 2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
 3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
 4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.
@@ -62,5 +64,5 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 ---
 
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
-- جميع المختبرات تعمل بصفر تبعيات خارجية وتُبنى في ثوانٍ دون اتصال بالإنترنت في الوضع الافتراضي (`cargo test`)، بينما يسحب خيار فحص النماذج الاختياري `RUSTFLAGS="--cfg loom"` في `ex-04-atomics` حزمة `loom = "0.7"` فقط.
+- جميع المختبرات تعمل بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، بينما تُستخدم حزمة **`ex-guard-kit`** داخليًا ضمن `[dev-dependencies]` فقط لتوحيد حراس الـ AST وتشغيل `drills/`، ويسحب خيار فحص النماذج الاختياري `RUSTFLAGS="--cfg loom"` في `ex-04-atomics` حزمة `loom = "0.7"` فقط.
 - بعد نجاح `cargo test --manifest-path exercises/Cargo.toml -p <crate>`، شغّل `cargo clippy --manifest-path exercises/Cargo.toml -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` عند توفر Miri).

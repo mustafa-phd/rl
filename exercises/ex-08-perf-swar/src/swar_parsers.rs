@@ -147,18 +147,17 @@ mod tests {
         }
 
         // فحص ثوابت المصدر: منع الالتفاف بحلقة بايت ببايت أو تحويل word إلى مصفوفة بايتات داخل delim_pair_mask_u64
-        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
-        let body = extract_fn_body(&prod_src, "delim_pair_mask_u64")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let body = parsed
+            .fn_body("delim_pair_mask_u64")
             .expect("يجب أن تبقى الدالة delim_pair_mask_u64 معرّفة في swar_parsers.rs");
-        for forbidden in ["for", "while", "loop"] {
-            assert!(
-                !contains_keyword(body, forbidden),
-                "يُمنع استخدام حلقة `{forbidden}` داخل delim_pair_mask_u64؛ نفّذ مقارنة SWAR متوازية على u64"
-            );
-        }
+        assert!(
+            !body.has_loop(),
+            "يُمنع استخدام حلقة (`for`/`while`/`loop`) داخل delim_pair_mask_u64؛ نفّذ مقارنة SWAR متوازية على u64"
+        );
         for byte_conv in ["to_le_bytes", "to_be_bytes", "to_ne_bytes"] {
             assert!(
-                !body.contains(byte_conv),
+                !body.contains_call(byte_conv),
                 "يُمنع تفكيك word عبر `{byte_conv}` داخل delim_pair_mask_u64"
             );
         }
@@ -180,15 +179,14 @@ mod tests {
             );
         }
 
-        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
-        let body = extract_fn_body(&prod_src, "prefix_or_u8")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let body = parsed
+            .fn_body("prefix_or_u8")
             .expect("يجب أن تبقى الدالة prefix_or_u8 معرّفة في swar_parsers.rs");
-        for forbidden in ["for", "while", "loop", "if", "match"] {
-            assert!(
-                !contains_keyword(body, forbidden),
-                "يُمنع استخدام `{forbidden}` داخل prefix_or_u8؛ نفّذها بعمليات بتّية بلا تفرّع ولا حلقات"
-            );
-        }
+        assert!(
+            !body.has_loop() && !body.has_branch(),
+            "يُمنع استخدام الحلقات أو التفرّع (`for`/`while`/`loop`/`if`/`match`) داخل prefix_or_u8؛ نفّذها بعمليات بتّية بلا تفرّع ولا حلقات"
+        );
     }
 
     #[test]
@@ -210,14 +208,14 @@ mod tests {
 
         assert_eq!(count_structural_commas(br##"{"a":"#{,}"},-1,-2"##), 2);
 
-        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
-        let body = extract_fn_body(&prod_src, "count_structural_commas")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let body = parsed
+            .fn_body("count_structural_commas")
             .expect("يجب أن تبقى الدالة count_structural_commas معرّفة في swar_parsers.rs");
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            body.contains("delim_pair_mask_u64")
-                && compact.contains("<<1")
-                && compact.contains("^="),
+            body.contains_call("delim_pair_mask_u64")
+                && body.body_compact().contains("<<1")
+                && body.has_bitwise_op("^="),
             "يجب أن تعتمد count_structural_commas على delim_pair_mask_u64 وتنفيذ shift-XOR مضمّن (<< 1 و ^=) بدل حلقة بايت ساذجة"
         );
     }
@@ -262,15 +260,14 @@ mod tests {
         assert_eq!(comment_span_mask_u64(0, 0, &mut full_carry), u64::MAX);
         assert_eq!(full_carry, 1);
 
-        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
-        let body = extract_fn_body(&prod_src, "comment_span_mask_u64")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let body = parsed
+            .fn_body("comment_span_mask_u64")
             .expect("يجب أن تبقى الدالة comment_span_mask_u64 معرّفة في swar_parsers.rs");
-        for forbidden in ["for", "while", "loop"] {
-            assert!(
-                !contains_keyword(body, forbidden),
-                "يُمنع استخدام حلقة `{forbidden}` داخل comment_span_mask_u64؛ نفّذها بلا تفرّع"
-            );
-        }
+        assert!(
+            !body.has_loop(),
+            "يُمنع استخدام حلقة (`for`/`while`/`loop`) داخل comment_span_mask_u64؛ نفّذها بلا تفرّع"
+        );
     }
 
     fn reference_is_rfc9110_tchar(b: u8) -> bool {
@@ -332,7 +329,7 @@ mod tests {
         }
 
         // فحص ثوابت المصدر: منع دوال is_ascii* القياسية واشتراط جدولَي Nibble ومسار SWAR ذي 64-بت
-        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
         for forbidden_helper in [
             "is_ascii_alphanumeric",
             "is_ascii_alphabetic",
@@ -341,35 +338,35 @@ mod tests {
             "is_ascii_punctuation",
             "is_ascii_whitespace",
             "is_ascii_control",
-            ".is_ascii()",
+            "is_ascii",
         ] {
             assert!(
-                !prod_src.contains(forbidden_helper),
+                !parsed.contains_call(forbidden_helper),
                 "يُمنع استخدام `{forbidden_helper}` داخل swar_parsers.rs؛ يجب تنفيذ تصنيف 2-LUT فعليًا"
             );
         }
 
-        let step_body = extract_fn_body(&prod_src, "http_tchar_2lut_step")
+        let step_body = parsed
+            .fn_body("http_tchar_2lut_step")
             .expect("يجب أن تبقى الدالة http_tchar_2lut_step معرّفة في swar_parsers.rs");
-        for forbidden in ["for", "while", "loop"] {
-            assert!(
-                !contains_keyword(step_body, forbidden),
-                "يُمنع استخدام حلقة `{forbidden}` داخل http_tchar_2lut_step"
-            );
-        }
-        let step_compact: String = step_body.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            step_compact.contains(">>4") && step_body.contains('['),
+            !step_body.has_loop(),
+            "يُمنع استخدام حلقة (`for`/`while`/`loop`) داخل http_tchar_2lut_step"
+        );
+        let step_compact = step_body.body_compact();
+        assert!(
+            step_compact.contains(">>4") && step_compact.contains('['),
             "يجب أن تفهرس http_tchar_2lut_step جدولَي Nibble باستخدام الإزاحة `>> 4` وفهرسة المصفوفة `[...]`"
         );
 
-        let validate_body = extract_fn_body(&prod_src, "validate_http_token_2lut")
+        let validate_body = parsed
+            .fn_body("validate_http_token_2lut")
             .expect("يجب أن تبقى الدالة validate_http_token_2lut معرّفة في swar_parsers.rs");
-        let has_word_load = validate_body.contains("from_le_bytes")
-            || validate_body.contains("from_ne_bytes")
-            || validate_body.contains("from_be_bytes");
+        let has_word_load = validate_body.contains_call("from_le_bytes")
+            || validate_body.contains_call("from_ne_bytes")
+            || validate_body.contains_call("from_be_bytes");
         assert!(
-            validate_body.contains("http_tchar_2lut_step") && has_word_load,
+            validate_body.contains_call("http_tchar_2lut_step") && has_word_load,
             "يجب أن تعتمد validate_http_token_2lut على مسار SWAR ذي 64-بت (from_le_bytes/from_ne_bytes) و http_tchar_2lut_step"
         );
     }
@@ -427,115 +424,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    fn strip_comments_and_tests(src: &str) -> String {
-        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let bytes = head.as_bytes();
-        let mut out = String::with_capacity(head.len());
-        let mut i = 0;
-        let mut block_depth = 0usize;
-        let mut in_string = false;
-
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    out.push(' ');
-                    i += 4;
-                    continue;
-                }
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
-                    out.push(' ');
-                    i += 3;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch = head[i..].chars().next().expect("valid utf-8 char");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-        let needle = format!("fn {fn_name}");
-        let start = src.find(&needle)?;
-        let rest = &src[start + needle.len()..];
-        let open_rel = rest.find('{')?;
-        let body_start = start + needle.len() + open_rel;
-        let mut depth = 0usize;
-        for (offset, ch) in src[body_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&src[body_start..=body_start + offset]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn contains_keyword(src: &str, kw: &str) -> bool {
-        let bytes = src.as_bytes();
-        let kw_bytes = kw.as_bytes();
-        let mut pos = 0;
-        while let Some(idx) = src[pos..].find(kw) {
-            let abs = pos + idx;
-            let before_ok =
-                abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
-            let after_idx = abs + kw_bytes.len();
-            let after_ok = after_idx >= bytes.len()
-                || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
-            if before_ok && after_ok {
-                return true;
-            }
-            pos = abs + 1;
-        }
-        false
     }
 }

@@ -926,63 +926,14 @@ mod tests {
 
     #[test]
     fn drills_compile_and_pass() {
-        use std::fs;
-        use std::path::Path;
-        use std::process::Command;
-
-        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
-        let expected_drills = [
-            "01_sealed_artifact_typestate.rs",
-            "02_repr_c_and_rust2024_unsafe.rs",
-            "03_uring_buffer_lifetime_escape.rs",
-            "04_non_cloneable_hsm_handle.rs",
-            "05_rodata_immutability_and_nospec.rs",
-        ];
-
-        let out_dir = std::env::temp_dir().join(format!(
-            "ex_11_drills_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-
-        let mut failures = Vec::new();
-        for file_name in expected_drills {
-            let src_path = drills_dir.join(file_name);
-            let stem = file_name.trim_end_matches(".rs");
-            let out_path = out_dir.join(stem);
-
-            let compile = Command::new("rustc")
-                .args(["--edition", "2024", "-D", "warnings"])
-                .arg(&src_path)
-                .arg("-o")
-                .arg(&out_path)
-                .output()
-                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
-
-            if !compile.status.success() {
-                let stderr = String::from_utf8_lossy(&compile.stderr);
-                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
-                continue;
-            }
-
-            let run = Command::new(&out_path)
-                .output()
-                .expect("فشل تشغيل الملف الثنائي للتدريب");
-            if !run.status.success() {
-                let stderr = String::from_utf8_lossy(&run.stderr);
-                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
-            }
-        }
-
-        let _ = fs::remove_dir_all(&out_dir);
-
-        assert!(
-            failures.is_empty(),
-            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
-            failures.join("\n---\n")
-        );
+        ex_guard_kit::DrillSuite::new("ex_11", env!("CARGO_MANIFEST_DIR"))
+            .binary_drills(&[
+                "01_sealed_artifact_typestate.rs",
+                "02_repr_c_and_rust2024_unsafe.rs",
+                "03_uring_buffer_lifetime_escape.rs",
+                "04_non_cloneable_hsm_handle.rs",
+                "05_rodata_immutability_and_nospec.rs",
+            ])
+            .run();
     }
 }

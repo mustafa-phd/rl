@@ -1,0 +1,25 @@
+[package]
+name = "ex-guard-kit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# تُشغَّل اختبارات الحزمة الذاتية عبر `tests/guard_kit_tests.rs` (`harness = false`) واختبارات
+# التوثيق (`doctest`) حتى يظل فحص فشل المختبرات المبدئية (`--workspace --tests`) خاليًا من
+# نتائج libtest ناجحة، بينما ينفّذ `cargo test -p ex-guard-kit` جميع اختبارات الحزمة بالكامل.
+test = false
+
+[[test]]
+name = "guard_kit_tests"
+harness = false
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+
+[lints]
+workspace = true
