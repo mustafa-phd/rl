@@ -1,4 +1,4 @@
-# 6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ScopedToken` & `Enterprise M2M`)
+# 6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)
 
 أقوى طبقة مصادقة (`Passkeys`/`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط نطاق الرموز (`Token Purpose Confusion`)** أو **ربط الهويات المؤسسية (`mTLS`/`DPoP`/`SCIM`/`Remember-Me`/`(iss, sub)`)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة الصالحة.
 
@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**.
 
 - **الدروس المرتبطة:** مستخرجات `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JOSE`/`PASETO`/`PKCE` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
-- **الحزمة المرجعية ومختبر البداية:** راجع `ScopedToken<S>` + `RecoveryService` و`RememberMeStore` و`OAuthMixUpGuard` (`RFC 9207`) في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
+- **الحزمة المرجعية والمختبر:** راجع `ScopedToken<S>` و`RecoveryService` و`RememberMeStore` و`OAuthMixUpGuard` ([`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)) و`KeyedTtlStore<D, V>` ([`src/modern_auth/keyed_store.rs`](../examples/level-06-web-security/src/modern_auth/keyed_store.rs): فصل نطاق `KeyDomain` وبصمات `CtDigest32` مع `ZeroizeOnDrop`)، وطبّق [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs).
 - **نظافة الأسرار المشتركة (`secret-primitives`):** تعتمد `level-06-web-security` على [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) لحماية رموز الاسترداد وبصماتها (`SecretString` و `CtDigest32` إلى جانب `SecretKeyBytes` و `SecretBuffer`) بضمانات **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
 
 ## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ActionTicket<K>`) وإبطال الجلسات
@@ -114,42 +114,42 @@ fn main() {
 - **`PhantomData<fn() -> K>`:** علامة شبحية صفرية الحجم (`0` بايت) ذات تباين طردي (**Covariant**) بلا `Drop Check`، تُثبّت معامل النوع `K` داخل `ActionTicket<K>` دون تسريب قيود `!Send`/`!Sync` من `K`.
 - **`pub struct InviteAccept(())` (و`MfaReset(())`):** حقل الوحدة الخاص `()` يمنع إنشاء علامة النطاق من خارج `ticket_auth` (`E0423`) مع بقاء الحجم صفر بايت (تفصيل النمط في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)).
 - **لماذا نُبطل التذكرة النشطة السابقة (`live.insert` ← `consumed.insert(prev)`)؟** لأن بقاء رابط استرداد قديم صالحًا بعد إصدار رابط جديد يوسّع نافذة الاستغلال إذا التُقط البريد الأقدم.
-- **توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين كلمة المرور قبول `ScopedToken<EmailVerifyScope>` صادر لتفعيل البريد الإلكتروني؟
+- **توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين `MFA` قبول `ActionTicket<InviteAccept>` صادر لقبول دعوة؟
 
 ### خطأ قريب (Near-Miss): خلط نطاق رموز الاسترداد (`Token Purpose Confusion`)
 
 ```rust
-mod recovery {
+mod ticket_auth {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
-    pub trait TokenScope: sealed::Sealed {}
+    pub trait TicketKind: sealed::Sealed {}
 
-    pub struct EmailVerifyScope(());
-    pub struct PasswordResetScope(());
-    impl sealed::Sealed for EmailVerifyScope {}
-    impl sealed::Sealed for PasswordResetScope {}
-    impl TokenScope for EmailVerifyScope {}
-    impl TokenScope for PasswordResetScope {}
+    pub struct InviteAccept(());
+    pub struct MfaReset(());
+    impl sealed::Sealed for InviteAccept {}
+    impl sealed::Sealed for MfaReset {}
+    impl TicketKind for InviteAccept {}
+    impl TicketKind for MfaReset {}
 
-    pub struct ScopedToken<S: TokenScope> {
-        _user_id: u64,
-        _scope: PhantomData<fn() -> S>,
+    pub struct ActionTicket<K: TicketKind> {
+        _account_id: u64,
+        _kind: PhantomData<fn() -> K>,
     }
 
-    pub fn issue_email_verify(user_id: u64) -> ScopedToken<EmailVerifyScope> {
-        ScopedToken { _user_id: user_id, _scope: PhantomData }
+    pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
+        ActionTicket { _account_id: account_id, _kind: PhantomData }
     }
 
-    pub fn complete_password_reset(_token: ScopedToken<PasswordResetScope>) {}
+    pub fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
 }
 
 fn main() {
-    let email_token = recovery::issue_email_verify(42);
-    // ❌ محاولة استغلال رمز تفعيل البريد الإلكتروني لتنفيذ إعادة تعيين كلمة المرور!
-    recovery::complete_password_reset(email_token); // E0308: expected `ScopedToken<PasswordResetScope>`, found `ScopedToken<EmailVerifyScope>`
+    let invite_ticket = ticket_auth::issue_invite(42);
+    // ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
+    ticket_auth::redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, found `ActionTicket<InviteAccept>`
 }
 ```
 
@@ -176,7 +176,7 @@ fn main() {
 - **اختطاف الدعوات (`Invite Hijacking`):**
   1. تسجيل مسبق لبريد غير موثّق (`victim@corp.com`) قبل وصول دعوة المنظمة، ثم قبول الدعوة تلقائيًا للحساب الذي يتحكم به المهاجم.
   2. تسريب رمز دعوة قابل للتخمين أو غير مقترن ببريد المدعو، مما يسمح لأي حساب آخر بقبولها والانضمام للمنظمة.
-  - **الدفاع:** ربط رمز الدعوة تشفيريًا ببريد المدعو المطبَّع (`NormalizedAddress`) و`tenant_id` والدور، واشتراط إثبات ملكية البريد (أو مصادقة `OIDC/SAML` موثّقة) قبل تفعيل العضوية.
+  - **الدفاع:** ربط رمز الدعوة تشفيريًا ببريد المدعو المطبَّع (`CanonicalSubjectId`) و`tenant_id` والدور، واشتراط إثبات ملكية البريد (أو مصادقة `OIDC/SAML` موثّقة) قبل تفعيل العضوية.
 
 ### 3. أنماط الهوية المؤسسية و`M2M` (`Enterprise & Machine-to-Machine Identity`)
 
@@ -195,7 +195,7 @@ fn main() {
 
 - **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):**
   - **آلية الهجوم:** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A` فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! ودون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`).
-  - **الدفاع (`OAuthMixUpGuard`):** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer`، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند فشل التحقق**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** لصد `Login CSRF`، وتحقّق حرفيًا من معرّف المصدِر `iss` (`RFC 9207`) أو خصّص `redirect_uri` مستقلًا لكل `IdP`.
+  - **الدفاع ضد خلط مزوّدي `OAuth`:** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer`، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند فشل التحقق**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** لصد `Login CSRF`، وتحقّق حرفيًا من معرّف المصدِر `iss` (`RFC 9207`) أو خصّص `redirect_uri` مستقلًا لكل `IdP`.
 - **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
   - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
   - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.
@@ -225,7 +225,7 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا ينهار الأمن عند ترك مسار استرداد ضعيف؟** لأن أمان المصادقة يتبع قاعدة **الحلقة الأضعف (Weakest-Link Principle)**؛ وجود `Passkeys` بأعلى معايير `FIDO2` لا يمنع الاستيلاء على الحساب إذا كان رابط إعادة تعيين كلمة المرور يسمح بـ `Host Header Poisoning` أو يستهلك الرمز على `GET` أو لا يُبطل الجلسات القائمة بعد التغيير.
-- **أين تتوقف ضمانات `Typestate` في Rust؟** تضمن Rust استحالة خلط `ScopedToken<EmailVerifyScope>` مع `ScopedToken<PasswordResetScope>` داخل الذاكرة، لكنها **لا تمنع** تسريب الرمز إذا سُجّل في `tracing`/Access Logs عبر معامل استعلام `GET ?token=...` أو أُرسل عبر قناة غير مشفّرة.
+- **أين تتوقف ضمانات `Typestate` في Rust؟** تضمن Rust استحالة خلط `ActionTicket<InviteAccept>` مع `ActionTicket<MfaReset>` داخل الذاكرة، لكنها **لا تمنع** تسريب الرمز إذا سُجّل في `tracing`/Access Logs عبر معامل استعلام `GET ?token=...` أو أُرسل عبر قناة غير مشفّرة.
 
 ## خطأ شائع
 
@@ -365,7 +365,7 @@ fn main() {
 ---
 
 - افصل نطاق رموز الاسترداد بالأنواع (`ActionTicket<K>`) مع إبطال أي رمز نشط سابق عند إعادة الإصدار ورفض المعرّفات المكرّرة أو المستهلَكة أو الأجنبية، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات و`Refresh Tokens` عند تغيير كلمة المرور.
-- استخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`، وربط الدعوات بالبريد المطبَّع (`NormalizedAddress`) و`tenant_id`.
+- استخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`، وربط الدعوات بالبريد المطبَّع (`CanonicalSubjectId`) و`tenant_id`.
 - اربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` (وربط `state` بـ `session_id` بزمن ثابت لصد `Login CSRF`)، و`Remember-Me` بقائمة سماح `cookie-octet` وكشف السرقة، وتدقيق ثنائي الفاعل لانتحال المدير (`RFC 8693`).
 
 **المصادر:** [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [RFC 6265 — HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/rfc6265)، [RFC 8693 — OAuth 2.0 Token Exchange](https://datatracker.ietf.org/doc/html/rfc8693)، [RFC 8705 — OAuth 2.0 Mutual-TLS](https://datatracker.ietf.org/doc/html/rfc8705)، [RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207)، [RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://datatracker.ietf.org/doc/html/rfc9449)، [CWE Top 25](https://cwe.mitre.org/top25/) | **السابق:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md) | **الدليل:** [دليل المستوى](./README.md)

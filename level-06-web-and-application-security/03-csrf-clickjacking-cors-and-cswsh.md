@@ -6,7 +6,7 @@
 
 **خريطة الدرس:** نبدأ بنموذج **HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin`، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
 
-- **التطبيق المرجعي المرافق:** راجع رموز `Double-Submit` الموقّعة وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي المرافق:** راجع رموز `Double-Submit` الموقّعة (واستهلاك `CsrfNonce` بالملكية `move` في `issue_token_with_nonce` لمنع إعادة استخدامه وقت الترجمة) وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
@@ -233,14 +233,14 @@ fn main() {
    - **ثغرة `Same-Site` مقابل `Same-Origin`:** تذكر أن `evil.example.com` و`app.example.com` هما **`same-site`**! لذا `SameSite` وحده لا يحمي من نطاق فرعي مخترَق.
 2. **التحقق من `Origin` و`Referer` و`Fetch Metadata`:**
    - ترويسات المتصفح المحمية **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`) و **`Sec-Fetch-Mode`** (`cors` / `navigate` / `no-cors`) لا يستطيع JavaScript في صفحة المهاجم تزويرها؛ ارفض أي طلب تعديل حالة يحمل `Sec-Fetch-Site: cross-site` أو `same-site`.
-   - **قاعدة `Sec-Fetch-Site: none` والغياب:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة) وتُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`/`OPTIONS`) فقط؛ أما في طلبات **`POST`/`PUT`/`PATCH`/`DELETE`** المغيِّرة للحالة فإن `verify_fetch_metadata` **يفشل بشكل مغلق (`Fail-Closed`)** عند `Sec-Fetch-Site: none` أو غياب الترويسة (`None`).
+   - **قاعدة `Sec-Fetch-Site: none` والغياب:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة) وتُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`/`OPTIONS`) فقط؛ أما في طلبات **`POST`/`PUT`/`PATCH`/`DELETE`** المغيِّرة للحالة فإن حارس `Fetch Metadata` **يفشل بشكل مغلق (`Fail-Closed`)** عند `Sec-Fetch-Site: none` أو غياب الترويسة (`None`).
    - **مسار التحويل الصارم (`verify_fetch_metadata_or_origin`):** تُحوّل هذه الدالة حالتَي `none` وغياب الترويسة إلزاميًا إلى التحقق الصارم من قائمة سماح `Origin`/`Referer` بمطابقة حرفية تامة (مع استخدام `Referer` كاحتياط للعملاء القدامى الذين لا يرسلون `Origin` فقط)، بدل اعتبار `none` تصريحًا مجانيًا!
 
 ### ب. فخاخ `CORS` والترويسات المخصّصة وحماية `Clickjacking`
 
 3. **فخاخ `CORS` القاتلة:**
    - **فخ عكس `Origin` مع `Access-Control-Allow-Credentials: true`:** نسخ قيمة ترويسة `Origin` القادمة من الطلب إلى `Access-Control-Allow-Origin` مع تفعيل `Credentials` يمنح **كل موقع على الإنترنت** صلاحية قراءة بيانات المستخدم المصادَق عليها بالكامل (أخطر من CSRF!).
-   - **فخ `Origin: null`:** يمكن لأي مهاجم توليد `Origin: null` عبر `<iframe sandbox="allow-scripts">`؛ لذلك ترفض `validate_cors_policy` القيمة `null` **دائمًا وبلا استثناء** بغض النظر عن حالة `Access-Control-Allow-Credentials` (وليس عند تفعيلها فقط).
+   - **فخ `Origin: null`:** يمكن لأي مهاجم توليد `Origin: null` عبر `<iframe sandbox="allow-scripts">`؛ لذلك ترفض سياسة `CORS` القيمة `null` **دائمًا وبلا استثناء** بغض النظر عن حالة `Access-Control-Allow-Credentials` (وليس عند تفعيلها فقط).
 4. **فرض `Content-Type: application/json` وترويسات مخصصة:**
    - اشتراط `Content-Type: application/json` أو ترويسة مخصصة مثل `X-Requested-With` يجبر المتصفح على إرسال طلب `OPTIONS Preflight` يخضع لسياسة `CORS` الصارمة.
 5. **الدفاع ضد `Clickjacking`:**

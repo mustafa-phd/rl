@@ -249,63 +249,63 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 **نقطة فحص قبل الخطأ القريب:**
 - **إغلاق تسلسل المصادقة بـ `Typestate` ومنع تثبيت الجلسة:** ختم `TrustTier: sealed::Sealed` داخل `mod step_up` واستهلاك `self` بالقيمة في `elevate(self, ...)` يمنعان القفز إلى `StepUpTier` أو إعادة استخدام `token` قبل الترقية (`rot-*`)؛ وعند إضافة تحقق `JWT` الكامل كما في الدرسين 5.3 و9.2ب تُفرض كذلك شروط `nbf < exp` و`iat < exp` و`iat <= now.saturating_add(30)` وسقف العمر عبر `exp.saturating_sub(iat) > 3_600` و`now.saturating_sub(iat) > 3_600`.
 - **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
-- **توقّع الخطأ القريب:** عند تمرير `&AuthSession<PasswordVerified>` إلى دالة تتطلب `&AuthSession<MfaVerified>`، في أي مرحلة يُرفَض الخطأ؟
+- **توقّع الخطأ القريب:** عند تمرير `&ElevatedSession<PrimaryTier>` إلى دالة تتطلب `&ElevatedSession<StepUpTier>`، في أي مرحلة يُرفَض الخطأ؟
 
 ### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
 
 ```rust
-mod auth {
+mod step_up {
     use std::marker::PhantomData;
 
     mod sealed { pub trait Sealed {} }
-    pub trait AuthState: sealed::Sealed {}
+    pub trait TrustTier: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct PasswordVerified(());
-    pub struct MfaVerified(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for PasswordVerified {}
-    impl sealed::Sealed for MfaVerified {}
-    impl AuthState for Unauthenticated {}
-    impl AuthState for PasswordVerified {}
-    impl AuthState for MfaVerified {}
+    pub struct GuestTier(());
+    pub struct PrimaryTier(());
+    pub struct StepUpTier(());
+    impl sealed::Sealed for GuestTier {}
+    impl sealed::Sealed for PrimaryTier {}
+    impl sealed::Sealed for StepUpTier {}
+    impl TrustTier for GuestTier {}
+    impl TrustTier for PrimaryTier {}
+    impl TrustTier for StepUpTier {}
 
-    pub trait PasswordVerifier { fn verify_password(&self, password: &str) -> bool; }
-    pub trait MfaVerifier { fn verify_mfa(&self, otp_code: &str) -> bool; }
+    pub trait PrimaryFactorVerifier { fn verify_primary(&self, secret: &str) -> bool; }
+    pub trait StepUpVerifier { fn verify_step_up(&self, code: &str) -> bool; }
 
-    pub struct AuthSession<State: AuthState> {
-        session_id: String,
-        _state: PhantomData<fn() -> State>,
+    pub struct ElevatedSession<Tier: TrustTier> {
+        token: String,
+        _tier: PhantomData<fn() -> Tier>,
     }
 
-    impl AuthSession<Unauthenticated> {
-        pub fn new(session_id: impl Into<String>) -> Self {
-            Self { session_id: session_id.into(), _state: PhantomData }
+    impl ElevatedSession<GuestTier> {
+        pub fn start(token: impl Into<String>) -> Self {
+            Self { token: token.into(), _tier: PhantomData }
         }
-        pub fn verify_password(
+        pub fn pass_primary(
             self,
-            password: &str,
-            verifier: &impl PasswordVerifier,
-        ) -> Result<AuthSession<PasswordVerified>, &'static str> {
-            if !verifier.verify_password(password) { return Err("invalid credentials"); }
-            Ok(AuthSession { session_id: self.session_id, _state: PhantomData })
+            secret: &str,
+            verifier: &impl PrimaryFactorVerifier,
+        ) -> Result<ElevatedSession<PrimaryTier>, &'static str> {
+            if !verifier.verify_primary(secret) { return Err("invalid credentials"); }
+            Ok(ElevatedSession { token: self.token, _tier: PhantomData })
         }
     }
 }
 
-use auth::{AuthSession, MfaVerified, PasswordVerifier};
+use step_up::{ElevatedSession, PrimaryFactorVerifier, StepUpTier};
 
-struct FixedPwVerifier;
-impl PasswordVerifier for FixedPwVerifier {
-    fn verify_password(&self, password: &str) -> bool { password == "s3cr3t!" }
+struct FixedPrimaryVerifier;
+impl PrimaryFactorVerifier for FixedPrimaryVerifier {
+    fn verify_primary(&self, secret: &str) -> bool { secret == "s3cr3t!" }
 }
 
-fn perform_privileged_action(_session: &AuthSession<MfaVerified>) {}
+fn perform_privileged_action(_session: &ElevatedSession<StepUpTier>) {}
 
 fn main() {
-    let step1 = AuthSession::new("sess-42").verify_password("s3cr3t!", &FixedPwVerifier).unwrap();
-    // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PasswordVerified مباشرة للعملية الحساسة
-    perform_privileged_action(&step1); // E0308: expected `&AuthSession<MfaVerified>`, found `&AuthSession<PasswordVerified>`
+    let step1 = ElevatedSession::start("sess-42").pass_primary("s3cr3t!", &FixedPrimaryVerifier).unwrap();
+    // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PrimaryTier مباشرة للعملية الحساسة
+    perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUpTier>`, found `&ElevatedSession<PrimaryTier>`
 }
 ```
 
