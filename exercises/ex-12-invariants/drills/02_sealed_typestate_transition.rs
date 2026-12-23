@@ -1,53 +1,56 @@
 //! تدريب 02 — منع الانتقال غير الصالح وإعادة الاستخدام في `Sealed Typestate` (`E0599`).
 //!
-//! المهمة: يحاول `main` اعتماد معاملة في حالة `Draft` قبل توقيعها (`E0599`)، ثم يعيد استخدام
-//! `draft` بعد نقله (وهو ما يرفضه فاحص الاستعارة بعد إصلاح الانتقال). أصلح تدفق الانتقالات الخطّية في `main` دون تعديل وحدة `tx`.
+//! المهمة: يحاول `main` ترقية إصدار في حالة `Staged` قبل اعتماده (`E0599`)، ثم يعيد استخدام
+//! `staged` بعد نقله (وهو ما يرفضه فاحص الاستعارة بعد إصلاح الانتقال).
+//! أصلح تدفق الانتقالات الخطّية في `main` دون تعديل وحدة `deploy`.
 
-mod tx {
+#![forbid(unsafe_code)]
+
+mod deploy {
     use core::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait TxState: sealed::Sealed {}
+    pub trait DeployStage: sealed::Sealed {}
 
     #[derive(Debug)]
-    pub struct Draft(());
+    pub struct Staged(());
     #[derive(Debug)]
-    pub struct Signed(());
+    pub struct Approved(());
     #[derive(Debug)]
-    pub struct Committed(());
+    pub struct Released(());
 
-    impl sealed::Sealed for Draft {}
-    impl sealed::Sealed for Signed {}
-    impl sealed::Sealed for Committed {}
-    impl TxState for Draft {}
-    impl TxState for Signed {}
-    impl TxState for Committed {}
+    impl sealed::Sealed for Staged {}
+    impl sealed::Sealed for Approved {}
+    impl sealed::Sealed for Released {}
+    impl DeployStage for Staged {}
+    impl DeployStage for Approved {}
+    impl DeployStage for Released {}
 
     #[derive(Debug)]
-    pub struct SealedTx<S: TxState> {
-        id: u64,
-        amount: u64,
-        _state: PhantomData<fn() -> S>,
+    pub struct ReleasePipeline<S: DeployStage> {
+        service: &'static str,
+        version: u16,
+        _stage: PhantomData<fn() -> S>,
     }
 
-    impl SealedTx<Draft> {
-        pub const fn new_draft(id: u64, amount: u64) -> Self {
+    impl ReleasePipeline<Staged> {
+        pub const fn stage(service: &'static str, version: u16) -> Self {
             Self {
-                id,
-                amount,
-                _state: PhantomData,
+                service,
+                version,
+                _stage: PhantomData,
             }
         }
 
-        pub fn sign(self, valid: bool) -> Result<SealedTx<Signed>, Self> {
-            if valid {
-                Ok(SealedTx {
-                    id: self.id,
-                    amount: self.amount,
-                    _state: PhantomData,
+        pub fn approve(self, reviewer_ok: bool) -> Result<ReleasePipeline<Approved>, Self> {
+            if reviewer_ok {
+                Ok(ReleasePipeline {
+                    service: self.service,
+                    version: self.version,
+                    _stage: PhantomData,
                 })
             } else {
                 Err(self)
@@ -55,30 +58,30 @@ mod tx {
         }
     }
 
-    impl SealedTx<Signed> {
-        pub fn commit(self) -> SealedTx<Committed> {
-            SealedTx {
-                id: self.id,
-                amount: self.amount,
-                _state: PhantomData,
+    impl ReleasePipeline<Approved> {
+        pub fn promote(self) -> ReleasePipeline<Released> {
+            ReleasePipeline {
+                service: self.service,
+                version: self.version,
+                _stage: PhantomData,
             }
         }
     }
 
-    impl SealedTx<Committed> {
-        pub const fn receipt(&self) -> (u64, u64) {
-            (self.id, self.amount)
+    impl ReleasePipeline<Released> {
+        pub const fn summary(&self) -> (&'static str, u16) {
+            (self.service, self.version)
         }
     }
 }
 
 fn main() {
-    let draft = tx::SealedTx::new_draft(42, 900);
+    let staged = deploy::ReleasePipeline::stage("api-gateway", 14);
 
-    // خطأ مقصود (E0599): لا يمكن استدعاء `commit` على `SealedTx<Draft>` قبل `sign`.
-    let committed = draft.commit();
-    // خطأ مقصود (E0382): استهلك الانتقال الخطّي `draft` ولا يمكن إعادة توقيعه.
-    let _again = draft.sign(true);
+    // خطأ مقصود (E0599): لا يمكن استدعاء `promote` على `ReleasePipeline<Staged>` قبل `approve`.
+    let released = staged.promote();
+    // خطأ مقصود (E0382): استهلك الانتقال الخطّي `staged` ولا يمكن إعادة اعتماده.
+    let _again = staged.approve(true);
 
-    assert_eq!(committed.receipt(), (42, 900));
+    assert_eq!(released.summary(), ("api-gateway", 14));
 }

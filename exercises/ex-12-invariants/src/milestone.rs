@@ -374,6 +374,37 @@ mod tests {
         assert_eq!(ledger.last_seq(), Some(10));
         assert_eq!(ledger.applied_txs(), 1);
         assert!(ledger.verify_conservation());
+
+        // اختبار سلبي: إفساد رصيد حساب لكسر ثابت حفظ الكتلة النقدية (مجموع الأرصدة != total_supply)
+        let mut drifted = ledger.clone();
+        drifted.balances[0] += 1;
+        assert!(
+            !drifted.verify_conservation(),
+            "يجب أن تكتشف verify_conservation أي انحراف بين مجموع الأرصدة و total_supply"
+        );
+
+        // اختبار سلبي: فيضان مجموع الأرصدة عن u64::MAX يجب أن يُرجع false لا panic! أو true
+        let overflowed = Ledger {
+            balances: [u64::MAX, 1, 0],
+            total_supply: 0,
+            applied_txs: 0,
+            last_seq: None,
+        };
+        assert!(
+            !overflowed.verify_conservation(),
+            "يجب أن تُرجع verify_conservation القيمة false عند فيضان مجموع الأرصدة عن u64::MAX"
+        );
+
+        let saturated_overflow = Ledger {
+            balances: [u64::MAX, 1, 0],
+            total_supply: u64::MAX,
+            applied_txs: 0,
+            last_seq: None,
+        };
+        assert!(
+            !saturated_overflow.verify_conservation(),
+            "يجب أن ترفض verify_conservation الفيضان حتى لو طابق total_supply القيمة u64::MAX"
+        );
     }
 
     #[test]

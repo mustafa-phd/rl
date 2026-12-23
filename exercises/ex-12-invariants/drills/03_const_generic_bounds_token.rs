@@ -1,34 +1,49 @@
-//! تدريب 03 — حراسة الحدود عبر `const` Generics (`E0308`: عدم تطابق سعة رمز الإثبات).
+//! تدريب 03 — حراسة الحدود عبر `const` Generics (`E0308`: عدم تطابق عرض رمز الإثبات).
 //!
-//! المهمة: يمرّر `main` رمز فهرس `BoundedIndex<8>` إلى مصفوفة طولها `4`، فيمنع المترجم
-//! خطر تجاوز الحدود وقت الترجمة (`E0308`). أصلح إنشاء الرمز والفهرسة في `main`
-//! مع التحقق من رفض الفهرس الخارج عن الحد (`4`) دون تعديل توقيع `read_slot`.
+//! المهمة: يمرّر `main` مؤشر إطار `FrameCursor<8>` إلى مصفوفة قنوات عرضها `4`، فيمنع
+//! المترجم خطر تجاوز الحدود وقت الترجمة (`E0308`). أصلح إنشاء المؤشر في `main` مع التحقق
+//! من رفض الإزاحة الخارجة عن الحد (`4`) دون تعديل توقيع `write_lane`.
 
-mod bounds {
+#![forbid(unsafe_code)]
+
+mod frame {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct BoundedIndex<const N: usize>(usize);
+    pub struct FrameCursor<const WIDTH: usize> {
+        offset: usize,
+    }
 
-    impl<const N: usize> BoundedIndex<N> {
-        pub const fn new(idx: usize) -> Option<Self> {
-            if idx < N { Some(Self(idx)) } else { None }
+    impl<const WIDTH: usize> FrameCursor<WIDTH> {
+        pub const fn at(offset: usize) -> Option<Self> {
+            if offset < WIDTH {
+                Some(Self { offset })
+            } else {
+                None
+            }
         }
 
-        pub const fn get(self) -> usize {
-            self.0
+        pub const fn offset(self) -> usize {
+            self.offset
         }
     }
 
-    pub const fn read_slot<const N: usize>(table: &[u32; N], idx: BoundedIndex<N>) -> u32 {
-        table[idx.get()]
+    pub fn write_lane<const WIDTH: usize>(
+        frame: &mut [u16; WIDTH],
+        cursor: FrameCursor<WIDTH>,
+        value: u16,
+    ) -> u16 {
+        let prev = frame[cursor.offset()];
+        frame[cursor.offset()] = value;
+        prev
     }
 }
 
 fn main() {
-    let slots = [10u32, 20, 30, 40];
-    // خطأ مقصود (E0308): سعة رمز الفهرس (8) لا تطابق طول المصفوفة (4).
-    let wrong_idx = bounds::BoundedIndex::<8>::new(2).expect("valid index");
-    let value = bounds::read_slot(&slots, wrong_idx);
+    let mut lanes = [100u16, 200, 300, 400];
+    // خطأ مقصود (E0308): عرض مؤشر الإطار (8) لا يطابق عدد قنوات المصفوفة (4).
+    let wrong_cursor = frame::FrameCursor::<8>::at(2).expect("valid offset");
+    let prev = frame::write_lane(&mut lanes, wrong_cursor, 999);
 
-    assert_eq!(value, 30);
-    assert_eq!(bounds::BoundedIndex::<4>::new(4), None);
+    assert_eq!(prev, 300);
+    assert_eq!(lanes[2], 999);
+    assert_eq!(frame::FrameCursor::<4>::at(4), None);
 }
