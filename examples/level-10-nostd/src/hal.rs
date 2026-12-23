@@ -101,13 +101,12 @@ mod tests {
             if self.fail {
                 return Err(());
             }
-            if write.len() >= 2 {
-                self.last_tx = [write[0], write[1]];
+            if write.len() != 2 || read.len() != 2 {
+                return Err(());
             }
-            if read.len() >= 2 {
-                read[0] = 0x00;
-                read[1] = self.temp;
-            }
+            self.last_tx = [write[0], write[1]];
+            read[0] = 0x00;
+            read[1] = self.temp;
             Ok(())
         }
     }
@@ -180,6 +179,7 @@ mod tests {
         spi_err.fail = true;
         let mut broken_spi = TempSensor::new(spi_err, MockPin::new());
         assert_eq!(broken_spi.poll_and_alert(75), Err(DriverError::Spi));
+        assert_eq!(broken_spi.alert_led.states(), &[]);
 
         let mut pin_err = MockPin::new();
         pin_err.fail_on_low = true;
