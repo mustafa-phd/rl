@@ -4,7 +4,7 @@
 //! ML-KEM-768 + HKDF-SHA256 الهجين + AES-256-GCM + ML-DSA-65 + التأطير الثنائي صفري النسخ.
 
 use level_09_crypto_pqc::{
-    HybridKeyBinding, aead, derive_hybrid_session_key_with_roles, framing, pqc,
+    HybridKeyBinding, MlKem768Ciphertext, aead, derive_hybrid_session_key_with_roles, framing, pqc,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         HybridKeyBinding::X25519MlKem768 {
             initiator_public: &initiator_x25519_pub,
             responder_public: &responder_x25519_pub,
-            kem_ciphertext: &kem_ct,
+            kem_ciphertext: MlKem768Ciphertext::try_from_bytes(&kem_ct)?,
             transcript_context: b"level-09-session-key",
         },
     )?;
