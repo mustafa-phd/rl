@@ -573,14 +573,39 @@ fn main() {
 
 **حدود الملكية والترابط المنهجي:**
 
-- **نطاق هذا الدرس (`9.1`):** تنسيق السلك الثنائي، التحليل الصفري النسخ (`Cursor<'a>` / `zerocopy`)، آلات حالة تأطير TCP، وهندسة `MTU`/`MSS`.
-- **النقل المشفّر والمفاتيح العتادية:** يغطّي [11.3 النقل الآمن والمفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md) تشريح **TLS 1.3** (`rustls`) و**QUIC**/`0-RTT Replay` (`quinn`) وأنماط **Noise** `XX`/`IK`/`NK` ومقاومة KCI (`snow`) وإدارة `HSM`/`TPM 2.0`/`PKCS#11`.
+- **نطاق هذا الدرس (`9.1`):** تنسيق السلك الثنائي، التحليل الصفري النسخ (`Cursor<'a>` / `zerocopy`)، آلات حالة تأطير TCP، هندسة `MTU`/`MSS`، وتشريح بروتوكولات النقل الآمن (**TLS 1.3**، **QUIC**، و**Noise**).
+- **قراءة تعمّقية اختيارية:** للتكامل العتادي بين `rustls::sign::SigningKey` ووحدات `HSM`/`PKCS#11` مع مختبرات `examples/level-11-security`، يمكنك مراجعة [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-### اختيار طبقة النقل الآمن فوق السلك (`TLS 1.3` / `QUIC` / `Noise`)
+### تشريح بروتوكولات النقل الآمن فوق السلك (`TLS 1.3` / `QUIC` / `Noise`)
 
-- **TLS 1.3 (`rustls`):** فوق TCP مع مصافحة `1-RTT` وسرية أمامية إلزامية (`PFS`)، لكنه يرث حجب رأس الطابور (`TCP HoL Blocking`).
-- **QUIC (`quinn`):** فوق UDP بتدفّقات مستقلة وتهجير عبر `Connection ID`؛ احذر من إعادة إرسال `0-RTT` مع العمليات غير متكافئة التكرار (`Non-Idempotent`).
-- **Noise (`snow`):** مصافحات خفيفة (`Noise_XX`/`Noise_IK`) بلا X.509، وتحتاج تأطير طول وتثبيت مفاتيح صريحين (التفاصيل والمقارنة الكاملة في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md)).
+تشفير النقل يحمي البايتات على السلك قبل أن يلمسها محلّلك؛ كل بروتوكول يحلّ معادلة مختلفة بين الكمون ونموذج الثقة وأنماط الفشل:
+
+#### 1. **TLS 1.3** (`rustls` — RFC 8446)
+
+- **مصافحة `1-RTT` وسرية أمامية إلزامية (`PFS`):** يرسل العميل `ClientHello` متضمنًا حصة تبادل المفاتيح العابرة (`key_share` مثل `X25519` أو الهجين `X25519MLKEM768`) في الدورة الأولى؛ يردّ الخادم بـ `ServerHello + key_share` ثم يشفّر بقية المصافحة (`EncryptedExtensions`، `Certificate`، `CertificateVerify`، `Finished`) فورًا مع إلغاء تبادل مفاتيح RSA الثابت نهائيًا.
+- **بصمة المصافحة (`Transcript-Hash`) وفصل سياق `CertificateVerify`:** يراكم الطرفان تجزئة كل رسائل المصافحة لمنع هجمات خفض الإصدار (`Downgrade`). يوقّع الخادم على مدخل مُركَّب وفق RFC 8446 §4.4.3 (`[0x20; 64] || "TLS 1.3, server CertificateVerify" || 0x00 || Transcript-Hash`) لعزل توقيعات TLS 1.3 عن الإصدارات الأقدم.
+- **المصادقة المتبادلة (`mTLS`) وإبطال الشهادات:** يطلب الخادم `CertificateRequest` ليتحقق من شهادة العميل في اتصال الخدمات الداخلية؛ ولتفادي كلفة استعلامات CRL/OCSP، يُعتمد **`OCSP Stapling`** أو شهادات قصيرة العمر تُدوَّر تلقائيًا عبر `SPIFFE`/`SPIRE`، مع سجلات **`Certificate Transparency`** لكشف الشهادات المزوّرة.
+
+#### 2. **QUIC** (`quinn` — RFC 9000 / RFC 9001)
+
+- **تدفّقات مستقلة بلا حجب رأس الطابور (`No TCP HoL Blocking`):** يعمل QUIC فوق UDP مع دمج TLS 1.3 في طبقة النقل؛ ضياع حزمة في تدفّق `Stream A` لا يوقف تسليم بايتات `Stream B`، خلافًا لـ HTTP/2 فوق TCP.
+- **تهجير الاتصال عبر `Connection ID` (`CID`):** يُعرَّف الاتصال بمعرّف عشوائي لا برباعية `(IP, Port)`، فيستمر الاتصال عند انتقال الجهاز بين Wi-Fi و5G بلا إعادة مصافحة.
+- **هجوم إعادة `0-RTT` (`0-RTT Replay Attack`) وضوابطه الإلزامية:** عند استئناف جلسة، يسمح `0-RTT` بإرسال بيانات تطبيق في أول حزمة قبل ردّ الخادم؛ يستطيع المهاجم التقاطها وإعادة إرسالها لتنفيذ الطلب مرتين. الضوابط الإلزامية ثلاثة: (1) حصر `0-RTT` في العمليات **متكافئة التكرار (`Idempotent`)** فقط (ممنوع للتحويلات أو `POST` غير المحمي)، (2) **تذاكر جلسة أحادية الاستخدام (`Single-Use Tickets`)**، و(3) **سجلات حظر زمنية (`Strike Registers`)** بنافذة عمر قصيرة.
+
+#### 3. **Noise Protocol** (`snow`) — أنماط `XX`/`IK`/`NK` ومقاومة **KCI**
+
+يوفر إطار **Noise** مصافحات حتمية خفيفة بلا شهادات X.509 ولا سلسلة CA، ويحتاج عند نقله فوق TCP لتأطير طول **`u16` Big-Endian** (حد الرسالة `65535` بايت):
+
+- **`Noise_XX` (`-> e`, `<- e, ee, s, es`, `-> s, se`):** لا يعرف المبادر المفتاح الثابت للخادم مسبقًا؛ يحقق مصادقة متبادلة خلال `1.5-RTT` بشرط فحص `remote_static_public_key()` فور انتهاء المصافحة ومقارنتها بمفتاح مثبّت بزمن ثابت (`subtle::ConstantTimeEq`).
+- **`Noise_IK` (`-> e, es, s, ss`, `<- e, ee, se`):** يعرف المبادر المفتاح العام الثابت للخادم مسبقًا (أسلوب WireGuard بـ `1-RTT`)؛ مناسب لأنفاق VPN والخدمات المقترنة بمفاتيح مثبّتة (`Pinned Keys`).
+- **`Noise_NK` (`-> e, es`, `<- e, ee`):** يعرف المبادر مفتاح الخادم الثابت بينما يبقى العميل مجهول الهوية بلا مفتاح ثابت للعميل.
+- **مقاومة انتحال الهوية بعد تسريب المفتاح (`KCI Resistance`):** في `Noise_XX` و`Noise_IK`، حتى لو سرق مهاجم المفتاح الثابت للضحية `A`، يعجز عن انتحال شخصية `B` أمام `A` بعد مزج التبادلات العابرة (`ee` و`se`/`es`). **قيد حرج (مواصفة Noise §7.6):** حمولة `0-RTT` في الرسالة الأولى من `Noise_IK` تظل معرّضة لهجوم KCI حتى تمزج الرسالة الثانية عملية `se`؛ بينما `Noise_NK` بلا مصادقة عميل أصلًا.
+
+| البروتوكول والحزمة | طبقة النقل | تكلفة المصافحة | نموذج الهوية | أنماط الفشل الحرجة |
+| --- | --- | --- | --- | --- |
+| **`TLS 1.3` (`rustls`)** | فوق `TCP` (يرث حجب رأس الطابور) | `1-RTT` (`0-RTT` للاستئناف) | شهادات `X.509` + سلسلة `CA` أو `mTLS` | تعطيل التحقق من اسم المضيف، إهمال إبطال الشهادات، أو إساءة `0-RTT` |
+| **`QUIC` (`quinn`)** | فوق `UDP` (تدفّقات مستقلة + `CID`) | `1-RTT` مدمج مع `TLS 1.3` (`0-RTT` اختياري) | شهادات `X.509` (`TLS 1.3` مدمج) | إعادة إرسال `0-RTT` لعمليات غير متكافئة التكرار، أو تضخيم `UDP` بلا تحقق عنوان |
+| **`Noise` (`snow`)** | محايد (فوق `UDP` أو `TCP` بتأطير `u16 BE`) | `1-RTT` (`IK`/`NK`) أو `1.5-RTT` (`XX`) | مفاتيح عامة ثابتة مثبّتة بلا `X.509`/`CA` | نسيان فحص `remote_static` بعد `XX`، أو الوثوق بـ KCI في حمولة `IK` الأولى |
 
 ### هندسة `MTU` و`MSS` وتجنّب التجزئة (`Fragmentation`)
 
@@ -698,4 +723,4 @@ fn main() -> io::Result<()> {
 - على TCP، استخدم `read_exact` أو آلة حالة تراكمية محدودة السعة، وافحص `version` و`len <= MAX_PAYLOAD` قبل أي تخصيص، وطبّق مهل قراءة ومهلة إجمالية ضد Slowloris.
 - حدّد `Big-Endian` صراحةً (`from_be_bytes`) ولا تحوّل `&[u8]` إلى `&Struct` بـ `transmute`؛ اختر `TLS 1.3`/`QUIC` (بلا عمليات غير متكافئة التكرار في `0-RTT`)/`Noise` مع احترام `MTU`/`MSS`.
 
-**المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 9000 (QUIC)](https://datatracker.ietf.org/doc/html/rfc9000)، [Noise Protocol Framework](https://noiseprotocol.org/)، [`zerocopy`](https://docs.rs/zerocopy/)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-08-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](02-classical-crypto-constant-time-and-zeroize.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 9000 (QUIC)](https://datatracker.ietf.org/doc/html/rfc9000)، [Noise Protocol Framework](https://noiseprotocol.org/)، [`rustls`](https://docs.rs/rustls/)، [`quinn`](https://docs.rs/quinn/)، [`zerocopy`](https://docs.rs/zerocopy/)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](../level-08-performance-profiling-simd/05-simd-parsers-bitmasks-and-branchless-scanners.md) | **التالي:** [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](02-classical-crypto-constant-time-and-zeroize.md) | **الدليل:** [دليل المستوى](./README.md)

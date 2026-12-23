@@ -359,12 +359,87 @@ fn derive_directional_keys(
 - **فصل الهوية عن الجلسة:** تُستخدم مفاتيح الهوية طويلة الأمد (**Ed25519**) للمصادقة والتوقيع فقط، بينما يُولَّد زوج **X25519 عابر (`Ephemeral`)** لكل جلسة ويُصفَّر فور اشتقاق مفاتيح الجلسة. إذا سُرق مفتاح الخادم الدائم بعد عام، تظل الجلسات المسجَّلة سابقًا غير قابلة لفك التشفير.
 - **عتبات التدوير الإلزامية:** دوّر مفتاح حركة المرور (عبر `KeyUpdate` أو إعادة اشتقاق) عند تحقق **أول** حد من ثلاثة: (1) عدد الرسائل ($2^{23}$ حزمة مشفّرة في QUIC وفق RFC 9001 §6.6، أو $2^{24.5}$ سجلًا كامل الحجم في TLS 1.3 وفق RFC 8446 §5.5)، (2) حدّ الفشل في فك التشفير ($2^{52}$ حزمة فاشلة في QUIC)، أو (3) مدة زمنية محددة (مثل 1–24 ساعة للجلسات النشطة).
 
-### 3. حدود الثقة العتادية (`HSM` / `TPM` / `KMS`)
+### 3. حدود الثقة العتادية (`HSM` / `TPM 2.0` / `KMS`) والتشفير المغلَّف
 
-لماذا لا يجوز إبقاء مفاتيح التوقيع الجذرية أو مفاتيح التشفير الرئيسية (`KEK`) في ذاكرة RAM لعملية التطبيق؟ لأن أي ثغرة تسريب ذاكرة، أو ملف تفريغ أعطال (`core dump`)، أو اختراق للحاوية يسرق المفتاح بصمت ويمكن المهاجم من تقليد هويتك للأبد دون أثر.
+إبقاء مفاتيح التوقيع الجذرية أو مفاتيح التشفير الرئيسية (`KEK`) في ذاكرة `RAM` يعرّضها للسرقة الصامتة عبر أي ثغرة تسريب ذاكرة أو ملف تفريغ أعطال (`core dump`). الحل الإنتاجي هو حصر المفتاح داخل سيليكون معزول والتعامل معه عبر **مقبض معتم (`Opaque Handle`)** فقط.
 
-- **حدود عدم التصدير (`Non-Exportable Boundary`):** يبقى المفتاح الجذري محبوسًا داخل معالج أمني معزول (**HSM** عبر واجهة PKCS#11 وحزمة `cryptoki`، أو شريحة **TPM 2.0** عبر `tss-esapi`، أو خدمة **Cloud KMS**). يرسل تطبيق Rust الملخّص (`Digest`) ويستلم التوقيع فقط — ولا يلمس المفتاح الخام ذاكرة RAM أبدًا.
-- **التشفير المغلَّف (`Envelope Encryption`):** لتشفير ملايين السجلات بسرعة دون اختناق في KMS، يولّد التطبيق مفتاح بيانات فريد (`DEK`) في الذاكرة لتشفير السجل بـ AEAD، ثم يطلب من KMS/HSM تغليف `DEK` بمفتاح التشفير الرئيسي (`KEK`) ويخزّن `wrapped_dek` بجوار النص المشفّر ويصفّر `DEK` فورًا بـ `Zeroizing`.
+#### أ) دورة حياة المقبض غير القابل للتصدير (`cryptoki` و `tss-esapi`)
+
+- **`HSM` عبر `PKCS#11` (`cryptoki`):** يُولَّد المفتاح داخل العتاد بخصائص وحيدة الاتجاه لا يمكن عكسها: **`CKA_EXTRACTABLE = FALSE`** (يمنع تغليف المفتاح أو تصديره بـ `C_WrapKey`) و **`CKA_SENSITIVE = TRUE`** (يمنع قراءة بايتاته بـ `C_GetAttributeValue`). يحتفظ تطبيق Rust بمقبض `ObjectHandle` فقط بلا `Copy`/`Clone` ويرسل الملخّص لـ `C_Sign` أو مفتاح البيانات لـ `C_WrapKey`.
+- **تحذير التزامن في `PKCS#11`:** لا تُسلسِل كل الخيوط خلف `Mutex<Session>` واحد يخلق عنق زجاجة، بل استخدم **مجمّع جلسات (`Session Pool`)**، وتجنّب `fork()` بعد `C_Initialize` لأن مواصفة PKCS#11 تُبطل الجلسات والمقابض الموروثة في العملية الابنة.
+- **`TPM 2.0` (`tss-esapi`):** يربط العتاد استخدام المفتاح بسلامة النظام عبر **`Measured Boot`** (تمديد تجزئات الإقلاع في `PCR 0..23`) و **`PCR Sealing`** (يرفض `Unseal` عند العبث بالنواة أو القرص) و **`Remote Attestation`** (`TPM2_Quote` موقَّع بمفتاح `AK` مع `Nonce` طازج لإثبات سلامة الخادم عن بُعد).
+- **حدود الحماية (`Signing Oracle`):** العتاد يمنع استخراج المفتاح (`Key Exfiltration`) لكنه لا يمنع عملية مخترَقة من استدعاء `sign()`؛ أغلق هذا الخطر بـ **تحديد المعدل (`Rate Limiting`)**، و**سياسات تفويض TPM**، و**فصل النطاق (`Domain Separation`)**، و**سجلات تدقيق خارج الجهاز**. *(قراءة تعمّقية اختيارية لربط `cryptoki` مع `rustls::sign::SigningKey` في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md)).*
+
+#### ب) التشفير المغلَّف (`Envelope Encryption`: `DEK` + `KEK` + `AEAD` + `Zeroizing`)
+
+لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح بيانات عشوائي **`DEK`** (32 بايت) داخل `Zeroizing<[u8; 32]>` لتشفير البيانات بسرعة بـ **AEAD**، ثم يغلّف `DEK` وحده عبر مقبض **`KEK`** العتادي ويخزّن `wrapped_dek` بجوار النص المشفّر، فيُصفَّر `DEK` تلقائيًا عند `Drop`:
+
+```rust
+// [خارجي: يتطلب حزم aes-gcm و zeroize و rand (وتنفيذ KekProvider عبر cryptoki أو tss-esapi)]
+use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use zeroize::Zeroizing;
+
+/// مقبض معتم لمفتاح KEK داخل HSM (cryptoki::ObjectHandle) أو TPM 2.0 (tss_esapi::KeyHandle)
+struct KekHandle { slot_id: u32, key_version: u32 } // بلا بايتات سرية وبلا Clone/Copy
+
+trait KekProvider {
+    fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str>;
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<Zeroizing<[u8; 32]>, &'static str>;
+}
+
+struct SealedEnvelope {
+    key_version: u32,
+    nonce: [u8; 12],
+    wrapped_dek: Vec<u8>,
+    ciphertext: Vec<u8>,
+}
+
+fn seal_record(
+    kms: &impl KekProvider,
+    kek: &KekHandle,
+    record_id: &[u8],
+    plaintext: &[u8],
+) -> Result<SealedEnvelope, &'static str> {
+    // 1) توليد DEK عابر بـ OsRng داخل Zeroizing يُصفَّر تلقائيًا عند الخروج أو الخطأ المبكر (?)
+    let mut dek = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *dek);
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    // 2) تشفير الحمولة محليًا بـ AEAD مع ربط record_id و key_version في AAD
+    let cipher = Aes256Gcm::new_from_slice(&*dek).map_err(|_| "invalid DEK length")?;
+    let mut aad = Vec::with_capacity(4 + record_id.len());
+    aad.extend_from_slice(&kek.key_version.to_be_bytes());
+    aad.extend_from_slice(record_id);
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad })
+        .map_err(|_| "aead encrypt failed")?;
+
+    // 3) تغليف DEK فقط داخل HSM/TPM بمفتاح KEK غير القابل للتصدير
+    let wrapped_dek = kms.wrap_dek(kek, &dek)?;
+    Ok(SealedEnvelope { key_version: kek.key_version, nonce, wrapped_dek, ciphertext })
+    // هنا يستدعي Rust دالة Drop لـ `dek` فيصفّر بايتاته فورًا بـ write_volatile + compiler_fence
+}
+
+fn open_record(
+    kms: &impl KekProvider,
+    kek: &KekHandle,
+    record_id: &[u8],
+    env: &SealedEnvelope,
+) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    let dek = kms.unwrap_dek(kek, &env.wrapped_dek)?;
+    let cipher = Aes256Gcm::new_from_slice(&*dek).map_err(|_| "invalid DEK length")?;
+    let mut aad = Vec::with_capacity(4 + record_id.len());
+    aad.extend_from_slice(&env.key_version.to_be_bytes());
+    aad.extend_from_slice(record_id);
+    let pt = cipher
+        .decrypt(Nonce::from_slice(&env.nonce), Payload { msg: &env.ciphertext, aad: &aad })
+        .map_err(|_| "aead auth failed")?;
+    Ok(Zeroizing::new(pt))
+}
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -453,4 +528,4 @@ fn main() {
 - صفّر الأسرار عبر `zeroize` (`write_volatile` + `compiler_fence`) وأخفِها في `Debug`، مع الانتباه لحدود الـ Stack و`Swap` و`core dumps`.
 - اربط سياق البروتوكول كاملًا في `AAD`، واستخدم عدّادات حتمية لـ 96-bit Nonce (`AES-256-GCM`/`ChaCha20-Poly1305`) أو `XChaCha20-Poly1305` (192-bit) للعشوائية، واشتق المفاتيح بـ `HKDF` مع حفظ الجذور في `HSM`/`TPM`/`KMS`.
 
-**المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 5869 (HKDF)](https://datatracker.ietf.org/doc/html/rfc5869)، [NIST SP 800-38D (GCM)](https://csrc.nist.gov/pubs/sp/800/38/d/final)، [RFC 8446 §5.5 (TLS 1.3 Limits)](https://datatracker.ietf.org/doc/html/rfc8446#section-5.5)، [RFC 9001 §6.6 (QUIC Limits)](https://datatracker.ietf.org/doc/html/rfc9001#section-6.6)، [RFC 8452 (AES-GCM-SIV)](https://datatracker.ietf.org/doc/html/rfc8452)، [RFC 9106 (Argon2)](https://datatracker.ietf.org/doc/html/rfc9106)، [RustCrypto](https://github.com/RustCrypto) ([`subtle`](https://docs.rs/subtle/)، [`zeroize`](https://docs.rs/zeroize/))، [OWASP Cryptographic Storage](https://cheatsheetseries.owasp.org/) | **السابق:** [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](01-binary-protocols-and-zero-copy.md) | **التالي:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [High Assurance Rust](https://highassurance.rs/)، [RFC 5869 (HKDF)](https://datatracker.ietf.org/doc/html/rfc5869)، [NIST SP 800-38D (GCM)](https://csrc.nist.gov/pubs/sp/800/38/d/final)، [RFC 8446 §5.5 (TLS 1.3 Limits)](https://datatracker.ietf.org/doc/html/rfc8446#section-5.5)، [RFC 9001 §6.6 (QUIC Limits)](https://datatracker.ietf.org/doc/html/rfc9001#section-6.6)، [RFC 8452 (AES-GCM-SIV)](https://datatracker.ietf.org/doc/html/rfc8452)، [RFC 9106 (Argon2)](https://datatracker.ietf.org/doc/html/rfc9106)، [RustCrypto](https://github.com/RustCrypto) ([`subtle`](https://docs.rs/subtle/)، [`zeroize`](https://docs.rs/zeroize/))، [`cryptoki`](https://docs.rs/cryptoki/)، [`tss-esapi`](https://docs.rs/tss-esapi/)، [OWASP Cryptographic Storage](https://cheatsheetseries.owasp.org/) | **السابق:** [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](01-binary-protocols-and-zero-copy.md) | **التالي:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md) | **الدليل:** [دليل المستوى](./README.md)
