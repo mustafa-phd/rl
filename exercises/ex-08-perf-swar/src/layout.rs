@@ -154,6 +154,9 @@ mod tests {
         assert_eq!(soa.vys, vec![1.5, 0.25]);
         assert_eq!(soa.masses, vec![4.0, 9.0]);
         assert!(soa.xs.capacity() >= aos.len());
+        assert!(soa.ys.capacity() >= aos.len());
+        assert!(soa.vxs.capacity() >= aos.len());
+        assert!(soa.vys.capacity() >= aos.len());
         assert!(soa.masses.capacity() >= aos.len());
     }
 

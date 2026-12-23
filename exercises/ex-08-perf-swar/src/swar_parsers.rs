@@ -1,11 +1,12 @@
 //! # وحدة ماسحات `SWAR` ومُحقِّق `UTF-8` بـ 3 جداول بحث (`swar_parsers` — درس 8.5)
 //!
-//! تغطي هذه الوحدة خمس لبنات محمولة بلا `unsafe`:
+//! تغطي هذه الوحدة ست لبنات محمولة بلا `unsafe`:
 //! 1. [`eq_mask_u64`]: اختبار التطابق البايتي بلا استلاف بين المسارات (`borrow-free SWAR`).
 //! 2. [`prefix_xor`]: حساب قناع «داخل الاقتباس» بلا تفرّع.
 //! 3. [`count_structural_commas`]: عدّ الفواصل الهيكلية خارج الاقتباس عبر كتل 8 بايت وتقنيع الذيل.
 //! 4. [`compute_escaped_mask_u64`]: قناع البايتات المُهرَّبة عبر حدود 64 بايت بلا تفرّع.
-//! 5. [`validate_utf8_3lut`]: مُحقِّق `UTF-8` المحمول بخوارزمية Keiser-Lemire 3-LUT مع مسار ASCII السريع.
+//! 5. [`utf8_3lut_step`]: خطوة التصنيف البتّي لخوارزمية Keiser-Lemire 3-LUT (قناع خطأ 8-بت دقيق).
+//! 6. [`validate_utf8_3lut`]: مُحقِّق `UTF-8` المحمول بخوارزمية Keiser-Lemire 3-LUT مع مسار ASCII السريع.
 
 /// أعد قناع 8-بت يضيء البت `i` (`1`) إذا وفقط إذا ساوى البايت `i` في `word` (بترتيب Little-Endian) القيمة `target`.
 ///
@@ -60,10 +61,32 @@ pub fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
     todo!("نفّذ قناع التهريب عبر كتل 64 بايت بلا تفرّع مع ترحيل prev_escaped")
 }
 
+/// احسب قناع الخطأ البتّي (8-بت) لبايت واحد `curr` ضمن خوارزمية **Keiser-Lemire 3-LUT**
+/// بالاعتماد على البايتات الثلاثة السابقة (`prev1` الأحدث، ثم `prev2`، ثم `prev3`).
+///
+/// العقد المطلوب (بتّات قناع الخطأ الثمانية):
+/// - `0x00`: الانتقال صالح عند هذا الموضع.
+/// - البت `0` (`TOO_SHORT`): بايت بادئ لم يتبعه بايت استمرار (`10xxxxxx`).
+/// - البت `1` (`TOO_LONG`): بايت `ASCII` متبوع ببايت استمرار.
+/// - البت `2` (`OVERLONG_3`): ترميز 3 بايتات مفرط الطول (`0xE0` متبوعًا بـ `0x80..=0x9F`).
+/// - البت `3` (`TOO_LARGE`): نقطة فوق `U+10FFFF` (`0xF4` متبوعًا بـ `0x90..=0xBF` أو `0xF5..=0xFF` مع `0x90..=0xBF`).
+/// - البت `4` (`SURROGATE`): بديل `UTF-16` غير قانوني (`0xED` متبوعًا بـ `0xA0..=0xBF`).
+/// - البت `5` (`OVERLONG_2`): ترميز بايتين مفرط الطول (`0xC0..=0xC1` متبوعًا بـ `0x80..=0xBF`).
+/// - البت `6` (`OVERLONG_4_OR_TOO_LARGE_1000`): ترميز 4 بايتات مفرط الطول (`0xF0` مع `0x80..=0x8F`) أو `0xF5..=0xFF` مع `0x80..=0x8F`.
+/// - البت `7` (`TWO_CONTS`): بايتا استمرار متتاليان دون بادئ 3 أو 4 بايتات، أو غياب بايت الاستمرار الثالث/الرابع المتوقع.
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
+pub fn utf8_3lut_step(prev1: u8, prev2: u8, prev3: u8, curr: u8) -> u8 {
+    todo!("نفّذ خطوة Keiser-Lemire 3-LUT بإرجاع قناع الخطأ البتّي ذي البتات الثمانية")
+}
+
 /// تحقّق من صلاحية `UTF-8` بخوارزمية **Keiser-Lemire 3-LUT** المحمولة (دون `unsafe` ودون استدعاء `std::str::from_utf8`).
 ///
 /// العقد المطلوب:
-/// - طبّق مسارًا سريعًا لكتل `ASCII` النقية مع كشف أي تسلسل متعدد البايتات مبتور سبق الكتلة.
+/// - اعتمد على [`utf8_3lut_step`] في فحص التسلسلات غير الـ `ASCII` مع مسار سريع لكتل `ASCII` النقية
+///   وكشف أي تسلسل متعدد البايتات مبتور سبق الكتلة.
 /// - ارفض جميع الترميزات المفرطة الطول (`Overlong`)، وبدائل `UTF-16` (`U+D800..=U+DFFF`)،
 ///   والنقاط فوق `U+10FFFF`، وبايتات الاستمرار اليتيمة، والتسلسلات المبتورة عند حدود الكتل أو نهاية المدخل.
 #[expect(
@@ -121,6 +144,23 @@ mod tests {
                 );
             }
         }
+
+        // فحص ثوابت المصدر: منع الالتفاف بحلقة بايت ببايت أو تحويل word إلى مصفوفة بايتات داخل eq_mask_u64
+        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        let body = extract_fn_body(&prod_src, "eq_mask_u64")
+            .expect("يجب أن تبقى الدالة eq_mask_u64 معرّفة في swar_parsers.rs");
+        for forbidden in ["for", "while", "loop"] {
+            assert!(
+                !contains_keyword(body, forbidden),
+                "يُمنع استخدام حلقة `{forbidden}` داخل eq_mask_u64؛ نفّذ مقارنة SWAR متوازية على u64"
+            );
+        }
+        for byte_conv in ["to_le_bytes", "to_be_bytes", "to_ne_bytes"] {
+            assert!(
+                !body.contains(byte_conv),
+                "يُمنع تفكيك word عبر `{byte_conv}` داخل eq_mask_u64"
+            );
+        }
     }
 
     #[test]
@@ -133,6 +173,16 @@ mod tests {
                 expected |= parity << bit;
             }
             assert_eq!(prefix_xor(mask), expected, "mismatch for mask={mask:#010b}");
+        }
+
+        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        let body = extract_fn_body(&prod_src, "prefix_xor")
+            .expect("يجب أن تبقى الدالة prefix_xor معرّفة في swar_parsers.rs");
+        for forbidden in ["for", "while", "loop"] {
+            assert!(
+                !contains_keyword(body, forbidden),
+                "يُمنع استخدام حلقة `{forbidden}` داخل prefix_xor؛ نفّذها بلا تفرّع"
+            );
         }
     }
 
@@ -154,6 +204,14 @@ mod tests {
         assert_eq!(count_structural_commas(unterminated), 2);
 
         assert_eq!(count_structural_commas(br##"{"a":"#{,}"},-1,-2"##), 2);
+
+        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        let body = extract_fn_body(&prod_src, "count_structural_commas")
+            .expect("يجب أن تبقى الدالة count_structural_commas معرّفة في swar_parsers.rs");
+        assert!(
+            body.contains("eq_mask_u64") && body.contains("prefix_xor"),
+            "يجب أن تعتمد count_structural_commas على بدائيات SWAR (eq_mask_u64 و prefix_xor) بدل حلقة بايت ساذجة"
+        );
     }
 
     #[test]
@@ -196,6 +254,16 @@ mod tests {
         let esc_all_odd = compute_escaped_mask_u64(u64::MAX, &mut all_bs_with_prev);
         assert_eq!(esc_all_odd, 0x5555_5555_5555_5555);
         assert_eq!(all_bs_with_prev, 1);
+
+        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        let body = extract_fn_body(&prod_src, "compute_escaped_mask_u64")
+            .expect("يجب أن تبقى الدالة compute_escaped_mask_u64 معرّفة في swar_parsers.rs");
+        for forbidden in ["for", "while", "loop"] {
+            assert!(
+                !contains_keyword(body, forbidden),
+                "يُمنع استخدام حلقة `{forbidden}` داخل compute_escaped_mask_u64؛ نفّذها بلا تفرّع"
+            );
+        }
     }
 
     #[test]
@@ -212,6 +280,25 @@ mod tests {
         for &case in valid_cases {
             assert!(validate_utf8_3lut(case), "expected valid: {case:02X?}");
         }
+
+        // التحقق من إرجاع قناع خطأ صفري في خطوة Keiser-Lemire 3-LUT للانتقالات الصالحة
+        assert_eq!(utf8_3lut_step(b'a', 0, 0, b'b'), 0x00);
+        assert_eq!(utf8_3lut_step(0xC2, 0, 0, 0x80), 0x00);
+        assert_eq!(utf8_3lut_step(0x82, 0xE2, 0, 0xAC), 0x00);
+        assert_eq!(utf8_3lut_step(0x9A, 0x9F, 0xF0, 0x80), 0x00);
+
+        // فحص ثوابت المصدر: منع التفاف std::str::from_utf8 واشتراط استخدام utf8_3lut_step
+        let prod_src = strip_comments_and_tests(include_str!("swar_parsers.rs"));
+        assert!(
+            !prod_src.contains("from_utf8"),
+            "يُمنع استدعاء from_utf8 داخل swar_parsers.rs؛ يجب تنفيذ خوارزمية Keiser-Lemire 3-LUT فعليًا"
+        );
+        let validate_body = extract_fn_body(&prod_src, "validate_utf8_3lut")
+            .expect("يجب أن تبقى الدالة validate_utf8_3lut معرّفة في swar_parsers.rs");
+        assert!(
+            validate_body.contains("utf8_3lut_step"),
+            "يجب أن تعتمد validate_utf8_3lut على utf8_3lut_step"
+        );
     }
 
     #[test]
@@ -227,6 +314,15 @@ mod tests {
         for &case in overlongs {
             assert!(!validate_utf8_3lut(case), "expected overlong: {case:02X?}");
         }
+
+        // التحقق من بتّات الخطأ الدقيقة لـ Overlong في Keiser-Lemire 3-LUT:
+        // OVERLONG_2 (1 << 5 = 0x20), OVERLONG_3 (1 << 2 = 0x04), OVERLONG_4_OR_TOO_LARGE_1000 (1 << 6 = 0x40)
+        assert_eq!(utf8_3lut_step(0xC0, 0, 0, 0x80), 1 << 5);
+        assert_eq!(utf8_3lut_step(0xC1, 0, 0, 0xBF), 1 << 5);
+        assert_eq!(utf8_3lut_step(0xE0, 0, 0, 0x80), 1 << 2);
+        assert_eq!(utf8_3lut_step(0xE0, 0, 0, 0x9F), 1 << 2);
+        assert_eq!(utf8_3lut_step(0xF0, 0, 0, 0x80), 1 << 6);
+        assert_eq!(utf8_3lut_step(0xF0, 0, 0, 0x8F), 1 << 6);
     }
 
     #[test]
@@ -247,6 +343,16 @@ mod tests {
         for &case in invalid {
             assert!(!validate_utf8_3lut(case), "expected invalid: {case:02X?}");
         }
+
+        // التحقق من بتّات الخطأ الدقيقة للبدائل والنطاق الزائد والاستمرار اليتيم في Keiser-Lemire 3-LUT:
+        // SURROGATE (1 << 4 = 0x10), TOO_LARGE (1 << 3 = 0x08), OVERLONG_4_OR_TOO_LARGE_1000 (1 << 6 = 0x40),
+        // TOO_LONG (1 << 1 = 0x02), TWO_CONTS (1 << 7 = 0x80)
+        assert_eq!(utf8_3lut_step(0xED, 0, 0, 0xA0), 1 << 4);
+        assert_eq!(utf8_3lut_step(0xED, 0, 0, 0xBF), 1 << 4);
+        assert_eq!(utf8_3lut_step(0xF4, 0, 0, 0x90), 1 << 3);
+        assert_eq!(utf8_3lut_step(0xF5, 0, 0, 0x80), 1 << 6);
+        assert_eq!(utf8_3lut_step(b'a', 0, 0, 0x80), 1 << 1);
+        assert_eq!(utf8_3lut_step(0x80, 0xC2, 0, 0x80), 1 << 7);
     }
 
     #[test]
@@ -274,5 +380,121 @@ mod tests {
             broken_cross.extend_from_slice(&[b'y'; 40]);
             assert!(!validate_utf8_3lut(&broken_cross));
         }
+
+        // التحقق من بتّات الخطأ الدقيقة للتسلسلات المبتورة:
+        // TOO_SHORT (1 << 0 = 0x01) و غياب بايت الاستمرار الثالث/الرابع (TWO_CONTS = 1 << 7 = 0x80)
+        assert_eq!(utf8_3lut_step(0xC2, 0, 0, b'a'), 1 << 0);
+        assert_eq!(utf8_3lut_step(0x82, 0xE2, 0, b'a'), 1 << 7);
+        assert_eq!(utf8_3lut_step(0x9A, 0x9F, 0xF0, b'a'), 1 << 7);
+    }
+
+    fn strip_comments_and_tests(src: &str) -> String {
+        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let bytes = head.as_bytes();
+        let mut out = String::with_capacity(head.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+        let mut in_string = false;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    out.push(' ');
+                    i += 4;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
+                    out.push(' ');
+                    i += 3;
+                    continue;
+                }
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            let ch = head[i..].chars().next().expect("valid utf-8 char");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
+        let needle = format!("fn {fn_name}");
+        let start = src.find(&needle)?;
+        let rest = &src[start + needle.len()..];
+        let open_rel = rest.find('{')?;
+        let body_start = start + needle.len() + open_rel;
+        let mut depth = 0usize;
+        for (offset, ch) in src[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&src[body_start..=body_start + offset]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn contains_keyword(src: &str, kw: &str) -> bool {
+        let bytes = src.as_bytes();
+        let kw_bytes = kw.as_bytes();
+        let mut pos = 0;
+        while let Some(idx) = src[pos..].find(kw) {
+            let abs = pos + idx;
+            let before_ok =
+                abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+            let after_idx = abs + kw_bytes.len();
+            let after_ok = after_idx >= bytes.len()
+                || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+            if before_ok && after_ok {
+                return true;
+            }
+            pos = abs + 1;
+        }
+        false
     }
 }
