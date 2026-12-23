@@ -42,10 +42,14 @@ fn is_key_boundary_before(input: &str, pos: usize) -> bool {
     }
 }
 
-/// يتخطّى المسافات الأفقية (`' '` و `'\t'`) بدءًا من `idx`.
-fn skip_horizontal_ws(bytes: &[u8], mut idx: usize) -> usize {
-    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
-        idx += 1;
+/// يتخطّى المسافات الأفقية (بما فيها مسافات Unicode دون عبور `\n` أو `\r`) بدءًا من `idx`.
+fn skip_horizontal_ws(input: &str, mut idx: usize) -> usize {
+    while let Some(ch) = input[idx..].chars().next() {
+        if ch.is_whitespace() && ch != '\n' && ch != '\r' {
+            idx += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     idx
 }
@@ -107,10 +111,10 @@ pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
         if bytes[idx..idx + KEY.len()].eq_ignore_ascii_case(KEY)
             && is_key_boundary_before(input, idx)
         {
-            let sep_pos = skip_horizontal_ws(bytes, idx + KEY.len());
+            let sep_pos = skip_horizontal_ws(input, idx + KEY.len());
             if sep_pos < bytes.len() && matches!(bytes[sep_pos], b'=' | b':') {
                 let sep = bytes[sep_pos] as char;
-                let val_start = skip_horizontal_ws(bytes, sep_pos + 1);
+                let val_start = skip_horizontal_ws(input, sep_pos + 1);
                 let val_end = scan_secret_value_end(input, val_start);
 
                 let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
