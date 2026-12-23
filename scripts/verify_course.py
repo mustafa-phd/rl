@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import os
 import json
 import pathlib
 import re
@@ -381,6 +382,7 @@ class Stats:
     drills_ok: int = 0
     compile_fail_doctests_ok: int = 0
     starter_tests_failed: int = 0
+    starter_loom_tests_failed: int = 0
     miri_ok: int = 0
     miri_skipped: int = 0
 
@@ -2797,6 +2799,157 @@ def verify_starter_tests_fail(
             f"0 passed, {summary.failed} failed across {summary.summaries_found} test target(s)"
         )
 
+    loom_crates = discover_loom_exercise_crates(repo_root)
+    if not loom_crates:
+        return
+
+    base_rustflags = os.environ.get("RUSTFLAGS", "").strip()
+    if re.search(r"(?:^|\s)--cfg(?:=|\s+)loom(?:\s|$)", base_rustflags):
+        loom_rustflags = base_rustflags
+    else:
+        loom_rustflags = f"{base_rustflags} --cfg loom".strip()
+    loom_env = dict(os.environ)
+    loom_env["RUSTFLAGS"] = loom_rustflags
+
+    total_loom_failed = 0
+    for pkg_name, _manifest in loom_crates:
+        loom_cmd = ["cargo", "test"]
+        if (exercises_dir / "Cargo.lock").is_file():
+            loom_cmd.append("--locked")
+        loom_cmd.extend(
+            [
+                "--release",
+                "--manifest-path",
+                str(exercises_manifest),
+                "-p",
+                pkg_name,
+                "--tests",
+                "--no-fail-fast",
+            ]
+        )
+        try:
+            loom_comp = subprocess.run(
+                loom_cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=loom_env,
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                "cargo test --release timed out after 300s"
+            )
+            continue
+
+        loom_summary = parse_cargo_test_output(loom_comp.stdout, loom_comp.stderr)
+        if loom_summary.compile_error:
+            detail = first_diagnostic_line(loom_comp.stderr or loom_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"starter test compilation failed ({detail})"
+            )
+            continue
+
+        if loom_summary.passed > 0 or loom_summary.passing_tests:
+            preview = ", ".join(loom_summary.passing_tests[:10])
+            if len(loom_summary.passing_tests) > 10:
+                preview += f", ... (+{len(loom_summary.passing_tests) - 10} more)"
+            names_note = f" [{preview}]" if preview else ""
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"expected 0 passing cfg(loom) starter tests, but {loom_summary.passed} "
+                f"passed{names_note}"
+            )
+            continue
+
+        if loom_summary.summaries_found == 0 or (loom_summary.passed + loom_summary.failed) == 0:
+            # Loom panicking inside `todo!()` unwind cleanup can abort the test runner
+            # with SIGABRT before libtest prints a summary line. Discover the compiled
+            # loom tests via `--list` and verify each fails individually via `--exact`.
+            if loom_comp.returncode != 0:
+                list_cmd = [*loom_cmd, "--", "--list"]
+                try:
+                    list_comp = subprocess.run(
+                        list_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        env=loom_env,
+                    )
+                except subprocess.TimeoutExpired:
+                    errors.append(
+                        f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                        "cargo test --release --list timed out after 120s"
+                    )
+                    continue
+                listed_all = re.findall(r"^([^\s:][^\n]*?): test$", list_comp.stdout, re.MULTILINE)
+                loom_test_names = [t for t in listed_all if "loom" in t.lower()] or listed_all
+                if list_comp.returncode == 0 and loom_test_names:
+                    pkg_failed = 0
+                    pkg_passing: List[str] = []
+                    for test_name in loom_test_names:
+                        exact_cmd = [*loom_cmd, "--", "--exact", test_name]
+                        try:
+                            t_comp = subprocess.run(
+                                exact_cmd,
+                                capture_output=True,
+                                text=True,
+                                timeout=120,
+                                env=loom_env,
+                            )
+                        except subprocess.TimeoutExpired:
+                            errors.append(
+                                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                                f"test `{test_name}` timed out after 120s"
+                            )
+                            continue
+                        t_summary = parse_cargo_test_output(t_comp.stdout, t_comp.stderr)
+                        if t_comp.returncode == 0 or t_summary.passed > 0 or t_summary.passing_tests:
+                            pkg_passing.append(test_name)
+                        else:
+                            pkg_failed += 1
+                    if pkg_passing:
+                        preview = ", ".join(pkg_passing[:10])
+                        errors.append(
+                            f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                            f"expected 0 passing cfg(loom) starter tests, but {len(pkg_passing)} "
+                            f"passed [{preview}]"
+                        )
+                        continue
+                    if pkg_failed > 0:
+                        total_loom_failed += pkg_failed
+                        if verbose:
+                            print(
+                                f"  [OK starter-fail cfg(loom)] exercises/Cargo.toml -p {pkg_name}: "
+                                f"0 passed, {pkg_failed} failed (per-test verification)"
+                            )
+                        continue
+            detail = first_diagnostic_line(loom_comp.stderr or loom_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"zero cfg(loom) starter tests discovered ({detail})"
+            )
+            continue
+
+        if loom_comp.returncode == 0:
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                "cargo test --release unexpectedly exited with status 0 "
+                "(expected all cfg(loom) starter tests to fail)"
+            )
+            continue
+
+        total_loom_failed += loom_summary.failed
+        if verbose:
+            print(
+                f"  [OK starter-fail cfg(loom)] exercises/Cargo.toml -p {pkg_name}: "
+                f"0 passed, {loom_summary.failed} failed across "
+                f"{loom_summary.summaries_found} test target(s)"
+            )
+
+    stats.starter_loom_tests_failed = total_loom_failed
+
 
 def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
     """Map each workspace crate name in `examples/` and `exercises/` to whether it defines `[features]`."""
@@ -3835,6 +3988,42 @@ def verify_unsafe_code_governance(
                     )
 
 
+_TARGET_FEATURE_UNSAFE_FN_RE = re.compile(
+    r"#\[\s*target_feature\s*\([^\]]*\)\s*\]"
+    r"(?:\s*#\[[^\]]*\])*"
+    r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:const\s+)?(?:async\s+)?"
+    r"\bunsafe\s+(?:extern\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+
+def verify_examples_target_feature_safety(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject `#[target_feature(...)]` combined with `unsafe fn` across `examples/` under Rust 2024."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for rs_file in sorted(examples_dir.rglob("*.rs")):
+        rel_path = rs_file.relative_to(repo_root)
+        if any(part in (".git", "target") for part in rel_path.parts):
+            continue
+        raw = rs_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw)
+        if "target_feature" not in masked or "unsafe" not in masked:
+            continue
+        for match in _TARGET_FEATURE_UNSAFE_FN_RE.finditer(masked):
+            line_no = raw.count("\n", 0, match.start()) + 1
+            fn_name = match.group(1)
+            errors.append(
+                f"{rel_path.as_posix()}:{line_no}: target-feature-safety lint: "
+                f"`#[target_feature(...)]` function `{fn_name}` must be a safe `fn` under "
+                "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
+                "instead of `unsafe fn`)"
+            )
+
+
 def verify_ex05_module_readme_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -3856,15 +4045,20 @@ def verify_ex05_module_readme_parity(
 
 
 _TOP_LEVEL_PUB_FN_RE = re.compile(
-    r"pub\s+(?:(?:const|async|unsafe)\s+)*fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b"
+    r"pub\s+(?:(?:const|async|unsafe)\s+)*(?:extern\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b"
 )
 _FN_DEF_RE = re.compile(r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
-_TODO_MACRO_RE = re.compile(r"\btodo!\s*[\(\[\{]")
+_TODO_MACRO_RE = re.compile(r"\b(?:todo|unimplemented)!\s*[\(\[\{]")
+_PANIC_MACRO_RE = re.compile(r"\bpanic!\s*([\(\[\{])")
+_PANIC_STUB_PHRASE_RE = re.compile(
+    r"(?:غير\s+مُ?نفَّ?ذ\s+بعد|not\s+yet\s+implemented|\bunimplemented\b)",
+    re.IGNORECASE,
+)
 _BROKEN_STUB_MARKER_RE = re.compile(
     r"(?://[^\n]*|/\*[\s\S]*?\*/)"
 )
 _BROKEN_STUB_PHRASE_RE = re.compile(
-    r"(?:مكسور\s+عمد(?:ًا|ا)|intentionally\s+broken|broken\s+stub)",
+    r"(?:مكسور(?:ة)?\s+عمد(?:ًا|ا)|intentionally\s+broken|broken\s+stub)",
     re.IGNORECASE,
 )
 _IMPL_OR_TRAIT_RE = re.compile(r"\b(?:impl|trait)\b")
@@ -3928,9 +4122,29 @@ def _mask_rust_strings_and_comments(code: str) -> str:
 
 
 def _is_unsolved_stub_body(masked_body: str, raw_body: str) -> bool:
-    """Return True if a function/method body contains `todo!(` or an explicit broken-stub comment."""
+    """Return True if a function/method body contains `todo!`, `unimplemented!`,
+    an unimplemented-stub `panic!` (e.g. in `const fn`), or an explicit broken-stub comment."""
     if _TODO_MACRO_RE.search(masked_body):
         return True
+    closing_for = {"(": ")", "[": "]", "{": "}"}
+    for pm in _PANIC_MACRO_RE.finditer(masked_body):
+        open_ch = pm.group(1)
+        close_ch = closing_for[open_ch]
+        depth = 0
+        pos = pm.end() - 1
+        end_pos = len(masked_body)
+        while pos < len(masked_body):
+            ch = masked_body[pos]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_pos = pos + 1
+                    break
+            pos += 1
+        if _PANIC_STUB_PHRASE_RE.search(raw_body[pm.start() : end_pos]):
+            return True
     for cm in _BROKEN_STUB_MARKER_RE.finditer(raw_body):
         if _BROKEN_STUB_PHRASE_RE.search(cm.group(0)):
             return True
@@ -4203,34 +4417,69 @@ def _is_impl_item_start(masked: str, pos: int) -> bool:
     return False
 
 
-def _parse_impl_target_type(header: str) -> Optional[str]:
-    """Extract the target type identifier from an `impl` header (inherent or trait impl)."""
+def _split_impl_header_trait_and_target(header: str) -> Tuple[Optional[str], Optional[str]]:
+    """Strip leading `<...>` generics and trailing `where ...` from an `impl` header,
+    ignoring `>` in `->` and `=>`, and return `(trait_part, target_part)`.
+
+    For inherent impls (`impl<...> Type`), returns `(None, target_part)`.
+    For trait impls (`impl<...> Trait for Type`), returns `(trait_part, target_part)`.
+    """
     s = header.strip()
     if not s:
-        return None
+        return None, None
     if s.startswith("<"):
         angle_depth = 0
+        paren_depth = 0
+        bracket_depth = 0
         idx = 0
         while idx < len(s):
-            if s[idx] == "<":
+            ch = s[idx]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "<":
                 angle_depth += 1
-            elif s[idx] == ">":
-                angle_depth -= 1
-                if angle_depth == 0:
-                    s = s[idx + 1 :].strip()
-                    break
+            elif ch == ">":
+                if idx == 0 or s[idx - 1] not in ("-", "="):
+                    angle_depth = max(0, angle_depth - 1)
+                    if angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                        s = s[idx + 1 :].strip()
+                        break
             idx += 1
     s = re.split(r"\bwhere\b", s, maxsplit=1)[0].strip()
+    if not s:
+        return None, None
     angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
     for_pos = -1
     i = 0
     while i < len(s):
         ch = s[i]
-        if ch == "<":
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<":
             angle_depth += 1
         elif ch == ">":
-            angle_depth = max(0, angle_depth - 1)
-        elif angle_depth == 0 and s[i : i + 3] == "for":
+            if i == 0 or s[i - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif (
+            angle_depth == 0
+            and paren_depth == 0
+            and bracket_depth == 0
+            and s[i : i + 3] == "for"
+        ):
             before_ok = i == 0 or not _is_ident_char(s[i - 1])
             after_ok = i + 3 == len(s) or not _is_ident_char(s[i + 3])
             if before_ok and after_ok:
@@ -4238,49 +4487,25 @@ def _parse_impl_target_type(header: str) -> Optional[str]:
                 break
         i += 1
     if for_pos != -1:
-        s = s[for_pos + 3 :].strip()
-    base = s.split("<", 1)[0].strip()
+        return s[:for_pos].strip(), s[for_pos + 3 :].strip()
+    return None, s
+
+
+def _parse_impl_target_type(header: str) -> Optional[str]:
+    """Extract the target type identifier from an `impl` header (inherent or trait impl)."""
+    _trait_part, target_part = _split_impl_header_trait_and_target(header)
+    if not target_part:
+        return None
+    base = target_part.split("<", 1)[0].strip()
     idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
     return idents[-1] if idents else None
 
 
 def _parse_impl_trait_name(header: str) -> Optional[str]:
     """Extract the trait identifier from a trait `impl Trait for Type` header (None for inherent impls)."""
-    s = header.strip()
-    if not s:
+    trait_part, _target_part = _split_impl_header_trait_and_target(header)
+    if not trait_part:
         return None
-    if s.startswith("<"):
-        angle_depth = 0
-        idx = 0
-        while idx < len(s):
-            if s[idx] == "<":
-                angle_depth += 1
-            elif s[idx] == ">":
-                angle_depth -= 1
-                if angle_depth == 0:
-                    s = s[idx + 1 :].strip()
-                    break
-            idx += 1
-    s = re.split(r"\bwhere\b", s, maxsplit=1)[0].strip()
-    angle_depth = 0
-    for_pos = -1
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if ch == "<":
-            angle_depth += 1
-        elif ch == ">":
-            angle_depth = max(0, angle_depth - 1)
-        elif angle_depth == 0 and s[i : i + 3] == "for":
-            before_ok = i == 0 or not _is_ident_char(s[i - 1])
-            after_ok = i + 3 == len(s) or not _is_ident_char(s[i + 3])
-            if before_ok and after_ok:
-                for_pos = i
-                break
-        i += 1
-    if for_pos == -1:
-        return None
-    trait_part = s[:for_pos].strip()
     base = trait_part.split("<", 1)[0].strip()
     idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
     return idents[-1] if idents else None
@@ -4684,6 +4909,8 @@ PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
         ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "AuthSession"),
         ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "CanonicalEmail"),
         ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "MfaVerified"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "TenantId"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "UserId"),
         ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "escape_html"),
         ("level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md", "TaggedPtr"),
         ("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md", "OpaqueHandle"),
@@ -5041,10 +5268,94 @@ def verify_level08_abi_and_anti_spoilers(
                     )
 
 
-_EMBEDDED_DRILL_SOLUTION_RE = re.compile(r"\b(?:let|const|static)\s+(valid_0\d+)\b")
+_EMBEDDED_DRILL_SOLUTION_RE = re.compile(
+    r"\b(?:let|const|static)\s+(valid_0\d+|valid_drill\d+)\b"
+)
 _EX05_SRC_DRILL_HARNESS_RE = re.compile(
     r"\bfn\s+(assert_drill_harness_self_checks|verify_drill_source_invariants)\b"
 )
+_RAW_DRILL_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_DRILL_DEFINED_ITEM_RE = re.compile(
+    r"\b(?:fn|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_DRILL_SYMBOL_IGNORED_NAMES: frozenset[str] = frozenset(
+    {"main", "new", "get", "default", "from", "into", "fmt", "drop", "clone", "len", "byte_len"}
+)
+
+
+def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
+    """Extract `(line_no, inner_text)` for multiline Rust raw strings (`r#\"...\"#`), skipping comments."""
+    results: List[Tuple[int, str]] = []
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if code[i] == "/" and i + 1 < n and code[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif code[i] == "*" and i + 1 < n and code[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, i)
+            if raw_end is not None:
+                if ch == "r":
+                    quote_pos = code.find('"', i, raw_end)
+                    if quote_pos != -1:
+                        hash_count = quote_pos - (i + 1)
+                        inner = code[quote_pos + 1 : raw_end - 1 - hash_count]
+                        if "\n" in inner:
+                            line_no = code.count("\n", 0, i) + 1
+                            results.append((line_no, inner))
+                i = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, i)
+            if str_end is not None:
+                i = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, i)
+            if char_end is not None:
+                i = char_end
+                continue
+        i += 1
+    return results
+
+
+def _collect_crate_drill_symbols(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{symbol: rel_drill_path}` for non-trivial items defined in `crate_dir/drills/*.rs`."""
+    drills_dir = crate_dir / "drills"
+    symbols: Dict[str, str] = {}
+    if not drills_dir.is_dir():
+        return symbols
+    for drill_file in sorted(drills_dir.glob("*.rs")):
+        if not drill_file.is_file():
+            continue
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        masked = _mask_rust_strings_and_comments(drill_file.read_text(encoding="utf-8"))
+        for match in _DRILL_DEFINED_ITEM_RE.finditer(masked):
+            sym = match.group(1)
+            if sym not in _DRILL_SYMBOL_IGNORED_NAMES:
+                symbols.setdefault(sym, rel_drill)
+    return symbols
+
+
 _L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\bstruct\s+JwksCache\b"),
@@ -5076,41 +5387,100 @@ _L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
+    tmp_dir: Optional[pathlib.Path] = None,
 ) -> None:
-    """Reject embedded drill solution bindings (`valid_0*`) across `exercises/*/{src,tests}/`,
-    ensure `exercises/ex-05-web-db/src/` stays free of the drill harness engine, and prevent
-    Level 5 lessons from mirroring `ex-05-web-db` auth stubs or drill solutions."""
+    """Reject embedded drill solution bindings (`valid_0*` / `valid_drill*`) across
+    `exercises/*/{src,tests}/`, detect working `rustc --edition 2024` raw-string drill
+    solutions in `exercises/*/src/`, ensure `exercises/ex-05-web-db/src/` stays free of
+    the drill harness engine, and prevent Level 5 lessons from mirroring `ex-05-web-db`
+    auth stubs or drill solutions."""
     exercises_dir = repo_root / "exercises"
     if exercises_dir.is_dir():
-        for crate_dir in sorted(exercises_dir.iterdir()):
-            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
-                continue
-            for subdir_name in ("src", "tests"):
-                subdir = crate_dir / subdir_name
-                if not subdir.is_dir():
+        owned_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
+        work_dir = tmp_dir
+        if work_dir is None:
+            owned_tmp = tempfile.TemporaryDirectory(prefix="verify_raw_drills_")
+            work_dir = pathlib.Path(owned_tmp.name)
+        try:
+            raw_probe_idx = 0
+            for crate_dir in sorted(exercises_dir.iterdir()):
+                if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                     continue
-                for rs_file in sorted(subdir.rglob("*.rs")):
-                    if not rs_file.is_file():
+                crate_drill_symbols = _collect_crate_drill_symbols(crate_dir, repo_root)
+                for subdir_name in ("src", "tests"):
+                    subdir = crate_dir / subdir_name
+                    if not subdir.is_dir():
                         continue
-                    rel_rs = rs_file.relative_to(repo_root).as_posix()
-                    content = rs_file.read_text(encoding="utf-8")
-                    for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(content):
-                        line_no = content.count("\n", 0, match.start()) + 1
-                        errors.append(
-                            f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
-                            f"embedded drill solution binding `{match.group(1)}` inside "
-                            f"learner-accessible exercise crate; move reference solutions "
-                            f"to maintainer tests in scripts/test_verify_course.py"
-                        )
-                    if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
-                        for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(content):
+                    for rs_file in sorted(subdir.rglob("*.rs")):
+                        if not rs_file.is_file():
+                            continue
+                        rel_rs = rs_file.relative_to(repo_root).as_posix()
+                        content = rs_file.read_text(encoding="utf-8")
+                        for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(content):
                             line_no = content.count("\n", 0, match.start()) + 1
                             errors.append(
-                                f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
-                                f"`fn {match.group(1)}` must not live in learner-facing "
-                                f"`exercises/ex-05-web-db/src/`; keep drill verification "
-                                f"under `exercises/ex-05-web-db/tests/`"
+                                f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
+                                f"embedded drill solution binding `{match.group(1)}` inside "
+                                f"learner-accessible exercise crate; move reference solutions "
+                                f"to maintainer tests in scripts/test_verify_course.py"
                             )
+                        if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
+                            for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(content):
+                                line_no = content.count("\n", 0, match.start()) + 1
+                                errors.append(
+                                    f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
+                                    f"`fn {match.group(1)}` must not live in learner-facing "
+                                    f"`exercises/ex-05-web-db/src/`; keep drill verification "
+                                    f"under `exercises/ex-05-web-db/tests/`"
+                                )
+                        if subdir_name == "src" and crate_drill_symbols:
+                            for raw_line_no, raw_body in _extract_multiline_raw_strings(content):
+                                masked_raw = _mask_rust_strings_and_comments(raw_body)
+                                if not _RAW_DRILL_FN_MAIN_RE.search(masked_raw):
+                                    continue
+                                defined_syms = {
+                                    m.group(1)
+                                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_raw)
+                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                                }
+                                matched_syms = sorted(defined_syms & crate_drill_symbols.keys())
+                                if not matched_syms:
+                                    continue
+                                raw_probe_idx += 1
+                                probe_rs = work_dir / f"raw_drill_probe_{raw_probe_idx}.rs"
+                                probe_bin = work_dir / f"raw_drill_probe_{raw_probe_idx}"
+                                probe_rs.write_text(raw_body, encoding="utf-8")
+                                try:
+                                    comp = subprocess.run(
+                                        [
+                                            "rustc",
+                                            "--edition",
+                                            REQUIRED_WORKSPACE_EDITION,
+                                            str(probe_rs),
+                                            "-o",
+                                            str(probe_bin),
+                                        ],
+                                        capture_output=True,
+                                        text=True,
+                                        timeout=30,
+                                    )
+                                except subprocess.TimeoutExpired:
+                                    continue
+                                if comp.returncode == 0:
+                                    sym_preview = ", ".join(matched_syms[:5])
+                                    drill_refs = ", ".join(
+                                        sorted({crate_drill_symbols[s] for s in matched_syms})
+                                    )
+                                    errors.append(
+                                        f"{rel_rs}:{raw_line_no}: embedded-drill-solution lint: "
+                                        f"multiline raw string compiles cleanly under "
+                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` and "
+                                        f"defines drill symbol(s) `{sym_preview}` from {drill_refs}; "
+                                        "remove embedded working drill solutions from learner-facing src/"
+                                    )
+        finally:
+            if owned_tmp is not None:
+                owned_tmp.cleanup()
 
     level05_dir = repo_root / "level-05-web-and-databases"
     if not level05_dir.is_dir():
@@ -5128,6 +5498,151 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                     errors.append(
                         f"{rel_md}:{block.line_no}: level-05 anti-spoiler lint: Rust block "
                         f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+
+_L09_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\b(?:MAX_LEEWAY_SECS|DEFAULT_MAX_TOKEN_AGE_SECS)\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs constants",
+    ),
+    (
+        re.compile(r"\b(?:struct|enum)\s+(?:JwtClaimsView|JwtPolicy|JwtAudienceView|AudienceView)\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs types",
+    ),
+    (
+        re.compile(r"\bfn\s+validate_verified_claims\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs (`validate_jwt_claims`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+(?:Elf64Header|Elf64Summary)\b"),
+        "mirrors exercises/ex-09-constant-time/src/binary_vm.rs (`Elf64Summary`)",
+    ),
+    (
+        re.compile(r"\bfn\s+parse_elf64_(?:header|magic_and_class)\b"),
+        "mirrors exercises/ex-09-constant-time/src/binary_vm.rs (`parse_elf64_magic_and_class`)",
+    ),
+)
+_L09_SECRET_TUPLE_32_RE = re.compile(
+    r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*32\s*\]\s*\)"
+)
+_L09_DEBUG_IMPL_RE = re.compile(r"\bimpl\b[^\{]*\bDebug\s+for\b")
+
+
+_L09_DRILL_SYMBOL_EXEMPTIONS: frozenset[str] = frozenset({"next_nonce", "seal_record"})
+
+
+def verify_level09_structural_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Guard `level-09-networking-crypto-and-pqc/` lessons against structural mirrors
+    of `exercises/ex-09-constant-time/src/{tokens,binary_vm}.rs` and `drills/*.rs`,
+    even when functions or types are renamed."""
+    level09_dir = repo_root / "level-09-networking-crypto-and-pqc"
+    if not level09_dir.is_dir():
+        return
+
+    ex09_dir = repo_root / "exercises" / "ex-09-constant-time"
+    drill_symbols = (
+        {
+            k: v
+            for k, v in _collect_crate_drill_symbols(ex09_dir, repo_root).items()
+            if k not in _L09_DRILL_SYMBOL_EXEMPTIONS
+        }
+        if ex09_dir.is_dir()
+        else {}
+    )
+
+    for md_file in sorted(level09_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = md_file.read_text(encoding="utf-8")
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            masked_body = _mask_rust_strings_and_comments(block.body)
+            expectation, _ = classify_block(block)
+
+            for pattern, reason in _L09_ANTI_SPOILER_PATTERNS:
+                if pattern.search(masked_body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+            # Structural fingerprint for renamed tokens.rs claims validation:
+            # mirrors (iss, aud, exp, nbf, iat) + (leeway_secs, max_token_age_secs).
+            if (
+                all(
+                    re.search(rf"\b{field}\b", masked_body)
+                    for field in ("iss", "aud", "exp", "nbf", "iat")
+                )
+                and re.search(r"\bleeway_secs\b", masked_body)
+                and re.search(r"\bmax_token_age_secs\b", masked_body)
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "structurally mirrors exercises/ex-09-constant-time/src/tokens.rs "
+                    "(JWT claims fields `iss`/`aud`/`exp`/`nbf`/`iat` with `leeway_secs` and "
+                    "`max_token_age_secs`); keep lesson examples in an orthogonal domain"
+                )
+
+            # Structural fingerprint for renamed binary_vm.rs ELF64 parser:
+            # mirrors ELF64 header fields (phoff, phentsize, phnum) with e_type or \x7fELF.
+            if (
+                all(
+                    re.search(rf"\b{field}\b", masked_body)
+                    for field in ("phoff", "phentsize", "phnum")
+                )
+                and (
+                    re.search(r"\be_type\b", masked_body)
+                    or r"\x7fELF" in block.body
+                    or re.search(r"\be_ehsize\b", masked_body)
+                )
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "structurally mirrors exercises/ex-09-constant-time/src/binary_vm.rs "
+                    "(ELF64 header fields/offsets `phoff`/`phentsize`/`phnum`); keep lesson "
+                    "examples in an orthogonal domain"
+                )
+
+            # Structural mirror of drills/03_zero_copy_tlv_lifetime.rs (compile_fail returning
+            # borrowed slice from a local `.to_vec()` buffer).
+            if expectation == "compile_fail" and re.search(r"\.to_vec\s*\(\s*\)", masked_body):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: compile_fail Rust block "
+                    "mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
+                    "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array "
+                    "example instead"
+                )
+
+            # Structural mirror of drills/04_secret_redaction_no_clone.rs (tuple struct wrapping
+            # `[u8; 32]` with manual `fmt::Debug` redacting `[REDACTED]`).
+            if (
+                _L09_SECRET_TUPLE_32_RE.search(masked_body)
+                and _L09_DEBUG_IMPL_RE.search(masked_body)
+                and "[REDACTED]" in block.body
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
+                    "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
+                    "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
+                )
+
+            if drill_symbols:
+                block_items = {
+                    m.group(1)
+                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_body)
+                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                }
+                for sym in sorted(block_items & drill_symbols.keys()):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                        f"defines drill symbol `{sym}` from {drill_symbols[sym]}"
                     )
 
 
@@ -5718,15 +6233,14 @@ def _cargo_command_matches_loom_step(
     )
 
 
-def verify_ci_exercise_loom_parity(
+def discover_loom_exercise_crates(
     repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Ensure every `exercises/*` crate declaring `[target.'cfg(loom)'.dev-dependencies]` has
-    matching `RUSTFLAGS="--cfg loom"` compile (`--no-run`) and `cargo clippy` steps in CI."""
+) -> List[Tuple[str, pathlib.Path]]:
+    """Discover all `exercises/*` crates declaring `[target.'cfg(loom)'.dev-dependencies]`
+    (or `dependencies`), returning `[(package_name, manifest_path), ...]`."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
-        return
+        return []
 
     members = _parse_workspace_members(exercises_dir / "Cargo.toml")
     candidate_dirs = (
@@ -5744,7 +6258,16 @@ def verify_ci_exercise_loom_parity(
         manifest = crate_dir / "Cargo.toml"
         if _crate_has_cfg_loom_dev_deps(manifest):
             loom_crates.append((_crate_package_name(crate_dir), manifest))
+    return loom_crates
 
+
+def verify_ci_exercise_loom_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every `exercises/*` crate declaring `[target.'cfg(loom)'.dev-dependencies]` has
+    matching `RUSTFLAGS="--cfg loom"` compile (`--no-run`) and `cargo clippy` steps in CI."""
+    loom_crates = discover_loom_exercise_crates(repo_root)
     if not loom_crates:
         return
 
@@ -5784,6 +6307,293 @@ def verify_ci_exercise_loom_parity(
                 f"{workflow_rel}: ci-parity lint: missing `RUSTFLAGS=\"--cfg loom\" cargo clippy "
                 f"... --manifest-path exercises/Cargo.toml -p {pkg_name} --all-targets ...` step for {rel_manifest}"
             )
+
+
+def _strip_yaml_comment(raw: str) -> str:
+    """Strip an unquoted trailing `# ...` YAML comment from a scalar line."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(raw):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or raw[idx - 1].isspace():
+                return raw[:idx].rstrip()
+    return raw.rstrip()
+
+
+def _extract_yaml_on_triggers(workflow_text: str) -> Set[str]:
+    """Structurally extract trigger event names from a GitHub Actions workflow `on:` section."""
+    lines = workflow_text.splitlines()
+    triggers: Set[str] = set()
+    i = 0
+    while i < len(lines):
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            m = re.match(r"""^(?:"on"|'on'|on)\s*:(.*)$""", stripped)
+            if m is not None:
+                rest = _strip_yaml_comment(m.group(1)).strip()
+                if rest:
+                    if rest.startswith("[") and rest.endswith("]"):
+                        for item in rest[1:-1].split(","):
+                            tok = item.strip().strip("'\"")
+                            if tok:
+                                triggers.add(tok)
+                    else:
+                        tok = rest.strip("'\"")
+                        if tok:
+                            triggers.add(tok)
+                    return triggers
+                # Block mapping or block sequence under `on:`
+                i += 1
+                child_indent: Optional[int] = None
+                while i < len(lines):
+                    sub_raw = lines[i]
+                    sub_stripped = sub_raw.strip()
+                    if not sub_stripped or sub_stripped.startswith("#"):
+                        i += 1
+                        continue
+                    sub_indent = len(sub_raw) - len(sub_raw.lstrip(" "))
+                    if sub_indent == 0:
+                        break
+                    if child_indent is None:
+                        child_indent = sub_indent
+                    if sub_indent == child_indent:
+                        seq_m = re.match(r"^-\s+(.+)$", sub_stripped)
+                        if seq_m is not None:
+                            tok = _strip_yaml_comment(seq_m.group(1)).strip().strip("'\"")
+                            if tok:
+                                triggers.add(tok)
+                        else:
+                            key_m = re.match(r"""^['"]?([A-Za-z0-9_-]+)['"]?\s*:""", sub_stripped)
+                            if key_m is not None:
+                                triggers.add(key_m.group(1))
+                    i += 1
+                return triggers
+        i += 1
+    return triggers
+
+
+def _extract_yaml_jobs_metadata(
+    workflow_text: str,
+) -> Dict[str, Dict[str, object]]:
+    """Extract per-job `if` expression, `permissions` mapping, and step `run` scripts from a workflow."""
+    lines = workflow_text.splitlines()
+    jobs: Dict[str, Dict[str, object]] = {}
+    in_jobs = False
+    jobs_indent = 0
+    job_key_indent: Optional[int] = None
+    current_job: Optional[str] = None
+    job_prop_indent: Optional[int] = None
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            if re.match(r"^jobs\s*:", stripped):
+                in_jobs = True
+                jobs_indent = indent
+                job_key_indent = None
+                current_job = None
+                job_prop_indent = None
+            else:
+                in_jobs = False
+                current_job = None
+            i += 1
+            continue
+
+        if not in_jobs or indent <= jobs_indent:
+            i += 1
+            continue
+
+        if job_key_indent is None:
+            job_key_indent = indent
+
+        if indent == job_key_indent:
+            jm = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
+            if jm is not None:
+                current_job = jm.group(1)
+                jobs[current_job] = {"if": "", "permissions": {}}
+                job_prop_indent = None
+            i += 1
+            continue
+
+        if current_job is None:
+            i += 1
+            continue
+
+        if job_prop_indent is None:
+            job_prop_indent = indent
+
+        if indent == job_prop_indent:
+            if_m = re.match(r"^if\s*:(.*)$", stripped)
+            if if_m is not None:
+                rest = _strip_yaml_comment(if_m.group(1)).strip()
+                if rest in (">", ">-", ">+", "|", "|-", "|+"):
+                    block_parts: List[str] = []
+                    i += 1
+                    while i < n:
+                        b_raw = lines[i]
+                        b_stripped = b_raw.strip()
+                        if not b_stripped:
+                            i += 1
+                            continue
+                        b_indent = len(b_raw) - len(b_raw.lstrip(" "))
+                        if b_indent <= indent:
+                            break
+                        block_parts.append(b_stripped)
+                        i += 1
+                    jobs[current_job]["if"] = " ".join(block_parts)
+                    continue
+                jobs[current_job]["if"] = rest.strip("'\"")
+                i += 1
+                continue
+
+            perm_m = re.match(r"^permissions\s*:(.*)$", stripped)
+            if perm_m is not None:
+                rest = _strip_yaml_comment(perm_m.group(1)).strip()
+                perms: Dict[str, str] = {}
+                if rest:
+                    perms["__scalar__"] = rest.strip("'\"")
+                    jobs[current_job]["permissions"] = perms
+                    i += 1
+                    continue
+                i += 1
+                while i < n:
+                    p_raw = lines[i]
+                    p_stripped = p_raw.strip()
+                    if not p_stripped or p_stripped.startswith("#"):
+                        i += 1
+                        continue
+                    p_indent = len(p_raw) - len(p_raw.lstrip(" "))
+                    if p_indent <= indent:
+                        break
+                    kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", p_stripped)
+                    if kv is not None:
+                        perms[kv.group(1)] = _strip_yaml_comment(kv.group(2)).strip().strip("'\"")
+                    i += 1
+                jobs[current_job]["permissions"] = perms
+                continue
+
+        i += 1
+
+    return jobs
+
+
+def verify_workflow_policy(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce GitHub Actions workflow policy invariants:
+    1. `.github/workflows/verify-lessons.yml` stays `workflow_dispatch`-only (no `pull_request`,
+       `push`, `pull_request_target`, `merge_group`, or `schedule` triggers).
+    2. `.github/workflows/instant-merge.yml` exists, triggers on `pull_request`, guards against
+       draft PRs and external forks, grants `contents: write` + `pull-requests: write`, and
+       invokes `gh pr merge` with `--match-head-commit`.
+    """
+    workflows_dir = repo_root / ".github" / "workflows"
+    if not workflows_dir.is_dir():
+        return
+
+    verify_path = workflows_dir / "verify-lessons.yml"
+    verify_rel = ".github/workflows/verify-lessons.yml"
+    if not verify_path.is_file():
+        errors.append(
+            f"{verify_rel}: workflow-policy lint: required workflow file is missing"
+        )
+    else:
+        verify_text = verify_path.read_text(encoding="utf-8")
+        triggers = _extract_yaml_on_triggers(verify_text)
+        if not triggers:
+            errors.append(
+                f"{verify_rel}: workflow-policy lint: missing or unreadable `on:` trigger block"
+            )
+        else:
+            if "workflow_dispatch" not in triggers:
+                errors.append(
+                    f"{verify_rel}: workflow-policy lint: workflow must declare `workflow_dispatch`"
+                )
+            disallowed = sorted(triggers - {"workflow_dispatch"})
+            if disallowed:
+                errors.append(
+                    f"{verify_rel}: workflow-policy lint: workflow must be `workflow_dispatch`-only, "
+                    f"but also declares trigger(s): {', '.join(disallowed)}"
+                )
+
+    merge_path = workflows_dir / "instant-merge.yml"
+    merge_rel = ".github/workflows/instant-merge.yml"
+    if not merge_path.is_file():
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: required instant-merge workflow file is missing"
+        )
+        return
+
+    merge_text = merge_path.read_text(encoding="utf-8")
+    merge_triggers = _extract_yaml_on_triggers(merge_text)
+    if "pull_request" not in merge_triggers:
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: instant-merge workflow must trigger on `pull_request`"
+        )
+    if "pull_request_target" in merge_triggers:
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: instant-merge workflow must not use unsafe "
+            "`pull_request_target` trigger"
+        )
+
+    jobs_meta = _extract_yaml_jobs_metadata(merge_text)
+    if not jobs_meta:
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: instant-merge workflow defines no jobs"
+        )
+    else:
+        has_guarded_job = False
+        has_write_perms = False
+        for _job_name, meta in jobs_meta.items():
+            if_expr = str(meta.get("if", ""))
+            if (
+                "!github.event.pull_request.draft" in if_expr
+                and "github.event.pull_request.head.repo.full_name == github.repository" in if_expr
+            ):
+                has_guarded_job = True
+            perms = meta.get("permissions")
+            if isinstance(perms, dict):
+                if perms.get("contents") == "write" and perms.get("pull-requests") == "write":
+                    has_write_perms = True
+        if not has_guarded_job:
+            errors.append(
+                f"{merge_rel}: workflow-policy lint: merge job `if:` must guard against draft PRs "
+                "(`!github.event.pull_request.draft`) and external forks "
+                "(`github.event.pull_request.head.repo.full_name == github.repository`)"
+            )
+        if not has_write_perms:
+            errors.append(
+                f"{merge_rel}: workflow-policy lint: merge job must declare "
+                "`contents: write` and `pull-requests: write` permissions"
+            )
+
+    step_runs = _extract_workflow_step_runs(merge_text)
+    has_safe_gh_merge = any(
+        re.search(r"\bgh\s+pr\s+merge\b[^\n]*--match-head-commit\b", run_script)
+        for _env, run_script in step_runs
+    )
+    if not has_safe_gh_merge:
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: instant-merge workflow must invoke "
+            "`gh pr merge` with `--match-head-commit`"
+        )
 
 
 def verify_exercise_readme_inventory(
@@ -8340,6 +9150,62 @@ def collect_exercise_drill_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     )
 
 
+_DRILL_HEADER_LITERAL_HINT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        "literal solution bound `where Self: Sized`",
+    ),
+    (
+        re.compile(
+            r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>\s*[A-Za-z_][A-Za-z0-9_:]*\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>"
+        ),
+        "literal HRTB solution constraint `for<'a> Trait<'a>`",
+    ),
+)
+_EX02_DRILL_HEADER_BARE_HRTB_RE = re.compile(r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>")
+
+
+def _verify_drill_header_literal_hints(
+    rel: str,
+    text: str,
+    errors: List[str],
+) -> bool:
+    """Reject literal solution bounds in leading `//!` drill header comments.
+
+    Returns True if any literal hint violation was found.
+    """
+    is_ex02 = rel.startswith("exercises/ex-02-typestate/drills/")
+    found_violation = False
+    in_header = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("//!"):
+            in_header = True
+            matched_full = False
+            for pattern, desc in _DRILL_HEADER_LITERAL_HINT_PATTERNS:
+                if pattern.search(stripped):
+                    errors.append(
+                        f"{rel}:{line_no}: drill-header anti-spoiler lint: leading `//!` header "
+                        f"must not reveal {desc}; describe the compiler error and goal without "
+                        "printing the verbatim fix"
+                    )
+                    found_violation = True
+                    matched_full = True
+            if is_ex02 and not matched_full and _EX02_DRILL_HEADER_BARE_HRTB_RE.search(stripped):
+                errors.append(
+                    f"{rel}:{line_no}: drill-header anti-spoiler lint: Level 2 leading `//!` "
+                    "header must not reveal literal HRTB syntax `for<'a>`; describe the "
+                    "higher-ranked lifetime goal without printing the verbatim fix"
+                )
+                found_violation = True
+        elif not stripped:
+            if in_header:
+                break
+        else:
+            break
+    return found_violation
+
+
 def verify_drill_file(
     drill_path: pathlib.Path,
     repo_root: pathlib.Path,
@@ -8351,6 +9217,7 @@ def verify_drill_file(
     """Compile a drill with `rustc --edition 2024 -D warnings` and verify claimed header codes."""
     rel = drill_path.relative_to(repo_root).as_posix()
     text = drill_path.read_text(encoding="utf-8")
+    header_hint_failed = _verify_drill_header_literal_hints(rel, text, errors)
     claimed = extract_drill_header_error_codes(text)
 
     out_path = tmp_dir / "drill_bin"
@@ -8379,7 +9246,7 @@ def verify_drill_file(
 
     emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
     emitted_set = set(emitted)
-    failed = False
+    failed = header_hint_failed
     if not claimed:
         primary_diag = first_diagnostic_line(comp.stderr)
         if RUSTC_EMITTED_ERROR_CODE_RE.search(primary_diag):
@@ -9189,8 +10056,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
-                verify_embedded_drill_solutions_and_l05_anti_spoilers(repo_root, errors)
+                verify_embedded_drill_solutions_and_l05_anti_spoilers(
+                    repo_root, errors, tmp_dir=tmp_dir
+                )
                 verify_level08_abi_and_anti_spoilers(repo_root, errors)
+                verify_level09_structural_anti_spoilers(repo_root, errors)
                 verify_lesson_prose_symbol_drift(
                     repo_root,
                     errors,
@@ -9222,8 +10092,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_unsafe_code_governance(repo_root, errors)
+            verify_examples_target_feature_safety(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
+            verify_workflow_policy(repo_root, errors)
 
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")
@@ -9242,6 +10114,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Doctest codes     : {stats.compile_fail_doctests_ok} verified")
         if args.check_starter_fail and (repo_root / "exercises" / "Cargo.toml").is_file():
             print(f"Starter tests     : 0 passed, {stats.starter_tests_failed} failed as expected")
+            if stats.starter_loom_tests_failed > 0:
+                print(
+                    f"Loom starter tests: 0 passed, {stats.starter_loom_tests_failed} "
+                    "failed as expected"
+                )
     if run_miri:
         print(f"Miri unsafe blocks: {stats.miri_ok} passed ({stats.miri_skipped} skipped)")
 

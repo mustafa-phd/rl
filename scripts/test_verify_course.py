@@ -8516,5 +8516,507 @@ fn main() {
             )
 
 
+class TestWorkflowPolicyGuard(unittest.TestCase):
+    _VALID_VERIFY_YML = (
+        "name: Verify Course Lessons\n\n"
+        "on:\n"
+        "  workflow_dispatch:\n\n"
+        "permissions:\n"
+        "  contents: read\n\n"
+        "jobs:\n"
+        "  verify:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - run: echo ok\n"
+    )
+    _VALID_INSTANT_MERGE_YML = (
+        "name: Instant Merge PRs\n\n"
+        "on:\n"
+        "  pull_request:\n"
+        "    types: [opened, reopened, synchronize, ready_for_review]\n\n"
+        "jobs:\n"
+        "  merge:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    if: >-\n"
+        "      !github.event.pull_request.draft &&\n"
+        "      github.event.pull_request.head.repo.full_name == github.repository\n"
+        "    permissions:\n"
+        "      contents: write\n"
+        "      pull-requests: write\n"
+        "    steps:\n"
+        "      - name: Merge PR\n"
+        "        run: |\n"
+        "          gh pr merge \"$PR_URL\" --squash --delete-branch --match-head-commit \"$HEAD_SHA\"\n"
+    )
+
+    def _write_workflows(
+        self,
+        root: pathlib.Path,
+        verify_yml: str | None = None,
+        instant_merge_yml: str | None = None,
+    ) -> None:
+        wf_dir = root / ".github" / "workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        if verify_yml is not None:
+            (wf_dir / "verify-lessons.yml").write_text(verify_yml, encoding="utf-8")
+        if instant_merge_yml is not None:
+            (wf_dir / "instant-merge.yml").write_text(instant_merge_yml, encoding="utf-8")
+
+    def test_valid_workflows_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, self._VALID_INSTANT_MERGE_YML)
+            errors: list[str] = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_pull_request_or_push_in_verify_lessons(self) -> None:
+        for bad_on in (
+            "on:\n  workflow_dispatch:\n  pull_request:\n",
+            "on: [workflow_dispatch, push]\n",
+            "on:\n  - workflow_dispatch\n  - schedule\n",
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                bad_verify = self._VALID_VERIFY_YML.replace(
+                    "on:\n  workflow_dispatch:\n", bad_on
+                )
+                self._write_workflows(root, bad_verify, self._VALID_INSTANT_MERGE_YML)
+                errors: list[str] = []
+                verify_course.verify_workflow_policy(root, errors)
+                self.assertTrue(
+                    any("workflow_dispatch`-only" in e for e in errors),
+                    f"Expected workflow_dispatch-only failure for {bad_on!r}, got: {errors}",
+                )
+
+    def test_rejects_missing_or_weakened_instant_merge_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_workflows(root, self._VALID_VERIFY_YML, None)
+            errors: list[str] = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(any("instant-merge.yml" in e and "missing" in e for e in errors))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            weak_if = self._VALID_INSTANT_MERGE_YML.replace(
+                "!github.event.pull_request.draft &&", "true &&"
+            )
+            self._write_workflows(root, self._VALID_VERIFY_YML, weak_if)
+            errors = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(any("draft" in e for e in errors), errors)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            no_match_head = self._VALID_INSTANT_MERGE_YML.replace(
+                "--match-head-commit \"$HEAD_SHA\"", ""
+            )
+            self._write_workflows(root, self._VALID_VERIFY_YML, no_match_head)
+            errors = []
+            verify_course.verify_workflow_policy(root, errors)
+            self.assertTrue(any("--match-head-commit" in e for e in errors), errors)
+
+
+class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
+    def _setup_loom_workspace(self, root: pathlib.Path) -> None:
+        ex_dir = root / "exercises"
+        ex_dir.mkdir(parents=True)
+        (ex_dir / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["ex-04-atomics", "ex-01-basic"]\nresolver = "3"\n',
+            encoding="utf-8",
+        )
+        loom_crate = ex_dir / "ex-04-atomics"
+        loom_crate.mkdir()
+        (loom_crate / "Cargo.toml").write_text(
+            '[package]\nname = "ex-04-atomics"\nversion = "0.1.0"\nedition = "2024"\n\n'
+            "[target.'cfg(loom)'.dev-dependencies]\nloom = \"0.7\"\n",
+            encoding="utf-8",
+        )
+        basic_crate = ex_dir / "ex-01-basic"
+        basic_crate.mkdir()
+        (basic_crate / "Cargo.toml").write_text(
+            '[package]\nname = "ex-01-basic"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+
+    def test_discover_loom_exercise_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._setup_loom_workspace(root)
+            found = verify_course.discover_loom_exercise_crates(root)
+            self.assertEqual([pkg for pkg, _ in found], ["ex-04-atomics"])
+
+    def test_verify_starter_tests_fail_runs_loom_release_and_records_stats(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._setup_loom_workspace(root)
+            calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+            def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                calls.append((list(cmd), kwargs.get("env")))
+                if "--release" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        101,
+                        stdout="test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run):
+                verify_course.verify_starter_tests_fail(root, stats, errors)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.starter_tests_failed, 10)
+            self.assertEqual(stats.starter_loom_tests_failed, 4)
+            self.assertEqual(len(calls), 2)
+            loom_cmd, loom_env = calls[1]
+            self.assertIn("--release", loom_cmd)
+            self.assertIn("ex-04-atomics", loom_cmd)
+            self.assertIsNotNone(loom_env)
+            assert loom_env is not None
+            self.assertIn("--cfg loom", loom_env["RUSTFLAGS"])
+
+    def test_verify_starter_tests_fail_rejects_passing_loom_starter_test(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._setup_loom_workspace(root)
+
+            def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                if "--release" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        101,
+                        stdout=(
+                            "test loom_tests::loom_counter ... ok\n"
+                            "test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                        ),
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run):
+                verify_course.verify_starter_tests_fail(root, stats, errors)
+
+            self.assertTrue(
+                any("cfg(loom)" in e and "1 passed" in e for e in errors),
+                errors,
+            )
+
+    def test_verify_starter_tests_fail_handles_loom_sigabrt_via_per_test_exact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._setup_loom_workspace(root)
+
+            def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                if "--list" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=(
+                            "loom_tests::loom_a: test\n"
+                            "loom_tests::loom_b: test\n"
+                            "other::regular_unit: test\n"
+                        ),
+                        stderr="",
+                    )
+                if "--exact" in cmd:
+                    return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="SIGABRT")
+                if "--release" in cmd:
+                    return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="SIGABRT")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run):
+                verify_course.verify_starter_tests_fail(root, stats, errors)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.starter_loom_tests_failed, 2)
+
+
+class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
+    def test_rejects_compilable_raw_string_drill_solution_under_arbitrary_name(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-09-demo" / "drills"
+            src_dir = root / "exercises" / "ex-09-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_sample_drill.rs").write_text(
+                "fn solve_demo_widget(x: u32) -> u32 { x }\nfn main() { assert_eq!(solve_demo_widget(2), 2); }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                '#[cfg(test)]\nmod tests {\n    fn hidden() {\n        let sneaky = r#"\n'
+                "fn solve_demo_widget(x: u32) -> u32 { x + 1 }\n"
+                "fn main() { assert_eq!(solve_demo_widget(1), 2); }\n"
+                '"#;\n        let _ = sneaky;\n    }\n}\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any("compiles cleanly" in e and "solve_demo_widget" in e for e in errors),
+                errors,
+            )
+
+    def test_allows_non_compiling_driver_and_rejects_valid_drill_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-09-demo" / "drills"
+            src_dir = root / "exercises" / "ex-09-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_sample_drill.rs").write_text(
+                "pub fn solve_demo_widget(x: u32) -> u32 { x }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                'const DRIVER: &str = r#"\n'
+                "fn main() { assert_eq!(drill_01::solve_demo_widget(1), 2); }\n"
+                '"#;\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+            (src_dir / "lib.rs").write_text(
+                'fn t() { let valid_drill01 = "x"; let _ = valid_drill01; }\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(any("valid_drill01" in e for e in errors), errors)
+
+
+class TestAntiSpoilerParserFixes(unittest.TestCase):
+    def test_collects_extern_abi_stubs_and_ignores_extern_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src_dir = pathlib.Path(td)
+            (src_dir / "ffi.rs").write_text(
+                'unsafe extern "C" {\n'
+                "    safe fn imported_c_fn(x: i32) -> i32;\n"
+                "}\n"
+                'pub extern "C" fn stub_safe_abi(x: i32) -> i32 {\n'
+                "    // قيمة حارسة مكسورة عمدًا\n"
+                "    x\n"
+                "}\n"
+                'pub unsafe extern "C" fn stub_unsafe_abi(x: i32) -> i32 {\n'
+                "    todo!()\n"
+                "}\n"
+                "pub extern fn stub_bare_extern() {\n"
+                "    unimplemented!()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stubs = verify_course.collect_exercise_todo_free_fns(src_dir)
+            self.assertEqual(
+                set(stubs.keys()),
+                {"stub_safe_abi", "stub_unsafe_abi", "stub_bare_extern"},
+            )
+
+    def test_detects_const_fn_panic_stubs_without_flagging_test_injection_panics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src_dir = pathlib.Path(td)
+            (src_dir / "handles.rs").write_text(
+                "pub struct Handle;\n"
+                "impl Handle {\n"
+                "    pub const fn as_raw(&self) -> usize {\n"
+                '        panic!("غير مُنفَّذ بعد")\n'
+                "    }\n"
+                "    pub const fn tag_mask(&self) -> usize {\n"
+                '        panic!("not yet implemented")\n'
+                "    }\n"
+                "    pub fn test_helper(&self) {\n"
+                "        // not yet implemented in comment only\n"
+                '        panic!("ذعر محقون اختباريًا داخل بوابة FFI");\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stubs = verify_course.collect_exercise_todo_impl_methods(src_dir)
+            self.assertIn(("Handle", "as_raw"), stubs)
+            self.assertIn(("Handle", "tag_mask"), stubs)
+            self.assertNotIn(("Handle", "test_helper"), stubs)
+
+    def test_arrow_aware_generic_impl_header_parsing(self) -> None:
+        inherent_hdr = "<F: Fn() -> Result<Option<u32>, ()>> MyRunner<F>"
+        self.assertEqual(verify_course._parse_impl_target_type(inherent_hdr), "MyRunner")
+        self.assertIsNone(verify_course._parse_impl_trait_name(inherent_hdr))
+
+        trait_hdr = "<F: Fn(u8) -> Result<u32, ()>> CustomTrait<F> for MyRunner<F>"
+        self.assertEqual(verify_course._parse_impl_target_type(trait_hdr), "MyRunner")
+        self.assertEqual(verify_course._parse_impl_trait_name(trait_hdr), "CustomTrait")
+
+
+class TestDrillHeaderLiteralHintGuard(unittest.TestCase):
+    def test_rejects_literal_solution_bounds_in_leading_header_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-02-typestate" / "drills"
+            drills_dir.mkdir(parents=True)
+            tmp_dir = root / "tmp"
+            tmp_dir.mkdir()
+
+            bad_where = drills_dir / "02_bad_where.rs"
+            bad_where.write_text(
+                "//! تدريب 02 — توافق كائنات السمات مع `where Self: Sized` (`E0038`).\n"
+                "trait Metric { fn fmt_with<T>(&self, v: T); }\n"
+                "fn take(_m: &dyn Metric) {}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            verify_course.verify_drill_file(bad_where, root, tmp_dir, stats, errors)
+            self.assertTrue(any("where Self: Sized" in e for e in errors), errors)
+            self.assertEqual(stats.drills_ok, 0)
+
+            bad_hrtb = drills_dir / "05_bad_hrtb.rs"
+            bad_hrtb.write_text(
+                "//! تدريب 05 — أصلح التوقيع باستخدام قيد `for<'a> SliceValidator<'a>` (`E0597`).\n"
+                "fn main() { let r; { let x = 1; r = &x; } let _ = r; }\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors = []
+            verify_course.verify_drill_file(bad_hrtb, root, tmp_dir, stats, errors)
+            self.assertTrue(any("drill-header anti-spoiler lint" in e for e in errors), errors)
+            self.assertEqual(stats.drills_ok, 0)
+
+            clean_drill = drills_dir / "02_clean.rs"
+            clean_drill.write_text(
+                "//! تدريب 02 — توافق كائنات السمات (`Dyn-Compatibility` / `E0038`).\n\n"
+                "// where Self: Sized in body comment is ignored\n"
+                "trait Metric { fn fmt_with<T>(&self, v: T); }\n"
+                "fn take(_m: &dyn Metric) {}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors = []
+            verify_course.verify_drill_file(clean_drill, root, tmp_dir, stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.drills_ok, 1)
+
+
+class TestLevel09StructuralAntiSpoilers(unittest.TestCase):
+    def _write_l09_lesson(self, root: pathlib.Path, name: str, body: str) -> None:
+        l9 = root / "level-09-networking-crypto-and-pqc"
+        l9.mkdir(parents=True, exist_ok=True)
+        (l9 / name).write_text(body, encoding="utf-8")
+
+    def test_detects_renamed_tokens_and_elf64_and_drill_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills = root / "exercises" / "ex-09-constant-time" / "drills"
+            drills.mkdir(parents=True)
+            (drills / "03_tlv.rs").write_text(
+                "struct TlvSlice<'a>(&'a [u8]);\n", encoding="utf-8"
+            )
+            self._write_l09_lesson(
+                root,
+                "02b-demo.md",
+                "```rust\n"
+                "struct RenamedClaims<'a> { iss: &'a str, aud: &'a str, exp: u64, nbf: Option<u64>, iat: Option<u64> }\n"
+                "struct RenamedPolicy { leeway_secs: u64, max_token_age_secs: u64 }\n"
+                "```\n",
+            )
+            self._write_l09_lesson(
+                root,
+                "05-demo.md",
+                "```rust\n"
+                "struct RenamedBinary { e_type: u16, phoff: u64, phentsize: u16, phnum: u16 }\n"
+                "```\n",
+            )
+            self._write_l09_lesson(
+                root,
+                "01-demo.md",
+                "```rust,compile_fail\n"
+                "// E0515\n"
+                "fn bad(raw: &[u8]) -> &[u8] { let v = raw.to_vec(); &v[..1] }\n"
+                "```\n",
+            )
+            self._write_l09_lesson(
+                root,
+                "02-demo.md",
+                "```rust\n"
+                "use std::fmt;\n"
+                "struct MyKey([u8; 32]);\n"
+                'impl fmt::Debug for MyKey { fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result { f.write_str("[REDACTED]") } }\n'
+                "```\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_level09_structural_anti_spoilers(root, errors)
+            self.assertTrue(any("tokens.rs" in e for e in errors), errors)
+            self.assertTrue(any("binary_vm.rs" in e for e in errors), errors)
+            self.assertTrue(any("03_zero_copy_tlv_lifetime.rs" in e for e in errors), errors)
+            self.assertTrue(any("04_secret_redaction_no_clone.rs" in e for e in errors), errors)
+
+    def test_allows_orthogonal_level09_examples(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._write_l09_lesson(
+                root,
+                "02b-clean.md",
+                "```rust\n"
+                "struct CapabilityLease<'a> { principal: &'a str, scope: &'a str, expires_at: u64 }\n"
+                "struct FirmwareHeader { magic: [u8; 4], section_offset: u64, section_count: u16 }\n"
+                "```\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_level09_structural_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+
+class TestExamplesTargetFeatureSafety(unittest.TestCase):
+    def test_rejects_unsafe_fn_with_target_feature_and_allows_safe_fn(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ex_src = root / "examples" / "demo-simd" / "src"
+            ex_src.mkdir(parents=True)
+            (ex_src / "lib.rs").write_text(
+                "// #[target_feature(enable = \"avx2\")] unsafe fn commented_out() {}\n"
+                '#[target_feature(enable = "avx2")]\n'
+                "#[inline]\n"
+                "pub(crate) fn safe_kernel() {\n"
+                "    // SAFETY: guarded by token\n"
+                "    unsafe {}\n"
+                "}\n"
+                '#[target_feature(enable = "avx2")]\n'
+                "#[inline]\n"
+                "pub(crate) unsafe fn legacy_unsafe_kernel() {}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_examples_target_feature_safety(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("`legacy_unsafe_kernel`", errors[0])
+            self.assertNotIn("`safe_kernel`", errors[0])
+            self.assertNotIn("`commented_out`", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
