@@ -238,11 +238,13 @@ fn main() {
 
 </details>
 
+> **تطبيق عملي:** طبّق الشرائح والاستعارة عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، والمشروع المتعدد الوحدات [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) (تحديدًا وحدة تقسيم الشرائح [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) والتعافي المهيكَل [`error.rs`](../examples/level-01-borrow-lab/src/error.rs))، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+
 ---
 
 - قاعدة الاستعارة (**Aliasing XOR Mutability**): قراء متعددون (`&T`) أو كاتب واحد حصري (`&mut T`) — تمنع Use-After-Free و Data Races وتمنح LLVM ضمان **`noalias`** لـ `&mut T` متى كان `T: Unpin` (بما في ذلك `UnsafeCell`، ولا تُعطَّل إلا لـ `!Unpin`) ولـ `&T` فقط عندما يكون `T: Freeze`؛ وكسرها في `unsafe` هو UB وفق **Stacked/Tree Borrows**.
 - المؤشرات العريضة (**Fat Pointers**) بحجم 16 بايت على 64-بت: `&str`/`&[u8]` (`ptr + len`) و `&dyn Trait` (`data_ptr + vtable_ptr`)، مقابل 8 بايت لـ `&u8` و 24 بايت لـ `String`/`Vec` (مع عدم ضمان ترتيب الحقول داخل `#[repr(Rust)]`).
 - استخدم **Split Borrows** (`split_at_mut` وحقول `struct` المنفصلة)، و **Reborrowing** لتمرير `&mut T` دون نقلها، وتذكّر أن **Two-Phase Borrows** (`autoref`/`IndexMut`/`AddAssign`) تمنع استعارة `&mut` ثانية أثناء تقييم الوسائط.
-- فضّل `&str` و `&[T]` في معاملات الدوال بدلًا من `&String` و `&Vec<T>`، ولا تسجّل الرموز السرية الخام في السجلات؛ وطبّق الشرائح والاستعارة عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) والمشروع المتعدد الوحدات [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) (تحديدًا وحدة تقسيم الشرائح [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) والتعافي المهيكَل [`error.rs`](../examples/level-01-borrow-lab/src/error.rs)) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+- فضّل `&str` و `&[T]` في معاملات الدوال بدلًا من `&String` و `&Vec<T>`، ولا تسجّل الرموز السرية الخام في السجلات أبدًا.
 
 **المصادر:** [The Rust Programming Language (Ch. 4.2–4.3)](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html)، [The Rust Reference (Pointer Types & Behavior)](https://doc.rust-lang.org/reference/types/pointer.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **السابق:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **التالي:** [1.5 مدد الصلاحية (Lifetimes)](05-lifetimes.md)

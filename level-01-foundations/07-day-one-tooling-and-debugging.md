@@ -216,7 +216,9 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `next_retry(task_name: &str, retries: &mut u8) -> (bool, u8)` تزيد `*retries` بمقدار `1` إن كان أقل من `3` وتعيد `(true, *retries)` مع فحص القيم عبر `let _ = dbg!((task_name, &*retries));` (لاحظ أن `&str` يطبّق `Copy` أصلًا، بينما `&*retries` يعيد استعارة `*retries` كقراءة دون استهلاك المرجع المتغير `retries`)، وإلا تعيد `(false, *retries)`. اختبرها في `main` باستخدام `assert_eq!` للتحقق من سقف المحاولات وبقاء `task_name` مملوكًا بعد الاستعارة.
+اكتب دالة `next_retry(task_name: &str, retries: &mut u8) -> (bool, u8)` تزيد `*retries` بمقدار `1` إن كان أقل من `3` وتعيد `(true, *retries)` مع فحص القيم عبر `let _ = dbg!((task_name, &*retries));`، وإلا تعيد `(false, *retries)`.
+
+لاحظ أن `&str` يطبّق `Copy` أصلًا، بينما `&*retries` يعيد استعارة `*retries` كقراءة دون استهلاك المرجع المتغير `retries`. اختبر الدالة في `main` باستخدام `assert_eq!` للتحقق من سقف المحاولات وبقاء `task_name` مملوكًا بعد الاستعارة.
 
 <details>
 <summary>الحل المقترح</summary>

@@ -1,6 +1,8 @@
 # 5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)
 
-لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**؛ حيث ترتكز منظومة الوسيط بأكملها على سمة **`tower::Service<Request>`** بثلاثة أنواع مرتبطة (**`Response`**, **`Error`**, **`Future`**)، وعقد الضغط العكسي ثنائي الطور **`poll_ready(&mut self, cx: &mut Context<'_>)`**، ومحو الأنواع عبر **`BoxError`** و **`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وتكييف الأخطاء لـ `Axum` عبر **`HandleErrorLayer`**.
+لبناء خدمات مصغّرة عالية الإنتاجية بعقود ثنائية صارمة (**Protobuf** فوق **HTTP/2**)، يوفّر **`tonic`** خادم وعميل **gRPC** مبنيّين فوق **`hyper`** و **`tower`**.
+
+ترتكز منظومة الوسيط بأكملها على سمة **`tower::Service<Request>`** بثلاثة أنواع مرتبطة (**`Response`**, **`Error`**, **`Future`**)، وعقد الضغط العكسي ثنائي الطور **`poll_ready(&mut self, cx: &mut Context<'_>)`**، ومحو الأنواع عبر **`BoxError`** و **`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وتكييف الأخطاء لـ `Axum` عبر **`HandleErrorLayer`**.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1ب**) خدمات **`gRPC`** (`tonic`) وطبقات **`tower::Service`** فوق أساسيات وقت تشغيل `Tokio` (القنوات و `select!` والإيقاف الآمن) المشروحة في [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)، ويكمّل توجيه `HTTP` ومستخرجات `Axum` وعميل `reqwest` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md).
 

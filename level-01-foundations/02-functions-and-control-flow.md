@@ -251,7 +251,9 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `first_multiple_of_7(start: u32) -> Option<u32>` تستخدم `loop` للبحث عن أول عدد أكبر من أو يساوي `start` ويقبل القسمة على `7` وتُرجعه عبر `break Some(n)`، مع معالجة حالة الحد الأقصى `u32::MAX` بأمان عبر `checked_add(1)` لإرجاع `None` دون فيضان أو `panic!`. ثم في `main` أنشئ مصفوفة `let mut nums = [22u32, 30, 41];` وعدّل كل عنصر فيها في مكانه باستخدام `for x in &mut nums` و `if let Some(next)`، وتحقق أيضًا من أن `first_multiple_of_7(u32::MAX)` يُرجع `None`.
+اكتب دالة `first_multiple_of_7(start: u32) -> Option<u32>` تستخدم `loop` للبحث عن أول عدد أكبر من أو يساوي `start` ويقبل القسمة على `7` وتُرجعه عبر `break Some(n)`، مع معالجة حالة الحد الأقصى `u32::MAX` بأمان عبر `checked_add(1)` لإرجاع `None` دون فيضان أو `panic!`.
+
+ثم في `main` أنشئ مصفوفة `let mut nums = [22u32, 30, 41];` وعدّل كل عنصر فيها في مكانه باستخدام `for x in &mut nums` و `if let Some(next)`، وتحقق أيضًا من أن `first_multiple_of_7(u32::MAX)` يُرجع `None`.
 
 > **ملاحظة توافق (MSRV):** الدالة `n.is_multiple_of(7)` استقرّت في **Rust 1.87.0** (ويفضّلها `clippy` على سلاسل الأدوات الحديثة). إذا كان مشروعك يستهدف إصدار MSRV أقدم من 1.87.0 فاستخدم `n % 7 == 0`.
 

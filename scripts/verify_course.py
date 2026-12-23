@@ -72,9 +72,29 @@ DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
 DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
 DEFAULT_MAX_LESSON_TABLE_ROW_CHARS = 550
+DEFAULT_MAX_LESSON_BULLET_CHARS = 600
+DEFAULT_MAX_LESSON_PROSE_CHARS = 450
+DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS = 400
+DEFAULT_POST_TABLE_LOOKAHEAD_LINES = 4
+DEFAULT_POST_TABLE_OVERLAP_THRESHOLD = 0.36
+DEFAULT_POST_TABLE_MIN_SHARED_TOKENS = 10
+DEFAULT_POST_TABLE_HIGH_OVERLAP_THRESHOLD = 0.55
+DEFAULT_POST_TABLE_HIGH_MIN_SHARED_TOKENS = 5
 MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+")
 MARKDOWN_HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
+MARKDOWN_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
+HTML_WRAPPER_LINE_RE = re.compile(r"^\s*</?[a-zA-Z][^>]*>")
 MARKDOWN_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$")
+OVERLAP_TOKEN_RE = re.compile(r"[a-zA-Z0-9_\u0600-\u06FF]+")
+OVERLAP_STOPWORDS = frozenset(
+    {
+        "في", "من", "على", "إلى", "عن", "مع", "أو", "و", "أن", "إن", "لا", "ما", "هو", "هي",
+        "هذا", "هذه", "التي", "الذي", "عند", "بين", "كل", "بعد", "قبل", "عبر", "دون", "حتى",
+        "منها", "لها", "بها", "فيها", "عليه", "عليها", "يكون", "تكون", "يتم", "تتم", "فقط",
+        "ال", "لـ", "بـ", "وـ", "كـ", "فـ",
+        "the", "and", "for", "with", "from", "that", "this", "not", "are", "was", "has", "can",
+    }
+)
 HTML_DETAILS_SUMMARY_RE = re.compile(r"^</?(?:details|summary)(?:\s[^>]*)?>(?:.*</summary>)?$", re.I)
 README_TABLE_ROW_GUARDRAIL_PATHS = frozenset({"README.md", "examples/README.md", "exercises/README.md"})
 OPENING_META_ANNOUNCEMENT_RE = re.compile(r"^\s*في هذا الدرس\b", re.M)
@@ -2595,6 +2615,197 @@ def verify_lesson_table_row_length(
     _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label)
 
 
+def _is_lesson_file(rel: pathlib.Path) -> bool:
+    return (
+        len(rel.parts) == 2
+        and rel.parts[0].startswith("level-")
+        and rel.suffix == ".md"
+        and rel.name != "README.md"
+    )
+
+
+def verify_lesson_bullet_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
+) -> None:
+    """Enforce the len bullet-length ceiling on list items in lessons."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        stripped = raw_line.strip()
+        if not stripped or "**المصادر:**" in raw_line:
+            continue
+        if stripped.startswith("|") or MARKDOWN_HEADING_RE.match(stripped) or MARKDOWN_HR_RE.match(stripped):
+            continue
+        if MARKDOWN_LIST_ITEM_RE.match(raw_line) and len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: lesson bullet has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into nested "
+                "sub-bullets with bold lead-ins or a concise table"
+            )
+
+
+def verify_lesson_prose_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_PROSE_CHARS,
+) -> None:
+    """Enforce the len prose-length ceiling on standalone prose lines in lessons."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        stripped = raw_line.strip()
+        if not stripped or "**المصادر:**" in raw_line:
+            continue
+        if (
+            stripped.startswith("|")
+            or stripped.startswith(">")
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or MARKDOWN_LIST_ITEM_RE.match(raw_line)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        ):
+            continue
+        if len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: lesson prose paragraph has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into crisp "
+                "2-3 sentence paragraphs or structured bullets"
+            )
+
+
+def verify_closing_takeaway_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
+) -> None:
+    """Enforce the len closing-takeaway ceiling on bullets between the final `---` and `**المصادر:**`."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    non_fenced = strip_fenced_blocks_for_links(text)
+    sources_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if "**المصادر:**" in raw_line:
+            sources_line = line_no
+    if sources_line is None:
+        return
+    last_hr_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if line_no < sources_line and MARKDOWN_HR_RE.match(raw_line.strip()):
+            last_hr_line = line_no
+    if last_hr_line is None:
+        return
+    for line_no, raw_line in non_fenced:
+        if not (last_hr_line < line_no < sources_line):
+            continue
+        if MARKDOWN_LIST_ITEM_RE.match(raw_line) and len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: closing takeaway bullet has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into 2-4 crisp "
+                "takeaways and place companion crate links in a callout above '---'"
+            )
+
+
+def _tokenize_for_overlap(line: str) -> Set[str]:
+    """Extract normalized Arabic/Latin/alphanumeric tokens for table-to-bullet overlap checks."""
+    cleaned = re.sub(r"\]\([^)]+\)", "]", line)
+    return {
+        tok.lower()
+        for tok in OVERLAP_TOKEN_RE.findall(cleaned)
+        if len(tok) >= 2 and tok.lower() not in OVERLAP_STOPWORDS
+    }
+
+
+def verify_post_table_duplication(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    enabled: bool = True,
+    lookahead_lines: int = DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
+) -> None:
+    """Flag bullets within `lookahead_lines` below a Markdown table that duplicate table rows."""
+    if not enabled:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    lines = text.splitlines()
+    non_fenced_map: Dict[int, str] = dict(strip_fenced_blocks_for_links(text))
+    n = len(lines)
+    idx = 1
+    while idx <= n:
+        if idx in non_fenced_map and non_fenced_map[idx].lstrip().startswith("|"):
+            tbl_rows: List[str] = []
+            while idx <= n and idx in non_fenced_map and non_fenced_map[idx].lstrip().startswith("|"):
+                row = non_fenced_map[idx]
+                if not MARKDOWN_TABLE_SEP_RE.match(row.strip()):
+                    tbl_rows.append(row)
+                idx += 1
+            tbl_end = idx - 1
+            body_rows = tbl_rows[1:] if len(tbl_rows) > 1 else tbl_rows
+            if not body_rows:
+                continue
+            table_tokens: Set[str] = set()
+            for row in body_rows:
+                table_tokens |= _tokenize_for_overlap(row)
+            if not table_tokens:
+                continue
+            for b_idx in range(tbl_end + 1, min(n, tbl_end + lookahead_lines) + 1):
+                if b_idx not in non_fenced_map:
+                    break
+                b_line = non_fenced_map[b_idx]
+                b_stripped = b_line.strip()
+                if MARKDOWN_HEADING_RE.match(b_stripped) or MARKDOWN_HR_RE.match(b_stripped):
+                    break
+                if not MARKDOWN_LIST_ITEM_RE.match(b_line):
+                    continue
+                bullet_tokens = _tokenize_for_overlap(b_line)
+                if not bullet_tokens:
+                    continue
+                shared_count = len(bullet_tokens & table_tokens)
+                overlap = shared_count / len(bullet_tokens)
+                is_high_overlap = (
+                    len(bullet_tokens) >= 8
+                    and shared_count >= DEFAULT_POST_TABLE_HIGH_MIN_SHARED_TOKENS
+                    and overlap >= DEFAULT_POST_TABLE_HIGH_OVERLAP_THRESHOLD
+                )
+                is_substantive_overlap = (
+                    len(bullet_tokens) >= 12
+                    and shared_count >= DEFAULT_POST_TABLE_MIN_SHARED_TOKENS
+                    and overlap >= DEFAULT_POST_TABLE_OVERLAP_THRESHOLD
+                )
+                if is_high_overlap or is_substantive_overlap:
+                    errors.append(
+                        f"{rel_posix}:{b_idx}: post-table bullet duplicates preceding table "
+                        f"({shared_count}/{len(bullet_tokens)} tokens, {overlap:.0%} overlap); "
+                        "split dense table rows cleanly or reference an existing subsection "
+                        "instead of repeating table cells"
+                    )
+        else:
+            idx += 1
+
+
 def verify_heading_table_spacing(
     file_path: pathlib.Path,
     text: str,
@@ -2909,6 +3120,42 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-lesson-bullet-chars",
+        type=int,
+        default=DEFAULT_MAX_LESSON_BULLET_CHARS,
+        help=(
+            "Maximum allowed characters per list item in level-*/*.md lessons "
+            f"(default: {DEFAULT_MAX_LESSON_BULLET_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-lesson-prose-chars",
+        type=int,
+        default=DEFAULT_MAX_LESSON_PROSE_CHARS,
+        help=(
+            "Maximum allowed characters per standalone prose line in level-*/*.md lessons "
+            f"(default: {DEFAULT_MAX_LESSON_PROSE_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-closing-takeaway-chars",
+        type=int,
+        default=DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
+        help=(
+            "Maximum allowed characters per closing takeaway bullet between the final '---' "
+            f"and '**المصادر:**' in level-*/*.md lessons (default: {DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--check-post-table-duplication",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Flag bullets within 4 lines below a Markdown table that duplicate preceding table "
+            "rows (enabled by default; pass --no-check-post-table-duplication to disable)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -2973,6 +3220,34 @@ def main(argv: Optional[List[str]] = None) -> int:
                         repo_root,
                         errors,
                         max_chars=args.max_lesson_table_row_chars,
+                    )
+                    verify_lesson_bullet_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_lesson_bullet_chars,
+                    )
+                    verify_lesson_prose_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_lesson_prose_chars,
+                    )
+                    verify_closing_takeaway_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_closing_takeaway_chars,
+                    )
+                    verify_post_table_duplication(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        enabled=args.check_post_table_duplication,
                     )
                 else:
                     verify_readme_table_row_length(

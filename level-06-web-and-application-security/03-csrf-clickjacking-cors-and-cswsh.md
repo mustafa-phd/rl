@@ -1,6 +1,8 @@
 # 6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)
 
-تقع ثغرة **تزوير الطلبات عبر المواقع (`CSRF`)** لأن المتصفح يرفق ملفات تعريف الارتباط (`Cookies`) — وأوراق اعتماد المصادقة التلقائية — مع الطلبات العابرة للمواقع **بشكل افتراضي**، مما يمكّن صفحة خبيثة يزورها الضحية من تنفيذ أفعال حساسة باسمه؛ ولذلك فإن الدفاع الإنتاجي لا يعتمد على حيلة واحدة بل على **مكدّس دفاع متعدد الطبقات**: رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + `SameSite` + التحقق من `Origin`/`Fetch Metadata` + `CORS` صارم + حظر التأطير (`Clickjacking`).
+تقع ثغرة **تزوير الطلبات عبر المواقع (`CSRF`)** لأن المتصفح يرفق ملفات تعريف الارتباط (`Cookies`) — وأوراق اعتماد المصادقة التلقائية — مع الطلبات العابرة للمواقع **بشكل افتراضي**، مما يمكّن صفحة خبيثة يزورها الضحية من تنفيذ أفعال حساسة باسمه.
+
+لذلك لا يعتمد الدفاع الإنتاجي على حيلة واحدة بل على **مكدّس دفاع متعدد الطبقات**: رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + `SameSite` + التحقق من `Origin`/`Fetch Metadata` + `CORS` صارم + حظر التأطير (`Clickjacking`).
 
 **خريطة الدرس:** نبدأ بنموذج **HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin`، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
 
@@ -239,15 +241,12 @@ fn main() {
 
 | الثغرة / الفئة | آلية الهجوم | الدفاع المعماري القاطع |
 | --- | --- | --- |
-| **`XS-Leaks` وترويسات العزل (`COOP`, `COEP`, `CORP`)** | يستنتج موقع خبيث معلومات من حساب الضحية (مثل وجود نتائج بحث) عبر قنوات جانبية: زمن الاستجابة، أحداث `onload`/`onerror`، `win.length`، أو الكاش | تفعيل ثلاثية العزل: **`COOP: same-origin`**، **`CORP: same-origin`**، و **`COEP: require-corp`** لعزل العملية ضد Spectre مع `SameSite` و `Fetch Metadata` |
+| **`XS-Leaks` وترويسات العزل (`COOP`, `COEP`, `CORP`)** | يستنتج موقع خبيث معلومات من حساب الضحية (مثل وجود نتائج بحث) عبر قنوات جانبية: زمن الاستجابة، أحداث `onload`/`onerror`، `win.length`، أو الكاش | تفعيل ثلاثية العزل: **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)** لقطع `window.opener`، **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)** لمنع تضمين الموارد، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** ضد Spectre |
 | **اختطاف `postMessage` (`postMessage Hijacking`)** | (1) المرسِل يرسل سرًا بأصل جامح `postMessage(secret, "*")` فتلتقطه صفحة مهاجم؛ (2) المستقبِل لا يفحص `event.origin` حرفيًا فيسمح بحقن حالة أو `DOM XSS` | تمرير أصل صريح تام في `targetOrigin` (لا `"*"` مع بيانات حساسة) + فحص **`event.origin === "https://app.example.com"`** حرفيًا في أول سطر (لا `startsWith`/`includes`) والتحقق من مخطط الرسالة |
 | **`Reverse Tabnabbing`** | فتح رابط خارجي بـ `<a href="https://evil.com" target="_blank">` أو `window.open(url)` يمنح الصفحة المفتوحة مرجع `window.opener`؛ فتغيّر عنوان التبويب الأصلي بصمت (`window.opener.location = "https://phish.example/login"`) لخداع الضحية! | إضافة **`rel="noopener noreferrer"`** على كل رابط `target="_blank"`، وتمرير `"noopener,noreferrer"` في `window.open()`، وتفعيل **`COOP: same-origin`** كحماية شاملة على مستوى الاستجابة |
-| **مهاجمة `localhost` (`DNS Rebinding` و `CSWSH` — `CVE-2026-28363`)** | خدمات `127.0.0.1` تفترض أن «المحلي = موثوق»، فتُهاجَم من المتصفح عبر **`DNS Rebinding`** لتجاوز `SOP` أو **`CSWSH`** بفتح `ws://127.0.0.1:<port>` عبر الأصول | لا تثق بـ `127.0.0.1` وحده؛ افرض فحص `Origin` و `Host` الصارم، الزم رمز مصادقة عالي الإنتروبيا مع `Rate Limit`، وفضّل **Unix Domain Socket** بصلاحية `0600` |
+| **مهاجمة `localhost` (`DNS Rebinding` و `CSWSH`)** | خدمات `127.0.0.1` تفترض الثقة بالمحلي، فتُهاجَم بـ **`DNS Rebinding`** (تبديل DNS لنطاق المهاجم إلى `127.0.0.1` لتجاوز `SOP`) أو **`CSWSH`** عبر `new WebSocket("ws://127.0.0.1:<port>")` | لا تثق بـ `127.0.0.1` وحده؛ افرض فحص `Origin` و `Host` الصارم، الزم رمز مصادقة عالي الإنتروبيا مع `Rate Limit`، وفضّل **Unix Domain Socket** بصلاحية `0600` |
 
-**تفاصيل العزل ودراسة حالة `ClawJacked` (`CVE-2026-28363`):**
-- **ثلاثية العزل ضد `XS-Leaks`:** يقطع **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)** مرجع `window.opener`، ويمنع **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)** تضمين الموارد عبر الأصول، ويفرض **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** عزل العملية بالكامل ضد هجمات Spectre.
-- **متجها هجوم `localhost`:** (1) **`DNS Rebinding`** بتبديل سجل DNS لنطاق المهاجم من IP عام إلى `127.0.0.1` لتجاوز `SOP` وقراءة/استدعاء API المحلي؛ (2) **`CSWSH` على `localhost`** بفتح `new WebSocket("ws://127.0.0.1:<port>")` لأن المتصفح لا يمنع فتح WebSocket عابر للأصول نحو `127.0.0.1`.
-- **دراسة حالة `ClawJacked` (`CVE-2026-28363`):** استغلّت صفحة ويب خبيثة اتصال WebSocket مباشرًا نحو بوابة وكيل ذكاء اصطناعي محلية على `localhost` مع تخمين سريع لكلمة المرور واستغلال افتراض الثقة التلقائية بالاتصالات المحلية لتسجيل جهاز موثوق وتنفيذ أوامر (`RCE`). في Rust: افرض فحص `Origin` و `Host` الصارم حتى محليًا، واستخدم رمز مصادقة عالي الإنتروبيا مع قفل محاولات (`Rate Limit`)، أو انتقل إلى **مقابس Unix (`Unix Domain Socket`)** بصلاحية `0600` عندما لا تحتاج الواجهة إلى المتصفح.
+> **دراسة حالة — `ClawJacked` (`CVE-2026-28363`):** استغلّت صفحة ويب خبيثة اتصال WebSocket مباشرًا نحو بوابة وكيل ذكاء اصطناعي محلية على `localhost` مع تخمين سريع لكلمة المرور واستغلال افتراض الثقة التلقائية بالاتصالات المحلية لتسجيل جهاز موثوق وتنفيذ أوامر (`RCE`). في Rust: افرض فحص `Origin` و `Host` الصارم حتى محليًا، أو انقل الواجهات غير المتصفحية إلى **مقابس Unix (`Unix Domain Socket`)** بصلاحية `0600`.
 
 ---
 

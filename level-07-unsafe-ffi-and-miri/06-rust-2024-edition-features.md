@@ -1,6 +1,8 @@
 # 7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024
 
-يُغلق إصدار **Rust 2024** ستّ ثغرات تدقيق ومتانة كانت تسمح بتسلّل **السلوك غير المعرّف (UB)** دون وسم `unsafe` صريح: إلزام **`unsafe extern`** وسمات الرابط **`#[unsafe(...)]`** في FFI، وتفعيل تحذير **`unsafe_op_in_unsafe_fn`** افتراضيًا لتقليص مساحة التدقيق داخل `unsafe fn`، وحظر مراجع `static mut` عبر **`static_mut_refs`** لصالح **`&raw const`** / **`&raw mut`** والأنواع المتزامنة، وتحويل **`std::env::set_var`** / **`remove_var`** إلى `unsafe fn` بسبب سباق البيانات على `environ` في POSIX، وتغيير ارتداد النوع **`Never` (`!`)** لحماية الكود المعمّم و`unsafe` من تصنيع قيم `()` صامتًا.
+يُغلق إصدار **Rust 2024** ستّ ثغرات تدقيق ومتانة كانت تسمح بتسلّل **السلوك غير المعرّف (UB)** دون وسم `unsafe` صريح: إلزام **`unsafe extern`** وسمات الرابط **`#[unsafe(...)]`** في FFI، وتفعيل تحذير **`unsafe_op_in_unsafe_fn`** افتراضيًا لتقليص مساحة التدقيق داخل `unsafe fn`.
+
+كما يحظر مراجع `static mut` عبر **`static_mut_refs`** لصالح **`&raw const`** / **`&raw mut`** والأنواع المتزامنة، ويحوّل **`std::env::set_var`** / **`remove_var`** إلى `unsafe fn` بسبب سباق البيانات على `environ` في POSIX، ويغيّر ارتداد النوع **`Never` (`!`)** لحماية الكود المعمّم و`unsafe` من تصنيع قيم `()` صامتًا.
 
 **خريطة الدرس:**
 - **حدود FFI والرابط:** `unsafe extern "C"` (`safe fn` مقابل `unsafe fn`) والسمات الخطرة `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]`.

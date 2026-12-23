@@ -1,8 +1,12 @@
 # 11.2 دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `CET`, `PAC/BTI`, `Spectre`)
 
-أمان الذاكرة في Rust يغلق معظم ثغرات التجاوز، لكن عند الربط مع **C/FFI** أو `unsafe` أو مقاومة **القنوات الجانبية للمعالج (`Spectre v1/v2` وتوقيت الكاش)** يجب تفعيل دفاعات المترجم والرابط والعتاد (**`PIE`/`ASLR`**، **`NX`**، **`Full RELRO`**، **Stack-Clash Probing**، **`Stack Canaries`**، **`CFI`/`KCFI`**، **`Intel CET`**، **`ARM PAC+BTI`**، و **`Retpoline`/`eIBRS`**) وكتابة الفهرسة الحساسة بقناع نواة Linux (**`array_index_mask_nospec`**) والبحث ثابت الزمن.
+أمان الذاكرة في Rust يغلق معظم ثغرات التجاوز، لكن عند الربط مع **C/FFI** أو `unsafe` أو مقاومة **القنوات الجانبية للمعالج (`Spectre v1/v2` وتوقيت الكاش)** تظل دفاعات المترجم والرابط والعتاد ضرورية.
 
-**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل يطبّق `ct_lookup` وخوارزمية نواة Linux الكاملة `array_index_mask_nospec` داخل `spectre_safe_get`، ثم نُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحواجز اعتمادية البيانات (`black_box` / `sbb` / `csdb`)، ثم نفصّل مصفوفة أعلام المترجم والعتاد (بتمييز صريح بين **المستقر `-C`** و**الليلي `-Z`**) وأوامر التحقق (`readelf`, `checksec`, `objdump`)، وأخيرًا نغوص في ميكانيكا `Spectre v1/v2` وقنوات الكاش (`Flush+Reload`, `Prime+Probe`).
+يتطلب ذلك تفعيل **`PIE`/`ASLR`** و **`NX`** و **`Full RELRO`** و **Stack-Clash Probing** و **`Stack Canaries`** و **`CFI`/`KCFI`** و **`Intel CET`** و **`ARM PAC+BTI`** و **`Retpoline`/`eIBRS`**، إلى جانب كتابة الفهرسة الحساسة بقناع نواة Linux (**`array_index_mask_nospec`**) والبحث ثابت الزمن.
+
+**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل يطبّق `ct_lookup` وخوارزمية نواة Linux الكاملة `array_index_mask_nospec` داخل `spectre_safe_get`، ثم نُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحواجز اعتمادية البيانات (`black_box` / `sbb` / `csdb`).
+
+بعدها نفصّل مصفوفة أعلام المترجم والعتاد (بتمييز صريح بين **المستقر `-C`** و **الليلي `-Z`**) وأوامر التحقق (`readelf`, `checksec`, `objdump`)، وأخيرًا نغوص في ميكانيكا `Spectre v1/v2` وقنوات الكاش (`Flush+Reload`, `Prime+Probe`).
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات التشفير ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) المشروحة بمرجعية كاملة في [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا حصريًا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`array_index_mask_nospec`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
 
@@ -152,8 +156,6 @@ fn main() { corrupt_rodata(b"CONST"); }
 | **`Shadow Call Stack`** | **Nightly (`-Z`)** (`AArch64` / أهداف `RISC-V` العارية `bare-metal` لا `riscv64gc-unknown-linux-gnu`) | `-Z sanitizer=shadow-call-stack` + إلزامي `-Z build-std` مع `rust-src` (ويشترط `-Z fixed-x18` على `aarch64-unknown-linux-gnu`) | سجل منصة مخصّص (`x18` على `AArch64` محجوز بـ `-Z fixed-x18` على Linux) يحفظ عناوين العودة في مكدس ظل منفصل | هجمات **ROP** وتلف عنوان العودة عند غياب أو تعطيل PAC العتادي | ~1–2% |
 | **`ARM64 MTE`** (`Memory Tagging Extension`) | دعم عتادي/نواة + مخصّص ذاكرة (`glibc`/Scudo) | تفعيل عبر النواة (`CONFIG_ARM64_MTE`، `PR_SET_TAGGED_ADDR_CTRL`) ومخصّص يدعم MTE (مع أوضاع `sync`/`async`/`asymm`) | **ARMv8.5-A** (`MTE`) + نواة Linux داعمة | كشف **Use-After-Free** و **Buffer Overflow** في حدود C/FFI و `unsafe` بوسم عتادي 4-بت لكل 16B | منخفضة (أقل في `async`/`asymm` للإنتاج) |
 
-- **تعارض `Retpoline` مع `Intel CET` وتحذير `rust-lang/rust#162235`:** يتعارض `-Z retpoline` مع `-Z cf-protection=full` و `-Z cf-protection=return` لتفعيلهما `SHSTK` (بينما `-Z cf-protection=branch` يفعّل `IBT` وحده)؛ وتستخدم المعالجات الداعمة لـ `CET` عتاد **Intel `eIBRS`** أو **AMD `AutoIBRS`** ضد Spectre v2 بدل `Retpoline`. كما أن تمرير `-C target-feature=+retpoline*` يُطلق تحذير توافق مستقبلي للميزات الداخلية/غير المستقرة المتجه ليصبح خطأً صارمًا وفق `rust-lang/rust#162235`، لذا استخدم `-Z retpoline` الرسمي دائمًا، وتأكّد مع `-Z cf-protection=full` من إعادة بناء `std` بـ `-Z build-std` حتى لا يُسقط الرابط سجل `.note.gnu.property`.
-
 ### 2. فروق معمارية حاسمة: `CFI` مقابل `KCFI`، و `Intel CET` مقابل `ARM PAC+BTI`
 
 - **`-Z sanitizer=cfi` مقابل `-Z sanitizer=kcfi`:**
@@ -212,7 +214,9 @@ checksec --file=target/release/my_app                        # تقرير موح
 
 ### 2. **Spectre v2** (`Branch Target Injection`) و **BHI**
 
-يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**). تُقاوم برمجيًا على `x86_64` بعلم Nightly **`-Z retpoline`** (إذ يُطلق `-C target-feature=+retpoline*` تحذير ميزة داخلية/غير مستقرة متجهًا للرفض الصارم وفق `rust-lang/rust#162235`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
+يُسمّم **Spectre v2** جدول أهداف التفرّع غير المباشر (**BTB**) لتوجيه استدعاءات `&dyn Trait` أو مؤشرات الدوال تخمينيًا نحو أداة تسريب (**Disclosure Gadget**).
+
+تُقاوم برمجيًا على `x86_64` بعلم Nightly **`-Z retpoline`** (إذ يُطلق `-C target-feature=+retpoline*` تحذير ميزة داخلية/غير مستقرة متجهًا للرفض الصارم وفق `rust-lang/rust#162235`)، أو بآليات العتاد الحديثة (**Intel `eIBRS`** / **ARM `CSV2`**) مع دفاعات **BHI** (*Branch History Injection*، عبر مسح سجل تاريخ التفرّع `BHB` في النواة عند حدود الامتياز).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

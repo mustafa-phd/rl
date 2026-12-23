@@ -104,8 +104,7 @@ fn main() {
 | `if let Some(v) = *opt.lock().unwrap() { do_io(v).await; }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يمدّد `if let` عمر المؤقّت في تعبير الفحص (`scrutinee`) طوال فرع المطابقة عبر `.await` |
 | `match *opt.lock().unwrap() { Some(v) => do_io(v).await, None => {} }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يُبقي `match` مؤقّت تعبير الفحص حيًا عبر جميع الأذرع حتى نهاية التعبير |
 | `if let Some(_) = *opt.lock().unwrap() {} else { do_io().await; }` | **يفشل (`!Send`)** | **آمن (`Send`)** | عالجت Rust 2024 فرع **`else` فقط** بإسقاط المؤقّت قبله، بينما يظل فرع المطابقة `!Send` |
-
-- **النمط الآمن الموحّد عبر الإصدارَين:** انسخ القيمة أولًا في متغير محلي قبل `if let` أو `match`: `let maybe_val = *opt.lock().unwrap(); if let Some(v) = maybe_val { do_io(v).await; }`؛ فيسقط `MutexGuard` عند الفاصلة المنقوطة ويبقى الـ `Future` محقِّقًا لـ `Send` في 2021 و 2024.
+| `let maybe_val = *opt.lock().unwrap(); if let Some(v) = maybe_val { do_io(v).await; }` | **آمن (`Send`)** | **آمن (`Send`)** | **النمط الآمن الموحّد:** نسخ القيمة في متغير محلي يُسقط `MutexGuard` عند الفاصلة المنقوطة قبل `.await` |
 
 | الخيار | سمة `Send` للحارس | التكلفة والميكانيكا | متى تختاره؟ |
 | --- | --- | --- | --- |
@@ -125,7 +124,9 @@ fn main() {
 
 ### معمارية الجدولة: Work-Stealing مقابل `current_thread` و `LocalSet`
 
-- **طوابير `multi_thread` (Work-Stealing) والميزانية التعاونية (`tokio::task::coop`):** يملك كل خيط عامل **طابورًا محليًا (Local Queue)** مع خانة LIFO لمحلية الكاش، ويشترك العمّال في **طابور حقن عام (Global Queue)** للمهام القادمة من خارج المنفّذ أو عند امتلاء الطابور المحلي. عندما يفرغ عامل يفحص طابوره المحلي، ثم الطابور العام دوريًا لتفادي المجاعة، ثم **يسرق نصف** الطابور المحلي لعامل آخر عشوائيًا — لهذا تتطلب `tokio::spawn` قيد `Send + 'static`. ولمنع مهمة نشطة تقرأ من قناة جاهزة باستمرار من احتكار الخيط، يطبّق Tokio **الميزانية التعاونية (`tokio::task::coop`)**: تُمنح كل جولة `poll` ميزانية عمليات محدودة (128 عملية على موارد Tokio)، وعند نفادها تُعيد بدائيات Tokio عمدًا `Poll::Pending` لإفساح الدور (لكن حلقات المعالج الخالصة بلا `.await` تتجاوز هذه الميزانية وتحتاج `spawn_blocking`).
+- **طوابير `multi_thread` (Work-Stealing) والميزانية التعاونية (`tokio::task::coop`):**
+  - **آلية سرقة العمل:** يملك كل خيط عامل **طابورًا محليًا (Local Queue)** مع خانة LIFO لمحلية الكاش، ويشترك العمّال في **طابور حقن عام (Global Queue)** للمهام القادمة من خارج المنفّذ أو عند امتلاء الطابور المحلي. عندما يفرغ عامل يفحص طابوره المحلي، ثم الطابور العام دوريًا لتفادي المجاعة، ثم **يسرق نصف** الطابور المحلي لعامل آخر عشوائيًا — لهذا تتطلب `tokio::spawn` قيد `Send + 'static`.
+  - **الميزانية التعاونية (`tokio::task::coop`):** لمنع مهمة نشطة تقرأ من قناة جاهزة باستمرار من احتكار الخيط، تُمنح كل جولة `poll` ميزانية عمليات محدودة (128 عملية على موارد Tokio)، وعند نفادها تُعيد بدائيات Tokio عمدًا `Poll::Pending` لإفساح الدور (لكن حلقات المعالج الخالصة بلا `.await` تتجاوز هذه الميزانية وتحتاج `spawn_blocking`).
 - **`current_thread` و `LocalSet` للمهام غير `Send`:** يشغّل `#[tokio::main(flavor = "current_thread")]` المنفّذ والمفاعل على خيط واحد (مثالي للاختبارات أو أدوات CLI أو بنية Thread-per-Core). وعند الحاجة لتشغيل `Future` يحمل أنواعًا `!Send` (مثل `Rc<RefCell<T>>`)، استخدم **`tokio::task::LocalSet`** مع **`spawn_local`** لتثبيت المهام على خيط واحد دون ترحيل.
 - **تشخيص المهام العالقة (`tokio-console` و `taskdump`):** في بيئات التشخيص والإنتاج، استعمل **`tokio-console`** (بـ `RUSTFLAGS="--cfg tokio_unstable"`) لمراقبة أزمنة `poll` والـ `Waker`s واكتشاف المهام التي تحجب العامل، أو ميزة **`taskdump`** (`Handle::dump()`) لالتقاط تتبّع المكدّس غير المتزامن (`async backtrace`) للمهام المتجمّدة (Deadlocks) دون إيقاف الخدمة.
 
@@ -487,7 +488,9 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 #### تفكيك الصياغة (`JoinSet<T>` و `CancellationToken`)
 
 - **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
-- **`CancellationToken`، الرموز الفرعية (`child_token`)، وحارس الإسقاط (`DropGuard`) لنبض القلب:** رمز إلغاء متدرّج وآمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فتُلغي مهمة النبض **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة. **واربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج:** فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يُلغي `DropGuard` مهمة النبض تلقائيًا عبر RAII حتى ينتهي العقد وتُسترد المهمة بأمان.
+- **`CancellationToken`، الرموز الفرعية (`child_token`)، وحارس الإسقاط (`DropGuard`) لنبض القلب:**
+  - **الإلغاء المتدرّج بـ `child_token()`:** رمز إلغاء آمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فتُلغي مهمة النبض **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة.
+  - **حارس الإسقاط (`DropGuard`) لنبض القلب:** اربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج؛ فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يُلغي `DropGuard` مهمة النبض تلقائيًا عبر RAII حتى ينتهي العقد وتُسترد المهمة بأمان.
 - **محاسبة النتائج المسيَّجة (`Fenced Outcome Accounting`):** لا تُهمِل القيم المرتجعة من عمليات المخزن؛ أي رفض بسبب رمز تسييج قديم (`ack_completed == false`، أو `release_lease == false`، أو `FailOutcome::StaleLeaseIgnored`) يُحتسب في عدّاد مستقل (`fenced_stale_lease`) بدل تضخيم `completed` أو `retried`، ولا تُسجَّل المهمة في `released_on_shutdown` إلا إذا كان رمز المجمّع العام `cancel` مُلغًى **ونجح** `release_lease == true`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
@@ -521,7 +524,9 @@ fn main() {
 }
 ```
 
-**لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة. الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
+**لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة.
+
+الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
 
 ---
 

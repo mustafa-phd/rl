@@ -1,6 +1,8 @@
 # 6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)
 
-تنشأ جميع ثغرات **الحقن (`Injection`)** من خلل معماري واحد: **دمج البيانات غير الموثوقة مع بنية التعليمات (Code/Query/Template/Command/Path)** في سلسلة نصية واحدة قبل تحليلها؛ والحل الجذري في Rust هو فصل البيانات عن البنية بواسطة **الأنواع الصارمة** — استعلامات معلَّمة (`sqlx::query!`)، قوالب مُترجَمة وقت البناء (`Askama`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز سياقي (`ammonia`)، وتحقق صارم من البايتات السحرية (`Magic Bytes`) ومسارات الأرشيف.
+تنشأ جميع ثغرات **الحقن (`Injection`)** من خلل معماري واحد: **دمج البيانات غير الموثوقة مع بنية التعليمات (Code/Query/Template/Command/Path)** في سلسلة نصية واحدة قبل تحليلها.
+
+والحل الجذري في Rust هو فصل البيانات عن البنية بواسطة **الأنواع الصارمة** — استعلامات معلَّمة (`sqlx::query!`)، قوالب مُترجَمة وقت البناء (`Askama`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز سياقي (`ammonia`)، وتحقق صارم من البايتات السحرية (`Magic Bytes`) ومسارات الأرشيف.
 
 **خريطة الدرس:** نبدأ بدفاعات Rust المتدرّجة (`enum` لمعرّفات SQL، منع `Zip Slip`، فحص `Magic Bytes`، وترميز HTML)، ثم الحزم الإنتاجية (`sqlx`، `Askama`، `ammonia`، `regex`)، ثم نفصّل `SQLi` و`SSTI` و`Command Injection` و`XXE` و`XSS` ورفع الملفات و`ReDoS`.
 
@@ -224,7 +226,9 @@ fn main() {
 
 ### 5. أمن رفع الملفات (`File Upload Security`) وخطوط معالجة الوسائط والمستندات
 
-- **الملفات متعددة الأوجه (`Polyglots`) وفخ `contains_html_polyglot`:** ملف واحد صالح كصورة `GIF89a` **و** كشيفرة JavaScript/HTML (`GIF89a/*<script>alert(1)</script>*/`)! **تحذير هندسي حاسم:** فحص الامتداد أو `Content-Type` يفشل تمامًا، كما أن **البحث النصي في البايتات الخام (`contains_html_polyglot`)** ضد `<script` أو `<svg` يعاني مشكلتين معًا: (1) **تجاوزات حقيقية** مثل `<img src=x onerror=...>`، و(2) **إنذارات كاذبة (`False Positives`)** لأن البيانات المضغوطة داخل `PNG`/`JPEG` (تدفق `DEFLATE`/إنتروبيا عشوائية) قد تحتوي مصادفةً تسلسلات بايتات تطابق وسمًا! لذلك فإن الدفاع الإنتاجي الوحيد هو **فك الترميز المحدود بالأبعاد → إعادة الترميز (`Re-encode`) → التقديم من أصل معزول + `X-Content-Type-Options: nosniff` + `Content-Disposition: attachment`**.
+- **الملفات متعددة الأوجه (`Polyglots`) وفخ `contains_html_polyglot`:**
+  - **آلية الهجوم وعيوب الفحص النصي:** ملف واحد قد يكون صالحًا كصورة `GIF89a` **و** كشيفرة JavaScript/HTML (`GIF89a/*<script>alert(1)</script>*/`)! فحص الامتداد أو `Content-Type` يفشل تمامًا، كما أن **البحث النصي في البايتات الخام (`contains_html_polyglot`)** ضد `<script` أو `<svg` يعاني مشكلتين: (1) **تجاوزات حقيقية** مثل `<img src=x onerror=...>`، و(2) **إنذارات كاذبة (`False Positives`)** لأن بيانات `DEFLATE` المضغوطة داخل `PNG`/`JPEG` قد تحتوي مصادفةً تسلسلات بايتات تطابق وسمًا!
+  - **الدفاع الإنتاجي الوحيد:** **فك الترميز المحدود بالأبعاد → إعادة الترميز (`Re-encode`) → التقديم من أصل معزول + `X-Content-Type-Options: nosniff` + `Content-Disposition: attachment`**.
 - **فيضان البكسلات (`Pixel Flood` / Decompression Bomb) وفحص `CRC-32`:** صورة `PNG` بحجم 50 KiB فقط قد تعلن في مقطع `IHDR` أبعادًا ضخمة (`65535 × 65535` ≈ 4.29 مليار بكسل → أكثر من `16 GiB` في الذاكرة عند فك الترميز RGBA!) فتسقط الخادم بـ `OOMKilled` فورًا! يجب فحص أبعاد `IHDR` **قبل** فك الترميز (رفض `0` وأي صورة يتجاوز `width * height` سقفًا صارمًا مثل 25 ميجابكسل)؛ وفي الإنتاج، يجب أيضًا التحقق من **مجموع التحقق `CRC-32`** لمقطع `IHDR` واستخدام حدود حزمة `image::Limits` قبل فك الضغط.
 - **حزمة الدفاع الخماسية لرفع الملفات:**
   1. التحقق من **`Magic Bytes`** + **سقف أبعاد `Pixel Flood` و`CRC-32`** + **فك الترميز وإعادة الترميز (`Re-encoding`)** لتدمير أي حمولة Polyglot أو `EXIF`.
@@ -289,13 +293,11 @@ fn main() {
 
 | الثغرة | آلية الهجوم وتباين المحلّلات | الدفاع المعماري في Rust |
 | --- | --- | --- |
-| **مفاتيح `JSON` المكررة (`First-Wins` vs `Last-Wins`)** | إرسال `{"role":"user","role":"admin"}`؛ البوابة تقرأ الأول (`user`)، بينما `serde_json::Value`/`HashMap`/`BTreeMap` تستبدل المفتاح بصمت (`Last-Wins` -> `admin`) | استخدم **هياكل DTO مُنمّطة** (`#[derive(Deserialize)]`) ترفض التكرار افتراضيًا (`duplicate_field`)، واحصر `maps_duplicate_key_is_error` أو `Visitor` للخرائط الديناميكية |
+| **مفاتيح `JSON` المكررة (`First-Wins` vs `Last-Wins`)** | إرسال `{"role":"user","role":"admin"}`؛ البوابة تقرأ الأول (`user`)، بينما `serde_json::Value`/`HashMap`/`#[serde(flatten)]` تستبدل المفتاح بصمت (`Last-Wins` -> `admin`) | استخدم **هياكل DTO صريحة** (`#[derive(Deserialize)]`) ترفض التكرار بـ `serde::de::Error::duplicate_field`؛ وللخرائط الديناميكية استخدم `serde_with::rust::maps_duplicate_key_is_error` أو `Visitor` مخصصًا |
 | **هروب `Unicode` والبدائل المنفردة (`Surrogates`)** | تمرير `"\u0061dmin"` لتجاوز WAF نصي، أو بدائل UTF-16 غير مقترنة (`\uD800`) تسبّب بتر النص أو اختلاف التفسير بين Go/JS/Python وRust | فحص الصلاحيات **بعد** فك التسلسل الكامل إلى DTOs مطبَّعة في Rust (`serde_json` يرفض البدائل المنفردة غير الصالحة افتراضيًا) |
 | **فقدان دقة أعداد `64-bit` في `JSON`** | محركات JavaScript تمثّل الأعداد بـ IEEE-754 `f64` (أقصى عدد صحيح دقيق `2^53 - 1 = 9007199254740991`)؛ فيتحول `account_id: 9007199254740993` في المتصفح إلى `9007199254740992` (تصادم حسابات/`IDOR` بين الواجهة وخادم Rust `u64`!) | تسلسل معرّفات `u64`/`i64` و`Snowflake` **كسلاسل نصية** (`"9007199254740993"`) في عقود JSON بين Rust وJS |
 | **حقن `CRLF` وتقسيم الاستجابة (`HTTP Response Splitting`)** | حقن `\r\nSet-Cookie: session=evil` أو `\r\n\r\n<script>...` داخل قيمة ترويسة (`Location` أو `Content-Disposition`) مبنية يدويًا كنص | استخدام نوع **`http::HeaderValue::from_str`** الذي يرفض `\r` و`\n` وأحرف التحكم تلقائيًا وقت الإنشاء، وعدم بناء استجابات HTTP بـ `format!` |
 | **حقن السجلات ورموز `ANSI` (`Log / ANSI Escape Injection`)** | حقن `\n[INFO] admin login ok` لتزوير سجل التدقيق، أو تسلسلات **`ANSI Escape`** (`\x1b[31m`, `\x1b]0;...`) لتضليل المحلل الأمني أو استغلال ثغرات طرفيات المشغّلين | استخدام التسجيل المهيكل **`JSON`** (`tracing_subscriber::fmt().json()`) + تعقيم/إزالة جميع أحرف التحكم (`< 0x20`, `0x7f`, `\x1b`) من الحقول النصية |
-
-- **ملاحظة `serde_json` لمفاتيح `JSON` المكررة:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`، لكن استخدام `#[serde(flatten)]` نحو خريطة أو `serde_json::Value` يُعيد سلوك `Last-Wins` الصامت عبر `insert`؛ عند الحاجة الحتمية لخرائط ديناميكية استخدم `serde_with::rust::maps_duplicate_key_is_error` أو `Visitor` مخصصًا.
 
 ```rust
 // كاشف أخطاء توافق JSON (فقدان دقة JS > 2^53-1) + تعقيم السجلات ضد Log/CRLF/ANSI Injection
