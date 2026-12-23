@@ -202,7 +202,7 @@ fn main() {
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench simd_benchmarks -- cache_set_stride
 > ```
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord` ومحاذاة `CachePaddedSlot` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord`، محاذاة `CachePaddedSlot`، وتحويل `ParticleAos` إلى `ParticleSoa` مع `update_positions_soa` في [`ex-08-perf-swar` (`layout.rs`)](../exercises/ex-08-perf-swar/src/layout.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

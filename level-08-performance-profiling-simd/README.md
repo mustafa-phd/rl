@@ -52,7 +52,11 @@ cargo bench --manifest-path ../examples/Cargo.toml -p level-08-performance
 
 ### مختبر البداية العملي (`exercises`)
 
-- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) (`CompactRecord`، `CachePaddedSlot`، `measure_ns_per_iter`، `append_csv_reuse`، `dot_product_auto_simd`، وأقنعة `SWAR`: `eq_mask_u64`/`prefix_xor`/`count_structural_commas`).
+- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) عبر 4 وحدات:
+  - `layout`: `CompactRecord`، `CachePaddedSlot`، `ParticleAos`/`ParticleSoa`، و `update_positions_soa`.
+  - `zero_copy`: `measure_ns_per_iter`، `append_csv_reuse`، `sanitize_tabs`، و `scan_flat_tape` (`TokenKind`/`Token`).
+  - `simd`: `dot_product_auto_simd`، و `add_slices_i32_simd` (`AVX2`/`NEON`/المسار القياسي).
+  - `swar_parsers`: `eq_mask_u64`، `prefix_xor`، `count_structural_commas`، `compute_escaped_mask_u64`، و `validate_utf8_3lut`.
 
 ```bash
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-08-perf-swar
