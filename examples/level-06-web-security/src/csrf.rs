@@ -50,12 +50,9 @@ pub struct CsrfTokenManager {
 }
 
 impl CsrfTokenManager {
-    /// ينشئ مدير رموز بمفتاح سري (يرفض الإصدار والتحقق إذا قلّ الطول عن 32 بايت).
-    pub fn new(secret: Vec<u8>) -> Self {
-        Self { secret }
-    }
-
     /// ينشئ مدير رموز مع التحقق الفوري من أن طول المفتاح السري لا يقل عن 32 بايت.
+    ///
+    /// هذه بوابة البناء الوحيدة بحيث يستحيل وجود [`CsrfTokenManager`] بمفتاح ضعيف.
     pub fn try_new(secret: Vec<u8>) -> Result<Self, CsrfError> {
         if secret.len() < MIN_CSRF_SECRET_LEN {
             return Err(CsrfError::WeakSecret);
@@ -118,9 +115,6 @@ impl CsrfTokenManager {
     }
 
     fn compute_mac(&self, session_id: &str, nonce_hex: &str) -> Result<[u8; 32], CsrfError> {
-        if self.secret.len() < MIN_CSRF_SECRET_LEN {
-            return Err(CsrfError::WeakSecret);
-        }
         let mut mac =
             HmacSha256::new_from_slice(&self.secret).map_err(|_| CsrfError::InvalidSignature)?;
         // ترميز مسبوق بالطول (Length-Prefixed) قبل كل حقل وفق الدرس 6.3 لمنع التباس الحدود تمامًا:
@@ -413,7 +407,7 @@ mod tests {
 
     #[test]
     fn double_submit_csrf_binds_token_to_session() {
-        let mgr = CsrfTokenManager::new(b"csrf-hmac-master-secret-32-bytes".to_vec());
+        let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
         let token = mgr.issue_token("sess-alpha").unwrap();
 
         assert!(
@@ -523,9 +517,14 @@ mod tests {
 
     #[test]
     fn csrf_rejects_short_secrets_and_non_hex_nonce() {
-        assert!(CsrfTokenManager::try_new(b"short".to_vec()).is_err());
-        let weak_mgr = CsrfTokenManager::new(b"too-short-secret".to_vec());
-        assert_eq!(weak_mgr.issue_token("sess-1"), Err(CsrfError::WeakSecret));
+        assert_eq!(
+            CsrfTokenManager::try_new(b"short".to_vec()).err(),
+            Some(CsrfError::WeakSecret)
+        );
+        assert_eq!(
+            CsrfTokenManager::try_new(b"too-short-secret".to_vec()).err(),
+            Some(CsrfError::WeakSecret)
+        );
 
         let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
         let non_hex_nonce = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";

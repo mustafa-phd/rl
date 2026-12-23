@@ -9,6 +9,8 @@
 //!   [`NoiseSession::remote_static_public_key`] بزمن ثابت عبر `subtle::ConstantTimeEq`
 //!   (كما في [`crate::hardening::verify_pinned_fingerprint`]).
 
+use std::marker::PhantomData;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -26,16 +28,88 @@ pub enum NoiseError {
     PayloadTooLarge { max: usize },
     #[error("ciphertext exceeds Noise maximum wire message length ({max} bytes)")]
     MessageTooLarge { max: usize },
+    #[error("remote static public key is missing after Noise handshake")]
+    MissingRemoteStaticKey,
+    #[error("remote static public key does not match pinned key")]
+    RemoteKeyMismatch,
     #[error("snow protocol error: {0}")]
     Snow(#[from] snow::Error),
 }
 
-/// جلسة نقل مشفّرة ومصادَق عليها بعد اكتمال مصافحة Noise.
-pub struct NoiseSession {
-    transport: snow::TransportState,
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي وحدة خارجية من اختراع حالة تثبيت مفتاح مزوّرة.
+    pub trait Sealed {}
 }
 
-impl NoiseSession {
+/// سمة مختومة تحصر حالات تثبيت المفتاح العام لجلسة [`NoiseSession`].
+pub trait PinState: sealed::Sealed {}
+
+/// حالة جلسة Noise بعد اكتمال المصافحة وقبل تثبيت المفتاح العام الثابت للطرف المقابل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unpinned(());
+
+/// حالة جلسة Noise بعد التحقق ثابت الزمن من المفتاح العام الثابت للطرف المقابل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pinned(());
+
+impl sealed::Sealed for Unpinned {}
+impl sealed::Sealed for Pinned {}
+impl PinState for Unpinned {}
+impl PinState for Pinned {}
+
+/// جلسة نقل مشفّرة ومصادَق عليها بعد اكتمال مصافحة Noise بآلة حالة مختومة لتثبيت مفتاح النظير.
+///
+/// يمنع استدعاء `encrypt` أو `decrypt` على جلسة غير مثبَّتة (`NoiseSession<Unpinned>`):
+///
+/// ```compile_fail
+/// use level_11_security::noise_transport::establish_xx_session_pair;
+///
+/// let (mut initiator, _responder) = establish_xx_session_pair().unwrap();
+/// // ❌ لا يُترجم: encrypt متاحة فقط على NoiseSession<Pinned>
+/// let _ = initiator.encrypt(b"unpinned");
+/// ```
+///
+/// ```compile_fail
+/// use level_11_security::noise_transport::establish_xx_session_pair;
+///
+/// let (_initiator, mut responder) = establish_xx_session_pair().unwrap();
+/// // ❌ لا يُترجم: decrypt متاحة فقط على NoiseSession<Pinned>
+/// let _ = responder.decrypt(b"unpinned");
+/// ```
+pub struct NoiseSession<State: PinState> {
+    transport: snow::TransportState,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: PinState> NoiseSession<State> {
+    /// المفتاح العام الثابت للطرف المقابل بعد إتمام المصافحة.
+    pub fn remote_static_public_key(&self) -> Option<&[u8]> {
+        self.transport.get_remote_static()
+    }
+}
+
+impl NoiseSession<Unpinned> {
+    /// يثبّت المفتاح العام الثابت للطرف المقابل بمقارنة ثابتة الزمن عبر `subtle::ConstantTimeEq`
+    /// قبل ترقية الجلسة إلى [`NoiseSession<Pinned>`] وإتاحة `encrypt`/`decrypt`.
+    pub fn pin_remote_static(
+        self,
+        expected: &[u8; 32],
+    ) -> Result<NoiseSession<Pinned>, NoiseError> {
+        let Some(remote) = self.transport.get_remote_static() else {
+            return Err(NoiseError::MissingRemoteStaticKey);
+        };
+        let matched: bool = remote.ct_eq(expected.as_slice()).into();
+        if !matched {
+            return Err(NoiseError::RemoteKeyMismatch);
+        }
+        Ok(NoiseSession {
+            transport: self.transport,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl NoiseSession<Pinned> {
     /// تشفير رسالة صريحة وإرجاع النص المشفّر مع وسم المصادقة (ChaCha20-Poly1305).
     ///
     /// **تأطير TCP:** أرسل طول الـ `Vec<u8>` المُعاد كبادئة `u16` بترتيب Big-Endian (الدرس `9.1`)
@@ -66,20 +140,13 @@ impl NoiseSession {
         buf.truncate(read);
         Ok(buf)
     }
-
-    /// المفتاح العام الثابت للطرف المقابل بعد إتمام المصافحة.
-    ///
-    /// **تثبيت المفتاح (Key Pinning):** فور اكتمال مصافحة `Noise_XX`، قارن هذه القيمة بالمفتاح
-    /// المثبّت بزمن ثابت عبر `subtle::ConstantTimeEq` (مثل [`crate::hardening::verify_pinned_fingerprint`])
-    /// لمنع هجمات الوسيط (MITM).
-    pub fn remote_static_public_key(&self) -> Option<&[u8]> {
-        self.transport.get_remote_static()
-    }
 }
 
 /// تنفيذ مصافحة `Noise_XX_25519_ChaChaPoly_SHA256` كاملة في الذاكرة بين المبادر والمستجيب
-/// وإرجاع زوج جلستي نقل جاهزتين لتبادل الرسائل المشفّرة.
-pub fn establish_xx_session_pair() -> Result<(NoiseSession, NoiseSession), NoiseError> {
+/// وإرجاع زوج جلستي [`NoiseSession<Unpinned>`] يتطلبان تثبيت مفتاح النظير عبر
+/// [`NoiseSession::pin_remote_static`] قبل النقل المشفّر.
+pub fn establish_xx_session_pair()
+-> Result<(NoiseSession<Unpinned>, NoiseSession<Unpinned>), NoiseError> {
     let params: snow::params::NoiseParams = NOISE_XX_PATTERN.parse()?;
 
     let builder_i = snow::Builder::new(params.clone());
@@ -117,9 +184,11 @@ pub fn establish_xx_session_pair() -> Result<(NoiseSession, NoiseSession), Noise
     Ok((
         NoiseSession {
             transport: initiator_transport,
+            _state: PhantomData,
         },
         NoiseSession {
             transport: responder_transport,
+            _state: PhantomData,
         },
     ))
 }
@@ -128,9 +197,29 @@ pub fn establish_xx_session_pair() -> Result<(NoiseSession, NoiseSession), Noise
 mod tests {
     use super::*;
 
+    fn pin_pair(
+        initiator: NoiseSession<Unpinned>,
+        responder: NoiseSession<Unpinned>,
+    ) -> (NoiseSession<Pinned>, NoiseSession<Pinned>) {
+        let responder_pub: [u8; 32] = initiator
+            .remote_static_public_key()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let initiator_pub: [u8; 32] = responder
+            .remote_static_public_key()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        (
+            initiator.pin_remote_static(&responder_pub).unwrap(),
+            responder.pin_remote_static(&initiator_pub).unwrap(),
+        )
+    }
+
     #[test]
     fn noise_xx_handshake_and_bidirectional_roundtrip() {
-        let (mut initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
 
         // كلا الطرفين تعرّف على المفتاح العام الثابت للطرف المقابل (32 بايت X25519)
         assert_eq!(
@@ -146,6 +235,8 @@ mod tests {
             responder.remote_static_public_key()
         );
 
+        let (mut initiator, mut responder) = pin_pair(initiator, responder);
+
         // إرسال من المبادر إلى المستجيب
         let ct1 = initiator.encrypt(b"ping over Noise_XX").unwrap();
         assert_ne!(ct1, b"ping over Noise_XX");
@@ -159,8 +250,23 @@ mod tests {
     }
 
     #[test]
+    fn noise_pin_remote_static_rejects_mismatched_key() {
+        let (initiator, _responder) = establish_xx_session_pair().unwrap();
+        let mut wrong_key: [u8; 32] = initiator
+            .remote_static_public_key()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        wrong_key[31] ^= 0x01;
+
+        let err = initiator.pin_remote_static(&wrong_key).err().unwrap();
+        assert!(matches!(err, NoiseError::RemoteKeyMismatch));
+    }
+
+    #[test]
     fn noise_rejects_tampered_ciphertext() {
-        let (mut initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
+        let (mut initiator, mut responder) = pin_pair(initiator, responder);
         let mut ct = initiator.encrypt(b"integrity-protected").unwrap();
         ct[0] ^= 0xFF;
 
@@ -169,7 +275,8 @@ mod tests {
 
     #[test]
     fn noise_rejects_oversized_plaintext_with_payload_too_large() {
-        let (mut initiator, _responder) = establish_xx_session_pair().unwrap();
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
+        let (mut initiator, _responder) = pin_pair(initiator, responder);
         let oversized_plaintext = vec![0xAB; MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN + 1];
 
         let err = initiator.encrypt(&oversized_plaintext).unwrap_err();
@@ -182,7 +289,8 @@ mod tests {
 
     #[test]
     fn noise_rejects_oversized_ciphertext_with_message_too_large() {
-        let (_initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
+        let (_initiator, mut responder) = pin_pair(initiator, responder);
         let oversized_ciphertext = vec![0xCD; MAX_NOISE_MESSAGE_LEN + 1];
 
         let err = responder.decrypt(&oversized_ciphertext).unwrap_err();
@@ -195,7 +303,8 @@ mod tests {
 
     #[test]
     fn noise_accepts_exact_maximum_plaintext_and_wire_message_lengths() {
-        let (mut initiator, mut responder) = establish_xx_session_pair().unwrap();
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
+        let (mut initiator, mut responder) = pin_pair(initiator, responder);
         let max_plaintext = vec![0x42; MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN];
 
         let ct = initiator.encrypt(&max_plaintext).unwrap();

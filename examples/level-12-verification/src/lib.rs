@@ -255,6 +255,52 @@ impl<State: TxState> VerifiedTx<State> {
     }
 }
 
+/// سمة التحقق من توقيع معاملة [`VerifiedTx`] المرتبط مباشرةً بـ `(id, amount)` وشريحة التوقيع.
+///
+/// تمنع تمرير قيمة منطقية خام (`bool`) وتفرض التحقق الفعلي من التوقيع قبل إصدار `VerifiedTx<Signed>`.
+pub trait TxSignatureVerifier {
+    /// يتحقق من صحة `signature` للمعاملة ذات المعرّف `id` والقيمة `amount`.
+    fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
+}
+
+/// مدقّق توقيع مرجعي حتمي يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
+/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية دون تبعيات خارجية.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyedTxVerifier {
+    key: u64,
+}
+
+impl KeyedTxVerifier {
+    /// يُنشئ مدقّق توقيع مرتبطًا بمفتاح سري.
+    pub const fn new(key: u64) -> Self {
+        Self { key }
+    }
+
+    /// يحسب وسم التوقيع الحتمي المربوط بـ `(id, amount)` والمفتاح السري.
+    pub const fn compute_tag(&self, id: u64, amount: u64) -> [u8; 8] {
+        let mixed = self.key.wrapping_add(id.rotate_left(17))
+            ^ amount.rotate_right(13)
+            ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed.to_be_bytes()
+    }
+}
+
+impl TxSignatureVerifier for KeyedTxVerifier {
+    fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool {
+        if signature.len() != 8 {
+            return false;
+        }
+        let expected = self.compute_tag(id, amount);
+        let mut diff = 0u8;
+        let mut i = 0usize;
+        while i < 8 {
+            diff |= expected[i] ^ signature[i];
+            i += 1;
+        }
+        diff == 0
+    }
+}
+
 impl VerifiedTx<Draft> {
     /// إنشاء معاملة في حالة المسودة (`Draft`) — بوابة البناء الوحيدة.
     pub const fn new_draft(id: u64, amount: u64) -> Self {
@@ -265,9 +311,14 @@ impl VerifiedTx<Draft> {
         }
     }
 
-    /// انتقال خطّي (`Move`): يستهلك المسودة ولا ينتقل إلى `Signed` إلا عند صحة التوقيع.
-    pub const fn sign(self, signature_valid: bool) -> Result<VerifiedTx<Signed>, Self> {
-        if signature_valid {
+    /// انتقال خطّي (`Move`): يستهلك المسودة ولا ينتقل إلى `Signed` إلا عند اجتياز
+    /// مدقّق التوقيع [`TxSignatureVerifier`] المرتبط بـ `(self.id, self.amount)`.
+    pub fn sign(
+        self,
+        signature: &[u8],
+        verifier: &impl TxSignatureVerifier,
+    ) -> Result<VerifiedTx<Signed>, Self> {
+        if verifier.verify_tx_signature(self.id, self.amount, signature) {
             Ok(VerifiedTx {
                 id: self.id,
                 amount: self.amount,
@@ -322,11 +373,20 @@ mod tests {
         assert_eq!(core::mem::size_of::<VerifiedTx<Draft>>(), 16);
         assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
 
+        let verifier = KeyedTxVerifier::new(0xA5A5_5A5A_1234_5678);
+        let valid_sig = verifier.compute_tag(7, 500);
+        let wrong_tx_sig = verifier.compute_tag(7, 501);
+
         let draft = VerifiedTx::new_draft(7, 500);
         let draft = draft
-            .sign(false)
+            .sign(&[0u8; 8], &verifier)
             .expect_err("invalid signature keeps Draft");
-        let signed = draft.sign(true).expect("valid signature transitions");
+        let draft = draft
+            .sign(&wrong_tx_sig, &verifier)
+            .expect_err("signature bound to different amount must fail");
+        let signed = draft
+            .sign(&valid_sig, &verifier)
+            .expect("valid signature transitions");
         let committed = signed.commit();
         assert_eq!(committed.id(), 7);
         assert_eq!(committed.amount(), 500);
@@ -676,17 +736,20 @@ mod verification {
     fn prove_verified_tx_typestate_invariants() {
         let id: u64 = kani::any();
         let amount: u64 = kani::any();
-        let valid: bool = kani::any();
+        let key: u64 = kani::any();
+        let signature: [u8; 8] = kani::any();
 
+        let verifier = KeyedTxVerifier::new(key);
+        let expected = verifier.compute_tag(id, amount);
         let draft = VerifiedTx::new_draft(id, amount);
-        match draft.sign(valid) {
+        match draft.sign(&signature, &verifier) {
             Ok(signed) => {
-                assert!(valid);
+                assert_eq!(signature, expected);
                 let committed = signed.commit();
                 assert_eq!(committed.receipt(), (id, amount));
             }
             Err(returned_draft) => {
-                assert!(!valid);
+                assert_ne!(signature, expected);
                 assert_eq!(returned_draft.id(), id);
                 assert_eq!(returned_draft.amount(), amount);
             }

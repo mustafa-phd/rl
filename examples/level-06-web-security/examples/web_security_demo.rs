@@ -9,8 +9,8 @@ use level_06_web_security::access::{
     Actor, PageRequest, Role, Secret, TenantScoped, sanitize_csv_cell,
 };
 use level_06_web_security::auth::{
-    AuthSession, CanonicalEmail, JwtClaims, JwtHeader, JwtPolicy, LoginRateLimiter, sign_jwt_hs256,
-    validate_jwt_hs256,
+    AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, JwtClaims,
+    JwtHeader, JwtPolicy, LoginRateLimiter, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
     CsrfTokenManager, SecurityHeaders, require_json_content_type, validate_origin_or_referer,
@@ -57,9 +57,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let token = sign_jwt_hs256(&header, &claims, jwt_secret.expose_secret())?;
     let verified = validate_jwt_hs256(&token, jwt_secret.expose_secret(), &policy, 1_500)?;
+    let pwd_verifier = ConstantTimePasswordVerifier::new("demo-strong-password");
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
     let session = AuthSession::new("sess-06")
-        .verify_password(true)?
-        .verify_mfa(true)?;
+        .verify_password("demo-strong-password", &pwd_verifier)?
+        .verify_mfa("482910", &mfa_verifier)?;
     let limiter = LoginRateLimiter::new(3, 60, 300);
     limiter.check_allowed(email.as_str(), 1_500)?;
     println!(
@@ -149,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // 3) Deep CSRF, Fetch Metadata, Origin & Clickjacking Headers (6.3)
-    let csrf = CsrfTokenManager::new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec());
+    let csrf = CsrfTokenManager::try_new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec())?;
     let csrf_token = csrf.issue_token(session.session_id())?;
     csrf.verify_double_submit(session.session_id(), &csrf_token, &csrf_token)?;
     verify_fetch_metadata("POST", Some("same-origin"), Some("cors"))?;

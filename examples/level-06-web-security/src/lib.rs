@@ -31,25 +31,35 @@
 //! # مثال سريع
 //!
 //! ```
-//! use level_06_web_security::auth::{AuthSession, CanonicalEmail};
+//! use level_06_web_security::auth::{
+//!     AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
+//! };
 //!
 //! let email = CanonicalEmail::parse("  Alice@Company.COM ").unwrap();
 //! assert_eq!(email.as_str(), "alice@company.com");
 //!
+//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
+//! let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
 //! let session = AuthSession::new("sess-101")
-//!     .verify_password(true)
+//!     .verify_password("s3cr3t-pass", &pwd_verifier)
 //!     .unwrap()
-//!     .verify_mfa(true)
+//!     .verify_mfa("482910", &mfa_verifier)
 //!     .unwrap();
-//! assert_eq!(session.perform_privileged_action("rotate_keys"), "sess-101:rotate_keys");
+//! assert_eq!(
+//!     session.perform_privileged_action("rotate_keys"),
+//!     "rot-sess-101:rotate_keys"
+//! );
 //! ```
 //!
 //! التحقق وقت الترجمة من استحالة استدعاء عملية حساسة قبل إتمام `MFA`:
 //!
 //! ```compile_fail
-//! use level_06_web_security::auth::AuthSession;
+//! use level_06_web_security::auth::{AuthSession, ConstantTimePasswordVerifier};
 //!
-//! let password_only = AuthSession::new("sess-102").verify_password(true).unwrap();
+//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
+//! let password_only = AuthSession::new("sess-102")
+//!     .verify_password("s3cr3t-pass", &pwd_verifier)
+//!     .unwrap();
 //! // ❌ لا يُترجم: الدالة perform_privileged_action متاحة فقط لـ AuthSession<MfaVerified>
 //! let _ = password_only.perform_privileged_action("delete_tenant");
 //! ```

@@ -52,8 +52,9 @@ pub mod modern_auth;
 pub mod protocol_dos;
 
 pub use auth_access::{
-    AuthError, AuthSession, CanonicalEmail, MfaVerified, PasswordVerified, Role, Secret,
-    SessionState, Unauthenticated, authorize_tenant_resource, constant_time_eq, sanitize_csv_cell,
+    AuthError, AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
+    MfaVerified, MfaVerifier, PasswordVerified, PasswordVerifier, Role, Secret, SessionState,
+    Unauthenticated, authorize_tenant_resource, constant_time_eq, sanitize_csv_cell,
 };
 pub use injection_csrf::{
     ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,

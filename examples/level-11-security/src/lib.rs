@@ -33,8 +33,12 @@
 //! let digest = [0x5Au8; 32];
 //! assert!(hardening::verify_pinned_fingerprint(&digest, &digest));
 //!
-//! // 3) مصافحة Noise_XX كاملة وتشفير/فك تشفير متبادل في الذاكرة (الدرس 11.3)
-//! let (mut initiator, mut responder) = noise_transport::establish_xx_session_pair().unwrap();
+//! // 3) مصافحة Noise_XX كاملة وتثبيت مفتاح النظير ثم تشفير/فك تشفير متبادل في الذاكرة (الدرس 11.3)
+//! let (initiator, responder) = noise_transport::establish_xx_session_pair().unwrap();
+//! let responder_key: [u8; 32] = initiator.remote_static_public_key().unwrap().try_into().unwrap();
+//! let initiator_key: [u8; 32] = responder.remote_static_public_key().unwrap().try_into().unwrap();
+//! let mut initiator = initiator.pin_remote_static(&responder_key).unwrap();
+//! let mut responder = responder.pin_remote_static(&initiator_key).unwrap();
 //! let ct = initiator.encrypt(b"level-11-noise").unwrap();
 //! let pt = responder.decrypt(&ct).unwrap();
 //! assert_eq!(pt, b"level-11-noise");
