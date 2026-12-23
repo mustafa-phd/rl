@@ -64,6 +64,8 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
+DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13))
+DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
 DEFAULT_MAX_RUST_BLOCK_LINES = 100
 DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
@@ -151,6 +153,9 @@ EX05_ALG_NONE_WHITESPACE_VECTORS = (
     '" none "',
     "JwtHeaderError::AlgNoneRejected",
 )
+SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b")
+SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
+CARGO_TOML_PACKAGE_NAME_RE = re.compile(r'^\s*name\s*=\s*"([^"]+)"', re.M)
 
 
 @dataclasses.dataclass
@@ -647,23 +652,15 @@ def verify_typestate_compliance(
                     )
 
 
-def verify_security_drift_guardrails(
-    block: CodeBlock,
-    repo_root: pathlib.Path,
+def _verify_security_drift_code(
+    raw_text: str,
+    code: str,
+    loc: str,
     errors: List[str],
+    *,
+    check_external_serde: bool = False,
 ) -> None:
-    """Reject known auth/JWT and GraphQL security regressions in positive lesson blocks.
-
-    Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
-    are exempt.
-    """
-    if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
-        return
-
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
-    code = strip_line_comments(block.body)
-
+    """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     if JWT_VALIDATION_NEW_RE.search(code):
         leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(code))
         if not leeway_matches:
@@ -705,7 +702,7 @@ def verify_security_drift_guardrails(
             "`fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames"
         )
 
-    if CHECKED_ARITH_OPTION_ORD_RE.search(block.body):
+    if CHECKED_ARITH_OPTION_ORD_RE.search(raw_text):
         errors.append(
             f"{loc}: security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/"
             "`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` "
@@ -718,16 +715,17 @@ def verify_security_drift_guardrails(
             "`pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly"
         )
 
-    first_nonempty = next((line.strip() for line in block.body.splitlines() if line.strip()), "")
-    if (
-        first_nonempty.startswith("// [خارجي:")
-        and SERDE_DERIVE_RE.search(code)
-        and not EXTERNAL_HEADER_SERDE_RE.search(first_nonempty)
-    ):
-        errors.append(
-            f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
-            "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
-        )
+    if check_external_serde:
+        first_nonempty = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
+        if (
+            first_nonempty.startswith("// [خارجي:")
+            and SERDE_DERIVE_RE.search(code)
+            and not EXTERNAL_HEADER_SERDE_RE.search(first_nonempty)
+        ):
+            errors.append(
+                f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
+                "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
+            )
 
     for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
         body = _extract_brace_body(code, tm.end() - 1)
@@ -738,6 +736,93 @@ def verify_security_drift_guardrails(
             )
 
     verify_jwt_claims_guardrails(code, loc, errors)
+
+
+def verify_security_drift_guardrails(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject known auth/JWT and GraphQL security regressions in positive lesson blocks.
+
+    Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
+    are exempt.
+    """
+    if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+        return
+
+    rel = block.file_path.relative_to(repo_root)
+    loc = f"{rel}:{block.line_no}"
+    code = strip_line_comments(block.body)
+    _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
+
+
+def _strip_rust_file_exemptions(text: str) -> str:
+    """Remove intentional negative-test exemptions from a `.rs` file before drift scanning.
+
+    Strips:
+    - Fenced `compile_fail` doctest blocks inside `///` or `//!` doc comments.
+    - Individual lines tagged with `// ❌` or `// security-drift-lint: allow`.
+    """
+    out_lines: List[str] = []
+    in_compile_fail_doc = False
+    doc_fence_len = 0
+
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        doc_match = re.match(r"^(///|//!)(.*)$", stripped)
+        if in_compile_fail_doc:
+            if doc_match:
+                doc_body = doc_match.group(2).strip()
+                if re.match(r"^`{" + str(doc_fence_len) + r",}[ \t]*$", doc_body):
+                    in_compile_fail_doc = False
+                continue
+            in_compile_fail_doc = False
+
+        if doc_match:
+            doc_body = doc_match.group(2).strip()
+            fence_m = re.match(r"^(`{3,})([^\n]*)$", doc_body)
+            if fence_m:
+                tokens = [
+                    tok.strip().lower()
+                    for tok in re.split(r"[,\s]+", fence_m.group(2).strip())
+                    if tok.strip()
+                ]
+                if "compile_fail" in tokens:
+                    in_compile_fail_doc = True
+                    doc_fence_len = len(fence_m.group(1))
+                    continue
+
+        if "// ❌" in line or SECURITY_DRIFT_LINT_ALLOW_RE.search(line):
+            continue
+
+        out_lines.append(line)
+
+    return "\n".join(out_lines)
+
+
+def verify_rust_file_security_drift_guardrails(
+    rs_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Run security-drift guardrails on `.rs` files under `examples/` and `exercises/`.
+
+    Preserves deliberate negative-test exemptions: `tests/ui/` trybuild compile-fail
+    fixtures, `// security-drift-lint: allow-file`, `///`/`//!` `compile_fail` doctests,
+    and lines tagged with `// ❌` or `// security-drift-lint: allow`.
+    """
+    rel = rs_file.relative_to(repo_root)
+    if "tests" in rel.parts and "ui" in rel.parts:
+        return
+    if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(text):
+        return
+    filtered_raw = _strip_rust_file_exemptions(text)
+    code = strip_line_comments(filtered_raw)
+    _verify_security_drift_code(
+        filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
+    )
 
 
 def verify_jwt_claims_guardrails(
@@ -795,40 +880,150 @@ def _extract_brace_body(code: str, open_brace_idx: int) -> Optional[str]:
     return None
 
 
+def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:
+    """Read and concatenate all `*.rs` files recursively under `src_dir`, or return None if missing/empty."""
+    if not src_dir.is_dir():
+        return None
+    rs_files = [
+        p
+        for p in sorted(src_dir.rglob("*.rs"))
+        if p.is_file() and not any(part in ("target", ".git") for part in p.parts)
+    ]
+    if not rs_files:
+        return None
+    return "\n".join(p.read_text(encoding="utf-8") for p in rs_files)
+
+
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify starter exercises keep parity with hardened companion-crate security vectors."""
-    ex_csrf = repo_root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
-    if ex_csrf.is_file():
-        text = ex_csrf.read_text(encoding="utf-8")
-        missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in text]
+    """Verify starter exercises keep parity with hardened companion-crate security vectors.
+
+    Scans `exercises/ex-06-web-security/src` and `exercises/ex-05-web-db/src` recursively
+    and fails closed if either source directory is missing or contains no `.rs` files.
+    """
+    ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
+    ex06_rel = ex06_src.relative_to(repo_root).as_posix()
+    ex06_text = _read_rs_tree_text(ex06_src)
+    if ex06_text is None:
+        errors.append(
+            f"{ex06_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in ex06_text]
         if missing:
-            rel = ex_csrf.relative_to(repo_root)
             joined = ", ".join(missing)
             errors.append(
-                f"{rel}: security-parity lint: missing canonical decimal port rejection test "
+                f"{ex06_rel}: security-parity lint: missing canonical decimal port rejection test "
                 f"vector(s): {joined}"
             )
 
-    ex_05 = repo_root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
-    if ex_05.is_file():
-        text = ex_05.read_text(encoding="utf-8")
-        rel = ex_05.relative_to(repo_root)
-        missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in text]
+    ex05_src = repo_root / "exercises" / "ex-05-web-db" / "src"
+    ex05_rel = ex05_src.relative_to(repo_root).as_posix()
+    ex05_text = _read_rs_tree_text(ex05_src)
+    if ex05_text is None:
+        errors.append(
+            f"{ex05_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in ex05_text]
         if missing_cooldown:
             joined = ", ".join(missing_cooldown)
             errors.append(
-                f"{rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
+                f"{ex05_rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
                 f"protection vector(s): {joined}"
             )
-        missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in text]
+        missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in ex05_text]
         if missing_alg_none:
             joined = ", ".join(missing_alg_none)
             errors.append(
-                f"{rel}: security-parity lint: missing whitespace `alg: none` rejection test "
+                f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
                 f"vector(s): {joined}"
+            )
+
+
+def _crate_package_name(crate_dir: pathlib.Path) -> str:
+    """Return `[package] name` from `crate_dir/Cargo.toml`, falling back to `crate_dir.name`."""
+    manifest = crate_dir / "Cargo.toml"
+    if manifest.is_file():
+        text = manifest.read_text(encoding="utf-8")
+        pkg_section = re.search(r"(?ms)^\[package\]\s*(.*?)(?:^\[|\Z)", text)
+        if pkg_section:
+            m = CARGO_TOML_PACKAGE_NAME_RE.search(pkg_section.group(1))
+            if m:
+                return m.group(1)
+    return crate_dir.name
+
+
+def verify_ci_example_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every `examples/*/src/main.rs` and `examples/*/examples/*.rs` is run by verify-lessons.yml."""
+    examples_root = repo_root / "examples"
+    if not examples_root.is_dir():
+        return
+
+    binaries: List[Tuple[str, pathlib.Path]] = []
+    named_examples: List[Tuple[str, str, pathlib.Path]] = []
+
+    for crate_dir in sorted(examples_root.iterdir()):
+        if not crate_dir.is_dir() or crate_dir.name in ("target", ".git"):
+            continue
+        pkg_name = _crate_package_name(crate_dir)
+        main_rs = crate_dir / "src" / "main.rs"
+        if main_rs.is_file():
+            binaries.append((pkg_name, main_rs))
+        ex_dir = crate_dir / "examples"
+        if ex_dir.is_dir():
+            for ex_file in sorted(ex_dir.glob("*.rs")):
+                if ex_file.is_file():
+                    named_examples.append((pkg_name, ex_file.stem, ex_file))
+
+    if not binaries and not named_examples:
+        return
+
+    workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
+    workflow_rel = ".github/workflows/verify-lessons.yml"
+    if not workflow_path.is_file():
+        errors.append(
+            f"{workflow_rel}: ci-parity lint: workflow file is missing while `examples/` defines "
+            f"{len(binaries)} binary target(s) and {len(named_examples)} example target(s)"
+        )
+        return
+
+    active_lines = [
+        line
+        for line in workflow_path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+
+    for pkg_name, main_rs in binaries:
+        pkg_re = re.compile(rf"\bcargo\s+run\b[^\n]*?(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        found = any(
+            pkg_re.search(line) and not re.search(r"--example\s+", line) for line in active_lines
+        )
+        if not found:
+            rel = main_rs.relative_to(repo_root).as_posix()
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name}` step for {rel}"
+            )
+
+    for pkg_name, ex_name, ex_file in named_examples:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        ex_re = re.compile(rf"--example\s+{re.escape(ex_name)}(?:\s|$)")
+        found = any(
+            re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and ex_re.search(line)
+            for line in active_lines
+        )
+        if not found:
+            rel = ex_file.relative_to(repo_root).as_posix()
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
+                f"--example {ex_name}` step for {rel}"
             )
 
 
@@ -1081,7 +1276,9 @@ def verify_source_urls(
     if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
         return
     if not strict_all:
-        active_levels = enforced_levels if enforced_levels is not None else {"level-01"}
+        active_levels = (
+            enforced_levels if enforced_levels is not None else set(DEFAULT_SOURCE_URL_LEVELS)
+        )
         if not any(rel.parts[0].startswith(prefix) for prefix in active_levels):
             return
     level_label = format_level_label(rel.parts[0])
@@ -1581,8 +1778,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--source-url-levels",
-        default="level-01",
-        help="Comma-separated level prefixes or numbers to enforce clickable source URLs (default: level-01).",
+        default=DEFAULT_SOURCE_URL_LEVELS_STR,
+        help=(
+            "Comma-separated level prefixes or numbers to enforce clickable source URLs "
+            "(default: level-01 through level-12)."
+        ),
     )
     parser.add_argument(
         "--max-rust-block-lines",
@@ -1725,10 +1925,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 extra_text = extra_file.read_text(encoding="utf-8")
                 verify_course_exclusions(extra_file, extra_text, repo_root, errors)
                 if extra_file.suffix == ".rs":
-                    verify_rust_file_jwt_claims_guardrails(
+                    verify_rust_file_security_drift_guardrails(
                         extra_file, extra_text, repo_root, errors
                     )
-            verify_exercise_security_parity(repo_root, errors)
+            if (repo_root / "exercises").is_dir():
+                verify_exercise_security_parity(repo_root, errors)
+            verify_ci_example_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")

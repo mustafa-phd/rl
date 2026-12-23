@@ -12,6 +12,8 @@
 //!   وتشفير `XChaCha20` ووسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 //! - التحقق من `PKCE S256` وفق RFC 7636 (`validate_pkce_verifier`، `derive_pkce_s256_challenge`،
 //!   `verify_pkce_s256`) بمقارنة ثابتة الزمن عبر `subtle`.
+//! - وحدة [`jwt`]: التحقق الصارم من ترويسات وادعاءات `JWT` (`validate_jwt_header`،
+//!   `validate_jwt_temporal_claims`، `JwtAudience`، و `validate_safe_kid`).
 //!
 //! يُعاد تصدير هذه البدائيات علنًا من `level_09_crypto_pqc::tokens` بوصفه المرجع التعليمي
 //! القياسي في المنهج، وتفوّض إليها `level_05_web_db::auth` و `level_06_web_security::auth`.
