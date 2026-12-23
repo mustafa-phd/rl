@@ -86,7 +86,8 @@ pub type Tape<'a> = Vec<Token<'a>>;
 ///   رموز هيكلية داخلية؛ وعند الإغلاق أصدر `TokenKind::String` عند إزاحة الاقتباس الافتتاحي مع
 ///   شريحة المحتوى الداخلي دون علامتي الاقتباس.
 /// - إذا بقي اقتباس غير مغلق حتى نهاية المدخل فتجاهله بأمان دون `panic!`.
-/// - أعد استخدام بدائيات `SWAR` في [`crate::swar_parsers`] بدل حلقة بايت ببايت ساذجة.
+/// - استدعِ [`crate::swar_parsers::eq_mask_u64`] داخل الدالة مع [`crate::swar_parsers::prefix_xor`]
+///   أو تنفيذ shift-XOR مضمّن (`<< 1` و `^=`) بدل حلقة بايت ببايت ساذجة.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
@@ -299,12 +300,64 @@ mod tests {
         assert_eq!(multi_tape[1].slice, b"0123456789,:{[]}abcdef");
         assert_eq!(multi_tape[3].slice, b"tail");
 
-        // فحص ثوابت المصدر: اشتراط إعادة استخدام بدائيات SWAR في scan_flat_tape بدل حلقة بايت ساذجة
-        let prod_src = strip_comments_and_tests(include_str!("zero_copy.rs"));
+        // فحص ثوابت المصدر: اشتراط بدائيات SWAR داخل جسم scan_flat_tape نفسه (eq_mask_u64 مع prefix_xor أو shift-XOR مضمّن)
+        verify_scan_flat_tape_source_guard();
         assert!(
-            prod_src.contains("eq_mask_u64") && prod_src.contains("prefix_xor"),
-            "يجب أن يُعيد scan_flat_tape استخدام بدائيات SWAR (eq_mask_u64 و prefix_xor) من swar_parsers بدل حلقة بايت ساذجة"
+            scan_flat_tape_uses_swar(include_str!("zero_copy.rs")),
+            "يجب أن تستخدم scan_flat_tape نفسها eq_mask_u64 مع prefix_xor أو تنفيذ shift-XOR مضمّن (<< 1 و ^=) بدل حلقة بايت ساذجة"
         );
+    }
+
+    fn scan_flat_tape_uses_swar(src: &str) -> bool {
+        let prod_src = strip_comments_and_tests(src);
+        let Some(scan_body) = extract_fn_body(&prod_src, "scan_flat_tape") else {
+            return false;
+        };
+        let compact: String = scan_body.chars().filter(|c| !c.is_whitespace()).collect();
+        let has_eq_mask = scan_body.contains("eq_mask_u64");
+        let has_prefix_xor = scan_body.contains("prefix_xor");
+        let has_inline_shift_xor = compact.contains("<<1") && compact.contains("^=");
+        has_eq_mask && (has_prefix_xor || has_inline_shift_xor)
+    }
+
+    fn verify_scan_flat_tape_source_guard() {
+        let with_prefix_xor = r#"
+            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
+                let q = crate::swar_parsers::eq_mask_u64(0, b'"');
+                let _ = crate::swar_parsers::prefix_xor(q);
+                Vec::new()
+            }
+        "#;
+        assert!(scan_flat_tape_uses_swar(with_prefix_xor));
+
+        let with_inline_shift_xor = r#"
+            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
+                let mut m = crate::swar_parsers::eq_mask_u64(0, b'"');
+                m ^= m << 1;
+                m ^= m << 2;
+                m ^= m << 4;
+                let _ = m;
+                Vec::new()
+            }
+        "#;
+        assert!(scan_flat_tape_uses_swar(with_inline_shift_xor));
+
+        let unused_import_bypass = r#"
+            use crate::swar_parsers::{eq_mask_u64, prefix_xor};
+            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
+                for &b in input { let _ = b; }
+                Vec::new()
+            }
+        "#;
+        assert!(!scan_flat_tape_uses_swar(unused_import_bypass));
+
+        let commented_bypass = r#"
+            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
+                // eq_mask_u64 prefix_xor
+                Vec::new()
+            }
+        "#;
+        assert!(!scan_flat_tape_uses_swar(commented_bypass));
     }
 
     fn strip_comments_and_tests(src: &str) -> String {
