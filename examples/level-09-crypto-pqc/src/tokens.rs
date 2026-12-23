@@ -19,8 +19,9 @@ pub use token_primitives::{
     open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_jwt_temporal_claims,
     validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtAudience, JwtError, JwtHeader,
     JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PasetoLocalKey, PrimitiveError,
-    DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
-    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -91,6 +92,8 @@ pub struct JwsValidationPolicy {
     pub pinned_kid: String,
     pub now_unix: u64,
     pub leeway_secs: u64,
+    /// السقف الأقصى لعمر الرمز بالثواني (`exp - iat` و`now_unix - iat`).
+    pub max_token_age_secs: u64,
 }
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.
@@ -132,6 +135,10 @@ pub enum TokenError {
     TokenNotYetValid {
         nbf: u64,
         now: u64,
+    },
+    TokenLifetimeExceeded {
+        lifetime_secs: u64,
+        max_token_age_secs: u64,
     },
     InvalidIssuer {
         expected: String,
@@ -194,6 +201,13 @@ impl fmt::Display for TokenError {
             Self::TokenNotYetValid { nbf, now } => {
                 write!(f, "JWT not valid before {nbf} (now={now})")
             }
+            Self::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs,
+            } => write!(
+                f,
+                "JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s"
+            ),
             Self::InvalidIssuer { expected, actual } => {
                 write!(f, "JWT issuer mismatch: got '{actual}', expected '{expected}'")
             }
@@ -266,6 +280,13 @@ impl From<JwtError> for TokenError {
             JwtError::InvalidIssuedAt { iat, exp, now } => Self::InvalidIssuedAt { iat, exp, now },
             JwtError::TokenExpired { exp, now } => Self::TokenExpired { exp, now },
             JwtError::TokenNotYetValid { nbf, now } => Self::TokenNotYetValid { nbf, now },
+            JwtError::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs,
+            } => Self::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs,
+            },
         }
     }
 }
@@ -316,12 +337,16 @@ pub fn sign_jws_hs256_with_typ(
 /// 3. يرفض `alg: none` أو أي خوارزمية غير `"HS256"` صراحةً.
 /// 4. يرفض أي معرّف مفتاح `kid` لا يطابق `policy.pinned_kid`.
 /// 5. يتحقق من وسم `HMAC-SHA256` عبر مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) قبل الوثوق بالمطالبات.
-/// 6. يتحقق من `iss` و `aud` و `exp` و `nbf` وفق `policy`.
+/// 6. يتحقق من `iss` و `aud` و `exp` و `nbf` و `iat` والسقف الأقصى لعمر الرمز `max_token_age_secs` وفق `policy`.
 ///
 /// **تحذيرات أمنية مهمة للإنتاج:**
-/// - **مفاتيح JSON المكررة (`Duplicate Keys`):** محلّل `serde_json` يقبل افتراضيًا كائنات JSON
-///   بمفاتيح مكررة مثل `{"alg":"HS256","alg":"none"}` وفق قاعدة «آخر مفتاح يفوز»، وهو ما قد يُحدث
-///   تباينًا خطيرًا بين بوابة API والمخدّم الخلفي؛ في الإنتاج استخدم محلّلًا يرفض المفاتيح المكررة.
+/// - **مفاتيح JSON المكررة (`Duplicate Keys`):** هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة
+///   (مثل [`JwtHeader`] و[`JwsHeader`] و[`JwtClaims`]) ترفض مفاتيح JSON المكررة افتراضيًا عبر
+///   `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`)
+///   وحقول `#[serde(flatten)]` فتستبدل المفتاح المكرر بصمت وفق قاعدة «آخر مفتاح يفوز» (مثل
+///   `{"alg":"HS256","alg":"none"}`)، مما قد يُحدث تباينًا خطيرًا بين بوابة API والمخدّم الخلفي.
+///   لذلك تجنّب `Value`/الخرائط/`#[serde(flatten)]` عند فك الترويسات والمطالبات، ولا تلجأ إلى
+///   `serde_with::rust::maps_duplicate_key_is_error` أو `Visitor` مخصّص إلا عند الاضطرار لخرائط ديناميكية.
 /// - **توقيعات `Ed25519` (`EdDSA`):** عند التحقق من رموز `JWT` الموقّعة بـ `Ed25519` (مثل `ed25519-dalek`)
 ///   استخدم دائمًا `VerifyingKey::verify_strict` بدل `verify` لمنع قابلية تطويع التوقيع (malleability)
 ///   وغموض الزمر الجزئية الصغيرة (small-subgroup / cofactor ambiguity).
@@ -337,7 +362,8 @@ pub fn verify_jws_hs256(
 /// (مثل `Some("at+jwt")` وفق RFC 9068 لمنع الخلط بين `Access Token` و `ID Token`)،
 /// مع رفض أي امتداد `crit` غير مدعوم (RFC 7515 §4.1.11).
 ///
-/// **تحذيرات أمنية:** راجع ملاحظات [`verify_jws_hs256`] حول قبول `serde_json` لمفاتيح JSON المكررة
+/// **تحذيرات أمنية:** راجع ملاحظات [`verify_jws_hs256`] حول سلوك `serde_json` مع مفاتيح JSON المكررة
+/// (رفضها في الهياكل المشتقة بحقول صريحة مقابل استبدالها في `Value`/الخرائط/`#[serde(flatten)]`)
 /// ووجوب استخدام `verify_strict` عند التحقق من توقيعات `Ed25519`.
 pub fn verify_jws_hs256_with_typ(
     token: &str,
@@ -398,7 +424,8 @@ pub fn verify_jws_hs256_with_typ(
             nbf: claims.nbf,
             exp: claims.exp,
         },
-        &JwtTemporalPolicy::with_uniform_leeway(policy.now_unix, policy.leeway_secs),
+        &JwtTemporalPolicy::with_uniform_leeway(policy.now_unix, policy.leeway_secs)
+            .with_max_token_age(Some(policy.max_token_age_secs)),
     )?;
 
     Ok(claims)
@@ -415,6 +442,7 @@ mod tests {
             pinned_kid: "hs256-key-2026-q1".to_string(),
             now_unix: 1_750_000_100,
             leeway_secs: 30,
+            max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
         }
     }
 
@@ -1165,5 +1193,127 @@ mod tests {
                 now: policy.now_unix,
             })
         );
+    }
+
+    #[test]
+    fn verify_jws_hs256_enforces_max_token_age_secs() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let mut policy = sample_policy();
+        policy.max_token_age_secs = 900;
+
+        // Exact boundary (exp - iat == max_token_age_secs) passes
+        let boundary_claims = JwtClaims {
+            iat: 1_750_000_000,
+            exp: 1_750_000_900,
+            nbf: Some(1_750_000_000),
+            ..sample_claims()
+        };
+        let boundary_tok = sign_jws_hs256(&key, &policy.pinned_kid, &boundary_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&boundary_tok, &key, &policy),
+            Ok(boundary_claims.clone())
+        );
+
+        // Oversized TTL (exp - iat == 901 > 900) fails closed
+        let oversized_claims = JwtClaims {
+            exp: boundary_claims.iat + 901,
+            ..boundary_claims.clone()
+        };
+        let oversized_tok = sign_jws_hs256(&key, &policy.pinned_kid, &oversized_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&oversized_tok, &key, &policy),
+            Err(TokenError::TokenLifetimeExceeded {
+                lifetime_secs: 901,
+                max_token_age_secs: 900,
+            })
+        );
+        assert_eq!(
+            verify_jws_hs256_with_typ(&oversized_tok, &key, &policy, Some("JWT")),
+            Err(TokenError::TokenLifetimeExceeded {
+                lifetime_secs: 901,
+                max_token_age_secs: 900,
+            })
+        );
+
+        // Age exceeding max_token_age_secs under post-expiration leeway (now - iat == 910 > 900)
+        let mut aged_policy = policy;
+        aged_policy.now_unix = boundary_claims.exp + 10;
+        assert_eq!(
+            verify_jws_hs256(&boundary_tok, &key, &aged_policy),
+            Err(TokenError::TokenLifetimeExceeded {
+                lifetime_secs: 910,
+                max_token_age_secs: 900,
+            })
+        );
+    }
+
+    #[test]
+    fn jws_header_and_jwt_claims_reject_duplicate_json_keys_while_value_overwrites() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+        let claims = sample_claims();
+
+        // 1) Derived JwsHeader with explicit fields rejects duplicate JSON keys
+        let dup_header_json = format!(
+            r#"{{"alg":"HS256","alg":"none","kid":"{}","typ":"JWT"}}"#,
+            policy.pinned_kid
+        );
+        let hdr_err = serde_json::from_str::<JwsHeader>(&dup_header_json)
+            .expect_err("JwsHeader must reject duplicate JSON keys");
+        assert!(
+            hdr_err.to_string().contains("duplicate field"),
+            "expected duplicate field error for JwsHeader, got: {hdr_err}"
+        );
+
+        // 2) Derived JwtClaims with explicit fields rejects duplicate JSON keys
+        let dup_claims_json = r#"{"sub":"user-42","sub":"admin","iss":"https://auth.example.internal","aud":"billing-api","iat":1750000000,"exp":1750000600}"#;
+        let claims_err = serde_json::from_str::<JwtClaims>(dup_claims_json)
+            .expect_err("JwtClaims must reject duplicate JSON keys");
+        assert!(
+            claims_err.to_string().contains("duplicate field"),
+            "expected duplicate field error for JwtClaims, got: {claims_err}"
+        );
+
+        // 3) End-to-end verify_jws_hs256 rejects validly signed tokens with duplicate keys
+        let valid_claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let dup_hdr_b64 = base64url_encode(dup_header_json.as_bytes());
+        let dup_hdr_input = format!("{dup_hdr_b64}.{valid_claims_b64}");
+        let dup_hdr_sig =
+            base64url_encode(&compute_hs256_mac(key.as_bytes(), dup_hdr_input.as_bytes()));
+        assert_eq!(
+            verify_jws_hs256(&format!("{dup_hdr_input}.{dup_hdr_sig}"), &key, &policy),
+            Err(TokenError::InvalidJson)
+        );
+
+        let valid_hdr = JwsHeader {
+            alg: "HS256".to_string(),
+            kid: policy.pinned_kid.clone(),
+            typ: Some("JWT".to_string()),
+            crit: None,
+        };
+        let valid_hdr_b64 = base64url_encode(&serde_json::to_vec(&valid_hdr).unwrap());
+        let dup_claims_b64 = base64url_encode(dup_claims_json.as_bytes());
+        let dup_claims_input = format!("{valid_hdr_b64}.{dup_claims_b64}");
+        let dup_claims_sig = base64url_encode(&compute_hs256_mac(
+            key.as_bytes(),
+            dup_claims_input.as_bytes(),
+        ));
+        assert_eq!(
+            verify_jws_hs256(
+                &format!("{dup_claims_input}.{dup_claims_sig}"),
+                &key,
+                &policy
+            ),
+            Err(TokenError::InvalidJson)
+        );
+
+        // 4) By contrast, serde_json::Value silently overwrites duplicate keys (last-key-wins)
+        let hdr_val: serde_json::Value = serde_json::from_str(&dup_header_json)
+            .expect("serde_json::Value overwrites duplicate keys");
+        assert_eq!(hdr_val["alg"], "none");
+
+        let claims_val: serde_json::Value = serde_json::from_str(dup_claims_json)
+            .expect("serde_json::Value overwrites duplicate keys");
+        assert_eq!(claims_val["sub"], "admin");
     }
 }

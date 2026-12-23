@@ -11,10 +11,11 @@
 //! - تطبيع ومقارنة `typ` دون حساسية لحالة الأحرف مع إزالة بادئة `application/` الاختيارية
 //!   وفق `RFC 7515 §4.1.9` و `RFC 9068 §§2.1/4`.
 //! - فحص أمان محارف `kid` (بما في ذلك رفض `"."`) لمنع اجتياز المسار وحقن الأحرف الخاصة.
-//! - توحيد السقف الأقصى لهامش الساعة (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وإنتروبيا `state`
+//! - توحيد السقف الأقصى لهامش الساعة (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`)، والسقف الأقصى
+//!   الافتراضي لعمر الرمز (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`)، وإنتروبيا `state`
 //!   (`MIN_OAUTH_STATE_ENTROPY_BITS = 256`).
 //! - التحقق الزمني الموحّد بفشل مغلق عبر [`validate_jwt_temporal_claims`] (`nbf < exp`، `iat < exp`،
-//!   `iat <= now + iat_leeway`، `exp`، و`nbf` بحسابات مشبعة وهامش `<= 30s`).
+//!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
 use crate::base64url_decode;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,9 @@ use std::str::FromStr;
 
 /// السقف الأقصى الافتراضي الموحّد لهامش انحراف الساعة في التحقق من `JWT`/`OIDC` (30 ثانية).
 pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
+
+/// السقف الأقصى الافتراضي الموحّد لعمر رمز `JWT` بالثواني (3600 ثانية = ساعة واحدة).
+pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
 /// الحد الأدنى الموحّد لإنتروبيا معامل `state` في `OAuth 2.0`/`OIDC` (256 بت = 32 بايت).
 pub const MIN_OAUTH_STATE_ENTROPY_BITS: usize = 256;
@@ -129,6 +133,10 @@ pub enum JwtError {
         nbf: u64,
         now: u64,
     },
+    TokenLifetimeExceeded {
+        lifetime_secs: u64,
+        max_token_age_secs: u64,
+    },
 }
 
 impl fmt::Display for JwtError {
@@ -172,6 +180,13 @@ impl fmt::Display for JwtError {
             Self::TokenNotYetValid { nbf, now } => {
                 write!(f, "JWT not valid before {nbf} (now={now})")
             }
+            Self::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs,
+            } => write!(
+                f,
+                "JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s"
+            ),
         }
     }
 }
@@ -334,31 +349,42 @@ pub struct JwtTemporalClaims {
     pub exp: u64,
 }
 
-/// سياسة التحقق الزمني الموحّدة لرمز `JWT` بحسابات مشبعة وهوامش ساعة محصورة (`<= 30s`).
+/// سياسة التحقق الزمني الموحّدة لرمز `JWT` بحسابات مشبعة وهوامش ساعة محصورة (`<= 30s`)
+/// وسقف أقصى لعمر الرمز (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` افتراضيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtTemporalPolicy {
     pub now_unix: u64,
     pub exp_nbf_leeway_secs: u64,
     pub iat_leeway_secs: u64,
+    /// السقف الأقصى لعمر الرمز بالثواني (`exp - iat` و`now - iat` عند وجود `iat`، أو `exp - now` عند غيابه).
+    pub max_token_age_secs: Option<u64>,
 }
 
 impl JwtTemporalPolicy {
-    /// سياسة زمنية بهامش انحراف ساعة موحّد لكل من `exp`/`nbf` و`iat`.
+    /// سياسة زمنية بهامش انحراف ساعة موحّد لكل من `exp`/`nbf` و`iat` مع سقف عمر افتراضي (`3_600s`).
     pub const fn with_uniform_leeway(now_unix: u64, leeway_secs: u64) -> Self {
         Self {
             now_unix,
             exp_nbf_leeway_secs: leeway_secs,
             iat_leeway_secs: leeway_secs,
+            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         }
     }
 
-    /// سياسة زمنية صارمة بهامش صفري لـ `exp`/`nbf` وهامش مخصّص لـ `iat` فقط.
+    /// سياسة زمنية صارمة بهامش صفري لـ `exp`/`nbf` وهامش مخصّص لـ `iat` فقط مع سقف عمر افتراضي (`3_600s`).
     pub const fn strict_exp_nbf(now_unix: u64, iat_leeway_secs: u64) -> Self {
         Self {
             now_unix,
             exp_nbf_leeway_secs: 0,
             iat_leeway_secs,
+            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         }
+    }
+
+    /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) على سياسة التحقق الزمني.
+    pub const fn with_max_token_age(mut self, max_token_age_secs: Option<u64>) -> Self {
+        self.max_token_age_secs = max_token_age_secs;
+        self
     }
 }
 
@@ -368,6 +394,8 @@ impl JwtTemporalPolicy {
 /// 3. يفرض `iat < exp` و`iat <= now_unix.saturating_add(iat_leeway_secs)` عند وجود `iat`.
 /// 4. يفرض `now_unix < exp.saturating_add(exp_nbf_leeway_secs)` (RFC 7519 §4.1.4).
 /// 5. يفرض `now_unix.saturating_add(exp_nbf_leeway_secs) >= nbf` عند وجود `nbf` (RFC 7519 §4.1.5).
+/// 6. يفرض سقف العمر الأقصى `max_token_age_secs` عند تفعيله (`exp.saturating_sub(iat) <= max_age`
+///    و`now_unix.saturating_sub(iat) <= max_age` عند وجود `iat`، أو `exp.saturating_sub(now_unix) <= max_age` عند غيابه).
 pub fn validate_jwt_temporal_claims(
     claims: &JwtTemporalClaims,
     policy: &JwtTemporalPolicy,
@@ -407,6 +435,33 @@ pub fn validate_jwt_temporal_claims(
                 nbf,
                 now: policy.now_unix,
             });
+        }
+    }
+
+    if let Some(max_age) = policy.max_token_age_secs {
+        if let Some(iat) = claims.iat {
+            let ttl_secs = claims.exp.saturating_sub(iat);
+            if ttl_secs > max_age {
+                return Err(JwtError::TokenLifetimeExceeded {
+                    lifetime_secs: ttl_secs,
+                    max_token_age_secs: max_age,
+                });
+            }
+            let age_secs = policy.now_unix.saturating_sub(iat);
+            if age_secs > max_age {
+                return Err(JwtError::TokenLifetimeExceeded {
+                    lifetime_secs: age_secs,
+                    max_token_age_secs: max_age,
+                });
+            }
+        } else {
+            let remaining_secs = claims.exp.saturating_sub(policy.now_unix);
+            if remaining_secs > max_age {
+                return Err(JwtError::TokenLifetimeExceeded {
+                    lifetime_secs: remaining_secs,
+                    max_token_age_secs: max_age,
+                });
+            }
         }
     }
 
@@ -613,6 +668,7 @@ mod tests {
     #[test]
     fn constants_match_canonical_security_baseline() {
         assert_eq!(DEFAULT_JWT_MAX_LEEWAY_SECS, 30);
+        assert_eq!(DEFAULT_JWT_MAX_TOKEN_AGE_SECS, 3_600);
         assert_eq!(MIN_OAUTH_STATE_ENTROPY_BITS, 256);
     }
 
@@ -1247,6 +1303,7 @@ mod tests {
             now_unix: now,
             exp_nbf_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
             iat_leeway_secs: 0,
+            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         };
         assert_eq!(
             validate_jwt_temporal_claims(&valid, &bad_exp_nbf_leeway),
@@ -1260,6 +1317,7 @@ mod tests {
             now_unix: now,
             exp_nbf_leeway_secs: 0,
             iat_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         };
         assert_eq!(
             validate_jwt_temporal_claims(&valid, &bad_iat_leeway),
@@ -1342,6 +1400,132 @@ mod tests {
                 exp: 1_500,
                 now: 1_500,
             })
+        );
+    }
+
+    #[test]
+    fn validate_jwt_temporal_claims_enforces_max_token_age_bounds_and_saturation() {
+        let now = 1_750_000_100;
+        let default_policy = JwtTemporalPolicy::with_uniform_leeway(now, 30);
+        assert_eq!(
+            default_policy.max_token_age_secs,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
+        );
+        assert_eq!(
+            JwtTemporalPolicy::strict_exp_nbf(now, 30).max_token_age_secs,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
+        );
+
+        // 1) Exact boundary with iat (exp - iat == max_age) passes; +1s fails
+        let policy = JwtTemporalPolicy::with_uniform_leeway(now, 30).with_max_token_age(Some(900));
+        let boundary_with_iat = JwtTemporalClaims {
+            iat: Some(1_750_000_000),
+            nbf: None,
+            exp: 1_750_000_900,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&boundary_with_iat, &policy),
+            Ok(())
+        );
+
+        let oversized_ttl = JwtTemporalClaims {
+            iat: Some(1_750_000_000),
+            nbf: None,
+            exp: 1_750_000_901,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&oversized_ttl, &policy),
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: 901,
+                max_token_age_secs: 900,
+            })
+        );
+
+        // 2) Age check with iat (now - iat > max_age even when exp - iat <= max_age under leeway)
+        let leeway_age_policy =
+            JwtTemporalPolicy::with_uniform_leeway(1_750_000_910, 30).with_max_token_age(Some(900));
+        assert_eq!(
+            validate_jwt_temporal_claims(&boundary_with_iat, &leeway_age_policy),
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: 910,
+                max_token_age_secs: 900,
+            })
+        );
+
+        // 3) Missing iat: exp - now == max_age passes; +1s fails
+        let no_iat_boundary = JwtTemporalClaims {
+            iat: None,
+            nbf: None,
+            exp: now + 900,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&no_iat_boundary, &policy),
+            Ok(())
+        );
+
+        let no_iat_oversized = JwtTemporalClaims {
+            iat: None,
+            nbf: None,
+            exp: now + 901,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&no_iat_oversized, &policy),
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: 901,
+                max_token_age_secs: 900,
+            })
+        );
+
+        // 4) Explicitly disabling the cap via None allows long-lived tokens
+        let uncapped = policy.with_max_token_age(None);
+        assert_eq!(
+            validate_jwt_temporal_claims(&oversized_ttl, &uncapped),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_temporal_claims(&no_iat_oversized, &uncapped),
+            Ok(())
+        );
+
+        // 5) u64::MAX saturation without panic (with and without iat)
+        let zero_now_policy = JwtTemporalPolicy::with_uniform_leeway(0, 30);
+        let max_ttl_with_iat = JwtTemporalClaims {
+            iat: Some(0),
+            nbf: None,
+            exp: u64::MAX,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&max_ttl_with_iat, &zero_now_policy),
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: u64::MAX,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            })
+        );
+
+        let max_ttl_no_iat = JwtTemporalClaims {
+            iat: None,
+            nbf: None,
+            exp: u64::MAX,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&max_ttl_no_iat, &zero_now_policy),
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: u64::MAX,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            })
+        );
+
+        // Near u64::MAX within cap passes cleanly
+        let near_max_policy =
+            JwtTemporalPolicy::with_uniform_leeway(u64::MAX - 5, 30).with_max_token_age(Some(10));
+        let near_max_claims = JwtTemporalClaims {
+            iat: Some(u64::MAX - 10),
+            nbf: None,
+            exp: u64::MAX,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&near_max_claims, &near_max_policy),
+            Ok(())
         );
     }
 }
