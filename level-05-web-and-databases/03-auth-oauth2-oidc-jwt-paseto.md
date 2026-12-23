@@ -60,6 +60,11 @@ fn main() {
 
 ### 2) تدوير `JWKS` محمي بالتبريد ومخزن إلغاء `jti` محدود بـ `TTL`
 
+**نقطة فحص ذهنية قبل الانتقال إلى `JWKS`:**
+- **لماذا فشل مغلق قبل إصدار الرمز؟** رفض `code_verifier` خارج النطاق `43..=128` أو عدم تطابق `state`/`nonce` يمنع اعتراض رمز التفويض (PKCE)، وهجوم `Login CSRF` (`state`)، وإعادة تشغيل `ID Token` (`nonce`) قبل لمس طبقة الجلسة.
+- **ماذا يحدث بعد إصدار الرمز؟** ينتقل عبء التحقق إلى خادم الموارد الذي يحتاج مفتاح التحقق العام من نقطة `JWKS` دون أن يفتح سطح هجوم **JWKS Cache-Busting DoS** عبر مفاتيح `kid` مزوّرة.
+- **المرجع التنفيذي الكامل:** يختبر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) مسارات `PKCE S256` وتبريد `JWKS` وتقليم `jti` ببدائيات تشفيرية فعلية.
+
 عند ظهور `kid` جديد أثناء تدوير المفاتيح، يحدّث `JwksCache` اللقطة مرةً واحدةً فقط مع حارس تبريد (`cooldown_secs`) يمنع إغراق مزوّد الهوية بطلبات `kid` عشوائية، بينما يقلّم `RevocationStore` قيود `jti` المنتهية لمنع تسرب الذاكرة:
 
 ```rust
@@ -162,6 +167,11 @@ fn main() {
 
 ### 3) خط أنابيب الرمز بـ `Typestate` المختوم (`Token<Unverified>` ← `Token<Verified>`)
 
+**ثوابت `JWKS` والإلغاء التي تثبتها المرحلة السابقة:**
+- **قائمة السماح قبل البحث والتبريد (`Pre-Lookup Allowlist`):** رفض `header_alg != "EdDSA"` أو `kid` غير الآمن (`..` أو مسار ملف) قبل استدعاء `refresh` يمنع المهاجم من حرق نافذة التبريد وتعطيل التدوير الشرعي للمفاتيح.
+- **ختم ساعة التبريد فور الجلب (`last_refresh_tick = Some(now_tick)`):** يُسجَّل التوقيت قبل فحص نجاح الاستجابة أو فراغ الحمولة، بحيث لا تتحوّل أعطال مزوّد الهوية (`503`) إلى عاصفة إعادة محاولة.
+- **سقف الاحتفاظ بـ `jti` (`exp + max_leeway_secs`):** تقليم القيد قبل انتهاء هامش انحراف الساعة يسمح لرمز مُلغى بالعودة للحياة ("Zombie Token") خلال نافذة الـ `30s`، وتغطّي [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) هذه الحالات الحدية بالكامل.
+
 يفرض `mod auth_token` مع `mod sealed` و`PhantomData<fn() -> State>` أن المعالجات المحمية لا تقبل إلا `Token<Verified>` بعد تثبيت الخوارزمية والتحقق من التوقيع والمطالبات و`jti`:
 
 ```rust
@@ -258,7 +268,10 @@ fn main() {
 
 ### التكامل الإنتاجي في `Axum` + `Tower` مع `jsonwebtoken` و`pasetors` و`oauth2`/`openidconnect`
 
-يربط المستخرج `FromRequestParts<Arc<AuthState>>` لقطة `JWKS` الخالية من الأقفال (`tokio::sync::watch`) بحارس التبريد (`refresh_gate`) وفحص `typ == "at+jwt"` و`exp - iat <= 900s` وفحص إلغاء `jti` قبل تسليم `VerifiedUser` لأي معالج `Axum`:
+**كيف يترجم نموذج `Typestate` السابق إلى خادم `Axum` إنتاجي؟**
+- **إلغاء المسارات غير المحمية وقت الترجمة:** أي معالج يطلب `VerifiedUser` (مثل `GET /me` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)) يجبر `Axum` على تشغيل `FromRequestParts<Arc<AuthState>>` قبل تنفيذ سطر واحد من منطق العمل.
+- **قراءة `JWKS` بلا أقفال كتابة:** استخدام `tokio::sync::watch::Sender<Arc<HashMap<...>>>` يعزل المسار السريع عن قفل `refresh_gate` (المبني على `Instant` الرتيب ضد قفزات `NTP`).
+- **تطابق هامش الإلغاء بفشل مغلق (`Fail-Closed`):** إذا كان `retention_leeway_secs() < val.leeway` يُرجع المستخرج `500` فورًا بدل السماح بقبول رمز مُلغى.
 
 #### أ) مستخرج `VerifiedUser` (تحقق `JWT` + `JWKS` + `RevocationStore` بفشل مغلق)
 
@@ -365,7 +378,12 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 
 #### ب) فك تشفير `PASETO v4.local` بربط `Implicit Assertion`، وبدء `OIDC PKCE`، وربط `Router`
 
-بعد عزل التحقق من `JWT` في المستخرج، نفصل منطق رموز الجلسة الداخلية (`PASETO v4.local` مع ربط `tenant_id` دون كشفه في الحمولة) وطلبات تفويض `OIDC + PKCE S256` وربطها بموجّه `Axum`:
+**نقطة فحص قبل الانتقال إلى `PASETO v4.local` و`OIDC`:**
+- **لماذا نُطبّع `header.typ`؟** يسمح `RFC 9068` بـ `at+jwt` أو `application/at+jwt` بأحرف كبيرة أو صغيرة؛ التطبيع غير الحساس لحالة الأحرف يرفض رموز الهوية (`ID Token`) أو رموز التحديث من التسلل كرموز وصول.
+- **لماذا `exp - iat <= 900` و`iat <= now + leeway`؟** يقمع رموز الوصول طويلة العمر والرموز المؤرخة مستقبليًا حتى لو صدر توقيعها من مفتاح شرعي مخترَق.
+- **متى نستخدم `PASETO v4.local`؟** للجلسات الداخلية المشفّرة حيث يُربط `tenant_id` عبر `Implicit Assertion` (`Option<&[u8]>`) في وسوم المصادقة دون كتابته داخل الحمولة المكشوفة.
+
+بعد عزل التحقق من `JWT` في المستخرج، نفصل منطق رموز الجلسة الداخلية (`PASETO v4.local`) وطلبات تفويض `OIDC + PKCE S256` وربطها بموجّه `Axum`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و pasetors = "0.7" و oauth2 و openidconnect]
@@ -399,6 +417,8 @@ fn build_auth_router(state: Arc<AuthState>) -> Router {
 > **حزمة عملية:** جرّب اختبارات `PKCE S256` و`OIDC` و`JWT` و`PASETO` في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع `src/auth.rs` ومسار `GET /me` في `src/web.rs`).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore` و`JtiRevocationStore` و`JwksCache` و`AuthToken<State>`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+
+**توقّع الخطأ القريب قبل القراءة:** لو حاول معالج استدعاء `delete_account` برمز خام قبل استدعاء `verify(...)`، هل يُكتشف الخلل في وقت التشغيل أم يرفضه المترجم قبل بناء الثنائي أصلًا؟
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه أو تزوير حالة `Typestate` مختومة
 

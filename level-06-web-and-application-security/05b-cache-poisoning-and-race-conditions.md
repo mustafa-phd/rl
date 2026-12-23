@@ -118,7 +118,10 @@ fn main() {
 
 ### الجزء 2: تطبيع معاملات الاستعلام (`Parameter Cloaking` و`HPP` وإعادة الترميز القياسي)
 
-بعد قبول المسار، نُطبّع معاملات الاستعلام بقائمة سماح (`allowed_params`) ونرفض `;` (صدّ `Parameter Cloaking`) وتكرار المفاتيح (`HPP`) والترميز متعدد الطبقات، ثم نعيد ترميز كل مفتاح وقيمة لمنع تصادم `lang=ar%26page%3d2` مع `lang=ar&page=2`:
+**نقطة فحص على حارس المسار قبل تطبيع الاستعلام:**
+- **فك ترميز طبقة واحدة فقط (`percent_decode_once`):** رفض `%2f` والترميز المزدوج (`changed && percent_decode_once(&decoded)?.1`) يسدّ التباين بين `CDN` وخادم التطبيق حول فواصل المسار ومقاطع `..;`.
+- **تطابق البادئة بحدّ مقطع المسار:** لاحظ أن `/accountant/logo.css` يُقبل لأنه ليس ضمن `/account/`، بينما يُرفض `/account/settings/x.css%20` و`/%61ccount/settings/x.css` بعد التطبيع.
+- **الانتقال لمعاملات الاستعلام:** بعد قبول المسار نُطبّع الاستعلام بقائمة سماح (`allowed`) ونرفض `;` (`Parameter Cloaking`) وتكرار المفاتيح (`HPP`)؛ وتجد التنفيذ الموحّد بلا تكرار في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
 
 ```rust
 use std::collections::BTreeMap;
@@ -205,6 +208,11 @@ fn main() {
     println!("Cache query canonicalizer verified");
 }
 ```
+
+**نقطة فحص قبل الخطأ القريب:**
+- **منع تصادم مفتاح الكاش بإعادة الترميز (`percent_encode_component`):** إعادة ترميز `&` و`=` داخل القيم يضمن اختلاف `/docs?lang=ar%26page%3D2` عن `/docs?lang=ar&page=2` تمامًا.
+- **حتمية الترتيب بـ `BTreeMap`:** ترتيب المفاتيح المسموحة أبجديًا يمنع تجزئة الكاش عبر تبديل ترتيب المعاملات (`?b=2&a=1` مقابل `?a=1&b=2`).
+- **توقّع الخطأ القريب:** حتى مع مفتاح كاش مطبَّع بدقة، ماذا يحدث إذا سمحت للـ CDN بتخزين استجابة مصادَق عليها تحمل ترويسة `Set-Cookie`؟
 
 ### خطأ قريب (Near-Miss): كاش `Set-Cookie` أو تجاهل التحقق من `Cache-Control: private`
 

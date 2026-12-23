@@ -93,11 +93,12 @@ fn main() {
 
 ### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
 
-يعمل امتداد `AliasLimitExtension::parse_query` **قبل** مرحلة التحقق في `async-graphql` (بما فيها `.limit_depth(6)`). لذلك لا يجوز اجتياز شجرة الاستعلام أو المقاطع باستدعاء عودي على مكدس الخيط (`Call Stack`)؛ فاستعلام خطي عميق قد يستنزف مكدس عامل `Tokio` (2 MiB افتراضيًا) ويُسقط الخادم بهجوم **Stack-Overflow DoS** قبل وصوله إلى قواعد التحقق. الحل الجذري هو اجتياز تكراري على **مكدس عمل صريح في الكومة (`Vec`)** يفرض **سقف العمق (`max_depth`) والأسماء المستعارة (`max_aliases`) ورفض الدورات (`visiting`) وميزانية العقد الموسَّعة (`max_expanded_nodes`)** مع **التخزين المؤقت (`memoization`)** بزمن خطي `O(V + E)`.
+**نقطة فحص ذهنية قبل الانتقال إلى امتداد `async-graphql`:**
+- **لماذا `DataLoader` على نطاق الطلب فقط؟** التخزين المؤقت داخل `MiniDataLoader` يمنع `N+1`، لكن مشاركته عبر الطلبات يفتح تسريب بيانات بين المستأجرين (كما سنثبت في الخطأ القريب أدناه).
+- **لماذا يُمنع الاستدعاء العودي داخل `parse_query`؟** يعمل `AliasLimitExtension::parse_query` **قبل** `.limit_depth(6)` في `async-graphql`؛ لذا فإن استعلامًا خطيًا عميقًا قد يستنزف مكدس خيط `Tokio` (`2 MiB` افتراضيًا) ويُسقط الخادم بهجوم **Stack-Overflow DoS** قبل وصوله لقواعد التحقق.
+- **البديل الجذري (`O(V + E)` على الكومة):** اجتياز تكراري على مكدس عمل صريح (`Vec<EvalFrame>`) يفرض `max_depth` و`max_aliases` ورفض الدورات (`visiting`) و`max_expanded_nodes` مع `memoization` — وتجد النسخة الكاملة المختبرة في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
 
 #### 1) مصنع الامتداد `AliasLimit` وإطارات التقييم التكراري على الكومة (`EvalFrame`)
-
-نعرّف أولًا حدود الاستعلام (`QueryLimits`) وهياكل الإحصاء وإطارات مكدس العمل الصريح (`EvalFrame`) مع دالة التحقق الفوري `check_limits` التي تُوقف الاستعلام بمجرد تجاوز العمق أو الأسماء المستعارة أو العقد الموسَّعة:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-trait]
@@ -164,7 +165,10 @@ fn check_limits(stats: SelectionStats, limits: QueryLimits) -> ServerResult<()> 
 
 #### 2) اجتياز AST والمقاطع تكراريًا بالتخزين المؤقت (`O(V + E)` بلا استدعاء عودي)
 
-تُقيّم الدالة `evaluate_iterative` شجرة الاختيارات والمقاطع باستخدام مكدس `Vec<EvalFrame>` في الكومة، ومجموعة `visiting` لكشف الدورات الفوري، وخريطة `memo` لكبح قنابل المقاطع الماسية بزمن خطي (يطابق منطق [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs))؛ وتشارك المقاطع (1) و(2) و(3) نطاق الاستيراد نفسه (`Selection` و`SelectionSet` و`ExecutableDocument` و`HashMap` و`HashSet`):
+**كيف يترجم `EvalFrame` شجرة الاختيارات دون مكدس الخيط؟**
+- **فصل الدخول والخروج (`Enter*` / `Exit*`):** يدفع `EnterSelectionSet` إطار `ExitSelectionSet` أولًا ثم يدفع الأبناء بعكس الترتيب (`iter().rev()`) كي يجمع `ExitSelectionSet` إحصاءات الأبناء من مكدس `results` بنفس ترتيبها الأصلي.
+- **الجمع المشبَع (`saturating_add`) وفحص مبكر:** يُفحص `check_limits` بعد دمج كل ابن، فتُرفض قنابل الأسماء المستعارة أو العقد الموسَّعة قبل إكمال بقية الشجرة ودون خطر فيضان `usize`.
+- **نطاق الاستيراد المشترك:** تشارك المقاطع (1) و(2) و(3) أنواع `Selection` و`SelectionSet` و`ExecutableDocument`، ويطابق هذا المحرك الدالة `validate_fragment_graph` في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
@@ -255,7 +259,10 @@ fn evaluate_iterative<'a>(
 
 #### 3) ربط `parse_query` وتجميع `DataLoader` على نطاق الطلب
 
-يستدعي امتداد `parse_query` الدالة التكرارية على كل عملية ومقطع قبل التنفيذ، بينما يجمع `AuthorLoader` معرّفات المؤلفين داخل طلب واحد في استعلام دفعي واحد:
+**ثوابت السلامة في `evaluate_iterative` قبل ربطها بـ `Extension`:**
+- **كشف الدورات (`visiting`):** إدراج اسم المقطع عند `EnterFragment` وإزالته عند `ExitFragment` يكشف أي حلقة (`A -> B -> A`) فورًا ويعيد `ServerError`.
+- **كبح القنبلة الماسية (`memo`):** حفظ `SelectionStats` لكل مقطع يحوّل التوسع الأسي `2^N` إلى زمن خطي `O(V + E)`، مع ضرورة إعادة فحص `caller_depth + cached.max_depth <= max_depth` عند كل استدعاء مخبّأ.
+- **ربط التنفيذ بالطلب:** الخطوة التالية تربط هذا المحقّق بكل عملية ومقطع داخل `parse_query` وتعرّف `AuthorLoader` لتجميع مفاتيح المؤلفين في استعلام دفعي واحد.
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-trait]
@@ -313,7 +320,10 @@ impl Loader<u64> for AuthorLoader {
 
 #### 4) حارس التفويض الحقلي (`Guard`) وبناء المخطط وموجّه `Axum`
 
-أخيرًا، نربط حارس التفويض `ScopeGuard` على مستوى الحقل داخل `#[Object]`، ونبني المخطط المحصَّن (`limit_depth` + `limit_complexity` + `AliasLimit` + `disable_introspection`)، ونُنشئ مثيل `DataLoader` جديدًا لكل طلب داخل `graphql_handler` لمنع تسريب البيانات بين المستأجرين:
+**لماذا لا يكفي فحص `parse_query` وحده لحماية المخطط؟**
+- **فحص المقاطع غير المستدعاة:** حلقة `for (name, _) in &doc.fragments` تفحص حتى المقاطع المعرَّفة غير المرتبطة بالعملية الحالية، لمنع تمرير حلقات دائرية خامدة تتجاوز التحقق.
+- **التفويض داخل الـ `Resolver` (`ScopeGuard`):** لأن كل استعلامات `GraphQL` تصل عبر نقطة `POST /graphql` واحدة، لا تستطيع بوابة HTTP التمييز بين حقل عام وحقل `order` الحساس؛ لذا يجب وضع `#[graphql(guard = "...")]` مباشرةً على الحقل.
+- **عزل `DataLoader` لكل طلب:** إنشاء `DataLoader::new(AuthorLoader, tokio::spawn)` داخل `graphql_handler` يمنع مشاركة الكاش عبر `Arc<AppState>` بين مستأجرين مختلفين.
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio]

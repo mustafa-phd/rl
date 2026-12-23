@@ -110,6 +110,11 @@ fn main() {
 
 ### تطبيق تثبيت `DNS` في `reqwest` ومنع إعادة التوجيه (`Redirect SSRF`)
 
+**ثوابت `PinnedPublicEndpoint` قبل ربطه بـ `reqwest`:**
+- **فك تغليف `IPv4-mapped IPv6` وقائمة سماح `2000::/3`:** فحص `v6.to_ipv4_mapped()` يسدّ تجاوز `::ffff:169.254.169.254`، وحصر IPv6 في النطاق العالمي يستبعد تلقائيًا `NAT64` و`ULA` و`Link-Local` و`6to4`.
+- **لماذا لا يكفي فحص الـ `IP` ثم استدعاء `reqwest::get(url)`؟** لأن إعادة حلّ `DNS` تفتح نافذة **`DNS Rebinding`**؛ لذا نثبّت `SocketAddr` المفحوص عبر `.resolve(host, pinned)`.
+- **منع اختطاف المضيف (`Authority Injection`):** التحقق من بدء `path` بـ `/` ومنع `//` و`@` و`\` ومطابقة `parsed.host_str() == Some(host)` يمنع تحويل `https://{host}{path}` إلى مضيف المهاجم.
+
 ```rust,ignore
 // [خارجي: يتطلب reqwest و tokio]
 use reqwest::{redirect::Policy, Client};
@@ -142,6 +147,11 @@ async fn fetch_webhook_safely(
     Ok(client.get(parsed).send().await?.text().await?)
 }
 ```
+
+**نقطة فحص قبل الخطأ القريب:**
+- **تعطيل إعادة التوجيه (`Policy::none()`):** يمنع استجابة `302 Location: http://169.254.169.254/` من القفز خارج الـ `IP` المثبَّت؛ وعند الحاجة للتحويل يجب إعادة دورة `Resolve-Once` لكل قفزة.
+- **لماذا نُشفّر هذا الثابت في نظام الأنواع؟** لأن فحصًا نصيًا في موضع واحد يسهل نسيانه في مسار كود آخر، بينما يفرض `PinnedPublicEndpoint` مرور كل طلب عبر البوابة وقت الترجمة.
+- **توقّع الخطأ القريب:** ماذا يحدث عندما يقبل مرسل الـ `Webhook` النوع `PinnedPublicEndpoint` فقط ويحاول مطوّر تمرير `&str` قادم من المستخدم؟
 
 ### خطأ قريب (Near-Miss): قبول عنوان نصي خام بدل `PinnedPublicEndpoint`
 
@@ -253,7 +263,10 @@ fn main() {
 
 #### ب. مدقّق تأطير `HTTP/1.1` (`RFC 9112`) لصدّ `CL.TE` و`TE.CL` و`TE.TE`
 
-يفحص المدقّق التالي ترويسات `HTTP/1.1` الخام ويرفض فوريًا أي `Bare CR/LF` أو `obs-fold` أو مسافة قبل `:` أو تكرار `Host`/`Content-Length` أو اجتماع `CL` مع `TE` (بفرض وجود `Host` واحد صالح التحقق عبر المدقّق القياسي أعلاه):
+**لماذا نبدأ بمدقّق `Host` القياسي قبل تحليل تأطير `HTTP/1.1`؟**
+- **رفض المنافذ غير القياسية (`:0443`، `:00080`، `:+443`، `:0`):** بعض المحلّلات تفسّر الأصفار البادئة كأعداد ثمانية أو تقبل إشارة `+`، مما يخلق تباين توجيه بين الوكيل والخادم الخلفي.
+- **ترابط التحصين مع `RFC 9112`:** يضيف `validate_http1_framing` رفض `Bare CR/LF` و`obs-fold` والمسافة قبل `:` وتكرار `Host`/`Content-Length` واجتماع `CL` مع `TE` في خطوة واحدة.
+- **مجموعة متجهات الاختبار الشاملة:** تجد التنفيذ الموحّد واختبارات التوافق الكاملة في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
 
 ```rust
 use std::net::Ipv6Addr;
@@ -351,7 +364,10 @@ fn main() {
 
 #### ج. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — `H2.CL` و`H2.TE`)
 
-عندما يضطر وكيل حافة لتخفيض `HTTP/2` إلى `HTTP/1.1`، يجب التحقق من الأحرف الصغيرة في أسماء الترويسات، ومنع ترويسات `hop-by-hop` وأحرف التحكم، ومطابقة `content-length` للطول الفعلي لجسم الإطارات (مع تمرير قيمة `host` إلى `is_valid_http_host_header` في الفقرة أ):
+**مقارنة سريعة بين سطح هجوم `HTTP/1.1` وسطح تخفيض `HTTP/2`:**
+- **أسماء الترويسات بالأحرف الصغيرة فقط (`RFC 9113`):** أي حرف كبير أو رمز غير `tchar` في اسم ترويسة `HTTP/2` يُعدّ خرقًا فوريًا للبروتوكول يُرفض قبل التحويل.
+- **حظر ترويسات `hop-by-hop` وحقن `CRLF`:** يُمنع تمرير `transfer-encoding` و`connection` و`keep-alive` و`upgrade` وأي قيمة غير `trailers` لترويسة `te`، مع رفض أحرف التحكم `b < 0x20 && b != b'\t'` و`0x7f` التي تهرّب سطر ترويسة ثانٍ عند الخفض إلى `HTTP/1.1`.
+- **مطابقة `content-length` للطول الفعلي:** يفرض `declared_cl == actual_body_len` منع `H2.CL`؛ وتجد الاختبارات المشتركة مع `HTTP/1.1` في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
 
 ```rust
 use std::net::Ipv6Addr;

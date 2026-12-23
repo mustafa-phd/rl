@@ -44,10 +44,12 @@ fn main() {
 ```
 
 - **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
+- **لماذا تُعدّ `atomic_max` خوارزمية `Lock-Free` حقيقية؟** لأن فشل `CAS` في خيط يعني حتمًا أن خيطًا آخر قد أنجز تقدّمًا فعليًا، فلا يمكن لتوقف خيط واحد أن يجمّد بقية الخيوط.
+- **الفرق الجوهري مع `SpinLock<T>` التالي:** رغم استخدام الذرّيات، يظل `SpinLock<T>` خوارزمية **حاجزة (Blocking)**؛ فإذا أوقف نظام التشغيل الخيط المالك للقفل، تدور بقية الخيوط في انتظار `Release`.
 
 ### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (`SpinLock<T>`)
 
-على خلاف `atomic_max`، يُعدّ **`SpinLock<T>`** خوارزمية **حاجزة (Blocking)** رغم استخدامه للذرّيات، ويعتمد على الدوران بقراءة `Relaxed` لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل حتى عند `panic!`:
+يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`:
 
 ```rust
 use std::cell::UnsafeCell;
