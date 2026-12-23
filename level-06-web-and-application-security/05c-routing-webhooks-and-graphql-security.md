@@ -6,7 +6,7 @@
 
 > **المرجع التأسيسي والمختبر المرافق:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينه الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` ([`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)).
 
-- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
+- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها (بما في ذلك مدقّق `WebhookVerifier` الإنتاجي) في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 
 ## مثال عملي: تحصين التوجيه والـ `Webhooks` (`Host Injection`, `Open Redirect`, `HPP`/`SSPP` & `HMAC`)
 
@@ -32,8 +32,8 @@
 ```rust
 use std::collections::HashSet;
 
-// تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
-// `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
+// تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج استخدم
+// `WebhookVerifier` (`HMAC-SHA256` + `subtle` + `zeroize`) في `examples/level-06-web-security/src/protocol.rs`.
 fn webhook_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> u64 {
     let ts_bytes = timestamp.to_be_bytes();
     let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();
@@ -57,6 +57,9 @@ fn verify_webhook(
     provided_sig_hex: &str,
     seen_nonces: &mut HashSet<String>,
 ) -> Result<(), &'static str> {
+    if nonce.is_empty() {
+        return Err("webhook nonce must not be empty");
+    }
     if now_unix.abs_diff(timestamp) > 300 {
         return Err("webhook timestamp outside 5m freshness window");
     }
@@ -83,6 +86,11 @@ fn main() {
     let ts = 1_760_000_000i64;
     let sig = format!("{:016x}", webhook_mac(secret, ts, "evt_1", body));
     let mut seen = HashSet::new();
+    let empty_nonce_sig = format!("{:016x}", webhook_mac(secret, ts, "", body));
+    assert_eq!(
+        verify_webhook(secret, ts + 20, ts, "", body, &empty_nonce_sig, &mut seen),
+        Err("webhook nonce must not be empty")
+    );
     assert!(verify_webhook(secret, ts + 20, ts, "evt_1", body, &sig, &mut seen).is_ok());
     assert!(verify_webhook(secret, ts + 25, ts, "evt_1", body, &sig, &mut seen).is_err());
     assert_eq!(
