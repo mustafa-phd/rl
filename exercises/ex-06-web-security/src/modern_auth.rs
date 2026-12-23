@@ -327,8 +327,10 @@ impl RecoveryService {
     }
 
     /// يستهلك رمز [`EmailVerifyScope`] النشط في هذه الخدمة مرة واحدة فقط ويعيد `user_id` دون رفع `session_version`.
-    /// ارفض الرمز المبطَل أو الصادر من نسخة أخرى بـ [`ModernAuthError::TokenRevokedOrUnknown`]،
-    /// والمستهلَك مسبقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
+    /// - يتحقّق من عضوية الرمز في الخريطة النشطة (`active_email_verifies`) **قبل** فحص `used_tokens`؛
+    ///   لذا يعيد [`ModernAuthError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو الصادرة من نسخة أخرى،
+    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_email_verify` مرفوضة بـ [`ModernAuthError::TokenAlreadyConsumed`].
+    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`ModernAuthError::TokenAlreadyConsumed`].
     pub fn complete_email_verify(
         &mut self,
         _token: ScopedToken<EmailVerifyScope>,
@@ -338,6 +340,10 @@ impl RecoveryService {
 
     /// يستهلك رمز [`PasswordResetScope`] النشط في هذه الخدمة مرة واحدة فقط، ويرفع `session_version`
     /// بمقدار 1 (من 1 إلى 2...) بأمان من الفيض، ويعيد الإصدار الجديد.
+    /// - يتحقّق من عضوية الرمز في الخريطة النشطة (`active_password_resets`) **قبل** فحص `used_tokens`؛
+    ///   لذا يعيد [`ModernAuthError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو الصادرة من نسخة أخرى،
+    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_password_reset` مرفوضة بـ [`ModernAuthError::TokenAlreadyConsumed`].
+    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`ModernAuthError::TokenAlreadyConsumed`].
     pub fn complete_password_reset(
         &mut self,
         _token: ScopedToken<PasswordResetScope>,
@@ -699,7 +705,17 @@ mod tests {
             recovery.issue_password_reset(7, "pr-old").unwrap_err(),
             ModernAuthError::DuplicateRecoveryToken
         );
+        let old_ev = recovery.issue_email_verify(7, "ev-old").unwrap();
         let active_ev = recovery.issue_email_verify(7, "ev-active").unwrap();
+        assert_eq!(
+            recovery.complete_email_verify(old_ev),
+            Err(ModernAuthError::TokenRevokedOrUnknown)
+        );
+        // إعادة إصدار رمز تفعيل البريد السابق المُبطَل تُرفض بـ TokenAlreadyConsumed
+        assert_eq!(
+            recovery.issue_email_verify(7, "ev-old").unwrap_err(),
+            ModernAuthError::TokenAlreadyConsumed
+        );
         let reset_tok = recovery.issue_password_reset(7, "pr-1").unwrap();
         assert_eq!(
             recovery.complete_password_reset(old_reset),

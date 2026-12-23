@@ -418,6 +418,26 @@ mod tests {
             );
         }
 
+        // دفاع متعمّق ضد تهيئة خاطئة لـ allowed_origins: حتى لو أُدرجت قيم غير صالحة في القائمة،
+        // يجب أن يرفضها validate_cors_policy(origin, true) بـ CsrfOrCorsBlocked
+        let misconfigured_origins = [
+            "*",
+            "null",
+            "https://app.example.com\r\n",
+            "https://app.example.com/path",
+        ];
+        let mut misconfigured_policy = policy;
+        misconfigured_policy.allowed_origins = &misconfigured_origins;
+        for invalid_allowed in misconfigured_origins {
+            let mut req = base;
+            req.origin = Some(invalid_allowed);
+            assert_eq!(
+                evaluate_gateway(&req, &misconfigured_policy),
+                Err(GatewayRejection::CsrfOrCorsBlocked),
+                "must reject misconfigured allowed origin {invalid_allowed:?} via validate_cors_policy"
+            );
+        }
+
         // محاولة تجاوز مسار /admin عبر ..; لعضو عادي تُرفض، وتُقبل لمشرف اجتاز MFA
         let mut bypass_member = base;
         bypass_member.path = "/public/..;/admin/audit";

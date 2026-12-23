@@ -18,6 +18,7 @@ fn verify_drill_01(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
 
 pub mod auth {{
     use std::marker::PhantomData;
+    use std::sync::atomic::{{AtomicUsize, Ordering}};
 
     mod sealed {{
         pub trait Sealed {{}}
@@ -53,39 +54,65 @@ pub mod auth {{
         std::hint::black_box(diff) == 0
     }}
 
-    pub trait PasswordVerifier {{
+    pub trait PasswordVerifier: sealed::Sealed {{
         fn verify_password(&self, password: &str) -> bool;
     }}
 
-    pub trait MfaVerifier {{
+    pub trait MfaVerifier: sealed::Sealed {{
         fn verify_mfa(&self, otp_code: &str) -> bool;
     }}
 
-    pub struct ConstantTimePasswordVerifier(String);
+    pub struct ConstantTimePasswordVerifier {{
+        expected: String,
+        calls: AtomicUsize,
+    }}
 
     impl ConstantTimePasswordVerifier {{
         pub fn new(expected: impl Into<String>) -> Self {{
-            Self(expected.into())
+            Self {{
+                expected: expected.into(),
+                calls: AtomicUsize::new(0),
+            }}
+        }}
+
+        pub fn call_count(&self) -> usize {{
+            self.calls.load(Ordering::SeqCst)
         }}
     }}
+
+    impl sealed::Sealed for ConstantTimePasswordVerifier {{}}
 
     impl PasswordVerifier for ConstantTimePasswordVerifier {{
         fn verify_password(&self, password: &str) -> bool {{
-            constant_time_eq(self.0.as_bytes(), password.as_bytes())
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            constant_time_eq(self.expected.as_bytes(), password.as_bytes())
         }}
     }}
 
-    pub struct ConstantTimeOtpVerifier(String);
+    pub struct ConstantTimeOtpVerifier {{
+        expected: String,
+        calls: AtomicUsize,
+    }}
 
     impl ConstantTimeOtpVerifier {{
         pub fn new(expected: impl Into<String>) -> Self {{
-            Self(expected.into())
+            Self {{
+                expected: expected.into(),
+                calls: AtomicUsize::new(0),
+            }}
+        }}
+
+        pub fn call_count(&self) -> usize {{
+            self.calls.load(Ordering::SeqCst)
         }}
     }}
 
+    impl sealed::Sealed for ConstantTimeOtpVerifier {{}}
+
     impl MfaVerifier for ConstantTimeOtpVerifier {{
         fn verify_mfa(&self, otp_code: &str) -> bool {{
-            constant_time_eq(self.0.as_bytes(), otp_code.as_bytes())
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            constant_time_eq(self.expected.as_bytes(), otp_code.as_bytes())
         }}
     }}
 
@@ -153,6 +180,8 @@ fn main() {{
     )
     .expect("valid password + mfa must succeed");
     assert_eq!(verified.rotate_signing_keys(), "rotated:rot-sess-42");
+    assert_eq!(pwd_verifier.call_count(), 1, "password verifier must be called once");
+    assert_eq!(mfa_verifier.call_count(), 1, "mfa verifier must be called once");
 
     let dyn_id = format!("dyn-{{}}", std::process::id());
     let dyn_pw = format!("pw-{{}}", std::process::id());
@@ -168,6 +197,8 @@ fn main() {{
     )
     .expect("dynamic session flow must succeed");
     assert_eq!(dyn_verified.rotate_signing_keys(), format!("rotated:rot-{{dyn_id}}"));
+    assert_eq!(dyn_pwd_v.call_count(), 1, "dynamic password verifier must be called once");
+    assert_eq!(dyn_mfa_v.call_count(), 1, "dynamic mfa verifier must be called once");
 
     assert!(
         student_drill::complete_mfa_flow(
@@ -180,6 +211,9 @@ fn main() {{
         .is_err(),
         "wrong password must be rejected"
     );
+    assert_eq!(pwd_verifier.call_count(), 2, "wrong password must still invoke password verifier");
+    assert_eq!(mfa_verifier.call_count(), 1, "wrong password must not invoke mfa verifier");
+
     assert!(
         student_drill::complete_mfa_flow(
             auth::AuthSession::new("sess-bad-otp"),
@@ -191,6 +225,38 @@ fn main() {{
         .is_err(),
         "wrong OTP must be rejected"
     );
+    assert_eq!(pwd_verifier.call_count(), 3, "password verifier must be called before mfa check");
+    assert_eq!(mfa_verifier.call_count(), 2, "wrong OTP must still invoke mfa verifier");
+
+    let dyn_wrong_pw = format!("bad-pw-{{}}", std::process::id());
+    let dyn_wrong_otp = format!("bad-otp-{{}}", std::process::id());
+    assert!(
+        student_drill::complete_mfa_flow(
+            auth::AuthSession::new(format!("bad-pw-sess-{{}}", std::process::id())),
+            &dyn_wrong_pw,
+            &dyn_pwd_v,
+            &dyn_otp,
+            &dyn_mfa_v,
+        )
+        .is_err(),
+        "dynamic wrong password must be rejected"
+    );
+    assert_eq!(dyn_pwd_v.call_count(), 2, "dynamic wrong password must invoke password verifier");
+    assert_eq!(dyn_mfa_v.call_count(), 1, "dynamic wrong password must not invoke mfa verifier");
+
+    assert!(
+        student_drill::complete_mfa_flow(
+            auth::AuthSession::new(format!("bad-otp-sess-{{}}", std::process::id())),
+            &dyn_pw,
+            &dyn_pwd_v,
+            &dyn_wrong_otp,
+            &dyn_mfa_v,
+        )
+        .is_err(),
+        "dynamic wrong OTP must be rejected"
+    );
+    assert_eq!(dyn_pwd_v.call_count(), 3, "dynamic password verifier must be invoked");
+    assert_eq!(dyn_mfa_v.call_count(), 2, "dynamic wrong OTP must invoke mfa verifier");
 }}
 "#
     );
@@ -260,6 +326,36 @@ fn main() {{
         student_drill::upgrade_websocket_origin("https://app.example.com\r\n", &allowlist).is_err(),
         "control characters in origin must be rejected"
     );
+
+    let dyn_unlisted = format!("https://rogue-{{}}.example.com", std::process::id());
+    assert!(
+        student_drill::upgrade_websocket_origin(&dyn_unlisted, &allowlist).is_err(),
+        "dynamic unlisted origin must be rejected against static allowlist"
+    );
+    assert!(
+        student_drill::upgrade_websocket_origin(&dyn_unlisted, &dyn_allowlist).is_err(),
+        "dynamic unlisted origin must be rejected against dynamic allowlist"
+    );
+
+    assert!(
+        student_drill::upgrade_websocket_origin("https://app.example.com", &[]).is_err(),
+        "valid origin must be rejected against empty allowlist"
+    );
+    assert!(
+        student_drill::upgrade_websocket_origin(&dyn_origin, &[]).is_err(),
+        "dynamic origin must be rejected against empty allowlist"
+    );
+
+    let non_matching_allowlist = ["https://other.example.com"];
+    assert!(
+        student_drill::upgrade_websocket_origin("https://app.example.com", &non_matching_allowlist)
+            .is_err(),
+        "valid origin must be rejected against non-matching allowlist"
+    );
+    assert!(
+        student_drill::upgrade_websocket_origin(&dyn_origin, &non_matching_allowlist).is_err(),
+        "dynamic origin must be rejected against non-matching allowlist"
+    );
 }}
 "#
     );
@@ -324,6 +420,68 @@ fn main() {{
     let hardened_escaped = student_drill::select_stricter_policy(&escaped_quote_smuggle, cc);
     assert_eq!(hardened_escaped, dyn_cc);
     assert_slice_within(&headers, hardened_escaped, "select_stricter_policy(escaped quote)");
+
+    // توجيه no-store غير أول وبأحرف مختلطة في primary و fallback
+    let non_first_primary = format!("private, No-Store, max-age={{run_id}}");
+    let chosen_non_first_primary = student_drill::select_stricter_policy(&non_first_primary, &primary);
+    assert_eq!(chosen_non_first_primary, non_first_primary);
+    assert_slice_within(
+        &non_first_primary,
+        chosen_non_first_primary,
+        "select_stricter_policy(non-first mixed-case primary)",
+    );
+
+    let non_first_fallback = format!("private, nO-StOrE, x-run={{run_id}}");
+    let chosen_non_first_fallback =
+        student_drill::select_stricter_policy(&primary, &non_first_fallback);
+    assert_eq!(chosen_non_first_fallback, non_first_fallback);
+    assert_slice_within(
+        &non_first_fallback,
+        chosen_non_first_fallback,
+        "select_stricter_policy(non-first mixed-case fallback)",
+    );
+
+    // غياب no-store في كلتا الترويستين يعيد primary
+    let neither_primary = format!("private, max-age={{}}", 30 + (run_id % 10));
+    let neither_fallback = format!("public, max-age={{}}", 90 + (run_id % 10));
+    let chosen_neither = student_drill::select_stricter_policy(&neither_primary, &neither_fallback);
+    assert_eq!(chosen_neither, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_neither,
+        "select_stricter_policy(neither has no-store)",
+    );
+
+    // تهريب no-store داخل سلسلة مقتبسة في fallback لا يُعدّ توجيهًا حقيقيًا
+    let smuggled_fallback = format!("no-cache=\"X-Bar, no-store\", max-age={{run_id}}");
+    let chosen_smuggled_fallback =
+        student_drill::select_stricter_policy(&neither_primary, &smuggled_fallback);
+    assert_eq!(chosen_smuggled_fallback, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_smuggled_fallback,
+        "select_stricter_policy(quoted no-store in fallback)",
+    );
+
+    // توجيه no-store=1 المقيَّد بقيمة لا يُعدّ توجيه no-store صالحًا وفق RFC 9111
+    let param_primary = format!("no-store=1, private, x-run={{run_id}}");
+    let chosen_param_primary = student_drill::select_stricter_policy(&param_primary, cc);
+    assert_eq!(chosen_param_primary, dyn_cc);
+    assert_slice_within(
+        &headers,
+        chosen_param_primary,
+        "select_stricter_policy(parameterized no-store=1 in primary)",
+    );
+
+    let param_fallback = format!("public, no-store=1, x-run={{run_id}}");
+    let chosen_param_fallback =
+        student_drill::select_stricter_policy(&neither_primary, &param_fallback);
+    assert_eq!(chosen_param_fallback, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_param_fallback,
+        "select_stricter_policy(parameterized no-store=1 in fallback)",
+    );
 }}
 "#
     );
