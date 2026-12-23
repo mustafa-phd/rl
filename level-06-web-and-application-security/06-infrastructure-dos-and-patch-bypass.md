@@ -258,26 +258,56 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `detect_dangling_cname(cname_target: &str, active_cloud_resources: &[&str]) -> bool` تكشف ما إذا كان سجل `CNAME` معلّقًا (قابلًا لـ **Subdomain Takeover**) بمقارنة مطبَّعة غير حساسة لحالة الأحرف وبإزالة النقطة الختامية لـ DNS (`.`)، واختبرها في `main` مع مورد نشط ومورد محذوف.
+اكتب دالة `is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool` تتحقق من سياسة سجلات `CAA` (`RFC 8659`) لإصدار الشهادات: إذا لم توجد سجلات `issue` يُسمح افتراضيًا، وإذا وُجدت يُسمح فقط للجهة المطابقة لاسم المُصدِر قبل معاملات `;` (مع رفض `issue ";"` لجميع الجهات)، واختبر الحالات الأربع في `main`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn normalize_dns(name: &str) -> String {
-    name.trim().trim_end_matches('.').to_ascii_lowercase()
+struct CaaRecord<'a> {
+    tag: &'a str,
+    value: &'a str,
 }
 
-fn detect_dangling_cname(cname_target: &str, active_cloud_resources: &[&str]) -> bool {
-    let target = normalize_dns(cname_target);
-    !active_cloud_resources.iter().any(|res| normalize_dns(res) == target)
+fn is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool {
+    let ca = ca_domain.trim();
+    if ca.is_empty() {
+        return false;
+    }
+
+    let mut has_issue_policy = false;
+    for rec in records {
+        if !rec.tag.eq_ignore_ascii_case("issue") {
+            continue;
+        }
+        has_issue_policy = true;
+        let issuer = rec.value.split(';').next().unwrap_or("").trim();
+        if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) {
+            return true;
+        }
+    }
+
+    // وفق RFC 8659: غياب أي سجل issue يعني السماح الافتراضي؛ وجوده بلا تطابق يعني الرفض.
+    !has_issue_policy
 }
 
 fn main() {
-    let active = ["docs-prod.s3-website.amazonaws.com", "app.azurewebsites.net"];
-    assert!(!detect_dangling_cname("DOCS-PROD.s3-website.amazonaws.com.", &active));
-    // سجل يشير إلى مورد محذوف -> Dangling CNAME معرض لـ Subdomain Takeover!
-    assert!(detect_dangling_cname("old-campaign.s3-website.amazonaws.com.", &active));
-    println!("Dangling CNAME detector verified");
+    // 1. غياب سجلات issue (أو وجود iodef فقط) -> سماح افتراضي وفق RFC 8659
+    let only_iodef = [CaaRecord { tag: "iodef", value: "mailto:sec@example.com" }];
+    assert!(is_ca_authorized("letsencrypt.org", &[]));
+    assert!(is_ca_authorized("letsencrypt.org", &only_iodef));
+
+    // 2. سياسة منع صريح للجميع عبر issue ";"
+    let deny_all = [CaaRecord { tag: "issue", value: ";" }];
+    assert!(!is_ca_authorized("letsencrypt.org", &deny_all));
+
+    // 3. قائمة سماح صريحة مع معاملات إضافية بعد ; وحالة أحرف مختلطة
+    let policy = [
+        CaaRecord { tag: "issue", value: "letsencrypt.org; validationmethods=dns-01" },
+        CaaRecord { tag: "issue", value: "pki.goog" },
+    ];
+    assert!(is_ca_authorized("LETSENCRYPT.ORG", &policy));
+    assert!(!is_ca_authorized("rogue-ca.example", &policy));
+    println!("CAA issuer policy validator verified");
 }
 ```
 
