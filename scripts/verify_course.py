@@ -1876,6 +1876,165 @@ def _strip_rust_file_exemptions(
     return "\n".join(out_lines)
 
 
+FROM_REQUEST_PARTS_IMPL_RE = re.compile(
+    r"\bimpl\b[^{};]*?\bFromRequestParts\b[^{};]*?\bfor\s+"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+RUST_STRUCT_DECL_RE = re.compile(
+    r"(?P<vis>\bpub(?:\s*\([^)]*\))?\s+)?\bstruct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
+)
+SECURITY_TUPLE_STRUCT_PREFIX_RE = re.compile(
+    r"^(?:Authenticated|Verified|Validated|Authorized)"
+)
+PUB_FIELD_VIS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b")
+
+
+def _skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str) -> Optional[int]:
+    """Return index immediately after matching `close_ch` for `open_ch` at `start_idx`, or None."""
+    if start_idx >= len(code) or code[start_idx] != open_ch:
+        return None
+    depth = 0
+    for idx in range(start_idx, len(code)):
+        ch = code[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+    return None
+
+
+def _split_top_level_commas(body: str) -> List[str]:
+    """Split a struct field list by top-level commas (ignoring commas inside `<>`, `()`, `[]`, `{}`)."""
+    parts: List[str] = []
+    depth_angle = 0
+    depth_paren = 0
+    depth_bracket = 0
+    depth_brace = 0
+    start = 0
+    for idx, ch in enumerate(body):
+        if ch == "<":
+            depth_angle += 1
+        elif ch == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}" and depth_brace > 0:
+            depth_brace -= 1
+        elif (
+            ch == ","
+            and depth_angle == 0
+            and depth_paren == 0
+            and depth_bracket == 0
+            and depth_brace == 0
+        ):
+            parts.append(body[start:idx])
+            start = idx + 1
+    parts.append(body[start:])
+    return parts
+
+
+def _struct_body_has_pub_field(body: str) -> bool:
+    """Return True if any top-level field in a tuple or named struct body has `pub` visibility."""
+    for raw_field in _split_top_level_commas(body):
+        field = raw_field.strip()
+        if not field:
+            continue
+        if PUB_FIELD_VIS_RE.match(field):
+            return True
+    return False
+
+
+def verify_auth_extractor_encapsulation_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `pub` fields on `FromRequestParts` extractors and public security-prefixed tuple structs.
+
+    Plain named-field result structs that do not implement `FromRequestParts` (such as
+    `VerifiedApiKey` or `VerifiedGatewayRequest`) are intentionally allowed.
+    """
+    code_no_literals = _mask_rust_literals(code)
+    extractor_types = set(FROM_REQUEST_PARTS_IMPL_RE.findall(code_no_literals))
+
+    for sm in RUST_STRUCT_DECL_RE.finditer(code_no_literals):
+        vis = (sm.group("vis") or "").strip()
+        is_public_struct = vis == "pub"
+        name = sm.group("name")
+
+        pos = sm.end()
+        n = len(code_no_literals)
+        while pos < n and code_no_literals[pos].isspace():
+            pos += 1
+        if pos < n and code_no_literals[pos] == "<":
+            after_generics = _skip_balanced_delims(code_no_literals, pos, "<", ">")
+            if after_generics is None:
+                continue
+            pos = after_generics
+            while pos < n and code_no_literals[pos].isspace():
+                pos += 1
+
+        kind: Optional[str] = None
+        body: Optional[str] = None
+        if pos < n and code_no_literals[pos] == "(":
+            end_paren = _skip_balanced_delims(code_no_literals, pos, "(", ")")
+            if end_paren is None:
+                continue
+            kind = "tuple"
+            body = code_no_literals[pos + 1 : end_paren - 1]
+        else:
+            # Skip optional `where ...` clause before `{` for named-field structs.
+            if code_no_literals[pos:].startswith("where") and (
+                pos + 5 == n or not (code_no_literals[pos + 5].isalnum() or code_no_literals[pos + 5] == "_")
+            ):
+                brace_pos = code_no_literals.find("{", pos)
+                semi_pos = code_no_literals.find(";", pos)
+                if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+                    continue
+                pos = brace_pos
+            if pos < n and code_no_literals[pos] == "{":
+                body = _extract_brace_body(code_no_literals, pos)
+                if body is None:
+                    continue
+                kind = "named"
+
+        if kind is None or body is None:
+            continue
+
+        is_extractor = name in extractor_types
+        is_security_pub_tuple = (
+            is_public_struct
+            and kind == "tuple"
+            and bool(SECURITY_TUPLE_STRUCT_PREFIX_RE.match(name))
+        )
+        if not (is_extractor or is_security_pub_tuple):
+            continue
+
+        if _struct_body_has_pub_field(body):
+            if is_extractor:
+                errors.append(
+                    f"{loc}: security-drift lint: `FromRequestParts` extractor struct `{name}` "
+                    "must not expose `pub` fields; keep inner fields private and expose "
+                    "read-only/consuming accessors instead"
+                )
+            else:
+                errors.append(
+                    f"{loc}: security-drift lint: public security tuple struct `{name}` "
+                    "must not expose `pub` fields; keep inner fields private to prevent "
+                    "external forgery"
+                )
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -1899,6 +2058,7 @@ def verify_rust_file_security_drift_guardrails(
         filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
     )
     verify_constant_time_helper_guardrails(code, rel.as_posix(), errors)
+    verify_auth_extractor_encapsulation_guardrails(code, rel.as_posix(), errors)
 
 
 def verify_jwt_claims_guardrails(

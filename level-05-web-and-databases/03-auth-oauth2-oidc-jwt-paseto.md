@@ -276,7 +276,7 @@ fn main() {
 ### التكامل الإنتاجي في `Axum` + `Tower` مع `jsonwebtoken` و`pasetors` و`oauth2`/`openidconnect`
 
 **كيف يترجم نموذج `Typestate` السابق إلى خادم `Axum` إنتاجي؟**
-- **إلغاء المسارات غير المحمية وقت الترجمة:** أي معالج يطلب `VerifiedUser` (مثل `GET /me` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)) يجبر `Axum` على تشغيل `FromRequestParts<Arc<AuthState>>` قبل تنفيذ سطر واحد من منطق العمل.
+- **إلغاء المسارات غير المحمية وقت الترجمة:** أي معالج يطلب مستخرج هوية مُغلَّفًا مثل `VerifiedUser` أدناه (أو `AuthenticatedUser` في `GET /me` داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)) يجبر `Axum` على تشغيل `FromRequestParts` قبل تنفيذ سطر واحد من منطق العمل.
 - **قراءة `JWKS` بلا أقفال كتابة:** استخدام `tokio::sync::watch::Sender<Arc<HashMap<...>>>` يعزل المسار السريع عن قفل `refresh_gate` (المبني على `Instant` الرتيب ضد قفزات `NTP`).
 - **تطابق هامش الإلغاء بفشل مغلق (`Fail-Closed`):** إذا كان `retention_leeway_secs() < val.leeway` يُرجع المستخرج `500` فورًا بدل السماح بقبول رمز مُلغى.
 
