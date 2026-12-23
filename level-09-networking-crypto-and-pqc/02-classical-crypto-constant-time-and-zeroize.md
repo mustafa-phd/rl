@@ -88,7 +88,9 @@ fn main() {
 }
 ```
 
-**لماذا يفشل (وهي ميزة أمنية!)?** إزالة `#[derive(Debug)]` (أو تطبيق `Debug` يدويًا يطبع `"[REDACTED]"`) يمنع تسريب المفاتيح والرموز بالخطأ في ملفات السجلات (`tracing`/`log`) أو رسائل `panic!`.
+**لماذا يفشل (وهي ميزة أمنية!)?** إزالة `#[derive(Debug)]` (أو تطبيق `Debug` يدويًا يطبع `"[REDACTED]"`) ومنع `Clone`/`Copy` عن حاويات الأسرار يمنع تسريب المفاتيح في السجلات (`tracing`/`log`) أو مضاعفة نسخها غير المصفَّرة في الذاكرة.
+
+وعلى المبدأ نفسه، يحمي نظام الأنواع واجهات التشفير عبر **نقل الملكية الأحادي (`Move Semantics`)** لاستهلاك الـ `Nonce` مرة واحدة فقط، وعبر **آلة الحالة المختومة (`Sealed Typestate`)** لمنع فك التشفير قبل اكتمال التحقق من ربط المفتاح.
 
 ## ميكانيكا هجمات القنوات الجانبية وتحسينات LLVM (`Side-Channels`)
 
@@ -147,6 +149,21 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
 
 الـ `AAD` بيانات **تُرسَل واضحة (غير مشفّرة) لكنها داخلة في حساب وسم المصادقة (`Auth Tag`)**. يجب أن يربط الـ `AAD` كل سياق البروتوكول الذي يمنع إعادة التوجيه أو التبديل:
+
+```text
+  static_iv (12B) XOR [0,0,0,0 || seq_u64 BE]  ==>  Nonce (96-bit, UNIQUE!)
+                                                         |
+  SecretKey (256-bit) --------+                          |
+                              v                          v
+  AAD (version|flags|seq) --> +------- AES-256-GCM ------+
+  Plaintext ----------------> |   Encrypt + GHASH Tag    |
+                              +------------+-------------+
+                                           |
+                                           v
+                    [ Ciphertext (N B) || Auth Tag (16 B) ]
+       (Any 1-bit flip in AAD, Nonce, Ciphertext, or Tag => Auth Error!)
+```
+
 - **ترويسة البروتوكول والإصدار** (`version`, `flags`, `cipher_suite`) لمنع هجمات خفض الإصدار (`Downgrade`).
 - **اتجاه الرسالة ورقم التسلسل** (`client->server` مقابل `server->client` + `seq_num`) لمنع هجمات الانعكاس (`Reflection`) وإعادة الترتيب (`Reordering`).
 - **معرّف الجلسة أو الكائن (`session_id` / `record_id`)** لمنع نقل نص مشفّر صالح من سجل إلى سجل آخر (**Confused Deputy / Record Swapping**).

@@ -69,38 +69,38 @@ pub enum HybridCombinerError {
 /// [label_len: u16 BE][suite_label][classical_ss: 32B][pqc_ss: 32B][ct_len: u32 BE][pqc_ciphertext]
 /// ```
 ///
-/// ## قواعد التحقق:
-/// 1. إذا كان `suite_label.is_empty()` أعد `Err(HybridCombinerError::EmptySuiteLabel)`.
-/// 2. حوّل `suite_label.len()` إلى `u16` عبر `u16::try_from`؛ عند الفشل أعد `Err(HybridCombinerError::LabelTooLong)`.
-/// 3. إذا كان `pqc_ciphertext.is_empty()` أعد `Err(HybridCombinerError::EmptyCiphertext)`.
-/// 4. إذا كان `pqc_ciphertext.len() > MAX_PQC_CT_LEN` أعد `Err(HybridCombinerError::CiphertextTooLarge)`.
-/// 5. اكتب جميع الحقول بالترتيب أعلاه (تلميح: في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
-#[allow(unused_variables)]
+/// ## قواعد التحقق وأولوية الأخطاء:
+/// 1. إذا كان `suite_label` فارغًا أعد `Err(HybridCombinerError::EmptySuiteLabel)`.
+/// 2. إذا تجاوز طول `suite_label` الحد الأقصى لترميز `u16` أعد `Err(HybridCombinerError::LabelTooLong)`.
+/// 3. إذا كان `pqc_ciphertext` فارغًا أعد `Err(HybridCombinerError::EmptyCiphertext)`.
+/// 4. إذا تجاوز طول `pqc_ciphertext` السقف [`MAX_PQC_CT_LEN`] أعد `Err(HybridCombinerError::CiphertextTooLarge)`.
+/// 5. ابنِ التخطيط الثنائي بالترتيب المحدد أعلاه (في الإنتاج يُمرَّر الناتج إلى `HKDF-SHA256` أو `KMAC256` مع تصفير الأسرار).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn build_hybrid_kdf_input(
     suite_label: &[u8],
     classical_ss: &[u8; SHARED_SECRET_LEN],
     pqc_ss: &[u8; SHARED_SECRET_LEN],
     pqc_ciphertext: &[u8],
 ) -> Result<Vec<u8>, HybridCombinerError> {
-    todo!("تحقق من الحدود ثم ابنِ تخطيط التجميع الهجين المسبوق بالأطوال")
+    todo!("نفّذ مُجمِّع دخل KDF الهجين مفصول النطاق وفق المواصفة")
 }
 
 /// أعد الأحجام المعيارية بالبايتات وفق **NIST FIPS 203 (`ML-KEM`) و 204 (`ML-DSA`) و 205 (`SLH-DSA`)**.
 ///
-/// راجع جدول المعاملات الكامل في درس 9.3 (مثال: `ML-KEM-768` -> `pk=1184, sk=2400, ct=1088`).
-#[allow(unused_variables)]
+/// راجع جدول المعاملات الكامل في درس 9.3.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn fips_param_sizes(scheme: PqcScheme) -> PqcParamSizes {
-    todo!("أعد PqcParamSizes المطابق لكل خوارزمية في جدول FIPS 203/204/205")
+    todo!("أعد الأحجام المعيارية لـ NIST FIPS 203/204/205 لكل خوارزمية")
 }
 
 /// تحقّق مما إذا كانت رسالة `ClientHello` حاملةً حصة `X25519MLKEM768`
-/// (`X25519_KEY_LEN + MLKEM768_EK_LEN = 1216` بايت) مع ترويسات إضافية (`overhead_bytes`)
-/// تتسع داخل ميزانية حزمة واحدة (`mtu_bytes`) دون فيضان حسابي.
+/// (`X25519_KEY_LEN + MLKEM768_EK_LEN`) مع ترويسات إضافية (`overhead_bytes`)
+/// تتسع داخل ميزانية حزمة واحدة (`mtu_bytes`) دون فيضان حسابي أو تشبّع خاطئ.
 ///
-/// تلميح: استخدم `checked_add`؛ عند حدوث فيضان أعد `false` دون `panic!`.
-#[allow(unused_variables)]
+/// عند حدوث فيضان حسابي في مجموع الحجم الكلي يجب إعادة `false` دون `panic!`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn hybrid_x25519_mlkem768_fits_mtu(overhead_bytes: usize, mtu_bytes: usize) -> bool {
-    todo!("اجمع حصة العميل الهجينة (1216 B) مع overhead_bytes عبر checked_add وقارنها بـ mtu_bytes")
+    todo!("تحقّق من اتساع حصة X25519MLKEM768 مع overhead_bytes داخل mtu_bytes دون فيضان")
 }
 
 #[cfg(test)]

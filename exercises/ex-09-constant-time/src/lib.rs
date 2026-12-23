@@ -14,6 +14,10 @@
 //! 6. **أمن الرموز (`tokens`):** التحقق الصارم من ترويسات ومطالبات `JWT` (`validate_jwt_header`،
 //!    `validate_jwt_claims`)، وترميز `PAE` القياسي (`pae_encode`)، ومقارنة بصمة `PKCE S256`
 //!    بزمن ثابت (`ct_verify_pkce_s256_digest`).
+//! 7. **مشروع المرحلة (`milestone`):** بوابة تحقق محصَّنة تجمع التأطير الثنائي الصفري النسخ،
+//!    وتحقق `JWT`، وتأطير `PAE`، والمصادقة ثابتة الزمن فوق سياق جلسة هجينة (`verify_gateway_packet`).
+//! 8. **تدريبات أخطاء المترجم (`drills/`):** 4 ملفات Rustlings-style مستقلة (`01` حتى `04`)
+//!    لإصلاح مصائد الملكية ومدد الصلاحية وآلة الحالة المختومة في واجهات التشفير (`drills_compile_and_pass`).
 //!
 //! > **تنبيه أمني (للتعلّم فقط — ليس للإنتاج):**
 //! > التطبيقات اليدوية لـ `ct_eq` و `ct_select` هنا **تعليمية فقط** لفهم الآلية؛
@@ -39,6 +43,8 @@ pub mod framing;
 #[forbid(unsafe_code)]
 pub mod fuzzing;
 #[forbid(unsafe_code)]
+pub mod milestone;
+#[forbid(unsafe_code)]
 pub mod pqc;
 #[forbid(unsafe_code)]
 pub mod tokens;
@@ -50,6 +56,10 @@ pub use framing::{
     BoundedFrame, FrameError, FrameHeader, MAX_PAYLOAD, PROTOCOL_VERSION, parse_bounded_frame,
 };
 pub use fuzzing::{MAX_TLV_RECORDS, TlvError, TlvRecord, fuzz_parse_tlv};
+pub use milestone::{
+    GatewayError, GatewayPolicy, HybridSessionContext, VerifiedGatewayRequest,
+    compute_educational_gateway_tag, verify_gateway_packet,
+};
 pub use pqc::{
     HybridCombinerError, MAX_PQC_CT_LEN, MLKEM768_CT_LEN, MLKEM768_EK_LEN, PqcParamSizes,
     PqcScheme, SHARED_SECRET_LEN, SUITE_X25519_MLKEM768, X25519_KEY_LEN, build_hybrid_kdf_input,
@@ -62,51 +72,47 @@ pub use tokens::{
 };
 
 use std::fmt;
-use std::sync::atomic::Ordering;
 
-/// قارن شريحتي بايتات بزمن ثابت (دون خروج مبكر عند أول بايت مختلف).
+/// قارن شريحتي بايتات بزمن ثابت دون خروج مبكر عند أول بايت مختلف.
 ///
 /// - إذا اختلف الطولان، أعد `false`.
-/// - إذا تساوى الطولان، راكم `diff |= std::hint::black_box(x ^ y)` على جميع البايتات
-///   ثم أعد `std::hint::black_box(diff) == 0`.
+/// - إذا تساوى الطولان، افحص جميع البايتات بتراكم بتّي ثابت الزمن مع حاجز تحسين تعليمي
+///   (`std::hint::black_box`) لمنع التوقّف المبكر.
 ///
 /// **ملاحظة تعليمية:** `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا
 /// رسميًا ضد تحسينات المترجم؛ هذا التطبيق اليدوي للتدريب فقط لأن LLVM قد يعيد إدخال
 /// تفرّعات أثناء التحسين. في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2).
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    todo!(
-        "قارن جميع البايتات بتراكم diff |= std::hint::black_box(x ^ y) دون خروج مبكر ثم أعد std::hint::black_box(diff) == 0"
-    )
+    todo!("نفّذ المقارنة ثابتة الزمن دون خروج مبكر وفق المواصفة في تعليق التوثيق")
 }
 
 /// اختر `a` إذا كان البتّ الأدنى `choice & 1 == 1` وإلا `b` بدون تفرّع شرطي (`if`).
 ///
-/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1));`
-/// ثم أعد `(a & mask) | (b & !mask)`.
+/// - يجب أن يعتمد الاختيار على البتّ الأدنى فقط (`choice & 1`) عبر قناع بتّي وحاجز تحسين تعليمي
+///   (`std::hint::black_box`) بحيث تختار القيم الفردية `a` والزوجية `b`.
 ///
 /// **ملاحظة تعليمية:** نستخدم `choice: u8` مع `choice & 1` بدل `bool` لتفادي تحفيز LLVM
 /// على توليد تفرّع شرطي من نوع منطقي، غير أن `std::hint::black_box` تلميح قياس أداء ولا يقدّم
 /// ضمانًا تشفيريًا رسميًا؛ لذا يظل هذا التطبيق للتدريب فقط لأن LLVM قد يحوّل القناع البتّي إلى
 /// تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم `subtle::ConditionallySelectable` (راجع الدرس 9.2).
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
-    todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي مبني على choice & 1")
+    todo!("نفّذ الاختيار البتّي بلا تفرّع شرطي وفق المواصفة في تعليق التوثيق")
 }
 
-/// صفّر جميع بايتات المخزن بطريقة لا يستطيع المترجم حذفها (`Dead Store Elimination`).
-///
-/// تلميح: اكتب `0u8` في كل بايت عبر `core::ptr::write_volatile(byte, 0)`
-/// ثم أضف `core::sync::atomic::compiler_fence(Ordering::SeqCst)`.
+/// صفّر جميع بايتات المخزن بطريقة تمنع المترجم من حذف الكتابة (`Dead Store Elimination`)
+/// أو إعادة ترتيبها قبل انتهاء الاستخدام.
 ///
 /// **ملاحظة إنتاجية:** في الأنظمة الإنتاجية استخدم حزمة `zeroize` (مثل `zeroize::Zeroize`
 /// و `zeroize::Zeroizing`) للتعامل مع حواجز التحسين والسعة الاحتياطية بأمان.
 pub fn zeroize_bytes(buf: &mut [u8]) {
-    // ثابت مكسور عمدًا: لا يصفّر البايتات! أصلحه بـ write_volatile و compiler_fence.
-    let _ = (buf, Ordering::SeqCst);
+    // ثابت مكسور عمدًا: لا يصفّر البايتات!
+    let _ = buf;
 }
 
-/// مخزن أسرار ثابت الحجم يحجب محتواه في `Debug` ويصفّر ذاكرته تلقائيًا عند `Drop`.
+/// مخزن أسرار ثابت الحجم يحجب محتواه في `Debug` (يطبع `"SecretBuf([REDACTED])"`)
+/// ويصفّر ذاكرته تلقائيًا عند `Drop`.
 pub struct SecretBuf<const N: usize> {
     bytes: [u8; N],
 }
@@ -129,7 +135,6 @@ impl<const N: usize> SecretBuf<N> {
 impl<const N: usize> fmt::Debug for SecretBuf<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
-        // أصلحه ليكتب "SecretBuf([REDACTED])" بدل محتوى البايتات.
         f.debug_tuple("SecretBuf").field(&self.bytes).finish()
     }
 }
@@ -203,5 +208,66 @@ mod tests {
         let dbg = format!("{s1:?}");
         assert_eq!(dbg, "SecretBuf([REDACTED])");
         assert!(!dbg.contains("17")); // 0x11 == 17 لا يجب أن يظهر في المخرج
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_oneshot_nonce_move.rs",
+            "02_sealed_key_typestate.rs",
+            "03_zero_copy_tlv_lifetime.rs",
+            "04_secret_redaction_no_clone.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_09_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
     }
 }

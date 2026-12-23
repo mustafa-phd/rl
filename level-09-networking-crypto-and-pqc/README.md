@@ -39,10 +39,12 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزم المرجعية القابلة للتشغيل (`examples`)
+### الحزم المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، أهداف `Arbitrary`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens`: [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
-- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت): [`../examples/token-primitives/`](../examples/token-primitives/)
+> **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-09-constant-time` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
+
+- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، أهداف `Arbitrary`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
@@ -50,9 +52,9 @@ cargo test --manifest-path examples/Cargo.toml -p token-primitives
 cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي (`exercises` — 29 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 33 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) (التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، مُجمِّع `PQC` الهجين، `fuzz_parse_tlv`، `parse_elf64_magic_and_class`، `Vm::exec_bounded`، و `PAE`/`JWT`/`PKCE`).
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **33 اختبارًا فاشلًا عمدًا** (التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، مُجمِّع `PQC` الهجين، `fuzz_parse_tlv`، `parse_elf64_magic_and_class`، `Vm::exec_bounded`، و `PAE`/`JWT`/`PKCE`)، إضافةً إلى مشروع المرحلة `exercises/ex-09-constant-time/src/milestone.rs` و **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -62,19 +64,18 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) بنوع إطار ثنائي جديد (`Big-Endian` + سقف `MAX_PAYLOAD`) محمي بـ `AES-256-GCM` ومفتاح جلسة مشتق من `X25519 + ML-KEM-768` عبر `HKDF` مع هدف اختبار تراجعي `Arbitrary` تحت `#![forbid(unsafe_code)]`.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`)، وأكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/token-primitives/`](../examples/token-primitives/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc \
-  && cargo test --manifest-path examples/Cargo.toml -p token-primitives \
-  && cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-09-constant-time --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-09-constant-time` دون أي تفرّع يعتمد على بايتات سرية.
+- [ ] تجتاز جميع الاختبارات الـ 33 واختبارات مشروع المرحلة (`milestone.rs`) في `ex-09-constant-time` دون تعديل تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
 - [ ] تطبّق تأطير `PAE` وتتحقق من ترويسات ومطالبات `JWT` و `PKCE S256` بزمن ثابت.

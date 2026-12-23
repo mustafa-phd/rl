@@ -2,15 +2,6 @@
 //!
 //! الهدف: بناء محلّل إطارات ثنائية صفري النسخ (`Zero-Copy`) يعمل مباشرةً على شريحة
 //! الاستقبال `&'a [u8]` دون تخصيص `Vec` ودون أي `panic!` على المدخلات المقطوعة أو الخبيثة.
-//!
-//! ## شرح سريع لبنية Rust في هذا التمرين
-//! - **`'a` (مدة الصلاحية — Lifetime):** تربط عمر الحقل `payload: &'a [u8]` وعمر الشريحة
-//!   المتبقية بعمر المدخل `input: &'a [u8]`؛ فيضمن المترجم وقت الترجمة عدم نسخ البايتات
-//!   وعدم تحرير المخزن الأصلي قبل انتهاء استخدام الإطار.
-//! - **`Result<(BoundedFrame<'a>, &'a [u8]), FrameError>`:** يعيد إما نجاحًا يحمل الإطار
-//!   المُحلَّل مع البايتات المتبقية (`remaining`) لإطارات تالية، أو خطأً مهيكلاً بلا `panic!`.
-//! - **`split_at_checked(n)` و `u16::from_be_bytes`:** تفصل الشريحة بأمان وتفكّ طول الشبكة
-//!   بترتيب `Big-Endian` دون فهرسة قد تنهار.
 
 /// إصدار البروتوكول المدعوم حاليًا.
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -50,23 +41,22 @@ pub enum FrameError {
 /// تنسيق السلك: `[version: u8][flags: u8][len: u16 BE][payload: len bytes]`.
 ///
 /// ## ترتيب التحقق الإلزامي (من الأعلى أولويةً للأدنى):
-/// 1. افصل الترويسة الكاملة (`4` بايتات) أولًا عبر `input.split_at_checked(4)`؛
-///    إن لم تتوفر 4 بايتات أعد `Err(FrameError::Truncated)`.
-/// 2. افحص `version = hdr[0]`:
-///    إذا كان `version != PROTOCOL_VERSION`، أعد `Err(FrameError::UnsupportedVersion(version))`.
-/// 3. اقرأ `flags = hdr[1]` و `len = u16::from_be_bytes([hdr[2], hdr[3]])`.
-/// 4. افحص السقف قبل اقتطاع الحمولة: إذا كان `len > MAX_PAYLOAD`،
+/// 1. افصل الترويسة الكاملة (`4` بايتات) أولًا دون `panic!`؛ إن لم تتوفر 4 بايتات
+///    أعد `Err(FrameError::Truncated)`.
+/// 2. افحص بايت الإصدار: إذا لم يطابق [`PROTOCOL_VERSION`]،
+///    أعد `Err(FrameError::UnsupportedVersion(version))`.
+/// 3. اقرأ بايت الأعلام وطول الحمولة بترتيب `Big-Endian` (بايتان).
+/// 4. افحص السقف قبل اقتطاع الحمولة: إذا تجاوز الطول [`MAX_PAYLOAD`]،
 ///    أعد `Err(FrameError::PayloadTooLarge(len))`.
-/// 5. اقتطع الحمولة عبر `rest.split_at_checked(usize::from(len))`؛
-///    إن كانت ناقصة أعد `Err(FrameError::Truncated)`.
+/// 5. اقتطع الحمولة بالعدد المعلَن من البايتات المتبقية دون نسخ؛ إن كانت ناقصة
+///    أعد `Err(FrameError::Truncated)`.
 /// 6. أعد `Ok((BoundedFrame { header, payload }, remaining))`.
-#[allow(unused_variables, clippy::needless_lifetimes)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+#[allow(clippy::needless_lifetimes)]
 pub fn parse_bounded_frame<'a>(
     input: &'a [u8],
 ) -> Result<(BoundedFrame<'a>, &'a [u8]), FrameError> {
-    todo!(
-        "افصل الترويسة (4 بايت) أولًا ثم تحقق من الإصدار ثم MAX_PAYLOAD ثم اقتطع الحمولة بـ split_at_checked"
-    )
+    todo!("أكمل parse_bounded_frame وفق المواصفة وترتيب الأولوية في تعليق التوثيق")
 }
 
 #[cfg(test)]

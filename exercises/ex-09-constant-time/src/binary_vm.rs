@@ -54,28 +54,23 @@ pub enum ElfError {
 
 /// حلّل وتحقّق من ترويسة `ELF64` (64 بايت) وحدود جدول `Program Headers` دون `panic!`.
 ///
-/// ## القواعد الإلزامية:
-/// 1. احصل على أول 64 بايت عبر `raw.get(..64)` وإلا أعد `Err(ElfError::Truncated)`.
-/// 2. تحقّق من `&hdr[0..4] == b"\x7fELF"` وإلا `Err(ElfError::BadMagic)`.
-/// 3. تحقّق من `hdr[4] == 2` وإلا `Err(ElfError::UnsupportedClass(hdr[4]))`.
-/// 4. اقرأ `hdr[5]`: `1 => Endianness::Little`، `2 => Endianness::Big`، غير ذلك `Err(ElfError::UnsupportedEndianness(hdr[5]))`.
-/// 5. تحقّق من `hdr[6] == 1` وإلا `Err(ElfError::UnsupportedVersion(hdr[6]))`.
-/// 6. اقرأ `e_version` (`20..24`) و `e_ehsize` (`52..54`) بترتيب البايتات الصحيح:
-///    - اشترط `e_version == 1` وإلا `Err(ElfError::UnsupportedHeaderVersion(e_version))`.
-///    - اشترط `e_ehsize == 64` وإلا `Err(ElfError::InvalidHeaderSize(e_ehsize))`.
-/// 7. اقرأ `e_type` (`16..18`) و `machine` (`18..20`) و `entry_point` (`24..32`)
-///    و `phoff` (`32..40`) و `phentsize` (`54..56`) و `phnum` (`56..58`) بترتيب البايتات الصحيح.
-/// 8. إذا كان `phnum > 0`:
-///    - اشترط `phoff >= 64` (عدم تداخل الجدول مع ترويسة `ELF64` الثابتة) و `phentsize >= 56`.
-///    - احسب `table_size = u64::from(phentsize).checked_mul(u64::from(phnum))`
-///      و `table_end = phoff.checked_add(table_size)`.
-///    - حوّل `phoff` و `table_end` بـ `usize::try_from` وتحقّق من وجود `raw.get(start..end)`.
-///    - أي فشل يعيد `Err(ElfError::InvalidProgramHeaderTable)`.
-#[allow(unused_variables)]
+/// ## قواعد التحقق وأولوية الأخطاء:
+/// 1. ملف أقصر من `64` بايت -> `Err(ElfError::Truncated)`.
+/// 2. البايتات `0..4` لا تطابق `\x7fELF` -> `Err(ElfError::BadMagic)`.
+/// 3. `EI_CLASS` (`[4]`) لا يساوي `2` -> `Err(ElfError::UnsupportedClass(_))`.
+/// 4. `EI_DATA` (`[5]`) يجب أن يكون `1` (`Little`) أو `2` (`Big`) -> وإلا `Err(ElfError::UnsupportedEndianness(_))`.
+/// 5. `EI_VERSION` (`[6]`) لا يساوي `1` -> `Err(ElfError::UnsupportedVersion(_))`.
+/// 6. اقرأ `e_version` (`20..24`) و `e_ehsize` (`52..54`) بترتيب البايتات المعلَن:
+///    - `e_version != 1` -> `Err(ElfError::UnsupportedHeaderVersion(_))`.
+///    - `e_ehsize != 64` -> `Err(ElfError::InvalidHeaderSize(_))`.
+/// 7. استخرج `e_type` (`16..18`)، `machine` (`18..20`)، `entry_point` (`24..32`)،
+///    `phoff` (`32..40`)، `phentsize` (`54..56`)، و `phnum` (`56..58`) بترتيب البايتات المعلَن.
+/// 8. عندما يكون `phnum > 0`: يجب ألا يتداخل جدول `Program Headers` مع الترويسة (`phoff >= 64`)،
+///    وأن يكون `phentsize >= 56`، وأن يقع النطاق الكامل `[phoff .. phoff + phentsize * phnum]`
+///    داخل حدود `raw` دون أي فيضان أو اقتطاع عددي؛ وإلا أعد `Err(ElfError::InvalidProgramHeaderTable)`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn parse_elf64_magic_and_class(raw: &[u8]) -> Result<Elf64Summary, ElfError> {
-    todo!(
-        "تحقق من Magic/Class/Endianness/EI_VERSION و e_version==1 و e_ehsize==64 واقرأ الحقول وافحص حدود Program Headers بـ checked_*"
-    )
+    todo!("نفّذ محلّل ترويسة ELF64 وفحص حدود Program Headers دون panic!")
 }
 
 /// السقف الأقصى لعمق مكدس آلة البايت كود (يمنع استنزاف الذاكرة).
@@ -130,19 +125,17 @@ impl Vm {
 
     /// نفّذ برنامج بايت كود بسقف وقود (`gas_limit`) وسقف مكدس ([`MAX_VM_STACK`]) بلا `panic!`.
     ///
-    /// ## القواعد الإلزامية:
-    /// 1. أفرغ `self.stack.clear()` في بداية كل تنفيذ.
-    /// 2. لكل تعليمة في `program`:
-    ///    - اخصم وحدة وقود قبل التنفيذ: `gas = gas.checked_sub(1).ok_or(VmError::OutOfGas)?`.
-    ///    - `Op::Push(v)`: إن كان `self.stack.len() >= MAX_VM_STACK` أعد `Err(VmError::StackOverflow)`، وإلا ادفع `v`.
-    ///    - `Op::Dup`: اقرأ القمة (`StackUnderflow` إن كان المكدس فارغًا)، افحص سقف المكدس، ثم ادفع النسخة.
-    ///    - `Op::Add`: اسحب `b` ثم `a` (`StackUnderflow` إن لم يكفِ)، ثم `a.checked_add(b)` (`ArithmeticOverflow` عند الفيضان)، وادفع الناتج.
-    ///    - `Op::Sub`: اسحب `b` ثم `a` (`StackUnderflow` إن لم يكفِ)، ثم `a.checked_sub(b)` (`ArithmeticOverflow` عند الفيضان)، وادفع الناتج.
-    ///    - `Op::Halt`: اسحب القمة وأعد `Ok(val)` (أو `Err(VmError::StackUnderflow)` إن كان المكدس فارغًا).
-    /// 3. إذا انتهت التعليمات دون `Op::Halt`، أعد `Err(VmError::MissingHalt)`.
-    #[allow(unused_variables)]
+    /// ## الثوابت التشغيلية:
+    /// - يبدأ كل تنفيذ بمكدس فارغ.
+    /// - تستهلك كل تعليمة وحدة وقود واحدة قبل تنفيذها (`OutOfGas` عند النفاد).
+    /// - `Op::Push` و `Op::Dup` يفرضان سقف [`MAX_VM_STACK`] (`StackOverflow`)؛ و `Op::Dup` يفشل بـ `StackUnderflow` على مكدس فارغ.
+    /// - `Op::Add` و `Op::Sub` يسحبان `b` ثم `a` (`a + b` أو `a - b`) مع كشف نقصان المكدس (`StackUnderflow`)
+    ///   وكشف فيضان `i64` بالاتجاهين (`ArithmeticOverflow`).
+    /// - `Op::Halt` يسحب قمة المكدس ويعيدها (أو `StackUnderflow` إن كان المكدس فارغًا)؛
+    ///   وإذا انتهت التعليمات بلا `Op::Halt` يُعاد `Err(VmError::MissingHalt)`.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn exec_bounded(&mut self, program: &[Op], gas_limit: u64) -> Result<i64, VmError> {
-        todo!("نفّذ التعليمات بخصم الوقود وفحص سقف المكدس والحسابات الآمنة checked_*")
+        todo!("نفّذ آلة المكدس المقاسة بالوقود وسقف المكدس والحسابات الآمنة دون panic!")
     }
 }
 
