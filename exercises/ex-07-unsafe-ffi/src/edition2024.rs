@@ -132,6 +132,30 @@ mod tests {
         // SAFETY: `&raw const counter.total` مؤشر صالح لقيمة `PackedU64` مهيأة تُقرأ دون محاذاة.
         let final_total = unsafe { (&raw const counter.total).read_unaligned() }.get();
         assert_eq!(final_total, 42);
+
+        // فحص ثوابت المصدر: اشتراط `&raw mut` (أو `addr_of_mut!`) مع `write_unaligned` و `&raw const` مع `read_unaligned`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("edition2024.rs"));
+        let body = crate::test_guards::extract_fn_body(&prod_src, "increment_via_raw_mut")
+            .expect("يجب أن تبقى الدالة increment_via_raw_mut معرّفة في edition2024.rs");
+        let normalized_body = crate::test_guards::normalize_whitespace(body);
+        assert!(
+            normalized_body.contains("&raw mut")
+                || normalized_body.contains("& raw mut")
+                || body.contains("addr_of_mut!"),
+            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw mut` (أو `addr_of_mut!`) بدل الإسناد المباشر للحقل المضغوط"
+        );
+        assert!(
+            body.contains("write_unaligned"),
+            "يجب أن تستخدم increment_via_raw_mut الدالة `write_unaligned` للكتابة غير المحاذاة عبر المؤشر الخام"
+        );
+        assert!(
+            normalized_body.contains("&raw const") || normalized_body.contains("& raw const"),
+            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw const` لقراءة الحقل المضغوط دون مرجع غير محاذٍ"
+        );
+        assert!(
+            body.contains("read_unaligned"),
+            "يجب أن تستخدم increment_via_raw_mut الدالة `read_unaligned` للقراءة غير المحاذاة عبر المؤشر الخام"
+        );
     }
 
     #[test]

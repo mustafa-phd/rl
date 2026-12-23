@@ -296,10 +296,10 @@ mod tests {
         assert_eq!(read_packed_len(&hdr), u32::MAX);
 
         // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` (أو `addr_of_mut!`) و`write_unaligned` داخل `write_packed_len`
-        let prod_src = strip_comments_and_tests(include_str!("pointers.rs"));
-        let write_body = extract_fn_body(&prod_src, "write_packed_len")
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
+        let write_body = crate::test_guards::extract_fn_body(&prod_src, "write_packed_len")
             .expect("يجب أن تبقى الدالة write_packed_len معرّفة في pointers.rs");
-        let normalized_body = write_body.split_whitespace().collect::<Vec<_>>().join(" ");
+        let normalized_body = crate::test_guards::normalize_whitespace(write_body);
         assert!(
             normalized_body.contains("&raw mut")
                 || normalized_body.contains("& raw mut")
@@ -421,96 +421,5 @@ mod tests {
         drop(a);
         assert_self_ref_ptr_points_to_buf(&cloned);
         assert_eq!(cloned.as_ref().as_bytes(), b"miri-beta");
-    }
-
-    fn strip_comments_and_tests(src: &str) -> String {
-        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let bytes = head.as_bytes();
-        let mut out = String::with_capacity(head.len());
-        let mut i = 0;
-        let mut block_depth = 0usize;
-        let mut in_string = false;
-
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    out.push(' ');
-                    i += 4;
-                    continue;
-                }
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
-                    out.push(' ');
-                    i += 3;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch = head[i..].chars().next().expect("valid utf-8 char");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-        let needle = format!("fn {fn_name}");
-        let start = src.find(&needle)?;
-        let rest = &src[start + needle.len()..];
-        let open_rel = rest.find('{')?;
-        let body_start = start + needle.len() + open_rel;
-        let mut depth = 0usize;
-        for (offset, ch) in src[body_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&src[body_start..=body_start + offset]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
     }
 }

@@ -38,6 +38,8 @@ pub mod memory;
 pub mod milestone;
 pub mod observability;
 pub mod pointers;
+#[cfg(test)]
+pub(crate) mod test_guards;
 
 pub use edition2024::{
     PackedCounter, PackedU64, bump_static_mut_counter, double_via_safe_extern_c,

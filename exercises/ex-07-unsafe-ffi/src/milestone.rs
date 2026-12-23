@@ -156,6 +156,27 @@ pub fn build_frame_batch<T, const N: usize>(mut init: impl FnMut(usize) -> T) ->
     todo!("هيّئ الدفعة بـ MaybeUninit مع حارس Drop للبادئة المهيّأة")
 }
 
+#[cfg(test)]
+thread_local! {
+    static INJECT_GATEWAY_DECODE_PANIC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// حساب مجموع تحقق FNV-1a للبايتات (تُستدعى داخل `catch_unwind` في
+/// `rl_l7_milestone_gateway_decode` وتدعم حقن `panic!` اختباريًا).
+#[allow(dead_code)]
+fn gateway_compute_checksum(bytes: &[u8]) -> u32 {
+    #[cfg(test)]
+    if INJECT_GATEWAY_DECODE_PANIC.with(std::cell::Cell::get) {
+        panic!("ذعر محقون اختباريًا داخل بوابة FFI");
+    }
+    let mut h: u32 = 0x811C_9DC5;
+    for &b in bytes {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
 /// دالة C ABI لحساب مجموع تحقق حتمي لإطار بايتات قادم عبر FFI:
 ///
 /// العقد المطلوب:
@@ -164,10 +185,10 @@ pub fn build_frame_batch<T, const N: usize>(mut init: impl FnMut(usize) -> T) ->
 ///   في `out_checksum` وأعد `GATEWAY_OK`.
 /// - إذا كان `ptr == null` مع `len > 0`، أعد `GATEWAY_ERR_NULL` دون تعديل `out_checksum`.
 /// - إذا كان `len > isize::MAX as usize`، أعد `GATEWAY_ERR_LEN` دون تعديل `out_checksum`.
-/// - خلاف ذلك، احسب مجموع التحقق داخل `catch_unwind`:
-///   ابدأ بـ `let mut h: u32 = 0x811C_9DC5;` ولكل بايت `b` احسب
-///   `h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);`
-///   ثم اكتب النتيجة عبر `out_checksum.write(h)` وأعد `GATEWAY_OK` (أو `GATEWAY_ERR_PANIC` عند الذعر).
+/// - خلاف ذلك، احسب مجموع التحقق داخل `catch_unwind` باستدعاء `gateway_compute_checksum`
+///   (الذي يبدأ بـ `0x811C_9DC5u32` ويطبّق `(h ^ u32::from(b)).wrapping_mul(0x0100_0193)` لكل بايت
+///   ويدعم حقن `panic!` اختباريًا للتحقق من مسار العزل)، ثم اكتب النتيجة عبر
+///   `out_checksum.write(h)` وأعد `GATEWAY_OK` (أو `GATEWAY_ERR_PANIC` عند الذعر دون تعديل `out_checksum`).
 ///
 /// # Safety
 /// - إذا لم يكن `out_checksum` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `u32`.
@@ -333,6 +354,38 @@ mod tests {
             3,
             "يجب إسقاط الإطارات المهيّأة 0..3 فقط دون تسريب"
         );
+
+        // فحص ثوابت المصدر: اشتراط استخدام `MaybeUninit` وحارس `Drop` مخصص ومنع الاختصار بـ `from_fn`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
+        let batch_body = crate::test_guards::extract_fn_body(&prod_src, "build_frame_batch")
+            .expect("يجب أن تبقى الدالة build_frame_batch معرّفة في milestone.rs");
+        assert!(
+            !batch_body.contains("from_fn"),
+            "لا يجوز تجاوز تمرين build_frame_batch باستدعاء `from_fn`؛ نفّذ التهيئة بـ `MaybeUninit` وحارس `Drop`"
+        );
+        assert!(
+            prod_src.contains("MaybeUninit"),
+            "يجب أن تعتمد الشيفرة الإنتاجية لـ build_frame_batch على `MaybeUninit` لتهيئة المصفوفة"
+        );
+        assert!(
+            crate::test_guards::has_custom_drop_impl_excluding(&prod_src, "ChannelHandle"),
+            "يجب تعريف تنفيذ `Drop` مخصص لحارس التهيئة الجزئية في الشيفرة الإنتاجية لـ milestone.rs"
+        );
+    }
+
+    struct PanicInjectionGuard;
+
+    impl PanicInjectionGuard {
+        fn enable() -> Self {
+            INJECT_GATEWAY_DECODE_PANIC.with(|flag| flag.set(true));
+            Self
+        }
+    }
+
+    impl Drop for PanicInjectionGuard {
+        fn drop(&mut self) {
+            INJECT_GATEWAY_DECODE_PANIC.with(|flag| flag.set(false));
+        }
     }
 
     #[test]
@@ -386,6 +439,39 @@ mod tests {
             GATEWAY_OK
         );
         assert_eq!(checksum, expected_fnv1a(payload));
+
+        // فحص ثوابت المصدر قبل حقن الذعر لتفادي إجهاض العملية إذا أُغفل `catch_unwind`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
+        let decode_body =
+            crate::test_guards::extract_fn_body(&prod_src, "rl_l7_milestone_gateway_decode")
+                .expect("يجب أن تبقى الدالة rl_l7_milestone_gateway_decode معرّفة في milestone.rs");
+        assert!(
+            decode_body.contains("catch_unwind"),
+            "يجب أن تغلّف rl_l7_milestone_gateway_decode مسار الفك بـ `catch_unwind` لمنع عبور الذعر عبر FFI"
+        );
+        assert!(
+            decode_body.contains("GATEWAY_ERR_PANIC"),
+            "يجب أن تعيد rl_l7_milestone_gateway_decode الرمز `GATEWAY_ERR_PANIC` عند التقاط الذعر"
+        );
+
+        // حقن ذعر فعلي داخل دالة حساب المجموع للتأكد من عزله وعدم تعديل `out_checksum`
+        let sentinel = 0x1357_2468u32;
+        checksum = sentinel;
+        let panic_rc = {
+            let _inject = PanicInjectionGuard::enable();
+            // SAFETY: `payload` صالح ومهيّأ و `&raw mut checksum` محاذٍ وصالح للكتابة.
+            unsafe {
+                rl_l7_milestone_gateway_decode(payload.as_ptr(), payload.len(), &raw mut checksum)
+            }
+        };
+        assert_eq!(
+            panic_rc, GATEWAY_ERR_PANIC,
+            "يجب أن تلتقط rl_l7_milestone_gateway_decode الذعر المحقون داخل `gateway_compute_checksum` وتعيد `GATEWAY_ERR_PANIC`"
+        );
+        assert_eq!(
+            checksum, sentinel,
+            "لا يجوز تعديل `out_checksum` عند التقاط ذعر داخل rl_l7_milestone_gateway_decode"
+        );
     }
 
     #[test]
