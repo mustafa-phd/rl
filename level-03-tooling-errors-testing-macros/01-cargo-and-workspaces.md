@@ -79,7 +79,7 @@ serde = { workspace = true, optional = true }
 > cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تغليف الرؤية (`workspace_auth::issue_token` عبر `pub(super)` و `pub(crate)`) وحلّ الميزات الإضافية (`resolve_additive_features`) والميزة الاختيارية `audit-tags` (`format_audit_tag`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` ثم `--all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تغليف الرؤية (`workspace_auth`) وحلّ الميزات الإضافية (`resolve_additive_features`) والميزة الاختيارية `audit-tags` (`format_audit_tag`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` ثم `--all-features`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -187,6 +187,16 @@ workspace = true
 
 - **ملاحظة Virtual Workspace:** ملف `Cargo.toml` الجذر لمساحة عمل افتراضية لا يملك حقل `edition`؛ لذا يظل الافتراضي فيه `"1"` ما لم تكتب صراحةً **`resolver = "2"`** أو **`resolver = "3"`** داخل `[workspace]`.
 - **تتبّع توحيد الميزات وتثبيت السلسلة:** شغّل `cargo tree -e features` لمعرفة أي حزمة فعّلت ميزة غير متوقعة في شجرة التبعيات، وضع ملف `rust-toolchain.toml` في الجذر لتثبيت إصدار `rustc` والمكوّنات (`clippy`, `rustfmt`) عبر CI وبيئات التطوير.
+
+```text
+  Cargo.toml (Root Workspace: resolver = "3", Cargo.lock مشترك، target/ مشترك)
+  ├── [workspace.dependencies] + [workspace.lints]  ──► وراثة تلقائية للأعضاء
+  ├── crates/core-lib  (features: json -> dep:serde)
+  ├── crates/derive    (proc-macro = true)
+  └── crates/cli-app   (يستهلك core-lib + derive)
+         │
+         ▼  Feature Unification (إضافي فقط) + عزل dev/build + فحص MSRV (v3)
+```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

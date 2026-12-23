@@ -145,6 +145,21 @@ fn main() {
 - **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا للماكرو. كل خطوة في TT-Muncher تستهلك مستوى عودية؛ لذا إذا تجاوزت المدخلات 128 بندًا سيتوقف المترجم طالبًا رفع الحد (`#![recursion_limit = "256"]`).
 - **تكلفة الترجمة ($O(N^2)$):** لأن `$($rest:tt)*` يعيد تمرير بقية الرموز في كل استدعاء عودي، فإن معالجة $N$ رمزًا قد تكلّف نسخًا تربيعيًا $O(N^2)$ وقت الترجمة. استخدم التكرار المباشر `$(...)*` متى أمكن، واحجز TT-Muncher لقواعد صغيرة غير متجانسة أو انتقل إلى Proc Macro للغات DSL الكبيرة.
 
+```text
+  kv_spec! { flag strict_tls; set max_conns = 128u16; }
+       │  (1) نقطة الدخول العامة — يجب أن تأتي *بعد* قواعد `@munch`!
+       ▼
+  kv_spec!(@munch entries; flag strict_tls; set max_conns = 128u16;)
+       │  (2) يلتهم `flag strict_tls;` ويُبقي الباقي في `$($rest:tt)*`
+       ▼
+  kv_spec!(@munch entries; set max_conns = 128u16;)
+       │  (3) يلتهم `set max_conns = 128u16;` (ينتهي بـ `;` المسموح بعد `:expr`)
+       ▼
+  kv_spec!(@munch entries;)  ──► (4) حالة الأساس: توقّف نظيف
+```
+
+- **فخّ ترتيب القواعد والرموز اللاحقة (`Follow-Set`):** وضع القاعدة العامة `($($tokens:tt)*)` قبل قواعد `@munch` يجعل الاستدعاء العودي يطابق القاعدة العامة نفسها إلى ما لا نهاية حتى ضرب حدّ العودية؛ كما لا يجوز أن يتبع `$v:expr` إلا رموز فاصلة محدّدة (مثل `;` أو `,` أو `=>`) لضمان عدم التباس التحليل النحوي.
+
 ### 4. الماكروز الإجرائية الثلاثة (`Derive`، `Attribute`، `Function-Like`) وتشخيصات `syn::Error::new_spanned`
 
 #### أ) ماكرو الاشتقاق (`#[proc_macro_derive]`) وتفكيك `ast.generics.split_for_impl()`
@@ -169,7 +184,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
     let name = &ast.ident;
     // تجريد بادئة المعرّفات الخام `r#` (مثل `struct r#type;`) حتى لا يعود النص `"r#type"`
     let clean_name_owned = name.to_string();
-    let clean_name = clean_name_owned.trim_start_matches("r#");
+    let clean_name = clean_name_owned.strip_prefix("r#").unwrap_or(&clean_name_owned);
     let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
 
     quote! {
@@ -183,7 +198,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 }
 ```
 
-- **تنظيف المعرّفات الخام (`r#`):** استخدام `stringify!(#name)` مباشرةً يُبقي البادئة `r#` في أسماء مثل `struct r#type;`؛ تجريدها عبر `trim_start_matches("r#")` يعيد الاسم الحقيقي `"type"`.
+- **تنظيف المعرّفات الخام (`r#`):** استخدام `stringify!(#name)` مباشرةً يُبقي البادئة `r#` في أسماء مثل `struct r#type;`؛ تجريدها عبر `strip_prefix("r#")` يعيد الاسم الحقيقي `"type"`.
 
 | المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Send` | موضعه في كتلة `impl` |
 | --- | --- | --- |
@@ -227,27 +242,29 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let sig = &func.sig;
     let block = &func.block;
     let fn_name = &sig.ident;
-    let counter_ident = format_ident!(
-        "__AUDIT_CALL_COUNT_{}",
-        fn_name.to_string().trim_start_matches("r#").to_ascii_uppercase()
-    );
-    let info_fn = format_ident!("{}_audit_info", fn_name);
+    let raw_fn_name = fn_name.to_string();
+    let clean_fn_name = raw_fn_name.strip_prefix("r#").unwrap_or(&raw_fn_name);
+    let audit_mod = format_ident!("__audit_call_state_{}", clean_fn_name);
+    let info_fn = format_ident!("{}_audit_info", clean_fn_name);
 
     quote! {
         #(#cfg_attrs)*
         #[doc(hidden)]
-        static #counter_ident: ::core::sync::atomic::AtomicUsize =
-            ::core::sync::atomic::AtomicUsize::new(0);
+        #[allow(non_snake_case)]
+        mod #audit_mod {
+            pub(super) static COUNT: ::core::sync::atomic::AtomicUsize =
+                ::core::sync::atomic::AtomicUsize::new(0);
+        }
 
         #(#cfg_attrs)*
         #[allow(dead_code)]
         #vis fn #info_fn() -> (&'static str, usize) {
-            (#tag, #counter_ident.load(::core::sync::atomic::Ordering::Relaxed))
+            (#tag, #audit_mod::COUNT.load(::core::sync::atomic::Ordering::Relaxed))
         }
 
         #(#attrs)*
         #vis #sig {
-            #counter_ident.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
+            #audit_mod::COUNT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
             #block
         }
     }
@@ -256,7 +273,7 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
 ```
 
 - **حدود هندسية حرجة في `#[audit_call]`:**
-  - **تصادم أسماء `static` ودوال `impl`:** توليد `static __AUDIT_CALL_COUNT_<NAME>` على مستوى الوحدة يتصادم إذا اشتركت دالتان في الاسم بعد تحويله لأحرف كبيرة، ولا يصلح داخل كتل `impl` (لأن `static` ودوالًا حرة غير مسموحة داخل `impl`؛ لدعم دوال `impl` يجب وضع `static` داخل جسم الدالة نفسها).
+  - **نطاق الوحدة المولَّدة ودوال `impl`:** عزل العدّاد داخل `mod __audit_call_state_<name>` يمنع تصادم الأحرف الكبيرة، لكنه لا يصلح داخل كتل `impl` (لأن الوحدات والدوال الحرة غير مسموحة داخل `impl`؛ لدعم دوال `impl` يُوضع `static` داخل جسم الدالة نفسها).
   - **سلوك `async fn`:** في الدوال غير المتزامنة، يُحقَن `fetch_add` داخل جسم الـ `Future` المُولَّد؛ لذا يزداد العدّاد عند **أول `poll()`** وليس عند مجرد إنشاء الـ `Future` (فإذا أُسقط الـ `Future` دون `poll` فلن يتغير العدّاد).
   - **تحذير الاختبارات المتوازية:** لأن العدّاد `static` عالمي مشترك عبر العملية، لا تعتمد في اختبارات `cargo test` المتوازية على قيمة مطلقة (`assert_eq!(count, 1)`)؛ قِس الفارق النسبي (`after - before`) أو اعزل كل اختبار بدالة مستقلة.
 
@@ -363,7 +380,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` (منع التقييم المزدوج) وملتهم الرموز `kv_pairs!` (`TT-Muncher`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` وملتهم الرموز `kv_pairs!` وتدريبات نظافة الماكروز في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ### خطأ قريب (Near-Miss)
 

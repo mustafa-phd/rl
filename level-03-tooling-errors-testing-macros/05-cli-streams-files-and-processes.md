@@ -206,6 +206,16 @@ fn main() {}
 - **رموز الخروج (`ExitCode`):** أعِد `ExitCode::SUCCESS` (`0`) عند النجاح، و`ExitCode::FAILURE` (`1`) أو رمزًا مخصصًا عند الخطأ (تعتمد عليه السكربتات عبر `&&` و `$?`).
 - **البيئة والأذونات:** اقرأ الأسرار من متغيرات البيئة (`std::env::var_os`) بدل وسيطات سطر الأوامر المكشوفة في `ps`، وعالج `io::ErrorKind::PermissionDenied` برسالة واضحة على `stderr`.
 
+```text
+  stdin / File ──► BufReader (read_line + buf.clear())
+                         │
+                         ├──► stdout (JSON / بيانات صافية) ──► flush() ──► `| jq`
+                         ├──► stderr (تحذيرات وأخطاء تشخيصية فقط)
+                         └──► ExitCode (0 نجاح / 1 فشل؛ BrokenPipe -> 0 نظيف)
+```
+
+يطبّق المثال التالي هذا الفصل عمليًا بين مخرجات `stdout` الصافية وتحذيرات `stderr`:
+
 ```rust
 use std::io::Write;
 use std::process::ExitCode;

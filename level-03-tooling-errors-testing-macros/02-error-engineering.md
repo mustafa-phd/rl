@@ -130,6 +130,18 @@ fn main() {}
 
 **القاعدة الهندسية (`Send + Sync + 'static`):** اجعل أنواع الأخطاء دائمًا **مالكة لبياناتها وآمنة عبر الخيوط (`Send + Sync + 'static`)** — مثل `String` أو `Cow<'static, str>` أو أخطاء قياسية. تطلّب `anyhow::Error` القيد الكامل **`Error + Send + Sync + 'static`** (وليس `'static` وحدها)؛ لذا أي خطأ يحوي نوعًا غير آمن للخيوط مثل `Rc<T>` أو `RefCell<T>` **يفشل تحويله** إلى `anyhow::Error` عبر `?` أو `From`.
 
+```text
+  ParseIntError (سبب جذري، 'static)
+        │  عبر عامل `?` -> From<ParseIntError>::from
+        ▼
+  ConfigError::InvalidPort(e)   [مكتبة: enum + Display + Error::source() = Some(e)]
+        │  عبر عامل `?` + .with_context(...)
+        ▼
+  anyhow::Error                 [تطبيق: Error + Send + Sync + 'static]
+        │  err.source() -> downcast_ref::<ParseIntError>()
+        ▼  (يتطلب +'static لأن TypeId لا يحمل الأعمار)
+```
+
 ### المقابل العملي في المشاريع الإنتاجية (`thiserror` للمكتبة و `anyhow` للتطبيق)
 
 ```rust
