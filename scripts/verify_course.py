@@ -4923,7 +4923,7 @@ PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
 )
 
 # Pre-existing cross-section / companion-lab prose references in lessons outside
-# the Level 10 and decoupled Level 6 reconciliation scope. Level 10 has zero
+# the Level 6 and Level 10 reconciliation scope. Levels 6 and 10 have zero
 # entries here; any new prose-to-code symbol drift in any level fails immediately.
 PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
     {
@@ -4937,20 +4937,6 @@ PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
         ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "retry_idempotent"),
         ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "validate_fragment_graph"),
         ("level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md", "VerifiedApiKey"),
-        ("level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md", "OAuthMixUpGuard"),
-        ("level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md", "safe_join_relative_path"),
-        ("level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md", "validate_cors_policy"),
-        ("level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md", "verify_fetch_metadata"),
-        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "IdempotentReservationGuard"),
-        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "canonicalize_cache_key"),
-        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "validate_cache_response_headers"),
-        ("level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md", "validate_safe_redirect"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "AuthSession"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "CanonicalEmail"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "MfaVerified"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "TenantId"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "UserId"),
-        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "escape_html"),
         ("level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md", "TaggedPtr"),
         ("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md", "OpaqueHandle"),
         ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "ct_select"),

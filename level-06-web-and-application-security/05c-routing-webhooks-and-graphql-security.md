@@ -6,7 +6,7 @@
 
 > **المرجع التأسيسي والمختبر المرافق:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينه الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` ([`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)).
 
-- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها (بما في ذلك مدقّق `WebhookVerifier` الإنتاجي) في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
+- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (تخزين السر في `SecretBuffer` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` المؤطّر) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 
 ## مثال عملي: تحصين التوجيه والـ `Webhooks` (`Host Injection`, `Open Redirect`, `HPP`/`SSPP` & `HMAC`)
 
@@ -17,7 +17,7 @@
   - وفق **معيار WHATWG URL Standard**، تُطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` داخل مخططات الويب الخاصة (`http`, `https`, `ws`, `wss`). لذلك يُفسَّر `/\evil.com` مباشرةً كـ `//evil.com` (رابط نسبي للبروتوكول يتّجه إلى `https://evil.com`)!
   - **أين يفشل الفحص السطحي `!next.contains('\\')`؟** إذا أرسل المهاجم **`/%5cevil.com`** أو **`/%5Cevil.com`** أو **`/%2f%2fevil.com`** أو الترميز المزدوج **`/%255cevil.com`**، ثم فكّ وكيل عكسي أو إطار عمل الترميز قبل إصدار ترويسة `Location`، ينقلب الرابط إلى `/\evil.com` ثم `//evil.com`!
   - **الدفاع للروابط النسبية:** فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه) ورفض أي طبقة تحوي `\` أو تبدأ بـ `//` أو تحوي أحرف تحكم أو مسافات Unicode (`char::is_control()` / `char::is_whitespace()`, مثل `/%c2%85/evil.com`) أو مسافة مباشرةً بعد `/`.
-  - **الدفاع للروابط المطلقة في `validate_safe_redirect`:** افرض قائمة بيضاء للمخطط (`https` فقط) والمضيف **والمنفذ أيضًا (`port == 443` افتراضيًا)** حتى لا يُعاد التوجيه إلى خدمة جانبية غير مقصودة على نفس المضيف (مثل `:8443` أو `:8080`).
+  - **الدفاع للروابط المطلقة:** افرض قائمة بيضاء للمخطط (`https` فقط) والمضيف **والمنفذ أيضًا (`port == 443` افتراضيًا)** حتى لا يُعاد التوجيه إلى خدمة جانبية غير مقصودة على نفس المضيف (مثل `:8443` أو `:8080`).
 - **اجتياز المسار من جانب العميل (`Client-Side Path Traversal — CSPT`):** عندما تبني واجهة JS طلبًا مصادَقًا بدمج معامل رابط دون ترميز (`fetch("/api/users/" + id + "/profile")`)، يمرّر المهاجم `id = "../admin/revoke?x="` فيطبّع المتصفح `..` ويرسل طلبًا مصادَقًا إلى `/api/admin/revoke` بنفس الأصل! **الدفاع:** ترميز كل معامل بـ `encodeURIComponent(id)` في العميل + التحقق الصارم من صيغة المعرّف (`UUID`/`u64`) في خادم Rust.
 
 ### ب. تلوّث المعاملات (`HPP`/`SSPP`) وأمن الـ `Webhooks`
