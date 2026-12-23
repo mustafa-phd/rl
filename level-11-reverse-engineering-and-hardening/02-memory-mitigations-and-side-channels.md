@@ -94,10 +94,29 @@ fn main() {
     - على **`x86_64`** (`arch/x86/include/asm/barrier.h`): `cmp index, size; sbb mask, mask` بصياغة **Intel** المتبعة في الدرس 11.1 (وتُكتب `cmp size, index; sbb mask, mask` بترتيب معاملات **AT&T** المطابق لنواة Linux) — تولّد القناع من علم الاستدانة `CF` مباشرةً بلا فرع، أو `cmovae` لتصفير الفهرس.
     - على **`AArch64`** (`arch/arm64/include/asm/barrier.h`): `cmp index, size; sbc mask, xzr, xzr` (أو `csel`) متبوعةً بتعليمة **`csdb`** (*Consumption of Speculative Data Barrier*) التي تمنع المعالج من استهلاك أي قيمة ناتجة عن اختيار شرطي تخمينيًا.
 
-### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8]`، و `E0594`)
+### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8]`، `Drop`، و `E0594`)
+
+يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع في `array_index_mask_nospec` و`ct_select`، وكيف يمنع حاجز `black_box` اختزال القناع قبل الفهرسة:
+
+```text
+  idx, size ──▶ black_box() ──▶ diff = size.wrapping_sub(1).wrapping_sub(idx)
+                                      │
+  idx ────────────────────────▶ (idx | diff) as isize >> (W - 1)
+                                      │
+                                  ! (bitwise NOT)
+                                      │
+              ┌───────────────────────┴───────────────────────┐
+              ▼ (idx < size)                                  ▼ (idx >= size أو size == 0)
+        mask = usize::MAX                               mask = 0x0000_0000
+        idx & mask == idx ──▶ buf[idx] (آمن)            idx & mask == 0 ──▶ buf[0] (مقيّد داخليًا)
+
+  ct_select(cond, a, b):  mask = 0u32.wrapping_sub(black_box(cond as u32))
+                          result = (a & mask) | (b & !mask)   // بلا فرع شرطي في المصدر
+```
 
 - **الطرح الدائري (`wrapping_sub`):** في `0u8.wrapping_sub(cond as u8)` وفي `size.wrapping_sub(1).wrapping_sub(index)` نحتاج التفاف المتمّم الثنائي (modulo $2^W$) عن قصد، بينما المشغّل `-` العادي يُحدث `panic!` في بناء Debug عند الفيضان السفلي.
 - **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما `array_index_mask_nospec` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
+- **حجب `Debug` وتصفير الأسرار عند `Drop`:** عند تغليف شريحة سرّية `&'a mut [u8]`، طبّق `fmt::Debug` ليكتب نصًا محجوبًا (مثل `"SecretBuf([REDACTED])"`) بدل بايتات السر، وفي `Drop::drop` صفّر الشريحة بـ `fill(0)` متبوعةً بـ `std::hint::black_box(&*self.bytes)` و `compiler_fence(Ordering::SeqCst)` لتعطيل حذف الكتابة الميتة (`DSE`)، وفي الإنتاج استعمل `zeroize::Zeroizing`.
 - **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
 
 ```rust

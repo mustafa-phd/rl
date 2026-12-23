@@ -14,11 +14,11 @@
 
 ---
 
-## الدخول المستقل والمتطلبات المسبقة
+## كيف تدرس هذا المستوى؟ (الدخول المستقل والمتطلبات المسبقة)
 
 - **لمن هذا الكورس؟** لمهندسي الأمن النظمي، باحثي الثغرات الدفاعيين، ومهندسي البنية التحتية على Linux الذين يريدون تحصين الثنائيات والنقل والعزل وسلسلة التوريد.
 - **المتطلبات المسبقة:** إلمام جيد بـ Rust وأساسيات Linux والتشفير التطبيقي (مراجعة اختيارية: [المستوى 9: التشفير](../level-09-networking-crypto-and-pqc/README.md) و [المستوى 10: syscalls والعزل](../level-10-os-nostd-and-ebpf/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 5 بالترتيب، ثم طبّق جميع تمارين `ex-11-hardening` وافحص اختبارات الوحدات و `compile_fail` في `level-11-security`.
+- **مسار الدراسة العملي:** ادرس الدروس الـ 5 بالترتيب، ثم طبّق تمارين [`exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (التمارين الأساسية + ملفات [`drills/`](../exercises/ex-11-hardening/drills/) الـ 5 + مشروع المرحلة [`src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs)) قبل مراجعة الحزمة المرجعية `examples/level-11-security/`.
 
 ---
 
@@ -38,17 +38,22 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع `compile_fail`، ومحلّل `W3C traceparent`): [`../examples/level-11-security/`](../examples/level-11-security/)
+> **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بحل مختبر البداية `ex-11-hardening` وتدريبات `drills/` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
+
+- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع `compile_fail`، ومحلّل `W3C traceparent` — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-11-security
 ```
 
-### مختبر البداية العملي (`exercises` — 11 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 16 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **16 اختبارًا فاشلًا عمدًا** بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`:
+  - **11 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
+  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها `drills_compile_and_pass` عبر `rustc --edition 2024 -D warnings`).
+  - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
@@ -58,17 +63,18 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-11-security/`](../examples/level-11-security/) بمدقّق سياسة نشر سحابي يرفض التشغيل كـ `root`، ويتحقق من حدود `Cgroups v2` وتطابق بصمة `SLSA`/`SBOM` عبر آلة حالة مختومة قبل السماح بقبول جلسة `Noise_XX` مشفّرة.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة النشر والعزل غير المحلولة في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate` بآلة حالة مختومة `Pending -> Attested -> Admitted` + `SLSA` + `VtableHeader` + `traceparent` + `IsolationPolicy` + `CgroupV2` + `spectre_safe_get` + `SecretBuf`)، وأكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-11-security \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-11-security --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-11-hardening --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-11-hardening` و `level-11-security` بما فيها اختبارات `compile_fail` لبوابة `Artifact<State>`.
+- [ ] تجتاز جميع الاختبارات الـ 16 (التمارين الـ 11 + `drills_compile_and_pass` + اختبارات `milestone.rs` الأربعة) واختبارات `compile_fail` في `ex-11-hardening`.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
 - [ ] تحلّل بصمات رموز Rust وتخطيط `vtable` وتفسّر أثر `CFI` و `PIE` على استغلال الثغرات.
 - [ ] تشرح كيف يمنع `array_index_mask_nospec` تسريب الذاكرة عبر التنفيذ التخميني (`Spectre v1`).
 - [ ] تطبّق تحليل وتوليد ترويسة `W3C traceparent` بدقة لربط التتبع الموزَّع عبر الخدمات.

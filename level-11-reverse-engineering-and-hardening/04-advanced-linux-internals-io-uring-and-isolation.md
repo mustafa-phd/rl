@@ -7,6 +7,29 @@
 ## 1. معمارية `io_uring` العميقة: الحلقات المشتركة ونموذج Proactor
 
 ### حلقتا الذاكرة المشتركة (`SQ` / `CQ`) دون أقفال (`Lock-Free Ring Buffers`)
+
+يوضّح المخطط التالي مسار الطلبات في `io_uring` عبر حلقتَي الذاكرة المشتركة (`mmap`) مع نقل ملكية المخزن (`Vec<u8>`) حتى وصول حدث الإتمام:
+
+```text
+  User Space (Rust / tokio-uring)                    Linux Kernel (io_uring)
++----------------------------------+               +----------------------------------+
+| 1) نقل ملكية Vec<u8> + كتابة SQE  |               | 2) استهلاك دفعة SQE (Acquire)    |
+|    تحديث SQ.tail (Release)        |               |    وتنفيذ DMA/I/O على المخزن      |
++----------------+-----------------+               +-----------------+----------------+
+                 │               mmap Shared Memory                  │
+                 ▼         ┌───────────────────────────┐             │
+         [ SQ Ring ] ─────▶│ SQE[0] │ SQE[1] │ SQE[2]  │─────────────┘
+          (1 syscall:      └───────────────────────────┘
+         io_uring_enter)   ┌───────────────────────────┐
+         [ CQ Ring ] ◀─────│ CQE[0] │ CQE[1] │ CQE[2]  │◀────────────┐
+          (0 syscalls      └───────────────────────────┘             │
+           للقراءة!)                                                 │
++----------------------------------+               +-----------------+----------------+
+| 4) استعادة (Result, Vec<u8>)     |               | 3) كتابة CQE (user_data, res)    |
+|    بأمان بعد CQE فقط              |               |    وتحديث CQ.tail (Release)      |
++----------------------------------+               +----------------------------------+
+```
+
 في `io_uring` تُشارك مساحة المستخدم والنواة منطقتَي ذاكرة عبر `mmap()` دون نسخ متكرر ولا أقفال متبادلة:
 - **حلقة الإرسال (`SQ` — Submission Queue):** يكتب التطبيق فيها أوصاف العمليات (**SQE** — Submission Queue Entry، مثل قراءة ملف أو إرسال مقبس) ويحدّث مؤشر الذيل (`tail`) بعملية ذرّية مع حاجز ذاكرة (`Release`)؛ فتقرؤها النواة بدفعة واحدة عبر استدعاء نظام واحد فقط (`io_uring_enter`).
 - **حلقة الإتمام (`CQ` — Completion Queue):** تكتب النواة فيها نتائج العمليات المكتملة (**CQE** — Completion Queue Entry: المعرّف `user_data` وعدد البايتات أو رمز الخطأ `res`) وتحدّث ذيلها؛ فيسحبها التطبيق مباشرة من الذاكرة المشتركة **بصفر استدعاءات نظام** عند التوفّر.
@@ -153,7 +176,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 ### نقل الملكية (`Vec<u8>` -> `(Result, Vec<u8>)`) مقابل المراجع المستعارة (`&mut [u8]`)
 - **`let (res, buf) = file.read_at(buf, 0).await;`:** عند تمرير `buf: Vec<u8>` بالقيمة لا تُنسَخ الـ 4096 بايت من الكومة، بل يُنقل رأس المتجه فقط (مؤشر + طول + سعة = 24 بايت على 64-بت) إلى الـ `Future` التابع لـ `tokio-uring`. وبمجرد إتمام النواة للعملية تعيد الدالة ملكية `buf` نفسه مع `res` لإعادة استخدامه دون إعادة تخصيص.
-- **لماذا يفشل المرجع المستعار `&mut [u8]`؟** في الاستعارة المتزامنة يمنع مدقق الاستعارة (`Borrow Checker`) تحرير المخزن قبل انتهاء المرجع (خطأ **`E0505`** أدناه). لكن في `io_uring` غير المتزامن، تبقى النواة تكتب في العنوان حتى بعد إسقاط المرجع عند إلغاء الـ `Future`؛ لذلك يجعل `tokio-uring` الـ `Future` **مالكًا** للـ `Vec<u8>` فيمنع تحريره قبل `CQE`.
+- **لماذا يفشل المرجع المستعار `&mut [u8]` (`E0505` و `E0515`)؟** في الاستعارة المتزامنة يمنع مدقق الاستعارة (`Borrow Checker`) تحرير المخزن قبل انتهاء المرجع (`E0505`) كما يمنع إرجاع مرجع إلى مخزن محلي سينتهي عمره عند خروج الدالة (`E0515`). وفي `io_uring` غير المتزامن، تبقى النواة تكتب في العنوان حتى بعد إسقاط المرجع عند إلغاء الـ `Future`؛ لذا ينقل `tokio-uring` ملكية `Vec<u8>` بالكامل ثم يعيده بعد `CQE`.
 
 ### سلسلة التركيب الآمن والتراجع الذرّي: `checked_add(...).filter(...).ok_or(...)`
 لاحظ كيف تحقّق `CgroupV2::try_admit` **منع الفيضان العددي** و**التراجع الذرّي (Atomic Rollback)** في سطرين فقط دون `if` متداخلة ولا تعديل جزئي:
@@ -245,4 +268,4 @@ fn main() {
 - اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** (`memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max`) + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/Landlock**.
 - احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` قبل أي تعديل على الحالة لضمان منع الفيضان والتراجع الذرّي.
 
-**المصادر:** [Efficient IO with `io_uring`](https://kernel.dk/io_uring.pdf)، `tokio-uring`، Linux [`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)، `pivot_root(2)`، `capabilities(7)`، `prctl(2)` و [`cgroups(7)`](https://man7.org/linux/man-pages/man7/cgroups.7.html) ([cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Efficient IO with `io_uring`](https://kernel.dk/io_uring.pdf)، [`tokio-uring`](https://docs.rs/tokio-uring/)، Linux [`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)، [`pivot_root(2)`](https://man7.org/linux/man-pages/man2/pivot_root.2.html)، [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)، [`prctl(2)`](https://man7.org/linux/man-pages/man2/prctl.2.html) و [`cgroups(7)`](https://man7.org/linux/man-pages/man7/cgroups.7.html) ([cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md) | **الدليل:** [دليل المستوى](./README.md)

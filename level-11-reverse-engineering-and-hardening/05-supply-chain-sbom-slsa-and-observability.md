@@ -23,6 +23,25 @@
 | **Level 3** | **باني CI معزول ومؤقت (`Ephemeral / Isolated Builder`)** يُصدر إثباتًا **غير قابل للتزوير (`Non-falsifiable`)** | طبقة التحكم (Control Plane) هي التي تولّد وتوقّع بيان **`in-toto` Statement** (يربط `subject` وبصمته `SHA-256` بـ `builder.id` ورابط الـ Commit والمعاملات) بحيث لا يستطيع سكربت البناء نفسه تزوير الإثبات أو قراءة مفتاح التوقيع؛ لكن **SLSA Build Level 3 (`v1.0`–`v1.2`)** لا يشترط بناءً مغلقًا (`Hermetic`) أو حتميًا (`Deterministic`) |
 
 ### التوقيع بلا مفاتيح طويلة الأمد عبر `Sigstore` (`cosign` + `Fulcio` + `Rekor`)
+
+يُظهر المخطط التالي خطّ إثبات المصدر من الـ Commit وحتى بوابة النشر المحروسة بـ `Sealed Typestate` في Rust:
+
+```text
+  Git Commit ──▶ Isolated CI (OIDC Token) ──▶ Fulcio CA (شهادة X.509 لـ 10 دقائق)
+                        │                                      │
+                        ▼                                      ▼
+               cargo auditable build                 cosign attest-blob (in-toto)
+             (ELF + قسم .dep-v0 SBOM)                 ──▶ Rekor Transparency Log
+                        │                                      │
+                        └──────────────┬───────────────────────┘
+                                       ▼
+                     Artifact<Unverified>::verify(att, builder)
+                     [فحص الاسم + الباني + SHA-256 بزمن ثابت]
+                                       │
+                                       ▼
+                     Artifact<ProvenanceVerified> ──▶ deploy_verified()
+```
+
 إدارة مفاتيح توقيع خاصة طويلة الأمد داخل خوادم CI مخاطرة كبرى (تسرّبها يتيح توقيع برمجيات خبيثة). يحلّ **`Sigstore`** ذلك بتوقيع قصير الأمد مبني على الهوية (**Keyless Signing**):
 1. **هوية OIDC مؤقتة:** يحصل خط CI (مثل GitHub Actions) على رمز **OIDC** قصير العمر يثبت بدقة المستودع، مسار الـ Workflow، والـ Git Ref (`refs/tags/v*`).
 2. **شهادة `Fulcio` قصيرة العمر (~10 دقائق):** يولّد `cosign` زوج مفاتيح مؤقتًا في الذاكرة ويرسل المفتاح العام مع رمز OIDC إلى سلطة الشهادات **`Fulcio`**، فتُصدر شهادة X.509 تربط المفتاح العام بهوية الـ Workflow.
@@ -32,7 +51,7 @@
 ### مقارنة صيغ `SBOM` (`CycloneDX v1.7` مقابل `SPDX 3.0`) ودور `cargo-auditable`
 - **`CycloneDX v1.7`** (OWASP — معيار **ECMA-424** الطبعة الثانية، ديسمبر 2025): صُمّمت من الأساس لأمن التطبيقات وتحليل الثغرات (تدعم **VEX** — Vulnerability Exploitability eXchange لبيان هل الثغرة قابلة للاستغلال فعلًا في سياقك)؛ تُولَّد في Rust عبر `cargo cyclonedx`.
 - **`SPDX 3.0`** (Linux Foundation — امتداد لمعيار ISO/IEC 5962): صُمّمت للامتثال القانوني وتتبع التراخيص وسلاسل الملكية الفكرية بجانب جرد الحزم وملفات الأمن؛ تُولَّد في Rust عبر `cargo-sbom`.
-- **`cargo-auditable` (القسم `.dep-v0` داخل الثنائي):** ملفات SBOM الخارجية قد تضيع أو تنفصل عن الثنائي المنشور؛ لذا يضغط **`cargo-auditable`** شجرة تبعيات Rust وإصداراتها بصيغة JSON مضغوطة بـ zlib داخل قسم خاص **`(.dep-v0)`** في ثنائي **ELF / PE / Mach-O** نفسه (بكلفة بضعة كيلوبايتات فقط).
+- **`cargo-auditable` (القسم `.dep-v0` داخل الثنائي):** ملفات SBOM الخارجية قد تضيع أو تنفصل عن الثنائي المنشور؛ لذا يضغط **`cargo-auditable`** شجرة تبعيات Rust وإصداراتها بصيغة JSON مضغوطة بـ zlib داخل قسم خاص **`(.dep-v0)`** في ثنائي **`ELF`** نفسه (بكلفة بضعة كيلوبايتات فقط).
   - **بقاء `.dep-v0` مع `strip = true`:** تجريد الرموز (`strip = true` أو `-C strip=symbols`) **لا يحذف القسم `.dep-v0`** لأنه قسم بيانات مخصّص لا جدول رموز؛ ويمكن التحقق من بقائه عبر `readelf -S target/release/edge-gw | grep dep-v0`.
   - **حدود النطاق (حزم Rust فقط):** يتتبّع `cargo-auditable` حزم Rust من `Cargo.lock` فقط ولا يرصد مكتبات C الديناميكية المرتبطة بالنظام (مثل `libssl` أو `glibc`)؛ لذا يظل الفحص على مستوى صورة الحاوية عبر **`Trivy`** أو **`Syft`** ضروريًا لتغطية طبقة النظام الأساسي، بينما يفحص **`cargo audit bin ./edge-gw`** تبعيات Rust في الثنائيات المنشورة مباشرةً دون الحاجة للكود المصدري أو `Cargo.lock`.
 
@@ -173,7 +192,7 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
 - **`struct Artifact<S: ArtifactState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
 - **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `Artifact<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
-- **حدود الوحدة الخاصة و`mod sealed`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإجبار البناء عبر `Artifact::new` يمنع أي شيفرة في `main()` من تزوير `Artifact<ProvenanceVerified>` بحرفية بنية مباشرة (`Struct Literal`)، كما تمنع السمة المختومة `ArtifactState: sealed::Sealed` حقن حالات مزوّرة خارج الوحدة.
+- **حدود الوحدة الخاصة و`mod sealed` و `E0451`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct ProvenanceVerified(())`) يمنع أي شيفرة خارجية من اصطناع `ProvenanceVerified(())` (**`E0451`**) أو بناء `Artifact<ProvenanceVerified>` مباشرةً، كما تمنع `ArtifactState: sealed::Sealed` حقن حالات مزوّرة.
 
 ### صياغة الـ Turbofish: `Artifact::<Unverified>::new(...)`
 - في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = Unverified` صراحةً عند استدعاء الباني `Artifact::<Unverified>::new(...)`.
@@ -227,7 +246,7 @@ fn main() { deploy(&Artifact::new()); } // E0308: mismatched types
 
 | الأداة / المعيار | الدور الهندسي | الأمر أو الحزمة في منظومة Rust |
 | --- | --- | --- |
-| **`cargo-auditable`** | يضغط قائمة التبعيات داخل قسم `.dep-v0` في ELF/PE/Mach-O | `cargo auditable build --release --locked` ثم `cargo audit bin ./app` |
+| **`cargo-auditable`** | يضغط قائمة التبعيات داخل قسم `.dep-v0` في ثنائي `ELF` | `cargo auditable build --release --locked` ثم `cargo audit bin ./app` |
 | **CycloneDX / SPDX (`SBOM`)** | جرد معياري آلي لكل تبعية وإصدارها وترخيصها للتدقيق والأمن | `cargo cyclonedx` / `cargo-sbom` (تُرفق مع كل إصدار) |
 | **`SLSA` + `Sigstore` (`cosign`)** | إثبات مصدر `in-toto` موقَّع بلا مفاتيح طويلة الأمد (OIDC + Fulcio + Rekor) | `cosign attest-blob` + `cosign verify-blob-attestation --type slsaprovenance1 --bundle ...` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات مع `traceparent`/`tracestate` (W3C) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
@@ -331,4 +350,4 @@ fn main() {
 - اعتمد **SLSA Level 3** (باني CI معزول ومؤقت يُصدر بيان `in-toto` غير قابل للتزوير) مع توقيع **`Sigstore`** بلا مفاتيح (`Fulcio` OIDC + `Rekor`) وافرض بوابة التحقق وقت الترجمة بـ **`mod sealed` و`PhantomData<fn() -> S>`** (Sealed Typestate).
 - اربط الخدمات الموزَّعة عبر **W3C `traceparent`/`tracestate`** بـ **`tracing` + `OpenTelemetry` (`OTLP`)** مع **Head/Tail Sampling** و **`BatchSpanProcessor`** وحجب الأسرار عبر `#[instrument(skip(secret))]`.
 
-**المصادر:** `cargo-auditable`، [CycloneDX](https://cyclonedx.org/specification/overview/) & [SPDX Specs](https://spdx.dev/use/specifications/)، [SLSA (`slsa.dev`)](https://slsa.dev/) & [Sigstore](https://docs.sigstore.dev/) (`cosign`, Fulcio, Rekor)، [OpenTelemetry Rust (`tracing-opentelemetry`)](https://opentelemetry.io/docs/languages/rust/) & W3C Trace Context | **السابق:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable)، [CycloneDX](https://cyclonedx.org/specification/overview/) & [SPDX Specs](https://spdx.dev/use/specifications/)، [SLSA (`slsa.dev`)](https://slsa.dev/) & [Sigstore](https://docs.sigstore.dev/) ([`cosign`](https://docs.sigstore.dev/cosign/overview/)، [Fulcio](https://docs.sigstore.dev/certificate_authority/overview/)، [Rekor](https://docs.sigstore.dev/logging/overview/))، [OpenTelemetry Rust (`tracing-opentelemetry`)](https://opentelemetry.io/docs/languages/rust/) & [W3C Trace Context](https://www.w3.org/TR/trace-context/) | **السابق:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) | **الدليل:** [دليل المستوى](./README.md)
