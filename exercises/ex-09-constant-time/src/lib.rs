@@ -75,7 +75,9 @@ use std::sync::atomic::Ordering;
 /// تفرّعات أثناء التحسين. في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2).
 #[allow(unused_variables)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    todo!("قارن جميع البايتات بتراكم XOR/OR دون خروج مبكر")
+    todo!(
+        "قارن جميع البايتات بتراكم diff |= std::hint::black_box(x ^ y) دون خروج مبكر ثم أعد std::hint::black_box(diff) == 0"
+    )
 }
 
 /// اختر `a` إذا كان البتّ الأدنى `choice & 1 == 1` وإلا `b` بدون تفرّع شرطي (`if`).

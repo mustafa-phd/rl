@@ -196,15 +196,26 @@ SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]er
 EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 CT_EQ_HELPER_NAME_RE = re.compile(r"^(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$")
 STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
+IMPORTED_HINT_MOD_RE = re.compile(
+    r"\buse\s+(?:std|core)::(?:"
+    r"hint\s*;"
+    r"|hint::\{[^}]*\bself\b[^}]*\}"
+    r"|\{[^}]*\bhint\b(?!\s*::)[^}]*\}"
+    r")"
+)
+HINT_BLACK_BOX_CALL_RE = re.compile(r"\bhint::black_box\s*\(")
 IMPORTED_BLACK_BOX_RE = re.compile(
-    r"\buse\s+(?:std|core)::hint::(?:\{[^}]*\bblack_box\b[^}]*\}|black_box\b)"
+    r"\buse\s+(?:std|core)::hint::(?:\{[^}]*(?:\bblack_box\b|\*)[^}]*\}|black_box\b|\*)"
 )
 BARE_BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
 SUBTLE_CT_EQ_RE = re.compile(r"\bsubtle::ConstantTimeEq\b")
 IMPORTED_SUBTLE_CT_EQ_RE = re.compile(
-    r"\buse\s+subtle::(?:\{[^}]*\bConstantTimeEq\b[^}]*\}|ConstantTimeEq\b)"
+    r"\buse\s+subtle::(?:\{[^}]*(?:\bConstantTimeEq\b|\*)[^}]*\}|ConstantTimeEq\b|\*)"
 )
 METHOD_CT_EQ_CALL_RE = re.compile(r"\.\s*ct_eq\s*\(")
+UNIMPLEMENTED_STUB_RE = re.compile(r"\b(?:todo|unimplemented)\s*!\s*[\(\[\{]")
+IN_FILE_CT_DELEGATION_RE = re.compile(r"\b(?:self::)?(ct_eq|constant_time_eq)\s*\(")
+TEST_ATTR_NAME_RE = re.compile(r"^\s*(?:[A-Za-z_]\w*::)*test\b")
 CANONICAL_PORT_REJECTION_VECTORS = (":0443", ":00080", ":+443")
 EX05_JWKS_COOLDOWN_VECTORS = (
     "SUPPORTED_JWKS_ALGORITHMS",
@@ -1014,11 +1025,11 @@ def verify_rust_file_typestate_compliance(
 
 
 _FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\b")
+_FN_QUALIFIER_WORDS = ("pub", "const", "async", "unsafe", "default", "extern")
 
 
-def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
-    """Extract `(fn_name, body_start, body_end)` spans for Rust function definitions in comment-stripped code."""
-    # First collect string/char literal ranges so `fn foo` inside strings is ignored.
+def _collect_rust_literal_ranges(code: str) -> List[Tuple[int, int]]:
+    """Return `(start, end)` index spans of Rust string and char literals in `code`."""
     literal_ranges: List[Tuple[int, int]] = []
     n = len(code)
     pos = 0
@@ -1043,6 +1054,118 @@ def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
                 pos = char_end
                 continue
         pos += 1
+    return literal_ranges
+
+
+def _mask_rust_literals(code: str) -> str:
+    """Replace non-newline characters inside Rust string/char literals with spaces."""
+    return _mask_spans(code, _collect_rust_literal_ranges(code))
+
+
+def _has_test_attribute(
+    code: str,
+    decl_start: int,
+    literal_ranges: List[Tuple[int, int]],
+) -> bool:
+    """Return True if the function declaration at `decl_start` is preceded by a `#[test]` attribute."""
+    def _in_literal(pos: int) -> bool:
+        for start, end in literal_ranges:
+            if start <= pos < end:
+                return True
+            if start > pos:
+                break
+        return False
+
+    idx = decl_start
+    while idx > 0:
+        while idx > 0 and code[idx - 1].isspace():
+            idx -= 1
+        if idx == 0:
+            break
+
+        if code[idx - 1] == "]":
+            depth = 1
+            scan = idx - 2
+            while scan >= 0 and depth > 0:
+                if not _in_literal(scan):
+                    if code[scan] == "]":
+                        depth += 1
+                    elif code[scan] == "[":
+                        depth -= 1
+                scan -= 1
+            if depth != 0:
+                break
+            open_bracket = scan + 1
+            hash_pos = open_bracket - 1
+            while hash_pos >= 0 and code[hash_pos].isspace():
+                hash_pos -= 1
+            if hash_pos < 0 or code[hash_pos] != "#":
+                break
+            attr_body = code[open_bracket + 1 : idx - 1]
+            if TEST_ATTR_NAME_RE.match(attr_body):
+                return True
+            idx = hash_pos
+            continue
+
+        if code[idx - 1] == ")":
+            depth = 1
+            scan = idx - 2
+            while scan >= 0 and depth > 0:
+                if not _in_literal(scan):
+                    if code[scan] == ")":
+                        depth += 1
+                    elif code[scan] == "(":
+                        depth -= 1
+                scan -= 1
+            if depth != 0:
+                break
+            before_paren = scan + 1
+            while before_paren > 0 and code[before_paren - 1].isspace():
+                before_paren -= 1
+            if (
+                before_paren >= 3
+                and code[before_paren - 3 : before_paren] == "pub"
+                and (
+                    before_paren == 3
+                    or not (code[before_paren - 4].isalnum() or code[before_paren - 4] == "_")
+                )
+            ):
+                idx = before_paren - 3
+                continue
+            break
+
+        if code[idx - 1] == '"':
+            matched_lit = None
+            for start, end in literal_ranges:
+                if end == idx:
+                    matched_lit = start
+                    break
+            if matched_lit is not None:
+                idx = matched_lit
+                continue
+            break
+
+        matched_qual = False
+        for kw in _FN_QUALIFIER_WORDS:
+            kw_len = len(kw)
+            if idx >= kw_len and code[idx - kw_len : idx] == kw:
+                before = idx - kw_len - 1
+                if before < 0 or not (code[before].isalnum() or code[before] == "_"):
+                    idx -= kw_len
+                    matched_qual = True
+                    break
+        if matched_qual:
+            continue
+
+        break
+
+    return False
+
+
+def _extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]]:
+    """Extract `(fn_name, decl_start, body_start, body_end)` spans for Rust function definitions."""
+    literal_ranges = _collect_rust_literal_ranges(code)
+    n = len(code)
 
     def _in_literal(idx: int) -> bool:
         for start, end in literal_ranges:
@@ -1052,7 +1175,7 @@ def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
                 break
         return False
 
-    spans: List[Tuple[str, int, int]] = []
+    spans: List[Tuple[str, int, int, int]] = []
     for m in _FN_DECL_RE.finditer(code):
         if _in_literal(m.start()):
             continue
@@ -1106,8 +1229,16 @@ def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
         if brace_idx is not None:
             close_idx = _find_matching_brace(code, brace_idx)
             if close_idx is not None:
-                spans.append((fn_name, brace_idx, close_idx + 1))
+                spans.append((fn_name, m.start(), brace_idx, close_idx + 1))
     return spans
+
+
+def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
+    """Extract `(fn_name, body_start, body_end)` spans for Rust function definitions in comment-stripped code."""
+    return [
+        (fn_name, body_start, body_end)
+        for fn_name, _, body_start, body_end in _extract_fn_decl_and_body_spans(code)
+    ]
 
 
 def _check_jwt_validation_scope(
@@ -1264,20 +1395,56 @@ def verify_constant_time_helper_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject positive Rust lesson blocks defining `ct_eq*`/`constant_time_eq` without `black_box` or `subtle::ConstantTimeEq`."""
-    has_imported_black_box = bool(IMPORTED_BLACK_BOX_RE.search(code))
-    has_imported_subtle = bool(IMPORTED_SUBTLE_CT_EQ_RE.search(code))
-    for fn_name, start, end in _extract_fn_body_spans(code):
-        if not CT_EQ_HELPER_NAME_RE.match(fn_name):
+    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` without `black_box` or `subtle::ConstantTimeEq`."""
+    literal_ranges = _collect_rust_literal_ranges(code)
+    code_no_literals = _mask_spans(code, literal_ranges)
+    has_imported_hint_mod = bool(IMPORTED_HINT_MOD_RE.search(code_no_literals))
+    has_imported_black_box = bool(IMPORTED_BLACK_BOX_RE.search(code_no_literals))
+    has_imported_subtle = bool(IMPORTED_SUBTLE_CT_EQ_RE.search(code_no_literals))
+
+    fn_spans = _extract_fn_decl_and_body_spans(code)
+    in_file_helper_counts: Dict[str, int] = {}
+    is_test_fn: List[bool] = []
+    for fn_name, decl_start, _start, _end in fn_spans:
+        test_flag = _has_test_attribute(code, decl_start, literal_ranges)
+        is_test_fn.append(test_flag)
+        if not test_flag and CT_EQ_HELPER_NAME_RE.match(fn_name):
+            in_file_helper_counts[fn_name] = in_file_helper_counts.get(fn_name, 0) + 1
+
+    for (fn_name, _decl_start, start, end), test_flag in zip(fn_spans, is_test_fn):
+        if test_flag or not CT_EQ_HELPER_NAME_RE.match(fn_name):
             continue
-        body = code[start:end]
-        uses_black_box = bool(STD_HINT_BLACK_BOX_CALL_RE.search(body)) or (
-            has_imported_black_box and bool(BARE_BLACK_BOX_CALL_RE.search(body))
+        child_spans = [
+            (c_start - start, c_end - start)
+            for _, _, c_start, c_end in fn_spans
+            if start < c_start and c_end <= end
+        ]
+        # Mask nested `fn` bodies so a compliant nested function cannot hide an unhardened outer helper.
+        body = _mask_spans(code[start:end], child_spans)
+        body_no_literals = _mask_rust_literals(body)
+        if UNIMPLEMENTED_STUB_RE.search(body_no_literals):
+            continue
+        uses_black_box = (
+            bool(STD_HINT_BLACK_BOX_CALL_RE.search(body_no_literals))
+            or (has_imported_hint_mod and bool(HINT_BLACK_BOX_CALL_RE.search(body_no_literals)))
+            or (has_imported_black_box and bool(BARE_BLACK_BOX_CALL_RE.search(body_no_literals)))
         )
-        uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body)) or (
-            has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body))
+        uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body_no_literals)) or (
+            has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body_no_literals))
         )
-        if not (uses_black_box or uses_subtle):
+        delegates_to_in_file_helper = False
+        if "^" not in body_no_literals:
+            for dm in IN_FILE_CT_DELEGATION_RE.finditer(body_no_literals):
+                if body_no_literals[: dm.start()].rstrip().endswith("."):
+                    continue
+                target = dm.group(1)
+                target_count = in_file_helper_counts.get(target, 0)
+                if (target != fn_name and target_count >= 1) or (
+                    target == fn_name and target_count >= 2
+                ):
+                    delegates_to_in_file_helper = True
+                    break
+        if not (uses_black_box or uses_subtle or delegates_to_in_file_helper):
             errors.append(
                 f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
                 "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
@@ -1377,6 +1544,7 @@ def verify_rust_file_security_drift_guardrails(
     _verify_security_drift_code(
         filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
     )
+    verify_constant_time_helper_guardrails(code, rel.as_posix(), errors)
 
 
 def verify_jwt_claims_guardrails(

@@ -248,9 +248,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (&lhs, &rhs) in a.iter().zip(b.iter()) {
-        diff |= lhs ^ rhs;
+        diff |= std::hint::black_box(lhs ^ rhs);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 mod sealed {
