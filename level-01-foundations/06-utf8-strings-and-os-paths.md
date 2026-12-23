@@ -2,7 +2,7 @@
 
 كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية وثغرات اجتياز المسارات.
 
-**خريطة الدرس:** نبدأ بالمثال العملي لـ `String`/`&str` و`Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary`، ونقارن `OsStr`/`CString` وتمثيل `WTF-8`، ثم نشرح `Cow<'a, str>` للنسخ عند الحاجة فقط، ونختم بفخ الأمان في `Path::join`.
+**خريطة الدرس:** نبدأ بالمثال العملي لـ `String`/`&str` و`Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary`، ونقارن `OsStr`/`CString` وتمثيل `WTF-8`، ثم نشرح `Cow<'a, str>` وفخ `Path::join`، ونختم ببناء أخطاء مهيكَلة (`Display`/`Error`/`From`) لتمرير `?` بسلاسة.
 
 ## مثال عملي
 
@@ -219,6 +219,102 @@ fn main() {
 }
 ```
 
+## أخطاء مهيكَلة لتمرير `?`: `Display` و `std::error::Error` و `From`
+
+عند دمج التحقق من المسار (`safe_join`) مع قراءة الملفات (`std::fs::read_to_string`)، تواجه نوعَي فشل مختلفَين: خطأ منطقي (`InvalidPath`) وخطأ نظام (`std::io::Error`). لجمعهما في تعداد واحد مع تمرير نظيف بعامل **`?`**، نطبّق ثلاث سمات قياسية (وهي نفسها المستخدمة في `milestone.rs`):
+
+| السمة | التوقيع الجوهري | دورها العملي |
+| --- | --- | --- |
+| **`std::fmt::Display`** | `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` | نص خطأ مقروء للمستخدم عبر `write!(f, ...)` (وسيط `{}`) |
+| **`std::error::Error`** | `fn source(&self) -> Option<&(dyn std::error::Error + 'static)>` | يعرّف النوع كخطأ قياسي (يشترط `Debug + Display`) ويربط السبب الجذري المغلَّف (`Some(err)` أو `None`) |
+| **`From<io::Error>`** | `fn from(err: io::Error) -> Self` | يستدعيه عامل **`?`** تلقائيًا لتحويل `io::Error` إلى خطئك المخصّص دون `.map_err(...)` |
+
+- **ملاحظة على `#[derive(...)]`:** تكتب عادةً `#[derive(Debug)]` على تعداد الخطأ (لأن `io::Error` لا يطبّق `Clone` ولا `PartialEq`)، بينما تكتب `#[derive(Debug, Clone, PartialEq, Eq)]` على هياكل التقارير النقية (مثل `ScanReport`) لتمكين الطباعة بـ `{:?}` والنسخ والمقارنة في `assert_eq!`.
+
+```rust
+use std::fmt;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug)]
+enum PathLoadError {
+    InvalidPath,
+    Io(io::Error),
+}
+
+impl fmt::Display for PathLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPath => write!(f, "مسار غير آمن"),
+            Self::Io(err) => write!(f, "فشل I/O: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for PathLoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidPath => None,
+            Self::Io(err) => Some(err),
+        }
+    }
+}
+
+impl From<io::Error> for PathLoadError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+fn load_safe(base: &Path, untrusted: &Path) -> Result<String, PathLoadError> {
+    let mut full = PathBuf::from(base);
+    for comp in untrusted.components() {
+        match comp {
+            Component::Normal(seg) => full.push(seg),
+            Component::CurDir => {}
+            _ => return Err(PathLoadError::InvalidPath),
+        }
+    }
+    // عامل `?` يستدعي `PathLoadError::from(io_err)` تلقائيًا عند الفشل!
+    let content = std::fs::read_to_string(&full)?;
+    Ok(content)
+}
+
+fn main() {
+    let bad = load_safe(Path::new("/tmp"), Path::new("../etc/passwd")).unwrap_err();
+    assert_eq!(bad.to_string(), "مسار غير آمن");
+    assert!(std::error::Error::source(&bad).is_none());
+
+    let missing = load_safe(Path::new("/tmp"), Path::new("no_such_file_999.log")).unwrap_err();
+    assert!(missing.to_string().starts_with("فشل I/O:"));
+    assert!(std::error::Error::source(&missing).is_some());
+}
+```
+
+### خطأ قريب (Near-Miss): استخدام `?` دون تطبيق `From<io::Error>`
+
+```rust
+// ❌ غياب From<io::Error> يمنع `?` من تحويل خطأ read_to_string تلقائيًا
+use std::io;
+
+#[derive(Debug)]
+enum SimpleError {
+    Io(io::Error),
+}
+
+fn read_cfg(path: &str) -> Result<String, SimpleError> {
+    // خطأ ترجمة E0277: `?` couldn't convert the error to `SimpleError`
+    let text = std::fs::read_to_string(path)?;
+    Ok(text)
+}
+
+fn main() {
+    let _ = read_cfg("missing.toml");
+}
+```
+
+**لماذا يفشل؟** يوسّع المترجم عامل `?` إلى استدعاء `From::from(err)` لتحويل خطأ التعبير (`io::Error`) إلى خطأ الدالة (`SimpleError`)؛ وعند غياب `impl From<io::Error> for SimpleError` يتوقف بخطأ `E0277`.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا ينهار اقتطاع الشرائح `&s[0..1]` على النص العربي؟** لأن `&s[start..end]` يعمل **بالبايتات** ويستدعي `panic!` وقت التشغيل إذا وقع الحد في منتصف حرف UTF-8 (عند بايت تكملة `10xxxxxx`). استخدم `s.get(0..1)` (تعيد `Option`) أو `s.floor_char_boundary(i)`.
@@ -254,6 +350,19 @@ fn main() {
 `bytes=4 | chars=2`
 `slice=None`
 لأن `'م'` يأخذ بايتين والفتحة `'َ'` تأخذ بايتين (المجموع 4 بايتات وقيمتا `char`)، والحد `1` يقع على بايت تكملة (`10xxxxxx`) في منتصف حرف `'م'`، لذا أعادت `s.get(0..1)` القيمة **`None`** بأمان بدل `panic!`.
+
+</details>
+
+### تحقق ذاتي سريع
+
+1. لماذا يُعدّ `Path::new("/var/app").join("/etc/passwd")` ثغرة أمنية خطيرة؟
+2. ما الذي يفعله المترجم خلف الكواليس عند كتابة `std::fs::read_to_string(&p)?` داخل دالة تُعيد `Result<_, ScanError>`؟
+
+<details>
+<summary>تحقق من إجاباتك</summary>
+
+1. لأن أي مسار مطلق على اليمين يستبدل المسار الأساسي بالكامل صامتًا فيُرجع `/etc/passwd` بدل رفضه.
+2. يستدعي `From::from(io_err)` تلقائيًا لتحويل `std::io::Error` إلى `ScanError::Io(io_err)` وإعادته مبكرًا كـ `Err(...)`.
 
 </details>
 
@@ -293,5 +402,6 @@ fn main() {
 - فرّق دائمًا بين **البايتات (`len`)** و **قيم Unicode (`chars`)** و **الأحرف المرئية (Graphemes)**؛ فبايتات التكملة `10xxxxxx` هي ما يجعل `is_char_boundary` و `floor_char_boundary` تعمل بزمن `O(1)`.
 - على Windows تخزّن Rust النوع `OsStr`/`OsString` بترميز **`WTF-8`** الداخلي لحفظ الـ Unpaired Surrogates بلا فقدان، لذا تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
 - لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`.
+- لبناء أخطاء مهيكَلة تعمل مع `?` بلا `unwrap()`، طبّق `Display` للعرض و`std::error::Error` (مع `source()`) للربط المعياري و`From<E>` للتحويل التلقائي.
 
-**المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، توثيق [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، ومواصفة [WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، توثيق [`std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، توثيق [`std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، توثيق [`std::error::Error`](https://doc.rust-lang.org/std/error/trait.Error.html)، ومواصفة [WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md) | **الدليل:** [دليل المستوى](./README.md)
