@@ -1,0 +1,212 @@
+//! آلة حالة `Typestate` للجلسة والمصادقة متعددة العوامل (`Unauthenticated` -> `PasswordVerified` -> `MfaVerified`).
+
+use secret_primitives::SecretString;
+use std::fmt;
+use std::marker::PhantomData;
+use thiserror::Error;
+use token_primitives::constant_time_eq;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use super::otp::verify_otp_constant_time;
+
+/// أخطاء انتقالات جلسة المصادقة والتحقق من كلمة المرور و`MFA`.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    #[error("invalid credentials")]
+    InvalidCredentials,
+    #[error("invalid MFA code")]
+    InvalidMfaCode,
+}
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::AuthState`] لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`AuthSession`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
+pub trait AuthState: sealed::Sealed {}
+
+/// حالة جلسة غير مصادَق عليها بعد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unauthenticated(());
+/// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز `MFA` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordVerified(());
+/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use level_06_web_security::auth::MfaVerified;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = MfaVerified(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MfaVerified(());
+
+impl sealed::Sealed for Unauthenticated {}
+impl sealed::Sealed for PasswordVerified {}
+impl sealed::Sealed for MfaVerified {}
+
+impl AuthState for Unauthenticated {}
+impl AuthState for PasswordVerified {}
+impl AuthState for MfaVerified {}
+
+/// جلسة مصادقة مختومة بنمط `Typestate` تضمن وقت الترجمة عدم تجاوز خطوة `MFA`
+/// وتمنع تزوير حالات خارجية عبر `mod sealed` مع الحفاظ على `Send + Sync` عبر `PhantomData<fn() -> State>`.
+///
+/// ```compile_fail,E0277
+/// use level_06_web_security::auth::AuthState;
+///
+/// struct ForgedState;
+/// impl AuthState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// ```
+///
+/// ```compile_fail,E0277
+/// use level_06_web_security::auth::AuthSession;
+///
+/// struct ForgedState;
+/// fn accept(_session: AuthSession<ForgedState>) {} // ❌ خطأ ترجمة: ForgedState لا ينفّذ AuthState
+/// ```
+pub struct AuthSession<State: AuthState> {
+    session_id: SecretString,
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: AuthState> ZeroizeOnDrop for AuthSession<State> {}
+
+impl<State: AuthState> fmt::Debug for AuthSession<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session_id", &self.session_id)
+            .finish()
+    }
+}
+
+/// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
+///
+/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي.
+pub trait PasswordVerifier {
+    /// يتحقق من مطابقة كلمة المرور المقدَّمة بالثوابت الأمنية (مثل المقارنة ثابتة الزمن أو `Argon2id`).
+    fn verify_password(&self, password: &str) -> bool;
+}
+
+/// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
+pub trait MfaVerifier {
+    /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
+    fn verify_mfa(&self, otp_code: &str) -> bool;
+}
+
+/// مدقّق كلمة مرور مرجعي بزمن ثابت عبر `subtle::ConstantTimeEq` مع تصفير تلقائي عند الإسقاط
+/// وحجب كامل في `Debug`.
+///
+/// > **تنبيه إنتاجي:** في الأنظمة الإنتاجية يجب استبداله بمدقّق `Argon2id` مقابل التجزئة المخزّنة.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct ConstantTimePasswordVerifier {
+    expected_password: String,
+}
+
+impl ConstantTimePasswordVerifier {
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
+    pub fn new(expected_password: impl Into<String>) -> Self {
+        Self {
+            expected_password: expected_password.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimePasswordVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimePasswordVerifier([REDACTED])")
+    }
+}
+
+impl PasswordVerifier for ConstantTimePasswordVerifier {
+    fn verify_password(&self, password: &str) -> bool {
+        constant_time_eq(self.expected_password.as_bytes(), password.as_bytes())
+    }
+}
+
+/// مدقّق `OTP`/`MFA` مرجعي بزمن ثابت عبر [`verify_otp_constant_time`] مع تصفير تلقائي عند الإسقاط
+/// وحجب كامل في `Debug`.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct ConstantTimeOtpVerifier {
+    expected_code: String,
+}
+
+impl ConstantTimeOtpVerifier {
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
+    pub fn new(expected_code: impl Into<String>) -> Self {
+        Self {
+            expected_code: expected_code.into(),
+        }
+    }
+}
+
+impl fmt::Debug for ConstantTimeOtpVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConstantTimeOtpVerifier([REDACTED])")
+    }
+}
+
+impl MfaVerifier for ConstantTimeOtpVerifier {
+    fn verify_mfa(&self, otp_code: &str) -> bool {
+        verify_otp_constant_time(&self.expected_code, otp_code)
+    }
+}
+
+impl AuthSession<Unauthenticated> {
+    /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها.
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: SecretString::new(session_id),
+            _state: PhantomData,
+        }
+    }
+
+    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط بعد اجتياز مدقّق [`PasswordVerifier`].
+    pub fn verify_password(
+        self,
+        password: &str,
+        verifier: &impl PasswordVerifier,
+    ) -> Result<AuthSession<PasswordVerified>, SessionError> {
+        if !verifier.verify_password(password) {
+            return Err(SessionError::InvalidCredentials);
+        }
+        Ok(AuthSession {
+            session_id: self.session_id,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl AuthSession<PasswordVerified> {
+    /// ينقل الجلسة إلى `MfaVerified` فقط بعد اجتياز مدقّق [`MfaVerifier`]،
+    /// مع تدوير معرّف الجلسة (`rot-{session_id}`) لمنع هجمات تثبيت الجلسة (`Session Fixation`).
+    ///
+    /// > في الإنتاج يُستبدل التدوير الحتمي بمعرّف عشوائي جديد من `CSPRNG` بطول ≥ 128 بت.
+    pub fn verify_mfa(
+        self,
+        otp_code: &str,
+        verifier: &impl MfaVerifier,
+    ) -> Result<AuthSession<MfaVerified>, SessionError> {
+        if !verifier.verify_mfa(otp_code) {
+            return Err(SessionError::InvalidMfaCode);
+        }
+        Ok(AuthSession {
+            session_id: SecretString::new(format!("rot-{}", self.session_id.as_str())),
+            _state: PhantomData,
+        })
+    }
+}
+
+impl AuthSession<MfaVerified> {
+    /// عملية حساسة متاحة **فقط** لجلسة اجتازت `MFA` بالكامل.
+    pub fn perform_privileged_action(&self, action: &str) -> String {
+        format!("{}:{action}", self.session_id.as_str())
+    }
+
+    /// يعيد معرّف الجلسة الموثَّقة.
+    pub fn session_id(&self) -> &str {
+        self.session_id.as_str()
+    }
+}

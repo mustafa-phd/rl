@@ -1,0 +1,336 @@
+//! إنفاذ ثوابت RFC 9112/9113 ضد تهريب طلبات HTTP (`CL.TE`، `TE.CL`، `TE.TE`، و`H2.CL`/`H2.TE`).
+
+use std::net::Ipv6Addr;
+use thiserror::Error;
+use token_primitives::parse_strict_port;
+
+/// أخطاء تأطير HTTP وتهريب الطلبات (`RFC 9112` / `RFC 9113`).
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum SmugglingError {
+    #[error("HTTP request smuggling or RFC 9112/9113 framing violation detected")]
+    HttpSmugglingRejected,
+    #[error("malformed HTTP chunked transfer body or trailing smuggled data")]
+    MalformedChunkedBody,
+}
+
+/// نتيجة تحديد تأطير جسم طلب HTTP/1.1 وفق قواعد RFC 9112 الصارمة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Http1Framing {
+    NoBody,
+    ContentLength(usize),
+    Chunked,
+}
+
+pub(super) fn is_valid_http_token_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
+            | b'`' | b'|' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z'
+    )
+}
+
+/// يتحقق من أن قيمة ترويسة `Host` مطابقة لصيغة RFC 9110 `uri-host [ ":" port ]`
+/// (يرفض المسافات، و`@` userinfo، والشرطات المائلة، والمنافذ غير الصالحة).
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty()
+        || !val.is_ascii()
+        || val.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return false;
+    }
+
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else {
+            return false;
+        };
+        let ipv6_str = &val[1..close];
+        if ipv6_str.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        let rest = &val[close + 1..];
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(port_str) = rest.strip_prefix(':') else {
+            return false;
+        };
+        return is_valid_http_port(port_str);
+    }
+
+    let host = if let Some((h, port_str)) = val.split_once(':') {
+        if !is_valid_http_port(port_str) {
+            return false;
+        }
+        h
+    } else {
+        val
+    };
+
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return false;
+    }
+
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn is_valid_http_port(port_str: &str) -> bool {
+    parse_strict_port(port_str).is_some()
+}
+
+/// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام لصدّ هجمات تهريب الطلبات:
+/// - يرفض `CL.TE` / `TE.CL` (وجود `Content-Length` و `Transfer-Encoding` معًا).
+/// - يرفض `TE.TE` (تكرار `Transfer-Encoding`، أو قيم مموّهة مثل `xchunked` أو `chunked, identity`،
+///   أو مسافة قبل النقطتين `Transfer-Encoding : chunked`).
+/// - يرفض تكرار `Content-Length` أو قيمها غير الرقمية (`+5`, `-1`, `5, 5`).
+/// - يرفض أسطر الاستمرار المهملة (`obs-fold`) والـ LF العاري بلا `\r\n`.
+pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingError> {
+    if raw_head.is_empty() || raw_head.contains('\0') {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+
+    // رفض أي \n بلا \r سابقة أو \r بلا \n لاحقة (Bare LF / CR smuggling)
+    let bytes = raw_head.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && (idx == 0 || bytes[idx - 1] != b'\r') {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        if b == b'\r' && bytes.get(idx + 1) != Some(&b'\n') {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+    }
+
+    // RFC 9112 §2.1: يجب أن تنتهي كتلة الترويسات بفاصل `\r\n\r\n` صريح دون كتل مدمجة لاحقة
+    let Some(header_block) = raw_head.strip_suffix("\r\n\r\n") else {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    };
+    if header_block.contains("\r\n\r\n") {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+
+    let mut lines = header_block.split("\r\n");
+    let request_line = lines.next().ok_or(SmugglingError::HttpSmugglingRejected)?;
+    let mut parts = request_line.split(' ');
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("");
+    if parts.next().is_some()
+        || method.is_empty()
+        || !method.bytes().all(is_valid_http_token_byte)
+        || target.is_empty()
+        || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || (version != "HTTP/1.1" && version != "HTTP/1.0")
+    {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+
+    let mut content_length: Option<usize> = None;
+    let mut transfer_encoding_seen = false;
+    let mut host_count: usize = 0;
+
+    for line in lines {
+        if line.is_empty() {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        // RFC 9112 §5.2: رفض obs-fold (سطر يبدأ بمسافة أو Tab)
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        let Some((name, raw_val)) = line.split_once(':') else {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        };
+        // RFC 9112 §5.1: لا يُسمح بأي مسافة بين اسم الترويسة والنقطتين (`Header : val`)
+        if name.is_empty() || !name.bytes().all(is_valid_http_token_byte) {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        if raw_val.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        let val = raw_val.trim_matches([' ', '\t']);
+
+        if name.eq_ignore_ascii_case("host") {
+            host_count += 1;
+            if host_count > 1 || !is_valid_http_host_header(val) {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            // رفض أي Content-Length مكرر (سواء متطابق أو متعارض) لإغلاق تباين الوكلاء
+            if content_length.is_some()
+                || val.is_empty()
+                || !val.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+            content_length = Some(parsed);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            // RFC 9112 §6.3: Transfer-Encoding غير صالح في HTTP/1.0
+            if version == "HTTP/1.0" {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            // رفض TE.TE: أي تكرار أو قيمة غير `chunked` الحرفية (مثل xchunked أو chunked, identity)
+            if transfer_encoding_seen || !val.eq_ignore_ascii_case("chunked") {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            transfer_encoding_seen = true;
+        }
+    }
+
+    // RFC 9112 §3.2: يتطلب HTTP/1.1 ترويسة Host واحدة بالضبط
+    if version == "HTTP/1.1" && host_count != 1 {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+
+    match (content_length, transfer_encoding_seen) {
+        // RFC 9112 §6.3: وجود CL و TE معًا = هجوم CL.TE أو TE.CL -> رفض فوري!
+        (Some(_), true) => Err(SmugglingError::HttpSmugglingRejected),
+        (None, true) => Ok(Http1Framing::Chunked),
+        (Some(len), false) => Ok(Http1Framing::ContentLength(len)),
+        (None, false) => Ok(Http1Framing::NoBody),
+    }
+}
+
+/// يحلّل جسم `Transfer-Encoding: chunked` بصرامة RFC 9112:
+/// - يرفض امتدادات القطع (`;ext=val`) التي تستغل تباين المحلّلات.
+/// - يرفض أحجام القطع المشوّهة أو الفواصل غير `\r\n`.
+/// - يرفض أي بايتات لاحقة بعد `0\r\n\r\n` (منع تهريب طلب ثانٍ في ذيل الجسم).
+pub fn validate_chunked_body(raw_body: &[u8]) -> Result<Vec<u8>, SmugglingError> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+
+    loop {
+        let rem = raw_body
+            .get(pos..)
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+        let crlf_rel = rem
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+        let size_line = &rem[..crlf_rel];
+
+        // رفض امتدادات القطع `;` أو المسافات أو السطر الفارغ
+        if size_line.is_empty()
+            || size_line.contains(&b';')
+            || !size_line.iter().all(u8::is_ascii_hexdigit)
+        {
+            return Err(SmugglingError::MalformedChunkedBody);
+        }
+        let size_str =
+            std::str::from_utf8(size_line).map_err(|_| SmugglingError::MalformedChunkedBody)?;
+        let chunk_size = usize::from_str_radix(size_str, 16)
+            .map_err(|_| SmugglingError::MalformedChunkedBody)?;
+
+        pos = pos
+            .checked_add(crlf_rel + 2)
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+
+        if chunk_size == 0 {
+            // يجب أن ينتهي الجسم بـ `\r\n` ولا يتبقى أي بايت مهرَّب بعده
+            if raw_body.get(pos..) != Some(b"\r\n".as_slice()) {
+                return Err(SmugglingError::MalformedChunkedBody);
+            }
+            return Ok(out);
+        }
+
+        let chunk_end = pos
+            .checked_add(chunk_size)
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+        let chunk_data = raw_body
+            .get(pos..chunk_end)
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+        out.extend_from_slice(chunk_data);
+
+        let after_chunk = chunk_end
+            .checked_add(2)
+            .ok_or(SmugglingError::MalformedChunkedBody)?;
+        if raw_body.get(chunk_end..after_chunk) != Some(b"\r\n".as_slice()) {
+            return Err(SmugglingError::MalformedChunkedBody);
+        }
+        pos = after_chunk;
+    }
+}
+
+/// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
+/// - يرفض الترويسات المحظورة في RFC 9113 (`transfer-encoding`, `connection`, `keep-alive`, `upgrade`).
+/// - يرفض أحرف `\r` أو `\n` أو `\0` داخل الأسماء أو القيم (حقن CRLF عبر HTTP/2).
+/// - يرفض الأسماء المحتوية على أحرف كبيرة (RFC 9113 §8.2.1).
+/// - يفرض تطابق `content-length` المصرَّح به مع الطول الفعلي للجسم `actual_body_len`.
+pub fn validate_h2_downgrade_headers(
+    headers: &[(&str, &str)],
+    actual_body_len: usize,
+) -> Result<(), SmugglingError> {
+    let mut declared_cl: Option<usize> = None;
+    let mut host_seen = false;
+
+    for &(name, val) in headers {
+        if name.is_empty()
+            || name.bytes().any(|b| b.is_ascii_uppercase())
+            || !name.bytes().all(is_valid_http_token_byte)
+        {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
+        if val.starts_with([' ', '\t'])
+            || val.ends_with([' ', '\t'])
+            || val.bytes().any(|b| {
+                b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
+            })
+        {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+
+        match name {
+            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            "te" if !val.eq_ignore_ascii_case("trailers") => {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            "host" => {
+                if host_seen || !is_valid_http_host_header(val) {
+                    return Err(SmugglingError::HttpSmugglingRejected);
+                }
+                host_seen = true;
+            }
+            "content-length" => {
+                if declared_cl.is_some()
+                    || val.is_empty()
+                    || !val.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err(SmugglingError::HttpSmugglingRejected);
+                }
+                let parsed = val
+                    .parse::<usize>()
+                    .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+                declared_cl = Some(parsed);
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(cl) = declared_cl
+        && cl != actual_body_len
+    {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+
+    Ok(())
+}

@@ -1,0 +1,292 @@
+//! محقّق `JWKS` غير متماثل (`Ed25519`/`EdDSA`) بلقطات قراءة حرة من القفل وتحديث غير حاجب.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ed25519_dalek::VerifyingKey;
+use thiserror::Error;
+use token_primitives::{JwtClaims, JwtError, JwtHeader, JwtValidationPolicy, SplitJwtParts};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use super::AuthError;
+use super::jwt::{validate_jwt_header, verify_eddsa_signature_and_claims};
+use super::revocation::{RevocationStore, enforce_jti_revocation};
+
+/// أخطاء مخزن ومحقّق مفاتيح `JWKS`.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum JwksError {
+    #[error(transparent)]
+    InvalidKeyId(#[from] JwtError),
+    #[error("JWT header is missing required 'kid'")]
+    MissingKeyId,
+    #[error("unknown JWT key id '{0}'")]
+    UnknownKeyId(String),
+    #[error("JWKS refresh returned an empty key set")]
+    EmptyJwks,
+    #[error("JWKS refresh contains duplicate key id '{0}'")]
+    DuplicateKeyId(String),
+    #[error("JWKS refresh failed: {0}")]
+    RefreshFailed(String),
+}
+
+/// الخوارزمية غير المتماثلة المثبّتة لمفتاح داخل مجموعة `JWKS` (تُقرأ من المفتاح الموثوق لا من ترويسة الرمز).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwkAlgorithm {
+    EdDsa,
+}
+
+impl JwkAlgorithm {
+    /// قائمة الخوارزميات غير المتماثلة المدعومة للتحقق المبكر قبل البحث في الكاش أو تحديث `JWKS`.
+    pub const SUPPORTED_ALGORITHMS: &'static [&'static str] = &[Self::EdDsa.as_str()];
+
+    /// الاسم القياسي للخوارزمية وفق سجل IANA JOSE.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EdDsa => "EdDSA",
+        }
+    }
+}
+
+/// قيد مفتاح عام واحد داخل `JWKS` يربط `kid` بالخوارزمية المثبّتة ومفتاح التحقق العام `Ed25519` فقط.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JwkEntry {
+    pub kid: String,
+    pub alg: JwkAlgorithm,
+    pub verifying_key: VerifyingKey,
+}
+
+impl JwkEntry {
+    /// ينشئ قيد مفتاح عام `Ed25519` (`EdDSA`) جديدًا داخل `JWKS`.
+    pub fn ed25519(kid: impl Into<String>, verifying_key: VerifyingKey) -> Self {
+        Self {
+            kid: kid.into(),
+            alg: JwkAlgorithm::EdDsa,
+            verifying_key,
+        }
+    }
+}
+
+/// مزوّد `JWKS` غير متزامن قابل للاختبار الحتمي دون شبكات حقيقية وآمن للمشاركة بين الخيوط (`Send + Sync`).
+pub trait JwksProvider: Send + Sync {
+    /// يجلب أحدث لقطة من مفاتيح `JWKS` العامة الموثوقة دون حجب خيوط `Tokio`.
+    fn fetch_jwks(&self) -> impl Future<Output = Result<Vec<JwkEntry>, JwksError>> + Send;
+}
+
+/// ساعة رتيبة (`Monotonic Clock`) غير متأثرة بقفزات NTP لحساب فترات تبريد تحديث `JWKS`.
+pub trait MonotonicClock: Send + Sync {
+    /// يعيد لحظة رتيبة حالية (`Instant`).
+    fn now(&self) -> Instant;
+}
+
+/// الساعة الرتيبة القياسية المعتمدة على `std::time::Instant::now`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemMonotonicClock;
+
+impl MonotonicClock for SystemMonotonicClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+impl<C: MonotonicClock + ?Sized> MonotonicClock for Arc<C> {
+    fn now(&self) -> Instant {
+        (**self).now()
+    }
+}
+
+/// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
+/// (`Arc<HashMap<String, JwkEntry>>`) حتى لا تنتظر القراءات المخزَّنة أثناء التحديث،
+/// ويسلسل التحديث البطيء عبر `tokio::sync::Mutex<Option<Instant>>` مع إعادة الفحص
+/// وحارس تبريد رتيب (`MonotonicClock`) آمن ضد الإلغاء (`Cancel-Safe`).
+pub struct JwksVerifier<P: JwksProvider, C: MonotonicClock = SystemMonotonicClock> {
+    keys_tx: watch::Sender<Arc<HashMap<String, JwkEntry>>>,
+    refresh_gate: AsyncMutex<Option<Instant>>,
+    cooldown: Duration,
+    provider: P,
+    clock: C,
+}
+
+fn build_validated_jwks_map(
+    entries: Vec<JwkEntry>,
+    allow_empty: bool,
+) -> Result<HashMap<String, JwkEntry>, JwksError> {
+    if !allow_empty && entries.is_empty() {
+        return Err(JwksError::EmptyJwks);
+    }
+    let mut keys = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        if entry.kid.is_empty() {
+            return Err(JwksError::MissingKeyId);
+        }
+        token_primitives::validate_safe_kid(&entry.kid)?;
+        if keys.contains_key(&entry.kid) {
+            return Err(JwksError::DuplicateKeyId(entry.kid));
+        }
+        keys.insert(entry.kid.clone(), entry);
+    }
+    Ok(keys)
+}
+
+impl<P: JwksProvider> JwksVerifier<P, SystemMonotonicClock> {
+    /// ينشئ محقّقًا بكاش مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
+    ///
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
+    /// فارغة (`vec![]`) لبدء التشغيل الكسول الذي يجلب المفاتيح عند أول طلب.
+    pub fn new(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        provider: P,
+    ) -> Result<Self, JwksError> {
+        Self::with_clock(initial_keys, cooldown_secs, provider, SystemMonotonicClock)
+    }
+}
+
+impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
+    /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) لتسهيل الاختبارات الحتمية دون انتظار حقيقي.
+    ///
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
+    /// فارغة (`vec![]`) لبدء التشغيل الكسول.
+    pub fn with_clock(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        provider: P,
+        clock: C,
+    ) -> Result<Self, JwksError> {
+        let keys = build_validated_jwks_map(initial_keys, true)?;
+        let (keys_tx, _keys_rx) = watch::channel(Arc::new(keys));
+        Ok(Self {
+            keys_tx,
+            refresh_gate: AsyncMutex::new(None),
+            cooldown: Duration::from_secs(cooldown_secs),
+            provider,
+            clock,
+        })
+    }
+
+    /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة كاش.
+    pub fn cached_key_count(&self) -> usize {
+        self.keys_tx.borrow().len()
+    }
+
+    /// يعيد مرجعًا لمزوّد `JWKS` المرتبط بهذا المحقّق.
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
+
+    /// يتحقق من رمز `JWT` غير متزامنًا عبر:
+    /// 1. رفض `alg: none` (بأي حالة أحرف) وأي خوارزمية غير مدرجة في `JwkAlgorithm::SUPPORTED_ALGORITHMS` والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي بحث في الكاش أو تحديث `JWKS`.
+    /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
+    /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
+    ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، وجلب `fetch_jwks().await` مرة واحدة:
+    ///    - **إلغاء المستقبل (`Cancel-Safety`):** إسقاط `.await` قبل اكتماله لا يختم التبريد،
+    ///      فيُعيد الطلب التالي المحاولة فورًا دون قفل التحديثات.
+    ///    - **فشل مكتمل أو حمولة مشوَّهة:** فور اكتمال `.await` يُسجَّل وقت التبريد قبل فحص الخطأ (`?`)
+    ///      وقبل رفض اللقطة الفارغة أو `kid` الفارغ/المكرر، مع الإبقاء على اللقطة المخزَّنة الصالحة
+    ///      دون مسحها عبر `send_replace`.
+    /// 4. تثبيت `header.alg` بصرامة ضد `entry.alg` (يرفض `HS256` حتى لو وُقّع ببايتات المفتاح العام).
+    /// 5. التحقق من توقيع `Ed25519` والمطالبات، ثم فرض فحص إلغاء `jti` عند تمرير `revocations`.
+    pub async fn verify_jwt(
+        &self,
+        token: &str,
+        policy: &JwtValidationPolicy<'_>,
+        revocations: Option<&dyn RevocationStore>,
+    ) -> Result<JwtClaims, AuthError> {
+        let parts = token_primitives::split_jwt_parts(token, true)?;
+        let header = token_primitives::decode_jwt_header(parts.header_b64)?;
+
+        validate_jwt_header(&header, JwkAlgorithm::SUPPORTED_ALGORITHMS, policy)?;
+
+        let kid = header
+            .kid
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .ok_or(JwksError::MissingKeyId)?;
+
+        if let Some(pinned_kid) = policy.pinned_kid {
+            if kid != pinned_kid {
+                return Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+                    expected: pinned_kid.to_string(),
+                    actual: kid.to_string(),
+                }));
+            }
+            token_primitives::validate_safe_kid(kid)?;
+        }
+
+        // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
+        let snapshot = Arc::clone(&*self.keys_tx.borrow());
+        if let Some(entry) = snapshot.get(kid) {
+            return Self::verify_with_entry(parts, &header, entry, policy, revocations);
+        }
+
+        // المسار البطيء (kid مجهول): تسلسل أحادي الرحلة عبر tokio::sync::Mutex دون حجب القارئين.
+        let mut last_refresh = self.refresh_gate.lock().await;
+
+        let latest = Arc::clone(&*self.keys_tx.borrow());
+        if let Some(entry) = latest.get(kid) {
+            drop(last_refresh);
+            return Self::verify_with_entry(parts, &header, entry, policy, revocations);
+        }
+
+        if let Some(last_ts) = *last_refresh
+            && self.clock.now().saturating_duration_since(last_ts) < self.cooldown
+        {
+            return Err(AuthError::Jwks(JwksError::UnknownKeyId(kid.to_string())));
+        }
+
+        // أمان ضد الإلغاء مقابل تضخيم الفشل: لا نسجّل وقت التبريد قبل `.await` (فإلغاء المستقبل
+        // تحت `TimeoutLayer` يترك `last_refresh` دون تغيير)، لكن فور اكتمال `fetch_jwks().await`
+        // نختم التبريد مباشرةً قبل `?` وقبل فحص صحة اللقطة حتى لا تتسبّب الأخطاء أو الحمولة
+        // المشوَّهة في إغراق مزوّد الهوية.
+        let fetch_res = self.provider.fetch_jwks().await;
+        *last_refresh = Some(self.clock.now());
+        let refreshed = fetch_res?;
+
+        // منع مسح كاش JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو غير آمن أو مكررًا
+        // قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
+        let next_keys = build_validated_jwks_map(refreshed, false)?;
+
+        let new_snapshot = Arc::new(next_keys);
+        self.keys_tx.send_replace(Arc::clone(&new_snapshot));
+        drop(last_refresh);
+
+        let entry = new_snapshot
+            .get(kid)
+            .ok_or_else(|| AuthError::Jwks(JwksError::UnknownKeyId(kid.to_string())))?;
+
+        Self::verify_with_entry(parts, &header, entry, policy, revocations)
+    }
+
+    fn verify_with_entry(
+        parts: SplitJwtParts<'_>,
+        header: &JwtHeader,
+        entry: &JwkEntry,
+        policy: &JwtValidationPolicy<'_>,
+        revocations: Option<&dyn RevocationStore>,
+    ) -> Result<JwtClaims, AuthError> {
+        // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
+        if header.alg != entry.alg.as_str() {
+            return Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                header.alg.clone(),
+            )));
+        }
+
+        let claims = match entry.alg {
+            JwkAlgorithm::EdDsa => {
+                verify_eddsa_signature_and_claims(parts, &entry.verifying_key, policy)?
+            }
+        };
+
+        if let Some(store) = revocations {
+            enforce_jti_revocation(
+                claims.jti.as_deref().unwrap_or(""),
+                policy.now_unix,
+                policy.exp_nbf_leeway_secs,
+                store,
+            )?;
+        }
+
+        Ok(claims)
+    }
+}

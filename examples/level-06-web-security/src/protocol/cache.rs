@@ -1,0 +1,551 @@
+//! تطبيع مفتاح الذاكرة المخبأة وسياسة `Cache-Control`/`Vary` ضد تسميم وخداع الكاش.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+use super::encoding::strict_percent_decode_once;
+use super::smuggling::is_valid_http_token_byte;
+
+/// أخطاء سياسة الذاكرة المخبأة (`Web Cache Poisoning` / `Cache Deception`).
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CacheError {
+    #[error("web cache poisoning or cache deception vector rejected")]
+    CachePolicyViolation,
+}
+
+/// وصف طلب HTTP لبناء مفتاح كاش معياري محصَّن.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheKeyRequest<'a> {
+    pub method: &'a str,
+    pub scheme: &'a str,
+    pub canonical_host: &'a str,
+    pub path: &'a str,
+    pub query: Option<&'a str>,
+    pub body_len: usize,
+    pub headers: &'a [(&'a str, &'a str)],
+}
+
+/// سياسة تطبيع مفتاح الكاش ومنع التسميم والخداع.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheKeyPolicy<'a> {
+    /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح الكاش فقط.
+    pub allowed_query_params: &'a [&'a str],
+    /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
+    pub sensitive_prefixes: &'a [&'a str],
+    /// هل الطلب قادم عبر وكيل عكسي موثوق؟ إذا `false` تُرفض ترويسات `X-Forwarded-*`/`X-Original-URL`.
+    pub trusted_proxy: bool,
+}
+
+const UNKEYED_POISON_HEADERS: &[&str] = &[
+    "forwarded",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-forwarded-scheme",
+    "x-host",
+    "x-http-method-override",
+    "x-method-override",
+];
+
+const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
+    ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".map",
+];
+
+fn percent_encoded_query_component_len(input: &str) -> usize {
+    input
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
+fn push_percent_encoded_query_component(out: &mut String, input: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+}
+
+fn ends_with_ascii_ignore_case(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let suf = suffix.as_bytes();
+    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
+}
+
+/// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
+/// 1. يقيّد الكاش بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
+/// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
+/// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `.css%20` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
+/// 4. يرفض **Parameter Cloaking** (`;` داخل الاستعلام مثل `?utm=1;callback=evil`) ويفلتر ويرتّب معاملات السماح فقط.
+pub fn canonicalize_cache_key(
+    req: &CacheKeyRequest<'_>,
+    policy: &CacheKeyPolicy<'_>,
+) -> Result<String, CacheError> {
+    let method_upper = if req.method.eq_ignore_ascii_case("GET") {
+        "GET"
+    } else if req.method.eq_ignore_ascii_case("HEAD") {
+        "HEAD"
+    } else {
+        return Err(CacheError::CachePolicyViolation);
+    };
+    if req.body_len > 0 {
+        // رفض Fat GET/HEAD
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    if !policy.trusted_proxy {
+        for &(hdr, _) in req.headers {
+            if UNKEYED_POISON_HEADERS
+                .iter()
+                .any(|unkeyed| hdr.eq_ignore_ascii_case(unkeyed))
+            {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        }
+    }
+
+    if !req.path.starts_with('/')
+        || req.path.contains('\\')
+        || req.path.contains('#')
+        || req.path.contains('?')
+        || req.path.contains(';')
+        || req.path.contains("//")
+        || req.path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || req
+            .path
+            .split('/')
+            .map(|seg| seg.split(';').next().unwrap_or(""))
+            .any(|seg| seg == "." || seg == "..")
+    {
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    let (decoded_path, canonical_path): (Cow<'_, str>, Cow<'_, str>) = if !req.path.contains('%') {
+        (Cow::Borrowed(req.path), Cow::Borrowed(req.path))
+    } else {
+        let mut decoded_buf = String::with_capacity(req.path.len());
+        let mut canonical_buf: Option<String> = None;
+        for (idx, raw_seg) in req.path.split('/').enumerate() {
+            let (decoded_seg, seg_changed) =
+                strict_percent_decode_once(raw_seg).ok_or(CacheError::CachePolicyViolation)?;
+            if seg_changed {
+                // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
+                let (_, second_changed) = strict_percent_decode_once(&decoded_seg)
+                    .ok_or(CacheError::CachePolicyViolation)?;
+                if second_changed {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+            }
+            if decoded_seg.contains('\\')
+                || decoded_seg.contains('#')
+                || decoded_seg.contains('?')
+                || decoded_seg.contains(';')
+                || decoded_seg.contains("//")
+                || decoded_seg.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || decoded_seg == "."
+                || decoded_seg == ".."
+                || decoded_seg
+                    .split('/')
+                    .map(|sub| sub.split(';').next().unwrap_or(""))
+                    .any(|sub| sub == "." || sub == "..")
+            {
+                return Err(CacheError::CachePolicyViolation);
+            }
+
+            if idx > 0 {
+                decoded_buf.push('/');
+                if let Some(canon) = &mut canonical_buf {
+                    canon.push('/');
+                }
+            }
+
+            if decoded_seg.contains('/') {
+                let canon = canonical_buf.get_or_insert_with(|| {
+                    let mut buf = String::with_capacity(req.path.len() + 4);
+                    buf.push_str(&decoded_buf);
+                    buf
+                });
+                for ch in decoded_seg.chars() {
+                    if ch == '/' {
+                        canon.push_str("%2F");
+                    } else {
+                        canon.push(ch);
+                    }
+                }
+            } else if let Some(canon) = &mut canonical_buf {
+                canon.push_str(&decoded_seg);
+            }
+            decoded_buf.push_str(&decoded_seg);
+        }
+
+        if !decoded_buf.starts_with('/') || decoded_buf.contains("//") {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        match canonical_buf {
+            Some(canon) => (Cow::Owned(decoded_buf), Cow::Owned(canon)),
+            None => (Cow::Owned(decoded_buf), Cow::Borrowed("")),
+        }
+    };
+    let canonical_path_str: &str = if canonical_path.is_empty() {
+        &decoded_path
+    } else {
+        &canonical_path
+    };
+
+    let trimmed_path = decoded_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+
+    // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
+    for prefix in policy.sensitive_prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        let prefix_trimmed = prefix.trim_end_matches('/');
+        let matches_prefix = if prefix_trimmed.is_empty() {
+            decoded_path.starts_with('/')
+        } else {
+            trimmed_path.eq_ignore_ascii_case(prefix_trimmed)
+                || (trimmed_path.len() > prefix_trimmed.len()
+                    && trimmed_path.as_bytes()[..prefix_trimmed.len()]
+                        .eq_ignore_ascii_case(prefix_trimmed.as_bytes())
+                    && matches!(
+                        trimmed_path.as_bytes()[prefix_trimmed.len()],
+                        b'/' | b'.' | b';'
+                    ))
+        };
+        if matches_prefix
+            && (decoded_path.contains(';')
+                || STATIC_DECEPTION_EXTENSIONS.iter().any(|ext| {
+                    ends_with_ascii_ignore_case(&decoded_path, ext)
+                        || ends_with_ascii_ignore_case(trimmed_path, ext)
+                }))
+        {
+            return Err(CacheError::CachePolicyViolation);
+        }
+    }
+
+    let mut canonical_params: BTreeMap<Cow<'_, str>, Cow<'_, str>> = BTreeMap::new();
+    if let Some(q) = req.query {
+        // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
+        if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        for pair in q.split('&').filter(|s| !s.is_empty()) {
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let (decoded_k, k_changed) =
+                strict_percent_decode_once(raw_k).ok_or(CacheError::CachePolicyViolation)?;
+            let (decoded_v, v_changed) =
+                strict_percent_decode_once(raw_v).ok_or(CacheError::CachePolicyViolation)?;
+            if k_changed {
+                let (_, k_second) = strict_percent_decode_once(&decoded_k)
+                    .ok_or(CacheError::CachePolicyViolation)?;
+                if k_second {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+            }
+            if v_changed {
+                let (_, v_second) = strict_percent_decode_once(&decoded_v)
+                    .ok_or(CacheError::CachePolicyViolation)?;
+                if v_second {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+            }
+            if decoded_k.contains(';')
+                || decoded_v.contains(';')
+                || decoded_k.contains('#')
+                || decoded_v.contains('#')
+                || decoded_k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || decoded_v.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            if policy.allowed_query_params.contains(&decoded_k.as_ref())
+                && canonical_params.insert(decoded_k, decoded_v).is_some()
+            {
+                // رفض تكرار نفس المعامل بعد فك الترميز (HTTP Parameter Pollution)
+                return Err(CacheError::CachePolicyViolation);
+            }
+        }
+    }
+
+    let query_len = if canonical_params.is_empty() {
+        0
+    } else {
+        1 + canonical_params
+            .iter()
+            .enumerate()
+            .map(|(idx, (k, v))| {
+                usize::from(idx > 0)
+                    + percent_encoded_query_component_len(k)
+                    + 1
+                    + percent_encoded_query_component_len(v)
+            })
+            .sum::<usize>()
+    };
+    let total_len = method_upper.len()
+        + 1
+        + req.scheme.len()
+        + 3
+        + req.canonical_host.len()
+        + canonical_path_str.len()
+        + query_len;
+
+    let mut out = String::with_capacity(total_len);
+    out.push_str(method_upper);
+    out.push(' ');
+    for ch in req.scheme.chars() {
+        out.push(ch.to_ascii_lowercase());
+    }
+    out.push_str("://");
+    for ch in req.canonical_host.chars() {
+        out.push(ch.to_ascii_lowercase());
+    }
+    out.push_str(canonical_path_str);
+
+    if !canonical_params.is_empty() {
+        out.push('?');
+        for (idx, (k, v)) in canonical_params.iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            push_percent_encoded_query_component(&mut out, k);
+            out.push('=');
+            push_percent_encoded_query_component(&mut out, v);
+        }
+    }
+
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CacheControlFlags {
+    has_any_directive: bool,
+    has_unqualified_no_store: bool,
+    has_unqualified_private: bool,
+    has_qualified_no_store_or_private: bool,
+    has_public_or_max_age: bool,
+}
+
+fn is_http_ows(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+fn trim_http_ows(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let Some(start) = bytes.iter().position(|&b| !is_http_ows(b)) else {
+        return "";
+    };
+    let end = bytes
+        .iter()
+        .rposition(|&b| !is_http_ows(b))
+        .expect("non-OWS byte exists");
+    &s[start..=end]
+}
+
+fn is_forbidden_cache_control_ctl(b: u8) -> bool {
+    (b <= 0x1F && b != b'\t') || b == 0x7F
+}
+
+/// يتحقق بشكل متدفق دون تخصيص من قيمة ترويسة `Cache-Control` وفق قواعد RFC 9111 Section 5.2:
+/// `cache-directive = token [ "=" ( token / quoted-string ) ]`
+/// مع تتبّع حدود السلاسل المقتبسة (`quoted-string`) وأزواج الهروب (`quoted-pair`)
+/// ورفض بايتات التحكم والرموز غير الصالحة.
+fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
+    let bytes = raw.as_bytes();
+    if bytes.iter().any(|&b| is_forbidden_cache_control_ctl(b)) {
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    let mut flags = CacheControlFlags::default();
+    let mut i = 0;
+
+    while i < bytes.len() && is_http_ows(bytes[i]) {
+        i += 1;
+    }
+
+    if i == bytes.len() {
+        return Ok(flags);
+    }
+
+    loop {
+        let name_start = i;
+        while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+            i += 1;
+        }
+        if i == name_start {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        let name = &raw[name_start..i];
+
+        let has_value = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            if i == bytes.len() {
+                return Err(CacheError::CachePolicyViolation);
+            }
+
+            if bytes[i] == b'"' {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => {
+                            i += 1;
+                            if i >= bytes.len() {
+                                return Err(CacheError::CachePolicyViolation);
+                            }
+                            i += 1;
+                        }
+                        b'"' => {
+                            i += 1;
+                            closed = true;
+                            break;
+                        }
+                        _ => {
+                            i += 1;
+                        }
+                    }
+                }
+                if !closed {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+            } else {
+                let val_start = i;
+                while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+                    i += 1;
+                }
+                if i == val_start {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+            }
+            true
+        } else {
+            false
+        };
+
+        flags.has_any_directive = true;
+        if name.eq_ignore_ascii_case("no-store") {
+            if has_value {
+                flags.has_qualified_no_store_or_private = true;
+            } else {
+                flags.has_unqualified_no_store = true;
+            }
+        } else if name.eq_ignore_ascii_case("private") {
+            if has_value {
+                flags.has_qualified_no_store_or_private = true;
+            } else {
+                flags.has_unqualified_private = true;
+            }
+        } else if name.eq_ignore_ascii_case("public")
+            || name.eq_ignore_ascii_case("s-maxage")
+            || name.eq_ignore_ascii_case("max-age")
+        {
+            flags.has_public_or_max_age = true;
+        }
+
+        while i < bytes.len() && is_http_ows(bytes[i]) {
+            i += 1;
+        }
+
+        if i == bytes.len() {
+            break;
+        }
+
+        if bytes[i] == b',' {
+            i += 1;
+            while i < bytes.len() && is_http_ows(bytes[i]) {
+                i += 1;
+            }
+            if i == bytes.len() {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        } else {
+            return Err(CacheError::CachePolicyViolation);
+        }
+    }
+
+    Ok(flags)
+}
+
+/// يتحقق دون تخصيص من صياغة ترويسة `Vary` وفق قواعد RFC 9110 Section 12.5.5:
+/// `Vary = #( "*" / field-name )`
+/// مع رفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة وفق RFC 9110 Section 5.6.2.
+/// يعيد `Ok(true)` إذا تضمّنت الترويسة الرمز الشامل `*`.
+fn validate_vary_syntax(raw: &str) -> Result<bool, CacheError> {
+    if raw.bytes().any(is_forbidden_cache_control_ctl) {
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    let mut has_wildcard = false;
+    for segment in raw.split(',') {
+        let trimmed = trim_http_ows(segment);
+        if trimmed.is_empty() {
+            return Err(CacheError::CachePolicyViolation);
+        }
+
+        if trimmed == "*" {
+            has_wildcard = true;
+        } else if !trimmed.bytes().all(is_valid_http_token_byte) {
+            return Err(CacheError::CachePolicyViolation);
+        }
+    }
+
+    Ok(has_wildcard)
+}
+
+/// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
+/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
+/// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`، أو استخدام `Vary: *` الذي يستوفي جميع الترويسات المؤثّرة وفق RFC 9110 Section 12.5.5 و RFC 9111 Section 4.1.
+pub fn validate_cache_response_headers(
+    is_authenticated: bool,
+    cache_control: Option<&str>,
+    vary: Option<&str>,
+    influencing_headers: &[&str],
+) -> Result<(), CacheError> {
+    let cc_flags = match cache_control {
+        Some(raw) => parse_cache_control(raw)?,
+        None => CacheControlFlags::default(),
+    };
+    let vary_has_wildcard = match vary {
+        Some(raw) => validate_vary_syntax(raw)?,
+        None => false,
+    };
+
+    if is_authenticated {
+        if !cc_flags.has_any_directive
+            || cc_flags.has_qualified_no_store_or_private
+            || cc_flags.has_public_or_max_age
+            || !cc_flags.has_unqualified_no_store
+            || !cc_flags.has_unqualified_private
+        {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        return Ok(());
+    }
+
+    if !vary_has_wildcard {
+        for &hdr in influencing_headers {
+            let matched = vary.is_some_and(|raw| {
+                raw.split(',')
+                    .any(|seg| trim_http_ows(seg).eq_ignore_ascii_case(hdr))
+            });
+            if !matched {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        }
+    }
+
+    Ok(())
+}

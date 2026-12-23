@@ -850,7 +850,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::auth::{
-            AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider,
+            AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksError, JwksProvider,
             JwksVerifier, Verified, sign_jwt_eddsa_with_kid, sign_jwt_hs256_with_kid,
         };
 
@@ -860,7 +860,7 @@ mod tests {
         }
 
         impl JwksProvider for DynamicProvider {
-            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
                 self.fetches.fetch_add(1, Ordering::SeqCst);
                 let entries = self
                     .keys
@@ -1024,7 +1024,7 @@ mod tests {
         use tokio::sync::Notify;
 
         use crate::auth::{
-            AuthError, AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksProvider,
+            AuthToken, Ed25519SigningKey, Ed25519VerifyingKey, JwkEntry, JwksError, JwksProvider,
             JwksVerifier, Verified, sign_jwt_eddsa_with_kid,
         };
 
@@ -1036,7 +1036,7 @@ mod tests {
         }
 
         impl JwksProvider for SlowProvider {
-            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, AuthError> {
+            async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
                 self.fetches.fetch_add(1, Ordering::SeqCst);
                 self.fetch_started.notify_one();
                 self.release_fetch.notified().await;
