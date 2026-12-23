@@ -148,33 +148,27 @@ pub fn validate_utf8_portable(input: &[u8]) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
+fn validate_utf8_avx2(_token: crate::simd_ops::Avx2Token, input: &[u8]) -> bool {
     use std::arch::x86_64::*;
 
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn load_lut16(lut: &[u8; 16]) -> __m256i {
-        // SAFETY: `lut` مصفوفة ثابتة بطول 16 بايت، ونكرّرها في مسارَي 128-بت داخل `__m256i`.
-        let lane = unsafe { _mm_loadu_si128(lut.as_ptr() as *const __m128i) };
+    fn load_lut16(lut: &[u8; 16]) -> __m256i {
+        let lane = crate::simd_ops::load_u8x16(lut);
         _mm256_broadcastsi128_si256(lane)
     }
 
     /// إزاحة 32 بايت بمقدار `16 - ALIGN` (حيث `ALIGN ∈ {15, 14, 13}` لـ `prev1`/`prev2`/`prev3`) عبر حدود مسار 128-بت.
     #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn prev_aligned<const ALIGN: i32>(curr: __m256i, prev: __m256i) -> __m256i {
+    fn prev_aligned<const ALIGN: i32>(curr: __m256i, prev: __m256i) -> __m256i {
         let prev_hi_curr_lo = _mm256_permute2x128_si256(prev, curr, 0x21);
         _mm256_alignr_epi8(curr, prev_hi_curr_lo, ALIGN)
     }
 
-    // SAFETY: الدالة داخل `#[target_feature(enable = "avx2")]` والجداول ثابتة بطول 16 بايت.
-    let (lut_b1h, lut_b1l, lut_b2h) = unsafe {
-        (
-            load_lut16(&BYTE_1_HIGH),
-            load_lut16(&BYTE_1_LOW),
-            load_lut16(&BYTE_2_HIGH),
-        )
-    };
+    let lut_b1h = load_lut16(&BYTE_1_HIGH);
+    let lut_b1l = load_lut16(&BYTE_1_LOW);
+    let lut_b2h = load_lut16(&BYTE_2_HIGH);
     let mask_0f = _mm256_set1_epi8(0x0F);
     let max_2 = _mm256_set1_epi8(0xDFu8 as i8);
     let max_3 = _mm256_set1_epi8(0xEFu8 as i8);
@@ -222,8 +216,7 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
 
     let (chunks, remainder) = input.as_chunks::<32>();
     for chunk in chunks {
-        // SAFETY: `chunk` مصفوفة صالحة بطول 32 بايت بالضبط، و `loadu` لا يشترط محاذاة 32B.
-        let curr = unsafe { _mm256_loadu_si256(chunk.as_ptr() as *const __m256i) };
+        let curr = crate::simd_ops::load_u8x32(chunk);
 
         // ملاحظة تحسين إنتاجي: تجمّع مكتبة `simdutf` كتلتَين (`64` بايتًا) عبر OR متجهي قبل فحص
         // `movemask == 0` لمضاعفة إنتاجية المسار السريع على نصوص ASCII النقية.
@@ -233,14 +226,9 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
             error = _mm256_or_si256(error, prev_incomplete);
             prev_incomplete = zero;
         } else {
-            // SAFETY: داخل `#[target_feature(enable = "avx2")]`
-            let (p1, p2, p3) = unsafe {
-                (
-                    prev_aligned::<15>(curr, prev_input),
-                    prev_aligned::<14>(curr, prev_input),
-                    prev_aligned::<13>(curr, prev_input),
-                )
-            };
+            let p1 = prev_aligned::<15>(curr, prev_input);
+            let p2 = prev_aligned::<14>(curr, prev_input);
+            let p3 = prev_aligned::<13>(curr, prev_input);
 
             let p1_hi = _mm256_and_si256(_mm256_srli_epi16(p1, 4), mask_0f);
             let p1_lo = _mm256_and_si256(p1, mask_0f);
@@ -286,18 +274,12 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn validate_utf8_neon(input: &[u8]) -> bool {
+fn validate_utf8_neon(_token: crate::simd_ops::NeonToken, input: &[u8]) -> bool {
     use std::arch::aarch64::*;
 
-    // SAFETY: `BYTE_1_HIGH` و `BYTE_1_LOW` و `BYTE_2_HIGH` مصفوفات ثابتة بطول 16 بايت بالضبط،
-    // و `vld1q_u8` يقرأ 16 بايت متتالية داخل `#[target_feature(enable = "neon")]`.
-    let (lut_b1h, lut_b1l, lut_b2h) = unsafe {
-        (
-            vld1q_u8(BYTE_1_HIGH.as_ptr()),
-            vld1q_u8(BYTE_1_LOW.as_ptr()),
-            vld1q_u8(BYTE_2_HIGH.as_ptr()),
-        )
-    };
+    let lut_b1h = crate::simd_ops::load_u8x16(&BYTE_1_HIGH);
+    let lut_b1l = crate::simd_ops::load_u8x16(&BYTE_1_LOW);
+    let lut_b2h = crate::simd_ops::load_u8x16(&BYTE_2_HIGH);
     let mask_0f = vdupq_n_u8(0x0F);
     let max_2 = vdupq_n_u8(0xDF);
     let max_3 = vdupq_n_u8(0xEF);
@@ -308,8 +290,7 @@ unsafe fn validate_utf8_neon(input: &[u8]) -> bool {
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0xDF,
         0xBF,
     ];
-    // SAFETY: `INCOMPLETE_LIMITS` مصفوفة ثابتة بطول 16 بايت بالضبط، و `vld1q_u8` يقرأ 16 بايت متتالية.
-    let incomplete_limits = unsafe { vld1q_u8(INCOMPLETE_LIMITS.as_ptr()) };
+    let incomplete_limits = crate::simd_ops::load_u8x16(&INCOMPLETE_LIMITS);
 
     let mut prev_input = zero;
     let mut prev_incomplete = zero;
@@ -317,8 +298,7 @@ unsafe fn validate_utf8_neon(input: &[u8]) -> bool {
 
     let (chunks, remainder) = input.as_chunks::<16>();
     for chunk in chunks {
-        // SAFETY: `chunk` مصفوفة صالحة بطول 16 بايت بالضبط (`&[u8; 16]`)، و `vld1q_u8` لا يشترط محاذاة 16B.
-        let curr = unsafe { vld1q_u8(chunk.as_ptr()) };
+        let curr = crate::simd_ops::load_u8x16(chunk);
 
         if vmaxvq_u8(curr) < 0x80 {
             // مسار ASCII السريع: كل البايتات < 0x80، نتحقق فقط من عدم وجود تسلسل مبتور من الكتلة السابقة
@@ -375,14 +355,14 @@ unsafe fn validate_utf8_neon(input: &[u8]) -> bool {
 /// مع مسار احتياطي محمول مطابق لجميع المعماريات.
 pub fn validate_utf8_simd(input: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وجميع التحميلات تستخدم `loadu` على كتل 32 بايت صالحة.
-        return unsafe { validate_utf8_avx2(input) };
+    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+        return unsafe { validate_utf8_avx2(token, input) };
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم NEON، وجميع التحميلات تستخدم `vld1q_u8` على كتل 16 بايت صالحة.
-        return unsafe { validate_utf8_neon(input) };
+    if let Some(token) = crate::simd_ops::NeonToken::summon() {
+        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        return unsafe { validate_utf8_neon(token, input) };
     }
     validate_utf8_portable(input)
 }
@@ -404,9 +384,9 @@ mod tests {
             "simd mismatch on {input:02X?}"
         );
         #[cfg(target_arch = "aarch64")]
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            // SAFETY: تحقّقنا من دعم NEON وقت التشغيل قبل استدعاء النواة المتجهية مباشرة.
-            let neon = unsafe { validate_utf8_neon(input) };
+        if let Some(token) = crate::simd_ops::NeonToken::summon() {
+            // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+            let neon = unsafe { validate_utf8_neon(token, input) };
             assert_eq!(neon, expected, "neon mismatch on {input:02X?}");
         }
     }

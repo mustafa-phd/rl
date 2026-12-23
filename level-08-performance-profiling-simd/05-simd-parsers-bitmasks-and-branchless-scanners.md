@@ -53,7 +53,7 @@ fn main() {
 - **`((str_mask as i8) >> 7) as u8` (الإزاحة الحسابية لتمديد الإشارة):** التحويل إلى `i8` يجعل الإزاحة اليمينية `>> 7` **حسابية (Arithmetic Shift)** تنسخ البت 7 إلى كل البتات الثمانية: إمّا `0x00` (خارج النص) أو `0xFF` (داخل النص) لترحيل الحالة للكتلة التالية بلا `if`.
 - **`active.trailing_zeros()` و `active &= active - 1`:** تُترجم `trailing_zeros()` إلى تعليمة `tzcnt`/`ctz` العتادية لمعرفة موقع أدنى بت مضاء في دورة واحدة، ويمسح `active &= active - 1` (تعليمة `blsr` على BMI1) ذلك البت فقط دون تفرّع.
 - **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
-- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]`:** تُصرّف الدالة على `x86_64` وتفعّل `AVX2` داخلها (منذ **Rust 1.86** يجوز وضعها على `fn` آمنة)، لكن استدعاءها من مستدعٍ عادي يتطلب `unsafe` بعد فحص **`is_x86_feature_detected!("avx2")`** لتفادي **`SIGILL` / UB**.
+- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]` على `fn` آمنة (`target_feature_11`):** في Rust 2024 تُكتب نوى SIMD ودوال `classify_64` كدوال **`fn` آمنة** (لا `unsafe fn`) تستقبل كتلة **`&[u8; 64]`** بدل مؤشر خام `*const u8` وتستدعي بدائيات تحميل آمنة معزولة في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)، بينما يثبت رمز قدرة صفري الحجم (`Avx2Token` / `Avx2PclmulToken` / `NeonToken`) فحص العتاد مرة واحدة عند الحد الآمن لتفادي **`SIGILL` / UB**.
 
 #### التطبيق العملي ومختبر البداية
 
@@ -146,10 +146,18 @@ fn main() {
 - **تحويل النتيجة إلى قناع 64-بت:** مقارنة `(lo & hi) == 0` بـ `_mm256_cmpeq_epi8` ثم `_mm256_movemask_epi8` تعطينا `non_s0` (32 بتًا للـ 32 بايت الأولى) و `non_s1` (32 بتًا للـ 32 بايت التالية)، وعكسهما يعطي: `struct_mask = !(non_s0 | (non_s1 << 32))`.
 
 ```rust
-// ✅ تصنيف 64 بايت دفعة واحدة بجدولَي Nibble عبر AVX2 (_mm256_shuffle_epi8) و NEON + مسار احتياطي محمول
+// ✅ تصنيف 64 بايت بجدولَي Nibble عبر دوال `#[target_feature]` آمنة + تحميل `&[u8; 32]`/`&[u8; 16]` (صفر `unsafe` في جسم النواة)
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
+#[inline]
+fn load_u8x32(src: &[u8; 32]) -> std::arch::x86_64::__m256i {
+    // SAFETY: `src` مرجع مصفوفة صالحة بطول 32 بايت، و `_mm256_loadu_si256` لا يشترط محاذاة 32B.
+    unsafe { std::arch::x86_64::_mm256_loadu_si256(src.as_ptr().cast()) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
     let lo_tbl = _mm256_setr_epi8(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
@@ -159,9 +167,9 @@ unsafe fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
     );
-    let (mask_0f, zero, ptr) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256(), block.as_ptr());
-    // SAFETY: `block` مصفوفة بطول 64 بايت بالضبط، والتحميل غير المحاذي (`loadu`) يقرأ `[0..32)` و `[32..64)` داخل حدودها.
-    let (v0, v1) = unsafe { (_mm256_loadu_si256(ptr as *const __m256i), _mm256_loadu_si256(ptr.add(32) as *const __m256i)) };
+    let (mask_0f, zero) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256());
+    let (halves, _) = block.as_chunks::<32>();
+    let (v0, v1) = (load_u8x32(&halves[0]), load_u8x32(&halves[1]));
     let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
     let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
     let non_s0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), zero)) as u32 as u64;
@@ -181,17 +189,22 @@ fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
+#[inline]
+fn load_u8x16(src: &[u8; 16]) -> std::arch::aarch64::uint8x16_t {
+    // SAFETY: `src` مرجع مصفوفة صالحة بطول 16 بايت.
+    unsafe { std::arch::aarch64::vld1q_u8(src.as_ptr()) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
     use std::arch::aarch64::*;
     const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
     const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
     const BIT_WEIGHTS: [u8; 16] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80];
-    let ptr = block.as_ptr();
-    // SAFETY: `block` طوله 64 بايت، والجداول الثابتة بطول 16 بايت بالضبط.
-    let (lo_tbl, hi_tbl, bit_mask, v0, v1, v2, v3) = unsafe {
-        (vld1q_u8(LO_LANE.as_ptr()), vld1q_u8(HI_LANE.as_ptr()), vld1q_u8(BIT_WEIGHTS.as_ptr()),
-         vld1q_u8(ptr), vld1q_u8(ptr.add(16)), vld1q_u8(ptr.add(32)), vld1q_u8(ptr.add(48)))
-    };
+    let (q, _) = block.as_chunks::<16>();
+    let (lo_tbl, hi_tbl, bit_mask) = (load_u8x16(&LO_LANE), load_u8x16(&HI_LANE), load_u8x16(&BIT_WEIGHTS));
+    let (v0, v1, v2, v3) = (load_u8x16(&q[0]), load_u8x16(&q[1]), load_u8x16(&q[2]), load_u8x16(&q[3]));
     let mask_0f = vdupq_n_u8(0x0F);
     let classify = |v: uint8x16_t| -> uint8x16_t {
         let m = vtstq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v, mask_0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v)));
@@ -205,12 +218,12 @@ unsafe fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
 fn classify_struct_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 و `block` طوله 64 بايت بالضبط مع `loadu`.
+        // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
         return unsafe { classify_struct_64_avx2(block) };
     }
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا من دعم NEON و `block` طوله 64 بايت بالضبط.
+        // SAFETY: تحقّقنا من دعم NEON قبل استدعاء النواة الآمنة.
         return unsafe { classify_struct_64_neon(block) };
     }
     classify_struct_64_portable(block)
@@ -326,7 +339,7 @@ fn prefix_xor_u64(mut mask: u64) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
-unsafe fn prefix_xor_pclmul(mask: u64) -> u64 {
+fn prefix_xor_pclmul(mask: u64) -> u64 {
     use std::arch::x86_64::*;
     let v = _mm_set_epi64x(0, mask as i64);
     let all_ones = _mm_set1_epi8(-1);
@@ -336,7 +349,7 @@ unsafe fn prefix_xor_pclmul(mask: u64) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
-unsafe fn prefix_xor_pmull(mask: u64) -> u64 {
+fn prefix_xor_pmull(mask: u64) -> u64 {
     use std::arch::aarch64::*;
     // الضرب بلا حمل في u64::MAX داخل GF(2) ينتج XOR التراكمي لـ 64 بت في تعليمة واحدة
     vmull_p64(mask, !0u64) as u64
@@ -390,16 +403,21 @@ fn main() {
 - **المرحلة 2 (تقطيع صفري النسخ ودمج BPE):** تدور الحلقة على البتات المضاءة فقط في `boundary_mask` (`trailing_zeros` / `blsr`) لإنتاج شرائح `&[u8]` متجاورة، ثم تجري خوارزمية دمج أزواج البايتات (**BPE Merge**) فوق مصفوفة معرّفات رقمية مضغوطة (`Vec<u32>`) بدل تخصيص `String` لكل رمز.
 
 ```rust
-// ✅ نواة gigatoken: قناع استمرار UTF-8 (`i8 < -64`) + تقطيع `boundary_mask` صفري النسخ على عربي/ASCII
+// ✅ نواة gigatoken: قناع استمرار UTF-8 (`i8 < -64`) بدالة `#[target_feature]` آمنة + تقطيع `boundary_mask` صفري النسخ
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn cont_mask_64_avx2(block: &[u8; 64]) -> u64 {
+#[inline]
+fn load_u8x32(src: &[u8; 32]) -> std::arch::x86_64::__m256i {
+    // SAFETY: `src` مرجع مصفوفة صالحة بطول 32 بايت، و `loadu` لا يشترط محاذاة 32B.
+    unsafe { std::arch::x86_64::_mm256_loadu_si256(src.as_ptr().cast()) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn cont_mask_64_avx2(block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
-    let ptr = block.as_ptr();
-    // SAFETY: `block` بطول 64 بايت بالضبط، و `loadu` لا يشترط محاذاة 32B.
-    let (v0, v1) = unsafe {
-        (_mm256_loadu_si256(ptr as *const __m256i), _mm256_loadu_si256(ptr.add(32) as *const __m256i))
-    };
+    let (halves, _) = block.as_chunks::<32>();
+    let (v0, v1) = (load_u8x32(&halves[0]), load_u8x32(&halves[1]));
     let neg64 = _mm256_set1_epi8(-64); // -64 > v  <=>  v in 0x80..=0xBF (بايتات استمرار UTF-8)
     // تحويل i32 -> u32 -> u64 يمنع تمديد بتّ الإشارة (البت 31) إلى البتات العليا 32..63
     let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
@@ -521,7 +539,7 @@ fn main() {
 
 > **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
 
-- **ملاحظة معمارية (`ARM64 NEON`):** توفّر الماسحات الأربعة في المستوى الثامن — **`scanner.rs`** و **`gigatoken.rs`** و **`utf8.rs`** و **`simdxml.rs`** — مسارات **`ARM64 NEON`** أصلية على `aarch64` (`Apple Silicon`/`AWS Graviton`) باستخدام `vqtbl1q_u8` و `vpaddq_u8` (عبر `neon_movemask_64` المشترك في `lib.rs`) إلى جانب مسارات `AVX2` والمسار المحمول الآمن.
+- **ملاحظة معمارية (`ARM64 NEON` و `simd_ops.rs`):** توفّر الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) مسارَي **`AVX2`** و **`ARM64 NEON`** أصليَّين، وتشترك جميعها في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لرموز القدرات وبدائيات التحميل المطبّعة (`&[u8; 64]`/`&[u8; 32]`/`&[u8; 16]`) فتبقى كل دوال `classify_64` خاليةً من `unsafe`.
 
 ### أ.3 معمارية المرحلة 2 في `simdjson`: شريط `u64` المفهرَس للقفز، تحليل الأعداد (`Eisel-Lemire`)، و `On-Demand`
 
