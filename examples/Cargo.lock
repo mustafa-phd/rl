@@ -1463,6 +1463,9 @@ version = "0.1.0"
 [[package]]
 name = "level-02-auth-fsm"
 version = "0.1.0"
+dependencies = [
+ "subtle",
+]
 
 [[package]]
 name = "level-03-cli"
@@ -1584,6 +1587,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "subtle",
+ "thiserror 2.0.21",
  "token-primitives",
  "zeroize",
 ]

@@ -21,7 +21,8 @@ use tower::{
 };
 
 use crate::auth::{
-    Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList, verify_jwt_hs256_with_revocation,
+    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList,
+    verify_jwt_hs256_with_revocation,
 };
 #[cfg(test)]
 use crate::libsql_store::LibsqlError;
@@ -134,9 +135,9 @@ pub struct CreateItemRequest {
 }
 
 /// استجابة فحص الجاهزية (`GET /health`).
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct HealthResponse {
-    pub status: String,
+    pub status: &'static str,
 }
 
 /// استجابة المسار المحمي (`GET /me`) بعد نجاح مستخرج الرمز الحامل (`Bearer`).
@@ -178,14 +179,14 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
 
         let token = extract_bearer_token(auth_header).ok_or(StatusCode::UNAUTHORIZED)?;
 
-        let policy = JwtValidationPolicy {
-            expected_iss: state.auth_issuer.clone(),
-            expected_aud: state.auth_audience.clone(),
-            expected_typ: "JWT".to_string(),
-            now_unix: state.now_unix(),
-            leeway_secs: 0,
-            max_ttl_secs: 3_600,
-        };
+        let policy = JwtValidationPolicy::strict(
+            &state.auth_issuer,
+            &state.auth_audience,
+            Some("JWT"),
+            state.now_unix(),
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        );
 
         let claims =
             verify_jwt_hs256_with_revocation(token, &state.auth_key, &policy, &state.revocations)
@@ -200,14 +201,12 @@ async fn me(AuthenticatedUser(claims): AuthenticatedUser) -> Json<MeResponse> {
         sub: claims.sub,
         iss: claims.iss,
         aud: claims.aud.as_display_string(),
-        jti: claims.jti,
+        jti: claims.jti.unwrap_or_default(),
     })
 }
 
 async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok".to_string(),
-    })
+    Json(HealthResponse { status: "ok" })
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, StatusCode> {
@@ -216,9 +215,7 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Result<Json<HealthRespons
         .count_items()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Json(HealthResponse {
-        status: "ok".to_string(),
-    }))
+    Ok(Json(HealthResponse { status: "ok" }))
 }
 
 async fn create_item(
@@ -353,13 +350,8 @@ mod tests {
 
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            body,
-            HealthResponse {
-                status: "ok".to_string()
-            }
-        );
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, serde_json::json!({ "status": "ok" }));
     }
 
     #[tokio::test]
@@ -445,13 +437,8 @@ mod tests {
 
             assert_eq!(resp.status(), StatusCode::OK, "probe {path} should succeed");
             let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-            let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(
-                body,
-                HealthResponse {
-                    status: "ok".to_string()
-                }
-            );
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body, serde_json::json!({ "status": "ok" }));
         }
     }
 
@@ -703,8 +690,8 @@ mod tests {
             sub: "alice-42".to_string(),
             iss: state.auth_issuer.clone(),
             aud: Audience::Single(state.auth_audience.clone()),
-            jti: "jti-session-1".to_string(),
-            iat: DEFAULT_AUTH_NOW_UNIX - 50,
+            jti: Some("jti-session-1".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
             exp: DEFAULT_AUTH_NOW_UNIX + 300,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
         };
@@ -771,7 +758,7 @@ mod tests {
 
         // 4. رمز منتهي الصلاحية -> 401 Unauthorized
         let expired_claims = JwtClaims {
-            jti: "jti-expired".to_string(),
+            jti: Some("jti-expired".to_string()),
             exp: DEFAULT_AUTH_NOW_UNIX - 1,
             ..valid_claims.clone()
         };
@@ -791,7 +778,7 @@ mod tests {
 
         // 5. رمز بـ jti فارغ -> 401 Unauthorized (فشل مغلق عند تفعيل فحص الإلغاء)
         let empty_jti_claims = JwtClaims {
-            jti: "".to_string(),
+            jti: Some(String::new()),
             ..valid_claims.clone()
         };
         let empty_jti_token = sign_jwt_hs256(&state.auth_key, &empty_jti_claims).unwrap();
@@ -876,14 +863,14 @@ mod tests {
                     .and_then(extract_bearer_token)
                     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-                let policy = JwtValidationPolicy {
-                    expected_iss: "https://auth.example.test".to_string(),
-                    expected_aud: "level-05-api".to_string(),
-                    expected_typ: "JWT".to_string(),
-                    now_unix: state.now_unix.load(Ordering::Relaxed),
-                    leeway_secs: 0,
-                    max_ttl_secs: 3_600,
-                };
+                let policy = JwtValidationPolicy::strict(
+                    "https://auth.example.test",
+                    "level-05-api",
+                    Some("JWT"),
+                    state.now_unix.load(Ordering::Relaxed),
+                    0,
+                    Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+                );
 
                 let verified = AuthToken::from_raw(raw)
                     .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
@@ -924,8 +911,8 @@ mod tests {
             sub: "bob-7".to_string(),
             iss: "https://auth.example.test".to_string(),
             aud: Audience::Single("level-05-api".to_string()),
-            jti: "jti-rot-1".to_string(),
-            iat: DEFAULT_AUTH_NOW_UNIX - 10,
+            jti: Some("jti-rot-1".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
         };
@@ -983,7 +970,9 @@ mod tests {
         assert_eq!(resp_unknown.status(), StatusCode::UNAUTHORIZED);
 
         // 4. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
-        state.revocations.revoke_until(&claims.jti, claims.exp);
+        state
+            .revocations
+            .revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
         let resp_revoked = app
             .oneshot(
                 Request::builder()
@@ -1048,14 +1037,14 @@ mod tests {
                     .and_then(extract_bearer_token)
                     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-                let policy = JwtValidationPolicy {
-                    expected_iss: "https://auth.example.test".to_string(),
-                    expected_aud: "level-05-api".to_string(),
-                    expected_typ: "JWT".to_string(),
-                    now_unix: DEFAULT_AUTH_NOW_UNIX,
-                    leeway_secs: 0,
-                    max_ttl_secs: 3_600,
-                };
+                let policy = JwtValidationPolicy::strict(
+                    "https://auth.example.test",
+                    "level-05-api",
+                    Some("JWT"),
+                    DEFAULT_AUTH_NOW_UNIX,
+                    0,
+                    Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+                );
 
                 let verified = AuthToken::from_raw(raw)
                     .verify_with_jwks(&state.verifier, &policy, Some(&state.revocations))
@@ -1101,8 +1090,8 @@ mod tests {
             sub: "carol-9".to_string(),
             iss: "https://auth.example.test".to_string(),
             aud: Audience::Single("level-05-api".to_string()),
-            jti: "jti-slow-1".to_string(),
-            iat: DEFAULT_AUTH_NOW_UNIX - 10,
+            jti: Some("jti-slow-1".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
         };
@@ -1258,8 +1247,8 @@ mod tests {
             sub: "alice-rfc9110".to_string(),
             iss: state.auth_issuer.clone(),
             aud: Audience::Single(state.auth_audience.clone()),
-            jti: "jti-rfc9110".to_string(),
-            iat: DEFAULT_AUTH_NOW_UNIX - 30,
+            jti: Some("jti-rfc9110".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
             exp: DEFAULT_AUTH_NOW_UNIX + 300,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
         };
@@ -1376,14 +1365,14 @@ mod tests {
                     .and_then(extract_bearer_token)
                     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-                let policy = JwtValidationPolicy {
-                    expected_iss: "https://auth.example.test".to_string(),
-                    expected_aud: "level-05-api".to_string(),
-                    expected_typ: "JWT".to_string(),
-                    now_unix: state.now_unix.load(Ordering::Relaxed),
-                    leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-                    max_ttl_secs: 3_600,
-                };
+                let policy = JwtValidationPolicy::strict(
+                    "https://auth.example.test",
+                    "level-05-api",
+                    Some("JWT"),
+                    state.now_unix.load(Ordering::Relaxed),
+                    DEFAULT_JWT_MAX_LEEWAY_SECS,
+                    Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+                );
 
                 let claims = verify_jwt_hs256_with_revocation(
                     raw,
@@ -1413,8 +1402,8 @@ mod tests {
             sub: "leeway-user".to_string(),
             iss: "https://auth.example.test".to_string(),
             aud: Audience::Single("level-05-api".to_string()),
-            jti: "jti-leeway-web-1".to_string(),
-            iat: DEFAULT_AUTH_NOW_UNIX - 30,
+            jti: Some("jti-leeway-web-1".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
             exp: DEFAULT_AUTH_NOW_UNIX + 300,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
         };
@@ -1439,7 +1428,9 @@ mod tests {
         assert_eq!(ok_resp.status(), StatusCode::OK);
 
         // بعد الإلغاء بـ claims.exp وتشغيل prune_expired(claims.exp): لا يُبعَث الرمز أبدًا خلال [exp, exp + 30)
-        state.revocations.revoke_until(&claims.jti, claims.exp);
+        state
+            .revocations
+            .revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
         assert_eq!(state.revocations.prune_expired(claims.exp), 0);
 
         for ts in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {

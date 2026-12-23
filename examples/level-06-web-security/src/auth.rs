@@ -2,77 +2,35 @@
 //!
 //! يضمّ هذا النموذج:
 //! - [`CanonicalEmail`]: تطبيع البريد لمنع هجمات Pre-Hijacking وإعادة التسجيل الملتبسة.
-//! - [`validate_jwt_hs256`] و [`JwtPolicy`]: تحقق صارم من ترويسة ومطالبات JWT ضد `alg: none`،
-//!   الخلط بين الخوارزميات، اجتياز المسار عبر `kid`، وروابط `jku`/`x5u` غير الموثوقة.
+//! - [`validate_jwt_hs256`] و [`JwtValidationPolicy`]: تحقق صارم من ترويسة ومطالبات JWT ضد `alg: none`،
+//!   الخلط بين الخوارزميات، اجتياز المسار عبر `kid`، وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
 //! - [`AuthSession`]: آلة حالة `Typestate` باستخدام `PhantomData` تمنع تنفيذ العمليات الحساسة قبل `MFA`.
 //! - [`constant_time_eq`] و [`LoginRateLimiter`]: مقارنة ثابتة الزمن ومقاومة التخمين بالقوة الغاشمة.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv6Addr;
-use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{
-    AlgorithmPolicy, JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
-};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use token_primitives::{
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience, JwtHeader,
-    MIN_OAUTH_STATE_ENTROPY_BITS,
+    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
+    JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
+    MIN_OAUTH_STATE_ENTROPY_BITS, PrimitiveError, constant_time_eq, is_allowed_https_url,
 };
 
-const MIN_HMAC_SECRET_LEN: usize = 32;
 const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
 /// أخطاء المصادقة والهوية والتحقق من JWT.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AuthError {
+    #[error(transparent)]
+    Jwt(#[from] JwtError),
+    #[error(transparent)]
+    Primitive(#[from] PrimitiveError),
     #[error("invalid email address")]
     InvalidEmail,
-    #[error("HMAC secret must be at least 32 bytes")]
-    WeakSecret,
-    #[error("malformed JWT structure")]
-    MalformedJwt,
-    #[error("invalid base64url encoding")]
-    InvalidBase64Url,
-    #[error("invalid JSON in JWT segment")]
-    InvalidJson,
-    #[error("algorithm 'none' is explicitly forbidden")]
-    AlgNoneForbidden,
-    #[error("JWT algorithm '{0}' is not in the expected allowlist")]
-    DisallowedAlgorithm(String),
-    #[error("unsafe JWT kid header value")]
-    UnsafeKid,
-    #[error("untrusted JWT jku/x5u URL")]
-    UntrustedKeyUrl,
-    #[error("JWT signature verification failed")]
-    InvalidSignature,
-    #[error("JWT contains unsupported critical (crit) header parameter")]
-    UnsupportedCritHeader,
-    #[error("JWT typ header is missing or does not match expected type")]
-    InvalidTokenType,
-    #[error("JWT token has expired")]
-    TokenExpired,
-    #[error("JWT token is not yet valid (nbf)")]
-    TokenNotYetValid,
-    #[error("JWT has an invalid temporal window (nbf >= exp)")]
-    InvalidTimeWindow,
-    #[error("JWT issued-at (iat) claim is in the future beyond clock skew")]
-    InvalidIssuedAt,
-    #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
-    ExcessiveLeeway {
-        leeway_secs: u64,
-        max_leeway_secs: u64,
-    },
-    #[error("JWT token exceeds maximum allowed age")]
-    TokenTooOld,
-    #[error("JWT issuer mismatch")]
-    InvalidIssuer,
-    #[error("JWT audience mismatch")]
-    InvalidAudience,
     #[error("invalid credentials")]
     InvalidCredentials,
     #[error("invalid MFA code")]
@@ -81,34 +39,6 @@ pub enum AuthError {
     AccountLocked { unlock_at: u64 },
     #[error("client IP/subnet temporarily rate-limited until unix timestamp {unlock_at}")]
     IpRateLimited { unlock_at: u64 },
-}
-
-impl From<JwtError> for AuthError {
-    fn from(err: JwtError) -> Self {
-        match err {
-            JwtError::MalformedToken => Self::MalformedJwt,
-            JwtError::InvalidBase64Url => Self::InvalidBase64Url,
-            JwtError::InvalidJson => Self::InvalidJson,
-            JwtError::AlgNoneForbidden(_) => Self::AlgNoneForbidden,
-            JwtError::DisallowedAlgorithm(alg) => Self::DisallowedAlgorithm(alg),
-            JwtError::UnsupportedCriticalHeader(_) => Self::UnsupportedCritHeader,
-            JwtError::UnsafeKid => Self::UnsafeKid,
-            JwtError::UntrustedKeyUrl => Self::UntrustedKeyUrl,
-            JwtError::InvalidTokenType { .. } => Self::InvalidTokenType,
-            JwtError::ExcessiveLeeway {
-                leeway_secs,
-                max_leeway_secs,
-            } => Self::ExcessiveLeeway {
-                leeway_secs,
-                max_leeway_secs,
-            },
-            JwtError::InvalidTimeWindow { .. } => Self::InvalidTimeWindow,
-            JwtError::InvalidIssuedAt { .. } => Self::InvalidIssuedAt,
-            JwtError::TokenExpired { .. } => Self::TokenExpired,
-            JwtError::TokenNotYetValid { .. } => Self::TokenNotYetValid,
-            JwtError::TokenLifetimeExceeded { .. } => Self::TokenTooOld,
-        }
-    }
 }
 
 /// بريد إلكتروني مطبَّع بشكل حتمي لمنع ازدواجية الحسابات وهجمات Pre-Hijacking.
@@ -182,84 +112,6 @@ impl CanonicalEmail {
     }
 }
 
-/// الخوارزميات المسموح بها صراحةً في سياسة التحقق من JWT.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JwtAlgorithm {
-    Hs256,
-    Rs256,
-    EdDsa,
-}
-
-impl JwtAlgorithm {
-    /// الاسم المعياري للخوارزمية في ترويسة JWT.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Hs256 => "HS256",
-            Self::Rs256 => "RS256",
-            Self::EdDsa => "EdDSA",
-        }
-    }
-}
-
-/// مطالبات JWT القياسية.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct JwtClaims {
-    pub sub: String,
-    pub iss: String,
-    pub aud: JwtAudience,
-    pub exp: u64,
-    #[serde(
-        default,
-        deserialize_with = "token_primitives::deserialize_non_null_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub nbf: Option<u64>,
-    #[serde(
-        default,
-        deserialize_with = "token_primitives::deserialize_non_null_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub iat: Option<u64>,
-}
-
-/// سياسة التحقق الصارمة لـ JWT (قائمة سماح للخوارزميات، `typ`، المُصدِر، الجمهور، انحراف الساعة،
-/// السقف الأقصى لعمر الرمز، ومضيفي `jku`).
-#[derive(Debug, Clone)]
-pub struct JwtPolicy {
-    pub allowed_algorithms: Vec<JwtAlgorithm>,
-    pub expected_issuer: String,
-    pub expected_audience: String,
-    pub allowed_jku_hosts: Vec<String>,
-    /// القيمة المتوقّعة لترويسة `typ` (الافتراضي `Some("JWT")`).
-    pub expected_typ: Option<String>,
-    /// أقصى انحراف مسموح به للساعة بالثواني عند فحص `iat` المستقبلي (الافتراضي 30 ثانية).
-    pub max_clock_skew_secs: u64,
-    /// السقف الأقصى لعمر الرمز بالثواني منذ `iat` (أو مدة الصلاحية المتبقية إن غاب `iat`).
-    pub max_token_age_secs: Option<u64>,
-}
-
-impl JwtPolicy {
-    /// سياسة HS256 قياسية لا تسمح بأي روابط مفاتيح خارجية `jku`/`x5u` وتفرض `typ: "JWT"`.
-    pub fn strict_hs256(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
-        Self {
-            allowed_algorithms: vec![JwtAlgorithm::Hs256],
-            expected_issuer: issuer.into(),
-            expected_audience: audience.into(),
-            allowed_jku_hosts: Vec::new(),
-            expected_typ: Some("JWT".to_string()),
-            max_clock_skew_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        }
-    }
-}
-
-/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم
-/// وعلى المنفذ القياسي `443` فقط (أو `host:port` صريحًا في `allowed_hosts`؛ لتخصيص المنافذ عبر قائمة
-/// منفصلة استخدم [`is_allowed_https_url_with_ports`]).
-pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
-    token_primitives::is_allowed_https_url(url, allowed_hosts)
-}
-
 fn is_valid_bare_allowlist_host(host: &str) -> bool {
     if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return inner.parse::<Ipv6Addr>().is_ok();
@@ -287,96 +139,34 @@ pub fn is_allowed_https_url_with_ports(
     token_primitives::is_allowed_https_url(url, &expanded)
 }
 
-/// يتحقق من أمان ترويسة JWT ضد `alg: none`، الخلط بين الخوارزميات (بفشل مغلق عبر `AlgorithmPolicy::AllowList`)،
-/// `crit` غير المدعومة (RFC 7515 §4.1.11)، `kid` traversal (بما في ذلك `"."`)، روابط `jku`/`x5u`
-/// غير الموثوقة (مع تثبيت المنفذ)، وتطابق `typ` عبر التفويض المباشر إلى `token-primitives`.
-pub fn validate_jwt_header(header: &JwtHeader, policy: &JwtPolicy) -> Result<(), AuthError> {
-    let allowed_algs: Vec<&str> = policy
-        .allowed_algorithms
-        .iter()
-        .map(|alg| alg.as_str())
-        .collect();
-    let shared_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(&allowed_algs),
-        expected_typ: policy.expected_typ.as_deref(),
-        allowed_jku_hosts: &policy.allowed_jku_hosts,
-        validate_kid_chars: true,
-    };
-    Ok(token_primitives::validate_jwt_header(
-        header,
-        &shared_policy,
+/// يتحقق من أمان ترويسة JWT عبر التفويض المباشر إلى [`token_primitives::validate_jwt_header`].
+pub fn validate_jwt_header(
+    header: &JwtHeader,
+    policy: &JwtHeaderPolicy<'_>,
+) -> Result<(), AuthError> {
+    Ok(token_primitives::validate_jwt_header(header, policy)?)
+}
+
+/// ينشئ JWT موقَّعًا بـ `HS256` باستخدام مفتاح [`Hs256Key`] محمي بـ `ZeroizeOnDrop`
+/// عبر التفويض إلى [`token_primitives::sign_jwt_hs256_with_header`].
+pub fn sign_jwt_hs256(
+    key: &Hs256Key,
+    header: &JwtHeader,
+    claims: &JwtClaims,
+) -> Result<String, AuthError> {
+    Ok(token_primitives::sign_jwt_hs256_with_header(
+        key, header, claims,
     )?)
 }
 
-/// ينشئ JWT موقَّعًا بـ HS256 (مفيد للاختبارات والتجارب المرجعية).
-pub fn sign_jwt_hs256(
-    header: &JwtHeader,
-    claims: &JwtClaims,
-    secret: &[u8],
-) -> Result<String, AuthError> {
-    if secret.len() < MIN_HMAC_SECRET_LEN {
-        return Err(AuthError::WeakSecret);
-    }
-    let header_json = serde_json::to_vec(header).map_err(|_| AuthError::InvalidJson)?;
-    let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
-    let signing_input = format!(
-        "{}.{}",
-        base64url_encode(&header_json),
-        base64url_encode(&claims_json)
-    );
-
-    let tag = token_primitives::compute_hs256_mac(secret, signing_input.as_bytes());
-
-    Ok(format!("{signing_input}.{}", base64url_encode(&tag)))
-}
-
-/// يتحقق بشكل صارم من JWT موقَّع بـ HS256 (الترويسة، التوقيع بزمن ثابت، `exp`/`nbf`/`iss`/`aud`).
+/// يتحقق بشكل صارم من JWT موقَّع بـ `HS256` دون أي تخصيصات `String` لمدخل التوقيع أو السياسة
+/// عبر التفويض إلى [`token_primitives::verify_jwt_hs256`].
 pub fn validate_jwt_hs256(
     token: &str,
-    secret: &[u8],
-    policy: &JwtPolicy,
-    now_unix: u64,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, AuthError> {
-    if secret.len() < MIN_HMAC_SECRET_LEN {
-        return Err(AuthError::WeakSecret);
-    }
-    token_primitives::validate_jwt_leeway(policy.max_clock_skew_secs)?;
-    let (h_b64, c_b64, sig_b64) = token_primitives::split_jwt_parts(token, true)?;
-    let header = token_primitives::decode_jwt_header(h_b64)?;
-    validate_jwt_header(&header, policy)?;
-    if header.alg != JwtAlgorithm::Hs256.as_str() {
-        return Err(AuthError::DisallowedAlgorithm(header.alg));
-    }
-
-    let provided_sig = base64url_decode(sig_b64)?;
-    let signing_input = format!("{h_b64}.{c_b64}");
-    let expected_sig = token_primitives::compute_hs256_mac(secret, signing_input.as_bytes());
-
-    if !constant_time_eq(&expected_sig, &provided_sig) {
-        return Err(AuthError::InvalidSignature);
-    }
-
-    let claims_bytes = base64url_decode(c_b64)?;
-    let claims: JwtClaims =
-        serde_json::from_slice(&claims_bytes).map_err(|_| AuthError::InvalidJson)?;
-
-    token_primitives::validate_jwt_temporal_claims(
-        &JwtTemporalClaims {
-            iat: claims.iat,
-            nbf: claims.nbf,
-            exp: claims.exp,
-        },
-        &JwtTemporalPolicy::strict_exp_nbf(now_unix, policy.max_clock_skew_secs)
-            .with_max_token_age(policy.max_token_age_secs),
-    )?;
-    if claims.iss != policy.expected_issuer {
-        return Err(AuthError::InvalidIssuer);
-    }
-    if !claims.aud.contains(&policy.expected_audience) {
-        return Err(AuthError::InvalidAudience);
-    }
-
-    Ok(claims)
+    Ok(token_primitives::verify_jwt_hs256(token, key, policy)?)
 }
 
 // ----------------------------------------------------------------------------
@@ -570,11 +360,6 @@ impl AuthSession<MfaVerified> {
 // ----------------------------------------------------------------------------
 // Constant-Time Comparison & Brute-Force Lockout Window
 // ----------------------------------------------------------------------------
-
-/// مقارنة ثابتة الزمن للأسرار ورموز OTP والتوقيعات عبر `subtle::ConstantTimeEq`.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.ct_eq(b).into()
-}
 
 /// التحقق من رمز OTP بزمن ثابت.
 pub fn verify_otp_constant_time(expected: &str, provided: &str) -> bool {
@@ -949,24 +734,21 @@ impl LoginRateLimiter {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Base64url (RFC 4648 §5, no padding — delegated to `token-primitives`)
-// ----------------------------------------------------------------------------
-
-pub(crate) fn base64url_encode(input: &[u8]) -> String {
-    token_primitives::base64url_encode(input)
-}
-
-pub(crate) fn base64url_decode(input: &str) -> Result<Vec<u8>, AuthError> {
-    if input.is_empty() {
-        return Err(AuthError::InvalidBase64Url);
-    }
-    token_primitives::base64url_decode(input).map_err(|_| AuthError::InvalidBase64Url)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strict_hs256_policy(now_unix: u64) -> JwtValidationPolicy<'static> {
+        JwtValidationPolicy::strict(
+            "https://auth.example.com",
+            "api.example.com",
+            Some("JWT"),
+            now_unix,
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
+        .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS)
+    }
 
     #[test]
     fn canonical_email_prevents_case_and_whitespace_prehijacking() {
@@ -995,8 +777,8 @@ mod tests {
 
     #[test]
     fn jwt_validates_happy_path_and_rejects_attacks() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let key = Hs256Key::new(*b"super-strong-jwt-hmac-key-32byte");
+        let wrong_key = Hs256Key::new(*b"wrong-jwt-hmac-secret-at-least32");
         let header = JwtHeader {
             alg: "HS256".into(),
             typ: Some("JWT".into()),
@@ -1009,48 +791,44 @@ mod tests {
             sub: "user-42".into(),
             iss: "https://auth.example.com".into(),
             aud: "api.example.com".into(),
+            jti: None,
             exp: 2_000,
             nbf: Some(1_000),
             iat: Some(1_000),
         };
 
-        let token = sign_jwt_hs256(&header, &claims, secret).unwrap();
-        let verified = validate_jwt_hs256(&token, secret, &policy, 1_500).unwrap();
+        let token = sign_jwt_hs256(&key, &header, &claims).unwrap();
+        let verified = validate_jwt_hs256(&token, &key, &strict_hs256_policy(1_500)).unwrap();
         assert_eq!(verified.sub, "user-42");
 
         // Expired token
         assert_eq!(
-            validate_jwt_hs256(&token, secret, &policy, 2_000),
-            Err(AuthError::TokenExpired)
+            validate_jwt_hs256(&token, &key, &strict_hs256_policy(2_000)),
+            Err(AuthError::Jwt(JwtError::TokenExpired {
+                exp: 2_000,
+                now: 2_000,
+            }))
         );
         // Not yet valid
         assert_eq!(
-            validate_jwt_hs256(&token, secret, &policy, 999),
-            Err(AuthError::TokenNotYetValid)
+            validate_jwt_hs256(&token, &key, &strict_hs256_policy(999)),
+            Err(AuthError::Jwt(JwtError::TokenNotYetValid {
+                nbf: 1_000,
+                now: 999,
+            }))
         );
-        // Wrong secret (>=32 bytes)
+        // Wrong key
         assert_eq!(
-            validate_jwt_hs256(
-                &token,
-                b"wrong-jwt-hmac-secret-at-least-32b!",
-                &policy,
-                1_500
-            ),
-            Err(AuthError::InvalidSignature)
+            validate_jwt_hs256(&token, &wrong_key, &strict_hs256_policy(1_500)),
+            Err(AuthError::Jwt(JwtError::InvalidSignature))
         );
-        // Short secrets (<32 bytes) rejected for both signing and validation
-        assert_eq!(
-            sign_jwt_hs256(&header, &claims, b""),
-            Err(AuthError::WeakSecret)
-        );
-        assert_eq!(
-            sign_jwt_hs256(&header, &claims, &[b'k'; 31]),
-            Err(AuthError::WeakSecret)
-        );
-        assert_eq!(
-            validate_jwt_hs256(&token, b"too-short", &policy, 1_500),
-            Err(AuthError::WeakSecret)
-        );
+
+        let header_policy = JwtHeaderPolicy {
+            algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
+            expected_typ: Some("JWT"),
+            allowed_jku_hosts: &[],
+            validate_kid_chars: true,
+        };
 
         // alg: none attack
         let alg_none = JwtHeader {
@@ -1062,8 +840,8 @@ mod tests {
             crit: None,
         };
         assert_eq!(
-            validate_jwt_header(&alg_none, &policy),
-            Err(AuthError::AlgNoneForbidden)
+            validate_jwt_header(&alg_none, &header_policy),
+            Err(AuthError::Jwt(JwtError::AlgNoneForbidden("None".into())))
         );
 
         // kid path traversal
@@ -1076,8 +854,8 @@ mod tests {
             crit: None,
         };
         assert_eq!(
-            validate_jwt_header(&bad_kid, &policy),
-            Err(AuthError::UnsafeKid)
+            validate_jwt_header(&bad_kid, &header_policy),
+            Err(AuthError::Jwt(JwtError::UnsafeKid))
         );
 
         // untrusted jku URL
@@ -1090,8 +868,8 @@ mod tests {
             crit: None,
         };
         assert_eq!(
-            validate_jwt_header(&bad_jku, &policy),
-            Err(AuthError::UntrustedKeyUrl)
+            validate_jwt_header(&bad_jku, &header_policy),
+            Err(AuthError::Jwt(JwtError::UntrustedKeyUrl))
         );
     }
 
@@ -1161,16 +939,6 @@ mod tests {
     }
 
     #[test]
-    fn base64url_rejects_non_zero_trailing_bits() {
-        // Canonical 2-char and 3-char encodings decode cleanly
-        assert_eq!(base64url_decode("AA").unwrap(), vec![0]);
-        assert_eq!(base64url_decode("AAA").unwrap(), vec![0, 0]);
-        // Non-zero trailing bits must be rejected
-        assert_eq!(base64url_decode("AB"), Err(AuthError::InvalidBase64Url));
-        assert_eq!(base64url_decode("AAB"), Err(AuthError::InvalidBase64Url));
-    }
-
-    #[test]
     fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
         let allowed = vec!["auth.example.com".to_string()];
         assert!(is_allowed_https_url(
@@ -1209,8 +977,12 @@ mod tests {
         }
 
         // validate_jwt_header rejects non-443 ports on allowlisted jku/x5u hosts
-        let mut policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        policy.allowed_jku_hosts = allowed;
+        let header_policy = JwtHeaderPolicy {
+            algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
+            expected_typ: Some("JWT"),
+            allowed_jku_hosts: &allowed,
+            validate_kid_chars: true,
+        };
         let bad_port_header = JwtHeader {
             alg: "HS256".into(),
             typ: Some("JWT".into()),
@@ -1220,14 +992,14 @@ mod tests {
             crit: None,
         };
         assert_eq!(
-            validate_jwt_header(&bad_port_header, &policy),
-            Err(AuthError::UntrustedKeyUrl)
+            validate_jwt_header(&bad_port_header, &header_policy),
+            Err(AuthError::Jwt(JwtError::UntrustedKeyUrl))
         );
         let ok_port_header = JwtHeader {
             jku: Some("https://auth.example.com:443/jwks.json".into()),
             ..bad_port_header
         };
-        assert!(validate_jwt_header(&ok_port_header, &policy).is_ok());
+        assert!(validate_jwt_header(&ok_port_header, &header_policy).is_ok());
     }
 
     #[test]
@@ -1407,259 +1179,6 @@ mod tests {
     }
 
     #[test]
-    fn jwt_rejects_crit_header_and_invalid_typ() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        let claims = JwtClaims {
-            sub: "user-1".into(),
-            iss: "https://auth.example.com".into(),
-            aud: "api.example.com".into(),
-            exp: 2_000,
-            nbf: None,
-            iat: Some(1_400),
-        };
-
-        // Unknown `crit` parameter (RFC 7515 §4.1.11) must be rejected
-        let crit_header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: Some(vec!["exp".into(), "b64".into()]),
-        };
-        let crit_token = sign_jwt_hs256(&crit_header, &claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&crit_token, secret, &policy, 1_500),
-            Err(AuthError::UnsupportedCritHeader)
-        );
-
-        // Empty `crit` array is also forbidden by RFC 7515 §4.1.11
-        let empty_crit_header = JwtHeader {
-            crit: Some(vec![]),
-            ..crit_header.clone()
-        };
-        let empty_crit_token = sign_jwt_hs256(&empty_crit_header, &claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&empty_crit_token, secret, &policy, 1_500),
-            Err(AuthError::UnsupportedCritHeader)
-        );
-
-        // Wrong `typ` (e.g., token confusion with refresh+jwt or secevent+jwt) rejected
-        let bad_typ_header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("refresh+jwt".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-        let bad_typ_token = sign_jwt_hs256(&bad_typ_header, &claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&bad_typ_token, secret, &policy, 1_500),
-            Err(AuthError::InvalidTokenType)
-        );
-
-        // Missing `typ` rejected when policy expects "JWT"
-        let missing_typ_header = JwtHeader {
-            typ: None,
-            ..bad_typ_header
-        };
-        let missing_typ_token = sign_jwt_hs256(&missing_typ_header, &claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&missing_typ_token, secret, &policy, 1_500),
-            Err(AuthError::InvalidTokenType)
-        );
-
-        // Explicit `crit: null` must fail closed (RFC 7515 §4.1.11)
-        let null_hdr_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","crit":null}"#);
-        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
-        let null_input = format!("{null_hdr_b64}.{claims_b64}");
-        let null_sig = base64url_encode(&token_primitives::compute_hs256_mac(
-            secret,
-            null_input.as_bytes(),
-        ));
-        let null_token = format!("{null_input}.{null_sig}");
-        assert_eq!(
-            validate_jwt_hs256(&null_token, secret, &policy, 1_500),
-            Err(AuthError::InvalidJson)
-        );
-
-        // Case-insensitive `typ` (`AT+JWT` matches `at+jwt`)
-        let mut at_policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        assert_eq!(at_policy.max_clock_skew_secs, DEFAULT_JWT_MAX_LEEWAY_SECS);
-        at_policy.expected_typ = Some("at+jwt".into());
-        let at_header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("AT+JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-        let at_token = sign_jwt_hs256(&at_header, &claims, secret).unwrap();
-        assert!(validate_jwt_hs256(&at_token, secret, &at_policy, 1_500).is_ok());
-
-        // Untrusted `x5u` rejected
-        let x5u_header = JwtHeader {
-            x5u: Some("https://evil.example/cert.pem".into()),
-            ..at_header
-        };
-        let x5u_token = sign_jwt_hs256(&x5u_header, &claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&x5u_token, secret, &at_policy, 1_500),
-            Err(AuthError::UntrustedKeyUrl)
-        );
-
-        // Excessive clock leeway (> 30s) rejected
-        at_policy.max_clock_skew_secs = DEFAULT_JWT_MAX_LEEWAY_SECS + 1;
-        assert_eq!(
-            validate_jwt_hs256(&at_token, secret, &at_policy, 1_500),
-            Err(AuthError::ExcessiveLeeway {
-                leeway_secs: 31,
-                max_leeway_secs: 30,
-            })
-        );
-    }
-
-    #[test]
-    fn jwt_supports_single_and_array_aud_claims() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api-2");
-        let header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-
-        // Array `aud` containing expected audience passes
-        let array_claims = JwtClaims {
-            sub: "user-7".into(),
-            iss: "https://auth.example.com".into(),
-            aud: vec!["api-1".to_string(), "api-2".to_string()].into(),
-            exp: 2_000,
-            nbf: None,
-            iat: Some(1_400),
-        };
-        let array_token = sign_jwt_hs256(&header, &array_claims, secret).unwrap();
-        let verified = validate_jwt_hs256(&array_token, secret, &policy, 1_500).unwrap();
-        assert_eq!(verified.sub, "user-7");
-
-        // Array `aud` not containing expected audience fails
-        let wrong_array_claims = JwtClaims {
-            aud: vec!["api-1".to_string(), "api-3".to_string()].into(),
-            ..array_claims.clone()
-        };
-        let wrong_array_token = sign_jwt_hs256(&header, &wrong_array_claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&wrong_array_token, secret, &policy, 1_500),
-            Err(AuthError::InvalidAudience)
-        );
-
-        // Empty array `aud` fails
-        let empty_array_claims = JwtClaims {
-            aud: Vec::<String>::new().into(),
-            ..array_claims
-        };
-        let empty_array_token = sign_jwt_hs256(&header, &empty_array_claims, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&empty_array_token, secret, &policy, 1_500),
-            Err(AuthError::InvalidAudience)
-        );
-    }
-
-    #[test]
-    fn jwt_validates_future_iat_clock_skew_and_max_token_age() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let mut policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        policy.max_clock_skew_secs = 30;
-        policy.max_token_age_secs = Some(900);
-
-        let header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-
-        // iat within clock skew (+30s) passes
-        let within_skew = JwtClaims {
-            sub: "u1".into(),
-            iss: "https://auth.example.com".into(),
-            aud: "api.example.com".into(),
-            exp: 2_000,
-            nbf: None,
-            iat: Some(1_530),
-        };
-        let t_ok = sign_jwt_hs256(&header, &within_skew, secret).unwrap();
-        assert!(validate_jwt_hs256(&t_ok, secret, &policy, 1_500).is_ok());
-
-        // Future-dated iat beyond clock skew (+31s) is rejected
-        let future_iat = JwtClaims {
-            iat: Some(1_531),
-            ..within_skew.clone()
-        };
-        let t_future = sign_jwt_hs256(&header, &future_iat, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&t_future, secret, &policy, 1_500),
-            Err(AuthError::InvalidIssuedAt)
-        );
-
-        // Token older than max_token_age_secs (now - iat = 1000 > 900) is rejected even if not expired
-        let too_old = JwtClaims {
-            exp: 2_600,
-            iat: Some(1_000),
-            ..within_skew.clone()
-        };
-        let t_old = sign_jwt_hs256(&header, &too_old, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&t_old, secret, &policy, 2_000),
-            Err(AuthError::TokenTooOld)
-        );
-
-        // Overly long-lived token (exp - iat = 86_400 > 900) is rejected even when freshly minted
-        let excessive_lifetime = JwtClaims {
-            exp: 87_900,
-            iat: Some(1_500),
-            ..within_skew.clone()
-        };
-        let t_long = sign_jwt_hs256(&header, &excessive_lifetime, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&t_long, secret, &policy, 1_501),
-            Err(AuthError::TokenTooOld)
-        );
-
-        // Inverted lifetime where iat > exp (even within clock skew) must be rejected
-        let iat_after_exp = JwtClaims {
-            exp: 1_510,
-            iat: Some(1_520),
-            ..within_skew.clone()
-        };
-        let t_inverted = sign_jwt_hs256(&header, &iat_after_exp, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&t_inverted, secret, &policy, 1_500),
-            Err(AuthError::InvalidIssuedAt)
-        );
-
-        // Degenerate 0-second lifetime where iat == exp (within clock skew) must also be rejected
-        let iat_equals_exp = JwtClaims {
-            exp: 1_510,
-            iat: Some(1_510),
-            ..within_skew
-        };
-        let t_zero_lifetime = sign_jwt_hs256(&header, &iat_equals_exp, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&t_zero_lifetime, secret, &policy, 1_500),
-            Err(AuthError::InvalidIssuedAt)
-        );
-    }
-
-    #[test]
     fn login_rate_limiter_resists_global_login_dos_from_nonexistent_username_flood() {
         let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
             3,   // account max failures
@@ -1836,141 +1355,6 @@ mod tests {
     }
 
     #[test]
-    fn jwt_header_enforces_empty_allowlist_dot_kid_typ_media_type_and_explicit_nulls() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let mut empty_policy =
-            JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        empty_policy.allowed_algorithms.clear();
-
-        let hs256_hdr = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-        assert_eq!(
-            validate_jwt_header(&hs256_hdr, &empty_policy),
-            Err(AuthError::DisallowedAlgorithm("HS256".into()))
-        );
-
-        let none_hdr = JwtHeader {
-            alg: "none".into(),
-            ..hs256_hdr.clone()
-        };
-        assert_eq!(
-            validate_jwt_header(&none_hdr, &empty_policy),
-            Err(AuthError::AlgNoneForbidden)
-        );
-
-        // `kid == "."` rejected
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        let dot_kid_hdr = JwtHeader {
-            kid: Some(".".into()),
-            ..hs256_hdr.clone()
-        };
-        assert_eq!(
-            validate_jwt_header(&dot_kid_hdr, &policy),
-            Err(AuthError::UnsafeKid)
-        );
-
-        // RFC 9068 `application/at+jwt` normalization
-        let mut at_policy = policy.clone();
-        at_policy.expected_typ = Some("at+jwt".into());
-        let app_at_hdr = JwtHeader {
-            typ: Some("application/at+jwt".into()),
-            ..hs256_hdr.clone()
-        };
-        assert_eq!(validate_jwt_header(&app_at_hdr, &at_policy), Ok(()));
-
-        let bad_media_hdr = JwtHeader {
-            typ: Some("text/at+jwt".into()),
-            ..hs256_hdr
-        };
-        assert_eq!(
-            validate_jwt_header(&bad_media_hdr, &at_policy),
-            Err(AuthError::InvalidTokenType)
-        );
-
-        // Explicit JSON `null` in optional string header fields fails with InvalidJson
-        let claims = JwtClaims {
-            sub: "user-1".into(),
-            iss: "https://auth.example.com".into(),
-            aud: "api.example.com".into(),
-            exp: 2_000,
-            nbf: None,
-            iat: Some(1_400),
-        };
-        let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
-        let null_kid_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","kid":null}"#);
-        let input = format!("{null_kid_b64}.{claims_b64}");
-        let sig = base64url_encode(&token_primitives::compute_hs256_mac(
-            secret,
-            input.as_bytes(),
-        ));
-        assert_eq!(
-            validate_jwt_hs256(&format!("{input}.{sig}"), secret, &policy, 1_500),
-            Err(AuthError::InvalidJson)
-        );
-    }
-
-    #[test]
-    fn jwt_claims_rejects_explicit_null_nbf_and_iat_and_roundtrips_omitted_fields() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        let header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-
-        // Omitted `nbf` and `iat` round-trip cleanly without serializing JSON `null`
-        let omitted_claims = JwtClaims {
-            sub: "user-42".into(),
-            iss: "https://auth.example.com".into(),
-            aud: "api.example.com".into(),
-            exp: 2_000,
-            nbf: None,
-            iat: None,
-        };
-        let serialized_claims = serde_json::to_string(&omitted_claims).unwrap();
-        assert!(!serialized_claims.contains("\"nbf\""));
-        assert!(!serialized_claims.contains("\"iat\""));
-
-        let token = sign_jwt_hs256(&header, &omitted_claims, secret).unwrap();
-        let verified = validate_jwt_hs256(&token, secret, &policy, 1_500).unwrap();
-        assert_eq!(verified, omitted_claims);
-
-        // Explicit JSON `null` in `nbf` or `iat` must fail closed with `AuthError::InvalidJson`
-        let hdr_b64 = base64url_encode(&serde_json::to_vec(&header).unwrap());
-        for raw_claims in [
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null}"#.as_slice(),
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"iat":null}"#.as_slice(),
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null,"iat":1400}"#.as_slice(),
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":1000,"iat":null}"#.as_slice(),
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"api.example.com","exp":2000,"nbf":null,"iat":null}"#.as_slice(),
-        ] {
-            let claims_b64 = base64url_encode(raw_claims);
-            let signing_input = format!("{hdr_b64}.{claims_b64}");
-            let sig_b64 = base64url_encode(&token_primitives::compute_hs256_mac(
-                secret,
-                signing_input.as_bytes(),
-            ));
-            let forged_token = format!("{signing_input}.{sig_b64}");
-            assert_eq!(
-                validate_jwt_hs256(&forged_token, secret, &policy, 1_500),
-                Err(AuthError::InvalidJson),
-                "expected explicit null claims to fail closed: {}",
-                String::from_utf8_lossy(raw_claims)
-            );
-        }
-    }
-
-    #[test]
     fn is_allowed_https_url_with_ports_supports_canonical_ipv6_and_rejects_malformed_entries() {
         // Expanded IPv6 allowlist entry matches compressed & uppercase URLs on allowed ports
         let expanded_ipv6 = vec!["[2001:0db8:0000:0000:0000:0000:0000:0001]".to_string()];
@@ -2090,33 +1474,5 @@ mod tests {
                 "expected malformed URL '{bad_url}' to be rejected"
             );
         }
-    }
-
-    #[test]
-    fn jwt_rejects_inverted_nbf_exp_window_and_preserves_zero_exp_nbf_leeway() {
-        let secret = b"super-strong-jwt-hmac-key-32bytes!";
-        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
-        let header = JwtHeader {
-            alg: "HS256".into(),
-            typ: Some("JWT".into()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-
-        let inverted = JwtClaims {
-            sub: "user-1".into(),
-            iss: "https://auth.example.com".into(),
-            aud: "api.example.com".into(),
-            exp: 1_500,
-            nbf: Some(1_500),
-            iat: Some(1_400),
-        };
-        let tok_inverted = sign_jwt_hs256(&header, &inverted, secret).unwrap();
-        assert_eq!(
-            validate_jwt_hs256(&tok_inverted, secret, &policy, 1_500),
-            Err(AuthError::InvalidTimeWindow)
-        );
     }
 }

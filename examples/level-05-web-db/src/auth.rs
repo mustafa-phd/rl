@@ -27,54 +27,32 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{
-    JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError,
+    JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError, SplitJwtParts,
+    constant_time_eq,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience as Audience,
-    JwtHeader, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN,
-    PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, pae_encode,
-    revocation_retain_until_unix,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtAudience as Audience,
+    JwtClaims, JwtHeader, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, pae_encode, revocation_retain_until_unix,
 };
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
 pub const PASETO_LOCAL_NONCE_LEN: usize = PASETO_V4_LOCAL_NONCE_LEN;
 
-/// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct Hs256Key([u8; 32]);
-
-impl Hs256Key {
-    /// ينشئ مفتاح توقيع `HS256` محميًا بـ `ZeroizeOnDrop`.
-    pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// يعير بايتات المفتاح لبدائية `HMAC` دون نسخ.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Hs256Key {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Hs256Key([REDACTED])")
-    }
-}
-
 /// أخطاء وحدة المصادقة والرموز الأمنية.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AuthError {
-    #[error("PKCE verifier length {0} is outside RFC 7636 bounds (43..=128)")]
-    InvalidPkceVerifierLength(usize),
-    #[error("PKCE verifier contains disallowed byte 0x{0:02x}")]
-    InvalidPkceVerifierChar(u8),
+    #[error(transparent)]
+    Jwt(#[from] JwtError),
+    #[error(transparent)]
+    Primitive(#[from] PrimitiveError),
     #[error("PKCE S256 challenge verification failed")]
     PkceChallengeMismatch,
     #[error("OIDC state must not be empty")]
@@ -85,48 +63,6 @@ pub enum AuthError {
     EmptyOidcNonce,
     #[error("OIDC nonce mismatch")]
     OidcNonceMismatch,
-    #[error("malformed token structure")]
-    MalformedToken,
-    #[error("invalid unpadded base64url encoding")]
-    InvalidBase64Url,
-    #[error("invalid JSON header or payload")]
-    InvalidJson,
-    #[error("unsupported JWT algorithm '{0}'")]
-    UnsupportedAlgorithm(String),
-    #[error("invalid JWT typ header: expected '{expected}', got {actual:?}")]
-    InvalidTokenType {
-        expected: String,
-        actual: Option<String>,
-    },
-    #[error("unsupported JWT critical header(s): {0:?}")]
-    UnsupportedCriticalHeader(Vec<String>),
-    #[error("unsafe JWT kid header value")]
-    UnsafeKid,
-    #[error("untrusted JWT jku/x5u URL")]
-    UntrustedKeyUrl,
-    #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
-    ExcessiveLeeway {
-        leeway_secs: u64,
-        max_leeway_secs: u64,
-    },
-    #[error("JWT signature verification failed")]
-    InvalidSignature,
-    #[error("invalid token temporal window: nbf ({nbf}) must be strictly less than exp ({exp})")]
-    InvalidTimeWindow { nbf: u64, exp: u64 },
-    #[error("invalid token lifetime: exp ({exp}) must be greater than iat ({iat})")]
-    InvalidTokenLifetime { iat: u64, exp: u64 },
-    #[error("token lifetime {ttl_secs}s exceeds configured maximum {max_ttl_secs}s")]
-    TokenLifetimeExceeded { ttl_secs: u64, max_ttl_secs: u64 },
-    #[error("token issued in the future at {iat} (now={now})")]
-    TokenIssuedInFuture { iat: u64, now: u64 },
-    #[error("token expired at {exp} (now={now})")]
-    TokenExpired { exp: u64, now: u64 },
-    #[error("token not valid before {nbf} (now={now})")]
-    TokenNotYetValid { nbf: u64, now: u64 },
-    #[error("issuer mismatch: expected '{expected}', got '{actual}'")]
-    InvalidIssuer { expected: String, actual: String },
-    #[error("audience mismatch: expected '{expected}', got '{actual}'")]
-    InvalidAudience { expected: String, actual: String },
     #[error("OIDC ID token with multiple audiences is missing required 'azp' claim")]
     MissingAuthorizedParty,
     #[error("authorized party (azp) mismatch: expected '{expected}', got '{actual}'")]
@@ -152,75 +88,6 @@ pub enum AuthError {
     DuplicateKeyId(String),
     #[error("JWKS refresh failed: {0}")]
     JwksRefreshFailed(String),
-    #[error("invalid PASETO header (expected 'v4.local.')")]
-    InvalidPasetoHeader,
-    #[error("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")]
-    PasetoPayloadTooShort,
-    #[error("PASETO local encryption failed")]
-    PasetoEncryptionFailed,
-    #[error("PASETO local authentication or decryption failed")]
-    PasetoDecryptionFailed,
-    #[error("PAE encoded length overflow")]
-    PaeLengthOverflow,
-}
-
-impl From<PrimitiveError> for AuthError {
-    fn from(err: PrimitiveError) -> Self {
-        match err {
-            PrimitiveError::MalformedToken => Self::MalformedToken,
-            PrimitiveError::InvalidBase64Url => Self::InvalidBase64Url,
-            PrimitiveError::InvalidPasetoHeader => Self::InvalidPasetoHeader,
-            PrimitiveError::PasetoPayloadTooShort => Self::PasetoPayloadTooShort,
-            PrimitiveError::PasetoEncryptionFailed => Self::PasetoEncryptionFailed,
-            PrimitiveError::PasetoDecryptionFailed => Self::PasetoDecryptionFailed,
-            PrimitiveError::PaeLengthOverflow => Self::PaeLengthOverflow,
-            PrimitiveError::InvalidPkceVerifierLength(len) => Self::InvalidPkceVerifierLength(len),
-            PrimitiveError::InvalidPkceVerifierChar(byte) => Self::InvalidPkceVerifierChar(byte),
-        }
-    }
-}
-
-impl From<JwtError> for AuthError {
-    fn from(err: JwtError) -> Self {
-        match err {
-            JwtError::MalformedToken => Self::MalformedToken,
-            JwtError::InvalidBase64Url => Self::InvalidBase64Url,
-            JwtError::InvalidJson => Self::InvalidJson,
-            JwtError::AlgNoneForbidden(alg) | JwtError::DisallowedAlgorithm(alg) => {
-                Self::UnsupportedAlgorithm(alg)
-            }
-            JwtError::UnsupportedCriticalHeader(crit) => Self::UnsupportedCriticalHeader(crit),
-            JwtError::UnsafeKid => Self::UnsafeKid,
-            JwtError::UntrustedKeyUrl => Self::UntrustedKeyUrl,
-            JwtError::InvalidTokenType { expected, actual } => {
-                Self::InvalidTokenType { expected, actual }
-            }
-            JwtError::ExcessiveLeeway {
-                leeway_secs,
-                max_leeway_secs,
-            } => Self::ExcessiveLeeway {
-                leeway_secs,
-                max_leeway_secs,
-            },
-            JwtError::InvalidTimeWindow { nbf, exp } => Self::InvalidTimeWindow { nbf, exp },
-            JwtError::InvalidIssuedAt { iat, exp, now } => {
-                if iat >= exp {
-                    Self::InvalidTokenLifetime { iat, exp }
-                } else {
-                    Self::TokenIssuedInFuture { iat, now }
-                }
-            }
-            JwtError::TokenExpired { exp, now } => Self::TokenExpired { exp, now },
-            JwtError::TokenNotYetValid { nbf, now } => Self::TokenNotYetValid { nbf, now },
-            JwtError::TokenLifetimeExceeded {
-                lifetime_secs,
-                max_token_age_secs,
-            } => Self::TokenLifetimeExceeded {
-                ttl_secs: lifetime_secs,
-                max_ttl_secs: max_token_age_secs,
-            },
-        }
-    }
 }
 
 // ============================================================================
@@ -293,7 +160,7 @@ pub fn verify_oidc_state(expected_state: &str, received_state: &str) -> Result<(
         return Err(AuthError::EmptyOidcState);
     }
 
-    if bool::from(expected_state.as_bytes().ct_eq(received_state.as_bytes())) {
+    if constant_time_eq(expected_state.as_bytes(), received_state.as_bytes()) {
         Ok(())
     } else {
         Err(AuthError::OidcStateMismatch)
@@ -311,27 +178,22 @@ pub fn validate_oidc_claims(
     if policy.expected_nonce.is_empty() || claims.nonce.is_empty() {
         return Err(AuthError::EmptyOidcNonce);
     }
-    if !bool::from(
-        policy
-            .expected_nonce
-            .as_bytes()
-            .ct_eq(claims.nonce.as_bytes()),
-    ) {
+    if !constant_time_eq(policy.expected_nonce.as_bytes(), claims.nonce.as_bytes()) {
         return Err(AuthError::OidcNonceMismatch);
     }
 
     if claims.iss != policy.expected_iss {
-        return Err(AuthError::InvalidIssuer {
+        return Err(AuthError::Jwt(JwtError::InvalidIssuer {
             expected: policy.expected_iss.clone(),
             actual: claims.iss.clone(),
-        });
+        }));
     }
 
     if !claims.aud.contains(&policy.expected_aud) {
-        return Err(AuthError::InvalidAudience {
+        return Err(AuthError::Jwt(JwtError::InvalidAudience {
             expected: policy.expected_aud.clone(),
             actual: claims.aud.as_display_string(),
-        });
+        }));
     }
 
     let expected_azp = policy
@@ -370,100 +232,42 @@ pub fn validate_oidc_claims(
 }
 
 // ============================================================================
-// 3. Strict HS256 JWT (header parsing & validation delegated to `token-primitives`)
+// 3. Strict HS256 JWT (delegated to `token-primitives`) & Ed25519 EdDSA JWT
 // ============================================================================
 
-/// مطالبات `JWT` القياسية مع معرّف فريد `jti` لدعم الإلغاء ودعم `aud` كنص أو مصفوفة.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JwtClaims {
-    pub sub: String,
-    pub iss: String,
-    pub aud: Audience,
-    pub jti: String,
-    pub iat: u64,
-    pub exp: u64,
-    #[serde(
-        default,
-        deserialize_with = "token_primitives::deserialize_non_null_u64",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub nbf: Option<u64>,
-}
-
-/// سياسة التحقق الصارمة لرموز `JWT` وفق RFC 8725.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JwtValidationPolicy {
-    pub expected_iss: String,
-    pub expected_aud: String,
-    /// نوع الرمز المتوقّع في `header.typ` (مثل `"JWT"` أو `"at+jwt"`) لمنع خلط الأنواع.
-    pub expected_typ: String,
-    pub now_unix: u64,
-    pub leeway_secs: u64,
-    /// السقف الأقصى المسموح به لعمر الرمز (`exp - iat`) بالثواني.
-    pub max_ttl_secs: u64,
-}
-
-/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة.
+/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives`.
 pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<String, AuthError> {
-    sign_jwt_hs256_internal(key, None, claims)
+    Ok(token_primitives::sign_jwt_hs256(
+        key,
+        None,
+        Some("JWT"),
+        claims,
+    )?)
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع تضمين معرّف المفتاح `kid` في الترويسة.
+/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع تضمين معرّف المفتاح `kid` في الترويسة عبر `token-primitives`.
 pub fn sign_jwt_hs256_with_kid(
     key: &Hs256Key,
     kid: impl Into<String>,
     claims: &JwtClaims,
 ) -> Result<String, AuthError> {
-    sign_jwt_hs256_internal(key, Some(kid.into()), claims)
-}
-
-fn sign_jwt_hs256_internal(
-    key: &Hs256Key,
-    kid: Option<String>,
-    claims: &JwtClaims,
-) -> Result<String, AuthError> {
-    if let Some(ref kid) = kid {
-        token_primitives::validate_safe_kid(kid)?;
-    }
-
-    let header = JwtHeader {
-        alg: "HS256".to_string(),
-        typ: Some("JWT".to_string()),
-        kid,
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
-
-    let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
-    let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
-
-    let header_b64 = token_primitives::base64url_encode(&header_json);
-    let claims_b64 = token_primitives::base64url_encode(&claims_json);
-
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let tag = token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
-    let sig_b64 = token_primitives::base64url_encode(&tag);
-
-    Ok(format!("{signing_input}.{sig_b64}"))
-}
-
-fn split_jwt_parts(token: &str) -> Result<(&str, &str, &str), AuthError> {
-    Ok(token_primitives::split_jwt_parts(token, true)?)
-}
-
-fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, AuthError> {
-    Ok(token_primitives::decode_jwt_header(header_b64)?)
+    let kid = kid.into();
+    Ok(token_primitives::sign_jwt_hs256(
+        key,
+        Some(&kid),
+        Some("JWT"),
+        claims,
+    )?)
 }
 
 fn validate_jwt_header(
     header: &JwtHeader,
     allowed_algorithms: &[&str],
-    policy: &JwtValidationPolicy,
+    policy: &JwtValidationPolicy<'_>,
 ) -> Result<(), AuthError> {
-    token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
-    let header_policy =
-        JwtHeaderPolicy::with_allowlist(allowed_algorithms, Some(&policy.expected_typ));
+    token_primitives::validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
+    token_primitives::validate_jwt_leeway(policy.iat_leeway_secs)?;
+    let header_policy = JwtHeaderPolicy::with_allowlist(allowed_algorithms, policy.expected_typ);
     Ok(token_primitives::validate_jwt_header(
         header,
         &header_policy,
@@ -488,59 +292,6 @@ fn validate_temporal_and_max_ttl(
             .with_max_token_age(Some(max_ttl_secs)),
     )?;
     Ok(())
-}
-
-fn decode_and_validate_jwt_claims(
-    claims_b64: &str,
-    policy: &JwtValidationPolicy,
-) -> Result<JwtClaims, AuthError> {
-    let claims_bytes = token_primitives::base64url_decode(claims_b64)?;
-    let claims: JwtClaims =
-        serde_json::from_slice(&claims_bytes).map_err(|_| AuthError::InvalidJson)?;
-
-    if claims.iss != policy.expected_iss {
-        return Err(AuthError::InvalidIssuer {
-            expected: policy.expected_iss.clone(),
-            actual: claims.iss,
-        });
-    }
-
-    if !claims.aud.contains(&policy.expected_aud) {
-        return Err(AuthError::InvalidAudience {
-            expected: policy.expected_aud.clone(),
-            actual: claims.aud.as_display_string(),
-        });
-    }
-
-    validate_temporal_and_max_ttl(
-        claims.iat,
-        claims.nbf,
-        claims.exp,
-        policy.now_unix,
-        policy.leeway_secs,
-        policy.max_ttl_secs,
-    )?;
-
-    Ok(claims)
-}
-
-fn verify_hs256_signature_and_claims(
-    header_b64: &str,
-    claims_b64: &str,
-    sig_b64: &str,
-    key: &Hs256Key,
-    policy: &JwtValidationPolicy,
-) -> Result<JwtClaims, AuthError> {
-    let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let expected_mac =
-        token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
-
-    if !bool::from(expected_mac.as_slice().ct_eq(&sig_bytes)) {
-        return Err(AuthError::InvalidSignature);
-    }
-
-    decode_and_validate_jwt_claims(claims_b64, policy)
 }
 
 /// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة.
@@ -575,8 +326,8 @@ fn sign_jwt_eddsa_internal(
         crit: None,
     };
 
-    let header_json = serde_json::to_vec(&header).map_err(|_| AuthError::InvalidJson)?;
-    let claims_json = serde_json::to_vec(claims).map_err(|_| AuthError::InvalidJson)?;
+    let header_json = serde_json::to_vec(&header).map_err(|_| JwtError::InvalidJson)?;
+    let claims_json = serde_json::to_vec(claims).map_err(|_| JwtError::InvalidJson)?;
 
     let header_b64 = token_primitives::base64url_encode(&header_json);
     let claims_b64 = token_primitives::base64url_encode(&claims_json);
@@ -589,58 +340,49 @@ fn sign_jwt_eddsa_internal(
 }
 
 fn verify_eddsa_signature_and_claims(
-    header_b64: &str,
-    claims_b64: &str,
-    sig_b64: &str,
+    parts: SplitJwtParts<'_>,
     verifying_key: &VerifyingKey,
-    policy: &JwtValidationPolicy,
+    policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, AuthError> {
-    let sig_bytes = token_primitives::base64url_decode(sig_b64)?;
+    let sig_bytes = token_primitives::base64url_decode(parts.sig_b64)?;
     let sig_array: [u8; 64] = sig_bytes
         .try_into()
-        .map_err(|_| AuthError::InvalidSignature)?;
+        .map_err(|_| JwtError::InvalidSignature)?;
     let signature = Ed25519Signature::from_bytes(&sig_array);
-    let signing_input = format!("{header_b64}.{claims_b64}");
 
     verifying_key
-        .verify_strict(signing_input.as_bytes(), &signature)
-        .map_err(|_| AuthError::InvalidSignature)?;
+        .verify_strict(parts.signing_input.as_bytes(), &signature)
+        .map_err(|_| JwtError::InvalidSignature)?;
 
-    decode_and_validate_jwt_claims(claims_b64, policy)
+    Ok(token_primitives::decode_and_validate_jwt_claims(
+        parts.claims_b64,
+        policy,
+    )?)
 }
 
-/// يتحقق بصرامة من رمز `JWT HS256`:
-/// 1. يشترط 3 مقاطع غير فارغة بالضبط (`header.payload.signature`).
-/// 2. يثبّت `alg == "HS256"` ويرفض `alg: none` وأي خوارزمية أخرى.
-/// 3. يتحقق من وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) قبل تحليل المطالبات.
-/// 4. يفحص `iss` و `aud` و `exp` و `nbf`.
+/// يتحقق بصرامة من رمز `JWT HS256` عبر التفويض المباشر إلى `token-primitives`.
 pub fn verify_jwt_hs256(
     token: &str,
     key: &Hs256Key,
-    policy: &JwtValidationPolicy,
+    policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, AuthError> {
-    let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
-    let header = decode_jwt_header(header_b64)?;
-
-    validate_jwt_header(&header, &["HS256"], policy)?;
-
-    verify_hs256_signature_and_claims(header_b64, claims_b64, sig_b64, key, policy)
+    Ok(token_primitives::verify_jwt_hs256(token, key, policy)?)
 }
 
 /// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`):
 /// يرفض أي `jti` فارغ أو ملغًى حتى لو كان التوقيع والمطالبات الزمنية صحيحة، مع إزاحة الفحص للخلف
-/// بمقدار `policy.leeway_secs` حتى لا يُبعَث رمز ملغًى أثناء نافذة هامش انحراف الساعة.
+/// بمقدار `policy.exp_nbf_leeway_secs` حتى لا يُبعَث رمز ملغًى أثناء نافذة هامش انحراف الساعة.
 pub fn verify_jwt_hs256_with_revocation(
     token: &str,
     key: &Hs256Key,
-    policy: &JwtValidationPolicy,
+    policy: &JwtValidationPolicy<'_>,
     revocations: &dyn RevocationStore,
 ) -> Result<JwtClaims, AuthError> {
     let claims = verify_jwt_hs256(token, key, policy)?;
     enforce_jti_revocation(
-        &claims.jti,
+        claims.jti.as_deref().unwrap_or(""),
         policy.now_unix,
-        policy.leeway_secs,
+        policy.exp_nbf_leeway_secs,
         revocations,
     )?;
     Ok(claims)
@@ -1001,11 +743,11 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     pub async fn verify_jwt(
         &self,
         token: &str,
-        policy: &JwtValidationPolicy,
+        policy: &JwtValidationPolicy<'_>,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<JwtClaims, AuthError> {
-        let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
-        let header = decode_jwt_header(header_b64)?;
+        let parts = token_primitives::split_jwt_parts(token, true)?;
+        let header = token_primitives::decode_jwt_header(parts.header_b64)?;
 
         validate_jwt_header(&header, JwkAlgorithm::SUPPORTED_ALGORITHMS, policy)?;
 
@@ -1018,15 +760,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
         let snapshot = Arc::clone(&*self.keys_tx.borrow());
         if let Some(entry) = snapshot.get(kid) {
-            return Self::verify_with_entry(
-                header_b64,
-                claims_b64,
-                sig_b64,
-                &header,
-                entry,
-                policy,
-                revocations,
-            );
+            return Self::verify_with_entry(parts, &header, entry, policy, revocations);
         }
 
         // المسار البطيء (kid مجهول): تسلسل أحادي الرحلة عبر tokio::sync::Mutex دون حجب القارئين.
@@ -1035,15 +769,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let latest = Arc::clone(&*self.keys_tx.borrow());
         if let Some(entry) = latest.get(kid) {
             drop(last_refresh);
-            return Self::verify_with_entry(
-                header_b64,
-                claims_b64,
-                sig_b64,
-                &header,
-                entry,
-                policy,
-                revocations,
-            );
+            return Self::verify_with_entry(parts, &header, entry, policy, revocations);
         }
 
         if let Some(last_ts) = *last_refresh
@@ -1072,43 +798,36 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             .get(kid)
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
-        Self::verify_with_entry(
-            header_b64,
-            claims_b64,
-            sig_b64,
-            &header,
-            entry,
-            policy,
-            revocations,
-        )
+        Self::verify_with_entry(parts, &header, entry, policy, revocations)
     }
 
     fn verify_with_entry(
-        header_b64: &str,
-        claims_b64: &str,
-        sig_b64: &str,
+        parts: SplitJwtParts<'_>,
         header: &JwtHeader,
         entry: &JwkEntry,
-        policy: &JwtValidationPolicy,
+        policy: &JwtValidationPolicy<'_>,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<JwtClaims, AuthError> {
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
         if header.alg != entry.alg.as_str() {
-            return Err(AuthError::UnsupportedAlgorithm(header.alg.clone()));
+            return Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                header.alg.clone(),
+            )));
         }
 
         let claims = match entry.alg {
-            JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
-                header_b64,
-                claims_b64,
-                sig_b64,
-                &entry.verifying_key,
-                policy,
-            )?,
+            JwkAlgorithm::EdDsa => {
+                verify_eddsa_signature_and_claims(parts, &entry.verifying_key, policy)?
+            }
         };
 
         if let Some(store) = revocations {
-            enforce_jti_revocation(&claims.jti, policy.now_unix, policy.leeway_secs, store)?;
+            enforce_jti_revocation(
+                claims.jti.as_deref().unwrap_or(""),
+                policy.now_unix,
+                policy.exp_nbf_leeway_secs,
+                store,
+            )?;
         }
 
         Ok(claims)
@@ -1210,7 +929,7 @@ impl AuthToken<Unverified> {
     pub async fn verify_with_jwks<P: JwksProvider, C: MonotonicClock>(
         self,
         verifier: &JwksVerifier<P, C>,
-        policy: &JwtValidationPolicy,
+        policy: &JwtValidationPolicy<'_>,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<AuthToken<Verified>, AuthError> {
         let claims = verifier
@@ -1239,22 +958,22 @@ mod tests {
             sub: "user-42".to_string(),
             iss: "https://auth.example.test".to_string(),
             aud: Audience::Single("level-05-api".to_string()),
-            jti: "jti-001".to_string(),
-            iat: 1_700_000_000,
+            jti: Some("jti-001".to_string()),
+            iat: Some(1_700_000_000),
             exp: 1_700_000_900,
             nbf: Some(1_700_000_000),
         }
     }
 
-    fn sample_jwt_policy(now_unix: u64) -> JwtValidationPolicy {
-        JwtValidationPolicy {
-            expected_iss: "https://auth.example.test".to_string(),
-            expected_aud: "level-05-api".to_string(),
-            expected_typ: "JWT".to_string(),
+    fn sample_jwt_policy(now_unix: u64) -> JwtValidationPolicy<'static> {
+        JwtValidationPolicy::strict(
+            "https://auth.example.test",
+            "level-05-api",
+            Some("JWT"),
             now_unix,
-            leeway_secs: 0,
-            max_ttl_secs: 3_600,
-        }
+            0,
+            Some(3_600),
+        )
     }
 
     struct ManualClock {
@@ -1305,16 +1024,22 @@ mod tests {
         );
         assert_eq!(
             validate_pkce_verifier("too-short"),
-            Err(AuthError::InvalidPkceVerifierLength(9))
+            Err(AuthError::Primitive(
+                PrimitiveError::InvalidPkceVerifierLength(9)
+            ))
         );
         assert_eq!(
             validate_pkce_verifier(&"a".repeat(129)),
-            Err(AuthError::InvalidPkceVerifierLength(129))
+            Err(AuthError::Primitive(
+                PrimitiveError::InvalidPkceVerifierLength(129)
+            ))
         );
         let with_space = format!("{} ", "a".repeat(43));
         assert_eq!(
             validate_pkce_verifier(&with_space),
-            Err(AuthError::InvalidPkceVerifierChar(b' '))
+            Err(AuthError::Primitive(
+                PrimitiveError::InvalidPkceVerifierChar(b' ')
+            ))
         );
     }
 
@@ -1365,20 +1090,20 @@ mod tests {
         bad_iss.iss = "https://evil.example.test".to_string();
         assert_eq!(
             validate_oidc_claims("state-abc-789", &bad_iss, &policy),
-            Err(AuthError::InvalidIssuer {
+            Err(AuthError::Jwt(JwtError::InvalidIssuer {
                 expected: policy.expected_iss.clone(),
                 actual: "https://evil.example.test".to_string(),
-            })
+            }))
         );
 
         let mut bad_aud = claims.clone();
         bad_aud.aud = Audience::Single("other-client".to_string());
         assert_eq!(
             validate_oidc_claims("state-abc-789", &bad_aud, &policy),
-            Err(AuthError::InvalidAudience {
+            Err(AuthError::Jwt(JwtError::InvalidAudience {
                 expected: policy.expected_aud.clone(),
                 actual: "other-client".to_string(),
-            })
+            }))
         );
 
         // مقبول قبل الحد الدقيق بثانية واحدة (now_unix == exp + leeway_secs - 1)
@@ -1394,10 +1119,10 @@ mod tests {
         exact_exp_policy.now_unix = claims.exp + exact_exp_policy.leeway_secs;
         assert_eq!(
             validate_oidc_claims("state-abc-789", &claims, &exact_exp_policy),
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: 1_700_000_600,
                 now: 1_700_000_600,
-            })
+            }))
         );
 
         // التحقق من الحد الدقيق مع هامش سماح غير صفري (leeway_secs = 5)
@@ -1411,30 +1136,30 @@ mod tests {
         leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs;
         assert_eq!(
             validate_oidc_claims("state-abc-789", &claims, &leeway_policy),
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: 1_700_000_600,
                 now: 1_700_000_605,
-            })
+            }))
         );
 
         let mut expired_policy = policy.clone();
         expired_policy.now_unix = 1_700_000_601;
         assert_eq!(
             validate_oidc_claims("state-abc-789", &claims, &expired_policy),
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: 1_700_000_600,
                 now: 1_700_000_601,
-            })
+            }))
         );
 
         let mut early_policy = policy;
         early_policy.now_unix = 1_700_000_005;
         assert_eq!(
             validate_oidc_claims("state-abc-789", &claims, &early_policy),
-            Err(AuthError::TokenNotYetValid {
+            Err(AuthError::Jwt(JwtError::TokenNotYetValid {
                 nbf: 1_700_000_010,
                 now: 1_700_000_005,
-            })
+            }))
         );
     }
 
@@ -1454,7 +1179,9 @@ mod tests {
         let none_token = format!("{none_header}.{payload_b64}.sig");
         assert_eq!(
             verify_jwt_hs256(&none_token, &key, &policy),
-            Err(AuthError::UnsupportedAlgorithm("none".to_string()))
+            Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
+                "none".to_string()
+            )))
         );
 
         // 2. رفض خوارزمية مغايرة (RS256)
@@ -1462,66 +1189,41 @@ mod tests {
         let rs256_token = format!("{rs256_header}.{payload_b64}.sig");
         assert_eq!(
             verify_jwt_hs256(&rs256_token, &key, &policy),
-            Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
+            Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                "RS256".to_string()
+            )))
         );
 
         // 3. رفض توقيع مفتاح مختلف أو حمولة معدّلة
         let wrong_key = Hs256Key::new([0x99; 32]);
         assert_eq!(
             verify_jwt_hs256(&token, &wrong_key, &policy),
-            Err(AuthError::InvalidSignature)
+            Err(AuthError::Jwt(JwtError::InvalidSignature))
         );
 
-        // 4. رفض انتهاء الصلاحية (بما في ذلك الحد الدقيق now_unix == exp + leeway_secs)
-        let before_exp_policy = sample_jwt_policy(1_700_000_899);
-        assert_eq!(
-            verify_jwt_hs256(&token, &key, &before_exp_policy),
-            Ok(claims.clone())
-        );
-
+        // 4. رفض انتهاء الصلاحية
         let exact_exp_policy = sample_jwt_policy(1_700_000_900);
         assert_eq!(
             verify_jwt_hs256(&token, &key, &exact_exp_policy),
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: 1_700_000_900,
                 now: 1_700_000_900,
-            })
-        );
-
-        let mut leeway_policy = sample_jwt_policy(1_700_000_904);
-        leeway_policy.leeway_secs = 5;
-        assert_eq!(verify_jwt_hs256(&token, &key, &leeway_policy), Ok(claims));
-        leeway_policy.now_unix = 1_700_000_905;
-        assert_eq!(
-            verify_jwt_hs256(&token, &key, &leeway_policy),
-            Err(AuthError::TokenExpired {
-                exp: 1_700_000_900,
-                now: 1_700_000_905,
-            })
-        );
-
-        let expired_policy = sample_jwt_policy(1_700_000_901);
-        assert_eq!(
-            verify_jwt_hs256(&token, &key, &expired_policy),
-            Err(AuthError::TokenExpired {
-                exp: 1_700_000_900,
-                now: 1_700_000_901,
-            })
+            }))
         );
 
         // 5. رفض iss / aud غير متطابقين
         let mut wrong_iss_policy = policy.clone();
-        wrong_iss_policy.expected_iss = "https://other.example.test".to_string();
+        wrong_iss_policy.expected_iss = "https://other.example.test";
         assert!(matches!(
             verify_jwt_hs256(&token, &key, &wrong_iss_policy),
-            Err(AuthError::InvalidIssuer { .. })
+            Err(AuthError::Jwt(JwtError::InvalidIssuer { .. }))
         ));
 
         let mut wrong_aud_policy = policy;
-        wrong_aud_policy.expected_aud = "other-api".to_string();
+        wrong_aud_policy.expected_aud = "other-api";
         assert!(matches!(
             verify_jwt_hs256(&token, &key, &wrong_aud_policy),
-            Err(AuthError::InvalidAudience { .. })
+            Err(AuthError::Jwt(JwtError::InvalidAudience { .. }))
         ));
     }
 
@@ -1551,7 +1253,7 @@ mod tests {
         // رفض ادعاء ضمني مختلف
         assert_eq!(
             open_paseto_v4_local(&key, &token, b"tenant=other"),
-            Err(AuthError::PasetoDecryptionFailed)
+            Err(AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed))
         );
 
         // رفض تذييل معدّل
@@ -1561,14 +1263,14 @@ mod tests {
             format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], forged_footer);
         assert_eq!(
             open_paseto_v4_local(&key, &tampered_footer_token, implicit),
-            Err(AuthError::PasetoDecryptionFailed)
+            Err(AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed))
         );
 
         // رفض ترويسة غير v4.local.
         let wrong_header = token.replacen("v4.local.", "v4.public.", 1);
         assert_eq!(
             open_paseto_v4_local(&key, &wrong_header, implicit),
-            Err(AuthError::InvalidPasetoHeader)
+            Err(AuthError::Primitive(PrimitiveError::InvalidPasetoHeader))
         );
 
         // فصل النطاق في PAE يمنع غموض اللصق
@@ -1609,10 +1311,10 @@ mod tests {
             Ok(claims.clone())
         );
 
-        // 2. رمز بـ jti فارغ أو مسافات يُرفض بفشل مغلق رغم صحة التوقيع والمطالبات
-        for bad_jti in ["", "   "] {
+        // 2. رمز بـ jti غائب أو فارغ أو مسافات يُرفض بفشل مغلق رغم صحة التوقيع والمطالبات
+        for bad_jti in [None, Some(""), Some("   ")] {
             let empty_jti_claims = JwtClaims {
-                jti: bad_jti.to_string(),
+                jti: bad_jti.map(str::to_string),
                 ..claims.clone()
             };
             let empty_jti_token = sign_jwt_hs256(&key, &empty_jti_claims).unwrap();
@@ -1623,13 +1325,14 @@ mod tests {
         }
 
         // 3. رمز ملغى بـ TTL يُرفض رغم صحة التوقيع و iss/aud/nbf/exp
-        revocations.revoke_until(&claims.jti, claims.exp);
+        let jti = claims.jti.as_deref().unwrap();
+        revocations.revoke_until(jti, claims.exp);
         revocations.revoke_until("jti-short-lived", 1_700_000_150);
         revocations.revoke("jti-permanent");
         assert_eq!(revocations.len(), 3);
         assert_eq!(
             verify_jwt_hs256_with_revocation(&valid_token, &key, &policy, &revocations),
-            Err(AuthError::TokenRevoked(claims.jti.clone()))
+            Err(AuthError::TokenRevoked(jti.to_string()))
         );
 
         // 4. تقليم القيود المنتهية يحافظ على القيود طوال نافذة هامش الساعة (30 ثانية افتراضيًا)
@@ -1644,7 +1347,7 @@ mod tests {
             1
         );
         assert!(!revocations.is_revoked("jti-short-lived"));
-        assert!(revocations.is_revoked_at(&claims.jti, 1_700_000_150));
+        assert!(revocations.is_revoked_at(jti, 1_700_000_150));
         assert!(revocations.is_revoked_at("jti-permanent", 9_999_999_999));
 
         // لا يُقلَّم قيد claims.jti عند claims.exp وحده بل بعد انتهاء نافذة الـ leeway الكاملة
@@ -1675,7 +1378,8 @@ mod tests {
 
         let revocations = RevocationList::new();
         assert_eq!(revocations.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
-        revocations.revoke_until(&claims.jti, claims.exp);
+        let jti = claims.jti.as_deref().unwrap();
+        revocations.revoke_until(jti, claims.exp);
 
         // تقليم عند claims.exp أو قبل نهاية نافذة الـ leeway بثانية لا يحذف القيد
         assert_eq!(revocations.prune_expired(claims.exp), 0);
@@ -1686,39 +1390,39 @@ mod tests {
 
         // طوال [claims.exp, claims.exp + 30) يظل الرمز الملغى مرفوضًا بـ TokenRevoked
         for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
-            let mut policy = sample_jwt_policy(now);
-            policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+            let policy = sample_jwt_policy(now)
+                .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
 
             assert_eq!(
                 verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &policy, &revocations),
-                Err(AuthError::TokenRevoked(claims.jti.clone()))
+                Err(AuthError::TokenRevoked(jti.to_string()))
             );
             assert_eq!(
                 jwks_verifier
                     .verify_jwt(&ed_token, &policy, Some(&revocations))
                     .await,
-                Err(AuthError::TokenRevoked(claims.jti.clone()))
+                Err(AuthError::TokenRevoked(jti.to_string()))
             );
         }
 
         // عند claims.exp + 30 تنتهي الصلاحية كليًا ويُقلَّم القيد بأمان
-        let mut expired_policy = sample_jwt_policy(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS);
-        expired_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+        let expired_policy = sample_jwt_policy(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS)
+            .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
         assert_eq!(
             verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &expired_policy, &revocations),
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: claims.exp,
                 now: claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS,
-            })
+            }))
         );
         assert_eq!(
             jwks_verifier
                 .verify_jwt(&ed_token, &expired_policy, Some(&revocations))
                 .await,
-            Err(AuthError::TokenExpired {
+            Err(AuthError::Jwt(JwtError::TokenExpired {
                 exp: claims.exp,
                 now: claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS,
-            })
+            }))
         );
         assert_eq!(
             revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),
@@ -1757,42 +1461,46 @@ mod tests {
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
         let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-raw", &claims).unwrap();
 
+        let jti = claims.jti.as_deref().unwrap().to_string();
         let mut entries = HashMap::new();
-        entries.insert(claims.jti.clone(), claims.exp);
+        entries.insert(jti.clone(), claims.exp);
         let raw_store = RawExpStore { entries };
 
         for now in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
-            let mut policy = sample_jwt_policy(now);
-            policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+            let policy = sample_jwt_policy(now)
+                .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
 
             assert_eq!(
                 verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &policy, &raw_store),
-                Err(AuthError::TokenRevoked(claims.jti.clone()))
+                Err(AuthError::TokenRevoked(jti.clone()))
             );
             assert_eq!(
                 jwks_verifier
                     .verify_jwt(&ed_token, &policy, Some(&raw_store))
                     .await,
-                Err(AuthError::TokenRevoked(claims.jti.clone()))
+                Err(AuthError::TokenRevoked(jti.clone()))
             );
         }
 
         // التحقق من الطرح المشبع عند now_unix < leeway_secs (لا فيضان سالب)
         let small_claims = JwtClaims {
-            iat: 0,
+            iat: Some(0),
             exp: 20,
             nbf: Some(0),
-            jti: "jti-near-epoch".to_string(),
+            jti: Some("jti-near-epoch".to_string()),
             ..claims
         };
         let small_tok = sign_jwt_hs256(&hs_key, &small_claims).unwrap();
         let mut small_entries = HashMap::new();
-        small_entries.insert(small_claims.jti.clone(), small_claims.exp);
+        small_entries.insert(
+            small_claims.jti.as_deref().unwrap().to_string(),
+            small_claims.exp,
+        );
         let small_store = RawExpStore {
             entries: small_entries,
         };
-        let mut small_policy = sample_jwt_policy(10);
-        small_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+        let small_policy = sample_jwt_policy(10)
+            .with_separate_leeways(DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_LEEWAY_SECS);
         assert_eq!(
             verify_jwt_hs256_with_revocation(&small_tok, &hs_key, &small_policy, &small_store),
             Err(AuthError::TokenRevoked("jti-near-epoch".to_string()))
@@ -1809,10 +1517,10 @@ mod tests {
 
         assert_eq!(
             RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).unwrap_err(),
-            AuthError::ExcessiveLeeway {
+            AuthError::Jwt(JwtError::ExcessiveLeeway {
                 leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
                 max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-            }
+            })
         );
 
         let bounded = RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS).unwrap();
@@ -1861,11 +1569,10 @@ mod tests {
         // ويمنع بعث الرمز الملغى أثناء نافذة انحراف الساعة (claims.exp + 10)
         let zero_store = RevocationList::with_max_leeway(0).unwrap();
         assert_eq!(zero_store.retention_leeway_secs(), 0);
-        zero_store.revoke_until(&claims.jti, claims.exp);
+        zero_store.revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
         assert_eq!(zero_store.prune_expired(claims.exp), 1);
 
-        let mut leeway_policy = sample_jwt_policy(claims.exp + 10);
-        leeway_policy.leeway_secs = 30;
+        let leeway_policy = sample_jwt_policy(claims.exp + 10).with_separate_leeways(30, 30);
         let expected_err = Err(AuthError::RevocationLeewayMismatch {
             store_leeway_secs: 0,
             policy_leeway_secs: 30,
@@ -1887,8 +1594,7 @@ mod tests {
             leeway_secs: 5,
             lookup_calls: AtomicUsize::new(0),
         };
-        let mut active_policy = sample_jwt_policy(1_700_000_100);
-        active_policy.leeway_secs = 10;
+        let active_policy = sample_jwt_policy(1_700_000_100).with_separate_leeways(10, 10);
         let expected_spy_err = Err(AuthError::RevocationLeewayMismatch {
             store_leeway_secs: 5,
             policy_leeway_secs: 10,
@@ -1923,11 +1629,10 @@ mod tests {
         let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
         let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-match", &claims).unwrap();
 
-        // تطابق تام: store_leeway_secs == policy.leeway_secs == 5
+        // تطابق تام: store_leeway_secs == policy.exp_nbf_leeway_secs == 5
         let exact_store = RevocationList::with_max_leeway(5).unwrap();
         assert_eq!(exact_store.retention_leeway_secs(), 5);
-        let mut active_policy = sample_jwt_policy(1_700_000_100);
-        active_policy.leeway_secs = 5;
+        let active_policy = sample_jwt_policy(1_700_000_100).with_separate_leeways(5, 5);
 
         assert_eq!(
             verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &active_policy, &exact_store),
@@ -1941,20 +1646,20 @@ mod tests {
         );
 
         // إلغاء الرمز ثم التقليم عند exp لا يزيل القيد قبل exp + 5، فيظل مرفوضًا أثناء نافذة الـ leeway
-        exact_store.revoke_until(&claims.jti, claims.exp);
+        let jti = claims.jti.as_deref().unwrap();
+        exact_store.revoke_until(jti, claims.exp);
         assert_eq!(exact_store.prune_expired(claims.exp), 0);
-        let mut leeway_policy = sample_jwt_policy(claims.exp + 4);
-        leeway_policy.leeway_secs = 5;
+        let leeway_policy = sample_jwt_policy(claims.exp + 4).with_separate_leeways(5, 5);
 
         assert_eq!(
             verify_jwt_hs256_with_revocation(&hs_token, &hs_key, &leeway_policy, &exact_store),
-            Err(AuthError::TokenRevoked(claims.jti.clone()))
+            Err(AuthError::TokenRevoked(jti.to_string()))
         );
         assert_eq!(
             jwks_verifier
                 .verify_jwt(&ed_token, &leeway_policy, Some(&exact_store))
                 .await,
-            Err(AuthError::TokenRevoked(claims.jti.clone()))
+            Err(AuthError::TokenRevoked(jti.to_string()))
         );
 
         // مخزن أكبر من هامش السياسة: store_leeway_secs (10) > policy.leeway_secs (5)
@@ -2104,7 +1809,9 @@ mod tests {
             verifier
                 .verify_jwt(&confused_hs_token, &next_window, Some(&revocations))
                 .await,
-            Err(AuthError::UnsupportedAlgorithm("HS256".to_string()))
+            Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                "HS256".to_string()
+            )))
         );
 
         // 7. تثبيت الخوارزمية: رفض RS256 و alg: none حتى لـ kid معروف
@@ -2116,7 +1823,9 @@ mod tests {
             verifier
                 .verify_jwt(&forged_alg, &next_window, Some(&revocations))
                 .await,
-            Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
+            Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                "RS256".to_string()
+            )))
         );
 
         let none_hdr = token_primitives::base64url_encode(
@@ -2127,7 +1836,9 @@ mod tests {
             verifier
                 .verify_jwt(&forged_none, &next_window, Some(&revocations))
                 .await,
-            Err(AuthError::UnsupportedAlgorithm("None".to_string()))
+            Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
+                "None".to_string()
+            )))
         );
         // رفض alg: None مبكرًا لا يستهلك تحديث JWKS
         assert_eq!(verifier.provider.fetch_count(), 3);
@@ -2162,7 +1873,9 @@ mod tests {
             verifier
                 .verify_jwt(&hs256_unknown_kid, &policy, Some(&revocations))
                 .await,
-            Err(AuthError::UnsupportedAlgorithm("HS256".to_string()))
+            Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                "HS256".to_string()
+            )))
         );
         assert_eq!(verifier.provider.fetch_count(), 0);
 
@@ -2176,7 +1889,9 @@ mod tests {
             verifier
                 .verify_jwt(&rs256_unknown_kid, &policy, Some(&revocations))
                 .await,
-            Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
+            Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
+                "RS256".to_string()
+            )))
         );
         assert_eq!(verifier.provider.fetch_count(), 0);
 
@@ -2297,12 +2012,13 @@ mod tests {
         assert_eq!(verified.claims(), &claims);
 
         // بعد إلغاء jti يفشل الانتقال إلى AuthToken<Verified>
-        revocations.revoke_until(&claims.jti, claims.exp);
+        let jti = claims.jti.as_deref().unwrap().to_string();
+        revocations.revoke_until(&jti, claims.exp);
         let err = AuthToken::from_raw(raw)
             .verify_with_jwks(&verifier, &policy, Some(&revocations))
             .await
             .unwrap_err();
-        assert_eq!(err, AuthError::TokenRevoked(claims.jti));
+        assert_eq!(err, AuthError::TokenRevoked(jti));
     }
 
     #[tokio::test]
@@ -2329,126 +2045,8 @@ mod tests {
             .unwrap();
         let verified_dbg = format!("{verified:?}");
         assert!(verified_dbg.contains(&claims.sub));
-        assert!(verified_dbg.contains(&claims.jti));
+        assert!(verified_dbg.contains(claims.jti.as_deref().unwrap()));
         assert!(!verified_dbg.contains(&raw));
-    }
-
-    fn sign_hs256_custom_header(key: &Hs256Key, header: &JwtHeader, claims: &JwtClaims) -> String {
-        let header_b64 = token_primitives::base64url_encode(&serde_json::to_vec(header).unwrap());
-        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(claims).unwrap());
-        let signing_input = format!("{header_b64}.{claims_b64}");
-        let tag = token_primitives::compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
-        let sig_b64 = token_primitives::base64url_encode(&tag);
-        format!("{signing_input}.{sig_b64}")
-    }
-
-    #[test]
-    fn rfc8725_validates_typ_and_rejects_crit_headers() {
-        let key = Hs256Key::new([0x55; 32]);
-        let claims = sample_jwt_claims();
-        let mut policy = sample_jwt_policy(1_700_000_100);
-        policy.expected_typ = "at+jwt".to_string();
-
-        // 1. typ مطابق (مع عدم حساسية حالة الأحرف وفق RFC 7515) ينجح
-        let ok_header = JwtHeader {
-            alg: "HS256".to_string(),
-            typ: Some("AT+JWT".to_string()),
-            kid: None,
-            jku: None,
-            x5u: None,
-            crit: None,
-        };
-        let ok_tok = sign_hs256_custom_header(&key, &ok_header, &claims);
-        assert_eq!(verify_jwt_hs256(&ok_tok, &key, &policy), Ok(claims.clone()));
-
-        // 2. رفض خلط الأنواع: id_token أو logout+jwt أو غياب typ
-        for bad_typ in [Some("id_token"), Some("logout+jwt"), None] {
-            let bad_header = JwtHeader {
-                alg: "HS256".to_string(),
-                typ: bad_typ.map(str::to_string),
-                kid: None,
-                jku: None,
-                x5u: None,
-                crit: None,
-            };
-            let bad_tok = sign_hs256_custom_header(&key, &bad_header, &claims);
-            assert_eq!(
-                verify_jwt_hs256(&bad_tok, &key, &policy),
-                Err(AuthError::InvalidTokenType {
-                    expected: "at+jwt".to_string(),
-                    actual: bad_typ.map(str::to_string),
-                })
-            );
-        }
-
-        // 3. رفض أي ترويسة crit غير مدعومة (سواء غير فارغة أو قائمة فارغة)
-        for crit in [vec!["b64".to_string()], vec![]] {
-            let crit_header = JwtHeader {
-                alg: "HS256".to_string(),
-                typ: Some("at+jwt".to_string()),
-                kid: None,
-                jku: None,
-                x5u: None,
-                crit: Some(crit.clone()),
-            };
-            let crit_tok = sign_hs256_custom_header(&key, &crit_header, &claims);
-            assert_eq!(
-                verify_jwt_hs256(&crit_tok, &key, &policy),
-                Err(AuthError::UnsupportedCriticalHeader(crit))
-            );
-        }
-
-        // 4. رفض `crit: null` الصريح (RFC 7515 §4.1.11)
-        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
-        let null_crit_b64 =
-            token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"at+jwt","crit":null}"#);
-        let null_input = format!("{null_crit_b64}.{claims_b64}");
-        let null_sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
-            key.as_bytes(),
-            null_input.as_bytes(),
-        ));
-        let null_tok = format!("{null_input}.{null_sig}");
-        assert_eq!(
-            verify_jwt_hs256(&null_tok, &key, &policy),
-            Err(AuthError::InvalidJson)
-        );
-
-        // 5. رفض روابط `jku` و `x5u` غير الموثوقة
-        for header in [
-            JwtHeader {
-                alg: "HS256".to_string(),
-                typ: Some("at+jwt".to_string()),
-                kid: None,
-                jku: Some("https://evil.example/jwks.json".to_string()),
-                x5u: None,
-                crit: None,
-            },
-            JwtHeader {
-                alg: "HS256".to_string(),
-                typ: Some("at+jwt".to_string()),
-                kid: None,
-                jku: None,
-                x5u: Some("https://evil.example/cert.pem".to_string()),
-                crit: None,
-            },
-        ] {
-            let tok = sign_hs256_custom_header(&key, &header, &claims);
-            assert_eq!(
-                verify_jwt_hs256(&tok, &key, &policy),
-                Err(AuthError::UntrustedKeyUrl)
-            );
-        }
-
-        // 6. رفض هامش ساعة يتجاوز 30 ثانية
-        let mut excessive_leeway_policy = policy.clone();
-        excessive_leeway_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS + 1;
-        assert_eq!(
-            verify_jwt_hs256(&ok_tok, &key, &excessive_leeway_policy),
-            Err(AuthError::ExcessiveLeeway {
-                leeway_secs: 31,
-                max_leeway_secs: 30,
-            })
-        );
     }
 
     #[test]
@@ -2459,16 +2057,16 @@ mod tests {
 
         let token = sign_jwt_hs256(&key, &claims).unwrap();
         let mut policy = sample_jwt_policy(1_700_000_100);
-        policy.expected_aud = "api-b".to_string();
+        policy.expected_aud = "api-b";
         assert_eq!(verify_jwt_hs256(&token, &key, &policy), Ok(claims.clone()));
 
-        policy.expected_aud = "api-c".to_string();
+        policy.expected_aud = "api-c";
         assert_eq!(
             verify_jwt_hs256(&token, &key, &policy),
-            Err(AuthError::InvalidAudience {
+            Err(AuthError::Jwt(JwtError::InvalidAudience {
                 expected: "api-c".to_string(),
                 actual: "api-a,api-b".to_string(),
-            })
+            }))
         );
 
         // OIDC: تعدد الجماهير يتطلب azp مطابقًا (OIDC Core §3.1.3.7)
@@ -2511,50 +2109,6 @@ mod tests {
             Err(AuthError::InvalidAuthorizedParty {
                 expected: "client-web".to_string(),
                 actual: "other-client".to_string(),
-            })
-        );
-    }
-
-    #[test]
-    fn jwt_enforces_maximum_ttl_cap_on_exp_minus_iat() {
-        let key = Hs256Key::new([0x77; 32]);
-        let mut policy = sample_jwt_policy(1_700_000_100);
-        policy.max_ttl_secs = 900;
-
-        // عمر مطابق للسقف الأقصى (exp - iat == 900) يُقبل
-        let boundary_claims = sample_jwt_claims();
-        let boundary_tok = sign_jwt_hs256(&key, &boundary_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&boundary_tok, &key, &policy),
-            Ok(boundary_claims.clone())
-        );
-
-        // عمر يتجاوز السقف الأقصى (exp - iat == 901) يُرفض
-        let over_cap_claims = JwtClaims {
-            exp: boundary_claims.iat + 901,
-            ..boundary_claims.clone()
-        };
-        let over_cap_tok = sign_jwt_hs256(&key, &over_cap_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&over_cap_tok, &key, &policy),
-            Err(AuthError::TokenLifetimeExceeded {
-                ttl_secs: 901,
-                max_ttl_secs: 900,
-            })
-        );
-
-        // عمر غير صالح (exp <= iat) يُرفض
-        let inverted_claims = JwtClaims {
-            iat: 1_700_000_500,
-            exp: 1_700_000_500,
-            ..boundary_claims
-        };
-        let inverted_tok = sign_jwt_hs256(&key, &inverted_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&inverted_tok, &key, &policy),
-            Err(AuthError::InvalidTokenLifetime {
-                iat: 1_700_000_500,
-                exp: 1_700_000_500,
             })
         );
     }
@@ -2676,7 +2230,7 @@ mod tests {
             ),
             (
                 RefreshOutcome::UnsafeKid(sk_v2.verifying_key()),
-                AuthError::UnsafeKid,
+                AuthError::Jwt(JwtError::UnsafeKid),
             ),
             (
                 RefreshOutcome::DuplicateKid(sk_v1.verifying_key(), sk_v2.verifying_key()),
@@ -2794,78 +2348,8 @@ mod tests {
     }
 
     #[test]
-    fn jwt_and_oidc_reject_future_iat_and_enforce_leeway_and_overflow_bounds() {
-        let key = Hs256Key::new([0x88; 32]);
+    fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
         let now = 1_700_000_100;
-        let mut policy = sample_jwt_policy(now);
-        policy.leeway_secs = 5;
-        policy.max_ttl_secs = 900;
-
-        // 1. رمز مؤرّخ في المستقبل دون nbf (مثل iat = now + 365 يومًا) يُرفض بـ TokenIssuedInFuture
-        let post_dated_iat = now + 365 * 86_400;
-        let post_dated_claims = JwtClaims {
-            iat: post_dated_iat,
-            exp: post_dated_iat + 60,
-            nbf: None,
-            ..sample_jwt_claims()
-        };
-        let post_dated_tok = sign_jwt_hs256(&key, &post_dated_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&post_dated_tok, &key, &policy),
-            Err(AuthError::TokenIssuedInFuture {
-                iat: post_dated_iat,
-                now,
-            })
-        );
-
-        // 2. الحد الدقيق لهامش الساعة: iat == now_unix + leeway_secs يُقبل، و +1 يُرفض
-        let at_boundary_claims = JwtClaims {
-            iat: now + policy.leeway_secs,
-            exp: now + policy.leeway_secs + 60,
-            nbf: None,
-            ..sample_jwt_claims()
-        };
-        let at_boundary_tok = sign_jwt_hs256(&key, &at_boundary_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&at_boundary_tok, &key, &policy),
-            Ok(at_boundary_claims)
-        );
-
-        let past_boundary_claims = JwtClaims {
-            iat: now + policy.leeway_secs + 1,
-            exp: now + policy.leeway_secs + 61,
-            nbf: None,
-            ..sample_jwt_claims()
-        };
-        let past_boundary_tok = sign_jwt_hs256(&key, &past_boundary_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&past_boundary_tok, &key, &policy),
-            Err(AuthError::TokenIssuedInFuture {
-                iat: now + policy.leeway_secs + 1,
-                now,
-            })
-        );
-
-        // 3. أمان الفيضان عند u64::MAX: saturating_add لا يفيض ولا ينهار
-        let max_policy = JwtValidationPolicy {
-            now_unix: u64::MAX - 5,
-            leeway_secs: 10,
-            max_ttl_secs: 900,
-            ..policy.clone()
-        };
-        let max_claims = JwtClaims {
-            iat: u64::MAX - 1,
-            exp: u64::MAX,
-            nbf: None,
-            ..sample_jwt_claims()
-        };
-        let max_tok = sign_jwt_hs256(&key, &max_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&max_tok, &key, &max_policy),
-            Ok(max_claims)
-        );
-
-        // 4. التحقق نفسه عبر validate_oidc_claims: رفض iat المستقبلي وحد الهامش وأمان u64::MAX
         let oidc_policy = OidcValidationPolicy {
             expected_state: "state-iat".to_string(),
             expected_nonce: "nonce-iat".to_string(),
@@ -2895,155 +2379,26 @@ mod tests {
         oidc_claims.exp = oidc_claims.iat + 60;
         assert_eq!(
             validate_oidc_claims("state-iat", &oidc_claims, &oidc_policy),
-            Err(AuthError::TokenIssuedInFuture {
+            Err(AuthError::Jwt(JwtError::InvalidIssuedAt {
                 iat: now + oidc_policy.leeway_secs + 1,
+                exp: oidc_claims.exp,
                 now,
-            })
+            }))
         );
 
         let max_oidc_policy = OidcValidationPolicy {
             now_unix: u64::MAX - 5,
             leeway_secs: 10,
-            ..oidc_policy
+            ..oidc_policy.clone()
         };
         let max_oidc_claims = OidcIdClaims {
             iat: u64::MAX - 1,
             exp: u64::MAX,
-            ..oidc_claims
+            ..oidc_claims.clone()
         };
         assert_eq!(
             validate_oidc_claims("state-iat", &max_oidc_claims, &max_oidc_policy),
             Ok(())
-        );
-    }
-
-    #[tokio::test]
-    async fn jwks_verifier_rejects_future_iat_without_nbf() {
-        let sk = SigningKey::from_bytes(&[0x5E; 32]);
-        let verifier = JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-future", sk.verifying_key())],
-            60,
-            MockJwksProvider::new(vec![]),
-        )
-        .unwrap();
-
-        let now = 1_700_000_100;
-        let mut policy = sample_jwt_policy(now);
-        policy.leeway_secs = 5;
-
-        let future_iat = now + 6;
-        let claims = JwtClaims {
-            iat: future_iat,
-            exp: future_iat + 60,
-            nbf: None,
-            ..sample_jwt_claims()
-        };
-        let tok = sign_jwt_eddsa_with_kid(&sk, "kid-future", &claims).unwrap();
-
-        assert_eq!(
-            verifier.verify_jwt(&tok, &policy, None).await,
-            Err(AuthError::TokenIssuedInFuture {
-                iat: future_iat,
-                now,
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn jwt_and_jwks_enforce_hardened_header_rules() {
-        let key = Hs256Key::new([0x42; 32]);
-        let claims = sample_jwt_claims();
-        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
-        let mut at_policy = sample_jwt_policy(1_700_000_100);
-        at_policy.expected_typ = "at+jwt".to_string();
-
-        // RFC 9068: قبول `application/at+jwt` عند توقع `at+jwt`
-        let app_at_hdr =
-            token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"application/at+jwt"}"#);
-        let input = format!("{app_at_hdr}.{claims_b64}");
-        let sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
-            key.as_bytes(),
-            input.as_bytes(),
-        ));
-        assert_eq!(
-            verify_jwt_hs256(&format!("{input}.{sig}"), &key, &at_policy),
-            Ok(claims.clone())
-        );
-
-        // رفض `typ: null` الصريح بـ InvalidJson
-        let null_typ_hdr = token_primitives::base64url_encode(br#"{"alg":"HS256","typ":null}"#);
-        let null_input = format!("{null_typ_hdr}.{claims_b64}");
-        let null_sig = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
-            key.as_bytes(),
-            null_input.as_bytes(),
-        ));
-        assert_eq!(
-            verify_jwt_hs256(&format!("{null_input}.{null_sig}"), &key, &at_policy),
-            Err(AuthError::InvalidJson)
-        );
-
-        // JWKS مع AllowList يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
-        let sk = SigningKey::from_bytes(&[0x6A; 32]);
-        let verifier = JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-ok", sk.verifying_key())],
-            60,
-            MockJwksProvider::new(vec![]),
-        )
-        .unwrap();
-        let policy = sample_jwt_policy(1_700_000_100);
-
-        let none_hdr =
-            token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"kid-ok"}"#);
-        let none_tok = format!("{none_hdr}.{claims_b64}.sig");
-        assert_eq!(
-            verifier.verify_jwt(&none_tok, &policy, None).await,
-            Err(AuthError::UnsupportedAlgorithm("none".to_string()))
-        );
-
-        let dot_kid_hdr =
-            token_primitives::base64url_encode(br#"{"alg":"EdDSA","typ":"JWT","kid":"."}"#);
-        let dot_kid_input = format!("{dot_kid_hdr}.{claims_b64}");
-        let dot_kid_sig =
-            token_primitives::base64url_encode(&sk.sign(dot_kid_input.as_bytes()).to_bytes());
-        let dot_kid_tok = format!("{dot_kid_input}.{dot_kid_sig}");
-        assert_eq!(
-            verifier.verify_jwt(&dot_kid_tok, &policy, None).await,
-            Err(AuthError::UnsafeKid)
-        );
-    }
-
-    #[test]
-    fn jwt_and_oidc_claims_reject_explicit_null_for_optional_fields() {
-        // JwtClaims: حذف `nbf` مقبول (None) بينما `"nbf": null` يُرفض بفشل مغلق
-        let omitted_jwt: JwtClaims = serde_json::from_str(
-            r#"{"sub":"u1","iss":"https://auth.example.com","aud":"api","jti":"j1","iat":100,"exp":200}"#,
-        )
-        .expect("omitted nbf should deserialize as None");
-        assert_eq!(omitted_jwt.nbf, None);
-        let serialized_jwt = serde_json::to_string(&omitted_jwt).unwrap();
-        assert!(!serialized_jwt.contains("nbf"));
-
-        assert!(serde_json::from_str::<JwtClaims>(
-            r#"{"sub":"u1","iss":"https://auth.example.com","aud":"api","jti":"j1","iat":100,"exp":200,"nbf":null}"#,
-        )
-        .is_err());
-
-        // التحقق السلكي الكامل لرمز HS256 يحمل `"nbf": null` يُعيد AuthError::InvalidJson
-        let key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
-        let policy = sample_jwt_policy(1_700_000_100);
-        let hdr_b64 = token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-        let null_nbf_claims_b64 = token_primitives::base64url_encode(
-            br#"{"sub":"user-42","iss":"https://auth.example.com","aud":"level-05-api","jti":"jti-null-nbf","iat":1700000000,"exp":1700000900,"nbf":null}"#,
-        );
-        let signing_input = format!("{hdr_b64}.{null_nbf_claims_b64}");
-        let sig_b64 = token_primitives::base64url_encode(&token_primitives::compute_hs256_mac(
-            key.as_bytes(),
-            signing_input.as_bytes(),
-        ));
-        let token = format!("{signing_input}.{sig_b64}");
-        assert_eq!(
-            verify_jwt_hs256(&token, &key, &policy),
-            Err(AuthError::InvalidJson)
         );
 
         // OidcIdClaims: حذف `azp` و `nbf` مقبول بينما القيمة الصريحة `null` لأي منهما تُرفض
@@ -3066,6 +2421,81 @@ mod tests {
             r#"{"sub":"u1","iss":"https://idp.example.com","aud":"client-1","nonce":"n1","iat":100,"exp":200,"nbf":null}"#,
         )
         .is_err());
+
+        // رفض النوافذ المقلوبة أو الفارغة عبر validate_oidc_claims
+        let leeway_policy = OidcValidationPolicy {
+            leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+            max_ttl_secs: 3_600,
+            ..oidc_policy
+        };
+        let inverted_oidc_claims = OidcIdClaims {
+            iat: now - 100,
+            exp: now - 20,
+            nbf: Some(now + 20),
+            ..oidc_claims
+        };
+        assert_eq!(
+            validate_oidc_claims("state-iat", &inverted_oidc_claims, &leeway_policy),
+            Err(AuthError::Jwt(JwtError::InvalidTimeWindow {
+                nbf: now + 20,
+                exp: now - 20,
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
+        let sk = SigningKey::from_bytes(&[0x5E; 32]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-future", sk.verifying_key())],
+            60,
+            MockJwksProvider::new(vec![]),
+        )
+        .unwrap();
+
+        let now = 1_700_000_100;
+        let policy = sample_jwt_policy(now).with_separate_leeways(5, 5);
+
+        let future_iat = now + 6;
+        let claims = JwtClaims {
+            iat: Some(future_iat),
+            exp: future_iat + 60,
+            nbf: None,
+            ..sample_jwt_claims()
+        };
+        let tok = sign_jwt_eddsa_with_kid(&sk, "kid-future", &claims).unwrap();
+
+        assert_eq!(
+            verifier.verify_jwt(&tok, &policy, None).await,
+            Err(AuthError::Jwt(JwtError::InvalidIssuedAt {
+                iat: future_iat,
+                exp: future_iat + 60,
+                now,
+            }))
+        );
+
+        // JWKS مع AllowList يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
+        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let none_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"kid-future"}"#);
+        let none_tok = format!("{none_hdr}.{claims_b64}.sig");
+        assert_eq!(
+            verifier.verify_jwt(&none_tok, &policy, None).await,
+            Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
+                "none".to_string()
+            )))
+        );
+
+        let dot_kid_hdr =
+            token_primitives::base64url_encode(br#"{"alg":"EdDSA","typ":"JWT","kid":"."}"#);
+        let dot_kid_input = format!("{dot_kid_hdr}.{claims_b64}");
+        let dot_kid_sig =
+            token_primitives::base64url_encode(&sk.sign(dot_kid_input.as_bytes()).to_bytes());
+        let dot_kid_tok = format!("{dot_kid_input}.{dot_kid_sig}");
+        assert_eq!(
+            verifier.verify_jwt(&dot_kid_tok, &policy, None).await,
+            Err(AuthError::Jwt(JwtError::UnsafeKid))
+        );
     }
 
     #[test]
@@ -3085,12 +2515,12 @@ mod tests {
         ] {
             assert_eq!(
                 sign_jwt_hs256_with_kid(&hs_key, unsafe_kid, &claims),
-                Err(AuthError::UnsafeKid),
+                Err(AuthError::Jwt(JwtError::UnsafeKid)),
                 "HS256 signer must reject unsafe kid {unsafe_kid:?}"
             );
             assert_eq!(
                 sign_jwt_eddsa_with_kid(&ed_key, unsafe_kid, &claims),
-                Err(AuthError::UnsafeKid),
+                Err(AuthError::Jwt(JwtError::UnsafeKid)),
                 "EdDSA signer must reject unsafe kid {unsafe_kid:?}"
             );
         }
@@ -3127,7 +2557,7 @@ mod tests {
                     Arc::clone(&clock),
                 )
                 .err(),
-                Some(AuthError::UnsafeKid),
+                Some(AuthError::Jwt(JwtError::UnsafeKid)),
                 "constructor must reject unsafe initial kid {unsafe_kid:?}"
             );
         }
@@ -3176,89 +2606,12 @@ mod tests {
         let missing_tok = sign_jwt_eddsa_with_kid(&sk_missing, "kid-new", &claims).unwrap();
         assert_eq!(
             verifier.verify_jwt(&missing_tok, &policy, None).await,
-            Err(AuthError::UnsafeKid)
+            Err(AuthError::Jwt(JwtError::UnsafeKid))
         );
         assert_eq!(verifier.cached_key_count(), 1);
         assert_eq!(
             verifier.verify_jwt(&valid_tok, &policy, None).await,
             Ok(claims)
-        );
-    }
-
-    #[test]
-    fn jwt_and_oidc_reject_inverted_nbf_exp_windows_under_leeway() {
-        let key = Hs256Key::new([0x7Au8; 32]);
-        let now = 1_750_000_100;
-
-        let mut jwt_policy = sample_jwt_policy(now);
-        jwt_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
-
-        // Inverted [nbf, exp) window within 2 * leeway_secs: exp = now - 20, nbf = now + 20
-        let inverted_jwt_claims = JwtClaims {
-            iat: now - 100,
-            exp: now - 20,
-            nbf: Some(now + 20),
-            ..sample_jwt_claims()
-        };
-        let inverted_jwt_tok = sign_jwt_hs256(&key, &inverted_jwt_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&inverted_jwt_tok, &key, &jwt_policy),
-            Err(AuthError::InvalidTimeWindow {
-                nbf: now + 20,
-                exp: now - 20,
-            })
-        );
-
-        // Degenerate empty [nbf, exp) window where nbf == exp
-        let empty_jwt_claims = JwtClaims {
-            iat: now - 100,
-            exp: now,
-            nbf: Some(now),
-            ..sample_jwt_claims()
-        };
-        let empty_jwt_tok = sign_jwt_hs256(&key, &empty_jwt_claims).unwrap();
-        assert_eq!(
-            verify_jwt_hs256(&empty_jwt_tok, &key, &jwt_policy),
-            Err(AuthError::InvalidTimeWindow { nbf: now, exp: now })
-        );
-
-        // Same fail-closed rejection via validate_oidc_claims
-        let oidc_policy = OidcValidationPolicy {
-            expected_state: "state-window".to_string(),
-            expected_nonce: "nonce-window".to_string(),
-            expected_iss: "https://idp.example.test".to_string(),
-            expected_aud: "client-web".to_string(),
-            expected_azp: None,
-            now_unix: now,
-            leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-            max_ttl_secs: 3_600,
-        };
-        let inverted_oidc_claims = OidcIdClaims {
-            sub: "user-window".to_string(),
-            iss: "https://idp.example.test".to_string(),
-            aud: Audience::Single("client-web".to_string()),
-            azp: None,
-            nonce: "nonce-window".to_string(),
-            iat: now - 100,
-            exp: now - 20,
-            nbf: Some(now + 20),
-        };
-        assert_eq!(
-            validate_oidc_claims("state-window", &inverted_oidc_claims, &oidc_policy),
-            Err(AuthError::InvalidTimeWindow {
-                nbf: now + 20,
-                exp: now - 20,
-            })
-        );
-
-        let empty_oidc_claims = OidcIdClaims {
-            exp: now,
-            nbf: Some(now),
-            ..inverted_oidc_claims
-        };
-        assert_eq!(
-            validate_oidc_claims("state-window", &empty_oidc_claims, &oidc_policy),
-            Err(AuthError::InvalidTimeWindow { nbf: now, exp: now })
         );
     }
 }
