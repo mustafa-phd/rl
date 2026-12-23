@@ -12,25 +12,30 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // 1) هيكل بتخطيط مطابق تمامًا لـ C struct
 #[repr(C)]
-pub struct PacketStat {
-    code: c_int,
-    len: usize,
+pub struct TagAudit {
+    status: c_int,
+    ascii_digits: u32,
 }
 
 // 2) دالة مصدرة بواجهة C ABI: تتحقق من null وتلتقط أي panic قبل العودة إلى C
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL طوال الاستدعاء.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_inspect_cstr(ptr: *const c_char) -> PacketStat {
+pub unsafe extern "C" fn rust_count_c_digits(ptr: *const c_char) -> TagAudit {
     if ptr.is_null() {
-        return PacketStat { code: -1, len: 0 };
+        return TagAudit { status: -1, ascii_digits: 0 };
     }
     let res = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: تحققنا من عدم كونه null؛ ويضمن عقد `# Safety` نصًا صالحًا منتهيًا ببايت NUL.
         let cstr = unsafe { CStr::from_ptr(ptr) };
-        PacketStat { code: 0, len: cstr.to_bytes().len() }
+        let digits = cstr
+            .to_bytes()
+            .iter()
+            .filter(|b| b.is_ascii_digit())
+            .count() as u32;
+        TagAudit { status: 0, ascii_digits: digits }
     }));
-    res.unwrap_or(PacketStat { code: -2, len: 0 }) // تحويل أي panic إلى كود خطأ C
+    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 }) // تحويل أي panic إلى كود خطأ C
 }
 
 // 3) استدعاء دالة من مكتبة C القياسية (libc)
@@ -39,11 +44,11 @@ unsafe extern "C" {
 }
 
 fn main() {
-    let msg = CString::new("hello-ffi").expect("لا يحتوي بايت NUL داخلي");
-    // SAFETY: `msg` كائن `CString` حيّ، لذا `msg.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
-    let stat = unsafe { rust_inspect_cstr(msg.as_ptr()) };
+    let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
+    // SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
+    let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
     let positive = unsafe { abs(-42) }; // استدعاء دالة C
-    println!("code={}, len={}, abs={positive}", stat.code, stat.len);
+    println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
 }
 ```
 
@@ -89,8 +94,8 @@ fn main() {
 2. **قاعدة الشريحة الفارغة `(NULL, 0)` وعقد `slice::from_raw_parts` الكامل:** تشترط `std::slice::from_raw_parts(ptr, len)` مؤشرًا **غير صفري ومحاذًى حتى عندما يكون `len == 0`**، بينما تُمرّر مكتبات C الزوج `(NULL, 0)` لتمثيل مخزن فارغ. افحص `if len == 0 { return Ok(&[]); }` قبل `ptr.is_null()` وقبل `len > isize::MAX as usize` — وهو العقد نفسه المطلوب في تمرين `safe_slice_from_ffi` داخل [`exercises/ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs).
    - **تعميم العقد على `*const T`:** مع `u8` المحاذاة تساوي `1` وحجم العنصر `1` بايت، أما لأي `*const T` عام فيلزم أيضًا فحص المحاذاة (`ptr.is_aligned()`) وحساب الحجم الكلي بالبايت عبر `len.checked_mul(size_of::<T>())` بحيث لا يتجاوز `isize::MAX as usize`.
 3. **المقابض المعتمة (`Opaque Handles`) بغلاف RAII (`NonNull` + `Drop` + `#[repr(transparent)]`):**
-   - لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct OpaqueCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري مع إلغاء `Send`/`Sync`/`Unpin`).
-   - غلّف مؤشره في غلاف ملكية **`#[repr(transparent)] struct CtxHandle(NonNull<OpaqueCtx>)`** مع **`Drop`** لتحرير المورد تلقائيًا؛ وبفضل `NonNull` يمنحك تحسين المؤشر الصفري (**NPO**) حجمًا مطابقًا تمامًا لـ `*mut OpaqueCtx` للنوع **`Option<CtxHandle>`** (`None` ↔ `NULL`).
+   - لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct OpaqueTimer { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري مع إلغاء `Send`/`Sync`/`Unpin`).
+   - غلّف مؤشره في غلاف ملكية **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** مع **`Drop`** لتحرير المورد تلقائيًا؛ وبفضل `NonNull` يمنحك تحسين المؤشر الصفري (**NPO**) حجمًا مطابقًا تمامًا لـ `*mut OpaqueTimer` للنوع **`Option<TimerGuard>`** (`None` ↔ `NULL`).
 4. **ردود النداء القابلة للفراغ عبر `Option<extern "C" fn(...)>`:** يضمن تحسين المؤشر الصفري (**NPO**) أن يكون حجم وABI النوع `Option<extern "C" fn(...)>` مطابقًا تمامًا لمؤشر دالة C قابل للفراغ (`NULL` ↔ `None`)، مما يمنع UB استدعاء مؤشر دالة صفري.
 5. **إشارة `c_char` المحمولة عبر المعماريات:** `c_char` يساوي `i8` على `x86_64` Linux لكنه `u8` على `aarch64` Linux؛ كتابة `*const i8` أو `*const u8` في تواقيع FFI يكسر البناء المتقاطع — استخدم **`std::ffi::c_char`** دائمًا وحوّل صراحةً عند الحاجة.
 
@@ -103,81 +108,82 @@ use std::slice;
 
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
-enum Status { Ok = 0, Denied = 1 }
+enum CodecMode { Fast = 0, Verified = 1 }
 
-impl TryFrom<c_int> for Status {
+impl TryFrom<c_int> for CodecMode {
     type Error = c_int;
     fn try_from(v: c_int) -> Result<Self, c_int> {
-        match v { 0 => Ok(Self::Ok), 1 => Ok(Self::Denied), other => Err(other) }
+        match v { 0 => Ok(Self::Fast), 1 => Ok(Self::Verified), other => Err(other) }
     }
 }
 
 /// # Safety
-/// إذا كان `len > 0`، يجب أن يضمن المستدعي جميع الشروط الآتية:
-/// - يشير `ptr` إلى **كائن مخصَّص واحد متصل** (`single allocated object`) يحوي `len` بايت مهيأً وصالحًا للقراءة.
-/// - تبقى هذه الذاكرة **غير معدَّلة (ثابتة)** عبر أي مؤشر آخر طوال مدة الصلاحية `'a`.
-/// - (لأي نوع عام `*const T`: يجب أيضًا تحقق `ptr.is_aligned()` وأن يكون `len.checked_mul(size_of::<T>()).is_some_and(|bytes| bytes <= isize::MAX as usize)`).
-unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
-    if len == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
+/// إذا كان `count > 0`، يجب أن يشير `ptr` إلى تخصيص متصل واحد يحوي `count` عنصر `u16`
+/// مهيّأ ومحاذٍ وثابت (غير معدَّل) طوال مدة الصلاحية `'a`.
+unsafe fn read_c_u16_samples<'a>(ptr: *const u16, count: usize) -> Result<&'a [u16], &'static str> {
+    if count == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
     if ptr.is_null() { return Err("null"); }
-    if len > isize::MAX as usize { return Err("overflow"); }
-    // SAFETY: `len > 0` و`ptr` غير صفري وضمن حد `isize::MAX`؛ ويضمن عقد `# Safety` تخصيصًا واحدًا متصلًا ومهيّأً وثابتًا طوال `'a`.
-    Ok(unsafe { slice::from_raw_parts(ptr, len) })
+    if !ptr.is_aligned() { return Err("unaligned"); }
+    if !count.checked_mul(size_of::<u16>()).is_some_and(|b| b <= isize::MAX as usize) {
+        return Err("overflow");
+    }
+    // SAFETY: تحققنا من عدم الفراغ والمحاذاة وسلامة الحجم، ويضمن `# Safety` تخصيصًا متصلًا وثابتًا.
+    Ok(unsafe { slice::from_raw_parts(ptr, count) })
 }
 
 #[repr(C)]
-struct OpaqueCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }
+struct OpaqueTimer { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }
 
-// محاكاة دالتي إنشاء وتحرير C لمقبض معتم (في الإنتاج تأتيان عبر `unsafe extern "C"`)
-extern "C" fn fake_c_ctx_create() -> *mut OpaqueCtx {
-    Box::into_raw(Box::new(0u8)) as *mut OpaqueCtx
+// محاكاة دالتي إنشاء وتحرير C لمؤقّت معتم (في الإنتاج تأتيان عبر `unsafe extern "C"`)
+extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
+    Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()
 }
-unsafe extern "C" fn fake_c_ctx_destroy(ptr: *mut OpaqueCtx) {
+unsafe extern "C" fn sim_timer_close(ptr: *mut OpaqueTimer) {
     if !ptr.is_null() {
-        // SAFETY: `ptr` أُنشئ عبر `fake_c_ctx_create` ويُحرّر مرة واحدة فقط.
-        unsafe { drop(Box::from_raw(ptr as *mut u8)); }
+        // SAFETY: `ptr` أُنشئ عبر `sim_timer_open` ويُحرّر مرة واحدة فقط.
+        unsafe { drop(Box::from_raw(ptr.cast::<u32>())); }
     }
 }
 
 #[repr(transparent)]
-struct CtxHandle(NonNull<OpaqueCtx>);
+struct TimerGuard(NonNull<OpaqueTimer>);
 
-impl CtxHandle {
+impl TimerGuard {
     /// # Safety
-    /// إذا لم يكن `ptr` صفريًا، يجب أن يكون مقبضًا مملوكًا وحصريًا أُنشئ عبر `fake_c_ctx_create`.
-    unsafe fn from_raw(ptr: *mut OpaqueCtx) -> Option<Self> {
+    /// إذا لم يكن `ptr` صفريًا، يجب أن يكون مقبض مؤقّت مملوكًا وحصريًا من `sim_timer_open`.
+    unsafe fn adopt(ptr: *mut OpaqueTimer) -> Option<Self> {
         NonNull::new(ptr).map(Self)
     }
 }
 
-impl Drop for CtxHandle {
+impl Drop for TimerGuard {
     fn drop(&mut self) {
-        // SAFETY: `CtxHandle` يملك المقبض حصريًا ويحرّره مرة واحدة عند خروجه من النطاق (RAII).
-        unsafe { fake_c_ctx_destroy(self.0.as_ptr()); }
+        // SAFETY: `TimerGuard` يملك المؤقّت حصريًا ويغلقه مرة واحدة عند خروجه من النطاق (RAII).
+        unsafe { sim_timer_close(self.0.as_ptr()); }
     }
 }
 
 type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
-extern "C" fn inc(x: c_int) -> c_int { x + 1 }
+extern "C" fn scale_by_two(x: c_int) -> c_int { x.wrapping_mul(2) }
 
 fn main() {
-    assert_eq!(Status::try_from(0), Ok(Status::Ok));
-    assert_eq!(Status::try_from(99), Err(99));
+    assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
+    assert_eq!(CodecMode::try_from(99), Err(99));
     let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
     // SAFETY: (NULL, 0) يُعاد كشريحة فارغة قبل استدعاء from_raw_parts.
-    assert_eq!(unsafe { slice_from_c(ptr::null(), 0) }, Ok(&[][..]));
+    assert_eq!(unsafe { read_c_u16_samples(ptr::null(), 0) }, Ok(&[][..]));
 
-    // تحسين المؤشر الصفري (NPO): Option<CtxHandle> يطابق حجم *mut OpaqueCtx بالضبط
-    assert_eq!(size_of::<Option<CtxHandle>>(), size_of::<*mut OpaqueCtx>());
+    // تحسين المؤشر الصفري (NPO): Option<TimerGuard> يطابق حجم *mut OpaqueTimer بالضبط
+    assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
     // SAFETY: تمرير null آمن ويعيد None دون استدعاء Drop.
-    assert!(unsafe { CtxHandle::from_raw(ptr::null_mut()) }.is_none());
-    // SAFETY: `fake_c_ctx_create` يعيد مقبضًا مملوكًا جديدًا سيُحرَّر تلقائيًا عبر Drop.
-    let _handle: CtxHandle = unsafe { CtxHandle::from_raw(fake_c_ctx_create()) }.expect("non-null");
+    assert!(unsafe { TimerGuard::adopt(ptr::null_mut()) }.is_none());
+    // SAFETY: `sim_timer_open` يعيد مؤقّتًا مملوكًا جديدًا سيُغلق تلقائيًا عبر Drop.
+    let _timer: TimerGuard = unsafe { TimerGuard::adopt(sim_timer_open()) }.expect("non-null");
 
     assert_eq!(size_of::<NullableCb>(), size_of::<usize>());
-    let cb: NullableCb = Some(inc);
+    let cb: NullableCb = Some(scale_by_two);
     let _portable_ch: c_char = b'A' as c_char;
-    println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(41)));
+    println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(21)));
 }
 ```
 
@@ -191,17 +197,17 @@ fn main() {
 
 ### أ. `PhantomData` و `#[repr(transparent)]` و `ManuallyDrop`
 
-- **تفكيك `PhantomData<(*mut u8, PhantomPinned)>` على `OpaqueCtx` غير العام مقابل `PhantomData<*mut T>` العام:** نوع بحجم `0` بايت لا يغيّر تخطيط الهيكل في الذاكرة، لكن يجب التمييز بدقة بين حالتين:
-  - **على نوع غير عام مثل `OpaqueCtx` (إلغاء السمات التلقائية فقط — Auto-Trait Opt-Out):** لأن `OpaqueCtx` لا يحمل أي معامل نوع `T` أو مدة صلاحية `'a`، فلا معنى هنا للتغاير (`Variance`) أو `dropck`؛ كل ما يفعله **`*mut u8`** هو إزالة **`Send` و `Sync`** تلقائيًا (لمنع نقل أو مشاركة مقبض C مجهول التزامن بين الخيوط دون إثبات يدوي)، وكل ما يفعله **`PhantomPinned`** هو إزالة **`Unpin`** (لمنع تحريك بنية C ذاتية الإشارة في الذاكرة عبر `mem::swap` أو `Pin::get_mut`).
+- **تفكيك `PhantomData<(*mut u8, PhantomPinned)>` على `OpaqueTimer` غير العام مقابل `PhantomData<*mut T>` العام:** نوع بحجم `0` بايت لا يغيّر تخطيط الهيكل في الذاكرة، لكن يجب التمييز بدقة بين حالتين:
+  - **على نوع غير عام مثل `OpaqueTimer` (إلغاء السمات التلقائية فقط — Auto-Trait Opt-Out):** لأن `OpaqueTimer` لا يحمل أي معامل نوع `T` أو مدة صلاحية `'a`، فلا معنى هنا للتغاير (`Variance`) أو `dropck`؛ كل ما يفعله **`*mut u8`** هو إزالة **`Send` و `Sync`** تلقائيًا (لمنع نقل أو مشاركة مقبض C مجهول التزامن بين الخيوط دون إثبات يدوي)، وكل ما يفعله **`PhantomPinned`** هو إزالة **`Unpin`** (لمنع تحريك بنية C ذاتية الإشارة في الذاكرة عبر `mem::swap` أو `Pin::get_mut`).
   - **على غلاف عام `Wrapper<T>` (التغاير `Variance` و `dropck`):** عندما يكون الهيكل عامًا على `T`، فإن إضافة **`PhantomData<*mut T>`** هي ما تفرض **عدم التغاير (`Invariant`)** على `T` (فتمنع تقليص/توسيع مدد صلاحية داخل مؤشر قابل للكتابة) **دون** ادّعاء ملكية لمدقق الإسقاط (`dropck`)؛ أما لإعلان الملكية الفعلية لـ `dropck` فنستخدم `PhantomData<T>` كما في الدرس [7.4](04-custom-allocators-and-miri.md).
-- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]` و NPO و `ManuallyDrop` في `CtxHandle`:**
-  - **ضمان ABI و NPO:** تضمن السمة تطابق التخطيط والـ ABI تمامًا مع الحقل الداخلي (فيُمرَّر `CtxHandle(NonNull<OpaqueCtx>)` إلى C كأنه `*mut OpaqueCtx` بصفر تكلفة، بينما يطابق `Option<CtxHandle>` حجم `*mut OpaqueCtx` بفضل NPO ويتكفّل `Drop` بالتحرير الحتمي RAII).
-  - **الشرط الصارم وفخ قريب:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`)؛ إضافة حقل ثانٍ غير صفري مثل `struct Bad(NonNull<OpaqueCtx>, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
-  - **نقل الملكية للخارج بـ `ManuallyDrop::new(self)` (`into_raw`):** عندما تحتاج إلى إرجاع المؤشّر الخام `*mut OpaqueCtx` إلى كود C دون تشغيل `Drop::drop` (لمنع التحرير المزدوج)، غلّف `self` داخل **`std::mem::ManuallyDrop::new(self)`** ثم استخرج `this.0.as_ptr()` فيتوقف الإسقاط التلقائي وتنتقل مسؤولية التحرير إلى المستدعي.
+- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]` و NPO و `ManuallyDrop` في `TimerGuard`:**
+  - **ضمان ABI و NPO:** تضمن السمة تطابق التخطيط والـ ABI تمامًا مع الحقل الداخلي (فيُمرَّر `TimerGuard(NonNull<OpaqueTimer>)` إلى C كأنه `*mut OpaqueTimer` بصفر تكلفة، بينما يطابق `Option<TimerGuard>` حجم `*mut OpaqueTimer` بفضل NPO ويتكفّل `Drop` بالتحرير الحتمي RAII).
+  - **الشرط الصارم وفخ قريب:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`)؛ إضافة حقل ثانٍ غير صفري مثل `struct Bad(NonNull<OpaqueTimer>, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
+  - **نقل الملكية للخارج بـ `ManuallyDrop::new(self)` (`into_raw`):** عندما تحتاج إلى إرجاع المؤشّر الخام `*mut OpaqueTimer` إلى كود C دون تشغيل `Drop::drop` (لمنع التحرير المزدوج)، غلّف `self` داخل **`std::mem::ManuallyDrop::new(self)`** ثم استخرج `this.0.as_ptr()` فيتوقف الإسقاط التلقائي وتنتقل مسؤولية التحرير إلى المستدعي.
 
 ### ب. فخ مدة الصلاحية غير المقيدة `'a` (Unbounded Lifetime)
 
-- **سبب الخطر في `slice_from_c<'a>`:** في التوقيع `unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str>` يظهر `'a` في **الإرجاع فقط** ولا يرتبط بأي مرجع مُدخل؛ لذا يسمح المترجم للمستدعي باختيار **أي** مدة صلاحية بما فيها **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيتحرّر فورًا، مُنتجًا **Use-After-Free** صامتًا!
+- **سبب الخطر في `read_c_u16_samples<'a>`:** في التوقيع `unsafe fn read_c_u16_samples<'a>(ptr: *const u16, count: usize) -> Result<&'a [u16], &'static str>` يظهر `'a` في **الإرجاع فقط** ولا يرتبط بأي مرجع مُدخل؛ لذا يسمح المترجم للمستدعي باختيار **أي** مدة صلاحية بما فيها **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيتحرّر فورًا، مُنتجًا **Use-After-Free** صامتًا!
 - **القاعدة:** لا تُعرّض `'a` غير مقيدة إلا في `unsafe fn` مع عقد `# Safety` صريح يُلزم المستدعي بتقييد `'a` بعمر التخصيص الفعلي، أو غلّفها في دالة آمنة تربط `'a` بمرجع مالك مثل `fn as_bytes<'a>(&'a self) -> &'a [u8]`.
 
 ### مخطط حدود Rust ↔ C FFI وجدار حماية `catch_unwind` و `OpaqueHandle`
@@ -217,8 +223,8 @@ C Caller ──(ptr, len, raw_status, out_ptr)──> #[unsafe(no_mangle)] exter
         ├── Ok(val)  ──> out.write(val)  ──> return FFI_OK (0)
         └── Err(_)   ──> لا كتابة في out ──> return FFI_ERR_PANIC (-2)
   4) ملكية المقابض:
-        *mut OpaqueCtx ──from_raw──> Option<CtxHandle(NonNull)> [NPO = 8B]
-                                         ├── Drop::drop  ──> c_ctx_destroy(ptr)
+        *mut OpaqueTimer ──adopt──> Option<TimerGuard(NonNull)> [NPO = 8B]
+                                         ├── Drop::drop  ──> sim_timer_close(ptr)
                                          └── into_raw()  ──> ManuallyDrop -> *mut
 ```
 
@@ -369,7 +375,7 @@ fn main() {
 ---
 
 - واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
-- مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` (لإلغاء `Send`/`Sync`/`Unpin` فقط على النوع غير العام) وغلّفها بـ `#[repr(transparent)] struct CtxHandle(NonNull<OpaqueCtx>)` مع `Drop` (RAII) و`Option<CtxHandle>` (NPO)، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
+- مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` (لإلغاء `Send`/`Sync`/`Unpin` فقط على النوع غير العام) وغلّفها بـ `#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)` مع `Drop` (RAII) و`Option<TimerGuard>` (NPO)، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
 - حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، واستخدم `bindgen`/`cbindgen` لتوليد التواقيع آليًا.
 
 **المصادر:** [The Rustonomicon (FFI)](https://doc.rust-lang.org/nomicon/)، [The Rust Reference (ABI)](https://doc.rust-lang.org/reference/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [7.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md) | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md) | **الدليل:** [دليل المستوى](./README.md)

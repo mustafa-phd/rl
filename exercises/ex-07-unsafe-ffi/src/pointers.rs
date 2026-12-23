@@ -200,6 +200,7 @@ pub struct PinnedSelfRef {
 
 impl PinnedSelfRef {
     /// إنشاء هيكل ذاتي الإشارة مثبَّت ومهيَّأ بالكامل داخل [`Pin<Rc<Self>>`].
+    #[forbid(unsafe_code)]
     #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn new(input: &[u8]) -> Pin<Rc<Self>> {
         todo!("خصّص الهيكل مثبَّتًا داخل Pin<Rc<Self>> وهيّئ المؤشّر الذاتي بلا unsafe")
@@ -334,6 +335,10 @@ mod tests {
         assert_eq!(retagged.untagged_ptr(), std::ptr::from_ref(&node));
         // SAFETY: `node` حيّ والمؤشّر يحتفظ بـ Provenance الأصلي.
         assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
+
+        // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedPtr`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
+        crate::test_guards::assert_strict_provenance(&prod_src, "TaggedPtr");
     }
 
     #[test]
@@ -405,6 +410,26 @@ mod tests {
         let truncated = PinnedSelfRef::new(&long_input);
         assert_self_ref_ptr_points_to_buf(&truncated);
         assert_eq!(truncated.as_ref().as_bytes(), &[b'X'; 32]);
+
+        // فحص ثوابت المصدر: التحقق من بقاء `#[forbid(unsafe_code)]` وخلو جسم `PinnedSelfRef::new` من أي `unsafe`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("pointers.rs"));
+        let impl_blocks =
+            crate::test_guards::extract_inherent_impl_blocks(&prod_src, "PinnedSelfRef");
+        assert!(
+            !impl_blocks.is_empty(),
+            "يجب أن يبقى التطبيق `impl PinnedSelfRef` معرّفًا في pointers.rs"
+        );
+        let impl_src = impl_blocks.join("\n");
+        assert!(
+            crate::test_guards::fn_has_attr(&impl_src, "new", "#[forbid(unsafe_code)]"),
+            "يجب الإبقاء على السمة `#[forbid(unsafe_code)]` على `PinnedSelfRef::new` لضمان عقد انعدام `unsafe`"
+        );
+        let new_body = crate::test_guards::extract_fn_body(&impl_src, "new")
+            .expect("يجب أن تبقى الدالة PinnedSelfRef::new معرّفة داخل impl PinnedSelfRef");
+        assert!(
+            !crate::test_guards::contains_keyword(new_body, "unsafe"),
+            "لا يجوز استخدام أي كتلة أو رمز `unsafe` داخل `PinnedSelfRef::new`"
+        );
     }
 
     #[test]

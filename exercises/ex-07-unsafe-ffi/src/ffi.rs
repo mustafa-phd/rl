@@ -45,11 +45,33 @@ pub unsafe fn safe_slice_from_ffi<'a>(ptr: *const u8, len: usize) -> Result<&'a 
     todo!("تحقق من حدود FFI ثم ابنِ الشريحة بأمان")
 }
 
+#[cfg(test)]
+thread_local! {
+    static INJECT_INSPECT_CSTR_PANIC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// حساب طول نص C منتهٍ ببايت NUL (تُستدعى داخل `catch_unwind` في [`ffi_inspect_cstr`]
+/// وتدعم حقن `panic!` اختباريًا للتحقق من مسار العزل عبر حدود `extern "C"`).
+///
+/// # Safety
+/// يجب أن يكون `ptr` غير صفري ويشير إلى نص C صالح ومنتهٍ ببايت NUL (`\0`) طوال الاستدعاء.
+#[allow(dead_code)]
+unsafe fn inspect_cstr_len(ptr: *const c_char) -> usize {
+    #[cfg(test)]
+    if INJECT_INSPECT_CSTR_PANIC.with(std::cell::Cell::get) {
+        panic!("ذعر محقون اختباريًا داخل ffi_inspect_cstr");
+    }
+    // SAFETY: يضمن عقد `# Safety` أن `ptr` غير صفري ويشير إلى نص C صالح ومنتهٍ ببايت NUL.
+    unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes().len()
+}
+
 /// دالة بواجهة C ABI تفحص نص C منتهيًا ببايت NUL وتعيد طوله داخل `FfiInspectResult`.
 ///
 /// العقد المطلوب:
 /// - عند `ptr == null`، أعد `FfiInspectResult { code: FFI_ERR_NULL, len: 0 }`.
-/// - امنع عبور أي `panic!` عبر `extern "C"` وأعد `FFI_ERR_PANIC` مع `len: 0` عند وقوعه.
+/// - امنع عبور أي `panic!` عبر `extern "C"` بتغليف استدعاء `inspect_cstr_len(ptr)` داخل
+///   `catch_unwind` وأعد `FfiInspectResult { code: FFI_ERR_PANIC, len: 0 }` عند وقوعه.
 /// - عند النجاح أعد `FFI_OK` مع طول البايتات قبل بايت NUL.
 ///
 /// # Safety
@@ -224,6 +246,21 @@ mod tests {
         );
     }
 
+    struct InspectCstrPanicGuard;
+
+    impl InspectCstrPanicGuard {
+        fn enable() -> Self {
+            INJECT_INSPECT_CSTR_PANIC.with(|flag| flag.set(true));
+            Self
+        }
+    }
+
+    impl Drop for InspectCstrPanicGuard {
+        fn drop(&mut self) {
+            INJECT_INSPECT_CSTR_PANIC.with(|flag| flag.set(false));
+        }
+    }
+
     #[test]
     fn ffi_inspect_cstr_handles_null_and_valid_c_strings() {
         assert_eq!(
@@ -254,6 +291,34 @@ mod tests {
                 len: 13
             }
         );
+
+        // فحص ثوابت المصدر قبل حقن الذعر لتفادي إجهاض العملية (`SIGABRT`) إذا أُغفل `catch_unwind`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("ffi.rs"));
+        let inspect_body = crate::test_guards::extract_fn_body(&prod_src, "ffi_inspect_cstr")
+            .expect("يجب أن تبقى الدالة ffi_inspect_cstr معرّفة في ffi.rs");
+        assert!(
+            inspect_body.contains("catch_unwind"),
+            "يجب أن تغلّف ffi_inspect_cstr استدعاء `inspect_cstr_len` بـ `catch_unwind` لمنع عبور الذعر عبر FFI"
+        );
+        assert!(
+            inspect_body.contains("FFI_ERR_PANIC"),
+            "يجب أن تعيد ffi_inspect_cstr الرمز `FFI_ERR_PANIC` عند التقاط الذعر"
+        );
+
+        // حقن ذعر فعلي داخل `inspect_cstr_len` للتأكد من عزله وإرجاع `FFI_ERR_PANIC` مع `len: 0`
+        let panic_res = {
+            let _inject = InspectCstrPanicGuard::enable();
+            // SAFETY: `text` كائن `CString` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
+            unsafe { ffi_inspect_cstr(text.as_ptr()) }
+        };
+        assert_eq!(
+            panic_res,
+            FfiInspectResult {
+                code: FFI_ERR_PANIC,
+                len: 0
+            },
+            "يجب أن تلتقط ffi_inspect_cstr الذعر المحقون داخل `inspect_cstr_len` وتعيد `FFI_ERR_PANIC` مع `len: 0`"
+        );
     }
 
     #[test]
@@ -277,6 +342,19 @@ mod tests {
         // SAFETY: `&raw mut out` مؤشر محاذًى وصالح للكتابة.
         assert_eq!(unsafe { ffi_guarded_div(-42, 6, &raw mut out) }, FFI_OK);
         assert_eq!(out, -7);
+
+        // فحص ثوابت المصدر قبل حالات الذعر لمنع الالتفاف عبر `checked_div` وتفادي `SIGABRT` إذا أُغفل `catch_unwind`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("ffi.rs"));
+        let div_body = crate::test_guards::extract_fn_body(&prod_src, "ffi_guarded_div")
+            .expect("يجب أن تبقى الدالة ffi_guarded_div معرّفة في ffi.rs");
+        assert!(
+            div_body.contains("catch_unwind"),
+            "يجب أن تغلّف ffi_guarded_div القسمة بـ `catch_unwind` بدل الالتفاف عليها لمنع عبور الذعر عبر FFI"
+        );
+        assert!(
+            div_body.contains("FFI_ERR_PANIC"),
+            "يجب أن تعيد ffi_guarded_div الرمز `FFI_ERR_PANIC` عند التقاط الذعر"
+        );
 
         // القسمة على صفر وفيضان c_int::MIN / -1 يجب أن تُلتقط وتعيد FFI_ERR_PANIC دون تعديل out.
         assert_eq!(
