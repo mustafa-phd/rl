@@ -1,17 +1,23 @@
 //! تدريب 01 — إرسال `Rc<T>` عبر حدود الخيوط (`E0277`: `Rc` لا يطبّق `Send`).
 //!
-//! المهمة: أصلح نوع المشاركة الذكي بحيث يمكن نقل الملكية المشتركة إلى خيط عامل
-//! عبر `std::thread::spawn` بأمان ودون نسخ النص، مع الإبقاء على `assert_eq!`.
+//! المهمة: أصلح نوع المشاركة الذكي بحيث يمكن مشاركة ملكية `label` بين الخيط الرئيسي
+//! والخيط العامل عبر `std::thread::spawn` بالتزامن ودون استنساخ النص نفسه.
+#![crate_type = "lib"]
 
 use std::rc::Rc;
 use std::thread;
 
-fn main() {
-    let label = Rc::new(String::from("worker-payload"));
+pub fn share_label_across_thread(
+    label: String,
+    on_worker: impl FnOnce(&str) -> String + Send + 'static,
+    on_main: impl FnOnce(&str) -> String,
+) -> (String, String) {
+    let label = Rc::new(label);
     let worker_label = Rc::clone(&label);
 
-    let handle = thread::spawn(move || format!("{}:ok", worker_label));
+    let handle = thread::spawn(move || on_worker(worker_label.as_str()));
+    let main_out = on_main(label.as_str());
+    let worker_out = handle.join().unwrap();
 
-    assert_eq!(handle.join().unwrap(), "worker-payload:ok");
-    assert_eq!(label.as_str(), "worker-payload");
+    (worker_out, main_out)
 }
