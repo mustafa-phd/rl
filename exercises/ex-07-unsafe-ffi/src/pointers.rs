@@ -59,12 +59,30 @@ impl SharedCounter {
     }
 }
 
-/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذٍ على 4 بايت.
+/// قيمة عددية مغلَّفة غير قابلة للنسخ (`!Copy`) تُستخدم داخل [`PackedHeader`] لفرض الوصول
+/// عبر المؤشرات الخام والقراءة/الكتابة غير المحاذاتين بدل النسخ الضمني أو المراجع المحظورة `E0793`.
+#[repr(transparent)]
+pub struct PackedU32(u32);
+
+impl PackedU32 {
+    /// أنشئ قيمة `PackedU32` جديدة.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// استخرج القيمة العددية الكامنة باستهلاك الغلاف.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذٍ على 4 بايت،
+/// مما يمنع النسخ الضمني أو أخذ مرجع `&` أو `&mut` مباشر إليه (`E0793`) ويفرض استخدام
+/// `&raw const` / `&raw mut` مع القراءة والكتابة غير المحاذاتين.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
 pub struct PackedHeader {
     pub tag: u8,
-    pub len: u32,
+    pub len: PackedU32,
 }
 
 /// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` دون إنشاء أي مرجع وسيط غير محاذٍ.
@@ -159,11 +177,11 @@ impl<T> TaggedPtr<T> {
 ///   دون إنشاء `&mut Self` ودون أي كتلة `unsafe` في [`Self::new`].
 /// - يبقى نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` سليمًا بالكامل تحت **Stacked/Tree Borrows**.
 pub struct PinnedSelfRef {
-    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين"))]
     buf: UnsafeCell<[u8; 32]>,
     #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     len: usize,
-    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين"))]
     ptr: Cell<Option<NonNull<u8>>>,
     _pin: PhantomPinned,
 }
@@ -250,7 +268,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<PackedHeader>(), 5);
         assert_eq!(std::mem::align_of::<PackedHeader>(), 1);
 
-        let mut hdr = PackedHeader { tag: 7, len: 100 };
+        let mut hdr = PackedHeader {
+            tag: 7,
+            len: PackedU32::new(100),
+        };
         assert_eq!(read_packed_len(&hdr), 100);
         write_packed_len(&mut hdr, 0xDEAD_BEEF);
         let tag = hdr.tag;
@@ -328,20 +349,33 @@ mod tests {
         let _ = TaggedPtr::new(unaligned, 0);
     }
 
+    fn assert_self_ref_ptr_points_to_buf(pinned: &Pin<Rc<PinnedSelfRef>>) {
+        let expected = NonNull::new(pinned.buf.get().cast::<u8>());
+        assert_eq!(
+            pinned.ptr.get(),
+            expected,
+            "يجب تهيئة المؤشّر الذاتي `ptr` ليشير مباشرةً إلى بداية المخزن الداخلي `buf`"
+        );
+    }
+
     #[test]
     fn pinned_self_ref_initializes_and_reads_safely_under_pin_rc() {
         let empty = PinnedSelfRef::new(b"");
+        assert_self_ref_ptr_points_to_buf(&empty);
         assert_eq!(empty.as_ref().as_bytes(), b"");
 
         let pinned = PinnedSelfRef::new(b"miri-pinned-drill");
+        assert_self_ref_ptr_points_to_buf(&pinned);
         assert_eq!(pinned.as_ref().as_bytes(), b"miri-pinned-drill");
 
         let exact = [b'Z'; 32];
         let exact_pinned = PinnedSelfRef::new(&exact);
+        assert_self_ref_ptr_points_to_buf(&exact_pinned);
         assert_eq!(exact_pinned.as_ref().as_bytes(), &exact);
 
         let long_input = [b'X'; 40];
         let truncated = PinnedSelfRef::new(&long_input);
+        assert_self_ref_ptr_points_to_buf(&truncated);
         assert_eq!(truncated.as_ref().as_bytes(), &[b'X'; 32]);
     }
 
@@ -350,11 +384,14 @@ mod tests {
         let mut a = PinnedSelfRef::new(b"miri-alpha");
         let mut b = PinnedSelfRef::new(b"miri-beta");
         std::mem::swap(&mut a, &mut b);
+        assert_self_ref_ptr_points_to_buf(&a);
+        assert_self_ref_ptr_points_to_buf(&b);
         assert_eq!(a.as_ref().as_bytes(), b"miri-beta");
         assert_eq!(b.as_ref().as_bytes(), b"miri-alpha");
 
         let cloned = a.clone();
         drop(a);
+        assert_self_ref_ptr_points_to_buf(&cloned);
         assert_eq!(cloned.as_ref().as_bytes(), b"miri-beta");
     }
 }

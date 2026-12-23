@@ -65,9 +65,9 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 33 اختبارًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 37 اختبارًا)
 
-- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **33 اختبارًا** بصفر تبعيات خارجية ومتوافقة مع `Rust 2024` و `Miri` (27 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 5 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **37 اختبارًا** بصفر تبعيات خارجية ومتوافقة مع `Rust 2024` و `Miri` (27 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 9 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
@@ -91,7 +91,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 33 في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] تجتاز جميع الاختبارات الـ 37 في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
 - [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-07-unsafe-ffi/drills/` وتشرح سبب كل خطأ (`unsafe_op_in_unsafe_fn`، `unsafe extern`/`#[unsafe(no_mangle)]`، `Pin`/`!Unpin`، التغاير في `PhantomData`، و `OpaqueHandle` المغلق `E0451`).
 - [ ] تبرّر كل كتلة `unsafe` بتعليق `// SAFETY:` يربط الشروط المسبقة بالثوابت المفروضة في النوع.
 - [ ] تمنع عبور أي `panic!` لحدود `extern "C"` وتفحص كل مؤشر وطول قادم من C قبل بناء أي شريحة.

@@ -786,17 +786,22 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 /// `UnsafeCell` صلاحية القراءة عبر `ptr` سليمة عند استدعاء [`Self::as_bytes`]`(Pin<&Self>)`.
 ///
 /// # سلامة الترادف (لماذا `Pin<Rc<Self>>` بدلًا من `Self` أو `Pin<Box<Self>>`؟)
-/// - يعطّل `rustc` حاليًا سمة **`noalias`** في LLVM على **`&mut T`** عندما يكون **`T: !Unpin`**
-///   كحلٍّ مؤقت بانتظار استقرار **`UnsafePinned<T>`** (RFC 3467)، لكن نموذجي **Stacked Borrows**
-///   و **Tree Borrows** لا يزالان يعاملان أي مرجع **`&mut Self`** (بما في ذلك الغلاف الشفاف
-///   `Pin<&mut Self>`) بوسم **`Unique`**.
-/// - لو أُعيد `Self` بالقيمة أو `Pin<Box<Self>>`، لأمكن لأي مستدعٍ آمن استدعاء `as_mut()`
-///   (لأن `Box<T>` يطبّق `DerefMut`) أو نقل `Box<Self>` مما يعيد وسم كامل الهيكل بـ `Unique`
-///   ويُبطِل المؤشّر الذاتي `ptr` تحت **Stacked Borrows** حتى دون نقل الكائن الفعلي.
-/// - بإرجاع **`Pin<Rc<Self>>`** مهيَّأً بالكامل من [`Self::new`]، يستحيل في Rust الآمن إنشاء
-///   `&mut Self` أو `Pin<&mut Self>` لأن `Rc<T>` لا يطبّق `DerefMut` و `Self: !Unpin`.
-///   كما يتيح `Pin<Rc<Self>>` النقل والتبديل والاستنساخ (`clone`) بأمان لأن `Rc` ينقل مقبضًا
-///   مشتركًا غير موسوم بـ `Unique`، وتتم تهيئة `ptr` عبر `Pin<&Self>` و [`Cell::set`] بصفر كتل `unsafe`.
+/// نُعيد **`Pin<Rc<Self>>`** مهيَّأً بالكامل من [`Self::new`] لأنه يمنع الوصول الحصري القابل للتعديل
+/// (`&mut Self` و `Box<Self>`) على مستوى نظام الأنواع نفسه، فيُبقي المؤشّر الذاتي `ptr` سليمًا تحت
+/// نموذجي الترادف في **Miri** دون الاعتماد على استثناءات `!Unpin` المؤقتة:
+///
+/// - **Stacked Borrows:** يطبّق إعادة وسم **`Unique`** على `Box<T>` وعلى `&mut T` عندما يكون
+///   `T: Unpin`، بينما يُعطّل Miri إعادة الوسم الحصرية لـ `&mut T` (ومن ضمنه `Pin<&mut Self>`)
+///   عندما يكون `T: !Unpin` كحلّ مؤقت بانتظار استقرار **`UnsafePinned<T>`** (RFC 3467). مع ذلك،
+///   يظل `Box<Self>` يطبّق `DerefMut` ويحمل إعادة وسم **`Unique`** عند نقله أو تمريره بالقيمة،
+///   مما قد يُبطِل المؤشّر الذاتي `ptr` في `Pin<Box<Self>>`.
+/// - **Tree Borrows:** لا يستخدم وسم `Unique` أصلًا، بل يتتبّع الصلاحيات عبر حالات الشجرة
+///   **`Reserved`** و **`Active`** و **`Frozen`** و **`Disabled`**، ويُعطّل بدوره إعادة الوسم
+///   الحصرية على مراجع `&mut T` عندما يكون `T: !Unpin` مع بقاء التعارض الكتابي محظورًا.
+/// - **لماذا `Pin<Rc<Self>>` هو الحلّ الصريح؟** لأن `Rc<T>` لا يطبّق `DerefMut` و `Self: !Unpin`،
+///   فيستحيل في Rust الآمن إنشاء `&mut Self` أو `Pin<&mut Self>` أو نقل الكائن عبر `Box<Self>`
+///   بإعادة وسم `Unique`. وبذلك يظل النقل والتبديل والاستنساخ (`clone`) لـ `Pin<Rc<Self>>` آمنًا
+///   لأنه ينقل مقبضًا مشتركًا فحسب، وتُهيَّأ `ptr` عبر `Pin<&Self>` و [`Cell::set`] بصفر كتل `unsafe`.
 pub struct PinnedSelfRef {
     buf: UnsafeCell<[u8; 32]>,
     len: usize,
