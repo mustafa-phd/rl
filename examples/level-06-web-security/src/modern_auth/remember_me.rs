@@ -6,9 +6,8 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, RememberMeSelectorDomain};
 use zeroize::{Zeroize, ZeroizeOnDrop};
-
-use super::keyed_store::{KeyDomain, KeyedTtlStore};
 
 /// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
 pub const DEFAULT_MAX_REMEMBER_ME_RECORDS: usize = 10_000;
@@ -55,11 +54,6 @@ impl fmt::Debug for RememberMeRecord {
     }
 }
 
-struct RememberMeSelectorDomain;
-impl KeyDomain for RememberMeSelectorDomain {
-    const DOMAIN: &'static [u8] = b"level06.remember_me.selector";
-}
-
 /// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator` ومخزن محدود السعة وواعٍ بالـ `TTL`.
 ///
 /// - يُخزَّن `selector` كبصمة `HMAC-SHA256` مفصولة بالنطاق داخل [`KeyedTtlStore`] دون حفظ النص الخام.
@@ -98,7 +92,8 @@ impl RememberMeStore {
     /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
     pub fn with_capacity(max_records: usize) -> Self {
         Self {
-            records: KeyedTtlStore::new(max_records, OverflowPolicy::RejectOnFull),
+            records: KeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
+                .expect("OS CSPRNG must be available to initialize RememberMeStore"),
         }
     }
 

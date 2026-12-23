@@ -1,10 +1,13 @@
 use level_05_web_db::api_keys::{ApiKeyPepper, compute_api_key_mac};
-use level_05_web_db::auth::{Audience, Ed25519SigningKey, JwtClaims, sign_jwt_eddsa};
+use level_05_web_db::auth::{
+    Audience, Ed25519SigningKey, JwtClaims, RevocationList, sign_jwt_eddsa,
+};
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
     GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
     encode_grpc_web_frames, validate_grpc_web_cors,
 };
+use level_05_web_db::rest_patterns::{CachedResponse, IdempotencyDecision, IdempotencyStore};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
@@ -217,6 +220,95 @@ fn assert_sign_jwt_eddsa_constant_allocs() {
     );
 }
 
+fn assert_revocation_list_zero_key_allocs() {
+    let list = RevocationList::with_max_entries(64);
+    // Warm up internal HashMap and BinaryHeap tables so steady-state inserts measure key allocations only.
+    for i in 0..16u64 {
+        list.revoke_until(format!("warmup-jti-{i}"), 1_000 + i);
+    }
+    assert_eq!(list.prune_expired(2_000), 16);
+
+    let ((), insert_delta) = measure_allocs(|| {
+        list.revoke_until("steady-jti-zero-alloc-1", 3_000);
+    });
+    assert_eq!(
+        insert_delta,
+        AllocDelta::ZERO,
+        "RevocationList::revoke_until must perform zero heap key allocations: {insert_delta:?}"
+    );
+
+    let (revoked, lookup_delta) =
+        measure_allocs(|| list.is_revoked_at("steady-jti-zero-alloc-1", 3_000));
+    assert!(revoked);
+    assert_eq!(
+        lookup_delta,
+        AllocDelta::ZERO,
+        "RevocationList::is_revoked_at must perform zero heap key allocations: {lookup_delta:?}"
+    );
+}
+
+fn assert_idempotency_store_zero_key_allocs() {
+    let store = IdempotencyStore::new([0x5Au8; 32], 600, 64);
+    let body = br#"{"amount":100,"currency":"USD"}"#;
+    let cached = CachedResponse::new(201, br#"{"payment_id":"pay_1"}"#.as_slice());
+
+    // Warm up internal HashMap and BinaryHeap tables, then expire all warmup entries.
+    for i in 0..16u64 {
+        let key = format!("warmup-idem-{i}");
+        let Ok(IdempotencyDecision::Proceed(lease)) =
+            store.begin("tenant-a", &key, "POST", "/payments", body, 1_000)
+        else {
+            panic!("expected Proceed during warmup");
+        };
+        store.complete(lease, cached.clone()).unwrap();
+    }
+
+    // Inserting a new composite (tenant, key) after expiry prunes warmup entries with zero key allocations.
+    let (decision, insert_delta) = measure_allocs(|| {
+        store.begin(
+            "tenant-a",
+            "steady-idem-zero-alloc",
+            "POST",
+            "/payments",
+            body,
+            2_000,
+        )
+    });
+    let Ok(IdempotencyDecision::Proceed(lease)) = decision else {
+        panic!("expected Proceed for fresh key");
+    };
+    assert_eq!(
+        insert_delta,
+        AllocDelta::ZERO,
+        "IdempotencyStore::begin insert must perform zero heap key allocations: {insert_delta:?}"
+    );
+
+    let (complete_res, complete_delta) = measure_allocs(|| store.complete(lease, cached.clone()));
+    assert_eq!(complete_res, Ok(()));
+    assert_eq!(
+        complete_delta,
+        AllocDelta::ZERO,
+        "IdempotencyStore::complete must perform zero heap allocations: {complete_delta:?}"
+    );
+
+    let (replay_res, lookup_delta) = measure_allocs(|| {
+        store.begin(
+            "tenant-a",
+            "steady-idem-zero-alloc",
+            "POST",
+            "/payments",
+            body,
+            2_005,
+        )
+    });
+    assert_eq!(replay_res, Ok(IdempotencyDecision::Replay(cached)));
+    assert_eq!(
+        lookup_delta,
+        AllocDelta::ZERO,
+        "IdempotencyStore::begin replay lookup must perform zero heap key allocations: {lookup_delta:?}"
+    );
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -227,4 +319,6 @@ fn grpc_web_allocation_budgets() {
     assert_grpc_web_frame_iter_zero_allocs();
     assert_compute_api_key_mac_zero_allocs();
     assert_sign_jwt_eddsa_constant_allocs();
+    assert_revocation_list_zero_key_allocs();
+    assert_idempotency_store_zero_key_allocs();
 }

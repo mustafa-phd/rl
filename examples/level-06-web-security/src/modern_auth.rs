@@ -50,7 +50,6 @@
 //! impl TokenScope for ForgedScope {}
 //! ```
 
-pub mod keyed_store;
 pub mod oauth_mixup;
 pub mod recovery;
 pub mod remember_me;
@@ -59,12 +58,12 @@ pub mod webauthn;
 
 use thiserror::Error;
 
-pub use keyed_store::{KeyDomain, KeyedTtlStore};
 pub use oauth_mixup::{
     DEFAULT_MAX_PENDING_OAUTH_STATES, DEFAULT_OAUTH_STATE_TTL_SECS, OAuthMixUpError,
     OAuthMixUpGuard,
 };
 pub use recovery::{
+    DEFAULT_MAX_RECOVERY_ENTRIES, DEFAULT_RECOVERY_TOKEN_TTL_SECS, DEFAULT_USED_TOKEN_TTL_SECS,
     EmailVerifyScope, PasswordResetScope, RecoveryError, RecoveryService, ScopedToken, TokenScope,
 };
 pub use remember_me::{
@@ -72,6 +71,7 @@ pub use remember_me::{
 };
 pub use secret_primitives::{CtDigest32, SecretString};
 pub use totp::{TotpError, TotpReplayGuard};
+pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
 pub use webauthn::{
     AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
     DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, StoredPasskey, WebAuthnError,

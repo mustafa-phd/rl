@@ -2,10 +2,7 @@
 //! والطلبات الشرطية (`ETag` / `If-None-Match` -> `304` و`If-Match` -> `412`)،
 //! وترقيم الصفحات بالمؤشر المعتم (`Opaque Base64url Keyset Cursor`) الثابت تحت الكتابات المتزامنة.
 
-use std::borrow::Borrow;
-use std::cmp::Ordering;
 use std::fmt;
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
@@ -13,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_length_prefixed};
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{BlindedKey, IdempotencyKeyDomain, KeyedTtlStore};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -41,114 +39,15 @@ pub enum RestPatternError {
     InvalidCursor,
 }
 
-/// سمة بحث مستعارة تتيح الاستعلام في `HashMap<ScopedIdempotencyKey, _>` عبر `(&str, &str)`
-/// دون أي تخصيص على الكومة قبل قرار الإدراج.
-trait ScopedKeyLookup {
-    fn as_pair(&self) -> (&str, &str);
-}
-
-/// مفتاح تكافؤ مركّب غير قابل للتعديل `(tenant_id, key)` مخزَّن في تخصيص `Arc<str>` واحد
-/// تتشاركه خريطة `entries` وكومة `expiry_queue` وتذكرة `IdempotencyLease`.
-#[derive(Clone)]
-struct ScopedIdempotencyKey {
-    joined: Arc<str>,
-    tenant_len: usize,
-}
-
-impl ScopedIdempotencyKey {
-    fn new(tenant: &str, key: &str) -> Self {
-        let mut buf = String::with_capacity(tenant.len() + key.len());
-        buf.push_str(tenant);
-        buf.push_str(key);
-        Self {
-            joined: Arc::from(buf),
-            tenant_len: tenant.len(),
-        }
-    }
-
-    fn as_pair(&self) -> (&str, &str) {
-        (
-            &self.joined[..self.tenant_len],
-            &self.joined[self.tenant_len..],
-        )
-    }
-}
-
-impl fmt::Debug for ScopedIdempotencyKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (tenant, key) = self.as_pair();
-        f.debug_tuple("ScopedIdempotencyKey")
-            .field(&tenant)
-            .field(&key)
-            .finish()
-    }
-}
-
-impl PartialEq for ScopedIdempotencyKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_pair() == other.as_pair()
-    }
-}
-
-impl Eq for ScopedIdempotencyKey {}
-
-impl PartialOrd for ScopedIdempotencyKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ScopedIdempotencyKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.as_pair().cmp(&other.as_pair())
-    }
-}
-
-impl Hash for ScopedIdempotencyKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_pair().hash(state);
-    }
-}
-
-impl ScopedKeyLookup for ScopedIdempotencyKey {
-    fn as_pair(&self) -> (&str, &str) {
-        self.as_pair()
-    }
-}
-
-impl ScopedKeyLookup for (&str, &str) {
-    fn as_pair(&self) -> (&str, &str) {
-        *self
-    }
-}
-
-impl PartialEq for dyn ScopedKeyLookup + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_pair() == other.as_pair()
-    }
-}
-
-impl Eq for dyn ScopedKeyLookup + '_ {}
-
-impl Hash for dyn ScopedKeyLookup + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_pair().hash(state);
-    }
-}
-
-impl<'a> Borrow<dyn ScopedKeyLookup + 'a> for ScopedIdempotencyKey {
-    fn borrow(&self) -> &(dyn ScopedKeyLookup + 'a) {
-        self
-    }
-}
-
 /// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد عند حجز المفتاح وتُستهلك في `complete` أو `abort`
-/// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه.
+/// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه، بصفر تخصيص على الكومة.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IdempotencyLease {
-    scoped_key: ScopedIdempotencyKey,
+    blinded_key: BlindedKey<IdempotencyKeyDomain>,
     generation: u64,
 }
+
+impl ZeroizeOnDrop for IdempotencyLease {}
 
 /// نتيجة فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة (مثل إنشاء دفعة).
 #[derive(Debug, PartialEq, Eq)]
@@ -189,13 +88,13 @@ struct IdempotencyRecord {
 }
 
 struct IdempotencyState {
-    store: BoundedTtlStore<ScopedIdempotencyKey, IdempotencyRecord>,
+    store: KeyedTtlStore<IdempotencyKeyDomain, IdempotencyRecord>,
 }
 
 impl IdempotencyState {
-    fn new(max_entries: usize) -> Self {
+    fn new(store_key: SecretKeyBytes<32>, max_entries: usize) -> Self {
         Self {
-            store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+            store: KeyedTtlStore::from_key(store_key, max_entries, OverflowPolicy::RejectOnFull),
         }
     }
 }
@@ -254,11 +153,17 @@ impl IdempotencyStore {
         ttl_secs: u64,
         max_entries: usize,
     ) -> Self {
+        let fingerprint_key = fingerprint_key.into();
+        let derived = compute_hs256_mac_length_prefixed(
+            &fingerprint_key,
+            &[b"level05.rest.idempotency_store_key"],
+        );
+        let store_key = SecretKeyBytes::new(*derived.as_bytes());
         Self {
-            fingerprint_key: fingerprint_key.into(),
+            fingerprint_key,
             ttl_secs,
             max_entries,
-            state: Mutex::new(IdempotencyState::new(max_entries)),
+            state: Mutex::new(IdempotencyState::new(store_key, max_entries)),
         }
     }
 
@@ -286,8 +191,6 @@ impl IdempotencyStore {
     ) -> Result<IdempotencyDecision, RestPatternError> {
         let (tenant, trimmed_key) = validate_tenant_and_key(tenant_id, key)?;
         let fp = self.fingerprint(tenant, method, path, body);
-        let lookup_pair = (tenant, trimmed_key);
-        let lookup: &dyn ScopedKeyLookup = &lookup_pair;
 
         let mut guard = self
             .state
@@ -295,9 +198,13 @@ impl IdempotencyStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.store.prune_expired(now_unix);
 
-        if let Some((existing, expires_at_unix, _)) = guard.store.get_entry(lookup) {
+        let blinded_key = guard
+            .store
+            .blind_parts(&[tenant.as_bytes(), trimmed_key.as_bytes()]);
+
+        if let Some((existing, expires_at_unix, _)) = guard.store.get_entry_blinded(&blinded_key) {
             if expires_at_unix.is_some_and(|exp| exp <= now_unix) {
-                guard.store.remove(lookup);
+                guard.store.remove_blinded(&blinded_key);
             } else {
                 if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
                     return Err(RestPatternError::PayloadMismatch);
@@ -309,12 +216,11 @@ impl IdempotencyStore {
             }
         }
 
-        let scoped_key = ScopedIdempotencyKey::new(tenant, trimmed_key);
         let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
         let generation = guard
             .store
-            .insert(
-                scoped_key.clone(),
+            .insert_blinded(
+                &blinded_key,
                 IdempotencyRecord {
                     request_fingerprint: fp,
                     state: EntryState::InFlight,
@@ -325,7 +231,7 @@ impl IdempotencyStore {
             .map_err(|_| RestPatternError::StoreCapacityExceeded)?;
 
         Ok(IdempotencyDecision::Proceed(IdempotencyLease {
-            scoped_key,
+            blinded_key,
             generation,
         }))
     }
@@ -341,7 +247,8 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((rec, _, generation)) = guard.store.get_entry_mut(&lease.scoped_key) else {
+        let Some((rec, _, generation)) = guard.store.get_entry_mut_blinded(&lease.blinded_key)
+        else {
             return Err(RestPatternError::StaleLease);
         };
         if generation != lease.generation || !matches!(rec.state, EntryState::InFlight) {
@@ -358,17 +265,16 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let is_valid_inflight =
-            guard
-                .store
-                .get_entry(&lease.scoped_key)
-                .is_some_and(|(rec, _, generation)| {
-                    generation == lease.generation && matches!(rec.state, EntryState::InFlight)
-                });
+        let is_valid_inflight = guard
+            .store
+            .get_entry_blinded(&lease.blinded_key)
+            .is_some_and(|(rec, _, generation)| {
+                generation == lease.generation && matches!(rec.state, EntryState::InFlight)
+            });
         if !is_valid_inflight {
             return Err(RestPatternError::StaleLease);
         }
-        guard.store.remove(&lease.scoped_key);
+        guard.store.remove_blinded(&lease.blinded_key);
         Ok(())
     }
 }
@@ -783,11 +689,11 @@ mod tests {
             expect_proceed(store.begin("tenant-a", "pay-3", "POST", "/payments", body, 1000));
         // محاكاة تذكرة مكررة بنفس الجيل داخل اختبارات الوحدة للتحقق من حارس EntryState::InFlight
         let replayed_complete_lease = IdempotencyLease {
-            scoped_key: lease.scoped_key.clone(),
+            blinded_key: lease.blinded_key.clone(),
             generation: lease.generation,
         };
         let replayed_abort_lease = IdempotencyLease {
-            scoped_key: lease.scoped_key.clone(),
+            blinded_key: lease.blinded_key.clone(),
             generation: lease.generation,
         };
 
@@ -858,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn idempotency_store_streaming_fingerprint_matches_concatenated_and_shares_arc_key() {
+    fn idempotency_store_streaming_fingerprint_matches_concatenated_and_blinds_composite_keys() {
         let key_bytes = [0x99u8; 32];
         let store = IdempotencyStore::new(key_bytes, 600, 16);
         let body = br#"{"amount":1234,"currency":"USD"}"#;
@@ -879,21 +785,20 @@ mod tests {
         let actual_tag = store.fingerprint("tenant-a", "POST", "/payments", body);
         assert!(bool::from(actual_tag.ct_eq(&expected_tag)));
 
-        // 2) عند Proceed تتشارك entries و expiry_queue و IdempotencyLease تخصيص Arc<str> واحدًا
-        let lease =
-            expect_proceed(store.begin("tenant-a", "idem-shared", "POST", "/payments", body, 1000));
-        assert_eq!(Arc::strong_count(&lease.scoped_key.joined), 3);
-        let guard = store.state.lock().unwrap();
-        let (entry_key, _) = guard
-            .store
-            .get_key_value(&lease.scoped_key)
-            .expect("entry must exist");
-        let expiry_key = guard
-            .store
-            .peek_expiry_key()
-            .expect("expiry entry must exist");
-        assert!(Arc::ptr_eq(&lease.scoped_key.joined, &entry_key.joined));
-        assert!(Arc::ptr_eq(&lease.scoped_key.joined, &expiry_key.joined));
+        // 2) عند Proceed يُعمّى المفتاح المركّب (tenant_id, key) في BlindedKey دون تسريب النص الخام
+        let lease = expect_proceed(store.begin(
+            "tenant-secret-a",
+            "idem-secret-key",
+            "POST",
+            "/payments",
+            body,
+            1000,
+        ));
+        let lease_debug = format!("{lease:?}");
+        assert!(lease_debug.contains("[REDACTED]"));
+        assert!(!lease_debug.contains("tenant-secret-a"));
+        assert!(!lease_debug.contains("idem-secret-key"));
+        assert_eq!(store.abort(lease), Ok(()));
     }
 
     #[test]

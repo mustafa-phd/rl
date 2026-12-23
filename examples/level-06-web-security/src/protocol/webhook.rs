@@ -1,10 +1,11 @@
 //! مدقّق توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل (`WebhookVerifier`).
 
 use secret_primitives::{CtDigest32, SecretBuffer};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, WebhookNonceDomain};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MIN_WEBHOOK_SECRET_LEN: usize = 32;
@@ -29,11 +30,13 @@ pub enum WebhookError {
     NonceCapacityExceeded,
     #[error("webhook nonce store lock poisoned")]
     StatePoisoned,
+    #[error("OS CSPRNG unavailable while initializing webhook nonce store")]
+    RngUnavailable,
 }
 
 #[derive(Debug)]
 struct WebhookNonceState {
-    store: BoundedTtlStore<Arc<str>, ()>,
+    store: KeyedTtlStore<WebhookNonceDomain, ()>,
 }
 
 fn i64_to_ordered_u64(ts: i64) -> u64 {
@@ -78,12 +81,12 @@ impl WebhookVerifier {
         if secret.len() < MIN_WEBHOOK_SECRET_LEN {
             return Err(WebhookError::WeakSecret);
         }
+        let store = KeyedTtlStore::try_new(max_nonces.max(1), OverflowPolicy::RejectOnFull)
+            .map_err(|_| WebhookError::RngUnavailable)?;
         Ok(Self {
             secret,
             max_skew_secs,
-            state: Mutex::new(WebhookNonceState {
-                store: BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::RejectOnFull),
-            }),
+            state: Mutex::new(WebhookNonceState { store }),
         })
     }
 
@@ -138,7 +141,7 @@ impl WebhookVerifier {
 
         guard
             .store
-            .insert(Arc::from(nonce), (), expires_at_ordered, now_ordered)
+            .insert(nonce, (), expires_at_ordered, now_ordered)
             .map_err(|_| WebhookError::NonceCapacityExceeded)?;
         Ok(())
     }
@@ -163,24 +166,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn webhook_verifier_shares_arc_keys_between_table_and_expiry_queue() {
+    fn webhook_verifier_blinds_nonces_and_redacts_debug() {
         let verifier = WebhookVerifier::try_with_config(vec![0xEFu8; 32], 300, 4).unwrap();
         let ts = 1_760_000_000i64;
-        let sig = verifier.sign(ts, "nonce-shared-1", b"payload").unwrap();
+        let sig = verifier
+            .sign(ts, "nonce-secret-blinded-1", b"payload")
+            .unwrap();
         assert_eq!(
-            verifier.verify(ts, ts, "nonce-shared-1", b"payload", &sig),
+            verifier.verify(ts, ts, "nonce-secret-blinded-1", b"payload", &sig),
             Ok(())
         );
-        let state = verifier.state.lock().unwrap();
-        let (map_key, _) = state
-            .store
-            .get_key_value("nonce-shared-1")
-            .expect("nonce must exist");
-        let queue_key = state
-            .store
-            .peek_expiry_key()
-            .expect("queue nonce must exist");
-        assert!(Arc::ptr_eq(map_key, queue_key));
-        assert_eq!(Arc::strong_count(map_key), 2);
+        assert_eq!(
+            verifier.verify(ts, ts, "nonce-secret-blinded-1", b"payload", &sig),
+            Err(WebhookError::ReplayedNonce)
+        );
+        let rendered = format!("{verifier:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("nonce-secret-blinded-1"));
     }
 }

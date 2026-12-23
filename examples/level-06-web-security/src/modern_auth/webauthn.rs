@@ -6,9 +6,8 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, WebAuthnChallengeDomain, WebAuthnCredentialDomain};
 use zeroize::ZeroizeOnDrop;
-
-use super::keyed_store::{KeyDomain, KeyedTtlStore};
 
 /// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
 pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 10_000;
@@ -110,16 +109,6 @@ struct PendingChallenge {
     require_uv: bool,
 }
 
-struct WebAuthnChallengeDomain;
-impl KeyDomain for WebAuthnChallengeDomain {
-    const DOMAIN: &'static [u8] = b"level06.webauthn.challenge";
-}
-
-struct WebAuthnCredentialDomain;
-impl KeyDomain for WebAuthnCredentialDomain {
-    const DOMAIN: &'static [u8] = b"level06.webauthn.credential";
-}
-
 /// مدقّق تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` على الخادم.
 ///
 /// يتحقق بالترتيب من:
@@ -172,11 +161,13 @@ impl WebAuthnVerifier {
         Self {
             expected_origin: expected_origin.into(),
             expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
-            pending_challenges: KeyedTtlStore::new(
+            pending_challenges: KeyedTtlStore::try_new(
                 max_pending_challenges,
                 OverflowPolicy::RejectOnFull,
-            ),
-            credentials: KeyedTtlStore::new(max_credentials, OverflowPolicy::RejectOnFull),
+            )
+            .expect("OS CSPRNG must be available to initialize WebAuthnVerifier"),
+            credentials: KeyedTtlStore::try_new(max_credentials, OverflowPolicy::RejectOnFull)
+                .expect("OS CSPRNG must be available to initialize WebAuthnVerifier"),
         }
     }
 

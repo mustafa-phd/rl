@@ -16,7 +16,7 @@ sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
-ttl-store = { path = "../ttl-store" }
+ttl-store = { path = "../ttl-store", features = ["keyed"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]

@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
+use level_06_web_security::auth::LoginRateLimiter;
 use level_06_web_security::protocol::{
-    CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, canonicalize_cache_key,
-    validate_cache_response_headers, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_safe_redirect,
+    CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
+    WebhookError, WebhookVerifier, canonicalize_cache_key, validate_cache_response_headers,
+    validate_graphql_document, validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -230,6 +231,121 @@ fn assert_graphql_zero_per_identifier_allocs() {
     );
 }
 
+fn assert_webhook_verifier_zero_key_allocs() {
+    let verifier = WebhookVerifier::try_with_config(vec![0xABu8; 32], 300, 64).unwrap();
+    let base_ts = 1_760_000_000i64;
+    let payload = br#"{"event":"invoice.paid"}"#;
+
+    // Warm up HashMap and BinaryHeap tables with 16 nonces, then advance clock past expiry.
+    for i in 0..16u64 {
+        let nonce = format!("warmup-nonce-{i}");
+        let sig = verifier.sign(base_ts, &nonce, payload).unwrap();
+        verifier
+            .verify(base_ts, base_ts, &nonce, payload, &sig)
+            .unwrap();
+    }
+
+    let steady_ts = base_ts + 1_000;
+    let steady_sig = verifier
+        .sign(steady_ts, "steady-nonce-zero-alloc", payload)
+        .unwrap();
+
+    let (insert_res, insert_delta) = measure_allocs(|| {
+        verifier.verify(
+            steady_ts,
+            steady_ts,
+            "steady-nonce-zero-alloc",
+            payload,
+            &steady_sig,
+        )
+    });
+    assert_eq!(insert_res, Ok(()));
+    assert_eq!(
+        insert_delta,
+        AllocDelta::ZERO,
+        "WebhookVerifier::verify insert must perform zero heap key allocations: {insert_delta:?}"
+    );
+
+    let (replay_res, lookup_delta) = measure_allocs(|| {
+        verifier.verify(
+            steady_ts,
+            steady_ts,
+            "steady-nonce-zero-alloc",
+            payload,
+            &steady_sig,
+        )
+    });
+    assert_eq!(replay_res, Err(WebhookError::ReplayedNonce));
+    assert_eq!(
+        lookup_delta,
+        AllocDelta::ZERO,
+        "WebhookVerifier::verify replay lookup must perform zero heap key allocations: {lookup_delta:?}"
+    );
+}
+
+fn assert_reservation_guard_zero_key_allocs() {
+    let guard = IdempotentReservationGuard::with_max_keys(10_000, 16);
+    for i in 0..16u64 {
+        let key = format!("warmup-res-{i}");
+        assert!(guard.reserve(&key, 1).is_ok());
+    }
+
+    // At full capacity (EvictSoonest), inserting a fresh key evicts oldest without growing tables.
+    let (insert_res, insert_delta) = measure_allocs(|| guard.reserve("steady-res-zero-alloc", 5));
+    assert_eq!(
+        insert_res,
+        Ok(ReservationOutcome::Reserved { remaining: 9_979 })
+    );
+    assert_eq!(
+        insert_delta,
+        AllocDelta::ZERO,
+        "IdempotentReservationGuard::reserve insert must perform zero heap key allocations: {insert_delta:?}"
+    );
+
+    let (replay_res, lookup_delta) = measure_allocs(|| guard.reserve("steady-res-zero-alloc", 5));
+    assert_eq!(
+        replay_res,
+        Ok(ReservationOutcome::Replayed { remaining: 9_979 })
+    );
+    assert_eq!(
+        lookup_delta,
+        AllocDelta::ZERO,
+        "IdempotentReservationGuard::reserve replay lookup must perform zero heap key allocations: {lookup_delta:?}"
+    );
+}
+
+fn assert_login_rate_limiter_zero_key_allocs() {
+    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(3, 60, 120, 64, 5, 60, 120, 64);
+    for i in 0..16u64 {
+        let ip = format!("198.51.100.{i}");
+        let acct = format!("warmup-{i}@example.com");
+        limiter
+            .record_login_failure(&ip, &acct, true, 1_000)
+            .unwrap();
+    }
+    limiter.prune_expired(2_000);
+
+    let (insert_res, insert_delta) = measure_allocs(|| {
+        limiter.record_login_failure("203.0.113.77", "steady@example.com", true, 2_000)
+    });
+    assert_eq!(insert_res, Ok(()));
+    assert_eq!(
+        insert_delta,
+        AllocDelta::ZERO,
+        "LoginRateLimiter::record_login_failure insert must perform zero heap key allocations: {insert_delta:?}"
+    );
+
+    let (lookup_res, lookup_delta) = measure_allocs(|| {
+        limiter.check_login_allowed("203.0.113.77", "steady@example.com", true, 2_001)
+    });
+    assert_eq!(lookup_res, Ok(()));
+    assert_eq!(
+        lookup_delta,
+        AllocDelta::ZERO,
+        "LoginRateLimiter::check_login_allowed lookup must perform zero heap key allocations: {lookup_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -238,4 +354,7 @@ fn protocol_allocation_budgets() {
     assert_safe_redirect_unencoded_zero_allocs();
     assert_canonicalize_cache_key_budget();
     assert_graphql_zero_per_identifier_allocs();
+    assert_webhook_verifier_zero_key_allocs();
+    assert_reservation_guard_zero_key_allocs();
+    assert_login_rate_limiter_zero_key_allocs();
 }
