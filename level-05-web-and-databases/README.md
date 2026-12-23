@@ -39,43 +39,48 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### مختبر البداية العملي (`exercises` — 50 اختبارًا فاشلًا عمدًا)
 
-- خدمة الويب وقواعد البيانات المتكاملة (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs`، `api_keys.rs`، `libsql_store.rs`، و `redb`): [`../examples/level-05-web-db/`](../examples/level-05-web-db/)
-
-```bash
-cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
-```
-
-### مختبر البداية العملي (`exercises` — 44 تمرينًا فاشلًا عمدًا)
-
-- الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تشمل التمارين 1–6 (مستخرجات الويب، الضغط العكسي، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة، مجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS` و `AuthToken<State>`) بالإضافة إلى التمارين 7–11 المستقلة:
+- الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+  - **التمارين 1–6 (`src/lib.rs`):** مستخرجات الويب والضغط العكسي وفحوصات `/healthz`/`/readyz`، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة ومجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS`، وإلغاء `jti` مع `AuthToken<State>`.
   - **التمرين 7 (`rest_patterns`):** [`../exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) — `IdempotencyStore`، `ETag` (`etagc` وتقسيم واعٍ للاقتباس)، وترقيم `KeysetCursor`.
   - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
   - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و`RequestBatchLoader`.
   - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
   - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
+  - **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و`E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
+  - **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و`ApiKeyStore` (`MAC-First`)، و`IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db
-# أو تشغيل وحدة واحدة من التمارين 7–11:
+# أو تشغيل وحدة محددة:
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db rest_patterns
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db grpc_web
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db drills_compile_and_pass
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
+```
+
+### الحزمة المرجعية المحلولة (`examples` — للمقارنة بعد الحل فقط)
+
+> **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs`، `api_keys.rs`، `libsql_store.rs`، و`redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
+
+```bash
+cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
 ```
 
 ---
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-05-web-db/`](../examples/level-05-web-db/) بنقطتَي `/healthz` و `/readyz`، ومسار `/me` محمي بمستخرج `Bearer` (`FromRequestParts`)، وطبقة `tower` تجمع `Timeout + ConcurrencyLimit + LoadShed`، مع مسار CRUD معلَّم عبر `libsql` (`WAL` + `BEGIN IMMEDIATE`) أو `redb` وميزانية استعلام `GraphQL`.
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 50 (التمارين 1–11 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 5)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-05-web-db \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-05-web-db --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-05-web-db --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

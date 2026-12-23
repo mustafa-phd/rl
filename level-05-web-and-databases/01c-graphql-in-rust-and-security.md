@@ -435,7 +435,19 @@ fn main() {
 
 ## مصفوفة تحصين `GraphQL` الإنتاجية (Defense-in-Depth)
 
-لأن العميل يكتب شكل الاستعلام بنفسه، يفشل تقييد المعدل التقليدي (عدد الطلبات في الثانية) وحده في حماية `GraphQL`؛ فطلب واحد خبيث قد يكافئ 10,000 استعلام SQL. طبّق الضوابط المعمارية الستة معًا:
+لأن العميل يكتب شكل الاستعلام بنفسه، يفشل تقييد المعدل التقليدي (عدد الطلبات في الثانية) وحده في حماية `GraphQL`؛ فطلب واحد خبيث قد يكافئ 10,000 استعلام SQL. يمرّ الاستعلام الإنتاجي بأربع بوابات متسلسلة قبل لمس قاعدة البيانات:
+
+```text
+POST /graphql (DefaultBodyLimit)
+  ├─► 1. Static AST & Fragment Guard (مكدس عمل تكراري O(V+E) على الكومة):
+  │      [Introspection Off (عدا __typename)] + [Depth <= 6] + [Aliases <= 10]
+  │      + [Weighted Complexity <= 250] + [No Cycles / No Diamond Bombs]
+  ├─► 2. Per-Request Context: DataLoader::new(...) جديد لكل طلب (لا Arc<AppState>!)
+  ├─► 3. Field-Level Resolver Guard: #[graphql(guard = "ScopeGuard(...)")]
+  └─► 4. Batched SQL Query: SELECT ... WHERE id IN ($1, $2, ...)  [1+1 بدل N+1]
+```
+
+طبّق الضوابط المعمارية الستة معًا:
 
 1. **حدّ العمق (`limit_depth`) ومضاعف التعقيد (`limit_complexity`):** اضبط عمقًا أقصى (مثل `6`) وميزانية تكلفة تراعي مضاعفات القوائم (`orders(first: 100) { items(first: 50) }` = `100 × 50`).
 2. **حدّ الأسماء المستعارة (`Alias Limit`) وتعطيل `HTTP Array Batching` غير المقيد:** افرض سقفًا صارمًا للأسماء المستعارة (مثل `≤ 10`) لمنع تجاوز `Rate Limiting` عبر طلب HTTP واحد.

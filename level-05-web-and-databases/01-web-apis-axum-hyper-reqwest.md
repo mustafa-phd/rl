@@ -13,6 +13,23 @@
 
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
 
+يوضّح المخطط التالي مسار الطلب عبر عزل مسابير الصحة (`/healthz`، `/readyz`) عن طبقات الضغط العكسي (`tower`) ثم ترتيب المستخرجات (`FromRequestParts` قبل `FromRequest`):
+
+```text
+Incoming HTTP Request
+  ├─► GET /healthz | /readyz ──► Probes Router (معزول خارج LoadShed لمنع CrashLoopBackOff)
+  └─► API Routes ──► TraceLayer (OpenTelemetry Span + traceparent)
+                  ──► HandleErrorLayer (BoxError -> 408 / 503 / 500, Error = Infallible)
+                  ──► LoadShedLayer (503 فوري عند امتلاء السعة)
+                  ──► ConcurrencyLimitLayer (حجز تصريح Semaphore)
+                  ──► TimeoutLayer + DefaultBodyLimit (سقف 64 KiB ضد OOM DoS)
+                  ──► FromRequestParts (&mut Parts: State, Path, Auth)  [متعدد]
+                  ──► FromRequest      (Move Request: Json / Bytes)     [أخير ووحيد]
+                  ──► Handler -> Result<Json<T>, AppError> (impl IntoResponse)
+```
+
+يُجسّد النموذج التالي بـ `std` فقط عزل مسار الصحة وحارس `RAII` للضغط العكسي:
+
 ```rust
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 

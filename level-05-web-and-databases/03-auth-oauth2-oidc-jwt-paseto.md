@@ -577,6 +577,19 @@ fn main() { let _ = bad_extract(); }
 
 ### 2. تدوير `JWKS` غير المتماثل بلقطات `watch` وتحصين التحديث (`Anti-DoS Cooldown`)
 
+يوضح المخطط التالي بوابات التحقق المتسلسلة قبل منح المعالج كائن `Token<Verified>` المختوم:
+
+```text
+Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة الأحرف - RFC 9110)
+  ├─► 1. Pre-Lookup Gate: alg ∈ {EdDSA} (لا none/HS256) + typ == at+jwt + safe kid
+  │      (يرفض الهجمات قبل لمس الكاش حتى لا تُحرَق نافذة التبريد!)
+  ├─► 2. Fast Path (Lock-Free): Arc<HashMap<kid, JwkEntry>> عبر tokio::sync::watch
+  │      └─► عند غياب kid -> Slow Path (Single-Flight Mutex + Instant Cooldown)
+  ├─► 3. Crypto & Claims: تثبيت entry.alg + iss/aud/azp + nbf<exp + iat + max_age
+  ├─► 4. Fail-Closed jti Check: retention_leeway >= val.leeway ثم is_revoked_at(now-leeway)
+  └─► 5. Affine Typestate: Token<Unverified> ──verify()──► Token<Verified> (للمعالج فقط)
+```
+
 - **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وتحصين التحديث (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**، ويرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق عند الإقلاع. عند ورود طلب:
   1. **قائمة سماح الخوارزميات وفحص `kid` الآمن قبل الكاش (`Pre-Lookup Gate`):** قبل أي قراءة من `watch` أو دخول إلى `refresh_gate`، ارفض فورًا `alg: none` وأي خوارزمية غير مدرجة في قائمة السماح الصريحة (`EdDSA` فقط) وروابط `jku`/`x5u`، وارفض أي `kid` فارغ أو غير آمن (`"."` أو `".."` أو محارف خارج `[A-Za-z0-9._-]` أو أطول من 128 بايت). هذا الحارس يمنع إرسال رموز `HS256` بـ `kid` عشوائي لإطلاق `fetch_jwks` أو حرق نافذة التبريد.
   2. **المسار السريع (بلا انتظار):** يقرأ الطلب أحدث لقطة `Arc` من `watch`، ويثبّت `header.alg == entry.alg` ضد المفتاح الموثوق، ويتحقق من توقيع `Ed25519` مباشرةً حتى لو كان هناك تحديث `JWKS` شبكي بطيء قيد التنفيذ في مهمة أخرى.

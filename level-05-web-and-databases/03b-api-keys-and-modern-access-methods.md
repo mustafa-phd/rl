@@ -28,6 +28,24 @@
 5. **أقل صلاحية وانتهاء وإلغاء (`Least-Privilege Scopes`, `Expiry`, `Revocation`):** اربط كل مفتاح بقائمة نطاقات ضيقة (`invoices:read`) وتاريخ انتهاء اختياري وحقل `revoked_at` للإلغاء الفوري.
 6. **التدوير بلا توقف (`Zero-Downtime Key Rotation`):** أصدر مفتاحًا جديدًا بـ `key_id` جديد مع تحديد **نافذة سماح زمنية (Dual-Active Window)** يُقبل خلالها المفتاحان القديم والجديد معًا، ثم ينتهي القديم تلقائيًا بعد تحديث العملاء دون لحظة انقطاع (مع منع تدوير أي مفتاح مُلغًى أو منتهٍ حتى لا يُبعَث إلى الحياة).
 
+```text
+API Key Verification (MAC-First, No State Oracle):
+  raw: "sk_live_<key_id>_<secret>"
+    ├─► 1. Parse prefix (sk_live_/sk_test_), key_id charset, secret >= 43 chars
+    ├─► 2. candidate = HMAC-SHA256(pepper, PAE([env_prefix, key_id, secret]))
+    ├─► 3. Lookup key_id: غائب -> dummy ct_eq + Err(InvalidKey)
+    ├─► 4. Constant-Time MAC + env_prefix check: خطأ -> Err(InvalidKey)
+    └─► 5. Post-MAC State Checks ONLY: revoked? -> expired? -> scope? -> Ok(VerifiedApiKey)
+
+Zero-Downtime Rotation Timeline:
+  t0 (issue k01) ────► t1 (rotate -> k02) ════ Dual-Active Grace ════► t1+grace (k01 expires) ──► k02 only
+```
+
+يُوضّح المثال القابل للتشغيل أدناه دورة حياة المفتاح الكاملة بصفر تبعيات خارجية (`std` فقط):
+
+- يربط `keyed_digest` البيئة ومعرّف المفتاح والسرّ ببصمة مفتاحية واحدة، وتقارنها `ct_eq_u64` بزمن ثابت.
+- يتنفّذ فحص البصمة أولًا مع مقارنة وهمية عند غياب `key_id`، ولا تُكشف حالات `revoked`/`expired`/`missing scope` إلا بعد إثبات ملكية السرّ.
+
 ```rust
 use std::collections::{HashMap, HashSet};
 use std::hint::black_box;

@@ -24,6 +24,9 @@
 //! 11. **التمرين 11 (درس 5.2 — `db_tx`):** ربط معاملات `libsql` الموضعية (`?1`/`?2`) دون دمج نصي (`LibsqlPositionalQuery`)،
 //!     والتحقق من ترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`)،
 //!     وسجل معاملات `ACID` في الذاكرة بالتراجع التلقائي عند الخطأ والإسقاط (`AcidKvLog`/`AcidWriteTx`).
+//! 12. **تدريبات المترجم (`drills/`):** 4 ملفات Rust مستقلّة تفشل عمدًا تحت `rustc --edition 2024 -D warnings`
+//!     على فخاخ المستوى 5 (`Sealed Typestate`، `Send + Sync` لحالة الخادم، `Move-Only IdempotencyLease`، و`for<'r> FromRow<'r>`).
+//! 13. **مشروع المرحلة (`milestone`):** بوابة الخدمة والمعاملات المحصَّنة غير المحلولة [`milestone::HardenedGateway`].
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
 //! ```text
@@ -33,6 +36,8 @@
 //! cargo test -p ex-05-web-db grpc_web
 //! cargo test -p ex-05-web-db graphql_guard
 //! cargo test -p ex-05-web-db api_keys
+//! cargo test -p ex-05-web-db milestone
+//! cargo test -p ex-05-web-db drills_compile_and_pass
 //! ```
 
 #![forbid(unsafe_code)]
@@ -41,6 +46,7 @@ pub mod api_keys;
 pub mod db_tx;
 pub mod graphql_guard;
 pub mod grpc_web;
+pub mod milestone;
 pub mod rest_patterns;
 
 pub use api_keys::{
@@ -80,10 +86,8 @@ use std::marker::PhantomData;
 /// - إذا لم يبدأ المسار بالبادئة `"/users/"`، أعد `Err(404)` (مسار غير موجود).
 /// - إذا بدأ بها لكن الجزء التالي ليس عددًا صحيحًا غير سالب (`u64`)، أعد `Err(400)` (طلب فاسد).
 /// - وإلا أعد `Ok(id)`.
-///
-/// تلميح: استخدم `path.strip_prefix("/users/")` ثم `rest.parse::<u64>().map_err(|_| 400)`.
 pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
-    todo!("استخرج id بعد /users/؛ أعد Err(404) لمسار آخر و Err(400) لمعرّف غير صالح")
+    todo!("implement parse_user_id")
 }
 
 /// قرّر رمز حالة HTTP لطلب وارد مع عزل فحص الصحة (`GET /health`) قبل حد التزامن (`Backpressure`).
@@ -100,13 +104,8 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
 /// 3. **توجيه المستخدمين:** إذا كان `method == "GET"` وبدأ `path` بـ `"/users/"`، فاعتمد على `parse_user_id(path)`:
 ///    أعد `200` عند `Ok(_)` أو رمز الخطأ (`400`) عند `Err(code)`.
 /// 4. **غير ذلك:** أي طريقة أو مسار آخر (مثل `POST /health` دون تشبع) يعيد `404`.
-///
-/// تلميح: تحقّق من `("GET", "/health")` أولًا لعزل المسبار، ثم افرض `in_flight >= max_concurrent`
-/// لحماية بقية المسارات من الانهيار المتسلسل.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
-    todo!(
-        "أعد 200 فورًا لـ GET /health قبل فحص السعة، ثم افرض سقف التزامن بـ 503، ثم وجّه GET /users/<id> وإلا 404"
-    )
+    todo!("implement admit_request")
 }
 
 /// قيّم فحوصات السحابة القياسية (`/healthz` للحياة مقابل `/readyz` للجاهزية).
@@ -117,7 +116,7 @@ pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _
 ///
 /// لماذا؟ فشل `/healthz` يُعيد تشغيل الحاوية، بينما فشل `/readyz` يُخرجها من موازن الأحمال مؤقتًا دون قتلها.
 pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
-    todo!("أعد 200 لـ /healthz، و 200/503 لـ /readyz حسب db_ready، و 404 لغيرهما")
+    todo!("implement probe_status")
 }
 
 // ============================================================================
@@ -157,10 +156,8 @@ impl EnvSecret {
 ///
 /// - عند `attempt >= 64` يجب ألّا يحدث `panic!` ولا التفاف؛ يُقَصّ الناتج عند `cap_ms`.
 /// - إذا كان `base_ms == 0` فالناتج `0` دائمًا.
-///
-/// تلميح: استخدم `1u64.checked_shl(attempt).unwrap_or(u64::MAX)` ثم `base_ms.saturating_mul(factor).min(cap_ms)`.
 pub fn backoff_ms(_attempt: u32, _base_ms: u64, _cap_ms: u64) -> u64 {
-    todo!("احسب base_ms * 2^attempt بأمان من الفيضان مع القصّ عند cap_ms")
+    todo!("implement backoff_ms")
 }
 
 /// أخطاء استدعاء RPC المبسّطة لتمييز الأعطال المؤقتة عن الدائمة.
@@ -184,9 +181,7 @@ pub fn retry_idempotent<T, F>(_idempotent: bool, _max_retries: usize, _op: F) ->
 where
     F: FnMut() -> Result<T, RpcError>,
 {
-    todo!(
-        "استدعِ op مرة أولى، وأعد حتى max_retries فقط عند idempotent && Err(RpcError::Unavailable)"
-    )
+    todo!("implement retry_idempotent")
 }
 
 // ============================================================================
@@ -230,24 +225,22 @@ impl PreparedQuery {
 
     /// اربط قيمة نصية (`SqlParam::Text`) كمعامل دون دمجها في قالب SQL.
     pub fn bind_text(self, _value: &str) -> Self {
-        todo!("حوّل self إلى mut self وأضف SqlParam::Text(value.to_string()) ثم أعد self")
+        todo!("implement PreparedQuery::bind_text")
     }
 
     /// اربط قيمة عددية (`SqlParam::Int`) كمعامل.
     pub fn bind_int(self, _value: i64) -> Self {
-        todo!("حوّل self إلى mut self وأضف SqlParam::Int(value) ثم أعد self")
+        todo!("implement PreparedQuery::bind_int")
     }
 }
 
 /// ابنِ عبارة تصفية `WHERE` معلَّمة بأرقام متسلسلة (`$1` ثم `$2`) دون حقن للقيم في النص.
 ///
-/// - إذا وُجد `min_age`: أضف `SqlParam::Int(age)` والشرط `format!("age >= ${}", params.len())`.
-/// - إذا وُجد `role`: أضف `SqlParam::Text(role.to_string())` والشرط `format!("role = ${}", params.len())`.
-/// - ادمج الشروط بـ `" AND "`؛ وعند غياب الشرطين أعد `(String::new(), Vec::new())`.
-///
-/// تلميح: الترقيم المتسلسل يعتمد على `params.len()` بعد كل `push`، فيبدأ دائمًا بـ `$1` حتى لو غاب `min_age`.
+/// - إذا وُجد `min_age`: أضف `SqlParam::Int(age)` والشرط `age >= $<idx>`.
+/// - إذا وُجد `role`: أضف `SqlParam::Text(role)` والشرط `role = $<idx>`.
+/// - ادمج الشروط بـ `" AND "` مع ترقيم متسلسل يبدأ دائمًا من `$1`؛ وعند غياب الشرطين أعد `(String::new(), Vec::new())`.
 pub fn build_where_filter(_min_age: Option<i64>, _role: Option<&str>) -> (String, Vec<SqlParam>) {
-    todo!("ابنِ الشروط المعلَّمة بـ $1 و $2 مع إرجاع (clauses.join(\" AND \"), params)")
+    todo!("implement build_where_filter")
 }
 
 // ============================================================================
@@ -292,16 +285,12 @@ impl Pool {
     /// - إذا كان `self.active >= self.max_connections` (بما في ذلك سعة `0`)، أعد `Err(PoolError::Exhausted)`.
     /// - وإلا زد `self.active` بمقدار `1` وأعد `Ok(self.active)`.
     pub fn acquire(&mut self) -> Result<usize, PoolError> {
-        todo!(
-            "تحقق من self.active >= self.max_connections، وإلا زد self.active وأعد Ok(self.active)"
-        )
+        todo!("implement Pool::acquire")
     }
 
     /// حرّر اتصالًا عائدًا إلى المجمّع دون خطر فيضان سالب (`underflow`).
-    ///
-    /// تلميح: استخدم `self.active = self.active.saturating_sub(1);`.
     pub fn release(&mut self) {
-        todo!("أنقص self.active بأمان باستخدام saturating_sub(1)")
+        todo!("implement Pool::release")
     }
 }
 
@@ -324,21 +313,19 @@ pub enum PkceError {
 /// - كل بايت يجب أن يكون حرفًا مسموحًا (`is_ascii_alphanumeric()` أو `'-' | '.' | '_' | '~'`)؛
 ///   وإلا أعد `Err(PkceError::DisallowedByte(byte))`.
 pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
-    todo!("تحقق من طول verifier ضمن 43..=128 ومن أن كل بايت ضمن أحرف RFC 7636 unreserved")
+    todo!("implement validate_pkce_verifier")
 }
 
 /// قارن تحدي `PKCE S256` المتوقّع مع المشتق بزمن ثابت (دون خروج مبكر عند تطابق الطول).
 ///
 /// - إذا اختلف الطول أو كانت أي سلسلة فارغة، أعد `false`.
-/// - وإلا اجمع فروق البايتات عبر `XOR` (`diff |= a ^ b`) وأعد `diff == 0`.
+/// - قارن جميع البايتات دون خروج مبكر.
 ///
-/// > **ملاحظة أمنية مهمة:** حلقة `XOR` اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
+/// > **ملاحظة أمنية مهمة:** المقارنة اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
 /// > قد يُحسّن مترجم LLVM الحلقة اليدوية إلى خروج مبكر (`early exit`) يكسر ثبات الزمن،
 /// > بينما يجب في الشيفرة الإنتاجية استخدام `subtle::ConstantTimeEq` (كما في `examples/level-05-web-db/src/auth.rs`).
 pub fn verify_pkce_challenge_ct(_expected_b64: &str, _derived_b64: &str) -> bool {
-    // ملاحظة: حلقة XOR اليدوية للتمرين التعليمي الخالي من التبعيات فقط وقد يحسّنها LLVM إلى خروج مبكر؛
-    // في الإنتاج استخدم `subtle::ConstantTimeEq` كما في `auth.rs`.
-    todo!("قارن السلسلتين بزمن ثابت باستخدام طي XOR على البايتات مع رفض السلاسل الفارغة")
+    todo!("implement verify_pkce_challenge_ct")
 }
 
 /// مطالبة الجمهور (`aud`) في `OIDC ID Token` وفق RFC 7519 §4.1.3: نص مفرد أو قائمة نصوص.
@@ -496,9 +483,7 @@ pub fn validate_oidc_callback(
     _claims: &OidcClaims,
     _policy: &OidcValidationPolicy,
 ) -> Result<(), OidcError> {
-    todo!(
-        "تحقق بالترتيب من state و nonce و iss و aud و azp والحدود الزمنية (leeway و nbf < exp و iat و exp و nbf وسقف max_token_age_secs الثلاثي)"
-    )
+    todo!("implement validate_oidc_callback")
 }
 
 /// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
@@ -525,9 +510,7 @@ pub fn guard_jwt_header(
     _kid: Option<&str>,
     _allowed_kids: &[&str],
 ) -> Result<(), JwtHeaderError> {
-    todo!(
-        "ارفض alg: none بعد إزالة المسافات وبأي حالة أحرف، ثم طابق pinned_alg، ثم تحقق من أمان kid (validate_safe_kid) ووجوده ضمن allowed_kids"
-    )
+    todo!("implement guard_jwt_header")
 }
 
 /// أخطاء تدوير وإلغاء رموز التحديث (`Refresh Token Rotation`).
@@ -570,12 +553,12 @@ impl RefreshTokenStore {
 
     /// يلغي معرّف رمز واحد (`jti`) صراحةً.
     pub fn revoke_jti(&mut self, _jti: &str) {
-        todo!("أضف jti إلى self.revoked_jtis")
+        todo!("implement RefreshTokenStore::revoke_jti")
     }
 
     /// يعيد `true` إذا كان `jti` ملغًى صراحةً أو كانت عائلته ملغاة.
     pub fn is_revoked(&self, _jti: &str) -> bool {
-        todo!("تحقق من revoked_jtis أو من كون عائلة jti داخل revoked_families")
+        todo!("implement RefreshTokenStore::is_revoked")
     }
 
     /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` مع كشف إعادة الاستخدام:
@@ -592,7 +575,7 @@ impl RefreshTokenStore {
             &self.revoked_jtis,
             &self.revoked_families,
         );
-        todo!("نفّذ التدوير مع فحص UnknownToken و Revoked وكشف TokenReuseDetected وإلغاء العائلة")
+        todo!("implement RefreshTokenStore::rotate")
     }
 }
 
@@ -670,9 +653,7 @@ impl JtiRevocationStore {
     /// (إذا وُجد قيد سابق يُحتفَظ بوقت الاحتفاظ الأطول) حتى لا يُبعَث الرمز أثناء نافذة هامش الساعة.
     pub fn revoke_until(&mut self, _jti: &str, _expires_at_unix: u64) {
         let _ = (&self.entries, self.max_leeway_secs);
-        todo!(
-            "سجّل jti مع expires_at_unix.saturating_add(self.max_leeway_secs) مع الاحتفاظ بالأطول عند التكرار"
-        )
+        todo!("implement JtiRevocationStore::revoke_until")
     }
 
     /// يتحقق مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة هامش ساعة `policy_leeway_secs` بفشل مغلق (`Fail-Closed`):
@@ -692,9 +673,7 @@ impl JtiRevocationStore {
         _policy_leeway_secs: u64,
     ) -> Result<(), JtiRevocationError> {
         let _ = (&self.entries, self.max_leeway_secs);
-        todo!(
-            "تحقق أولًا من self.max_leeway_secs < policy_leeway_secs (LeewayMismatch)، ثم ارفض jti الفارغ بـ MissingJti والملغى عند now_unix.saturating_sub(policy_leeway_secs) < retain_until بـ Revoked وإلا Ok(())"
-        )
+        todo!("implement JtiRevocationStore::check_allowed")
     }
 
     /// يقلّم القيود التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`) ويعيد عدد القيود المُزالة.
@@ -702,7 +681,7 @@ impl JtiRevocationStore {
     /// لا يجوز حذف القيد عند `expires_at_unix` وحده ما دام ضمن نافذة `max_leeway_secs`.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         let _ = (&self.entries, self.max_leeway_secs);
-        todo!("احذف القيود التي فيها retain_until_unix <= now_unix وأعد عدد المحذوفات")
+        todo!("implement JtiRevocationStore::prune_expired")
     }
 }
 
@@ -831,9 +810,7 @@ impl JwksCache {
         F: FnOnce() -> Option<Vec<(String, String)>>,
     {
         let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
-        todo!(
-            "افحص SUPPORTED_JWKS_ALGORITHMS و validate_safe_kid قبل الكاش والتحديث، ثم ابحث في الكاش، وحدّث مرة واحدة بعد التبريد مع ختم last_refresh_unix فور عودة refresh()، وارفض القائمة الفارغة أو kid الفارغ/غير الآمن/المكرر أو الخوارزمية غير المدعومة دون مسح self.keys، ثم ثبّت الخوارزمية"
-        )
+        todo!("implement JwksCache::resolve_and_pin_alg")
     }
 }
 
@@ -905,10 +882,8 @@ impl AuthToken<Unverified> {
         _now_unix: u64,
         _policy_leeway_secs: u64,
     ) -> Result<AuthToken<Verified>, JtiRevocationError> {
-        let _ = (&self.subject, &self.jti, self._state);
-        todo!(
-            "تحقق من revocations.check_allowed(&self.jti, now_unix, policy_leeway_secs) ثم أعد AuthToken<Verified>"
-        )
+        let _ = (self.subject, self.jti, self._state);
+        todo!("implement AuthToken::verify")
     }
 }
 
@@ -1924,6 +1899,62 @@ mod tests {
                 store_leeway_secs: 5,
                 policy_leeway_secs: 15,
             })
+        );
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        use std::fs;
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        let drills_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_sealed_auth_typestate.rs",
+            "02_send_sync_app_state.rs",
+            "03_oneshot_idempotency_lease.rs",
+            "04_hrtb_from_row_lifetime.rs",
+        ];
+
+        let out_dir =
+            std::env::temp_dir().join(format!("ex05-web-db-drills-{}", std::process::id()));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
         );
     }
 }
