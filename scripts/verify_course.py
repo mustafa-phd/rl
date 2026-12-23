@@ -125,7 +125,21 @@ JWT_CLAIMS_STRUCT_RE = re.compile(r"\bstruct\s+\w*Claims\w*\s*(?:<[^>]*>)?\s*\{"
 JWT_CLAIMS_FIELD_RE = re.compile(r"\b(?:sub|iss|aud|exp|iat|nbf)\s*:")
 JWT_AUD_STRING_RE = re.compile(r"\baud\s*:\s*String\b")
 JWT_TIMESTAMP_USIZE_RE = re.compile(r"\b(exp|iat|nbf)\s*:\s*usize\b")
+PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
+    r"\bpasetors::(?:[\w:]*\bImplicitAssertion\b|\{[^}]*\bImplicitAssertion\b)"
+)
+SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
+EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 CANONICAL_PORT_REJECTION_VECTORS = (":0443", ":00080", ":+443")
+EX05_JWKS_COOLDOWN_VECTORS = (
+    "SUPPORTED_JWKS_ALGORITHMS",
+    "JwksResolveError::UnsupportedAlgorithm",
+    'resolve_and_pin_alg("unknown-attacker"',
+)
+EX05_ALG_NONE_WHITESPACE_VECTORS = (
+    '" none "',
+    "JwtHeaderError::AlgNoneRejected",
+)
 
 
 @dataclasses.dataclass
@@ -679,6 +693,23 @@ def verify_security_drift_guardrails(
             "(`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead"
         )
 
+    if PASETORS_IMPLICIT_ASSERTION_RE.search(code):
+        errors.append(
+            f"{loc}: security-drift lint: `pasetors::ImplicitAssertion` does not exist in "
+            "`pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly"
+        )
+
+    first_nonempty = next((line.strip() for line in block.body.splitlines() if line.strip()), "")
+    if (
+        first_nonempty.startswith("// [خارجي:")
+        and SERDE_DERIVE_RE.search(code)
+        and not EXTERNAL_HEADER_SERDE_RE.search(first_nonempty)
+    ):
+        errors.append(
+            f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
+            "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
+        )
+
     for tm in REVOCATION_STORE_TRAIT_RE.finditer(code):
         body = _extract_brace_body(code, tm.end() - 1)
         if body is not None and not RETENTION_LEEWAY_FN_RE.search(body):
@@ -729,17 +760,35 @@ def verify_exercise_security_parity(
 ) -> None:
     """Verify starter exercises keep parity with hardened companion-crate security vectors."""
     ex_csrf = repo_root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
-    if not ex_csrf.is_file():
-        return
-    text = ex_csrf.read_text(encoding="utf-8")
-    missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in text]
-    if missing:
-        rel = ex_csrf.relative_to(repo_root)
-        joined = ", ".join(missing)
-        errors.append(
-            f"{rel}: security-parity lint: missing canonical decimal port rejection test "
-            f"vector(s): {joined}"
-        )
+    if ex_csrf.is_file():
+        text = ex_csrf.read_text(encoding="utf-8")
+        missing = [vec for vec in CANONICAL_PORT_REJECTION_VECTORS if vec not in text]
+        if missing:
+            rel = ex_csrf.relative_to(repo_root)
+            joined = ", ".join(missing)
+            errors.append(
+                f"{rel}: security-parity lint: missing canonical decimal port rejection test "
+                f"vector(s): {joined}"
+            )
+
+    ex_05 = repo_root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+    if ex_05.is_file():
+        text = ex_05.read_text(encoding="utf-8")
+        rel = ex_05.relative_to(repo_root)
+        missing_cooldown = [vec for vec in EX05_JWKS_COOLDOWN_VECTORS if vec not in text]
+        if missing_cooldown:
+            joined = ", ".join(missing_cooldown)
+            errors.append(
+                f"{rel}: security-parity lint: missing JWKS unsupported-alg cooldown-burn "
+                f"protection vector(s): {joined}"
+            )
+        missing_alg_none = [vec for vec in EX05_ALG_NONE_WHITESPACE_VECTORS if vec not in text]
+        if missing_alg_none:
+            joined = ", ".join(missing_alg_none)
+            errors.append(
+                f"{rel}: security-parity lint: missing whitespace `alg: none` rejection test "
+                f"vector(s): {joined}"
+            )
 
 
 def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
