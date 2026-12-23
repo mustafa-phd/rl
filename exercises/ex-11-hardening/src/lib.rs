@@ -111,14 +111,26 @@ pub fn array_index_mask_nospec(_index: usize, _size: usize) -> usize {
     todo!("احسب قناع حدود نواة Linux الخالي من الفروع لكل الحالات الحدية")
 }
 
+/// قراءة آمنة من أي شريحة `&[u8]` عبر دالة قناع حدود قابلة للاختبار (`mask_fn`)
+/// للتحقق من تنفيذ التقييد البتّي ضد التنفيذ التخميني (**Spectre v1**).
+///
+/// - ارفض الشريحة الفارغة أو أي فهرس يساوي طول الشريحة أو يتجاوزه بإعادة `None` دون `panic!`.
+/// - عند صلاحية الفهرس، استدعِ `mask_fn` بالفهرس وطول الشريحة، ثم قيّد الفهرس بالقناع الناتج
+///   عبر عملية `AND` البتّية قبل القراءة من الشريحة.
+pub fn spectre_safe_get_with_mask<F>(_buf: &[u8], _idx: usize, _mask_fn: F) -> Option<u8>
+where
+    F: FnOnce(usize, usize) -> usize,
+{
+    todo!("طبّق فحص الحدود ثم قيّد الفهرس بالقناع الناتج من mask_fn قبل القراءة")
+}
+
 /// قراءة آمنة من أي شريحة `&[u8]` مع قناع حدود نواة Linux ضد التنفيذ التخميني (**Spectre v1**).
 ///
-/// - ارفض الشريحة الفارغة أو الفهرس خارج الحدود بإعادة `None` دون `panic!`.
-/// - قيّد الفهرسة داخليًا عبر [`array_index_mask_nospec`].
+/// - تفوّض التنفيذ إلى [`spectre_safe_get_with_mask`] باستخدام [`array_index_mask_nospec`].
 ///
 /// **حدّ تعليمي:** `black_box` يمنع اختزال المُحسِّن؛ في أنوية الإنتاج (`unsafe`) يُدعَّم بحاجز عتادي (`sbb`/`cmov` أو `csdb`).
-pub fn spectre_safe_get(_buf: &[u8], _idx: usize) -> Option<u8> {
-    todo!("اقرأ من الشريحة بحماية حدود وقناع Spectre v1")
+pub fn spectre_safe_get(buf: &[u8], idx: usize) -> Option<u8> {
+    spectre_safe_get_with_mask(buf, idx, array_index_mask_nospec)
 }
 
 /// حارس نطاق مستعار (`Borrowed RAII Guard`) يغلف شريحة بايتات مملوكة للمستدعي (`&'a mut [u8]`)
@@ -582,6 +594,8 @@ mod tests {
 
     #[test]
     fn spectre_safe_get_masks_in_bounds_and_rejects_out_of_bounds() {
+        use std::cell::Cell;
+
         let sign_bit = (isize::MAX as usize) + 1;
 
         let empty: &[u8] = &[];
@@ -595,6 +609,44 @@ mod tests {
         assert_eq!(spectre_safe_get(&sbox, 8), None);
         assert_eq!(spectre_safe_get(&sbox, sign_bit), None);
         assert_eq!(spectre_safe_get(&sbox, usize::MAX), None);
+
+        // مسبار قناع (`Probe Mask`): يُثبت أن القناع يُستدعى فعليًا بالوسيطين `(idx, buf.len())`
+        // ويُطبَّق على الفهرس عبر `AND` البتّية، بحيث يفشل أي اختصار ساذج مثل `buf.get(idx).copied()`.
+        let calls = Cell::new(0usize);
+        let seen = Cell::new((usize::MAX, usize::MAX));
+        let masked_zero = spectre_safe_get_with_mask(&sbox, 3, |idx, len| {
+            calls.set(calls.get() + 1);
+            seen.set((idx, len));
+            0
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(seen.get(), (3, sbox.len()));
+        assert_eq!(masked_zero, Some(sbox[0]));
+
+        let masked_one = spectre_safe_get_with_mask(&sbox, 3, |idx, len| {
+            calls.set(calls.get() + 1);
+            assert_eq!((idx, len), (3, sbox.len()));
+            1
+        });
+        assert_eq!(calls.get(), 2);
+        assert_eq!(masked_one, Some(sbox[1]));
+
+        let masked_all = spectre_safe_get_with_mask(&sbox, 3, |idx, len| {
+            calls.set(calls.get() + 1);
+            assert_eq!((idx, len), (3, sbox.len()));
+            usize::MAX
+        });
+        assert_eq!(calls.get(), 3);
+        assert_eq!(masked_all, Some(sbox[3]));
+
+        assert_eq!(
+            spectre_safe_get_with_mask(empty, 0, |_, _| usize::MAX),
+            None
+        );
+        assert_eq!(
+            spectre_safe_get_with_mask(&sbox, sbox.len(), |_, _| usize::MAX),
+            None
+        );
 
         let odd = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
         assert_eq!(spectre_safe_get(&odd, 0), Some(0xAA));

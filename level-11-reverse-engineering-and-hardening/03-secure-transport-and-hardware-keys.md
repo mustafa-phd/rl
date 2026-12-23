@@ -177,7 +177,15 @@ fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
 2. يرسل `DEK` الصغير (32 بايت) إلى HSM/TPM/KMS لتغليفه بمفتاح التشفير الرئيسي غير القابل للتصدير (**`KEK`**) فتنتج `wrapped_dek`.
 3. يُخزَّن `wrapped_dek` بجوار النص المشفّر، ويُصفَّر `DEK` فورًا من RAM عبر `zeroize` (`Zeroizing`).
 
-### 4. نموذج تهديد **Signing Oracle** (حدود الحماية العتادية)
+### 4. حراسة الأسرار العابرة في RAM (`SecretBuf<'a>` و `SecretMaterial`)
+
+حتى مع إبقاء `KEK` داخل HSM/TPM، تمرّ أسرار مؤقتة عبر ذاكرة العملية — مثل مفتاح البيانات **`DEK`** أثناء التشفير المغلَّف، والنص المفكوك بعد مصافحة **`Noise_XX`**، ورموز التفويض العابرة. حماية هذه الشرائح تتطلّب قاعدتين متلازمتين (تتعمّق فيهما أيضًا في [الدرس 11.2](02-memory-mitigations-and-side-channels.md)):
+
+- **حارس النطاق المستعار `SecretBuf<'a>` (`&'a mut [u8]`):** يغلف شريحة المستدعي بعمر حصري `'a`؛ عند خروج الحارس من النطاق — سواء نجحت المصافحة أو فشلت مبكرًا بـ `?` — يُشغّل `Drop::drop` لتصفير الشريحة بـ `fill(0)` متبوعةً بـ **`std::hint::black_box(&*self.bytes)`** و **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع **حذف الكتابة الميتة (`DSE`)** تحت `#![forbid(unsafe_code)]`.
+- **حجب `fmt::Debug` الإلزامي:** تنفيذ `fmt::Debug` يدويًا لإخراج `"SecretBuf([REDACTED])"` (أو `"SecretMaterial([REDACTED])"` في الحزمة المرجعية) يمنع تسريب `DEK` أو رموز الجلسات في سجلات أخطاء TLS أو مقاطع `tracing`/`OTLP`.
+- **الحدّ الإنتاجي:** يوضّح `SecretBuf<'a>` نمط الحارس المستعار بصفر تبعيات في مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)، بينما تعتمد شيفرة الإنتاج **`zeroize::Zeroizing`** (كما في `SecretMaterial` داخل [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)) الذي يكتب عبر `write_volatile` مع `compiler_fence(Ordering::SeqCst)` ويصفّر سعة `Vec` الاحتياطية عند التحرير.
+
+### 5. نموذج تهديد **Signing Oracle** (حدود الحماية العتادية)
 
 العتاد (`HSM`/`TPM`) يمنع **استخراج المفتاح (`Key Exfiltration`)**، لكنه **لا يمنع عملية مخترَقة على نفس الخادم من استدعاء `sign()` لتوقيع بيانات مزوّرة (`Signing Oracle`)**! لإغلاق هذا التهديد طبّق أربع طبقات:
 - **تحديد المعدل (`Rate Limiting`):** سقف صارم لعدد التوقيعات في الثانية/الساعة لإبطاء أي استغلال وكشفه مبكرًا.
@@ -247,4 +255,4 @@ fn main() {
 - أبقِ المفاتيح الخاصة داخل **`HSM`/`TPM 2.0`/`PKCS#11`** (`CKA_EXTRACTABLE=FALSE`، `CKA_SENSITIVE=TRUE`، `PCR Sealing`، و `Envelope Encryption`) عبر مقابض معتمة (`Box<dyn Signer>` و `Arc<Mutex<Session>>`) بلا تصدير لـ RAM.
 - لا تستخدم `0-RTT` للعمليات غير المتكافئة التكرار، وطبّق سقوف معدل التوقيع وسياسات TPM وسجلات التدقيق للحد من خطر **Signing Oracle**.
 
-**المصادر:** [`rustls`](https://github.com/rustls/rustls) ([RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446))، [`quinn`](https://github.com/quinn-rs/quinn) ([RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000))، [Noise Protocol](https://noiseprotocol.org/) ([`snow`](https://docs.rs/snow/))، [`cryptoki`](https://docs.rs/cryptoki/) ([`PKCS#11`](https://docs.oasis-open.org/pkcs11/pkcs11-base/v3.0/pkcs11-base-v3.0.html)) & [`tss-esapi`](https://docs.rs/tss-esapi/) ([TPM 2.0](https://trustedcomputinggroup.org/resource/tpm-library-specification/)) | **السابق:** [11.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md) | **التالي:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [`rustls`](https://github.com/rustls/rustls) ([RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446))، [`quinn`](https://github.com/quinn-rs/quinn) ([RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000))، [Noise Protocol](https://noiseprotocol.org/) ([`snow`](https://docs.rs/snow/))، [`cryptoki`](https://docs.rs/cryptoki/) ([`PKCS#11`](https://docs.oasis-open.org/pkcs11/pkcs11-base/v3.0/pkcs11-base-v3.0.html)) & [`tss-esapi`](https://docs.rs/tss-esapi/) ([TPM 2.0](https://trustedcomputinggroup.org/resource/tpm-library-specification/))، [`zeroize`](https://docs.rs/zeroize/) | **السابق:** [11.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md) | **التالي:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **الدليل:** [دليل المستوى](./README.md)
