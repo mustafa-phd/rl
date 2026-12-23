@@ -335,7 +335,12 @@ allow|extra|8080|junk
         assert_eq!(stderr_lines.len(), 5);
         assert!(stderr_lines[0].starts_with("line 2:"));
         assert!(stderr_lines[2].starts_with("line 4:") && stderr_lines[2].contains("22"));
-        assert!(stderr_lines[3].starts_with("line 5:"));
+        let expected_parse_source = "not_num".parse::<u16>().unwrap_err().to_string();
+        assert!(
+            stderr_lines[3].starts_with("line 5:")
+                && stderr_lines[3].contains(&expected_parse_source),
+            "يجب أن يتضمن سطر التشخيص 5 نص سبب ParseIntError الأصلي"
+        );
 
         // فشل flush() على stdout يجب أن يُعيد Err(PolicyError::Io(_))
         let mut dummy_err = Vec::new();
@@ -345,5 +350,14 @@ allow|extra|8080|junk
             &mut dummy_err,
         );
         assert!(matches!(flush_res, Err(PolicyError::Io(_))));
+
+        // فشل flush() على stderr يجب أن يُعيد Err(PolicyError::Io(_))
+        let mut dummy_out = Vec::new();
+        let stderr_flush_res = validate_policy_stream(
+            BufReader::new(&b"allow|web|8080\n"[..]),
+            &mut dummy_out,
+            FlushErrorWriter,
+        );
+        assert!(matches!(stderr_flush_res, Err(PolicyError::Io(_))));
     }
 }

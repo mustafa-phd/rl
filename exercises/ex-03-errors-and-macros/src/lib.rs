@@ -1,12 +1,12 @@
 //! # مختبر المستوى 3: Cargo، هندسة الأخطاء، المحاكاة، الماكروز، التدفقات، و SemVer
 //!
 //! الهدف: إتقان المهارات الست الأساسية في هندسة Rust الإنتاجية بصفر تبعيات خارجية:
-//! 1. **التمرين 1 (درس 3.2):** هرمية أخطاء مكتبة (`ConfigError`) و `parse_port`.
-//! 2. **التمرين 2 (درس 3.3):** عزل تبعية الوقت خلف سمة `Clock` واختبارها حتميًا.
-//! 3. **التمرين 3 (درس 3.5):** معالجة التدفقات المخزَّنة مؤقتًا (`filter_lines`) وفصل `stdout`/`stderr` مع `ExitCode` (`emit_report`).
-//! 4. **التمرين 4 (درس 3.4):** الماكروز التصريحية النظيفة (`sum_squared!` و `kv_pairs!`).
-//! 5. **التمرين 5 (درس 3.1):** تغليف حدود الرؤية (`workspace_auth`) وتوحيد الميزات الإضافية (`resolve_additive_features` و `audit-tags`).
-//! 6. **التمرين 6 (درس 3.6):** قواعد توافق `SemVer` في Cargo ومعالجة تعداد `#[non_exhaustive]` عبر حدود الحزم.
+//! 1. **التمرين 1 (درس 3.2):** هرمية أخطاء مكتبة (`RetryBudgetError`) و `parse_retry_delay_ms`.
+//! 2. **التمرين 2 (درس 3.3):** عزل قياس الحصة خلف سمة `QuotaMeter` واختبار القبول الحتمي (`can_admit_request`).
+//! 3. **التمرين 3 (درس 3.5):** معالجة التدفقات المخزَّنة مؤقتًا (`extract_tagged_records`) وفصل `stdout`/`stderr` مع التفريغ الصريح و `ExitCode` (`write_pipeline_summary`).
+//! 4. **التمرين 4 (درس 3.4):** الماكروز التصريحية النظيفة (`sum_squared!` و `header_rules!`).
+//! 5. **التمرين 5 (درس 3.1):** تغليف حدود الرؤية (`tenant_registry`) وتوحيد الميزات الإضافية (`resolve_additive_features` و `audit-tags`).
+//! 6. **التمرين 6 (درس 3.6):** تقييم ترقيات `ReleaseVer` وفق قواعد Cargo SemVer ومعالجة تعداد `#[non_exhaustive]` (`HealthProbe`) عبر حدود الحزم.
 //! 7. **التدريبات (`drills/`):** 5 ملفات تشخيص أخطاء مترجم ونظافة ماكروز وتماسك سمات تُختبر عبر `drills_compile_and_pass`.
 //! 8. **تحدي الإنجاز (`src/milestone.rs`):** خط أنابيب التحقق والتشخيص الحتمي للسياسات.
 //!
@@ -29,100 +29,111 @@ use std::process::ExitCode;
 // التمرين 1 (درس 3.2): هندسة الأخطاء — Display و Error::source() و From و `?`
 // ============================================================================
 
-/// هرمية أخطاء مكتبة مُنمَّطة لقراءة رقم منفذ شبكة صالح (`1024..=65535`).
+/// هرمية أخطاء مكتبة مُنمَّطة لتحليل مهلة إعادة المحاولة بالملي ثانية (`50..=30_000`).
 #[derive(Debug, PartialEq, Eq)]
-pub enum ConfigError {
+pub enum RetryBudgetError {
     /// المدخل فارغ أو يحتوي مسافات فقط.
-    EmptyInput,
-    /// تعذّر تحليل النص كرقم `u16` مع حفظ السبب الأصلي.
-    InvalidPort(ParseIntError),
-    /// الرقم خارج النطاق غير المميّز (`1024..=65535`).
-    OutOfRange(u16),
+    MissingDuration,
+    /// تعذّر تحليل النص كعدد `u32` مع حفظ السبب الأصلي.
+    MalformedMillis(ParseIntError),
+    /// القيمة خارج النطاق المسموح به (`min_ms..=max_ms`).
+    OutOfBounds {
+        actual_ms: u32,
+        min_ms: u32,
+        max_ms: u32,
+    },
 }
 
-impl fmt::Display for ConfigError {
-    /// المتطلبات:
+impl fmt::Display for RetryBudgetError {
+    /// المواصفة السلوكية:
     /// - رسالة عرض غير فارغة لكل حالة.
-    /// - في `InvalidPort(_)`: لا تكرّر نص `ParseIntError` الداخلي لأن `Error::source()` يعرّضه بالفعل.
-    /// - في `OutOfRange(p)`: يجب أن تتضمن الرسالة رقم المنفذ `p`.
+    /// - في `MalformedMillis(_)`: لا تكرّر نص `ParseIntError` الداخلي لأن `Error::source()` يعرّضه بالفعل.
+    /// - في `OutOfBounds { actual_ms, .. }`: يجب أن تتضمن الرسالة القيمة الفعلية `actual_ms`.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("نفّذ Display لـ ConfigError وفق المتطلبات")
+        todo!("نفّذ Display لـ RetryBudgetError وفق المواصفة")
     }
 }
 
-impl std::error::Error for ConfigError {
+impl std::error::Error for RetryBudgetError {
     /// يحافظ على سلسلة الأسباب (`Error Chain`) بإرجاع السبب الأصلي للحالات التي تغلّف خطأً داخليًا فقط.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        todo!("نفّذ Error::source() لـ ConfigError")
+        todo!("نفّذ Error::source() لـ RetryBudgetError")
     }
 }
 
-impl From<ParseIntError> for ConfigError {
+impl From<ParseIntError> for RetryBudgetError {
     /// تحويل تلقائي يتيح انتشار `ParseIntError` عبر عامل `?`.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     fn from(err: ParseIntError) -> Self {
-        todo!("نفّذ From<ParseIntError> لـ ConfigError")
+        todo!("نفّذ From<ParseIntError> لـ RetryBudgetError")
     }
 }
 
-/// يحلّل نص منفذ خام ويعيد رقمًا صالحًا في النطاق غير المحجوز `1024..=65535`.
+/// يحلّل نص مهلة إعادة محاولة بالملي ثانية ويعيد قيمة صالحة ضمن النطاق `50..=30_000`.
 ///
-/// المتطلبات والحالات الحدّية:
-/// - المسافات الطرفية مسموحة؛ النص الفارغ أو المكون من مسافات فقط يعيد `Err(ConfigError::EmptyInput)`.
-/// - النص غير الرقمي أو السالب أو المتجاوز لحدود `u16` يعيد `Err(ConfigError::InvalidPort(_))`.
-/// - المنافذ الأصغر من `1024` (بما فيها `0`) تعيد `Err(ConfigError::OutOfRange(port))`.
+/// المواصفة والحالات الحدّية:
+/// - المسافات الطرفية مسموحة؛ النص الفارغ أو المكوّن من مسافات فقط يعيد `Err(RetryBudgetError::MissingDuration)`.
+/// - النص غير الرقمي أو السالب أو المتجاوز لحدود `u32` يعيد `Err(RetryBudgetError::MalformedMillis(_))`.
+/// - أي قيمة أصغر من `50` أو أكبر من `30_000` تعيد `Err(RetryBudgetError::OutOfBounds { actual_ms, min_ms: 50, max_ms: 30_000 })`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
-    todo!("نفّذ parse_port وفق المواصفة")
+pub fn parse_retry_delay_ms(raw: &str) -> Result<u32, RetryBudgetError> {
+    todo!("نفّذ parse_retry_delay_ms وفق المواصفة")
 }
 
 // ============================================================================
-// التمرين 2 (درس 3.3): الاختبار والمحاكاة — عزل الوقت خلف Trait (`Clock`)
+// التمرين 2 (درس 3.3): الاختبار والمحاكاة — عزل الاعتمادية خلف Trait (`QuotaMeter`)
 // ============================================================================
 
-/// سمة صغيرة تعزل مصدر الوقت عن منطق الأعمال لإتاحة اختبارات حتمية سريعة.
-pub trait Clock {
-    /// يعيد الوقت الحالي بالثواني منذ نقطة مرجعية.
-    fn now_secs(&self) -> u64;
+/// سمة صغيرة تعزل عدّاد الاستهلاك الحالي عن منطق القبول لإتاحة اختبارات حتمية سريعة.
+pub trait QuotaMeter {
+    /// يعيد عدد الوحدات المستهلكة حاليًا ضمن نافذة المعدّل.
+    fn consumed_units(&self) -> u64;
 }
 
-/// يتحقق إن كانت صلاحية عنصر تنتهي عند `expires_at` قد انقضت وفق الساعة `clock`.
+/// يتحقق إن كان بالإمكان قبول طلب بتكلفة `cost` دون تجاوز الحدّ الأقصى `limit` وفق `meter`.
 ///
-/// القاعدة الحدّية: يُعدّ العنصر منتهيًا عند لحظة الانتهاء تمامًا وما بعدها.
+/// القواعد الحدّية والسلامة الحسابية:
+/// - يُقبل الطلب إذا لم يتجاوز مجموع الاستهلاك الحالي وتكلفة الطلب الحدّ `limit` (التساوي التام مسموح).
+/// - يجب تجنّب فيضان `u64` (Overflow) أو الالتفاف عند القيم الكبيرة؛ أي مجموع يفيض عن `u64::MAX` يُرفض (`false`).
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
-    todo!("نفّذ is_expired وفق القاعدة الحدّية")
+pub fn can_admit_request(limit: u64, cost: u64, meter: &dyn QuotaMeter) -> bool {
+    todo!("نفّذ can_admit_request وفق القواعد الحدّية")
 }
 
 // ============================================================================
 // التمرين 3 (درس 3.5): التدفقات المخزَّنة مؤقتًا ونظافة عمليات نظام التشغيل
 // ============================================================================
 
-/// يرشّح الأسطر التي تحتوي `needle` من `reader` ويكتبها إلى `writer`، ثم يعيد عدد الأسطر المطابقة.
+/// يستخرج السجلات التي تبدأ بالوسم `tag` من `reader` ويكتب متنها بعد حذف الوسم وتقليم المسافات إلى `writer`.
 ///
-/// المتطلبات:
+/// المواصفة السلوكية:
 /// - المعالجة سطرًا بسطر دون تحميل التدفق كاملًا في الذاكرة، مع التعامل السليم مع نهايات `LF` و `CRLF`.
-/// - تفريغ `writer` صراحةً قبل الإرجاع (حتى عند عدم وجود مطابقات) وتمرير أي خطأ I/O دون ابتلاعه.
+/// - لكل سطر يبدأ بـ `tag`: اكتب المتن المتبقي بعد `tag` مُقلَّم المسافات الطرفية كسطر ينتهي بـ `\n`، وأعد عدد السجلات المستخرجة.
+/// - استدعِ `flush()` على `writer` صراحةً قبل الإرجاع (حتى عند فراغ الإدخال أو عدم وجود مطابقات) ومرّر أي خطأ I/O دون ابتلاعه.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn filter_lines<R: BufRead, W: Write>(reader: R, writer: W, needle: &str) -> io::Result<usize> {
-    todo!("نفّذ filter_lines وفق المتطلبات")
+pub fn extract_tagged_records<R: BufRead, W: Write>(
+    reader: R,
+    writer: W,
+    tag: &str,
+) -> io::Result<usize> {
+    todo!("نفّذ extract_tagged_records وفق المواصفة")
 }
 
-/// يفصل البيانات الصافية على `stdout` عن التشخيص على `stderr` ويعيد رمز خروج صريحًا (`ExitCode`).
+/// يفصل ملخّص JSON الصافي على `stdout` عن التشخيص على `stderr` مع تفريغ صريح للتدفقين وإرجاع `ExitCode`.
 ///
-/// المتطلبات:
-/// - إذا كان `skipped > 0`: اكتب سطر تحذير على `stderr` يحتوي `"WARN"` والعدد `skipped`، وإلا اترك `stderr` فارغًا.
-/// - اكتب سطر JSON صافٍ على `stdout` بالصيغة `{"matched":<matched>}` دون أي تحذيرات على `stdout`.
-/// - أي فشل في الكتابة أو التفريغ على أي من التدفقين يجب أن يعيد `ExitCode::FAILURE`، وإلا `ExitCode::SUCCESS`.
+/// المواصفة السلوكية:
+/// - إذا كان `rejected > 0`: اكتب سطر تشخيص على `stderr` يحتوي `"DROP"` والعدد `rejected`؛ وإلا اترك `stderr` فارغًا.
+/// - اكتب سطر JSON صافٍ على `stdout` بالصيغة `{"accepted":<accepted>,"rejected":<rejected>}` دون أي تشخيصات على `stdout`.
+/// - استدعِ `flush()` صراحةً على كلٍّ من `stdout` و `stderr`؛ أي فشل في الكتابة أو التفريغ على أيٍّ منهما يعيد `ExitCode::FAILURE`، وإلا `ExitCode::SUCCESS`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn emit_report<W1: Write, W2: Write>(
+pub fn write_pipeline_summary<W1: Write, W2: Write>(
     stdout: W1,
     stderr: W2,
-    matched: usize,
-    skipped: usize,
+    accepted: usize,
+    rejected: usize,
 ) -> ExitCode {
-    todo!("نفّذ emit_report وفق المتطلبات")
+    todo!("نفّذ write_pipeline_summary وفق المواصفة")
 }
 
 // ============================================================================
@@ -137,7 +148,7 @@ pub fn __macro_todo() -> u64 {
 
 /// ماكرو تصريحي يجمع مربّعات عدد متغيّر من تعبيرات `u64`.
 ///
-/// المتطلبات والثوابت:
+/// المواصفة والثوابت:
 /// - الاستدعاء الفارغ يعيد `0u64`؛ وتُقبل الفاصلة الختامية الاختيارية.
 /// - كل تعبير يُقيَّم مرةً واحدةً فقط (منع التقييم المزدوج) مع الحفاظ على أولوية العمليات في التعبيرات المركّبة.
 /// - نظافة نطاقية كاملة ضد تصادم أسماء المتغيرات المحلية لدى المستدعي.
@@ -152,77 +163,78 @@ macro_rules! sum_squared {
     }};
 }
 
-/// دالة مساعدة داخلية لقالب البداية لملتهم الرموز `kv_pairs!`.
+/// دالة مساعدة داخلية لقالب البداية لملتهم الرموز `header_rules!`.
 #[doc(hidden)]
-pub fn __kv_pairs_todo() -> Vec<(&'static str, String)> {
-    todo!("نفّذ الماكرو kv_pairs! وفق المواصفة")
+pub fn __header_rules_todo() -> Vec<(&'static str, String)> {
+    todo!("نفّذ الماكرو header_rules! وفق المواصفة")
 }
 
-/// ماكرو تصريحي يحلّل بنودًا غير متجانسة بأي ترتيب إلى `Vec<(&'static str, String)>`.
+/// ماكرو تصريحي يحلّل توجيهات ترويسات غير متجانسة بأي ترتيب إلى `Vec<(&'static str, String)>`.
 ///
 /// الصيغ المدعومة (بعدد صفر أو أكثر):
-/// - `flag <name>;` -> اسم المعرّف مع القيمة `"true"`.
-/// - `set <name> = <expr>;` -> اسم المعرّف مع التمثيل النصي لقيمة التعبير (تُقيَّم مرةً واحدةً فقط).
+/// - `drop <name>;` -> اسم الترويسة المعرّف مع القيمة الثابتة `"DROP"`.
+/// - `append <name> : <expr>;` -> اسم الترويسة المعرّف مع التمثيل النصي لقيمة التعبير (يُقيَّم التعبير مرةً واحدةً فقط).
 ///
-/// يجب أن يعمل الماكرو من أي وحدة فرعية مع نظافة نطاقية كاملة.
+/// يجب أن يعمل الماكرو من أي وحدة فرعية دون استيرادات إضافية مع نظافة نطاقية كاملة.
 #[macro_export]
-macro_rules! kv_pairs {
-    ( $($tokens:tt)* ) => {{ $crate::__kv_pairs_todo() }};
+macro_rules! header_rules {
+    ( $($tokens:tt)* ) => {{ $crate::__header_rules_todo() }};
 }
 
 // ============================================================================
 // التمرين 5 (درس 3.1): حدود الرؤية (pub / pub(crate) / pub(super)) والميزات الإضافية
 // ============================================================================
 
-/// وحدة تمثّل حزمة مكتبة منظَّمة بحدود رؤية دقيقة دون تسريب أنواع خاصة (`private-in-public`).
-pub mod workspace_auth {
+/// وحدة تمثّل سجلّ مستأجرين بحدود رؤية دقيقة دون تسريب أنواع خاصة (`private-in-public`).
+pub mod tenant_registry {
     mod internal {
-        /// يطبّع اسم المستخدم بإزالة المسافات الطرفية وتحويله لأحرف ASCII صغيرة.
+        /// يطبّع اسم المستأجر: يزيل المسافات الطرفية، يحوّله لأحرف ASCII صغيرة، ويستبدل كل مسافة `' '` بشرطة `'-'`.
         /// مرئية للوحدة الأب فقط عبر `pub(super)`.
         #[expect(
             dead_code,
             unused_variables,
-            reason = "تمرين بداية غير محلول وتُستدعى داخل issue_token بعد الحل"
+            reason = "تمرين بداية غير محلول وتُستدعى داخل register_tenant بعد الحل"
         )]
-        pub(super) fn normalize_user(raw: &str) -> String {
-            todo!("نفّذ تطبيع اسم المستخدم")
+        pub(super) fn canonicalize_slug(raw: &str) -> String {
+            todo!("نفّذ تطبيع معرّف المستأجر")
         }
     }
 
-    /// يكوّن وسمًا منظَّمًا بالصيغة `"{scope}:{user}"` داخل الحزمة الحالية فقط (`pub(crate)`).
+    /// يكوّن مسار فضاء أسماء بالصيغة `"{region}/{slug}"` داخل الحزمة الحالية فقط (`pub(crate)`).
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "تمرين بداية غير محلول وتُستدعى داخل issue_token بعد الحل"
+            reason = "تمرين بداية غير محلول وتُستدعى داخل register_tenant بعد الحل"
         )
     )]
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-    pub(crate) fn scoped_label(scope: &str, user: &str) -> String {
-        todo!("نفّذ تكوين الوسم المنظّم")
+    pub(crate) fn format_namespace(region: &str, slug: &str) -> String {
+        todo!("نفّذ تنسيق فضاء الأسماء")
     }
 
-    /// رمز مصادقة عام بحقل خاص يحافظ على التغليف ويمنع تسريب التفاصيل الداخلية.
+    /// معرّف مستأجر عام بحقل خاص يحافظ على التغليف ويمنع البناء العشوائي خارج الوحدة.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ScopedToken(String);
+    pub struct TenantId(String);
 
-    impl ScopedToken {
-        /// يعيد تمثيل الرمز النصي للقراءة فقط دون كشف الحقل الداخلي.
+    impl TenantId {
+        /// يعيد تمثيل المعرّف النصي للقراءة فقط دون كشف الحقل الداخلي.
         pub fn as_str(&self) -> &str {
             &self.0
         }
     }
 
-    /// يُصدر `ScopedToken` بنطاق `"tok"` بعد تطبيع اسم المستخدم، أو يعيد `None` إذا كان الاسم فارغًا بعد التطبيع.
+    /// يُسجّل `TenantId` بالصيغة `"{region}/{slug}"` بعد تطبيع الإقليم (تقليم + ASCII صغيرة) والاسم،
+    /// أو يعيد `None` إذا كان الإقليم أو الاسم فارغًا بعد التطبيع.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-    pub fn issue_token(raw_user: &str) -> Option<ScopedToken> {
-        todo!("نفّذ إصدار ScopedToken وفق المتطلبات")
+    pub fn register_tenant(region: &str, raw_name: &str) -> Option<TenantId> {
+        todo!("نفّذ تسجيل TenantId وفق المواصفة")
     }
 }
 
 /// يوحّد ويتحقق من مجموعة ميزات Cargo إضافية (`Additive Features`) مطلوبة عبر أعضاء مساحة عمل.
 ///
-/// المتطلبات:
+/// المواصفة السلوكية:
 /// - إذا وردت أي ميزة في `requested` غير موجودة في `allowed`، أعد `Err(feature)` لأول ميزة غير معروفة بالترتيب.
 /// - خلاف ذلك أعد `Ok(Vec<&'a str>)` مرتَّبًا تصاعديًا وبلا تكرار.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
@@ -235,27 +247,38 @@ pub fn resolve_additive_features<'a>(
 
 /// دالة اختيارية إضافية لا تُترجم إلا عند تفعيل الميزة `audit-tags`.
 ///
-/// المطلوب: إرجاع النص بالصيغة `"audit[<token>]"` دون كسر البناء الافتراضي عند تعطيل الميزة.
+/// المطلوب: إرجاع النص بالصيغة `"tag:<tenant_id>"` دون كسر البناء الافتراضي عند تعطيل الميزة.
 #[cfg(feature = "audit-tags")]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn format_audit_tag(token: &workspace_auth::ScopedToken) -> String {
+pub fn format_audit_tag(tenant: &tenant_registry::TenantId) -> String {
     todo!("نفّذ تنسيق وسم التدقيق للميزة الاختيارية")
 }
 
 // ============================================================================
-// التمرين 6 (درس 3.6): توافق Cargo SemVer وقابلية التطور بـ `#[non_exhaustive]`
+// التمرين 6 (درس 3.6): تقييم ترقيات Cargo SemVer وقابلية التطور بـ `#[non_exhaustive]`
 // ============================================================================
 
-/// رقم إصدار دلالي (`MAJOR.MINOR.PATCH`) لفحص قواعد التوافق في Cargo (`^`).
+/// رقم إصدار دلالي (`MAJOR.MINOR.PATCH`) لتقييم أثر الترقية وفق قواعد Cargo (`^`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SemVer {
+pub struct ReleaseVer {
     pub major: u32,
     pub minor: u32,
     pub patch: u32,
 }
 
-impl SemVer {
-    /// ينشئ قيمة `SemVer` جديدة.
+/// نتيجة تقييم الانتقال من إصدار حالي إلى إصدار مستهدف وفق قواعد Cargo SemVer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeImpact {
+    /// الإصدار المستهدف أقدم من الإصدار الحالي (تراجع).
+    Downgrade,
+    /// الترقية أو التطابق متوافق ضمن قاعدة `^` في Cargo.
+    Compatible,
+    /// الترقية تتجاوز حدود التوافق وتُعدّ تغييرًا كاسرًا.
+    Breaking,
+}
+
+impl ReleaseVer {
+    /// ينشئ قيمة `ReleaseVer` جديدة.
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
         Self {
             major,
@@ -264,31 +287,35 @@ impl SemVer {
         }
     }
 
-    /// يتحقق إن كانت الترقية من `self` إلى `next` متوافقة وفق قاعدة `^` في Cargo
-    /// للفئات الثلاث (`>= 1.0.0`، و `0.x.y`، و `0.0.x`)، مع رفض أي تراجع في الإصدار.
+    /// يقيّم أثر الانتقال من `self` إلى `target` وفق فئات Cargo الثلاث (`>= 1.0.0`، و `0.x.y`، و `0.0.x`):
+    /// - أي تراجع في رقم الإصدار يعيد `UpgradeImpact::Downgrade`.
+    /// - التطابق أو الترقية المتوافقة مع `^` تعيد `UpgradeImpact::Compatible`.
+    /// - أي ترقية تتجاوز الحدّ المتوافق تعيد `UpgradeImpact::Breaking`.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-    pub fn is_cargo_compatible(self, next: Self) -> bool {
-        todo!("نفّذ فحص توافق Cargo SemVer للحالات الثلاث")
+    pub fn evaluate_upgrade(self, target: Self) -> UpgradeImpact {
+        todo!("نفّذ تقييم ترقية ReleaseVer وفق قواعد Cargo SemVer")
     }
 }
 
-/// حالة استجابة عامة قابلة للتطور المستقبلي دون كسر `SemVer`.
+/// نتيجة فحص صحة خدمة قابلة للتطور المستقبلي دون كسر `SemVer`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApiStatus {
-    /// الطلب نجح.
-    Ok,
-    /// تجاوز حد المعدّل ويمكن إعادة المحاولة.
-    RateLimited,
-    /// الخدمة في وضع صيانة مؤقت.
-    Maintenance,
+pub enum HealthProbe {
+    /// الخدمة سليمة وتستقبل الحمل كاملًا.
+    Healthy,
+    /// أداء منخفض مع استمرار الخدمة.
+    Degraded,
+    /// الخدمة مثقلة وترفض طلبات جديدة.
+    Overloaded,
+    /// الخدمة في مرحلة تصريف الاتصالات قبل الإيقاف.
+    Draining,
 }
 
-/// يصنّف حالة الاستجابة إلى تسمية مستقرة: `"ok"` لـ `Ok`، `"retry"` لـ `RateLimited`،
-/// و `"other"` لأي حالة أخرى (بما فيها الحالات المستقبلية).
+/// يحوّل حالة الفحص إلى درجة خطورة رقمية مستقرة:
+/// `0` لـ `Healthy`، `1` لـ `Degraded`، `2` لـ `Overloaded`، و `3` لأي حالة أخرى (بما فيها `Draining` والحالات المستقبلية).
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn classify_api_status(status: ApiStatus) -> &'static str {
-    todo!("نفّذ تصنيف ApiStatus مع تغطية الحالات المستقبلية")
+pub fn probe_severity(probe: HealthProbe) -> u8 {
+    todo!("نفّذ حساب خطورة HealthProbe مع تغطية الحالات المستقبلية")
 }
 
 #[cfg(test)]
@@ -307,45 +334,82 @@ mod tests {
     // ------------------------------------------------------------------------
 
     #[test]
-    fn parse_port_accepts_valid_and_trimmed_ports() {
-        assert_eq!(parse_port("8080"), Ok(8080));
-        assert_eq!(parse_port("  1024  "), Ok(1024));
-        assert_eq!(parse_port("65535"), Ok(65535));
+    fn parse_retry_delay_accepts_valid_and_trimmed_bounds() {
+        assert_eq!(parse_retry_delay_ms("50"), Ok(50));
+        assert_eq!(parse_retry_delay_ms("  250  "), Ok(250));
+        assert_eq!(parse_retry_delay_ms("30000"), Ok(30_000));
     }
 
     #[test]
-    fn parse_port_rejects_empty_invalid_and_privileged_ports() {
-        assert_eq!(parse_port(""), Err(ConfigError::EmptyInput));
-        assert_eq!(parse_port("   \t "), Err(ConfigError::EmptyInput));
-        assert_eq!(parse_port("0"), Err(ConfigError::OutOfRange(0)));
-        assert_eq!(parse_port("80"), Err(ConfigError::OutOfRange(80)));
-        assert_eq!(parse_port("1023"), Err(ConfigError::OutOfRange(1023)));
+    fn parse_retry_delay_rejects_missing_malformed_and_out_of_bounds() {
+        assert_eq!(
+            parse_retry_delay_ms(""),
+            Err(RetryBudgetError::MissingDuration)
+        );
+        assert_eq!(
+            parse_retry_delay_ms("   \t "),
+            Err(RetryBudgetError::MissingDuration)
+        );
+        assert_eq!(
+            parse_retry_delay_ms("0"),
+            Err(RetryBudgetError::OutOfBounds {
+                actual_ms: 0,
+                min_ms: 50,
+                max_ms: 30_000,
+            })
+        );
+        assert_eq!(
+            parse_retry_delay_ms("49"),
+            Err(RetryBudgetError::OutOfBounds {
+                actual_ms: 49,
+                min_ms: 50,
+                max_ms: 30_000,
+            })
+        );
+        assert_eq!(
+            parse_retry_delay_ms("30001"),
+            Err(RetryBudgetError::OutOfBounds {
+                actual_ms: 30_001,
+                min_ms: 50,
+                max_ms: 30_000,
+            })
+        );
         assert!(matches!(
-            parse_port("not_a_port"),
-            Err(ConfigError::InvalidPort(_))
+            parse_retry_delay_ms("fast"),
+            Err(RetryBudgetError::MalformedMillis(_))
         ));
         assert!(matches!(
-            parse_port("65536"),
-            Err(ConfigError::InvalidPort(_))
+            parse_retry_delay_ms("-10"),
+            Err(RetryBudgetError::MalformedMillis(_))
         ));
-        assert!(matches!(parse_port("-1"), Err(ConfigError::InvalidPort(_))));
+        assert!(matches!(
+            parse_retry_delay_ms("999999999999"),
+            Err(RetryBudgetError::MalformedMillis(_))
+        ));
     }
 
     #[test]
-    fn config_error_display_from_and_source_chain() {
-        assert_send_sync_static::<ConfigError>();
+    fn retry_budget_error_display_from_and_source_chain() {
+        assert_send_sync_static::<RetryBudgetError>();
 
-        let empty = ConfigError::EmptyInput;
-        assert!(!empty.to_string().is_empty());
-        assert!(empty.source().is_none());
+        let missing = RetryBudgetError::MissingDuration;
+        assert!(!missing.to_string().is_empty());
+        assert!(missing.source().is_none());
 
-        let out_of_range = ConfigError::OutOfRange(80);
-        assert!(out_of_range.to_string().contains("80"));
-        assert!(out_of_range.source().is_none());
+        let out_of_bounds = RetryBudgetError::OutOfBounds {
+            actual_ms: 25,
+            min_ms: 50,
+            max_ms: 30_000,
+        };
+        assert!(out_of_bounds.to_string().contains("25"));
+        assert!(out_of_bounds.source().is_none());
 
-        let raw_err = "abc".parse::<u16>().unwrap_err();
-        let converted = ConfigError::from(raw_err.clone());
-        assert_eq!(converted, ConfigError::InvalidPort(raw_err.clone()));
+        let raw_err = "fast".parse::<u32>().unwrap_err();
+        let converted = RetryBudgetError::from(raw_err.clone());
+        assert_eq!(
+            converted,
+            RetryBudgetError::MalformedMillis(raw_err.clone())
+        );
         let display = converted.to_string();
         assert!(!display.is_empty());
         assert!(
@@ -362,31 +426,32 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // اختبارات التمرين 2: المحاكاة الحتمية عبر Clock / FakeClock
+    // اختبارات التمرين 2: المحاكاة الحتمية عبر QuotaMeter / StubMeter
     // ------------------------------------------------------------------------
 
-    struct FakeClock(u64);
+    struct StubMeter(u64);
 
-    impl Clock for FakeClock {
-        fn now_secs(&self) -> u64 {
+    impl QuotaMeter for StubMeter {
+        fn consumed_units(&self) -> u64 {
             self.0
         }
     }
 
     #[test]
-    fn clock_expiration_respects_exact_boundary() {
-        assert!(!is_expired(100, &FakeClock(99)));
-        assert!(is_expired(100, &FakeClock(100)));
-        assert!(is_expired(100, &FakeClock(101)));
+    fn quota_admission_respects_exact_boundary_and_overflow() {
+        assert!(can_admit_request(100, 10, &StubMeter(90)));
+        assert!(!can_admit_request(100, 11, &StubMeter(90)));
+        assert!(can_admit_request(100, 0, &StubMeter(100)));
+        assert!(!can_admit_request(u64::MAX, 1, &StubMeter(u64::MAX)));
     }
 
     #[test]
-    fn clock_expiration_is_monotonic() {
-        for t in [0, 1, 50, 99] {
-            assert!(!is_expired(100, &FakeClock(t)));
+    fn quota_admission_is_monotonic_in_consumption() {
+        for consumed in [0, 1, 50, 95] {
+            assert!(can_admit_request(100, 5, &StubMeter(consumed)));
         }
-        for t in [100, 101, 500, u64::MAX] {
-            assert!(is_expired(100, &FakeClock(t)));
+        for consumed in [96, 100, 500, u64::MAX] {
+            assert!(!can_admit_request(100, 5, &StubMeter(consumed)));
         }
     }
 
@@ -445,77 +510,106 @@ mod tests {
     }
 
     #[test]
-    fn filter_lines_filters_matching_lines_and_flushes() {
-        let input = b"INFO started\r\nERROR disk full\r\nWARN retry\nERROR timeout\n";
+    fn extract_tagged_records_strips_tag_and_flushes() {
+        let input = b"INFO started\r\nALERT:   disk full  \r\nWARN retry\nALERT:timeout\n";
         let mut writer = FlushTrackingWriter::new();
 
-        let matched = filter_lines(BufReader::new(&input[..]), &mut writer, "ERROR")
-            .expect("يجب أن تنجح عملية الترشيح");
+        let extracted = extract_tagged_records(BufReader::new(&input[..]), &mut writer, "ALERT:")
+            .expect("يجب أن تنجح عملية استخراج السجلات");
 
-        assert_eq!(matched, 2);
+        assert_eq!(extracted, 2);
         assert!(
             writer.flushed,
             "يجب استدعاء writer.flush()? صراحةً قبل إرجاع النتيجة"
         );
         let output = String::from_utf8(writer.buf).expect("UTF-8 صالح");
-        assert_eq!(output, "ERROR disk full\nERROR timeout\n");
+        assert_eq!(output, "disk full\ntimeout\n");
     }
 
     #[test]
-    fn filter_lines_propagates_flush_errors_and_handles_empty_input() {
+    fn extract_tagged_records_propagates_flush_errors_and_handles_empty_input() {
         let mut empty_writer = FlushTrackingWriter::new();
-        let matched = filter_lines(BufReader::new(&b""[..]), &mut empty_writer, "ERROR")
-            .expect("التدفق الفارغ صالح");
-        assert_eq!(matched, 0);
+        let extracted =
+            extract_tagged_records(BufReader::new(&b""[..]), &mut empty_writer, "ALERT:")
+                .expect("التدفق الفارغ صالح");
+        assert_eq!(extracted, 0);
         assert!(
             empty_writer.flushed,
             "يجب استدعاء flush() حتى للتدفق الفارغ"
         );
 
-        let err = filter_lines(
-            BufReader::new(&b"ERROR line\n"[..]),
+        let err = extract_tagged_records(
+            BufReader::new(&b"ALERT: cpu spike\n"[..]),
             FlushFailingWriter,
-            "ERROR",
+            "ALERT:",
         )
         .expect_err("يجب تمرير خطأ flush() دون تجاهله");
         assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     }
 
     #[test]
-    fn emit_report_separates_stdout_data_from_stderr_diagnostics() {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = emit_report(&mut out, &mut err, 2, 1);
+    fn write_pipeline_summary_separates_stdout_json_from_stderr_diagnostics() {
+        let mut out = FlushTrackingWriter::new();
+        let mut err = FlushTrackingWriter::new();
+        let code = write_pipeline_summary(&mut out, &mut err, 4, 2);
 
         assert_eq!(code, ExitCode::SUCCESS);
-        let stdout_str = String::from_utf8(out).unwrap();
-        let stderr_str = String::from_utf8(err).unwrap();
+        assert!(out.flushed, "يجب تفريغ stdout صراحةً");
+        assert!(err.flushed, "يجب تفريغ stderr صراحةً");
 
-        assert_eq!(stdout_str.trim(), r#"{"matched":2}"#);
-        assert!(!stdout_str.contains("WARN"), "لا تلوّث stdout بالتحذيرات!");
-        assert!(stderr_str.contains("WARN") && stderr_str.contains('1'));
+        let stdout_str = String::from_utf8(out.buf).unwrap();
+        let stderr_str = String::from_utf8(err.buf).unwrap();
 
-        let (mut out_clean, mut err_clean) = (Vec::new(), Vec::new());
-        let code_clean = emit_report(&mut out_clean, &mut err_clean, 5, 0);
+        assert_eq!(stdout_str.trim(), r#"{"accepted":4,"rejected":2}"#);
+        assert!(!stdout_str.contains("DROP"), "لا تلوّث stdout بالتشخيصات!");
+        assert!(stderr_str.contains("DROP") && stderr_str.contains('2'));
+
+        let mut out_clean = FlushTrackingWriter::new();
+        let mut err_clean = FlushTrackingWriter::new();
+        let code_clean = write_pipeline_summary(&mut out_clean, &mut err_clean, 7, 0);
         assert_eq!(code_clean, ExitCode::SUCCESS);
+        assert!(out_clean.flushed, "يجب تفريغ stdout صراحةً");
+        assert!(err_clean.flushed, "يجب تفريغ stderr صراحةً حتى عند خلوّه");
         assert_eq!(
-            String::from_utf8(out_clean).unwrap().trim(),
-            r#"{"matched":5}"#
+            String::from_utf8(out_clean.buf).unwrap().trim(),
+            r#"{"accepted":7,"rejected":0}"#
         );
-        assert!(err_clean.is_empty());
+        assert!(err_clean.buf.is_empty());
     }
 
     #[test]
-    fn emit_report_returns_failure_on_write_error() {
+    fn write_pipeline_summary_returns_failure_on_write_or_flush_error() {
         let mut err = Vec::new();
         assert_eq!(
-            emit_report(FailingWriter, &mut err, 3, 0),
+            write_pipeline_summary(FailingWriter, &mut err, 3, 0),
             ExitCode::FAILURE
         );
 
         let mut out = Vec::new();
         assert_eq!(
-            emit_report(&mut out, FailingWriter, 3, 2),
+            write_pipeline_summary(&mut out, FailingWriter, 3, 2),
             ExitCode::FAILURE
+        );
+
+        let mut err_for_flush = Vec::new();
+        assert_eq!(
+            write_pipeline_summary(FlushFailingWriter, &mut err_for_flush, 3, 0),
+            ExitCode::FAILURE,
+            "فشل flush() على stdout يجب أن يعيد ExitCode::FAILURE"
+        );
+
+        let mut out_for_flush = Vec::new();
+        assert_eq!(
+            write_pipeline_summary(&mut out_for_flush, FlushFailingWriter, 3, 2),
+            ExitCode::FAILURE,
+            "فشل flush() على stderr يجب أن يعيد ExitCode::FAILURE"
+        );
+
+        let mut out_clean_flush = Vec::new();
+        assert_eq!(
+            write_pipeline_summary(&mut out_clean_flush, FlushFailingWriter, 3, 0),
+            ExitCode::FAILURE,
+            "فشل flush() على stderr الفارغ يجب أن يعيد ExitCode::FAILURE"
         );
     }
 
@@ -559,43 +653,43 @@ mod tests {
 
     mod nested_macro_caller {
         #[allow(unused_mut, unused_variables)]
-        pub fn run_kv() -> (Vec<(&'static str, String)>, u16) {
-            let entries = "caller_entries";
+        pub fn run_headers() -> (Vec<(&'static str, String)>, u16) {
+            let rules = "caller_rules";
             let out = "caller_out";
             let mut evals = 0u16;
-            let mut next_val = |base: u16| {
+            let mut next_max_age = |base: u16| {
                 evals += 1;
                 base + evals
             };
-            let pairs = crate::kv_pairs! {
-                flag strict_tls;
-                set port = next_val(8442);
-                flag audit;
-                set mode = "enforcing";
-                set timeout = 10 + 20;
+            let built = crate::header_rules! {
+                drop x_powered_by;
+                append max_age : next_max_age(3599);
+                drop server;
+                append cache_control : "no-store";
+                append retry_after : 15 + 30;
             };
-            assert_eq!(entries, "caller_entries");
+            assert_eq!(rules, "caller_rules");
             assert_eq!(out, "caller_out");
-            (pairs, evals)
+            (built, evals)
         }
     }
 
     #[test]
-    fn kv_pairs_tt_muncher_parses_mixed_flags_and_assignments() {
-        let (pairs, evals) = nested_macro_caller::run_kv();
-        assert_eq!(evals, 1, "يجب تقييم تعبير set مرةً واحدةً فقط");
+    fn header_rules_tt_muncher_parses_mixed_drop_and_append_directives() {
+        let (built, evals) = nested_macro_caller::run_headers();
+        assert_eq!(evals, 1, "يجب تقييم تعبير append مرةً واحدةً فقط");
         assert_eq!(
-            pairs,
+            built,
             vec![
-                ("strict_tls", "true".to_string()),
-                ("port", "8443".to_string()),
-                ("audit", "true".to_string()),
-                ("mode", "enforcing".to_string()),
-                ("timeout", "30".to_string()),
+                ("x_powered_by", "DROP".to_string()),
+                ("max_age", "3600".to_string()),
+                ("server", "DROP".to_string()),
+                ("cache_control", "no-store".to_string()),
+                ("retry_after", "45".to_string()),
             ]
         );
 
-        let empty = kv_pairs! {};
+        let empty = header_rules! {};
         assert!(empty.is_empty());
     }
 
@@ -604,14 +698,18 @@ mod tests {
     // ------------------------------------------------------------------------
 
     #[test]
-    fn workspace_auth_encapsulates_visibility_and_issues_tokens() {
-        assert_send_sync_static::<workspace_auth::ScopedToken>();
-        assert_eq!(workspace_auth::scoped_label("tok", "alice"), "tok:alice");
+    fn tenant_registry_encapsulates_visibility_and_registers_ids() {
+        assert_send_sync_static::<tenant_registry::TenantId>();
+        assert_eq!(
+            tenant_registry::format_namespace("eu", "acme-corp"),
+            "eu/acme-corp"
+        );
 
-        let token =
-            workspace_auth::issue_token("  Admin  ").expect("يجب إصدار رمز صالح بعد التطبيع");
-        assert_eq!(token.as_str(), "tok:admin");
-        assert_eq!(workspace_auth::issue_token("   \t  "), None);
+        let tenant = tenant_registry::register_tenant("  EU  ", "  Acme Corp  ")
+            .expect("يجب تسجيل معرّف مستأجر صالح بعد التطبيع");
+        assert_eq!(tenant.as_str(), "eu/acme-corp");
+        assert_eq!(tenant_registry::register_tenant("   ", "acme"), None);
+        assert_eq!(tenant_registry::register_tenant("eu", "   \t  "), None);
     }
 
     #[test]
@@ -639,47 +737,96 @@ mod tests {
 
     #[cfg(feature = "audit-tags")]
     #[test]
-    fn additive_audit_tags_feature_formats_token_without_breaking_default() {
-        let token = workspace_auth::issue_token("SecOps").expect("رمز صالح");
-        assert_eq!(format_audit_tag(&token), "audit[tok:secops]");
+    fn additive_audit_tags_feature_formats_tenant_id_without_breaking_default() {
+        let tenant = tenant_registry::register_tenant("US", "Core Ops").expect("مستأجر صالح");
+        assert_eq!(format_audit_tag(&tenant), "tag:us/core-ops");
     }
 
     // ------------------------------------------------------------------------
-    // اختبارات التمرين 6 (درس 3.6): قواعد توافق SemVer و #[non_exhaustive]
+    // اختبارات التمرين 6 (درس 3.6): تقييم ترقيات SemVer و #[non_exhaustive]
     // ------------------------------------------------------------------------
 
     #[test]
-    fn semver_cargo_compatibility_rules_for_1x_0x_and_00x() {
-        let v1 = SemVer::new(1, 2, 0);
-        assert!(v1.is_cargo_compatible(SemVer::new(1, 2, 0)));
-        assert!(v1.is_cargo_compatible(SemVer::new(1, 2, 5)));
-        assert!(v1.is_cargo_compatible(SemVer::new(1, 3, 0)));
-        assert!(!v1.is_cargo_compatible(SemVer::new(1, 1, 9)));
-        assert!(!v1.is_cargo_compatible(SemVer::new(2, 0, 0)));
+    fn release_ver_evaluates_upgrade_impact_for_1x_0x_and_00x() {
+        let v1 = ReleaseVer::new(1, 2, 0);
+        assert_eq!(
+            v1.evaluate_upgrade(ReleaseVer::new(1, 2, 0)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v1.evaluate_upgrade(ReleaseVer::new(1, 2, 5)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v1.evaluate_upgrade(ReleaseVer::new(1, 3, 0)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v1.evaluate_upgrade(ReleaseVer::new(1, 1, 9)),
+            UpgradeImpact::Downgrade
+        );
+        assert_eq!(
+            v1.evaluate_upgrade(ReleaseVer::new(2, 0, 0)),
+            UpgradeImpact::Breaking
+        );
 
-        let v02 = SemVer::new(0, 2, 1);
-        assert!(v02.is_cargo_compatible(SemVer::new(0, 2, 1)));
-        assert!(v02.is_cargo_compatible(SemVer::new(0, 2, 5)));
-        assert!(!v02.is_cargo_compatible(SemVer::new(0, 2, 0)));
-        assert!(!v02.is_cargo_compatible(SemVer::new(0, 3, 0)));
-        assert!(!v02.is_cargo_compatible(SemVer::new(1, 0, 0)));
+        let v02 = ReleaseVer::new(0, 2, 1);
+        assert_eq!(
+            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 1)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 5)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 0)),
+            UpgradeImpact::Downgrade
+        );
+        assert_eq!(
+            v02.evaluate_upgrade(ReleaseVer::new(0, 3, 0)),
+            UpgradeImpact::Breaking
+        );
+        assert_eq!(
+            v02.evaluate_upgrade(ReleaseVer::new(1, 0, 0)),
+            UpgradeImpact::Breaking
+        );
 
-        let v002 = SemVer::new(0, 0, 2);
-        assert!(v002.is_cargo_compatible(SemVer::new(0, 0, 2)));
-        assert!(!v002.is_cargo_compatible(SemVer::new(0, 0, 3)));
-        assert!(!v002.is_cargo_compatible(SemVer::new(0, 0, 1)));
-        assert!(!v002.is_cargo_compatible(SemVer::new(0, 1, 0)));
+        let v002 = ReleaseVer::new(0, 0, 2);
+        assert_eq!(
+            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 2)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 3)),
+            UpgradeImpact::Breaking
+        );
+        assert_eq!(
+            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 1)),
+            UpgradeImpact::Downgrade
+        );
+        assert_eq!(
+            v002.evaluate_upgrade(ReleaseVer::new(0, 1, 0)),
+            UpgradeImpact::Breaking
+        );
 
-        let v000 = SemVer::new(0, 0, 0);
-        assert!(v000.is_cargo_compatible(SemVer::new(0, 0, 0)));
-        assert!(!v000.is_cargo_compatible(SemVer::new(0, 0, 1)));
+        let v000 = ReleaseVer::new(0, 0, 0);
+        assert_eq!(
+            v000.evaluate_upgrade(ReleaseVer::new(0, 0, 0)),
+            UpgradeImpact::Compatible
+        );
+        assert_eq!(
+            v000.evaluate_upgrade(ReleaseVer::new(0, 0, 1)),
+            UpgradeImpact::Breaking
+        );
     }
 
     #[test]
-    fn classify_api_status_handles_known_and_fallback_variants() {
-        assert_eq!(classify_api_status(ApiStatus::Ok), "ok");
-        assert_eq!(classify_api_status(ApiStatus::RateLimited), "retry");
-        assert_eq!(classify_api_status(ApiStatus::Maintenance), "other");
+    fn probe_severity_handles_known_and_fallback_variants() {
+        assert_eq!(probe_severity(HealthProbe::Healthy), 0);
+        assert_eq!(probe_severity(HealthProbe::Degraded), 1);
+        assert_eq!(probe_severity(HealthProbe::Overloaded), 2);
+        assert_eq!(probe_severity(HealthProbe::Draining), 3);
     }
 
     // ------------------------------------------------------------------------
