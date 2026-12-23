@@ -236,119 +236,101 @@ fn main() {
 - **منع تصادم مفتاح الكاش بإعادة الترميز (`percent_encode_component`):** إعادة ترميز `&` و`=` داخل القيم يضمن اختلاف `/docs?lang=ar%26page%3D2` عن `/docs?lang=ar&page=2` تمامًا.
 - **حتمية الترتيب بـ `BTreeMap`:** ترتيب المفاتيح المسموحة أبجديًا يمنع تجزئة الكاش عبر تبديل ترتيب المعاملات (`?b=2&a=1` مقابل `?a=1&b=2`).
 
-### الجزء 3: تحقق ترويسات الاستجابة (`Cache-Control` وفق `RFC 9111 §5.2` و`Vary` وفق `RFC 9110 §12.5.5`)
+### الجزء 3: تحليل التوجيهات المقتبسة (`Quoted-String`) وقواعد `Cache-Control` و `Vary`
 
-لا يكفي تطبيع الطلب وحده؛ إذ يجب تحليل ترويستَي الاستجابة `Cache-Control` و`Vary` نحويًا قبل اتخاذ أي قرار تخزين:
-- **`Cache-Control` الواعي بالاقتباسات (`RFC 9111 §5.2`):** تتبّع حدود السلاسل المقتبسة (`"..."`) وأزواج الهروب (`\"` و`\\`)، وارفض بايتات التحكم والاقتباسات غير المغلقة. في الاستجابات المصادَق عليها اشترط وجود `no-store` و`private` **غير مقيَّدَين بقيمة** (`has_value == false`)، وارفض `private="Set-Cookie"` و`no-store=1` وأي توجيه متعارض (`public` / `s-maxage` / `max-age`).
-- **`Vary` الصارم مع دعم `*` (`RFC 9110 §12.5.5` و`RFC 9111 §4.1`):** ارفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة قبل أي مطابقة؛ وإذا صحّت صيغة `Vary` واحتوت على `*` (مثل `Vary: *` أو `Vary: *, Accept-Encoding`) فإنها تستوفي جميع الترويسات المؤثّرة (`influencing_headers`)، بينما تفشل الصيغ المشوّهة مثل `"*, "` أو `"*, Bad\r\nHeader"` فشلًا مغلقًا.
+لا يكفي تطبيع الطلب وحده؛ إذ يجب تحليل ترويسات HTTP نحويًا بوعيٍ كامل بالسلاسل المقتبسة (`"..."`) وأزواج الهروب (`\"` و `\\`) قبل اتخاذ أي قرار أمني. تلخّص المصفوفة التالية القواعد المعيارية التي ستطبّقها على `Cache-Control` و `Vary` في المختبر:
+
+| الترويسة والمعيار | قاعدة التحليل النحوي الصارم | قاعدة السياسة الأمنية (Fail-Closed) |
+| --- | --- | --- |
+| **`Cache-Control`** (`RFC 9111 §5.2`) | تتبّع `"..."` والهروب `\"` / `\\`؛ ارفض بايتات التحكم والاقتباس غير المغلق والفاصلة المتدلية والتوكن غير الصالح | للاستجابات المصادَق عليها: اشترط `no-store` و `private` **بلا قيمة** (`has_value == false`)، وارفض `private="Set-Cookie"` و `no-store=1` و `public`/`s-maxage`/`max-age` |
+| **`Vary`** (`RFC 9110 §12.5.5` و `RFC 9111 §4.1`) | ارفض بايتات التحكم والعناصر الفارغة وأي توكن خارج `tchar` أو `*` **قبل** أي مطابقة | إذا صحّت الصيغة واحتوت `*` فإنها تغطي كل الترويسات المؤثّرة؛ وإلا يجب حضور جميع `influencing_headers` دون حساسية لحالة الأحرف؛ وترفض `"*, "` و `"*, Bad\r\nHeader"` |
+
+لتطبيق نفس آلية التحليل الواعي بالاقتباسات على مجال ترويسة موازٍ، يحلّل المثال التالي ترويسة **`Forwarded`** (`RFC 7239`) التي تجمع عناصر مفصولة بفواصل ومعاملات `token=(token | quoted-string)` مفصولة بفواصل منقوطة:
 
 ```rust
-use std::collections::HashSet;
-
-fn is_ows(b: u8) -> bool { matches!(b, b' ' | b'\t') }
-fn is_ctl(b: u8) -> bool { (b <= 0x1F && b != b'\t') || b == 0x7F }
-fn is_tchar(b: u8) -> bool {
+fn is_http_ows(b: u8) -> bool { matches!(b, b' ' | b'\t') }
+fn is_http_ctl(b: u8) -> bool { (b <= 0x1F && b != b'\t') || b == 0x7F }
+fn is_http_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-fn parse_cache_control(raw: &str) -> Result<Vec<(String, bool)>, &'static str> {
+fn parse_forwarded_header(raw: &str) -> Result<Vec<Vec<(String, String)>>, &'static str> {
     let bytes = raw.as_bytes();
-    if bytes.iter().any(|&b| is_ctl(b)) { return Err("control byte in Cache-Control"); }
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
-    if i == bytes.len() { return Ok(out); }
+    if bytes.iter().any(|&b| is_http_ctl(b)) { return Err("control byte in Forwarded"); }
+    let (mut elements, mut i) = (Vec::new(), 0);
+    while i < bytes.len() && is_http_ows(bytes[i]) { i += 1; }
+    if i == bytes.len() { return Ok(elements); }
+
     loop {
-        let start = i;
-        while i < bytes.len() && is_tchar(bytes[i]) { i += 1; }
-        if i == start { return Err("invalid Cache-Control token"); }
-        let name = raw[start..i].to_ascii_lowercase();
-        let has_val = if i < bytes.len() && bytes[i] == b'=' {
+        let mut params = Vec::new();
+        loop {
+            let k_start = i;
+            while i < bytes.len() && is_http_tchar(bytes[i]) { i += 1; }
+            if i == k_start || i >= bytes.len() || bytes[i] != b'=' {
+                return Err("expected forwarded parameter token=value");
+            }
+            let key = raw[k_start..i].to_ascii_lowercase();
             i += 1;
-            if i == bytes.len() { return Err("missing directive value"); }
-            if bytes[i] == b'"' {
+            let value = if i < bytes.len() && bytes[i] == b'"' {
                 i += 1;
+                let mut unescaped = String::new();
                 let mut closed = false;
                 while i < bytes.len() {
                     match bytes[i] {
-                        b'\\' => { i += 2; if i > bytes.len() { return Err("dangling escape"); } }
+                        b'\\' => {
+                            if i + 1 >= bytes.len() { return Err("dangling escape"); }
+                            unescaped.push(bytes[i + 1] as char);
+                            i += 2;
+                        }
                         b'"' => { i += 1; closed = true; break; }
-                        _ => i += 1,
+                        b => { unescaped.push(b as char); i += 1; }
                     }
                 }
                 if !closed { return Err("unclosed quoted-string"); }
+                unescaped
             } else {
-                let v = i;
-                while i < bytes.len() && is_tchar(bytes[i]) { i += 1; }
-                if i == v { return Err("invalid directive value"); }
+                let v_start = i;
+                while i < bytes.len() && is_http_tchar(bytes[i]) { i += 1; }
+                if i == v_start { return Err("empty forwarded token value"); }
+                raw[v_start..i].to_string()
+            };
+            params.push((key, value));
+            while i < bytes.len() && is_http_ows(bytes[i]) { i += 1; }
+            if i < bytes.len() && bytes[i] == b';' {
+                i += 1;
+                while i < bytes.len() && is_http_ows(bytes[i]) { i += 1; }
+                continue;
             }
-            true
-        } else { false };
-        out.push((name, has_val));
-        while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
-        if i == bytes.len() { break; }
-        if bytes[i] != b',' { return Err("expected comma"); }
-        i += 1;
-        while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
-        if i == bytes.len() { return Err("trailing comma"); }
-    }
-    Ok(out)
-}
-
-fn parse_vary(raw: &str) -> Result<HashSet<String>, &'static str> {
-    if raw.bytes().any(is_ctl) { return Err("control byte in Vary"); }
-    let mut tokens = HashSet::new();
-    for seg in raw.split(',') {
-        let b = seg.as_bytes();
-        let start = b.iter().position(|&c| !is_ows(c)).ok_or("empty Vary item")?;
-        let end = b.iter().rposition(|&c| !is_ows(c)).unwrap();
-        let slice = &b[start..=end];
-        if slice != b"*" && !slice.iter().all(|&c| is_tchar(c)) { return Err("invalid Vary token"); }
-        tokens.insert(seg[start..=end].to_ascii_lowercase());
-    }
-    Ok(tokens)
-}
-
-fn validate_cache_response_headers(
-    is_authenticated: bool, cache_control: Option<&str>, vary: Option<&str>, influencing: &[&str],
-) -> Result<(), &'static str> {
-    let dirs = match cache_control { Some(r) => parse_cache_control(r)?, None => Vec::new() };
-    let vary_tokens = match vary { Some(r) => parse_vary(r)?, None => HashSet::new() };
-    if is_authenticated {
-        let (mut no_store, mut private) = (false, false);
-        for (name, has_val) in &dirs {
-            match name.as_str() {
-                "no-store" if !has_val => no_store = true,
-                "private" if !has_val => private = true,
-                "no-store" | "private" | "public" | "s-maxage" | "max-age" => return Err("forbidden auth directive"),
-                _ => {}
-            }
+            break;
         }
-        return if no_store && private { Ok(()) } else { Err("missing no-store/private") };
+        elements.push(params);
+        if i == bytes.len() { break; }
+        if bytes[i] != b',' { return Err("expected comma between Forwarded elements"); }
+        i += 1;
+        while i < bytes.len() && is_http_ows(bytes[i]) { i += 1; }
+        if i == bytes.len() { return Err("trailing comma in Forwarded"); }
     }
-    if !vary_tokens.contains("*") && influencing.iter().any(|h| !vary_tokens.contains(&h.to_ascii_lowercase())) {
-        return Err("missing Vary header");
-    }
-    Ok(())
+    Ok(elements)
 }
 
 fn main() {
-    assert!(validate_cache_response_headers(true, Some(r#"no-store, private, x-note="a\"b""#), None, &[]).is_ok());
-    assert!(validate_cache_response_headers(true, Some(r#"no-cache="X-Foo, no-store, private, X-Bar""#), None, &[]).is_err());
-    assert!(validate_cache_response_headers(true, Some(r#"no-store, private="Set-Cookie""#), None, &[]).is_err());
-    assert!(validate_cache_response_headers(true, Some("no-store=1, private"), None, &[]).is_err());
-    assert!(validate_cache_response_headers(true, Some("no-store, private, s-maxage=3600"), None, &[]).is_err());
-    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &["Accept-Encoding", "Accept-Language"]).is_ok());
-    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, Accept-Encoding"), &["X-Custom-Lang"]).is_ok());
-    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, "), &["Accept-Encoding"]).is_err());
-    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, Bad\r\nHeader"), &["Accept-Encoding"]).is_err());
-    println!("RFC 9111 Cache-Control & RFC 9110 Vary validator verified");
+    let parsed = parse_forwarded_header(
+        r#"for="[2001:db8::1]:443";proto=https, host="edge\"1,a;b""#,
+    ).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0][0], ("for".into(), "[2001:db8::1]:443".into()));
+    assert_eq!(parsed[1][0], ("host".into(), r#"edge"1,a;b"#.into()));
+    assert!(parse_forwarded_header(r#"for="unclosed"#).is_err());
+    assert!(parse_forwarded_header("for=192.0.2.1\r\nX-Inject: 1").is_err());
+    assert!(parse_forwarded_header("for=192.0.2.1, ").is_err());
+    println!("RFC 7239 Forwarded quoted-string parser verified");
 }
 ```
 
-**نقطة فحص على ترويسات الاستجابة قبل الخطأ القريب:**
-- **تحليل `Vary` يسبق مطابقة `*` دائمًا:** استدعاء `parse_vary` أولًا يضمن فشل القيم المشوّهة مثل `"*, "` و`"*, Bad\r\nHeader"` قبل السماح بالرمز العام `*`.
-- **التمييز بين التوجيه المجرّد والمقيَّد بقيمة:** وجود `=` في `private="Set-Cookie"` أو `no-store=1` يُفقد الاستجابة المصادَق عليها ضمان الحجب الكامل، ولذلك يُرفض صراحةً.
-- **توقّع الخطأ القريب:** إذا استبدل مطوّر هذا المحلّل بتقسيم `split(',')` الساذج بحثًا عن `no-store` و`private`، فكيف تنجح ثلاث حمولات `RFC 9111 §5.2` في خداعه لتمرير استجابة مصادَق عليها إلى الكاش المشترك؟
+**نقطة فحص على التحليل الواعي بالاقتباسات قبل الخطأ القريب:**
+- **لماذا لا نستخدم `split(',')` على ترويسات HTTP؟** لأن الفاصلة داخل سلسلة مقتبسة مثل `host="edge\"1,a;b"` جزء من القيمة وليست فاصلًا بين العناصر؛ ومحلّل البايتات وحده يميّز بينهما دون تهريب.
+- **نقل المبدأ إلى `Cache-Control` و `Vary`:** في تمرين المختبر (`validate_cache_response_headers`)، طبّق نفس آلة الحالة المقتبسة، وتحقّق من صحة `Vary` بالكامل قبل قبول `*` ومن خلوّ `no-store` و `private` من `=`.
+- **توقّع الخطأ القريب:** إذا استبدل مطوّر محلّل `Cache-Control` بتقسيم `split(',')` الساذج بحثًا عن `no-store` و `private`، فكيف تنجح ثلاث حمولات `RFC 9111 §5.2` في خداعه لتمرير استجابة مصادَق عليها إلى الكاش المشترك؟
 
 ### خطأ قريب (Near-Miss): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 

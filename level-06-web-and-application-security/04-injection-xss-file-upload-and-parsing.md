@@ -74,12 +74,12 @@ fn main() {
 }
 ```
 
-### 2) فحص `Magic Bytes` لرفع الملفات والترميز السياقي لـ `HTML` ضد `XSS`
+### 2) فحص `Magic Bytes` لرفع الملفات والترميز السياقي لـ `JavaScript` ضد `XSS`
 
-**ثوابت الحقن واحتواء المسارات قبل الانتقال لرفع الملفات و`XSS`:**
+**ثوابت الحقن واحتواء المسارات قبل الانتقال لرفع الملفات و `XSS`:**
 - **إغلاق معرّفات `SQL` بـ `enum`:** لأن معاملات `$1` لا تصلح لأسماء الأعمدة في `ORDER BY`، فإن `SortColumn::from_user` يحصر الخيارات بقائمة بيضاء ثابتة.
-- **احتواء المسارات (`safe_enclosed_join`):** رفض `\` و`/` البادئة و`..` وبادئة القرص `C:` وأحرف التحكم (`\0`) يمنع `Path Traversal` و`Zip Slip` قبل لمس نظام الملفات.
-- **الدفاع التالي (`Magic Bytes` و`HTML Escape`):** حتى بعد تأمين المسار، لا يجوز الوثوق بامتداد الملف أو `Content-Type`، ولا إدراج نص المستخدم في `HTML` دون ترميز الأحرف الخمسة الحساسة.
+- **احتواء المسارات (`safe_enclosed_join`):** رفض `\` و `/` البادئة و `..` وبادئة القرص `C:` وأحرف التحكم (`\0`) يمنع `Path Traversal` و `Zip Slip` قبل لمس نظام الملفات.
+- **الدفاع التالي (`Magic Bytes` والترميز السياقي):** لا يجوز الوثوق بامتداد الملف أو `Content-Type`، ولكل سياق إخراج ترميزه الخاص؛ فإدراج نص داخل سلسلة `JavaScript` ضمن `<script>` يتطلب ترميز `\` والاقتباسات و `<`/`>` (`\u003C`/`\u003E`) لمنع كسر الوسم بـ `</script>`، بينما يتطلب سياق `HTML` (كما في تمرين `escape_html` بالمختبر) ترميز كيانات `HTML` الخمسة:
 
 ```rust
 // فحص أوّلي لـ Magic Bytes بدل الوثوق بالامتداد أو Content-Type
@@ -97,15 +97,21 @@ fn sniff_safe_image(bytes: &[u8]) -> Result<SafeImageKind, &'static str> {
     }
 }
 
-fn escape_html(input: &str) -> String {
+// ترميز سياقي لسلسلة JavaScript داخل وسم <script>: يمنع كسر الاقتباس وكسر الوسم عبر </script>
+fn escape_js_script_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            '\'' => out.push_str(r"\'"),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '<' => out.push_str(r"\u003C"),
+            '>' => out.push_str(r"\u003E"),
+            '&' => out.push_str(r"\u0026"),
+            '\u{2028}' => out.push_str(r"\u2028"),
+            '\u{2029}' => out.push_str(r"\u2029"),
             _ => out.push(ch),
         }
     }
@@ -115,8 +121,11 @@ fn escape_html(input: &str) -> String {
 fn main() {
     assert_eq!(sniff_safe_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Ok(SafeImageKind::Png));
     assert!(sniff_safe_image(b"<svg onload=alert(1)>").is_err());
-    assert_eq!(escape_html("<img src=x onerror=alert(1)>"), "&lt;img src=x onerror=alert(1)&gt;");
-    println!("Magic Bytes & HTML escape verified");
+    assert_eq!(
+        escape_js_script_string("</script><script>alert('x')</script>"),
+        r"\u003C/script\u003E\u003Cscript\u003Ealert(\'x\')\u003C/script\u003E"
+    );
+    println!("Magic Bytes & contextual JS script-string escape verified");
 }
 ```
 
@@ -332,7 +341,7 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق `ammonia` على تعقيم Regex؟** لأن HTML ليس لغة منتظمة (`Regular Language`)؛ أي Regex يمكن خداعه بـ `mXSS` أو وسوم غير مغلقة. `ammonia` تحلّل المستند بنفس محلّل HTML5 الخاص بمحرك Servo (`html5ever`) ثم تعيد تسلسل شجرة DOM النظيفة فقط.
-- **متى يتوقف `escape_html` وحده؟** `escape_html` يحمي داخل جسم الوسم (`<div>HERE</div>`) وداخل قيم الخصائص المقتبسة (`title="HERE"`), لكنه **لا يحمي** داخل سياق `href="HERE"` حيث يمرر المهاجم `javascript:alert(1)`! في سياق الروابط، يجب التحقق من أن البروتوكول هو `https://` أو `http://` أو `mailto:` حصرًا.
+- **متى يتوقف ترميز كيانات `HTML` وحده؟** ترميز `HTML` (كما ستطبّقه في تمرين `escape_html` بالمختبر) يحمي داخل جسم الوسم (`<div>HERE</div>`) وداخل قيم الخصائص المقتبسة (`title="HERE"`)، لكنه **لا يحمي** داخل سياق `href="HERE"` حيث يمرر المهاجم `javascript:alert(1)`! في سياق الروابط، يجب التحقق من أن البروتوكول هو `https://` أو `http://` أو `mailto:` حصرًا.
 
 ## خطأ شائع
 
@@ -341,7 +350,7 @@ fn main() {
 
 ## توقّع النتيجة
 
-لماذا يتجاوز رابط `javascript:alert(1)` دالة `escape_html` وكيف يمنعه فحص البروتوكول؟
+لماذا يتجاوز رابط `javascript:alert(1)` ترميز كيانات `HTML` القياسي وكيف يمنعه فحص البروتوكول؟
 
 ```rust
 fn safe_href(url: &str) -> Option<&str> {
@@ -362,7 +371,7 @@ fn main() {
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع `Some("https://example.com")` ثم `None` ثم `None`. `javascript:alert(1)` لا يحتوي على `<` أو `>` أو `"` فلا يغيّره `escape_html` إطلاقًا؛ فقط قائمة بيضاء صريحة للبروتوكولات (`https://`/`http://`) تمنع حقن `XSS` في سمات `href` و`src`.
+سيطبع `Some("https://example.com")` ثم `None` ثم `None`. `javascript:alert(1)` لا يحتوي على `<` أو `>` أو `"` فلا يغيّره ترميز كيانات `HTML` إطلاقًا؛ فقط قائمة بيضاء صريحة للبروتوكولات (`https://`/`http://`) تمنع حقن `XSS` في سمات `href` و `src`.
 </details>
 
 ## تحدي

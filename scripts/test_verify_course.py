@@ -6801,5 +6801,113 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             self.assertEqual(ok_errors, [])
 
 
+class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):
+    def _seed_level_and_exercise(
+        self,
+        root: pathlib.Path,
+        level_dir: str,
+        exercise_src: str,
+        exercise_rs: str,
+        lesson_md: str,
+        lesson_name: str = "01-lesson.md",
+    ) -> None:
+        ex_path = root / exercise_src / "lib.rs"
+        ex_path.parent.mkdir(parents=True, exist_ok=True)
+        ex_path.write_text(exercise_rs, encoding="utf-8")
+        md_path = root / level_dir / lesson_name
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(lesson_md, encoding="utf-8")
+
+    def test_detects_positive_spoilers_in_level4_and_level6(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_level_and_exercise(
+                root,
+                "level-04-concurrency-and-tokio",
+                "exercises/ex-04-atomics/src",
+                "pub fn block_on_reactor<F: std::future::Future>(_f: F) -> F::Output {\n"
+                '    todo!("implement")\n'
+                "}\n",
+                "# Lesson 4.4\n\n```rust\nfn block_on_reactor() {}\nfn main() {}\n```\n",
+                lesson_name="04-async.md",
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-06-web-and-application-security",
+                "exercises/ex-06-web-security/src",
+                "pub fn escape_html(_s: &str) -> String {\n"
+                '    todo!("implement")\n'
+                "}\n",
+                "# Lesson 6.4\n\n```rust\nfn escape_html(s: &str) -> String { s.into() }\nfn main() {}\n```\n",
+                lesson_name="04-xss.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("level-04-concurrency-and-tokio/04-async.md:3:" in e and "block_on_reactor" in e for e in errors)
+            )
+            self.assertTrue(
+                any("level-06-web-and-application-security/04-xss.md:3:" in e and "escape_html" in e for e in errors)
+            )
+
+    def test_exempts_near_miss_blocks_and_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_level_and_exercise(
+                root,
+                "level-06-web-and-application-security",
+                "exercises/ex-06-web-security/src",
+                'pub fn is_admin_path(_p: &str) -> bool { todo!("implement") }\n',
+                "# Lesson 6.6\n\n"
+                "```rust\n// ❌ compile-fail near-miss\nfn is_admin_path(p: &str) -> bool { p == \"/admin\" }\nfn main() {}\n```\n\n"
+                "```rust\n// ❌ [runtime] runtime near-miss\nfn is_admin_path(p: &str) -> bool { p == \"/admin\" }\nfn main() {}\n```\n\n"
+                "```rust,compile_fail\nfn is_admin_path(p: &str) -> bool { p == \"/admin\" }\nfn main() {}\n```\n\n"
+                "```rust\n// fn is_admin_path is only mentioned in a comment and string\n"
+                "fn main() { let _s = \"fn is_admin_path() {}\"; }\n```\n",
+                lesson_name="06-dos.md",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_ignores_impl_methods_and_non_todo_helpers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_level_and_exercise(
+                root,
+                "level-06-web-and-application-security",
+                "exercises/ex-06-web-security/src",
+                "pub struct Parser;\n"
+                "impl Parser {\n"
+                '    pub fn parse(_raw: &str) -> bool { todo!("method stub") }\n'
+                "}\n\n"
+                "pub fn helper_ready(x: usize) -> usize {\n"
+                "    x + 1\n"
+                "}\n\n"
+                'pub fn sanitize_csv_cell(_cell: &str) -> String { todo!("free stub") }\n',
+                "# Lesson 6.2\n\n"
+                "```rust\n"
+                "fn parse(raw: &str) -> bool { !raw.is_empty() }\n"
+                "fn helper_ready(x: usize) -> usize { x + 1 }\n"
+                "struct Demo;\n"
+                "impl Demo {\n"
+                "    fn sanitize_csv_cell(&self, s: &str) -> String { s.to_string() }\n"
+                "}\n"
+                "fn main() { let _ = (parse(\"ok\"), helper_ready(1), Demo.sanitize_csv_cell(\"x\")); }\n"
+                "```\n",
+                lesson_name="02-auth.md",
+            )
+            stubs = verify_course.collect_exercise_todo_free_fns(
+                root / "exercises" / "ex-06-web-security" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(stubs.keys()), {"sanitize_csv_cell"})
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
