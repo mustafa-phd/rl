@@ -86,6 +86,7 @@ pub type Tape<'a> = Vec<Token<'a>>;
 ///   رموز هيكلية داخلية؛ وعند الإغلاق أصدر `TokenKind::String` عند إزاحة الاقتباس الافتتاحي مع
 ///   شريحة المحتوى الداخلي دون علامتي الاقتباس.
 /// - إذا بقي اقتباس غير مغلق حتى نهاية المدخل فتجاهله بأمان دون `panic!`.
+/// - أعد استخدام بدائيات `SWAR` في [`crate::swar_parsers`] بدل حلقة بايت ببايت ساذجة.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
@@ -125,6 +126,22 @@ mod tests {
         });
         assert_eq!(calls, 50);
         assert!(avg_ns < 10_000_000_000);
+
+        // إغلاق حسابي نقي بلا آثار جانبية للتأكد من قابلية القياس مع حاجز التحسين black_box
+        let pure_ns = measure_ns_per_iter(200, || {
+            data.iter()
+                .map(|&x| x.wrapping_mul(31).wrapping_add(7))
+                .fold(0u64, u64::wrapping_add)
+        });
+        assert!(pure_ns < 10_000_000_000);
+
+        let prod_src = strip_comments_and_tests(include_str!("zero_copy.rs"));
+        let measure_body = extract_fn_body(&prod_src, "measure_ns_per_iter")
+            .expect("يجب أن تبقى الدالة measure_ns_per_iter معرّفة في zero_copy.rs");
+        assert!(
+            measure_body.contains("black_box"),
+            "يجب أن تستدعي measure_ns_per_iter حاجز التحسين std::hint::black_box لمنع حذف الشيفرة الميتة (DCE)"
+        );
     }
 
     #[test]
@@ -281,5 +298,103 @@ mod tests {
         assert_eq!(multi_tape.len(), 5);
         assert_eq!(multi_tape[1].slice, b"0123456789,:{[]}abcdef");
         assert_eq!(multi_tape[3].slice, b"tail");
+
+        // فحص ثوابت المصدر: اشتراط إعادة استخدام بدائيات SWAR في scan_flat_tape بدل حلقة بايت ساذجة
+        let prod_src = strip_comments_and_tests(include_str!("zero_copy.rs"));
+        assert!(
+            prod_src.contains("eq_mask_u64") && prod_src.contains("prefix_xor"),
+            "يجب أن يُعيد scan_flat_tape استخدام بدائيات SWAR (eq_mask_u64 و prefix_xor) من swar_parsers بدل حلقة بايت ساذجة"
+        );
+    }
+
+    fn strip_comments_and_tests(src: &str) -> String {
+        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let bytes = head.as_bytes();
+        let mut out = String::with_capacity(head.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+        let mut in_string = false;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    out.push(' ');
+                    i += 4;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
+                    out.push(' ');
+                    i += 3;
+                    continue;
+                }
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            let ch = head[i..].chars().next().expect("valid utf-8 char");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
+        let needle = format!("fn {fn_name}");
+        let start = src.find(&needle)?;
+        let rest = &src[start + needle.len()..];
+        let open_rel = rest.find('{')?;
+        let body_start = start + needle.len() + open_rel;
+        let mut depth = 0usize;
+        for (offset, ch) in src[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&src[body_start..=body_start + offset]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }

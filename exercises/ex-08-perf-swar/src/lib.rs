@@ -14,7 +14,7 @@
 //!    هذه هي الوحدة الوحيدة المسموح لها بـ `unsafe` المعزول خلف واجهة آمنة وتوثيق `// SAFETY:`.
 //! 4. **وحدة [`swar_parsers`] (درس 8.5):** بدائيات `SWAR` المحمولة [`eq_mask_u64`] و[`prefix_xor`]،
 //!    عدّ الفواصل الهيكلية [`count_structural_commas`]، قناع التهريب [`compute_escaped_mask_u64`]،
-//!    ومُحقِّق `UTF-8` المحمول بخوارزمية Keiser-Lemire 3-LUT ([`validate_utf8_3lut`]).
+//!    وخطوة/مُحقِّق `UTF-8` المحمول بخوارزمية Keiser-Lemire 3-LUT ([`utf8_3lut_step`]، [`validate_utf8_3lut`]).
 //! 5. **تدريبات تشخيص المترجم (`drills/`):** 5 ملفات مستقلة تفشل عمدًا على أخطاء المحاذاة و `#[target_feature]`
 //!    وذيل الشرائح والتقاط `FnMut` و `#[repr(C, packed)]`، يُتحقّق منها عبر `drills_compile_and_pass`.
 //! 6. **مشروع المرحلة (`milestone`):** محرّك فحص وتجميع قياسات صفري التخصيص في `src/milestone.rs`.
@@ -40,7 +40,8 @@ pub use milestone::{
 };
 pub use simd::{add_slices_i32_scalar, add_slices_i32_simd, dot_product_auto_simd};
 pub use swar_parsers::{
-    compute_escaped_mask_u64, count_structural_commas, eq_mask_u64, prefix_xor, validate_utf8_3lut,
+    compute_escaped_mask_u64, count_structural_commas, eq_mask_u64, prefix_xor, utf8_3lut_step,
+    validate_utf8_3lut,
 };
 pub use zero_copy::{
     Tape, Token, TokenKind, append_csv_reuse, measure_ns_per_iter, sanitize_tabs, scan_flat_tape,

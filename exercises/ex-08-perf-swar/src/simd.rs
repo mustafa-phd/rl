@@ -12,7 +12,8 @@
 ///
 /// العقد المطلوب:
 /// - اقتطع الطول إلى `min(a.len(), b.len())` دون `panic!` عند الفراغ أو اختلاف الأطوال.
-/// - اكسر تبعية الجمع العشري بمجمّعات عمودية متعددة على كتل ثابتة الطول مع معالجة الذيل غير المحاذى.
+/// - اكسر تبعية الجمع العشري باستخدام 8 مجمّعات عمودية مستقلة على كتل بطول 8 عناصر ثم اجمع
+///   المسارات الثمانية مع الذيل غير المحاذى.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
@@ -131,6 +132,35 @@ mod tests {
             90.0
         );
         assert_eq!(dot_product_auto_simd(&[2.0; 5], &[3.0; 12]), 30.0);
+
+        // متجه عشري غير تجميعي (IEEE-754 f32) يميّز بدقة البت بين 8 مجمّعات عمودية والمجمّع المفرد:
+        // عند 2^24 (16_777_216.0) تُبتلع إضافة 1.0 في المجمّع المفرد (أو 2/4 مسارات)،
+        // بينما تُجمع 1.0 + 1.0 = 2.0 في المسارات 1..=7 بشكل مستقل قبل الاختزال الأفقي لتنتج 16_777_230.0 بالضبط.
+        let non_assoc_a = [
+            16_777_216.0_f32,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+        ];
+        let non_assoc_b = [1.0_f32; 16];
+        let got_bits = dot_product_auto_simd(&non_assoc_a, &non_assoc_b).to_bits();
+        assert_eq!(
+            got_bits,
+            16_777_230.0_f32.to_bits(),
+            "يجب أن يستخدم dot_product_auto_simd 8 مجمّعات عمودية مستقلة لكسر تبعية الجمع العشري"
+        );
     }
 
     #[test]
@@ -157,6 +187,123 @@ mod tests {
             add_slices_i32_scalar(&a, &b, &mut expected);
             assert_eq!(got, expected, "mismatch at len={len}");
         }
+
+        // فحص ثوابت المصدر: منع تفويض نواتَي AVX2/NEON إلى المسار القياسي واشتراط تعليمات العتاد المتجهية
+        let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
+        let avx2_body = extract_fn_body(&prod_src, "add_slices_i32_avx2")
+            .expect("يجب أن تبقى الدالة add_slices_i32_avx2 معرّفة في simd.rs");
+        assert!(
+            !avx2_body.contains("add_slices_i32_scalar"),
+            "يُمنع تفويض add_slices_i32_avx2 إلى add_slices_i32_scalar"
+        );
+        #[cfg(target_arch = "x86_64")]
+        assert!(
+            avx2_body.contains("_mm256_add_epi32"),
+            "يجب أن تستخدم add_slices_i32_avx2 تعليمات AVX2 الفعلية (مثل _mm256_add_epi32)"
+        );
+
+        let neon_body = extract_fn_body(&prod_src, "add_slices_i32_neon")
+            .expect("يجب أن تبقى الدالة add_slices_i32_neon معرّفة في simd.rs");
+        assert!(
+            !neon_body.contains("add_slices_i32_scalar"),
+            "يُمنع تفويض add_slices_i32_neon إلى add_slices_i32_scalar"
+        );
+        #[cfg(target_arch = "aarch64")]
+        assert!(
+            neon_body.contains("vaddq_s32"),
+            "يجب أن تستخدم add_slices_i32_neon تعليمات NEON الفعلية (مثل vaddq_s32)"
+        );
+    }
+
+    fn strip_comments_and_tests(src: &str) -> String {
+        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let bytes = head.as_bytes();
+        let mut out = String::with_capacity(head.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+        let mut in_string = false;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    out.push(' ');
+                    i += 4;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
+                    out.push(' ');
+                    i += 3;
+                    continue;
+                }
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            let ch = head[i..].chars().next().expect("valid utf-8 char");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
+        let needle = format!("fn {fn_name}");
+        let start = src.find(&needle)?;
+        let rest = &src[start + needle.len()..];
+        let open_rel = rest.find('{')?;
+        let body_start = start + needle.len() + open_rel;
+        let mut depth = 0usize;
+        for (offset, ch) in src[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&src[body_start..=body_start + offset]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     #[test]
