@@ -247,7 +247,10 @@ fn protected_handler(tok: &auth_token::Token<auth_token::Verified>) -> String {
     format!("user={} scope={}", tok.sub(), tok.scope())
 }
 
+fn assert_send_sync<T: Send + Sync>() {}
+
 fn main() {
+    assert_send_sync::<auth_token::Token<auth_token::Verified>>();
     let sig_v2 = demo_hash(b"https://idp.example.com:usr_42:jti-900:4242");
     let jwt = RawJwt {
         alg: Alg::EdDsa, iss: "https://idp.example.com", aud: "api.example.com", sub: "usr_42",
@@ -479,59 +482,7 @@ fn main() {
 - لماذا **`Pin`**؟ لأن `Future` المولَّد من `async` هو آلة حالة ذاتية الإشارة (قد تحتوي مؤشرات داخلية نحو `parts` أو متغيرات محلية)، و`Pin<Box<...>>` يضمن عدم تحريكها في الذاكرة أثناء الـ `poll`.
 - لماذا **`+ Send`**؟ لأن منفّذ `Tokio` متعدد الخيوط قد ينقل مهمة HTTP بين الخيوط عبر نقاط `.await`.
 
-```rust
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-
-// محاكاة BoxFuture<'a, T> المستخدَمة في طبقات Tower و Axum (async_trait)
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-struct ReqParts { auth_header: Option<String> }
-
-trait AuthExtractor<S>: Sized {
-    type Rejection;
-    fn extract<'a>(parts: &'a mut ReqParts, state: &'a S) -> BoxFuture<'a, Result<Self, Self::Rejection>>;
-}
-
-struct AuthUser(String);
-
-impl AuthExtractor<String> for AuthUser {
-    type Rejection = u16;
-    fn extract<'a>(parts: &'a mut ReqParts, expected_iss: &'a String) -> BoxFuture<'a, Result<Self, u16>> {
-        Box::pin(async move {
-            let hdr = parts.auth_header.as_deref().ok_or(401u16)?;
-            // RFC 9110 §11.1: مخطط المصادقة غير حساس لحالة الأحرف (Bearer / bearer / BEARER)
-            let (scheme, sub) = hdr.split_once(' ').ok_or(401u16)?;
-            if !scheme.eq_ignore_ascii_case("Bearer") || sub.is_empty() {
-                return Err(401);
-            }
-            if expected_iss.is_empty() { return Err(500); }
-            Ok(AuthUser(sub.to_string()))
-        })
-    }
-}
-
-fn block_on_ready<F: Future + ?Sized>(mut fut: Pin<Box<F>>) -> F::Output {
-    fn noop(_: *const ()) {}
-    fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &VTABLE) }
-    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-    // SAFETY: vtable دوال فارغة لا تفك أي مؤشر؛ صالحة لاستطلاع Future جاهز فورًا
-    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
-    let mut cx = Context::from_waker(&waker);
-    match fut.as_mut().poll(&mut cx) {
-        Poll::Ready(v) => v,
-        Poll::Pending => unreachable!("demo future completes immediately"),
-    }
-}
-
-fn main() {
-    let mut parts = ReqParts { auth_header: Some("bearer usr_9".into()) };
-    let iss = String::from("https://idp.example.com");
-    let user = block_on_ready(AuthUser::extract(&mut parts, &iss)).unwrap();
-    assert_eq!(user.0, "usr_9");
-}
-```
+> **مرجع الأساس ضمن المستوى 5:** راجع [الدرس 5.1](01-web-apis-axum-hyper-reqwest.md) لتفصيل ملكية `FromRequestParts<S>` (`&mut Parts` مقابل استهلاك `Request`) وتحليل ترويسة `Bearer` غير الحساسة لحالة الأحرف وفق `RFC 9110`؛ وهنا نركّز على قيد `+ Send` داخل `BoxFuture` عبر نقاط `.await`.
 
 #### خطأ قريب: إمساك نوع غير `Send` (`Rc`) عبر `.await` داخل مستخرج `BoxFuture`
 
@@ -568,59 +519,11 @@ fn main() { let _ = bad_extract(); }
 | **علامة حالة خاصة (`Private ZST`)** | `pub struct Verified(());` بدل `pub struct Verified;` | الحقل الخاص `()` يمنع أي كود خارجي من إنشاء `Verified` مباشرة (`E0451`) مع الحفاظ على حجم `0` بايت. |
 | **شاهد التباين (`PhantomData`)** | `PhantomData<fn() -> State>` بدل `PhantomData<State>` | يعرّف شاهدًا غير مالك (متغيرًا طرديًا / Covariant) بلا `Drop Check` ولا يسرّب `!Send`/`!Sync` إلى `Token<State>`. |
 
+التطبيق الكامل القابل للتشغيل لهذه الركائز — بما فيها التحقق `assert_send_sync::<auth_token::Token<auth_token::Verified>>()` — موجود في وحدة `mod auth_token` ضمن المثال العملي أعلاه.
+
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
   - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
   - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<tokio::time::Instant>>`** (انظر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
-
-يُثبت المثال المختصر أدناه كيف يحصر `mod sealed` و `pub struct State(());` و `PhantomData<fn() -> State>` الانتقال إلى الحالة المُتحقَّق منها مع بقاء `Token<State>` قابلًا للإرسال والمشاركة (`Send + Sync`):
-
-```rust
-mod auth_primer {
-    use std::marker::PhantomData;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub trait TokenState: sealed::Sealed {}
-
-    pub struct Unverified(());
-    pub struct Verified(());
-    impl sealed::Sealed for Unverified {}
-    impl sealed::Sealed for Verified {}
-    impl TokenState for Unverified {}
-    impl TokenState for Verified {}
-
-    pub struct Token<State: TokenState> {
-        subject: String,
-        _state: PhantomData<fn() -> State>,
-    }
-
-    impl Token<Unverified> {
-        pub fn from_raw(subject: &str) -> Self {
-            Self { subject: subject.to_string(), _state: PhantomData }
-        }
-        pub fn verify(self, valid: bool) -> Result<Token<Verified>, &'static str> {
-            if !valid { return Err("invalid token"); }
-            Ok(Token { subject: self.subject, _state: PhantomData })
-        }
-    }
-
-    impl Token<Verified> {
-        pub fn subject(&self) -> &str { &self.subject }
-    }
-}
-
-fn assert_send_sync<T: Send + Sync>() {}
-
-fn main() {
-    assert_send_sync::<auth_primer::Token<auth_primer::Verified>>();
-    let verified = auth_primer::Token::from_raw("user-42").verify(true).unwrap();
-    assert_eq!(verified.subject(), "user-42");
-}
-```
-
-- اختِم سمة الحالة بـ `mod sealed { pub trait Sealed {} }`، واستخدم `pub struct State(());` لمنع الإنشاء الخارجي (`E0451`).
-- اختر `PhantomData<fn() -> State>` دائمًا للحالات الشبحية داخل خدمات `async` حتى لا تسرّب قيود `Drop Check` أو `!Send`/`!Sync`.
 
 ---
 
