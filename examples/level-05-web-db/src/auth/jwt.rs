@@ -1,10 +1,13 @@
 //! توقيع والتحقق الصارم من رموز `JWT HS256` (مفوَّض إلى `token-primitives`) و`Ed25519`/`EdDSA`.
 
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
+use serde::Serialize;
 use token_primitives::{
     AlgorithmPolicy, Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, SplitJwtParts,
+    JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SplitJwtParts, base64url_decode_fixed,
+    base64url_encode_into, base64url_encoded_len,
 };
+use zeroize::Zeroizing;
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
@@ -60,6 +63,14 @@ pub(super) fn validate_temporal_and_max_ttl(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct BorrowedEdDsaHeader<'a> {
+    alg: &'a str,
+    typ: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kid: Option<&'a str>,
+}
+
 /// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة.
 pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<String, JwtError> {
     sign_jwt_eddsa_internal(key, None, claims)
@@ -71,38 +82,53 @@ pub fn sign_jwt_eddsa_with_kid(
     kid: impl Into<String>,
     claims: &JwtClaims,
 ) -> Result<String, JwtError> {
-    sign_jwt_eddsa_internal(key, Some(kid.into()), claims)
+    let kid = kid.into();
+    sign_jwt_eddsa_internal(key, Some(&kid), claims)
 }
 
 fn sign_jwt_eddsa_internal(
     key: &SigningKey,
-    kid: Option<String>,
+    kid: Option<&str>,
     claims: &JwtClaims,
 ) -> Result<String, JwtError> {
-    if let Some(ref kid) = kid {
+    if let Some(kid) = kid {
         token_primitives::validate_safe_kid(kid)?;
     }
 
-    let header = JwtHeader {
-        alg: "EdDSA".to_string(),
-        typ: Some("JWT".to_string()),
+    let header = BorrowedEdDsaHeader {
+        alg: "EdDSA",
+        typ: "JWT",
         kid,
-        jku: None,
-        x5u: None,
-        crit: None,
     };
 
-    let header_json = serde_json::to_vec(&header).map_err(|_| JwtError::InvalidJson)?;
-    let claims_json = serde_json::to_vec(claims).map_err(|_| JwtError::InvalidJson)?;
+    let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
+    serde_json::to_writer(&mut *json_buf, &header).map_err(|_| JwtError::InvalidJson)?;
+    let header_json_end = json_buf.len();
+    serde_json::to_writer(&mut *json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
 
-    let header_b64 = token_primitives::base64url_encode(&header_json);
-    let claims_b64 = token_primitives::base64url_encode(&claims_json);
+    let header_json = &json_buf[..header_json_end];
+    let claims_json = &json_buf[header_json_end..];
+    let header_b64_len = base64url_encoded_len(header_json.len());
+    let claims_b64_len = base64url_encoded_len(claims_json.len());
+    const SIG_B64_LEN: usize = base64url_encoded_len(64);
 
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let signature = key.sign(signing_input.as_bytes());
-    let sig_b64 = token_primitives::base64url_encode(&signature.to_bytes());
+    let signing_input_len = header_b64_len + 1 + claims_b64_len;
+    let total_len = signing_input_len + 1 + SIG_B64_LEN;
+    let mut out = vec![0u8; total_len];
 
-    Ok(format!("{signing_input}.{sig_b64}"))
+    base64url_encode_into(header_json, &mut out[..header_b64_len])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    out[header_b64_len] = b'.';
+    base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+
+    let signature = key.sign(&out[..signing_input_len]);
+    let sig_bytes = signature.to_bytes();
+    out[signing_input_len] = b'.';
+    base64url_encode_into(&sig_bytes, &mut out[signing_input_len + 1..])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+
+    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
 }
 
 pub(super) fn verify_eddsa_signature_and_claims(
@@ -110,11 +136,11 @@ pub(super) fn verify_eddsa_signature_and_claims(
     verifying_key: &VerifyingKey,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    let sig_bytes = token_primitives::base64url_decode(parts.sig_b64)
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-    let sig_array: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| JwtError::InvalidSignature)?;
+    let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64) {
+        Ok(bytes) => bytes,
+        Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
+        Err(_) => return Err(JwtError::InvalidSignature),
+    };
     let signature = Ed25519Signature::from_bytes(&sig_array);
 
     verifying_key

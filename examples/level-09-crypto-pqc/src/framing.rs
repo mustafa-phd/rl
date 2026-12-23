@@ -1,7 +1,9 @@
 //! الدرس 9.1: تحليل البروتوكولات الثنائية الصفري النسخ وتأطير تدفّق TCP بحدود صارمة.
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read};
+use std::ops::Deref;
 use std::time::Instant;
 
 /// إصدار البروتوكول المدعوم في الترويسة.
@@ -117,24 +119,73 @@ pub enum QuicVarintError {
     ValueOutOfRange,
 }
 
+/// تمثيل مكدسي ثابت السعة (`Copy`) لعدد `QUIC Varint` مُرمَّز (1 أو 2 أو 4 أو 8 بايتات) دون أي تخصيص كومة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EncodedQuicVarint {
+    buf: [u8; 8],
+    len: u8,
+}
+
+impl EncodedQuicVarint {
+    /// يعيد شريحة البايتات الفعالة (بطول 1 أو 2 أو 4 أو 8 بايتات).
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+
+    /// يعيد طول الترميز بالبايتات (1 أو 2 أو 4 أو 8).
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// يعيد `false` دائمًا لأن أي `QUIC Varint` صالح يشغل بايتًا واحدًا على الأقل.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Deref for EncodedQuicVarint {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for EncodedQuicVarint {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl Borrow<[u8]> for EncodedQuicVarint {
+    fn borrow(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 /// يرمّز عددًا صحيحًا (`0..=2^62 - 1`) بأقصر تمثيل قياسي لـ `QUIC Varint` (1 أو 2 أو 4 أو 8 بايتات)
-/// بترتيب **Big-Endian** (RFC 9000 §16).
+/// بترتيب **Big-Endian** (RFC 9000 §16) داخل قيمة مكدسية [`EncodedQuicVarint`] دون أي تخصيص كومة.
 ///
 /// **تحذير بروتوكولي:** لا تخلط بين ترميز `QUIC Varint` (Big-Endian) وبين ترميز `LEB128`/Protobuf
 /// (Little-Endian) داخل نفس الصيغة السلكية دون تحديد صريح؛ لأن خلط ترتيب البايتات يسبب سوء تفسير
 /// صامتًا للأطوال وتباينًا بين المحلّلات (Parser Differentials).
-pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
+pub fn encode_quic_varint(value: u64) -> Result<EncodedQuicVarint, QuicVarintError> {
+    let mut buf = [0u8; 8];
     if value <= 0x3F {
-        Ok(vec![value as u8])
+        buf[0] = value as u8;
+        Ok(EncodedQuicVarint { buf, len: 1 })
     } else if value <= 0x3FFF {
         let encoded = (value as u16) | 0x4000;
-        Ok(encoded.to_be_bytes().to_vec())
+        buf[..2].copy_from_slice(&encoded.to_be_bytes());
+        Ok(EncodedQuicVarint { buf, len: 2 })
     } else if value <= 0x3FFF_FFFF {
         let encoded = (value as u32) | 0x8000_0000;
-        Ok(encoded.to_be_bytes().to_vec())
+        buf[..4].copy_from_slice(&encoded.to_be_bytes());
+        Ok(EncodedQuicVarint { buf, len: 4 })
     } else if value <= QUIC_VARINT_MAX {
         let encoded = value | 0xC000_0000_0000_0000;
-        Ok(encoded.to_be_bytes().to_vec())
+        buf.copy_from_slice(&encoded.to_be_bytes());
+        Ok(EncodedQuicVarint { buf, len: 8 })
     } else {
         Err(QuicVarintError::ValueOutOfRange)
     }
@@ -148,8 +199,12 @@ pub fn encode_quic_varint(value: u64) -> Result<Vec<u8>, QuicVarintError> {
 /// تجنّب خلطه مع حقول `LEB128`/Protobuf (**Little-Endian**) في نفس البروتوكول دون توثيق وحدود صريحة.
 pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
     let &first = input.first().ok_or(QuicVarintError::Truncated)?;
-    let prefix = first >> 6;
-    let width = 1usize << prefix; // 1, 2, 4, or 8 bytes
+    let (width, min_for_width) = match first {
+        0x00..=0x3F => (1usize, 0u64),
+        0x40..=0x7F => (2, 0x40),
+        0x80..=0xBF => (4, 0x4000),
+        0xC0..=0xFF => (8, 0x4000_0000),
+    };
     let (raw, rest) = input
         .split_at_checked(width)
         .ok_or(QuicVarintError::Truncated)?;
@@ -159,13 +214,6 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
         value = (value << 8) | u64::from(b);
     }
 
-    let min_for_width = match width {
-        1 => 0,
-        2 => 0x40,
-        4 => 0x4000,
-        8 => 0x4000_0000,
-        _ => unreachable!("2-bit prefix only produces widths 1, 2, 4, or 8"),
-    };
     if value < min_for_width {
         return Err(QuicVarintError::NonCanonical);
     }
@@ -663,8 +711,11 @@ mod tests {
         ];
 
         for (val, expected_len) in boundary_values {
-            let mut wire = encode_quic_varint(val).unwrap();
-            assert_eq!(wire.len(), expected_len);
+            let encoded = encode_quic_varint(val).unwrap();
+            let copied = encoded;
+            assert_eq!(copied.len(), expected_len);
+            assert!(!copied.is_empty());
+            let mut wire = encoded.to_vec();
             wire.push(0xEE);
             let (decoded, rest) = decode_quic_varint(&wire).unwrap();
             assert_eq!(decoded, val);

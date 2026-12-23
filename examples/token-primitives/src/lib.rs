@@ -204,6 +204,8 @@ pub enum PrimitiveError {
     MalformedToken,
     #[error("invalid unpadded base64url encoding")]
     InvalidBase64Url,
+    #[error("decoded base64url length {actual} does not match expected {expected}")]
+    InvalidBase64UrlLength { expected: usize, actual: usize },
     #[error("invalid PASETO header (expected 'v4.local.')")]
     InvalidPasetoHeader,
     #[error("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")]
@@ -286,6 +288,25 @@ pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+/// يحسب الطول الدقيق بالبايتات لترميز `Base64url` غير المبطَّن (RFC 4648 §5) لمدخل بطول `input_len`.
+pub const fn base64url_encoded_len(input_len: usize) -> usize {
+    let full_chunks = input_len / 3;
+    let rem_len = match input_len % 3 {
+        0 => 0,
+        1 => 2,
+        _ => 3,
+    };
+    full_chunks * 4 + rem_len
+}
+
+/// يرمّز شريحة بايتات بترميز `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون تخصيص.
+pub fn base64url_encode_into<'a>(
+    input: &[u8],
+    dst: &'a mut [u8],
+) -> Result<&'a str, PrimitiveError> {
+    Base64UrlUnpadded::encode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
 /// يرمّز شريحة بايتات بترميز `Base64url` دون حشو (`=` غير مسموح) وفق RFC 4648 §5.
 pub fn base64url_encode(input: &[u8]) -> String {
     Base64UrlUnpadded::encode_string(input)
@@ -296,9 +317,52 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, PrimitiveError> {
     Base64UrlUnpadded::decode_vec(input).map_err(|_| PrimitiveError::InvalidBase64Url)
 }
 
+/// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة.
+///
+/// يحافظ على التمييز الدقيق بين الأحرف/الحشو/البتات غير الصالحة ([`PrimitiveError::InvalidBase64Url`])
+/// وبين ترميز `Base64url` صالح ذي طول مختلف عن `N` ([`PrimitiveError::InvalidBase64UrlLength`]).
+pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], PrimitiveError> {
+    let expected_b64_len = base64url_encoded_len(N);
+    if input.len() == expected_b64_len {
+        let mut out = [0u8; N];
+        let decoded = Base64UrlUnpadded::decode(input, &mut out)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        debug_assert_eq!(decoded.len(), N);
+        return Ok(out);
+    }
+
+    if input.len() % 4 == 1 {
+        return Err(PrimitiveError::InvalidBase64Url);
+    }
+
+    let mut actual = 0usize;
+    for chunk in input.as_bytes().chunks(4) {
+        let mut tmp = [0u8; 3];
+        let decoded = Base64UrlUnpadded::decode(chunk, &mut tmp)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        actual += decoded.len();
+    }
+    Err(PrimitiveError::InvalidBase64UrlLength {
+        expected: N,
+        actual,
+    })
+}
+
+/// مهيّئ `HMAC-SHA256` غير قابل للانهيار وفق RFC 2104 (كتلة مفتاح بحجم 64 بايت مصفَّرة تلقائيًا).
+fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
+    let mut key_block = Zeroizing::new([0u8; 64]);
+    if key.len() > key_block.len() {
+        let digest = Sha256::digest(key);
+        key_block[..digest.len()].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    HmacSha256::new((&*key_block).into())
+}
+
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت على مدخل التوقيع `signing_input`.
 pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any length");
+    let mut mac = init_hmac_sha256(key);
     mac.update(signing_input);
     let result = mac.finalize().into_bytes();
     let mut tag = [0u8; 32];
@@ -309,11 +373,30 @@ pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
 /// دون أي تخصيص وسيط لـ `Vec<u8>`، مما يمنع غموض اللصق بين الحقول (`["ab", "c"] != ["a", "bc"]`).
 pub fn compute_hs256_mac_length_prefixed(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any length");
+    let mut mac = init_hmac_sha256(key);
     for part in parts {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
+    let result = mac.finalize().into_bytes();
+    let mut tag = [0u8; 32];
+    tag.copy_from_slice(&result);
+    tag
+}
+
+/// يغذّي حالة تجزئة أو MAC مباشرةً بترميز ما قبل المصادقة القياسي (`PAE`) دون أي تخصيص كومة.
+pub fn pae_update<U: blake2::digest::Update>(state: &mut U, pieces: &[&[u8]]) {
+    state.update(&(pieces.len() as u64).to_le_bytes());
+    for piece in pieces {
+        state.update(&(piece.len() as u64).to_le_bytes());
+        state.update(piece);
+    }
+}
+
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق ترميز `PAE` القياسي دون أي تخصيص كومة.
+pub fn compute_hs256_mac_pae(key: &[u8], pieces: &[&[u8]]) -> [u8; 32] {
+    let mut mac = init_hmac_sha256(key);
+    pae_update(&mut mac, pieces);
     let result = mac.finalize().into_bytes();
     let mut tag = [0u8; 32];
     tag.copy_from_slice(&result);
@@ -356,9 +439,9 @@ type PasetoV4LocalSubkeys = (
 fn derive_paseto_v4_local_keys(
     key: &PasetoLocalKey,
     nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
-) -> PasetoV4LocalSubkeys {
-    let mut enc_kdf =
-        Blake2bMac448::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
+    on_err: PrimitiveError,
+) -> Result<PasetoV4LocalSubkeys, PrimitiveError> {
+    let mut enc_kdf = Blake2bMac448::new_from_slice(key.as_bytes()).map_err(|_| on_err.clone())?;
     enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
     enc_kdf.update(nonce);
     let mut tmp = Zeroizing::new([0u8; 56]);
@@ -370,14 +453,13 @@ fn derive_paseto_v4_local_keys(
     let mut xnonce = Zeroizing::new([0u8; 24]);
     xnonce.copy_from_slice(&tmp[32..56]);
 
-    let mut auth_kdf =
-        Blake2bMac256::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
+    let mut auth_kdf = Blake2bMac256::new_from_slice(key.as_bytes()).map_err(|_| on_err)?;
     auth_kdf.update(PASETO_V4_LOCAL_AUTH_DOMAIN);
     auth_kdf.update(nonce);
     let mut auth_key = Zeroizing::new([0u8; 32]);
     FixedOutput::finalize_into(auth_kdf, (&mut *auth_key).into());
 
-    (enc_key, xnonce, auth_key)
+    Ok((enc_key, xnonce, auth_key))
 }
 
 fn compute_paseto_v4_local_tag(
@@ -386,17 +468,19 @@ fn compute_paseto_v4_local_tag(
     ciphertext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],
+    on_err: PrimitiveError,
 ) -> Result<[u8; PASETO_V4_LOCAL_TAG_LEN], PrimitiveError> {
-    let pre_auth = SecretBuffer::new(pae_encode(&[
-        PASETO_V4_LOCAL_HEADER.as_bytes(),
-        nonce,
-        ciphertext,
-        footer,
-        implicit_assertion,
-    ])?);
-    let mut mac =
-        Blake2bMac256::new_from_slice(auth_key).expect("BLAKE2b-256 accepts 32-byte keys");
-    mac.update(pre_auth.as_bytes());
+    let mut mac = Blake2bMac256::new_from_slice(auth_key).map_err(|_| on_err)?;
+    pae_update(
+        &mut mac,
+        &[
+            PASETO_V4_LOCAL_HEADER.as_bytes(),
+            nonce,
+            ciphertext,
+            footer,
+            implicit_assertion,
+        ],
+    );
     let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
     FixedOutput::finalize_into(mac, (&mut tag).into());
     Ok(tag)
@@ -417,30 +501,61 @@ pub fn seal_paseto_v4_local(
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<String, PrimitiveError> {
-    let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, nonce);
+    let (enc_key, xnonce_bytes, auth_key) =
+        derive_paseto_v4_local_keys(key, nonce, PrimitiveError::PasetoEncryptionFailed)?;
 
-    let mut ciphertext = Zeroizing::new(plaintext.to_vec());
+    let body_len = PASETO_V4_LOCAL_NONCE_LEN
+        .checked_add(plaintext.len())
+        .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
+        .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
+    let mut body = Zeroizing::new(Vec::with_capacity(body_len));
+    body.extend_from_slice(nonce);
+    body.extend_from_slice(plaintext);
+
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
-        .try_apply_keystream(&mut ciphertext)
+        .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..])
         .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
 
-    let tag =
-        compute_paseto_v4_local_tag(&auth_key, nonce, &ciphertext, footer, implicit_assertion)?;
-
-    let mut body =
-        Vec::with_capacity(PASETO_V4_LOCAL_NONCE_LEN + ciphertext.len() + PASETO_V4_LOCAL_TAG_LEN);
-    body.extend_from_slice(nonce);
-    body.extend_from_slice(&ciphertext);
+    let tag = compute_paseto_v4_local_tag(
+        &auth_key,
+        nonce,
+        &body[PASETO_V4_LOCAL_NONCE_LEN..],
+        footer,
+        implicit_assertion,
+        PrimitiveError::PasetoEncryptionFailed,
+    )?;
     body.extend_from_slice(&tag);
 
-    let body_b64 = base64url_encode(&body);
-    if footer.is_empty() {
-        Ok(format!("{PASETO_V4_LOCAL_HEADER}{body_b64}"))
+    let header_len = PASETO_V4_LOCAL_HEADER.len();
+    let body_b64_len = base64url_encoded_len(body.len());
+    let footer_b64_len = if footer.is_empty() {
+        0
     } else {
-        let footer_b64 = base64url_encode(footer);
-        Ok(format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.{footer_b64}"))
+        base64url_encoded_len(footer.len())
+    };
+    let total_len = header_len
+        .checked_add(body_b64_len)
+        .and_then(|n| {
+            if footer.is_empty() {
+                Some(n)
+            } else {
+                n.checked_add(1)?.checked_add(footer_b64_len)
+            }
+        })
+        .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
+
+    let mut out = vec![0u8; total_len];
+    out[..header_len].copy_from_slice(PASETO_V4_LOCAL_HEADER.as_bytes());
+    let body_end = header_len + body_b64_len;
+    base64url_encode_into(&body, &mut out[header_len..body_end])
+        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
+    if !footer.is_empty() {
+        out[body_end] = b'.';
+        base64url_encode_into(footer, &mut out[body_end + 1..])
+            .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
     }
+    String::from_utf8(out).map_err(|_| PrimitiveError::PasetoEncryptionFailed)
 }
 
 /// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
@@ -469,7 +584,7 @@ pub fn open_paseto_v4_local(
         None => Vec::new(),
     };
 
-    let body = base64url_decode(body_b64)?;
+    let mut body = Zeroizing::new(base64url_decode(body_b64)?);
     // 32 بايت للـ nonce + 32 بايت لوسم BLAKE2b-256 كحد أدنى (64 بايت)
     if body.len() < PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN {
         return Err(PrimitiveError::PasetoPayloadTooShort);
@@ -481,22 +596,33 @@ pub fn open_paseto_v4_local(
     let ciphertext = &body[PASETO_V4_LOCAL_NONCE_LEN..tag_offset];
     let tag = &body[tag_offset..];
 
-    let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, &nonce);
-    let expected_tag =
-        compute_paseto_v4_local_tag(&auth_key, &nonce, ciphertext, &footer, implicit_assertion)?;
+    let (enc_key, xnonce_bytes, auth_key) =
+        derive_paseto_v4_local_keys(key, &nonce, PrimitiveError::PasetoDecryptionFailed)?;
+    let expected_tag = compute_paseto_v4_local_tag(
+        &auth_key,
+        &nonce,
+        ciphertext,
+        &footer,
+        implicit_assertion,
+        PrimitiveError::PasetoDecryptionFailed,
+    )?;
 
     // التحقق ثابت الزمن من الوسم قبل فك التشفير (Encrypt-then-MAC)
     if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
         return Err(PrimitiveError::PasetoDecryptionFailed);
     }
 
-    let mut plaintext = Zeroizing::new(ciphertext.to_vec());
+    let plaintext_len = tag_offset - PASETO_V4_LOCAL_NONCE_LEN;
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
-        .try_apply_keystream(&mut plaintext)
+        .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..tag_offset])
         .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
 
-    Ok((SecretBuffer::new(std::mem::take(&mut *plaintext)), footer))
+    body.copy_within(PASETO_V4_LOCAL_NONCE_LEN..tag_offset, 0);
+    body[plaintext_len..].zeroize();
+    body.truncate(plaintext_len);
+
+    Ok((SecretBuffer::new(std::mem::take(&mut *body)), footer))
 }
 
 /// يتحقق من مطابقة `code_verifier` لقيود RFC 7636 (الطول `43..=128` وأحرف `unreserved` فقط).
@@ -836,5 +962,103 @@ mod tests {
         assert_zeroize_on_drop::<Blake2bMac448>();
         assert_zeroize_on_drop::<CtOutput<Blake2bMac256>>();
         assert_zeroize_on_drop::<CtOutput<Blake2bMac448>>();
+    }
+
+    #[test]
+    fn hs256_mac_matches_rfc2104_and_rfc4231_for_short_exact_and_oversized_keys() {
+        // RFC 4231 Test Case 6: 131-byte key (0xaa * 131), exceeds 64-byte SHA-256 block size
+        let key_131 = [0xAAu8; 131];
+        let msg_6 = b"Test Using Larger Than Block-Size Key - Hash Key First";
+        let expected_6 = hex_decode_fixed::<32>(
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+        )
+        .unwrap();
+        assert_eq!(compute_hs256_mac(&key_131, msg_6), expected_6);
+
+        // Verify parity with HmacSha256::new_from_slice across 0, 32, 64, 65, 131-byte keys
+        for key_len in [0usize, 1, 32, 63, 64, 65, 131] {
+            let key: Vec<u8> = (0..key_len).map(|i| (i as u8).wrapping_mul(7)).collect();
+            let mut reference = HmacSha256::new_from_slice(&key).unwrap();
+            reference.update(b"payload-for-parity");
+            let expected = reference.finalize().into_bytes();
+            assert_eq!(
+                compute_hs256_mac(&key, b"payload-for-parity").as_slice(),
+                expected.as_slice(),
+                "mismatch for key length {key_len}"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_hs256_mac_pae_matches_pae_encode_and_prevents_ambiguity() {
+        let key = [0x3Cu8; 32];
+        let pieces: [&[u8]; 3] = [b"sk_live", b"k01", b"secret-token-value"];
+        let encoded = pae_encode(&pieces).unwrap();
+        assert_eq!(
+            compute_hs256_mac_pae(&key, &pieces),
+            compute_hs256_mac(&key, &encoded)
+        );
+        assert_eq!(
+            compute_hs256_mac_pae(&key, &[]),
+            compute_hs256_mac(&key, &pae_encode(&[]).unwrap())
+        );
+        assert_ne!(
+            compute_hs256_mac_pae(&key, &[b"ab", b"c"]),
+            compute_hs256_mac_pae(&key, &[b"a", b"bc"])
+        );
+    }
+
+    #[test]
+    fn base64url_decode_fixed_distinguishes_invalid_encoding_from_wrong_length() {
+        let raw_32 = [0x5Au8; 32];
+        let encoded_32 = base64url_encode(&raw_32);
+        assert_eq!(base64url_decode_fixed::<32>(&encoded_32), Ok(raw_32));
+        assert_eq!(base64url_decode_fixed::<0>(""), Ok([]));
+
+        // Valid unpadded base64url with wrong decoded length -> InvalidBase64UrlLength
+        assert_eq!(
+            base64url_decode_fixed::<32>("AAAA"),
+            Err(PrimitiveError::InvalidBase64UrlLength {
+                expected: 32,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            base64url_decode_fixed::<32>(""),
+            Err(PrimitiveError::InvalidBase64UrlLength {
+                expected: 32,
+                actual: 0
+            })
+        );
+        let encoded_64 = base64url_encode(&[0x11u8; 64]);
+        assert_eq!(
+            base64url_decode_fixed::<32>(&encoded_64),
+            Err(PrimitiveError::InvalidBase64UrlLength {
+                expected: 32,
+                actual: 64
+            })
+        );
+
+        // Invalid base64url (bad chars, padding, len % 4 == 1, non-zero trailing bits) -> InvalidBase64Url
+        assert_eq!(
+            base64url_decode_fixed::<32>("not!valid"),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
+        assert_eq!(
+            base64url_decode_fixed::<32>("AAAA="),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
+        assert_eq!(
+            base64url_decode_fixed::<32>("A"),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
+        assert_eq!(
+            base64url_decode_fixed::<32>("AB"),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
+        assert_eq!(
+            base64url_decode_fixed::<1>("AB"),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
     }
 }

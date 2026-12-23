@@ -11,7 +11,7 @@ pub use secret_primitives::CtDigest32;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
-use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac, pae_encode};
+use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_pae};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// الحد الأدنى لإنتروبيا الجزء السري من مفتاح API (32 بايت = 256 بت).
@@ -25,17 +25,17 @@ fn is_valid_key_id(key_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-fn compute_api_key_mac(
+/// يحسب بصمة `HMAC-SHA256` لمفتاح API بالتدفق المباشر فوق `PAE([env_prefix, key_id, secret])` دون أي تخصيص كومة.
+pub fn compute_api_key_mac(
     pepper: &ApiKeyPepper,
     env_prefix: &str,
     key_id: &str,
     secret: &str,
 ) -> CtDigest32 {
-    let msg = Zeroizing::new(
-        pae_encode(&[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()])
-            .expect("PAE encoding of API key components cannot overflow usize"),
-    );
-    CtDigest32::new(compute_hs256_mac(pepper.as_bytes(), &msg))
+    CtDigest32::new(compute_hs256_mac_pae(
+        pepper.as_bytes(),
+        &[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()],
+    ))
 }
 
 /// أخطاء تحليل والتحقق من مفاتيح API.
