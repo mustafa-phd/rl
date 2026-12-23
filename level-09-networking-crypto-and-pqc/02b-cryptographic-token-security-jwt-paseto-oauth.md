@@ -139,71 +139,87 @@ fn main() {
 }
 ```
 
-### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومطابقة بصمة 128-بت (`at_hash` / `nonce`) بزمن ثابت
+### الخطوة 2: التحقق الصفري النسخ من النوافذ الزمنية (`CapabilityLease` / `LeasePolicy`) ومطابقة بصمة 128-بت (`at_hash` / `nonce`) بزمن ثابت
 
-**نقطة فحص ذهنية قبل الانتقال من المفتاح إلى المطالبات:**
-- **لماذا نؤجّل فحص المطالبات إلى ما بعد التوقيع؟** قبول أو رفض مطالبات رمز غير موقَّع يفتح تسريبات جانبية ويستهلك موارد التحقق على حمولات مزوّرة.
-- **ما الثوابت الزمنية الإلزامية بعد نجاح التوقيع؟** فحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و `nbf < exp`، و `iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`):
+**نقطة فحص ذهنية قبل الانتقال من المفتاح إلى النافذة الزمنية:**
+- **لماذا نؤجّل فحص الحقول الزمنية إلى ما بعد التحقق التشفيري؟** قبول أو رفض مطالبات حمولة غير موقَّعة يفتح تسريبات جانبية ويستهلك موارد التحقق على حمولات مزوّرة.
+- **كيف نطبّق ثوابت النافذة الزمنية وسقف العمر دون فيضان عددي؟** نوضّح المبدأ على **عقد تفويض خدمة `mTLS` (`CapabilityLease<'a>` و `LeasePolicy<'a>`)** بسقف انحراف ساعة `15` ثانية وسقف عمر `900` ثانية عبر `saturating_add` و`saturating_sub`، ثم تنقل القواعد نفسها بحدودها القياسية إلى مطالبات `JWT` في المختبر:
 
 ```rust
-const MAX_LEEWAY_SECS: u64 = 30;
-const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
+#![forbid(unsafe_code)]
+
+const MAX_CLOCK_SKEW_SECS: u64 = 15;
+const MAX_LEASE_TTL_SECS: u64 = 900;
 
 #[derive(Clone, Copy)]
-enum AudienceView<'a> { Single(&'a str), Multiple(&'a [&'a str]) }
-impl AudienceView<'_> {
-    fn contains(&self, expected: &str) -> bool {
-        match self { Self::Single(a) => *a == expected, Self::Multiple(list) => list.contains(&expected) }
+enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
+impl ServiceScope<'_> {
+    fn permits(&self, target: &str) -> bool {
+        match self { Self::Exact(s) => *s == target, Self::AllowList(xs) => xs.contains(&target) }
     }
 }
 
-struct JwtClaimsView<'a> { iss: &'a str, aud: AudienceView<'a>, sub: &'a str, iat: u64, exp: u64, nbf: Option<u64> }
-struct ValidationPolicy<'a> { expected_iss: &'a str, expected_aud: &'a str, now_unix: u64, leeway_secs: u64, max_token_age_secs: u64 }
+#[derive(Clone, Copy)]
+struct CapabilityLease<'a> {
+    principal: &'a str, authority: &'a str, scope: ServiceScope<'a>,
+    granted_at: u64, activates_at: Option<u64>, expires_at: u64,
+}
+struct LeasePolicy<'a> {
+    trusted_authority: &'a str, service_name: &'a str,
+    current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
+}
 
 #[derive(Debug, PartialEq, Eq)]
-enum ClaimsError { InvalidIssuer, InvalidAudience, ExcessiveLeeway, InvalidTimeWindow, InvalidIssuedAt, Expired, NotYetValid, TokenLifetimeExceeded }
+enum LeaseError {
+    SkewBudgetExceeded, UntrustedAuthority, ScopeDenied,
+    InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded,
+}
 
-fn validate_verified_claims<'a>(claims: &JwtClaimsView<'a>, policy: &ValidationPolicy<'_>) -> Result<&'a str, ClaimsError> {
-    if policy.leeway_secs > MAX_LEEWAY_SECS { return Err(ClaimsError::ExcessiveLeeway); }
-    if claims.iss != policy.expected_iss { return Err(ClaimsError::InvalidIssuer); }
-    if !claims.aud.contains(policy.expected_aud) { return Err(ClaimsError::InvalidAudience); }
-    if claims.nbf.is_some_and(|nbf| nbf >= claims.exp) { return Err(ClaimsError::InvalidTimeWindow); }
-    if claims.iat >= claims.exp || claims.iat > policy.now_unix.saturating_add(policy.leeway_secs) {
-        return Err(ClaimsError::InvalidIssuedAt);
-    }
-    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) { return Err(ClaimsError::Expired); }
-    if claims.nbf.is_some_and(|nbf| policy.now_unix.saturating_add(policy.leeway_secs) < nbf) {
-        return Err(ClaimsError::NotYetValid);
-    }
-    if claims.exp.saturating_sub(claims.iat) > policy.max_token_age_secs
-        || policy.now_unix.saturating_sub(claims.iat) > policy.max_token_age_secs
+fn verify_capability_lease<'a>(
+    lease: &CapabilityLease<'a>, policy: &LeasePolicy<'_>,
+) -> Result<&'a str, LeaseError> {
+    if policy.skew_budget_secs > MAX_CLOCK_SKEW_SECS { return Err(LeaseError::SkewBudgetExceeded); }
+    if lease.authority != policy.trusted_authority { return Err(LeaseError::UntrustedAuthority); }
+    if !lease.scope.permits(policy.service_name) { return Err(LeaseError::ScopeDenied); }
+    if lease.activates_at.is_some_and(|s| s >= lease.expires_at) { return Err(LeaseError::InvertedWindow); }
+    let future_cutoff = policy.current_epoch.saturating_add(policy.skew_budget_secs);
+    if lease.granted_at >= lease.expires_at || lease.granted_at > future_cutoff { return Err(LeaseError::FutureGrant); }
+    if policy.current_epoch >= lease.expires_at.saturating_add(policy.skew_budget_secs) { return Err(LeaseError::LeaseExpired); }
+    if lease.activates_at.is_some_and(|s| future_cutoff < s) { return Err(LeaseError::LeaseInactive); }
+    if lease.expires_at.saturating_sub(lease.granted_at) > policy.ttl_cap_secs
+        || policy.current_epoch.saturating_sub(lease.granted_at) > policy.ttl_cap_secs
     {
-        return Err(ClaimsError::TokenLifetimeExceeded);
+        return Err(LeaseError::TtlCapExceeded);
     }
-    Ok(claims.sub)
+    Ok(lease.principal)
 }
 
 fn main() {
-    let policy = ValidationPolicy {
-        expected_iss: "https://auth.example.internal", expected_aud: "payments-api",
-        now_unix: 1_700_000_100, leeway_secs: 30, max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
+    let policy = LeasePolicy {
+        trusted_authority: "spiffe://mesh.internal/ca", service_name: "ledger-rpc",
+        current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: MAX_LEASE_TTL_SECS,
     };
-    let valid = JwtClaimsView {
-        iss: "https://auth.example.internal", aud: AudienceView::Single("payments-api"),
-        sub: "user-42", iat: 1_700_000_000, exp: 1_700_000_600, nbf: Some(1_700_000_000),
+    let valid = CapabilityLease {
+        principal: "spiffe://mesh.internal/ns/pay/sa/worker", authority: "spiffe://mesh.internal/ca",
+        scope: ServiceScope::Exact("ledger-rpc"), granted_at: 1_750_000_100,
+        activates_at: Some(1_750_000_100), expires_at: 1_750_000_700,
     };
-    assert_eq!(validate_verified_claims(&valid, &policy), Ok("user-42"));
-    assert_eq!(validate_verified_claims(&JwtClaimsView { aud: AudienceView::Multiple(&["audit-api", "payments-api"]), ..valid }, &policy), Ok("user-42"));
-    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_000_070, ..valid }, &policy), Err(ClaimsError::Expired));
-    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_000_080, nbf: Some(1_700_000_120), ..valid }, &policy), Err(ClaimsError::InvalidTimeWindow));
-    assert_eq!(validate_verified_claims(&JwtClaimsView { iat: 1_700_000_131, ..valid }, &policy), Err(ClaimsError::InvalidIssuedAt));
-    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_003_601, ..valid }, &policy), Err(ClaimsError::TokenLifetimeExceeded));
-    println!("claims validation passed");
+    assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
+    assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["metrics", "ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
+    assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
+    assert_eq!(verify_capability_lease(&CapabilityLease { authority: "spiffe://rogue/ca", ..valid }, &policy), Err(LeaseError::UntrustedAuthority));
+    assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::Exact("admin-rpc"), ..valid }, &policy), Err(LeaseError::ScopeDenied));
+    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
+    assert_eq!(verify_capability_lease(&CapabilityLease { activates_at: Some(1_750_000_216), ..valid }, &policy), Err(LeaseError::LeaseInactive));
+    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
+    assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
+    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_001_001, ..valid }, &policy), Err(LeaseError::TtlCapExceeded));
+    println!("mTLS capability lease validation passed");
 }
 ```
 
-- **مدة الصلاحية الصريحة `JwtClaimsView<'a>` و `Result<&'a str, ClaimsError>`:** تربط `'a` شريحة `sub` المُرجَعة مباشرةً بذاكرة المخزن المؤقت للرمز الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &ValidationPolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
-- **لماذا `nbf < exp` وحدود `iat` وسقف العمر إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مستقبلية، وغياب `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` يسمح برموز خالدة؛ لذا توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9.
+- **مدة الصلاحية الصريحة `CapabilityLease<'a>` و `Result<&'a str, LeaseError>`:** تربط `'a` شريحة الهوية `principal` المُرجَعة مباشرةً بذاكرة العقد الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &LeasePolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
+- **لماذا هذه الثوابت إلزامية أيضًا في `JWT`؟** فحص `exp` و`nbf` منفصلَين بهامش `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مستقبلية، وغياب `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` يسمح برموز خالدة؛ لذا توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9.
 - **`saturating_add` و `saturating_sub` و `subtle::Choice`:** يمنع الجمع والطرح المشبعان الفيضان عند `exp = u64::MAX`، بينما يغلّف `subtle::Choice` نتيجة المقارنة خلف حاجز تحسين يمنع LLVM من إدخال تفرّعات شرطية؛ يوضح النموذج أدناه تراكم فروق بصمة 16 بايت (`at_hash`/`nonce`) دون خروج مبكر:
 
 ```rust
@@ -298,7 +314,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
-const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
+const MAX_SESSION_TTL_SECS: u64 = 3_600;
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -336,8 +352,8 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
     if data.claims.nbf >= data.claims.exp
         || data.claims.iat >= data.claims.exp
         || data.claims.iat > now_unix.saturating_add(validation.leeway)
-        || data.claims.exp.saturating_sub(data.claims.iat) > DEFAULT_MAX_TOKEN_AGE_SECS
-        || now_unix.saturating_sub(data.claims.iat) > DEFAULT_MAX_TOKEN_AGE_SECS
+        || data.claims.exp.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
+        || now_unix.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
     {
         return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
     }

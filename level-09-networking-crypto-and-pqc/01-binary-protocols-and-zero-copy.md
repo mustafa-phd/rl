@@ -97,18 +97,22 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ محاولة إرجاع Frame<'a> يحمل شريحة تشير إلى Vec محلي يُحرّر بنهاية الدالة
-struct Frame<'a> { payload: &'a [u8] }
-
-fn load_frame<'a>() -> Frame<'a> {
-    let buf = vec![1u8, 2, 3];
-    Frame { payload: &buf[..] } // خطأ ترجمة E0515: cannot return value referencing local variable `buf`
+// ❌ محاولة إرجاع شريحة من مصفوفة مكدس محلية [u8; 16] داخل محلّل مصافحة يُحرَّر إطاره بنهاية الدالة
+struct HandshakeSlice<'a> {
+    nonce: &'a [u8],
 }
 
-fn main() { let _ = load_frame(); }
+fn parse_handshake_nonce<'a>() -> HandshakeSlice<'a> {
+    let scratch = [0xA5u8; 16];
+    HandshakeSlice { nonce: &scratch[4..12] } // خطأ ترجمة E0515: cannot return value referencing local variable `scratch`
+}
+
+fn main() {
+    let _ = parse_handshake_nonce();
+}
 ```
 
-**لماذا يفشل؟** التحليل الصفري النسخ يشترط أن يعيش المخزن المالك للبايتات (`buf`) أطول من `Frame<'a>` المشتق منه؛ لذلك يملك المتصل مخزن القراءة (مثل `Vec<u8>` مُعاد الاستخدام أو مخزن حلقي) ويمرّر `&[u8]` للمحلّل.
+**لماذا يفشل؟** التحليل الصفري النسخ يشترط أن يعيش المخزن المالك للبايتات (`scratch`) أطول من `HandshakeSlice<'a>` المشتق منه؛ وبما أن المصفوفة `[u8; 16]` تعيش على إطار مكدس الدالة وتُزال فور العودة، يجب أن يملك المستدعي المخزن ويمرّر `&'a [u8]` إلى المحلّل.
 
 ## هندسة تنسيق السلك (`Wire-Format Engineering`)
 
