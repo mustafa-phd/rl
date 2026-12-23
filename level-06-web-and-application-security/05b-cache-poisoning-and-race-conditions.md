@@ -8,6 +8,7 @@
 >
 > **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق `IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`
 
 ## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
 

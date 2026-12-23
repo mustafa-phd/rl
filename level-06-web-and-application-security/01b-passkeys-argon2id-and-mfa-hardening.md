@@ -8,6 +8,7 @@
 >
 > **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (`WebAuthnVerifier` و`TotpReplayGuard`)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`
+> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
 
