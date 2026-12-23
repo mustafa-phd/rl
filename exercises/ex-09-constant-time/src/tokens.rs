@@ -184,7 +184,9 @@ mod tests {
         };
         assert_eq!(validate_jwt_header(&valid_mixed, "Key-2026_01.v1"), Ok(()));
 
-        for bad_alg in ["none", "None", "RS256", "HS512", ""] {
+        for bad_alg in [
+            "none", "None", "RS256", "HS512", "", "hs256", " HS256 ", "HS256\n",
+        ] {
             let hdr = JwtHeaderView {
                 alg: bad_alg,
                 kid: "key-2026-01",
@@ -231,6 +233,8 @@ mod tests {
             "key\0id",
             "key\nid",
             "key@1",
+            "key-أ",
+            "key-é",
             overlong_kid.as_str(),
         ] {
             let hdr = JwtHeaderView {
@@ -247,7 +251,7 @@ mod tests {
 
     #[test]
     fn validate_jwt_header_checks_alg_before_kid() {
-        for bad_alg in ["none", "None", "RS256"] {
+        for bad_alg in ["none", "None", "RS256", "hs256", " HS256 ", "HS256\n"] {
             let bad_alg_unpinned = JwtHeaderView {
                 alg: bad_alg,
                 kid: "other-key",
@@ -439,6 +443,20 @@ mod tests {
                     exp: u64::MAX,
                     nbf: Some(u64::MAX - 1),
                     iat: None,
+                    ..ok_claims
+                },
+                &near_max_policy
+            ),
+            Ok(())
+        );
+
+        // فرض saturating_add على now_unix + leeway_secs عند فحص iat قرب u64::MAX دون فيضان
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: u64::MAX,
+                    nbf: Some(u64::MAX - 1),
+                    iat: Some(u64::MAX - 1),
                     ..ok_claims
                 },
                 &near_max_policy
@@ -775,6 +793,19 @@ mod tests {
                 &policy
             ),
             Err(TokenValidationError::TokenLifetimeExceeded)
+        );
+        // مع iat: None ضمن هامش السماح (exp < now_unix و exp + leeway > now_unix): فرض saturating_sub دون طرح سالب
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: None,
+                    nbf: None,
+                    exp: 1_971,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Ok(())
         );
         assert_eq!(
             validate_jwt_claims(
