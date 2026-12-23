@@ -113,7 +113,7 @@ fn main() {
 }
 ```
 
-**النظام الكامل القابل للتشغيل في المستودع:** استعرض الوحدات الإنتاجية الكاملة في [`level-12-verification`](../examples/level-12-verification/):
+**الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الإنتاجية الكاملة في [`level-12-verification`](../examples/level-12-verification/):
 
 - البروتوكول المؤطَّر ومجموع التحقق `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
@@ -122,7 +122,7 @@ fn main() {
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
 - مواصفات التحقق الاستنتاجي (`Verus`/`Creusot`) وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
 - **التشغيل:** شغّل `./examples/level-12-verification/verify_formal.sh` أو مباشرةً `cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification` و`cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system`.
-- **مختبر بداية عملي (`Starter Lab`):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **مختبر البداية وتحدي الإنجاز غير المحلول (ابدأ هنا أولًا):** نفّذ `RingQueue<T, N>` ومحلّل ترويسة الإطار `parse_frame_header` وتحدي الإنجاز المعماري `src/milestone.rs` (دفتر الثوابت المختوم + `DrainQueue`) وملفات `drills/` الأربعة في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -207,9 +207,22 @@ notified.as_mut().enable();
 - **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
 - **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
 
-### 5. `VerifiedTx<State>` ونمط `Sealed Typestate` في المشروع الختامي
+### 5. `VerifiedTx<State>` ونمط `Sealed Typestate` ودورة الإغلاق المنظّم (`Graceful Drain`)
 
-- يُطبّق المشروع الختامي (`level-12-verification`) آلة حالة المعاملات `VerifiedTx<State>` بنفس عقد `Typestate` المختوم (`PhantomData<fn() -> S>` + `mod sealed`) لفرض تسلسل التحقق والاعتماد وقت الترجمة بصفر بايت إضافي ومنع تزوير الحالات عبر حدود الحزم — راجع التأسيس الكامل لـ `E0392` والتباين والسمات المختومة في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [الدرس 2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md).
+- يُطبّق المشروع الختامي (`level-12-verification`) آلة حالة المعاملات `VerifiedTx<State>` بنفس عقد `Typestate` المختوم المشروح ذاتيًا في [الدرس 12.4](04-proof-oriented-invariant-design.md) (`PhantomData<fn() -> S>` + `mod sealed` + حقل علامة خاص `()` بـ 0 بايت) لفرض تسلسل التحقق والاعتماد وقت الترجمة ومنع تزوير الحالات عبر حدود الحزم.
+- وتُغلق خدمة التخرج (`CapstoneService`) مسار التشغيل بدورة حياة صريحة تمنع الجمود (`Deadlock`) وفقدان الإطارات المقبولة عبر `WorkerExitGuard` (`Drop` Guard) عند تعثّر العامل:
+
+```text
+  آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
+
+  [Running] ── submit() ──► RingQueue (سعة N، ضغط عكسي BackpressureFull)
+      │
+      ├── shutdown() ──► [Draining]  (يرفض الجديد بـ ShuttingDown + يوقظ المنتظرين)
+      │                      │
+      │                      └── يفرّغ الطابور بترتيب FIFO حتى len == 0 ──► [Stopped]
+      │
+      └── Worker panic / Drop (WorkerExitGuard) ──► [WorkerExited] (إغلاق وإيقاظ فوري)
+```
 
 ### 6. تواقيع البرهان الصوري (`Kani`)
 

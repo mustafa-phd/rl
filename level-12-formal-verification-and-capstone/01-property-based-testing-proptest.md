@@ -11,6 +11,15 @@
 - **نطاق هذا الدرس (`12.1`):** يبني فوق اختبارات الوحدة والتكامل و`rustdoc` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) ليتخصص في **الاختبار الخصائصي (`proptest`)** وتوليد المدخلات وتقليص الأمثلة المضادة (`Shrinking`).
 - **الاختبار العشوائي بالتغطية:** مرجع `cargo-fuzz`/`AFL++` ودمجه مع المعقّمات في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 
+```text
+  طيف الضمان الرياضي في المستوى 12 (Verification Spectrum):
+
+  [Unit Tests] ──► [proptest / Fuzz] ──► [Kani (BMC)] ──► [Verus / Creusot]
+  أمثلة يدوية      آلاف العينات +        100% ضمن حد      برهان استنتاجي
+  (تغطية ضيقة)     Shrinking حتمي        unwind(N)        لكل N إلى ما لا نهاية
+                   (نبدأ هنا: 12.1)      (درس 12.2)       (درس 12.3)
+```
+
 ## مثال عملي: التحقق من خاصية الرحلة الكاملة (`Roundtrip`) والاتساق (`Idempotence`)
 
 ```rust
@@ -94,8 +103,8 @@ proptest! {
 
 > **لماذا لا يكفي `any::<u32>()` وحده للقيم الحدية؟** فضاء `u32` يحوي $2^{32} = 4{,}294{,}967{,}296$ قيمة. عند سحب 256 عينة عشوائية منتظمة (`Uniform Sampling`)، احتمال ظهور `0` أو `u32::MAX` هو تقريبًا $256 / 2^{32} \approx 6 \times 10^{-8}$ — عمليًا **صفر**! لذلك يقرن المهندسون `any::<T>()` بـ `prop_oneof!` لتوزين القيم الحدية صراحةً عند اختبار المحلّلات والعمليات الحسابية.
 
-- **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`، و`RingBuffer`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`، و`RingBuffer`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
