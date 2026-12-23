@@ -519,27 +519,61 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `atomic_withdraw(balance: &mut u64, amount: u64) -> Result<u64, &'static str>` ترفض المبلغ الصفري وتستخدم `checked_sub` لمنع السحب بأكثر من الرصيد أو الفيضان السالب، واختبرها مع حالة نجاح وحالة رصيد غير كافٍ في `main`.
+اكتب دالة `atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str>` ترفض المبلغ الصفري قبل الدخول في حلقة CAS، وتستخدم `checked_sub` مع `compare_exchange_weak` (`Ordering::AcqRel` و`Ordering::Acquire`) لمنع السحب المتزامن بأكثر من الرصيد، ثم اختبرها مع الصفر والرصيد غير الكافي وسحب متزامن متعدد الخيوط عبر `Arc<AtomicU64>` و`Barrier`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn atomic_withdraw(balance: &mut u64, amount: u64) -> Result<u64, &'static str> {
+use std::sync::{
+    Arc, Barrier,
+    atomic::{AtomicU64, Ordering},
+};
+use std::thread;
+
+fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
     if amount == 0 {
         return Err("amount must be positive");
     }
-    let next = balance.checked_sub(amount).ok_or("insufficient funds")?;
-    *balance = next;
-    Ok(next)
+    let mut cur = balance.load(Ordering::Acquire);
+    loop {
+        let next = cur.checked_sub(amount).ok_or("insufficient funds")?;
+        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(next),
+            Err(obs) => cur = obs,
+        }
+    }
 }
 
 fn main() {
-    let mut bal = 100u64;
-    assert_eq!(atomic_withdraw(&mut bal, 0), Err("amount must be positive"));
-    assert_eq!(atomic_withdraw(&mut bal, 60), Ok(40));
-    assert_eq!(atomic_withdraw(&mut bal, 60), Err("insufficient funds"));
-    assert_eq!(bal, 40);
-    println!("Atomic withdraw guard verified");
+    let balance = Arc::new(AtomicU64::new(100));
+    assert_eq!(atomic_withdraw(&balance, 0), Err("amount must be positive"));
+    assert_eq!(atomic_withdraw(&balance, 150), Err("insufficient funds"));
+
+    let barrier = Arc::new(Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let (b, bar) = (Arc::clone(&balance), Arc::clone(&barrier));
+            thread::spawn(move || {
+                bar.wait();
+                atomic_withdraw(&b, 30)
+            })
+        })
+        .collect();
+
+    let mut succeeded = 0usize;
+    let mut rejected = 0usize;
+    for h in handles {
+        match h.join().unwrap() {
+            Ok(_) => succeeded += 1,
+            Err("insufficient funds") => rejected += 1,
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    assert_eq!(succeeded, 3);
+    assert_eq!(rejected, 5);
+    assert_eq!(balance.load(Ordering::Acquire), 10);
+    println!("Atomic withdraw CAS guard verified");
 }
 ```
 

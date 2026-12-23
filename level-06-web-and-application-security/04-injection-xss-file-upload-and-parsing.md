@@ -142,7 +142,7 @@ fn run_pdf_info(safe_file: &std::path::Path) -> std::io::Result<std::process::Ou
 // ✅ تعقيم HTML الغني (Rich Text) عبر ammonia بقائمة بيضاء صارمة تبدأ فارغة بدل Regex
 fn sanitize_user_html(dirty: &str) -> String {
     ammonia::Builder::empty()
-        .add_tags(&["b", "i", "code", "p"])
+        .add_tags(["b", "i", "code", "p"])
         .clean(dirty)
         .to_string()
 }
