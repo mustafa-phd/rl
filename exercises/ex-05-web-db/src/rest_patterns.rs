@@ -113,15 +113,15 @@ impl IdempotencyStore {
 
     /// يحجز `Idempotency-Key` معزولًا بـ `tenant_id` أو يعيد الاستجابة المخزّنة:
     ///
-    /// 1. ارفض `tenant_id.trim().is_empty()` بـ `EmptyTenantId` و`key.trim().is_empty()` بـ `EmptyIdempotencyKey`.
-    /// 2. قلّم جميع السجلات المنتهية (`expires_at_unix <= now_unix`) قبل الفحص أو فحص السعة.
-    /// 3. ابحث بالمفتاح المركّب `(tenant, key)`:
-    ///    - إن وُجد سجل واختلفت `canonical_request` -> `Err(RestPatternError::PayloadMismatch)`.
-    ///    - إن كانت حالته `InFlight` -> `Err(RestPatternError::InFlightConflict)`.
-    ///    - إن كانت حالته `Completed(resp)` -> `Ok(IdempotencyDecision::Replay(resp.clone()))`.
-    /// 4. إن لم يوجد سجل وبلغ المخزن السقف (`entries.len() >= self.max_entries`) -> `Err(RestPatternError::CapacityExceeded)`.
-    /// 5. احجز سجلًا جديدًا بحالة `InFlight` وجيل فريد متزايد وانتهاء `now_unix.saturating_add(self.ttl_secs)`،
-    ///    وأعد `Ok(IdempotencyDecision::Proceed(lease))`.
+    /// 1. ارفض `tenant_id` الفارغ أو المسافات فقط بـ `EmptyTenantId`، ومفتاح التكافؤ الفارغ بـ `EmptyIdempotencyKey`.
+    /// 2. قلّم جميع السجلات المنتهية (`expires_at_unix <= now_unix`) قبل البحث أو فحص السعة.
+    /// 3. ابحث بالمفتاح المركّب `(tenant_id, key)`:
+    ///    - إن وُجد سجل واختلفت الحمولة المعيارية -> `PayloadMismatch`.
+    ///    - إن كانت حالته `InFlight` -> `InFlightConflict`.
+    ///    - إن كانت حالته `Completed` -> أعد الاستجابة المخزّنة داخل `IdempotencyDecision::Replay`.
+    /// 4. إن لم يوجد سجل وبلغ المخزن السقف الأقصى -> `CapacityExceeded`.
+    /// 5. احجز سجلًا جديدًا بحالة `InFlight` وجيل فريد متزايد ووقت انتهاء `now_unix + ttl_secs` بحساب مشبَع،
+    ///    وأعد تذكرة الملكية داخل `IdempotencyDecision::Proceed`.
     pub fn begin(
         &mut self,
         _tenant_id: &str,
@@ -275,13 +275,13 @@ pub struct CursorPage<T> {
     pub next_cursor: Option<String>,
 }
 
-/// ينفّذ ترقيم الصفحات بالمؤشر (`Keyset Pagination`) مع فرض حدود حجم الصفحة (`1..=max_limit.max(1)`):
+/// ينفّذ ترقيم الصفحات بالمؤشر (`Keyset Pagination`) مع فرض حدود حجم الصفحة (من `1` حتى الحد الأقصى `max_limit` بحد أدنى `1`):
 ///
-/// - قصّ `limit` داخل النطاق `1..=max_limit.max(1)`.
+/// - قصّ `limit` داخل النطاق الصالح لحجم الصفحة.
 /// - إذا وُجد `after_cursor` ففكّ ترميزه عبر `KeysetCursor::decode` وصفِّ العناصر الأصغر صرامةً
-///   وفق `(ev.created_at_unix, ev.id) < (c.created_at_unix, c.id)`.
-/// - خذ `page_size + 1` عنصرًا لمعرفة هل توجد صفحة تالية (`has_more`)، ثم اقتطع إلى `page_size`.
-/// - اضبط `next_cursor` من آخر عنصر في الصفحة فقط عند `has_more == true`.
+///   وفق الترتيب الزوجي `(created_at_unix, id)`.
+/// - التقط عنصرًا إضافيًا فوق حجم الصفحة لمعرفة هل توجد صفحة تالية، ثم اقتطع النتائج إلى حجم الصفحة فقط.
+/// - اضبط `next_cursor` من آخر عنصر في الصفحة فقط عند وجود عناصر إضافية تالية.
 pub fn paginate_keyset(
     _sorted_desc: &[TimelineEvent],
     _after_cursor: Option<&str>,

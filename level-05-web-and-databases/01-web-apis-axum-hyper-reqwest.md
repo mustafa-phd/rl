@@ -8,7 +8,7 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق أساسيات وقت التشغيل غير المتزامن.
 
-- **وقت التشغيل `Tokio` وحجب الخيوط والإيقاف الآمن:** راجع [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md).
+- **قراءة تعمّقية اختيارية (وقت التشغيل `Tokio` وحجب الخيوط والإيقاف الآمن):** [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md).
 - **تشريح `tower::Service` و `poll_ready` وخدمات `gRPC` بـ `tonic`:** راجع [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
 
 ## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)

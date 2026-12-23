@@ -469,6 +469,63 @@ POST /graphql (DefaultBodyLimit)
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
 
+---
+
+## تمهيد ذاتي: تحويلات `From` وحدود الإغلاقات `FnMut` و `FnOnce`
+
+تعتمد واجهات المستوى 5 ومختبره (`RequestBatchLoader`، `retry_idempotent`، `JwksCache`، `OidcAudience`، وبوابة `HardenedGateway`) على آليتَين قياسيتَين في Rust: سمة التحويل **`From<T>`** لتوحيد الأخطاء والأنواع تلقائيًا عبر معامل **`?`**، وحدود الإغلاقات (**`FnOnce`** مقابل **`FnMut`** مقابل **`Fn`**) للتحكم في عدد مرات استدعاء الدالة الممرَّرة وما إذا كانت تعدّل حالتها.
+
+| السمة | كيف تستعير البيئة؟ | عدد مرات الاستدعاء | متى تختارها في المستوى 5؟ |
+| --- | --- | --- | --- |
+| **`FnOnce`** | تستهلك القيم الملتقطة بالملكية (`self`) | **مرة واحدة فقط** | دالة التحديث الأحادي `refresh` في `JwksCache::resolve_and_pin_alg` لأنها لا تُستدعى إلا مرة واحدة عند غياب `kid`. |
+| **`FnMut`** | تستعير البيئة استعارةً حصريةً قابلةً للتعديل (`&mut self`) | **مرة أو أكثر** | `retry_idempotent` و `RequestBatchLoader` لأن الاستدعاء قد يتكرر مع تعديل عدّاد المحاولات أو حالة الاختبار. |
+| **`Fn`** | تستعير البيئة استعارةً مشتركةً للقراءة فقط (`&self`) | **مرات متزامنة بلا تعديل** | دوال تصفية أو فحص نقية تُشارَك بين عدة خيوط دون تعديل حالة داخلية. |
+
+- **قاعدة التسلسل الهرمي (`Fn: FnMut: FnOnce`):** كل إغلاق يطبّق `Fn` يطبّق تلقائيًا `FnMut` و `FnOnce`، وكل `FnMut` يطبّق `FnOnce`. لذلك اكتب **أضيق قيد يحتاجه المُستدعي** (`FnOnce` إذا كنت تستدعيه مرة واحدة، و `FnMut` إذا كنت تستدعيه في حلقة).
+- **دور `From<T>` مع معامل `?`:** عند تنفيذ `impl From<InnerErr> for OuterErr` يولّد المترجم `Into<OuterErr>` تلقائيًا؛ فيحوّل معامل `?` الخطأ الداخلي إلى خطأ البوابة الموحّد دون كتابة `map_err` متكرر، كما يتيح بناء قيم متعددة الأشكال (مثل `OidcAudience::from("client-1")` أو `Vec<String>`).
+
+يُوضّح المثال القابل للتشغيل أدناه الفرق العملي بين `FnOnce` و `FnMut` ودمج `From` مع معامل `?`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum StoreErr { Busy }
+#[derive(Debug, PartialEq, Eq)]
+enum ApiErr { Store(StoreErr) }
+
+impl From<StoreErr> for ApiErr {
+    fn from(err: StoreErr) -> Self { Self::Store(err) }
+}
+
+// FnMut: تُستدعى في حلقة ويمكن للإغلاق تعديل عدّاد محلي
+fn run_with_retry<F: FnMut() -> Result<&'static str, StoreErr>>(mut op: F) -> Result<&'static str, ApiErr> {
+    for _ in 0..2 {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(StoreErr::Busy) => continue,
+        }
+    }
+    Ok(op()?) // معامل `?` يستدعي From<StoreErr> for ApiErr تلقائيًا
+}
+
+// FnOnce: تُستهلك مرة واحدة فقط (تسمح بنقل String مملوك إلى داخل الإغلاق)
+fn run_once<F: FnOnce() -> String>(job: F) -> String { job() }
+
+fn main() {
+    let mut attempts = 0usize;
+    let res = run_with_retry(|| {
+        attempts += 1;
+        if attempts < 2 { Err(StoreErr::Busy) } else { Ok("done") }
+    });
+    assert_eq!(res, Ok("done"));
+
+    let owned = String::from("fresh-jwks");
+    assert_eq!(run_once(move || owned), "fresh-jwks");
+}
+```
+
+- اختر `FnOnce` للاستدعاء الأحادي (مثل `refresh` في `JwksCache`) و `FnMut` للتكرار أو التجميع (مثل `retry_idempotent` و `RequestBatchLoader`).
+- نفّذ `From<E>` بدل `Into<E>` لأن المكتبة القياسية توفر `Into` تلقائيًا، واستفد من `?` لتحويل أخطاء الطبقات بوضوح.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا يتفوّق `GraphQL` على `REST` في واجهات العملاء المتنوعة؟** لأنه يجمع عدة موارد مترابطة في رحلة شبكة واحدة بلا Over-fetching ويوفر مخططًا مقيّدًا بالأنواع لتوليد عملاء TypeScript/Swift/Kotlin بدقة.

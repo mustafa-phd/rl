@@ -51,48 +51,28 @@ pub struct ParsedApiKey<'a> {
 impl<'a> ParsedApiKey<'a> {
     /// يحلّل مفتاح API بالصيغة `sk_live_<key_id>_<secret>` أو `sk_test_<key_id>_<secret>`:
     ///
-    /// 1. ارفض أي بادئة غير `"sk_live_"` أو `"sk_test_"` بـ `Err(ApiKeyError::MalformedFormat)`.
-    /// 2. افصل الباقي عند أول `'_'` عبر `split_once('_')`؛ وتحقّق من `is_valid_key_id(key_id)`
-    ///    (غير فارغ، وأحرف ASCII أبجدية رقمية أو `'-'` فقط)، وإلا أعد `Err(ApiKeyError::MalformedFormat)`.
-    /// 3. إذا كان `secret.len() < MIN_SECRET_CHARS` أعد `Err(ApiKeyError::WeakSecret)`.
+    /// 1. ارفض أي بادئة غير `"sk_live_"` أو `"sk_test_"` بخطأ `MalformedFormat`.
+    /// 2. افصل الباقي عند أول شرطة سفلية (`'_'`) إلى `key_id` و `secret`؛ وتحقّق أن `key_id`
+    ///    غير فارغ ولا يحتوي إلا على أحرف ASCII أبجدية رقمية أو `'-'`، وإلا أعد `MalformedFormat`.
+    /// 3. إذا كان طول الجزء السري أقل من `MIN_SECRET_CHARS` أعد `WeakSecret`.
     pub fn parse(_raw: &'a str) -> Result<Self, ApiKeyError> {
         todo!("implement ParsedApiKey::parse")
     }
 }
 
 /// دالة بصمة مفتاحية تعليمية (32 بايت) خالية من التبعيات تربط `pepper` مع `[env_prefix, key_id, secret]`
-/// بترميز **PAE** مسبوق الطول (`u64` بترتيب Little-Endian لكل عنصر) بدل اللصق بفاصل `':'`.
+/// بترميز **PAE** مسبوق الطول (عدد العناصر ثم طول كل عنصر كعدد صحيح 64 بت بترتيب Little-Endian متبوعًا ببايتاته)
+/// بدل اللصق بفاصل `':'` حتى يستحيل تصادم الحدود مثل `("ab", "c")` مع `("a", "bc")` أو تبديل بادئة البيئة.
 ///
 /// > **ملاحظة أمنية:** هذه الدالة مخصّصة للتمرين الخالي من التبعيات فقط؛
 /// > في الإنتاج استخدم `HMAC-SHA256` الحقيقي مع `zeroize` كما في `examples/level-05-web-db/src/api_keys.rs`.
 pub fn educational_keyed_digest(
-    pepper: &[u8; 32],
-    env_prefix: &str,
-    key_id: &str,
-    secret: &str,
+    _pepper: &[u8; 32],
+    _env_prefix: &str,
+    _key_id: &str,
+    _secret: &str,
 ) -> [u8; 32] {
-    let mut state = *pepper;
-    let parts: [&[u8]; 3] = [env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()];
-    let mut pos = 0usize;
-
-    let mut mix = |b: u8| {
-        let idx = pos % 32;
-        state[idx] = state[idx].wrapping_add(b).rotate_left(3) ^ state[(idx + 13) % 32];
-        pos += 1;
-    };
-
-    for b in (parts.len() as u64).to_le_bytes() {
-        mix(b);
-    }
-    for part in parts {
-        for b in (part.len() as u64).to_le_bytes() {
-            mix(b);
-        }
-        for &b in part {
-            mix(b);
-        }
-    }
-    state
+    todo!("implement educational_keyed_digest")
 }
 
 /// قارن بصمتَين بطول 32 بايت بزمن ثابت (دون خروج مبكر).
@@ -182,16 +162,16 @@ impl ApiKeyStore {
 
     /// يتحقق من مفتاح API وفق ترتيب **MAC-first** لمنع تسريب حالة المفتاح لمهاجم لا يملك السرّ:
     ///
-    /// 1. حلّل `raw_key` عبر `ParsedApiKey::parse`.
-    /// 2. **احسب البصمة أولًا:** احسب `candidate = educational_keyed_digest(&self.pepper, parsed.env_prefix, parsed.key_id, parsed.secret)`.
-    /// 3. ابحث عن `parsed.key_id` في `self.records`:
-    ///    - عند غياب السجل: نفّذ مقارنة وهمية ثابتة الزمن عبر `std::hint::black_box(ct_digest_eq(&candidate, &[0u8; 32]))`
-    ///      وأعد خطأ المصادقة المعتم `Err(ApiKeyError::InvalidKey)` (لا تكشف وجود أو غياب `key_id`!).
-    /// 4. **MAC-first:** قارن `ct_digest_eq(&candidate, &record.digest)` وتحقّق من `record.env_prefix == parsed.env_prefix`؛
-    ///    عند أي عدم تطابق أعد `Err(ApiKeyError::InvalidKey)` فورًا قبل فحص الإلغاء أو الانتهاء أو النطاقات!
-    /// 5. بعد ثبوت صحة البصمة والبادئة: افحص `record.revoked` (`Revoked`)، ثم `expires_at_unix` (`now_unix >= exp` -> `Expired`)،
-    ///    ثم احتواء `record.scopes` على `required_scope` (`MissingScope`).
-    /// 6. أعد `Ok(VerifiedApiKey { ... })`.
+    /// 1. حلّل المفتاح الخام عبر `ParsedApiKey::parse`.
+    /// 2. **احسب البصمة أولًا:** اشتقّ بصمة مرشّحة تربط `pepper` ببادئة البيئة ومعرّف المفتاح والسرّ.
+    /// 3. ابحث عن `key_id` في المخزن:
+    ///    - عند غياب السجل: نفّذ مقارنة وهمية ثابتة الزمن ضد بصمة صفرية محمية من حذف المترجم،
+    ///      وأعد خطأ المصادقة المعتم `InvalidKey` دون كشف وجود أو غياب `key_id`.
+    /// 4. **MAC-first:** قارن البصمة المرشّحة بالبصمة المخزّنة بزمن ثابت وتحقّق من تطابق بادئة البيئة؛
+    ///    عند أي عدم تطابق أعد `InvalidKey` فورًا قبل فحص الإلغاء أو الانتهاء أو النطاقات.
+    /// 5. بعد ثبوت صحة البصمة والبادئة فقط: افحص الإلغاء (`Revoked`)، ثم انتهاء الصلاحية (`Expired`)،
+    ///    ثم امتلاك النطاق المطلوب (`MissingScope`).
+    /// 6. عند النجاح أعد `VerifiedApiKey` ببيانات المفتاح.
     pub fn verify(
         &self,
         _raw_key: &str,
@@ -204,12 +184,12 @@ impl ApiKeyStore {
 
     /// يدوّر مفتاحًا نشطًا بلا توقف عبر نافذة سماح (`grace_window_secs`) مع حراس السلامة:
     ///
-    /// 1. ابحث عن `old_key_id` (`UnknownKeyId`).
-    /// 2. ارفض تدوير مفتاح ملغًى (`Revoked`) أو منتهي الصلاحية أصلًا (`now_unix >= exp` -> `Expired`).
-    /// 3. تحقّق من صلاحية `new_key_id` عبر `is_valid_key_id` (غير فارغ، وأحرف ASCII أبجدية رقمية أو `'-'` فقط -> `MalformedFormat`)
-    ///    وعدم تكراره في `self.records` (`DuplicateKeyId`)، ومن طول `new_secret >= MIN_SECRET_CHARS` (`WeakSecret`) قبل تعديل المفتاح القديم!
-    /// 4. قصّر انتهاء المفتاح القديم إلى `min(old_exp, now_unix.saturating_add(grace_window_secs))`
-    ///    ليعمل المفتاحان معًا خلال النافذة، ثم أصدر المفتاح الجديد بنفس `env_prefix` و `owner_id` و `scopes` وبلا انتهاء (`None`).
+    /// 1. ابحث عن `old_key_id` وأعد `UnknownKeyId` إن لم يوجد.
+    /// 2. ارفض تدوير مفتاح ملغًى (`Revoked`) أو منتهي الصلاحية أصلًا (`Expired`).
+    /// 3. تحقّق قبل تعديل المفتاح القديم أن `new_key_id` صالح الشكل (`MalformedFormat`)
+    ///    وغير مكرر في المخزن (`DuplicateKeyId`)، وأن طول السر الجديد لا يقل عن `MIN_SECRET_CHARS` (`WeakSecret`).
+    /// 4. قصّر وقت انتهاء المفتاح القديم إلى الأصغر بين انتهائه الحالي وبين `now_unix + grace_window_secs` بحساب مشبَع،
+    ///    ليعمل المفتاحان معًا خلال النافذة، ثم أصدر المفتاح الجديد بنفس البيئة والمالك والنطاقات وبلا تاريخ انتهاء.
     pub fn rotate_with_grace(
         &mut self,
         _old_key_id: &str,
