@@ -5,6 +5,7 @@
 //!    - منع مقارنة الشرائح المباشرة (`a == b` / `.eq(` / `.all(`) داخل `ct_eq` و `ct_verify_pkce_s256_digest`.
 //!    - منع التفرّع الشرطي (`if` / `match`) داخل `ct_select`.
 //!    - منع التصفير غير المتطاير (`buf.fill(0)`) وإلزام `write_volatile` و `compiler_fence` في `zeroize_bytes`.
+//!    - منع `.fill(` و `panicking()` وإلزام استدعاء `zeroize_bytes(` داخل `SecretBuf::drop`.
 //!    - منع المقارنات قصيرة الدائرة على وسم `MAC` وبصمة `PKCE` داخل `verify_gateway_packet` وإلزام `ct_eq` و `ct_verify_pkce_s256_digest`.
 
 #![forbid(unsafe_code)]
@@ -367,6 +368,66 @@ fn extract_fn_body(source: &str, fn_name: &str) -> Option<String> {
     None
 }
 
+/// يستخرج جسم `Drop::drop` الخاص بالنوع `SecretBuf` من مصدر مُجرَّد من التعليقات وكتل الاختبار.
+fn extract_secret_buf_drop_body(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut search_from = 0usize;
+
+    while let Some(rel_pos) = source[search_from..].find("Drop") {
+        let pos = search_from + rel_pos;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after_drop = pos + "Drop".len();
+        let after_ok = after_drop == bytes.len() || !is_ident_byte(bytes[after_drop]);
+        search_from = after_drop;
+        if !(before_ok && after_ok) {
+            continue;
+        }
+
+        let tail = source[after_drop..].trim_start();
+        let Some(after_for) = tail.strip_prefix("for") else {
+            continue;
+        };
+        if after_for
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| is_ident_byte(b))
+        {
+            continue;
+        }
+        let target = after_for.trim_start();
+        if !target.starts_with("SecretBuf") {
+            continue;
+        }
+        let after_sb = &target["SecretBuf".len()..];
+        if after_sb
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| is_ident_byte(b))
+        {
+            continue;
+        }
+
+        let open_brace = source[after_drop..].find('{').map(|off| after_drop + off)?;
+        let mut depth = 0usize;
+        for (rel_i, ch) in source[open_brace..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let impl_body = &source[open_brace + 1..open_brace + rel_i];
+                        return extract_fn_body(impl_body, "drop");
+                    }
+                }
+                _ => {}
+            }
+        }
+        return None;
+    }
+
+    None
+}
+
 /// يفحص وجود كلمة مفتاحية مستقلة (مثل `if` أو `match`) ليست جزءًا من معرّف أطول.
 fn contains_keyword_token(body: &str, keyword: &str) -> bool {
     let bytes = body.as_bytes();
@@ -646,6 +707,23 @@ fn assert_anti_shortcut_invariants() {
         "zeroize_bytes يجب أن تستخدم `write_volatile` وحاجز `compiler_fence`"
     );
 
+    // 3ب) SecretBuf::drop: منع .fill( و panicking() وإلزام استدعاء zeroize_bytes(
+    let drop_body = extract_secret_buf_drop_body(&lib_code)
+        .expect("تعذّر العثور على الدالة SecretBuf::drop في src/lib.rs");
+    let drop_compact = compact_ws(&drop_body);
+    assert!(
+        !drop_compact.contains(".fill("),
+        "SecretBuf::drop يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"
+    );
+    assert!(
+        !drop_compact.contains("panicking("),
+        "SecretBuf::drop يجب ألا تُقيَّد بشرط `panicking()` بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
+    );
+    assert!(
+        count_call_occurrences(&drop_compact, "zeroize_bytes") >= 1,
+        "SecretBuf::drop يجب أن تستدعي `zeroize_bytes(` لتصفير بايتات السر عند الهدم"
+    );
+
     // 4) ct_verify_pkce_s256_digest في src/tokens.rs: منع computed_digest == expected_digest
     let tokens_raw = fs::read_to_string(manifest_dir.join("src/tokens.rs"))
         .expect("قراءة src/tokens.rs للفحص البنيوي");
@@ -701,7 +779,11 @@ fn assert_anti_shortcut_invariants() {
 }
 
 #[test]
-fn tlv_differential_oracle_and_anti_shortcut_guards() {
+fn tlv_differential_matches_reference_oracle() {
     assert_fuzz_parse_tlv_matches_reference_oracle();
+}
+
+#[test]
+fn anti_shortcut_invariants_hold() {
     assert_anti_shortcut_invariants();
 }

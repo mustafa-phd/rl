@@ -154,9 +154,13 @@ pub fn compute_educational_gateway_tag(key: &SecretBuf<32>, transcript: &[u8]) -
 ///    أعد `MissingField(tag)` عند غياب حقل إلزامي، و `MalformedField(tag)` عند فشل `UTF-8`
 ///    أو خطأ طول حقل ثابت (`32` بايت للوسوم/البصمات و `8` بايتات لأعداد `u64` بترتيب `Big-Endian`).
 /// 3. **سجل الربط الهجين `PQC`:** ابنِ دخل التجميع الهجين مفصول النطاق من `hybrid` (`GatewayError::Hybrid`).
-/// 4. **المصادقة المؤطَّرة بـ `PAE` وزمن ثابت:** ابنِ سجل المصادقة عبر `pae_encode` على القطع الثلاث
-///    `[&hybrid_transcript, &header_wire, command_payload]` (حيث `header_wire` هو بايتات الترويسة الأربعة
-///    `[version, flags, len_hi, len_lo]`)؛ إن فشل الترميز أعد `TranscriptEncodingFailed`.
+/// 4. **المصادقة المؤطَّرة بـ `PAE` وزمن ثابت:** ابنِ سجل المصادقة عبر `pae_encode` على القطع الـ `11`
+///    بالترتيب القياسي التالي:
+///    `[&hybrid_transcript, &header_wire, alg.as_bytes(), kid.as_bytes(), iss.as_bytes(), aud.as_bytes(), &exp.to_be_bytes(), nbf_bytes, iat_bytes, pkce_digest, command_payload]`
+///    (حيث `header_wire` هو بايتات الترويسة الأربعة `[version, flags, len_hi, len_lo]`، ويكون كلٌّ من
+///    `nbf_bytes` و `iat_bytes` إمّا 8 بايتات بترتيب `Big-Endian` عند وجود المطالبة `Some(v)` أو شريحة
+///    فارغة `&[]` عند غيابها `None` بحيث لا يتصادم `Some(0)` ذو الـ 8 بايتات مع `None` ذي الصفر بايت)؛
+///    إن فشل الترميز أعد `TranscriptEncodingFailed`.
 ///    احسب الوسم المتوقَّع عبر [`compute_educational_gateway_tag`] وقارنه بـ `TAG_MAC` بزمن ثابت؛
 ///    عند عدم التطابق أعد `Err(GatewayError::AuthenticationFailed)`.
 /// 5. **التحقق من `PKCE S256` بزمن ثابت:** قارن `TAG_PKCE_DIGEST` بـ `policy.expected_pkce_digest`
@@ -242,7 +246,22 @@ mod tests {
         hybrid_transcript.extend_from_slice(&(hybrid.pqc_ciphertext.len() as u32).to_be_bytes());
         hybrid_transcript.extend_from_slice(hybrid.pqc_ciphertext);
 
-        let pieces: [&[u8]; 3] = [&hybrid_transcript, &header_wire, command];
+        let exp_be = exp.to_be_bytes();
+        let nbf_be = nbf.map(u64::to_be_bytes);
+        let iat_be = iat.map(u64::to_be_bytes);
+        let pieces: [&[u8]; 11] = [
+            &hybrid_transcript,
+            &header_wire,
+            alg.as_bytes(),
+            kid.as_bytes(),
+            iss.as_bytes(),
+            aud.as_bytes(),
+            &exp_be,
+            nbf_be.as_ref().map_or(&[][..], |b| &b[..]),
+            iat_be.as_ref().map_or(&[][..], |b| &b[..]),
+            pkce_digest,
+            command,
+        ];
         let mut auth_transcript = Vec::new();
         auth_transcript.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
         for piece in pieces {
@@ -365,16 +384,7 @@ mod tests {
             Err(GatewayError::DuplicateTag(TAG_COMMAND))
         );
 
-        // 3) غياب حقل إلزامي أو طول غير صالح لحقل MAC
-        let mut bad_mac_len = Vec::new();
-        encode_tlv(&mut bad_mac_len, TAG_MAC, &[0xAA; 16]);
-        let bad_mac_wire = encode_frame(PROTOCOL_VERSION, 0, &bad_mac_len);
-        assert!(matches!(
-            verify_gateway_packet(&bad_mac_wire, &hybrid, &policy),
-            Err(GatewayError::MalformedField(TAG_MAC) | GatewayError::MissingField(_))
-        ));
-
-        // 4) سياق هجين غير صالح (نص مشفّر فارغ)
+        // 3) سياق هجين غير صالح (نص مشفّر فارغ)
         let empty_ct_hybrid = HybridSessionContext {
             pqc_ciphertext: b"",
             ..hybrid
@@ -510,6 +520,259 @@ mod tests {
         assert_eq!(
             verify_gateway_packet(&expired_wire, &hybrid, &policy),
             Err(GatewayError::Token(TokenValidationError::TokenExpired))
+        );
+    }
+
+    fn find_tlv_value_range(wire_packet: &[u8], target_tag: u8) -> (usize, usize) {
+        let mut pos = 4usize; // تخطّي ترويسة الإطار (4 بايتات)
+        while pos + 3 <= wire_packet.len() {
+            let tag = wire_packet[pos];
+            let len = usize::from(u16::from_be_bytes([
+                wire_packet[pos + 1],
+                wire_packet[pos + 2],
+            ]));
+            let val_start = pos + 3;
+            let val_end = val_start + len;
+            if tag == target_tag {
+                return (val_start, val_end);
+            }
+            pos = val_end;
+        }
+        panic!("expected TLV tag 0x{target_tag:02X} in test packet");
+    }
+
+    #[test]
+    fn milestone_rejects_wire_tampering_in_jwt_and_pkce_tlv_values() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        let valid_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            2_600,
+            Some(1_950),
+            Some(1_950),
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+
+        // قلب بت واحد داخل كل حقل JWT أو PKCE أو أمر على السلك يجب أن يفشل في المصادقة
+        // (AuthenticationFailed) قبل الوصول إلى فحوصات PKCE أو JWT.
+        // استخدام ^= 0x01 يحافظ على صلاحية ASCII UTF-8 لحقول النصوص فلا يتخفّى كـ MalformedField.
+        for tag in [
+            TAG_JWT_ALG,
+            TAG_JWT_KID,
+            TAG_JWT_ISS,
+            TAG_JWT_AUD,
+            TAG_JWT_EXP,
+            TAG_JWT_NBF,
+            TAG_JWT_IAT,
+            TAG_PKCE_DIGEST,
+            TAG_COMMAND,
+        ] {
+            let (val_start, val_end) = find_tlv_value_range(&valid_wire, tag);
+            assert!(val_start < val_end, "tag 0x{tag:02X} must be non-empty");
+            let mut tampered = valid_wire.clone();
+            tampered[val_start] ^= 0x01;
+            assert_eq!(
+                verify_gateway_packet(&tampered, &hybrid, &policy),
+                Err(GatewayError::AuthenticationFailed),
+                "tampering with TLV tag 0x{tag:02X} must fail MAC verification before downstream checks"
+            );
+        }
+
+        // التحقق من عدم تصادم nbf = Some(0) (قطعة PAE بطول 8 بايتات) مع nbf = None (قطعة فارغة)
+        let nbf_zero_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            2_600,
+            Some(0),
+            None,
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+        verify_gateway_packet(&nbf_zero_wire, &hybrid, &policy)
+            .expect("nbf = Some(0) must encode as 8-byte BE piece distinct from None");
+    }
+
+    #[test]
+    fn milestone_rejects_malformed_mac_field_on_complete_packet() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // حزمة مكتملة بجميع الحقول الإلزامية لكن بطول 16 بايت فقط لـ TAG_MAC بدل 32 بايت
+        let mut payload = Vec::new();
+        encode_tlv(&mut payload, TAG_MAC, &[0xAA; 16]);
+        encode_tlv(&mut payload, TAG_JWT_ALG, b"HS256");
+        encode_tlv(&mut payload, TAG_JWT_KID, b"gw-key-2026.v1");
+        encode_tlv(&mut payload, TAG_JWT_ISS, b"https://idp.internal");
+        encode_tlv(&mut payload, TAG_JWT_AUD, b"pqc-gateway");
+        encode_tlv(&mut payload, TAG_JWT_EXP, &2_600u64.to_be_bytes());
+        encode_tlv(&mut payload, TAG_PKCE_DIGEST, &pkce);
+        encode_tlv(&mut payload, TAG_COMMAND, b"ping");
+
+        let wire = encode_frame(PROTOCOL_VERSION, 0, &payload);
+        assert_eq!(
+            verify_gateway_packet(&wire, &hybrid, &policy),
+            Err(GatewayError::MalformedField(TAG_MAC))
+        );
+    }
+
+    #[test]
+    fn milestone_rejects_missing_required_tlv_field() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // حزمة سليمة البنية ينقصها الحقل الإلزامي TAG_COMMAND
+        let mut payload = Vec::new();
+        encode_tlv(&mut payload, TAG_MAC, &[0xAA; 32]);
+        encode_tlv(&mut payload, TAG_JWT_ALG, b"HS256");
+        encode_tlv(&mut payload, TAG_JWT_KID, b"gw-key-2026.v1");
+        encode_tlv(&mut payload, TAG_JWT_ISS, b"https://idp.internal");
+        encode_tlv(&mut payload, TAG_JWT_AUD, b"pqc-gateway");
+        encode_tlv(&mut payload, TAG_JWT_EXP, &2_600u64.to_be_bytes());
+        encode_tlv(&mut payload, TAG_PKCE_DIGEST, &pkce);
+
+        let wire = encode_frame(PROTOCOL_VERSION, 0, &payload);
+        assert_eq!(
+            verify_gateway_packet(&wire, &hybrid, &policy),
+            Err(GatewayError::MissingField(TAG_COMMAND))
+        );
+    }
+
+    #[test]
+    fn milestone_rejects_truncated_tlv_stream() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // إطار ثنائي مكتمل يحمل تيار TLV مقطوعًا (سجل MAC يعلن 32 بايت لكنه لا يضم سوى بايتين)
+        let truncated_tlv = [TAG_MAC, 0x00, 0x20, 0xAA, 0xBB];
+        let wire = encode_frame(PROTOCOL_VERSION, 0, &truncated_tlv);
+        assert_eq!(
+            verify_gateway_packet(&wire, &hybrid, &policy),
+            Err(GatewayError::Tlv(TlvError::Truncated))
+        );
+    }
+
+    #[test]
+    fn milestone_enforces_jwt_temporal_claims_nbf_iat_and_lifetime() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+
+        // 1) nbf بعد now_unix + leeway_secs (2_031 > 2_030) => TokenNotYetValid
+        let not_yet_valid_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            2_600,
+            Some(2_031),
+            Some(1_950),
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+        assert_eq!(
+            verify_gateway_packet(&not_yet_valid_wire, &hybrid, &policy),
+            Err(GatewayError::Token(TokenValidationError::TokenNotYetValid))
+        );
+
+        // 2) نافذة زمنية فارغة أو معكوسة (nbf >= exp) => InvalidTimeWindow
+        let invalid_window_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            2_100,
+            Some(2_100),
+            Some(1_950),
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+        assert_eq!(
+            verify_gateway_packet(&invalid_window_wire, &hybrid, &policy),
+            Err(GatewayError::Token(TokenValidationError::InvalidTimeWindow))
+        );
+
+        // 3) وقت إصدار في المستقبل (iat > now_unix + leeway_secs) => InvalidIssuedAt
+        let invalid_iat_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            2_600,
+            Some(1_950),
+            Some(2_031),
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+        assert_eq!(
+            verify_gateway_packet(&invalid_iat_wire, &hybrid, &policy),
+            Err(GatewayError::Token(TokenValidationError::InvalidIssuedAt))
+        );
+
+        // 4) عمر الرمز يتجاوز DEFAULT_MAX_TOKEN_AGE_SECS (exp - iat == 3_601 > 3_600) => TokenLifetimeExceeded
+        let lifetime_exceeded_wire = build_valid_packet(
+            0x01,
+            "HS256",
+            "gw-key-2026.v1",
+            "https://idp.internal",
+            "pqc-gateway",
+            1_950 + DEFAULT_MAX_TOKEN_AGE_SECS + 1,
+            Some(1_950),
+            Some(1_950),
+            &pkce,
+            b"transfer",
+            &hybrid,
+        );
+        assert_eq!(
+            verify_gateway_packet(&lifetime_exceeded_wire, &hybrid, &policy),
+            Err(GatewayError::Token(
+                TokenValidationError::TokenLifetimeExceeded
+            ))
         );
     }
 }
