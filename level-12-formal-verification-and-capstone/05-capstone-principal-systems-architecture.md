@@ -2,7 +2,7 @@
 
 مهندس النظم الرئيسي لا يبني ميزات متناثرة؛ بل يجمع طبقات المستويات الاثني عشر في **نظام مصغّر متكامل (`capstone_system`)** يفصل النواة النقية القابلة للبرهان الصوري (`protocol` + `queue` تحت `#![forbid(unsafe_code)]`) عن غلاف التشغيل غير المتزامن (`tokio` `service` بالضغط العكسي والإغلاق المنظّم)، ويخضعها جميعًا لطبقات تحقق متدرجة (`proptest` + `fuzz` + `Kani`).
 
-**خريطة الدرس:** نبدأ بمعمارية نظام التخرج المتكامل (`capstone_system`) الذي يربط المستويات الاثني عشر، ثم نبني خط أنابيب مصغّرًا (`protocol -> RingQueue`) بلا `panic!`، ونفكّك تواقيعه المعقّدة قبل تحدي التخرج المعماري.
+**خريطة الدرس:** نبدأ بمعمارية نظام التخرج المتكامل (`capstone_system`) الذي يربط المستويات الاثني عشر، ثم نبني خط أنابيب مصغّرًا (`protocol -> BoundedStack`) بلا `panic!`، ونفكّك تواقيعه المعقّدة قبل تحدي التخرج المعماري.
 
 ## معمارية نظام التخرج المتكامل (`capstone_system`)
 
@@ -47,7 +47,7 @@
 | **L9–L10 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
 
-## مثال عملي: خط أنابيب مصغّر (`protocol -> RingQueue`) بلا `panic!`
+## مثال عملي: خط أنابيب مصغّر (`protocol -> BoundedStack`) بلا `panic!`
 
 ```rust
 #![forbid(unsafe_code)]
@@ -72,30 +72,25 @@ fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
     Ok(Frame { seq, payload })
 }
 
-struct BoundedFifo<T, const N: usize> {
+struct BoundedStack<T, const N: usize> {
     slots: [Option<T>; N],
-    read_idx: usize,
-    write_idx: usize,
-    count: usize,
+    top: usize,
 }
 
-impl<T, const N: usize> BoundedFifo<T, N> {
+impl<T, const N: usize> BoundedStack<T, N> {
     fn new() -> Self {
-        Self { slots: core::array::from_fn(|_| None), read_idx: 0, write_idx: 0, count: 0 }
+        Self { slots: core::array::from_fn(|_| None), top: 0 }
     }
-    fn enqueue(&mut self, item: T) -> Result<(), T> {
-        if self.count == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء
-        self.slots[self.write_idx] = Some(item);
-        self.write_idx = if self.write_idx + 1 == N { 0 } else { self.write_idx + 1 };
-        self.count += 1;
+    fn push(&mut self, item: T) -> Result<(), T> {
+        if self.top == N { return Err(item); } // ضغط عكسي صريح عند الامتلاء (يشمل N == 0)
+        self.slots[self.top] = Some(item);
+        self.top += 1;
         Ok(())
     }
-    fn dequeue(&mut self) -> Option<T> {
-        if self.count == 0 { return None; }
-        let item = self.slots[self.read_idx].take();
-        self.read_idx = if self.read_idx + 1 == N { 0 } else { self.read_idx + 1 };
-        self.count -= 1;
-        item
+    fn pop(&mut self) -> Option<T> {
+        if self.top == 0 { return None; }
+        self.top -= 1;
+        self.slots[self.top].take()
     }
 }
 
@@ -104,11 +99,12 @@ fn main() {
     let frame = decode_frame(&wire_ok).expect("valid frame");
     assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
 
-    let mut q: BoundedFifo<u16, 2> = BoundedFifo::new();
-    assert_eq!(q.enqueue(frame.seq), Ok(()));
-    assert_eq!(q.enqueue(8), Ok(()));
-    assert_eq!(q.enqueue(9), Err(9)); // رفض صريح بدل OOM أو panic!
-    assert_eq!(q.dequeue(), Some(7));
+    let mut stack: BoundedStack<u16, 2> = BoundedStack::new();
+    assert_eq!(stack.push(frame.seq), Ok(()));
+    assert_eq!(stack.push(8), Ok(()));
+    assert_eq!(stack.push(9), Err(9)); // رفض صريح بدل OOM أو panic!
+    assert_eq!(stack.pop(), Some(8));
+    assert_eq!(stack.pop(), Some(7));
     println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
 }
 ```

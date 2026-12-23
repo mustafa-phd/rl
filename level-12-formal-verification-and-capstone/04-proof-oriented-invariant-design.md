@@ -4,58 +4,65 @@
 
 وبالتوازي مع ذلك، ميّز بدقة بين **ثوابت السلامة (`Safety Invariants`)** و **ثوابت الصلاحية (`Validity Invariants`)** قبل تطبيق **هرم الثقة المتدرج**.
 
-**خريطة الدرس:** نبدأ بمثال `BoundedIndex<const N: usize>` والفرق بين ضمان النوع وحذف LLVM لفحص الحدود، ثم نطبّق `Sealed Typestate` مع `PhantomData<fn() -> S>` ومبدأ `Parse, Don't Validate`، ثم نميّز بين ثوابت السلامة والصلاحية، ونختم بنمط النواة الوظيفية والغلاف الإمرائي.
+**خريطة الدرس:** نبدأ بمثال `RegisterId<const BANKS: usize>` والفرق بين ضمان النوع وحذف LLVM لفحص الحدود، ثم نطبّق `Sealed Typestate` مع `PhantomData<fn() -> P>` ومدقّق تشفيري (`HandshakeVerifier`) يقضي على العمى المنطقي (`Boolean Blindness`)، يليه مبدأ `Parse, Don't Validate`، ثم التمييز بين ثوابت السلامة والصلاحية، ونختم بنمط النواة الوظيفية والغلاف الإمرائي.
 
-## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`BoundedIndex<N>`) يضمن عدم الـ `panic!`
+## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`RegisterId<BANKS>`) يضمن عدم الـ `panic!`
 
 ```rust
-// ثابت رياضي محروس بالنوع: أي قيمة من BoundedIndex<N> مضمونة دائمًا أن تكون < N
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct BoundedIndex<const N: usize>(usize);
+#![forbid(unsafe_code)]
 
-impl<const N: usize> BoundedIndex<N> {
-    // بوابة الإنشاء الوحيدة (Constructor Invariant): تُفحص مرة واحدة عند البناء!
-    fn new(idx: usize) -> Option<Self> {
-        (idx < N).then_some(Self(idx))
+// ثابت رياضي محروس بالنوع بتمثيل مضغوط (1 بايت):
+// أي قيمة من RegisterId<BANKS> مضمونة دائمًا أن تحقق usize::from(self.0) < BANKS
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct RegisterId<const BANKS: usize>(u8);
+
+impl<const BANKS: usize> RegisterId<BANKS> {
+    // بوابة الإنشاء الوحيدة (Constructor Invariant): تُفحص مرة واحدة عند تحليل بايت السلك!
+    fn from_wire(raw: u8) -> Option<Self> {
+        (usize::from(raw) < BANKS).then_some(Self(raw))
     }
-    fn get(self) -> usize { self.0 }
+
+    fn as_usize(self) -> usize {
+        usize::from(self.0)
+    }
 }
 
 // نواة نقية سهلة البرهنة (بلا I/O ولا Heap ولا panic!)
-fn read_slot<T: Copy, const N: usize>(table: &[T; N], idx: BoundedIndex<N>) -> T {
-    // يضمن النوع BoundedIndex<N> استحالة وقوع panic! هنا منطقيًا لأن idx < N محروس بالبوابة؛
+fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>) -> u32 {
+    // يضمن النوع RegisterId<BANKS> استحالة وقوع panic! هنا منطقيًا لأن id.as_usize() < BANKS؛
     // أما حذف LLVM لتعليمة فحص الحدود (Bounds-Check Elision) فيعتمد على التضمين (Inlining)
     // ورؤية المترجم لشرط البناء، ويجب التحقق منه فعليًا عبر `cargo asm --release`!
-    table[idx.get()]
+    regs[id.as_usize()]
 }
 
 fn main() {
-    let table = [10u32, 20, 30, 40];
-    let idx = BoundedIndex::<4>::new(2).unwrap();
-    assert_eq!(read_slot(&table, idx), 30);
-    assert!(BoundedIndex::<4>::new(4).is_none());
-    println!("proof-oriented BoundedIndex verified");
+    let regs = [0x10u32, 0x20, 0x30, 0x40];
+    let id = RegisterId::<4>::from_wire(2).unwrap();
+    assert_eq!(core::mem::size_of::<RegisterId<4>>(), 1);
+    assert_eq!(load_register(&regs, id), 0x30);
+    assert!(RegisterId::<4>::from_wire(4).is_none());
+    println!("proof-oriented RegisterId verified");
 }
 ```
 
 **تصحيح هندسي حاسم (النوع مقابل مُحسِّن LLVM):**
 
-- يضمن `BoundedIndex<N>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `idx < N`، **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!**
-- إذا فُصلت `read_slot` عن `BoundedIndex::new` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < N` ويُبقي `panic_bounds_check`؛ تحقّق دائمًا بـ **`cargo asm --release`** ([الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
+- يضمن `RegisterId<BANKS>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `usize::from(raw) < BANKS`، **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!**
+- إذا فُصلت `load_register` عن `RegisterId::from_wire` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < BANKS` ويُبقي `panic_bounds_check`؛ تحقّق دائمًا بـ **`cargo asm --release`** ([الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
 
 ```bash
 # إذا ظهر `core::panicking::panic_bounds_check` في الناتج ففحص الحدود ما زال موجودًا!
-cargo asm --release my_crate::read_slot
+cargo asm --release my_crate::load_register
 ```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
 
-- **`BoundedIndex<const N: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `N` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `BoundedIndex<4>` و `BoundedIndex<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك فهرسة `[u32; 4]` بفهرس `BoundedIndex<8>`!
-- **الانتقالات المختومة (`Transaction<S: TxState>` بـ `PhantomData<fn() -> S>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Draft → Signed → Committed`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
-  - **لماذا `PhantomData<fn() -> S>` بدل `PhantomData<S>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<S>` و `PhantomData<fn() -> S>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `S`، لكن بينهما فارقان حاسمان:
-    - **`PhantomData<S>`** يخبر المترجم أن الهيكل **يملك** قيمة من `S`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `S` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `S` إلى `Transaction<S>` (فيمنع نقل المعاملة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
-    - **`PhantomData<fn() -> S>`** يمثّل مؤشّر دالة يُعيد `S` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `S`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `S`!
-  - **لماذا `pub struct Draft(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Committed(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `TxState` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
+- **`RegisterId<const BANKS: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `BANKS` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `RegisterId<4>` و `RegisterId<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك قراءة مصفوفة `[u32; 4]` بمعرّف `RegisterId<8>`!
+- **الانتقالات المختومة (`Session<P: Phase>` بـ `PhantomData<fn() -> P>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Disconnected → Handshaking → Authenticated`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
+  - **لماذا `PhantomData<fn() -> P>` بدل `PhantomData<P>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<P>` و `PhantomData<fn() -> P>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `P`، لكن بينهما فارقان حاسمان:
+    - **`PhantomData<P>`** يخبر المترجم أن الهيكل **يملك** قيمة من `P`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `P` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `P` إلى `Session<P>` (فيمنع نقل الجلسة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
+    - **`PhantomData<fn() -> P>`** يمثّل مؤشّر دالة يُعيد `P` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `P`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `P`!
+  - **لماذا `pub struct Disconnected(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Authenticated(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `Phase` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 
 #### بوابات البناء (`Smart Constructors`: `bool::then_some` مقابل `bool::then`)
 
@@ -84,88 +91,123 @@ fn main() {
 
 ---
 
-## تطبيق `Sealed Typestate` لتقليص عبء البرهان الصوري (`Transaction<S>`)
+## تطبيق `Sealed Typestate` بمدقّق تشفيري بدل العمى المنطقي (`Session<P>`)
 
-بتطبيق قواعد `Typestate` المختوم أعلاه على آلة المعاملات `Transaction<S>`، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية (مثل اعتماد معاملة غير موقّعة أو إعادة توقيعها)، فلا يبقى على `Kani`/`Verus`/`Creusot` سوى إثبات منطق التوقيع والمبالغ نفسه:
+بتطبيق قواعد `Typestate` المختوم على بروتوكول مصافحة اتصال (`Disconnected → Handshaking → Authenticated`)، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية؛ لكن **لا يكفي الختم وحده** إذا قبلت دالة الانتقال معاملًا منطقيًا خامًا مثل `authenticate(self, key_ok: bool)`!
+
+- **العمى المنطقي (`Boolean Blindness`):** القيمة `true` لا تحمل أي دليل على **ماذا** فُحص أو **بأي** مفتاح؛ يمكن لأي مستدعٍ تمرير `session.authenticate(true)` مباشرةً وتزوير حالة `Authenticated` دون لمس أي توقيع أو `MAC`!
+- **الانتقال المربوط بمدقّق (`Verifier-Bound Transition`):** بقبول `(mac: &[u8], verifier: &impl HandshakeVerifier)` تُجبر بوابة الانتقال على ربط التحقق فعليًا بحقول الجلسة `(session_id, peer_nonce)` وببايتات الوسم؛ وعند الرفض تُعيد `Err(self)` لإبقاء الجلسة في `Handshaking` دون فقدانها.
 
 ```text
-  تدفق الانتقالات الخطّية (Move Semantics) المحروس وقت الترجمة:
+  تدفق المصافحة المختوم والمربوط بمدقّق (Verifier-Gated Move Semantics):
 
-  Transaction<Draft> ── sign(true) ──► Transaction<Signed> ── commit() ──► Transaction<Committed>
-         │     ▲                                                                   │
-   sign(false) │ (يُعيد Draft)                                                receipt()
-         └─────┘                                                             (مسموح هنا فقط)
+  Session<Disconnected> ── begin_handshake(nonce) ──► Session<Handshaking>
+                                                          │        ▲
+                                   authenticate(mac, &v)  │        │ Err(self) عند رفض MAC
+                                    [Ok: MAC صحيح]        ▼        │
+                                                    Session<Authenticated> ──► channel_binding()
 
-  ✘ draft.commit()          => خطأ ترجمة E0599 (الانتقال غير معرّف على Draft)
-  ✘ Committed(())           => خطأ ترجمة E0423 (هيكل صف بحقل خاص؛ والهياكل المسماة تُصدر E0451)
-  ✘ impl TxState for Forged => خطأ ترجمة (mod sealed يمنع التزوير)
+  ✘ disconnected.channel_binding() => خطأ ترجمة E0599 (غير معرّفة إلا على Authenticated)
+  ✘ Authenticated(())              => خطأ ترجمة E0423 (هيكل صف بحقل خاص؛ والهياكل المسماة E0451)
+  ✘ impl Phase for Forged          => خطأ ترجمة E0277 (mod sealed يمنع التزوير)
 ```
 
-وفيما يلي التنفيذ الكامل لآلة الحالة المختومة `Transaction<S>` بصفر كلفة تشغيل للعلامة (`size_of == 16` بايت فقط):
+وفيما يلي التنفيذ الكامل لآلة المصافحة `Session<P>` بصفر كلفة تشغيل للعلامة (`size_of == 16` بايت فقط) وتحت `#![forbid(unsafe_code)]`:
 
 ```rust
-mod tx {
-    use std::marker::PhantomData;
+#![forbid(unsafe_code)]
 
-    mod sealed {
-        pub trait Sealed {}
+mod handshake {
+    use core::marker::PhantomData;
+
+    mod sealed { pub trait Sealed {} }
+    pub trait Phase: sealed::Sealed {}
+
+    pub struct Disconnected(());
+    pub struct Handshaking(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Disconnected {}
+    impl sealed::Sealed for Handshaking {}
+    impl sealed::Sealed for Authenticated {}
+    impl Phase for Disconnected {}
+    impl Phase for Handshaking {}
+    impl Phase for Authenticated {}
+
+    // مدقّق مصافحة يربط الانتقال فعليًا بـ (session_id, peer_nonce) بدل bool خام
+    pub trait HandshakeVerifier {
+        fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool;
     }
 
-    pub trait TxState: sealed::Sealed {}
+    pub struct KeyedMacVerifier { secret: u64 }
 
-    // حالات صفرية الحجم مختومة (لا يمكن لأي وحدة خارجية تنفيذ TxState)
-    pub struct Draft(());
-    pub struct Signed(());
-    pub struct Committed(());
+    impl KeyedMacVerifier {
+        pub const fn new(secret: u64) -> Self { Self { secret } }
 
-    impl sealed::Sealed for Draft {}
-    impl sealed::Sealed for Signed {}
-    impl sealed::Sealed for Committed {}
-    impl TxState for Draft {}
-    impl TxState for Signed {}
-    impl TxState for Committed {}
-
-    pub struct Transaction<S: TxState> {
-        id: u64,
-        amount: u64,
-        _state: PhantomData<fn() -> S>, // 0 بايت: علامة نوع بلا ملكية ولا تسرّب !Send
-    }
-
-    impl Transaction<Draft> {
-        pub fn new(id: u64, amount: u64) -> Self {
-            Self { id, amount, _state: PhantomData }
-        }
-
-        // تستهلك self (Move) فتستحيل إعادة توقيع نفس المسودة أو تعديلها لاحقًا!
-        pub fn sign(self, key_ok: bool) -> Result<Transaction<Signed>, &'static str> {
-            if !key_ok { return Err("invalid signature"); }
-            Ok(Transaction { id: self.id, amount: self.amount, _state: PhantomData })
+        pub const fn compute_mac(&self, session_id: u64, peer_nonce: u64) -> [u8; 8] {
+            let tag = self.secret.wrapping_add(session_id.rotate_left(13))
+                ^ peer_nonce.rotate_right(11)
+                ^ session_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            tag.to_be_bytes()
         }
     }
 
-    impl Transaction<Signed> {
-        pub fn commit(self) -> Transaction<Committed> {
-            Transaction { id: self.id, amount: self.amount, _state: PhantomData }
+    impl HandshakeVerifier for KeyedMacVerifier {
+        fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool {
+            if mac.len() != 8 { return false; }
+            let expected = self.compute_mac(session_id, peer_nonce);
+            // مقارنة تجميعية للتوضيح؛ في الإنتاج استخدم subtle::ConstantTimeEq مع HMAC/AEAD
+            let mut diff = 0u8;
+            for (e, m) in expected.iter().zip(mac.iter()) { diff |= e ^ m; }
+            diff == 0
         }
     }
 
-    impl Transaction<Committed> {
-        pub fn receipt(&self) -> (u64, u64) { (self.id, self.amount) }
+    pub struct Session<P: Phase> {
+        session_id: u64,
+        peer_nonce: u64,
+        _phase: PhantomData<fn() -> P>, // 0 بايت: بلا ملكية ولا تسرّب !Send
+    }
+
+    impl Session<Disconnected> {
+        pub const fn new(session_id: u64) -> Self {
+            Self { session_id, peer_nonce: 0, _phase: PhantomData }
+        }
+        pub const fn begin_handshake(self, peer_nonce: u64) -> Session<Handshaking> {
+            Session { session_id: self.session_id, peer_nonce, _phase: PhantomData }
+        }
+    }
+
+    impl Session<Handshaking> {
+        pub fn authenticate(
+            self,
+            mac: &[u8],
+            verifier: &impl HandshakeVerifier,
+        ) -> Result<Session<Authenticated>, Self> {
+            if verifier.verify_mac(self.session_id, self.peer_nonce, mac) {
+                Ok(Session { session_id: self.session_id, peer_nonce: self.peer_nonce, _phase: PhantomData })
+            } else {
+                Err(self)
+            }
+        }
+    }
+
+    impl Session<Authenticated> {
+        pub const fn channel_binding(&self) -> (u64, u64) { (self.session_id, self.peer_nonce) }
     }
 }
 
 fn main() {
-    use std::mem::size_of;
-    // إثبات أن PhantomData<fn() -> S> لا يضيف أي بايت على الإطلاق (8 + 8 = 16 بايت فقط)
-    assert_eq!(size_of::<tx::Transaction<tx::Draft>>(), 16);
-    assert_eq!(size_of::<tx::Transaction<tx::Committed>>(), 16);
+    use core::mem::size_of;
+    assert_eq!(size_of::<handshake::Session<handshake::Disconnected>>(), 16);
+    assert_eq!(size_of::<handshake::Session<handshake::Authenticated>>(), 16);
 
-    let draft = tx::Transaction::new(7, 500);
-    // لا يمكن استدعاء draft.commit() هنا — خطأ ترجمة لأن commit معرّفة فقط على Transaction<Signed>!
-    let signed = draft.sign(true).unwrap();
-    let committed = signed.commit();
-    assert_eq!(committed.receipt(), (7, 500));
-    println!("sealed typestate transitions verified at compile time (0B overhead)");
+    let verifier = handshake::KeyedMacVerifier::new(0xA11C_E501_2026);
+    let hs = handshake::Session::new(42).begin_handshake(9001);
+    let hs = hs.authenticate(b"forged!!", &verifier).err().expect("invalid MAC must fail");
+    let valid_mac = verifier.compute_mac(42, 9001);
+    let auth = hs.authenticate(&valid_mac, &verifier).ok().expect("valid MAC must succeed");
+    assert_eq!(auth.channel_binding(), (42, 9001));
+    println!("verifier-gated sealed typestate verified (0B overhead)");
 }
 ```
 
@@ -308,13 +350,13 @@ fn main() {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **تجنّب انفجار الحالات (`State Explosion`):**
-  - استبدل الثوابت الضمنية المنتشرة في التعليقات بـ **أنواع صريحة** (`NonZeroUsize`, `BoundedIndex<N>`, `Typestate`).
+  - استبدل الثوابت الضمنية المنتشرة في التعليقات بـ **أنواع صريحة** (`NonZeroUsize`, `RegisterId<BANKS>`, `Typestate`).
   - قسّم الدالة الضخمة إلى دوال فرعية صغيرة لكل منها عقد مستقل (**Modular Verification**)؛ في التحقق الصوري، إثبات 5 دوال صغيرة أسرع بمئات المرات من إثبات دالة واحدة ضخمة!
 - **حدود نظام الأنواع وحده:** نظام الأنواع لا يُثبت كل شيء بسهولة (مثل خواص التشفير أو تعقيد الحسابات العددية على مصفوفات ديناميكية الطول)؛ عند هذه النقطة يسلّم نظام الأنواع الراية إلى **Kani** و **Verus** فوق نواة نقية صغيرة.
 
 ## خطأ شائع
 
-> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `BoundedIndex<N>` يحذف فحص الحدود في LLVM تلقائيًا دون فحص التجميع.
+> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `RegisterId<BANKS>` يحذف فحص الحدود في LLVM تلقائيًا دون فحص التجميع.
 > **التصحيح:** أي ثابت لا تحرسه **الخصوصية (`private` fields + وحدة مستقلة)** ليس ثابتًا حقيقيًا بل أمنية! احرس كل ثابت بوحدة مغلقة، وافصل دائمًا بين **ضمان عدم الـ `panic!` بالنوع** وبين **حذف فحص الحدود في LLVM** الذي يُؤكَّد فقط عبر `cargo asm --release`.
 
 ## توقّع النتيجة

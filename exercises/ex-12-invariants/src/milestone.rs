@@ -101,6 +101,68 @@ impl<S: TransferState, const ACCOUNTS: usize> TransferRequest<S, ACCOUNTS> {
     }
 }
 
+/// سمة التحقق من تفويض طلب التحويل [`TransferRequest`] المرتبطة بـ `(from, to, amount, seq)`
+/// وشريحة رمز التفويض، لمنع العمى المنطقي (`authorized: bool`) وقت الترجمة.
+pub trait TransferAuthVerifier {
+    /// يتحقق من صحة `token` لتفويض التحويل من `from` إلى `to` بمبلغ `amount` ورقم تسلسل `seq`.
+    fn verify_transfer_auth(
+        &self,
+        from: usize,
+        to: usize,
+        amount: u64,
+        seq: u64,
+        token: &[u8],
+    ) -> bool;
+}
+
+/// مدقّق تفويض حتمي بصفر تبعيات خارجية يربط رمز التفويض بـ `(from, to, amount, seq)` ومفتاح سري.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyedTransferVerifier {
+    key: u64,
+}
+
+impl KeyedTransferVerifier {
+    /// يُنشئ مدقّق تفويض مرتبطًا بمفتاح سري.
+    pub const fn new(key: u64) -> Self {
+        Self { key }
+    }
+
+    /// يحسب رمز التفويض الحتمي المربوط بـ `(from, to, amount, seq)` والمفتاح السري.
+    pub const fn compute_token(&self, from: usize, to: usize, amount: u64, seq: u64) -> [u8; 8] {
+        let from_u64 = from as u64;
+        let to_u64 = to as u64;
+        let mixed = self
+            .key
+            .wrapping_add(from_u64.rotate_left(7))
+            .wrapping_add(to_u64.rotate_left(23))
+            ^ amount.rotate_right(11)
+            ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed.to_be_bytes()
+    }
+}
+
+impl TransferAuthVerifier for KeyedTransferVerifier {
+    fn verify_transfer_auth(
+        &self,
+        from: usize,
+        to: usize,
+        amount: u64,
+        seq: u64,
+        token: &[u8],
+    ) -> bool {
+        if token.len() != 8 {
+            return false;
+        }
+        let expected = self.compute_token(from, to, amount, seq);
+        // مقارنة تجميعية للتمرين الخالي من التبعيات؛ في الإنتاج استخدم `subtle::ConstantTimeEq` مع HMAC/AEAD.
+        let mut diff = 0u8;
+        for (e, t) in expected.iter().zip(token.iter()) {
+            diff |= e ^ t;
+        }
+        diff == 0
+    }
+}
+
 impl<const ACCOUNTS: usize> TransferRequest<Pending, ACCOUNTS> {
     /// أنشئ طلب تحويل في حالة [`Pending`].
     ///
@@ -115,15 +177,19 @@ impl<const ACCOUNTS: usize> TransferRequest<Pending, ACCOUNTS> {
         todo!("تحقق من اختلاف الحسابين وأنشئ TransferRequest<Pending, ACCOUNTS>")
     }
 
-    /// فوّض طلب التحويل بالانتقال الخطّي (`Move`):
-    /// - عند `authorized == true`: أعد `Ok(TransferRequest<Authorized, ACCOUNTS>)` بالبيانات نفسها.
-    /// - عند `authorized == false`: أعد `Err(self)` لإبقاء الطلب في حالة [`Pending`].
+    /// فوّض طلب التحويل بالانتقال الخطّي (`Move`) المرتبط بمدقّق التفويض [`TransferAuthVerifier`]:
+    /// - عند اجتياز `verifier.verify_transfer_auth(self.from.get(), self.to.get(), self.amount.get(), self.seq, token)`:
+    ///   أعد `Ok(TransferRequest<Authorized, ACCOUNTS>)` بالبيانات نفسها.
+    /// - عند فشل التحقق: أعد `Err(self)` لإبقاء الطلب في حالة [`Pending`] دون تعديل.
     #[expect(unused_variables, reason = "تحدي بداية غير محلول حتى يكمله المتعلّم")]
     pub fn authorize(
         self,
-        authorized: bool,
+        token: &[u8],
+        verifier: &impl TransferAuthVerifier,
     ) -> Result<TransferRequest<Authorized, ACCOUNTS>, Self> {
-        todo!("انقل الطلب إلى Authorized عند التفويض أو أعد Err(self)")
+        todo!(
+            "تحقّق من التفويض عبر verifier.verify_transfer_auth ثم انقل الطلب إلى Authorized أو أعد Err(self)"
+        )
     }
 }
 
@@ -328,13 +394,19 @@ mod tests {
             Err(LedgerError::SameAccount)
         );
 
+        let verifier = KeyedTransferVerifier::new(0xA070_1212_5EED_9999);
         let pending = TransferRequest::new(a0, a1, amt30, 10).expect("طلب تحويل صالح");
         let pending = pending
-            .authorize(false)
-            .expect_err("رفض التفويض يجب أن يُبقي الطلب في Pending");
+            .authorize(&[], &verifier)
+            .expect_err("رمز التفويض الفارغ يجب أن يُبقي الطلب في Pending");
+        let wrong_seq_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 11);
+        let pending = pending
+            .authorize(&wrong_seq_token, &verifier)
+            .expect_err("رمز التفويض المربوط برقم تسلسل مختلف يجب أن يُرفض ويُبقي الطلب في Pending");
+        let valid_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 10);
         let authorized = pending
-            .authorize(true)
-            .expect("التفويض الصالح ينقل الطلب إلى Authorized");
+            .authorize(&valid_token, &verifier)
+            .expect("التفويض الصالح المربوط بـ (from, to, amount, seq) ينقل الطلب إلى Authorized");
 
         let settled = ledger.apply(authorized).expect("التحويل الأول يجب أن ينجح");
         assert_eq!(settled.from(), a0);
@@ -349,9 +421,10 @@ mod tests {
         assert!(ledger.verify_conservation());
 
         // رفض إعادة التشغيل أو رقم تسلسل غير رتيب دون تغيير حالة الدفتر
+        let replay_token = verifier.compute_token(a1.get(), a2.get(), amt30.get(), 10);
         let replay = TransferRequest::new(a1, a2, amt30, 10)
             .expect("طلب صالح بنيويًا")
-            .authorize(true)
+            .authorize(&replay_token, &verifier)
             .expect("تفويض صالح");
         let (err, returned) = ledger
             .apply(replay)
@@ -361,9 +434,10 @@ mod tests {
         assert_eq!(ledger.applied_txs(), 1);
 
         // رفض الرصيد غير الكافي مع ذرية كاملة
+        let overdraft_token = verifier.compute_token(a2.get(), a0.get(), amt200.get(), 11);
         let overdraft = TransferRequest::new(a2, a0, amt200, 11)
             .expect("طلب صالح بنيويًا")
-            .authorize(true)
+            .authorize(&overdraft_token, &verifier)
             .expect("تفويض صالح");
         let (err, _) = ledger
             .apply(overdraft)
@@ -455,6 +529,7 @@ mod tests {
     #[test]
     fn milestone_property_harness_preserves_conservation_and_drain_invariants() {
         let mut seed = 0xC0DE_1212_5EED_CAFEu64;
+        let verifier = KeyedTransferVerifier::new(0xC0DE_A070_1212_0001);
         let mut ledger = Ledger::new([1_000, 2_000, 3_000, 4_000]).expect("دفتر ابتدائي صالح");
         let mut queue: DrainQueue<TransferRequest<Authorized, 4>, 4> = DrainQueue::new();
 
@@ -480,10 +555,17 @@ mod tests {
                 let seq = next_seq;
                 next_seq += 1;
 
-                let auth = TransferRequest::new(from, to, amount, seq)
-                    .expect("حسابان مختلفان")
-                    .authorize(true)
-                    .expect("تفويض صالح");
+                let mut pending =
+                    TransferRequest::new(from, to, amount, seq).expect("حسابان مختلفان");
+                if step.is_multiple_of(17) {
+                    let forged =
+                        verifier.compute_token(from.get(), to.get(), amount.get(), seq + 1);
+                    pending = pending
+                        .authorize(&forged, &verifier)
+                        .expect_err("رمز التفويض المزوّر يجب أن يُرفض ويُعيد Pending");
+                }
+                let token = verifier.compute_token(from.get(), to.get(), amount.get(), seq);
+                let auth = pending.authorize(&token, &verifier).expect("تفويض صالح");
                 let _ = queue.submit(auth);
             } else if let Some(req) = queue.drain_next() {
                 let before_balances = [

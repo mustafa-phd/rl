@@ -2,7 +2,7 @@
 
 **Kani** (من AWS) هو مدقّق صوري لـ Rust يترجم دالتك عبر `MIR -> GotoC` إلى معادلات منطقية يحلّها **محرك SAT/SMT (`CBMC`)** ليُبرهن رياضيًا على **جميع المدخلات الممكنة** (مثل كل قيم `u64` البالغة $2^{64}$) أن الكود خالٍ من **`panic!` والفيضان الحسابي والقسمة على صفر ومؤشرات الذاكرة غير الصالحة (`null`/المتدلّية/خارج الحدود)** ويحقق شروط `assert!` — أو يُخرج **مثالًا مضادًا ملموسًا (`Counterexample`)** خلال ثوانٍ!
 
-**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لدالة حساب منتصف خالية من الفيضان مع حزمة برهان Kani، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[cfg(kani)]`، `#[kani::proof]`، و `#[kani::unwind(N)]`).
+**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لدالة قسمة سقفية خالية من الفيضان (`ceil_div_u32`) مع حزمة برهان Kani، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[cfg(kani)]`، `#[kani::proof]`، و `#[kani::unwind(N)]`).
 
 بعدها ننتقل إلى أدوات المهندس المتقدم في Kani: فحوصات القابلية للوصول **`kani::cover!`**، وتنفيذ **`kani::Arbitrary`** المخصّص، والعزل بـ **`#[kani::stub]`**، و **عقود الدوال التركيبية (`Function Contracts` مع `#[kani::stub_verified]`)**، وأخيرًا توليد اختبارات وحدة حتمية عبر **`--concrete-playback`**.
 
@@ -236,10 +236,10 @@ fn verify_caller_using_contract() {
 
 ```bash
 # يطبع اختبار #[test] جاهزًا يحوي القيم الملموسة التي كسرت البرهان:
-cargo kani --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=print
+cargo kani --harness prove_ceil_div_all_u32 -Z concrete-playback --concrete-playback=print
 
 # أو يدرجه تلقائيًا داخل الملف المصدري بجانب الحزمة:
-cargo kani --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=inplace
+cargo kani --harness prove_ceil_div_all_u32 -Z concrete-playback --concrete-playback=inplace
 ```
 
 بهذه الطريقة يُغلق المسار الهندسي بالكامل: **Kani يكتشف المثال المضاد النادر** ← **`--concrete-playback` يثبّته كاختبار وحدة سريع** يعمل في كل `git push`.
