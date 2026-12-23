@@ -2,7 +2,7 @@
 //!
 //! يثبت اختبار `compile_fail` استحالة تزوير حالة موثّقة عبر حزمة خارجية:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! use level_10_nostd::{FrameState, SecureFrame};
 //!
 //! struct ForgedVerified;
@@ -13,7 +13,7 @@
 //!
 //! كما يثبت استحالة استدعاء `payload()` على إطار غير موثّق:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0599
 //! use level_10_nostd::SecureFrame;
 //!
 //! let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x07, 0x10, 0x20];

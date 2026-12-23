@@ -5870,6 +5870,108 @@ class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
             self.assertIn("E0451", errors_bad[0])
             self.assertIn("E0423", errors_bad[0])
 
+    def test_bare_compile_fail_doctest_fails_without_uncoded_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "bare-doctest"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "bare-doctest"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+            lib_rs.write_text(
+                "//! ```compile_fail\n"
+                "//! let x: u32 = \"not a number\";\n"
+                "//! ```\n"
+                "pub struct Token;\n",
+                encoding="utf-8",
+            )
+            extracted = verify_course.extract_compile_fail_doctests(
+                lib_rs, lib_rs.read_text(encoding="utf-8")
+            )
+            self.assertEqual(len(extracted), 1)
+            self.assertEqual(extracted[0].expected_codes, ())
+            self.assertFalse(extracted[0].allow_uncoded)
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(stats.compile_fail_doctests_ok, 0)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("examples/bare-doctest/src/lib.rs:1", errors[0])
+            self.assertIn("bare `compile_fail` doctest", errors[0])
+            self.assertIn("verify: uncoded-compile-fail", errors[0])
+
+    def test_uncoded_compile_fail_marker_allows_bare_fence_only_when_adjacent_and_matching_prefix(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "uncoded-doctest"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "uncoded-doctest"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+            lib_rs.write_text(
+                "//! verify: uncoded-compile-fail\n"
+                "//! ```compile_fail\n"
+                "//! use std::marker::PhantomData;\n"
+                "//! struct Inv<T>(PhantomData<*mut T>);\n"
+                "//! fn shrink<'a>(x: Inv<&'static str>) -> Inv<&'a str> { x }\n"
+                "//! ```\n\n"
+                "/// verify: uncoded-compile-fail\n"
+                "/// ```compile_fail\n"
+                "/// compile_error!(\"custom uncoded diagnostic\");\n"
+                "/// ```\n"
+                "pub struct Item;\n",
+                encoding="utf-8",
+            )
+            extracted = verify_course.extract_compile_fail_doctests(
+                lib_rs, lib_rs.read_text(encoding="utf-8")
+            )
+            self.assertEqual(len(extracted), 2)
+            self.assertTrue(all(dt.expected_codes == () and dt.allow_uncoded for dt in extracted))
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+
+            # Non-adjacent marker (intervening prose line) and mismatched prefix must both fail.
+            lib_rs.write_text(
+                "//! verify: uncoded-compile-fail\n"
+                "//! intervening prose breaks adjacency\n"
+                "//! ```compile_fail\n"
+                "//! compile_error!(\"boom\");\n"
+                "//! ```\n\n"
+                "//! verify: uncoded-compile-fail\n"
+                "/// ```compile_fail\n"
+                "/// compile_error!(\"boom\");\n"
+                "/// ```\n"
+                "pub struct Item;\n",
+                encoding="utf-8",
+            )
+            stats_bad = verify_course.Stats()
+            errors_bad: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_bad, errors_bad
+                )
+            self.assertEqual(len(errors_bad), 2)
+            self.assertTrue(any("lib.rs:3" in e for e in errors_bad))
+            self.assertTrue(any("lib.rs:8" in e for e in errors_bad))
+
 
 class TestHardenedListLenAndSourceGuardrails(unittest.TestCase):
     def _valid_lesson(

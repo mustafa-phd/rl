@@ -223,14 +223,14 @@ impl TxState for Committed {}
 /// استخدام `PhantomData<fn() -> State>` بدل `PhantomData<State>` يفصل علامة الحالة
 /// عن الملكية فلا يسرّب `!Send`/`!Sync` إلى الهيكل، كما تمنع `mod sealed` حقن حالات خارجية:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use level_12_verification::{TxState, VerifiedTx};
 ///
 /// struct Forged;
 /// impl TxState for Forged {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use level_12_verification::VerifiedTx;
 ///
 /// let draft = VerifiedTx::new_draft(1, 500);

@@ -62,7 +62,7 @@ impl PinState for Pinned {}
 ///
 /// يمنع استدعاء `encrypt` أو `decrypt` على جلسة غير مثبَّتة (`NoiseSession<Unpinned>`):
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use level_11_security::noise_transport::establish_xx_session_pair;
 ///
 /// let (mut initiator, _responder) = establish_xx_session_pair().unwrap();
@@ -70,7 +70,7 @@ impl PinState for Pinned {}
 /// let _ = initiator.encrypt(b"unpinned");
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use level_11_security::noise_transport::establish_xx_session_pair;
 ///
 /// let (_initiator, mut responder) = establish_xx_session_pair().unwrap();
