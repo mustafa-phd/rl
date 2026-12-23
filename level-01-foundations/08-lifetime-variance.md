@@ -171,7 +171,7 @@ fn main() {
 | **`PhantomData<*const T>`** | — | **Covariant** | تباين طردي بلا ملكية Drop Check (لكن يلغي `Send`/`Sync`) |
 | **`PhantomData<*mut T>`** | — | **Invariant** | تباين ثابت بلا ملكية Drop Check (ويلغي `Send`/`Sync`) |
 
-- **قاعدة `Unpin` مع `PhantomData<T>` و `PhantomPinned`:** يرث `PhantomData<T>` السمة التلقائية **`Unpin`** من معامل النوع `T`؛ لذا يُلغي كلٌّ من **`PhantomData<PhantomPinned>`** و **`PhantomData<(*mut u8, PhantomPinned)>`** سمة `Unpin` (كما في `OpaqueCtx` في الدرس `7.3`)، بينما يبقى **`PhantomData<*mut T>`** متّسمًا بـ `Unpin` لأن `*mut T: Unpin`. لإخراج هيكل من `Unpin` (للأنواع ذاتية الإشارة و `Pin`)، استخدم **`std::marker::PhantomPinned`** مباشرةً كحقل أو داخل `PhantomData<...>` (كلاهما بحجم 0 بايت).
+- **قاعدة `Unpin` مع `PhantomData<T>` و `PhantomPinned`:** يرث `PhantomData<T>` السمة التلقائية **`Unpin`** من `T`؛ لذا يُلغي كلٌّ من **`PhantomData<PhantomPinned>`** و **`PhantomData<(*mut u8, PhantomPinned)>`** سمة `Unpin` (كما في `OpaqueCtx` في الدرس `7.3`)، بينما يبقى **`PhantomData<*mut T>`** متّسمًا بـ `Unpin` لأن `*mut T: Unpin`. لإخراج هيكل من `Unpin` (للأنواع ذاتية الإشارة و `Pin`)، ضَع **`std::marker::PhantomPinned`** كحقل أو داخل `PhantomData<...>` (حجمهما 0 بايت).
 
 ### فخّ `IterMut<'a, T>` عند إغفال `PhantomData<&'a mut T>`
 

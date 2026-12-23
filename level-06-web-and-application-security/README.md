@@ -75,7 +75,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security milestone
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة قبول الطلبات وسياسة الكاش غير المحلولة في `exercises/ex-06-web-security/src/milestone.rs` (`evaluate_gateway`: مصادقة `MFA`، عزل المستأجرين مع إخفاء `404`، `CSRF`/`CORS`، منع تجاوز الترقيعات، `Path Traversal`، `ORDER BY`، `SSRF`، `Open Redirect`، ومفتاح وترويسات الكاش) دون `unsafe` أو `unwrap()`، وأكمل التمارين الـ 27، وأصلح **4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-06-web-security/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة قبول الطلبات وسياسة الكاش غير المحلولة في `exercises/ex-06-web-security/src/milestone.rs` (`evaluate_gateway`: مصادقة `MFA`، عزل المستأجرين مع إخفاء `404`، `CSRF`/`CORS`، منع تجاوز الترقيعات، `Path Traversal`، `ORDER BY`، `SSRF`، `Open Redirect`، ومفتاح وترويسات الكاش) دون `unsafe` أو `unwrap()`.
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 27، وأصلح **4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-06-web-security/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

@@ -185,7 +185,8 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 موجّه **`axum::Router`** يشترط أن تكون الخدمة النهائية **معصومة من الأخطاء (`Error = std::convert::Infallible`)** لأن HTTP يجب أن يُرجع دائمًا استجابة صالحة (مثل `408` أو `503` أو `500`) لا أن يُسقط اتصال TCP بخطأ غير مُعالَج.
 - طبقات مثل `TimeoutLayer` و`LoadShedLayer` و`RateLimitLayer` تحوّل خطأ الخدمة إلى **`BoxError`** (خدمة **Fallible**).
 - لذلك لا يقبل `Router::layer(...)` تركيبها مباشرةً!
-- هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (كما في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم. أما في خدمات **`gRPC`** فينفّذ [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) طبقة مخصّصة هي **`GrpcStatusErrorLayer`** لتحويل `BoxError` إلى **`tonic::Status`** (`DEADLINE_EXCEEDED`/`RESOURCE_EXHAUSTED`/`INTERNAL`) مع إعادة `Error = Infallible`.
+- هنا يأتي دور **`axum::error_handling::HandleErrorLayer`** (في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)): يقف فوق الطبقات القابلة للفشل، يلتقط `BoxError`، يحوّله إلى `StatusCode` مناسب (`408`/`503`/`500`)، ويُعيد نوع الخطأ إلى **`Infallible`** حتى يرضى المترجم.
+  - **نظيرها في `gRPC`:** ينفّذ [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) طبقة **`GrpcStatusErrorLayer`** لتحويل `BoxError` إلى **`tonic::Status`** (`DEADLINE_EXCEEDED`/`RESOURCE_EXHAUSTED`/`INTERNAL`) مع إعادة `Error = Infallible`.
 - **لماذا يجب تخزين خطأ `poll_ready` واختصار `call`؟** إذا أعادت الخدمة الداخلية `Poll::Ready(Err(err))` في `poll_ready` (مثل `Overloaded` من `LoadShedLayer`)، فلا يجوز أبدًا تحويلها إلى `Poll::Ready(Ok(()))` ثم استدعاء `self.inner.call(req)` لأن ذلك يخرق عقد الضغط العكسي ثنائي الطور؛ بل يجب **حفظ الخطأ مؤقتًا (`pending_err`)** في `poll_ready`، ثم **اختصار `call`** وإرجاع رمز الخطأ المحوَّل مباشرةً دون لمس `self.inner.call`.
 - **منع تسريب الأخطاء الداخلية (`Internal Error Leakage`):** يجب ألا تُرجع معالجات `gRPC` ولا محوّلات الأخطاء (مثل `get_item` و`map_box_error_to_status`) أبدًا **`Status::internal(err.to_string())`** للعملاء الخارجيين — لأن ذلك يسرّب أخطاء قاعدة البيانات أو أسماء الجداول أو مسارات الملفات! سجّل التفاصيل داخليًا عبر **`tracing::error!`** (مع معرّف التتبع) وأرجع للعميل رسالة عامة فقط: **`Status::internal("internal error")`**.
 - **سقف حجم الرسائل المفكوكة (`max_decoding_message_size`):** يُعدّ **`max_decoding_message_size`** نظير `DefaultBodyLimit` في `tonic` (قيمته الافتراضية `4 MiB`)؛ شدّده على كل خدمة وفق حجم الحمولة المتوقع (مثل `64 KiB`) لمنع هجمات استنزاف الذاكرة (`OOM DoS`).
@@ -445,19 +446,24 @@ gRPC-Web Response Body (HTTP/1.1 or HTTP/2):
   أي إطار بعد 0x80 أو تكرار 0x80 أو CR/LF داخل القيمة يُرفض فورًا.
 ```
 
-1. **إدماج التذييلات داخل جسم الاستجابة (`Length-Prefixed Framing`):** بدل إرسال التذييلات كإطار HTTP/2 منفصل، يُرسل `gRPC-Web` كل الرسائل والتذييلات داخل الجسم نفسه بترويسة موحّدة من **5 بايتات**: `[1-byte flag][4-byte big-endian length][payload]`:
-   - **`0x00` (إطار بيانات Data Frame):** يحمل بايتات رسالة Protobuf غير مضغوطة (و`0x01` للمضغوطة).
-   - **`0x80` (إطار تذييلات ختامي Trailer Frame):** يحمل التذييلات النصية بصيغة HTTP/1 (`grpc-status: 0\r\ngrpc-message: ok\r\n`) في **نهاية الجسم فقط**، فيقرؤها عميل المتصفح فوق **HTTP/1.1 أو HTTP/2** بسلاسة.
-   - **قاعدة الإغلاق الصارمة وحدود فك الترميز:** يُسمح بصفر أو أكثر من إطارات `0x00` يتبعها **إطار `0x80` واحد على الأكثر**؛ أي إطار بعد `0x80` أو تكرار `0x80` يُرفض فورًا. كما يجب فرض 3 حدود صريحة (`max_frame_bytes` و`max_frames` و`max_total_bytes`) لمنع استنزاف الذاكرة أو المعالج بإغراق الإطارات الصغيرة.
-   - **الدفاع ضد حقن التذييلات (`Trailer CRLF Injection`):** لأن التذييلات تُفصل بـ `\r\n`، يجب التحقق قبل الترميز من أن كل مفتاح يتكون من محارف رمز HTTP صالحة فقط (رفض `:` والمسافات و`\r` و`\n` ومحارف التحكم)، وأن القيم خالية من `\r` و`\n` و`NUL` حتى لا يهرّب المهاجم سطر `grpc-status: 0` مزيفًا — وعند فك الترميز يُرفض أي `\r` أو `\n` منفرد أو مفتاح غير صالح.
-2. **نوعا المحتوى (`Content-Type`):**
-   - **`application/grpc-web+proto`:** نقل ثنائي مباشر (أصغر حجمًا وأسرع؛ مناسب لـ Unary وServer Streaming في المتصفحات الحديثة).
-   - **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و **Envoy**.
-   - *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و **Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
-3. **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). يجب على الخادم (`tower_http::cors::CorsLayer` مع `tonic_web::GrpcWebLayer` أو وكيل **Envoy**) ضبط الثلاثية كاملةً:
-   - **`Access-Control-Allow-Methods: POST`** (كل نداءات `gRPC-Web` تُرسل بـ `POST`).
-   - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
-   - **`Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`** وإلا سيحجب المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
+#### أ) تأطير البيانات والتذييلات (`Length-Prefixed Framing`)
+
+بدل إرسال التذييلات كإطار HTTP/2 منفصل، يُرسل `gRPC-Web` كل الرسائل والتذييلات داخل الجسم نفسه بترويسة موحّدة من **5 بايتات**: `[1-byte flag][4-byte big-endian length][payload]`:
+
+- **`0x00` (إطار بيانات Data Frame):** يحمل بايتات رسالة Protobuf غير مضغوطة (و`0x01` للمضغوطة).
+- **`0x80` (إطار تذييلات ختامي Trailer Frame):** يحمل التذييلات النصية بصيغة HTTP/1 (`grpc-status: 0\r\ngrpc-message: ok\r\n`) في **نهاية الجسم فقط**، فيقرؤها عميل المتصفح فوق **HTTP/1.1 أو HTTP/2** بسلاسة.
+- **قاعدة الإغلاق الصارمة وحدود فك الترميز:** يُسمح بصفر أو أكثر من إطارات `0x00` يتبعها **إطار `0x80` واحد على الأكثر**؛ أي إطار بعد `0x80` أو تكرار `0x80` يُرفض فورًا. كما يجب فرض 3 حدود صريحة (`max_frame_bytes` و`max_frames` و`max_total_bytes`) لمنع استنزاف الذاكرة أو المعالج بإغراق الإطارات الصغيرة.
+- **الدفاع ضد حقن التذييلات (`Trailer CRLF Injection`):** لأن التذييلات تُفصل بـ `\r\n`، يجب التحقق قبل الترميز من أن كل مفتاح يتكون من محارف رمز HTTP صالحة فقط (رفض `:` والمسافات و`\r` و`\n` ومحارف التحكم)، وأن القيم خالية من `\r` و`\n` و`NUL` حتى لا يهرّب المهاجم سطر `grpc-status: 0` مزيفًا — وعند فك الترميز يُرفض أي `\r` أو `\n` منفرد أو مفتاح غير صالح.
+
+#### ب) نوعا المحتوى (`Content-Type`) وسياسة `CORS` الإلزامية
+
+- **`application/grpc-web+proto`:** نقل ثنائي مباشر (أصغر حجمًا وأسرع؛ مناسب لـ Unary وServer Streaming في المتصفحات الحديثة).
+- **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و **Envoy**.
+- *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و **Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
+- **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). اضبط في `tower_http::cors::CorsLayer` (مع `tonic_web::GrpcWebLayer` أو **Envoy**) الثلاثية كاملةً:
+  - **`Access-Control-Allow-Methods: POST`** (كل نداءات `gRPC-Web` تُرسل بـ `POST`).
+  - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
+  - **`Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`** وإلا سيحجب المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
 
 ### 4. تحصين `gRPC` الإنتاجي (`Hardening`)
 
@@ -534,7 +540,9 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **ترتيب `ServiceBuilder` وفصل مهلة الميزانية الكلية عن مهلة المحاولة:** الطبقات تُنفّذ **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`. وعند استخدام `Retry`، ميّز صراحةً بين **مهلة الميزانية الكلية للطلب (`Total Request Budget Timeout`)** عبر وضع `TimeoutLayer` **خارج** `Retry`، و **مهلة المحاولة الواحدة (`Per-Attempt Timeout`)** عبر وضع `TimeoutLayer` ثانٍ **داخل** `Retry` حتى لا تبتلع محاولة بطيئة واحدة الميزانية الكلية وتُفشل فرص الإعادة.
+- **ترتيب `ServiceBuilder` وفصل مهلة الميزانية الكلية عن مهلة المحاولة:**
+  - تُنفّذ الطبقات **من الأعلى للأسفل**؛ ضع **`TraceLayer`** أولًا ليرصد الرفض من `LoadShed`/`RateLimit`/`Timeout`، وضع **`HandleErrorLayer`** فوق الطبقات القابلة للفشل في `Axum`.
+  - مع `Retry`، ميّز بين **مهلة الميزانية الكلية (`Total Request Budget Timeout`)** بوضع `TimeoutLayer` **خارج** `Retry`، و **مهلة المحاولة الواحدة (`Per-Attempt Timeout`)** بوضع `TimeoutLayer` ثانٍ **داخل** `Retry` حتى لا تبتلع محاولة بطيئة واحدة الميزانية الكلية.
 - **مطب `Service::clone` مع `poll_ready`:** عند استدعاء `let mut ready = svc.clone();` داخل معالج، لا تستنسخ خدمةً بعد أن نجحت `poll_ready` على النسخة الأصلية ثم تستدعي `call` على النسخة المستنسخة؛ النسخة المستنسخة لم تحجز تصريحًا! النمط الصحيح هو `std::mem::replace` بعد `poll_ready` (أو استخدام `tower::ServiceExt::oneshot`).
 - **توحيد المنظومة:** لأن **`Axum`** و **`tonic`** و **`hyper`** تتشارك `tower::Service`، يُعاد استخدام نفس `Layer` الأمني في REST و gRPC معًا.
 

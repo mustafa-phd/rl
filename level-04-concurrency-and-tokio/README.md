@@ -66,7 +66,9 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا: 27 قياسيًا + 4 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **31 اختبارًا** (**27** اختبارًا في الوضع القياسي: تمارين الخيوط النطاقية بحواجز تزامن، الضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST` بمتجهات مرجعية حتمية، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs` — بالإضافة إلى **4** اختبارات فحص نماذج شاملة بـ `loom` تكشف `Ordering::Relaxed` وغياب `fence(Ordering::Acquire)` حتميًا):
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **31 اختبارًا** (27 قياسيًا + 4 `loom`):
+  - **27 اختبارًا قياسيًا:** الخيوط النطاقية بحواجز تزامن، الضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST` بمتجهات مرجعية حتمية، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي `src/milestone.rs`.
+  - **4 اختبارات فحص نماذج بـ `loom`:** تكشف `Ordering::Relaxed` وغياب `fence(Ordering::Acquire)` حتميًا:
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics

@@ -55,6 +55,8 @@ fn main() {
 - **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
 - **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]`:** تُصرّف الدالة على `x86_64` وتفعّل `AVX2` داخلها (منذ **Rust 1.86** يجوز وضعها على `fn` آمنة)، لكن استدعاءها من مستدعٍ عادي يتطلب `unsafe` بعد فحص **`is_x86_feature_detected!("avx2")`** لتفادي **`SIGILL` / UB**.
 
+#### التطبيق العملي ومختبر البداية
+
 - **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` و **`scan_simd`** (64 بايت `AVX2`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و`prefix_xor` و`count_structural_commas` و`compute_escaped_mask_u64` و`validate_utf8_3lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 

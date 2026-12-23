@@ -94,7 +94,9 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs` (فحص نصوص عربية وإيموجي بـ `UTF-8` عبر `len()` و `chars().count()` و `char_indices()` و `is_char_boundary()` وبناء مسارات آمنة عبر `Path::components()` دون `unwrap()` على مدخلات خارجية)، وأكمل التمارين الـ 14، وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
+- **المخرج العملي (Standalone Milestone):**
+  - نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs` (فحص نصوص عربية وإيموجي بـ `UTF-8` عبر `len()` و `chars().count()` و `char_indices()` و `is_char_boundary()` وبناء مسارات آمنة عبر `Path::components()` دون `unwrap()` على مدخلات خارجية).
+  - أكمل التمارين الـ 14 وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/`، ثم قارن حلّك بـ [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

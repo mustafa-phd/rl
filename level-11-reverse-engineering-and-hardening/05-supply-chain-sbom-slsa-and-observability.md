@@ -10,7 +10,8 @@
 
 **حدود الملكية والترابط المنهجي:**
 
-- **الأسس السابقة:** يبني هذا الدرس (**11.5**) فوق [3.6 النشر على `Crates.io` و`SemVer`](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، ونظافة التبعيات وقت البناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وتأسيس `tracing` ومعقّمات LLVM في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
+- **أسس سلسلة التوريد السابقة:** يبني هذا الدرس (**11.5**) فوق [3.6 النشر على `Crates.io` و`SemVer`](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، ونظافة التبعيات وقت البناء (`Cargo.lock`/`--locked`، `build.rs`/`proc-macro`، `cargo-audit`/`cargo-deny`/`cargo-vet`) في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+- **أسس المراقبة السابقة:** يبني أيضًا على تأسيس `tracing` ومعقّمات LLVM في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
 - **نطاق هذا الدرس (`11.5`):** **توثيق الإصدارات بعد البناء** (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) و**المراقبة الموزَّعة** (`OpenTelemetry`/`OTLP` و`W3C Trace Context`).
 
 ### مستويات `SLSA v1.2` (`Build Track` `L1`–`L3` و `Source Track` `L1`–`L4`) وبيانات `in-toto`

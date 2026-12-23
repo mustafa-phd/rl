@@ -243,14 +243,20 @@ fn main() { corrupt_rodata(b"CONST"); }
 
 ### 2. فروق معمارية حاسمة: `CFI` مقابل `KCFI`، و `Intel CET` مقابل `ARM PAC+BTI`
 
+#### أ. `CFI` مقابل `KCFI` وخيارات `ARM64 PAC+BTI`
+
 - **`-Z sanitizer=cfi` مقابل `-Z sanitizer=kcfi`:**
   - **`CFI`** يبني **جداول قفز مركزية (Jump Tables)** لكل توقيع دالة وقت الربط عبر **LTO**؛ قبل كل استدعاء غير مباشر يتحقق أن المؤشر يقع داخل جدول التوقيع الصحيح. دقيق جدًا لكنه يفرض `-C lto -C embed-bitcode=yes -C codegen-units=1` ولا يناسب الوحدات المحمَّلة ديناميكيًا (`LKM`) أو الربط المنفصل.
   - **`KCFI`** يضع **وسم تجزئة للنوع (32-bit Type Hash)** مباشرةً قبل مقدمة كل دالة (عند إزاحة سالبة قبل أول تعليمة)، وقبل القفز يقرأ الوسم ويقارنه؛ لا يحتاج LTO (لكنه يشترط `-C panic=abort`) ولا يغيّر عناوين الدوال، لذا هو المعيار في **نواة Linux (`Rust-for-Linux`)** والمشغّلات.
 - **`ARM64` خيارات `leaf` و `b-key` في `-Z branch-protection=bti,pac-ret`:**
   - افتراضيًا توقّع `pac-ret` سجل العودة `x30` في الدوال غير الورقية (التي تحفظ `x30` على المكدس) باستخدام **A-Key**.
   - إضافة **`leaf`** تُلزم توقيع الدوال الورقية أيضًا؛ وإضافة **`b-key`** تستخدم **B-Key** بدل A-Key (مفيد لعزل سياق التوقيع، مع الانتباه لمتطلبات فك المكدس `unwinder`).
+
+#### ب. تعارض `Retpoline` مع `Intel CET` و `RELRO` وحدود دفاعات تدفق التحكم
+
 - **التعارض العتادي الحتمي بين `-Z retpoline` و `Intel CET` (`SHSTK`):** لا يجتمع **`-Z retpoline`** أبدًا مع **`-Z cf-protection=full`** أو **`-Z cf-protection=return`** (كلاهما يفعّل `SHSTK`)، بينما يفعّل **`-Z cf-protection=branch`** آلية `IBT` وحدها دون `SHSTK`:
-  - **لماذا ينهار البرنامج عتاديًا (`#CP` / `SIGSEGV`)؟** تحوّل Retpoline الاستدعاء غير المباشر إلى دالة `thunk` (`__llvm_retpoline_*`) تنفّذ `callq .Ltmp0` (تدفع عنوانًا وهميًا على المكدس العادي ومكدس الظل `SSP`)، ثم **`movq %r11, (%rsp)`** (تكتب الهدف الفعلي فوق عنوان العودة على المكدس العادي)، ثم **`retq`**. تحت `CONFIG_X86_USER_SHADOW_STACK` في Linux، يقارن العتاد عند `retq` قيمة `(%rsp)` مع `SSP`؛ وبما أن Retpoline غيّر `(%rsp)` عمدًا، يرفع المعالج استثناء **`#CP`** فتُنهي النواة العملية بـ **`SIGSEGV`**.
+  - **آلية `thunk` في `Retpoline`:** تحوّل الاستدعاء غير المباشر إلى دالة `thunk` (`__llvm_retpoline_*`) تنفّذ `callq .Ltmp0` (تدفع عنوانًا وهميًا على المكدس العادي ومكدس الظل `SSP`)، ثم **`movq %r11, (%rsp)`** (تكتب الهدف الفعلي فوق عنوان العودة على المكدس العادي)، ثم **`retq`**.
+  - **لماذا ينهار البرنامج عتاديًا (`#CP` / `SIGSEGV`)؟** تحت `CONFIG_X86_USER_SHADOW_STACK` في Linux، يقارن العتاد عند `retq` قيمة `(%rsp)` مع `SSP`؛ وبما أن Retpoline غيّر `(%rsp)` عمدًا، يرفع المعالج استثناء **`#CP`** فتُنهي النواة العملية بـ **`SIGSEGV`**.
   - **فخّ الترجمة الصامت:** يُنتج `rustc`/LLVM عند تمرير `-Z cf-protection=full -Z retpoline` كلًا من سجل `.note.gnu.property` (`IBT|SHSTK`) ودوال `__llvm_retpoline_*` **بصمت وبنجاح (`exit 0`) دون أي تحذير أو خطأ وقت الترجمة**، فلا يظهر التضارب إلا عند التشغيل الفعلي على مضيف يدعم CET.
   - **القاعدة العملية:** المعالجات الداعمة لـ CET (`Intel Tiger Lake+` و `AMD Zen 3+`) تعتمد عتاد **`eIBRS`/`AutoIBRS`** ضد Spectre v2 بدل Retpoline؛ احصر **`-Z retpoline`** في معالجات `x86_64` الأقدم التي تفتقر إلى CET `SHSTK` و `eIBRS`/`AutoIBRS`.
 - **`Partial RELRO` مقابل `Full RELRO`:** في `Partial RELRO` (`-Wl,-z,relro`) يبقى `.got.plt` قابلًا للكتابة للربط الكسول (**Lazy Binding**)، فيمكن لمهاجم يملك كتابة عشوائية استبدال `free@GOT` بـ `system`؛ أما **`Full RELRO`** (`-Wl,-z,relro,-z,now`) فيحلّ جميع الرموز عند التشغيل ويجعل `.got` و `.got.plt` للقراءة فقط قبل `main()`.

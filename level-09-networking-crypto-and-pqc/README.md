@@ -64,7 +64,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`)، وأكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/token-primitives/`](../examples/token-primitives/).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/token-primitives/`](../examples/token-primitives/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
