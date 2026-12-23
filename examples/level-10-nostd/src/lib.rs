@@ -6,7 +6,7 @@
 //! بينما تعمل اختبارات الوحدة والتوثيق محليًا عبر `cargo test` دون الحاجة لهدف ترجمة متقاطعة:
 //!
 //! - [`fixed_buf`] (الدرس 10.1): مخزن ثابت السعة على المكدس (`FixedBuf<N>`) يطبّق `core::fmt::Write` بلا Heap.
-//! - [`mmio`] (الدرس 10.2): غلاف سجلات عتاد `VolatileReg<T>` باستخدام `read_volatile`/`write_volatile` وحاجز DMA.
+//! - [`mmio`] (الدرس 10.2): غلاف سجلات عتاد `VolatileReg<T>` باستخدام `read_volatile`/`write_volatile` مع دوال `set_bits`/`clear_bits`/`wait_ready` وحاجز DMA.
 //! - [`hal`] (الدرس 10.2ب): تجريد العتاد المحمول بأسلوب `embedded-hal` (`OutputPin` و `SpiDevice` و `TempSensor` و `pulse_reset`) بـ `#[forbid(unsafe_code)]`.
 //! - [`sandbox`] (الدرس 10.3): مرشّح `seccomp-bpf` (`eval_seccomp_filter` بفحص `AUDIT_ARCH` و `X32_SYSCALL_BIT` قبل رقم الاستدعاء) ومدقّق احتواء المسارات النسبية بأسلوب `Landlock` (`validate_landlock_rel_path`).
 //! - [`frame`] (وحدة التأطير في المستوى 10): نواة `SecureFrame` صفريّة النسخ في `#![no_std]` بنمط `Typestate` مختوم (`Sealed Trait`) و`PhantomData<fn() -> State>` بـ `#[forbid(unsafe_code)]`.
@@ -25,10 +25,14 @@
 //! write!(&mut log, "cpu={} ready", 0).unwrap();
 //! assert_eq!(log.as_str(), "cpu=0 ready");
 //!
-//! // 2) قراءة وكتابة سجل عتاد MMIO عبر وصول volatile
+//! // 2) قراءة وكتابة سجل عتاد MMIO عبر وصول volatile ودوال البتّات والجاهزية
 //! let mut ctrl = VolatileReg::new(0b0001u32);
-//! ctrl.modify(|v| v | 0b0010);
-//! assert_eq!(ctrl.read(), 0b0011);
+//! ctrl.set_bits(0b0110);
+//! assert_eq!(ctrl.read(), 0b0111);
+//! ctrl.clear_bits(0b0010);
+//! assert_eq!(ctrl.read(), 0b0101);
+//! assert!(ctrl.wait_ready(0b0100, 4));
+//! assert!(!ctrl.wait_ready(0b0100, 0));
 //!
 //! // 3) تجريد العتاد المحمول (embedded-hal): نبضة إعادة ضبط على دبوس محاكى
 //! struct DummyPin(bool);

@@ -80,18 +80,28 @@ impl<T: Copy> VolatileReg<T> {
     }
 }
 
-pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
-    for _ in 0..max_polls {
-        if (status_reg.read() & mask) != 0 {
-            return true;
-        }
-        spin_loop();
+impl VolatileReg<u32> {
+    pub fn set_bits(&mut self, mask: u32) {
+        self.modify(|val| val | mask);
     }
-    false
+
+    pub fn clear_bits(&mut self, mask: u32) {
+        self.modify(|val| val & !mask);
+    }
+
+    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+        for _ in 0..max_polls {
+            if (self.read() & mask) != 0 {
+                return true;
+            }
+            spin_loop();
+        }
+        false
+    }
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg` ودالتَي `wait_ready` و `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
+> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<u32>` بدواله `set_bits` و `clear_bits` و `wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `set_bits` و `clear_bits` و `wait_ready` فوق `VolatileReg<u32>` في [`ex-10-nostd-mmio` (`mmio.rs`)](../exercises/ex-10-nostd-mmio/src/mmio.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
@@ -364,7 +374,7 @@ fn main() {
 
 ## تحدي
 
-باستخدام دالة `VolatileReg::modify`، أضف دالتين آمنتين لتعديل بتات سجل تحكم `VolatileReg<u32>`: `fn set_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
+باستخدام دالة `VolatileReg::modify`، أضف كتلة `impl VolatileReg<u32>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn set_bits(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn clear_bits(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -397,12 +407,14 @@ impl<T: Copy> VolatileReg<T> {
     }
 }
 
-fn set_bits(reg: &mut VolatileReg<u32>, mask: u32) {
-    reg.modify(|val| val | mask);
-}
+impl VolatileReg<u32> {
+    fn set_bits(&mut self, mask: u32) {
+        self.modify(|val| val | mask);
+    }
 
-fn clear_bits(reg: &mut VolatileReg<u32>, mask: u32) {
-    reg.modify(|val| val & !mask);
+    fn clear_bits(&mut self, mask: u32) {
+        self.modify(|val| val & !mask);
+    }
 }
 
 fn main() {
@@ -411,9 +423,9 @@ fn main() {
     const DMA_EN: u32 = 1 << 2;
 
     let mut ctrl = VolatileReg::new(TX_READY);
-    set_bits(&mut ctrl, ENABLE_IRQ | DMA_EN);
+    ctrl.set_bits(ENABLE_IRQ | DMA_EN);
     assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
-    clear_bits(&mut ctrl, ENABLE_IRQ);
+    ctrl.clear_bits(ENABLE_IRQ);
     assert_eq!(ctrl.read(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
     println!("mmio bits = {:#06b}", ctrl.read());
 }

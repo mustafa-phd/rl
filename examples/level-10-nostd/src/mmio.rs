@@ -41,15 +41,36 @@ impl<T: Copy> VolatileReg<T> {
     }
 }
 
-/// ينتظر جاهزية بتّات الحالة في سجل عتاد ضمن سقف محاولات محدود لمنع التعليق الأبدي.
-pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
-    for _ in 0..max_polls {
-        if (status_reg.read() & mask) != 0 {
-            return true;
-        }
-        spin_loop();
+impl VolatileReg<u32> {
+    /// يفعّل البتّات المحددة في `mask` (`val | mask`) عبر دورة قراءة-تعديل-كتابة `volatile`.
+    pub fn set_bits(&mut self, mask: u32) {
+        self.modify(|val| val | mask);
     }
-    false
+
+    /// يصفّر البتّات المحددة في `mask` (`val & !mask`) عبر دورة قراءة-تعديل-كتابة `volatile`
+    /// دون المساس ببقية البتّات.
+    pub fn clear_bits(&mut self, mask: u32) {
+        self.modify(|val| val & !mask);
+    }
+
+    /// ينتظر جاهزية أي بت من `mask` ضمن سقف محاولات محدود `max_polls` لمنع التعليق الأبدي.
+    ///
+    /// يعيد `false` فورًا دون قراءة السجل إذا كان `max_polls == 0`.
+    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+        for _ in 0..max_polls {
+            if (self.read() & mask) != 0 {
+                return true;
+            }
+            spin_loop();
+        }
+        false
+    }
+}
+
+/// غلاف توافقي يفوّض إلى [`VolatileReg::wait_ready`] لانتظار جاهزية بتّات الحالة
+/// ضمن سقف محاولات محدود لمنع التعليق الأبدي.
+pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
+    status_reg.wait_ready(mask, max_polls)
 }
 
 /// حاجز محمول في نطاق المعالج (`fence(Ordering::SeqCst)` مثل `dmb ish` على AArch64)
@@ -75,6 +96,7 @@ mod tests {
 
     const TX_READY: u32 = 1 << 0;
     const ENABLE_IRQ: u32 = 1 << 1;
+    const DMA_EN: u32 = 1 << 2;
 
     #[test]
     fn transparent_layout_matches_inner_register() {
@@ -151,5 +173,41 @@ mod tests {
 
         assert_eq!(shared.read(), TX_READY);
         assert!(wait_ready(shared, TX_READY, 4));
+    }
+
+    #[test]
+    fn inherent_set_and_clear_bits_preserve_other_flags_and_handle_zero_mask() {
+        let mut ctrl = VolatileReg::new(TX_READY);
+        ctrl.set_bits(ENABLE_IRQ | DMA_EN);
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+
+        ctrl.clear_bits(ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+
+        ctrl.set_bits(0);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+
+        ctrl.clear_bits(0);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+    }
+
+    #[test]
+    fn inherent_wait_ready_respects_mask_poll_budget_and_interior_writes() {
+        let status = VolatileReg::new(0u32);
+        let shared: &VolatileReg<u32> = &status;
+
+        assert!(!shared.wait_ready(TX_READY, 4));
+        assert!(!shared.wait_ready(TX_READY, 0));
+
+        // SAFETY: `status.0` هو `UnsafeCell<u32>`، لذا فالكتابة عبر `get()` أثناء وجود `&VolatileReg<u32>`
+        // سليمة ضمن اختبار أحادي الخيط دون أي وصول متزامن.
+        unsafe {
+            ptr::write_volatile(shared.0.get(), TX_READY);
+        }
+
+        assert!(shared.wait_ready(TX_READY, 4));
+        assert!(shared.wait_ready(TX_READY | DMA_EN, 4));
+        assert!(!shared.wait_ready(DMA_EN, 4));
+        assert!(!shared.wait_ready(TX_READY, 0));
     }
 }
