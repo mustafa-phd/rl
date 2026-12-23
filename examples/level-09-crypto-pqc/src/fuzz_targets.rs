@@ -467,30 +467,36 @@ pub fn fuzz_tokens(data: &[u8]) {
 }
 
 fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
-    let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
-    let policy = tokens::JwsValidationPolicy {
-        expected_iss: "https://auth.example.internal".to_string(),
-        expected_aud: "billing-api".to_string(),
-        pinned_kid: "hs256-key-2026-q1".to_string(),
-        now_unix: 1_750_000_100,
-        leeway_secs: 30,
-        max_token_age_secs: tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    };
+    const PINNED_KID: &str = "hs256-key-2026-q1";
+    let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
+    let policy = tokens::JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        None,
+        1_750_000_100,
+        30,
+        Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    )
+    .with_pinned_kid(PINNED_KID);
     let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
 
     let text = String::from_utf8_lossy(data);
 
     if let Ok(claims) = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, None) {
         assert_eq!(claims.iss, policy.expected_iss);
-        assert!(claims.aud.contains(&policy.expected_aud));
-        assert!(claims.iat < claims.exp);
-        assert!(claims.iat <= policy.now_unix.saturating_add(policy.leeway_secs));
-        assert!(policy.now_unix < claims.exp.saturating_add(policy.leeway_secs));
-        assert!(claims.exp.saturating_sub(claims.iat) <= policy.max_token_age_secs);
-        assert!(policy.now_unix.saturating_sub(claims.iat) <= policy.max_token_age_secs);
+        assert!(claims.aud.contains(policy.expected_aud));
+        if let Some(iat) = claims.iat {
+            assert!(iat < claims.exp);
+            assert!(iat <= policy.now_unix.saturating_add(policy.iat_leeway_secs));
+            if let Some(max_age) = policy.max_token_age_secs {
+                assert!(claims.exp.saturating_sub(iat) <= max_age);
+                assert!(policy.now_unix.saturating_sub(iat) <= max_age);
+            }
+        }
+        assert!(policy.now_unix < claims.exp.saturating_add(policy.exp_nbf_leeway_secs));
         if let Some(nbf) = claims.nbf {
             assert!(nbf < claims.exp);
-            assert!(policy.now_unix.saturating_add(policy.leeway_secs) >= nbf);
+            assert!(policy.now_unix.saturating_add(policy.exp_nbf_leeway_secs) >= nbf);
         }
     }
     let _ = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, Some("at+jwt"));
@@ -551,7 +557,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
     let raw_b64 = tokens::base64url_encode(data);
     let first_part = token_primitives::split_jwt_parts(&text, false)
         .ok()
-        .map(|(hdr, _, _)| hdr);
+        .map(|parts| parts.header_b64);
     for candidate in [Some(text.as_ref()), Some(raw_b64.as_str()), first_part]
         .into_iter()
         .flatten()
@@ -602,7 +608,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             _ => take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
         };
         let kid = match kid_sel % 3 {
-            0 | 1 => policy.pinned_kid.clone(),
+            0 | 1 => PINNED_KID.to_string(),
             _ => take_bounded_string(&mut u_jws, 32).unwrap_or_default(),
         };
         let typ = match typ_sel % 4 {
@@ -632,32 +638,35 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         } else {
             raw_max_age
         };
-        let fuzzed_policy = tokens::JwsValidationPolicy {
-            expected_iss: policy.expected_iss.clone(),
-            expected_aud: policy.expected_aud.clone(),
-            pinned_kid: policy.pinned_kid.clone(),
+        let fuzzed_policy = tokens::JwtValidationPolicy::strict(
+            policy.expected_iss,
+            policy.expected_aud,
+            expected_typ,
             now_unix,
             leeway_secs,
-            max_token_age_secs,
-        };
+            Some(max_token_age_secs),
+        )
+        .with_pinned_kid(PINNED_KID);
 
-        let header = tokens::JwsHeader {
+        let header = tokens::JwtHeader {
             alg,
-            kid,
+            kid: Some(kid),
             typ,
+            jku: None,
+            x5u: None,
             crit,
         };
         let claims_bytes: Vec<u8> = if use_structured_claims {
             let iss = if u_jws.arbitrary::<bool>().unwrap_or(true) {
-                fuzzed_policy.expected_iss.clone()
+                fuzzed_policy.expected_iss.to_string()
             } else {
                 take_bounded_string(&mut u_jws, 32).unwrap_or_default()
             };
             let aud = match u_jws.arbitrary::<u8>().unwrap_or(0) % 4 {
-                0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud.clone()),
+                0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud.to_string()),
                 1 => tokens::JwtAudience::Multiple(vec![
                     take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
-                    fuzzed_policy.expected_aud.clone(),
+                    fuzzed_policy.expected_aud.to_string(),
                 ]),
                 2 => tokens::JwtAudience::Multiple(Vec::new()),
                 _ => tokens::JwtAudience::Single(
@@ -665,7 +674,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                 ),
             };
             let sub = take_bounded_string(&mut u_jws, 32).unwrap_or_default();
-            let iat = u_jws.arbitrary::<u64>().unwrap_or(0);
+            let iat = Some(u_jws.arbitrary::<u64>().unwrap_or(0));
             let exp = u_jws.arbitrary::<u64>().unwrap_or(0);
             let nbf = if u_jws.arbitrary::<bool>().unwrap_or(false) {
                 Some(u_jws.arbitrary::<u64>().unwrap_or(0))
@@ -679,6 +688,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                 iat,
                 exp,
                 nbf,
+                jti: None,
             };
             serde_json::to_vec(&claims).unwrap_or_default()
         } else {
@@ -700,30 +710,31 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                 expected_typ,
             );
             if let Ok(claims) = &outcome {
-                assert!(fuzzed_policy.leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+                assert!(fuzzed_policy.exp_nbf_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
                 assert_eq!(claims.iss, fuzzed_policy.expected_iss);
-                assert!(claims.aud.contains(&fuzzed_policy.expected_aud));
-                assert!(claims.iat < claims.exp);
-                assert!(
-                    claims.iat
-                        <= fuzzed_policy
+                assert!(claims.aud.contains(fuzzed_policy.expected_aud));
+                if let Some(iat) = claims.iat {
+                    assert!(iat < claims.exp);
+                    assert!(
+                        iat <= fuzzed_policy
                             .now_unix
-                            .saturating_add(fuzzed_policy.leeway_secs)
-                );
+                            .saturating_add(fuzzed_policy.iat_leeway_secs)
+                    );
+                    if let Some(max_age) = fuzzed_policy.max_token_age_secs {
+                        assert!(claims.exp.saturating_sub(iat) <= max_age);
+                        assert!(fuzzed_policy.now_unix.saturating_sub(iat) <= max_age);
+                    }
+                }
                 assert!(
-                    fuzzed_policy.now_unix < claims.exp.saturating_add(fuzzed_policy.leeway_secs)
-                );
-                assert!(claims.exp.saturating_sub(claims.iat) <= fuzzed_policy.max_token_age_secs);
-                assert!(
-                    fuzzed_policy.now_unix.saturating_sub(claims.iat)
-                        <= fuzzed_policy.max_token_age_secs
+                    fuzzed_policy.now_unix
+                        < claims.exp.saturating_add(fuzzed_policy.exp_nbf_leeway_secs)
                 );
                 if let Some(nbf) = claims.nbf {
                     assert!(nbf < claims.exp);
                     assert!(
                         fuzzed_policy
                             .now_unix
-                            .saturating_add(fuzzed_policy.leeway_secs)
+                            .saturating_add(fuzzed_policy.exp_nbf_leeway_secs)
                             >= nbf
                     );
                 }
@@ -1187,14 +1198,15 @@ mod tests {
         fuzz_aead_open(&tampered_aead);
 
         // عينات رموز صالحة (JWS HS256 و PASETO v4.local) للتأكد من مسار النجاح في fuzz_tokens
-        let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
+        let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
         let claims = tokens::JwtClaims {
             sub: "user-42".to_string(),
             iss: "https://auth.example.internal".to_string(),
             aud: tokens::JwtAudience::from("billing-api"),
-            iat: 1_750_000_000,
+            iat: Some(1_750_000_000),
             exp: 1_750_000_600,
             nbf: Some(1_750_000_000),
+            jti: None,
         };
         let valid_jws =
             tokens::sign_jws_hs256_with_typ(&jws_key, "hs256-key-2026-q1", Some("at+jwt"), &claims)
@@ -1519,7 +1531,7 @@ mod tests {
         raw_jws_case.extend_from_slice(nbf_null_json);
         assert_eq!(
             fuzz_tokens_with_outcomes(&raw_jws_case),
-            Some(Err(tokens::TokenError::InvalidJson))
+            Some(Err(tokens::TokenError::Jwt(tokens::JwtError::InvalidJson)))
         );
 
         // عينة مهيكَلة بـ use_structured_claims=1 تضمن بلوغ Ok(claims) مع nbf: Some(...) و exp صالح
@@ -1545,9 +1557,10 @@ mod tests {
                 sub: "u-42".to_string(),
                 iss: "https://auth.example.internal".to_string(),
                 aud: tokens::JwtAudience::Single("billing-api".to_string()),
-                iat: 1_750_000_000,
+                iat: Some(1_750_000_000),
                 exp: 1_750_000_600,
                 nbf: Some(1_750_000_050),
+                jti: None,
             }))
         );
 
@@ -1579,9 +1592,10 @@ mod tests {
                     "other".to_string(),
                     "billing-api".to_string(),
                 ]),
-                iat: 1_750_000_000,
+                iat: Some(1_750_000_000),
                 exp: 1_750_000_600,
                 nbf: Some(1_750_000_050),
+                jti: None,
             }))
         );
 
@@ -1604,16 +1618,20 @@ mod tests {
         over_age_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
         assert!(matches!(
             fuzz_tokens_with_outcomes(&over_age_case),
-            Some(Err(tokens::TokenError::TokenLifetimeExceeded {
-                lifetime_secs: 600,
-                max_token_age_secs: 0,
-            }))
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::TokenLifetimeExceeded {
+                    lifetime_secs: 600,
+                    max_token_age_secs: 0,
+                }
+            )))
         ));
 
         // مدخل قصير لا يُسبّب panic! (Unstructured يملأ القراءات البدائية بأصفار وينتج رمزًا مشوَّهًا)
         assert_eq!(
             fuzz_tokens_with_outcomes(&[0u8; 10]),
-            Some(Err(tokens::TokenError::MalformedToken))
+            Some(Err(tokens::TokenError::Jwt(
+                tokens::JwtError::MalformedToken
+            )))
         );
 
         // عينة تغطي PASETO v4.local بحمولة و footer و implicit_assertion غير فارغة + pae_encode

@@ -25,11 +25,13 @@
 pub mod jwt;
 pub use jwt::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience,
-    JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
-    MIN_OAUTH_STATE_ENTROPY_BITS, decode_jwt_header, deserialize_non_null_crit,
+    JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+    JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS, SplitJwtParts,
+    decode_and_validate_jwt_claims, decode_jwt_header, deserialize_non_null_crit,
     deserialize_non_null_string, deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
-    revocation_retain_until_unix, split_jwt_parts, validate_jwt_header, validate_jwt_leeway,
-    validate_jwt_temporal_claims, validate_safe_kid,
+    revocation_retain_until_unix, sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts,
+    validate_jwt_header, validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid,
+    verify_jwt_hs256,
 };
 
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -47,6 +49,7 @@ use chacha20::{
 use hmac::Hmac;
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
+use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -75,26 +78,86 @@ pub const PKCE_MIN_VERIFIER_LEN: usize = 43;
 /// الحد الأقصى لطول `code_verifier` وفق RFC 7636 القسم 4.1.
 pub const PKCE_MAX_VERIFIER_LEN: usize = 128;
 
-/// مفتاح تشفير متماثل بطول 256-bit لرموز `v4.local` يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct PasetoLocalKey([u8; 32]);
+/// وسم نطاق لمفاتيح 256-bit يمنع خلط مفاتيح بروتوكولات مختلفة وقت الترجمة.
+pub trait KeyDomain {
+    /// الاسم المعروض في خرج `Debug` المحجوب.
+    const DEBUG_NAME: &'static str;
+}
 
-impl PasetoLocalKey {
-    /// ينشئ مفتاحًا محليًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
+/// نطاق مفاتيح توقيع `JWT HS256`.
+pub struct Hs256Domain;
+
+impl KeyDomain for Hs256Domain {
+    const DEBUG_NAME: &'static str = "Hs256Key";
+}
+
+/// نطاق مفاتيح تشفير `PASETO v4.local`.
+pub struct PasetoLocalDomain;
+
+impl KeyDomain for PasetoLocalDomain {
+    const DEBUG_NAME: &'static str = "PasetoLocalKey";
+}
+
+/// نطاق مفاتيح فلفل `HMAC-SHA256` لمفاتيح API.
+pub struct ApiKeyPepperDomain;
+
+impl KeyDomain for ApiKeyPepperDomain {
+    const DEBUG_NAME: &'static str = "ApiKeyPepper";
+}
+
+/// مفتاح سري بطول 256-bit (32 بايت) مفصول بالنطاق عبر معامل نوع وهمي (`PhantomData<fn() -> Domain>`)
+/// يُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`) ويحجب قيمته في `Debug`.
+///
+/// يمنع خلط مفاتيح النطاقات المختلفة وقت الترجمة:
+///
+/// ```compile_fail,E0308
+/// use token_primitives::{Hs256Key, PasetoLocalKey};
+///
+/// fn take_paseto(_k: &PasetoLocalKey) {}
+/// let hs_key = Hs256Key::new([0x11; 32]);
+/// // ❌ خطأ ترجمة E0308: لا يمكن تمرير Hs256Key حيث يُتوقّع PasetoLocalKey
+/// take_paseto(&hs_key);
+/// ```
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretKey32<Domain> {
+    bytes: [u8; 32],
+    #[zeroize(skip)]
+    _domain: PhantomData<fn() -> Domain>,
+}
+
+impl<Domain> SecretKey32<Domain> {
+    /// ينشئ مفتاحًا سريًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
     pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        Self {
+            bytes,
+            _domain: PhantomData,
+        }
     }
 
-    /// يعير بايتات المفتاح لبدائيات الاشتقاق والتشفير دون نسخ.
+    /// يعير بايتات المفتاح لبدائيات التوقيع والاشتقاق والتشفير دون نسخ.
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        &self.bytes
     }
 }
 
-impl fmt::Debug for PasetoLocalKey {
+impl<Domain: KeyDomain> fmt::Debug for SecretKey32<Domain> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PasetoLocalKey([REDACTED])")
+        write!(f, "{}([REDACTED])", Domain::DEBUG_NAME)
     }
+}
+
+/// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
+pub type Hs256Key = SecretKey32<Hs256Domain>;
+
+/// مفتاح تشفير متماثل بطول 256-bit لرموز `PASETO v4.local` يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
+pub type PasetoLocalKey = SecretKey32<PasetoLocalDomain>;
+
+/// مفتاح فلفل (`Pepper`) خادمي بطول 256-bit لمفاتيح API يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
+pub type ApiKeyPepper = SecretKey32<ApiKeyPepperDomain>;
+
+/// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq`.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    bool::from(a.ct_eq(b))
 }
 
 /// أخطاء البدائيات السلكية التشفيرية المشتركة (`Base64url`، `PASETO v4.local`، و `PKCE S256`).
@@ -538,11 +601,29 @@ mod tests {
     }
 
     #[test]
-    fn paseto_local_key_redacts_debug_and_zeroizes() {
-        let mut key = PasetoLocalKey::new([0xCDu8; 32]);
-        assert_eq!(format!("{key:?}"), "PasetoLocalKey([REDACTED])");
-        key.zeroize();
-        assert_eq!(key.as_bytes(), &[0u8; 32]);
+    fn secret_key32_aliases_redact_debug_and_zeroize() {
+        let mut paseto_key = PasetoLocalKey::new([0xCDu8; 32]);
+        assert_eq!(format!("{paseto_key:?}"), "PasetoLocalKey([REDACTED])");
+        paseto_key.zeroize();
+        assert_eq!(paseto_key.as_bytes(), &[0u8; 32]);
+
+        let mut hs_key = Hs256Key::new([0xABu8; 32]);
+        assert_eq!(format!("{hs_key:?}"), "Hs256Key([REDACTED])");
+        hs_key.zeroize();
+        assert_eq!(hs_key.as_bytes(), &[0u8; 32]);
+
+        let mut pepper = ApiKeyPepper::new([0xEFu8; 32]);
+        assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
+        pepper.zeroize();
+        assert_eq!(pepper.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn constant_time_eq_compares_slices_accurately() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-tag-123", b"secret-tag-123"));
+        assert!(!constant_time_eq(b"secret-tag-123", b"secret-tag-124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
     }
 
     #[test]

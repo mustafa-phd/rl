@@ -22,10 +22,11 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     routing::{get, post},
 };
-use level_06_web_security::access::{Actor, Role, Secret, TenantScoped};
+use level_06_web_security::access::{Actor, Role, TenantScoped};
 use level_06_web_security::auth::{
-    AuthError, CanonicalEmail, JwtClaims, JwtHeader, JwtPolicy, LoginRateLimiter, constant_time_eq,
-    dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
+    AuthError, CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    Hs256Key, JwtClaims, JwtError, JwtHeader, JwtValidationPolicy, LoginRateLimiter,
+    constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
     CsrfTokenManager, require_json_content_type, verify_fetch_metadata_or_origin,
@@ -49,8 +50,9 @@ const ALLOWED_ORIGINS: &[&str] = &["https://app.example.com"];
 const ALLOWED_REDIRECT_HOSTS: &[&str] = &["app.example.com", "docs.example.com"];
 
 struct AppState {
-    jwt_secret: Secret<Vec<u8>>,
-    jwt_policy: JwtPolicy,
+    jwt_key: Hs256Key,
+    jwt_issuer: String,
+    jwt_audience: String,
     csrf: CsrfTokenManager,
     login_limiter: Mutex<LoginRateLimiter>,
     users: HashMap<String, (String, Actor)>,
@@ -58,6 +60,20 @@ struct AppState {
     invoices: HashMap<u64, TenantScoped<String>>,
     reservations: Arc<IdempotentReservationGuard>,
     upload_root: PathBuf,
+}
+
+impl AppState {
+    fn jwt_policy(&self, now_unix: u64) -> JwtValidationPolicy<'_> {
+        JwtValidationPolicy::strict(
+            &self.jwt_issuer,
+            &self.jwt_audience,
+            Some("JWT"),
+            now_unix,
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
+        .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,8 +138,9 @@ fn build_app() -> (Router, Arc<AppState>) {
     );
 
     let state = Arc::new(AppState {
-        jwt_secret: Secret::new(b"redteam-jwt-hmac-secret-32-bytes!".to_vec()),
-        jwt_policy: JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com"),
+        jwt_key: Hs256Key::new(*b"redteam-jwt-hmac-secret-32-bytes"),
+        jwt_issuer: "https://auth.example.com".to_string(),
+        jwt_audience: "api.example.com".to_string(),
         csrf: CsrfTokenManager::try_new(b"redteam-csrf-hmac-secret-32bytes!".to_vec())
             .expect("valid 32-byte CSRF secret"),
         login_limiter: Mutex::new(LoginRateLimiter::with_ip_and_account_limits(
@@ -217,11 +234,12 @@ async fn login_handler(
         sub: email.as_str().to_string(),
         iss: "https://auth.example.com".into(),
         aud: "api.example.com".into(),
+        jti: None,
         exp: NOW_UNIX + 600,
         nbf: Some(NOW_UNIX - 10),
         iat: Some(NOW_UNIX),
     };
-    let token = sign_jwt_hs256(&header, &claims, state.jwt_secret.expose_secret())
+    let token = sign_jwt_hs256(&state.jwt_key, &header, &claims)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(LoginResponse { token }))
 }
@@ -235,13 +253,9 @@ async fn invoice_handler(
     let token = auth
         .strip_prefix("Bearer ")
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let claims = validate_jwt_hs256(
-        token,
-        state.jwt_secret.expose_secret(),
-        &state.jwt_policy,
-        NOW_UNIX,
-    )
-    .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let policy = state.jwt_policy(NOW_UNIX);
+    let claims =
+        validate_jwt_hs256(token, &state.jwt_key, &policy).map_err(|_| StatusCode::UNAUTHORIZED)?;
 
     let (_, actor) = state
         .users
@@ -370,11 +384,12 @@ fn make_user_jwt(state: &AppState, email: &str) -> String {
         sub: email.to_string(),
         iss: "https://auth.example.com".into(),
         aud: "api.example.com".into(),
+        jti: None,
         exp: NOW_UNIX + 600,
         nbf: Some(NOW_UNIX - 10),
         iat: Some(NOW_UNIX),
     };
-    sign_jwt_hs256(&header, &claims, state.jwt_secret.expose_secret()).unwrap()
+    sign_jwt_hs256(&state.jwt_key, &header, &claims).unwrap()
 }
 
 // ============================================================================
@@ -393,14 +408,12 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let claims_b64 = token_primitives::base64url_encode(claims_json.as_bytes());
     let empty_sig_token = format!("{alg_none_header}.{claims_b64}.");
 
+    let policy = state.jwt_policy(NOW_UNIX);
     assert_eq!(
-        validate_jwt_hs256(
-            &empty_sig_token,
-            state.jwt_secret.expose_secret(),
-            &state.jwt_policy,
-            NOW_UNIX,
-        ),
-        Err(AuthError::MalformedJwt)
+        validate_jwt_hs256(&empty_sig_token, &state.jwt_key, &policy),
+        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
+            "none".to_string()
+        )))
     );
     let req = Request::builder()
         .uri("/invoices/9001")
@@ -411,18 +424,15 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
     // Crafted alg:none JWT with non-empty signature -> must reach validate_jwt_header
-    // and return AuthError::AlgNoneForbidden alongside HTTP 401
+    // and return AuthError::Jwt(JwtError::AlgNoneForbidden) alongside HTTP 401
     let dummy_sig = token_primitives::base64url_encode(b"forged-signature");
     let non_empty_sig_token = format!("{alg_none_header}.{claims_b64}.{dummy_sig}");
 
     assert_eq!(
-        validate_jwt_hs256(
-            &non_empty_sig_token,
-            state.jwt_secret.expose_secret(),
-            &state.jwt_policy,
-            NOW_UNIX,
-        ),
-        Err(AuthError::AlgNoneForbidden)
+        validate_jwt_hs256(&non_empty_sig_token, &state.jwt_key, &policy),
+        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
+            "none".to_string()
+        )))
     );
     let req_non_empty = Request::builder()
         .uri("/invoices/9001")

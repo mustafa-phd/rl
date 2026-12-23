@@ -5,12 +5,11 @@
 //! يوضح الدمج العملي للوحدات الست (`auth`, `modern_auth`, `access`, `csrf`, `injection`, `protocol`)
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
-use level_06_web_security::access::{
-    Actor, PageRequest, Role, Secret, TenantScoped, sanitize_csv_cell,
-};
+use level_06_web_security::access::{Actor, PageRequest, Role, TenantScoped, sanitize_csv_cell};
 use level_06_web_security::auth::{
-    AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, JwtClaims,
-    JwtHeader, JwtPolicy, LoginRateLimiter, sign_jwt_hs256, validate_jwt_hs256,
+    AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims, JwtHeader,
+    JwtValidationPolicy, LoginRateLimiter, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
     CsrfTokenManager, SecurityHeaders, require_json_content_type, validate_origin_or_referer,
@@ -37,8 +36,16 @@ use std::str::FromStr;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1) Auth & Identity (6.1)
     let email = CanonicalEmail::parse("  SecOps@Company.COM ")?;
-    let jwt_secret = Secret::new(b"demo-jwt-hmac-secret-32-bytes-ok".to_vec());
-    let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+    let jwt_key = Hs256Key::new(*b"demo-jwt-hmac-secret-32-bytes-ok");
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.com",
+        "api.example.com",
+        Some("JWT"),
+        1_500,
+        0,
+        Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+    )
+    .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS);
     let header = JwtHeader {
         alg: "HS256".into(),
         typ: Some("JWT".into()),
@@ -51,12 +58,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sub: email.as_str().into(),
         iss: "https://auth.example.com".into(),
         aud: "api.example.com".into(),
+        jti: None,
         exp: 2_000,
         nbf: Some(1_000),
         iat: Some(1_000),
     };
-    let token = sign_jwt_hs256(&header, &claims, jwt_secret.expose_secret())?;
-    let verified = validate_jwt_hs256(&token, jwt_secret.expose_secret(), &policy, 1_500)?;
+    let token = sign_jwt_hs256(&jwt_key, &header, &claims)?;
+    let verified = validate_jwt_hs256(&token, &jwt_key, &policy)?;
     let pwd_verifier = ConstantTimePasswordVerifier::new("demo-strong-password");
     let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
     let session = AuthSession::new("sess-06")
@@ -65,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limiter = LoginRateLimiter::new(3, 60, 300);
     limiter.check_allowed(email.as_str(), 1_500)?;
     println!(
-        "1) Auth: email={}, jwt.sub={}, mfa_action={}, secret={jwt_secret}",
+        "1) Auth: email={}, jwt.sub={}, mfa_action={}, secret={jwt_key:?}",
         email.as_str(),
         verified.sub,
         session.perform_privileged_action("rotate_api_key")

@@ -9,6 +9,7 @@ use std::hint::black_box;
 
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+pub use token_primitives::ApiKeyPepper;
 use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac, pae_encode};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -23,29 +24,17 @@ fn is_valid_key_id(key_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// مفتاح فلفل (`Pepper`) خادمي لحساب بصمة `HMAC-SHA256` لمفاتيح API — يُصفَّر تلقائيًا عند التحرير.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct ApiKeyPepper([u8; 32]);
-
-impl ApiKeyPepper {
-    /// ينشئ مفتاح فلفل خادمي بطول 256-bit.
-    pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    fn mac(&self, env_prefix: &str, key_id: &str, secret: &str) -> [u8; 32] {
-        let msg = Zeroizing::new(
-            pae_encode(&[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()])
-                .expect("PAE encoding of API key components cannot overflow usize"),
-        );
-        compute_hs256_mac(&self.0, &msg)
-    }
-}
-
-impl fmt::Debug for ApiKeyPepper {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ApiKeyPepper([REDACTED])")
-    }
+fn compute_api_key_mac(
+    pepper: &ApiKeyPepper,
+    env_prefix: &str,
+    key_id: &str,
+    secret: &str,
+) -> [u8; 32] {
+    let msg = Zeroizing::new(
+        pae_encode(&[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()])
+            .expect("PAE encoding of API key components cannot overflow usize"),
+    );
+    compute_hs256_mac(pepper.as_bytes(), &msg)
 }
 
 /// أخطاء تحليل والتحقق من مفاتيح API.
@@ -146,12 +135,12 @@ pub struct ApiKeyRecord {
     pub revoked: bool,
 }
 
-/// هوية العميل بعد نجاح التحقق من مفتاح API.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedApiKey {
-    pub key_id: String,
-    pub owner_id: String,
-    pub scopes: HashSet<String>,
+/// هوية العميل المستعارة بعد نجاح التحقق من مفتاح API دون نسخ في المسار الساخن.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedApiKey<'a> {
+    pub key_id: &'a str,
+    pub owner_id: &'a str,
+    pub scopes: &'a HashSet<String>,
 }
 
 /// مخزن مفاتيح API يدعم البحث بـ `O(1)` عبر `key_id`، التحقق ثابت الزمن، وتدوير المفاتيح بلا توقف.
@@ -199,7 +188,7 @@ impl ApiKeyStore {
         }
 
         let secret_b64 = Zeroizing::new(base64url_encode(secret_entropy));
-        let digest = self.pepper.mac(env_prefix, key_id, &secret_b64);
+        let digest = compute_api_key_mac(&self.pepper, env_prefix, key_id, &secret_b64);
         let record = ApiKeyRecord {
             key_id: key_id.to_string(),
             owner_id: owner_id.to_string(),
@@ -223,11 +212,14 @@ impl ApiKeyStore {
         raw_key: &str,
         required_scope: &str,
         now_unix: u64,
-    ) -> Result<VerifiedApiKey, ApiKeyError> {
+    ) -> Result<VerifiedApiKey<'_>, ApiKeyError> {
         let parsed = ParsedApiKey::parse(raw_key)?;
-        let candidate = self
-            .pepper
-            .mac(parsed.env_prefix, parsed.key_id, parsed.secret);
+        let candidate = compute_api_key_mac(
+            &self.pepper,
+            parsed.env_prefix,
+            parsed.key_id,
+            parsed.secret,
+        );
 
         let Some(record) = self.records.get(parsed.key_id) else {
             // مقارنة وهمية ثابتة الزمن عند غياب key_id لإخفاء وجود المفتاح وإرجاع خطأ واحد معتم
@@ -252,9 +244,9 @@ impl ApiKeyStore {
         }
 
         Ok(VerifiedApiKey {
-            key_id: record.key_id.clone(),
-            owner_id: record.owner_id.clone(),
-            scopes: record.scopes.clone(),
+            key_id: &record.key_id,
+            owner_id: &record.owner_id,
+            scopes: &record.scopes,
         })
     }
 
@@ -493,13 +485,13 @@ mod tests {
         let pepper = ApiKeyPepper::new([0x42; 32]);
         let secret = base64url_encode(&[0x77; 32]);
 
-        let live_mac = pepper.mac("sk_live", "k01", &secret);
-        let test_mac = pepper.mac("sk_test", "k01", &secret);
+        let live_mac = compute_api_key_mac(&pepper, "sk_live", "k01", &secret);
+        let test_mac = compute_api_key_mac(&pepper, "sk_test", "k01", &secret);
         assert_ne!(live_mac, test_mac);
 
         assert_ne!(
-            pepper.mac("sk_live", "ab", "c"),
-            pepper.mac("sk_live", "a", "bc")
+            compute_api_key_mac(&pepper, "sk_live", "ab", "c"),
+            compute_api_key_mac(&pepper, "sk_live", "a", "bc")
         );
     }
 
@@ -666,7 +658,7 @@ mod tests {
         let mut pepper = ApiKeyPepper::new([0x99; 32]);
         assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
         pepper.zeroize();
-        assert_eq!(pepper.0, [0u8; 32]);
+        assert_eq!(pepper.as_bytes(), &[0u8; 32]);
 
         let mut store = ApiKeyStore::new(ApiKeyPepper::new([0x99; 32]));
         let mut key = store

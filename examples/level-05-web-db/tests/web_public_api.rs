@@ -9,7 +9,7 @@ use http_body_util::BodyExt as _;
 use level_05_web_db::{
     auth::{Audience, Hs256Key, JwtClaims, RevocationList, sign_jwt_hs256},
     libsql_store::LibsqlStore,
-    web::{AppState, DEFAULT_AUTH_NOW_UNIX, HealthResponse, MeResponse, build_router},
+    web::{AppState, DEFAULT_AUTH_NOW_UNIX, MeResponse, build_router},
 };
 use tower::ServiceExt as _;
 
@@ -37,13 +37,8 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         .unwrap();
     assert_eq!(health_resp.status(), StatusCode::OK);
     let health_bytes = health_resp.into_body().collect().await.unwrap().to_bytes();
-    let health_body: HealthResponse = serde_json::from_slice(&health_bytes).unwrap();
-    assert_eq!(
-        health_body,
-        HealthResponse {
-            status: "ok".to_string()
-        }
-    );
+    let health_body: serde_json::Value = serde_json::from_slice(&health_bytes).unwrap();
+    assert_eq!(health_body, serde_json::json!({ "status": "ok" }));
 
     // التحقق من قراءة ساعة النظام الحقيقية وعدم تأثرها بـ set_now_unix.
     let system_now = SystemTime::now()
@@ -60,8 +55,8 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         sub: "external-user-1".to_string(),
         iss: state.auth_issuer.clone(),
         aud: Audience::Single(state.auth_audience.clone()),
-        jti: "jti-public-valid".to_string(),
-        iat: observed_now.saturating_sub(30),
+        jti: Some("jti-public-valid".to_string()),
+        iat: Some(observed_now.saturating_sub(30)),
         exp: observed_now.saturating_add(300),
         nbf: Some(observed_now.saturating_sub(30)),
     };
@@ -93,8 +88,8 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
 
     // رمز JWT منتهي الصلاحية نسبةً لساعة النظام الحقيقية -> 401 Unauthorized.
     let expired_claims = JwtClaims {
-        jti: "jti-public-expired".to_string(),
-        iat: observed_now.saturating_sub(600),
+        jti: Some("jti-public-expired".to_string()),
+        iat: Some(observed_now.saturating_sub(600)),
         exp: observed_now.saturating_sub(10),
         nbf: Some(observed_now.saturating_sub(600)),
         ..valid_claims
@@ -143,8 +138,8 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
         sub: "fixed-user-7".to_string(),
         iss: state.auth_issuer.clone(),
         aud: Audience::Single(state.auth_audience.clone()),
-        jti: "jti-fixed-1".to_string(),
-        iat: DEFAULT_AUTH_NOW_UNIX - 20,
+        jti: Some("jti-fixed-1".to_string()),
+        iat: Some(DEFAULT_AUTH_NOW_UNIX - 20),
         exp: DEFAULT_AUTH_NOW_UNIX + 120,
         nbf: Some(DEFAULT_AUTH_NOW_UNIX - 20),
     };
