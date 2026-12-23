@@ -158,13 +158,20 @@ mod sealed {
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
 pub trait ArtifactState: sealed::Sealed {}
 
-/// حالة ثنائي قبل التحقق من إثبات مصدر `SLSA` وقائمة `SBOM`.
+/// حالة ثنائي قبل التحقق من إثبات مصدر `SLSA` وقائمة `SBOM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unverified;
+pub struct Unverified(());
 
-/// حالة ثنائي اجتاز التحقق من الباني الموثوق وبصمة `SHA-256` ووجود `SBOM`.
+/// حالة ثنائي اجتاز التحقق من الباني الموثوق وبصمة `SHA-256` ووجود `SBOM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0451
+/// use level_11_security::policy::ProvenanceVerified;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// let _forged = ProvenanceVerified(());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProvenanceVerified;
+pub struct ProvenanceVerified(());
 
 impl sealed::Sealed for Unverified {}
 impl sealed::Sealed for ProvenanceVerified {}

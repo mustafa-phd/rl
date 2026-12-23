@@ -151,8 +151,13 @@ SIMPLE_STRUCT_DECL_RE = re.compile(
 ZST_STRUCT_DECL_RE = re.compile(
     r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*(?:;|\(\s*(?:\(\s*\))?\s*\)\s*;)"
 )
-PUB_UNIT_STRUCT_DECL_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z]\w*)\s*;")
-SEALED_IMPL_FOR_RE = re.compile(r"\bimpl\s+sealed::Sealed\s+for\s+([A-Z]\w*)\s*\{")
+PUB_UNIT_STRUCT_DECL_RE = re.compile(
+    r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z]\w*)\s*"
+    r"(?:;|\{\s*\}|\(\s*(?:pub(?:\([^)]*\))?\s+\(\s*\)\s*,?\s*)?\)\s*;)"
+)
+SEALED_IMPL_FOR_RE = re.compile(
+    r"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::Sealed\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+)
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
 PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 MAX_JWT_LEEWAY_SECS = 30
@@ -752,6 +757,7 @@ def _verify_typestate_code(
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     mod_spans = _find_mod_spans(code)
     zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
+    has_generic_typestate_struct = False
 
     # 1. Generic typestate structs with PhantomData<...>
     for m in GENERIC_STRUCT_DECL_RE.finditer(code):
@@ -835,6 +841,8 @@ def _verify_typestate_code(
 
         if not (has_concrete_state_impl or has_trait_bound or has_state_param_signal):
             continue
+
+        has_generic_typestate_struct = True
 
         enclosing_mod = _enclosing_non_sealed_mod(m.start(), mod_spans)
         if require_inline_mod and enclosing_mod is None:
@@ -921,8 +929,8 @@ def _verify_typestate_code(
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
 
-    # 3. Sealed typestate unit marker structs in lessons must use private-field tuple `pub struct Name(());`
-    if check_sealed_unit_markers:
+    # 3. Sealed typestate marker structs must use private-field tuple `pub struct Name(());`
+    if check_sealed_unit_markers and has_generic_typestate_struct:
         sealed_impl_types = set(SEALED_IMPL_FOR_RE.findall(code))
         if sealed_impl_types:
             reported_markers: Set[str] = set()
@@ -932,7 +940,7 @@ def _verify_typestate_code(
                     reported_markers.add(marker_name)
                     errors.append(
                         f"{loc}: sealed typestate marker '{marker_name}' uses a publicly constructible "
-                        f"unit struct (`pub struct {marker_name};`) instead of a private-field "
+                        f"marker struct instead of a private-field "
                         f"zero-byte tuple struct (`pub struct {marker_name}(());`) "
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
@@ -952,7 +960,9 @@ def verify_typestate_compliance(
       - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
       - `mod sealed` and a trait-bounded state parameter for generic typestates.
       - Private-field zero-byte tuple markers (`pub struct Name(());`) instead of
-        publicly constructible unit structs (`pub struct Name;`) for `sealed::Sealed` types.
+        publicly constructible marker structs (`pub struct Name;`, `pub struct Name {}`,
+        `pub struct Name();`, `pub struct Name(pub ());`) for `sealed::Sealed` /
+        `private::Sealed` typestate markers.
 
     Intentional vulnerability or variance anti-pattern demos can opt out with
     `// typestate-lint: allow`.
@@ -981,9 +991,11 @@ def verify_rust_file_typestate_compliance(
     """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`.
 
     Treats each crate `.rs` file as an existing module boundary while enforcing
-    private fields, `PhantomData<fn() -> ...>`, and `mod sealed` state trait
-    bounds. Preserves exemptions for `tests/ui/` fixtures, `compile_fail`
-    doctests, `// typestate-lint: allow`, and `// typestate-lint: allow-file`.
+    private fields, `PhantomData<fn() -> ...>`, `mod sealed` state trait
+    bounds, and private-field zero-byte tuple markers (`pub struct Name(());`)
+    for sealed typestate markers. Preserves exemptions for `tests/ui/`
+    fixtures, `compile_fail` doctests, `// typestate-lint: allow`, and
+    `// typestate-lint: allow-file`.
     """
     rel = rs_file.relative_to(repo_root)
     if "tests" in rel.parts and "ui" in rel.parts:
@@ -992,7 +1004,13 @@ def verify_rust_file_typestate_compliance(
         return
     filtered_raw = _strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
     code = strip_line_comments(filtered_raw)
-    _verify_typestate_code(code, rel.as_posix(), errors, require_inline_mod=False)
+    _verify_typestate_code(
+        code,
+        rel.as_posix(),
+        errors,
+        require_inline_mod=False,
+        check_sealed_unit_markers=True,
+    )
 
 
 _FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\b")
