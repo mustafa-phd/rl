@@ -31,11 +31,12 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() { return false; }
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
-    diff == 0
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+    std::hint::black_box(diff) == 0
 }
 
 fn main() {
@@ -50,10 +51,8 @@ fn main() {
 
 ### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
 
-**لماذا نبدأ بالتوقيع المسبوق بالطول والمقارنة ثابتة الزمن قبل `CsrfGuard`؟**
-- **منع تصادم الحدود (`Length-Prefixed MAC`):** إدراج طول `session_id` وطول `nonce` قبل قيمتيهما يثبت اختلاف توقيع `("a|b", "c")` عن `("a", "b|c")` ويمنع تزوير رمز جلسة عبر لصق النصوص.
-- **مقارنة ثابتة الزمن (`ct_eq`):** تمنع المهاجم من استنتاج بايتات التوقيع الصحيح عبر قياس فروق زمن الرفض.
-- **الطبقات الأربع معًا:** يجمع `CsrfGuard` أدناه بين `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
+**كيف يبني `CsrfGuard` فوق البدائيتين السابقتين؟**
+يُعيد المثال المستقل أدناه استخدام `compute_mac` و`ct_eq` (المُعرَّفتين في الخطوة 1) ويجمعهما مع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
 
 ```rust
 fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
@@ -65,11 +64,12 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
+// نفس المقارنة التعليمية ثابتة الزمن أعلاه لاستقلالية التشغيل — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() { return false; }
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
-    diff == 0
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+    std::hint::black_box(diff) == 0
 }
 
 #[derive(Debug, PartialEq, Eq)]

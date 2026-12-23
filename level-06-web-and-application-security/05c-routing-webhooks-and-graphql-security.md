@@ -52,14 +52,13 @@ fn verify_webhook(
         return Err("webhook timestamp outside 5m freshness window");
     }
     let expected = format!("{:016x}", webhook_mac(secret, timestamp, raw_body));
-    // تحذير: مقارنة يدوية تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-    // لأن المحسِّن (LLVM) قد يحوّل حلقة XOR/OR اليدوية إلى تفرّع مبكر عبر الأهداف.
-    let ct_match = expected.len() == provided_sig_hex.len()
-        && expected
-            .bytes()
-            .zip(provided_sig_hex.bytes())
-            .fold(0u8, |d, (a, b)| d | (a ^ b))
-            == 0;
+    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+    // لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
+    let diff = expected
+        .bytes()
+        .zip(provided_sig_hex.bytes())
+        .fold(0u8, |d, (a, b)| d | std::hint::black_box(a ^ b));
+    let ct_match = expected.len() == provided_sig_hex.len() && std::hint::black_box(diff) == 0;
     if !ct_match {
         return Err("invalid webhook HMAC over raw body");
     }

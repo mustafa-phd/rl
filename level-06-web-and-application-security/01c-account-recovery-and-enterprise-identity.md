@@ -281,8 +281,11 @@ fn toy_hash(input: &[u8]) -> [u8; 32] {
     out
 }
 
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+    std::hint::black_box(diff) == 0
 }
 
 // RFC 6265 §4.1.1 cookie-octet باستثناء `:` (0x3A)

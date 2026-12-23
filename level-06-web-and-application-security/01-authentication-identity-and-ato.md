@@ -95,12 +95,12 @@ mod auth {
         _state: PhantomData<fn() -> State>,
     }
 
-    // مقارنة تعليمية ثابتة الزمن (في الإنتاج استخدم subtle::ConstantTimeEq)
+    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
     fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         if a.len() != b.len() { return false; }
         let mut diff = 0u8;
-        for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
-        diff == 0
+        for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+        std::hint::black_box(diff) == 0
     }
 
     impl AuthSession<PasswordVerified> {
@@ -403,14 +403,14 @@ impl OtpGuard {
         if self.consumed || self.failed_attempts >= self.max_attempts {
             return VerifyResult::LockedOrConsumed;
         }
-        // تحذير: حلقة تعليمية فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-        // لأن المحسِّن (LLVM) قد يحوّل حلقة XOR/OR اليدوية إلى تفرّع مبكر عبر الأهداف.
+        // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+        // لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
         let same_len = self.secret.len() == candidate.len();
         let mut diff = 0u8;
         for (&a, &b) in self.secret.iter().zip(candidate.iter()) {
-            diff |= a ^ b;
+            diff |= std::hint::black_box(a ^ b);
         }
-        if same_len && diff == 0 {
+        if same_len && std::hint::black_box(diff) == 0 {
             self.consumed = true; // منع إعادة استخدام الرمز
             VerifyResult::Accepted
         } else {

@@ -169,6 +169,17 @@ PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
 )
 SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
 EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
+CT_EQ_HELPER_NAME_RE = re.compile(r"^(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$")
+STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
+IMPORTED_BLACK_BOX_RE = re.compile(
+    r"\buse\s+(?:std|core)::hint::(?:\{[^}]*\bblack_box\b[^}]*\}|black_box\b)"
+)
+BARE_BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
+SUBTLE_CT_EQ_RE = re.compile(r"\bsubtle::ConstantTimeEq\b")
+IMPORTED_SUBTLE_CT_EQ_RE = re.compile(
+    r"\buse\s+subtle::(?:\{[^}]*\bConstantTimeEq\b[^}]*\}|ConstantTimeEq\b)"
+)
+METHOD_CT_EQ_CALL_RE = re.compile(r"\.\s*ct_eq\s*\(")
 CANONICAL_PORT_REJECTION_VECTORS = (":0443", ":00080", ":+443")
 EX05_JWKS_COOLDOWN_VECTORS = (
     "SUPPORTED_JWKS_ALGORITHMS",
@@ -1210,12 +1221,37 @@ def _verify_security_drift_code(
     verify_jwt_claims_guardrails(code, loc, errors)
 
 
+def verify_constant_time_helper_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject positive Rust lesson blocks defining `ct_eq*`/`constant_time_eq` without `black_box` or `subtle::ConstantTimeEq`."""
+    has_imported_black_box = bool(IMPORTED_BLACK_BOX_RE.search(code))
+    has_imported_subtle = bool(IMPORTED_SUBTLE_CT_EQ_RE.search(code))
+    for fn_name, start, end in _extract_fn_body_spans(code):
+        if not CT_EQ_HELPER_NAME_RE.match(fn_name):
+            continue
+        body = code[start:end]
+        uses_black_box = bool(STD_HINT_BLACK_BOX_CALL_RE.search(body)) or (
+            has_imported_black_box and bool(BARE_BLACK_BOX_CALL_RE.search(body))
+        )
+        uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body)) or (
+            has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body))
+        )
+        if not (uses_black_box or uses_subtle):
+            errors.append(
+                f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
+                "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
+            )
+
+
 def verify_security_drift_guardrails(
     block: CodeBlock,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject known auth/JWT and GraphQL security regressions in positive lesson blocks.
+    """Reject known auth/JWT, GraphQL, and constant-time regressions in positive lesson blocks.
 
     Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
     are exempt.
@@ -1227,6 +1263,7 @@ def verify_security_drift_guardrails(
     loc = f"{rel}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
+    verify_constant_time_helper_guardrails(code, loc, errors)
 
 
 def _strip_rust_file_exemptions(

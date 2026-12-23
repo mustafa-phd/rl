@@ -2084,6 +2084,127 @@ struct Claims { sub: String, aud: String, exp: usize, nbf: usize }
             verify_course.verify_security_drift_guardrails(compile_fail_block, root, errors)
             self.assertEqual(errors, [])
 
+    def test_constant_time_helper_with_black_box_or_subtle_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            canonical_black_box = self._make_block(
+                root,
+                """
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
+}
+""",
+            )
+            imported_black_box = self._make_block(
+                root,
+                """
+use std::hint::black_box;
+fn ct_eq_u64(a: u64, b: u64) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.to_le_bytes().iter().zip(b.to_le_bytes().iter()) {
+        diff |= black_box(x ^ y);
+    }
+    black_box(diff) == 0
+}
+""",
+            )
+            subtle_helper = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب subtle]
+use subtle::ConstantTimeEq;
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+""",
+            )
+            errors: list[str] = []
+            for blk in (canonical_black_box, imported_black_box, subtle_helper):
+                verify_course.verify_security_drift_guardrails(blk, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_bare_xor_constant_time_helpers_fail_and_near_miss_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_cases = [
+                (
+                    "ct_eq",
+                    """
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }
+    diff == 0
+}
+""",
+                ),
+                (
+                    "ct_eq_32",
+                    """
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+}
+""",
+                ),
+                (
+                    "ct_eq_u64",
+                    """
+use std::hint::black_box;
+fn ct_eq_u64(a: u64, b: u64) -> bool {
+    let mut diff = 0u8;
+    for (&x, &y) in a.to_le_bytes().iter().zip(b.to_le_bytes().iter()) { diff |= x ^ y; }
+    diff == 0
+}
+fn main() { black_box(ct_eq_u64(1, 1)); }
+""",
+                ),
+                (
+                    "constant_time_eq",
+                    """
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+}
+""",
+                ),
+            ]
+            for fn_name, code in bad_cases:
+                with self.subTest(fn_name=fn_name):
+                    errors: list[str] = []
+                    verify_course.verify_security_drift_guardrails(
+                        self._make_block(root, code), root, errors
+                    )
+                    self.assertEqual(len(errors), 1, f"expected 1 error for {fn_name}, got: {errors}")
+                    self.assertIn(f"fn {fn_name}", errors[0])
+                    self.assertIn("std::hint::black_box", errors[0])
+
+            near_miss = self._make_block(
+                root,
+                """
+// ❌ bare XOR without black_box
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+}
+""",
+            )
+            compile_fail = self._make_block(
+                root,
+                """
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |d, (&x, &y)| d | (x ^ y)) == 0
+}
+""",
+                info="rust,compile_fail",
+            )
+            exempt_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(near_miss, root, exempt_errors)
+            verify_course.verify_security_drift_guardrails(compile_fail, root, exempt_errors)
+            self.assertEqual(exempt_errors, [])
+
 
 class TestMarkdownBoldDelimiters(unittest.TestCase):
     def _check(self, text: str) -> list[str]:
