@@ -227,55 +227,38 @@ fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
 /// أو NEON (`aarch64`) أو المسار المحمول الآمن.
 pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 و `block` مصفوفة بطول 64 بايت بالضبط.
-        return unsafe { utf8_continuation_mask_64_avx2(block) };
+    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+        return unsafe { utf8_continuation_mask_64_avx2(token, block) };
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا من دعم NEON و `block` مصفوفة بطول 64 بايت بالضبط.
-        return unsafe { utf8_continuation_mask_64_neon(block) };
+    if let Some(token) = crate::simd_ops::NeonToken::summon() {
+        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        return unsafe { utf8_continuation_mask_64_neon(token, block) };
     }
     classify_block_64_portable(block).cont
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn utf8_continuation_mask_64_neon(block: &[u8; 64]) -> u64 {
+fn utf8_continuation_mask_64_neon(_token: crate::simd_ops::NeonToken, block: &[u8; 64]) -> u64 {
     use std::arch::aarch64::*;
 
-    let ptr = block.as_ptr();
-    // SAFETY: `block` بطول 64 بايت بالضبط، و `vld1q_u8` يقرأ 4 متجهات 128-بت متتالية.
-    let (v0, v1, v2, v3) = unsafe {
-        (
-            vld1q_u8(ptr),
-            vld1q_u8(ptr.add(16)),
-            vld1q_u8(ptr.add(32)),
-            vld1q_u8(ptr.add(48)),
-        )
-    };
+    let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(block);
     let neg64 = vdupq_n_s8(-64);
     let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
     let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
     let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
     let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
-    // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
-    unsafe { crate::neon_movemask_64(c0, c1, c2, c3) }
+    crate::neon_movemask_64(c0, c1, c2, c3)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn utf8_continuation_mask_64_avx2(block: &[u8; 64]) -> u64 {
+fn utf8_continuation_mask_64_avx2(_token: crate::simd_ops::Avx2Token, block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
 
-    let ptr = block.as_ptr();
-    // SAFETY: `block` بطول 64 بايت بالضبط، و `_mm256_loadu_si256` يقرأ `[0..32)` و `[32..64)` بلا اشتراط محاذاة.
-    let (v0, v1) = unsafe {
-        (
-            _mm256_loadu_si256(ptr as *const __m256i),
-            _mm256_loadu_si256(ptr.add(32) as *const __m256i),
-        )
-    };
+    let (v0, v1) = crate::simd_ops::load_u8x64(block);
     let neg64 = _mm256_set1_epi8(-64);
     let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
     let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
@@ -313,7 +296,7 @@ pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
 ///   والحروف والبايتات غير ASCII بلا أي إيجابيات كاذبة عبر جميع القيم `0x00..=0xFF`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
+fn tokenize_simd_avx2(_token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenTape<'_> {
     use std::arch::x86_64::*;
 
     if input.is_empty() {
@@ -437,8 +420,8 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
     #[target_feature(enable = "avx2")]
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn classify_64(
-        ptr: *const u8,
+    fn classify_64(
+        chunk: &[u8; 64],
         lo_tbl: __m256i,
         hi_tbl: __m256i,
         mask_0f: __m256i,
@@ -448,13 +431,7 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
         digit_plane: __m256i,
         word_planes: __m256i,
     ) -> ClassMasks64 {
-        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
-        let (v0, v1) = unsafe {
-            (
-                _mm256_loadu_si256(ptr as *const __m256i),
-                _mm256_loadu_si256(ptr.add(32) as *const __m256i),
-            )
-        };
+        let (v0, v1) = crate::simd_ops::load_u8x64(chunk);
 
         // 1) بايتات استمرار UTF-8 (`0x80..=0xBF` <=> `i8 < -64`)
         let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
@@ -508,20 +485,17 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        // SAFETY: `chunk` مصفوفة بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `avx2`.
-        let masks = unsafe {
-            classify_64(
-                chunk.as_ptr(),
-                lo_tbl,
-                hi_tbl,
-                mask_0f,
-                zero,
-                neg64,
-                ws_planes,
-                digit_plane,
-                word_planes,
-            )
-        };
+        let masks = classify_64(
+            chunk,
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            zero,
+            neg64,
+            ws_planes,
+            digit_plane,
+            word_planes,
+        );
         state.process_masks(masks, u64::MAX, idx * 64, input);
     }
 
@@ -529,20 +503,17 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
         let mut tail = [0u8; 64];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u64 << remainder.len()) - 1;
-        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `avx2`.
-        let masks = unsafe {
-            classify_64(
-                tail.as_ptr(),
-                lo_tbl,
-                hi_tbl,
-                mask_0f,
-                zero,
-                neg64,
-                ws_planes,
-                digit_plane,
-                word_planes,
-            )
-        };
+        let masks = classify_64(
+            &tail,
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            zero,
+            neg64,
+            ws_planes,
+            digit_plane,
+            word_planes,
+        );
         state.process_masks(masks, valid_mask, chunks.len() * 64, input);
     }
 
@@ -554,7 +525,7 @@ unsafe fn tokenize_simd_avx2(input: &[u8]) -> TokenTape<'_> {
 /// - جدولَي Nibble عبر `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8` ثم اختزال المسارات عبر `vpaddq_u8`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
+fn tokenize_simd_neon(_token: crate::simd_ops::NeonToken, input: &[u8]) -> TokenTape<'_> {
     use std::arch::aarch64::*;
 
     if input.is_empty() {
@@ -570,10 +541,8 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         0x40,
     ];
 
-    // SAFETY: `LO_LANE` مصفوفة ثابتة صالحة بطول 16 بايت بالضبط، و `vld1q_u8` يعمل داخل `#[target_feature(enable = "neon")]`.
-    let lo_tbl = unsafe { vld1q_u8(LO_LANE.as_ptr()) };
-    // SAFETY: `HI_LANE` مصفوفة ثابتة صالحة بطول 16 بايت بالضبط، و `vld1q_u8` يعمل داخل `#[target_feature(enable = "neon")]`.
-    let hi_tbl = unsafe { vld1q_u8(HI_LANE.as_ptr()) };
+    let lo_tbl = crate::simd_ops::load_u8x16(&LO_LANE);
+    let hi_tbl = crate::simd_ops::load_u8x16(&HI_LANE);
     let mask_0f = vdupq_n_u8(0x0F);
     let neg64 = vdupq_n_s8(-64);
     let ws_planes = vdupq_n_u8(0x03);
@@ -583,8 +552,8 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
     #[target_feature(enable = "neon")]
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn classify_64(
-        ptr: *const u8,
+    fn classify_64(
+        chunk: &[u8; 64],
         lo_tbl: uint8x16_t,
         hi_tbl: uint8x16_t,
         mask_0f: uint8x16_t,
@@ -593,22 +562,13 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         digit_plane: uint8x16_t,
         word_planes: uint8x16_t,
     ) -> ClassMasks64 {
-        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`.
-        let (v0, v1, v2, v3) = unsafe {
-            (
-                vld1q_u8(ptr),
-                vld1q_u8(ptr.add(16)),
-                vld1q_u8(ptr.add(32)),
-                vld1q_u8(ptr.add(48)),
-            )
-        };
+        let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(chunk);
 
         let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
         let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
         let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
         let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
-        let cont = unsafe { crate::neon_movemask_64(c0, c1, c2, c3) };
+        let cont = crate::neon_movemask_64(c0, c1, c2, c3);
 
         let cls0 = vandq_u8(
             vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask_0f)),
@@ -627,33 +587,24 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
             vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
         );
 
-        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & ws_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
-        let ws = unsafe {
-            crate::neon_movemask_64(
-                vtstq_u8(cls0, ws_planes),
-                vtstq_u8(cls1, ws_planes),
-                vtstq_u8(cls2, ws_planes),
-                vtstq_u8(cls3, ws_planes),
-            )
-        };
-        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & digit_plane) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
-        let digit = unsafe {
-            crate::neon_movemask_64(
-                vtstq_u8(cls0, digit_plane),
-                vtstq_u8(cls1, digit_plane),
-                vtstq_u8(cls2, digit_plane),
-                vtstq_u8(cls3, digit_plane),
-            )
-        };
-        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & word_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
-        let word = unsafe {
-            crate::neon_movemask_64(
-                vtstq_u8(cls0, word_planes),
-                vtstq_u8(cls1, word_planes),
-                vtstq_u8(cls2, word_planes),
-                vtstq_u8(cls3, word_planes),
-            )
-        };
+        let ws = crate::neon_movemask_64(
+            vtstq_u8(cls0, ws_planes),
+            vtstq_u8(cls1, ws_planes),
+            vtstq_u8(cls2, ws_planes),
+            vtstq_u8(cls3, ws_planes),
+        );
+        let digit = crate::neon_movemask_64(
+            vtstq_u8(cls0, digit_plane),
+            vtstq_u8(cls1, digit_plane),
+            vtstq_u8(cls2, digit_plane),
+            vtstq_u8(cls3, digit_plane),
+        );
+        let word = crate::neon_movemask_64(
+            vtstq_u8(cls0, word_planes),
+            vtstq_u8(cls1, word_planes),
+            vtstq_u8(cls2, word_planes),
+            vtstq_u8(cls3, word_planes),
+        );
 
         let punct = !(word | digit | ws);
         ClassMasks64 {
@@ -669,19 +620,16 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        // SAFETY: `chunk` مصفوفة بطول 64 بايت بالضبط (`&[u8; 64]`).
-        let masks = unsafe {
-            classify_64(
-                chunk.as_ptr(),
-                lo_tbl,
-                hi_tbl,
-                mask_0f,
-                neg64,
-                ws_planes,
-                digit_plane,
-                word_planes,
-            )
-        };
+        let masks = classify_64(
+            chunk,
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            neg64,
+            ws_planes,
+            digit_plane,
+            word_planes,
+        );
         state.process_masks(masks, u64::MAX, idx * 64, input);
     }
 
@@ -689,19 +637,16 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         let mut tail = [0u8; 64];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u64 << remainder.len()) - 1;
-        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`).
-        let masks = unsafe {
-            classify_64(
-                tail.as_ptr(),
-                lo_tbl,
-                hi_tbl,
-                mask_0f,
-                neg64,
-                ws_planes,
-                digit_plane,
-                word_planes,
-            )
-        };
+        let masks = classify_64(
+            &tail,
+            lo_tbl,
+            hi_tbl,
+            mask_0f,
+            neg64,
+            ws_planes,
+            digit_plane,
+            word_planes,
+        );
         state.process_masks(masks, valid_mask, chunks.len() * 64, input);
     }
 
@@ -717,15 +662,14 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
 /// كبايتات استمرار وتلتصق بالرمز السابق.
 pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
-        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
-        return unsafe { tokenize_simd_avx2(input) };
+    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+        return unsafe { tokenize_simd_avx2(token, input) };
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا من دعم NEON، وكل تحميلات الذاكرة تستخدم `vld1q_u8` على كتل 64 بايت كاملة أو مخزن ذيل.
-        return unsafe { tokenize_simd_neon(input) };
+    if let Some(token) = crate::simd_ops::NeonToken::summon() {
+        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        return unsafe { tokenize_simd_neon(token, input) };
     }
     tokenize_simd_portable(input)
 }
@@ -758,9 +702,9 @@ mod tests {
         assert_eq!(simd, naive, "tokenize_simd mismatch on {label}");
 
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
-            let avx2 = unsafe { tokenize_simd_avx2(input) };
+        if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+            // SAFETY: `token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+            let avx2 = unsafe { tokenize_simd_avx2(token, input) };
             assert_eq!(avx2, naive, "tokenize_simd_avx2 mismatch on {label}");
         }
 

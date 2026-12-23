@@ -4,6 +4,7 @@
 
 pub mod gigatoken;
 pub mod scanner;
+pub(crate) mod simd_ops;
 pub mod simdxml;
 pub mod utf8;
 
@@ -271,17 +272,14 @@ pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
-    use std::arch::x86_64::*;
+fn add_i32x8_avx2(_token: simd_ops::Avx2Token, a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+    use std::arch::x86_64::_mm256_add_epi32;
 
-    // SAFETY: `a` مصفوفة صالحة بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
-    let va = unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) };
-    // SAFETY: `b` مصفوفة صالحة بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
-    let vb = unsafe { _mm256_loadu_si256(b.as_ptr() as *const __m256i) };
+    let va = simd_ops::load_i32x8(&a);
+    let vb = simd_ops::load_i32x8(&b);
     let sum = _mm256_add_epi32(va, vb);
     let mut out = [0i32; 8];
-    // SAFETY: `out` صالح للكتابة بحجم 32 بايت، و `_mm256_storeu_si256` يدعم التخزين غير المحاذى.
-    unsafe { _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, sum) };
+    simd_ops::store_i32x8(&mut out, sum);
     out
 }
 
@@ -293,7 +291,7 @@ unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[inline]
-pub(crate) unsafe fn neon_movemask_64(
+pub(crate) fn neon_movemask_64(
     p0: std::arch::aarch64::uint8x16_t,
     p1: std::arch::aarch64::uint8x16_t,
     p2: std::arch::aarch64::uint8x16_t,
@@ -305,8 +303,7 @@ pub(crate) unsafe fn neon_movemask_64(
         0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
         0x80,
     ];
-    // SAFETY: `BIT_WEIGHTS` مصفوفة ثابتة صالحة بطول 16 بايت، و `vld1q_u8` يقرأ 16 بايت متتالية دون اشتراط محاذاة 16B.
-    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS.as_ptr()) };
+    let bit_mask = simd_ops::load_u8x16(&BIT_WEIGHTS);
     let t0 = vandq_u8(p0, bit_mask);
     let t1 = vandq_u8(p1, bit_mask);
     let t2 = vandq_u8(p2, bit_mask);
@@ -321,26 +318,15 @@ pub(crate) unsafe fn neon_movemask_64(
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn add_i32x8_neon(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
-    use std::arch::aarch64::*;
+fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+    use std::arch::aarch64::vaddq_s32;
 
-    // SAFETY: `a` و `b` مصفوفتان صالحتان بطول `[i32; 8]` (32 بايت = متجهان 128-بت).
-    let (va0, va1, vb0, vb1) = unsafe {
-        (
-            vld1q_s32(a.as_ptr()),
-            vld1q_s32(a.as_ptr().add(4)),
-            vld1q_s32(b.as_ptr()),
-            vld1q_s32(b.as_ptr().add(4)),
-        )
-    };
+    let (va0, va1) = simd_ops::load_i32x8(&a);
+    let (vb0, vb1) = simd_ops::load_i32x8(&b);
     let s0 = vaddq_s32(va0, vb0);
     let s1 = vaddq_s32(va1, vb1);
     let mut out = [0i32; 8];
-    // SAFETY: `out` صالح وحصري للكتابة بطول `[i32; 8]` (32 بايت).
-    unsafe {
-        vst1q_s32(out.as_mut_ptr(), s0);
-        vst1q_s32(out.as_mut_ptr().add(4), s1);
-    }
+    simd_ops::store_i32x8(&mut out, (s0, s1));
     out
 }
 
@@ -350,14 +336,14 @@ unsafe fn add_i32x8_neon(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
 /// يجب رفع فحص الميزة (`Dispatch Hoisting`) خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 واستخدمنا loadu/storeu غير المشروطين بمحاذاة 32B.
-        return unsafe { add_i32x8_avx2(a, b) };
+    if let Some(token) = simd_ops::Avx2Token::summon() {
+        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+        return unsafe { add_i32x8_avx2(token, a, b) };
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا من دعم NEON (إلزامي على AArch64) و `a`/`b` بطول 8 عناصر `i32`.
-        return unsafe { add_i32x8_neon(a, b) };
+    if let Some(token) = simd_ops::NeonToken::summon() {
+        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        return unsafe { add_i32x8_neon(token, a, b) };
     }
     core::array::from_fn(|i| a[i].wrapping_add(b[i]))
 }
@@ -372,22 +358,18 @@ pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
-    use std::arch::x86_64::*;
+fn add_slices_i32_avx2(_token: simd_ops::Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::x86_64::_mm256_add_epi32;
 
     let (a_chunks, a_rem) = a.as_chunks::<8>();
     let (b_chunks, b_rem) = b.as_chunks::<8>();
     let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: `ac` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
-        let va = unsafe { _mm256_loadu_si256(ac.as_ptr() as *const __m256i) };
-        // SAFETY: `bc` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
-        let vb = unsafe { _mm256_loadu_si256(bc.as_ptr() as *const __m256i) };
+        let va = simd_ops::load_i32x8(ac);
+        let vb = simd_ops::load_i32x8(bc);
         let sum = _mm256_add_epi32(va, vb);
-        // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 8]` (32 بايت)،
-        // و `_mm256_storeu_si256` يدعم التخزين غير المحاذى.
-        unsafe { _mm256_storeu_si256(oc.as_mut_ptr() as *mut __m256i, sum) };
+        simd_ops::store_i32x8(oc, sum);
     }
 
     for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
@@ -397,21 +379,18 @@ unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
-    use std::arch::aarch64::*;
+fn add_slices_i32_neon(_token: simd_ops::NeonToken, a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::aarch64::vaddq_s32;
 
     let (a_chunks, a_rem) = a.as_chunks::<4>();
     let (b_chunks, b_rem) = b.as_chunks::<4>();
     let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: `ac` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)، و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
-        let va = unsafe { vld1q_s32(ac.as_ptr()) };
-        // SAFETY: `bc` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)، و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
-        let vb = unsafe { vld1q_s32(bc.as_ptr()) };
+        let va = simd_ops::load_i32x4(ac);
+        let vb = simd_ops::load_i32x4(bc);
         let sum = vaddq_s32(va, vb);
-        // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 4]` (16 بايت).
-        unsafe { vst1q_s32(oc.as_mut_ptr(), sum) };
+        simd_ops::store_i32x4(oc, sum);
     }
 
     for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
@@ -430,9 +409,9 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
 
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: تحقّقنا مرة واحدة وقت التشغيل أن المعالج يدعم AVX2 قبل دخول حلقة الشريحة الكاملة.
-            unsafe { add_slices_i32_avx2(a, b, out) };
+        if let Some(token) = simd_ops::Avx2Token::summon() {
+            // SAFETY: `token: Avx2Token` يثبت التحقق مرة واحدة وقت التشغيل من دعم `avx2` قبل دخول الحلقة.
+            unsafe { add_slices_i32_avx2(token, a, b, out) };
             return;
         }
         add_slices_i32_scalar(a, b, out);
@@ -440,8 +419,12 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
 
     #[cfg(target_arch = "aarch64")]
     {
-        // SAFETY: تعليمات NEON إلزامية ومضمونة دائمًا في معمارية AArch64.
-        unsafe { add_slices_i32_neon(a, b, out) };
+        if let Some(token) = simd_ops::NeonToken::summon() {
+            // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon` (إلزامي على AArch64).
+            unsafe { add_slices_i32_neon(token, a, b, out) };
+            return;
+        }
+        add_slices_i32_scalar(a, b, out);
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]

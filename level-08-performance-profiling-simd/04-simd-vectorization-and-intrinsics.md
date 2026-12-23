@@ -4,7 +4,7 @@
 
 في Rust لديك ثلاث طبقات متدرجة: **التحويل التلقائي (`Auto-Vectorization`)** بـ **`as_chunks::<8>()`**، ثم **SIMD المحمول (`std::simd` / `wide`)**، ثم **تعليمات العتاد المباشرة (`std::arch`)** عبر حلقة شريحة كاملة مرفوعة الفحص (**Dispatch Hoisting**) على `x86_64` (`AVX2`) و `aarch64` (`NEON`).
 
-**خريطة الدرس:** نبدأ بمثال عملي صديق للتحويل التلقائي باستخدام `as_chunks::<8>()`، ثم نفكّك صياغة Rust من المبادئ الأولى (`as_chunks::<8>()`، `#[target_feature]`، وتعليمات القيم الآمنة في Rust 1.87 تحت قواعد `unsafe_op_in_unsafe_fn` في Edition 2024)، ثم نكتب نواة SIMD كاملة قابلة للتشغيل مع رفع الفحص (`AVX2` + `NEON` + مسار قياسي)، ونختم بمقارنة الطبقات الثلاث وثوابت المحاذاة.
+**خريطة الدرس:** نبدأ بمثال عملي صديق للتحويل التلقائي باستخدام `as_chunks::<8>()`، ثم نفكّك صياغة Rust 2024 من المبادئ الأولى (`as_chunks::<8>()`، دوال `#[target_feature]` الآمنة `target_feature_11`، بدائيات التحميل بمراجع مصفوفات ثابتة الطول، ورموز قدرات المعالج صفرية الحجم `Avx2Token`/`NeonToken`)، ثم نكتب نواة SIMD كاملة قابلة للتشغيل مع رفع الفحص (`AVX2` + `NEON` + مسار قياسي)، ونختم بمقارنة الطبقات الثلاث وثوابت المحاذاة.
 
 ## مثال عملي: كود صديق لـ Auto-Vectorization بـ `as_chunks::<8>()` و 8 مجمّعات
 
@@ -45,7 +45,7 @@ fn main() {
 | **التحويل `as *const __m256i` + `loadu`** | تحويل المؤشر الخام لا يشترط محاذاة 32B، و `_mm256_loadu_si256` (`vmovdqu`) يقرأ بأمان. | تمريره إلى `_mm256_load_si256` (`vmovdqa`) أو `&*ptr` يسبّب `UB` / `SIGSEGV` فورًا. |
 | **التجميع العمودي (`acc[0..8]`)** | يجمع 8 مسارات بالتوازي (`vfmadd231ps`) ثم يجري اختزالًا أفقيًا واحدًا بعد الحلقة. | الاختزال الأفقي داخل كل دورة (`vhaddps`) يفرض كمون 6–10 دورات ويكسر التوازي. |
 | **`#[target_feature]` + Dispatch Hoisting** | يمنع LLVM تضمين الدالة داخل مستدعٍ عام حتى لا تُنفَّذ `AVX2` قبل فحص العتاد. | استدعاؤها لكل متجه منفرد يدفع ثمن نداء دالة؛ ارفع الفحص خارج الحلقة للشريحة كلها. |
-| **Rust 1.87+ و Edition 2024** | تعليمات القيم النقية (`_mm256_add_epi32` / `vaddq_s32`) آمنة داخل `#[target_feature]`. | تعليمات الذاكرة (`loadu`/`storeu`) تظل `unsafe` وتتطلب كتلة `unsafe` داخلية و `// SAFETY:`. |
+| **Rust 2024 (`target_feature_11`) + رموز القدرات** | ضع `#[target_feature]` على **`fn` آمنة** (لا `unsafe fn`): استدعاء دوال قيم نقية (`_mm256_add_epi32`/`vaddq_s32`) وبدائيات تحميل مصفوفات `&[i32; 8]` يتم **بصفر `unsafe`** داخل النواة، بينما يفرض رمز القدرة الصفري الحجم (`Avx2Token`) الفحص وقت التشغيل مرة واحدة عند الحد الآمن. | تعليم `#[target_feature]` بـ `unsafe fn` يجبر المستدعين الداخليين على كتل `unsafe` زائدة؛ واستدعاء دالة `#[target_feature]` من مستدعٍ عادي دون فحص يظل `E0133` (`UB` / `SIGILL`). |
 
 #### مخطط معماري: رفع فحص الميزة (`Dispatch Hoisting`) ومسارات التجميع المتجهي (`AVX2` / `NEON`)
 
@@ -79,7 +79,12 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 }
 ```
 
-الآن نطبّق النمط الإنتاجي الصحيح للطبقة الثالثة (`std::arch`): فحص واحد خارج الحلقة (**Dispatch Hoisting**) يوجّه الشريحة الكاملة إلى نواة **`AVX2`** (8 عناصر `i32` في الدورة على `x86_64`) أو نواة **`NEON`** (4 عناصر `i32` في الدورة على `aarch64`) أو مسار قياسي مطابق في حالات الفيضان (`wrapping_add`):
+### الطبقة الثالثة: `std::arch` بـ `#[target_feature]` الآمن ورموز القدرات (`Capability Tokens`)
+
+في Rust 2024، كل دالة `#[target_feature]` تُكتَب بوصفها **`fn` آمنة**، بينما يبقى استدعاؤها من دالة عادية داخل كتلة `unsafe` واحدة فقط عند **حدّ التوجيه المرفوع (Dispatch Hoisting)** خارج الحلقة.
+لعزل `unsafe` المتعلق بالذاكرة، نضع بدائيات التحميل والتخزين بمراجع مصفوفات ثابتة الطول (`&[i32; 8]` و `&mut [i32; 8]`) داخل وحدة داخلية صغيرة، ونقرنها بـ **رمز قدرة صفري الحجم** (`Avx2Token` / `NeonToken`) لا يُنشأ إلا عبر فحص العتاد:
+- تبقى أجسام نوى **`AVX2`** و **`NEON`** خاليةً تمامًا من `unsafe`؛ فالمترجم يتحقق من الحدود عبر `as_chunks::<N>()` ويسمح باستدعاء تعليمات القيم مثل `_mm256_add_epi32` مباشرةً.
+- يُحذَف رمز القدرة (`0` بايت) تمامًا عند التوليد، فلا يضيف أي كلفة زمنية مع توثيق شرط العتاد في توقيع النواة.
 
 ```rust
 fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
@@ -90,93 +95,101 @@ fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
-    use std::arch::x86_64::*;
-
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
-    let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
-
-    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: `ac` و `bc` مصفوفتان صالحتان بحجم 32 بايت، و loadu لا يشترط محاذاة 32B.
-        let va = unsafe { _mm256_loadu_si256(ac.as_ptr() as *const __m256i) };
-        let vb = unsafe { _mm256_loadu_si256(bc.as_ptr() as *const __m256i) };
-        // Rust 1.87+: تعليمات القيم آمنة داخل #[target_feature(enable = "avx2")]
-        let sum = _mm256_add_epi32(va, vb);
-        // SAFETY: `oc` صالح وحصري للكتابة بحجم 32 بايت، و storeu لا يشترط محاذاة 32B.
-        unsafe { _mm256_storeu_si256(oc.as_mut_ptr() as *mut __m256i, sum) };
+mod avx2_ops {
+    use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_storeu_si256};
+    #[derive(Clone, Copy)]
+    pub struct Avx2Token(()); // حجمه 0 بايت (ZST)؛ لا يُنشأ إلا عبر `summon()`
+    impl Avx2Token {
+        pub fn summon() -> Option<Self> {
+            std::arch::is_x86_feature_detected!("avx2").then_some(Self(()))
+        }
     }
-    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
-        *dst = x.wrapping_add(y);
+    #[target_feature(enable = "avx2")]
+    pub fn load_i32x8(src: &[i32; 8]) -> __m256i {
+        // SAFETY: `src` مصفوفة صالحة (32 بايت)، و `loadu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
+    }
+    #[target_feature(enable = "avx2")]
+    pub fn store_i32x8(dst: &mut [i32; 8], v: __m256i) {
+        // SAFETY: `dst` مرجع حصري صالح للكتابة (32 بايت)، و `storeu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn add_slices_i32_avx2(_token: avx2_ops::Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+    let ((ac, ar), (bc, br), (oc, or)) =
+        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
+    // صفر كتل `unsafe` داخل النواة: بدائيات `avx2_ops` و `_mm256_add_epi32` آمنة هنا!
+    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+        let sum = std::arch::x86_64::_mm256_add_epi32(avx2_ops::load_i32x8(x), avx2_ops::load_i32x8(y));
+        avx2_ops::store_i32x8(dst, sum);
+    }
+    add_slices_i32_scalar(ar, br, or);
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_ops {
+    use std::arch::aarch64::{int32x4_t, vld1q_s32, vst1q_s32};
+    #[derive(Clone, Copy)]
+    pub struct NeonToken(());
+    impl NeonToken {
+        pub fn summon() -> Option<Self> {
+            std::arch::is_aarch64_feature_detected!("neon").then_some(Self(()))
+        }
+    }
+    #[target_feature(enable = "neon")]
+    pub fn load_i32x4(src: &[i32; 4]) -> int32x4_t {
+        // SAFETY: `src` مصفوفة صالحة بطول `[i32; 4]` (16 بايت).
+        unsafe { vld1q_s32(src.as_ptr()) }
+    }
+    #[target_feature(enable = "neon")]
+    pub fn store_i32x4(dst: &mut [i32; 4], v: int32x4_t) {
+        // SAFETY: `dst` مرجع حصري صالح للكتابة بطول `[i32; 4]` (16 بايت).
+        unsafe { vst1q_s32(dst.as_mut_ptr(), v) };
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
-    use std::arch::aarch64::*;
-
-    let (a_chunks, a_rem) = a.as_chunks::<4>();
-    let (b_chunks, b_rem) = b.as_chunks::<4>();
-    let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
-
-    for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: `ac` و `bc` مصفوفتان صالحتان بطول `[i32; 4]` (16 بايت).
-        let va = unsafe { vld1q_s32(ac.as_ptr()) };
-        let vb = unsafe { vld1q_s32(bc.as_ptr()) };
-        // Rust 1.87+: vaddq_s32 آمنة داخل #[target_feature(enable = "neon")]
-        let sum = vaddq_s32(va, vb);
-        // SAFETY: `oc` صالح وحصري للكتابة بطول `[i32; 4]` (16 بايت).
-        unsafe { vst1q_s32(oc.as_mut_ptr(), sum) };
+fn add_slices_i32_neon(_token: neon_ops::NeonToken, a: &[i32], b: &[i32], out: &mut [i32]) {
+    let ((ac, ar), (bc, br), (oc, or)) =
+        (a.as_chunks::<4>(), b.as_chunks::<4>(), out.as_chunks_mut::<4>());
+    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+        let sum = std::arch::aarch64::vaddq_s32(neon_ops::load_i32x4(x), neon_ops::load_i32x4(y));
+        neon_ops::store_i32x4(dst, sum);
     }
-    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
-        *dst = x.wrapping_add(y);
-    }
+    add_slices_i32_scalar(ar, br, or);
 }
 
 fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
-
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: تحقّقنا مرة واحدة وقت التشغيل أن المعالج يدعم AVX2 قبل دخول الحلقة.
-            unsafe { add_slices_i32_avx2(a, b, out) };
-            return;
-        }
-        add_slices_i32_scalar(a, b, out);
+    if let Some(tok) = avx2_ops::Avx2Token::summon() {
+        // SAFETY: `tok: Avx2Token` يثبت التحقق مرة واحدة وقت التشغيل من دعم `avx2`.
+        return unsafe { add_slices_i32_avx2(tok, a, b, out) };
     }
     #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: تعليمات NEON إلزامية دائمًا في معمارية AArch64.
-        unsafe { add_slices_i32_neon(a, b, out) };
+    if let Some(tok) = neon_ops::NeonToken::summon() {
+        // SAFETY: `tok: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        return unsafe { add_slices_i32_neon(tok, a, b, out) };
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        add_slices_i32_scalar(a, b, out);
-    }
+    add_slices_i32_scalar(a, b, out);
 }
 
 fn main() {
-    let a = [i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-    let b = [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90];
-    let mut out_simd = [0i32; 11];
-    let mut out_scalar = [0i32; 11];
-
+    let (a, b) = ([i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    let (mut out_simd, mut out_scalar) = ([0i32; 11], [0i32; 11]);
     add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
     add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
     assert_eq!(out_simd, out_scalar);
-
-    add_slices_i32_simd(&a, &b, &mut out_simd);
-    add_slices_i32_scalar(&a, &b, &mut out_scalar);
-    assert_eq!(out_simd, out_scalar);
-    println!("hoisted_simd_ok={:?}", &out_simd[..4]);
+    println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة الشريحة مرفوعة الفحص **`add_slices_i32_simd`** (`AVX2` + `NEON` + `scalar`) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
+> **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة الشريحة مرفوعة الفحص **`add_slices_i32_simd`** (مع بدائيات التحميل الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench simd_benchmarks
@@ -187,18 +200,18 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ استدعاء دالة #[target_feature] / intrinsic دون كتلة unsafe (قد تسبب SIGILL على معالج أقدم!)
+// ❌ استدعاء دالة #[target_feature] الآمنة من مستدعٍ عادي دون كتلة unsafe (قد تسبب SIGILL!)
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn fast_op() {}
+fn fast_op() {}
 
 fn main() {
     #[cfg(target_arch = "x86_64")]
-    fast_op(); // خطأ ترجمة E0133: call to unsafe function `fast_op` is unsafe
+    fast_op(); // خطأ ترجمة E0133: call to function `fast_op` with `#[target_feature]` is unsafe
 }
 ```
 
-**لماذا يفشل؟** تنفيذ تعليمة `AVX2` على معالج لا يدعمها هو **سلوك غير معرّف (`UB` / `SIGILL`)**؛ لذا يفرض Rust `unsafe` لتُثبت التحقق أولًا بـ `is_x86_feature_detected!("avx2")` أو البناء بـ `-C target-cpu=native`.
+**لماذا يفشل رغم أنها `fn` آمنة؟** تعلن `#[target_feature]` أن الدالة آمنة *داخل* بيئة `AVX2`، لكن تنفيذها على معالج أقدم هو **سلوك غير معرّف (`UB` / `SIGILL`)**؛ لذا يظل استدعاؤها من مستدعٍ عادي يتطلب `unsafe` بعد فحص العتاد (أو تمرير رمز قدرة `Avx2Token` يفرض الفحص في نظام الأنواع).
 
 ---
 
@@ -334,6 +347,6 @@ fn main() {
 
 - ابدأ دائمًا بكتابة كود آمن صديق لـ **Auto-Vectorization** (`as_chunks::<N>()` + مجمّعات متعددة) قبل اللجوء لـ `unsafe`.
 - عند استخدام `std::arch` (`AVX2` / `NEON`)، **ارفع فحص الميزة مرة واحدة خارج الحلقة (`Dispatch Hoisting`)** لتفادي حاجز التضمين في `#[target_feature]`.
-- التزم بقواعد **Rust 1.87+ و Edition 2024**: اترك تعليمات القيم (`_mm256_add_epi32` / `vaddq_s32`) آمنة داخل `#[target_feature]`، وغلّف `loadu`/`storeu` بكتل `unsafe` داخلية موثّقة بـ `// SAFETY:`.
+- التزم بقواعد **Rust 2024 (`target_feature_11`)**: اكتب نوى `#[target_feature]` كدوال **`fn` آمنة** (لا `unsafe fn`)، واعزل `loadu`/`storeu` خلف بدائيات مراجع مصفوفات (`&[i32; 8]`) مع رموز قدرات صفرية الحجم (`Avx2Token` / `NeonToken`) تفرض فحص العتاد مرة واحدة عند الحد الآمن.
 
 **المصادر:** [*The Rust Performance Book (SIMD)*](https://nnethercote.github.io/perf-book/)، [*Intel 64 and IA-32 Architectures Optimization Reference Manual*](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)، [*ARM Cortex-A Series Programmer's Guide for ARMv8-A*](https://developer.arm.com/documentation/den0024/latest/)، توثيق [`core::arch` / `std::arch`](https://doc.rust-lang.org/core/arch/) و [`std::simd`](https://doc.rust-lang.org/std/simd/) | **السابق:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **التالي:** [8.5 محلّلات SIMD والأقنعة البتّية والماسحات بلا تفرّع](05-simd-parsers-bitmasks-and-branchless-scanners.md) | **الدليل:** [دليل المستوى](./README.md)

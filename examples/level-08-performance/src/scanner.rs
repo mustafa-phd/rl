@@ -67,7 +67,7 @@ pub fn prefix_xor_u64(mut mask: u64) -> u64 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
 #[inline]
-unsafe fn prefix_xor_u64_pclmul(mask: u64) -> u64 {
+pub(crate) fn prefix_xor_u64_pclmul(mask: u64) -> u64 {
     use std::arch::x86_64::*;
 
     let v = _mm_set_epi64x(0, mask as i64);
@@ -83,7 +83,7 @@ unsafe fn prefix_xor_u64_pclmul(mask: u64) -> u64 {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
 #[inline]
-unsafe fn prefix_xor_u64_pmull(mask: u64) -> u64 {
+pub(crate) fn prefix_xor_u64_pmull(mask: u64) -> u64 {
     use std::arch::aarch64::*;
 
     vmull_p64(mask, !0u64) as u64
@@ -457,8 +457,13 @@ fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
 /// الحلقة المشتركة للمرحلة 1 بـ **AVX2 (64 بايت لكل دورة عبر متجهي 32 بايت)** مع تخصص ثابت لدالة `prefix_xor`:
 /// تصنيف متجهي بجدول Nibble (`_mm256_shuffle_epi8`) لستة رموز هيكلية معًا + `cmpeq` للشرطة المائلة وعلامة الاقتباس.
 #[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn scan_simd_avx2_with<F>(input: &[u8], mut prefix_xor_fn: F) -> Tape<'_>
+#[target_feature(enable = "avx2")]
+#[inline]
+fn scan_simd_avx2_with<F>(
+    _token: crate::simd_ops::Avx2Token,
+    input: &[u8],
+    mut prefix_xor_fn: F,
+) -> Tape<'_>
 where
     F: FnMut(u64) -> u64,
 {
@@ -468,28 +473,23 @@ where
     // bit 0 (0x01): '[' (0x5B), ']' (0x5D), '{' (0x7B), '}' (0x7D) -> lo in {B, D}, hi in {5, 7}
     // bit 1 (0x02): ':' (0x3A)                                     -> lo = A, hi = 3
     // bit 2 (0x04): ',' (0x2C)                                     -> lo = C, hi = 2
-    // SAFETY: المستدعي يضمن تفعيل `avx2` (`#[target_feature(enable = "avx2")]`).
-    let (lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote) = unsafe {
-        (
-            _mm256_setr_epi8(
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-            ),
-            _mm256_setr_epi8(
-                0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x02, 0,
-                0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-            ),
-            _mm256_set1_epi8(0x0F),
-            _mm256_setzero_si256(),
-            _mm256_set1_epi8(b'\\' as i8),
-            _mm256_set1_epi8(b'"' as i8),
-        )
-    };
+    let lo_tbl = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x02, 0x01, 0x04, 0x01, 0, 0,
+    );
+    let hi_tbl = _mm256_setr_epi8(
+        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x02, 0, 0x01, 0,
+        0x01, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let mask_0f = _mm256_set1_epi8(0x0F);
+    let zero = _mm256_setzero_si256();
+    let v_bs = _mm256_set1_epi8(b'\\' as i8);
+    let v_quote = _mm256_set1_epi8(b'"' as i8);
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn classify_64(
-        ptr: *const u8,
+    fn classify_64(
+        chunk: &[u8; 64],
         lo_tbl: __m256i,
         hi_tbl: __m256i,
         mask_0f: __m256i,
@@ -497,13 +497,7 @@ where
         v_bs: __m256i,
         v_quote: __m256i,
     ) -> (u64, u64, u64) {
-        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `loadu` لا يشترط محاذاة 32B.
-        let (v0, v1) = unsafe {
-            (
-                _mm256_loadu_si256(ptr as *const __m256i),
-                _mm256_loadu_si256(ptr.add(32) as *const __m256i),
-            )
-        };
+        let (v0, v1) = crate::simd_ops::load_u8x64(chunk);
 
         let bs0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, v_bs)) as u32 as u64;
         let bs1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, v_bs)) as u32 as u64;
@@ -531,9 +525,8 @@ where
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `avx2`.
         let (bs_mask, quote_mask, struct_mask) =
-            unsafe { classify_64(chunk.as_ptr(), lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote) };
+            classify_64(chunk, lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote);
         state.process_masks_with(
             bs_mask,
             quote_mask,
@@ -550,9 +543,8 @@ where
         let mut tail = [0u8; 64];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u64 << remainder.len()) - 1;
-        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `avx2`.
         let (bs_mask, quote_mask, struct_mask) =
-            unsafe { classify_64(tail.as_ptr(), lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote) };
+            classify_64(&tail, lo_tbl, hi_tbl, mask_0f, zero, v_bs, v_quote);
         state.process_masks_with(
             bs_mask,
             quote_mask,
@@ -570,29 +562,27 @@ where
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn scan_simd_avx2(input: &[u8]) -> Tape<'_> {
-    // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2")]`.
-    unsafe { scan_simd_avx2_with(input, prefix_xor_u64) }
+fn scan_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> Tape<'_> {
+    scan_simd_avx2_with(token, input, prefix_xor_u64)
 }
 
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** مع تضمين مباشر لـ `prefix_xor_u64_pclmul` داخل الحلقة.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,pclmulqdq")]
-unsafe fn scan_simd_avx2_pclmul(input: &[u8]) -> Tape<'_> {
-    let prefix_xor_fn = |mask| {
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2,pclmulqdq")]`، و `prefix_xor_u64_pclmul`
-        // يتطلب `pclmulqdq` فقط فيُضمِّنه LLVM مباشرةً داخل الحلقة وكتلة الذيل.
-        unsafe { prefix_xor_u64_pclmul(mask) }
-    };
-    // SAFETY: نحن داخل دالة `#[target_feature(enable = "avx2,pclmulqdq")]`.
-    unsafe { scan_simd_avx2_with(input, prefix_xor_fn) }
+fn scan_simd_avx2_pclmul(token: crate::simd_ops::Avx2PclmulToken, input: &[u8]) -> Tape<'_> {
+    scan_simd_avx2_with(token.avx2(), input, |mask| token.prefix_xor_u64(mask))
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع تخصص ثابت لدالة `prefix_xor`:
 /// تصنيف متجهي بجدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) + `vceqq_u8` + اختزال `vpaddq_u8`.
 #[cfg(target_arch = "aarch64")]
-#[inline(always)]
-unsafe fn scan_simd_neon_with<F>(input: &[u8], mut prefix_xor_fn: F) -> Tape<'_>
+#[target_feature(enable = "neon")]
+#[inline]
+fn scan_simd_neon_with<F>(
+    _token: crate::simd_ops::NeonToken,
+    input: &[u8],
+    mut prefix_xor_fn: F,
+) -> Tape<'_>
 where
     F: FnMut(u64) -> u64,
 {
@@ -601,55 +591,36 @@ where
     const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
     const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
 
-    // SAFETY: المستدعي يضمن تفعيل `neon`، و `LO_LANE` و `HI_LANE` مصفوفتان ثابتتان بطول 16 بايت بالضبط.
-    let (lo_tbl, hi_tbl, mask_0f, v_bs, v_quote) = unsafe {
-        (
-            vld1q_u8(LO_LANE.as_ptr()),
-            vld1q_u8(HI_LANE.as_ptr()),
-            vdupq_n_u8(0x0F),
-            vdupq_n_u8(b'\\'),
-            vdupq_n_u8(b'"'),
-        )
-    };
+    let lo_tbl = crate::simd_ops::load_u8x16(&LO_LANE);
+    let hi_tbl = crate::simd_ops::load_u8x16(&HI_LANE);
+    let mask_0f = vdupq_n_u8(0x0F);
+    let v_bs = vdupq_n_u8(b'\\');
+    let v_quote = vdupq_n_u8(b'"');
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn classify_64(
-        ptr: *const u8,
+    fn classify_64(
+        chunk: &[u8; 64],
         lo_tbl: uint8x16_t,
         hi_tbl: uint8x16_t,
         mask_0f: uint8x16_t,
         v_bs: uint8x16_t,
         v_quote: uint8x16_t,
     ) -> (u64, u64, u64) {
-        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`.
-        let (v0, v1, v2, v3) = unsafe {
-            (
-                vld1q_u8(ptr),
-                vld1q_u8(ptr.add(16)),
-                vld1q_u8(ptr.add(32)),
-                vld1q_u8(ptr.add(48)),
-            )
-        };
+        let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(chunk);
 
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `vceqq_u8` تعيد أقنعة 0xFF/0x00.
-        let bs_mask = unsafe {
-            crate::neon_movemask_64(
-                vceqq_u8(v0, v_bs),
-                vceqq_u8(v1, v_bs),
-                vceqq_u8(v2, v_bs),
-                vceqq_u8(v3, v_bs),
-            )
-        };
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `vceqq_u8` تعيد أقنعة 0xFF/0x00.
-        let quote_mask = unsafe {
-            crate::neon_movemask_64(
-                vceqq_u8(v0, v_quote),
-                vceqq_u8(v1, v_quote),
-                vceqq_u8(v2, v_quote),
-                vceqq_u8(v3, v_quote),
-            )
-        };
+        let bs_mask = crate::neon_movemask_64(
+            vceqq_u8(v0, v_bs),
+            vceqq_u8(v1, v_bs),
+            vceqq_u8(v2, v_bs),
+            vceqq_u8(v3, v_bs),
+        );
+        let quote_mask = crate::neon_movemask_64(
+            vceqq_u8(v0, v_quote),
+            vceqq_u8(v1, v_quote),
+            vceqq_u8(v2, v_quote),
+            vceqq_u8(v3, v_quote),
+        );
 
         // NEON يملك إزاحة بايتية مباشرة `vshrq_n_u8::<4>` واختبار بت غير صفري `vtstq_u8` في تعليمة واحدة
         let s0 = vtstq_u8(
@@ -668,8 +639,7 @@ where
             vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask_0f)),
             vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
         );
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `s0..s3` أقنعة 0xFF/0x00 من `vtstq_u8`.
-        let struct_mask = unsafe { crate::neon_movemask_64(s0, s1, s2, s3) };
+        let struct_mask = crate::neon_movemask_64(s0, s1, s2, s3);
         (bs_mask, quote_mask, struct_mask)
     }
 
@@ -677,9 +647,8 @@ where
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`).
         let (bs_mask, quote_mask, struct_mask) =
-            unsafe { classify_64(chunk.as_ptr(), lo_tbl, hi_tbl, mask_0f, v_bs, v_quote) };
+            classify_64(chunk, lo_tbl, hi_tbl, mask_0f, v_bs, v_quote);
         state.process_masks_with(
             bs_mask,
             quote_mask,
@@ -695,9 +664,8 @@ where
         let mut tail = [0u8; 64];
         tail[..remainder.len()].copy_from_slice(remainder);
         let valid_mask = (1u64 << remainder.len()) - 1;
-        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`).
         let (bs_mask, quote_mask, struct_mask) =
-            unsafe { classify_64(tail.as_ptr(), lo_tbl, hi_tbl, mask_0f, v_bs, v_quote) };
+            classify_64(&tail, lo_tbl, hi_tbl, mask_0f, v_bs, v_quote);
         state.process_masks_with(
             bs_mask,
             quote_mask,
@@ -715,50 +683,41 @@ where
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn scan_simd_neon(input: &[u8]) -> Tape<'_> {
-    // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
-    unsafe { scan_simd_neon_with(input, prefix_xor_u64) }
+fn scan_simd_neon(token: crate::simd_ops::NeonToken, input: &[u8]) -> Tape<'_> {
+    scan_simd_neon_with(token, input, prefix_xor_u64)
 }
 
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** مع تضمين مباشر لـ `prefix_xor_u64_pmull` داخل الحلقة.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
-unsafe fn scan_simd_neon_pmull(input: &[u8]) -> Tape<'_> {
-    let prefix_xor_fn = |mask| {
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon,aes")]`، و `prefix_xor_u64_pmull`
-        // يتطلب `neon,aes` (`vmull_p64`) فيُضمِّنه LLVM مباشرةً داخل الحلقة وكتلة الذيل.
-        unsafe { prefix_xor_u64_pmull(mask) }
-    };
-    // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon,aes")]`.
-    unsafe { scan_simd_neon_with(input, prefix_xor_fn) }
+fn scan_simd_neon_pmull(token: crate::simd_ops::NeonPmullToken, input: &[u8]) -> Tape<'_> {
+    scan_simd_neon_with(token.neon(), input, |mask| token.prefix_xor_u64(mask))
 }
 
 /// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`)
 /// أو **NEON / PMULL** (`aarch64`) ومسار احتياطي محمول آمن.
 pub fn scan_simd(input: &[u8]) -> Tape<'_> {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        if std::arch::is_x86_feature_detected!("pclmulqdq") {
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`، وكل تحميلات الذاكرة
-            // تستخدم `_mm256_loadu_si256` على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
-            return unsafe { scan_simd_avx2_pclmul(input) };
+    {
+        if let Some(token) = crate::simd_ops::Avx2PclmulToken::summon() {
+            // SAFETY: `token: Avx2PclmulToken` يثبت التحقق وقت التشغيل من دعم `avx2` و `pclmulqdq`.
+            return unsafe { scan_simd_avx2_pclmul(token, input) };
         }
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
-        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
-        return unsafe { scan_simd_avx2(input) };
+        if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+            // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+            return unsafe { scan_simd_avx2(token, input) };
+        }
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        if std::arch::is_aarch64_feature_detected!("aes")
-            && std::arch::is_aarch64_feature_detected!("pmull")
-        {
-            // SAFETY: تحقّقنا وقت التشغيل من دعم `neon` و `aes` و `pmull` (تعليمة `vmull_p64`)،
-            // وكل تحميلات الذاكرة تستخدم `vld1q_u8` على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]`.
-            return unsafe { scan_simd_neon_pmull(input) };
+    {
+        if let Some(token) = crate::simd_ops::NeonPmullToken::summon() {
+            // SAFETY: `token: NeonPmullToken` يثبت التحقق وقت التشغيل من دعم `neon` و `aes` و `pmull`.
+            return unsafe { scan_simd_neon_pmull(token, input) };
         }
-        // SAFETY: تحقّقنا وقت التشغيل من دعم NEON، وكل تحميلات الذاكرة تستخدم `vld1q_u8`
-        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]`.
-        return unsafe { scan_simd_neon(input) };
+        if let Some(token) = crate::simd_ops::NeonToken::summon() {
+            // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+            return unsafe { scan_simd_neon(token, input) };
+        }
     }
     scan_simd_portable(input)
 }
@@ -796,13 +755,13 @@ mod tests {
         assert_eq!(simd, naive, "scan_simd mismatch on {label}");
 
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
-            let avx2 = unsafe { scan_simd_avx2(input) };
+        if let Some(avx2_token) = crate::simd_ops::Avx2Token::summon() {
+            // SAFETY: `avx2_token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+            let avx2 = unsafe { scan_simd_avx2(avx2_token, input) };
             assert_eq!(avx2, naive, "scan_simd_avx2 mismatch on {label}");
-            if std::arch::is_x86_feature_detected!("pclmulqdq") {
-                // SAFETY: تحقّقنا من دعم AVX2 و PCLMULQDQ وقت التشغيل.
-                let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(input) };
+            if let Some(pclmul_token) = crate::simd_ops::Avx2PclmulToken::summon() {
+                // SAFETY: `pclmul_token: Avx2PclmulToken` يثبت دعم `avx2` و `pclmulqdq` وقت التشغيل.
+                let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(pclmul_token, input) };
                 assert_eq!(
                     avx2_pclmul, naive,
                     "scan_simd_avx2_pclmul mismatch on {label}"
@@ -811,15 +770,13 @@ mod tests {
         }
 
         #[cfg(target_arch = "aarch64")]
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            // SAFETY: تحقّقنا من دعم NEON وقت التشغيل.
-            let neon = unsafe { scan_simd_neon(input) };
+        if let Some(neon_token) = crate::simd_ops::NeonToken::summon() {
+            // SAFETY: `neon_token: NeonToken` يثبت دعم `neon` وقت التشغيل.
+            let neon = unsafe { scan_simd_neon(neon_token, input) };
             assert_eq!(neon, naive, "scan_simd_neon mismatch on {label}");
-            if std::arch::is_aarch64_feature_detected!("aes")
-                && std::arch::is_aarch64_feature_detected!("pmull")
-            {
-                // SAFETY: تحقّقنا من دعم NEON و AES و PMULL وقت التشغيل.
-                let neon_pmull = unsafe { scan_simd_neon_pmull(input) };
+            if let Some(pmull_token) = crate::simd_ops::NeonPmullToken::summon() {
+                // SAFETY: `pmull_token: NeonPmullToken` يثبت دعم `neon` و `aes` و `pmull` وقت التشغيل.
+                let neon_pmull = unsafe { scan_simd_neon_pmull(pmull_token, input) };
                 assert_eq!(
                     neon_pmull, naive,
                     "scan_simd_neon_pmull mismatch on {label}"
@@ -1154,11 +1111,10 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn scan_simd_avx2_pclmul_matches_avx2_and_naive() {
-        if !(std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("pclmulqdq"))
-        {
+        let Some(pclmul_token) = crate::simd_ops::Avx2PclmulToken::summon() else {
             return;
-        }
+        };
+        let avx2_token = pclmul_token.avx2();
 
         let multi_block = sample_json_payload(8);
         let tail_cases: &[&[u8]] = &[
@@ -1178,10 +1134,10 @@ mod tests {
 
         for &input in tail_cases {
             let naive = scan_naive(input);
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2`.
-            let avx2 = unsafe { scan_simd_avx2(input) };
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
-            let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(input) };
+            // SAFETY: `avx2_token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+            let avx2 = unsafe { scan_simd_avx2(avx2_token, input) };
+            // SAFETY: `pclmul_token: Avx2PclmulToken` يثبت دعم `avx2` و `pclmulqdq` وقت التشغيل.
+            let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(pclmul_token, input) };
             assert_eq!(avx2_pclmul, avx2, "avx2_pclmul vs avx2 mismatch");
             assert_eq!(avx2_pclmul, naive, "avx2_pclmul vs naive mismatch");
         }
@@ -1196,10 +1152,10 @@ mod tests {
                 buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
                 let naive = scan_naive(&buf);
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2`.
-                let avx2 = unsafe { scan_simd_avx2(&buf) };
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
-                let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(&buf) };
+                // SAFETY: `avx2_token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+                let avx2 = unsafe { scan_simd_avx2(avx2_token, &buf) };
+                // SAFETY: `pclmul_token: Avx2PclmulToken` يثبت دعم `avx2` و `pclmulqdq` وقت التشغيل.
+                let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(pclmul_token, &buf) };
                 assert_eq!(
                     avx2_pclmul, avx2,
                     "avx2_pclmul vs avx2 mismatch (prefix={prefix_len}, bs={bs_count})"
@@ -1215,12 +1171,10 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn scan_simd_neon_pmull_matches_neon_and_naive() {
-        if !(std::arch::is_aarch64_feature_detected!("neon")
-            && std::arch::is_aarch64_feature_detected!("aes")
-            && std::arch::is_aarch64_feature_detected!("pmull"))
-        {
+        let Some(pmull_token) = crate::simd_ops::NeonPmullToken::summon() else {
             return;
-        }
+        };
+        let neon_token = pmull_token.neon();
 
         let multi_block = sample_json_payload(8);
         let tail_cases: &[&[u8]] = &[
@@ -1240,10 +1194,10 @@ mod tests {
 
         for &input in tail_cases {
             let naive = scan_naive(input);
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon`.
-            let neon = unsafe { scan_simd_neon(input) };
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
-            let neon_pmull = unsafe { scan_simd_neon_pmull(input) };
+            // SAFETY: `neon_token: NeonToken` يثبت دعم `neon` وقت التشغيل.
+            let neon = unsafe { scan_simd_neon(neon_token, input) };
+            // SAFETY: `pmull_token: NeonPmullToken` يثبت دعم `neon` و `aes` و `pmull` وقت التشغيل.
+            let neon_pmull = unsafe { scan_simd_neon_pmull(pmull_token, input) };
             assert_eq!(neon_pmull, neon, "neon_pmull vs neon mismatch");
             assert_eq!(neon_pmull, naive, "neon_pmull vs naive mismatch");
         }
@@ -1258,10 +1212,10 @@ mod tests {
                 buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
                 let naive = scan_naive(&buf);
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon`.
-                let neon = unsafe { scan_simd_neon(&buf) };
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
-                let neon_pmull = unsafe { scan_simd_neon_pmull(&buf) };
+                // SAFETY: `neon_token: NeonToken` يثبت دعم `neon` وقت التشغيل.
+                let neon = unsafe { scan_simd_neon(neon_token, &buf) };
+                // SAFETY: `pmull_token: NeonPmullToken` يثبت دعم `neon` و `aes` و `pmull` وقت التشغيل.
+                let neon_pmull = unsafe { scan_simd_neon_pmull(pmull_token, &buf) };
                 assert_eq!(
                     neon_pmull, neon,
                     "neon_pmull vs neon mismatch (prefix={prefix_len}, bs={bs_count})"
