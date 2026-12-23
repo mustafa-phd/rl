@@ -256,6 +256,11 @@ mod tests {
     #[test]
     fn pae_digest_binds_env_prefix_and_prevents_concatenation_ambiguity() {
         let pepper = [0x42; 32];
+        let other_pepper = [0x43; 32];
+        assert_ne!(
+            educational_keyed_digest(&pepper, "sk_live", "k01", SECRET_V1),
+            educational_keyed_digest(&other_pepper, "sk_live", "k01", SECRET_V1)
+        );
         assert_ne!(
             educational_keyed_digest(&pepper, "sk_live", "k01", SECRET_V1),
             educational_keyed_digest(&pepper, "sk_test", "k01", SECRET_V1)

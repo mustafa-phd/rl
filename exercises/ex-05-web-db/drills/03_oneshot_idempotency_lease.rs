@@ -46,7 +46,7 @@ fn process_payment(store: &mut MiniIdemStore, key: &str, generation: u64, succee
     if succeeded {
         store.complete(lease);
     }
-    // TODO: أصلح خطأ E0382 هنا — يجب استهلاك `lease` في فرع واحد فقط (`if / else`).
+    // TODO: أصلح خطأ E0382 هنا — التذكرة أحادية الاستهلاك ويجب أن تنتقل إلى مسار واحد فقط دون إعادة استخدامها بعد النقل.
     store.abort(lease);
 }
 

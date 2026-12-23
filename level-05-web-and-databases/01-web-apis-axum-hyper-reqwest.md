@@ -633,18 +633,28 @@ fn main() { println!("req1={} | req2={}", admit(0, 1), admit(1, 1)); }
 
 ## تحدي
 
-اكتب `parse_user_id(path: &str) -> Result<u64, u16>` تحاكي مستخرج `Path<u64>` (`FromRequestParts`): تقبل مسارًا يبدأ بـ `"/users/"` وتُرجع `Ok(id)` إن كان رقمًا، وإلا `Err(400)` لرقم فاسد و `Err(404)` لمسار آخر، واختبرها في `main`.
+اكتب `require_json_content_type(header: Option<&str>) -> Result<(), u16>` تحاكي مستخرج ترويسة في `FromRequestParts`: تقبل `application/json` (مع تجاهل حالة الأحرف ومعاملات مثل `; charset=utf-8`) وتُرجع `Ok(())`، وإلا `Err(415)` (`Unsupported Media Type`)، واختبرها في `main`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn parse_user_id(path: &str) -> Result<u64, u16> {
-    let Some(rest) = path.strip_prefix("/users/") else { return Err(404); };
-    rest.parse::<u64>().map_err(|_| 400)
+fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {
+    let media_type = header.and_then(|v| v.split(';').next()).map(str::trim);
+    match media_type {
+        Some(mt) if mt.eq_ignore_ascii_case("application/json") => Ok(()),
+        _ => Err(415),
+    }
 }
 fn main() {
-    assert_eq!((parse_user_id("/users/42"), parse_user_id("/users/x"), parse_user_id("/a")), (Ok(42), Err(400), Err(404)));
-    println!("extractor ok");
+    assert_eq!(
+        (
+            require_json_content_type(Some("Application/JSON; charset=utf-8")),
+            require_json_content_type(Some("text/plain")),
+            require_json_content_type(None),
+        ),
+        (Ok(()), Err(415), Err(415))
+    );
+    println!("content-type extractor ok");
 }
 ```
 
