@@ -57,7 +57,7 @@ printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.t
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 25 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا** (تمارين الرؤية والميزات، `ConfigError`، المحاكاة عبر `Clock`، التدفقات، `sum_squared!`/`kv_pairs!`، توافق `SemVer`، **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا** (تمارين الرؤية والميزات `tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، التدفقات، `sum_squared!`/`header_rules!`، تقييم ترقيات `ReleaseVer` و `HealthProbe`، **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros
@@ -79,7 +79,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 ### قائمة الإتقان الذاتي
 
 - [ ] تجتاز جميع الاختبارات الـ 25 (التمارين الأساسية، `drills_compile_and_pass`، `milestone::tests::*`، و `semver_boundary`) بالوضعين الافتراضي و `--all-features` بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0277`/`E0117`/`private_interfaces`).
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
 - [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وماكرو إجرائيًا بتشخيصات `syn::Error::new_spanned` واختبارات `trybuild`.
 - [ ] تفهم قواعد التغييرات الكاسرة في `SemVer`، و `#[non_exhaustive]`، وقاعدة اليتيم (`Orphan Rule`)، وحارس `Send + Sync`.

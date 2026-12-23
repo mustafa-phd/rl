@@ -1,24 +1,25 @@
 //! تدريب 04 — قاعدة اليتيم والتماسك (`E0117`: Orphan Rule / Coherence).
 //!
-//! المهمة: أصلح خطأ قاعدة اليتيم دون تعديل دلالة الإخراج النهائي (`"8080,8443"`):
-//! غلّف `Vec<u16>` في نوع محلي (`Newtype`) وطبّق `fmt::Display` عليه لطباعة المنافذ مفصولة بفاصلة.
+//! المهمة: أصلح خطأ قاعدة اليتيم دون تعديل دلالة الإخراج النهائي (`"alpha | beta | gamma"`):
+//! غلّف `BTreeSet<&'static str>` في نوع محلي (`Newtype`) وطبّق `fmt::Display` عليه لطباعة الوسوم مفصولة بـ `" | "`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
-// خطأ مقصود (E0117): لا يجوز تطبيق سمة أجنبية (Display) على نوع أجنبي (Vec<u16>)!
-impl fmt::Display for Vec<u16> {
+// خطأ مقصود (E0117): لا يجوز تطبيق سمة أجنبية (Display) على نوع أجنبي (BTreeSet<&'static str>)!
+impl fmt::Display for BTreeSet<&'static str> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, port) in self.iter().enumerate() {
+        for (i, tag) in self.iter().enumerate() {
             if i > 0 {
-                write!(f, ",")?;
+                write!(f, " | ")?;
             }
-            write!(f, "{port}")?;
+            write!(f, "{tag}")?;
         }
         Ok(())
     }
 }
 
 fn main() {
-    let ports = vec![8080u16, 8443];
-    assert_eq!(ports.to_string(), "8080,8443");
+    let tags = BTreeSet::from(["gamma", "alpha", "beta"]);
+    assert_eq!(tags.to_string(), "alpha | beta | gamma");
 }

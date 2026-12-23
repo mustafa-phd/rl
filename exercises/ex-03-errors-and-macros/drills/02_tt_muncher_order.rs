@@ -1,36 +1,30 @@
 //! تدريب 02 — ترتيب قواعد ملتهم الرموز (`TT-Muncher`) ومنع العودية اللانهائية.
 //!
-//! المهمة: أصلح ترتيب القواعد داخل `audit_spec!` بحيث يلتهم بنود `flag <ident>;`
-//! و `set <ident> = <expr>;` بنظافة دون ضرب حدّ العودية في المترجم.
+//! المهمة: أصلح ترتيب القواعد داخل `cron_tasks!` بحيث يلتهم بنود `once <ident>;`
+//! و `every <expr> => <ident>;` بنظافة دون ضرب حدّ العودية في المترجم.
 
-macro_rules! audit_spec {
+macro_rules! cron_tasks {
     // خطأ مقصود: القاعدة العامة هنا تبتلع استدعاءات `@munch` العودية قبل وصولها لقواعدها!
     ( $($tokens:tt)* ) => {{
-        let mut entries: Vec<(&'static str, String)> = Vec::new();
-        audit_spec!(@munch entries; $($tokens)*);
-        entries
+        let mut schedule: Vec<(&'static str, u64)> = Vec::new();
+        cron_tasks!(@munch schedule; $($tokens)*);
+        schedule
     }};
     ( @munch $out:ident; ) => {};
-    ( @munch $out:ident; flag $name:ident; $($rest:tt)* ) => {
-        $out.push((stringify!($name), String::from("true")));
-        audit_spec!(@munch $out; $($rest)*);
+    ( @munch $out:ident; once $job:ident; $($rest:tt)* ) => {
+        $out.push((stringify!($job), 0));
+        cron_tasks!(@munch $out; $($rest)*);
     };
-    ( @munch $out:ident; set $name:ident = $val:expr; $($rest:tt)* ) => {
-        $out.push((stringify!($name), ($val).to_string()));
-        audit_spec!(@munch $out; $($rest)*);
+    ( @munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)* ) => {
+        $out.push((stringify!($job), $secs));
+        cron_tasks!(@munch $out; $($rest)*);
     };
 }
 
 fn main() {
-    let items = audit_spec! {
-        flag tls;
-        set port = 8443u16;
+    let jobs = cron_tasks! {
+        once bootstrap;
+        every 60 => heartbeat;
     };
-    assert_eq!(
-        items,
-        vec![
-            ("tls", String::from("true")),
-            ("port", String::from("8443")),
-        ]
-    );
+    assert_eq!(jobs, vec![("bootstrap", 0), ("heartbeat", 60)]);
 }
