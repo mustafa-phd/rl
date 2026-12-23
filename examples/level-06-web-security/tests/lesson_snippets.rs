@@ -537,6 +537,15 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
         verifier.verify(ts, extreme_ts, "evt_3", body, &extreme_hex),
         Err(ProtocolError::WebhookStaleTimestamp)
     );
+    assert_eq!(
+        verifier.sign(ts, "", body),
+        Err(ProtocolError::WebhookEmptyNonce)
+    );
+    let empty_nonce_hex = reference_webhook_hmac_hex(&secret, ts, "", body);
+    assert_eq!(
+        verifier.verify(ts + 20, ts, "", body, &empty_nonce_hex),
+        Err(ProtocolError::WebhookEmptyNonce)
+    );
 
     let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
@@ -548,11 +557,162 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
         "Lesson 6.5c must reference examples/level-06-web-security/src/protocol.rs"
     );
     assert!(
+        lesson_src.contains("WebhookVerifier"),
+        "Lesson 6.5c must point learners to WebhookVerifier"
+    );
+    assert!(
+        lesson_src.contains("nonce.is_empty()"),
+        "Lesson 6.5c verify_webhook must reject empty nonces"
+    );
+    assert!(
         lesson_src.contains("now_unix.abs_diff(timestamp) > 300"),
         "Lesson 6.5c must use abs_diff for timestamp freshness window"
     );
     assert!(
         lesson_src.contains("let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();"),
         "Lesson 6.5c must length-prefix nonce in big-endian bytes"
+    );
+}
+
+#[test]
+fn lesson_6_6_caa_critical_flag_and_markdown_parity() {
+    use std::path::Path;
+
+    struct CaaRecord<'a> {
+        flags: u8,
+        tag: &'a str,
+        value: &'a str,
+    }
+
+    fn is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool {
+        let ca = ca_domain.trim();
+        if ca.is_empty() {
+            return false;
+        }
+
+        let mut has_issue_policy = false;
+        let mut matched_issue = false;
+        for rec in records {
+            let is_issue = rec.tag.eq_ignore_ascii_case("issue");
+            let is_known_tag = is_issue
+                || rec.tag.eq_ignore_ascii_case("issuewild")
+                || rec.tag.eq_ignore_ascii_case("iodef");
+            if !is_known_tag {
+                if rec.flags & 0x80 != 0 {
+                    return false;
+                }
+                continue;
+            }
+            if !is_issue {
+                continue;
+            }
+            has_issue_policy = true;
+            let issuer = rec.value.split(';').next().unwrap_or("").trim();
+            if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) {
+                matched_issue = true;
+            }
+        }
+
+        !has_issue_policy || matched_issue
+    }
+
+    // 1. Default allow when no issue records exist (including critical known tags)
+    let known_critical = [
+        CaaRecord {
+            flags: 0x80,
+            tag: "iodef",
+            value: "mailto:sec@example.com",
+        },
+        CaaRecord {
+            flags: 0x80,
+            tag: "issuewild",
+            value: ";",
+        },
+    ];
+    assert!(is_ca_authorized("letsencrypt.org", &[]));
+    assert!(is_ca_authorized("letsencrypt.org", &known_critical));
+
+    // 2. Explicit deny-all via issue ";"
+    let deny_all = [CaaRecord {
+        flags: 0,
+        tag: "issue",
+        value: ";",
+    }];
+    assert!(!is_ca_authorized("letsencrypt.org", &deny_all));
+
+    // 3. Recognized critical issue tag allows matching CA and blocks others
+    let critical_issue = [CaaRecord {
+        flags: 0x80,
+        tag: "issue",
+        value: "letsencrypt.org; validationmethods=dns-01",
+    }];
+    assert!(is_ca_authorized("LETSENCRYPT.ORG", &critical_issue));
+    assert!(!is_ca_authorized("rogue-ca.example", &critical_issue));
+
+    // 4. Unknown tag with Issuer Critical Flag (flags & 0x80 != 0) must fail closed
+    // even when a matching issue record precedes or follows it.
+    let critical_after_match = [
+        CaaRecord {
+            flags: 0,
+            tag: "issue",
+            value: "letsencrypt.org",
+        },
+        CaaRecord {
+            flags: 0x80,
+            tag: "futureext",
+            value: "strict=1",
+        },
+    ];
+    let critical_with_extra_bits = [
+        CaaRecord {
+            flags: 0x81,
+            tag: "futureext",
+            value: "strict=1",
+        },
+        CaaRecord {
+            flags: 0,
+            tag: "issue",
+            value: "letsencrypt.org",
+        },
+    ];
+    let non_critical_unknown = [
+        CaaRecord {
+            flags: 0,
+            tag: "issue",
+            value: "letsencrypt.org",
+        },
+        CaaRecord {
+            flags: 0x00,
+            tag: "futureext",
+            value: "hint=1",
+        },
+    ];
+    assert!(!is_ca_authorized("letsencrypt.org", &critical_after_match));
+    assert!(!is_ca_authorized(
+        "letsencrypt.org",
+        &critical_with_extra_bits
+    ));
+    assert!(is_ca_authorized("letsencrypt.org", &non_critical_unknown));
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md",
+    );
+    let lesson_src =
+        std::fs::read_to_string(&lesson_path).expect("Lesson 6.6 markdown file must exist");
+    assert!(
+        lesson_src.contains("flags: u8"),
+        "Lesson 6.6 CaaRecord must define flags: u8"
+    );
+    assert!(
+        lesson_src.contains("flags & 0x80 != 0"),
+        "Lesson 6.6 must check RFC 8659 Issuer Critical Flag (flags & 0x80 != 0)"
+    );
+    assert!(
+        lesson_src.contains("issuewild"),
+        "Lesson 6.6 must clarify non-wildcard issue vs issuewild scope"
+    );
+    assert!(
+        lesson_src.contains("rfc8659"),
+        "Lesson 6.6 must link RFC 8659 in sources footer"
     );
 }

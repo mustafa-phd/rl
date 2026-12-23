@@ -288,12 +288,13 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool` تتحقق من سياسة سجلات `CAA` (`RFC 8659`) لإصدار الشهادات: إذا لم توجد سجلات `issue` يُسمح افتراضيًا، وإذا وُجدت يُسمح فقط للجهة المطابقة لاسم المُصدِر قبل معاملات `;` (مع رفض `issue ";"` لجميع الجهات)، واختبر الحالات الأربع في `main`.
+اكتب دالة `is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool` تتحقق من سجلات `CAA` (`RFC 8659`) لإصدار الشهادات غير الشاملة (`issue` بدلًا من `issuewild` وفق §4.3): ارفض فورًا أي وسم غير معروف يحمل بتّ الأهمية الحرجة (`flags & 0x80 != 0`، §4.1.1)، واسمح افتراضيًا عند غياب `issue`، وإلا اسمح فقط للمُصدِر المطابق قبل `;` (مع رفض `issue ";"` لجميع الجهات)، واختبر الحالات الأربع في `main`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 struct CaaRecord<'a> {
+    flags: u8,
     tag: &'a str,
     value: &'a str,
 }
@@ -305,38 +306,62 @@ fn is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool {
     }
 
     let mut has_issue_policy = false;
+    let mut matched_issue = false;
     for rec in records {
-        if !rec.tag.eq_ignore_ascii_case("issue") {
+        let is_issue = rec.tag.eq_ignore_ascii_case("issue");
+        let is_known_tag = is_issue
+            || rec.tag.eq_ignore_ascii_case("issuewild")
+            || rec.tag.eq_ignore_ascii_case("iodef");
+        if !is_known_tag {
+            // وفق RFC 8659 §4.1.1: بتّ الأهمية الحرجة (0x80) على وسم غير معروف يفرض المنع الفوري.
+            if rec.flags & 0x80 != 0 {
+                return false;
+            }
+            continue;
+        }
+        if !is_issue {
             continue;
         }
         has_issue_policy = true;
         let issuer = rec.value.split(';').next().unwrap_or("").trim();
         if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) {
-            return true;
+            matched_issue = true;
         }
     }
 
-    // وفق RFC 8659: غياب أي سجل issue يعني السماح الافتراضي؛ وجوده بلا تطابق يعني الرفض.
-    !has_issue_policy
+    // وفق RFC 8659: غياب أي سجل issue يعني السماح الافتراضي؛ وجوده يتطلب تطابقًا صريحًا.
+    !has_issue_policy || matched_issue
 }
 
 fn main() {
     // 1. غياب سجلات issue (أو وجود iodef فقط) -> سماح افتراضي وفق RFC 8659
-    let only_iodef = [CaaRecord { tag: "iodef", value: "mailto:sec@example.com" }];
+    let only_iodef = [CaaRecord { flags: 0, tag: "iodef", value: "mailto:sec@example.com" }];
     assert!(is_ca_authorized("letsencrypt.org", &[]));
     assert!(is_ca_authorized("letsencrypt.org", &only_iodef));
 
     // 2. سياسة منع صريح للجميع عبر issue ";"
-    let deny_all = [CaaRecord { tag: "issue", value: ";" }];
+    let deny_all = [CaaRecord { flags: 0, tag: "issue", value: ";" }];
     assert!(!is_ca_authorized("letsencrypt.org", &deny_all));
 
     // 3. قائمة سماح صريحة مع معاملات إضافية بعد ; وحالة أحرف مختلطة
     let policy = [
-        CaaRecord { tag: "issue", value: "letsencrypt.org; validationmethods=dns-01" },
-        CaaRecord { tag: "issue", value: "pki.goog" },
+        CaaRecord { flags: 0x80, tag: "issue", value: "letsencrypt.org; validationmethods=dns-01" },
+        CaaRecord { flags: 0, tag: "issue", value: "pki.goog" },
     ];
     assert!(is_ca_authorized("LETSENCRYPT.ORG", &policy));
     assert!(!is_ca_authorized("rogue-ca.example", &policy));
+
+    // 4. وسم غير معروف: بتّ الأهمية الحرجة (0x80) يرفض الإصدار، بينما flags=0x00 يُتجاهل (RFC 8659 §4.1.1)
+    let critical_unknown = [
+        CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
+        CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" },
+    ];
+    let non_critical_unknown = [
+        CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
+        CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" },
+    ];
+    assert!(!is_ca_authorized("letsencrypt.org", &critical_unknown));
+    assert!(is_ca_authorized("letsencrypt.org", &non_critical_unknown));
     println!("CAA issuer policy validator verified");
 }
 ```
@@ -349,4 +374,4 @@ fn main() {
 - حصّن التوافر ضد **DoS وانهيار الـ API**: لا `unwrap()` ولا فهرسة غير مفحوصة على مدخلات الشبكة، أبقِ `SipHash` ضد `HashDoS`، وافرض حدود `RequestBodyLimitLayer` وفك الضغط و`TimeoutLayer` و`ConcurrencyLimitLayer`.
 - اهزم **Patch Bypass** بالتطبيع قبل الفحص، والإصلاح الجذري في طبقة النطاق بدل قوائم Regex السوداء، وتثبيت **اختبار تراجع أمني** لكل ثغرة مُغلَقة.
 
-**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)، [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover)، [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)، [NVD `CVE-2024-27316` (`HTTP/2 CONTINUATION Flood`)](https://nvd.nist.gov/vuln/detail/CVE-2024-27316)، [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)، [`docs.rs/tower-http` (`RequestBodyLimitLayer` & `TimeoutLayer`)](https://docs.rs/tower-http/)، [Rust `std::collections::HashMap` SipHash Docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) | **السابق:** [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP Denial of Service Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)، [OWASP Subdomain Takeover Guidance (WSTG)](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover)، [RFC 8659 (DNS CAA Resource Record)](https://www.rfc-editor.org/rfc/rfc8659)، [NVD `CVE-2023-44487` (`HTTP/2 Rapid Reset`)](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)، [NVD `CVE-2024-27316` (`HTTP/2 CONTINUATION Flood`)](https://nvd.nist.gov/vuln/detail/CVE-2024-27316)، [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)، [`docs.rs/tower-http` (`RequestBodyLimitLayer` & `TimeoutLayer`)](https://docs.rs/tower-http/)، [Rust `std::collections::HashMap` SipHash Docs](https://doc.rust-lang.org/std/collections/struct.HashMap.html) | **السابق:** [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) | **التالي:** [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](07-owasp-2020-2026-matrix-and-rust-defenses.md) | **الدليل:** [دليل المستوى](./README.md)
