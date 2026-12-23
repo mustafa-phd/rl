@@ -115,6 +115,11 @@ MAX_JWT_LEEWAY_SECS = 30
 JWT_VALIDATION_NEW_RE = re.compile(r"\bValidation::new\s*\(")
 JWT_LEEWAY_ASSIGN_RE = re.compile(r"\.\s*leeway\s*=\s*(\d[\d_]*)(?:_?(?:u64|usize))?\b")
 JWT_VALIDATE_NBF_RE = re.compile(r"\.\s*validate_nbf\s*=\s*true\b")
+JWT_NBF_EXP_WINDOW_GUARD_RE = re.compile(
+    r"(?:\b(?:[A-Za-z_]\w*\.)*nbf\s*>=\s*(?:[A-Za-z_]\w*\.)*exp\b"
+    r"|\b(?:[A-Za-z_]\w*\.)*exp\s*<=\s*(?:[A-Za-z_]\w*\.)*nbf\b"
+    r"|\bvalidate_jwt_temporal_claims\b)"
+)
 JWT_CASE_SENSITIVE_TYP_RE = re.compile(
     r'(?:\bheader\.typ\b[^\n;]*?(?:==|!=)\s*(?:Some\s*\(\s*)?"at\+jwt"|'
     r'(?:Some\s*\(\s*)?"at\+jwt"\s*\)?\s*(?:==|!=)\s*header\.typ\b)',
@@ -679,6 +684,12 @@ def verify_security_drift_guardrails(
             errors.append(
                 f"{loc}: security-drift lint: Validation::new(...) must enable "
                 "`.validate_nbf = true`"
+            )
+        if not JWT_NBF_EXP_WINDOW_GUARD_RE.search(code):
+            errors.append(
+                f"{loc}: security-drift lint: Validation::new(...) must reject inverted or empty "
+                "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, "
+                "`exp <= nbf`, or `validate_jwt_temporal_claims`)"
             )
 
     if JWT_CASE_SENSITIVE_TYP_RE.search(code):

@@ -199,6 +199,9 @@ fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebt
 
     let key = DecodingKey::from_rsa_pem(rsa_pub_pem)?;
     let data = decode::<Claims>(token, &key, &validation)?;
+    if data.claims.nbf >= data.claims.exp {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+    }
     Ok(data.claims)
 }
 

@@ -311,7 +311,7 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -342,6 +342,9 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
     let key = DecodingKey::from_ed_der(ed25519_der_pub);
     // تنبيه: يطلق jsonwebtoken v10+ خطأ panic وقت التشغيل إن لم تُفعَّل ميزة خلفية التشفير (rust_crypto أو aws_lc_rs)
     let data = decode::<Claims>(token, &key, &validation)?;
+    if data.claims.nbf >= data.claims.exp {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+    }
     Ok(data.claims)
 }
 ```

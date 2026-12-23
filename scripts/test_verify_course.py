@@ -1221,6 +1221,7 @@ if !norm.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) { return Err(err); }
 let mut val = Validation::new(Algorithm::RS256);
 val.leeway = 30;
 val.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp { return Err(err); }
 """,
             )
             gql_block = self._make_block(
@@ -1253,9 +1254,10 @@ validation.validate_exp = true;
             )
             errors: list[str] = []
             verify_course.verify_security_drift_guardrails(block, root, errors)
-            self.assertEqual(len(errors), 2)
+            self.assertEqual(len(errors), 3)
             self.assertTrue(any("leeway" in e for e in errors))
             self.assertTrue(any("validate_nbf" in e for e in errors))
+            self.assertTrue(any("nbf >= exp" in e for e in errors))
 
     def test_excessive_leeway_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1266,6 +1268,7 @@ validation.validate_exp = true;
 let mut validation = Validation::new(Algorithm::RS256);
 validation.leeway = 60;
 validation.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp { return Err(err); }
 """,
             )
             errors: list[str] = []
@@ -1273,6 +1276,81 @@ validation.validate_nbf = true;
             self.assertEqual(len(errors), 1)
             self.assertIn("60", errors[0])
             self.assertIn("30s", errors[0])
+
+    def test_missing_nbf_exp_window_guard_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            missing_guard = self._make_block(
+                root,
+                """
+let mut validation = Validation::new(Algorithm::RS256);
+validation.leeway = 30;
+validation.validate_nbf = true;
+let data = decode::<Claims>(token, &key, &validation)?;
+Ok(data.claims)
+""",
+            )
+            strict_gt_only = self._make_block(
+                root,
+                """
+let mut validation = Validation::new(Algorithm::RS256);
+validation.leeway = 30;
+validation.validate_nbf = true;
+if data.claims.nbf > data.claims.exp { return Err(err); }
+""",
+            )
+            for block in (missing_guard, strict_gt_only):
+                errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(block, root, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("nbf >= exp", errors[0])
+
+    def test_nbf_exp_window_guard_variants_and_nearmiss_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            variants = [
+                """
+let mut val = Validation::new(Algorithm::RS256);
+val.leeway = 30;
+val.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp { return Err(err); }
+""",
+                """
+let mut val = Validation::new(Algorithm::EdDSA);
+val.leeway = 30;
+val.validate_nbf = true;
+if data.claims.exp <= data.claims.nbf { return Err(err); }
+""",
+                """
+let mut val = Validation::new(Algorithm::EdDSA);
+val.leeway = 30;
+val.validate_nbf = true;
+if nbf >= exp { return Err(err); }
+""",
+                """
+let mut val = Validation::new(Algorithm::EdDSA);
+val.leeway = 30;
+val.validate_nbf = true;
+if exp <= nbf { return Err(err); }
+""",
+                """
+let mut val = Validation::new(Algorithm::EdDSA);
+val.leeway = 30;
+val.validate_nbf = true;
+token_primitives::validate_jwt_temporal_claims(temporal, policy)?;
+""",
+                """
+// ❌ intentionally omits nbf >= exp check
+let mut val = Validation::new(Algorithm::EdDSA);
+val.leeway = 30;
+val.validate_nbf = true;
+""",
+            ]
+            for body in variants:
+                block = self._make_block(root, body)
+                errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(block, root, errors)
+                self.assertEqual(errors, [], f"unexpected errors for variant:\n{body}")
 
     def test_case_sensitive_header_typ_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
