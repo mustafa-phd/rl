@@ -385,10 +385,8 @@ fn derive_directional_keys(
 لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح بيانات عشوائي **`DEK`** (32 بايت) داخل `Zeroizing<[u8; 32]>` لتشفير البيانات بسرعة بـ **AEAD**، ثم يغلّف `DEK` وحده عبر مقبض **`KEK`** العتادي ويخزّن `wrapped_dek` بجوار النص المشفّر، فيُصفَّر `DEK` تلقائيًا عند `Drop`:
 
 ```rust
-// [خارجي: يتطلب حزم aes-gcm و zeroize و rand (وتنفيذ KekProvider عبر cryptoki أو tss-esapi)]
+// [خارجي: يتطلب حزم aes-gcm (0.11 مع zeroize) و getrandom (0.4) و zeroize (1.9) وتنفيذ KekProvider عبر cryptoki أو tss-esapi]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use zeroize::Zeroizing;
 
 /// مقبض معتم لمفتاح KEK داخل HSM (cryptoki::ObjectHandle) أو TPM 2.0 (tss_esapi::KeyHandle)
@@ -412,19 +410,19 @@ fn seal_record(
     record_id: &[u8],
     plaintext: &[u8],
 ) -> Result<SealedEnvelope, &'static str> {
-    // 1) توليد DEK عابر بـ OsRng داخل Zeroizing يُصفَّر تلقائيًا عند الخروج أو الخطأ المبكر (?)
+    // 1) توليد DEK و Nonce عشوائيين من نظام التشغيل عبر getrandom::fill داخل Zeroizing يُصفَّر عند Drop أو الخطأ المبكر (?)
     let mut dek = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(&mut *dek);
+    getrandom::fill(&mut *dek).map_err(|_| "os rng failed")?;
     let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).map_err(|_| "os rng failed")?;
 
-    // 2) تشفير الحمولة محليًا بـ AEAD مع ربط record_id و key_version في AAD
-    let cipher = Aes256Gcm::new_from_slice(&*dek).map_err(|_| "invalid DEK length")?;
+    // 2) تشفير الحمولة محليًا بـ AEAD دون panic عبر Aes256Gcm::new و Nonce::from مع ربط key_version و record_id في AAD
+    let cipher = Aes256Gcm::new((&*dek).into());
     let mut aad = Vec::with_capacity(4 + record_id.len());
     aad.extend_from_slice(&kek.key_version.to_be_bytes());
     aad.extend_from_slice(record_id);
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: &aad })
+        .encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad: &aad })
         .map_err(|_| "aead encrypt failed")?;
 
     // 3) تغليف DEK فقط داخل HSM/TPM بمفتاح KEK غير القابل للتصدير
@@ -438,18 +436,29 @@ fn open_record(
     kek: &KekHandle,
     record_id: &[u8],
     env: &SealedEnvelope,
+    max_plaintext: usize,
 ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    // 1) فحوصات دفاعية قبل استدعاء KMS أو تخصيص الذاكرة: مطابقة key_version وسقف max_plaintext
+    if kek.key_version != env.key_version {
+        return Err("kek key_version mismatch");
+    }
+    if env.ciphertext.len() > max_plaintext.saturating_add(16) {
+        return Err("ciphertext exceeds max_plaintext + 16-byte GCM tag");
+    }
+
     let dek = kms.unwrap_dek(kek, &env.wrapped_dek)?;
-    let cipher = Aes256Gcm::new_from_slice(&*dek).map_err(|_| "invalid DEK length")?;
+    let cipher = Aes256Gcm::new((&*dek).into());
     let mut aad = Vec::with_capacity(4 + record_id.len());
     aad.extend_from_slice(&env.key_version.to_be_bytes());
     aad.extend_from_slice(record_id);
     let pt = cipher
-        .decrypt(Nonce::from_slice(&env.nonce), Payload { msg: &env.ciphertext, aad: &aad })
+        .decrypt(&Nonce::from(env.nonce), Payload { msg: &env.ciphertext, aad: &aad })
         .map_err(|_| "aead auth failed")?;
     Ok(Zeroizing::new(pt))
 }
 ```
+
+> **تطبيق مترجَم ومختبَر (`level-09-crypto-pqc`):** نفس نمط التشفير المغلَّف (`KekHandle`، `KekProvider`، `SealedEnvelope`، `seal_record`، و`open_record`) مُنفَّذ ومختبَر بوحدات اختبار تغطي رفض عدم تطابق `key_version` وتجاوز `max_plaintext` قبل استدعاء `KMS` والتلاعب بـ `AAD`/النص المشفّر في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

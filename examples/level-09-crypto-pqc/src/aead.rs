@@ -8,7 +8,7 @@ use aes_gcm::{
 pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};
 use std::fmt;
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
 /// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
@@ -231,6 +231,155 @@ pub fn open_aes_256_gcm(
         .map_err(|_| AeadError::AuthenticationFailed)
 }
 
+/// أخطاء التشفير المغلَّف (`Envelope Encryption`: `DEK` + `KEK` + `AES-256-GCM`).
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EnvelopeError {
+    #[error("OS CSPRNG failed while generating DEK or nonce")]
+    RngFailed,
+    #[error("KEK provider failed to wrap or unwrap DEK: {0}")]
+    KmsFailed(&'static str),
+    #[error(
+        "envelope key_version ({envelope_version}) does not match KEK handle version ({kek_version})"
+    )]
+    KeyVersionMismatch {
+        kek_version: u32,
+        envelope_version: u32,
+    },
+    #[error("ciphertext length ({ciphertext_len}) exceeds maximum allowed ({max_ciphertext_len})")]
+    CiphertextTooLarge {
+        ciphertext_len: usize,
+        max_ciphertext_len: usize,
+    },
+    #[error("envelope AES-256-GCM encryption failed")]
+    EncryptionFailed,
+    #[error("envelope AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong DEK)")]
+    AuthenticationFailed,
+}
+
+/// مقبض معتم لمفتاح `KEK` داخل `HSM` (`cryptoki::ObjectHandle`) أو `TPM 2.0` (`tss_esapi::KeyHandle`).
+///
+/// لا يحتوي على أي بايتات سرية ولا يطبّق `Clone`/`Copy` عمدًا لفرض ملكية واضحة للمقبض.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KekHandle {
+    pub slot_id: u32,
+    pub key_version: u32,
+}
+
+impl KekHandle {
+    /// ينشئ مقبضًا معتمًا لمفتاح `KEK` مرتبطًا برقم الفتحة (`slot_id`) وإصدار المفتاح (`key_version`).
+    pub const fn new(slot_id: u32, key_version: u32) -> Self {
+        Self {
+            slot_id,
+            key_version,
+        }
+    }
+}
+
+/// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف وتفكّ تغليف `DEK` دون تصدير `KEK`.
+pub trait KekProvider {
+    fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str>;
+    fn unwrap_dek(
+        &self,
+        kek: &KekHandle,
+        wrapped: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, &'static str>;
+}
+
+/// مظروف مشفَّر يحتوي على إصدار `KEK` والـ `Nonce` والـ `DEK` المغلَّف والنص المشفّر المصادَق.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedEnvelope {
+    pub key_version: u32,
+    pub nonce: [u8; 12],
+    pub wrapped_dek: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+}
+
+fn build_envelope_aad(key_version: u32, record_id: &[u8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(4 + record_id.len());
+    aad.extend_from_slice(&key_version.to_be_bytes());
+    aad.extend_from_slice(record_id);
+    aad
+}
+
+/// يشفّر سجلًا بنمط التشفير المغلَّف (`Envelope Encryption`):
+/// يولّد `DEK` عشوائيًا داخل `Zeroizing<[u8; 32]>` و`Nonce` عشوائيًا عبر `getrandom::fill`،
+/// ويشفّر الحمولة محليًا بـ `AES-256-GCM` مع ربط `key_version` و`record_id` في `AAD`،
+/// ثم يغلّف `DEK` وحده عبر [`KekProvider::wrap_dek`]. يُصفَّر `DEK` تلقائيًا عند كل مسار خروج أو خطأ.
+pub fn seal_record(
+    kms: &impl KekProvider,
+    kek: &KekHandle,
+    record_id: &[u8],
+    plaintext: &[u8],
+) -> Result<SealedEnvelope, EnvelopeError> {
+    let mut dek = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *dek).map_err(|_| EnvelopeError::RngFailed)?;
+    let mut nonce = [0u8; 12];
+    getrandom::fill(&mut nonce).map_err(|_| EnvelopeError::RngFailed)?;
+
+    let cipher = Aes256Gcm::new((&*dek).into());
+    let aad = build_envelope_aad(kek.key_version, record_id);
+    let ciphertext = cipher
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| EnvelopeError::EncryptionFailed)?;
+
+    let wrapped_dek = kms.wrap_dek(kek, &dek).map_err(EnvelopeError::KmsFailed)?;
+    Ok(SealedEnvelope {
+        key_version: kek.key_version,
+        nonce,
+        wrapped_dek,
+        ciphertext,
+    })
+}
+
+/// يفك تشفير [`SealedEnvelope`] ويعيد النص الواضح داخل [`SecretBuffer`] (`ZeroizeOnDrop` وحجب `Debug`).
+///
+/// **ضوابط دفاعية قبل استدعاء `KMS` أو فك التشفير:**
+/// 1. التحقق من تطابق `kek.key_version == env.key_version` لتجنّب استدعاءات `KMS` مهدورة.
+/// 2. التحقق من أن `env.ciphertext.len() <= max_plaintext.saturating_add(16)` لمنع تخصيص ذاكرة غير محدود (`OOM DoS`).
+pub fn open_record(
+    kms: &impl KekProvider,
+    kek: &KekHandle,
+    record_id: &[u8],
+    env: &SealedEnvelope,
+    max_plaintext: usize,
+) -> Result<SecretBuffer, EnvelopeError> {
+    if kek.key_version != env.key_version {
+        return Err(EnvelopeError::KeyVersionMismatch {
+            kek_version: kek.key_version,
+            envelope_version: env.key_version,
+        });
+    }
+    let max_ciphertext_len = max_plaintext.saturating_add(16);
+    if env.ciphertext.len() > max_ciphertext_len {
+        return Err(EnvelopeError::CiphertextTooLarge {
+            ciphertext_len: env.ciphertext.len(),
+            max_ciphertext_len,
+        });
+    }
+
+    let dek = kms
+        .unwrap_dek(kek, &env.wrapped_dek)
+        .map_err(EnvelopeError::KmsFailed)?;
+    let cipher = Aes256Gcm::new((&*dek).into());
+    let aad = build_envelope_aad(env.key_version, record_id);
+    let plaintext = cipher
+        .decrypt(
+            &Nonce::from(env.nonce),
+            Payload {
+                msg: &env.ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| EnvelopeError::AuthenticationFailed)?;
+    Ok(SecretBuffer::new(plaintext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +564,160 @@ mod tests {
         // سقف صفري يرفض التشفير فورًا ويطلب إعادة توليد المفتاح
         let mut zero_limit = NonceSequence::with_limit(iv, 0);
         assert_eq!(zero_limit.next_nonce(), Err(AeadError::RekeyRequired));
+    }
+
+    struct MockKms {
+        wrap_calls: std::cell::Cell<usize>,
+        unwrap_calls: std::cell::Cell<usize>,
+    }
+
+    impl MockKms {
+        fn new() -> Self {
+            Self {
+                wrap_calls: std::cell::Cell::new(0),
+                unwrap_calls: std::cell::Cell::new(0),
+            }
+        }
+
+        fn mask_byte(kek: &KekHandle, idx: usize) -> u8 {
+            ((kek.slot_id as u8).wrapping_mul(31))
+                ^ ((kek.key_version as u8).wrapping_mul(17))
+                ^ (idx as u8)
+        }
+    }
+
+    impl KekProvider for MockKms {
+        fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str> {
+            self.wrap_calls.set(self.wrap_calls.get() + 1);
+            Ok(dek
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b ^ Self::mask_byte(kek, i))
+                .collect())
+        }
+
+        fn unwrap_dek(
+            &self,
+            kek: &KekHandle,
+            wrapped: &[u8],
+        ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+            self.unwrap_calls.set(self.unwrap_calls.get() + 1);
+            if wrapped.len() != 32 {
+                return Err("invalid wrapped DEK length");
+            }
+            let mut dek = Zeroizing::new([0u8; 32]);
+            for (i, dst) in dek.iter_mut().enumerate() {
+                *dst = wrapped[i] ^ Self::mask_byte(kek, i);
+            }
+            Ok(dek)
+        }
+    }
+
+    #[test]
+    fn envelope_seal_and_open_roundtrip_succeeds() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(1, 7);
+        let record_id = b"tenant-9/invoice-42";
+        let plaintext = b"envelope-protected billing secret";
+
+        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+        assert_eq!(env.key_version, 7);
+        assert_eq!(env.ciphertext.len(), plaintext.len() + 16);
+        assert_ne!(env.ciphertext.as_slice(), plaintext);
+        assert_eq!(kms.wrap_calls.get(), 1);
+        assert_eq!(kms.unwrap_calls.get(), 0);
+
+        let opened = open_record(&kms, &kek, record_id, &env, plaintext.len()).unwrap();
+        assert_eq!(opened.as_slice(), plaintext);
+        assert_eq!(format!("{opened:?}"), "SecretBuffer([REDACTED])");
+        assert_eq!(kms.unwrap_calls.get(), 1);
+
+        // ختم نفس السجل مرتين يولّد Nonce ونصًا مشفّرًا مختلفين
+        let env2 = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+        assert_ne!(env.nonce, env2.nonce);
+        assert_ne!(env.ciphertext, env2.ciphertext);
+    }
+
+    #[test]
+    fn envelope_open_rejects_key_version_mismatch_without_calling_kms() {
+        let kms = MockKms::new();
+        let kek_v1 = KekHandle::new(1, 1);
+        let kek_v2 = KekHandle::new(1, 2);
+
+        let env = seal_record(&kms, &kek_v1, b"rec-1", b"payload").unwrap();
+        let err = open_record(&kms, &kek_v2, b"rec-1", &env, 64).unwrap_err();
+        assert_eq!(
+            err,
+            EnvelopeError::KeyVersionMismatch {
+                kek_version: 2,
+                envelope_version: 1,
+            }
+        );
+        assert_eq!(kms.unwrap_calls.get(), 0);
+    }
+
+    #[test]
+    fn envelope_open_rejects_ciphertext_over_max_plaintext_without_calling_kms() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(2, 3);
+        let plaintext = [0xABu8; 32];
+
+        let env = seal_record(&kms, &kek, b"rec-size", &plaintext).unwrap();
+        assert_eq!(env.ciphertext.len(), 48);
+
+        let err = open_record(&kms, &kek, b"rec-size", &env, 31).unwrap_err();
+        assert_eq!(
+            err,
+            EnvelopeError::CiphertextTooLarge {
+                ciphertext_len: 48,
+                max_ciphertext_len: 47,
+            }
+        );
+        assert_eq!(kms.unwrap_calls.get(), 0);
+
+        // max_plaintext = usize::MAX لا يسبب فيضانًا حسابيًا بفضل saturating_add(16)
+        let opened = open_record(&kms, &kek, b"rec-size", &env, usize::MAX).unwrap();
+        assert_eq!(opened.as_slice(), &plaintext);
+        assert_eq!(kms.unwrap_calls.get(), 1);
+    }
+
+    #[test]
+    fn envelope_open_rejects_tampered_aad_ciphertext_nonce_and_wrapped_dek() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(3, 5);
+        let record_id = b"acct-100";
+        let plaintext = b"wire-transfer-order";
+
+        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+
+        // 1) تغيير record_id (AAD) يبطل المصادقة
+        assert_eq!(
+            open_record(&kms, &kek, b"acct-999", &env, 128).unwrap_err(),
+            EnvelopeError::AuthenticationFailed
+        );
+
+        // 2) تغيير بت واحد في النص المشفّر يبطل المصادقة
+        let mut bad_ct = env.clone();
+        bad_ct.ciphertext[0] ^= 0x01;
+        assert_eq!(
+            open_record(&kms, &kek, record_id, &bad_ct, 128).unwrap_err(),
+            EnvelopeError::AuthenticationFailed
+        );
+
+        // 3) تغيير بت واحد في الـ Nonce يبطل المصادقة
+        let mut bad_nonce = env.clone();
+        bad_nonce.nonce[0] ^= 0x80;
+        assert_eq!(
+            open_record(&kms, &kek, record_id, &bad_nonce, 128).unwrap_err(),
+            EnvelopeError::AuthenticationFailed
+        );
+
+        // 4) التلاعب بالـ wrapped_dek ينتج DEK خاطئًا ويفشل المصادقة
+        let mut bad_wrapped = env.clone();
+        bad_wrapped.wrapped_dek[0] ^= 0x01;
+        assert_eq!(
+            open_record(&kms, &kek, record_id, &bad_wrapped, 128).unwrap_err(),
+            EnvelopeError::AuthenticationFailed
+        );
     }
 }
