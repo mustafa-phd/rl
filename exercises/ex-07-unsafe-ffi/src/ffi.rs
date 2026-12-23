@@ -293,15 +293,16 @@ mod tests {
         );
 
         // فحص ثوابت المصدر قبل حقن الذعر لتفادي إجهاض العملية (`SIGABRT`) إذا أُغفل `catch_unwind`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("ffi.rs"));
-        let inspect_body = crate::test_guards::extract_fn_body(&prod_src, "ffi_inspect_cstr")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("ffi.rs"));
+        let inspect_body = parsed
+            .fn_body("ffi_inspect_cstr")
             .expect("يجب أن تبقى الدالة ffi_inspect_cstr معرّفة في ffi.rs");
         assert!(
-            inspect_body.contains("catch_unwind"),
+            inspect_body.contains_call("catch_unwind"),
             "يجب أن تغلّف ffi_inspect_cstr استدعاء `inspect_cstr_len` بـ `catch_unwind` لمنع عبور الذعر عبر FFI"
         );
         assert!(
-            inspect_body.contains("FFI_ERR_PANIC"),
+            inspect_body.contains_ident("FFI_ERR_PANIC"),
             "يجب أن تعيد ffi_inspect_cstr الرمز `FFI_ERR_PANIC` عند التقاط الذعر"
         );
 
@@ -344,15 +345,16 @@ mod tests {
         assert_eq!(out, -7);
 
         // فحص ثوابت المصدر قبل حالات الذعر لمنع الالتفاف عبر `checked_div` وتفادي `SIGABRT` إذا أُغفل `catch_unwind`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("ffi.rs"));
-        let div_body = crate::test_guards::extract_fn_body(&prod_src, "ffi_guarded_div")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("ffi.rs"));
+        let div_body = parsed
+            .fn_body("ffi_guarded_div")
             .expect("يجب أن تبقى الدالة ffi_guarded_div معرّفة في ffi.rs");
         assert!(
-            div_body.contains("catch_unwind"),
+            div_body.contains_call("catch_unwind"),
             "يجب أن تغلّف ffi_guarded_div القسمة بـ `catch_unwind` بدل الالتفاف عليها لمنع عبور الذعر عبر FFI"
         );
         assert!(
-            div_body.contains("FFI_ERR_PANIC"),
+            div_body.contains_ident("FFI_ERR_PANIC"),
             "يجب أن تعيد ffi_guarded_div الرمز `FFI_ERR_PANIC` عند التقاط الذعر"
         );
 

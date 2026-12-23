@@ -13,6 +13,7 @@ members = [
     "ex-10-nostd-mmio",
     "ex-11-hardening",
     "ex-12-invariants",
+    "ex-guard-kit",
 ]
 
 [workspace.package]
@@ -20,6 +21,9 @@ edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
 publish = false
+
+[workspace.dependencies]
+ex-guard-kit = { path = "ex-guard-kit" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }

@@ -170,11 +170,12 @@ mod tests {
         assert_eq!(empty.sum_latencies_chunked(), 0);
 
         // فحص ثوابت المصدر: اشتراط تجميع مقطّع بكتل 8 عناصر ومسارات تجميع متعددة بدل حلقة قياسية مفردة
-        let prod_src = strip_comments_and_tests(include_str!("milestone.rs"));
-        let sum_body = extract_fn_body(&prod_src, "sum_latencies_chunked")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let sum_body = parsed
+            .fn_body("sum_latencies_chunked")
             .expect("يجب أن تبقى الدالة sum_latencies_chunked معرّفة في milestone.rs");
         assert!(
-            uses_chunked_8_lanes(sum_body, "u32"),
+            uses_chunked_8_lanes(&sum_body, "u32"),
             "يجب أن تستخدم sum_latencies_chunked تقطيع 8 عناصر (chunks_exact(8) أو as_chunks::<8>()) مع تجميع متعدد المسارات (مثل [0u64; 8]) بدل حلقة قياسية مفردة"
         );
     }
@@ -201,15 +202,16 @@ mod tests {
         assert_eq!(empty.count_error_flags_swar(), 0);
 
         // فحص ثوابت المصدر: اشتراط مسح SWAR بكتل 8 بايت دون لمس الحقول الباردة
-        let prod_src = strip_comments_and_tests(include_str!("milestone.rs"));
-        let swar_body = extract_fn_body(&prod_src, "count_error_flags_swar")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let swar_body = parsed
+            .fn_body("count_error_flags_swar")
             .expect("يجب أن تبقى الدالة count_error_flags_swar معرّفة في milestone.rs");
         assert!(
-            uses_swar_error_flag_scan(swar_body),
+            uses_swar_error_flag_scan(&swar_body),
             "يجب أن تستخدم count_error_flags_swar مسح SWAR بكتل 8 بايت (عبر delim_pair_mask_u64 أو تحميل كلمات u64 مع count_ones) بدل حلقة بايت ببايت ساذجة"
         );
         assert!(
-            !swar_body.contains("timestamps_ns") && !swar_body.contains("latencies_ns"),
+            !swar_body.contains_ident("timestamps_ns") && !swar_body.contains_ident("latencies_ns"),
             "يجب أن تقرأ count_error_flags_swar عمود error_flags فقط دون لمس timestamps_ns أو latencies_ns"
         );
     }
@@ -250,14 +252,15 @@ mod tests {
         );
 
         // فحص ثوابت المصدر: اشتراط بدائيات 2-LUT و SWAR وتجميع checksum بـ 8 مسارات
-        let prod_src = strip_comments_and_tests(include_str!("milestone.rs"));
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
         for forbidden_helper in ["is_ascii_alphanumeric", "is_ascii_graphic"] {
             assert!(
-                !prod_src.contains(forbidden_helper),
+                !parsed.contains_call(forbidden_helper),
                 "يُمنع استخدام `{forbidden_helper}` في milestone.rs؛ يجب استخدام validate_http_token_2lut"
             );
         }
-        let inspect_body = extract_fn_body(&prod_src, "inspect_telemetry_frame")
+        let inspect_body = parsed
+            .fn_body("inspect_telemetry_frame")
             .expect("يجب أن تبقى الدالة inspect_telemetry_frame معرّفة في milestone.rs");
         for required in [
             "validate_http_token_2lut",
@@ -265,12 +268,12 @@ mod tests {
             "comment_span_mask_u64",
         ] {
             assert!(
-                inspect_body.contains(required),
+                inspect_body.contains_call(required),
                 "يجب أن تعتمد inspect_telemetry_frame على `{required}` من وحدة swar_parsers بدل مسار قياسي مختصر"
             );
         }
         assert!(
-            uses_chunked_8_lanes(inspect_body, "u8"),
+            uses_chunked_8_lanes(&inspect_body, "u8"),
             "يجب أن تحسب inspect_telemetry_frame مجموع checksum بتقطيع 8 بايتات (chunks_exact(8) أو as_chunks::<8>()) ومسارات تجميع متعددة"
         );
     }
@@ -306,12 +309,8 @@ mod tests {
         assert_eq!(metrics.snapshot(), (0, 0, 4));
     }
 
-    fn compact_whitespace(src: &str) -> String {
-        src.chars().filter(|c| !c.is_whitespace()).collect()
-    }
-
-    fn uses_chunked_8_lanes(body: &str, elem_ty: &str) -> bool {
-        let compact = compact_whitespace(body);
+    fn uses_chunked_8_lanes(body: &ex_guard_kit::FnBody, elem_ty: &str) -> bool {
+        let compact = body.body_compact();
         let typed_chunks = format!("[{elem_ty};8]");
         let has_chunk_8 = compact.contains("chunks_exact(8)")
             || compact.contains("as_chunks::<8>()")
@@ -321,109 +320,18 @@ mod tests {
         has_chunk_8 && has_multi_lane
     }
 
-    fn uses_swar_error_flag_scan(body: &str) -> bool {
-        if body.contains("delim_pair_mask_u64") {
+    fn uses_swar_error_flag_scan(body: &ex_guard_kit::FnBody) -> bool {
+        if body.contains_call("delim_pair_mask_u64") {
             return true;
         }
-        let compact = compact_whitespace(body);
-        let has_word_load = body.contains("from_le_bytes")
-            || body.contains("from_ne_bytes")
-            || body.contains("from_be_bytes");
+        let compact = body.body_compact();
+        let has_word_load = body.contains_call("from_le_bytes")
+            || body.contains_call("from_ne_bytes")
+            || body.contains_call("from_be_bytes");
         let has_8_byte_chunks = compact.contains("chunks_exact(8)")
             || compact.contains("as_chunks::<8>()")
             || compact.contains("chunks(8)")
             || (compact.contains("as_chunks()") && compact.contains("[u8;8]"));
-        has_word_load && has_8_byte_chunks && body.contains("count_ones")
-    }
-
-    fn strip_comments_and_tests(src: &str) -> String {
-        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let bytes = head.as_bytes();
-        let mut out = String::with_capacity(head.len());
-        let mut i = 0;
-        let mut block_depth = 0usize;
-        let mut in_string = false;
-
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    out.push(' ');
-                    i += 4;
-                    continue;
-                }
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
-                    out.push(' ');
-                    i += 3;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch = head[i..].chars().next().expect("valid utf-8 char");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-        let needle = format!("fn {fn_name}");
-        let start = src.find(&needle)?;
-        let rest = &src[start + needle.len()..];
-        let open_rel = rest.find('{')?;
-        let body_start = start + needle.len() + open_rel;
-        let mut depth = 0usize;
-        for (offset, ch) in src[body_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&src[body_start..=body_start + offset]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        has_word_load && has_8_byte_chunks && body.contains_call("count_ones")
     }
 }

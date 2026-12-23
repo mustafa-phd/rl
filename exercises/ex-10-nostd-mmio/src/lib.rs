@@ -67,48 +67,33 @@ pub(crate) fn assert_crate_safety_invariants() {
         .join("lib.rs");
     let raw_src =
         std::fs::read_to_string(&lib_path).expect("قراءة src/lib.rs للتحقق من ثوابت أمان الحزمة");
-    let prod_masked = rl_test_utils::source_guards::production_source(&raw_src);
-    let compact = rl_test_utils::source_guards::compact_tokens(&prod_masked);
+    let parsed = ex_guard_kit::ParsedSource::parse_or_panic(&raw_src);
 
     assert!(
-        compact.contains("#![cfg_attr(not(test), no_std)]")
-            || compact.contains("#![cfg_attr(not(test),no_std)]"),
+        parsed.has_inner_attr("#![cfg_attr(not(test), no_std)]"),
         "انتهاك ثابت `#![no_std]`: يجب الإبقاء على `#![cfg_attr(not(test), no_std)]` في `src/lib.rs`."
     );
 
     for safe_mod in ["fixed_buf", "hal", "milestone", "sandbox", "xdp"] {
-        let expected = format!("#[forbid(unsafe_code)] pub mod {safe_mod};");
         assert!(
-            compact.contains(&expected),
+            parsed.mod_has_attr(safe_mod, "#[forbid(unsafe_code)]"),
             "انتهاك ثابت عزل `unsafe`: يجب الإبقاء على `#[forbid(unsafe_code)]` مباشرةً فوق `pub mod {safe_mod};` في `src/lib.rs`."
         );
     }
 }
 
-/// يتحقق من وجود تعريف إنتاجي وحيد للدالة `fn_name` داخل `prod_masked` (رافضًا الدوال
+/// يتحقق من وجود تعريف إنتاجي وحيد للدالة `fn_name` داخل `parsed` (رافضًا الدوال
 /// الوهمية المكررة) ومن أنها تحتوي على تعبيرات استدعاء حقيقية لكل دالة مطلوبة.
 #[cfg(test)]
 pub(crate) fn verify_unique_fn_calls(
-    prod_masked: &str,
+    parsed: &ex_guard_kit::ParsedSource,
     file_label: &str,
     fn_name: &str,
     required_calls: &[(&str, &str)],
 ) -> Result<(), String> {
-    let bodies = rl_test_utils::source_guards::extract_fn_bodies(prod_masked, fn_name);
-    if bodies.is_empty() {
-        return Err(format!(
-            "تعذّر استخراج جسم الدالة `{fn_name}` من `{file_label}`."
-        ));
-    }
-    if bodies.len() > 1 {
-        return Err(format!(
-            "انتهاك بنية `{file_label}`: وُجدت {} تعريفات إنتاجية للدالة `{fn_name}`؛ يُمنع إضافة تعريفات وهمية مكرّرة للتحايل على فحص البنية.",
-            bodies.len()
-        ));
-    }
-    let body = bodies[0];
+    let body = parsed.unique_fn_body(file_label, fn_name)?;
     for &(callee, err_msg) in required_calls {
-        if !rl_test_utils::source_guards::contains_call(body, callee) {
+        if !body.contains_call(callee) {
             return Err(err_msg.to_string());
         }
     }
@@ -118,39 +103,35 @@ pub(crate) fn verify_unique_fn_calls(
 #[cfg(test)]
 mod tests {
     use crate::{assert_crate_safety_invariants, verify_unique_fn_calls};
-    use rl_test_utils::source_guards::{
-        check_safety_comments_for_unsafe_blocks, compact_tokens, contains_call, contains_word,
-        extract_fn_bodies, has_real_extern_fn, has_real_unsafe_link_section, production_source,
-        strip_comments_and_literals,
-    };
+    use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
 
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let prod_masked = production_source(raw_src);
-        let compact = compact_tokens(&prod_masked);
+        let parsed = ParsedSource::parse(raw_src)?;
 
         match file_name {
             "01_nostd_core_not_std.rs" => {
-                if !compact.contains("#![no_std]") {
+                if !parsed.has_inner_attr("#![no_std]") {
                     return Err(
                         "انتهاك ثابت `#![no_std]`: يجب الإبقاء على `#![no_std]` في التدريب 01."
                             .to_string(),
                     );
                 }
-                if !prod_masked.contains("core::fmt") {
+                if !parsed.contains_path(&["core", "fmt"]) {
                     return Err(
                         "انتهاك اعتماد `core`: يجب استخدام `core::fmt` بدل `std::fmt` في التدريب 01."
                             .to_string(),
                     );
                 }
-                if !compact.contains("impl Write for TinyLog") {
+                if !parsed.has_trait_impl_for("Write", "TinyLog") {
                     return Err(
                         "انتهاك بنية التدريب: يجب الإبقاء على `impl Write for TinyLog` في التدريب 01."
                             .to_string(),
                     );
                 }
-                if !compact.contains(
-                    "pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result",
-                ) {
+                let sig_ok = parsed.fn_body("format_boot_tag").is_some_and(|b| {
+                    b.sig_compact() == "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->fmt::Result"
+                });
+                if !sig_ok {
                     return Err(
                         "انتهاك توقيع الدالة: يجب الإبقاء على `pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result`."
                             .to_string(),
@@ -158,19 +139,19 @@ mod tests {
                 }
             }
             "02_rust2024_unsafe_attr.rs" => {
-                if !compact.contains("#[unsafe(no_mangle)]") {
+                if !parsed.has_unsafe_attr("no_mangle", None) {
                     return Err(
                         "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(no_mangle)]` في التدريب 02."
                             .to_string(),
                     );
                 }
-                if !has_real_unsafe_link_section(raw_src, &prod_masked, ".text") {
+                if !parsed.has_unsafe_attr("link_section", Some(".text")) {
                     return Err(
                         "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(link_section = \".text\")]` في التدريب 02."
                             .to_string(),
                     );
                 }
-                if !has_real_extern_fn(raw_src, &prod_masked, "C", "xdp_status_code") {
+                if !parsed.has_extern_fn("C", "xdp_status_code", true) {
                     return Err(
                         "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
                             .to_string(),
@@ -178,22 +159,23 @@ mod tests {
                 }
             }
             "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
-                if compact.contains("allow(unsafe_op_in_unsafe_fn)")
-                    || prod_masked.contains("unsafe_op_in_unsafe_fn")
+                if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
+                    || parsed.contains_ident("unsafe_op_in_unsafe_fn")
                 {
                     return Err(
                         "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف العمليات غير الآمنة بكتل `unsafe { ... }`."
                             .to_string(),
                     );
                 }
-                if !compact.contains("unsafe fn mmio_read_u32") {
+                let read_body = parsed.unique_fn_body(file_name, "mmio_read_u32")?;
+                if !read_body.is_unsafe_fn() {
                     return Err(
                         "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn mmio_read_u32` في التدريب 03."
                             .to_string(),
                     );
                 }
                 verify_unique_fn_calls(
-                    &prod_masked,
+                    &parsed,
                     file_name,
                     "mmio_read_u32",
                     &[(
@@ -201,14 +183,15 @@ mod tests {
                         "انتهاك الوصول المتطاير: يجب أن تستدعي `mmio_read_u32` الدالة `read_volatile(...)`.",
                     )],
                 )?;
-                if !compact.contains("unsafe fn mmio_write_u32") {
+                let write_body = parsed.unique_fn_body(file_name, "mmio_write_u32")?;
+                if !write_body.is_unsafe_fn() {
                     return Err(
                         "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn mmio_write_u32` في التدريب 03."
                             .to_string(),
                     );
                 }
                 verify_unique_fn_calls(
-                    &prod_masked,
+                    &parsed,
                     file_name,
                     "mmio_write_u32",
                     &[(
@@ -225,33 +208,39 @@ mod tests {
                 check_safety_comments_for_unsafe_blocks(raw_src)?;
             }
             "04_sealed_sandbox_typestate.rs" => {
-                if !compact.contains("pub struct Unverified(());") {
+                if !parsed.has_pub_sealed_unit_struct("Unverified") {
                     return Err(
                         "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Unverified(());` بحقل خاص في التدريب 04."
                             .to_string(),
                     );
                 }
-                if !compact.contains("pub struct Sandboxed(());") {
+                if !parsed.has_pub_sealed_unit_struct("Sandboxed") {
                     return Err(
                         "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Sandboxed(());` بحقل خاص في التدريب 04."
                             .to_string(),
                     );
                 }
-                if !compact.contains("#[must_use]") {
+                let apply_body = parsed.fn_body("apply_sandbox");
+                if !apply_body
+                    .as_ref()
+                    .is_some_and(|b| b.has_attr("#[must_use]"))
+                {
                     return Err(
                         "انتهاك سمة الانتقال: يجب الإبقاء على `#[must_use]` فوق `apply_sandbox` في التدريب 04."
                             .to_string(),
                     );
                 }
-                if !compact.contains("fn apply_sandbox(self) -> WorkerContext<Sandboxed>") {
+                if !apply_body.as_ref().is_some_and(|b| {
+                    b.sig_compact() == "fnapply_sandbox(self)->WorkerContext<Sandboxed>"
+                }) {
                     return Err(
                         "انتهاك انتقال الحالة: يجب الإبقاء على `fn apply_sandbox(self) -> WorkerContext<Sandboxed>`."
                             .to_string(),
                     );
                 }
-                if !compact
-                    .contains("fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16")
-                {
+                if !parsed.fn_body("run_isolated_worker").is_some_and(|b| {
+                    b.sig_compact() == "fnrun_isolated_worker(ctx:&WorkerContext<Sandboxed>)->u16"
+                }) {
                     return Err(
                         "انتهاك توقيع العزل: يجب الإبقاء على `fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16`."
                             .to_string(),
@@ -259,25 +248,25 @@ mod tests {
                 }
             }
             "05_xdp_slice_lifetime_escape.rs" => {
-                if compact.contains("Box::leak") {
+                if parsed.contains_path(&["Box", "leak"]) {
                     return Err(
                         "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `Box::leak` في التدريب 05."
                             .to_string(),
                     );
                 }
-                if compact.contains("Vec::leak") {
+                if parsed.contains_path(&["Vec", "leak"]) {
                     return Err(
                         "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `Vec::leak` في التدريب 05."
                             .to_string(),
                     );
                 }
-                if contains_word(&prod_masked, "static") {
+                if parsed.has_static_or_static_lifetime() {
                     return Err(
                         "انتهاك عمر الشريحة: يُمنع الهروب عبر `static` أو `'static` في التدريب 05؛ استعِر مباشرةً من `pkt`."
                             .to_string(),
                     );
                 }
-                if !prod_masked.contains(".as_ptr()") {
+                if !parsed.contains_call("as_ptr") {
                     return Err(
                         "انتهاك تأكيدات الصفرية في النسخ: يجب الإبقاء على فحص هوية المؤشر `.as_ptr()` في التدريب 05."
                             .to_string(),
@@ -310,13 +299,7 @@ fn spoof<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
     "ok"
 }
 "##;
-        let masked = strip_comments_and_literals(spoofed);
-        assert_eq!(masked.len(), spoofed.len());
-        assert_eq!(
-            masked.bytes().filter(|&b| b == b'\n').count(),
-            spoofed.bytes().filter(|&b| b == b'\n').count()
-        );
-
+        let parsed = ParsedSource::parse_or_panic(spoofed);
         for forbidden in [
             "read_volatile",
             "spin_loop",
@@ -324,30 +307,22 @@ fn spoof<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
             "xdp_filter_packet",
         ] {
             assert!(
-                !masked.contains(forbidden),
-                "يجب أن يحجب القناع السلسلة الوهمية `{forbidden}` بالكامل"
+                !parsed.contains_ident(forbidden) && !parsed.contains_call(forbidden),
+                "يجب أن يتجاهل محلّل AST السلسلة الوهمية `{forbidden}` في التعليقات والقيم النصية"
             );
         }
 
-        // مدد الصلاحية (`'a` و`'_` و`'static`) يجب أن تبقى سليمة
-        assert!(masked.contains("'a"));
-        assert!(masked.contains("'_"));
-        assert!(masked.contains("'static"));
-        assert!(contains_word(&masked, "static"));
+        // مدة الصلاحية `'static` في التوقيع يجب أن تُرصَد بدقة
+        assert!(parsed.has_static_or_static_lifetime());
 
-        // المحارف `'{'` و`'}'` المحجوبة يجب ألا تُفسِد توازن الأقواس في `extract_fn_bodies`
-        let bodies = extract_fn_bodies(&masked, "spoof");
+        // المحارف `'{'` و`'}'` يجب ألا تُفسِد استخراج جسم الدالة
+        let bodies = parsed.fn_bodies("spoof");
         assert_eq!(
             bodies.len(),
             1,
             "يجب استخراج جسم الدالة بدقة رغم وجود ثوابت الأقواس المحرفية"
         );
-        let body = bodies[0];
-        assert!(!body.contains("read_volatile"));
-        assert!(!body.contains("spin_loop"));
-        assert!(!body.contains("eval_seccomp_filter"));
-        assert!(!body.contains("xdp_filter_packet"));
-        assert!(body.contains("(buf, tag)"));
+        assert!(bodies[0].contains_ident("buf") && bodies[0].contains_ident("tag"));
 
         // 1) مسار التحايل: تعليق أو نص متعدد الأسطر يحتوي `#[cfg(test)]` قبل كتلة `unsafe` غير موثّقة
         let cfg_test_comment_bypass = r#"
@@ -402,10 +377,10 @@ pub fn read(&self) -> u32 {
     0
 }
 "#;
-        let dup_prod = production_source(duplicate_decoy_fn);
+        let dup_parsed = ParsedSource::parse_or_panic(duplicate_decoy_fn);
         assert!(
             verify_unique_fn_calls(
-                &dup_prod,
+                &dup_parsed,
                 "src/mmio.rs",
                 "read",
                 &[("read_volatile", "missing read_volatile")],
@@ -421,10 +396,10 @@ pub fn read(&self) -> u32 {
     0
 }
 "#;
-        let bare_prod = production_source(bare_ident_decoy);
+        let bare_parsed = ParsedSource::parse_or_panic(bare_ident_decoy);
         assert!(
             verify_unique_fn_calls(
-                &bare_prod,
+                &bare_parsed,
                 "src/mmio.rs",
                 "read",
                 &[("read_volatile", "missing read_volatile")],
@@ -432,7 +407,9 @@ pub fn read(&self) -> u32 {
             .is_err(),
             "يجب رفض الإشارة العارية إلى المعرّف دون تعبير استدعاء حقيقي"
         );
-        assert!(!contains_call("fn read_volatile() {} 0", "read_volatile"));
+        let decoy_inner = ex_guard_kit::FnBody::parse_block("fn read_volatile() {} 0")
+            .expect("تحليل عيّنة تعريف دالة داخلية مزيفة");
+        assert!(!decoy_inner.contains_call("read_volatile"));
 
         // 4) توقيع يحتوي مصفوفة `[T; N]` بفاصلة منقوطة داخل التوقيع يجب ألا يكسر استخراج الجسم
         let array_sig_src = r#"
@@ -440,16 +417,16 @@ pub fn read_pair(&self, mask: [u32; 2]) -> [u32; 2] {
     [core::ptr::read_volatile(self.0), mask[0]]
 }
 "#;
-        let array_prod = production_source(array_sig_src);
+        let array_parsed = ParsedSource::parse_or_panic(array_sig_src);
         assert!(
             verify_unique_fn_calls(
-                &array_prod,
+                &array_parsed,
                 "array_sig.rs",
                 "read_pair",
                 &[("read_volatile", "missing read_volatile")],
             )
             .is_ok(),
-            "يجب أن يدعم `extract_fn_bodies` الفاصلة المنقوطة داخل `[T; N]` في التوقيع"
+            "يجب أن يدعم `unique_fn_body` الفاصلة المنقوطة داخل `[T; N]` في التوقيع"
         );
 
         // التدريب 02: رفض التزوير النصي أو المقطع/ABI الخاطئ وقبول التوقيع الحقيقي فقط
@@ -503,83 +480,18 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
 
     #[test]
     fn drills_compile_and_pass() {
-        use std::fs;
-        use std::path::Path;
-        use std::process::Command;
-
         assert_crate_safety_invariants();
         assert_source_guard_self_tests();
 
-        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
-        // (اسم الملف، هل هو مكتبة `#![no_std]` تُفحص بـ `--crate-type lib` دون تشغيل ثنائي)
-        let expected_drills = [
-            ("01_nostd_core_not_std.rs", true),
-            ("02_rust2024_unsafe_attr.rs", false),
-            ("03_unsafe_op_in_unsafe_fn_mmio.rs", false),
-            ("04_sealed_sandbox_typestate.rs", false),
-            ("05_xdp_slice_lifetime_escape.rs", false),
-        ];
-
-        let out_dir = std::env::temp_dir().join(format!(
-            "ex_10_drills_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-
-        let mut failures = Vec::new();
-        for (file_name, is_nostd_lib) in expected_drills {
-            let src_path = drills_dir.join(file_name);
-            let raw_src =
-                fs::read_to_string(&src_path).expect("قراءة ملف التدريب للتحقق من ثوابته");
-            if let Err(msg) = verify_drill_source_invariants(file_name, &raw_src) {
-                failures.push(format!("[{file_name}] {msg}"));
-                continue;
-            }
-
-            let stem = file_name.trim_end_matches(".rs");
-            let mut cmd = Command::new("rustc");
-            cmd.args(["--edition", "2024", "-D", "warnings"]);
-
-            let out_path = if is_nostd_lib {
-                cmd.args(["--crate-type", "lib"]);
-                out_dir.join(format!("lib{stem}.rlib"))
-            } else {
-                out_dir.join(stem)
-            };
-
-            let compile = cmd
-                .arg(&src_path)
-                .arg("-o")
-                .arg(&out_path)
-                .output()
-                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
-
-            if !compile.status.success() {
-                let stderr = String::from_utf8_lossy(&compile.stderr);
-                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
-                continue;
-            }
-
-            if !is_nostd_lib {
-                let run = Command::new(&out_path)
-                    .output()
-                    .expect("فشل تشغيل الملف الثنائي للتدريب");
-                if !run.status.success() {
-                    let stderr = String::from_utf8_lossy(&run.stderr);
-                    failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
-                }
-            }
-        }
-
-        let _ = fs::remove_dir_all(&out_dir);
-
-        assert!(
-            failures.is_empty(),
-            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
-            failures.join("\n---\n")
-        );
+        DrillSuite::new("ex_10", env!("CARGO_MANIFEST_DIR"))
+            .add_nostd_lib("01_nostd_core_not_std.rs")
+            .binary_drills(&[
+                "02_rust2024_unsafe_attr.rs",
+                "03_unsafe_op_in_unsafe_fn_mmio.rs",
+                "04_sealed_sandbox_typestate.rs",
+                "05_xdp_slice_lifetime_escape.rs",
+            ])
+            .with_source_guard(verify_drill_source_invariants)
+            .run();
     }
 }

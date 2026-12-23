@@ -1,41 +1,14 @@
 #![forbid(unsafe_code)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use ex_guard_kit::DrillSuite;
+use std::path::Path;
 
 fn compile_and_run_driver(
     out_dir: &Path,
     driver_name: &str,
     driver_source: &str,
 ) -> Result<(), String> {
-    let driver_path = out_dir.join(format!("{driver_name}.rs"));
-    let bin_path = out_dir.join(driver_name);
-    fs::write(&driver_path, driver_source)
-        .map_err(|err| format!("فشل كتابة حارس الترجمة المؤقت: {err}"))?;
-
-    let compile = Command::new("rustc")
-        .args(["--edition", "2024", "--cfg", "test", "-D", "warnings"])
-        .arg(&driver_path)
-        .arg("-o")
-        .arg(&bin_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل rustc: {err}"))?;
-
-    if !compile.status.success() {
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        return Err(format!("فشل الترجمة:\n{stderr}"));
-    }
-
-    let run = Command::new(&bin_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل الملف الثنائي: {err}"))?;
-    if !run.status.success() {
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        return Err(format!("فشل التشغيل:\n{stderr}"));
-    }
-
-    Ok(())
+    DrillSuite::compile_and_run_driver(out_dir, driver_name, driver_source, &["--cfg", "test"])
 }
 
 fn verify_drill_01(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
@@ -411,68 +384,23 @@ fn main() {{
 }}
 "#
     );
-    let canary_src = out_dir.join("drill_04_pass2_canary.rs");
-    let canary_bin = out_dir.join("drill_04_pass2_canary");
-    fs::write(&canary_src, pass2_driver)
-        .map_err(|err| format!("فشل كتابة اختبار كناري E0004: {err}"))?;
-
-    let canary_compile = Command::new("rustc")
-        .args(["--edition", "2024", "--cfg", "test", "-D", "warnings"])
-        .arg(&canary_src)
-        .arg("-o")
-        .arg(&canary_bin)
-        .output()
-        .map_err(|err| format!("فشل تشغيل rustc لاختبار كناري E0004: {err}"))?;
-
-    if canary_compile.status.success() {
-        return Err(
-            "انتهاك التغطية الشاملة (فشل اختبار الكناري E0004): قبلت `evaluate_mutation_policy` المتغير الاصطناعي `FetchSite::__ExhaustivenessCanary`، ما يثبت وجود ذراع شاملة (`_`) أو ربط عام أو `matches!`. طابق كل حالات `FetchSite` صراحةً.".to_string(),
-        );
-    }
-
-    let stderr = String::from_utf8_lossy(&canary_compile.stderr);
-    if !stderr.contains("error[E0004]") || !stderr.contains("__ExhaustivenessCanary") {
-        return Err(format!(
-            "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `error[E0004]` على `__ExhaustivenessCanary`):\n{stderr}"
-        ));
-    }
-
-    Ok(())
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_04_pass2_canary",
+        &pass2_driver,
+        &["--cfg", "test"],
+        "error[E0004]",
+        "__ExhaustivenessCanary",
+        "انتهاك التغطية الشاملة (فشل اختبار الكناري E0004): قبلت `evaluate_mutation_policy` المتغير الاصطناعي `FetchSite::__ExhaustivenessCanary`، ما يثبت وجود ذراع شاملة (`_`) أو ربط عام أو `matches!`. طابق كل حالات `FetchSite` صراحةً.",
+    )
 }
-
-type DrillCheck = fn(&Path, &Path) -> Result<(), String>;
 
 #[test]
 fn drills_compile_and_pass() {
-    let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
-    let out_dir: PathBuf = std::env::temp_dir().join(format!(
-        "ex_06_drills_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-
-    let mut failures = Vec::new();
-    let checks: [(&str, DrillCheck); 4] = [
-        ("01_sealed_mfa_typestate.rs", verify_drill_01),
-        ("02_validated_origin_newtype.rs", verify_drill_02),
-        ("03_zero_copy_header_lifetime.rs", verify_drill_03),
-        ("04_exhaustive_policy_match.rs", verify_drill_04),
-    ];
-
-    for (file_name, check_fn) in checks {
-        if let Err(msg) = check_fn(&drills_dir, &out_dir) {
-            failures.push(format!("[{file_name}] {msg}"));
-        }
-    }
-
-    let _ = fs::remove_dir_all(&out_dir);
-
-    assert!(
-        failures.is_empty(),
-        "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
-        failures.join("\n---\n")
-    );
+    DrillSuite::new("ex_06", env!("CARGO_MANIFEST_DIR"))
+        .add_custom("01_sealed_mfa_typestate.rs", verify_drill_01)
+        .add_custom("02_validated_origin_newtype.rs", verify_drill_02)
+        .add_custom("03_zero_copy_header_lifetime.rs", verify_drill_03)
+        .add_custom("04_exhaustive_policy_match.rs", verify_drill_04)
+        .run();
 }

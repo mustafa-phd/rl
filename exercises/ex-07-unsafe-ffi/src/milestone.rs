@@ -293,8 +293,8 @@ mod tests {
         assert_eq!(unsafe { updated.as_ref() }.stream_id, 7);
 
         // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedMeta`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
-        crate::test_guards::assert_strict_provenance(&prod_src, "TaggedMeta");
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        parsed.assert_strict_provenance("TaggedMeta");
     }
 
     #[test]
@@ -360,19 +360,20 @@ mod tests {
         );
 
         // فحص ثوابت المصدر: اشتراط استخدام `MaybeUninit` وحارس `Drop` مخصص ومنع الاختصار بـ `from_fn`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
-        let batch_body = crate::test_guards::extract_fn_body(&prod_src, "build_frame_batch")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let batch_body = parsed
+            .fn_body("build_frame_batch")
             .expect("يجب أن تبقى الدالة build_frame_batch معرّفة في milestone.rs");
         assert!(
-            !batch_body.contains("from_fn"),
+            !batch_body.contains_call("from_fn"),
             "لا يجوز تجاوز تمرين build_frame_batch باستدعاء `from_fn`؛ نفّذ التهيئة بـ `MaybeUninit` وحارس `Drop`"
         );
         assert!(
-            prod_src.contains("MaybeUninit"),
+            parsed.contains_ident("MaybeUninit"),
             "يجب أن تعتمد الشيفرة الإنتاجية لـ build_frame_batch على `MaybeUninit` لتهيئة المصفوفة"
         );
         assert!(
-            crate::test_guards::has_custom_drop_impl_excluding(&prod_src, "ChannelHandle"),
+            parsed.has_custom_drop_excluding("ChannelHandle"),
             "يجب تعريف تنفيذ `Drop` مخصص لحارس التهيئة الجزئية في الشيفرة الإنتاجية لـ milestone.rs"
         );
     }
@@ -445,16 +446,16 @@ mod tests {
         assert_eq!(checksum, expected_fnv1a(payload));
 
         // فحص ثوابت المصدر قبل حقن الذعر لتفادي إجهاض العملية إذا أُغفل `catch_unwind`
-        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
-        let decode_body =
-            crate::test_guards::extract_fn_body(&prod_src, "rl_l7_milestone_gateway_decode")
-                .expect("يجب أن تبقى الدالة rl_l7_milestone_gateway_decode معرّفة في milestone.rs");
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let decode_body = parsed
+            .fn_body("rl_l7_milestone_gateway_decode")
+            .expect("يجب أن تبقى الدالة rl_l7_milestone_gateway_decode معرّفة في milestone.rs");
         assert!(
-            decode_body.contains("catch_unwind"),
+            decode_body.contains_call("catch_unwind"),
             "يجب أن تغلّف rl_l7_milestone_gateway_decode مسار الفك بـ `catch_unwind` لمنع عبور الذعر عبر FFI"
         );
         assert!(
-            decode_body.contains("GATEWAY_ERR_PANIC"),
+            decode_body.contains_ident("GATEWAY_ERR_PANIC"),
             "يجب أن تعيد rl_l7_milestone_gateway_decode الرمز `GATEWAY_ERR_PANIC` عند التقاط الذعر"
         );
 

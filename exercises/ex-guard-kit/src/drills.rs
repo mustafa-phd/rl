@@ -1,0 +1,403 @@
+//! مشغّل تدريبات المترجم الموحّد (`DrillSuite`) مع تنظيف تلقائي للمجلد المؤقت (RAII).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// حارس RAII ينشئ مجلدًا مؤقتًا ويحذفه حتميًا عند الخروج حتى في حالة الذعر (`panic!`).
+pub struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    /// ينشئ مجلدًا مؤقتًا فريدًا ببادئة محددة داخل مجلد النظام المؤقت.
+    pub fn new(prefix: &str) -> Self {
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("{prefix}_{}_{}_{}", std::process::id(), nanos, seq));
+        fs::create_dir_all(&path).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+        Self { path }
+    }
+
+    /// يعيد مسار المجلد المؤقت.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+type CustomDrillFn = fn(&Path, &Path) -> Result<(), String>;
+type SourceGuardFn = Box<dyn Fn(&str, &str) -> Result<(), String>>;
+
+/// نمط تشغيل تدريب واحد داخل `DrillSuite`.
+pub enum DrillKind {
+    /// ترجمة الملف كبرنامج ثنائي (`rustc --edition 2024 -D warnings`) ثم تشغيله.
+    Binary,
+    /// ترجمة الملف كمكتبة (`--crate-type lib --edition 2024 -D warnings`) دون تشغيل ثنائي (مناسب لـ `#![no_std]`).
+    NoStdLib,
+    /// ترجمة الملف كمكتبة (`--crate-type lib` مع خيار `-F unsafe_code`) ثم ترجمة وتشغيل سائق خارجي مرتبط بـ `--extern`.
+    LibWithDriver {
+        /// اسم المكتبة الممرّر إلى `--crate-name` و`--extern`.
+        crate_name: &'static str,
+        /// تفعيل `-F unsafe_code` أثناء ترجمة مكتبة التدريب.
+        forbid_unsafe: bool,
+        /// الشيفرة المصدرية لسائق الاختبار الخارجي الذي يتحقق من عقود الأنواع والسلوك.
+        driver_src: &'static str,
+    },
+    /// دالة تحقق مخصصة تستلم `(drills_dir, out_dir)` (مثل اختبارات الكناري ثنائية المرور `E0004`).
+    Custom(CustomDrillFn),
+}
+
+/// توصيف تدريب واحد داخل مجموعة التدريبات.
+pub struct DrillSpec {
+    /// اسم الملف داخل مجلد `drills/`.
+    pub file_name: &'static str,
+    /// نمط ترجمة وتشغيل التدريب.
+    pub kind: DrillKind,
+}
+
+/// مشغّل موحّد لتدريبات `drills/` على إصدار Rust 2024 مع `-D warnings` وتنظيف RAII للملفات المؤقتة.
+pub struct DrillSuite {
+    crate_label: String,
+    drills_dir: PathBuf,
+    specs: Vec<DrillSpec>,
+    source_guard: Option<SourceGuardFn>,
+}
+
+impl DrillSuite {
+    /// يُنشئ مشغّل تدريبات لمختبر محدّد انطلاقًا من `env!("CARGO_MANIFEST_DIR")`.
+    pub fn new(crate_label: impl Into<String>, manifest_dir: impl AsRef<Path>) -> Self {
+        Self {
+            crate_label: crate_label.into(),
+            drills_dir: manifest_dir.as_ref().join("drills"),
+            specs: Vec::new(),
+            source_guard: None,
+        }
+    }
+
+    /// يضبط مسار مجلد التدريبات صراحةً (مفيد للاختبارات الذاتية على مجلدات مؤقتة).
+    pub fn with_drills_dir(mut self, drills_dir: impl Into<PathBuf>) -> Self {
+        self.drills_dir = drills_dir.into();
+        self
+    }
+
+    /// يضيف قائمة تدريبات ثنائية قياسية.
+    pub fn binary_drills(mut self, file_names: &[&'static str]) -> Self {
+        for &file_name in file_names {
+            self.specs.push(DrillSpec {
+                file_name,
+                kind: DrillKind::Binary,
+            });
+        }
+        self
+    }
+
+    /// يضيف تدريبًا ثنائيًا واحدًا.
+    pub fn add_binary(mut self, file_name: &'static str) -> Self {
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::Binary,
+        });
+        self
+    }
+
+    /// يضيف تدريب مكتبة `#![no_std]` يُفحص بـ `--crate-type lib`.
+    pub fn add_nostd_lib(mut self, file_name: &'static str) -> Self {
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::NoStdLib,
+        });
+        self
+    }
+
+    /// يضيف تدريبًا يُترجم كمكتبة مع سائق اختبار خارجي للتحقق من عقود الأنواع والسلوك.
+    pub fn add_lib_with_driver(
+        mut self,
+        file_name: &'static str,
+        crate_name: &'static str,
+        forbid_unsafe: bool,
+        driver_src: &'static str,
+    ) -> Self {
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::LibWithDriver {
+                crate_name,
+                forbid_unsafe,
+                driver_src,
+            },
+        });
+        self
+    }
+
+    /// يضيف تدريبًا بدالة تحقق مخصصة `(drills_dir, out_dir) -> Result<(), String>`.
+    pub fn add_custom(mut self, file_name: &'static str, check: CustomDrillFn) -> Self {
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::Custom(check),
+        });
+        self
+    }
+
+    /// يضيف حارس ثوابت مصدري يُنفَّذ قبل ترجمة كل تدريب `(file_name, raw_src)`.
+    pub fn with_source_guard<F>(mut self, guard: F) -> Self
+    where
+        F: Fn(&str, &str) -> Result<(), String> + 'static,
+    {
+        self.source_guard = Some(Box::new(guard));
+        self
+    }
+
+    /// ينفّذ جميع التدريبات ويعيد قائمة الأخطاء بدل الذعر (مفيد للاختبارات الذاتية).
+    pub fn run_collecting_errors(&self) -> Vec<String> {
+        let temp = TempDirGuard::new(&format!("{}_drills", self.crate_label));
+        let out_dir = temp.path();
+        let mut failures = Vec::new();
+
+        for spec in &self.specs {
+            let file_name = spec.file_name;
+            let src_path = self.drills_dir.join(file_name);
+
+            if let Some(guard) = &self.source_guard {
+                let raw_src = match fs::read_to_string(&src_path) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        failures.push(format!(
+                            "[{file_name}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته: {err}"
+                        ));
+                        continue;
+                    }
+                };
+                if let Err(msg) = guard(file_name, &raw_src) {
+                    failures.push(format!("[{file_name}] {msg}"));
+                    continue;
+                }
+            }
+
+            let res = match &spec.kind {
+                DrillKind::Binary => run_binary_drill(&src_path, file_name, out_dir),
+                DrillKind::NoStdLib => run_nostd_lib_drill(&src_path, file_name, out_dir),
+                DrillKind::LibWithDriver {
+                    crate_name,
+                    forbid_unsafe,
+                    driver_src,
+                } => run_lib_with_driver_drill(
+                    &src_path,
+                    out_dir,
+                    crate_name,
+                    *forbid_unsafe,
+                    driver_src,
+                ),
+                DrillKind::Custom(check) => check(&self.drills_dir, out_dir),
+            };
+
+            if let Err(msg) = res {
+                failures.push(format!("[{file_name}] {msg}"));
+            }
+        }
+
+        failures
+    }
+
+    /// ينفّذ جميع التدريبات ويذعر برسالة عربية واضحة إذا بقي أي تدريب غير مُصلَح.
+    pub fn run(&self) {
+        let failures = self.run_collecting_errors();
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
+    }
+
+    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `--edition 2024 -D warnings` (مع خيارات إضافية) وتشغيله.
+    pub fn compile_and_run_driver(
+        out_dir: &Path,
+        driver_name: &str,
+        driver_source: &str,
+        extra_args: &[&str],
+    ) -> Result<(), String> {
+        let driver_path = out_dir.join(format!("{driver_name}.rs"));
+        let bin_path = out_dir.join(driver_name);
+        fs::write(&driver_path, driver_source)
+            .map_err(|err| format!("فشل كتابة حارس الترجمة المؤقت: {err}"))?;
+
+        let compile = Command::new("rustc")
+            .args(["--edition", "2024", "-D", "warnings"])
+            .args(extra_args)
+            .arg(&driver_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .map_err(|err| format!("فشل تشغيل rustc: {err}"))?;
+
+        if !compile.status.success() {
+            let stderr = String::from_utf8_lossy(&compile.stderr);
+            return Err(format!("فشل الترجمة:\n{stderr}"));
+        }
+
+        let run = Command::new(&bin_path)
+            .output()
+            .map_err(|err| format!("فشل تشغيل الملف الثنائي: {err}"))?;
+        if !run.status.success() {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            return Err(format!("فشل التشغيل:\n{stderr}"));
+        }
+
+        Ok(())
+    }
+
+    /// مساعد لاختبارات الكناري: يتحقق من فشل الترجمة برسالة خطأ متوقعة (مثل `error[E0004]`).
+    pub fn compile_expect_error(
+        out_dir: &Path,
+        driver_name: &str,
+        driver_source: &str,
+        extra_args: &[&str],
+        expected_error_code: &str,
+        expected_symbol: &str,
+        unexpected_success_msg: &str,
+    ) -> Result<(), String> {
+        let driver_path = out_dir.join(format!("{driver_name}.rs"));
+        let bin_path = out_dir.join(driver_name);
+        fs::write(&driver_path, driver_source)
+            .map_err(|err| format!("فشل كتابة اختبار الكناري: {err}"))?;
+
+        let compile = Command::new("rustc")
+            .args(["--edition", "2024", "-D", "warnings"])
+            .args(extra_args)
+            .arg(&driver_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .map_err(|err| format!("فشل تشغيل rustc لاختبار الكناري: {err}"))?;
+
+        if compile.status.success() {
+            return Err(unexpected_success_msg.to_string());
+        }
+
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        if !stderr.contains(expected_error_code) || !stderr.contains(expected_symbol) {
+            return Err(format!(
+                "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `{expected_error_code}` على `{expected_symbol}`):\n{stderr}"
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+fn run_binary_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Result<(), String> {
+    let bin_name = file_name.trim_end_matches(".rs");
+    let bin_path = out_dir.join(bin_name);
+
+    let compile = Command::new("rustc")
+        .args(["--edition", "2024", "-D", "warnings"])
+        .arg(src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة ملف التدريب: {err}"))?;
+
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        return Err(format!("فشل الترجمة:\n{stderr}"));
+    }
+
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل الملف الثنائي للتدريب: {err}"))?;
+    if !run.status.success() {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        return Err(format!("فشل التشغيل:\n{stderr}"));
+    }
+
+    Ok(())
+}
+
+fn run_nostd_lib_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Result<(), String> {
+    let stem = file_name.trim_end_matches(".rs");
+    let out_path = out_dir.join(format!("lib{stem}.rlib"));
+
+    let compile = Command::new("rustc")
+        .args(["--edition", "2024", "-D", "warnings", "--crate-type", "lib"])
+        .arg(src_path)
+        .arg("-o")
+        .arg(&out_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة ملف التدريب: {err}"))?;
+
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        return Err(format!("فشل الترجمة:\n{stderr}"));
+    }
+
+    Ok(())
+}
+
+fn run_lib_with_driver_drill(
+    src_path: &Path,
+    out_dir: &Path,
+    crate_name: &str,
+    forbid_unsafe: bool,
+    driver_src: &str,
+) -> Result<(), String> {
+    let rlib_path = out_dir.join(format!("lib{crate_name}.rlib"));
+    let mut cmd = Command::new("rustc");
+    cmd.args(["--crate-type", "lib", "--edition", "2024"]);
+    if forbid_unsafe {
+        cmd.args(["-F", "unsafe_code"]);
+    }
+    cmd.args(["-D", "warnings", "--crate-name", crate_name])
+        .arg(src_path)
+        .arg("-o")
+        .arg(&rlib_path);
+
+    let compile_lib = cmd
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة مكتبة التدريب: {err}"))?;
+
+    if !compile_lib.status.success() {
+        let stderr = String::from_utf8_lossy(&compile_lib.stderr);
+        return Err(format!("فشل ترجمة التدريب:\n{stderr}"));
+    }
+
+    let driver_rs = out_dir.join(format!("{crate_name}_driver.rs"));
+    let driver_bin = out_dir.join(format!("{crate_name}_driver"));
+    fs::write(&driver_rs, driver_src)
+        .map_err(|err| format!("فشل كتابة سائق اختبار التدريب: {err}"))?;
+
+    let extern_arg = format!("{crate_name}={}", rlib_path.display());
+    let compile_driver = Command::new("rustc")
+        .args(["--edition", "2024", "-D", "warnings", "--extern"])
+        .arg(&extern_arg)
+        .arg(&driver_rs)
+        .arg("-o")
+        .arg(&driver_bin)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة سائق التدريب: {err}"))?;
+
+    if !compile_driver.status.success() {
+        let stderr = String::from_utf8_lossy(&compile_driver.stderr);
+        return Err(format!("فشل تحقق عقد الأنواع في سائق الاختبار:\n{stderr}"));
+    }
+
+    let run = Command::new(&driver_bin)
+        .output()
+        .map_err(|err| format!("فشل تشغيل سائق اختبار التدريب: {err}"))?;
+    if !run.status.success() {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        return Err(format!("فشل التشغيل السلوكي:\n{stderr}"));
+    }
+
+    Ok(())
+}

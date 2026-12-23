@@ -137,11 +137,12 @@ mod tests {
         });
         assert!(pure_ns < 10_000_000_000);
 
-        let prod_src = strip_comments_and_tests(include_str!("zero_copy.rs"));
-        let measure_body = extract_fn_body(&prod_src, "measure_ns_per_iter")
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("zero_copy.rs"));
+        let measure_body = parsed
+            .fn_body("measure_ns_per_iter")
             .expect("يجب أن تبقى الدالة measure_ns_per_iter معرّفة في zero_copy.rs");
         assert!(
-            measure_body.contains("black_box"),
+            measure_body.contains_call("black_box"),
             "يجب أن تستدعي measure_ns_per_iter حاجز التحسين std::hint::black_box لمنع حذف الشيفرة الميتة (DCE)"
         );
     }
@@ -313,13 +314,13 @@ mod tests {
     }
 
     fn scan_flat_tape_uses_swar(src: &str) -> bool {
-        let prod_src = strip_comments_and_tests(src);
-        let Some(scan_body) = extract_fn_body(&prod_src, "scan_flat_tape") else {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let Some(scan_body) = parsed.fn_body("scan_flat_tape") else {
             return false;
         };
-        let compact: String = scan_body.chars().filter(|c| !c.is_whitespace()).collect();
-        let has_delim_mask = scan_body.contains("delim_pair_mask_u64");
-        let has_inline_shift_xor = compact.contains("<<1") && compact.contains("^=");
+        let has_delim_mask = scan_body.contains_call("delim_pair_mask_u64");
+        let has_inline_shift_xor =
+            scan_body.body_compact().contains("<<1") && scan_body.has_bitwise_op("^=");
         has_delim_mask && has_inline_shift_xor
     }
 
@@ -360,96 +361,5 @@ mod tests {
             }
         "#;
         assert!(!scan_flat_tape_uses_swar(commented_bypass));
-    }
-
-    fn strip_comments_and_tests(src: &str) -> String {
-        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
-        let bytes = head.as_bytes();
-        let mut out = String::with_capacity(head.len());
-        let mut i = 0;
-        let mut block_depth = 0usize;
-        let mut in_string = false;
-
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if in_string {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                    out.push(' ');
-                    i += 4;
-                    continue;
-                }
-                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
-                    out.push(' ');
-                    i += 3;
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                in_string = true;
-                out.push('"');
-                i += 1;
-                continue;
-            }
-            let ch = head[i..].chars().next().expect("valid utf-8 char");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
-        let needle = format!("fn {fn_name}");
-        let start = src.find(&needle)?;
-        let rest = &src[start + needle.len()..];
-        let open_rel = rest.find('{')?;
-        let body_start = start + needle.len() + open_rel;
-        let mut depth = 0usize;
-        for (offset, ch) in src[body_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(&src[body_start..=body_start + offset]);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
     }
 }

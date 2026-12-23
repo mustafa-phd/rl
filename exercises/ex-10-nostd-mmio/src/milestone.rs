@@ -263,13 +263,13 @@ mod tests {
         pkt
     }
 
-    fn read_milestone_prod_stripped() -> String {
+    fn read_milestone_parsed() -> ex_guard_kit::ParsedSource {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("milestone.rs");
         let raw_src =
             std::fs::read_to_string(&path).expect("قراءة src/milestone.rs للتحقق من التفويض");
-        rl_test_utils::source_guards::production_source(&raw_src)
+        ex_guard_kit::ParsedSource::parse_or_panic(&raw_src)
     }
 
     const ALLOWED_READ: SeccompData = SeccompData {
@@ -333,9 +333,9 @@ mod tests {
 
         // حراس منع الاختصارات: ثوابت الحزمة وتفويض `inspect_packet` إلى `eval_seccomp_filter` و`xdp_filter_packet`
         crate::assert_crate_safety_invariants();
-        let prod_masked = read_milestone_prod_stripped();
+        let parsed = read_milestone_parsed();
         if let Err(msg) = crate::verify_unique_fn_calls(
-            &prod_masked,
+            &parsed,
             "src/milestone.rs",
             "inspect_packet",
             &[
@@ -430,9 +430,9 @@ mod tests {
 
         // حراس منع الاختصارات: ثوابت الحزمة وتفويض `authorize_artifact_path` إلى `eval_seccomp_filter` و`validate_landlock_rel_path`
         crate::assert_crate_safety_invariants();
-        let prod_masked = read_milestone_prod_stripped();
+        let parsed = read_milestone_parsed();
         if let Err(msg) = crate::verify_unique_fn_calls(
-            &prod_masked,
+            &parsed,
             "src/milestone.rs",
             "authorize_artifact_path",
             &[

@@ -415,11 +415,6 @@ mod tests {
 
     #[test]
     fn drills_compile_and_pass() {
-        use std::fs;
-        use std::path::Path;
-        use std::process::Command;
-
-        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
         let drill_specs: [(&str, &str, &str); 5] = [
             (
                 "01_rc_not_send.rs",
@@ -726,83 +721,11 @@ fn main() {
             ),
         ];
 
-        let out_dir = std::env::temp_dir().join(format!(
-            "ex_04_drills_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-
-        let mut failures = Vec::new();
+        let mut suite = ex_guard_kit::DrillSuite::new("ex_04", env!("CARGO_MANIFEST_DIR"));
         for (file_name, crate_name, driver_src) in drill_specs {
-            let src_path = drills_dir.join(file_name);
-            let rlib_path = out_dir.join(format!("lib{crate_name}.rlib"));
-
-            let compile_lib = Command::new("rustc")
-                .args([
-                    "--crate-type",
-                    "lib",
-                    "--edition",
-                    "2024",
-                    "-F",
-                    "unsafe_code",
-                    "-D",
-                    "warnings",
-                    "--crate-name",
-                    crate_name,
-                ])
-                .arg(&src_path)
-                .arg("-o")
-                .arg(&rlib_path)
-                .output()
-                .expect("فشل تشغيل rustc لترجمة مكتبة التدريب");
-
-            if !compile_lib.status.success() {
-                let stderr = String::from_utf8_lossy(&compile_lib.stderr);
-                failures.push(format!("[{file_name}] فشل ترجمة التدريب:\n{stderr}"));
-                continue;
-            }
-
-            let driver_rs = out_dir.join(format!("{crate_name}_driver.rs"));
-            let driver_bin = out_dir.join(format!("{crate_name}_driver"));
-            fs::write(&driver_rs, driver_src).expect("كتابة سائق اختبار التدريب");
-
-            let extern_arg = format!("{crate_name}={}", rlib_path.display());
-            let compile_driver = Command::new("rustc")
-                .args(["--edition", "2024", "-D", "warnings", "--extern"])
-                .arg(&extern_arg)
-                .arg(&driver_rs)
-                .arg("-o")
-                .arg(&driver_bin)
-                .output()
-                .expect("فشل تشغيل rustc لترجمة سائق التدريب");
-
-            if !compile_driver.status.success() {
-                let stderr = String::from_utf8_lossy(&compile_driver.stderr);
-                failures.push(format!(
-                    "[{file_name}] فشل تحقق عقد الأنواع في سائق الاختبار:\n{stderr}"
-                ));
-                continue;
-            }
-
-            let run = Command::new(&driver_bin)
-                .output()
-                .expect("فشل تشغيل سائق اختبار التدريب");
-            if !run.status.success() {
-                let stderr = String::from_utf8_lossy(&run.stderr);
-                failures.push(format!("[{file_name}] فشل التشغيل السلوكي:\n{stderr}"));
-            }
+            suite = suite.add_lib_with_driver(file_name, crate_name, true, driver_src);
         }
-
-        let _ = fs::remove_dir_all(&out_dir);
-
-        assert!(
-            failures.is_empty(),
-            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
-            failures.join("\n---\n")
-        );
+        suite.run();
     }
 }
 
