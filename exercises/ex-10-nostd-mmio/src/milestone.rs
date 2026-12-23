@@ -233,6 +233,11 @@ mod tests {
             gate.authorize_artifact_path(x32, "pub/report.txt"),
             Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
         );
+        // أولوية seccomp على Landlock: استدعاء غير موثوق مع مسار غير صالح يعيد SyscallBlocked لا InvalidPath
+        assert_eq!(
+            gate.authorize_artifact_path(x32, "../etc/passwd"),
+            Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
+        );
 
         // statx(332) يعيد Errno(ENOSYS) وليس Allow -> يُرفض كـ SyscallBlocked(Errno(ENOSYS))
         let statx = SeccompData {
@@ -313,6 +318,38 @@ mod tests {
             Err(GateError::LogFull)
         );
         assert_eq!(gate.passed_count(), 1);
+
+        // عند عدم كفاية السعة المتبقية (1B)، تبقى أولوية الفحص: seccomp ثم Landlock قبل LogFull
+        let compat = SeccompData {
+            arch: AuditArch::I386Compat,
+            nr: 11,
+        };
+        let x32 = SeccompData {
+            arch: AuditArch::X86_64,
+            nr: 1 | X32_SYSCALL_BIT,
+        };
+        assert_eq!(
+            gate.inspect_packet(compat, &https_pkt),
+            Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(x32, "abc"),
+            Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "../etc/passwd"),
+            Err(GateError::InvalidPath(PathError::ParentTraversal))
+        );
+
+        // مسار الإسقاط (XdpAction::Drop) عند امتلاء السجل يعيد LogFull دون زيادة dropped_count أو كتابة جزئية
+        let telnet_pkt = build_vlan_ipv4_tcp(23);
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &telnet_pkt),
+            Err(GateError::LogFull)
+        );
+        assert_eq!(gate.passed_count(), 1);
+        assert_eq!(gate.dropped_count(), 0);
+        assert_eq!(gate.audit_log(), "gate:locked\nxdp=pass\n");
 
         // التفريغ يعيد استخدام المخزن الثابت بلا Heap
         gate.clear_log();
