@@ -18,8 +18,8 @@
 //!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
 use crate::{
-    Hs256Key, PrimitiveError, base64url_decode, base64url_decode_fixed, base64url_encode_into,
-    base64url_encoded_len, compute_hs256_mac, constant_time_eq,
+    CtDigest32, Hs256Key, PrimitiveError, base64url_decode, base64url_decode_fixed,
+    base64url_encode_into, base64url_encoded_len, compute_hs256_mac,
 };
 use serde::{Deserialize, Serialize};
 use std::net::Ipv6Addr;
@@ -423,9 +423,9 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    let tag = compute_hs256_mac(key.as_bytes(), &out[..signing_input_len]);
+    let tag = compute_hs256_mac(key, &out[..signing_input_len]);
     out[signing_input_len] = b'.';
-    base64url_encode_into(&tag, &mut out[signing_input_len + 1..])
+    base64url_encode_into(tag.as_slice(), &mut out[signing_input_len + 1..])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
     String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
@@ -543,8 +543,8 @@ pub fn verify_jwt_hs256(
         Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
         Err(_) => return Err(JwtError::InvalidSignature),
     };
-    let expected_mac = compute_hs256_mac(key.as_bytes(), parts.signing_input.as_bytes());
-    if !constant_time_eq(&expected_mac, &sig_bytes) {
+    let expected_mac = compute_hs256_mac(key, parts.signing_input.as_bytes());
+    if expected_mac != CtDigest32::new(sig_bytes) {
         return Err(JwtError::InvalidSignature);
     }
 
@@ -1922,7 +1922,7 @@ mod tests {
         let claims_b64 = base64url_encode(&serde_json::to_vec(&claims).unwrap());
         let dup_hdr_input = format!("{dup_hdr_b64}.{claims_b64}");
         let dup_hdr_sig =
-            base64url_encode(&compute_hs256_mac(key.as_bytes(), dup_hdr_input.as_bytes()));
+            base64url_encode(compute_hs256_mac(&key, dup_hdr_input.as_bytes()).as_slice());
         assert_eq!(
             verify_jwt_hs256(&format!("{dup_hdr_input}.{dup_hdr_sig}"), &key, &policy),
             Err(JwtError::InvalidJson)
@@ -1938,7 +1938,7 @@ mod tests {
         ] {
             let bad_b64 = base64url_encode(bad_claims_json.as_bytes());
             let input = format!("{hdr_b64}.{bad_b64}");
-            let sig = base64url_encode(&compute_hs256_mac(key.as_bytes(), input.as_bytes()));
+            let sig = base64url_encode(compute_hs256_mac(&key, input.as_bytes()).as_slice());
             assert_eq!(
                 verify_jwt_hs256(&format!("{input}.{sig}"), &key, &policy),
                 Err(JwtError::InvalidJson)

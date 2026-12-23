@@ -176,12 +176,10 @@ impl NonceSequence {
     }
 }
 
-/// مقارنة ثابتة الزمن للأسرار ورموز المصادقة عبر `subtle::ConstantTimeEq`.
+/// إعادة تصدير المقارنة ثابتة الزمن القياسية من `secret-primitives` عبر `subtle::ConstantTimeEq`.
 ///
 /// تمنع تسريب البايتات عبر قياس زمن الاستجابة (Timing Side-Channel).
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    bool::from(a.ct_eq(b))
-}
+pub use secret_primitives::constant_time_eq;
 
 /// يشفّر رسالة ويصادق عليها مع بيانات مرتبطة (`AAD`) باستخدام `AES-256-GCM`.
 ///

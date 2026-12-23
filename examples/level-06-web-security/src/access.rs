@@ -6,9 +6,7 @@
 //! - [`sanitize_csv_cell`]: تعقيم خلايا CSV ضد حقن الصيغ (`=`, `+`, `-`, `@`, `\t`, `\r`).
 //! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
 
-use std::fmt;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
 pub const MAX_PAGE_SIZE: usize = 100;
@@ -106,33 +104,9 @@ impl<T> TenantScoped<T> {
     }
 }
 
-/// غلاف آمن للأسرار (كلمات المرور، مفاتيح API، الرموز) يمنع تسريبها في السجلات ويصفّرها عند الإسقاط.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct Secret<T: Zeroize>(T);
-
-impl<T: Zeroize> Secret<T> {
-    /// يغلّف قيمة سرية لحمايتها من التسريب العرضي في `Debug`/`Display`.
-    pub fn new(value: T) -> Self {
-        Self(value)
-    }
-
-    /// وصول صريح ومقصود إلى القيمة السرية عند الحاجة فقط.
-    pub fn expose_secret(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: Zeroize> fmt::Debug for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
-impl<T: Zeroize> fmt::Display for Secret<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
+/// إعادة تصدير غلاف الأسرار العام [`secret_primitives::Secret`] الذي يحجب القيم في
+/// `Debug`/`Display` (`[REDACTED]`) ويصفّرها عند الإسقاط (`ZeroizeOnDrop`).
+pub use secret_primitives::Secret;
 
 fn is_csv_ignorable_leading_char(c: char) -> bool {
     c.is_whitespace()

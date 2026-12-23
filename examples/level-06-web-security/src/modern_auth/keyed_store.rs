@@ -5,11 +5,10 @@
 //! لا تُخزَّن أبدًا في سلال `HashMap` أو كومة الانتهاء `BinaryHeap`، كما يرث التصفير التلقائي
 //! عند الإسقاط (`ZeroizeOnDrop`) وحجب التفاصيل في `Debug`.
 
-use hmac::{KeyInit, Mac};
 use secret_primitives::{CtDigest32, SecretKeyBytes};
 use std::fmt;
 use std::marker::PhantomData;
-use token_primitives::HmacSha256;
+use token_primitives::compute_hs256_mac_length_prefixed;
 use ttl_store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};
 use zeroize::ZeroizeOnDrop;
 
@@ -63,14 +62,7 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     }
 
     fn derive_key(&self, raw_key: &str) -> CtDigest32 {
-        let mut mac = <HmacSha256 as KeyInit>::new_from_slice(self.hmac_key.as_slice())
-            .expect("32-byte HMAC-SHA256 key is always valid");
-        mac.update(&(D::DOMAIN.len() as u64).to_be_bytes());
-        mac.update(D::DOMAIN);
-        mac.update(&(raw_key.len() as u64).to_be_bytes());
-        mac.update(raw_key.as_bytes());
-        let bytes = mac.finalize().into_bytes();
-        CtDigest32::new(bytes.into())
+        compute_hs256_mac_length_prefixed(&self.hmac_key, &[D::DOMAIN, raw_key.as_bytes()])
     }
 
     /// يعيد عدد السجلات المخزّنة حاليًا.

@@ -9,15 +9,16 @@
 
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
-    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
-    JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
-    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey,
-    PrimitiveError, SecretBuffer, SecretKeyBytes, SplitJwtParts, base64url_decode,
-    base64url_decode_fixed, base64url_encode, compute_hs256_mac, compute_hs256_mac_pae,
+    AlgorithmPolicy, CtDigest32, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
+    JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, PrimitiveError, SecretBuffer, SecretKeyBytes,
+    SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
+    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
     constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
-    deserialize_non_null_string, deserialize_non_null_u64, open_paseto_v4_local, pae_encode,
-    pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
+    deserialize_non_null_string, deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local,
+    pae_encode, pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
     validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
 };
 
@@ -275,7 +276,7 @@ mod tests {
         let dup_hdr_b64 = base64url_encode(dup_header_json.as_bytes());
         let dup_hdr_input = format!("{dup_hdr_b64}.{valid_claims_b64}");
         let dup_hdr_sig =
-            base64url_encode(&compute_hs256_mac(key.as_bytes(), dup_hdr_input.as_bytes()));
+            base64url_encode(compute_hs256_mac(&key, dup_hdr_input.as_bytes()).as_slice());
         assert_eq!(
             verify_jws_hs256(&format!("{dup_hdr_input}.{dup_hdr_sig}"), &key, &policy),
             Err(TokenError::Jwt(JwtError::InvalidJson))
@@ -292,10 +293,8 @@ mod tests {
         let valid_hdr_b64 = base64url_encode(&serde_json::to_vec(&valid_hdr).unwrap());
         let dup_claims_b64 = base64url_encode(dup_claims_json.as_bytes());
         let dup_claims_input = format!("{valid_hdr_b64}.{dup_claims_b64}");
-        let dup_claims_sig = base64url_encode(&compute_hs256_mac(
-            key.as_bytes(),
-            dup_claims_input.as_bytes(),
-        ));
+        let dup_claims_sig =
+            base64url_encode(compute_hs256_mac(&key, dup_claims_input.as_bytes()).as_slice());
         assert_eq!(
             verify_jws_hs256(
                 &format!("{dup_claims_input}.{dup_claims_sig}"),

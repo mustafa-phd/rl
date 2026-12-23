@@ -264,10 +264,17 @@ pub trait TxSignatureVerifier {
 }
 
 /// مدقّق توقيع مرجعي حتمي يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
-/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية دون تبعيات خارجية.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية دون تبعيات خارجية، مع حجب المفتاح في `Debug`
+/// وحذف `PartialEq`/`Eq` المشتقين قصيري الدائرة.
+#[derive(Clone, Copy)]
 pub struct KeyedTxVerifier {
     key: u64,
+}
+
+impl core::fmt::Debug for KeyedTxVerifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("KeyedTxVerifier([REDACTED])")
+    }
 }
 
 impl KeyedTxVerifier {
@@ -374,6 +381,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
 
         let verifier = KeyedTxVerifier::new(0xA5A5_5A5A_1234_5678);
+        assert_eq!(format!("{verifier:?}"), "KeyedTxVerifier([REDACTED])");
         let valid_sig = verifier.compute_tag(7, 500);
         let wrong_tx_sig = verifier.compute_tag(7, 501);
 

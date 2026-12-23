@@ -124,9 +124,22 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 // ============================================================================
 
 /// غلاف محروس لسر محقون من البيئة أو Secret Manager يضمن أن قيمته ليست فارغة ولا مسافات فقط،
-/// ويحجب قيمته الخام عند تنسيق `Debug` لمنع تسريب الأسرار في السجلات أو رسائل الذعر.
-#[derive(PartialEq, Eq)]
-pub struct EnvSecret(String);
+/// ويحجب قيمته الخام عند تنسيق `Debug` لمنع تسريب الأسرار في السجلات أو رسائل الذعر،
+/// ويحذف `PartialEq`/`Eq` المشتقين قصيري الدائرة ويصفّر المخزن عند الإسقاط (`Drop`).
+pub struct EnvSecret(Vec<u8>);
+
+impl Drop for EnvSecret {
+    /// تصفير تعليمي بصفر تبعيات لمخزن السرّ عند الإسقاط.
+    ///
+    /// > **ملاحظة إنتاجية:** `std::hint::black_box` مع حلقة تصفير عادية مسحٌ بأفضل جهد
+    /// > مخصّص لهذا التمرين الخالي من التبعيات ولا يصفّر السعة الاحتياطية؛ في الإنتاج استخدم
+    /// > `zeroize::ZeroizeOnDrop` / `secret_primitives::SecretString`.
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+        self.0.clear();
+    }
+}
 
 impl fmt::Debug for EnvSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -139,7 +152,7 @@ impl EnvSecret {
     /// وإلا غلّف القيمة الأصلية داخل `EnvSecret`.
     pub fn from_non_empty(raw: &str) -> Option<Self> {
         // ثابت مكسور عمدًا: يقبل الأسرار الفارغة أو المليئة بالمسافات دون تحقق! أصلحه.
-        Some(Self(raw.to_string()))
+        Some(Self(raw.as_bytes().to_vec()))
     }
 
     /// طول السر بالبايت.
@@ -920,9 +933,9 @@ mod tests {
 
     #[test]
     fn env_secret_rejects_empty_and_whitespace_only_values() {
-        assert_eq!(EnvSecret::from_non_empty(""), None);
-        assert_eq!(EnvSecret::from_non_empty("   "), None);
-        assert_eq!(EnvSecret::from_non_empty("\t\n "), None);
+        assert!(EnvSecret::from_non_empty("").is_none());
+        assert!(EnvSecret::from_non_empty("   ").is_none());
+        assert!(EnvSecret::from_non_empty("\t\n ").is_none());
 
         let secret = EnvSecret::from_non_empty("injected-secret-token")
             .expect("القيمة غير الفارغة يجب أن تُقبل كسر صالح");

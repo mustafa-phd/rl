@@ -47,7 +47,7 @@ use chacha20::{
     cipher::{KeyIvInit, StreamCipher},
 };
 use hmac::Hmac;
-pub use secret_primitives::{SecretBuffer, SecretKeyBytes};
+pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes, constant_time_eq};
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
 use std::marker::PhantomData;
@@ -80,14 +80,34 @@ pub const PKCE_MIN_VERIFIER_LEN: usize = 43;
 /// الحد الأقصى لطول `code_verifier` وفق RFC 7636 القسم 4.1.
 pub const PKCE_MAX_VERIFIER_LEN: usize = 128;
 
-/// وسم نطاق لمفاتيح 256-bit يمنع خلط مفاتيح بروتوكولات مختلفة وقت الترجمة.
-pub trait KeyDomain {
+mod sealed {
+    pub trait SealedKeyDomain {}
+    pub trait SealedHmacKey {
+        fn hmac_key_bytes(&self) -> &[u8];
+    }
+}
+
+/// وسم نطاق مختوم لمفاتيح 256-bit يمنع خلط مفاتيح بروتوكولات مختلفة وقت الترجمة
+/// ويمنع الحزم الخارجية من اختلاق نطاقات غير مصادَق عليها.
+///
+/// ```compile_fail,E0277
+/// use token_primitives::KeyDomain;
+///
+/// struct ExternalDomain;
+/// // ❌ خطأ ترجمة: KeyDomain سمة مختومة لا يمكن تنفيذها خارج token-primitives
+/// impl KeyDomain for ExternalDomain {
+///     const DEBUG_NAME: &'static str = "ExternalKey";
+/// }
+/// ```
+pub trait KeyDomain: sealed::SealedKeyDomain {
     /// الاسم المعروض في خرج `Debug` المحجوب.
     const DEBUG_NAME: &'static str;
 }
 
 /// نطاق مفاتيح توقيع `JWT HS256`.
 pub struct Hs256Domain;
+
+impl sealed::SealedKeyDomain for Hs256Domain {}
 
 impl KeyDomain for Hs256Domain {
     const DEBUG_NAME: &'static str = "Hs256Key";
@@ -96,12 +116,16 @@ impl KeyDomain for Hs256Domain {
 /// نطاق مفاتيح تشفير `PASETO v4.local`.
 pub struct PasetoLocalDomain;
 
+impl sealed::SealedKeyDomain for PasetoLocalDomain {}
+
 impl KeyDomain for PasetoLocalDomain {
     const DEBUG_NAME: &'static str = "PasetoLocalKey";
 }
 
 /// نطاق مفاتيح فلفل `HMAC-SHA256` لمفاتيح API.
 pub struct ApiKeyPepperDomain;
+
+impl sealed::SealedKeyDomain for ApiKeyPepperDomain {}
 
 impl KeyDomain for ApiKeyPepperDomain {
     const DEBUG_NAME: &'static str = "ApiKeyPepper";
@@ -121,6 +145,16 @@ impl KeyDomain for ApiKeyPepperDomain {
 /// take_paseto(&hs_key);
 /// ```
 ///
+/// يمنع إنشاء `SecretKey32` بنوع نطاق غير مصادَق عليه:
+///
+/// ```compile_fail,E0277
+/// use token_primitives::SecretKey32;
+///
+/// struct UnsealedDomain;
+/// // ❌ خطأ ترجمة E0277: SecretKey32 يتطلب Domain: KeyDomain
+/// let _k: SecretKey32<UnsealedDomain> = SecretKey32::new([0x11; 32]);
+/// ```
+///
 /// كما يمنع المقارنة قصيرة الدائرة (`==`) وقت الترجمة لصالح [`ConstantTimeEq`]:
 ///
 /// ```compile_fail,E0369
@@ -132,13 +166,13 @@ impl KeyDomain for ApiKeyPepperDomain {
 /// let _ = a == b;
 /// ```
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey32<Domain> {
+pub struct SecretKey32<Domain: KeyDomain> {
     inner: SecretKeyBytes<32>,
     #[zeroize(skip)]
     _domain: PhantomData<fn() -> Domain>,
 }
 
-impl<Domain> SecretKey32<Domain> {
+impl<Domain: KeyDomain> SecretKey32<Domain> {
     /// ينشئ مفتاحًا سريًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
     pub const fn new(bytes: [u8; 32]) -> Self {
         Self {
@@ -171,7 +205,7 @@ impl<Domain> SecretKey32<Domain> {
     }
 }
 
-impl<Domain> ConstantTimeEq for SecretKey32<Domain> {
+impl<Domain: KeyDomain> ConstantTimeEq for SecretKey32<Domain> {
     fn ct_eq(&self, other: &Self) -> Choice {
         self.inner.ct_eq(&other.inner)
     }
@@ -192,10 +226,79 @@ pub type PasetoLocalKey = SecretKey32<PasetoLocalDomain>;
 /// مفتاح فلفل (`Pepper`) خادمي بطول 256-bit لمفاتيح API يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
 pub type ApiKeyPepper = SecretKey32<ApiKeyPepperDomain>;
 
-/// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq`.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    bool::from(a.ct_eq(b))
+/// سمة قدرة مختومة (`Sealed Capability Trait`) للمفاتيح المصرَّح لها بحساب `HMAC-SHA256`.
+///
+/// تُنفَّذ حصريًا لأنواع [`Hs256Key`] و [`ApiKeyPepper`] و [`SecretKeyBytes<32>`] و [`SecretBuffer`]
+/// (بعد التحقق من طوله عند بوابة البناء)، وتُقصي [`PasetoLocalKey`] والشرائح الخام (`&[u8]`) صراحةً:
+///
+/// ```compile_fail,E0277
+/// use token_primitives::compute_hs256_mac;
+///
+/// let raw = [0x11u8; 32];
+/// // ❌ خطأ ترجمة: لا يمكن تمرير شريحة خام إلى compute_hs256_mac
+/// let _ = compute_hs256_mac(&raw, b"header.payload");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة: PasetoLocalKey مستثنى صراحةً من HmacKey لمنع خلط مفاتيح النطاقات
+/// let _ = compute_hs256_mac(&paseto_key, b"header.payload");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac_length_prefixed};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة: PasetoLocalKey مستثنى صراحةً من HmacKey
+/// let _ = compute_hs256_mac_length_prefixed(&paseto_key, &[b"a", b"b"]);
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac_pae};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة: PasetoLocalKey مستثنى صراحةً من HmacKey
+/// let _ = compute_hs256_mac_pae(&paseto_key, &[b"a", b"b"]);
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{PasetoLocalKey, compute_hs256_mac_framed};
+///
+/// let paseto_key = PasetoLocalKey::new([0x22u8; 32]);
+/// // ❌ خطأ ترجمة: PasetoLocalKey مستثنى صراحةً من HmacKey
+/// let _ = compute_hs256_mac_framed(&paseto_key, &0i64.to_be_bytes(), &[b"nonce", b"body"]);
+/// ```
+pub trait HmacKey: sealed::SealedHmacKey {}
+
+impl sealed::SealedHmacKey for Hs256Key {
+    fn hmac_key_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
 }
+impl HmacKey for Hs256Key {}
+
+impl sealed::SealedHmacKey for ApiKeyPepper {
+    fn hmac_key_bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+impl HmacKey for ApiKeyPepper {}
+
+impl sealed::SealedHmacKey for SecretKeyBytes<32> {
+    fn hmac_key_bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+impl HmacKey for SecretKeyBytes<32> {}
+
+impl sealed::SealedHmacKey for SecretBuffer {
+    fn hmac_key_bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+impl HmacKey for SecretBuffer {}
 
 /// أخطاء البدائيات السلكية التشفيرية المشتركة (`Base64url`، `PASETO v4.local`، و `PKCE S256`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -245,7 +348,8 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn from_hex_digit(b: u8) -> Option<u8> {
+/// يحوّل بايت ASCII ست عشريًا (`0-9`, `a-f`, `A-F`) إلى قيمته العددية (`0..=15`).
+pub const fn hex_digit_value(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
@@ -266,7 +370,7 @@ pub fn hex_decode(hex: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(pairs.len());
     for &[hi, lo] in pairs {
-        out.push((from_hex_digit(hi)? << 4) | from_hex_digit(lo)?);
+        out.push((hex_digit_value(hi)? << 4) | hex_digit_value(lo)?);
     }
     Some(out)
 }
@@ -283,7 +387,7 @@ pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
     }
     let mut out = [0u8; N];
     for (slot, &[hi, lo]) in out.iter_mut().zip(pairs) {
-        *slot = (from_hex_digit(hi)? << 4) | from_hex_digit(lo)?;
+        *slot = (hex_digit_value(hi)? << 4) | hex_digit_value(lo)?;
     }
     Some(out)
 }
@@ -360,28 +464,46 @@ fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
     HmacSha256::new((&*key_block).into())
 }
 
-/// يحسب وسم `HMAC-SHA256` بطول 32 بايت على مدخل التوقيع `signing_input`.
-pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
-    let mut mac = init_hmac_sha256(key);
-    mac.update(signing_input);
+fn finalize_hmac_digest(mac: HmacSha256) -> CtDigest32 {
     let result = mac.finalize().into_bytes();
     let mut tag = [0u8; 32];
     tag.copy_from_slice(&result);
-    tag
+    CtDigest32::new(tag)
+}
+
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت داخل [`CtDigest32`] على مدخل التوقيع `signing_input`
+/// باستخدام مفتاح مصرَّح له عبر السمة المختومة [`HmacKey`].
+pub fn compute_hs256_mac(key: &impl HmacKey, signing_input: &[u8]) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
+    mac.update(signing_input);
+    finalize_hmac_digest(mac)
 }
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
 /// دون أي تخصيص وسيط لـ `Vec<u8>`، مما يمنع غموض اللصق بين الحقول (`["ab", "c"] != ["a", "bc"]`).
-pub fn compute_hs256_mac_length_prefixed(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = init_hmac_sha256(key);
+pub fn compute_hs256_mac_length_prefixed(key: &impl HmacKey, parts: &[&[u8]]) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
     for part in parts {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
-    let result = mac.finalize().into_bytes();
-    let mut tag = [0u8; 32];
-    tag.copy_from_slice(&result);
-    tag
+    finalize_hmac_digest(mac)
+}
+
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق بادئة ثابتة الطول (`fixed_prefix` مثل طابع
+/// زمني `Big-Endian`) متبوعةً بشرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`) دون أي تخصيص كومة.
+pub fn compute_hs256_mac_framed(
+    key: &impl HmacKey,
+    fixed_prefix: &[u8],
+    parts: &[&[u8]],
+) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
+    mac.update(fixed_prefix);
+    for part in parts {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    finalize_hmac_digest(mac)
 }
 
 /// يغذّي حالة تجزئة أو MAC مباشرةً بترميز ما قبل المصادقة القياسي (`PAE`) دون أي تخصيص كومة.
@@ -394,13 +516,10 @@ pub fn pae_update<U: blake2::digest::Update>(state: &mut U, pieces: &[&[u8]]) {
 }
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق ترميز `PAE` القياسي دون أي تخصيص كومة.
-pub fn compute_hs256_mac_pae(key: &[u8], pieces: &[&[u8]]) -> [u8; 32] {
-    let mut mac = init_hmac_sha256(key);
+pub fn compute_hs256_mac_pae(key: &impl HmacKey, pieces: &[&[u8]]) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
     pae_update(&mut mac, pieces);
-    let result = mac.finalize().into_bytes();
-    let mut tag = [0u8; 32];
-    tag.copy_from_slice(&result);
-    tag
+    finalize_hmac_digest(mac)
 }
 
 fn pae_encoded_len(
@@ -683,8 +802,8 @@ mod tests {
 
     #[test]
     fn hs256_mac_is_deterministic_and_key_sensitive() {
-        let key_a = [0x11u8; 32];
-        let key_b = [0x12u8; 32];
+        let key_a = Hs256Key::new([0x11u8; 32]);
+        let key_b = Hs256Key::new([0x12u8; 32]);
         let msg = b"header.payload";
         let mac_a1 = compute_hs256_mac(&key_a, msg);
         let mac_a2 = compute_hs256_mac(&key_a, msg);
@@ -695,7 +814,7 @@ mod tests {
 
     #[test]
     fn hs256_mac_length_prefixed_matches_concatenated_and_prevents_ambiguity() {
-        let key = [0x5Au8; 32];
+        let key = SecretKeyBytes::new([0x5Au8; 32]);
         let parts: [&[u8]; 4] = [b"tenant-a", b"POST", b"/payments", br#"{"amount":500}"#];
 
         let mut expected_msg = Vec::new();
@@ -718,6 +837,17 @@ mod tests {
         assert_ne!(
             compute_hs256_mac_length_prefixed(&key, &[b""]),
             compute_hs256_mac_length_prefixed(&key, &[])
+        );
+
+        let prefix = 1_760_000_000i64.to_be_bytes();
+        let mut framed_msg = prefix.to_vec();
+        for part in [b"nonce-1".as_slice(), b"raw-body".as_slice()] {
+            framed_msg.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            framed_msg.extend_from_slice(part);
+        }
+        assert_eq!(
+            compute_hs256_mac_framed(&key, &prefix, &[b"nonce-1", b"raw-body"]),
+            compute_hs256_mac(&key, &framed_msg)
         );
     }
 
@@ -967,20 +1097,23 @@ mod tests {
     #[test]
     fn hs256_mac_matches_rfc2104_and_rfc4231_for_short_exact_and_oversized_keys() {
         // RFC 4231 Test Case 6: 131-byte key (0xaa * 131), exceeds 64-byte SHA-256 block size
-        let key_131 = [0xAAu8; 131];
+        let key_131 = SecretBuffer::from_bytes(vec![0xAAu8; 131]);
         let msg_6 = b"Test Using Larger Than Block-Size Key - Hash Key First";
-        let expected_6 = hex_decode_fixed::<32>(
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
-        )
-        .unwrap();
+        let expected_6 = CtDigest32::new(
+            hex_decode_fixed::<32>(
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            )
+            .unwrap(),
+        );
         assert_eq!(compute_hs256_mac(&key_131, msg_6), expected_6);
 
         // Verify parity with HmacSha256::new_from_slice across 0, 32, 64, 65, 131-byte keys
         for key_len in [0usize, 1, 32, 63, 64, 65, 131] {
-            let key: Vec<u8> = (0..key_len).map(|i| (i as u8).wrapping_mul(7)).collect();
-            let mut reference = HmacSha256::new_from_slice(&key).unwrap();
+            let key_raw: Vec<u8> = (0..key_len).map(|i| (i as u8).wrapping_mul(7)).collect();
+            let mut reference = HmacSha256::new_from_slice(&key_raw).unwrap();
             reference.update(b"payload-for-parity");
             let expected = reference.finalize().into_bytes();
+            let key = SecretBuffer::new(key_raw);
             assert_eq!(
                 compute_hs256_mac(&key, b"payload-for-parity").as_slice(),
                 expected.as_slice(),
@@ -991,7 +1124,7 @@ mod tests {
 
     #[test]
     fn compute_hs256_mac_pae_matches_pae_encode_and_prevents_ambiguity() {
-        let key = [0x3Cu8; 32];
+        let key = ApiKeyPepper::new([0x3Cu8; 32]);
         let pieces: [&[u8]; 3] = [b"sk_live", b"k01", b"secret-token-value"];
         let encoded = pae_encode(&pieces).unwrap();
         assert_eq!(

@@ -102,6 +102,7 @@
 
 #![forbid(unsafe_code)]
 
+use secret_primitives::constant_time_eq;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -111,7 +112,6 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
 use std::ops::RangeBounds;
-use subtle::ConstantTimeEq;
 
 /// معرّف مستخدم موجب (`Newtype` بتمثيل شفاف وفجوة صفرية `NonZeroU64` يمنع خلطه مع `TaskId`).
 #[repr(transparent)]
@@ -236,14 +236,6 @@ pub fn normalize_label(input: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(trimmed.to_lowercase())
     }
-}
-
-/// يقارن شريحتَي بايت بزمن ثابت عبر `subtle::ConstantTimeEq` للحد من تسريب المحتوى عبر التوقيت.
-///
-/// ملاحظة أمنية: مقارنة شرائح بأطوال متغيرة لا تخفي فرق الطول وحده؛ في أنظمة الإنتاج
-/// يُفضَّل مقارنة وسوم HMAC ثابتة الطول (`[u8; 32]`).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    bool::from(a.ct_eq(b))
 }
 
 mod sealed {

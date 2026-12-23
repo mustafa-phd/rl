@@ -8,6 +8,7 @@ use std::fmt;
 use std::hint::black_box;
 
 pub use secret_primitives::CtDigest32;
+use secret_primitives::SecretString;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
@@ -32,10 +33,10 @@ pub fn compute_api_key_mac(
     key_id: &str,
     secret: &str,
 ) -> CtDigest32 {
-    CtDigest32::new(compute_hs256_mac_pae(
-        pepper.as_bytes(),
+    compute_hs256_mac_pae(
+        pepper,
         &[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()],
-    ))
+    )
 }
 
 /// أخطاء تحليل والتحقق من مفاتيح API.
@@ -61,12 +62,12 @@ pub enum ApiKeyError {
 
 /// مفتاح API خام يُسلَّم للمستخدم مرة واحدة فقط عند الإنشاء ولا يُخزَّن أبدًا في قاعدة البيانات.
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct IssuedApiKey(String);
+pub struct IssuedApiKey(SecretString);
 
 impl IssuedApiKey {
     /// يعرض النص الخام للمفتاح عند لحظة الإصدار فقط.
     pub fn expose_once(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
@@ -77,7 +78,6 @@ impl fmt::Debug for IssuedApiKey {
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
-#[derive(PartialEq, Eq)]
 pub struct ParsedApiKey<'a> {
     pub env_prefix: &'a str,
     pub key_id: &'a str,
@@ -200,10 +200,10 @@ impl ApiKeyStore {
             revoked: false,
         };
         self.records.insert(key_id.to_string(), record);
-        Ok(IssuedApiKey(format!(
+        Ok(IssuedApiKey(SecretString::new(format!(
             "{env_prefix}_{key_id}_{}",
             secret_b64.as_str()
-        )))
+        ))))
     }
 
     /// يتحقق من مفتاح API بنهج MAC-أولًا وبزمن ثابت (`subtle::ConstantTimeEq`)
@@ -510,33 +510,33 @@ mod tests {
         // key_id فارغ أو يحتوي على محارف غير مسموحة
         for bad_id in ["", "k:01", "k/01", "k 01", "k.01", "مفتاح"] {
             assert_eq!(
-                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{valid_secret}")),
-                Err(ApiKeyError::MalformedFormat)
+                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{valid_secret}")).unwrap_err(),
+                ApiKeyError::MalformedFormat
             );
         }
 
         // سرّ غير صالح بترميز Base64url (حشو '=' أو محارف '+'/'/'/'!')
         let padded_secret = format!("{valid_secret}=");
         assert_eq!(
-            ParsedApiKey::parse(&format!("sk_live_k01_{padded_secret}")),
-            Err(ApiKeyError::MalformedFormat)
+            ParsedApiKey::parse(&format!("sk_live_k01_{padded_secret}")).unwrap_err(),
+            ApiKeyError::MalformedFormat
         );
         let non_b64url = format!("{}!", &valid_secret[..42]);
         assert_eq!(
-            ParsedApiKey::parse(&format!("sk_live_k01_{non_b64url}")),
-            Err(ApiKeyError::MalformedFormat)
+            ParsedApiKey::parse(&format!("sk_live_k01_{non_b64url}")).unwrap_err(),
+            ApiKeyError::MalformedFormat
         );
         let std_b64_chars = format!("{}+/", &valid_secret[..41]);
         assert_eq!(
-            ParsedApiKey::parse(&format!("sk_live_k01_{std_b64_chars}")),
-            Err(ApiKeyError::MalformedFormat)
+            ParsedApiKey::parse(&format!("sk_live_k01_{std_b64_chars}")).unwrap_err(),
+            ApiKeyError::MalformedFormat
         );
 
         // سرّ بترميز Base64url صالح لكنه أقل من 32 بايت (31 بايت)
         let short_secret = base64url_encode(&[0xAB; MIN_API_KEY_SECRET_BYTES - 1]);
         assert_eq!(
-            ParsedApiKey::parse(&format!("sk_live_k01_{short_secret}")),
-            Err(ApiKeyError::WeakSecret)
+            ParsedApiKey::parse(&format!("sk_live_k01_{short_secret}")).unwrap_err(),
+            ApiKeyError::WeakSecret
         );
     }
 

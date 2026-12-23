@@ -38,11 +38,56 @@
 //! // ❌ لا يُترجم: SecretString لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 //! let _ = a == b;
 //! ```
+//!
+//! ```compile_fail,E0369
+//! use secret_primitives::Secret;
+//!
+//! let a = Secret::new("token-1".to_string());
+//! let b = Secret::new("token-1".to_string());
+//! // ❌ لا يُترجم: Secret لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq`.
+///
+/// تمنع تسريب البايتات عبر قياس زمن الاستجابة (Timing Side-Channel).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    bool::from(a.ct_eq(b))
+}
+
+/// غلاف عام آمن للأسرار القابلة للتصفير (`T: Zeroize`) يمنع تسريبها في `Debug`/`Display`
+/// ويصفّرها تلقائيًا عند الإسقاط (`ZeroizeOnDrop`)، مع منع المقارنة قصيرة الدائرة (`==`).
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct Secret<T: Zeroize>(T);
+
+impl<T: Zeroize> Secret<T> {
+    /// يغلّف قيمة سرية لحمايتها من التسريب العرضي في `Debug`/`Display`.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// وصول صريح ومقصود إلى القيمة السرية عند الحاجة فقط.
+    pub fn expose_secret(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Zeroize> fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<T: Zeroize> fmt::Display for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
 
 /// مصفوفة بايتات سرية ثابتة الطول (`N` بايت) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
 /// وتحجب محتواها في `Debug`، وتُقارن فقط بزمن ثابت عبر [`ConstantTimeEq`].
@@ -305,7 +350,26 @@ mod tests {
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<SecretBuffer>();
         assert_zeroize_on_drop::<SecretString>();
+        assert_zeroize_on_drop::<Secret<String>>();
         assert_zeroize_on_drop::<CtDigest32>();
+    }
+
+    #[test]
+    fn constant_time_eq_compares_slices_accurately() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-tag-123", b"secret-tag-123"));
+        assert!(!constant_time_eq(b"secret-tag-123", b"secret-tag-124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn generic_secret_redacts_debug_display_and_zeroizes() {
+        let mut secret = Secret::new("sk_live_very_secret_token".to_string());
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        assert_eq!(format!("{secret}"), "[REDACTED]");
+        assert_eq!(secret.expose_secret(), "sk_live_very_secret_token");
+        secret.zeroize();
+        assert!(secret.expose_secret().is_empty());
     }
 
     #[test]
