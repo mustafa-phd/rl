@@ -322,6 +322,9 @@ mod tests {
         assert!(validate_cors_policy("https://app.example.com", false));
         assert!(validate_cors_policy("https://app.example.com:8443", true));
         assert!(validate_cors_policy("http://localhost:3000", false));
+        assert!(validate_cors_policy("http://[::1]:3000", false));
+        assert!(validate_cors_policy("https://[2001:db8::1]:8443", true));
+        assert!(validate_cors_policy("https://[::1]", false));
         assert!(validate_cors_policy("*", false));
 
         assert!(!validate_cors_policy("*", true));
@@ -372,6 +375,17 @@ mod tests {
             "https://app.example.com:65536",
             "https://app.example.com:notaport",
             "https://app.example.com:",
+            "https://-bad.example.com",
+            "https://bad-.example.com",
+            "https://bad..example.com",
+            "https://.example.com",
+            "https://example.com.",
+            "https://bad_host.example.com",
+            "https://bad!host.example.com",
+            "https://[not-ipv6]:443",
+            "https://[::1",
+            "https://[::1]extra",
+            "https://[::1]:0",
         ] {
             for allow_credentials in [false, true] {
                 assert!(
@@ -518,6 +532,21 @@ mod tests {
             validate_image_magic_bytes(&event_handler_polyglot, 1024),
             Err(InjectionError::PolyglotRejected)
         );
+
+        for event_payload in [
+            b"<img/onload=alert(1)>".as_slice(),
+            b"<x\"onfocus=alert(1)>".as_slice(),
+            b"<x onclick =alert(1)>".as_slice(),
+        ] {
+            let mut png_event = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
+            png_event.extend_from_slice(event_payload);
+            assert_eq!(
+                validate_image_magic_bytes(&png_event, 1024),
+                Err(InjectionError::PolyglotRejected),
+                "must reject PNG event-handler polyglot {:?}",
+                String::from_utf8_lossy(event_payload)
+            );
+        }
 
         assert_eq!(
             validate_image_magic_bytes(b"GIF89a...", 1024),

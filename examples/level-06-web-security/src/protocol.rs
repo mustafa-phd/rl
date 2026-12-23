@@ -295,6 +295,19 @@ fn parse_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
+    if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let ipv6_str = &authority[1..close];
+        ipv6_str.parse::<Ipv6Addr>().ok()?;
+        let host = &authority[..=close];
+        let rest = &authority[close + 1..];
+        if rest.is_empty() {
+            return Some((host, None));
+        }
+        let port_str = rest.strip_prefix(':')?;
+        let port = parse_strict_port(port_str)?;
+        return Some((host, Some(port)));
+    }
     if let Some((host, port_str)) = authority.split_once(':') {
         if host.is_empty() {
             return None;
@@ -866,7 +879,7 @@ pub fn canonicalize_cache_key(
 }
 
 /// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
-/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` معًا ويرفض `public`.
+/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` معًا ويرفض `public` و `s-maxage` و `max-age`.
 /// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`.
 pub fn validate_cache_response_headers(
     is_authenticated: bool,
@@ -874,17 +887,25 @@ pub fn validate_cache_response_headers(
     vary: Option<&str>,
     influencing_headers: &[&str],
 ) -> Result<(), ProtocolError> {
-    let cc_tokens: HashSet<String> = cache_control
+    let cc_directives: HashSet<String> = cache_control
         .unwrap_or("")
         .split(',')
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|directive| {
+            directive
+                .split_once('=')
+                .map_or(directive, |(name, _)| name)
+                .trim()
+                .to_ascii_lowercase()
+        })
         .filter(|s| !s.is_empty())
         .collect();
 
     if is_authenticated {
-        if !cc_tokens.contains("no-store")
-            || !cc_tokens.contains("private")
-            || cc_tokens.contains("public")
+        if !cc_directives.contains("no-store")
+            || !cc_directives.contains("private")
+            || cc_directives.contains("public")
+            || cc_directives.contains("s-maxage")
+            || cc_directives.contains("max-age")
         {
             return Err(ProtocolError::CachePolicyViolation);
         }
@@ -1561,37 +1582,45 @@ fn parse_selection_set(
     Err(ProtocolError::GraphQlMalformed)
 }
 
+struct FragmentEvalCtx<'a> {
+    tokens: &'a [GqlToken],
+    fragment_starts: &'a HashMap<String, usize>,
+    var_defaults: &'a HashMap<String, usize>,
+    runtime_vars: Option<&'a HashMap<String, usize>>,
+    unbounded_var_multiplier: usize,
+    policy: &'a GraphQlPolicy,
+}
+
 fn expand_fragment_metrics(
     name: &str,
     depth_offset: usize,
-    fragments: &HashMap<String, SelectionSummary>,
+    ctx: &FragmentEvalCtx<'_>,
     visiting: &mut HashSet<String>,
     memo: &mut HashMap<String, (usize, usize, usize, usize)>,
     steps: &mut usize,
-    policy: &GraphQlPolicy,
 ) -> Result<(usize, usize, usize, usize), ProtocolError> {
     *steps = steps.saturating_add(1);
     if *steps > MAX_FRAGMENT_EXPANSION_STEPS {
         return Err(ProtocolError::GraphQlCostExceeded {
-            max_cost: policy.max_cost,
+            max_cost: ctx.policy.max_cost,
         });
     }
 
     if let Some(&(rel_depth, cost, aliases, expanded_nodes)) = memo.get(name) {
         let total_depth = depth_offset.saturating_add(rel_depth);
-        if total_depth > policy.max_depth {
+        if total_depth > ctx.policy.max_depth {
             return Err(ProtocolError::GraphQlDepthExceeded {
-                max_depth: policy.max_depth,
+                max_depth: ctx.policy.max_depth,
             });
         }
-        if cost > policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
+        if cost > ctx.policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
             return Err(ProtocolError::GraphQlCostExceeded {
-                max_cost: policy.max_cost,
+                max_cost: ctx.policy.max_cost,
             });
         }
-        if aliases > policy.max_aliases {
+        if aliases > ctx.policy.max_aliases {
             return Err(ProtocolError::GraphQlAliasLimitExceeded {
-                max_aliases: policy.max_aliases,
+                max_aliases: ctx.policy.max_aliases,
             });
         }
         return Ok((total_depth, cost, aliases, expanded_nodes));
@@ -1599,15 +1628,30 @@ fn expand_fragment_metrics(
 
     if visiting.len() >= MAX_FRAGMENT_CHAIN_DEPTH {
         return Err(ProtocolError::GraphQlDepthExceeded {
-            max_depth: policy.max_depth,
+            max_depth: ctx.policy.max_depth,
         });
     }
     if !visiting.insert(name.to_string()) {
         return Err(ProtocolError::GraphQlCyclicFragment);
     }
-    let Some(frag) = fragments.get(name) else {
+    let Some(&start_pos) = ctx.fragment_starts.get(name) else {
         visiting.remove(name);
         return Err(ProtocolError::GraphQlMalformed);
+    };
+    let mut frag_pos = start_pos;
+    let frag = match parse_selection_set(
+        ctx.tokens,
+        &mut frag_pos,
+        0,
+        ctx.var_defaults,
+        ctx.runtime_vars,
+        ctx.unbounded_var_multiplier,
+    ) {
+        Ok(summary) => summary,
+        Err(err) => {
+            visiting.remove(name);
+            return Err(err);
+        }
     };
 
     let mut rel_max_depth = frag.local_depth;
@@ -1615,22 +1659,22 @@ fn expand_fragment_metrics(
     let mut total_aliases = frag.aliases;
     let mut expanded_nodes = 1usize;
 
-    if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
+    if depth_offset.saturating_add(rel_max_depth) > ctx.policy.max_depth {
         visiting.remove(name);
         return Err(ProtocolError::GraphQlDepthExceeded {
-            max_depth: policy.max_depth,
+            max_depth: ctx.policy.max_depth,
         });
     }
-    if total_cost > policy.max_cost {
+    if total_cost > ctx.policy.max_cost {
         visiting.remove(name);
         return Err(ProtocolError::GraphQlCostExceeded {
-            max_cost: policy.max_cost,
+            max_cost: ctx.policy.max_cost,
         });
     }
-    if total_aliases > policy.max_aliases {
+    if total_aliases > ctx.policy.max_aliases {
         visiting.remove(name);
         return Err(ProtocolError::GraphQlAliasLimitExceeded {
-            max_aliases: policy.max_aliases,
+            max_aliases: ctx.policy.max_aliases,
         });
     }
 
@@ -1638,33 +1682,32 @@ fn expand_fragment_metrics(
         let (child_total_depth, c, a, child_expanded) = expand_fragment_metrics(
             child,
             depth_offset.saturating_add(*child_offset),
-            fragments,
+            ctx,
             visiting,
             memo,
             steps,
-            policy,
         )?;
         let child_rel_depth = child_total_depth.saturating_sub(depth_offset);
         rel_max_depth = rel_max_depth.max(child_rel_depth);
         total_cost = total_cost.saturating_add(c.saturating_mul(*child_mult));
         total_aliases = total_aliases.saturating_add(a);
         expanded_nodes = expanded_nodes.saturating_add(child_expanded);
-        if depth_offset.saturating_add(rel_max_depth) > policy.max_depth {
+        if depth_offset.saturating_add(rel_max_depth) > ctx.policy.max_depth {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlDepthExceeded {
-                max_depth: policy.max_depth,
+                max_depth: ctx.policy.max_depth,
             });
         }
-        if total_cost > policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
+        if total_cost > ctx.policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlCostExceeded {
-                max_cost: policy.max_cost,
+                max_cost: ctx.policy.max_cost,
             });
         }
-        if total_aliases > policy.max_aliases {
+        if total_aliases > ctx.policy.max_aliases {
             visiting.remove(name);
             return Err(ProtocolError::GraphQlAliasLimitExceeded {
-                max_aliases: policy.max_aliases,
+                max_aliases: ctx.policy.max_aliases,
             });
         }
     }
@@ -1733,8 +1776,8 @@ fn validate_graphql_document_inner(
         }
     }
 
-    let mut fragments: HashMap<String, SelectionSummary> = HashMap::new();
-    let mut operations: Vec<SelectionSummary> = Vec::new();
+    let mut fragment_starts: HashMap<String, usize> = HashMap::new();
+    let mut operations: Vec<(SelectionSummary, HashMap<String, usize>)> = Vec::new();
     let empty_var_defaults: HashMap<String, usize> = HashMap::new();
     let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
@@ -1760,7 +1803,8 @@ fn validate_graphql_document_inner(
                 }
                 pos += 1;
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(
+                let selection_start = pos;
+                let _ = parse_selection_set(
                     &tokens,
                     &mut pos,
                     0,
@@ -1768,7 +1812,7 @@ fn validate_graphql_document_inner(
                     runtime_vars,
                     unbounded_var_multiplier,
                 )?;
-                if fragments.insert(frag_name, summary).is_some() {
+                if fragment_starts.insert(frag_name, selection_start).is_some() {
                     return Err(ProtocolError::GraphQlMalformed);
                 }
             }
@@ -1793,7 +1837,7 @@ fn validate_graphql_document_inner(
                     runtime_vars,
                     unbounded_var_multiplier,
                 )?;
-                operations.push(summary);
+                operations.push((summary, var_defaults));
             }
             GqlToken::LBrace => {
                 let summary = parse_selection_set(
@@ -1804,34 +1848,47 @@ fn validate_graphql_document_inner(
                     runtime_vars,
                     unbounded_var_multiplier,
                 )?;
-                operations.push(summary);
+                operations.push((summary, HashMap::new()));
             }
             _ => return Err(ProtocolError::GraphQlMalformed),
         }
+    }
+
+    if operations.is_empty() {
+        return Err(ProtocolError::GraphQlMalformed);
     }
 
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
     let mut total_expanded_nodes = 0usize;
-    let mut memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
+    let mut visited_in_ops: HashSet<String> = HashSet::new();
     let mut steps: usize = 0;
 
-    for op in &operations {
+    for (op, var_defaults) in &operations {
         max_depth_seen = max_depth_seen.max(op.local_depth);
         aliases_seen = aliases_seen.saturating_add(op.aliases);
         estimated_cost = estimated_cost.saturating_add(op.field_cost);
+
+        let ctx = FragmentEvalCtx {
+            tokens: &tokens,
+            fragment_starts: &fragment_starts,
+            var_defaults,
+            runtime_vars,
+            unbounded_var_multiplier,
+            policy,
+        };
+        let mut op_memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
 
         for (frag_name, offset, mult) in &op.spreads {
             let mut visiting = HashSet::new();
             let (d, c, a, expanded) = expand_fragment_metrics(
                 frag_name,
                 *offset,
-                &fragments,
+                &ctx,
                 &mut visiting,
-                &mut memo,
+                &mut op_memo,
                 &mut steps,
-                policy,
             )?;
             max_depth_seen = max_depth_seen.max(d);
             estimated_cost = estimated_cost.saturating_add(c.saturating_mul(*mult));
@@ -1843,19 +1900,31 @@ fn validate_graphql_document_inner(
                 });
             }
         }
+        visited_in_ops.extend(op_memo.into_keys());
     }
 
     // حتى لو لم تُستخدم المقاطع في عملية، نكشف الدورات داخل تعريفات المقاطع نفسها
-    for frag_name in fragments.keys() {
+    let unreferenced_ctx = FragmentEvalCtx {
+        tokens: &tokens,
+        fragment_starts: &fragment_starts,
+        var_defaults: &empty_var_defaults,
+        runtime_vars,
+        unbounded_var_multiplier,
+        policy,
+    };
+    let mut unreferenced_memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
+    for frag_name in fragment_starts.keys() {
+        if visited_in_ops.contains(frag_name) {
+            continue;
+        }
         let mut visiting = HashSet::new();
         let _ = expand_fragment_metrics(
             frag_name,
             0,
-            &fragments,
+            &unreferenced_ctx,
             &mut visiting,
-            &mut memo,
+            &mut unreferenced_memo,
             &mut steps,
-            policy,
         )?;
     }
 
@@ -2364,6 +2433,19 @@ mod tests {
             validate_cache_response_headers(true, Some("public, max-age=300"), None, &[]),
             Err(ProtocolError::CachePolicyViolation)
         );
+        for bad_auth_cc in [
+            "no-store, private, s-maxage=3600",
+            "no-store, private, s-maxage",
+            "no-store, private, max-age=60",
+            "no-store, private, S-MaxAge = 60",
+            "no-store, private, max-age",
+        ] {
+            assert_eq!(
+                validate_cache_response_headers(true, Some(bad_auth_cc), None, &[]),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected authenticated Cache-Control violation for {bad_auth_cc:?}"
+            );
+        }
         assert!(validate_cache_response_headers(
             false,
             Some("public, max-age=60"),
@@ -3035,6 +3117,50 @@ mod tests {
             validate_graphql_document_with_variables(malformed_vars, &empty_vars, &policy),
             Err(ProtocolError::GraphQlMalformed)
         );
+
+        // Empty and operation-less (fragment-only) documents must be rejected as GraphQlMalformed
+        for op_less in ["", "   \n\t  ", "fragment OnlyFrag on User { id }"] {
+            assert_eq!(
+                validate_graphql_document(op_less, &policy),
+                Err(ProtocolError::GraphQlMalformed),
+                "expected GraphQlMalformed for {op_less:?}"
+            );
+            assert_eq!(
+                validate_graphql_document_with_variables(op_less, &empty_vars, &policy),
+                Err(ProtocolError::GraphQlMalformed),
+                "expected GraphQlMalformed with variables for {op_less:?}"
+            );
+        }
+
+        // Fragment variables resolve against the referencing operation's declared defaults
+        let frag_default_query = "query($n: Int = 5) { ...UserPage } fragment UserPage on Query { users(first: $n) { id title } }";
+        // Static validation without runtime variables still fails closed
+        assert_eq!(
+            validate_graphql_document(frag_default_query, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
+        // With empty runtime variables, $n falls back to operation default 5:
+        // users(1) + 5 * (id(1) + title(1)) = 11
+        let frag_default_report =
+            validate_graphql_document_with_variables(frag_default_query, &empty_vars, &policy)
+                .unwrap();
+        assert_eq!(frag_default_report.estimated_cost, 11);
+
+        // Two operations with different defaults for the same variable in a shared fragment
+        // must evaluate the fragment separately per operation (per-operation memoization):
+        // SmallOp: 1 + 2 * 1 = 3; LargerOp: 1 + 10 * 1 = 11; total = 14
+        let multi_op_shared_frag = "query SmallOp($n: Int = 2) { ...Items } query LargerOp($n: Int = 10) { ...Items } fragment Items on Query { items(first: $n) { id } }";
+        let multi_op_report =
+            validate_graphql_document_with_variables(multi_op_shared_frag, &empty_vars, &policy)
+                .unwrap();
+        assert_eq!(multi_op_report.estimated_cost, 14);
+
+        // If the second operation has an oversized default for the same variable, it must still fail
+        let multi_op_bomb = "query SmallOp($n: Int = 2) { ...Items } query BombOp($n: Int = 1000) { ...Items } fragment Items on Query { items(first: $n) { id } }";
+        assert_eq!(
+            validate_graphql_document_with_variables(multi_op_bomb, &empty_vars, &policy),
+            Err(ProtocolError::GraphQlCostExceeded { max_cost: 500 })
+        );
     }
 
     #[test]
@@ -3140,6 +3266,31 @@ mod tests {
             ),
             Err(ProtocolError::UnsafeRedirect)
         );
+
+        // Bracketed IPv6 literals with implicit or explicit port
+        let ipv6_allowed = ["[::1]", "[2001:db8::1]"];
+        assert!(validate_safe_redirect("https://[::1]/home", &ipv6_allowed).is_ok());
+        assert!(validate_safe_redirect("https://[2001:db8::1]:443/home", &ipv6_allowed).is_ok());
+        assert!(validate_safe_redirect_with_ports(
+            "https://[2001:db8::1]:8443/home",
+            &ipv6_allowed,
+            &[443, 8443]
+        )
+        .is_ok());
+        for bad_ipv6 in [
+            "https://[::1]:8080/home",
+            "https://[::2]/home",
+            "https://[not-ipv6]/home",
+            "https://[::1/home",
+            "https://[::1]extra/home",
+            "https://::1/home",
+        ] {
+            assert_eq!(
+                validate_safe_redirect(bad_ipv6, &ipv6_allowed),
+                Err(ProtocolError::UnsafeRedirect),
+                "expected invalid/disallowed IPv6 redirect to be rejected: {bad_ipv6}"
+            );
+        }
     }
 
     #[test]

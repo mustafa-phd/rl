@@ -392,7 +392,21 @@ fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
     Err(InjectionError::UnsupportedImageFormat)
 }
 
-fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
+enum JpegPart<'a> {
+    Standalone(&'a [u8]),
+    Segment {
+        marker: u8,
+        raw: &'a [u8],
+        payload: &'a [u8],
+    },
+    EntropyScan(&'a [u8]),
+    Eoi(&'a [u8]),
+}
+
+fn scan_jpeg_markers<'a, F>(bytes: &'a [u8], mut on_part: F) -> Result<(), InjectionError>
+where
+    F: FnMut(JpegPart<'a>),
+{
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err(InjectionError::MalformedJpeg);
     }
@@ -400,9 +414,11 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
     let mut pos = 2usize;
     let mut seen_sof = false;
     while pos < bytes.len() {
+        let marker_start = pos;
         if bytes[pos] != 0xFF {
             return Err(InjectionError::MalformedJpeg);
         }
+        // تجاوز بايتات الحشو 0xFF المتتالية وفق ITU-T T.81
         while pos < bytes.len() && bytes[pos] == 0xFF {
             pos += 1;
         }
@@ -414,14 +430,18 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
         if marker == 0x00 || marker == 0xD8 {
             return Err(InjectionError::MalformedJpeg);
         }
+        // EOI (0xD9): نهاية صورة JPEG
         if marker == 0xD9 {
             return if pos == bytes.len() && seen_sof {
+                on_part(JpegPart::Eoi(&bytes[marker_start..pos]));
                 Ok(())
             } else {
                 Err(InjectionError::MalformedJpeg)
             };
         }
+        // علامات مستقلة بدون حقل طول (TEM 0x01 و RST0..RST7 0xD0..=0xD7)
         if is_standalone_jpeg_marker(marker) {
+            on_part(JpegPart::Standalone(&bytes[marker_start..pos]));
             continue;
         }
         let len_end = pos.checked_add(2).ok_or(InjectionError::MalformedJpeg)?;
@@ -457,13 +477,24 @@ fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
             if !seen_sof {
                 return Err(InjectionError::MalformedJpeg);
             }
-            pos = scan_jpeg_entropy_data(bytes, seg_end)?;
+            let next_marker_pos = scan_jpeg_entropy_data(bytes, seg_end)?;
+            on_part(JpegPart::EntropyScan(&bytes[marker_start..next_marker_pos]));
+            pos = next_marker_pos;
             continue;
         }
+        on_part(JpegPart::Segment {
+            marker,
+            raw: &bytes[marker_start..seg_end],
+            payload: &bytes[pos + 2..seg_end],
+        });
         pos = seg_end;
     }
 
     Err(InjectionError::MalformedJpeg)
+}
+
+fn validate_jpeg_framing(bytes: &[u8]) -> Result<(), InjectionError> {
+    scan_jpeg_markers(bytes, |_| ())
 }
 
 fn is_jpeg_sof_marker(marker: u8) -> bool {
@@ -529,112 +560,42 @@ fn scan_jpeg_entropy_data(bytes: &[u8], start: usize) -> Result<usize, Injection
 /// يتحقق مما إذا كانت صورة JPEG تحتوي على مقاطع بيانات وصفية (`Exif`/`XMP` في `APP1`،
 /// أو `IPTC` في `APP13`، أو تعليقات `COM`).
 pub fn has_jpeg_exif_metadata(bytes: &[u8]) -> Result<bool, InjectionError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return Err(InjectionError::MalformedJpeg);
-    }
-    let mut pos = 2usize;
-    while pos < bytes.len() {
-        if bytes[pos] != 0xFF {
-            return Err(InjectionError::MalformedJpeg);
+    let mut has_metadata = false;
+    scan_jpeg_markers(bytes, |part| {
+        if let JpegPart::Segment {
+            marker, payload, ..
+        } = part
+        {
+            if is_jpeg_metadata_segment(marker, payload) {
+                has_metadata = true;
+            }
         }
-        // تجاوز بايتات الحشو 0xFF المتتالية وفق ITU-T T.81
-        while pos < bytes.len() && bytes[pos] == 0xFF {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let marker = bytes[pos];
-        pos += 1;
-        if marker == 0x00 || marker == 0xD8 {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        // EOI (0xD9): نهاية صورة JPEG
-        if marker == 0xD9 {
-            return Ok(false);
-        }
-        // علامات مستقلة بدون حقل طول (TEM 0x01 و RST0..RST7 0xD0..=0xD7)
-        if is_standalone_jpeg_marker(marker) {
-            continue;
-        }
-        if pos + 2 > bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
-        if seg_len < 2 || pos + seg_len > bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let seg_end = pos + seg_len;
-        if marker == 0xDA {
-            pos = scan_jpeg_entropy_data(bytes, seg_end)?;
-            continue;
-        }
-        let payload = &bytes[pos + 2..seg_end];
-        if is_jpeg_metadata_segment(marker, payload) {
-            return Ok(true);
-        }
-        pos = seg_end;
-    }
-    Err(InjectionError::MalformedJpeg)
+    })?;
+    Ok(has_metadata)
 }
 
 /// يجرّد مقاطع البيانات الوصفية (`Exif`/`XMP` في `APP1`، `IPTC` في `APP13`، وتعليقات `COM`)
 /// من صورة JPEG دون أي `panic!` مع دعم بايتات الحشو `0xFF` والعلامات المستقلة.
 pub fn strip_jpeg_exif_metadata(bytes: &[u8]) -> Result<Vec<u8>, InjectionError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return Err(InjectionError::MalformedJpeg);
-    }
-
     let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[..2]);
-    let mut pos = 2usize;
-
-    while pos < bytes.len() {
-        let marker_start = pos;
-        if bytes[pos] != 0xFF {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        while pos < bytes.len() && bytes[pos] == 0xFF {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let marker = bytes[pos];
-        pos += 1;
-        if marker == 0x00 || marker == 0xD8 {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        if marker == 0xD9 {
-            out.extend_from_slice(&bytes[marker_start..pos]);
-            return Ok(out);
-        }
-        if is_standalone_jpeg_marker(marker) {
-            out.extend_from_slice(&bytes[marker_start..pos]);
-            continue;
-        }
-        if pos + 2 > bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
-        if seg_len < 2 || pos + seg_len > bytes.len() {
-            return Err(InjectionError::MalformedJpeg);
-        }
-        let seg_end = pos + seg_len;
-        if marker == 0xDA {
-            let next_marker_pos = scan_jpeg_entropy_data(bytes, seg_end)?;
-            out.extend_from_slice(&bytes[marker_start..next_marker_pos]);
-            pos = next_marker_pos;
-            continue;
-        }
-        let payload = &bytes[pos + 2..seg_end];
-        if !is_jpeg_metadata_segment(marker, payload) {
-            out.extend_from_slice(&bytes[marker_start..seg_end]);
-        }
-        pos = seg_end;
+    if bytes.len() >= 2 {
+        out.extend_from_slice(&bytes[..2]);
     }
-
-    Err(InjectionError::MalformedJpeg)
+    scan_jpeg_markers(bytes, |part| match part {
+        JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
+            out.extend_from_slice(raw);
+        }
+        JpegPart::Segment {
+            marker,
+            raw,
+            payload,
+        } => {
+            if !is_jpeg_metadata_segment(marker, payload) {
+                out.extend_from_slice(raw);
+            }
+        }
+    })?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -817,9 +778,13 @@ mod tests {
         );
     }
 
+    const MINIMAL_SOF0: [u8; 13] = [
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+    ];
+
     #[test]
     fn jpeg_exif_metadata_is_detected_and_stripped() {
-        // Minimal synthetic JPEG: SOI + APP1(Exif\0\0GPS) + EOI
+        // Minimal synthetic JPEG: SOI + APP1(Exif\0\0GPS) + SOF0(1x1) + EOI
         let mut jpeg = vec![0xFF, 0xD8];
         let exif_payload = b"Exif\0\0GPS:24.7136,46.6753";
         let seg_len = (exif_payload.len() + 2) as u16;
@@ -827,12 +792,16 @@ mod tests {
         jpeg.push(0xE1);
         jpeg.extend_from_slice(&seg_len.to_be_bytes());
         jpeg.extend_from_slice(exif_payload);
+        jpeg.extend_from_slice(&MINIMAL_SOF0);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
         assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
         let stripped = strip_jpeg_exif_metadata(&jpeg).unwrap();
         assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
-        assert_eq!(stripped, vec![0xFF, 0xD8, 0xFF, 0xD9]);
+        let mut expected = vec![0xFF, 0xD8];
+        expected.extend_from_slice(&MINIMAL_SOF0);
+        expected.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(stripped, expected);
     }
 
     #[test]
@@ -858,6 +827,7 @@ mod tests {
         push_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
         // COM comment
         push_segment(&mut jpeg, 1, 0xFE, b"secret-camera-comment");
+        jpeg.extend_from_slice(&MINIMAL_SOF0);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
         assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
@@ -866,12 +836,13 @@ mod tests {
 
         let mut expected = vec![0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xD0];
         push_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
+        expected.extend_from_slice(&MINIMAL_SOF0);
         expected.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(stripped, expected);
     }
 
     #[test]
-    fn jpeg_scans_past_sos_handles_byte_stuffing_strips_post_eoi_and_rejects_truncated() {
+    fn jpeg_scans_past_sos_handles_byte_stuffing_and_rejects_frameless_or_trailing() {
         fn push_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
             for _ in 0..fill_count {
                 buf.push(0xFF);
@@ -882,8 +853,8 @@ mod tests {
             buf.extend_from_slice(payload);
         }
 
-        // Progressive / multi-scan JPEG with stuffed 0xFF 0x00, RST0..RST1, post-SOS metadata,
-        // and trailing polyglot bytes after EOI.
+        // Progressive / multi-scan JPEG with valid SOF0, stuffed 0xFF 0x00, RST0..RST1,
+        // and post-SOS metadata segments.
         let sos_header = [0x01, 0x01, 0x00, 0x00, 0x3F, 0x00];
         let entropy_scan_1 = [
             0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD1, 0x78,
@@ -891,6 +862,7 @@ mod tests {
         let entropy_scan_2 = [0xAB, 0xFF, 0x00, 0xCD];
 
         let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&MINIMAL_SOF0);
         push_segment(&mut jpeg, 1, 0xDA, &sos_header);
         jpeg.extend_from_slice(&entropy_scan_1);
         // Post-SOS EXIF, XMP, IPTC, and COM segments
@@ -901,21 +873,68 @@ mod tests {
         // Second scan
         push_segment(&mut jpeg, 1, 0xDA, &sos_header);
         jpeg.extend_from_slice(&entropy_scan_2);
-        // EOI + trailing polyglot bytes
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
-        jpeg.extend_from_slice(b"TRAILING_POLYGLOT_PAYLOAD");
 
         assert!(has_jpeg_exif_metadata(&jpeg).unwrap());
         let stripped = strip_jpeg_exif_metadata(&jpeg).unwrap();
         assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
 
         let mut expected = vec![0xFF, 0xD8];
+        expected.extend_from_slice(&MINIMAL_SOF0);
         push_segment(&mut expected, 1, 0xDA, &sos_header);
         expected.extend_from_slice(&entropy_scan_1);
         push_segment(&mut expected, 1, 0xDA, &sos_header);
         expected.extend_from_slice(&entropy_scan_2);
         expected.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(stripped, expected);
+
+        // Trailing post-EOI EXIF payload must fail closed with MalformedJpeg
+        let mut trailing_exif_jpeg = vec![0xFF, 0xD8];
+        trailing_exif_jpeg.extend_from_slice(&MINIMAL_SOF0);
+        trailing_exif_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        push_segment(&mut trailing_exif_jpeg, 1, 0xE1, b"Exif\0\0GPS:post-eoi");
+        assert_eq!(
+            validate_image_upload(&trailing_exif_jpeg, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            has_jpeg_exif_metadata(&trailing_exif_jpeg),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&trailing_exif_jpeg),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        // Frameless JPEGs (missing SOF0) must fail closed with MalformedJpeg
+        let mut frameless_exif = vec![0xFF, 0xD8];
+        push_segment(&mut frameless_exif, 1, 0xE1, b"Exif\0\0GPS:no-sof");
+        frameless_exif.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_image_upload(&frameless_exif, 1024),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            has_jpeg_exif_metadata(&frameless_exif),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&frameless_exif),
+            Err(InjectionError::MalformedJpeg)
+        );
+
+        let mut frameless_sos = vec![0xFF, 0xD8];
+        push_segment(&mut frameless_sos, 1, 0xDA, &sos_header);
+        frameless_sos.extend_from_slice(&entropy_scan_2);
+        frameless_sos.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            has_jpeg_exif_metadata(&frameless_sos),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(&frameless_sos),
+            Err(InjectionError::MalformedJpeg)
+        );
 
         // Truncated streams missing EOI must fail with MalformedJpeg in both functions
         let truncated_no_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x01, 0x02];
@@ -929,6 +948,7 @@ mod tests {
         );
 
         let mut truncated_in_scan = vec![0xFF, 0xD8];
+        truncated_in_scan.extend_from_slice(&MINIMAL_SOF0);
         push_segment(&mut truncated_in_scan, 1, 0xDA, &sos_header);
         truncated_in_scan.extend_from_slice(&[0x12, 0xFF, 0x00, 0x34]);
         assert_eq!(
@@ -941,6 +961,7 @@ mod tests {
         );
 
         let mut truncated_at_ff = vec![0xFF, 0xD8];
+        truncated_at_ff.extend_from_slice(&MINIMAL_SOF0);
         push_segment(&mut truncated_at_ff, 1, 0xDA, &sos_header);
         truncated_at_ff.extend_from_slice(&[0x12, 0xFF, 0xFF]);
         assert_eq!(
