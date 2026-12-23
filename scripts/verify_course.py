@@ -2204,6 +2204,26 @@ PARENT_EXAMPLES_SCRIPT_RE = re.compile(r"(?:^|[\s`&;|(])\.\./examples/[^\s`'\")]
 LEVEL_CD_INSTRUCTION_RE = re.compile(r"\bcd\s+level-\d{2}(?:-[A-Za-z0-9_-]+)?\b")
 TEST_ATTR_LINE_RE = re.compile(r"^\s*#\[test\]", re.M)
 ARABIC_EXERCISE_COUNT_RE = re.compile(r"(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)")
+ADDITIVE_AFTER_COUNT_RE = re.compile(
+    r"^\s*\+\s*[^|)\n]*(?:\bdrills\b|\bmilestone\b)", re.IGNORECASE
+)
+ADDITIVE_CLAUSE_LINE_RE = re.compile(
+    r"(?:(?:إضافةً|بالإضافة)\s+إلى[^\n]*(?:\bmilestone\b|\bdrills\b|مشروع المرحلة)"
+    r"|الاختبارات\s+الـ\s*\d+\s+واختبارات\s+مشروع\s+المرحلة)",
+    re.IGNORECASE,
+)
+ZERO_DEPENDENCY_CLAIM_RE = re.compile(
+    r"(?:صفر\s+تبعيات|بدون\s+تبعيات|zero[- ]dependenc(?:y|ies))", re.IGNORECASE
+)
+ZERO_DEP_DEFAULT_SCOPE_RE = re.compile(
+    r"(?:افتراضي|الوضع الافتراضي|default\s+(?:mode|build|offline)|cfg\(loom\)|--cfg(?:=|\s+)loom|\bloom\b)",
+    re.IGNORECASE,
+)
+EX_CRATE_NAME_RE = re.compile(r"\bex-\d{2}-[A-Za-z0-9_-]+\b")
+ALL_MILESTONE_COVERAGE_RE = re.compile(
+    r"(?:جميع\s+(?:الحزم|المختبرات)|كل\s+(?:الحزم|المختبرات)|all\s+\d+\s+(?:exercise\s+)?crates)",
+    re.IGNORECASE,
+)
 EX_CRATE_LEVEL_RE = re.compile(r"^ex-(\d{2})-")
 CARGO_PACKAGE_ARG_RE = re.compile(r"(?:^|\s)(?:-p|--package)(?:\s+|=)([A-Za-z0-9_-]+)")
 MARKDOWN_LINK_TARGET_SUB_RE = re.compile(r"\]\([^)]*\)")
@@ -2374,6 +2394,14 @@ def verify_exercise_test_counts(
                             f"exercises/README.md: exercise-count lint: declared test count for "
                             f"'{member}' ({declared}) does not match #[test] count on disk ({actual_count})"
                         )
+                    if ADDITIVE_AFTER_COUNT_RE.match(
+                        crate_row[count_m.end() :]
+                    ) or ADDITIVE_CLAUSE_LINE_RE.search(crate_row):
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: additive test-count phrasing for "
+                            f"'{member}' implies tests beyond total ({declared}); state clearly that the "
+                            "total includes drills and milestone tests"
+                        )
 
         lvl_m = EX_CRATE_LEVEL_RE.match(member)
         if not lvl_m:
@@ -2402,6 +2430,26 @@ def verify_exercise_test_counts(
                 errors.append(
                     f"{lvl_rel}: exercise-count lint: declared test count for '{member}' "
                     f"({declared}) does not match #[test] count on disk ({actual_count})"
+                )
+
+        for line_no, line in strip_fenced_blocks_for_links(lvl_text):
+            if not (
+                re.search(rf"\b{re.escape(member)}\b", line)
+                or "milestone.rs" in line
+                or "drills/" in line
+            ):
+                continue
+            has_additive_clause = bool(ADDITIVE_CLAUSE_LINE_RE.search(line))
+            has_additive_after_total = any(
+                int(m.group(1)) == actual_count
+                and ADDITIVE_AFTER_COUNT_RE.match(line[m.end() :])
+                for m in ARABIC_EXERCISE_COUNT_RE.finditer(line)
+            )
+            if has_additive_clause or has_additive_after_total:
+                errors.append(
+                    f"{lvl_rel}:{line_no}: exercise-count lint: additive test-count phrasing for "
+                    f"'{member}' implies tests beyond total ({actual_count}); state clearly that the "
+                    "total includes drills and milestone tests"
                 )
 
 
@@ -3620,6 +3668,310 @@ def verify_ci_example_parity(
                 "`MIRIFLAGS=\"-Zmiri-tree-borrows -Zmiri-strict-provenance\"` for "
                 "`level-07-unsafe-miri --example counting_allocator`"
             )
+
+
+def _crate_has_cfg_loom_dev_deps(manifest_path: pathlib.Path) -> bool:
+    """Return True if a crate Cargo.toml declares `[target.'cfg(loom)'.dev-dependencies]`."""
+    if not manifest_path.is_file():
+        return False
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
+    targets = data.get("target")
+    if not isinstance(targets, dict):
+        return False
+    for cfg_key, cfg_table in targets.items():
+        if not isinstance(cfg_key, str) or not isinstance(cfg_table, dict):
+            continue
+        if re.search(r"\bcfg\s*\(\s*loom\s*\)", cfg_key):
+            dev_deps = cfg_table.get("dev-dependencies")
+            deps = cfg_table.get("dependencies")
+            if (isinstance(dev_deps, dict) and dev_deps) or (
+                isinstance(deps, dict) and deps
+            ):
+                return True
+    return False
+
+
+def verify_ci_exercise_loom_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every `exercises/*` crate declaring `[target.'cfg(loom)'.dev-dependencies]` has
+    matching `RUSTFLAGS="--cfg loom"` compile (`--no-run`) and `cargo clippy` steps in CI."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    candidate_dirs = (
+        [exercises_dir / m for m in members]
+        if members
+        else [
+            d
+            for d in sorted(exercises_dir.iterdir())
+            if d.is_dir() and d.name not in ("target", ".git")
+        ]
+    )
+
+    loom_crates: List[Tuple[str, pathlib.Path]] = []
+    for crate_dir in candidate_dirs:
+        manifest = crate_dir / "Cargo.toml"
+        if _crate_has_cfg_loom_dev_deps(manifest):
+            loom_crates.append((_crate_package_name(crate_dir), manifest))
+
+    if not loom_crates:
+        return
+
+    workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
+    workflow_rel = ".github/workflows/verify-lessons.yml"
+    if not workflow_path.is_file():
+        errors.append(
+            f"{workflow_rel}: ci-parity lint: workflow file is missing while `exercises/` "
+            f"declares cfg(loom) dev-dependencies in {', '.join(p for p, _ in loom_crates)}"
+        )
+        return
+
+    active_lines = [
+        line
+        for line in workflow_path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    step_blocks: List[str] = []
+    current_step: List[str] = []
+    for line in active_lines:
+        if re.match(r"^\s*-\s+(?:name|run|uses|env):", line):
+            if current_step:
+                step_blocks.append("\n".join(current_step))
+            current_step = [line]
+        else:
+            current_step.append(line)
+    if current_step:
+        step_blocks.append("\n".join(current_step))
+
+    loom_env_re = re.compile(r"RUSTFLAGS\s*[:=][^\n]*--cfg(?:=|\s+)loom\b")
+    ex_manifest_re = re.compile(r"--manifest-path(?:\s+|=)exercises/Cargo\.toml\b")
+
+    for pkg_name, manifest in loom_crates:
+        pkg_re = re.compile(rf"(?:-p|--package)(?:\s+|=){re.escape(pkg_name)}(?:\s|$)")
+        has_compile = any(
+            loom_env_re.search(step)
+            and re.search(r"\bcargo\s+test\b", step)
+            and ex_manifest_re.search(step)
+            and pkg_re.search(step)
+            and re.search(r"--no-run(?:\s|$)", step)
+            for step in step_blocks
+        )
+        has_clippy = any(
+            loom_env_re.search(step)
+            and re.search(r"\bcargo\s+clippy\b", step)
+            and ex_manifest_re.search(step)
+            and pkg_re.search(step)
+            and re.search(r"--all-targets(?:\s|$)", step)
+            for step in step_blocks
+        )
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        if not has_compile:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `RUSTFLAGS=\"--cfg loom\" cargo test "
+                f"... --manifest-path exercises/Cargo.toml -p {pkg_name} --no-run` step for {rel_manifest}"
+            )
+        if not has_clippy:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `RUSTFLAGS=\"--cfg loom\" cargo clippy "
+                f"... --manifest-path exercises/Cargo.toml -p {pkg_name} --all-targets ...` step for {rel_manifest}"
+            )
+
+
+def verify_exercise_readme_inventory(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `exercises/README.md` documents every `exercises/*/tests/*.rs` integration test
+    and accurately reflects `src/milestone.rs` coverage across all exercise crates."""
+    exercises_dir = repo_root / "exercises"
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    readme_path = exercises_dir / "README.md"
+    if not members or not readme_path.is_file():
+        return
+
+    readme_text = readme_path.read_text(encoding="utf-8")
+
+    # 1. Every integration test file under exercises/<member>/tests/*.rs must be documented
+    for member in members:
+        tests_dir = exercises_dir / member / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for test_file in sorted(tests_dir.glob("*.rs")):
+            if not test_file.is_file():
+                continue
+            expected_ref = f"tests/{test_file.name}"
+            if expected_ref not in readme_text:
+                errors.append(
+                    f"exercises/README.md: exercise-inventory lint: integration test "
+                    f"'exercises/{member}/{expected_ref}' is not documented in exercises/README.md"
+                )
+
+    # 2. Every crate defining src/milestone.rs must be accurately documented
+    milestone_members = [
+        member
+        for member in members
+        if (exercises_dir / member / "src" / "milestone.rs").is_file()
+    ]
+    if not milestone_members:
+        return
+
+    milestone_lines = [
+        line for line in readme_text.splitlines() if "src/milestone.rs" in line
+    ]
+    if not milestone_lines:
+        errors.append(
+            f"exercises/README.md: exercise-inventory lint: missing 'src/milestone.rs' "
+            f"inventory documentation ({len(milestone_members)}/{len(members)} crates define src/milestone.rs)"
+        )
+        return
+
+    if len(milestone_members) == len(members):
+        states_all = any(
+            ALL_MILESTONE_COVERAGE_RE.search(line) for line in milestone_lines
+        )
+        lists_every_member = all(
+            any(re.search(rf"\b{re.escape(m)}\b", line) for line in milestone_lines)
+            for m in milestone_members
+        )
+        if not (states_all or lists_every_member):
+            errors.append(
+                f"exercises/README.md: exercise-inventory lint: all {len(members)} exercise crates "
+                "define 'src/milestone.rs', but exercises/README.md does not document full coverage "
+                "across all crates"
+            )
+    else:
+        for member in milestone_members:
+            if not any(
+                re.search(rf"\b{re.escape(member)}\b", line)
+                for line in milestone_lines
+            ):
+                errors.append(
+                    f"exercises/README.md: exercise-inventory lint: crate '{member}' defines "
+                    "'src/milestone.rs' but is omitted from src/milestone.rs inventory in exercises/README.md"
+                )
+
+
+def _crate_external_dependency_names(
+    manifest_path: pathlib.Path,
+    workspace_pkgs: Set[str],
+) -> Set[str]:
+    """Return external dependency names declared in a Cargo.toml (including target-specific tables)."""
+    if not manifest_path.is_file():
+        return set()
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return set()
+
+    ext: Set[str] = set()
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        table = data.get(section)
+        if isinstance(table, dict):
+            ext.update(k for k in table.keys() if k not in workspace_pkgs)
+
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for cfg_table in targets.values():
+            if not isinstance(cfg_table, dict):
+                continue
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                table = cfg_table.get(section)
+                if isinstance(table, dict):
+                    ext.update(k for k in table.keys() if k not in workspace_pkgs)
+    return ext
+
+
+def _lockfile_has_external_packages(
+    lock_path: pathlib.Path,
+    workspace_pkgs: Set[str],
+) -> bool:
+    """Return True if a Cargo.lock contains any external (non-workspace) package entries."""
+    if not lock_path.is_file():
+        return False
+    try:
+        data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
+    packages = data.get("package")
+    if not isinstance(packages, list):
+        return False
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            continue
+        name = pkg.get("name")
+        if pkg.get("source") is not None:
+            return True
+        if isinstance(name, str) and name not in workspace_pkgs:
+            return True
+    return False
+
+
+def verify_exercise_zero_dependency_claims(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject blanket zero-dependency claims about `exercises/` (or any exercise crate that
+    declares external dependencies) unless scoped to default offline mode vs optional `cfg(loom)`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    workspace_pkgs: Set[str] = set()
+    crates_with_deps: Set[str] = set()
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        pkg_name = _crate_package_name(crate_dir)
+        workspace_pkgs.add(pkg_name)
+        workspace_pkgs.add(member)
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        manifest = crate_dir / "Cargo.toml"
+        if _crate_external_dependency_names(manifest, workspace_pkgs):
+            crates_with_deps.add(member)
+            crates_with_deps.add(_crate_package_name(crate_dir))
+
+    lock_has_ext = _lockfile_has_external_packages(
+        exercises_dir / "Cargo.lock", workspace_pkgs
+    )
+    if not crates_with_deps and not lock_has_ext:
+        return
+
+    doc_files, lesson_files = collect_markdown_files(repo_root)
+    for md_file in [*doc_files, *lesson_files]:
+        rel = md_file.relative_to(repo_root)
+        text = md_file.read_text(encoding="utf-8")
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            if not ZERO_DEPENDENCY_CLAIM_RE.search(line):
+                continue
+            mentioned_crates = set(EX_CRATE_NAME_RE.findall(line))
+            applies_to_dep_crate = bool(mentioned_crates & crates_with_deps)
+            applies_to_workspace = (not mentioned_crates) and (
+                rel.as_posix() == "exercises/README.md"
+                or bool(
+                    re.search(
+                        r"exercises/README\.md|exercises/|مختبرات البداية|جميع المختبرات",
+                        line,
+                    )
+                )
+            )
+            if not (applies_to_dep_crate or applies_to_workspace):
+                continue
+            if not ZERO_DEP_DEFAULT_SCOPE_RE.search(line):
+                errors.append(
+                    f"{rel.as_posix()}:{line_no}: exercise-deps lint: blanket zero-dependency claim "
+                    "for `exercises/` (or crate with external dependencies) must scope the claim to "
+                    "default offline mode vs optional `cfg(loom)`"
+                )
 
 
 def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
@@ -5846,8 +6198,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
             verify_index_and_manifest_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
+            verify_exercise_readme_inventory(repo_root, errors)
+            verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
+            verify_ci_exercise_loom_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")
     print(f"Files scanned     : {stats.files_checked} ({len(lesson_files)} lessons)")

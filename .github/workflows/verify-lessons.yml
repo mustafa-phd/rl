@@ -114,11 +114,17 @@ jobs:
       - name: Verify starter exercises workspace compiles (all features)
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
 
+      - name: Verify ex-04-atomics compiles under cfg(loom)
+        run: RUSTFLAGS="--cfg loom" cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run
+
       - name: Run starter exercises doctests
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --doc
 
       - name: Run Clippy on starter exercises workspace
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings
+
+      - name: Run Clippy on ex-04-atomics under cfg(loom)
+        run: RUSTFLAGS="--cfg loom" cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings
 
   miri-unsafe-check:
     name: Miri Check (Unsafe Blocks, Level 4, Level 7 & Level 10 Crates)
