@@ -881,7 +881,10 @@ pub fn canonicalize_cache_key(
                 || (trimmed_path.len() > prefix_trimmed.len()
                     && trimmed_path.as_bytes()[..prefix_trimmed.len()]
                         .eq_ignore_ascii_case(prefix_trimmed.as_bytes())
-                    && trimmed_path.as_bytes()[prefix_trimmed.len()] == b'/')
+                    && matches!(
+                        trimmed_path.as_bytes()[prefix_trimmed.len()],
+                        b'/' | b'.' | b';'
+                    ))
         };
         if matches_prefix
             && (decoded_path.contains(';')
@@ -2483,11 +2486,12 @@ impl WebhookVerifier {
         max_skew_secs: u64,
         max_nonces: usize,
     ) -> Result<Self, ProtocolError> {
-        if secret.len() < MIN_WEBHOOK_SECRET_LEN {
+        let secret = WebhookSecret(secret);
+        if secret.0.len() < MIN_WEBHOOK_SECRET_LEN {
             return Err(ProtocolError::WebhookWeakSecret);
         }
         Ok(Self {
-            secret: WebhookSecret(secret),
+            secret,
             max_skew_secs,
             state: Mutex::new(WebhookNonceState {
                 store: BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::EvictSoonest),
@@ -4093,6 +4097,14 @@ mod tests {
             canonicalize_cache_key(&base, &policy).unwrap(),
             "GET https://app.example.com/accountant/logo.css"
         );
+        let sibling_account = CacheKeyRequest {
+            path: "/account-public/logo.css",
+            ..base
+        };
+        assert_eq!(
+            canonicalize_cache_key(&sibling_account, &policy).unwrap(),
+            "GET https://app.example.com/account-public/logo.css"
+        );
         let sibling_admin = CacheKeyRequest {
             path: "/admin-public/app.js",
             ..base
@@ -4105,7 +4117,12 @@ mod tests {
         for blocked_path in [
             "/account/logo.css",
             "/account/settings/nonexistent.css",
+            "/account.css",
+            "/account.js",
+            "/account;v=1.png",
             "/admin/panel.js",
+            "/admin.css",
+            "/admin;v=1.js",
         ] {
             let blocked_req = CacheKeyRequest {
                 path: blocked_path,

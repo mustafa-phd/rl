@@ -13,7 +13,7 @@ use hmac::{KeyInit, Mac};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{HmacSha256, hex_decode, hex_encode, parse_strict_port};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
@@ -51,10 +51,13 @@ impl CsrfTokenManager {
     ///
     /// هذه بوابة البناء الوحيدة بحيث يستحيل وجود [`CsrfTokenManager`] بمفتاح ضعيف.
     pub fn try_new(secret: Vec<u8>) -> Result<Self, CsrfError> {
+        let mut secret = Zeroizing::new(secret);
         if secret.len() < MIN_CSRF_SECRET_LEN {
             return Err(CsrfError::WeakSecret);
         }
-        Ok(Self { secret })
+        Ok(Self {
+            secret: std::mem::take(&mut *secret),
+        })
     }
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
