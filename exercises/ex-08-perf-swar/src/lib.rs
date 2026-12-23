@@ -50,10 +50,233 @@ pub use zero_copy::{
 
 #[cfg(test)]
 mod tests {
+    use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
+
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_cache_line_alignment.rs" => {
+                if !parsed.contains_ident("ShardCounter")
+                    || !parsed.contains_ident("AtomicU64")
+                    || !parsed.contains_ident("repr")
+                {
+                    return Err(
+                        "انتهاك بنية المحاذاة: يجب الإبقاء على `#[repr(align(64))]` و`ShardCounter` و`AtomicU64` في التدريب 01."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.has_raw_ref_const()
+                    || !main_body.contains_macro_call("assert_eq")
+                    || !main_body.contains_macro_call("assert")
+                    || !main_compact.contains("align_of::<ShardCounter>()")
+                    || !main_compact.contains("size_of::<ShardCounter>()")
+                {
+                    return Err(
+                        "انتهاك تأكيدات المحاذاة: يجب الإبقاء على فحوص `align_of::<ShardCounter>()` و`size_of::<ShardCounter>()` و`&raw const` في `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            "02_target_feature_unsafe_boundary.rs" => {
+                if !parsed.contains_ident("target_feature") {
+                    return Err(
+                        "انتهاك `#[target_feature]`: يُمنع إزالة سمة `#[target_feature]` في التدريب 02."
+                            .to_string(),
+                    );
+                }
+                let kernels = parsed.fn_bodies("sum_u32_kernel");
+                if kernels.is_empty() || !kernels.iter().all(ex_guard_kit::FnBody::is_unsafe_fn) {
+                    return Err(
+                        "انتهاك حد `unsafe`: يجب أن تبقى جميع تعريفات `sum_u32_kernel` دوال `unsafe fn`."
+                            .to_string(),
+                    );
+                }
+                let fast_body = parsed.unique_fn_body(file_name, "sum_u32_fast")?;
+                if !fast_body.contains_macro_call("is_x86_feature_detected")
+                    || !fast_body.contains_call("sum_u32_kernel")
+                    || !fast_body.has_unsafe_block()
+                {
+                    return Err(
+                        "انتهاك التفريع الآمن: يجب أن تفحص `sum_u32_fast` ميزة العتاد بـ `is_x86_feature_detected!` وتستدعي `sum_u32_kernel` داخل `unsafe { ... }`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_macro_call("assert_eq")
+                    || !main_body.body_compact().contains("sum_u32_fast(")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `sum_u32_fast` مع تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                check_safety_comments_for_unsafe_blocks(raw_src)?;
+            }
+            "03_slice_chunks_tail_handling.rs" => {
+                let tail_body = parsed.unique_fn_body(file_name, "count_zero_bytes_tail")?;
+                if !tail_body.contains_macro_call("assert")
+                    || !tail_body.contains_call("from_le_bytes")
+                    || !tail_body.contains_call("count_ones")
+                {
+                    return Err(
+                        "انتهاك معالجة الذيل: يجب أن تستخدم `count_zero_bytes_tail` الدالتين `u64::from_le_bytes` و`count_ones` مع `assert!`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_macro_call("assert_eq")
+                    || main_body
+                        .body_compact()
+                        .matches("count_zero_bytes_tail(")
+                        .count()
+                        < 4
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `count_zero_bytes_tail` وتأكيدات `assert_eq!` في `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_fnmut_bench_capture_move.rs" => {
+                let bench_body = parsed.unique_fn_body(file_name, "run_bench")?;
+                if !bench_body.sig_contains_ident("FnMut") {
+                    return Err(
+                        "انتهاك توقيع القياس: يجب الإبقاء على قيد `FnMut` في توقيع `run_bench`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if main_body.contains_call("clone") {
+                    return Err(
+                        "انتهاك الصفرية في النسخ: يُمنع استدعاء `.clone()` داخل `main` في التدريب 04؛ مرّر مرجعًا إلى `black_box`."
+                            .to_string(),
+                    );
+                }
+                if !main_body.contains_call("run_bench")
+                    || !main_body.contains_call("black_box")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بنية القياس: يجب أن يستدعي `main` الدالتين `run_bench` و`black_box` مع تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "05_repr_packed_unaligned_read.rs" => {
+                if !parsed.contains_ident("WireFrameHeader")
+                    || !parsed.contains_ident("PackedPayloadLen")
+                    || !parsed.contains_ident("repr")
+                {
+                    return Err(
+                        "انتهاك التخطيط المضغوط: يجب الإبقاء على `WireFrameHeader` و`PackedPayloadLen` وسمات `#[repr(...)]` في التدريب 05."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_ident("derive")
+                    || parsed.contains_ident("Copy")
+                    || parsed.contains_ident("Clone")
+                {
+                    return Err(
+                        "انتهاك قيد `!Copy`: يُمنع إضافة `#[derive(...)]` أو `Copy`/`Clone` للتحايل على `E0793` في التدريب 05."
+                            .to_string(),
+                    );
+                }
+                let read_body = parsed.unique_fn_body(file_name, "read_payload_len")?;
+                if !read_body.has_raw_ref_const()
+                    || !read_body.contains_call("read_unaligned")
+                    || !read_body.has_unsafe_block()
+                {
+                    return Err(
+                        "انتهاك القراءة غير المحاذاة: يجب أن تستخدم `read_payload_len` المعامل `&raw const` مع `read_unaligned` داخل كتلة `unsafe { ... }`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_macro_call("assert_eq")
+                    || !main_compact.contains("size_of::<WireFrameHeader>()")
+                    || !main_compact.contains("read_payload_len(")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يتحقق `main` من `size_of::<WireFrameHeader>()` و`read_payload_len` بـ `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                check_safety_comments_for_unsafe_blocks(raw_src)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_guard_self_tests() {
+        let empty_stub = "fn main() {}";
+        for drill in [
+            "01_cache_line_alignment.rs",
+            "02_target_feature_unsafe_boundary.rs",
+            "03_slice_chunks_tail_handling.rs",
+            "04_fnmut_bench_capture_move.rs",
+            "05_repr_packed_unaligned_read.rs",
+        ] {
+            assert!(
+                verify_drill_source_invariants(drill, empty_stub).is_err(),
+                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+            );
+        }
+
+        let drill04_clone_bypass = concat!(
+            "use std::hint::black_box;\n",
+            "fn run_bench<F: FnMut() -> u64>(iters: u32, mut f: F) -> u64 {\n",
+            "    let mut acc = 0u64;\n",
+            "    for _ in 0..iters { acc = acc.wrapping_add(f()); }\n",
+            "    acc\n",
+            "}\n",
+            "fn main() {\n",
+            "    let data: Vec<u64> = (1..=100).collect();\n",
+            "    let total = run_bench(5, || black_box(data.clone()).iter().sum());\n",
+            "    assert_eq!(total, 5 * 5050);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("04_fnmut_bench_capture_move.rs", drill04_clone_bypass)
+                .is_err(),
+            "يجب رفض التحايل عبر `data.clone()` في التدريب 04"
+        );
+
+        let drill05_missing_safety = concat!(
+            "#[repr(C, packed)]\n",
+            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "struct PackedPayloadLen(u32);\n",
+            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "    let ptr = &raw const hdr.payload_len;\n",
+            "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
+            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
+            "    assert_eq!(read_payload_len(&hdr), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "05_repr_packed_unaligned_read.rs",
+                drill05_missing_safety
+            )
+            .is_err(),
+            "يجب رفض غياب تعليق `// SAFETY:` فوق كتلة `unsafe` في التدريب 05"
+        );
+    }
+
     #[test]
     #[cfg_attr(miri, ignore)]
     fn drills_compile_and_pass() {
-        ex_guard_kit::DrillSuite::new("ex_08", env!("CARGO_MANIFEST_DIR"))
+        assert_drill_guard_self_tests();
+
+        DrillSuite::new("ex_08", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_cache_line_alignment.rs",
                 "02_target_feature_unsafe_boundary.rs",
@@ -61,6 +284,7 @@ mod tests {
                 "04_fnmut_bench_capture_move.rs",
                 "05_repr_packed_unaligned_read.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }

@@ -1000,8 +1000,220 @@ mod tests {
         assert_eq!(committed.receipt(), (7, 500));
     }
 
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_private_witness_constructor.rs" => {
+                if !parsed.contains_ident("NonZeroRate") {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `NonZeroRate` في التدريب 01."
+                            .to_string(),
+                    );
+                }
+                let Some(new_body) = parsed.method_body("NonZeroRate", "new") else {
+                    return Err(
+                        "انتهاك بوابة الإنشاء: يجب الإبقاء على `NonZeroRate::new` في التدريب 01."
+                            .to_string(),
+                    );
+                };
+                if !new_body.sig_contains_ident("Option") {
+                    return Err(
+                        "انتهاك توقيع الباني: يجب أن يعيد `NonZeroRate::new` القيمة `Option<Self>`."
+                            .to_string(),
+                    );
+                }
+                let _ = parsed.unique_fn_body(file_name, "burst_budget")?;
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if main_compact.matches("new(").count() < 2
+                    || !main_compact.contains("burst_budget(")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بوابة الشاهد الخاص في `main`: يجب استخدام `NonZeroRate::new(...)` للتحقق من `0` و`5` واستدعاء `burst_budget` مع `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "02_sealed_typestate_transition.rs" => {
+                if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
+                    return Err(
+                        "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 02."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_pub_sealed_unit_struct("Staged")
+                    || !parsed.has_pub_sealed_unit_struct("Approved")
+                    || !parsed.has_pub_sealed_unit_struct("Released")
+                {
+                    return Err(
+                        "انتهاك ثابت الإغلاق: يجب الإبقاء على الهياكل المختومة `Staged(())` و`Approved(())` و`Released(())`."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_trait_with_supertrait("DeployStage", "sealed::Sealed") {
+                    return Err(
+                        "انتهاك السمة المختومة: يجب الإبقاء على `pub trait DeployStage: sealed::Sealed`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_call("stage")
+                    || !main_body.contains_call("approve")
+                    || !main_body.contains_call("promote")
+                    || !main_compact.contains(".summary()")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك الانتقال الخطّي في `main`: يجب تنفيذ التسلسل `stage -> approve -> promote` والتحقق من `summary()` بـ `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "03_const_generic_bounds_token.rs" => {
+                if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
+                    return Err(
+                        "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                let write_body = parsed.unique_fn_body(file_name, "write_lane")?;
+                if !write_body.sig_contains_ident("FrameCursor")
+                    || !write_body.sig_contains_ident("WIDTH")
+                {
+                    return Err(
+                        "انتهاك توقيع `write_lane`: يجب الإبقاء على المعامل العام الثابت `WIDTH` والنوع `FrameCursor<WIDTH>`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_call("write_lane")
+                    || main_compact.matches("::at(").count() < 2
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك حراسة الحدود في `main`: يجب إنشاء مؤشر عبر `FrameCursor::at` والتحقق من رفض الإزاحة الخارجة واستدعاء `write_lane` مع `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_zero_sized_proof_token_linear.rs" => {
+                if !parsed.has_pub_sealed_unit_struct("WritePermit") {
+                    return Err(
+                        "انتهاك رمز القدرة المختوم: يجب الإبقاء على `pub struct WritePermit(());` في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_ident("derive")
+                    || parsed.contains_ident("Copy")
+                    || parsed.contains_ident("Clone")
+                {
+                    return Err(
+                        "انتهاك خطّية رمز الإثبات: يُمنع إضافة `Copy` أو `Clone` إلى `WritePermit` في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                let Some(append_body) = parsed.method_body("AuditLog", "append_entry") else {
+                    return Err(
+                        "انتهاك بنية السجل: يجب الإبقاء على `AuditLog::append_entry` في التدريب 04."
+                            .to_string(),
+                    );
+                };
+                if !append_body.sig_contains_ident("WritePermit")
+                    || append_body.sig_compact().contains("&WritePermit")
+                {
+                    return Err(
+                        "انتهاك استهلاك الإذن: يجب أن يستهلك `append_entry` المعامل `WritePermit` بالقيمة لا بالمرجع."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if main_body.count_calls("issue_permit") < 2
+                    || main_body.count_calls("append_entry") < 2
+                    || !main_body.body_compact().contains("size_of")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك أحادية الاستخدام في `main`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry` مع التحقق من `size_of` و`assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_guard_self_tests() {
+        let empty_stub = "fn main() {}";
+        for drill in [
+            "01_private_witness_constructor.rs",
+            "02_sealed_typestate_transition.rs",
+            "03_const_generic_bounds_token.rs",
+            "04_zero_sized_proof_token_linear.rs",
+        ] {
+            assert!(
+                verify_drill_source_invariants(drill, empty_stub).is_err(),
+                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+            );
+        }
+
+        let drill02_unsealed_bypass = concat!(
+            "#![forbid(unsafe_code)]\n",
+            "mod deploy {\n",
+            "    pub struct Staged;\n",
+            "    pub struct Approved;\n",
+            "    pub struct Released;\n",
+            "}\n",
+            "fn main() {\n",
+            "    assert_eq!(1, 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_sealed_typestate_transition.rs",
+                drill02_unsealed_bypass
+            )
+            .is_err(),
+            "يجب رفض إزالة الختم من هياكل الحالة في التدريب 02"
+        );
+
+        let drill04_clone_bypass = concat!(
+            "mod audit {\n",
+            "    #[derive(Clone, Copy)]\n",
+            "    pub struct WritePermit(());\n",
+            "    pub struct AuditLog;\n",
+            "    impl AuditLog {\n",
+            "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
+            "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut log = audit::AuditLog;\n",
+            "    let p = log.issue_permit(true).unwrap();\n",
+            "    log.append_entry(p, 1);\n",
+            "    log.append_entry(p, 2);\n",
+            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "04_zero_sized_proof_token_linear.rs",
+                drill04_clone_bypass
+            )
+            .is_err(),
+            "يجب رفض إضافة `Copy`/`Clone` إلى `WritePermit` في التدريب 04"
+        );
+    }
+
     #[test]
     fn drills_compile_and_pass() {
+        assert_drill_guard_self_tests();
+
         ex_guard_kit::DrillSuite::new("ex_12", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_private_witness_constructor.rs",
@@ -1009,6 +1221,7 @@ mod tests {
                 "03_const_generic_bounds_token.rs",
                 "04_zero_sized_proof_token_linear.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }
