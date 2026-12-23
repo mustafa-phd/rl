@@ -181,7 +181,19 @@ mod tests {
         ctrl.set_bits(ENABLE_IRQ | DMA_EN);
         assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
 
+        // التكرار (Idempotency): تفعيل بتّات مفعّلة مسبقًا لا يقلبها (يكشف أخطاء XOR/الجمع)
+        ctrl.set_bits(TX_READY);
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+        ctrl.set_bits(TX_READY | ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+
         ctrl.clear_bits(ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+
+        // التكرار (Idempotency): تصفير بتّات مصفّرة مسبقًا لا يقلبها أو يغيّر البتّات المجاورة
+        ctrl.clear_bits(ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+        ctrl.clear_bits(1 << 7);
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
 
         ctrl.set_bits(0);

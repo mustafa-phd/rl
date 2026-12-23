@@ -73,6 +73,19 @@ fn main() {
 - **حدود `RFC 5321/1035`:** حصر الطول الكلي بـ `254` بايت، والجزء المحلي بـ `64`، وكل مقطع DNS بـ `63` بايت مع توحيد الأحرف الصغيرة يضمن مفتاح هوية حتمي.
 - **الانتقال لترقية الجلسة (`Typestate`):** بعد تطبيع الهوية، نفرض عبر `mod sealed` و`PhantomData<fn() -> State>` أن أي عملية حساسة لا تقبل إلا `AuthSession<MfaVerified>`، مع استهلاك `self` بالقيمة وإصدار رمز جلسة جديد لمنع `Session Fixation`:
 
+```text
+  [Unauthenticated]
+         |  verify_password(self, pwd_ok)   (Move: destroys previous state)
+         v
+  [PasswordVerified]  --X-->  privileged_action(&AuthSession<MfaVerified>)
+         |                    ^ Compile Error E0308 (MFA bypass impossible)
+         |  verify_mfa(self, otp)  (Move + rotate session_token -> defeats Fixation)
+         v
+  [MfaVerified]       ----->  privileged_action(&AuthSession<MfaVerified>)  [OK]
+```
+
+يُترجِم الكود التالي هذا المخطط إلى وحدة `auth` معزولة بـ `mod sealed` ومقارنة ثابتة الزمن للرمز:
+
 ```rust
 mod auth {
     use std::marker::PhantomData;
@@ -146,7 +159,9 @@ fn main() {
 - **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **مقارنة `OTP` الإنتاجية بـ `subtle` وثوابت فك تشفير `JWT` الصارم:**
   - استخدم `subtle::ConstantTimeEq` للمقارنات السرية (`verify_otp_ct` أدناه) بدل المقارنات المعتادة.
-  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية — راجع التنفيذ المرجعي الكامل في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md):
+  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية — راجع التنفيذ المرجعي الكامل في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+
+مثال مقارنة `OTP` الإنتاجية بزمن ثابت عبر `subtle::ConstantTimeEq`:
 
 ```rust,ignore
 // [خارجي: يتطلب subtle = "2"]
@@ -158,7 +173,7 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 ```
 
 **نقطة فحص قبل الخطأ القريب:**
-- **إغلاق النوافذ الزمنية وسقف العمر (`nbf < exp` و`iat: u64` الإلزامي):** فحص `nbf >= exp` يمنع نافذة `[nbf, exp)` فارغة أو معكوسة تحت `2 * leeway`، وإلزام `iat: u64` مع `"iat"` في `set_required_spec_claims` و`iat >= exp` و`iat > now.saturating_add(30)` و`exp.saturating_sub(iat) > 3_600` يمنع الرموز المستقبلية أو مفرطة الطول.
+- **إغلاق تسلسل المصادقة بـ `Typestate` ومنع تثبيت الجلسة:** ختم `AuthState: sealed::Sealed` داخل `mod auth` واستهلاك `self` بالقيمة في `verify_mfa(self, ...)` يمنعان القفز إلى `MfaVerified` أو إعادة استخدام رمز `pre-mfa-*` بعد الترقية؛ وعند إضافة تحقق `JWT` الكامل كما في الدرسين 5.3 و9.2ب تُفرض كذلك شروط `nbf < exp` و`iat < exp` و`iat <= now.saturating_add(30)` وسقف العمر عبر `exp.saturating_sub(iat) > 3_600` و`now.saturating_sub(iat) > 3_600`.
 - **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
 - **توقّع الخطأ القريب:** عند تمرير `&AuthSession<PasswordVerified>` إلى دالة تتطلب `&AuthSession<MfaVerified>`، في أي مرحلة يُرفَض الخطأ؟
 

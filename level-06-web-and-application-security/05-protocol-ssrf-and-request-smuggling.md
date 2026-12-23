@@ -184,6 +184,26 @@ fn main() {
 
 تحدث الثغرة عندما يختلف الوكيل العكسي (`Front-End`) عن الخادم الخلفي (`Back-End`) في تحديد نهاية الطلب الأول وبداية الثاني عبر اتصال `Keep-Alive` مشترك، فيُسمّم المهاجم طلب المستخدم التالي أو يتجاوز قيود الوصول:
 
+```text
+  Attacker sends 1 HTTP/1.1 request with BOTH Content-Length & Transfer-Encoding:
+    POST / HTTP/1.1
+    Content-Length: 6
+    Transfer-Encoding: chunked
+
+    0\r\n\r\nG
+
+  Front-End Proxy (uses Content-Length: 6)       Back-End Server (uses TE: chunked)
+  +--------------------------------------+       +----------------------------------+
+  | Forwards all 6 bytes ("0\r\n\r\nG")  | ----> | Reads "0\r\n\r\n" -> Request 1   |
+  | on shared Keep-Alive TCP socket      |       | Leaves "G" buffered in socket!   |
+  +--------------------------------------+       +----------------------------------+
+                                                               |
+  Next Victim Request: "GET /profile ..." ---------------------+
+                                                               v
+                                                 Back-End parses: "GGET /profile ..."
+                                                 (Desync -> Request Queue Poisoning!)
+```
+
 | النمط | حمولة الهجوم على مستوى البروتوكول (Wire Payload) | سبب الاختلاف وثابت الحماية في Rust (`RFC 9112/9113` و`hyper`) |
 | --- | --- | --- |
 | **`CL.TE`** | `Content-Length: 6` + `Transfer-Encoding: chunked` وجسم `0\r\n\r\nG` (الوكيل يمرّر 6 بايتات، الخلفي ينهي الطلب عند `0\r\n\r\n` ويُلحق `G` بأول طلب الضحية التالي!) | `RFC 9112 §6.3`: **رفض فوري** لأي طلب يجمع `Content-Length` مع `Transfer-Encoding` بدل الترجيح بينهما |

@@ -21,52 +21,30 @@ pub const IPPROTO_TCP: u8 = 6;
 pub const IPPROTO_UDP: u8 = 17;
 pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 
-/// رشّح حزمة شبكة خام وفق قيود مدقّق eBPF (فحص حدود صريح عبر `checked_add`، حلقات محدودة،
+/// رشّح حزمة شبكة خام وفق قيود مدقّق eBPF (حساب إزاحات محروس من الفيضان، حلقات محدودة،
 /// سياسة إغلاق آمن **Fail-Closed** للترويسات المبتورة/المشوّهة، وبلا `panic!`).
 ///
-/// القواعد المطلوبة بالترتيب:
-/// 1. **ترويسة Ethernet (14 بايت):** إذا كان `pkt.len() < ETH_HLEN` فأعد `XdpAction::Drop` (Fail-Closed).
-///    اقرأ `ethertype = u16::from_be_bytes([pkt[12], pkt[13]])` واجعل `offset = ETH_HLEN`.
-/// 2. **تقشير وسوم 802.1Q (`0x8100`) وQinQ (`0x88A8`) بسقف محدود (`MAX_VLAN_TAGS = 2`):**
-///    - كرّر حتى `MAX_VLAN_TAGS` مرات: طالما `ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD`:
-///      احسب `next_offset = offset.checked_add(VLAN_TAG_LEN)`؛ إذا فاض أو تجاوز `pkt.len()`
-///      فأعد `XdpAction::Drop` (وسم VLAN مبتور). ثم اقرأ الـ `ethertype` الداخلي من
-///      `[pkt[offset + 2], pkt[offset + 3]]` وحدّث `offset = next_offset`.
-///    - بعد الحلقة، إذا بقي `ethertype` يساوي `ETH_P_8021Q` أو `ETH_P_8021AD` (أكثر من وسمَين)
-///      فأعد `XdpAction::Drop` لمنع التحايل بتكديس وسوم VLAN.
-/// 3. **توزيع الطبقة الثالثة (`ethertype`):**
-///    - **`ETH_P_IPV4` (`0x0800`):**
-///      - تحقّق بـ `checked_add(IPV4_MIN_HLEN)` أن `offset + 20 <= pkt.len()` وإلا أعد `Drop`.
-///      - استخرج `version = pkt[offset] >> 4` و`ihl = (pkt[offset] & 0x0F) as usize`؛
-///        إذا كان `version != 4 || ihl < 5` فأعد `Drop`.
-///      - احسب `ipv4_hlen = ihl * 4` و`l4_offset = offset.checked_add(ipv4_hlen)`؛
-///        إذا تجاوز `pkt.len()` فأعد `Drop`.
-///      - تحقّق من إزاحة التجزئة ذات 13-بت في البايتَين `6..8`: إذا كان
-///        `(u16::from_be_bytes([pkt[offset + 6], pkt[offset + 7]]) & 0x1FFF) != 0`
-///        (شظية IPv4 غير أولية لا تحمل ترويسة L4) فأعد `Drop`، بينما تستمر الحزم غير المجزّأة
-///        (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000`، `frag_offset == 0`) بشكل طبيعي.
-///      - اقرأ `proto = pkt[offset + 9]`؛ إذا لم يكن `IPPROTO_TCP` أو `IPPROTO_UDP` فأعد `Pass`.
-///    - **`ETH_P_IPV6` (`0x86DD`):**
-///      - تحقّق بـ `checked_add(IPV6_HLEN)` أن `offset + 40 <= pkt.len()` وإلا أعد `Drop`.
-///      - تحقّق أن `version = pkt[offset] >> 4` يساوي `6` وإلا أعد `Drop`.
-///      - اقرأ `next_header = pkt[offset + 6]` (وتقع عناوين المصدر/الوجهة 128-بت في
-///        `offset + 8..offset + 24` و`offset + 24..offset + 40`)؛ إذا لم يكن `next_header`
-///        يساوي `IPPROTO_TCP` أو `IPPROTO_UDP` فأعد `Pass`.
-///      - اجعل `l4_offset = offset + IPV6_HLEN`.
-///    - **أي `ethertype` آخر (مثل ARP `0x0806`):** أعد `XdpAction::Pass`.
-/// 4. **منفذ الوجهة (L4) وقائمة الحظر المحدودة:**
-///    - تحقّق بـ `l4_offset.checked_add(L4_PORTS_LEN)` أن `l4_offset + 4 <= pkt.len()` وإلا أعد `Drop`.
-///    - استخرج `dst_port = u16::from_be_bytes([pkt[l4_offset + 2], pkt[l4_offset + 3]])`.
-///    - مرّ بحلقة محدودة على `BLOCKED_PORTS`؛ إذا طابق `dst_port` أي منفذ محظور فأعد `Drop` وإلا `Pass`.
+/// ثوابت البروتوكول والأمان:
+/// 1. **Ethernet (`ETH_HLEN = 14`):** الإطارات المبتورة تُسقَط (`Drop`)؛ يُقرأ `EtherType` بترتيب الشبكة (Big-Endian) عند البايتَين `12..14`.
+/// 2. **وسوم `802.1Q` (`0x8100`) و`QinQ` (`0x88A8`) بسقف `MAX_VLAN_TAGS = 2`:**
+///    - قشّر حتى وسمين (`VLAN_TAG_LEN = 4` لكل وسم، و`EtherType` الداخلي في آخر بايتين من الوسم).
+///    - أي وسم مبتور أو تكديس يتجاوز وسمين يُسقَط (`Drop`).
+/// 3. **الطبقة الثالثة (`L3`):**
+///    - **`ETH_P_IPV4`:** طول أساسي `20` بايت، `version == 4`، `IHL >= 5`، اكتمال طول الترويسة الكامل (`IHL * 4`) داخل الحزمة،
+///      ورفض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`.
+///      البروتوكولات غير `TCP`/`UDP` في حزمة IPv4 سليمة تمرّ (`Pass`).
+///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6`؛ قيم `next_header` (البايت `6`) غير `TCP`/`UDP` تمرّ (`Pass`).
+///    - **أي `EtherType` غير IP (مثل `ARP`):** يمرّ (`Pass`).
+/// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
+///    - يشترط اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) وإلا `Drop`.
+///    - الترشيح يطبَّق على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
 ///
 /// **تنبيه أمني:** يُسقِط هذا المرشّح شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed،
 /// لكنه يمرّر قيم `next_header` في IPv6 غير TCP/UDP كما هي؛ لذا يجب على جدران حماية XDP الإنتاجية
 /// معالجة ترويسات امتداد IPv6 بحلقة محدودة السقف (أو إسقاطها Fail-Closed).
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    todo!(
-        "نفّذ تقشير 802.1Q/QinQ (حد أقصى 2) وتحليل IPv4/IPv6 وTCP/UDP بسياسة Fail-Closed وبلا panic!"
-    )
+    todo!("نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان بسياسة Fail-Closed وبلا panic!")
 }
 
 #[cfg(test)]
@@ -268,6 +246,43 @@ mod tests {
             xdp_filter_packet(&trunc_icmp_opts[..ETH_HLEN + 6 * 4 - 1]),
             XdpAction::Drop
         );
+
+        // بتر ترويسات IPv4 وخياراتها وIPv6 وL4 خلف وسم 802.1Q مفرد ووسمَي QinQ مزدوجين
+        let single_vlan: &[(u16, u16)] = &[(ETH_P_8021Q, 100)];
+        let qinq_vlans: &[(u16, u16)] = &[(ETH_P_8021AD, 10), (ETH_P_8021Q, 20)];
+        for vlans in [single_vlan, qinq_vlans] {
+            let l3_off = ETH_HLEN + vlans.len() * VLAN_TAG_LEN;
+
+            let (v4_vlan, _) = build_ipv4_packet(vlans, 5, IPPROTO_TCP, 0, 443);
+            assert_eq!(
+                xdp_filter_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+
+            let (v4_opts_vlan, _) = build_ipv4_packet(vlans, 6, IPPROTO_UDP, 0, 443);
+            assert_eq!(
+                xdp_filter_packet(&v4_opts_vlan[..l3_off + 6 * 4 - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_opts_vlan[..l3_off + 6 * 4 + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+
+            let (v6_vlan, _) = build_ipv6_packet(vlans, IPPROTO_TCP, 0, 443);
+            assert_eq!(
+                xdp_filter_packet(&v6_vlan[..l3_off + IPV6_HLEN - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                xdp_filter_packet(&v6_vlan[..l3_off + IPV6_HLEN + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+        }
 
         let (mut frag_icmp, len_frag_icmp) = build_ipv4_packet(&[], 5, 1, 0, 23);
         frag_icmp[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0001u16.to_be_bytes());

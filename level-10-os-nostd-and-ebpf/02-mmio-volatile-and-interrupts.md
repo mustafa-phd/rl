@@ -310,6 +310,16 @@ fn main() {
 
 ## تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 
+```text
+  CPU Core (Rust)                 D-Cache / Store Buffer              RAM / Peripheral
+  ───────────────                 ──────────────────────              ────────────────
+  write_volatile(Doorbell) ──X──> (ممنوع الحذف/الدمج بـ LLVM) ──────> [Device-nGnRnE / UC]
+  TX Buffer Write ──────────────> [Dirty Cache Line]
+                                         │ D-Cache Clean + DSB sy
+                                         ▼
+                                    RAM (مُحدَّث) ◄────────────────── DMA Engine يقرأ البيانات
+```
+
 وحدة **DMA (Direct Memory Access)** تنقل البيانات مباشرةً بين المحيطيات و`RAM` دون المرور بنواة المعالج — وغالبًا **دون المرور بكاش البيانات (`D-Cache`)** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش.
 
 لذلك فإن `core::sync::atomic::fence(Ordering::SeqCst)` (المُستخدم في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) كبديل تمثيلي للمحاكاة في RAM فقط) **لا يكفي أبدًا** على عتاد DMA حقيقي؛ لأنه يرتّب الذرّيات داخل نطاق النوى فقط (مثل `dmb ish` على AArch64):

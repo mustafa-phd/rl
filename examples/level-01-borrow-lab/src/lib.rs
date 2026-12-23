@@ -174,6 +174,38 @@ mod tests {
     }
 
     #[test]
+    fn redact_token_handles_unicode_horizontal_whitespace_and_newline_boundaries() {
+        let nbsp_after_eq = redact_token("token=\u{00A0}sec123");
+        assert!(matches!(nbsp_after_eq, Cow::Owned(_)));
+        assert!(!nbsp_after_eq.contains("sec123"));
+        assert_eq!(nbsp_after_eq, "token=[REDACTED]");
+
+        let unicode_before_eq = redact_token("token\u{00A0}=\u{2003}sec123 next=ok");
+        assert!(matches!(unicode_before_eq, Cow::Owned(_)));
+        assert!(!unicode_before_eq.contains("sec123"));
+        assert_eq!(unicode_before_eq, "token=[REDACTED] next=ok");
+
+        let unicode_before_colon = redact_token("header token\u{2009}:\u{00A0}sec456, region=eu");
+        assert!(matches!(unicode_before_colon, Cow::Owned(_)));
+        assert!(!unicode_before_colon.contains("sec456"));
+        assert_eq!(unicode_before_colon, "header token:[REDACTED], region=eu");
+
+        // لا يجوز عبور نهاية السطر (\n أو \r) لحجب السطر التالي.
+        let newline_boundary = redact_token("token=\nnext=ok");
+        assert!(matches!(newline_boundary, Cow::Owned(_)));
+        assert_eq!(newline_boundary, "token=[REDACTED]\nnext=ok");
+
+        let crlf_boundary = redact_token("token=\r\nnext=ok");
+        assert!(matches!(crlf_boundary, Cow::Owned(_)));
+        assert_eq!(crlf_boundary, "token=[REDACTED]\r\nnext=ok");
+
+        // الحفاظ على Cow::Borrowed عند عدم وجود مفتاح token حتى مع وجود مسافات Unicode.
+        let clean_unicode_ws = redact_token("user=\u{00A0}alice\u{2003}role=reader");
+        assert!(matches!(clean_unicode_ws, Cow::Borrowed(_)));
+        assert_eq!(clean_unicode_ws, "user=\u{00A0}alice\u{2003}role=reader");
+    }
+
+    #[test]
     fn ingest_batch_recovers_from_malformed_lines_and_tracks_refcell_metrics() {
         let batch = "\
 2026-12-21T10:00Z|INFO|gateway|طلب سليم من العميل 🦀

@@ -156,6 +156,15 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), tokio:
 
 ### سلامة الإلغاء (Cancellation Safety) في `tokio::select!`
 
+```text
+غير آمن (read_exact داخل select!):
+  [وصلت "AB"] ─► مخزن محلي داخل Future ─► فاز فرع آخر ─► drop(Future) ─► ضاعت "AB" للأبد!
+
+آمن للإلغاء (read_buf + BytesMut خارج select!):
+  [وصلت "AB"] ─► buf (خارج select!) ─► فاز فرع آخر ─► drop(Future) ─► "AB" محفوظة في buf
+  [وصلت "CD"] ─► تُلحق بـ buf       ─► يكتمل الإطار "ABCD" دون فقدان بايت واحد!
+```
+
 إلغاء أي `Future` في Rust يحدث **بإسقاطه (`drop`) فورًا عند نقطة التعليق `.await` الحالية**: أي شيفرة تلي `.await` **لن تُنفَّذ أبدًا**، ولا يعمل سوى `Drop::drop` للحقول الحية داخل المتغيّر (`variant`) النشط من آلة الحالات. داخل `tokio::select!`: عندما يفوز أحد الفروع تُسقَط الفروع الخاسرة فورًا وتُفقد أي حالة داخلية غير محفوظة خارجها.
 
 | العملية داخل فرع `select!` | آمنة للإلغاء؟ | السلوك عند الإسقاط (`drop`) والبديل الآمن |
@@ -585,7 +594,7 @@ fn main() {
 ```
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send`) و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` (إسقاط `Future` مثبَّت بـ `Pin` دون فقدان بايتات) في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics async_locks::`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs)، وأصلح تدريب `MutexGuard` عبر `.await` في [`ex-04-atomics/drills/05_mutex_guard_across_await.rs`](../exercises/ex-04-atomics/drills/05_mutex_guard_across_await.rs).
 
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.

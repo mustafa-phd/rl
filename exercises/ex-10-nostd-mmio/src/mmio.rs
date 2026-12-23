@@ -46,32 +46,31 @@ impl<T: Copy> VolatileReg<T> {
 }
 
 impl VolatileReg<u32> {
-    /// فعّل البتّات المحددة في `mask` (`val | mask`) دون المساس بالبتّات الأخرى.
+    /// فعّل البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` دون المساس بالبتّات الأخرى.
     ///
-    /// تلميح: استخدم `self.modify(|val| val | mask)` لضمان قراءة وكتابة `volatile`.
-    #[allow(unused_variables)]
+    /// يجب أن تكون العملية متكرّرة الأثر (**Idempotent**): تفعيل بتّ مفعّل مسبقًا لا يقلبه.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn set_bits(&mut self, mask: u32) {
-        todo!("فعّل بتّات mask عبر self.modify باستخدام read_volatile/write_volatile")
+        todo!("نفّذ تفعيل البتّات المحددة بدورة RMW متطايرة دون المساس ببقية البتّات")
     }
 
-    /// صفّر البتّات المحددة في `mask` (`val & !mask`) مع الإبقاء على البتّات الأخرى سليمة.
+    /// صفّر البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` مع الإبقاء على البتّات الأخرى سليمة.
     ///
-    /// تلميح: استخدم `self.modify(|val| val & !mask)`.
-    #[allow(unused_variables)]
+    /// يجب أن تكون العملية متكرّرة الأثر (**Idempotent**): تصفير بتّ مصفّر مسبقًا لا يقلبه.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn clear_bits(&mut self, mask: u32) {
-        todo!("صفّر بتّات mask عبر self.modify دون تغيير بقية البتّات")
+        todo!("نفّذ تصفير البتّات المحددة بدورة RMW متطايرة دون المساس ببقية البتّات")
     }
 
     /// انتظر جاهزية أي بت من `mask` ضمن سقف محاولات محدود `max_polls`.
     ///
-    /// القواعد المطلوبة:
-    /// - كرّر حتى `max_polls` مرة (إذا كان `max_polls == 0` فأعد `false` فورًا).
-    /// - في كل دورة اقرأ السجل عبر `self.read()`؛ إذا كان `(val & mask) != 0` فأعد `true`.
-    /// - وإلا استدعِ `core::hint::spin_loop()` لتخفيف ضغط خط الأنابيب أثناء الانتظار النشط.
-    /// - عند استنفاد المحاولات أعد `false` لمنع التعليق الأبدي.
-    #[allow(unused_variables)]
+    /// الثوابت المطلوبة:
+    /// - إذا كان `max_polls == 0` فأعد `false` فورًا دون قراءة السجل.
+    /// - في كل دورة حتى `max_polls` اقرأ السجل بقراءة متطايرة وأعد `true` فور تفعيل أي بت من `mask`.
+    /// - استخدم إشارة تخفيف الانتظار النشط للمعالج بين الدورات، وأعد `false` عند استنفاد الميزانية لمنع التعليق الأبدي.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
-        todo!("اقرأ السجل بـ self.read() حتى max_polls واستخدم core::hint::spin_loop()")
+        todo!("نفّذ الانتظار المحدود بـ max_polls مع قراءة متطايرة وتخفيف الانتظار النشط")
     }
 }
 
@@ -93,7 +92,19 @@ mod tests {
         ctrl.set_bits(ENABLE_IRQ | DMA_EN);
         assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
 
+        // التكرار (Idempotency): تفعيل بتّات مفعّلة مسبقًا لا يقلبها (يكشف أخطاء XOR/الجمع)
+        ctrl.set_bits(TX_READY);
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+        ctrl.set_bits(TX_READY | ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
+
         ctrl.clear_bits(ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+
+        // التكرار (Idempotency): تصفير بتّات مصفّرة مسبقًا لا يقلبها أو يغيّر البتّات المجاورة
+        ctrl.clear_bits(ENABLE_IRQ);
+        assert_eq!(ctrl.read(), TX_READY | DMA_EN);
+        ctrl.clear_bits(1 << 7);
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
     }
 

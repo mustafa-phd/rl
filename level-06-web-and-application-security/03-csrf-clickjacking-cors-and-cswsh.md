@@ -42,7 +42,7 @@ fn main() {
 
 ### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
 
-### كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟
+#### كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟
 
 يجمع المثال المستقل أدناه `compute_mac` مع مقارنة `ct_eq` ثابتة الزمن (للمرجع القياسي لبدائيات الزمن الثابت و`subtle::ConstantTimeEq` راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)) ومع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
 
@@ -204,6 +204,26 @@ fn main() {
 ---
 
 ## مكدّس الدفاع متعدد الطبقات (`Defense-in-Depth Stack`)
+
+```text
+  Browser Request (POST /transfer)
+         |
+         v
+  [1] Cookie: __Host-sid; HttpOnly; Secure; SameSite=Lax/Strict
+         |  (blocks cross-site form POST; NOT subdomain tossing)
+         v
+  [2] Fetch Metadata: Sec-Fetch-Site == "same-origin" (fail-closed on mutating)
+         |  (blocks cross-site & same-site/subdomain mutations)
+         v
+  [3] Origin / CORS Policy: exact allowlist match (reject "*", "null" w/ creds)
+         |  (blocks CSWSH & cross-origin credentialed reads)
+         v
+  [4] HMAC Session-Bound Double-Submit Token: ct_eq(cookie, header) + HMAC(sid, nonce)
+         |  (blocks Subdomain Cookie Tossing & stateless replay)
+         v
+  [5] Response Headers: CSP frame-ancestors 'none' + X-Frame-Options: DENY
+            (blocks Clickjacking framing of legitimate CSRF-bearing UI)
+```
 
 1. **سمة `SameSite` في الكوكيز وتحفّظات `Lax`:**
    - **`Strict`:** لا يُرسل الكوكي في أي طلب خارجي (حتى عند النقر على رابط من بريد إلكتروني، ما قد يكسر تجربة الدخول).

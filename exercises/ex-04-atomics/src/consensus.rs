@@ -16,19 +16,19 @@ use std::collections::BTreeMap;
 /// احسب `(quorum, max_crash_faults)` لعنقود Raft من `_nodes` عقدة.
 ///
 /// - إذا كان `_nodes == 0`، أعد `None`.
-/// - وإلا: `quorum = nodes / 2 + 1` و `max_faults = nodes - quorum`، وأعد `Some((quorum, max_faults))`.
+/// - وإلا أعد أصغر نصاب أغلبية يضمن تقاطع أي نصابين في عقدة واحدة على الأقل (`2 * q > n`)
+///   مع أقصى عدد أعطال تعطل (`CFT`) يتحمّله العنقود.
 pub fn raft_quorum(_nodes: usize) -> Option<(usize, usize)> {
-    todo!("أعد None عند 0، وإلا Some((nodes / 2 + 1, nodes - quorum))")
+    todo!("احسب نصاب الأغلبية وأقصى عدد أعطال تعطل لـ Raft")
 }
 
-/// احسب `(quorum, max_byzantine_faults)` لنظام BFT من `_nodes` عقدة.
+/// احسب `(quorum, max_byzantine_faults)` لنظام BFT (بأسلوب PBFT/HotStuff) من `_nodes` عقدة.
 ///
 /// - إذا كان `_nodes < 4`، أعد `None` (لا يمكن تحمّل أي عقدة بيزنطية بأقل من 4 عقد).
-/// - وإلا: `f = (nodes - 1) / 3` و `quorum = nodes - f`، وأعد `Some((quorum, f))`.
-///   (تتطابق `nodes - f` مع `2 * f + 1` فقط عند `3 * f + 1`، وتضمن أمان تقاطع النصاب
-///   `2 * q - n >= f + 1` والحيوية لكل العناقيد غير المضاعفة مثل `n = 5` و `n = 6`.)
+/// - وإلا أعد أقصى عدد أعطال بيزنطية `f < n / 3` وأصغر نصاب `q` يضمن تقاطع أي نصابين
+///   في عقدة صادقة واحدة على الأقل (`2 * q - n >= f + 1`) مع حفظ الحيوية عند صمت `f` عقدة.
 pub fn bft_quorum(_nodes: usize) -> Option<(usize, usize)> {
-    todo!("أعد None إذا كان nodes < 4، وإلا احسب f = (nodes - 1) / 3 و quorum = nodes - f")
+    todo!("احسب نصاب BFT وأقصى عدد أعطال بيزنطية")
 }
 
 /// مولّد أرقام شبه عشوائية حتمي (`SplitMix64`) مخصّص للمحاكاة الحتمية (`DST`).
@@ -65,22 +65,20 @@ impl ElectionSafetyTracker {
     /// - إذا كان نفس `_node_id` مسجّلًا بالفعل لهذه الدورة: أعد `Ok(())`.
     /// - إذا وُجد قائد مختلف `existing` في نفس الدورة: أعد `Err((existing, _node_id))` (انقسام قيادة!).
     pub fn record_leader(&mut self, _term: u64, _node_id: usize) -> Result<(), (usize, usize)> {
-        todo!("تحقق من leaders_by_term لضمان عدم وجود قائدين مختلفين في نفس الدورة")
+        todo!("افرض ثابت Election Safety دون استبدال القائد المسجّل")
     }
 }
 
 /// محاكاة انتخاب حتمية ببذرة `_seed` عبر `_rounds` دورات لعنقود من `_nodes` عقدة.
 ///
 /// - إذا كان `_nodes < 3` أو `_rounds == 0`، أعد `Vec::new()`.
-/// - احسب `quorum = nodes / 2 + 1`، وابدأ `let mut rng = _seed;` و `ElectionSafetyTracker::new()`.
-/// - في كل دورة `term` من `1..=(_rounds as u64)`:
+/// - في كل دورة `term` ضمن `1..=(_rounds as u64)`:
 ///   - تصوّت كل عقدة `0.._nodes` لمرشّح `(next_splitmix64(&mut rng) as usize) % _nodes`
-///     مع تجميع الأصوات في `BTreeMap<usize, usize>` (ممنوع `HashMap`).
-///   - إذا بلغ أي مرشّح `votes >= quorum`، سجّله في `ElectionSafetyTracker::record_leader`
-///     (يجب أن ينجح بـ `Ok(())`) وأضف `(term, winner)` إلى الأثر المُعاد.
-/// - أعد متجه `(term, leader_id)` بالترتيب الحتمي.
+///     مع تجميع الأصوات حتميًا دون `HashMap`.
+///   - إذا بلغ مرشّح نصاب الأغلبية، سجّله عبر `ElectionSafetyTracker` وأضف `(term, winner)` للأثر.
+/// - أعد متجه `(term, leader_id)` بترتيب الدورات الحتمي.
 pub fn seeded_dst_election_trace(_seed: u64, _nodes: usize, _rounds: usize) -> Vec<(u64, usize)> {
-    todo!("نفّذ جولات التصويت الحتمية بـ next_splitmix64 و BTreeMap و ElectionSafetyTracker")
+    todo!("نفّذ محاكاة الانتخاب الحتمية بالبذرة مع فرض Election Safety")
 }
 
 #[cfg(test)]

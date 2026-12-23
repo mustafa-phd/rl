@@ -68,6 +68,15 @@ fn main() {
 
 ## مقارنة أدوات التزامن النظمي
 
+```text
+thread::spawn(move || ...)  ──► قد يعيش أطول من الدالة ──► يشترط F: Send + 'static (يحتاج Arc/ملكية)
+
+thread::scope(|s| {
+    s.spawn(|| &data[..2]); ──┐
+    s.spawn(|| &data[2..]); ──┼──► ينتظر النطاق كل الخيوط تلقائيًا قبل الخروج
+});  ◄────────────────────────┘    (لا حاجة لـ 'static أو Arc؛ استعارة &data آمنة)
+```
+
 | الأداة | القاعدة | متى تختارها؟ |
 | --- | --- | --- |
 | **`thread::scope`** | تستعير مراجع محلية بدون `'static` أو `Arc` | تقسيم عمل متوازٍ داخل دالة والانتظار قبل الخروج |
@@ -140,7 +149,7 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `scoped_parallel_max` (`thread::scope`) و `bounded_try_send_and_drain` (`mpsc::sync_channel`) من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/threads.rs`](../exercises/ex-04-atomics/src/threads.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `scoped_parallel_max` و `bounded_try_send_and_drain` في [`ex-04-atomics/src/threads.rs`](../exercises/ex-04-atomics/src/threads.rs)، وأصلح تدريبات تشخيص المترجم (`01`–`03`) في [`ex-04-atomics/drills/`](../exercises/ex-04-atomics/drills/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 

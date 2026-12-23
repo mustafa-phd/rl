@@ -42,26 +42,20 @@ impl Future for SumFuture {
 
     /// تقدّم خطوة واحدة في كل استطلاع:
     ///
-    /// - إذا كان `self.n == 0`: أعد `Poll::Ready(self.acc)`.
-    /// - وإلا: أضف `self.n` إلى `self.acc`، أنقص `self.n` بمقدار 1، استدعِ
-    ///   `cx.waker().wake_by_ref()` لإعلام المنفّذ، ثم أعد `Poll::Pending`.
-    ///
-    /// تلميح: `SumFuture` يطبّق `Unpin` تلقائيًا، لذا `let this = self.get_mut();` آمن تمامًا.
+    /// - إذا كان `self.n == 0`: أعد `Poll::Ready(self.acc)` دون إيقاظ إضافي.
+    /// - وإلا: أضف `self.n` إلى `self.acc`، أنقص `self.n` بمقدار 1، أشعر المنفّذ عبر `Waker`
+    ///   للتنازل التعاوني، ثم أعد `Poll::Pending`.
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        todo!("نفّذ خطوة poll واحدة مع Poll::Pending واستدعاء wake_by_ref حتى n == 0")
+        todo!("نفّذ خطوة poll واحدة مع التنازل التعاوني حتى n == 0")
     }
 }
 
-/// شغّل `Future` جاهزًا محليًا حتى يُعيد `Poll::Ready` بصفر `unsafe` وبصفر تبعيات خارجية.
+/// شغّل `Future` محليًا حتى يُعيد `Poll::Ready` بصفر `unsafe` وبصفر تبعيات خارجية.
 ///
-/// - أنشئ `Context::from_waker(std::task::Waker::noop())` (أو عبر `Arc` يطبّق `std::task::Wake`).
-/// - ثبّت `_fut` على المكدس بـ `let mut fut = std::pin::pin!(fut);`.
-/// - استطلع `fut.as_mut().poll(&mut cx)` داخل حلقة حتى تحصل على `Poll::Ready(val)`.
-///
-/// **حدّ تعليمي:** هذا المنفّذ بالاستطلاع النشط مخصّص لـ `Future` محلية في الاختبارات فقط،
-/// وليس بديلًا عن مفاعل I/O الإنتاجي مثل Tokio.
+/// **حدّ تعليمي:** هذا المنفّذ بالاستطلاع المحلي مخصّص لاختبار الـ `Future`s المحلية،
+/// وليس بديلًا عن مفاعل I/O غير حاجب.
 pub fn poll_to_ready<F: Future>(_fut: F) -> F::Output {
-    todo!("ثبّت الـ Future بـ std::pin::pin! واستطلعه بـ Waker::noop() حتى Poll::Ready")
+    todo!("ثبّت الـ Future واستطلعه محليًا بصفر unsafe حتى Poll::Ready")
 }
 
 /// آلة حالات `enum` من مرحلتين تحاكي تفكيك `rustc` لدالة `async fn` ذات نقطتَي `.await`:
@@ -91,31 +85,18 @@ impl Future for TwoStageStateMachine {
     type Output = u32;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        todo!(
-            "نفّذ انتقالات Start -> AwaitingFirst -> AwaitingSecond -> Done مع wake_by_ref عند كل Pending"
-        )
+        todo!("نفّذ انتقالات آلة الحالات مع الإيقاظ التعاوني والذعر عند الاستطلاع بعد Done")
     }
 }
 
 /// شغّل `Future` حتى `Poll::Ready` عبر منفّذ مفاعل بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء الانتظار).
 ///
-/// لماذا يختلف عن `poll_to_ready`؟ الدوران النشط بـ `Waker::noop()` يستهلك نواة المعالج كاملةً
-/// أثناء انتظار `Poll::Pending`، بينما ينام `block_on_reactor` على قناة `std::sync::mpsc` حتى يُوقظه
-/// المفاعل عبر `Waker::wake()`.
-///
-/// خطوات التنفيذ المطلوبة:
-/// 1. عرّف هيكل إشارة داخلي مثل `struct ReadySignal(std::sync::mpsc::Sender<()>)` يطبّق `std::task::Wake`
-///    بحيث يرسل `()` في `wake` و `wake_by_ref`.
-/// 2. أنشئ قناة `(tx, rx) = std::sync::mpsc::channel()`، وابنِ `Waker::from(Arc::new(ReadySignal(tx)))`
-///    ثم `Context::from_waker(&waker)`.
-/// 3. ثبّت `_fut` على المكدس عبر `let mut fut = std::pin::pin!(fut);`.
-/// 4. في حلقة: استطلع `fut.as_mut().poll(&mut cx)`:
-///    - عند `Poll::Ready(val)` أعد `val`.
-///    - عند `Poll::Pending` انتظر إشارة الاستيقاظ عبر `rx.recv().expect("lost wakeup")`.
+/// المتطلبات:
+/// - عند `Poll::Pending` يجب أن ينام الخيط على بدائية تزامن نظامية حتى يُوقظه الـ `Waker`
+///   (لا يجوز الدوران النشط `Busy-Spin`؛ يتحقّق الاختبار أن عدد الاستطلاعات لمستقبِل مؤجّل لا يتجاوز 2).
+/// - يجب دعم كلّ من `Waker::wake` و `Waker::wake_by_ref` (بما فيها المهام التي توقظ نفسها تعاونيًا).
 pub fn block_on_reactor<F: Future>(_fut: F) -> F::Output {
-    todo!(
-        "نفّذ std::task::Wake مع std::sync::mpsc وثبّت fut بـ std::pin::pin! وانتظر rx.recv() عند Poll::Pending"
-    )
+    todo!("ابنِ منفّذًا نائمًا يربط std::task::Wake ببدائية تزامن نظامية بصفر unsafe")
 }
 
 #[cfg(test)]
