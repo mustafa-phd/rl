@@ -185,37 +185,51 @@ fn main() {
 ```rust
 use std::path::{Component, Path, PathBuf};
 
-/// يضم مسارًا غير موثوق إلى `base` بأمان: يقبل فقط المقاطع الطبيعية (`Component::Normal`)
-/// ويرفض المسارات المطلقة (`/etc/passwd`) أو بادئات Windows أو الصعود للأعلى (`..`).
-fn safe_join(base: &Path, untrusted: &Path) -> Option<PathBuf> {
-    let mut out = base.to_path_buf();
-    for comp in untrusted.components() {
+/// يبني مسار ملف أصول ثابتة تحت `root`: يقبل المقاطع الطبيعية فقط ويرفض المسارات المطلقة
+/// أو بادئات الأقراص أو الصعود بـ `..`، ثم يتحقق من امتداد الملف المسموح.
+fn resolve_static_asset(
+    root: &Path,
+    requested: &Path,
+    allowed_ext: &str,
+) -> Result<PathBuf, &'static str> {
+    let mut resolved = root.to_path_buf();
+    for comp in requested.components() {
         match comp {
-            Component::Normal(seg) => out.push(seg),
+            Component::Normal(seg) => resolved.push(seg),
             Component::CurDir => {} // تجاهل `.` غير الضار
-            // رفض أي جذر `/` أو بادئة قرص `C:` أو صعود `..`
-            Component::RootDir | Component::Prefix(_) | Component::ParentDir => return None,
+            Component::RootDir | Component::Prefix(_) => return Err("مسار مطلق مرفوض"),
+            Component::ParentDir => return Err("محاولة صعود خارج الجذر مرفوضة"),
         }
     }
-    Some(out)
+    match resolved.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext == allowed_ext => Ok(resolved),
+        _ => Err("امتداد غير مسموح"),
+    }
 }
 
 fn main() {
-    let base = Path::new("/var/app/uploads");
+    let root = Path::new("/srv/static");
     let untrusted_abs = Path::new("/etc/passwd");
 
     // ⚠️ الفخّ: عند قدوم مسار مطلق من مدخلات التشغيل، تستبدل join المسار الأساسي بالكامل!
-    let trapped = base.join(untrusted_abs);
+    let trapped = root.join(untrusted_abs);
     assert_eq!(trapped, Path::new("/etc/passwd"));
 
-    // ✅ التحقق الآمن يرفض الاستبدال المطلق ويرفض الصعود بـ `..`
-    assert_eq!(safe_join(base, untrusted_abs), None);
-    assert_eq!(safe_join(base, Path::new("../secrets.env")), None);
+    // ✅ التحقق الآمن يرفض الاستبدال المطلق والصعود بـ `..` والامتدادات غير المسموحة
+    assert_eq!(resolve_static_asset(root, untrusted_abs, "png"), Err("مسار مطلق مرفوض"));
     assert_eq!(
-        safe_join(base, Path::new("avatars/user1.png")),
-        Some(PathBuf::from("/var/app/uploads/avatars/user1.png"))
+        resolve_static_asset(root, Path::new("../secrets.png"), "png"),
+        Err("محاولة صعود خارج الجذر مرفوضة")
     );
-    println!("trapped={} | safe_join verified", trapped.display());
+    assert_eq!(
+        resolve_static_asset(root, Path::new("icons/logo.svg"), "png"),
+        Err("امتداد غير مسموح")
+    );
+    assert_eq!(
+        resolve_static_asset(root, Path::new("icons/logo.png"), "png"),
+        Ok(PathBuf::from("/srv/static/icons/logo.png"))
+    );
+    println!("trapped={} | static asset resolver verified", trapped.display());
 }
 ```
 

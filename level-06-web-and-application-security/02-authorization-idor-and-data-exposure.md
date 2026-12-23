@@ -21,15 +21,15 @@ struct TenantId(u64);
 struct UserId(u64);
 
 // غلاف سرّي يمنع تسريب كلمات المرور أو مفاتيح API في السجلات عبر Debug/Display
-struct Secret<T>(T);
-impl<T> Secret<T> {
-    fn new(val: T) -> Self { Self(val) }
-    fn expose(&self) -> &T { &self.0 }
+struct Redacted<T>(T);
+impl<T> Redacted<T> {
+    fn wrap(val: T) -> Self { Self(val) }
+    fn reveal(&self) -> &T { &self.0 }
 }
-impl<T> fmt::Debug for Secret<T> {
+impl<T> fmt::Debug for Redacted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
-impl<T> fmt::Display for Secret<T> {
+impl<T> fmt::Display for Redacted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
 
@@ -54,10 +54,10 @@ fn fetch_invoice<'a>(
 }
 
 fn main() {
-    let api_key = Secret::new("sk_live_99887766");
+    let api_key = Redacted::wrap("sk_live_99887766");
     assert_eq!(format!("{api_key:?}"), "[REDACTED]");
     assert_eq!(format!("{api_key}"), "[REDACTED]");
-    assert_eq!(api_key.expose(), &"sk_live_99887766");
+    assert_eq!(api_key.reveal(), &"sk_live_99887766");
 
     let db = [
         TenantScoped::new(TenantId(1), Invoice { id: 101, owner_id: UserId(10), memo: "Q4".into() }),

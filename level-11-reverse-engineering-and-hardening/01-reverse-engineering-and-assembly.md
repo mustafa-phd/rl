@@ -233,21 +233,21 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn rotl32(x: u32, n: u32) -> u32` تُدوّر `x` يسارًا بمقدار `n` بت عبر `rotate_left`، ثم تحقق في `main` أن تدوير `0x8000_0001` بمقدار 1 يعطي `0x0000_0003` (على `x86_64` يُترجمها LLVM لتعليمة واحدة `rol eax, cl`).
+اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64` تعكس ترتيب بايتات `x` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `n` بت عبر `rotate_right(n)`، وتحقّق في `main` من أن `0x0102_0304_0506_0708` عند `n = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 #[unsafe(no_mangle)]
-pub extern "C" fn rotl32(x: u32, n: u32) -> u32 {
-    x.rotate_left(n)
+pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64 {
+    x.swap_bytes().rotate_right(n)
 }
 
 fn main() {
-    assert_eq!(rotl32(0x8000_0001, 1), 0x0000_0003);
-    assert_eq!(rotl32(0x1234_5678, 8), 0x3456_7812);
-    println!("rotl32 ABI verified");
+    assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 0), 0x0807_0605_0403_0201);
+    assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 8), 0x0108_0706_0504_0302);
+    println!("bswap_and_rotr64 ABI verified");
 }
 ```
 

@@ -10,28 +10,28 @@
 use std::cell::UnsafeCell;
 
 // الطريقة الوحيدة السليمة (Sound) للتعديل عبر مرجع مشترك `&Self` هي UnsafeCell<T>
-struct SharedCounter {
-    val: UnsafeCell<u64>,
+struct LocalGauge {
+    reading: UnsafeCell<i64>,
 }
 
-impl SharedCounter {
-    fn new(v: u64) -> Self { Self { val: UnsafeCell::new(v) } }
+impl LocalGauge {
+    fn new(initial: i64) -> Self { Self { reading: UnsafeCell::new(initial) } }
 
-    fn inc(&self) -> u64 {
-        // SAFETY: `SharedCounter` لا يطبّق Sync، فلا يصل إليه إلا خيط واحد،
-        // ولا نُخرج أي مرجع طويل العمر لـ `val` خارج هذه الدالة.
+    fn record_delta(&self, delta: i64) -> i64 {
+        // SAFETY: `LocalGauge` لا يطبّق Sync، فلا يصل إليه إلا خيط واحد،
+        // ولا نُخرج أي مرجع طويل العمر لـ `reading` خارج هذه الدالة.
         unsafe {
-            let ptr: *mut u64 = self.val.get(); // مؤشر خام مشتق من UnsafeCell (مسموح بالكتابة)
-            *ptr += 1;
+            let ptr: *mut i64 = self.reading.get(); // مؤشر خام مشتق من UnsafeCell (مسموح بالكتابة)
+            *ptr += delta;
             *ptr
         }
     }
 }
 
 fn main() {
-    let c = SharedCounter::new(0);
-    println!("1) {}", c.inc());
-    println!("2) {}", c.inc());
+    let g = LocalGauge::new(10);
+    println!("1) {}", g.record_delta(5));
+    println!("2) {}", g.record_delta(-3));
 
     // اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
     let mut arr = [10, 20];
@@ -46,7 +46,7 @@ fn main() {
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`UnsafeCell::get`، `ptr::from_ref`، `map_addr`، و `&raw mut`)
 
-- **`self.val.get() -> *mut u64` داخل `fn inc(&self)`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
+- **`self.reading.get() -> *mut i64` داخل `fn record_delta(&self, delta: i64)`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
 - **`arr.as_mut_ptr()` مقابل `&mut arr[0] as *mut i32`:** الأوّل يشتق مؤشّرًا يحمل **Provenance لكامل المصفوفة** `[10, 20]` (فيسمح بـ `base.add(1)` بأمان)، بينما الثاني يحصر الـ Provenance في العنصر `0` وحده فيُعدّ الوصول لـ `arr[1]` منه UB تحت Miri.
 - **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
 - **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.

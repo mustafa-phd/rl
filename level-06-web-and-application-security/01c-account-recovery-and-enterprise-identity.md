@@ -14,98 +14,98 @@
 نغلق ثغرة خلط غرض الرمز (`Token Purpose Confusion`) وقت الترجمة عبر `ScopedToken<S: TokenScope>` داخل وحدة مغلقة (`mod sealed`)، ونبطل الرمز النشط السابق فور إصدار رمز أحدث مع رفع `session_version` عند إتمام إعادة تعيين كلمة المرور:
 
 ```rust
-mod recovery_auth {
+mod ticket_auth {
     use std::collections::{HashMap, HashSet};
     use std::marker::PhantomData;
 
     mod sealed { pub trait Sealed {} }
-    pub trait TokenScope: sealed::Sealed {}
+    pub trait TicketKind: sealed::Sealed {}
 
-    pub struct EmailVerifyScope(());
-    pub struct PasswordResetScope(());
-    impl sealed::Sealed for EmailVerifyScope {}
-    impl sealed::Sealed for PasswordResetScope {}
-    impl TokenScope for EmailVerifyScope {}
-    impl TokenScope for PasswordResetScope {}
+    pub struct InviteAccept(());
+    pub struct MfaReset(());
+    impl sealed::Sealed for InviteAccept {}
+    impl sealed::Sealed for MfaReset {}
+    impl TicketKind for InviteAccept {}
+    impl TicketKind for MfaReset {}
 
-    // رمز استرداد مقترن بغرضه وقت الترجمة لمنع Token Purpose Confusion
-    pub struct ScopedToken<S: TokenScope> {
-        user_id: u64,
-        token_id: String,
-        _scope: PhantomData<fn() -> S>,
+    // تذكرة إجراء مقترنة بغرضها وقت الترجمة لمنع Token Purpose Confusion
+    pub struct ActionTicket<K: TicketKind> {
+        account_id: u64,
+        ticket_id: String,
+        _kind: PhantomData<fn() -> K>,
     }
-    impl<S: TokenScope> ScopedToken<S> {
-        pub fn user_id(&self) -> u64 { self.user_id }
-        pub fn token_id(&self) -> &str { &self.token_id }
-    }
-
-    pub struct RecoveryService {
-        used: HashSet<String>,
-        active_ev: HashMap<u64, String>,
-        active_pr: HashMap<u64, String>,
-        session_versions: HashMap<u64, u64>,
+    impl<K: TicketKind> ActionTicket<K> {
+        pub fn account_id(&self) -> u64 { self.account_id }
+        pub fn ticket_id(&self) -> &str { &self.ticket_id }
     }
 
-    impl RecoveryService {
+    pub struct TicketIssuer {
+        consumed: HashSet<String>,
+        live_invite: HashMap<u64, String>,
+        live_mfa: HashMap<u64, String>,
+        epoch: HashMap<u64, u64>,
+    }
+
+    impl TicketIssuer {
         pub fn new() -> Self {
-            Self { used: HashSet::new(), active_ev: HashMap::new(), active_pr: HashMap::new(), session_versions: HashMap::new() }
+            Self { consumed: HashSet::new(), live_invite: HashMap::new(), live_mfa: HashMap::new(), epoch: HashMap::new() }
         }
 
-        fn issue<S: TokenScope>(
-            used: &mut HashSet<String>, active: &mut HashMap<u64, String>, prefix: &str, uid: u64, id: &str,
-        ) -> Result<ScopedToken<S>, &'static str> {
-            let trimmed = id.trim();
-            if trimmed.is_empty() { return Err("token id must not be empty"); }
-            let token_id = format!("{prefix}:{uid}:{trimmed}");
-            if used.contains(&token_id) { return Err("token already consumed"); }
-            if active.get(&uid).is_some_and(|a| a == &token_id) { return Err("duplicate active recovery token"); }
-            if let Some(prev) = active.insert(uid, token_id.clone()) { used.insert(prev); } // إبطال السابق
-            Ok(ScopedToken { user_id: uid, token_id, _scope: PhantomData })
+        fn mint<K: TicketKind>(
+            consumed: &mut HashSet<String>, live: &mut HashMap<u64, String>, tag: &str, aid: u64, nonce: &str,
+        ) -> Result<ActionTicket<K>, &'static str> {
+            let trimmed = nonce.trim();
+            if trimmed.is_empty() { return Err("ticket nonce must not be empty"); }
+            let ticket_id = format!("{tag}:{aid}:{trimmed}");
+            if consumed.contains(&ticket_id) { return Err("ticket already redeemed"); }
+            if live.get(&aid).is_some_and(|a| a == &ticket_id) { return Err("duplicate live ticket"); }
+            if let Some(prev) = live.insert(aid, ticket_id.clone()) { consumed.insert(prev); } // إبطال السابق
+            Ok(ActionTicket { account_id: aid, ticket_id, _kind: PhantomData })
         }
 
-        pub fn issue_email_verify(&mut self, uid: u64, id: &str) -> Result<ScopedToken<EmailVerifyScope>, &'static str> {
-            Self::issue(&mut self.used, &mut self.active_ev, "ev", uid, id)
+        pub fn issue_invite(&mut self, aid: u64, nonce: &str) -> Result<ActionTicket<InviteAccept>, &'static str> {
+            Self::mint(&mut self.consumed, &mut self.live_invite, "inv", aid, nonce)
         }
-        pub fn issue_password_reset(&mut self, uid: u64, id: &str) -> Result<ScopedToken<PasswordResetScope>, &'static str> {
-            Self::issue(&mut self.used, &mut self.active_pr, "pr", uid, id)
+        pub fn issue_mfa_reset(&mut self, aid: u64, nonce: &str) -> Result<ActionTicket<MfaReset>, &'static str> {
+            Self::mint(&mut self.consumed, &mut self.live_mfa, "mfa", aid, nonce)
         }
 
-        pub fn complete_email_verify(&mut self, tok: ScopedToken<EmailVerifyScope>) -> Result<u64, &'static str> {
-            if !self.active_ev.get(&tok.user_id).is_some_and(|a| a == &tok.token_id) {
-                return Err("token revoked, superseded, or unknown");
+        pub fn redeem_invite(&mut self, tok: ActionTicket<InviteAccept>) -> Result<u64, &'static str> {
+            if !self.live_invite.get(&tok.account_id).is_some_and(|a| a == &tok.ticket_id) {
+                return Err("ticket revoked, superseded, or unknown");
             }
-            self.active_ev.remove(&tok.user_id);
-            if !self.used.insert(tok.token_id) { return Err("token already consumed"); }
-            Ok(tok.user_id)
+            self.live_invite.remove(&tok.account_id);
+            if !self.consumed.insert(tok.ticket_id) { return Err("ticket already redeemed"); }
+            Ok(tok.account_id)
         }
 
-        pub fn complete_password_reset(&mut self, tok: ScopedToken<PasswordResetScope>) -> Result<u64, &'static str> {
-            if !self.active_pr.get(&tok.user_id).is_some_and(|a| a == &tok.token_id) {
-                return Err("token revoked, superseded, or unknown");
+        pub fn redeem_mfa_reset(&mut self, tok: ActionTicket<MfaReset>) -> Result<u64, &'static str> {
+            if !self.live_mfa.get(&tok.account_id).is_some_and(|a| a == &tok.ticket_id) {
+                return Err("ticket revoked, superseded, or unknown");
             }
-            self.active_pr.remove(&tok.user_id);
-            if !self.used.insert(tok.token_id) { return Err("token already consumed"); }
-            let ver = self.session_versions.entry(tok.user_id).or_insert(1);
-            *ver = ver.saturating_add(1);
-            Ok(*ver)
+            self.live_mfa.remove(&tok.account_id);
+            if !self.consumed.insert(tok.ticket_id) { return Err("ticket already redeemed"); }
+            let ep = self.epoch.entry(tok.account_id).or_insert(1);
+            *ep = ep.saturating_add(1);
+            Ok(*ep)
         }
     }
 }
 
 fn main() {
-    let mut svc = recovery_auth::RecoveryService::new();
-    assert_eq!(svc.issue_email_verify(7, " ").err(), Some("token id must not be empty"));
-    let ev = svc.issue_email_verify(7, "ev-1").ok().unwrap();
-    assert_eq!((ev.user_id(), ev.token_id().starts_with("ev:")), (7, true));
-    assert_eq!(svc.issue_email_verify(7, "ev-1").err(), Some("duplicate active recovery token"));
-    assert_eq!(svc.complete_email_verify(ev), Ok(7));
-    let old_pr = svc.issue_password_reset(7, "pr-1").ok().unwrap();
-    let new_pr = svc.issue_password_reset(7, "pr-2").ok().unwrap();
-    assert_eq!(svc.complete_password_reset(old_pr), Err("token revoked, superseded, or unknown"));
-    assert_eq!(svc.complete_password_reset(new_pr), Ok(2));
-    let foreign = recovery_auth::RecoveryService::new().issue_password_reset(7, "pr-9").ok().unwrap();
-    assert_eq!(svc.complete_password_reset(foreign), Err("token revoked, superseded, or unknown"));
-    println!("Scoped recovery token & session invalidation verified");
+    let mut issuer = ticket_auth::TicketIssuer::new();
+    assert_eq!(issuer.issue_invite(7, " ").err(), Some("ticket nonce must not be empty"));
+    let inv = issuer.issue_invite(7, "inv-1").ok().unwrap();
+    assert_eq!((inv.account_id(), inv.ticket_id().starts_with("inv:")), (7, true));
+    assert_eq!(issuer.issue_invite(7, "inv-1").err(), Some("duplicate live ticket"));
+    assert_eq!(issuer.redeem_invite(inv), Ok(7));
+    let old_mfa = issuer.issue_mfa_reset(7, "mfa-1").ok().unwrap();
+    let new_mfa = issuer.issue_mfa_reset(7, "mfa-2").ok().unwrap();
+    assert_eq!(issuer.redeem_mfa_reset(old_mfa), Err("ticket revoked, superseded, or unknown"));
+    assert_eq!(issuer.redeem_mfa_reset(new_mfa), Ok(2));
+    let foreign = ticket_auth::TicketIssuer::new().issue_mfa_reset(7, "mfa-9").ok().unwrap();
+    assert_eq!(issuer.redeem_mfa_reset(foreign), Err("ticket revoked, superseded, or unknown"));
+    println!("Scoped action ticket & session epoch invalidation verified");
 }
 ```
 
@@ -272,10 +272,10 @@ fn main() {
 
 ## تحدي
 
-ابنِ هيكل `RememberMeStore` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
+ابنِ هيكل `DeviceTokenVault` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
 1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E`).
-2. يرفض في `issue` أي مكون مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
-3. في `authenticate`: يرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
+2. يرفض في `register_device` أي مكون مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
+3. في `rotate_or_revoke`: يرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -283,7 +283,7 @@ fn main() {
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq)]
-enum AuthOutcome { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
+enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
 
 // تجزئة ومقارنة تعليميتان بصفر تبعيات (في الإنتاج: SHA-256/HMAC + subtle::ConstantTimeEq)
 fn toy_hash(input: &[u8]) -> [u8; 32] {
@@ -311,51 +311,51 @@ fn is_valid_cookie_component(part: &str) -> bool {
         && part.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
 }
 
-struct RememberMeStore { entries: HashMap<String, (u64, [u8; 32])> }
+struct DeviceTokenVault { entries: HashMap<String, (u64, [u8; 32])> }
 
-impl RememberMeStore {
+impl DeviceTokenVault {
     fn new() -> Self { Self { entries: HashMap::new() } }
 
-    fn issue(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
+    fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
         if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) {
-            return Err("malformed remember-me cookie component");
+            return Err("malformed device cookie component");
         }
-        if self.entries.contains_key(sel) { return Err("duplicate remember-me selector"); }
+        if self.entries.contains_key(sel) { return Err("duplicate device selector"); }
         self.entries.insert(sel.into(), (uid, toy_hash(val.as_bytes())));
         Ok(())
     }
 
-    fn authenticate(&mut self, sel: &str, val: &str, next: &str) -> AuthOutcome {
+    fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
         if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) || !is_valid_cookie_component(next) {
-            return AuthOutcome::Invalid;
+            return RotateResult::Invalid;
         }
         let cand = toy_hash(val.as_bytes());
-        let Some((uid, stored_hash)) = self.entries.get_mut(sel) else { return AuthOutcome::Invalid };
+        let Some((uid, stored_hash)) = self.entries.get_mut(sel) else { return RotateResult::Invalid };
         if ct_eq(stored_hash, &cand) {
             let next_hash = toy_hash(next.as_bytes());
-            if ct_eq(stored_hash, &next_hash) { return AuthOutcome::ValidatorReused; }
+            if ct_eq(stored_hash, &next_hash) { return RotateResult::ValidatorReused; }
             *stored_hash = next_hash;
-            AuthOutcome::Authenticated(*uid)
+            RotateResult::Authenticated(*uid)
         } else {
             let victim = *uid;
             self.entries.retain(|_, (u, _)| *u != victim);
-            AuthOutcome::TheftDetected(victim)
+            RotateResult::TheftDetected(victim)
         }
     }
 }
 
 fn main() {
-    let mut store = RememberMeStore::new();
-    assert_eq!(store.issue(42, "bad:sel", "val-1"), Err("malformed remember-me cookie component"));
-    assert_eq!(store.issue(42, "sel-ok", "val;1"), Err("malformed remember-me cookie component"));
-    assert_eq!(store.issue(42, "sel-laptop", "val-1"), Ok(()));
-    assert_eq!(store.issue(42, "sel-laptop", "val-dup"), Err("duplicate remember-me selector"));
-    assert_eq!(store.issue(42, "sel-phone", "val-phone-1"), Ok(()));
-    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-1"), AuthOutcome::ValidatorReused);
-    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-2"), AuthOutcome::Authenticated(42));
-    assert_eq!(store.authenticate("sel-laptop", "val-1", "val-evil"), AuthOutcome::TheftDetected(42));
-    assert_eq!(store.authenticate("sel-phone", "val-phone-1", "val-phone-2"), AuthOutcome::Invalid);
-    println!("RememberMeStore theft detection verified");
+    let mut vault = DeviceTokenVault::new();
+    assert_eq!(vault.register_device(42, "bad:sel", "val-1"), Err("malformed device cookie component"));
+    assert_eq!(vault.register_device(42, "sel-ok", "val;1"), Err("malformed device cookie component"));
+    assert_eq!(vault.register_device(42, "sel-laptop", "val-1"), Ok(()));
+    assert_eq!(vault.register_device(42, "sel-laptop", "val-dup"), Err("duplicate device selector"));
+    assert_eq!(vault.register_device(42, "sel-phone", "val-phone-1"), Ok(()));
+    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-1"), RotateResult::ValidatorReused);
+    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-2"), RotateResult::Authenticated(42));
+    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-evil"), RotateResult::TheftDetected(42));
+    assert_eq!(vault.rotate_or_revoke("sel-phone", "val-phone-1", "val-phone-2"), RotateResult::Invalid);
+    println!("DeviceTokenVault theft detection verified");
 }
 ```
 

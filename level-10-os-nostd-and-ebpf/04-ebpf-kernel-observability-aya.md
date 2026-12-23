@@ -93,13 +93,13 @@ fn main() {
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XdpAction { Pass, Drop }
+enum XdpVerdict { Pass, Drop }
 
 const ETH_HLEN: usize = 14; const VLAN_TAG_LEN: usize = 4; const MAX_VLAN_TAGS: usize = 2;
-const IPV4_MIN_HLEN: usize = 20; const IPV6_HLEN: usize = 40; const L4_PORTS_LEN: usize = 4;
+const IPV4_MIN_HLEN: usize = 20; const IPV6_HLEN: usize = 40; const UDP_HDR_LEN: usize = 8;
 const ETH_P_IPV4: u16 = 0x0800; const ETH_P_8021Q: u16 = 0x8100; const ETH_P_8021AD: u16 = 0x88A8;
-const ETH_P_IPV6: u16 = 0x86DD; const IPPROTO_TCP: u8 = 6; const IPPROTO_UDP: u8 = 17;
-const BLOCKED_PORTS: [u16; 2] = [23, 2323]; // حظر Telnet فورًا عند بطاقة الشبكة
+const ETH_P_IPV6: u16 = 0x86DD; const IPPROTO_UDP: u8 = 17;
+const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211]; // حظر تضخيم Chargen/Memcached على UDP عند بطاقة الشبكة
 
 #[inline]
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
@@ -107,7 +107,7 @@ fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
-fn peel_vlan(pkt: &[u8]) -> Option<(u16, usize)> {
+fn strip_vlan_tags(pkt: &[u8]) -> Option<(u16, usize)> {
     if pkt.len() < ETH_HLEN { return None; }
     let (mut et, mut off) = (read_be_u16(pkt, 12)?, ETH_HLEN);
     for _ in 0..MAX_VLAN_TAGS {
@@ -119,67 +119,67 @@ fn peel_vlan(pkt: &[u8]) -> Option<(u16, usize)> {
     (et != ETH_P_8021Q && et != ETH_P_8021AD).then_some((et, off))
 }
 
-fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    let Some((ethertype, offset)) = peel_vlan(pkt) else { return XdpAction::Drop; };
+fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
+    let Some((ethertype, offset)) = strip_vlan_tags(pkt) else { return XdpVerdict::Drop; };
     let (proto, l4_offset) = match ethertype {
         ETH_P_IPV4 => {
-            let Some(hdr) = offset.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(offset..e)) else { return XdpAction::Drop; };
+            let Some(hdr) = offset.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(offset..e)) else { return XdpVerdict::Drop; };
             let (version, ihl) = (hdr[0] >> 4, (hdr[0] & 0x0F) as usize);
-            if version != 4 || ihl < 5 { return XdpAction::Drop; }
-            if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 { return XdpAction::Drop; } // شظية IPv4 غير أولية
+            if version != 4 || ihl < 5 { return XdpVerdict::Drop; }
+            if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 { return XdpVerdict::Drop; } // شظية IPv4 غير أولية
             let Some(l4) = ihl.checked_mul(4).and_then(|h| offset.checked_add(h)).filter(|&o| o <= pkt.len()) else {
-                return XdpAction::Drop;
+                return XdpVerdict::Drop;
             };
             (hdr[9], l4)
         }
         ETH_P_IPV6 => {
-            let Some(l4) = offset.checked_add(IPV6_HLEN) else { return XdpAction::Drop; };
-            let Some(hdr) = pkt.get(offset..l4) else { return XdpAction::Drop; };
-            if (hdr[0] >> 4) != 6 { return XdpAction::Drop; }
-            (hdr[6], l4) // hdr[6] = Next Header، وhdr[8..24]/hdr[24..40] عناوين 128-بت
+            let Some(l4) = offset.checked_add(IPV6_HLEN) else { return XdpVerdict::Drop; };
+            let Some(hdr) = pkt.get(offset..l4) else { return XdpVerdict::Drop; };
+            if (hdr[0] >> 4) != 6 { return XdpVerdict::Drop; }
+            (hdr[6], l4) // hdr[6] = Next Header
         }
-        _ => return XdpAction::Pass, // بروتوكولات L2 غير IP (مثل ARP 0x0806) تمرّ للمكدّس
+        _ => return XdpVerdict::Pass, // بروتوكولات L2 غير IP (مثل ARP 0x0806) تمرّ للمكدّس
     };
-    if proto != IPPROTO_TCP && proto != IPPROTO_UDP { return XdpAction::Pass; }
+    if proto != IPPROTO_UDP { return XdpVerdict::Pass; }
     let Some(dst_port) = l4_offset
-        .checked_add(L4_PORTS_LEN)
+        .checked_add(UDP_HDR_LEN)
         .filter(|&end| end <= pkt.len())
         .and_then(|_| read_be_u16(pkt, l4_offset.checked_add(2)?))
-    else { return XdpAction::Drop; }; // ترويسة L4 مبتورة -> Fail-Closed
-    if BLOCKED_PORTS.contains(&dst_port) { XdpAction::Drop } else { XdpAction::Pass }
+    else { return XdpVerdict::Drop; }; // ترويسة UDP مبتورة -> Fail-Closed
+    if BLOCKED_UDP_AMP_PORTS.contains(&dst_port) { XdpVerdict::Drop } else { XdpVerdict::Pass }
 }
 
 fn main() {
-    let mut vlan_v4_telnet = [0u8; 42];
-    vlan_v4_telnet[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    vlan_v4_telnet[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    vlan_v4_telnet[18] = 0x45; vlan_v4_telnet[27] = IPPROTO_TCP;
-    vlan_v4_telnet[40..42].copy_from_slice(&23u16.to_be_bytes());
+    let mut vlan_v4_memcached = [0u8; 46];
+    vlan_v4_memcached[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    vlan_v4_memcached[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+    vlan_v4_memcached[18] = 0x45; vlan_v4_memcached[27] = IPPROTO_UDP;
+    vlan_v4_memcached[40..42].copy_from_slice(&11211u16.to_be_bytes());
 
-    let mut qinq_v6_telnet = [0u8; 66];
-    qinq_v6_telnet[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
-    qinq_v6_telnet[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    qinq_v6_telnet[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
-    qinq_v6_telnet[22] = 6 << 4; qinq_v6_telnet[28] = IPPROTO_TCP;
-    qinq_v6_telnet[64..66].copy_from_slice(&23u16.to_be_bytes());
+    let mut qinq_v6_chargen = [0u8; 70];
+    qinq_v6_chargen[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+    qinq_v6_chargen[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    qinq_v6_chargen[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+    qinq_v6_chargen[22] = 6 << 4; qinq_v6_chargen[28] = IPPROTO_UDP;
+    qinq_v6_chargen[64..66].copy_from_slice(&19u16.to_be_bytes());
 
-    let mut qinq_v6_https = qinq_v6_telnet; qinq_v6_https[64..66].copy_from_slice(&443u16.to_be_bytes());
-    let mut arp = [0u8; 42]; arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
-    let mut frag_v4_https = vlan_v4_telnet;
-    frag_v4_https[24..26].copy_from_slice(&0x0001u16.to_be_bytes()); // frag_offset = 1
-    frag_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
-    let mut df_v4_https = vlan_v4_telnet;
-    df_v4_https[24..26].copy_from_slice(&0x4000u16.to_be_bytes()); // DF فقط (frag_offset = 0)
-    df_v4_https[40..42].copy_from_slice(&443u16.to_be_bytes());
+    let mut qinq_v6_quic = qinq_v6_chargen; qinq_v6_quic[64..66].copy_from_slice(&443u16.to_be_bytes());
+    let mut arp = [0u8; 46]; arp[12..14].copy_from_slice(&0x0806u16.to_be_bytes());
+    let mut frag_v4_quic = vlan_v4_memcached;
+    frag_v4_quic[24..26].copy_from_slice(&0x0001u16.to_be_bytes()); // frag_offset = 1
+    frag_v4_quic[40..42].copy_from_slice(&443u16.to_be_bytes());
+    let mut df_v4_quic = vlan_v4_memcached;
+    df_v4_quic[24..26].copy_from_slice(&0x4000u16.to_be_bytes()); // DF فقط (frag_offset = 0)
+    df_v4_quic[40..42].copy_from_slice(&443u16.to_be_bytes());
 
-    assert_eq!(xdp_filter_packet(&vlan_v4_telnet), XdpAction::Drop);
-    assert_eq!(xdp_filter_packet(&frag_v4_https), XdpAction::Drop);
-    assert_eq!(xdp_filter_packet(&df_v4_https), XdpAction::Pass);
-    assert_eq!(xdp_filter_packet(&qinq_v6_telnet), XdpAction::Drop);
-    assert_eq!(xdp_filter_packet(&qinq_v6_https), XdpAction::Pass);
-    assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
-    assert_eq!(xdp_filter_packet(&qinq_v6_telnet[..50]), XdpAction::Drop);
-    println!("802.1Q+IPv4=Drop | IPv4Frag=Drop | DF+443=Pass | QinQ+IPv6(23)=Drop | QinQ+IPv6(443)=Pass | ARP=Pass | Trunc=Drop");
+    assert_eq!(xdp_guard_udp_amp(&vlan_v4_memcached), XdpVerdict::Drop);
+    assert_eq!(xdp_guard_udp_amp(&frag_v4_quic), XdpVerdict::Drop);
+    assert_eq!(xdp_guard_udp_amp(&df_v4_quic), XdpVerdict::Pass);
+    assert_eq!(xdp_guard_udp_amp(&qinq_v6_chargen), XdpVerdict::Drop);
+    assert_eq!(xdp_guard_udp_amp(&qinq_v6_quic), XdpVerdict::Pass);
+    assert_eq!(xdp_guard_udp_amp(&arp), XdpVerdict::Pass);
+    assert_eq!(xdp_guard_udp_amp(&qinq_v6_chargen[..50]), XdpVerdict::Drop);
+    println!("802.1Q+IPv4(11211)=Drop | IPv4Frag=Drop | DF+443=Pass | QinQ+IPv6(19)=Drop | QinQ+IPv6(443)=Pass | ARP=Pass | Trunc=Drop");
 }
 ```
 

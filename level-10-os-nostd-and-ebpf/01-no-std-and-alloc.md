@@ -6,39 +6,39 @@
 
 ## مثال عملي
 
-يوضح المثال التالي مخزنًا نصيًا ثابت السعة على المكدّس (`FixedBuf<const N: usize>`) يعتمد على `core` فقط ويدعم ماكرو التنسيق `write!` دون أي تخصيص Heap أو استدعاء نظام تشغيل:
+يوضح المثال التالي مخزن سجلّات ثابت السعة على المكدّس (`StackLog<const N: usize>`) يعتمد على `core` فقط ويدعم ماكرو التنسيق `write!` دون أي تخصيص Heap أو استدعاء نظام تشغيل:
 
 ```rust
 // كود يعتمد على `core` فقط (صالح للعمل في #![no_std] دون أي Heap أو OS!)
 use core::fmt::{self, Write};
 
-// مخزن كتابة ثابت الحجم على Stack بديل عن String في بيئات no_std
-struct FixedBuf<const N: usize> {
-    data: [u8; N],
-    len: usize,
+// مخزن سجلّات ثابت الحجم على Stack بديل عن String في بيئات no_std
+struct StackLog<const N: usize> {
+    buf: [u8; N],
+    used: usize,
 }
 
-impl<const N: usize> FixedBuf<N> {
-    const fn new() -> Self { Self { data: [0; N], len: 0 } }
+impl<const N: usize> StackLog<N> {
+    const fn new() -> Self { Self { buf: [0; N], used: 0 } }
     fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.data[..self.len]).unwrap_or("")
+        core::str::from_utf8(&self.buf[..self.used]).unwrap_or("")
     }
 }
 
-impl<const N: usize> Write for FixedBuf<N> {
+impl<const N: usize> Write for StackLog<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
-        if bytes.len() > N - self.len { return Err(fmt::Error); }
-        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        if bytes.len() > N - self.used { return Err(fmt::Error); }
+        self.buf[self.used..self.used + bytes.len()].copy_from_slice(bytes);
+        self.used += bytes.len();
         Ok(())
     }
 }
 
 fn main() {
-    let mut buf = FixedBuf::<32>::new();
-    write!(&mut buf, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", buf.as_str());
+    let mut log = StackLog::<32>::new();
+    write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
+    println!("{}", log.as_str());
 }
 ```
 
@@ -50,38 +50,38 @@ fn main() {
 
 use core::fmt::{self, Write};
 
-pub struct FixedBuf<const N: usize> {
-    data: [u8; N],
-    len: usize,
+pub struct StackLog<const N: usize> {
+    buf: [u8; N],
+    used: usize,
 }
 
-impl<const N: usize> FixedBuf<N> {
+impl<const N: usize> StackLog<N> {
     pub const fn new() -> Self {
-        Self { data: [0; N], len: 0 }
+        Self { buf: [0; N], used: 0 }
     }
 
-    pub fn push_byte(&mut self, byte: u8) -> Result<(), ()> {
-        if self.len >= N {
+    pub fn append_u8(&mut self, byte: u8) -> Result<(), ()> {
+        if self.used >= N {
             return Err(());
         }
-        self.data[self.len] = byte;
-        self.len += 1;
+        self.buf[self.used] = byte;
+        self.used += 1;
         Ok(())
     }
 
     pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.data[..self.len]).unwrap_or("")
+        core::str::from_utf8(&self.buf[..self.used]).unwrap_or("")
     }
 }
 
-impl<const N: usize> Write for FixedBuf<N> {
+impl<const N: usize> Write for StackLog<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
-        if bytes.len() > N - self.len {
+        if bytes.len() > N - self.used {
             return Err(fmt::Error);
         }
-        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        self.buf[self.used..self.used + bytes.len()].copy_from_slice(bytes);
+        self.used += bytes.len();
         Ok(())
     }
 }
@@ -478,46 +478,46 @@ fn main() {
 
 ## تحدي
 
-أضف إلى `FixedBuf<N>` دالتين: `fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.len` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn clear(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة في `main`.
+أضف إلى `StackLog<N>` دالتين: `fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.used` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn reset(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-struct FixedBuf<const N: usize> {
-    data: [u8; N],
-    len: usize,
+struct StackLog<const N: usize> {
+    buf: [u8; N],
+    used: usize,
 }
 
-impl<const N: usize> FixedBuf<N> {
-    const fn new() -> Self { Self { data: [0; N], len: 0 } }
+impl<const N: usize> StackLog<N> {
+    const fn new() -> Self { Self { buf: [0; N], used: 0 } }
 
-    fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ()> {
-        if bytes.len() > N - self.len {
+    fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        if bytes.len() > N - self.used {
             return Err(());
         }
-        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        self.buf[self.used..self.used + bytes.len()].copy_from_slice(bytes);
+        self.used += bytes.len();
         Ok(())
     }
 
-    fn clear(&mut self) {
-        self.len = 0;
+    fn reset(&mut self) {
+        self.used = 0;
     }
 
-    fn as_slice(&self) -> &[u8] { &self.data[..self.len] }
+    fn as_bytes(&self) -> &[u8] { &self.buf[..self.used] }
 }
 
 fn main() {
-    let mut b = FixedBuf::<4>::new();
-    assert!(b.push_slice(&[0x10, 0x20]).is_ok());
-    assert!(b.push_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
-    assert_eq!(b.as_slice(), &[0x10, 0x20]);
-    b.clear();
-    assert_eq!(b.as_slice(), &[]);
-    assert!(b.push_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
-    assert_eq!(b.as_slice(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-    println!("fixed buf slice/clear ok");
+    let mut log = StackLog::<4>::new();
+    assert!(log.append_slice(&[0x10, 0x20]).is_ok());
+    assert!(log.append_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
+    assert_eq!(log.as_bytes(), &[0x10, 0x20]);
+    log.reset();
+    assert_eq!(log.as_bytes(), &[]);
+    assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
+    assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
+    println!("stack log slice/reset ok");
 }
 ```
 

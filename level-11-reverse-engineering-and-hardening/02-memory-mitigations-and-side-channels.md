@@ -25,45 +25,33 @@ fn ct_lookup(table: &[u8; 8], secret_idx: usize) -> u8 {
     out
 }
 
-// 2) خوارزمية نواة Linux الحقيقية (include/linux/nospec.h):
-//    تعيد usize::MAX (!0) إذا كان index < size، وتعيد 0 إذا كان size == 0 أو index >= size
-//    (بشرط size <= isize::MAX as usize وهو مضمون تلقائيًا لكل شريحة &[u8] في Rust).
-fn array_index_mask_nospec(index: usize, size: usize) -> usize {
-    // `black_box` يؤدي دور `OPTIMIZER_HIDE_VAR` لمنع LLVM من اختزال القناع إلى `!0` بعد فحص الحدود
-    let index = black_box(index);
-    let size = black_box(size);
-    !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize
-}
-
-// 3) قراءة آمنة ضد Spectre v1 لأي شريحة &[u8] (حتى الأطوال الفارغة أو غير القوى للعدد 2)
-fn spectre_safe_get(buf: &[u8], idx: usize) -> Option<u8> {
-    if buf.is_empty() || idx >= buf.len() {
+// 2) قراءة آمنة ضد Spectre v1 ضمن نافذة فرعية `buf[base..]` باستخدام قناع بتّ الإشارة بلا تفرّع:
+//    يفرض اعتمادية بيانات على الفهرس المقنَّع قبل الوصول للذاكرة حتى عند التنفيذ التخميني.
+fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
+    let window = buf.get(base..)?;
+    if window.is_empty() || offset >= window.len() {
         return None;
     }
-    let mask = array_index_mask_nospec(idx, buf.len());
-    Some(buf[idx & mask])
+    // `black_box` يؤدي دور `OPTIMIZER_HIDE_VAR` لمنع LLVM من اختزال القناع إلى `!0` بعد فحص الحدود
+    let off = black_box(offset);
+    let len = black_box(window.len());
+    let mask = !((off | len.wrapping_sub(1).wrapping_sub(off)) as isize >> (usize::BITS - 1)) as usize;
+    Some(window[off & mask])
 }
 
 fn main() {
     let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
-    let odd = [0x10, 0x20, 0x30, 0x40, 0x50]; // طول 5 (ليس قوة للعدد 2!)
+    let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30, 0x40, 0x50]; // نافذة من 5 بايتات بدءًا من base=2
     let sign_bit = (isize::MAX as usize) + 1;
 
-    assert_eq!(array_index_mask_nospec(0, 0), 0);
-    assert_eq!(array_index_mask_nospec(usize::MAX, 0), 0);
-    assert_eq!(array_index_mask_nospec(4, 5), usize::MAX);
-    assert_eq!(array_index_mask_nospec(5, 5), 0);
-    assert_eq!(array_index_mask_nospec(sign_bit, 5), 0);
-    assert_eq!(array_index_mask_nospec(usize::MAX, 5), 0);
-
     assert_eq!(ct_lookup(&sbox, 3), 0x7B);
-    assert_eq!(spectre_safe_get(&[], 0), None);
-    assert_eq!(spectre_safe_get(&odd, 0), Some(0x10));
-    assert_eq!(spectre_safe_get(&odd, 4), Some(0x50));
-    assert_eq!(spectre_safe_get(&odd, 5), None);
-    assert_eq!(spectre_safe_get(&odd, sign_bit), None);
-    assert_eq!(spectre_safe_get(&odd, usize::MAX), None);
-    println!("linux nospec mask & constant-time lookup verified");
+    assert_eq!(spectre_read_window(&[], 0, 0), None);
+    assert_eq!(spectre_read_window(&frame, 2, 0), Some(0x10));
+    assert_eq!(spectre_read_window(&frame, 2, 4), Some(0x50));
+    assert_eq!(spectre_read_window(&frame, 2, 5), None);
+    assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
+    assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
+    println!("spectre window guard & constant-time lookup verified");
 }
 ```
 

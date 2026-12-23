@@ -9,20 +9,24 @@
 ## مثال عملي: مقارنة الصيغة الساذجة بالصيغة المثبَتة رياضيًا (وقابليتها لـ Kani)
 
 ```rust
-// دالة نقية خالية من الفيضان: لو استبدلتها بـ `(a + b) / 2` لاكتشف Kani فورًا المثال المضاد
-// a = 2_147_483_648, b = 2_147_483_648 (فيضان u32!)
-fn safe_midpoint(a: u32, b: u32) -> u32 {
-    if a <= b {
-        a + (b - a) / 2
+// دالة نقية خالية من الفيضان: لو استبدلتها بـ `(n + d - 1) / d` لاكتشف Kani فورًا المثال المضاد
+// n = u32::MAX, d = 2 (فيضان u32!)
+fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
+    if d == 0 {
+        None
+    } else if n == 0 {
+        Some(0)
     } else {
-        b + (a - b) / 2
+        Some(1 + (n - 1) / d)
     }
 }
 
 fn main() {
-    assert_eq!(safe_midpoint(u32::MAX - 2, u32::MAX), u32::MAX - 1);
-    assert_eq!(safe_midpoint(u32::MAX, 0), u32::MAX / 2);
-    println!("midpoint verified on boundary values");
+    assert_eq!(ceil_div_u32(10, 0), None);
+    assert_eq!(ceil_div_u32(0, 7), Some(0));
+    assert_eq!(ceil_div_u32(u32::MAX, 2), Some((u32::MAX / 2) + 1));
+    assert_eq!(ceil_div_u32(u32::MAX, u32::MAX), Some(1));
+    println!("ceil_div_u32 verified on boundary values");
 }
 ```
 
@@ -35,13 +39,18 @@ mod verification {
     use super::*;
 
     #[kani::proof]
-    fn prove_safe_midpoint_all_u32() {
-        let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
-        let b: u32 = kani::any();
-        let m = safe_midpoint(a, b);
-        let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
-        assert_eq!(m, expected); // مرجع رياضي دقيق بتوسيع u64 يمنع قبول دالة معطوبة مثل a.min(b)
-        assert_eq!(m, safe_midpoint(b, a)); // التبديلية + خلوّه من أي overflow/panic!
+    fn prove_ceil_div_all_u32() {
+        let n: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
+        let d: u32 = kani::any();
+        match ceil_div_u32(n, d) {
+            None => assert_eq!(d, 0),
+            Some(q) => {
+                assert!(d > 0);
+                // مرجع رياضي دقيق بتوسيع u64 يمنع أي فيضان أو اختزال خاطئ
+                let expected = (u64::from(n) + u64::from(d) - 1) / u64::from(d);
+                assert_eq!(u64::from(q), expected);
+            }
+        }
     }
 
     // مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
@@ -186,41 +195,37 @@ fn prove_nonce_framing() {
 
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
-#[cfg_attr(kani, kani::requires(lo <= hi))]
+#[cfg_attr(kani, kani::requires(a <= cap))]
 #[cfg_attr(
     kani,
     kani::ensures(|&res| {
-        res >= lo
-            && res <= hi
-            && ((val < lo && res == lo)
-                || (val > hi && res == hi)
-                || (val >= lo && val <= hi && res == val))
+        res >= a
+            && res <= cap
+            && (u64::from(res) == (u64::from(a) + u64::from(b)).min(u64::from(cap)))
     })
 )]
-fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
-    if val < lo { lo } else if val > hi { hi } else { val }
+fn saturate_add_capped(a: u32, b: u32, cap: u32) -> u32 {
+    a.saturating_add(b).min(cap)
 }
 
 #[cfg(kani)]
-#[kani::proof_for_contract(clamp_u32)]
-fn verify_clamp_contract() {
-    let _ = clamp_u32(kani::any(), kani::any(), kani::any());
+#[kani::proof_for_contract(saturate_add_capped)]
+fn verify_saturate_add_contract() {
+    let _ = saturate_add_capped(kani::any(), kani::any(), kani::any());
 }
 
 #[cfg(kani)]
 #[kani::proof]
-// يستخدم العقد المثبَت بدل فكّ جسم clamp_u32 (يتطلب `cargo kani -Z function-contracts -Z stubbing`)
-#[kani::stub_verified(clamp_u32)]
+// يستخدم العقد المثبَت بدل فكّ جسم saturate_add_capped (يتطلب `cargo kani -Z function-contracts -Z stubbing`)
+#[kani::stub_verified(saturate_add_capped)]
 fn verify_caller_using_contract() {
-    let v: u32 = kani::any();
-    let bounded = clamp_u32(v, 10, 100);
-    assert!(bounded >= 10 && bounded <= 100);
-    if v < 10 {
-        assert_eq!(bounded, 10);
-    } else if v > 100 {
-        assert_eq!(bounded, 100);
+    let delta: u32 = kani::any();
+    let total = saturate_add_capped(10, delta, 100);
+    assert!(total >= 10 && total <= 100);
+    if delta <= 90 {
+        assert_eq!(total, 10 + delta);
     } else {
-        assert_eq!(bounded, v);
+        assert_eq!(total, 100);
     }
 }
 ```
@@ -318,28 +323,29 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `clamp_u32(val: u32, lo: u32, hi: u32) -> u32` تفترض الشرط المسبق `lo <= hi` (تتحقق منه بـ `assert!(lo <= hi)`) وتضمن ثلاث خصائص: `res >= lo`، `res <= hi`، وإذا كان `val` داخل `[lo, hi]` فإن `res == val`، ثم اختبرها على الحالات الحدية (`0`, `u32::MAX`).
+اكتب دالة `snap_to_step(val: u32, step: u32) -> u32` تفترض الشرط المسبق `step > 0` (تتحقق منه بـ `assert!(step > 0)`) وتعيد أكبر مضاعف لـ `step` لا يتجاوز `val`، وتضمن ثلاث خصائص: `res <= val`، و`res % step == 0`، و`val - res < step`، ثم اختبرها على الحالات الحدية (`0`, `u32::MAX`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
-    assert!(lo <= hi); // شرط مسبق واضح (في Kani يُقابله #[kani::requires(lo <= hi)] أو kani::assume)
-    if val < lo { lo } else if val > hi { hi } else { val }
+fn snap_to_step(val: u32, step: u32) -> u32 {
+    assert!(step > 0); // شرط مسبق واضح (في Kani يُقابله #[kani::requires(step > 0)] أو kani::assume)
+    val - (val % step)
 }
 
 fn main() {
-    for (v, lo, hi, exp) in [
-        (0, 10, 20, 10),
-        (15, 10, 20, 15),
-        (u32::MAX, 10, 20, 20),
-        (u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+    for (v, step, exp) in [
+        (0, 8, 0),
+        (15, 8, 8),
+        (16, 8, 16),
+        (u32::MAX, 16, u32::MAX - 15),
+        (u32::MAX, u32::MAX, u32::MAX),
     ] {
-        let r = clamp_u32(v, lo, hi);
-        assert!(r >= lo && r <= hi && r == exp);
+        let r = snap_to_step(v, step);
+        assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
     }
-    println!("clamp properties verified");
+    println!("snap_to_step properties verified");
 }
 ```
 

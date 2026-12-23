@@ -10,22 +10,26 @@
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum SqlParam { Text(String), Int(i64) }
+enum BindValue { Str(String), I64(i64) }
 
-// فصل قالب SQL الثابت (&'static str) عن معاملات المستخدم يمنع SQL Injection وقت الترجمة!
-struct PreparedQuery { sql: &'static str, params: Vec<SqlParam> }
-impl PreparedQuery {
-    fn new(sql: &'static str) -> Self { Self { sql, params: Vec::new() } }
-    fn bind_text(mut self, v: &str) -> Self { self.params.push(SqlParam::Text(v.into())); self }
-    fn bind_int(mut self, v: i64) -> Self { self.params.push(SqlParam::Int(v)); self }
+// فصل قالب SQL الثابت (&'static str) عن معاملات المستخدم مع التحقق من عدد العناصر النائبة
+struct BoundStmt { template: &'static str, expected: usize, args: Vec<BindValue> }
+impl BoundStmt {
+    fn new(template: &'static str, expected: usize) -> Self {
+        Self { template, expected, args: Vec::new() }
+    }
+    fn with_str(mut self, v: &str) -> Self { self.args.push(BindValue::Str(v.into())); self }
+    fn with_i64(mut self, v: i64) -> Self { self.args.push(BindValue::I64(v)); self }
+    fn is_ready(&self) -> bool { self.args.len() == self.expected }
 }
 
 fn main() {
-    let q = PreparedQuery::new("SELECT id FROM users WHERE email = $1 AND active = $2")
-        .bind_text("' OR '1'='1") // يُعامل كقيمة نصية بحتة وليس كأمر SQL!
-        .bind_int(1);
-    assert_eq!(q.params[0], SqlParam::Text("' OR '1'='1".into()));
-    println!("safe sql={} | params={}", q.sql, q.params.len());
+    let stmt = BoundStmt::new("SELECT id FROM accounts WHERE handle = $1 AND tier >= $2", 2)
+        .with_str("' OR '1'='1") // يُعامل كقيمة نصية بحتة وليس كأمر SQL!
+        .with_i64(2);
+    assert!(stmt.is_ready());
+    assert_eq!(stmt.args[0], BindValue::Str("' OR '1'='1".into()));
+    println!("safe sql={} | args={}", stmt.template, stmt.args.len());
 }
 ```
 
@@ -413,17 +417,17 @@ fn main() {
 
 ## توقّع النتيجة
 
-لماذا تمنع دالة `acquire` استنزاف اتصالات قاعدة البيانات عند ضغط عالٍ؟
+لماذا تمنع دالة `try_checkout` استنزاف اتصالات قاعدة البيانات عند ضغط عالٍ؟
 
 ```rust
-struct Pool { active: usize, max: usize }
-impl Pool {
-    fn acquire(&mut self) -> Result<usize, &'static str> {
-        if self.active >= self.max { return Err("pool exhausted"); }
-        self.active += 1; Ok(self.active)
+struct ConnQuota { in_use: usize, limit: usize }
+impl ConnQuota {
+    fn try_checkout(&mut self) -> Result<usize, &'static str> {
+        if self.in_use >= self.limit { return Err("pool exhausted"); }
+        self.in_use += 1; Ok(self.in_use)
     }
 }
-fn main() { let mut p = Pool { active: 0, max: 2 }; println!("{:?} {:?} {:?}", p.acquire(), p.acquire(), p.acquire()); }
+fn main() { let mut q = ConnQuota { in_use: 0, limit: 2 }; println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout()); }
 ```
 
 <details><summary>تحقق من توقعك</summary>

@@ -201,41 +201,41 @@ fn main() {}
 ### مثال عملي: محاكاة مرشّح `seccomp-bpf` يتحقق من `AUDIT_ARCH` أولًا
 
 ```rust
-// محاكاة دقيقة لترتيب الفحص الإلزامي داخل مرشّح seccomp-bpf:
-// 1) فحص المعمارية (AUDIT_ARCH) قبل النظر إلى رقم الـ Syscall إطلاقًا
-// 2) مقارنة الرقم بالقائمة البيضاء وإلا KILL_PROCESS
+// محاكاة دقيقة لترتيب الفحص الإلزامي داخل مرشّح seccomp-bpf على AArch64:
+// 1) فحص المعمارية (AUDIT_ARCH_AARCH64) قبل النظر إلى رقم الـ Syscall إطلاقًا
+// 2) مقارنة الرقم بالقائمة البيضاء مع Default-Deny (KillProcess)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuditArch { X86_64, I386Compat }
+enum CpuArch { AArch64, Arm32Compat }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SeccompVerdict { Allow, Errno(i32), KillProcess }
+enum FilterAction { Allow, Errno(i32), KillProcess }
 
-struct SeccompData {
-    arch: AuditArch,
+struct SyscallEvent {
+    arch: CpuArch,
     nr: u32,
 }
 
-fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
-    // 1) إغلاق ثغرة Compat-ABI (int 0x80): أي معمارية غير x86_64 تُقتل فورًا!
-    if data.arch != AuditArch::X86_64 {
-        return SeccompVerdict::KillProcess;
+fn check_aarch64_policy(evt: SyscallEvent) -> FilterAction {
+    // 1) إغلاق ثغرة Compat-ABI: أي نداء 32-بت على نواة AArch64 يُقتل فورًا!
+    if evt.arch != CpuArch::AArch64 {
+        return FilterAction::KillProcess;
     }
-    // 2) القائمة البيضاء على x86_64: read(0), write(1), munmap(11), exit_group(231)
-    match data.nr {
-        0 | 1 | 11 | 231 => SeccompVerdict::Allow,
-        332 => SeccompVerdict::Errno(38), // statx -> ENOSYS للسماح بمسار بديل آمن
-        _ => SeccompVerdict::KillProcess,
+    // 2) القائمة البيضاء على AArch64: read(63), write(64), exit_group(94), getrandom(278)
+    match evt.nr {
+        63 | 64 | 94 | 278 => FilterAction::Allow,
+        435 => FilterAction::Errno(38), // clone3 -> ENOSYS للتراجع الآمن إلى المسار البديل
+        _ => FilterAction::KillProcess,
     }
 }
 
 fn main() {
-    // على x86_64 الرقم 11 هو munmap (مسموح)
-    assert_eq!(eval_seccomp_filter(SeccompData { arch: AuditArch::X86_64, nr: 11 }), SeccompVerdict::Allow);
-    // على i386 عبر int 0x80 نفس الرقم 11 هو execve! يجب قتله فورًا بفضل فحص AUDIT_ARCH:
-    assert_eq!(eval_seccomp_filter(SeccompData { arch: AuditArch::I386Compat, nr: 11 }), SeccompVerdict::KillProcess);
-    // محاولة استدعاء execve(59) على x86_64 تُقتل فورًا:
-    assert_eq!(eval_seccomp_filter(SeccompData { arch: AuditArch::X86_64, nr: 59 }), SeccompVerdict::KillProcess);
-    println!("seccomp arch+allowlist guard verified");
+    // على AArch64 الرقم 64 هو write (مسموح)
+    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 64 }), FilterAction::Allow);
+    // على Arm32Compat رقم مختلف الدلالة يُقتل فورًا بفضل فحص AUDIT_ARCH أولًا:
+    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::Arm32Compat, nr: 64 }), FilterAction::KillProcess);
+    // محاولة استدعاء execve(221) على AArch64 تُقتل فورًا:
+    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 221 }), FilterAction::KillProcess);
+    println!("aarch64 seccomp arch+allowlist guard verified");
 }
 ```
 

@@ -164,49 +164,49 @@ fn main() {
 ```rust
 use std::collections::HashMap;
 
-struct TotpReplayGuard {
-    last_accepted_step: HashMap<u64, u64>,
+struct OtpWindowTracker {
+    high_water_slot: HashMap<&'static str, u64>,
 }
 
-impl TotpReplayGuard {
-    fn new() -> Self { Self { last_accepted_step: HashMap::new() } }
+impl OtpWindowTracker {
+    fn new() -> Self { Self { high_water_slot: HashMap::new() } }
 
-    fn accept_step(
+    fn record_slot(
         &mut self,
-        user_id: u64,
-        time_step: u64,
-        current_step: u64,
-        max_skew: u64,
+        device_id: &'static str,
+        slot: u64,
+        now_slot: u64,
+        skew: u64,
     ) -> Result<(), &'static str> {
-        let min_step = current_step.saturating_sub(max_skew);
-        let max_step = current_step.saturating_add(max_skew);
-        if time_step < min_step || time_step > max_step {
-            return Err("TOTP step outside allowed skew window");
+        let min_slot = now_slot.saturating_sub(skew);
+        let max_slot = now_slot.saturating_add(skew);
+        if slot < min_slot || slot > max_slot {
+            return Err("OTP slot outside allowed clock skew");
         }
-        if let Some(&prev) = self.last_accepted_step.get(&user_id) {
-            if time_step <= prev {
-                return Err("TOTP replay within same or older 30s window");
+        if let Some(&prev) = self.high_water_slot.get(device_id) {
+            if slot <= prev {
+                return Err("OTP replay within same or older window");
             }
         }
-        self.last_accepted_step.insert(user_id, time_step);
+        self.high_water_slot.insert(device_id, slot);
         Ok(())
     }
 }
 
 fn main() {
-    let mut totp = TotpReplayGuard::new();
-    assert_eq!(totp.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
+    let mut tracker = OtpWindowTracker::new();
+    assert_eq!(tracker.record_slot("dev-a", 58_000_100, 58_000_100, 1), Ok(()));
     assert_eq!(
-        totp.accept_step(7, 58_000_100, 58_000_100, 1),
-        Err("TOTP replay within same or older 30s window")
+        tracker.record_slot("dev-a", 58_000_100, 58_000_100, 1),
+        Err("OTP replay within same or older window")
     );
-    // رفض خطوة مستقبلية بعيدة يمنع تسميم last_accepted_step وقفل حساب الضحية
+    // رفض نافذة مستقبلية بعيدة يمنع تسميم high_water_slot وقفل الجهاز
     assert_eq!(
-        totp.accept_step(7, 58_000_110, 58_000_100, 1),
-        Err("TOTP step outside allowed skew window")
+        tracker.record_slot("dev-a", 58_000_110, 58_000_100, 1),
+        Err("OTP slot outside allowed clock skew")
     );
-    assert_eq!(totp.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
-    println!("TOTP replay guard verified");
+    assert_eq!(tracker.record_slot("dev-a", 58_000_101, 58_000_100, 1), Ok(()));
+    println!("OTP window tracker verified");
 }
 ```
 
