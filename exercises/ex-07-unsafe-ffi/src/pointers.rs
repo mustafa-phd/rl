@@ -59,8 +59,10 @@ impl SharedCounter {
     }
 }
 
-/// قيمة عددية مغلَّفة غير قابلة للنسخ (`!Copy`) تُستخدم داخل [`PackedHeader`] لفرض الوصول
-/// عبر المؤشرات الخام والقراءة/الكتابة غير المحاذاتين بدل النسخ الضمني أو المراجع المحظورة `E0793`.
+/// قيمة عددية مغلَّفة غير قابلة للنسخ (`!Copy`) تُستخدم داخل [`PackedHeader`] لمنع النسخ
+/// الضمني عند القراءة (في [`read_packed_len`]) ومنع أخذ مراجع `&` أو `&mut` غير محاذاة
+/// (`E0793`). ملاحظة: إسناد الحقل مباشرةً (`header.len = PackedU32::new(new_len)`) يظل صالحًا
+/// في Rust الآمنة لأن `rustc` يُولِّد تعليمة كتابة غير محاذاة تلقائيًا.
 #[repr(transparent)]
 pub struct PackedU32(u32);
 
@@ -76,16 +78,26 @@ impl PackedU32 {
     }
 }
 
-/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذٍ على 4 بايت،
-/// مما يمنع النسخ الضمني أو أخذ مرجع `&` أو `&mut` مباشر إليه (`E0793`) ويفرض استخدام
-/// `&raw const` / `&raw mut` مع القراءة والكتابة غير المحاذاتين.
+/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذٍ على 4 بايت.
+/// يمنع كون `len` من النوع `!Copy` النسخَ الضمني عند القراءة ([`read_packed_len`]) كما يحظر
+/// أخذ مرجع `&` أو `&mut` مباشر إليه (`E0793`)، بينما يظل الإسناد المباشر
+/// (`header.len = PackedU32::new(new_len)`) صالحًا في Rust الآمنة لأن `rustc` يُصدر عملية
+/// كتابة غير محاذاة تلقائيًا. مع ذلك، تشترط [`write_packed_len`] استخدام `&raw mut`
+/// (أو `addr_of_mut!`) مع `ptr::write_unaligned` للتدرّب على الكتابة عبر المؤشرات الخام
+/// وفي حدود FFI والمخازن غير المهيَّأة حيث لا يتوفر الإسناد الآمن للحقول.
 #[repr(C, packed)]
 pub struct PackedHeader {
     pub tag: u8,
     pub len: PackedU32,
 }
 
-/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` دون إنشاء أي مرجع وسيط غير محاذٍ.
+/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` عبر `&raw mut` (أو `addr_of_mut!`)
+/// و`std::ptr::write_unaligned` دون إنشاء أي مرجع وسيط غير محاذٍ.
+///
+/// رغم أن الإسناد المباشر `header.len = PackedU32::new(new_len)` صالح في Rust الآمنة لأن
+/// `rustc` يُصدر كتابة غير محاذاة تلقائيًا، يفرض هذا التمرين الكتابة الصريحة عبر المؤشرات
+/// الخام للتدرّب على سيناريوهات المؤشرات الخام وواجهات FFI والمخازن غير المهيَّأة حيث لا يكون
+/// الإسناد الآمن للحقول متاحًا.
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn write_packed_len(header: &mut PackedHeader, new_len: u32) {
     todo!("اكتب الحقل المضغوط دون خرق شرط المحاذاة")
@@ -282,6 +294,22 @@ mod tests {
         assert_eq!(read_packed_len(&hdr), 0);
         write_packed_len(&mut hdr, u32::MAX);
         assert_eq!(read_packed_len(&hdr), u32::MAX);
+
+        // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` (أو `addr_of_mut!`) و`write_unaligned` داخل `write_packed_len`
+        let prod_src = strip_comments_and_tests(include_str!("pointers.rs"));
+        let write_body = extract_fn_body(&prod_src, "write_packed_len")
+            .expect("يجب أن تبقى الدالة write_packed_len معرّفة في pointers.rs");
+        let normalized_body = write_body.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized_body.contains("&raw mut")
+                || normalized_body.contains("& raw mut")
+                || write_body.contains("addr_of_mut!"),
+            "يجب أن تستخدم write_packed_len المؤشر الخام `&raw mut` (أو `addr_of_mut!`) بدل الإسناد المباشر للحقل المضغوط"
+        );
+        assert!(
+            write_body.contains("write_unaligned"),
+            "يجب أن تستخدم write_packed_len الدالة `write_unaligned` للكتابة غير المحاذاة عبر المؤشر الخام"
+        );
     }
 
     #[repr(align(8))]
@@ -393,5 +421,96 @@ mod tests {
         drop(a);
         assert_self_ref_ptr_points_to_buf(&cloned);
         assert_eq!(cloned.as_ref().as_bytes(), b"miri-beta");
+    }
+
+    fn strip_comments_and_tests(src: &str) -> String {
+        let head = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let bytes = head.as_bytes();
+        let mut out = String::with_capacity(head.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+        let mut in_string = false;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_string {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                    out.push(' ');
+                    i += 4;
+                    continue;
+                }
+                if i + 2 < bytes.len() && bytes[i + 1] != b'\'' && bytes[i + 2] == b'\'' {
+                    out.push(' ');
+                    i += 3;
+                    continue;
+                }
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            let ch = head[i..].chars().next().expect("valid utf-8 char");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    fn extract_fn_body<'a>(src: &'a str, fn_name: &str) -> Option<&'a str> {
+        let needle = format!("fn {fn_name}");
+        let start = src.find(&needle)?;
+        let rest = &src[start + needle.len()..];
+        let open_rel = rest.find('{')?;
+        let body_start = start + needle.len() + open_rel;
+        let mut depth = 0usize;
+        for (offset, ch) in src[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&src[body_start..=body_start + offset]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
