@@ -83,6 +83,34 @@ fn main() {
 
 ### خطأ قريب (Near-Miss): التحصين بالحقول الخاصة و `mod sealed` يرفض التزوير وقت الترجمة
 
+أولًا، تمنع الوحدة الخاصة `mod sealed` أي كود خارجي من تنفيذ `SessionState` لنوع مزوّر:
+
+```rust
+mod auth_hardened {
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    // سمة عامة للقراءة/القيود فقط، لكن يستحيل تنفيذها خارج هذه الوحدة لأن sealed خاص
+    pub trait SessionState: sealed::Sealed {}
+
+    pub struct Unauthenticated(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Unauthenticated {}
+    impl sealed::Sealed for Authenticated {}
+    impl SessionState for Unauthenticated {}
+    impl SessionState for Authenticated {}
+}
+
+// ❌ محاولة تنفيذ السمة المختومة لنوع خارجي
+struct ForgedAdmin;
+impl auth_hardened::SessionState for ForgedAdmin {} // خطأ ترجمة E0277: `ForgedAdmin: Sealed` غير متحقق!
+
+fn main() {}
+```
+
+ثانيًا، تمنع الحقول الخاصة داخل `Session` بناء `Session<Authenticated>` حرفيًا من خارج الوحدة:
+
 ```rust
 mod auth_hardened {
     use std::marker::PhantomData;
@@ -91,7 +119,6 @@ mod auth_hardened {
         pub trait Sealed {}
     }
 
-    // سمة عامة للقراءة/القيود فقط، لكن يستحيل تنفيذها خارج هذه الوحدة لأن sealed خاص
     pub trait SessionState: sealed::Sealed {}
 
     pub struct Unauthenticated(());
@@ -113,10 +140,7 @@ mod auth_hardened {
     }
 }
 
-// ❌ محاولة تنفيذ السمة المختومة لنوع خارجي أو بناء Session<Authenticated> مباشرةً
-struct ForgedAdmin;
-impl auth_hardened::SessionState for ForgedAdmin {} // خطأ ترجمة E0277: `ForgedAdmin: Sealed` غير متحقق!
-
+// ❌ محاولة بناء Session<Authenticated> حرفيًا متجاوزًا authenticate(...)
 fn main() {
     let _forged = auth_hardened::Session::<auth_hardened::Authenticated> {
         user: "root".into(),               // خطأ ترجمة E0451: الحقل `user` خاص!

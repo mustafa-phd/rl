@@ -1984,6 +1984,16 @@ pub struct JwtClaimsView {
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
 
             csrf_file.write_text(
                 'let bad = [":0443", ":00080", ":+443"];\n',
@@ -2326,6 +2336,16 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
 
             ex05_file.write_text(
                 'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
@@ -2366,6 +2386,16 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
             ex09_file.write_text(
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
                 encoding="utf-8",
             )
 
@@ -2456,6 +2486,16 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
             ok_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, ok_errors)
             self.assertEqual(ok_errors, [])
@@ -2467,6 +2507,57 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
             self.assertIn("DEFAULT_MAX_TOKEN_AGE_SECS", bad_errors[0])
             self.assertIn("max_token_age_secs", bad_errors[0])
             self.assertIn("TokenLifetimeExceeded", bad_errors[0])
+
+    def test_exercise_ex11_hardening_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            csrf_file.write_text('let bad = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = JwksResolveError::UnsupportedAlgorithm;\n"
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
+                encoding="utf-8",
+            )
+
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ex11_file.write_text("pub fn rotl32(x: u32, n: u32) -> u32 { x.rotate_left(n) }\n", encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            for vec in verify_course.EX11_HARDENING_PARITY_VECTORS:
+                self.assertIn(vec, bad_errors[0])
 
     def test_nearmiss_blocks_are_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2788,6 +2879,74 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
                 rs_file, hardened_and_test, root, ok_errors
             )
             self.assertEqual(ok_errors, [])
+
+    def test_level11_hardening_helpers_require_black_box_or_subtle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            # Unhardened verify_pinned_fingerprint, array_index_mask_nospec, and ct_lookup must fail
+            unhardened = (
+                "pub fn verify_pinned_fingerprint(a: &[u8], b: &[u8]) -> bool {\n"
+                "    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0\n"
+                "}\n"
+                "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {\n"
+                "    !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize\n"
+                "}\n"
+                "pub fn ct_lookup(table: &[u8; 4], secret_idx: usize) -> u8 {\n"
+                "    table[secret_idx & 3]\n"
+                "}\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, unhardened, root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 3)
+            self.assertTrue(any("fn verify_pinned_fingerprint" in e for e in bad_errors))
+            self.assertTrue(any("fn array_index_mask_nospec" in e for e in bad_errors))
+            self.assertTrue(any("fn ct_lookup" in e for e in bad_errors))
+
+            # Hardened implementations with black_box or subtle pass; verify_pinned_key stays unaffected
+            hardened = (
+                "use std::hint::black_box;\n"
+                "use subtle::{ConditionallySelectable, ConstantTimeEq};\n"
+                "pub fn verify_pinned_fingerprint(a: &[u8; 32], b: &[u8; 32]) -> bool {\n"
+                "    bool::from(a.ct_eq(b))\n"
+                "}\n"
+                "pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {\n"
+                "    let index = black_box(index);\n"
+                "    let size = black_box(size);\n"
+                "    !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize\n"
+                "}\n"
+                "pub fn ct_lookup(table: &[u8; 4], secret_idx: usize) -> u8 {\n"
+                "    let mut out = 0u8;\n"
+                "    for (i, &v) in table.iter().enumerate() {\n"
+                "        out = u8::conditional_select(&out, &v, (i as u64).ct_eq(&(secret_idx as u64)));\n"
+                "    }\n"
+                "    out\n"
+                "}\n"
+                "fn verify_pinned_key(expected: &[u8; 4], received: &[u8; 4]) -> bool {\n"
+                "    expected.iter().zip(received).fold(0u8, |acc, (&a, &b)| acc | (a ^ b)) == 0\n"
+                "}\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, hardened, root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            # Starter todo!() stubs remain exempt
+            starter_stubs = (
+                'pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!("implement") }\n'
+                'pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!("implement") }\n'
+                'pub fn ct_lookup(_t: &[u8; 4], _idx: usize) -> u8 { todo!("implement") }\n'
+            )
+            stub_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, starter_stubs, root, stub_errors
+            )
+            self.assertEqual(stub_errors, [])
 
     def test_constant_time_helper_thin_wrapper_delegation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3516,6 +3675,17 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            ex11_nested = root / "exercises" / "ex-11-hardening" / "src" / "hardening" / "mod.rs"
+            ex11_nested.parent.mkdir(parents=True, exist_ok=True)
+            ex11_nested.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
+
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
             self.assertEqual(errors, [])
@@ -3525,19 +3695,22 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             root = pathlib.Path(tmp)
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
-            self.assertEqual(len(errors), 3)
+            self.assertEqual(len(errors), 4)
             self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-09-constant-time/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-11-hardening/src" in e and "missing" in e for e in errors))
 
             # Empty src dirs (no .rs files) also fail closed.
             (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-09-constant-time" / "src").mkdir(parents=True, exist_ok=True)
+            (root / "exercises" / "ex-11-hardening" / "src").mkdir(parents=True, exist_ok=True)
             empty_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, empty_errors)
-            self.assertEqual(len(empty_errors), 3)
+            self.assertEqual(len(empty_errors), 4)
             self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
             self.assertTrue(any("ex-09-constant-time/src" in e for e in empty_errors))
+            self.assertTrue(any("ex-11-hardening/src" in e for e in empty_errors))
 
 
 class TestDefaultAllLevelSourceUrls(unittest.TestCase):
@@ -5859,6 +6032,19 @@ class TestStarterFailAndNearMissExpectError(unittest.TestCase):
         self.assertTrue(compile_err.compile_error)
         self.assertEqual(compile_err.summaries_found, 0)
 
+        # `#[should_panic]` passing lines include ` - should panic` before `... ok`
+        panic_stdout = (
+            "\nrunning 3 tests\n"
+            "test tests::panics_ok - should panic ... ok\n"
+            "test tests::panics_fail - should panic ... FAILED\n"
+            "test tests::normal_ok ... ok\n\n"
+            "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        )
+        panic_summary = verify_course.parse_cargo_test_output(panic_stdout, "")
+        self.assertEqual(panic_summary.passed, 2)
+        self.assertEqual(panic_summary.failed, 1)
+        self.assertEqual(panic_summary.passing_tests, ("tests::panics_ok", "tests::normal_ok"))
+
     def test_verify_starter_tests_fail_detects_passing_zero_tests_and_clean_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -5904,6 +6090,22 @@ class TestStarterFailAndNearMissExpectError(unittest.TestCase):
             self.assertIn("starter-fail lint", errors_pass[0])
             self.assertIn("1 passed", errors_pass[0])
             self.assertIn("tests::accidentally_passing", errors_pass[0])
+
+            # 2b. Accidentally passing `#[should_panic]` test -> names the passing test
+            lib_rs.write_text(
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test]\n    fn unsolved_one() { todo!(\"implement me\") }\n"
+                "    #[test]\n    #[should_panic]\n    fn accidentally_passing_panic() { todo!(\"boom\") }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats_panic = verify_course.Stats()
+            errors_panic: list[str] = []
+            verify_course.verify_starter_tests_fail(root, stats_panic, errors_panic)
+            self.assertEqual(len(errors_panic), 1)
+            self.assertIn("starter-fail lint", errors_panic[0])
+            self.assertIn("1 passed", errors_panic[0])
+            self.assertIn("tests::accidentally_passing_panic", errors_panic[0])
 
             # 3. Zero tests discovered -> fails starter-fail check
             lib_rs.write_text("pub fn noop() {}\n", encoding="utf-8")
@@ -6006,6 +6208,106 @@ class TestStarterFailAndNearMissExpectError(unittest.TestCase):
             self.assertEqual(len(errors), 2)
             self.assertTrue(any(":30:" in e and "expects E0382" in e for e in errors))
             self.assertTrue(any(":40:" in e and "expects E0507" in e and "E0382" in e for e in errors))
+
+    def test_extract_inline_error_codes_precedence_and_string_literal_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "05-lifetimes.md"
+            lesson.parent.mkdir(parents=True)
+
+            # 1. Inline Arabic `//` comment without `expect_error:` extracts E0515
+            inline_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=73,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "// ❌ مرجع معلّق\n"
+                    "fn dangling<'a>() -> &'a str {\n"
+                    '    let s = String::from("temp");\n'
+                    "    &s // خطأ ترجمة E0515: إرجاع مرجع لقيمة محلية\n"
+                    "}\n"
+                    "fn main() { let _ = dangling(); }\n"
+                ),
+            )
+            self.assertEqual(
+                verify_course.extract_block_expected_error_codes(inline_block),
+                ["E0515"],
+            )
+
+            # 2. Explicit fence attribute takes precedence over general inline `//` comments
+            fence_precedence = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=80,
+                fence_len=3,
+                info="rust,compile_fail,E0382",
+                body=(
+                    "// note: contrast with E0507\n"
+                    "fn main() {\n"
+                    '    let s = String::from("hi");\n'
+                    "    let _t = s;\n"
+                    '    println!("{s}");\n'
+                    "}\n"
+                ),
+            )
+            self.assertEqual(
+                verify_course.extract_block_expected_error_codes(fence_precedence),
+                ["E0382"],
+            )
+
+            # 3. Explicit `// expect_error:` takes precedence over general inline `//` comments
+            comment_precedence = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=90,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "// ❌ expect_error: E0382\n"
+                    "// note: not E0507\n"
+                    "fn main() {\n"
+                    '    let s = String::from("hi");\n'
+                    "    let _t = s;\n"
+                    '    println!("{s}");\n'
+                    "}\n"
+                ),
+            )
+            self.assertEqual(
+                verify_course.extract_block_expected_error_codes(comment_precedence),
+                ["E0382"],
+            )
+
+            # 4. String literals containing `//` and `E####` are masked, while real trailing comments work
+            literal_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=100,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "// ❌ اختبار قناع النصوص\n"
+                    "fn main() {\n"
+                    '    let url = "https://example.com/E0999";\n'
+                    '    let fake = "// expect_error: E0888";\n'
+                    "    let _ = (url, fake);\n"
+                    '    let s = String::from("hi");\n'
+                    "    let _t = s;\n"
+                    '    println!("{s}"); // خطأ E0382\n'
+                    "}\n"
+                ),
+            )
+            self.assertEqual(
+                verify_course.extract_block_expected_error_codes(literal_block),
+                ["E0382"],
+            )
+
+            # 5. End-to-end rustc --edition 2024 verification of inline E0515 and literal_block
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                work_dir = pathlib.Path(work)
+                verify_course.verify_rust_block(inline_block, root, work_dir, stats, errors, False)
+                verify_course.verify_rust_block(literal_block, root, work_dir, stats, errors, False)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.nearmiss_ok, 2)
 
 
 class TestToolchainPolicyProse(unittest.TestCase):
@@ -6168,6 +6470,107 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             verify_course.verify_ci_exercise_loom_parity(root, env_ok_errors)
             self.assertEqual(env_ok_errors, [])
 
+            # Multi-line `run: |` where cargo test has inline RUSTFLAGS but cargo clippy omits it -> fails
+            wf.write_text(
+                "steps:\n"
+                "  - name: Combined loom step\n"
+                "    run: |\n"
+                '      RUSTFLAGS="--cfg loom" cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n'
+                "      cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings\n",
+                encoding="utf-8",
+            )
+            multiline_fail_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, multiline_fail_errors)
+            self.assertEqual(len(multiline_fail_errors), 1)
+            self.assertIn("cargo clippy", multiline_fail_errors[0])
+
+            # Compound `&&` command where RUSTFLAGS is only on cargo test -> fails
+            wf.write_text(
+                "steps:\n"
+                "  - name: Compound loom step\n"
+                '    run: RUSTFLAGS="--cfg loom" cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run && cargo clippy --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets\n',
+                encoding="utf-8",
+            )
+            compound_fail_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, compound_fail_errors)
+            self.assertEqual(len(compound_fail_errors), 1)
+            self.assertIn("cargo clippy", compound_fail_errors[0])
+
+            # `export RUSTFLAGS` in multi-line `run: |` applies to subsequent commands -> passes
+            wf.write_text(
+                "steps:\n"
+                "  - name: Exported loom step\n"
+                "    run: |\n"
+                '      export RUSTFLAGS="--cfg loom"\n'
+                "      cargo test --locked \\\n"
+                "        --manifest-path exercises/Cargo.toml \\\n"
+                "        -p ex-04-atomics --no-run\n"
+                "      cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings\n",
+                encoding="utf-8",
+            )
+            export_ok_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, export_ok_errors)
+            self.assertEqual(export_ok_errors, [])
+
+            # `unset RUSTFLAGS` clears exported RUSTFLAGS before cargo clippy -> fails
+            wf.write_text(
+                "steps:\n"
+                "  - name: Export then unset loom\n"
+                "    run: |\n"
+                '      export RUSTFLAGS="--cfg loom"\n'
+                "      cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n"
+                "      unset RUSTFLAGS\n"
+                "      cargo clippy --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets\n",
+                encoding="utf-8",
+            )
+            unset_fail_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, unset_fail_errors)
+            self.assertEqual(len(unset_fail_errors), 1)
+            self.assertIn("cargo clippy", unset_fail_errors[0])
+
+            # Job-level `env:` inheritance applies to all steps in that job (and folded `run: >` works)
+            wf.write_text(
+                "jobs:\n"
+                "  loom-job:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    env:\n"
+                '      RUSTFLAGS: "--cfg loom"\n'
+                "    steps:\n"
+                "      - name: Compile loom\n"
+                "        run: >\n"
+                "          cargo test --locked\n"
+                "          --manifest-path exercises/Cargo.toml\n"
+                "          -p ex-04-atomics --no-run\n"
+                "      - name: Clippy loom\n"
+                "        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings\n",
+                encoding="utf-8",
+            )
+            job_env_ok_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, job_env_ok_errors)
+            self.assertEqual(job_env_ok_errors, [])
+
+            # Job-level `env:` must NOT leak into a sibling job
+            wf.write_text(
+                "jobs:\n"
+                "  loom-compile:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    env:\n"
+                '      RUSTFLAGS: "--cfg loom"\n'
+                "    steps:\n"
+                "      - name: Compile loom\n"
+                "        run: cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n"
+                "  plain-clippy:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - name: Clippy without loom\n"
+                "        run: cargo clippy --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets\n",
+                encoding="utf-8",
+            )
+            sibling_fail_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, sibling_fail_errors)
+            self.assertEqual(len(sibling_fail_errors), 1)
+            self.assertIn("cargo clippy", sibling_fail_errors[0])
+
     def test_exercise_readme_inventory_requires_integration_tests_and_milestone_coverage(
         self,
     ) -> None:
@@ -6194,7 +6597,7 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             # Missing tlv_differential.rs and missing src/milestone.rs coverage
             (ex_dir / "README.md").write_text(
                 "# Exercises\n\n"
-                "1. راجع `src/lib.rs` و`tests/semver_boundary.rs`.\n",
+                "1. راجع `src/lib.rs` و`ex-03-demo/tests/semver_boundary.rs`.\n",
                 encoding="utf-8",
             )
             missing_errors: list[str] = []
@@ -6206,8 +6609,9 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             # Partial src/milestone.rs mention without stating all crates -> fails
             (ex_dir / "README.md").write_text(
                 "# Exercises\n\n"
-                "1. راجع `src/lib.rs` و`src/milestone.rs` في `ex-03-demo` "
-                "و`tests/semver_boundary.rs` و`tests/tlv_differential.rs`.\n",
+                "1. راجع `src/lib.rs` و`src/milestone.rs` في `ex-03-demo`.\n"
+                "2. اختبارات التكامل: `ex-03-demo/tests/semver_boundary.rs` "
+                "و`ex-09-demo/tests/tlv_differential.rs`.\n",
                 encoding="utf-8",
             )
             partial_errors: list[str] = []
@@ -6215,12 +6619,48 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             self.assertEqual(len(partial_errors), 1)
             self.assertIn("all 2 exercise crates", partial_errors[0])
 
-            # Complete inventory -> passes
+            # Unqualified `tests/<name>` or partial crate-prefix collision (`foo-ex-03-demo/...`) -> fails
             (ex_dir / "README.md").write_text(
                 "# Exercises\n\n"
                 "1. راجع `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 2، "
-                "واختبارَي التكامل `ex-03-demo/tests/semver_boundary.rs` "
+                "واختبارَي التكامل `foo-ex-03-demo/tests/semver_boundary.rs` "
+                "و`tests/tlv_differential.rs`).\n",
+                encoding="utf-8",
+            )
+            unqualified_errors: list[str] = []
+            verify_course.verify_exercise_readme_inventory(root, unqualified_errors)
+            self.assertEqual(len(unqualified_errors), 2)
+            self.assertTrue(
+                any("exercises/ex-03-demo/tests/semver_boundary.rs" in e for e in unqualified_errors)
+            )
+            self.assertTrue(
+                any("exercises/ex-09-demo/tests/tlv_differential.rs" in e for e in unqualified_errors)
+            )
+
+            # Cross-crate filename collision: same `tests/smoke.rs` in both crates, only one documented -> fails
+            (ex_dir / "ex-03-demo" / "tests" / "smoke.rs").write_text("", encoding="utf-8")
+            (ex_dir / "ex-09-demo" / "tests" / "smoke.rs").write_text("", encoding="utf-8")
+            (ex_dir / "README.md").write_text(
+                "# Exercises\n\n"
+                "1. راجع `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 2، "
+                "واختبارات التكامل `ex-03-demo/tests/semver_boundary.rs` "
+                "و`ex-03-demo/tests/smoke.rs` "
                 "و`ex-09-demo/tests/tlv_differential.rs`).\n",
+                encoding="utf-8",
+            )
+            collision_errors: list[str] = []
+            verify_course.verify_exercise_readme_inventory(root, collision_errors)
+            self.assertEqual(len(collision_errors), 1)
+            self.assertIn("exercises/ex-09-demo/tests/smoke.rs", collision_errors[0])
+
+            # Complete crate-qualified inventory -> passes
+            (ex_dir / "README.md").write_text(
+                "# Exercises\n\n"
+                "1. راجع `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 2، "
+                "واختبارات التكامل `ex-03-demo/tests/semver_boundary.rs` "
+                "و`ex-03-demo/tests/smoke.rs` "
+                "و`ex-09-demo/tests/tlv_differential.rs` "
+                "و`ex-09-demo/tests/smoke.rs`).\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []

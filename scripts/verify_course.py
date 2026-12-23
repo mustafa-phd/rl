@@ -222,9 +222,11 @@ PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
 SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
 EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 CT_EQ_HELPER_NAME_RE = re.compile(
-    r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$"
+    r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq|verify_pinned_fingerprint)$"
 )
-CT_SELECT_SWAP_HELPER_NAME_RE = re.compile(r"^(?:ct_select|ct_swap)(?:_[A-Za-z0-9_]+)?$")
+CT_SELECT_SWAP_HELPER_NAME_RE = re.compile(
+    r"^(?:ct_select|ct_swap|ct_lookup)(?:_[A-Za-z0-9_]+)?$|^array_index_mask_nospec$"
+)
 STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
 IMPORTED_HINT_MOD_RE = re.compile(
     r"\buse\s+(?:std|core)::(?:"
@@ -279,6 +281,13 @@ EX09_TOKEN_LIFETIME_VECTORS = (
     "DEFAULT_MAX_TOKEN_AGE_SECS",
     "max_token_age_secs",
     "TokenLifetimeExceeded",
+)
+EX11_HARDENING_PARITY_VECTORS = (
+    "verify_pinned_fingerprint",
+    "array_index_mask_nospec",
+    "spectre_safe_get_with_mask",
+    "SecretBuf([REDACTED])",
+    "impl Drop for SecretBuf",
 )
 SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b")
 SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
@@ -681,7 +690,12 @@ EXPECT_ERROR_FENCE_RE = re.compile(r"\bexpect_error\s*[:=]\s*([^\s,]+)", re.I)
 
 
 def extract_block_expected_error_codes(block: CodeBlock) -> List[str]:
-    """Extract deduplicated `E####` codes from `expect_error` fence attributes or `//` comments."""
+    """Extract deduplicated `E####` codes from explicit annotations or inline `//` comments.
+
+    Explicit `compile_fail,E####` / `expect_error` fence attributes and `// expect_error:`
+    comments take precedence over general inline `//` comment scanning. String and char
+    literals are masked before scanning comments so URLs or strings containing `//` are ignored.
+    """
     codes: List[str] = []
     seen: Set[str] = set()
 
@@ -691,7 +705,7 @@ def extract_block_expected_error_codes(block: CodeBlock) -> List[str]:
                 seen.add(code)
                 codes.append(code)
 
-    # 1. Fence info attributes: `compile_fail,E0382`, `expect_error=E0382`, `expect_error: E0382`
+    # 1. Explicit fence info attributes: `compile_fail,E0382`, `expect_error=E0382`, `expect_error: E0382`
     for tok in block.info_tokens:
         upper = tok.upper()
         if re.fullmatch(r"E\d{4}", upper) and upper not in seen:
@@ -700,11 +714,25 @@ def extract_block_expected_error_codes(block: CodeBlock) -> List[str]:
     for m in EXPECT_ERROR_FENCE_RE.finditer(block.info):
         _add_codes(m.group(1))
 
-    # 2. Inline or standalone `//` comments: `// expect_error: E0382` or `// expect_error=E0382, E0507`
-    for line in block.body.splitlines():
-        m = EXPECT_ERROR_COMMENT_RE.search(line)
+    masked_body = _mask_rust_literals(block.body)
+
+    # 2. Explicit `// expect_error:` or `// expect_error=` comments (after masking literals)
+    for line in masked_body.splitlines():
+        comment_idx = line.find("//")
+        if comment_idx == -1:
+            continue
+        m = EXPECT_ERROR_COMMENT_RE.search(line[comment_idx:])
         if m:
             _add_codes(m.group(1))
+
+    if codes:
+        return codes
+
+    # 3. Fallback: general inline `//` comments mentioning `E####` codes
+    for line in masked_body.splitlines():
+        comment_idx = line.find("//")
+        if comment_idx != -1:
+            _add_codes(line[comment_idx + 2 :])
 
     return codes
 
@@ -1924,9 +1952,9 @@ def verify_exercise_security_parity(
 ) -> None:
     """Verify starter exercises keep parity with hardened companion-crate security vectors.
 
-    Scans `exercises/ex-06-web-security/src`, `exercises/ex-05-web-db/src`, and
-    `exercises/ex-09-constant-time/src` recursively and fails closed if any source
-    directory is missing or contains no `.rs` files.
+    Scans `exercises/ex-06-web-security/src`, `exercises/ex-05-web-db/src`,
+    `exercises/ex-09-constant-time/src`, and `exercises/ex-11-hardening/src` recursively
+    and fails closed if any source directory is missing or contains no `.rs` files.
     """
     ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
     ex06_rel = ex06_src.relative_to(repo_root).as_posix()
@@ -1990,6 +2018,23 @@ def verify_exercise_security_parity(
             joined = ", ".join(missing_lifetime)
             errors.append(
                 f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
+                f"vector(s): {joined}"
+            )
+
+    ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
+    ex11_rel = ex11_src.relative_to(repo_root).as_posix()
+    ex11_text = _read_rs_tree_text(ex11_src)
+    if ex11_text is None:
+        errors.append(
+            f"{ex11_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_ex11 = [vec for vec in EX11_HARDENING_PARITY_VECTORS if vec not in ex11_text]
+        if missing_ex11:
+            joined = ", ".join(missing_ex11)
+            errors.append(
+                f"{ex11_rel}: security-parity lint: missing Level 11 hardening parity "
                 f"vector(s): {joined}"
             )
 
@@ -2457,7 +2502,9 @@ CARGO_TEST_SUMMARY_RE = re.compile(
     r"^test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;",
     re.M,
 )
-CARGO_TEST_PASSING_LINE_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+ok$", re.M)
+CARGO_TEST_PASSING_LINE_RE = re.compile(
+    r"^test\s+(\S+)(?:\s+-\s+should panic)?\s+\.\.\.\s+ok$", re.M
+)
 CARGO_COMPILE_ERROR_RE = re.compile(r"^error(?:\[E\d{4}\])?:\s+could not compile\b", re.M)
 
 
@@ -3694,6 +3741,407 @@ def _crate_has_cfg_loom_dev_deps(manifest_path: pathlib.Path) -> bool:
     return False
 
 
+def _parse_yaml_env_value(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        return val[1:-1]
+    hash_match = re.search(r"\s+#.*$", val)
+    if hash_match:
+        val = val[: hash_match.start()].rstrip()
+    return val
+
+
+def _parse_yaml_env_block(
+    lines: List[str],
+    start_idx: int,
+    parent_indent: int,
+) -> Tuple[Dict[str, str], int]:
+    env_map: Dict[str, str] = {}
+    i = start_idx
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(lines[i]) - len(lines[i].lstrip(" "))
+        if indent <= parent_indent:
+            break
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$", stripped)
+        if m:
+            env_map[m.group(1)] = _parse_yaml_env_value(m.group(2))
+        i += 1
+    return env_map, i
+
+
+def _parse_yaml_run_scalar(
+    first_val: str,
+    lines: List[str],
+    next_idx: int,
+    key_indent: int,
+) -> Tuple[str, int]:
+    raw = first_val.strip()
+    if re.match(r"^[|>][+-]?\d*$", raw):
+        is_folded = raw.startswith(">")
+        block_lines: List[str] = []
+        i = next_idx
+        while i < len(lines):
+            ln = lines[i]
+            if ln.strip() == "":
+                block_lines.append("")
+                i += 1
+                continue
+            ind = len(ln) - len(ln.lstrip(" "))
+            if ind <= key_indent:
+                break
+            block_lines.append(ln)
+            i += 1
+        min_indent = min(
+            (len(ln) - len(ln.lstrip(" ")) for ln in block_lines if ln.strip()),
+            default=0,
+        )
+        dedented = [ln[min_indent:] if len(ln) >= min_indent else "" for ln in block_lines]
+        if is_folded:
+            paragraphs: List[str] = []
+            current: List[str] = []
+            for ln in dedented:
+                if ln.strip() == "":
+                    if current:
+                        paragraphs.append(" ".join(current))
+                        current = []
+                else:
+                    current.append(ln.strip())
+            if current:
+                paragraphs.append(" ".join(current))
+            return "\n".join(paragraphs), i
+        return "\n".join(dedented), i
+
+    if len(raw) >= 2 and (
+        (raw[0] == "'" and raw[-1] == "'" and raw.count("'") == 2)
+        or (raw[0] == '"' and raw[-1] == '"' and raw.count('"') == 2)
+    ):
+        raw = raw[1:-1]
+
+    parts = [raw] if raw else []
+    i = next_idx
+    while i < len(lines):
+        ln = lines[i]
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        ind = len(ln) - len(ln.lstrip(" "))
+        if ind <= key_indent:
+            break
+        if stripped.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_-]*\s*:", stripped):
+            break
+        parts.append(stripped)
+        i += 1
+    return "\n".join(parts), i
+
+
+def _extract_workflow_step_runs(workflow_text: str) -> List[Tuple[Dict[str, str], str]]:
+    """Extract `(effective_env, run_script)` pairs for every `run:` step in a GitHub Actions workflow."""
+    lines = workflow_text.splitlines()
+    n = len(lines)
+    workflow_env: Dict[str, str] = {}
+    job_env: Dict[str, str] = {}
+    jobs_indent: Optional[int] = None
+    job_indent: Optional[int] = None
+    steps_indent: Optional[int] = None
+    results: List[Tuple[Dict[str, str], str]] = []
+
+    i = 0
+    while i < n:
+        ln = lines[i]
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(ln) - len(ln.lstrip(" "))
+
+        if jobs_indent is not None and indent <= jobs_indent:
+            jobs_indent = None
+            job_indent = None
+            steps_indent = None
+            job_env = {}
+        if job_indent is not None and indent <= job_indent:
+            job_env = {}
+            steps_indent = None
+        if steps_indent is not None and indent <= steps_indent and not stripped.startswith("-"):
+            steps_indent = None
+
+        # Top-level workflow `env:`
+        if indent == 0 and re.match(r"^env\s*:\s*$", stripped):
+            parsed_env, i = _parse_yaml_env_block(lines, i + 1, indent)
+            workflow_env.update(parsed_env)
+            continue
+
+        # Top-level `jobs:`
+        if indent == 0 and re.match(r"^jobs\s*:\s*$", stripped):
+            jobs_indent = indent
+            job_indent = None
+            job_env = {}
+            steps_indent = None
+            i += 1
+            continue
+
+        # Job header under `jobs:`
+        if jobs_indent is not None and steps_indent is None:
+            if job_indent is None and indent > jobs_indent and re.match(r"^[A-Za-z0-9_-]+\s*:\s*$", stripped):
+                job_indent = indent
+                job_env = {}
+                i += 1
+                continue
+            if job_indent is not None and indent == job_indent and re.match(r"^[A-Za-z0-9_-]+\s*:\s*$", stripped):
+                job_env = {}
+                i += 1
+                continue
+
+        # Job-level `env:`
+        if (
+            job_indent is not None
+            and steps_indent is None
+            and indent > job_indent
+            and re.match(r"^env\s*:\s*$", stripped)
+        ):
+            parsed_env, i = _parse_yaml_env_block(lines, i + 1, indent)
+            job_env.update(parsed_env)
+            continue
+
+        # `steps:` list (either inside a job or at top level in minimal test fixtures)
+        if re.match(r"^steps\s*:\s*$", stripped):
+            steps_indent = indent
+            i += 1
+            continue
+
+        # Step item starting with `- `
+        if steps_indent is not None and stripped.startswith("-") and indent >= steps_indent:
+            step_dash_indent = indent
+            step_env: Dict[str, str] = {}
+            step_run: Optional[str] = None
+
+            # Parse first key on the `- ` line if present
+            after_dash = stripped[1:]
+            dash_ws = len(after_dash) - len(after_dash.lstrip(" "))
+            first_key_indent = step_dash_indent + 1 + max(dash_ws, 1)
+            first_content = after_dash.strip()
+            i += 1
+            if first_content:
+                m_env = re.match(r"^env\s*:\s*$", first_content)
+                m_run = re.match(r"^run\s*:\s*(.*)$", first_content)
+                if m_env:
+                    parsed_env, i = _parse_yaml_env_block(lines, i, first_key_indent)
+                    step_env.update(parsed_env)
+                elif m_run:
+                    step_run, i = _parse_yaml_run_scalar(m_run.group(1), lines, i, first_key_indent)
+
+            # Parse remaining keys belonging to this step
+            while i < n:
+                sln = lines[i]
+                s_stripped = sln.strip()
+                if not s_stripped or s_stripped.startswith("#"):
+                    i += 1
+                    continue
+                s_indent = len(sln) - len(sln.lstrip(" "))
+                if s_indent <= step_dash_indent:
+                    break
+                m_env = re.match(r"^env\s*:\s*$", s_stripped)
+                m_run = re.match(r"^run\s*:\s*(.*)$", s_stripped)
+                if m_env:
+                    parsed_env, i = _parse_yaml_env_block(lines, i + 1, s_indent)
+                    step_env.update(parsed_env)
+                elif m_run:
+                    step_run, i = _parse_yaml_run_scalar(m_run.group(1), lines, i + 1, s_indent)
+                else:
+                    i += 1
+
+            if step_run is not None:
+                effective_env = dict(workflow_env)
+                effective_env.update(job_env)
+                effective_env.update(step_env)
+                results.append((effective_env, step_run))
+            continue
+
+        i += 1
+
+    return results
+
+
+def _split_shell_logical_commands(script: str) -> List[str]:
+    """Split a shell script into logical commands on newlines and unquoted shell operators."""
+    commands: List[str] = []
+    buf: List[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(script)
+
+    def _flush() -> None:
+        cmd = "".join(buf).strip()
+        if cmd:
+            commands.append(cmd)
+        buf.clear()
+
+    while i < n:
+        ch = script[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == "\\":
+            if i + 1 < n and script[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 2 < n and script[i + 1] == "\r" and script[i + 2] == "\n":
+                i += 3
+                continue
+            if i + 1 < n:
+                buf.append(ch)
+                buf.append(script[i + 1])
+                i += 2
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+
+        if in_double:
+            if ch == '"':
+                in_double = False
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == "#" and (not buf or buf[-1].isspace()):
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+
+        if ch in ("\n", "\r", ";"):
+            _flush()
+            i += 1
+            continue
+
+        if ch in ("&", "|"):
+            if i + 1 < n and script[i + 1] == ch:
+                _flush()
+                i += 2
+                continue
+            _flush()
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    _flush()
+    return commands
+
+
+def _iter_step_cargo_commands(
+    effective_env: Dict[str, str],
+    run_script: str,
+) -> List[Tuple[str, List[str]]]:
+    """Return `(effective_rustflags, cargo_args_before_double_dash)` for each `cargo` command in a step."""
+    active_rustflags = effective_env.get("RUSTFLAGS", "")
+    cargo_commands: List[Tuple[str, List[str]]] = []
+    env_assign_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$", re.S)
+
+    for cmd in _split_shell_logical_commands(run_script):
+        try:
+            tokens = shlex.split(cmd, posix=True)
+        except ValueError:
+            tokens = cmd.split()
+        if not tokens:
+            continue
+
+        if tokens[0] == "export":
+            for tok in tokens[1:]:
+                if tok.startswith("RUSTFLAGS="):
+                    active_rustflags = tok.split("=", 1)[1]
+            continue
+
+        if tokens[0] == "unset":
+            if "RUSTFLAGS" in tokens[1:]:
+                active_rustflags = ""
+            continue
+
+        inline_rustflags: Optional[str] = None
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "env" and idx + 1 < len(tokens):
+                idx += 1
+                continue
+            if env_assign_re.match(tok):
+                if tok.startswith("RUSTFLAGS="):
+                    inline_rustflags = tok.split("=", 1)[1]
+                idx += 1
+                continue
+            break
+
+        rest = tokens[idx:]
+        if not rest or rest[0] != "cargo":
+            continue
+
+        if "--" in rest:
+            cargo_args = rest[: rest.index("--")]
+        else:
+            cargo_args = rest
+
+        cmd_rustflags = active_rustflags if inline_rustflags is None else inline_rustflags
+        cargo_commands.append((cmd_rustflags, cargo_args))
+
+    return cargo_commands
+
+
+def _cargo_args_has_option_value(
+    args: List[str],
+    flags: Tuple[str, ...],
+    expected_value: str,
+) -> bool:
+    for idx, tok in enumerate(args):
+        if tok in flags and idx + 1 < len(args) and args[idx + 1] == expected_value:
+            return True
+        for flag in flags:
+            if tok == f"{flag}={expected_value}":
+                return True
+    return False
+
+
+def _cargo_command_matches_loom_step(
+    rustflags: str,
+    cargo_args: List[str],
+    pkg_name: str,
+    subcommand: str,
+    required_flag: str,
+) -> bool:
+    if not re.search(r"(?:^|\s)--cfg(?:=|\s+)loom(?:\s|$)", rustflags):
+        return False
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != subcommand:
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    return (
+        _cargo_args_has_option_value(sub_args, ("--manifest-path",), "exercises/Cargo.toml")
+        and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+        and required_flag in sub_args
+    )
+
+
 def verify_ci_exercise_loom_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -3733,43 +4181,21 @@ def verify_ci_exercise_loom_parity(
         )
         return
 
-    active_lines = [
-        line
-        for line in workflow_path.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    step_blocks: List[str] = []
-    current_step: List[str] = []
-    for line in active_lines:
-        if re.match(r"^\s*-\s+(?:name|run|uses|env):", line):
-            if current_step:
-                step_blocks.append("\n".join(current_step))
-            current_step = [line]
-        else:
-            current_step.append(line)
-    if current_step:
-        step_blocks.append("\n".join(current_step))
-
-    loom_env_re = re.compile(r"RUSTFLAGS\s*[:=][^\n]*--cfg(?:=|\s+)loom\b")
-    ex_manifest_re = re.compile(r"--manifest-path(?:\s+|=)exercises/Cargo\.toml\b")
+    step_runs = _extract_workflow_step_runs(workflow_path.read_text(encoding="utf-8"))
+    all_cargo_commands: List[Tuple[str, List[str]]] = []
+    for effective_env, run_script in step_runs:
+        all_cargo_commands.extend(_iter_step_cargo_commands(effective_env, run_script))
 
     for pkg_name, manifest in loom_crates:
-        pkg_re = re.compile(rf"(?:-p|--package)(?:\s+|=){re.escape(pkg_name)}(?:\s|$)")
         has_compile = any(
-            loom_env_re.search(step)
-            and re.search(r"\bcargo\s+test\b", step)
-            and ex_manifest_re.search(step)
-            and pkg_re.search(step)
-            and re.search(r"--no-run(?:\s|$)", step)
-            for step in step_blocks
+            _cargo_command_matches_loom_step(rustflags, cargo_args, pkg_name, "test", "--no-run")
+            for rustflags, cargo_args in all_cargo_commands
         )
         has_clippy = any(
-            loom_env_re.search(step)
-            and re.search(r"\bcargo\s+clippy\b", step)
-            and ex_manifest_re.search(step)
-            and pkg_re.search(step)
-            and re.search(r"--all-targets(?:\s|$)", step)
-            for step in step_blocks
+            _cargo_command_matches_loom_step(
+                rustflags, cargo_args, pkg_name, "clippy", "--all-targets"
+            )
+            for rustflags, cargo_args in all_cargo_commands
         )
         rel_manifest = manifest.relative_to(repo_root).as_posix()
         if not has_compile:
@@ -3806,11 +4232,15 @@ def verify_exercise_readme_inventory(
         for test_file in sorted(tests_dir.glob("*.rs")):
             if not test_file.is_file():
                 continue
-            expected_ref = f"tests/{test_file.name}"
-            if expected_ref not in readme_text:
+            expected_rel = f"tests/{test_file.name}"
+            expected_qualified = f"{member}/{expected_rel}"
+            qualified_re = re.compile(
+                rf"(?<![A-Za-z0-9_-]){re.escape(expected_qualified)}(?![A-Za-z0-9_-])"
+            )
+            if not qualified_re.search(readme_text):
                 errors.append(
                     f"exercises/README.md: exercise-inventory lint: integration test "
-                    f"'exercises/{member}/{expected_ref}' is not documented in exercises/README.md"
+                    f"'exercises/{member}/{expected_rel}' is not documented in exercises/README.md"
                 )
 
     # 2. Every crate defining src/milestone.rs must be accurately documented
