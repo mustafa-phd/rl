@@ -84,24 +84,38 @@ fn main() {
 fn is_csv_ignorable_leading_char(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
-        || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}')
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
+// تعقّم الخلية ضد حقن الصيغ فقط؛ وتفترض تمرير الناتج إلى مُسلسِل CSV متوافق مع RFC 4180 (مثل حزمة csv)
 fn sanitize_csv_cell(raw: &str) -> String {
     let first_significant = raw.trim_start_matches(is_csv_ignorable_leading_char).chars().next();
     let dangerous = matches!(raw.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n'))
         || matches!(first_significant, Some('=' | '+' | '-' | '@'));
-    let escaped = raw.replace('"', "\"\"");
-    if dangerous { format!("\"'{escaped}\"") } else { format!("\"{escaped}\"") }
+    if dangerous { format!("'{raw}") } else { raw.to_string() }
 }
 
 fn main() {
-    assert_eq!(sanitize_csv_cell("=CMD|' /C calc'!A0"), "\"'=CMD|' /C calc'!A0\"");
-    assert_eq!(sanitize_csv_cell("\t1+1"), "\"'\t1+1\"");
-    assert_eq!(sanitize_csv_cell(" =1+1"), "\"' =1+1\"");
-    assert_eq!(sanitize_csv_cell("\u{FEFF}=1+1"), "\"'\u{FEFF}=1+1\"");
-    assert_eq!(sanitize_csv_cell("\u{200B}+1"), "\"'\u{200B}+1\"");
-    assert_eq!(sanitize_csv_cell("\x00=CMD"), "\"'\x00=CMD\"");
+    assert_eq!(sanitize_csv_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+    assert_eq!(sanitize_csv_cell("\t1+1"), "'\t1+1");
+    assert_eq!(sanitize_csv_cell(" =1+1"), "' =1+1");
+    assert_eq!(sanitize_csv_cell("\u{00AD}=1+1"), "'\u{00AD}=1+1");
+    assert_eq!(sanitize_csv_cell("\u{061C}+1"), "'\u{061C}+1");
+    assert_eq!(sanitize_csv_cell("\u{FEFF}=1+1"), "'\u{FEFF}=1+1");
+    assert_eq!(sanitize_csv_cell("\u{200B}+1"), "'\u{200B}+1");
+    assert_eq!(sanitize_csv_cell("\u{202E}=1+1"), "'\u{202E}=1+1");
+    assert_eq!(sanitize_csv_cell("\u{2066}-1"), "'\u{2066}-1");
+    assert_eq!(sanitize_csv_cell("\x00=CMD"), "'\x00=CMD");
+    assert_eq!(sanitize_csv_cell("\u{200F}مرحبا"), "\u{200F}مرحبا");
     println!("CSV formula injection neutralized");
 }
 ```

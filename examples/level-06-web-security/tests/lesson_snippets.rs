@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدرس 6.2 والدرس 6.4 والدرس 6.6).
+//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، و6.6).
 
 use std::time::Duration;
 
@@ -216,4 +216,158 @@ fn lesson_6_4_serde_json_duplicate_key_struct_rejects_and_value_overwrites() {
     let value: serde_json::Value = serde_json::from_str(duplicate_payload)
         .expect("serde_json::Value overwrites duplicate keys");
     assert_eq!(value["role"], "admin");
+}
+
+#[test]
+fn lesson_6_1b_and_6_3_hmac_0_13_key_init_and_csrf_u64_parity() {
+    use hmac::{Hmac, KeyInit, Mac};
+    use level_06_web_security::csrf::CsrfTokenManager;
+    use sha2::Sha256;
+    use subtle::ConstantTimeEq;
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    // مقتطف الدرس 6.1ب: apply_pepper مع KeyInit تحت hmac 0.13
+    fn apply_pepper(password: &[u8], pepper_key: &[u8]) -> [u8; 32] {
+        let mut mac = HmacSha256::new_from_slice(pepper_key).expect("valid key");
+        mac.update(password);
+        mac.finalize().into_bytes().into()
+    }
+
+    // مقتطف الدرس 6.3: sign_csrf_token بطول u64 big-endian مطابق لـ CsrfTokenManager::compute_mac
+    fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
+        let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
+        mac.update(&(session_id.len() as u64).to_be_bytes());
+        mac.update(session_id.as_bytes());
+        mac.update(&(nonce.len() as u64).to_be_bytes());
+        mac.update(nonce.as_bytes());
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
+        expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
+    }
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+
+    let pepper_a = apply_pepper(b"correct-horse-battery-staple", b"kms-pepper-v1");
+    let pepper_b = apply_pepper(b"correct-horse-battery-staple", b"kms-pepper-v2");
+    assert_ne!(pepper_a, pepper_b);
+    assert!(verify_hmac_ct(
+        &pepper_a,
+        &apply_pepper(b"correct-horse-battery-staple", b"kms-pepper-v1")
+    ));
+
+    let secret = [0x5Au8; 32];
+    let nonce = [
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32,
+        0x10,
+    ];
+    let session_id = "sess_tenant42_user7";
+
+    let manager = CsrfTokenManager::try_new(secret.to_vec()).expect("valid 32-byte secret");
+    let issued = manager
+        .issue_token_with_nonce(session_id, &nonce)
+        .expect("token issuance must succeed");
+    let (nonce_hex, expected_mac_hex) = issued.split_once('.').expect("nonce.mac format");
+
+    let lesson_mac = sign_csrf_token(&secret, session_id, nonce_hex);
+    assert_eq!(hex_encode(&lesson_mac), expected_mac_hex);
+
+    // منع تضارب حدود السلاسل بين session_id و nonce
+    assert_ne!(
+        sign_csrf_token(&secret, "ab", "c"),
+        sign_csrf_token(&secret, "a", "bc")
+    );
+}
+
+#[test]
+fn lesson_6_2_csv_sanitizer_rfc4180_and_unicode_cf_parity() {
+    fn is_csv_ignorable_leading_char(c: char) -> bool {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    }
+
+    fn lesson_sanitize_csv_cell(raw: &str) -> String {
+        let first_significant = raw
+            .trim_start_matches(is_csv_ignorable_leading_char)
+            .chars()
+            .next();
+        let dangerous = matches!(
+            raw.chars().next(),
+            Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
+        ) || matches!(first_significant, Some('=' | '+' | '-' | '@'));
+        if dangerous {
+            format!("'{raw}")
+        } else {
+            raw.to_string()
+        }
+    }
+
+    let dangerous_vectors = [
+        "=CMD|' /C calc'!A0",
+        "+1+1",
+        "-2+3",
+        "@SUM(A1:A2)",
+        "\t1+1",
+        "\r=1+1",
+        "\n=1+1",
+        " =1+1",
+        "\u{00AD}=1+1",
+        "\u{061C}+1",
+        "\u{200B}+1",
+        "\u{200C}-2+3",
+        "\u{200D}@SUM(A1:A2)",
+        "\u{200E}=1+1",
+        "\u{200F}+1",
+        "\u{202A}-1",
+        "\u{202E}=1+1",
+        "\u{2060}=HYPERLINK(\"http://evil\")",
+        "\u{2066}-1",
+        "\u{2069}@SUM(A1:A2)",
+        "\u{FEFF}=1+1",
+        "\x00=CMD",
+    ];
+    for raw in dangerous_vectors {
+        let lesson_out = lesson_sanitize_csv_cell(raw);
+        let crate_out = level_06_web_security::access::sanitize_csv_cell(raw);
+        assert_eq!(lesson_out, format!("'{raw}"), "vector {raw:?}");
+        assert_eq!(lesson_out, crate_out, "parity mismatch for {raw:?}");
+        assert!(
+            !lesson_out.starts_with('"'),
+            "RFC 4180 quoting must be left to csv::Writer for {raw:?}"
+        );
+    }
+
+    let benign_vectors = [
+        "",
+        "normal value",
+        "quoted \"cell\", with comma",
+        "\u{FEFF}hello",
+        "\u{200F}مرحبا",
+        "\u{00AD}soft-hyphen-text",
+    ];
+    for raw in benign_vectors {
+        let lesson_out = lesson_sanitize_csv_cell(raw);
+        let crate_out = level_06_web_security::access::sanitize_csv_cell(raw);
+        assert_eq!(lesson_out, raw, "benign vector {raw:?} must stay unchanged");
+        assert_eq!(lesson_out, crate_out, "parity mismatch for {raw:?}");
+    }
 }
