@@ -362,6 +362,7 @@ pub fn fuzz_tokens(data: &[u8]) {
         pinned_kid: "hs256-key-2026-q1".to_string(),
         now_unix: 1_750_000_100,
         leeway_secs: 30,
+        max_token_age_secs: tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     };
     let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
 
@@ -373,6 +374,8 @@ pub fn fuzz_tokens(data: &[u8]) {
         assert!(claims.iat < claims.exp);
         assert!(claims.iat <= policy.now_unix.saturating_add(policy.leeway_secs));
         assert!(policy.now_unix < claims.exp.saturating_add(policy.leeway_secs));
+        assert!(claims.exp.saturating_sub(claims.iat) <= policy.max_token_age_secs);
+        assert!(policy.now_unix.saturating_sub(claims.iat) <= policy.max_token_age_secs);
         if let Some(nbf) = claims.nbf {
             assert!(nbf < claims.exp);
             assert!(policy.now_unix.saturating_add(policy.leeway_secs) >= nbf);
@@ -505,12 +508,16 @@ pub fn fuzz_tokens(data: &[u8]) {
         } else {
             raw_leeway
         };
+        let max_token_age_secs = u_jws
+            .arbitrary::<u64>()
+            .unwrap_or(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
         let fuzzed_policy = tokens::JwsValidationPolicy {
             expected_iss: policy.expected_iss.clone(),
             expected_aud: policy.expected_aud.clone(),
             pinned_kid: policy.pinned_kid.clone(),
             now_unix,
             leeway_secs,
+            max_token_age_secs,
         };
 
         let header = tokens::JwsHeader {
@@ -583,6 +590,11 @@ pub fn fuzz_tokens(data: &[u8]) {
                 );
                 assert!(
                     fuzzed_policy.now_unix < claims.exp.saturating_add(fuzzed_policy.leeway_secs)
+                );
+                assert!(claims.exp.saturating_sub(claims.iat) <= fuzzed_policy.max_token_age_secs);
+                assert!(
+                    fuzzed_policy.now_unix.saturating_sub(claims.iat)
+                        <= fuzzed_policy.max_token_age_secs
                 );
                 if let Some(nbf) = claims.nbf {
                     assert!(nbf < claims.exp);

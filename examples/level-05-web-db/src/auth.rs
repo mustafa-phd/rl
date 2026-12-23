@@ -38,8 +38,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
     pae_encode, revocation_retain_until_unix, JwtAudience as Audience, JwtHeader, PasetoLocalKey,
-    DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
-    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
+    PKCE_MIN_VERIFIER_LEN,
 };
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
@@ -211,6 +212,13 @@ impl From<JwtError> for AuthError {
             }
             JwtError::TokenExpired { exp, now } => Self::TokenExpired { exp, now },
             JwtError::TokenNotYetValid { nbf, now } => Self::TokenNotYetValid { nbf, now },
+            JwtError::TokenLifetimeExceeded {
+                lifetime_secs,
+                max_token_age_secs,
+            } => Self::TokenLifetimeExceeded {
+                ttl_secs: lifetime_secs,
+                max_ttl_secs: max_token_age_secs,
+            },
         }
     }
 }
@@ -476,15 +484,9 @@ fn validate_temporal_and_max_ttl(
             nbf,
             exp,
         },
-        &JwtTemporalPolicy::with_uniform_leeway(now_unix, leeway_secs),
+        &JwtTemporalPolicy::with_uniform_leeway(now_unix, leeway_secs)
+            .with_max_token_age(Some(max_ttl_secs)),
     )?;
-    let ttl_secs = exp - iat;
-    if ttl_secs > max_ttl_secs {
-        return Err(AuthError::TokenLifetimeExceeded {
-            ttl_secs,
-            max_ttl_secs,
-        });
-    }
     Ok(())
 }
 

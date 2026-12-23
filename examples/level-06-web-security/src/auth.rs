@@ -18,7 +18,8 @@ use token_primitives::{
 };
 
 pub use token_primitives::{
-    JwtAudience, JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+    JwtAudience, JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    MIN_OAUTH_STATE_ENTROPY_BITS,
 };
 
 const MIN_HMAC_SECRET_LEN: usize = 32;
@@ -103,6 +104,7 @@ impl From<JwtError> for AuthError {
             JwtError::InvalidIssuedAt { .. } => Self::InvalidIssuedAt,
             JwtError::TokenExpired { .. } => Self::TokenExpired,
             JwtError::TokenNotYetValid { .. } => Self::TokenNotYetValid,
+            JwtError::TokenLifetimeExceeded { .. } => Self::TokenTooOld,
         }
     }
 }
@@ -244,7 +246,7 @@ impl JwtPolicy {
             allowed_jku_hosts: Vec::new(),
             expected_typ: Some("JWT".to_string()),
             max_clock_skew_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-            max_token_age_secs: Some(3_600),
+            max_token_age_secs: Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         }
     }
 }
@@ -362,17 +364,9 @@ pub fn validate_jwt_hs256(
             nbf: claims.nbf,
             exp: claims.exp,
         },
-        &JwtTemporalPolicy::strict_exp_nbf(now_unix, policy.max_clock_skew_secs),
+        &JwtTemporalPolicy::strict_exp_nbf(now_unix, policy.max_clock_skew_secs)
+            .with_max_token_age(policy.max_token_age_secs),
     )?;
-    if let Some(max_age) = policy.max_token_age_secs {
-        if let Some(iat) = claims.iat {
-            if now_unix.saturating_sub(iat) > max_age || claims.exp.saturating_sub(iat) > max_age {
-                return Err(AuthError::TokenTooOld);
-            }
-        } else if claims.exp.saturating_sub(now_unix) > max_age {
-            return Err(AuthError::TokenTooOld);
-        }
-    }
     if claims.iss != policy.expected_issuer {
         return Err(AuthError::InvalidIssuer);
     }
