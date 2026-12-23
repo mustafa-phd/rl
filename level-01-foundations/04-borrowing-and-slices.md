@@ -1,6 +1,6 @@
 # 1.4 الاستعارة (`&T`/`&mut T`) والشرائح والسلاسل
 
-الاستعارة تمنحك وصولًا مؤقتًا لقيمة **دون نقل ملكيتها** وفق قانون واحد حاسم — **التشارك ينفي القابلية للتعديل (Aliasing XOR Mutability)**: في أي لحظة يمكنك امتلاك **أي عدد من المراجع للقراءة (`&T`)** أو **مرجع واحد حصري للتعديل (`&mut T`)** — وليس الاثنين معًا؛ وهذا القانون لا يمنع ثغرات الذاكرة فحسب، بل يمنح المترجم ضمان **`noalias`** (وفق حدود `UnsafeCell`/`Freeze`) لتوليد شيفرة آلية فائقة السرعة.
+الاستعارة تمنحك وصولًا مؤقتًا لقيمة **دون نقل ملكيتها** وفق قانون واحد حاسم — **التشارك ينفي القابلية للتعديل (Aliasing XOR Mutability)**: في أي لحظة يمكنك امتلاك **أي عدد من المراجع للقراءة (`&T`)** أو **مرجع واحد حصري للتعديل (`&mut T`)** — وليس الاثنين معًا؛ وهذا القانون لا يمنع ثغرات الذاكرة فحسب، بل يمنح المترجم ضمان **`noalias`** (وفق حدود `Unpin` لـ `&mut T` و `Freeze`/`UnsafeCell` لـ `&T`) لتوليد شيفرة آلية فائقة السرعة.
 
 **خريطة الدرس:** نبدأ بالمثال العملي للاستعارة والشرائح، ثم نقارن المؤشر النحيف بالعريض، ونشرح تقسيم الاستعارات (`split_at_mut`) وإعادة الاستعارة والاستعارات ثنائية الطور، ونختم بشروط تحسين `noalias` في LLVM.
 
@@ -175,8 +175,8 @@ fn main() {
 
 قاعدة الاستعارة في Rust (**Aliasing XOR Mutability**) ليست قيدًا أمنيًا فقط؛ هي أيضًا **معلومة تحسين ذهبية لـ LLVM** بشروط دقيقة:
 
-- **`&mut T`:** يصدر `rustc` سمة **`noalias`** لمرجع `&mut T` (حتى حدود أي **`UnsafeCell`** داخلية؛ أما ما وراء `UnsafeCell` فتُعطَّل الافتراضات الترادفية له).
-- **`&T`:** يصدر `rustc` سمة **`noalias`** لمرجع القراءة `&T` **فقط عندما يكون `T: Freeze`** (أي لا يحتوي على أي `UnsafeCell` للتعديل الداخلي مثل `Cell`/`RefCell`/`Mutex`/`Atomic*`).
+- **`&mut T`:** يصدر `rustc` سمة **`noalias`** لمرجع `&mut T` متى كان **`T: Unpin`**، بما في ذلك **`&mut UnsafeCell<T>`**، لأن الحصرية تضمن عدم تداخل أي مؤشر نشط آخر. لا تُعطَّل `noalias` على `&mut T` إلا للأنواع **`!Unpin`** مثل `PhantomPinned` أو `UnsafePinned`.
+- **`&T`:** بخلاف `&mut T`، يصدر `rustc` سمة **`noalias`** لمرجع القراءة `&T` **فقط عندما يكون `T: Freeze`**؛ أي أن **`UnsafeCell`** (أساس `Cell`/`RefCell`/`Mutex`/`Atomic*`) يُعطّل `noalias` على **`&T` فقط**، وليس على `&mut T`.
 - **النتيجة العتادية:** عندما تستقبل دالة `(src: &[u32], dst: &mut [u32])` (و `u32: Freeze`)، يثق LLVM أن الكتابة في `dst[i]` لن تغيّر قيمة `src[j]` أبدًا؛ فيحتفظ بالقيم داخل **مسجّلات المعالج (Registers)**، ويرفع القراءات الثابتة خارج الحلقات (**Loop-Invariant Code Motion**)، ويطبّق **التوجيه التلقائي (Auto-Vectorization)** — بخلاف C/C++ حيث تعجز التحسينات افتراضيًا ما لم يغامر المبرمج بـ `restrict` يدويًا.
 - **تحذير `unsafe`:** كسر قواعد الترادف هذه داخل كتلة `unsafe` (مثل إنشاء مرجعَين `&mut` متداخلين لنفس العنوان) يُعد **سلوكًا غير معرّف (UB)** فوريًا حتى لو لم تكتب عبرهما؛ وتُضبط هذه القواعد رياضيًا عبر نموذجي **Stacked Borrows** و **Tree Borrows** (سنفصّلهما مع أداة Miri في [7.2 الترادف ونموذج Stacked/Tree Borrows](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
 
@@ -240,7 +240,7 @@ fn main() {
 
 ---
 
-- قاعدة الاستعارة (**Aliasing XOR Mutability**): قراء متعددون (`&T`) أو كاتب واحد حصري (`&mut T`) — تمنع Use-After-Free و Data Races وتمنح LLVM ضمان **`noalias`** لـ `&mut T` (حتى حدود `UnsafeCell`) ولـ `&T` عندما يكون `T: Freeze`؛ وكسرها في `unsafe` هو UB وفق **Stacked/Tree Borrows**.
+- قاعدة الاستعارة (**Aliasing XOR Mutability**): قراء متعددون (`&T`) أو كاتب واحد حصري (`&mut T`) — تمنع Use-After-Free و Data Races وتمنح LLVM ضمان **`noalias`** لـ `&mut T` متى كان `T: Unpin` (بما في ذلك `UnsafeCell`، ولا تُعطَّل إلا لـ `!Unpin`) ولـ `&T` فقط عندما يكون `T: Freeze`؛ وكسرها في `unsafe` هو UB وفق **Stacked/Tree Borrows**.
 - المؤشرات العريضة (**Fat Pointers**) بحجم 16 بايت على 64-بت: `&str`/`&[u8]` (`ptr + len`) و `&dyn Trait` (`data_ptr + vtable_ptr`)، مقابل 8 بايت لـ `&u8` و 24 بايت لـ `String`/`Vec` (مع عدم ضمان ترتيب الحقول داخل `#[repr(Rust)]`).
 - استخدم **Split Borrows** (`split_at_mut` وحقول `struct` المنفصلة)، و **Reborrowing** لتمرير `&mut T` دون نقلها، وتذكّر أن **Two-Phase Borrows** (`autoref`/`IndexMut`/`AddAssign`) تمنع استعارة `&mut` ثانية أثناء تقييم الوسائط.
 - فضّل `&str` و `&[T]` في معاملات الدوال بدلًا من `&String` و `&Vec<T>`، ولا تسجّل الرموز السرية الخام في السجلات؛ وطبّق الشرائح والاستعارة عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) والمشروع المتعدد الوحدات [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) (تحديدًا وحدة تقسيم الشرائح [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) والتعافي المهيكَل [`error.rs`](../examples/level-01-borrow-lab/src/error.rs)) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
