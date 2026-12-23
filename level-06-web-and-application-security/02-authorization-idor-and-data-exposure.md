@@ -288,11 +288,18 @@ fn main() {
 }
 ```
 
-2) إزالة مقاطع `APP1/EXIF` من `JPEG` مع الحفاظ على بايتات الحشو `0xFF` وبيانات المسح `SOS`:
+2) إزالة مقاطع `APP1/EXIF` من `JPEG` مع الحفاظ على بايتات الحشو `0xFF` والعلامات المستقلة (`0x01`, `0xD0..=0xD7`) وبيانات المسح `SOS`:
+
+- يشترط المحلّل وجود مقطع إطار `SOF` صالح (`0xC0..=0xC3`, `0xC5..=0xC7`, `0xC9..=0xCB`, `0xCD..=0xCF` بطول `>= 8` وأبعاد غير صفرية) قبل كلٍّ من `SOS` (`0xDA`) و `EOI` (`0xD9`)، لمنع تمرير ملفات `JPEG` منزوعة الإطار.
+- يشترط عند `EOI` وصول المؤشر إلى نهاية الملف بالضبط (`pos == data.len()`) لصدّ أي بايتات مُلحَقة بعد نهاية الصورة (مثل حمولات `Polyglot` المخفية بعد `0xFF 0xD9`).
 
 ```rust
 fn is_standalone_jpeg_marker(marker: u8) -> bool {
     marker == 0x01 || (0xD0..=0xD7).contains(&marker)
+}
+
+fn is_jpeg_sof_marker(marker: u8) -> bool {
+    matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF)
 }
 
 fn scan_jpeg_entropy_data(data: &[u8], start: usize) -> Result<usize, &'static str> {
@@ -313,7 +320,7 @@ fn strip_jpeg_exif_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 { return Err("not a JPEG"); }
     let mut out = Vec::with_capacity(data.len());
     out.extend_from_slice(&data[..2]);
-    let mut pos = 2;
+    let (mut pos, mut seen_sof) = (2, false);
     while pos < data.len() {
         let marker_start = pos;
         if data[pos] != 0xFF { return Err("corrupt JPEG marker"); }
@@ -322,13 +329,25 @@ fn strip_jpeg_exif_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
         let marker = data[pos];
         pos += 1;
         if marker == 0x00 || marker == 0xD8 { return Err("invalid 0xFF 0x00 or nested SOI"); }
-        if marker == 0xD9 { out.extend_from_slice(&data[marker_start..pos]); return Ok(out); }
+        if marker == 0xD9 {
+            if !seen_sof || pos != data.len() { return Err("frameless JPEG or trailing bytes"); }
+            out.extend_from_slice(&data[marker_start..pos]);
+            return Ok(out);
+        }
         if is_standalone_jpeg_marker(marker) { out.extend_from_slice(&data[marker_start..pos]); continue; }
         if pos + 2 > data.len() { return Err("corrupt JPEG segment"); }
         let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
         if seg_len < 2 || pos + seg_len > data.len() { return Err("corrupt JPEG segment"); }
         let seg_end = pos + seg_len;
+        if is_jpeg_sof_marker(marker) {
+            if seg_len < 8 { return Err("corrupt SOF segment"); }
+            let h = u16::from_be_bytes([data[pos + 3], data[pos + 4]]);
+            let w = u16::from_be_bytes([data[pos + 5], data[pos + 6]]);
+            if h == 0 || w == 0 { return Err("zero JPEG dimensions"); }
+            seen_sof = true;
+        }
         if marker == 0xDA {
+            if !seen_sof { return Err("SOS before SOF"); }
             let next_pos = scan_jpeg_entropy_data(data, seg_end)?;
             out.extend_from_slice(&data[marker_start..next_pos]);
             pos = next_pos;
@@ -345,19 +364,24 @@ fn main() {
         0xFF, 0xD8,
         0xFF, 0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S',
         0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
-        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
-        0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
         0xFF, 0xD9,
     ];
     let expected = vec![
-        0xFF, 0xD8,
-        0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
-        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
-        0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K',
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
         0xFF, 0xD9,
     ];
     assert_eq!(strip_jpeg_exif_segments(&jpeg).unwrap(), expected);
     assert!(strip_jpeg_exif_segments(&[0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9]).is_err());
+    let frameless = [0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0xFF, 0xD9];
+    assert!(strip_jpeg_exif_segments(&frameless).is_err());
+    assert!(strip_jpeg_exif_segments(&[0xFF, 0xD8, 0xFF, 0xD9]).is_err());
+    let mut trailing = jpeg.to_vec();
+    trailing.extend_from_slice(b"junk");
+    assert!(strip_jpeg_exif_segments(&trailing).is_err());
     println!("EXIF stripper verified");
 }
 ```
