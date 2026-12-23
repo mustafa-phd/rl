@@ -4,9 +4,11 @@
 Checks:
 1. Fenced `rust` code blocks in README.md, examples/README.md, exercises/README.md,
    and level-*/*.md:
-   - Positive blocks compile and execute with `rustc --edition 2021`
-     (or `--test` for `#[test]` blocks without `fn main`, or `--crate-type lib`
-     for self-contained `#![no_std]` library blocks without `fn main`).
+   - Positive blocks compile and execute with `rustc --edition 2024`
+     (with `-W unsafe_op_in_unsafe_fn -D warnings`, or `edition2021` opt-out
+     for historical comparison blocks; `--test` for `#[test]` blocks without
+     `fn main`; `--crate-type lib` for self-contained `#![no_std]` library
+     blocks without `fn main`).
    - Near-miss blocks (`// ❌` or `compile_fail`) fail compilation (unless
      explicitly marked as runtime failures, which must compile and exit non-zero).
    - Tagged external-crate / tool-specific / nightly / bare-metal conceptual
@@ -569,6 +571,32 @@ def classify_block(block: CodeBlock) -> Tuple[str, str]:
     return expectation, compile_mode
 
 
+def resolve_block_edition(block: CodeBlock) -> str:
+    """Return the Rust edition for a Markdown code block.
+
+    Defaults to REQUIRED_WORKSPACE_EDITION ("2024"). Returns "2021" only when
+    `edition2021` is explicitly present without a conflicting `edition2024` tag.
+    """
+    tokens = set(block.info_tokens)
+    if "edition2024" in tokens:
+        return REQUIRED_WORKSPACE_EDITION
+    if "edition2021" in tokens:
+        return "2021"
+    return REQUIRED_WORKSPACE_EDITION
+
+
+def _miri_manifest_text(edition: str) -> str:
+    return (
+        '[package]\n'
+        'name = "miri_check"\n'
+        'version = "0.1.0"\n'
+        f'edition = "{edition}"\n'
+        '\n'
+        '[lints.rust]\n'
+        'unsafe_op_in_unsafe_fn = "warn"\n'
+    )
+
+
 def first_diagnostic_line(stderr: str) -> str:
     for line in stderr.splitlines():
         s = line.strip()
@@ -601,10 +629,10 @@ def verify_rust_block(
     out_path = tmp_dir / ("libsnippet.rlib" if compile_mode == "nostd_lib" else "snippet_bin")
     src_path.write_text(block.body, encoding="utf-8")
 
-    edition = "2024" if "edition2024" in block.info_tokens else "2021"
+    edition = resolve_block_edition(block)
     cmd = ["rustc", "--edition", edition, str(src_path), "-o", str(out_path)]
     if expectation in ("positive", "positive_norun"):
-        cmd.extend(["-D", "warnings"])
+        cmd.extend(["-W", "unsafe_op_in_unsafe_fn", "-D", "warnings"])
     if compile_mode == "test":
         cmd.append("--test")
     elif compile_mode == "nostd_lib":
@@ -2227,9 +2255,9 @@ def verify_miri_block(
         return
 
     _, compile_mode = classify_block(block)
-    edition = "2024" if "edition2024" in block.info_tokens else "2021"
+    edition = resolve_block_edition(block)
     (miri_crate_dir / "Cargo.toml").write_text(
-        f'[package]\nname = "miri_check"\nversion = "0.1.0"\nedition = "{edition}"\n',
+        _miri_manifest_text(edition),
         encoding="utf-8",
     )
     (miri_crate_dir / "src" / "main.rs").write_text(block.body, encoding="utf-8")
@@ -3219,7 +3247,7 @@ def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
     crate_dir = tmp_dir / "miri_check"
     (crate_dir / "src").mkdir(parents=True, exist_ok=True)
     (crate_dir / "Cargo.toml").write_text(
-        '[package]\nname = "miri_check"\nversion = "0.1.0"\nedition = "2021"\n',
+        _miri_manifest_text(REQUIRED_WORKSPACE_EDITION),
         encoding="utf-8",
     )
     return crate_dir
