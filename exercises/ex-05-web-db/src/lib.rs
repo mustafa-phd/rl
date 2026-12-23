@@ -21,10 +21,14 @@
 //!    وكشف المقاطع الدائرية وحارس قنابل المقاطع الماسية وسلامة المكدس (`validate_fragment_graph`)، وتفويض الحقول، ومحمّل `DataLoader` (`RequestBatchLoader`).
 //! 10. **التمرين 10 (درس 5.3ب — `api_keys`):** تحليل بادئة `sk_live_`/`sk_test_` وأحرف `key_id` وطول السرّ، وبصمة `PAE` المرتبطة بالبادئة،
 //!     والتحقق **MAC-first** بزمن ثابت مع خطأ معتم (`InvalidKey`)، وفحص النطاقات والصلاحية وتدوير المفتاحين بلا توقف (`ApiKeyStore`).
+//! 11. **التمرين 11 (درس 5.2 — `db_tx`):** ربط معاملات `libsql` الموضعية (`?1`/`?2`) دون دمج نصي (`LibsqlPositionalQuery`)،
+//!     والتحقق من ترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`)،
+//!     وسجل معاملات `ACID` في الذاكرة بالتراجع التلقائي عند الخطأ والإسقاط (`AcidKvLog`/`AcidWriteTx`).
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/` (أو حدّد وحدة واحدة):
 //! ```text
 //! cargo test -p ex-05-web-db
+//! cargo test -p ex-05-web-db db_tx
 //! cargo test -p ex-05-web-db rest_patterns
 //! cargo test -p ex-05-web-db grpc_web
 //! cargo test -p ex-05-web-db graphql_guard
@@ -34,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api_keys;
+pub mod db_tx;
 pub mod graphql_guard;
 pub mod grpc_web;
 pub mod rest_patterns;
@@ -41,6 +46,10 @@ pub mod rest_patterns;
 pub use api_keys::{
     ApiKeyError, ApiKeyRecord, ApiKeyStore, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey,
     ct_digest_eq, educational_keyed_digest,
+};
+pub use db_tx::{
+    AcidKvLog, AcidWriteTx, DbTxError, LibsqlParam, LibsqlPositionalQuery, LockCoordinator,
+    PragmaCmd, TxBehavior, WriterLockOutcome, build_libsql_insert_item, validate_startup_pragmas,
 };
 pub use graphql_guard::{
     GraphqlGuardError, QueryGuardConfig, RequestBatchLoader, SelectionNode,

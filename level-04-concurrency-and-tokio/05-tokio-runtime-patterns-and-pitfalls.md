@@ -568,7 +568,7 @@ fn main() {
 ```
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) و `CancelSafeFrameAccumulator` (تجميع إطارات آمن للإلغاء يحفظ البايتات الجزئية عبر التوقفات) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) و `CancelSafeFrameAccumulator` و `CancelSafeFrameFuture` (إسقاط `Future` مثبَّت بـ `Pin` في منتصف الإطار واستئناف القراءة دون فقدان البايتات) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics async_locks::`.
 
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.

@@ -1,8 +1,9 @@
-//! # درس 4.4: داخليات `Future`، `Pin<&mut Self>`، ومنفّذ استطلاع آمن
+//! # درس 4.4: داخليات `Future`، `Pin<&mut Self>`، ومنفّذ استطلاع ومفاعل آمن
 //!
 //! - `SumFuture`: آلة حالات يدوية تطبّق `Future::poll` عبر `Pin<&mut Self>` وتجمع `n + (n-1) + ... + 1`.
-//! - `poll_to_ready`: منفّذ استطلاع تعليمي بصفر `unsafe` يعتمد على `std::task::Waker::noop()`
-//!   (أو `std::task::Wake`) وتثبيت `std::pin::pin!`.
+//! - `poll_to_ready`: منفّذ استطلاع تعليمي بصفر `unsafe` يعتمد على `std::task::Waker::noop()` وتثبيت `std::pin::pin!`.
+//! - `TwoStageStateMachine`: آلة حالات `enum` تحاكي تفكيك `rustc` مع عقد الذعر (`panic!`) بعد حالة `Done`.
+//! - `block_on_reactor`: منفّذ مفاعل بصفر `unsafe` وبصفر دوران نشط يعتمد على `std::task::Wake` و `std::sync::mpsc`.
 //!
 //! شغّل اختبارات هذه الوحدة:
 //! ```text
@@ -94,6 +95,27 @@ impl Future for TwoStageStateMachine {
             "نفّذ انتقالات Start -> AwaitingFirst -> AwaitingSecond -> Done مع wake_by_ref عند كل Pending"
         )
     }
+}
+
+/// شغّل `Future` حتى `Poll::Ready` عبر منفّذ مفاعل بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء الانتظار).
+///
+/// لماذا يختلف عن `poll_to_ready`؟ الدوران النشط بـ `Waker::noop()` يستهلك نواة المعالج كاملةً
+/// أثناء انتظار `Poll::Pending`، بينما ينام `block_on_reactor` على قناة `std::sync::mpsc` حتى يُوقظه
+/// المفاعل عبر `Waker::wake()`.
+///
+/// خطوات التنفيذ المطلوبة:
+/// 1. عرّف هيكل إشارة داخلي مثل `struct ReadySignal(std::sync::mpsc::Sender<()>)` يطبّق `std::task::Wake`
+///    بحيث يرسل `()` في `wake` و `wake_by_ref`.
+/// 2. أنشئ قناة `(tx, rx) = std::sync::mpsc::channel()`، وابنِ `Waker::from(Arc::new(ReadySignal(tx)))`
+///    ثم `Context::from_waker(&waker)`.
+/// 3. ثبّت `_fut` على المكدس عبر `let mut fut = std::pin::pin!(fut);`.
+/// 4. في حلقة: استطلع `fut.as_mut().poll(&mut cx)`:
+///    - عند `Poll::Ready(val)` أعد `val`.
+///    - عند `Poll::Pending` انتظر إشارة الاستيقاظ عبر `rx.recv().expect("lost wakeup")`.
+pub fn block_on_reactor<F: Future>(_fut: F) -> F::Output {
+    todo!(
+        "نفّذ std::task::Wake مع std::sync::mpsc وثبّت fut بـ std::pin::pin! وانتظر rx.recv() عند Poll::Pending"
+    )
 }
 
 #[cfg(test)]
@@ -196,5 +218,78 @@ mod tests {
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(50));
         assert_eq!(*fut, TwoStageStateMachine::Done);
         assert_eq!(counting.wakes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "TwoStageStateMachine resumed after completion")]
+    fn two_stage_state_machine_panics_when_polled_after_done() {
+        let mut fut = std::pin::pin!(TwoStageStateMachine::new(5));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(50));
+        assert_eq!(*fut, TwoStageStateMachine::Done);
+
+        // استطلاع جديد بعد الاكتمال يجب أن يطلق panic! بالرسالة الموثَّقة
+        let _ = fut.as_mut().poll(&mut cx);
+    }
+
+    struct DelayedWakeState {
+        completed: bool,
+        waker: Option<Waker>,
+    }
+
+    struct DelayedWakeFuture {
+        state: Arc<std::sync::Mutex<DelayedWakeState>>,
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl DelayedWakeFuture {
+        fn new(delay: std::time::Duration, polls: Arc<AtomicUsize>) -> Self {
+            let state = Arc::new(std::sync::Mutex::new(DelayedWakeState {
+                completed: false,
+                waker: None,
+            }));
+            let bg_state = Arc::clone(&state);
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let mut guard = bg_state.lock().expect("delayed wake state poisoned");
+                guard.completed = true;
+                if let Some(waker) = guard.waker.take() {
+                    waker.wake();
+                }
+            });
+            Self { state, polls }
+        }
+    }
+
+    impl Future for DelayedWakeFuture {
+        type Output = &'static str;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            self.polls.fetch_add(1, Ordering::AcqRel);
+            let mut guard = self.state.lock().expect("delayed wake state poisoned");
+            if guard.completed {
+                Poll::Ready("woken-by-reactor")
+            } else {
+                guard.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    #[test]
+    fn block_on_reactor_wakes_via_std_task_wake_without_busy_spin() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let fut = DelayedWakeFuture::new(std::time::Duration::from_millis(15), Arc::clone(&polls));
+
+        assert_eq!(block_on_reactor(fut), "woken-by-reactor");
+        let total_polls = polls.load(Ordering::Acquire);
+        assert!(
+            total_polls <= 2,
+            "المنفّذ يجب أن ينام على mpsc حتى إشارة Wake بدل الدوران النشط (عدد الاستطلاعات: {total_polls})"
+        );
+        assert_eq!(block_on_reactor(TwoStageStateMachine::new(5)), 50);
     }
 }

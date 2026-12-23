@@ -472,7 +472,7 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `SumFuture` و `TwoStageStateMachine` (آلة حالات `enum` من مرحلتين تحاكي تفكيك `rustc`) و `poll_to_ready` بصفر `unsafe` في [`ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SumFuture` و `TwoStageStateMachine` (بما فيها اختبار الذعر بعد حالة `Done`) و `poll_to_ready` و `block_on_reactor` (مفاعل `std::task::Wake` + `std::sync::mpsc` بلا دوران نشط وبصفر `unsafe`) في [`ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics futures::`.
 
 ---
 
