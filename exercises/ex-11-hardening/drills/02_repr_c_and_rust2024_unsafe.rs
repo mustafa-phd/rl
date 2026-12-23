@@ -1,4 +1,4 @@
-//! تدريب 02 — تخطيط ABI بـ `#[repr(C)]` وقاعدة `unsafe_op_in_unsafe_fn` في Rust 2024.
+//! تدريب 02 — تخطيط ABI بـ `#[repr(C)]` وقاعدة `unsafe_op_in_unsafe_fn` في Rust 2024 (`E0133`).
 //!
 //! المهمة: في إصدار Rust 2024 تُعدّ أي عملية `unsafe` داخل `unsafe fn` دون كتلة `unsafe { ... }`
 //! صريحة تحذيرًا (`unsafe_op_in_unsafe_fn`) يُرفض تحت `-D warnings`.

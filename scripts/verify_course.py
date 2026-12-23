@@ -322,6 +322,7 @@ class Stats:
     links_checked: int = 0
     drills_ok: int = 0
     compile_fail_doctests_ok: int = 0
+    starter_tests_failed: int = 0
     miri_ok: int = 0
     miri_skipped: int = 0
 
@@ -645,6 +646,39 @@ def _miri_manifest_text(edition: str = REQUIRED_WORKSPACE_EDITION) -> str:
     )
 
 
+EXPECT_ERROR_COMMENT_RE = re.compile(r"//[^\n]*\bexpect_error\s*[:=]([^\n]*)", re.I)
+EXPECT_ERROR_FENCE_RE = re.compile(r"\bexpect_error\s*[:=]\s*([^\s,]+)", re.I)
+
+
+def extract_block_expected_error_codes(block: CodeBlock) -> List[str]:
+    """Extract deduplicated `E####` codes from `expect_error` fence attributes or `//` comments."""
+    codes: List[str] = []
+    seen: Set[str] = set()
+
+    def _add_codes(raw: str) -> None:
+        for code in RUSTC_ERROR_CODE_RE.findall(raw.upper()):
+            if code not in seen:
+                seen.add(code)
+                codes.append(code)
+
+    # 1. Fence info attributes: `compile_fail,E0382`, `expect_error=E0382`, `expect_error: E0382`
+    for tok in block.info_tokens:
+        upper = tok.upper()
+        if re.fullmatch(r"E\d{4}", upper) and upper not in seen:
+            seen.add(upper)
+            codes.append(upper)
+    for m in EXPECT_ERROR_FENCE_RE.finditer(block.info):
+        _add_codes(m.group(1))
+
+    # 2. Inline or standalone `//` comments: `// expect_error: E0382` or `// expect_error=E0382, E0507`
+    for line in block.body.splitlines():
+        m = EXPECT_ERROR_COMMENT_RE.search(line)
+        if m:
+            _add_codes(m.group(1))
+
+    return codes
+
+
 def first_diagnostic_line(stderr: str) -> str:
     for line in stderr.splitlines():
         s = line.strip()
@@ -702,9 +736,28 @@ def verify_rust_block(
 
     if expectation == "compile_fail":
         if comp.returncode != 0:
-            stats.nearmiss_ok += 1
-            if verbose:
-                print(f"  [OK near-miss] {loc}")
+            expected_codes = extract_block_expected_error_codes(block)
+            if expected_codes:
+                emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
+                emitted_set = set(emitted)
+                failed = False
+                for expected_code in expected_codes:
+                    if expected_code not in emitted_set:
+                        observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+                        errors.append(
+                            f"{loc}: near-miss block expects {expected_code}, but "
+                            f"rustc --edition {edition} emitted {observed} "
+                            f"({first_diagnostic_line(comp.stderr)})"
+                        )
+                        failed = True
+                if not failed:
+                    stats.nearmiss_ok += 1
+                    if verbose:
+                        print(f"  [OK near-miss:{','.join(expected_codes)}] {loc}")
+            else:
+                stats.nearmiss_ok += 1
+                if verbose:
+                    print(f"  [OK near-miss] {loc}")
         else:
             errors.append(
                 f"{loc}: near-miss block (// ❌ or compile_fail) unexpectedly compiled cleanly"
@@ -2322,6 +2375,125 @@ def verify_exercise_test_counts(
                 )
 
 
+CARGO_TEST_SUMMARY_RE = re.compile(
+    r"^test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;",
+    re.M,
+)
+CARGO_TEST_PASSING_LINE_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+ok$", re.M)
+CARGO_COMPILE_ERROR_RE = re.compile(r"^error(?:\[E\d{4}\])?:\s+could not compile\b", re.M)
+
+
+@dataclasses.dataclass(frozen=True)
+class CargoTestSummary:
+    summaries_found: int
+    passed: int
+    failed: int
+    ignored: int
+    passing_tests: Tuple[str, ...]
+    compile_error: bool
+
+
+def parse_cargo_test_output(stdout: str, stderr: str) -> CargoTestSummary:
+    """Parse per-binary `test result:` summary lines and passing test names from `cargo test` output."""
+    combined = stdout + "\n" + stderr
+    summaries_found = 0
+    total_passed = 0
+    total_failed = 0
+    total_ignored = 0
+    for m in CARGO_TEST_SUMMARY_RE.finditer(combined):
+        summaries_found += 1
+        total_passed += int(m.group(1))
+        total_failed += int(m.group(2))
+        total_ignored += int(m.group(3))
+
+    passing_tests = tuple(CARGO_TEST_PASSING_LINE_RE.findall(stdout))
+    compile_error = bool(CARGO_COMPILE_ERROR_RE.search(stderr))
+    return CargoTestSummary(
+        summaries_found=summaries_found,
+        passed=total_passed,
+        failed=total_failed,
+        ignored=total_ignored,
+        passing_tests=passing_tests,
+        compile_error=compile_error,
+    )
+
+
+def verify_starter_tests_fail(
+    repo_root: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests."""
+    exercises_dir = repo_root / "exercises"
+    exercises_manifest = exercises_dir / "Cargo.toml"
+    if not exercises_manifest.is_file():
+        return
+
+    cmd = ["cargo", "test"]
+    if (exercises_dir / "Cargo.lock").is_file():
+        cmd.append("--locked")
+    cmd.extend(
+        [
+            "--manifest-path",
+            str(exercises_manifest),
+            "--workspace",
+            "--all-features",
+            "--tests",
+            "--no-fail-fast",
+        ]
+    )
+
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test timed out after 300s"
+        )
+        return
+
+    summary = parse_cargo_test_output(comp.stdout, comp.stderr)
+    if summary.compile_error:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: starter test compilation failed ({detail})"
+        )
+        return
+
+    if summary.summaries_found == 0 or (summary.passed + summary.failed) == 0:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: zero starter tests discovered "
+            f"({detail})"
+        )
+        return
+
+    if summary.passed > 0 or summary.passing_tests:
+        preview = ", ".join(summary.passing_tests[:10])
+        if len(summary.passing_tests) > 10:
+            preview += f", ... (+{len(summary.passing_tests) - 10} more)"
+        names_note = f" [{preview}]" if preview else ""
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: expected 0 passing starter tests, "
+            f"but {summary.passed} passed{names_note}"
+        )
+        return
+
+    if comp.returncode == 0:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test unexpectedly exited with "
+            "status 0 (expected all starter tests to fail)"
+        )
+        return
+
+    stats.starter_tests_failed = summary.failed
+    if verbose:
+        print(
+            f"  [OK starter-fail] exercises/Cargo.toml: "
+            f"0 passed, {summary.failed} failed across {summary.summaries_found} test target(s)"
+        )
+
+
 def collect_crate_features_map(repo_root: pathlib.Path) -> Dict[str, bool]:
     """Map each workspace crate name in `examples/` and `exercises/` to whether it defines `[features]`."""
     features_map: Dict[str, bool] = {}
@@ -2660,6 +2832,110 @@ def _extract_cargo_tokens(tokens: List[str]) -> Optional[List[str]]:
     return None
 
 
+def _split_shell_commands(cmd_line: str) -> List[Tuple[str, str]]:
+    """Split a shell command line into quote-aware command segments and subshell boundary tokens.
+
+    Returns a list of `(kind, value)` tuples where `kind` is one of:
+      - `"subshell_open"` (`"("`)
+      - `"subshell_close"` (`")"`)
+      - `"segment"` (command text between unquoted `&&`, `||`, `;`, `|`, or subshell boundaries)
+
+    Respects single quotes, double quotes, backslash escapes, and non-subshell parenthesized
+    constructs such as command substitution `$(...)`, process substitution `<(...)`/`>(...)`,
+    and array assignments `arr=(...)`.
+    """
+    tokens: List[Tuple[str, str]] = []
+    buf: List[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    paren_depth = 0
+    n = len(cmd_line)
+    i = 0
+
+    def _flush() -> None:
+        seg = "".join(buf).strip()
+        if seg:
+            tokens.append(("segment", seg))
+        buf.clear()
+
+    while i < n:
+        ch = cmd_line[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+
+        if not in_single and not in_double:
+            if paren_depth > 0:
+                if ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth -= 1
+                buf.append(ch)
+                i += 1
+                continue
+
+            if ch == "(":
+                prev = cmd_line[i - 1] if i > 0 else ""
+                buf_stripped = "".join(buf).strip()
+                if prev in ("$", "<", ">") or (buf_stripped and buf_stripped != "!"):
+                    paren_depth += 1
+                    buf.append(ch)
+                    i += 1
+                    continue
+                _flush()
+                tokens.append(("subshell_open", "("))
+                i += 1
+                continue
+
+            if ch == ")":
+                _flush()
+                tokens.append(("subshell_close", ")"))
+                i += 1
+                continue
+
+            if ch == ";":
+                _flush()
+                i += 1
+                continue
+
+            if ch == "&" and i + 1 < n and cmd_line[i + 1] == "&":
+                _flush()
+                i += 2
+                continue
+
+            if ch == "|":
+                _flush()
+                if i + 1 < n and cmd_line[i + 1] == "|":
+                    i += 2
+                else:
+                    i += 1
+                continue
+
+        buf.append(ch)
+        i += 1
+
+    _flush()
+    return tokens
+
+
 def _validate_cargo_segment(
     segment: str,
     rel: pathlib.Path,
@@ -2672,9 +2948,7 @@ def _validate_cargo_segment(
     raw_seg = segment.strip()
     if not raw_seg:
         return cwd_ws
-    in_subshell = raw_seg.startswith("(")
-    stripped_seg = raw_seg.lstrip("(").rstrip(")").strip()
-    tokens = _tokenize_shell_segment(stripped_seg)
+    tokens = _tokenize_shell_segment(raw_seg)
     if not tokens:
         return cwd_ws
 
@@ -2750,7 +3024,7 @@ def _validate_cargo_segment(
 
     has_ws_flags = bool(real_packages or examples or bins or features)
     if manifest_ws is None and not known_packages and not (cwd_ws is not None and has_ws_flags):
-        return None if in_subshell else cwd_ws
+        return cwd_ws
 
     # 1. Check manifest path presence and workspace consistency
     if manifest_ws is None:
@@ -2840,8 +3114,15 @@ def _validate_cargo_command_line(
     if not cleaned:
         return cwd_ws
     cur_ws = cwd_ws
-    for seg in re.split(r"&&|\|\||;|\|", cleaned):
-        cur_ws = _validate_cargo_segment(seg, rel, line_no, cur_ws, catalog, errors)
+    subshell_stack: List[Optional[str]] = []
+    for kind, value in _split_shell_commands(cleaned):
+        if kind == "subshell_open":
+            subshell_stack.append(cur_ws)
+        elif kind == "subshell_close":
+            if subshell_stack:
+                cur_ws = subshell_stack.pop()
+        else:
+            cur_ws = _validate_cargo_segment(value, rel, line_no, cur_ws, catalog, errors)
     return cur_ws
 
 
@@ -4752,6 +5033,15 @@ def verify_drill_file(
     emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
     emitted_set = set(emitted)
     failed = False
+    if not claimed:
+        primary_diag = first_diagnostic_line(comp.stderr)
+        if RUSTC_EMITTED_ERROR_CODE_RE.search(primary_diag):
+            observed = ", ".join(emitted)
+            errors.append(
+                f"{rel}:1: drill emits coded rustc error(s) {observed} without pinning "
+                f"any E#### code in its leading //! header ({primary_diag})"
+            )
+            failed = True
     for line_no, expected_code in claimed:
         if expected_code not in emitted_set:
             observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
@@ -5293,6 +5583,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--check-starter-fail",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Run starter crate tests in exercises/ and verify 0 passing tests with all starter "
+            "tests failing (enabled by default; pass --no-check-starter-fail to disable)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -5492,6 +5791,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+                if args.check_starter_fail:
+                    verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
             verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
             verify_index_and_manifest_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
@@ -5513,6 +5814,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Relative links    : {stats.links_checked} verified")
         print(f"Exercise drills   : {stats.drills_ok} verified")
         print(f"Doctest codes     : {stats.compile_fail_doctests_ok} verified")
+        if args.check_starter_fail and (repo_root / "exercises" / "Cargo.toml").is_file():
+            print(f"Starter tests     : 0 passed, {stats.starter_tests_failed} failed as expected")
     if run_miri:
         print(f"Miri unsafe blocks: {stats.miri_ok} passed ({stats.miri_skipped} skipped)")
 

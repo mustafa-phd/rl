@@ -1,4 +1,4 @@
-//! تدريب 03 — قاعدة `unsafe_op_in_unsafe_fn` في غلاف `MMIO` بإصدار Rust 2024.
+//! تدريب 03 — قاعدة `unsafe_op_in_unsafe_fn` في غلاف `MMIO` بإصدار Rust 2024 (`E0133`).
 //!
 //! المهمة: في Rust 2024 لم يعد جسم الدالة `unsafe fn` يفتح كتلة `unsafe` ضمنيًا،
 //! بل يجب حصر كل عملية غير آمنة (`read_volatile`/`write_volatile`) داخل كتلة `unsafe { ... }`

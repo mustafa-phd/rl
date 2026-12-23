@@ -5373,6 +5373,50 @@ class TestWorkspaceCargoCommandValidation(unittest.TestCase):
             self.assertTrue(any("unknown '--bin missing_bin'" in e for e in errors))
             self.assertTrue(any("unknown '--features missing_feat'" in e for e in errors))
 
+    def test_subshell_cd_does_not_leak_and_preserves_outer_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            catalog = self._create_workspaces(root)
+            doc = root / "guide.md"
+            text = (
+                "```bash\n"
+                "(cd examples && cargo test -p demo-app)\n"
+                "cargo test -p demo-app\n"
+                "```\n\n"
+                "```bash\n"
+                "cd exercises && (cd examples && cargo test -p demo-app) && cargo test -p ex-01-lab\n"
+                "```\n\n"
+                "```bash\n"
+                "((cd examples && cargo test -p demo-app) && cargo test -p demo-app)\n"
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_cargo_commands(doc, text, root, catalog, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("demo-app" in e and "--manifest-path examples/Cargo.toml" in e for e in errors))
+
+    def test_quoted_and_escaped_separators_substitutions_and_unmatched_parens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            catalog = self._create_workspaces(root)
+            doc = root / "guide.md"
+            text = (
+                "```bash\n"
+                'RUSTFLAGS="a;b" cargo test --manifest-path exercises/Cargo.toml -p nonexistent-pkg\n'
+                "RUSTFLAGS='a && b | c' cargo test --manifest-path exercises/Cargo.toml -p missing-single\n"
+                "FOO=a\\;b cargo test --manifest-path exercises/Cargo.toml -p missing-escaped\n"
+                "echo $(pwd) && cargo test --manifest-path exercises/Cargo.toml -p missing-after-subst\n"
+                "cargo test --manifest-path examples/Cargo.toml -p demo-app )\n"
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_cargo_commands(doc, text, root, catalog, errors)
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(any("nonexistent-pkg" in e for e in errors))
+            self.assertTrue(any("missing-single" in e for e in errors))
+            self.assertTrue(any("missing-escaped" in e for e in errors))
+            self.assertTrue(any("missing-after-subst" in e for e in errors))
+
 
 class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
     def test_drill_matching_error_code_passes(self) -> None:
@@ -5463,6 +5507,44 @@ class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
             self.assertEqual(stats.drills_ok, 0)
             self.assertEqual(len(errors), 1)
             self.assertIn("unexpectedly compiled cleanly", errors[0])
+
+    def test_drill_unpinned_coded_e0271_and_e0133_fails_until_pinned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drills_dir = root / "exercises" / "ex-demo" / "drills"
+            drills_dir.mkdir(parents=True)
+
+            e0133_drill = drills_dir / "06_unpinned_e0133.rs"
+            e0133_drill.write_text(
+                "//! تدريب بدون تثبيت الرمز.\n\n"
+                "unsafe fn read_raw(p: *const u32) -> u32 {\n"
+                "    core::ptr::read_volatile(p)\n"
+                "}\n"
+                "fn main() {\n"
+                "    let x = 1u32;\n"
+                "    let _ = unsafe { read_raw(&raw const x) };\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            e0271_drill = drills_dir / "07_unpinned_e0271.rs"
+            e0271_drill.write_text(
+                "//! تدريب آخر بدون تثبيت الرمز.\n\n"
+                "fn parse_u16(s: &str) -> Result<u16, &'static str> {\n"
+                "    let v: u16 = s.parse()?;\n"
+                "    Ok(v)\n"
+                "}\n"
+                "fn main() { let _ = parse_u16(\"42\"); }\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_exercise_drills(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(stats.drills_ok, 0)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("06_unpinned_e0133.rs:1" in e and "E0133" in e for e in errors))
+            self.assertTrue(any("07_unpinned_e0271.rs:1" in e and "E0271" in e for e in errors))
 
     def test_compile_fail_doctests_distinguish_tuple_e0423_and_braced_e0451(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5747,6 +5829,183 @@ class TestHardenedListLenAndSourceGuardrails(unittest.TestCase):
             verify_course.verify_source_urls(lesson, mixed_line, root, errors_strict, strict_all=True)
             self.assertEqual(len(errors_strict), 1)
             self.assertIn("unlinked citation text", errors_strict[0])
+
+
+class TestStarterFailAndNearMissExpectError(unittest.TestCase):
+    def test_parse_cargo_test_output_summaries_and_passing_names(self) -> None:
+        stdout = (
+            "\nrunning 3 tests\n"
+            "test tests::alpha ... FAILED\n"
+            "test tests::beta ... ok\n"
+            "test tests::gamma ... FAILED\n\n"
+            "test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+            "running 1 test\n"
+            "test integ_case ... FAILED\n\n"
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        )
+        summary = verify_course.parse_cargo_test_output(stdout, "")
+        self.assertEqual(summary.summaries_found, 2)
+        self.assertEqual(summary.passed, 1)
+        self.assertEqual(summary.failed, 3)
+        self.assertEqual(summary.ignored, 0)
+        self.assertEqual(summary.passing_tests, ("tests::beta",))
+        self.assertFalse(summary.compile_error)
+
+        compile_err = verify_course.parse_cargo_test_output(
+            "",
+            "error[E0425]: cannot find value `missing` in this scope\n"
+            "error: could not compile `ex-demo` (lib test) due to 1 previous error\n",
+        )
+        self.assertTrue(compile_err.compile_error)
+        self.assertEqual(compile_err.summaries_found, 0)
+
+    def test_verify_starter_tests_fail_detects_passing_zero_tests_and_clean_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-01-mini"
+            (crate_dir / "src").mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-01-mini"]\n\n'
+                '[workspace.package]\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-01-mini"\nversion = "0.1.0"\nedition.workspace = true\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+
+            # 1. Clean unsolved starter (all tests fail) -> passes starter-fail check
+            lib_rs.write_text(
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test]\n    fn unsolved_one() { todo!(\"implement me\") }\n"
+                "    #[test]\n    fn unsolved_two() { todo!(\"implement me\") }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats_ok = verify_course.Stats()
+            errors_ok: list[str] = []
+            verify_course.verify_starter_tests_fail(root, stats_ok, errors_ok)
+            self.assertEqual(errors_ok, [])
+            self.assertEqual(stats_ok.starter_tests_failed, 2)
+
+            # 2. Accidentally passing test -> fails starter-fail check and names the passing test
+            lib_rs.write_text(
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test]\n    fn unsolved_one() { todo!(\"implement me\") }\n"
+                "    #[test]\n    fn accidentally_passing() { assert_eq!(1 + 1, 2); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats_pass = verify_course.Stats()
+            errors_pass: list[str] = []
+            verify_course.verify_starter_tests_fail(root, stats_pass, errors_pass)
+            self.assertEqual(len(errors_pass), 1)
+            self.assertIn("starter-fail lint", errors_pass[0])
+            self.assertIn("1 passed", errors_pass[0])
+            self.assertIn("tests::accidentally_passing", errors_pass[0])
+
+            # 3. Zero tests discovered -> fails starter-fail check
+            lib_rs.write_text("pub fn noop() {}\n", encoding="utf-8")
+            stats_zero = verify_course.Stats()
+            errors_zero: list[str] = []
+            verify_course.verify_starter_tests_fail(root, stats_zero, errors_zero)
+            self.assertEqual(len(errors_zero), 1)
+            self.assertIn("zero starter tests discovered", errors_zero[0])
+
+    def test_near_miss_expect_error_matches_and_rejects_mismatched_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # 1. Comment `// expect_error: E0382` matching E0382 -> passes
+            ok_comment_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=10,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "// ❌ expect_error: E0382\n"
+                    "fn main() {\n"
+                    "    let s = String::from(\"hi\");\n"
+                    "    let _t = s;\n"
+                    "    println!(\"{s}\");\n"
+                    "}\n"
+                ),
+            )
+            # 2. Fence attribute `rust,compile_fail,E0382` matching E0382 -> passes
+            ok_fence_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=20,
+                fence_len=3,
+                info="rust,compile_fail,E0382",
+                body=(
+                    "fn main() {\n"
+                    "    let s = String::from(\"hi\");\n"
+                    "    let _t = s;\n"
+                    "    println!(\"{s}\");\n"
+                    "}\n"
+                ),
+            )
+            # 3. `expect_error: E0382` failing with a syntax error instead of E0382 -> fails
+            syntax_mismatch_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=30,
+                fence_len=3,
+                info="rust,compile_fail",
+                body=(
+                    "// expect_error: E0382\n"
+                    "fn main( {\n"
+                    "    let x = ;\n"
+                    "}\n"
+                ),
+            )
+            # 4. Fence `expect_error=E0507` emitting E0382 instead -> fails
+            wrong_code_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=40,
+                fence_len=3,
+                info="rust,compile_fail,expect_error=E0507",
+                body=(
+                    "fn main() {\n"
+                    "    let s = String::from(\"hi\");\n"
+                    "    let _t = s;\n"
+                    "    println!(\"{s}\");\n"
+                    "}\n"
+                ),
+            )
+            # 5. Unannotated near-miss remains backward-compatible -> passes
+            unannotated_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=50,
+                fence_len=3,
+                info="rust",
+                body=(
+                    "// ❌ خطأ مقصود\n"
+                    "fn main() {\n"
+                    "    let x: u32 = \"not_a_number\";\n"
+                    "}\n"
+                ),
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                work_dir = pathlib.Path(work)
+                for blk in (
+                    ok_comment_block,
+                    ok_fence_block,
+                    syntax_mismatch_block,
+                    wrong_code_block,
+                    unannotated_block,
+                ):
+                    verify_course.verify_rust_block(blk, root, work_dir, stats, errors, False)
+
+            self.assertEqual(stats.nearmiss_ok, 3)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any(":30:" in e and "expects E0382" in e for e in errors))
+            self.assertTrue(any(":40:" in e and "expects E0507" in e and "E0382" in e for e in errors))
 
 
 if __name__ == "__main__":
