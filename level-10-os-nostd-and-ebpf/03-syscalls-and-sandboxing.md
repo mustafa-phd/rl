@@ -150,6 +150,19 @@ fn main() {}
 
 ## التعمّق في `seccomp-bpf` وتفادي ثغرات تجاوز العزل
 
+```text
+  [Ring 3 / User-space Worker]
+       │  syscall (rax=nr, rdi..r9)
+       ▼
+  [Ring 0 Entry] ──> 1) seccomp-bpf: فحص AUDIT_ARCH + غياب X32_SYSCALL_BIT
+       │                ├─ غير مطابق / خارج القائمة البيضاء ──> KILL_PROCESS
+       │                └─ Allow (مثل openat2)
+       ▼
+  [VFS + LSM]   ──> 2) Landlock LSM + openat2(RESOLVE_BENEATH)
+                        ├─ خارج dirfd / Symlink Escape ──> EACCES / EXDEV
+                        └─ داخل المجلد المصرّح به ───────> OwnedFd آمن
+```
+
 يسمح **`seccomp-bpf`** للعملية بتحميل برنامج **cBPF** مصغّر يُنفَّذ داخل النواة **قبل كل استدعاء نظام**. بمجرد تفعيله لا يمكن إزالته أو تخفيفه أبدًا، ويُورَّث تلقائيًا لجميع العمليات الأبناء (`fork`/`clone`/`execve`).
 
 ### خطوات التفعيل الإلزامية

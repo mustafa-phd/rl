@@ -495,6 +495,67 @@ mod tests {
             Err(ParseError::MalformedIpv4)
         );
         assert_eq!(xdp_filter_packet(&bad_ihl[..len]), XdpAction::Drop);
+
+        // بتر ترويسات IPv4 وخياراتها وIPv6 وL4 خلف وسم 802.1Q مفرد ووسمَي QinQ مزدوجين
+        let single_vlan: &[(u16, u16)] = &[(ETH_P_8021Q, 100)];
+        let qinq_vlans: &[(u16, u16)] = &[(ETH_P_8021AD, 10), (ETH_P_8021Q, 20)];
+        for vlans in [single_vlan, qinq_vlans] {
+            let l3_off = ETH_HLEN + vlans.len() * VLAN_TAG_LEN;
+
+            let (v4_vlan, _) = build_ipv4_frame(vlans, 5, IPPROTO_TCP, 1234, 443);
+            assert_eq!(
+                parse_xdp_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN - 1]),
+                Err(ParseError::TruncatedIpv4)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                parse_xdp_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedL4)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+
+            let (v4_opts_vlan, _) = build_ipv4_frame(vlans, 6, IPPROTO_UDP, 1234, 443);
+            assert_eq!(
+                parse_xdp_packet(&v4_opts_vlan[..l3_off + 6 * 4 - 1]),
+                Err(ParseError::TruncatedIpv4)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_opts_vlan[..l3_off + 6 * 4 - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                parse_xdp_packet(&v4_opts_vlan[..l3_off + 6 * 4 + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedL4)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v4_opts_vlan[..l3_off + 6 * 4 + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+
+            let (v6_vlan, _) = build_ipv6_frame(vlans, IPPROTO_TCP, [0; 16], [0; 16], 1234, 443);
+            assert_eq!(
+                parse_xdp_packet(&v6_vlan[..l3_off + IPV6_HLEN - 1]),
+                Err(ParseError::TruncatedIpv6)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v6_vlan[..l3_off + IPV6_HLEN - 1]),
+                XdpAction::Drop
+            );
+            assert_eq!(
+                parse_xdp_packet(&v6_vlan[..l3_off + IPV6_HLEN + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedL4)
+            );
+            assert_eq!(
+                xdp_filter_packet(&v6_vlan[..l3_off + IPV6_HLEN + L4_PORTS_LEN - 1]),
+                XdpAction::Drop
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,323 @@
+//! مشروع المرحلة غير المحلول (Milestone): بوابة استيعاب حزم وتدقيق عزل `#![no_std]`
+//! (`TelemetryGate<S, const LOG_CAP: usize>`).
+//!
+//! يدمج هذا المشروع ركائز المستوى 10 معًا بصفر تبعيات خارجية وتحت `#[forbid(unsafe_code)]`:
+//! 1. **آلة حالة مختومة (`Unrestricted` -> `Confined`):** يستحيل فحص الحزم أو تفويض المسارات
+//!    قبل إتمام انتقال العزل عبر [`TelemetryGate::lockdown`].
+//! 2. **سياسة `seccomp-bpf` (`eval_seccomp_filter`):** يُرفض أي استدعاء غير مسموح (أو معمارية
+//!    غير `X86_64` أو بتّ `X32_SYSCALL_BIT`) قبل لمس الحزمة أو المسار.
+//! 3. **مرشّح `XDP` (`xdp_filter_packet`):** يرشّح الحزم بسياسة Fail-Closed ويحدّث عدّادات
+//!    القبول والإسقاط دون فيضان (`saturating_add`).
+//! 4. **احتواء مسارات `Landlock` (`validate_landlock_rel_path`):** يرفض المسارات المطلقة
+//!    وبايتات `NUL` ومكوّنات `..` ويقبل أسماء الملفات الصالحة ذات النقطتين.
+//! 5. **سجل تدقيق ثابت السعة بلا Heap (`FixedBuf<LOG_CAP>`):** يكتب أسطر التدقيق ذرّيًا
+//!    (دون كتابة جزئية عند الامتلاء) ويعيد [`GateError::LogFull`] عند نفاد السعة.
+
+use core::fmt;
+use core::marker::PhantomData;
+
+use crate::fixed_buf::{BufFull, FixedBuf};
+use crate::sandbox::{PathError, SeccompData, SeccompVerdict};
+use crate::xdp::XdpAction;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// حالة ما قبل العزل: لا تسمح بفحص الحزم أو تفويض المسارات قبل [`TelemetryGate::lockdown`].
+pub struct Unrestricted(());
+
+/// حالة ما بعد العزل: بوابة مقيدة ومؤهلة لاستقبال الحزم وتفويض المسارات النسبية.
+pub struct Confined(());
+
+impl sealed::Sealed for Unrestricted {}
+impl sealed::Sealed for Confined {}
+
+/// أخطاء بوابة التدقيق والعزل `#![no_std]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateError {
+    /// رُفض استدعاء النظام بواسطة مرشّح `seccomp-bpf` (لم يُعِد `SeccompVerdict::Allow`).
+    SyscallBlocked(SeccompVerdict),
+    /// رُفض المسار النسبي بواسطة مدقّق احتواء Landlock.
+    InvalidPath(PathError),
+    /// امتلأ مخزن سجل التدقيق الثابت `FixedBuf<LOG_CAP>` دون حدوث كتابة جزئية.
+    LogFull,
+}
+
+impl From<BufFull> for GateError {
+    fn from(_: BufFull) -> Self {
+        Self::LogFull
+    }
+}
+
+/// بوابة استيعاب حزم وتفويض مسارات في `#![no_std]` بحالة عزل مرمّزة في نظام الأنواع.
+pub struct TelemetryGate<S: sealed::Sealed, const LOG_CAP: usize> {
+    log: FixedBuf<LOG_CAP>,
+    passed_packets: u64,
+    dropped_packets: u64,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl<S: sealed::Sealed, const LOG_CAP: usize> fmt::Debug for TelemetryGate<S, LOG_CAP> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelemetryGate")
+            .field("log_len", &self.log.len())
+            .field("log_cap", &LOG_CAP)
+            .field("passed_packets", &self.passed_packets)
+            .field("dropped_packets", &self.dropped_packets)
+            .finish()
+    }
+}
+
+impl<const LOG_CAP: usize> TelemetryGate<Unrestricted, LOG_CAP> {
+    /// ينشئ بوابة جديدة في حالة ما قبل العزل `Unrestricted`.
+    pub const fn new() -> Self {
+        Self {
+            log: FixedBuf::new(),
+            passed_packets: 0,
+            dropped_packets: 0,
+            _state: PhantomData,
+        }
+    }
+
+    /// أتمّ انتقال العزل أحادي الاتجاه إلى [`Confined`] وسجّل سطر البداية `"gate:locked\n"`.
+    ///
+    /// - إذا لم تتسع سعة `LOG_CAP` لسطر `"gate:locked\n"` فأعد `Err(GateError::LogFull)` دون كتابة جزئية.
+    /// - عند النجاح أعد `Ok(TelemetryGate<Confined, LOG_CAP>)` محتفظًا بالمخزن والعدّادات.
+    pub fn lockdown(self) -> Result<TelemetryGate<Confined, LOG_CAP>, GateError> {
+        todo!("نفّذ انتقال العزل إلى Confined مع تسجيل gate:locked\\n ذرّيًا")
+    }
+}
+
+impl<const LOG_CAP: usize> Default for TelemetryGate<Unrestricted, LOG_CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const LOG_CAP: usize> TelemetryGate<Confined, LOG_CAP> {
+    /// عدد الحزم التي اجتازت مرشّح `XDP` (`XdpAction::Pass`).
+    pub const fn passed_count(&self) -> u64 {
+        self.passed_packets
+    }
+
+    /// عدد الحزم التي أسقطها مرشّح `XDP` (`XdpAction::Drop`).
+    pub const fn dropped_count(&self) -> u64 {
+        self.dropped_packets
+    }
+
+    /// يعيد محتوى سجل التدقيق النصي المخزّن في `FixedBuf<LOG_CAP>`.
+    pub fn audit_log(&self) -> &str {
+        self.log.as_str()
+    }
+
+    /// يفرّغ سجل التدقيق لإعادة استخدامه دون إعادة تخصيص.
+    pub fn clear_log(&mut self) {
+        self.log.clear();
+    }
+
+    /// افحص حزمة شبكة عبر `seccomp` ثم `XDP` وسجّل قرارها في سجل التدقيق الثابت.
+    ///
+    /// الثوابت المطلوبة بالترتيب:
+    /// 1. قيّم `syscall` عبر `eval_seccomp_filter`؛ إذا لم يكن القرار `SeccompVerdict::Allow`
+    ///    فأعد `Err(GateError::SyscallBlocked(verdict))` فورًا دون تعديل العدّادات أو السجل.
+    /// 2. مرّر `pkt` إلى `xdp_filter_packet` وحدّد سطر التدقيق:
+    ///    - `"xdp=pass\n"` عند `XdpAction::Pass`
+    ///    - `"xdp=drop\n"` عند `XdpAction::Drop`
+    /// 3. اكتب سطر التدقيق في `self.log`؛ إذا امتلأ المخزن فأعد `Err(GateError::LogFull)`
+    ///    دون كتابة جزئية ودون زيادة العدّادات.
+    /// 4. بعد نجاح الكتابة، زد عدّاد `passed_packets` أو `dropped_packets` بـ `saturating_add(1)`
+    ///    وأعد `Ok(action)`.
+    #[expect(unused_variables, reason = "مشروع مرحلة غير محلول حتى يكمله المتعلّم")]
+    pub fn inspect_packet(
+        &mut self,
+        syscall: SeccompData,
+        pkt: &[u8],
+    ) -> Result<XdpAction, GateError> {
+        todo!("نفّذ فحص seccomp ثم XDP مع تحديث السجل والعدّادات ذرّيًا")
+    }
+
+    /// فوّض مسار ملف نسبي بعد التحقق من `seccomp` واحتواء Landlock وسجّله في سجل التدقيق.
+    ///
+    /// الثوابت المطلوبة بالترتيب:
+    /// 1. قيّم `syscall` عبر `eval_seccomp_filter`؛ إذا لم يكن القرار `SeccompVerdict::Allow`
+    ///    فأعد `Err(GateError::SyscallBlocked(verdict))` فورًا دون تعديل السجل.
+    /// 2. تحقّق من `rel_path` عبر `validate_landlock_rel_path` وحوّل أي خطأ إلى `GateError::InvalidPath`.
+    /// 3. احسب طول سطر التدقيق `"path=ok:"` + `validated` + `"\n"` وتحقق من كفاية `self.log.remaining()`
+    ///    **قبل** أي كتابة حتى لا يحدث سطر جزئي عند الامتلاء (وإلا أعد `Err(GateError::LogFull)`).
+    /// 4. اكتب السطر كاملًا في `self.log` وأعد `Ok(validated)`.
+    #[expect(unused_variables, reason = "مشروع مرحلة غير محلول حتى يكمله المتعلّم")]
+    pub fn authorize_artifact_path<'a>(
+        &mut self,
+        syscall: SeccompData,
+        rel_path: &'a str,
+    ) -> Result<&'a str, GateError> {
+        todo!("نفّذ فحص seccomp ثم validate_landlock_rel_path والتسجيل الذرّي في FixedBuf")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::{AuditArch, ENOSYS, SYS_STATX, X32_SYSCALL_BIT};
+    use crate::xdp::{ETH_P_8021Q, ETH_P_IPV4, IPPROTO_TCP};
+
+    fn build_vlan_ipv4_tcp(dst_port: u16) -> [u8; 42] {
+        let mut pkt = [0u8; 42];
+        pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        pkt[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+        pkt[18] = 0x45;
+        pkt[27] = IPPROTO_TCP;
+        pkt[40..42].copy_from_slice(&dst_port.to_be_bytes());
+        pkt
+    }
+
+    const ALLOWED_READ: SeccompData = SeccompData {
+        arch: AuditArch::X86_64,
+        nr: 0,
+    };
+
+    #[test]
+    fn milestone_lockdown_and_packet_filtering_integrate_seccomp_xdp_and_fixed_buf() {
+        let mut gate = TelemetryGate::<Unrestricted, 64>::new()
+            .lockdown()
+            .expect("64B يتسع لسطر العزل");
+        assert_eq!(gate.audit_log(), "gate:locked\n");
+
+        let https_pkt = build_vlan_ipv4_tcp(443);
+        let telnet_pkt = build_vlan_ipv4_tcp(23);
+
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &https_pkt),
+            Ok(XdpAction::Pass)
+        );
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &telnet_pkt),
+            Ok(XdpAction::Drop)
+        );
+        // حزمة مبتورة خلف وسم VLAN -> Fail-Closed (Drop)
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &https_pkt[..37]),
+            Ok(XdpAction::Drop)
+        );
+
+        assert_eq!(gate.passed_count(), 1);
+        assert_eq!(gate.dropped_count(), 2);
+        assert_eq!(
+            gate.audit_log(),
+            "gate:locked\nxdp=pass\nxdp=drop\nxdp=drop\n"
+        );
+    }
+
+    #[test]
+    fn milestone_rejects_untrusted_syscalls_and_compat_abi_before_packet_or_path_processing() {
+        let mut gate = TelemetryGate::<Unrestricted, 64>::new().lockdown().unwrap();
+        let https_pkt = build_vlan_ipv4_tcp(443);
+
+        // محاولة Compat-ABI (int 0x80) بالرقم 11 -> KillProcess
+        let compat = SeccompData {
+            arch: AuditArch::I386Compat,
+            nr: 11,
+        };
+        assert_eq!(
+            gate.inspect_packet(compat, &https_pkt),
+            Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
+        );
+
+        // محاولة x32 عبر __X32_SYSCALL_BIT -> KillProcess
+        let x32 = SeccompData {
+            arch: AuditArch::X86_64,
+            nr: 1 | X32_SYSCALL_BIT,
+        };
+        assert_eq!(
+            gate.authorize_artifact_path(x32, "pub/report.txt"),
+            Err(GateError::SyscallBlocked(SeccompVerdict::KillProcess))
+        );
+
+        // statx(332) يعيد Errno(ENOSYS) وليس Allow -> يُرفض كـ SyscallBlocked(Errno(ENOSYS))
+        let statx = SeccompData {
+            arch: AuditArch::X86_64,
+            nr: SYS_STATX,
+        };
+        assert_eq!(
+            gate.inspect_packet(statx, &https_pkt),
+            Err(GateError::SyscallBlocked(SeccompVerdict::Errno(ENOSYS)))
+        );
+
+        assert_eq!(gate.passed_count(), 0);
+        assert_eq!(gate.dropped_count(), 0);
+        assert_eq!(gate.audit_log(), "gate:locked\n");
+    }
+
+    #[test]
+    fn milestone_authorizes_valid_landlock_paths_and_rejects_traversal_and_nul() {
+        let mut gate = TelemetryGate::<Unrestricted, 96>::new().lockdown().unwrap();
+
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "pub/..hidden"),
+            Ok("pub/..hidden")
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "notes.."),
+            Ok("notes..")
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "../etc/passwd"),
+            Err(GateError::InvalidPath(PathError::ParentTraversal))
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "/etc/shadow"),
+            Err(GateError::InvalidPath(PathError::AbsolutePath))
+        );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "pub/a\0b"),
+            Err(GateError::InvalidPath(PathError::NulByte))
+        );
+
+        assert_eq!(
+            gate.audit_log(),
+            "gate:locked\npath=ok:pub/..hidden\npath=ok:notes..\n"
+        );
+    }
+
+    #[test]
+    fn milestone_enforces_log_capacity_without_partial_writes_and_reuses_after_clear() {
+        // سعة أصغر من "gate:locked\n" (12 بايت) -> فشل lockdown بـ LogFull
+        assert_eq!(
+            TelemetryGate::<Unrestricted, 8>::new()
+                .lockdown()
+                .unwrap_err(),
+            GateError::LogFull
+        );
+
+        // سعة 22 بايت: "gate:locked\n" (12B) + المتبقي 10B (لا يتسع لـ "path=ok:abc\n" = 12B)
+        let mut gate = TelemetryGate::<Unrestricted, 22>::new().lockdown().unwrap();
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "abc"),
+            Err(GateError::LogFull)
+        );
+        assert_eq!(
+            gate.audit_log(),
+            "gate:locked\n",
+            "يجب عدم حدوث كتابة جزئية لـ path=ok: عند امتلاء السجل"
+        );
+
+        // سطر "xdp=pass\n" (9B) يتسع ضمن الـ 10B المتبقية، ثم تفشل الحزمة التالية بـ LogFull دون زيادة العدّاد
+        let https_pkt = build_vlan_ipv4_tcp(443);
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &https_pkt),
+            Ok(XdpAction::Pass)
+        );
+        assert_eq!(
+            gate.inspect_packet(ALLOWED_READ, &https_pkt),
+            Err(GateError::LogFull)
+        );
+        assert_eq!(gate.passed_count(), 1);
+
+        // التفريغ يعيد استخدام المخزن الثابت بلا Heap
+        gate.clear_log();
+        assert_eq!(gate.audit_log(), "");
+        assert_eq!(gate.authorize_artifact_path(ALLOWED_READ, "abc"), Ok("abc"));
+        assert_eq!(gate.audit_log(), "path=ok:abc\n");
+    }
+}
