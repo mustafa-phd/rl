@@ -7293,6 +7293,233 @@ class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):
             self.assertTrue(any("impl FixedBuf::push_byte" in e and "01-no-std.md:3:" in e for e in errors))
             self.assertTrue(any("impl FixedBuf::write_str" in e and "01-no-std.md:3:" in e for e in errors))
 
+    def test_detects_array_typed_todo_stubs_with_semicolon_in_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            exercise_rs = (
+                "pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {\n"
+                '    todo!("implement")\n'
+                "}\n\n"
+                "pub fn read_slot<T: Copy, const N: usize>(_table: &[T; N], _idx: usize) -> T {\n"
+                '    todo!("implement")\n'
+                "}\n\n"
+                "pub fn hash_block<const N: usize>(_input: &[u8])\n"
+                "where\n"
+                "    [u8; N]: Sized,\n"
+                "{\n"
+                '    todo!("implement")\n'
+                "}\n\n"
+                "pub struct CtDigest32([u8; 32]);\n"
+                "impl CtDigest32 {\n"
+                "    pub fn from_raw(_bytes: [u8; 32]) -> Self {\n"
+                '        todo!("implement")\n'
+                "    }\n"
+                "}\n"
+            )
+            lesson_md = (
+                "# Lesson 9.2\n\n"
+                "```rust\n"
+                "fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { a == b }\n"
+                "fn read_slot<T: Copy, const N: usize>(table: &[T; N], idx: usize) -> T { table[idx] }\n"
+                "fn hash_block<const N: usize>(_input: &[u8]) {}\n"
+                "struct CtDigest32([u8; 32]);\n"
+                "impl CtDigest32 {\n"
+                "    fn from_raw(bytes: [u8; 32]) -> Self { Self(bytes) }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n"
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-09-networking-crypto-and-pqc",
+                "exercises/ex-09-constant-time/src",
+                exercise_rs,
+                lesson_md,
+                lesson_name="02-crypto.md",
+            )
+            free_stubs = verify_course.collect_exercise_todo_free_fns(
+                root / "exercises" / "ex-09-constant-time" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(free_stubs.keys()), {"ct_digest_eq", "read_slot", "hash_block"})
+
+            impl_stubs = verify_course.collect_exercise_todo_impl_methods(
+                root / "exercises" / "ex-09-constant-time" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(impl_stubs.keys()), {("CtDigest32", "from_raw")})
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 4)
+            for needle in ("fn ct_digest_eq", "fn read_slot", "fn hash_block", "impl CtDigest32::from_raw"):
+                self.assertTrue(any(needle in e for e in errors), f"missing {needle} in {errors}")
+
+    def test_impl_trait_signatures_and_comparisons_do_not_hide_nested_fn_spoilers(self) -> None:
+        code = (
+            "fn wrapper<T>(x: impl AsRef<[u8; 32]>, _y: T) -> impl Iterator<Item = [u8; 4]>\n"
+            "where\n"
+            "    T: Clone,\n"
+            "{\n"
+            "    let a = 1;\n"
+            "    let b = 2;\n"
+            "    if a < b {\n"
+            "        fn leaked_nested_fn(_z: &[u8; 32]) -> bool { true }\n"
+            "        let _ = leaked_nested_fn(x.as_ref());\n"
+            "    }\n"
+            "    struct LocalHelper;\n"
+            "    impl LocalHelper {\n"
+            "        fn ignored_method(&self) -> usize { 0 }\n"
+            "    }\n"
+            "    std::iter::empty()\n"
+            "}\n"
+        )
+        extracted = verify_course.extract_free_fn_definitions(code)
+        self.assertIn("wrapper", extracted)
+        self.assertIn("leaked_nested_fn", extracted)
+        self.assertNotIn("ignored_method", extracted)
+
+    def test_detects_trait_method_todo_stubs_and_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            exercise_rs = (
+                "pub trait Metric {\n"
+                "    fn name(&self) -> &str;\n"
+                "    fn label(&self) -> String { self.name().to_string() }\n"
+                "    fn tagged_label<U: std::fmt::Display>(&self, _unit: U) -> String\n"
+                "    where\n"
+                "        Self: Sized,\n"
+                "    {\n"
+                '        todo!("implement tagged_label")\n'
+                "    }\n"
+                "}\n"
+            )
+            lesson_md = (
+                "# Lesson 2.4\n\n"
+                "```rust\n"
+                "trait Metric {\n"
+                "    fn name(&self) -> &str;\n"
+                "    fn tagged_label<U: std::fmt::Display>(&self, unit: U) -> String { format!(\"{}{}\", self.name(), unit) }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "struct Counter;\n"
+                "impl Metric for Counter {\n"
+                "    fn tagged_label<U: std::fmt::Display>(&self, unit: U) -> String { format!(\"{unit}\") }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// Unrelated trait with same method name is allowed\n"
+                "trait Gauge {\n"
+                "    fn tagged_label(&self) -> String { String::new() }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// ❌ compile-fail near-miss is exempt\n"
+                "trait Metric {\n"
+                "    fn tagged_label(&self) -> String { String::new() }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n"
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-02-domain-and-abstractions",
+                "exercises/ex-02-typestate/src",
+                exercise_rs,
+                lesson_md,
+                lesson_name="04-traits.md",
+            )
+            trait_stubs = verify_course.collect_exercise_todo_trait_methods(
+                root / "exercises" / "ex-02-typestate" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(trait_stubs.keys()), {("Metric", "tagged_label")})
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("trait Metric::tagged_label" in e for e in errors))
+
+    def test_detects_non_todo_broken_stubs_without_common_name_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            exercise_rs = (
+                "pub struct EnvSecret(String);\n"
+                "impl EnvSecret {\n"
+                "    pub fn from_non_empty(raw: &str) -> Option<Self> {\n"
+                "        // ثابت مكسور عمدًا: يقبل الأسرار الفارغة أو المليئة بالمسافات دون تحقق! أصلحه.\n"
+                "        Some(Self(raw.to_string()))\n"
+                "    }\n"
+                "    pub fn new(raw: &str) -> Self {\n"
+                "        // intentionally broken stub\n"
+                "        Self(raw.to_string())\n"
+                "    }\n"
+                "    pub fn len(&self) -> usize { self.0.len() }\n"
+                "}\n\n"
+                "pub fn zeroize_bytes(buf: &mut [u8]) {\n"
+                "    // ثابت مكسور عمدًا: لا يصفّر البايتات!\n"
+                "    let _ = buf;\n"
+                "}\n"
+            )
+            lesson_md = (
+                "# Lesson 5.1\n\n"
+                "```rust\n"
+                "struct EnvSecret(String);\n"
+                "impl EnvSecret {\n"
+                "    fn from_non_empty(raw: &str) -> Option<Self> { (!raw.trim().is_empty()).then(|| Self(raw.to_string())) }\n"
+                "    fn len(&self) -> usize { self.0.len() }\n"
+                "}\n"
+                "fn zeroize_bytes(buf: &mut [u8]) { buf.fill(0); }\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// Unrelated type using common names `new` and `len` must NOT trigger false positives\n"
+                "struct LocalToken(String);\n"
+                "impl LocalToken {\n"
+                "    fn new(raw: &str) -> Self { Self(raw.to_string()) }\n"
+                "    fn len(&self) -> usize { self.0.len() }\n"
+                "}\n"
+                "fn main() { let t = LocalToken::new(\"ok\"); assert_eq!(t.len(), 2); }\n"
+                "```\n\n"
+                "```rust\n"
+                "// ❌ [runtime] runtime near-miss is exempt\n"
+                "struct EnvSecret(String);\n"
+                "impl EnvSecret {\n"
+                "    fn from_non_empty(raw: &str) -> Option<Self> { Some(Self(raw.to_string())) }\n"
+                "}\n"
+                "fn main() {}\n"
+                "```\n"
+            )
+            self._seed_level_and_exercise(
+                root,
+                "level-05-web-and-databases",
+                "exercises/ex-05-web-db/src",
+                exercise_rs,
+                lesson_md,
+                lesson_name="01-cloud.md",
+            )
+            free_stubs = verify_course.collect_exercise_todo_free_fns(
+                root / "exercises" / "ex-05-web-db" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(free_stubs.keys()), {"zeroize_bytes"})
+
+            impl_stubs = verify_course.collect_exercise_todo_impl_methods(
+                root / "exercises" / "ex-05-web-db" / "src",
+                repo_root=root,
+            )
+            self.assertEqual(set(impl_stubs.keys()), {("EnvSecret", "from_non_empty"), ("EnvSecret", "new")})
+
+            errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("impl EnvSecret::from_non_empty" in e for e in errors))
+            self.assertTrue(any("fn zeroize_bytes" in e for e in errors))
+
 
 class TestExerciseSymbolDriftGuardrail(unittest.TestCase):
     def _seed_exercise_crate(

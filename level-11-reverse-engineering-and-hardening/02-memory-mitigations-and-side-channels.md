@@ -106,14 +106,14 @@ fn main() {
 - **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما `array_index_mask_nospec` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
 - **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
 
-### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `SecretBuf<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
+### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `WipedSliceGuard<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
 
 **المبدأ الجوهري:** تصفير مخزن سرّي بـ `fill(0)` وحده داخل `Drop` غير مضمون؛ لأن مُحسِّن LLVM يرى أن الذاكرة لن تُقرأ بعدها فيحذف التصفير عبر **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)**، كما أن اشتقاق `#[derive(Debug)]` يسرّب بايتات السر الخام إلى السجلات (`tracing`/`OTLP`) ورسائل الذعر (`panic!`).
 
-لحلّ المشكلتين ذاتيًا تحت `#![forbid(unsafe_code)]` نُغلّف شريحة المستدعي داخل **حارس `RAII` مستعار** `SecretBuf<'a>` يمسك استعارة حصرية `&'a mut [u8]`:
+لحلّ المشكلتين ذاتيًا تحت `#![forbid(unsafe_code)]` نُغلّف شريحة المستدعي داخل **حارس `RAII` مستعار** `WipedSliceGuard<'a>` يمسك استعارة حصرية `&'a mut [u8]`:
 
 - **العمر المستعار `'a` (`&'a mut [u8]`):** يمنع أي قراءة متوازية أو استعارة متداخلة للسر أثناء نشاط الحارس، ويضمن تشغيل `Drop::drop` حتميًا فور انتهاء النطاق (حتى عند العودة المبكرة بـ `?` أو فك المكدس).
-- **حجب `fmt::Debug`:** ننفّذ `fmt::Debug for SecretBuf<'_>` يدويًا ليكتب `"SecretBuf([REDACTED])"` عبر `f.write_str(...)` بحيث يحجب كلا الصيغتين `{:?}` و `{:#?}` دون لمس بايتات السر.
+- **حجب `fmt::Debug`:** ننفّذ `fmt::Debug for WipedSliceGuard<'_>` يدويًا ليكتب `"WipedSliceGuard([REDACTED])"` عبر `f.write_str(...)` بحيث يحجب كلا الصيغتين `{:?}` و `{:#?}` دون لمس بايتات السر.
 - **مقاومة `DSE` بلا `unsafe`:** بعد `self.bytes.fill(0)` نمرّر الشريحة إلى **`std::hint::black_box(&*self.bytes)`** (لإظهار الأثر الجانبي للمُحسِّن) ثم نستدعي **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع المترجم من إعادة ترتيب التصفير أو حذفه قبل تحرير الإطار.
 
 ```rust
@@ -121,11 +121,11 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{Ordering, compiler_fence};
 
-struct SecretBuf<'a> {
+struct WipedSliceGuard<'a> {
     bytes: &'a mut [u8],
 }
 
-impl<'a> SecretBuf<'a> {
+impl<'a> WipedSliceGuard<'a> {
     fn new(bytes: &'a mut [u8]) -> Self {
         Self { bytes }
     }
@@ -135,13 +135,13 @@ impl<'a> SecretBuf<'a> {
     }
 }
 
-impl fmt::Debug for SecretBuf<'_> {
+impl fmt::Debug for WipedSliceGuard<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretBuf([REDACTED])")
+        f.write_str("WipedSliceGuard([REDACTED])")
     }
 }
 
-impl Drop for SecretBuf<'_> {
+impl Drop for WipedSliceGuard<'_> {
     fn drop(&mut self) {
         self.bytes.fill(0);
         black_box(&*self.bytes);
@@ -152,13 +152,13 @@ impl Drop for SecretBuf<'_> {
 fn main() {
     let mut backing = [0xDE, 0xAD, 0xBE, 0xEF];
     {
-        let secret = SecretBuf::new(&mut backing);
+        let secret = WipedSliceGuard::new(&mut backing);
         assert_eq!(secret.as_bytes(), &[0xDE, 0xAD, 0xBE, 0xEF]);
-        assert_eq!(format!("{secret:?}"), "SecretBuf([REDACTED])");
-        assert_eq!(format!("{secret:#?}"), "SecretBuf([REDACTED])");
+        assert_eq!(format!("{secret:?}"), "WipedSliceGuard([REDACTED])");
+        assert_eq!(format!("{secret:#?}"), "WipedSliceGuard([REDACTED])");
     } // هنا يُنفَّذ Drop تلقائيًا فيُصفّر `backing` ويمنع DSE
     assert_eq!(backing, [0u8; 4]);
-    println!("SecretBuf redaction & drop zeroization verified");
+    println!("WipedSliceGuard redaction & drop zeroization verified");
 }
 ```
 
@@ -167,7 +167,7 @@ fn main() {
 | الأسلوب | الآلية ضد `DSE` | حدود الضمان ومتى تستخدمه؟ |
 | --- | --- | --- |
 | `buf.fill(0)` وحده في `Drop` | **لا يوجد** | **غير آمن أمنيًا:** قد يحذف LLVM الحلقة كاملة عند عدم وجود قراءة لاحقة |
-| `SecretBuf<'a>` (`fill(0)` + `black_box` + `compiler_fence(SeqCst)`) | أفضل جهد تحت `#![forbid(unsafe_code)]` بلا تبعيات | تعليمي ونظيف لحراس الشرائح المستعارة؛ `black_box` ليس التزامًا رسميًا في معيار اللغة ضد كل تحسينات العتاد/المكدس |
+| `WipedSliceGuard<'a>` (`fill(0)` + `black_box` + `compiler_fence(SeqCst)`) | أفضل جهد تحت `#![forbid(unsafe_code)]` بلا تبعيات | تعليمي ونظيف لحراس الشرائح المستعارة؛ `black_box` ليس التزامًا رسميًا في معيار اللغة ضد كل تحسينات العتاد/المكدس |
 | **`zeroize::Zeroizing<T>`** (مثل `SecretMaterial` في `examples/level-11-security`) | `core::ptr::write_volatile` + `compiler_fence(SeqCst)` + مسح سعة `Vec` الاحتياطية | **المعيار الإنتاجي الإلزامي** لمفاتيح الجلسات والبيانات السرية (مع العلم أن نسخ المكدس/السجلات العابرة تظل خارج ضمان `Drop` وحده) |
 
 > **فخ شائع (`#[derive(Debug)]`):** إضافة `#[derive(Debug)]` إلى أي بنية تحمل شريحة أو مفتاحًا سريًا تطبع البايتات الخام فورًا عند `tracing::debug!(?secret)` أو `assert_eq!`؛ احجبها دائمًا بتطبيق `fmt::Debug` يدويًا.

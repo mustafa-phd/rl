@@ -3860,7 +3860,15 @@ _TOP_LEVEL_PUB_FN_RE = re.compile(
 )
 _FN_DEF_RE = re.compile(r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
 _TODO_MACRO_RE = re.compile(r"\btodo!\s*[\(\[\{]")
+_BROKEN_STUB_MARKER_RE = re.compile(
+    r"(?://[^\n]*|/\*[\s\S]*?\*/)"
+)
+_BROKEN_STUB_PHRASE_RE = re.compile(
+    r"(?:مكسور\s+عمد(?:ًا|ا)|intentionally\s+broken|broken\s+stub)",
+    re.IGNORECASE,
+)
 _IMPL_OR_TRAIT_RE = re.compile(r"\b(?:impl|trait)\b")
+_TRAIT_DEF_RE = re.compile(r"trait\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
 
 
 def _mask_rust_strings_and_comments(code: str) -> str:
@@ -3919,14 +3927,61 @@ def _mask_rust_strings_and_comments(code: str) -> str:
     return "".join(out)
 
 
+def _is_unsolved_stub_body(masked_body: str, raw_body: str) -> bool:
+    """Return True if a function/method body contains `todo!(` or an explicit broken-stub comment."""
+    if _TODO_MACRO_RE.search(masked_body):
+        return True
+    for cm in _BROKEN_STUB_MARKER_RE.finditer(raw_body):
+        if _BROKEN_STUB_PHRASE_RE.search(cm.group(0)):
+            return True
+    return False
+
+
+def _find_sig_body_brace(masked: str, start: int) -> Tuple[int, int]:
+    """Scan a Rust function/impl/trait header starting at `start` for its `{` or `;`.
+
+    Tracks `paren_depth`, `bracket_depth`, and `angle_depth` (ignoring `>` in `->` and `=>`,
+    clamping all depths at 0) so `[T; N]` / `[u8; 32]` array types never terminate early on `;`.
+    Returns `(brace_pos, end_pos)` where `brace_pos` is `-1` if terminated by `;` or EOF.
+    """
+    n = len(masked)
+    j = start
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
+    while j < n:
+        ch = masked[j]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            if j == 0 or masked[j - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+            if ch == "{":
+                return j, j
+            if ch == ";":
+                return -1, j
+        j += 1
+    return -1, j
+
+
 def collect_exercise_todo_free_fns(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[str, str]:
-    """Collect top-level free `pub fn` items containing `todo!(` from `exercise_src_dir/*.rs`.
+    """Collect top-level free `pub fn` stubs from `exercise_src_dir/*.rs`.
 
+    Matches functions whose body contains `todo!(` or an explicit broken-stub comment marker.
     Ignores methods inside `impl`, `trait`, or nested `mod` blocks (brace depth > 0)
-    as well as helper functions that do not call `todo!(`.
+    as well as helper functions that are already implemented.
     Returns a mapping of `{fn_name: source_path_str}`.
     """
     stubs: Dict[str, str] = {}
@@ -3941,7 +3996,8 @@ def collect_exercise_todo_free_fns(
             if repo_root is not None
             else rs_file.as_posix()
         )
-        masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+        raw_text = rs_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw_text)
         n = len(masked)
         depth = 0
         i = 0
@@ -3951,17 +4007,9 @@ def collect_exercise_todo_free_fns(
                 m = _TOP_LEVEL_PUB_FN_RE.match(masked, i)
                 if m is not None:
                     fn_name = m.group(1)
-                    j = m.end()
-                    brace_pos = -1
-                    while j < n:
-                        if masked[j] == "{":
-                            brace_pos = j
-                            break
-                        if masked[j] == ";":
-                            break
-                        j += 1
+                    brace_pos, sig_end = _find_sig_body_brace(masked, m.end())
                     if brace_pos == -1:
-                        i = j + 1
+                        i = sig_end + 1
                         continue
                     b_depth = 0
                     k = brace_pos
@@ -3973,8 +4021,9 @@ def collect_exercise_todo_free_fns(
                             if b_depth == 0:
                                 break
                         k += 1
-                    body = masked[brace_pos : k + 1]
-                    if _TODO_MACRO_RE.search(body):
+                    masked_body = masked[brace_pos : k + 1]
+                    raw_body = raw_text[brace_pos : k + 1]
+                    if _is_unsolved_stub_body(masked_body, raw_body):
                         stubs[fn_name] = rel
                     i = k + 1
                     continue
@@ -3993,10 +4042,20 @@ def extract_free_fn_definitions(code: str) -> Set[str]:
     found: Set[str] = set()
     block_stack: List[str] = []
     pending_impl_or_trait = False
+    in_fn_signature = False
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
     i = 0
     while i < n:
         ch = masked[i]
-        if ch in ("i", "t") and (i == 0 or not _is_ident_char(masked[i - 1])):
+        at_zero_delims = paren_depth == 0 and bracket_depth == 0 and angle_depth == 0
+        if (
+            not in_fn_signature
+            and at_zero_delims
+            and ch in ("i", "t")
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+        ):
             m_it = _IMPL_OR_TRAIT_RE.match(masked, i)
             if m_it is not None:
                 pending_impl_or_trait = True
@@ -4006,20 +4065,44 @@ def extract_free_fn_definitions(code: str) -> Set[str]:
             m_fn = _FN_DEF_RE.match(masked, i)
             if m_fn is not None:
                 in_impl_or_trait = bool(block_stack) and block_stack[-1] == "impl_or_trait"
-                if not in_impl_or_trait:
+                if not in_impl_or_trait and at_zero_delims:
                     found.add(m_fn.group(1))
+                in_fn_signature = True
                 pending_impl_or_trait = False
+                angle_depth = 0
                 i = m_fn.end()
                 continue
-        if ch == "{":
-            block_stack.append("impl_or_trait" if pending_impl_or_trait else "other")
-            pending_impl_or_trait = False
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<" and (in_fn_signature or pending_impl_or_trait):
+            angle_depth += 1
+        elif ch == ">" and (in_fn_signature or pending_impl_or_trait):
+            if i == 0 or masked[i - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif ch == "{":
+            if at_zero_delims:
+                block_stack.append("impl_or_trait" if pending_impl_or_trait else "other")
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
         elif ch == "}":
-            if block_stack:
-                block_stack.pop()
-            pending_impl_or_trait = False
+            if at_zero_delims:
+                if block_stack:
+                    block_stack.pop()
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
         elif ch == ";":
-            pending_impl_or_trait = False
+            if at_zero_delims:
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
         i += 1
     return found
 
@@ -4161,13 +4244,103 @@ def _parse_impl_target_type(header: str) -> Optional[str]:
     return idents[-1] if idents else None
 
 
+def _parse_impl_trait_name(header: str) -> Optional[str]:
+    """Extract the trait identifier from a trait `impl Trait for Type` header (None for inherent impls)."""
+    s = header.strip()
+    if not s:
+        return None
+    if s.startswith("<"):
+        angle_depth = 0
+        idx = 0
+        while idx < len(s):
+            if s[idx] == "<":
+                angle_depth += 1
+            elif s[idx] == ">":
+                angle_depth -= 1
+                if angle_depth == 0:
+                    s = s[idx + 1 :].strip()
+                    break
+            idx += 1
+    s = re.split(r"\bwhere\b", s, maxsplit=1)[0].strip()
+    angle_depth = 0
+    for_pos = -1
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            angle_depth = max(0, angle_depth - 1)
+        elif angle_depth == 0 and s[i : i + 3] == "for":
+            before_ok = i == 0 or not _is_ident_char(s[i - 1])
+            after_ok = i + 3 == len(s) or not _is_ident_char(s[i + 3])
+            if before_ok and after_ok:
+                for_pos = i
+                break
+        i += 1
+    if for_pos == -1:
+        return None
+    trait_part = s[:for_pos].strip()
+    base = trait_part.split("<", 1)[0].strip()
+    idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
+    return idents[-1] if idents else None
+
+
+def _scan_block_methods(
+    masked_body: str,
+    raw_body: str,
+    owner_name: str,
+    *,
+    require_unsolved_stub: bool,
+) -> Set[Tuple[str, str]]:
+    """Scan the interior of an `impl` or `trait` block for `(owner_name, fn_name)` methods."""
+    found: Set[Tuple[str, str]] = set()
+    bn = len(masked_body)
+    bi = 0
+    bd = 0
+    while bi < bn:
+        bch = masked_body[bi]
+        if bd == 0 and bch == "f" and (bi == 0 or not _is_ident_char(masked_body[bi - 1])):
+            mf = _FN_DEF_RE.match(masked_body, bi)
+            if mf is not None:
+                fn_name = mf.group(1)
+                fbrace, fsig_end = _find_sig_body_brace(masked_body, mf.end())
+                if fbrace != -1:
+                    fd = 0
+                    fk = fbrace
+                    while fk < bn:
+                        if masked_body[fk] == "{":
+                            fd += 1
+                        elif masked_body[fk] == "}":
+                            fd -= 1
+                            if fd == 0:
+                                break
+                        fk += 1
+                    f_masked_body = masked_body[fbrace : fk + 1]
+                    f_raw_body = raw_body[fbrace : fk + 1]
+                    if not require_unsolved_stub or _is_unsolved_stub_body(f_masked_body, f_raw_body):
+                        found.add((owner_name, fn_name))
+                    bi = fk + 1
+                    continue
+                bi = fsig_end + 1
+                continue
+        if bch == "{":
+            bd += 1
+        elif bch == "}":
+            bd = max(0, bd - 1)
+        bi += 1
+    return found
+
+
 def _scan_impl_methods_in_masked(
     masked: str,
     *,
     top_level_only: bool,
     require_todo: bool,
+    raw_code: Optional[str] = None,
 ) -> Set[Tuple[str, str]]:
     """Scan masked Rust code for `(Type, method)` definitions inside `impl` blocks."""
+    raw = raw_code if raw_code is not None else masked
     n = len(masked)
     found: Set[Tuple[str, str]] = set()
     depth = 0
@@ -4182,10 +4355,8 @@ def _scan_impl_methods_in_masked(
             and (i + 4 == n or not _is_ident_char(masked[i + 4]))
             and _is_impl_item_start(masked, i)
         ):
-            j = i + 4
-            while j < n and masked[j] not in "{;":
-                j += 1
-            if j < n and masked[j] == "{":
+            j, _ = _find_sig_body_brace(masked, i + 4)
+            if j != -1:
                 target_type = _parse_impl_target_type(masked[i + 4 : j])
                 b_depth = 0
                 k = j
@@ -4198,50 +4369,103 @@ def _scan_impl_methods_in_masked(
                             break
                     k += 1
                 if target_type is not None:
-                    impl_body = masked[j + 1 : k]
-                    bn = len(impl_body)
-                    bi = 0
-                    bd = 0
-                    while bi < bn:
-                        bch = impl_body[bi]
-                        if (
-                            bd == 0
-                            and bch == "f"
-                            and (bi == 0 or not _is_ident_char(impl_body[bi - 1]))
-                        ):
-                            mf = _FN_DEF_RE.match(impl_body, bi)
-                            if mf is not None:
-                                fn_name = mf.group(1)
-                                fj = mf.end()
-                                fbrace = -1
-                                while fj < bn:
-                                    if impl_body[fj] == "{":
-                                        fbrace = fj
-                                        break
-                                    if impl_body[fj] == ";":
-                                        break
-                                    fj += 1
-                                if fbrace != -1:
-                                    fd = 0
-                                    fk = fbrace
-                                    while fk < bn:
-                                        if impl_body[fk] == "{":
-                                            fd += 1
-                                        elif impl_body[fk] == "}":
-                                            fd -= 1
-                                            if fd == 0:
-                                                break
-                                        fk += 1
-                                    fbody = impl_body[fbrace : fk + 1]
-                                    if not require_todo or _TODO_MACRO_RE.search(fbody):
-                                        found.add((target_type, fn_name))
-                                    bi = fk + 1
-                                    continue
-                        if bch == "{":
-                            bd += 1
-                        elif bch == "}":
-                            bd = max(0, bd - 1)
-                        bi += 1
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            target_type,
+                            require_unsolved_stub=require_todo,
+                        )
+                    )
+                i = k + 1
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        i += 1
+    return found
+
+
+def _scan_trait_methods_in_masked(
+    masked: str,
+    *,
+    top_level_only: bool,
+    require_unsolved_stub: bool,
+    include_trait_impls: bool,
+    raw_code: Optional[str] = None,
+) -> Set[Tuple[str, str]]:
+    """Scan masked Rust code for `(TraitName, method)` definitions in `trait` blocks
+    (and optionally `impl TraitName for Type` blocks).
+    """
+    raw = raw_code if raw_code is not None else masked
+    n = len(masked)
+    found: Set[Tuple[str, str]] = set()
+    depth = 0
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if (
+            (not top_level_only or depth == 0)
+            and ch == "t"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+        ):
+            mt = _TRAIT_DEF_RE.match(masked, i)
+            if mt is not None:
+                trait_name = mt.group(1)
+                j, _ = _find_sig_body_brace(masked, mt.end())
+                if j != -1:
+                    b_depth = 0
+                    k = j
+                    while k < n:
+                        if masked[k] == "{":
+                            b_depth += 1
+                        elif masked[k] == "}":
+                            b_depth -= 1
+                            if b_depth == 0:
+                                break
+                        k += 1
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            trait_name,
+                            require_unsolved_stub=require_unsolved_stub,
+                        )
+                    )
+                    i = k + 1
+                    continue
+        if (
+            include_trait_impls
+            and (not top_level_only or depth == 0)
+            and ch == "i"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+            and masked[i : i + 4] == "impl"
+            and (i + 4 == n or not _is_ident_char(masked[i + 4]))
+            and _is_impl_item_start(masked, i)
+        ):
+            j, _ = _find_sig_body_brace(masked, i + 4)
+            if j != -1:
+                trait_name = _parse_impl_trait_name(masked[i + 4 : j])
+                b_depth = 0
+                k = j
+                while k < n:
+                    if masked[k] == "{":
+                        b_depth += 1
+                    elif masked[k] == "}":
+                        b_depth -= 1
+                        if b_depth == 0:
+                            break
+                    k += 1
+                if trait_name is not None:
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            trait_name,
+                            require_unsolved_stub=require_unsolved_stub,
+                        )
+                    )
                 i = k + 1
                 continue
         if ch == "{":
@@ -4256,7 +4480,7 @@ def collect_exercise_todo_impl_methods(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[Tuple[str, str], str]:
-    """Collect top-level `impl` method stubs containing `todo!(` from `exercise_src_dir/*.rs`.
+    """Collect top-level `impl` method stubs containing `todo!(` or a broken-stub marker from `exercise_src_dir/*.rs`.
 
     Covers both inherent `impl Type` and trait `impl Trait for Type` blocks at brace depth 0.
     Returns a mapping of `{(TypeName, method_name): source_path_str}`.
@@ -4273,9 +4497,12 @@ def collect_exercise_todo_impl_methods(
             if repo_root is not None
             else rs_file.as_posix()
         )
-        masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+        raw_text = rs_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw_text)
         for pair in sorted(
-            _scan_impl_methods_in_masked(masked, top_level_only=True, require_todo=True)
+            _scan_impl_methods_in_masked(
+                masked, top_level_only=True, require_todo=True, raw_code=raw_text
+            )
         ):
             stubs[pair] = rel
     return stubs
@@ -4287,18 +4514,62 @@ def extract_impl_method_definitions(code: str) -> Set[Tuple[str, str]]:
     return _scan_impl_methods_in_masked(masked, top_level_only=False, require_todo=False)
 
 
+def collect_exercise_todo_trait_methods(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Collect top-level `trait` default method stubs containing `todo!(` or a broken-stub marker."""
+    stubs: Dict[Tuple[str, str], str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        raw_text = rs_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw_text)
+        for pair in sorted(
+            _scan_trait_methods_in_masked(
+                masked,
+                top_level_only=True,
+                require_unsolved_stub=True,
+                include_trait_impls=False,
+                raw_code=raw_text,
+            )
+        ):
+            stubs[pair] = rel
+    return stubs
+
+
+def extract_trait_method_definitions(code: str) -> Set[Tuple[str, str]]:
+    """Extract `(TraitName, method_name)` definitions from `trait` blocks and `impl Trait for Type` blocks."""
+    masked = _mask_rust_strings_and_comments(code)
+    return _scan_trait_methods_in_masked(
+        masked,
+        top_level_only=False,
+        require_unsolved_stub=False,
+        include_trait_impls=True,
+    )
+
+
 def verify_lesson_exercise_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
     level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> None:
     """Fail if any positive fenced `rust` block in level lessons defines an unsolved
-    exercise stub (either a top-level free `pub fn` or a type-qualified `impl` method
-    containing `todo!`) from that level's exercise crate.
+    exercise stub (a top-level free `pub fn`, a type-qualified `impl` method, or a
+    trait-qualified `trait` method containing `todo!(` or an explicit broken-stub marker)
+    from that level's exercise crate.
 
     Auto-discovers all `level-NN-*` <-> `exercises/ex-NN-*/src` pairs when
     `level_mappings` is None, reporting any unpaired level or exercise crate.
-    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and unrelated types.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and unrelated types/traits.
     """
     if level_mappings is None:
         resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
@@ -4314,7 +4585,8 @@ def verify_lesson_exercise_anti_spoilers(
             continue
         todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
         todo_impl_stubs = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
-        if not todo_free_stubs and not todo_impl_stubs:
+        todo_trait_stubs = collect_exercise_todo_trait_methods(exercise_src_dir, repo_root=repo_root)
+        if not todo_free_stubs and not todo_impl_stubs and not todo_trait_stubs:
             continue
         for md_file in sorted(level_dir.glob("*.md")):
             if not md_file.is_file() or md_file.name == "README.md":
@@ -4343,6 +4615,14 @@ def verify_lesson_exercise_anti_spoilers(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
                             f"defines unsolved exercise impl stub 'impl {type_name}::{method_name}' "
                             f"from {todo_impl_stubs[(type_name, method_name)]}"
+                        )
+                if todo_trait_stubs:
+                    defined_traits = extract_trait_method_definitions(block.body)
+                    for trait_name, method_name in sorted(defined_traits & todo_trait_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise trait stub 'trait {trait_name}::{method_name}' "
+                            f"from {todo_trait_stubs[(trait_name, method_name)]}"
                         )
 
 
