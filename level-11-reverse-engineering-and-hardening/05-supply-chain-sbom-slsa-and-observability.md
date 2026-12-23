@@ -193,7 +193,7 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
 - **`struct Artifact<S: ArtifactState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
 - **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `Artifact<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
-- **حدود الوحدة الخاصة و`mod sealed` و `E0451`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct ProvenanceVerified(())`) يمنع أي شيفرة خارجية من اصطناع `ProvenanceVerified(())` (**`E0451`**) أو بناء `Artifact<ProvenanceVerified>` مباشرةً، كما تمنع `ArtifactState: sealed::Sealed` حقن حالات مزوّرة.
+- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct ProvenanceVerified(())`) يمنع أي شيفرة خارجية من اصطناع `ProvenanceVerified(())` (**`E0423`**) أو بناء `Artifact<ProvenanceVerified>` مباشرةً، كما تمنع `ArtifactState: sealed::Sealed` حقن حالات مزوّرة.
 
 ### صياغة الـ Turbofish: `Artifact::<Unverified>::new(...)`
 - في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = Unverified` صراحةً عند استدعاء الباني `Artifact::<Unverified>::new(...)`.

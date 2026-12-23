@@ -6,14 +6,14 @@
 //! بعد التحقق من أن المؤشر غير صفري ومُحاذًى.
 
 struct AbiVtableHeader {
+    version: u8,
     drop_ptr: u64,
-    size: u64,
-    align: u64,
+    align: u16,
 }
 
 /// # Safety
 /// يجب أن يشير `ptr` إلى قيمة [`AbiVtableHeader`] صالحة ومُهيّأة ومُحاذاة للـ 8 بايت.
-unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u64> {
+unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {
     if ptr.is_null() || !ptr.is_aligned() {
         return None;
     }
@@ -23,16 +23,17 @@ unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u64> {
 }
 
 fn main() {
-    assert_eq!(std::mem::size_of::<AbiVtableHeader>(), 24);
-    assert_eq!(std::mem::offset_of!(AbiVtableHeader, drop_ptr), 0);
-    assert_eq!(std::mem::offset_of!(AbiVtableHeader, size), 8);
+    assert_eq!(std::mem::offset_of!(AbiVtableHeader, version), 0);
+    assert_eq!(std::mem::offset_of!(AbiVtableHeader, drop_ptr), 8);
     assert_eq!(std::mem::offset_of!(AbiVtableHeader, align), 16);
+    assert_eq!(std::mem::size_of::<AbiVtableHeader>(), 24);
 
     let hdr = AbiVtableHeader {
+        version: 1,
         drop_ptr: 0x1000,
-        size: 16,
         align: 8,
     };
+    assert_eq!((hdr.version, hdr.drop_ptr), (1, 0x1000));
     let align = unsafe { read_vtable_align(&raw const hdr) };
     assert_eq!(align, Some(8));
     assert_eq!(unsafe { read_vtable_align(std::ptr::null()) }, None);
