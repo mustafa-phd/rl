@@ -237,8 +237,8 @@ pub enum ImageFormat {
 ///    الوسوم/البادئات الخطرة (`b"<svg"`, `b"<html"`, `b"<script"`, `b"<?xml"`, `b"<img"`, ...)
 ///    أو على معالج حدث HTML داخل وسم (بعد `<`) مسبوقًا بفاصل سمة (مسافة بيضاء ASCII أو أحد الفواصل
 ///    غير المسافية `/` أو `"` أو `'`) ومتبوعًا بنمط `on[a-z]+\s*=` (حرفان أبجديان على الأقل بعد `on`
-///    مع مسافات ASCII اختيارية قبل `=`) مثل `<img/onload=alert(1)>` و `<x"onfocus=alert(1)>`
-///    و `<x onclick =alert(1)>`، أعد `Err(InjectionError::PolyglotRejected)`.
+///    مع مسافات ASCII اختيارية قبل `=`) مثل `<x/onload=alert(1)>` و `<x"onfocus=alert(1)>`
+///    و `<x'onmouseover=alert(1)>` و `<x onclick =alert(1)>`، أعد `Err(InjectionError::PolyglotRejected)`.
 /// 3. إذا بدأ بـ PNG Magic (`b"\x89PNG\r\n\x1a\n"`) أعد `Ok(ImageFormat::Png)`.
 /// 4. إذا بدأ بـ JPEG Magic (`&[0xFF, 0xD8, 0xFF]`) أعد `Ok(ImageFormat::Jpeg)`.
 /// 5. خلاف ذلك أعد `Err(InjectionError::UnsupportedImageFormat)`.
@@ -546,8 +546,9 @@ mod tests {
         );
 
         for event_payload in [
-            b"<img/onload=alert(1)>".as_slice(),
+            b"<x/onload=alert(1)>".as_slice(),
             b"<x\"onfocus=alert(1)>".as_slice(),
+            b"<x'onmouseover=alert(1)>".as_slice(),
             b"<x onclick =alert(1)>".as_slice(),
         ] {
             let mut png_event = Vec::from(b"\x89PNG\r\n\x1a\n".as_slice());
