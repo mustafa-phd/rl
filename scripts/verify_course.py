@@ -81,9 +81,15 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 ACTIVE_NO_STD_RE = re.compile(r"^\s*#!\[no_std\]", re.M)
 UNSAFE_CODE_RE = re.compile(r"\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)")
 INLINE_ASM_RE = re.compile(r"\b(?:global_)?asm!")
-COURSE_FORBIDDEN_WASM_RE = re.compile(r"(?:wasm-bindgen|wasm32|\bwasi\b|webassembly)", re.I)
+COURSE_FORBIDDEN_WASM_RE = re.compile(
+    r"(?:wasm-bindgen|wasm32|\bwasi\b|webassembly|\bwasm-pack\b|\bwasmtime\b|\bwasmer\b|\bwasm-opt\b|\bwasm-tools\b)",
+    re.I,
+)
 COURSE_FORBIDDEN_GAMEDEV_RE = re.compile(r"\b(?:bevy|wgpu|ggez|macroquad|fyrox)\b", re.I)
-COURSE_FORBIDDEN_GUI_RE = re.compile(r"\b(?:tauri|gtk(?:-rs|4)?|relm4?)\b", re.I)
+COURSE_FORBIDDEN_GUI_RE = re.compile(
+    r"\b(?:tauri|gtk(?:-rs|4)?|relm4?|iced|egui|eframe|slint|fltk|dioxus-desktop)\b",
+    re.I,
+)
 COURSE_FORBIDDEN_RUSQLITE_RE = re.compile(r"\brusqlite\b", re.I)
 COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE = re.compile(
     r"\b(?:windows\s+internals|ntdll|ntoskrnl|winapi|windows-sys|windows-rs)\b",
@@ -91,6 +97,17 @@ COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE = re.compile(
 )
 COURSE_FORBIDDEN_MACOS_XNU_RE = re.compile(
     r"\b(?:macos\s+(?:xnu|internals)|xnu|mach_msg|iokit|kext)\b",
+    re.I,
+)
+COURSE_FORBIDDEN_ROADMAP_FRAMING_RE = re.compile(
+    r"(?:"
+    r"\b(?:roadmap[\s-]+only|not\s+a\s+standalone\s+course|study[\s-]+guide\s+only|companion\s+roadmap)\b"
+    r"|خارطة\s+طريق\s+فقط"
+    r"|مجر[ّ]?د\s+خارطة\s+طريق"
+    r"|ليس(?:ت)?\s+(?:كورسًا|دورةً?|مرجعًا)\s+مستقل(?:ًا|ةً?)"
+    r"|دليل\s+مذاكرة\s+فقط"
+    r"|بديلًا?\s+عن\s+الكورس"
+    r")",
     re.I,
 )
 README_OUT_OF_SCOPE_DISCLAIMER_RE = re.compile(
@@ -102,6 +119,7 @@ RUNTIME_MARKER_RE = re.compile(
     re.I,
 )
 TYPESTATE_LINT_ALLOW_RE = re.compile(r"//\s*typestate-lint:\s*allow\b")
+TYPESTATE_LINT_ALLOW_FILE_RE = re.compile(r"//\s*typestate-lint:\s*allow-file\b")
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
 GENERIC_STRUCT_DECL_RE = re.compile(
     r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*<([^>]+)>\s*\{"
@@ -196,9 +214,182 @@ class Stats:
     miri_skipped: int = 0
 
 
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _scan_raw_string_end(code: str, start: int) -> Optional[int]:
+    """If `code[start:]` starts a Rust raw string (`r`, `br`, `cr`), return index after closing `\"###`, else None."""
+    n = len(code)
+    if start > 0 and _is_ident_char(code[start - 1]):
+        return None
+    pos = start
+    if code[pos] in ("b", "c") and pos + 1 < n and code[pos + 1] == "r":
+        pos += 2
+    elif code[pos] == "r":
+        pos += 1
+    else:
+        return None
+    hash_count = 0
+    while pos < n and code[pos] == "#":
+        hash_count += 1
+        pos += 1
+    if pos >= n or code[pos] != '"':
+        return None
+    pos += 1
+    closing = '"' + ("#" * hash_count)
+    end_idx = code.find(closing, pos)
+    if end_idx == -1:
+        return n
+    return end_idx + len(closing)
+
+
+def _scan_normal_string_end(code: str, start: int) -> Optional[int]:
+    """If `code[start:]` starts a Rust string (`\"`, `b\"`, `c\"`), return index after closing `\"`, else None."""
+    n = len(code)
+    pos = start
+    if code[pos] in ("b", "c"):
+        if start > 0 and _is_ident_char(code[start - 1]):
+            return None
+        if pos + 1 >= n or code[pos + 1] != '"':
+            return None
+        pos += 2
+    elif code[pos] == '"':
+        pos += 1
+    else:
+        return None
+    while pos < n:
+        ch = code[pos]
+        if ch == "\\" and pos + 1 < n:
+            pos += 2
+            continue
+        if ch == '"':
+            return pos + 1
+        pos += 1
+    return n
+
+
+def _scan_char_literal_end(code: str, start: int) -> Optional[int]:
+    """If `code[start:]` starts a Rust char/byte-char literal (not a lifetime), return index after closing `'`, else None."""
+    n = len(code)
+    pos = start
+    if code[pos] == "b":
+        if start > 0 and _is_ident_char(code[start - 1]):
+            return None
+        if pos + 1 >= n or code[pos + 1] != "'":
+            return None
+        pos += 1
+    elif code[pos] != "'":
+        return None
+
+    # Now code[pos] == "'"
+    if pos + 1 >= n:
+        return None
+    nxt = code[pos + 1]
+    if nxt == "\\":
+        # Escaped char literal like '\'', '\\', '\n', '\x7f', '\u{1234}'
+        j = pos + 2
+        if j < n:
+            j += 1  # consume escaped char
+        while j < n and code[j] not in ("'", "\n", "\r"):
+            j += 1
+        if j < n and code[j] == "'":
+            return j + 1
+        return None
+    if pos + 2 < n and code[pos + 2] == "'" and nxt not in ("'", "\n", "\r"):
+        return pos + 3
+    return None
+
+
 def strip_line_comments(code: str) -> str:
-    """Remove `// ...` line comments for lightweight code inspection."""
-    return "\n".join(re.sub(r"//.*$", "", line) for line in code.splitlines())
+    """Strip Rust `//` line comments and nested `/* ... */` block comments outside string/char literals."""
+    out: List[str] = []
+    n = len(code)
+    i = 0
+    while i < n:
+        ch = code[i]
+        # 1. Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, i)
+            if raw_end is not None:
+                out.append(code[i:raw_end])
+                i = raw_end
+                continue
+        # 2. Normal / byte / C strings: "...", b"...", c"..."
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, i)
+            if str_end is not None:
+                out.append(code[i:str_end])
+                i = str_end
+                continue
+        # 3. Char / byte-char literals (distinct from lifetimes like 'a / 'static)
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, i)
+            if char_end is not None:
+                out.append(code[i:char_end])
+                i = char_end
+                continue
+        # 4. Line comments: // ... (preserve newline)
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        # 5. Nested block comments: /* ... */ (preserve newlines, emit space if single-line)
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            depth = 1
+            saw_newline = False
+            while i < n and depth > 0:
+                if code[i] == "/" and i + 1 < n and code[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif code[i] == "*" and i + 1 < n and code[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if code[i] == "\n":
+                        out.append("\n")
+                        saw_newline = True
+                    i += 1
+            if not saw_newline:
+                out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+
+
+def _parse_fence_open(line: str) -> Optional[Tuple[str, int, str]]:
+    """Parse a CommonMark opening code fence line.
+
+    Supports 3+ backticks or tildes with optional leading spaces/tabs (for
+    list-indented fences). Per CommonMark, backtick fence info strings must not
+    contain backticks. Returns `(fence_char, fence_len, info_str)` or None.
+    """
+    raw = line.rstrip("\r\n")
+    m = _FENCE_OPEN_RE.match(raw)
+    if not m:
+        return None
+    fence_seq = m.group(1)
+    fence_char = fence_seq[0]
+    info = m.group(2)
+    if fence_char == "`" and "`" in info:
+        return None
+    return fence_char, len(fence_seq), info.strip()
+
+
+def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    """Return True if `line` is a valid CommonMark closing fence for `(fence_char, fence_len)`."""
+    raw = line.rstrip("\r\n")
+    stripped = raw.lstrip(" \t")
+    if not stripped.startswith(fence_char * fence_len):
+        return False
+    rest = stripped.lstrip(fence_char)
+    return rest.strip(" \t") == ""
 
 
 def extract_fenced_blocks(
@@ -207,28 +398,26 @@ def extract_fenced_blocks(
     errors: Optional[List[str]] = None,
     repo_root: Optional[pathlib.Path] = None,
 ) -> List[CodeBlock]:
-    """Extract fenced code blocks supporting 3+ backticks (handles nested fences)."""
+    """Extract fenced code blocks supporting 3+ backticks or tildes (handles nested fences)."""
     blocks: List[CodeBlock] = []
     lines = text.splitlines(keepends=True)
     in_fence = False
+    fence_char = ""
     fence_len = 0
     info = ""
     start_line = 0
     body_lines: List[str] = []
 
     for idx, line in enumerate(lines, 1):
-        stripped = line.lstrip(" ")
-        raw = stripped.rstrip("\r\n")
         if not in_fence:
-            m = re.match(r"^(`{3,})([^\n]*)$", raw)
-            if m:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
                 in_fence = True
-                fence_len = len(m.group(1))
-                info = m.group(2).strip()
                 start_line = idx
                 body_lines = []
         else:
-            if re.match(r"^`{" + str(fence_len) + r",}[ \t]*$", raw):
+            if _is_fence_close(line, fence_char, fence_len):
                 blocks.append(
                     CodeBlock(
                         file_path=file_path,
@@ -412,21 +601,44 @@ def verify_rust_block(
         print(f"  [OK {compile_mode}] {loc}")
 
 
-def _extract_brace_span(code: str, open_brace_idx: int) -> int:
-    """Return index immediately after the matching '}' for code[open_brace_idx] == '{'."""
+def _find_matching_brace(code: str, open_brace_idx: int) -> Optional[int]:
+    """Return index of the matching `}` for `code[open_brace_idx] == '{'`, skipping string/char literals."""
+    n = len(code)
+    if open_brace_idx < 0 or open_brace_idx >= n or code[open_brace_idx] != "{":
+        return None
     depth = 0
     pos = open_brace_idx
-    length = len(code)
-    while pos < length:
+    while pos < n:
         ch = code[pos]
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, pos)
+            if raw_end is not None:
+                pos = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, pos)
+            if str_end is not None:
+                pos = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, pos)
+            if char_end is not None:
+                pos = char_end
+                continue
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return pos + 1
+                return pos
         pos += 1
-    return length
+    return None
+
+
+def _extract_brace_span(code: str, open_brace_idx: int) -> int:
+    """Return index immediately after the matching '}' for code[open_brace_idx] == '{'."""
+    close_idx = _find_matching_brace(code, open_brace_idx)
+    return close_idx + 1 if close_idx is not None else len(code)
 
 
 def _find_mod_spans(code: str) -> List[Tuple[str, int, int]]:
@@ -474,29 +686,14 @@ def _enclosing_non_sealed_mod(
     return min(candidates, key=lambda span: span[2] - span[1])
 
 
-def verify_typestate_compliance(
-    block: CodeBlock,
-    repo_root: pathlib.Path,
+def _verify_typestate_code(
+    code: str,
+    loc: str,
     errors: List[str],
+    *,
+    require_inline_mod: bool = True,
 ) -> None:
-    """Enforce typestate hardening rules on non-skipped lesson Rust blocks.
-
-    Checks generic PhantomData typestate structs and non-generic affine
-    struct-to-struct typestate transitions for:
-      - Encapsulation inside a `mod` boundary (no top-level state structs).
-      - Private struct fields (no `pub` fields on typestate structs).
-      - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
-      - `mod sealed` and a trait-bounded state parameter for generic typestates.
-
-    Intentional vulnerability or variance anti-pattern demos can opt out with
-    `// typestate-lint: allow`.
-    """
-    if TYPESTATE_LINT_ALLOW_RE.search(block.body):
-        return
-
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
-    code = strip_line_comments(block.body)
+    """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     mod_spans = _find_mod_spans(code)
     zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
 
@@ -584,7 +781,7 @@ def verify_typestate_compliance(
             continue
 
         enclosing_mod = _enclosing_non_sealed_mod(m.start(), mod_spans)
-        if enclosing_mod is None:
+        if require_inline_mod and enclosing_mod is None:
             errors.append(
                 f"{loc}: typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary "
                 "(or tag intentional demos with `// typestate-lint: allow`)"
@@ -606,7 +803,13 @@ def verify_typestate_compliance(
                     )
 
         has_mod_sealed = any(
-            name == "sealed"
+            (
+                name == "sealed"
+                or (
+                    name == "private"
+                    and bool(re.search(r"\bpub\s+trait\s+Sealed\b", code[start:end]))
+                )
+            )
             and (
                 enclosing_mod is None
                 or (enclosing_mod[1] <= start and end <= enclosing_mod[2])
@@ -647,19 +850,208 @@ def verify_typestate_compliance(
                     continue
                 reported_transitions.add((src, dst))
 
-                src_mod = _enclosing_non_sealed_mod(simple_structs[src][0], mod_spans)
-                dst_mod = _enclosing_non_sealed_mod(simple_structs[dst][0], mod_spans)
-                if src_mod is None or dst_mod is None:
-                    errors.append(
-                        f"{loc}: typestate transition '{src}::{fn_name}(self) -> {dst}' must be "
-                        "encapsulated inside a `mod` boundary "
-                        "(or tag intentional demos with `// typestate-lint: allow`)"
-                    )
+                if require_inline_mod:
+                    src_mod = _enclosing_non_sealed_mod(simple_structs[src][0], mod_spans)
+                    dst_mod = _enclosing_non_sealed_mod(simple_structs[dst][0], mod_spans)
+                    if src_mod is None or dst_mod is None:
+                        errors.append(
+                            f"{loc}: typestate transition '{src}::{fn_name}(self) -> {dst}' must be "
+                            "encapsulated inside a `mod` boundary "
+                            "(or tag intentional demos with `// typestate-lint: allow`)"
+                        )
                 if PUB_FIELD_RE.search(simple_structs[dst][1]):
                     errors.append(
                         f"{loc}: typestate target struct '{dst}' must not expose `pub` fields "
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
+
+
+def verify_typestate_compliance(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce typestate hardening rules on non-skipped lesson Rust blocks.
+
+    Checks generic PhantomData typestate structs and non-generic affine
+    struct-to-struct typestate transitions for:
+      - Encapsulation inside a `mod` boundary (no top-level state structs).
+      - Private struct fields (no `pub` fields on typestate structs).
+      - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
+      - `mod sealed` and a trait-bounded state parameter for generic typestates.
+
+    Intentional vulnerability or variance anti-pattern demos can opt out with
+    `// typestate-lint: allow`.
+    """
+    if TYPESTATE_LINT_ALLOW_RE.search(block.body):
+        return
+
+    rel = block.file_path.relative_to(repo_root)
+    loc = f"{rel}:{block.line_no}"
+    code = strip_line_comments(block.body)
+    _verify_typestate_code(code, loc, errors, require_inline_mod=True)
+
+
+def verify_rust_file_typestate_compliance(
+    rs_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce typestate hardening rules on workspace `.rs` files in `examples/` and `exercises/`.
+
+    Treats each crate `.rs` file as an existing module boundary while enforcing
+    private fields, `PhantomData<fn() -> ...>`, and `mod sealed` state trait
+    bounds. Preserves exemptions for `tests/ui/` fixtures, `compile_fail`
+    doctests, `// typestate-lint: allow`, and `// typestate-lint: allow-file`.
+    """
+    rel = rs_file.relative_to(repo_root)
+    if "tests" in rel.parts and "ui" in rel.parts:
+        return
+    if TYPESTATE_LINT_ALLOW_FILE_RE.search(text) or TYPESTATE_LINT_ALLOW_RE.search(text):
+        return
+    filtered_raw = _strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
+    code = strip_line_comments(filtered_raw)
+    _verify_typestate_code(code, rel.as_posix(), errors, require_inline_mod=False)
+
+
+_FN_DECL_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\b")
+
+
+def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
+    """Extract `(fn_name, body_start, body_end)` spans for Rust function definitions in comment-stripped code."""
+    # First collect string/char literal ranges so `fn foo` inside strings is ignored.
+    literal_ranges: List[Tuple[int, int]] = []
+    n = len(code)
+    pos = 0
+    while pos < n:
+        ch = code[pos]
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, pos)
+            if raw_end is not None:
+                literal_ranges.append((pos, raw_end))
+                pos = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, pos)
+            if str_end is not None:
+                literal_ranges.append((pos, str_end))
+                pos = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, pos)
+            if char_end is not None:
+                literal_ranges.append((pos, char_end))
+                pos = char_end
+                continue
+        pos += 1
+
+    def _in_literal(idx: int) -> bool:
+        for start, end in literal_ranges:
+            if start <= idx < end:
+                return True
+            if start > idx:
+                break
+        return False
+
+    spans: List[Tuple[str, int, int]] = []
+    for m in _FN_DECL_RE.finditer(code):
+        if _in_literal(m.start()):
+            continue
+        fn_name = m.group(1)
+        scan = m.end()
+        paren_depth = 0
+        angle_depth = 0
+        bracket_depth = 0
+        saw_params = False
+        brace_idx: Optional[int] = None
+        while scan < n:
+            ch = code[scan]
+            if ch in ("r", "b", "c"):
+                raw_end = _scan_raw_string_end(code, scan)
+                if raw_end is not None:
+                    scan = raw_end
+                    continue
+            if ch in ('"', "b", "c"):
+                str_end = _scan_normal_string_end(code, scan)
+                if str_end is not None:
+                    scan = str_end
+                    continue
+            if ch in ("'", "b"):
+                char_end = _scan_char_literal_end(code, scan)
+                if char_end is not None:
+                    scan = char_end
+                    continue
+            if ch == "(":
+                paren_depth += 1
+                saw_params = True
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
+                angle_depth += 1
+            elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
+                if scan > 0 and code[scan - 1] == "-":
+                    pass
+                elif angle_depth > 0:
+                    angle_depth -= 1
+            elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+                if ch == ";" and saw_params:
+                    break
+                if ch == "{" and saw_params:
+                    brace_idx = scan
+                    break
+            scan += 1
+        if brace_idx is not None:
+            close_idx = _find_matching_brace(code, brace_idx)
+            if close_idx is not None:
+                spans.append((fn_name, brace_idx, close_idx + 1))
+    return spans
+
+
+def _check_jwt_validation_scope(
+    scope_code: str,
+    loc: str,
+    errors: List[str],
+    fn_name: Optional[str] = None,
+) -> None:
+    """Validate JWT `Validation::new` guardrails within a single function or top-level scope."""
+    scope_suffix = f" (in `fn {fn_name}`)" if fn_name else ""
+    leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(scope_code))
+    if not leeway_matches:
+        errors.append(
+            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must explicitly set "
+            f"`.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s "
+            "(jsonwebtoken defaults to 60s)"
+        )
+    else:
+        for lm in leeway_matches:
+            leeway_val = int(lm.group(1).replace("_", ""))
+            if leeway_val > MAX_JWT_LEEWAY_SECS:
+                errors.append(
+                    f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) sets "
+                    f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
+                )
+    if not JWT_VALIDATE_NBF_RE.search(scope_code):
+        errors.append(
+            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enable "
+            "`.validate_nbf = true`"
+        )
+    if not JWT_NBF_EXP_WINDOW_GUARD_RE.search(scope_code):
+        errors.append(
+            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must reject inverted or empty "
+            "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, "
+            "`exp <= nbf`, or `validate_jwt_temporal_claims`)"
+        )
+    if not JWT_LIFETIME_BOUND_GUARD_RE.search(scope_code):
+        errors.append(
+            f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) must enforce a bounded token "
+            "lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, "
+            "`exp - iat > ...`, or `validate_jwt_temporal_claims`)"
+        )
 
 
 def _verify_security_drift_code(
@@ -671,39 +1063,37 @@ def _verify_security_drift_code(
     check_external_serde: bool = False,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
-    if JWT_VALIDATION_NEW_RE.search(code):
-        leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(code))
-        if not leeway_matches:
-            errors.append(
-                f"{loc}: security-drift lint: Validation::new(...) must explicitly set "
-                f"`.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s "
-                "(jsonwebtoken defaults to 60s)"
-            )
-        else:
-            for lm in leeway_matches:
-                leeway_val = int(lm.group(1).replace("_", ""))
-                if leeway_val > MAX_JWT_LEEWAY_SECS:
-                    errors.append(
-                        f"{loc}: security-drift lint: Validation::new(...) sets "
-                        f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
+    val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code))
+    if val_matches:
+        fn_spans = _extract_fn_body_spans(code)
+        checked_fn_spans: Set[Tuple[int, int]] = set()
+        has_top_level_validation = False
+        for vm in val_matches:
+            enclosing = [
+                span for span in fn_spans if span[1] <= vm.start() < span[2]
+            ]
+            if enclosing:
+                innermost = min(enclosing, key=lambda s: s[2] - s[1])
+                span_key = (innermost[1], innermost[2])
+                if span_key not in checked_fn_spans:
+                    checked_fn_spans.add(span_key)
+                    _check_jwt_validation_scope(
+                        code[innermost[1] : innermost[2]],
+                        loc,
+                        errors,
+                        fn_name=innermost[0],
                     )
-        if not JWT_VALIDATE_NBF_RE.search(code):
-            errors.append(
-                f"{loc}: security-drift lint: Validation::new(...) must enable "
-                "`.validate_nbf = true`"
-            )
-        if not JWT_NBF_EXP_WINDOW_GUARD_RE.search(code):
-            errors.append(
-                f"{loc}: security-drift lint: Validation::new(...) must reject inverted or empty "
-                "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, "
-                "`exp <= nbf`, or `validate_jwt_temporal_claims`)"
-            )
-        if not JWT_LIFETIME_BOUND_GUARD_RE.search(code):
-            errors.append(
-                f"{loc}: security-drift lint: Validation::new(...) must enforce a bounded token "
-                "lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, "
-                "`exp - iat > ...`, or `validate_jwt_temporal_claims`)"
-            )
+            else:
+                has_top_level_validation = True
+
+        if has_top_level_validation:
+            # Mask out function bodies so compliant functions cannot satisfy bare top-level snippets.
+            masked = list(code)
+            for _, start, end in fn_spans:
+                for idx in range(start, end):
+                    if masked[idx] != "\n":
+                        masked[idx] = " "
+            _check_jwt_validation_scope("".join(masked), loc, errors, fn_name=None)
 
     if JWT_CASE_SENSITIVE_TYP_RE.search(code):
         errors.append(
@@ -773,15 +1163,20 @@ def verify_security_drift_guardrails(
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
 
 
-def _strip_rust_file_exemptions(text: str) -> str:
-    """Remove intentional negative-test exemptions from a `.rs` file before drift scanning.
+def _strip_rust_file_exemptions(
+    text: str,
+    *,
+    allow_re: re.Pattern[str] = SECURITY_DRIFT_LINT_ALLOW_RE,
+) -> str:
+    """Remove intentional negative-test exemptions from a `.rs` file before lint scanning.
 
     Strips:
     - Fenced `compile_fail` doctest blocks inside `///` or `//!` doc comments.
-    - Individual lines tagged with `// ❌` or `// security-drift-lint: allow`.
+    - Individual lines tagged with `// ❌` or matching `allow_re`.
     """
     out_lines: List[str] = []
     in_compile_fail_doc = False
+    doc_fence_char = ""
     doc_fence_len = 0
 
     for line in text.splitlines():
@@ -789,27 +1184,29 @@ def _strip_rust_file_exemptions(text: str) -> str:
         doc_match = re.match(r"^(///|//!)(.*)$", stripped)
         if in_compile_fail_doc:
             if doc_match:
-                doc_body = doc_match.group(2).strip()
-                if re.match(r"^`{" + str(doc_fence_len) + r",}[ \t]*$", doc_body):
+                doc_body = doc_match.group(2)
+                if _is_fence_close(doc_body, doc_fence_char, doc_fence_len):
                     in_compile_fail_doc = False
                 continue
             in_compile_fail_doc = False
 
         if doc_match:
-            doc_body = doc_match.group(2).strip()
-            fence_m = re.match(r"^(`{3,})([^\n]*)$", doc_body)
-            if fence_m:
+            doc_body = doc_match.group(2)
+            opened = _parse_fence_open(doc_body)
+            if opened is not None:
+                f_char, f_len, f_info = opened
                 tokens = [
                     tok.strip().lower()
-                    for tok in re.split(r"[,\s]+", fence_m.group(2).strip())
+                    for tok in re.split(r"[,\s]+", f_info)
                     if tok.strip()
                 ]
                 if "compile_fail" in tokens:
                     in_compile_fail_doc = True
-                    doc_fence_len = len(fence_m.group(1))
+                    doc_fence_char = f_char
+                    doc_fence_len = f_len
                     continue
 
-        if "// ❌" in line or SECURITY_DRIFT_LINT_ALLOW_RE.search(line):
+        if "// ❌" in line or allow_re.search(line):
             continue
 
         out_lines.append(line)
@@ -868,32 +1265,12 @@ def verify_jwt_claims_guardrails(
             )
 
 
-def verify_rust_file_jwt_claims_guardrails(
-    rs_file: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Run JWT `Claims` audience and timestamp guardrails on `.rs` files in `examples/` and `exercises/`."""
-    rel = rs_file.relative_to(repo_root)
-    code = strip_line_comments(text)
-    verify_jwt_claims_guardrails(code, str(rel), errors)
-
-
 def _extract_brace_body(code: str, open_brace_idx: int) -> Optional[str]:
     """Return the substring inside balanced `{ ... }` starting at `open_brace_idx`."""
-    if open_brace_idx < 0 or open_brace_idx >= len(code) or code[open_brace_idx] != "{":
+    close_idx = _find_matching_brace(code, open_brace_idx)
+    if close_idx is None:
         return None
-    depth = 0
-    for idx in range(open_brace_idx, len(code)):
-        ch = code[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return code[open_brace_idx + 1 : idx]
-    return None
+    return code[open_brace_idx + 1 : close_idx]
 
 
 def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:
@@ -992,17 +1369,150 @@ def _crate_package_name(crate_dir: pathlib.Path) -> str:
     return crate_dir.name
 
 
+def _parse_workspace_members(manifest_path: pathlib.Path) -> Optional[List[str]]:
+    """Parse `[workspace] members = [...]` from a Cargo.toml manifest using stdlib regex."""
+    if not manifest_path.is_file():
+        return None
+    text = manifest_path.read_text(encoding="utf-8")
+    ws_section = re.search(r"(?ms)^\[workspace\]\s*(.*?)(?:^\[|\Z)", text)
+    if not ws_section:
+        return None
+    members_m = re.search(r"(?s)\bmembers\s*=\s*\[(.*?)\]", ws_section.group(1))
+    if not members_m:
+        return None
+    body = re.sub(r"#[^\n]*", "", members_m.group(1))
+    return re.findall(r'"([^"]+)"', body)
+
+
+def verify_index_and_manifest_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify disk lessons and workspace crates match README indexes and Cargo manifests."""
+    # 1. Lessons on disk vs root README.md and level-*/README.md
+    level_dirs = [
+        d for d in sorted(repo_root.glob("level-*")) if d.is_dir()
+    ]
+    all_lessons: List[pathlib.Path] = []
+    lessons_by_level: Dict[pathlib.Path, List[pathlib.Path]] = {}
+    for ldir in level_dirs:
+        lvl_lessons = [
+            p for p in sorted(ldir.glob("*.md")) if p.is_file() and p.name != "README.md"
+        ]
+        lessons_by_level[ldir] = lvl_lessons
+        all_lessons.extend(lvl_lessons)
+
+    root_readme = repo_root / "README.md"
+    if all_lessons and root_readme.is_file():
+        root_text = root_readme.read_text(encoding="utf-8")
+        for lesson in all_lessons:
+            rel_posix = lesson.relative_to(repo_root).as_posix()
+            if rel_posix not in root_text:
+                errors.append(
+                    f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
+                )
+        for m in re.finditer(r"(\d+)\s+درسًا", root_text):
+            declared = int(m.group(1))
+            if declared != len(all_lessons):
+                errors.append(
+                    f"README.md: index-parity lint: declared lesson count ({declared}) "
+                    f"does not match lessons on disk ({len(all_lessons)})"
+                )
+                break
+
+    for ldir, lvl_lessons in lessons_by_level.items():
+        level_readme = ldir / "README.md"
+        if not lvl_lessons or not level_readme.is_file():
+            continue
+        lvl_rel = level_readme.relative_to(repo_root).as_posix()
+        lvl_text = level_readme.read_text(encoding="utf-8")
+        for lesson in lvl_lessons:
+            if lesson.name not in lvl_text:
+                errors.append(
+                    f"{lvl_rel}: index-parity lint: missing link to lesson '{lesson.name}'"
+                )
+        heading_m = re.search(
+            r"^##\s+المنهج المرتّب\s*\((\d+)\s+(?:دروس|درسًا|درس)\)",
+            lvl_text,
+            re.M,
+        )
+        if heading_m:
+            declared_lvl = int(heading_m.group(1))
+            if declared_lvl != len(lvl_lessons):
+                errors.append(
+                    f"{lvl_rel}: index-parity lint: declared level lesson count ({declared_lvl}) "
+                    f"does not match lessons on disk ({len(lvl_lessons)})"
+                )
+
+    # 2. Cargo workspace manifests vs disk crate directories and workspace READMEs
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        manifest = ws_dir / "Cargo.toml"
+        members = _parse_workspace_members(manifest)
+        if members is None:
+            continue
+        manifest_rel = f"{ws_name}/Cargo.toml"
+        member_set = set(members)
+
+        for member in members:
+            member_manifest = ws_dir / member / "Cargo.toml"
+            if not member_manifest.is_file():
+                errors.append(
+                    f"{manifest_rel}: manifest-parity lint: workspace member '{member}' "
+                    f"is missing '{ws_name}/{member}/Cargo.toml'"
+                )
+
+        disk_crates = [
+            child.name
+            for child in sorted(ws_dir.iterdir())
+            if child.is_dir()
+            and child.name not in ("target", ".git")
+            and (child / "Cargo.toml").is_file()
+        ]
+        for crate_name in disk_crates:
+            if crate_name not in member_set:
+                errors.append(
+                    f"{manifest_rel}: manifest-parity lint: crate directory '{ws_name}/{crate_name}' "
+                    "is not listed in [workspace] members"
+                )
+
+        ws_readme = ws_dir / "README.md"
+        if ws_readme.is_file():
+            ws_readme_rel = f"{ws_name}/README.md"
+            ws_readme_text = ws_readme.read_text(encoding="utf-8")
+            for member in members:
+                if not re.search(rf"\b{re.escape(member)}\b", ws_readme_text):
+                    errors.append(
+                        f"{ws_readme_rel}: index-parity lint: workspace member '{member}' "
+                        f"from {manifest_rel} is not listed in {ws_readme_rel}"
+                    )
+            count_m = re.search(
+                r"(?:الحزم\s+الـ\s*(\d+)|\((\d+)\s+حزم(?:ة|)\))",
+                ws_readme_text,
+            )
+            if count_m:
+                declared_crates = int(count_m.group(1) or count_m.group(2))
+                if declared_crates != len(members):
+                    errors.append(
+                        f"{ws_readme_rel}: index-parity lint: declared crate count ({declared_crates}) "
+                        f"does not match [workspace] members in {manifest_rel} ({len(members)})"
+                    )
+
+
 def verify_ci_example_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ensure every `examples/*/src/main.rs` and `examples/*/examples/*.rs` is run by verify-lessons.yml."""
+    """Ensure every `examples/*/src/main.rs`, `src/bin/*.rs`, `examples/*.rs`, `benches/*.rs`,
+    and `counting_allocator` Miri target is executed by `.github/workflows/verify-lessons.yml`."""
     examples_root = repo_root / "examples"
     if not examples_root.is_dir():
         return
 
     binaries: List[Tuple[str, pathlib.Path]] = []
+    named_bins: List[Tuple[str, str, pathlib.Path]] = []
     named_examples: List[Tuple[str, str, pathlib.Path]] = []
+    benches: List[Tuple[str, str, pathlib.Path]] = []
 
     for crate_dir in sorted(examples_root.iterdir()):
         if not crate_dir.is_dir() or crate_dir.name in ("target", ".git"):
@@ -1011,13 +1521,28 @@ def verify_ci_example_parity(
         main_rs = crate_dir / "src" / "main.rs"
         if main_rs.is_file():
             binaries.append((pkg_name, main_rs))
+        bin_dir = crate_dir / "src" / "bin"
+        if bin_dir.is_dir():
+            for bin_file in sorted(bin_dir.glob("*.rs")):
+                if bin_file.is_file():
+                    named_bins.append((pkg_name, bin_file.stem, bin_file))
         ex_dir = crate_dir / "examples"
         if ex_dir.is_dir():
             for ex_file in sorted(ex_dir.glob("*.rs")):
                 if ex_file.is_file():
                     named_examples.append((pkg_name, ex_file.stem, ex_file))
+        bench_dir = crate_dir / "benches"
+        if bench_dir.is_dir():
+            for bench_file in sorted(bench_dir.glob("*.rs")):
+                if bench_file.is_file():
+                    benches.append((pkg_name, bench_file.stem, bench_file))
 
-    if not binaries and not named_examples:
+    counting_alloc_path = (
+        examples_root / "level-07-unsafe-miri" / "examples" / "counting_allocator.rs"
+    )
+    has_counting_allocator = counting_alloc_path.is_file()
+
+    if not binaries and not named_bins and not named_examples and not benches:
         return
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
@@ -1025,7 +1550,8 @@ def verify_ci_example_parity(
     if not workflow_path.is_file():
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while `examples/` defines "
-            f"{len(binaries)} binary target(s) and {len(named_examples)} example target(s)"
+            f"{len(binaries)} binary target(s), {len(named_bins)} named bin target(s), "
+            f"{len(named_examples)} example target(s), and {len(benches)} bench target(s)"
         )
         return
 
@@ -1038,12 +1564,28 @@ def verify_ci_example_parity(
     for pkg_name, main_rs in binaries:
         pkg_re = re.compile(rf"\bcargo\s+run\b[^\n]*?(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
         found = any(
-            pkg_re.search(line) and not re.search(r"--example\s+", line) for line in active_lines
+            pkg_re.search(line)
+            and not re.search(r"--(?:example|bin)\s+", line)
+            for line in active_lines
         )
         if not found:
             rel = main_rs.relative_to(repo_root).as_posix()
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name}` step for {rel}"
+            )
+
+    for pkg_name, bin_name, bin_file in named_bins:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        bin_re = re.compile(rf"--bin\s+{re.escape(bin_name)}(?:\s|$)")
+        found = any(
+            re.search(r"\bcargo\s+run\b", line) and pkg_re.search(line) and bin_re.search(line)
+            for line in active_lines
+        )
+        if not found:
+            rel = bin_file.relative_to(repo_root).as_posix()
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
+                f"--bin {bin_name}` step for {rel}"
             )
 
     for pkg_name, ex_name, ex_file in named_examples:
@@ -1058,6 +1600,64 @@ def verify_ci_example_parity(
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `cargo run ... -p {pkg_name} "
                 f"--example {ex_name}` step for {rel}"
+            )
+
+    for pkg_name, bench_name, bench_file in benches:
+        pkg_re = re.compile(rf"(?:-p|--package)\s+{re.escape(pkg_name)}(?:\s|$)")
+        bench_all_re = re.compile(r"(?:--benches(?:\s|$)|\bcargo\s+bench\b)")
+        bench_one_re = re.compile(rf"--bench\s+{re.escape(bench_name)}(?:\s|$)")
+        found = any(
+            re.search(r"\bcargo\s+(?:test|bench)\b", line)
+            and pkg_re.search(line)
+            and (bench_all_re.search(line) or bench_one_re.search(line))
+            for line in active_lines
+        )
+        if not found:
+            rel = bench_file.relative_to(repo_root).as_posix()
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing `cargo test ... -p {pkg_name} --benches` "
+                f"(or `--bench {bench_name}`) step for {rel}"
+            )
+
+    if has_counting_allocator:
+        miri_cmd_re = re.compile(
+            r"\bcargo\s+\+nightly\s+miri\s+run\b[^\n]*?(?:-p|--package)\s+level-07-unsafe-miri\b[^\n]*?--example\s+counting_allocator(?:\s|$)"
+        )
+        # Group active lines into YAML step blocks so `env: MIRIFLAGS:` lines associate with their `run:`.
+        step_blocks: List[str] = []
+        current_step: List[str] = []
+        for line in active_lines:
+            if re.match(r"^\s*-\s+(?:name|run|uses|env):", line):
+                if current_step:
+                    step_blocks.append("\n".join(current_step))
+                current_step = [line]
+            else:
+                current_step.append(line)
+        if current_step:
+            step_blocks.append("\n".join(current_step))
+
+        has_default_miri = False
+        has_tree_borrows_miri = False
+        for step in step_blocks:
+            if not miri_cmd_re.search(step):
+                continue
+            has_tb = "-Zmiri-tree-borrows" in step
+            has_sp = "-Zmiri-strict-provenance" in step
+            if has_tb and has_sp:
+                has_tree_borrows_miri = True
+            elif not has_tb:
+                has_default_miri = True
+
+        if not has_default_miri:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing default Miri step "
+                "`cargo +nightly miri run ... -p level-07-unsafe-miri --example counting_allocator`"
+            )
+        if not has_tree_borrows_miri:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing Tree Borrows + Strict Provenance Miri step "
+                "`MIRIFLAGS=\"-Zmiri-tree-borrows -Zmiri-strict-provenance\"` for "
+                "`level-07-unsafe-miri --example counting_allocator`"
             )
 
 
@@ -1147,18 +1747,18 @@ def strip_fenced_blocks_for_links(text: str) -> List[Tuple[int, str]]:
     """Return (line_no, line_text) pairs outside fenced code blocks."""
     result: List[Tuple[int, str]] = []
     in_fence = False
+    fence_char = ""
     fence_len = 0
     for idx, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip(" ")
         if not in_fence:
-            m = re.match(r"^(`{3,})", stripped)
-            if m:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
                 in_fence = True
-                fence_len = len(m.group(1))
                 continue
             result.append((idx, line))
         else:
-            if re.match(r"^`{" + str(fence_len) + r",}[ \t]*$", stripped):
+            if _is_fence_close(line, fence_char, fence_len):
                 in_fence = False
     return result
 
@@ -1389,6 +1989,22 @@ def verify_course_exclusions(
             )
 
 
+def verify_standalone_framing(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject roadmap-only or non-standalone framing phrases in lessons and READMEs."""
+    rel = file_path.relative_to(repo_root)
+    scope_label = describe_exclusion_scope(rel)
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        for m in COURSE_FORBIDDEN_ROADMAP_FRAMING_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden non-standalone roadmap framing '{m.group(0)}' in {scope_label}"
+            )
+
+
 def verify_companion_crate_links(
     file_path: pathlib.Path,
     text: str,
@@ -1474,18 +2090,17 @@ def _count_substantive_prose_lines(
     fence_char = ""
     fence_len = 0
     for raw_line in lines[prev_end_line : next_start_line - 1]:
-        stripped = raw_line.strip()
         if not in_fence:
-            m_fence = re.match(r"^(`{3,}|~{3,})", stripped)
-            if m_fence:
-                fence_char = m_fence.group(1)[0]
-                fence_len = len(m_fence.group(1))
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+            if _is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
             continue
+        stripped = raw_line.strip()
         if not stripped:
             continue
         if MARKDOWN_HEADING_RE.match(stripped):
@@ -1621,17 +2236,17 @@ def _check_table_row_lengths(
     fence_char = ""
     fence_len = 0
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        stripped = raw_line.lstrip()
         if not in_fence:
-            if stripped.startswith("```") or stripped.startswith("~~~"):
-                fence_char = stripped[0]
-                fence_len = len(stripped) - len(stripped.lstrip(fence_char))
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
                 in_fence = True
                 continue
         else:
-            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+            if _is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
             continue
+        stripped = raw_line.lstrip()
         if stripped.startswith("|") and len(raw_line) > max_chars:
             errors.append(
                 f"{rel_posix}:{line_no}: {label} table row has {len(raw_line)} chars "
@@ -1686,19 +2301,19 @@ def verify_heading_table_spacing(
     prev_was_heading = False
     prev_line_no = 0
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        stripped = raw_line.lstrip()
         if not in_fence:
-            if stripped.startswith("```") or stripped.startswith("~~~"):
-                fence_char = stripped[0]
-                fence_len = len(stripped) - len(stripped.lstrip(fence_char))
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
                 in_fence = True
                 prev_was_heading = False
                 continue
         else:
-            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+            if _is_fence_close(raw_line, fence_char, fence_len):
                 in_fence = False
                 prev_was_heading = False
             continue
+        stripped = raw_line.lstrip()
         if prev_was_heading and stripped.startswith("|"):
             errors.append(
                 f"{rel_posix}:{prev_line_no}-{line_no}: Markdown heading is immediately followed "
@@ -2031,6 +2646,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     heading_cache=heading_cache,
                 )
                 verify_course_exclusions(md_file, text, repo_root, errors)
+                verify_standalone_framing(md_file, text, repo_root, errors)
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
                 verify_heading_table_spacing(md_file, text, repo_root, errors)
                 if is_lesson:
@@ -2110,11 +2726,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 extra_text = extra_file.read_text(encoding="utf-8")
                 verify_course_exclusions(extra_file, extra_text, repo_root, errors)
                 if extra_file.suffix == ".rs":
+                    verify_rust_file_typestate_compliance(
+                        extra_file, extra_text, repo_root, errors
+                    )
                     verify_rust_file_security_drift_guardrails(
                         extra_file, extra_text, repo_root, errors
                     )
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
+            verify_index_and_manifest_parity(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
 
     print("=== Course Verification Summary ===")
