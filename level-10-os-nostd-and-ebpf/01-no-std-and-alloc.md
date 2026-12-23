@@ -2,7 +2,7 @@
 
 عندما تكتب نواة نظام تشغيل أو مُحمّل إقلاع (Bootloader) أو متحكمًا دقيقًا (Embedded/Bare-Metal)، لا يوجد نظام تشغيل تحته يوفر ملفات أو خيوطًا أو مخصّص Heap؛ لذلك تفصل Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا OS)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت `GlobalAlloc`)، ثم **`std`** (تضيف OS I/O والخيوط).
 
-**خريطة الدرس:** نبدأ بالمثال العملي لـ `#![no_std]`، ثم نشرح الإقلاع المجرد ومخطط الرابط (`Linker Script`)، ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع واستراتيجيات `panic` ومجموعات `heapless`.
+**خريطة الدرس:** نبدأ بالمثال العملي لـ `#![no_std]`، ثم نشرح الإقلاع المجرد ومخطط الرابط (`Linker Script`)، ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع واستراتيجيات `panic` ومجموعات `heapless`، ثم نشرح آلة الحالة المختومة (`SecureFrame` و`PhantomData<fn() -> State>`).
 
 ## مثال عملي
 
@@ -344,6 +344,89 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 | **`panic-reset`** / Watchdog | يسجّل سبب العطل في سجل RAM محفوظ ويعيد تشغيل الشريحة عتاديًا | ضئيلة | الإنتاج الميداني (أنظمة لا يراقبها بشر لمنع التجمّد الدائم) |
 
 - **مكتبة `heapless`:** في بيئات `no_std` بلا مخصّص Heap، توفر حزمة `heapless` هياكل بيانات حتمية ذات سعة ثابتة على المكدّس أو في `.bss` (`heapless::Vec<T, N>`, `heapless::String<N>`, `heapless::spsc::Queue<T, N>`)؛ تعيد `Err(...)` صراحةً عند الامتلاء بدل `abort` وتضمن **صفر تجزئة ذاكرة (Zero Fragmentation)** وزمن تنفيذ حتميًا ($O(1)$).
+
+## آلة الحالة المختومة في `#![no_std]`: `SecureFrame` و`PhantomData<fn() -> State>`
+
+يمنع نمط **آلة الحالة المختومة (`Sealed-Trait Typestate`)** قراءة حمولة إطار غير موثّق وقت الترجمة بكلفة **0 بايت** في الذاكرة ودون `std` أو `unsafe`، كما في [`SecureFrame<'a, State>`](../examples/level-10-nostd/src/frame.rs).
+
+يرتكز التصميم على ركيزتين متكاملتين داخل `core` فقط:
+
+- **ختم السمة (`mod sealed { pub trait Sealed {} }`):** تورّث السمة العامة `pub trait FrameState: sealed::Sealed {}` من سمة داخلية داخل وحدة خاصة `mod sealed`؛ فيستطيع المستدعي الخارجي استخدام `FrameState` كقيد نوع، لكنه يعجز عن كتابة `impl FrameState for ForgedState {}` لتزوير حالة جديدة.
+- **حالات صفرية مغلقة البناء (`pub struct Unverified(());` و`pub struct Verified(());`):** الحقل الخاص `()` يمنع أي حزمة خارجية من إنشاء قيمة حالة مباشرةً، بينما يبقى حجمها `0` بايت (`ZST`) فلا تضيف أي بايت إلى `SecureFrame`.
+- **لماذا `PhantomData<fn() -> State>` بدل `PhantomData<State>`؟** يفصل مؤشّر الدالة `fn() -> State` علامة الحالة عن الملكية (`Drop`) ويحفظ حيادية `Send`/`Sync` تلقائيًا؛ وإذا احتجت أيضًا عدم تغيّر صارم (**Invariance**) مع حالات تحمل أعمارًا فاستخدم `PhantomData<fn(State) -> State>`.
+
+| الخاصية | `PhantomData<State>` | `PhantomData<fn() -> State>` |
+| --- | --- | --- |
+| **الحجم في الذاكرة** | `0` بايت (`ZST`) | `0` بايت (`ZST`) |
+| **الملكية وفحص `Drop` (`dropck`)** | يعامل النوع كأنه **يملك** `State` وقد يفعّل قيود `Drop` | **لا ملكية ولا `dropck`** — علامة نوع خالصة |
+| **السمات التلقائية (`Send`/`Sync`)** | يسرّب `!Send`/`!Sync` إذا كان `State` غير آمن بين الخيوط | **محايد دائمًا** لأن مؤشّر الدالة `fn() -> State` هو `Send + Sync` دومًا |
+| **التباين (`Variance`)** | متغيّر طرديًا (`Covariant`) مع `State` | متغيّر طرديًا (واستخدم `fn(State) -> State` عند الحاجة إلى **Invariance** صارمة) |
+
+يوضّح المثال القابل للتشغيل التالي النمط نفسه كما في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs):
+
+```rust
+mod frame {
+    use core::marker::PhantomData;
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    pub trait FrameState: sealed::Sealed {}
+
+    pub struct Unverified(());
+    pub struct Verified(());
+
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl FrameState for Unverified {}
+    impl FrameState for Verified {}
+
+    pub struct SecureFrame<'a, State: FrameState> {
+        payload: &'a [u8],
+        _state: PhantomData<fn() -> State>,
+    }
+
+    impl<'a> SecureFrame<'a, Unverified> {
+        pub const fn parse(payload: &'a [u8]) -> Self {
+            Self { payload, _state: PhantomData }
+        }
+
+        pub fn verify(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, ()> {
+            let tag = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
+            if tag == expected_xor {
+                Ok(SecureFrame { payload: self.payload, _state: PhantomData })
+            } else {
+                Err(())
+            }
+        }
+    }
+
+    impl<'a> SecureFrame<'a, Verified> {
+        pub const fn payload(&self) -> &'a [u8] {
+            self.payload
+        }
+    }
+}
+
+use core::marker::PhantomData;
+use core::mem::size_of;
+use frame::{SecureFrame, Verified};
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+fn main() {
+    let raw = [0x10u8, 0x20];
+    let verified = SecureFrame::parse(&raw).verify(0x30).unwrap();
+    assert_eq!(verified.payload(), &[0x10, 0x20]);
+    assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);
+    assert_eq!(size_of::<Verified>(), 0);
+    assert_send_sync::<SecureFrame<'_, Verified>>();
+    println!("sealed typestate ok");
+}
+```
+
+> **لماذا لا تكفي سمة عامة بلا `mod sealed`؟** لو كانت `FrameState` مفتوحة لأمكن لحزمة خارجية تعريف `struct Fake; impl FrameState for Fake {}`، وبتنفيذ `payload()` على `SecureFrame<'a, Verified>` فقط مع حقل خاص `Verified(())` يصبح الطريق الوحيد للوصول إلى الحمولة هو المرور عبر `verify()`.
 
 ## تشريح تراكيب Rust من المبادئ الأولى
 
