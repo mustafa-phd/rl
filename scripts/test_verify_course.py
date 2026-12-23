@@ -7764,6 +7764,217 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             self.assertIn("examples/level-04-loom/src/lib.rs:3", errors[0])
             self.assertIn("// SAFETY:", errors[0])
 
+    def test_example_link_symbol_parity_catches_stale_symbols_and_follows_workspace_path_deps(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prim_src = root / "examples" / "token-primitives" / "src"
+            prim_src.mkdir(parents=True)
+            (root / "examples" / "token-primitives" / "Cargo.toml").write_text(
+                '[package]\nname = "token-primitives"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (prim_src / "lib.rs").write_text(
+                "pub struct JwtHeader;\npub fn pae_encode(_p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n",
+                encoding="utf-8",
+            )
+
+            app_src = root / "examples" / "level-09-crypto-pqc" / "src"
+            app_src.mkdir(parents=True)
+            (root / "examples" / "level-09-crypto-pqc" / "Cargo.toml").write_text(
+                '[package]\nname = "level-09-crypto-pqc"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dependencies]\n"
+                'token-primitives = { path = "../token-primitives" }\n',
+                encoding="utf-8",
+            )
+            (app_src / "tokens.rs").write_text(
+                "pub use token_primitives::{JwtHeader, pae_encode};\n",
+                encoding="utf-8",
+            )
+
+            lesson_dir = root / "level-09-networking-crypto-and-pqc"
+            lesson_dir.mkdir(parents=True)
+            lesson = lesson_dir / "02b-tokens.md"
+
+            # Valid line referencing re-exported workspace primitive + inline lesson struct
+            good_text = (
+                "```rust\nstruct LocalDemo;\nfn main() {}\n```\n\n"
+                "راجع `JwtHeader` و`token_primitives::pae_encode` و`LocalDemo` في "
+                "[`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs).\n"
+            )
+            good_errors: list[str] = []
+            verify_course.verify_example_link_symbol_parity(lesson, good_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
+            # Drifted symbols `JwsHeader` and `AuthSession::from_password` must be flagged
+            bad_text = (
+                "راجع `JwsHeader` و`AuthSession::from_password` في "
+                "[`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs).\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_example_link_symbol_parity(lesson, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+            self.assertTrue(any("JwsHeader" in e for e in bad_errors))
+            self.assertTrue(any("AuthSession::from_password" in e for e in bad_errors))
+
+    def test_examples_readme_symbol_parity_catches_drifted_symbols_and_indexes_proc_macros(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            derive_src = root / "examples" / "level-03-derive" / "src"
+            derive_src.mkdir(parents=True)
+            (derive_src / "lib.rs").write_text(
+                "#[proc_macro]\npub fn route_table() {}\n",
+                encoding="utf-8",
+            )
+
+            readme = root / "examples" / "README.md"
+            readme.write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-03-derive`** | المستوى 3 | الماكرو الدالّي `route_table!` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_examples_readme_symbol_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            readme.write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`level-03-derive`** | المستوى 3 | الماكرو `missing_macro!` و`GhostType` | `cargo test` |\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_examples_readme_symbol_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+            self.assertTrue(any("missing_macro!" in e for e in bad_errors))
+            self.assertTrue(any("GhostType" in e for e in bad_errors))
+
+    def test_workspace_primitive_coverage_enforces_docs_mention_and_supports_exemptions(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples" / "secret-primitives" / "src").mkdir(parents=True)
+            (root / "examples" / "secret-primitives" / "Cargo.toml").write_text(
+                '[package]\nname = "secret-primitives"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "level-06-web-security" / "src").mkdir(parents=True)
+            (root / "examples" / "level-06-web-security" / "Cargo.toml").write_text(
+                '[package]\nname = "level-06-web-security"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dependencies]\n"
+                'secret-primitives = { path = "../secret-primitives" }\n',
+                encoding="utf-8",
+            )
+            lvl6 = root / "level-06-web-and-application-security"
+            lvl6.mkdir(parents=True)
+            lesson = lvl6 / "02-authz.md"
+            lesson.write_text("# 6.2\n\nNo mention yet.\n", encoding="utf-8")
+
+            missing_errors: list[str] = []
+            verify_course.verify_workspace_primitive_coverage(root, missing_errors)
+            self.assertEqual(len(missing_errors), 1)
+            self.assertIn("secret-primitives", missing_errors[0])
+
+            # Exempting the pair suppresses the error
+            exempt_errors: list[str] = []
+            verify_course.verify_workspace_primitive_coverage(
+                root,
+                exempt_errors,
+                exempt_pairs=frozenset({("level-06-web-security", "secret-primitives")}),
+            )
+            self.assertEqual(exempt_errors, [])
+
+            # Documenting `secret-primitives` in a lesson passes without exemption
+            lesson.write_text("# 6.2\n\nUses `secret-primitives`.\n", encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_workspace_primitive_coverage(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_canonical_auth_ownership_enforces_boundaries_budgets_and_constant_parity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jwt_dir = root / "examples" / "token-primitives" / "src"
+            jwt_dir.mkdir(parents=True)
+            (jwt_dir / "jwt.rs").write_text(
+                "pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;\n"
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n",
+                encoding="utf-8",
+            )
+
+            l53 = root / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md"
+            l61 = (
+                root
+                / "level-06-web-and-application-security"
+                / "01-authentication-identity-and-ato.md"
+            )
+            l92b = (
+                root
+                / "level-09-networking-crypto-and-pqc"
+                / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+            )
+            for p in (l53, l61, l92b):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            valid_l53 = (
+                "# 5.3\n\n"
+                "See [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) "
+                "and [6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).\n\n"
+                "PAE anchor and JWKS Single-Flight + Cancel-Safety runtime spec.\n"
+                "Constants: `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` and `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`.\n"
+            )
+            valid_l61 = (
+                "# 6.1\n\n"
+                "See [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) "
+                "and [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).\n"
+            )
+            valid_l92b = (
+                "# 9.2b\n\n"
+                "See [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) "
+                "and [6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).\n\n"
+                "JWKS summary.\n\n"
+                "```rust\nfn pae(pieces: &[&[u8]]) -> Vec<u8> { Vec::new() }\nfn main() {}\n```\n\n"
+                "| Dimension | JWT | PASETO v4 |\n"
+                "| --- | --- | --- |\n"
+                "| Agility | Header | Fixed |\n"
+            )
+            l53.write_text(valid_l53, encoding="utf-8")
+            l61.write_text(valid_l61, encoding="utf-8")
+            l92b.write_text(valid_l92b, encoding="utf-8")
+
+            ok_errors: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Inject violations: duplicated PAE + table + drifted constant + >70-line block in L5.3,
+            # and duplicated 3-layer JWKS Cancel-Safety + send_replace in L9.2b
+            big_block = "```rust\n" + ("let _x = 1;\n" * 71) + "```\n"
+            l53.write_text(
+                valid_l53
+                + "\n```rust\nfn pae(p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n```\n"
+                + "| Dim | JWT | PASETO v4 |\n| --- | --- | --- |\n| A | B | C |\n"
+                + "Drifted `DEFAULT_JWT_MAX_LEEWAY_SECS = 60`.\n"
+                + big_block,
+                encoding="utf-8",
+            )
+            l92b.write_text(
+                valid_l92b + "\nCancel-Safety with send_replace duplicated here.\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, bad_errors)
+            self.assertTrue(any("runnable PAE framing code" in e for e in bad_errors))
+            self.assertTrue(any("JWT vs PASETO v4" in e for e in bad_errors))
+            self.assertTrue(any("Cancel-Safety + Single-Flight" in e for e in bad_errors))
+            self.assertTrue(any("DEFAULT_JWT_MAX_LEEWAY_SECS = 60" in e for e in bad_errors))
+            self.assertTrue(any("auth lesson budget is <= 70 lines" in e for e in bad_errors))
+
 
 if __name__ == "__main__":
     unittest.main()

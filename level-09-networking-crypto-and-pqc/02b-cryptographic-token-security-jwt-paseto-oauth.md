@@ -6,8 +6,8 @@
 
 **حدود الملكية المعمارية في الدورة:**
 
-- **نطاق هذا الدرس (`9.2ب`):** البنية السلكية التشفيرية وبدائيات التحقق (`JOSE`/`JWS`/`JWE`، تأطير `PAE`، `PASETO v4.local`/`v4.public`، ربط `PKCE S256` و`OIDC`، وحماية كاش وتدوير `JWKS`).
-- **قراءة تعمّقية اختيارية:** لربط هذه البدائيات داخل مستخرجات `Axum`/`Tower` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ولمفاتيح API ومصفوفة أساليب الوصول راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، وللاستغلال الهجومي للويب راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+- **نطاق هذا الدرس (`9.2ب`):** البنية السلكية التشفيرية وبدائيات التحقق (`JOSE`/`JWS`/`JWE`، تأطير `PAE` القياسي، جدول المقارنة القياسي `JWT` مقابل `PASETO v4`، ثوابت `RFC 8725`، وربط `PKCE S256`/`DPoP`/`mTLS`).
+- **قراءة تعمّقية اختيارية:** لربط هذه البدائيات داخل مستخرجات `Axum`/`Tower` ولقطات `tokio::sync::watch` وتبريد `JWKS` ثلاثي الطبقات وإلغاء `jti` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ولمفاتيح API راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، وللمصفوفة الكاملة لهجمات `JWT`/`SAML`/`OAuth`/`ATO` راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
 **التطبيق والمختبر العملي المرافق:**
 
@@ -23,7 +23,6 @@
 ربط كل مفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ `HMAC`، وتصفير `HmacSecret` عند `Drop` وحجبه في `Debug` يمنع تسريب السرّ إلى السجلات أو الذاكرة المحرَّرة:
 
 ```rust
-use std::collections::HashMap;
 use std::fmt;
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
@@ -66,15 +65,48 @@ impl KeyMaterial {
     }
 }
 
+fn main() {
+    let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
+    let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
+    assert_eq!((pub_key.expected_alg(), hmac_key.key_bytes().len()), (PinnedAlg::EdDsa, 32));
+    assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
+    assert!(format!("{pub_key:?}").starts_with("Ed25519Public("));
+    println!("key material redaction & zeroize-on-drop verified");
+}
+```
+
+### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
+
+- **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
+- **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
+- **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinnedAlg { EdDsa, Hs256 }
+
+#[derive(Debug)]
+enum KeyKind { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
+impl KeyKind {
+    fn expected_alg(&self) -> PinnedAlg {
+        match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
+    }
+    fn len(&self) -> usize {
+        match self { Self::Ed25519Public(b) | Self::HmacSecret(b) => b.len() }
+    }
+}
+
 struct JwtHeaderView<'a> { alg: &'a str, kid: &'a str }
 
 #[derive(Debug, PartialEq, Eq)]
 enum KeyError { AlgorithmMismatch, UnknownKeyId, KeyAlgorithmConflict }
 
-trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&KeyMaterial>; }
-struct JwksStore { keys: HashMap<String, KeyMaterial> }
+trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&KeyKind>; }
+struct JwksStore { keys: HashMap<String, KeyKind> }
 impl KeyResolver for JwksStore {
-    fn resolve(&self, kid: &str) -> Option<&KeyMaterial> { self.keys.get(kid) }
+    fn resolve(&self, kid: &str) -> Option<&KeyKind> { self.keys.get(kid) }
 }
 
 fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
@@ -85,7 +117,7 @@ fn resolve_pinned_key<'a, R: KeyResolver>(
     header: &JwtHeaderView<'_>,
     pinned_alg: PinnedAlg,
     resolver: &'a R,
-) -> Result<&'a KeyMaterial, KeyError> {
+) -> Result<&'a KeyKind, KeyError> {
     let parsed = parse_pinned_alg(header.alg).ok_or(KeyError::AlgorithmMismatch)?;
     if parsed != pinned_alg { return Err(KeyError::AlgorithmMismatch); }
     let key = resolver.resolve(header.kid).ok_or(KeyError::UnknownKeyId)?;
@@ -95,39 +127,23 @@ fn resolve_pinned_key<'a, R: KeyResolver>(
 
 fn main() {
     let mut keys = HashMap::new();
-    keys.insert("ed-2026-01".to_string(), KeyMaterial::Ed25519Public([0x11; 32]));
-    keys.insert("hs-legacy".to_string(), KeyMaterial::HmacSecret([0x22; 32]));
+    keys.insert("ed-2026-01".to_string(), KeyKind::Ed25519Public([0x11; 32]));
+    keys.insert("hs-legacy".to_string(), KeyKind::HmacSecret([0x22; 32]));
     let store = JwksStore { keys };
 
-    let ok_hdr = JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" };
-    let key = resolve_pinned_key(&ok_hdr, PinnedAlg::EdDsa, &store).unwrap();
-    assert_eq!(key.expected_alg(), PinnedAlg::EdDsa);
-
-    // رفض alg: none ورفض تمرير مفتاح HMAC تحت سياسة EdDSA قبل لمس التوقيع أو المطالبات
-    let alg_none = JwtHeaderView { alg: "none", kid: "ed-2026-01" };
-    assert_eq!(resolve_pinned_key(&alg_none, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
-    let wrong_key = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
-    assert_eq!(resolve_pinned_key(&wrong_key, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
-
-    // التحقق من حجب بايتات مفتاح HMAC السري (0x22 = 34) في Debug
-    let hmac_key = store.resolve("hs-legacy").unwrap();
-    assert_eq!(hmac_key.key_bytes().len(), 32);
-    assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
-    assert!(format!("{key:?}").starts_with("Ed25519Public("));
-    println!("key pinning & zeroize-on-drop verified");
+    let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap();
+    assert_eq!((key.expected_alg(), key.len()), (PinnedAlg::EdDsa, 32));
+    assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
+    assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
+    println!("key pinning resolver verified");
 }
 ```
 
-### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
-
-- **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` أو `vtable`.
-- **تعداد `KeyMaterial` بدل `&[u8]` الخام وتصفير `HmacSecret` عند `Drop`:**
-  - **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
-  - **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
-
 ### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومطابقة بصمة 128-بت (`at_hash` / `nonce`) بزمن ثابت
 
-بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و `nbf < exp`، و `iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`)، ونراكم فروق بصمة 16 بايت (مثل نصف التجزئة الأيسر `at_hash` في OIDC) بزمن ثابت دون خروج مبكر:
+**نقطة فحص ذهنية قبل الانتقال من المفتاح إلى المطالبات:**
+- **لماذا نؤجّل فحص المطالبات إلى ما بعد التوقيع؟** قبول أو رفض مطالبات رمز غير موقَّع يفتح تسريبات جانبية ويستهلك موارد التحقق على حمولات مزوّرة.
+- **ما الثوابت الزمنية الإلزامية بعد نجاح التوقيع؟** فحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و `nbf < exp`، و `iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`):
 
 ```rust
 const MAX_LEEWAY_SECS: u64 = 30;
@@ -137,50 +153,27 @@ const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 enum AudienceView<'a> { Single(&'a str), Multiple(&'a [&'a str]) }
 impl AudienceView<'_> {
     fn contains(&self, expected: &str) -> bool {
-        match self {
-            Self::Single(a) => *a == expected,
-            Self::Multiple(list) => list.contains(&expected),
-        }
+        match self { Self::Single(a) => *a == expected, Self::Multiple(list) => list.contains(&expected) }
     }
 }
 
-struct JwtClaimsView<'a> {
-    iss: &'a str, aud: AudienceView<'a>, sub: &'a str, iat: u64, exp: u64, nbf: Option<u64>,
-}
-
-struct ValidationPolicy<'a> {
-    expected_iss: &'a str, expected_aud: &'a str,
-    now_unix: u64, leeway_secs: u64, max_token_age_secs: u64,
-}
+struct JwtClaimsView<'a> { iss: &'a str, aud: AudienceView<'a>, sub: &'a str, iat: u64, exp: u64, nbf: Option<u64> }
+struct ValidationPolicy<'a> { expected_iss: &'a str, expected_aud: &'a str, now_unix: u64, leeway_secs: u64, max_token_age_secs: u64 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ClaimsError {
-    InvalidIssuer, InvalidAudience, ExcessiveLeeway, InvalidTimeWindow,
-    InvalidIssuedAt, Expired, NotYetValid, TokenLifetimeExceeded,
-}
+enum ClaimsError { InvalidIssuer, InvalidAudience, ExcessiveLeeway, InvalidTimeWindow, InvalidIssuedAt, Expired, NotYetValid, TokenLifetimeExceeded }
 
-fn validate_verified_claims<'a>(
-    claims: &JwtClaimsView<'a>,
-    policy: &ValidationPolicy<'_>,
-) -> Result<&'a str, ClaimsError> {
+fn validate_verified_claims<'a>(claims: &JwtClaimsView<'a>, policy: &ValidationPolicy<'_>) -> Result<&'a str, ClaimsError> {
     if policy.leeway_secs > MAX_LEEWAY_SECS { return Err(ClaimsError::ExcessiveLeeway); }
     if claims.iss != policy.expected_iss { return Err(ClaimsError::InvalidIssuer); }
     if !claims.aud.contains(policy.expected_aud) { return Err(ClaimsError::InvalidAudience); }
-    // منع النوافذ الفارغة أو المعكوسة [nbf, exp) التي قد تمرّ عبر هامش 2 * leeway
-    if let Some(nbf) = claims.nbf {
-        if nbf >= claims.exp { return Err(ClaimsError::InvalidTimeWindow); }
-    }
+    if claims.nbf.is_some_and(|nbf| nbf >= claims.exp) { return Err(ClaimsError::InvalidTimeWindow); }
     if claims.iat >= claims.exp || claims.iat > policy.now_unix.saturating_add(policy.leeway_secs) {
         return Err(ClaimsError::InvalidIssuedAt);
     }
-    // حساب آمن ضد الفيضان (saturating_add) مع رفض الحد الدقيق (RFC 7519 §4.1.4: now >= exp)
-    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
-        return Err(ClaimsError::Expired);
-    }
-    if let Some(nbf) = claims.nbf {
-        if policy.now_unix.saturating_add(policy.leeway_secs) < nbf {
-            return Err(ClaimsError::NotYetValid);
-        }
+    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) { return Err(ClaimsError::Expired); }
+    if claims.nbf.is_some_and(|nbf| policy.now_unix.saturating_add(policy.leeway_secs) < nbf) {
+        return Err(ClaimsError::NotYetValid);
     }
     if claims.exp.saturating_sub(claims.iat) > policy.max_token_age_secs
         || policy.now_unix.saturating_sub(claims.iat) > policy.max_token_age_secs
@@ -188,15 +181,6 @@ fn validate_verified_claims<'a>(
         return Err(ClaimsError::TokenLifetimeExceeded);
     }
     Ok(claims.sub)
-}
-
-// تراكم فروق ثابت الزمن لبصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/nonce في OIDC):
-// يعيد `0` فقط عند التطابق التام؛ في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
-    expected
-        .iter()
-        .zip(actual.iter())
-        .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
 }
 
 fn main() {
@@ -209,64 +193,33 @@ fn main() {
         sub: "user-42", iat: 1_700_000_000, exp: 1_700_000_600, nbf: Some(1_700_000_000),
     };
     assert_eq!(validate_verified_claims(&valid, &policy), Ok("user-42"));
-    let multi = JwtClaimsView { aud: AudienceView::Multiple(&["audit-api", "payments-api"]), ..valid };
-    assert_eq!(validate_verified_claims(&multi, &policy), Ok("user-42"));
-
-    let expired = JwtClaimsView { exp: 1_700_000_070, ..valid };
-    assert_eq!(validate_verified_claims(&expired, &policy), Err(ClaimsError::Expired));
-
-    // رفض نافذة معكوسة (nbf > exp) حتى لو وقع كلاهما داخل هامش 2 * leeway
-    let inverted = JwtClaimsView { exp: 1_700_000_080, nbf: Some(1_700_000_120), ..valid };
-    assert_eq!(validate_verified_claims(&inverted, &policy), Err(ClaimsError::InvalidTimeWindow));
-
-    let future_iat = JwtClaimsView { iat: 1_700_000_131, ..valid };
-    assert_eq!(validate_verified_claims(&future_iat, &policy), Err(ClaimsError::InvalidIssuedAt));
-
-    let long_lived = JwtClaimsView { exp: 1_700_003_601, ..valid };
-    assert_eq!(validate_verified_claims(&long_lived, &policy), Err(ClaimsError::TokenLifetimeExceeded));
-
-    assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
-    assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
-    println!("claims validation & 128-bit digest constant-time check passed");
+    assert_eq!(validate_verified_claims(&JwtClaimsView { aud: AudienceView::Multiple(&["audit-api", "payments-api"]), ..valid }, &policy), Ok("user-42"));
+    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_000_070, ..valid }, &policy), Err(ClaimsError::Expired));
+    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_000_080, nbf: Some(1_700_000_120), ..valid }, &policy), Err(ClaimsError::InvalidTimeWindow));
+    assert_eq!(validate_verified_claims(&JwtClaimsView { iat: 1_700_000_131, ..valid }, &policy), Err(ClaimsError::InvalidIssuedAt));
+    assert_eq!(validate_verified_claims(&JwtClaimsView { exp: 1_700_003_601, ..valid }, &policy), Err(ClaimsError::TokenLifetimeExceeded));
+    println!("claims validation passed");
 }
 ```
 
 - **مدة الصلاحية الصريحة `JwtClaimsView<'a>` و `Result<&'a str, ClaimsError>`:** تربط `'a` شريحة `sub` المُرجَعة مباشرةً بذاكرة المخزن المؤقت للرمز الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &ValidationPolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
-- **لماذا `nbf < exp` وحدود `iat` وسقف `max_token_age_secs` إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `leeway <= 30s` يفتح ثغرة عرضها `2 * leeway` تقبل نافذة معكوسة أو فارغة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مؤرَّخة في المستقبل، بينما يترك غياب سقف العمر (`DEFAULT_MAX_TOKEN_AGE_SECS = 3_600`) الباب مفتوحًا لرموز طويلة الأمد (حتى `exp = u64::MAX`)؛ لذلك توحّد `token_primitives::validate_jwt_temporal_claims` هذه الثوابت بفشل مغلق عبر المستويات 5 و6 و9.
-- **`saturating_add` و `saturating_sub`:** إذا أرسل مهاجم `exp = u64::MAX`، فإن الجمع العادي `exp + leeway` يسبّب `panic!` في وضع التصحيح أو التفافًا إلى رقم صغير في وضع الإطلاق؛ أما `saturating_add` و`saturating_sub` فيمنعان الفيضان والالتفاف ثم يرفض فحص `max_token_age_secs` الرمز غير المحدود بـ `TokenLifetimeExceeded`.
-- **`subtle::Choice` مقابل `bool` في الإنتاج:** `Choice` يغلّف `u8` (`0` أو `1`) خلف حاجز تحسين يمنع محسّن LLVM من استبدال الأقنعة البتّية بتفرّعات شرطية (`jmp`)، كما أن تغليف المفاتيح السرية في `#[derive(Zeroize, ZeroizeOnDrop)]` يمسحها عند `Drop` ويحجبها في `Debug`.
-
-### الخطوة 3: تأطير ما قبل المصادقة القياسي (`PAE` في `PASETO v4`) لمنع غموض اللصق
-
-بدل لصق الحقول نصيًا بفاصل مثل `.` أو `|`، يسبق تأطير ما قبل المصادقة (مثل **`PAE`** في `PASETO v4` عبر `LE64`، أو تأطير السجلات التشفيرية المفصولة بالنطاق عبر `BE32` أدناه) كلّ حقل بطوله الصريح مع حساب طول محمي من الفيضان بـ `checked_add`:
+- **لماذا `nbf < exp` وحدود `iat` وسقف العمر إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مستقبلية، وغياب `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` يسمح برموز خالدة؛ لذا توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9.
+- **`saturating_add` و `saturating_sub` و `subtle::Choice`:** يمنع الجمع والطرح المشبعان الفيضان عند `exp = u64::MAX`، بينما يغلّف `subtle::Choice` نتيجة المقارنة خلف حاجز تحسين يمنع LLVM من إدخال تفرّعات شرطية؛ يوضح النموذج أدناه تراكم فروق بصمة 16 بايت (`at_hash`/`nonce`) دون خروج مبكر:
 
 ```rust
-// نموذج موازٍ: تأطير سجل مصادقة مفصول بالنطاق بـ BE32(len) لكل زوج (مفتاح، قيمة)
-// DOMAIN || BE32(count) || [BE32(len(k)) || k || BE32(len(v)) || v]...
-fn encode_kv_transcript(domain: &[u8], pairs: &[(&str, &[u8])]) -> Option<Vec<u8>> {
-    let mut total = domain.len().checked_add(4)?;
-    for &(k, v) in pairs {
-        total = total.checked_add(4)?.checked_add(k.len())?.checked_add(4)?.checked_add(v.len())?;
-    }
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(domain);
-    out.extend_from_slice(&u32::try_from(pairs.len()).ok()?.to_be_bytes());
-    for &(k, v) in pairs {
-        out.extend_from_slice(&u32::try_from(k.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(k.as_bytes());
-        out.extend_from_slice(&u32::try_from(v.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(v);
-    }
-    Some(out)
+// تراكم فروق ثابت الزمن لبصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/nonce في OIDC):
+// يعيد `0` فقط عند التطابق التام؛ في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
+    expected
+        .iter()
+        .zip(actual.iter())
+        .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
 }
 
 fn main() {
-    // البادئة الطولية تفرّق حتميًا بين ("ab", "c") و ("a", "bc") رغم تطابق لصقهما الخام "abc"
-    let a = encode_kv_transcript(b"auth.v1\0", &[("ab", b"c")]).unwrap();
-    let b = encode_kv_transcript(b"auth.v1\0", &[("a", b"bc")]).unwrap();
-    assert_ne!(a, b);
-    assert_eq!(a.len(), 8 + 4 + 4 + 2 + 4 + 1);
-    println!("domain-separated length-prefixed framing verified ({} bytes)", a.len());
+    assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
+    assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
+    println!("128-bit digest constant-time check passed");
 }
 ```
 
@@ -308,8 +261,8 @@ fn main() {
 
 **سلوك `serde_json` مع المفاتيح المكررة (`Duplicate JSON Keys`):**
 
-- **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader`، `JwsHeader`، `JwtClaims`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
-- **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader`/`JwsHeader` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لإبقاء مطالبات الامتداد وفق **RFC 7519** مقبولة، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `serde_with::rust::maps_duplicate_key_is_error` أو `serde::de::Visitor` مخصّص.
+- **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader` و `JwtClaims` في `token-primitives`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
+- **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader` في `token-primitives` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لقبول امتدادات **RFC 7519**، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `maps_duplicate_key_is_error` أو `Visitor` مخصّص.
 
 ### مصفوفة هجمات `JWT` الخمس القاتلة وثوابت التحقق (`RFC 8725` و `RFC 7515 §4.1.11`)
 
@@ -442,6 +395,26 @@ PAE (Injective, LE64 length-prefixed):
   +--------------+--------------+-------+--------------+-------+
 ```
 
+التنفيذ القياسي القابل للتشغيل لتأطير `PAE` (مطابق لـ `token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) يثبت التباين (Injectivity) بين `["ab", "c"]` و`["a", "bc"]`:
+
+```rust
+fn pae(pieces: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+    for piece in pieces {
+        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+        out.extend_from_slice(piece);
+    }
+    out
+}
+
+fn main() {
+    assert_ne!(pae(&[b"ab", b"c"]), pae(&[b"a", b"bc"]));
+    assert_ne!(pae(&[b"v4.public.", b"admin"]), pae(&[b"v4.public.a", b"dmin"]));
+    println!("PAE injective framing verified");
+}
+```
+
 ### خطأ قريب: تصادم اللصق الساذج مقابل تأطير `PAE` القياسي
 
 ```rust
@@ -541,13 +514,9 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 3. **التبديل (`Switch Signing`):** ابدأ بتوقيع الرموز الجديدة بـ `"ed-2026-02"` مع إبقاء `"ed-2026-01"` في `JWKS` للتحقق فقط.
 4. **السحب (`Retire`):** احذف `"ed-2026-01"` من `JWKS` بعد انقضاء **أقصى عمر صلاحية للرمز (`max_token_ttl + leeway`)**، أو فورًا في حالة الاختراق الطارئ (`Emergency Revocation`).
 
-عند السماح بإعادة جلب `JWKS` تلقائيًا لـ `kid` غير موجود، يستطيع المهاجم إرسال آلاف الرموز بـ `kid` عشوائي لإسقاط مزوّد الهوية (**JWKS Cache-Stampede DoS**). أغلق هذا السطح بتصميم دفاعي ثلاثي الطبقات:
-
-1. **قائمة سماح الخوارزميات وفحص `kid` الآمن قبل الكاش (`Pre-Lookup Gate`):** قبل لمس الكاش أو بوابة التبريد، ارفض فورًا `alg: none` وأي خوارزمية خارج القائمة المسموحة (مثل `HS256` في كاش مفاتيح عامة) وروابط `jku`/`x5u`، وارفض أي `kid` فارغ أو غير آمن (`"."` أو `".."` أو محارف خارج `[A-Za-z0-9._-]` أو أطول من 128 بايت) حتى لا يحرق المهاجم نافذة التبريد.
-2. **لقطة قراءة بلا قفل + تحديث أحادي الرحلة (`Single-Flight Refresh`):** يقرأ المسار السريع لقطة `Arc<HashMap<String, JwkEntry>>` غير قابلة للتعديل بلا أقفال كتابة؛ وعند غياب `kid` تدخل المهام المتنافسة خلف قفل تحديث واحد ثم **تعيد فحص اللقطة بعد أخذ القفل** بحيث يطلق طلب واحد فقط جلب `JWKS` عن بُعد وتستفيد بقية المهام من النتيجة.
-3. **بوابة تبريد رتيبة وآمنة ضد الإلغاء (`Monotonic Cooldown Gate`):** قِس التبريد (30 ثانية) بـ `Instant` (محصّنة ضد قفزات NTP). اختم `last_refresh` **فور عودة الجلب الشبكي** قبل معالجة `503` أو فحص الحمولة لمنع عواصف إعادة المحاولة، ولا تختمه قبل `.await` للحفاظ على `Cancel-Safety`، وارفض أي وثيقة `JWKS` فارغة أو ذات `kid` مكرر قبل استبدال اللقطة الصالحة.
-
-*(قراءة تعمّقية اختيارية لتنفيذ اللقطات في `Axum` عبر `tokio::sync::watch` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).*
+- **ملخّص الدفاع ضد تدافع كاش `JWKS` (`Cache-Stampede Defense`):**
+  - **تصفية قبل الكاش:** ارفض أي خوارزمية غير مسموحة (`alg: none` أو `HS256`) وأي `kid` غير آمن أو روابط `jku`/`x5u` قبل لمس الكاش حتى لا يحرق المهاجم نافذة التحديث.
+  - **تحديث مقيّد بالتبريد:** انشر المفاتيح العامة كلقطات قراءة معزولة مع بوابة تبريد رتيبة (`Instant`) ترفض الوثائق الفارغة أو المكرّرة؛ وللمواصفة التشغيلية الكاملة (`tokio::sync::watch` و `Single-Flight` و `Cancel-Safety`) راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md).
 
 ### 3. الرموز المقيَّدة بالمرسل (`Sender-Constrained Tokens`: `DPoP` و `mTLS` و `at+jwt`)
 

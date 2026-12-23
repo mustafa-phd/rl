@@ -8,6 +8,7 @@
 
 - **الدروس المرتبطة:** مستخرجات `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JOSE`/`PASETO`/`PKCE` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية ومختبر البداية:** راجع `ScopedToken<S>` + `RecoveryService` و`RememberMeStore` و`OAuthMixUpGuard` (`RFC 9207`) في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
+- **نظافة الأسرار المشتركة (`secret-primitives`):** تعتمد `level-06-web-security` على [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) لحماية رموز الاسترداد وبصماتها (`SecretString` و `CtDigest32` إلى جانب `SecretKeyBytes` و `SecretBuffer`) بضمانات **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
 
 ## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ScopedToken<S>`) وإبطال الجلسات
 

@@ -5971,8 +5971,13 @@ def verify_companion_crate_links(
 
 _RUST_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _RUST_MACRO_DEF_RE = re.compile(r"\bmacro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)")
+_RUST_PROC_MACRO_DEF_RE = re.compile(
+    r"#\[\s*proc_macro(?:_derive|_attribute)?\b[^\]]*\]\s*(?:pub\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
 _STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
 _EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
+_EXAMPLE_README_ROW_CRATE_RE = re.compile(r"`([a-z][a-z0-9-]+)`")
+_LEVEL_PREFIX_RE = re.compile(r"^level-(\d{2})-")
 _CANDIDATE_MACRO_RE = re.compile(r"^([a-z_][a-z0-9_]*)!$")
 _CANDIDATE_PATH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)$")
 _CANDIDATE_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)$")
@@ -6008,10 +6013,10 @@ _NON_CRATE_PATH_ROOTS = frozenset(
         "Ordering", "Release", "Acquire", "AcqRel", "SeqCst", "Relaxed",
         "BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque", "BinaryHeap",
         "AtomicUsize", "AtomicBool", "AtomicU64", "AtomicU32", "Command",
-        "File", "IoError", "CStr", "CString",
+        "File", "IoError", "CStr", "CString", "mem", "ManuallyDrop",
         # External crate roots referenced in prose
         "loom", "subtle", "zeroize", "libsql", "redb", "tokio", "axum",
-        "clap", "serde", "thiserror", "anyhow",
+        "clap", "serde", "thiserror", "anyhow", "secrecy",
     }
 )
 
@@ -6046,12 +6051,96 @@ _NON_CRATE_RUST_SYMBOLS = _NON_CRATE_PATH_ROOTS | frozenset(
     }
 )
 
+# Additional conceptual, protocol, tool, and external-crate tokens that appear
+# in backticks on lesson lines linking to `examples/<crate>` or inside
+# `examples/README.md` without being symbols defined inside the local crate.
+_NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
+    {
+        "Axum", "Tokio", "gRPC", "GraphQL", "DataLoader", "WebAuthn",
+        "RememberMe", "CSV", "EXIF", "HTML", "ETag", "JWKS", "JWS", "PAE",
+        "BLAKE2b", "Base64", "Base64url", "hex", "PE", "VM", "Landlock",
+        "Noise_XX", "SBOM", "AAD", "ACK", "DLQ", "HPP", "L3", "L4", "XOR",
+        "OR", "T1", "T2", "COMMIT", "RESERVED", "INTERNAL",
+        "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED", "Clickjacking",
+        "Heartbeat", "ReadIndex", "Graviton", "Verus", "Creusot", "creusot",
+        "compile_fail", "rustdoc", "protoc", "seccomp", "simdjson", "fsync",
+        "memcmp", "memoization", "busy_timeout", "exec", "public", "swap",
+        "take", "replace", "set", "select", "proptest", "libc", "snow",
+        "wide", "syn", "quote", "trybuild", "tonic", "tower", "criterion",
+        "serde_json", "tracing", "GlobalAlloc", "catch_unwind",
+        "ConditionallySelectable", "ConstantTimeEq", "ZeroizeOnDrop",
+        "CancellationToken", "Semaphore", "mpsc", "oneshot", "broadcast",
+        "watch", "spawn_blocking", "derive", "f32x8", "is_char_boundary",
+        "char_indices", "len", "count", "chars", "UTF", "REST", "Kani",
+        "safeNode", "escaped_mask", "ct_binding", "write_volatile", "rustc",
+        "rustfmt", "Supertraits", "vtable", "FxHash", "AHash", "null", "azp",
+        "leased", "n", "p", "bt",
+    }
+)
 
-def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> Set[str]:
-    """Index Rust identifier and declarative macro tokens from `src/**/*.rs` and `tests/**/*.rs`
-    after stripping comments and string/char literals."""
+# Level 11 docs sync is out of scope for the current auth/security parity bundle.
+WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("level-11-security", "secret-primitives"),
+    }
+)
+
+
+def _iter_local_workspace_path_deps(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> List[pathlib.Path]:
+    """Return resolved directories for sibling `examples/*` path dependencies in `Cargo.toml`."""
+    manifest = crate_dir / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError):
+        return []
+
+    examples_root = (repo_root / "examples").resolve()
+    dep_tables: List[dict] = []
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = data.get(key)
+        if isinstance(tbl, dict):
+            dep_tables.append(tbl)
+    target_tbl = data.get("target")
+    if isinstance(target_tbl, dict):
+        for cfg_val in target_tbl.values():
+            if isinstance(cfg_val, dict):
+                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    tbl = cfg_val.get(key)
+                    if isinstance(tbl, dict):
+                        dep_tables.append(tbl)
+
+    resolved_deps: List[pathlib.Path] = []
+    seen: Set[pathlib.Path] = set()
+    for tbl in dep_tables:
+        for spec in tbl.values():
+            if not isinstance(spec, dict):
+                continue
+            rel_path = spec.get("path")
+            if not isinstance(rel_path, str):
+                continue
+            dep_dir = (crate_dir / rel_path).resolve()
+            if not dep_dir.is_dir() or dep_dir in seen:
+                continue
+            try:
+                dep_dir.relative_to(examples_root)
+            except ValueError:
+                continue
+            seen.add(dep_dir)
+            resolved_deps.append(dep_dir)
+    return resolved_deps
+
+
+def _collect_rust_dir_symbols(
+    crate_dir: pathlib.Path,
+    subdirs: Sequence[str],
+) -> Set[str]:
     symbols: Set[str] = set()
-    for subdir_name in ("src", "tests"):
+    for subdir_name in subdirs:
         subdir = crate_dir / subdir_name
         if not subdir.is_dir():
             continue
@@ -6064,6 +6153,39 @@ def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> Set[str]:
             symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
             for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
                 symbols.add(f"{macro_name}!")
+            for pm_name in _RUST_PROC_MACRO_DEF_RE.findall(masked):
+                symbols.add(f"{pm_name}!")
+    return symbols
+
+
+def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> Set[str]:
+    """Index Rust identifier and declarative macro tokens from `src/**/*.rs` and `tests/**/*.rs`
+    after stripping comments and string/char literals."""
+    return _collect_rust_dir_symbols(crate_dir, ("src", "tests"))
+
+
+def collect_example_crate_symbols(
+    crate_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+    _visited: Optional[Set[pathlib.Path]] = None,
+) -> Set[str]:
+    """Index Rust symbols across `src/`, `tests/`, `examples/`, `benches/`, and `formal/`
+    plus transitively linked sibling `examples/*` workspace path dependencies."""
+    resolved = crate_dir.resolve()
+    visited = _visited if _visited is not None else set()
+    if resolved in visited:
+        return set()
+    visited.add(resolved)
+
+    symbols = _collect_rust_dir_symbols(
+        crate_dir, ("src", "tests", "examples", "benches", "formal")
+    )
+    crate_ident = crate_dir.name.replace("-", "_")
+    if _CANDIDATE_IDENT_RE.fullmatch(crate_ident):
+        symbols.add(crate_ident)
+    if repo_root is not None:
+        for dep_dir in _iter_local_workspace_path_deps(crate_dir, repo_root):
+            symbols.update(collect_example_crate_symbols(dep_dir, repo_root, visited))
     return symbols
 
 
@@ -6081,9 +6203,32 @@ def _get_exercise_crate_symbols(
     return syms
 
 
-def _extract_candidate_rust_symbols(text: str) -> List[str]:
+def _get_example_crate_symbols(
+    repo_root: pathlib.Path,
+    crate_name: str,
+    cache: Optional[Dict[str, Set[str]]] = None,
+) -> Set[str]:
+    if cache is not None and crate_name in cache:
+        return cache[crate_name]
+    crate_dir = repo_root / "examples" / crate_name
+    syms = (
+        collect_example_crate_symbols(crate_dir, repo_root=repo_root)
+        if crate_dir.is_dir()
+        else set()
+    )
+    if cache is not None:
+        cache[crate_name] = syms
+    return syms
+
+
+def _extract_candidate_rust_symbols(
+    text: str,
+    extra_non_crate: frozenset[str] = frozenset(),
+) -> List[str]:
     """Extract crate-local candidate Rust symbols (`ident`, `macro!`, `Type::method`, `Type<T>`)
     from backticked spans outside Markdown links, filtering out CLI/stdlib/path/flag tokens."""
+    non_crate = _NON_CRATE_RUST_SYMBOLS | extra_non_crate if extra_non_crate else _NON_CRATE_RUST_SYMBOLS
+    non_crate_roots = _NON_CRATE_PATH_ROOTS | extra_non_crate if extra_non_crate else _NON_CRATE_PATH_ROOTS
     cleaned = _MARKDOWN_LINK_SPAN_RE.sub("", text)
     candidates: List[str] = []
     seen: Set[str] = set()
@@ -6114,16 +6259,16 @@ def _extract_candidate_rust_symbols(text: str) -> List[str]:
         macro_m = _CANDIDATE_MACRO_RE.fullmatch(token)
         if macro_m is not None:
             macro_name = macro_m.group(1)
-            if macro_name in _NON_CRATE_RUST_SYMBOLS:
+            if macro_name in non_crate:
                 continue
             cand = f"{macro_name}!"
         elif _CANDIDATE_PATH_RE.fullmatch(token):
             parts = token.split("::")
-            if parts[0] in _NON_CRATE_PATH_ROOTS:
+            if parts[0] in non_crate_roots:
                 continue
             cand = token
         elif _CANDIDATE_IDENT_RE.fullmatch(token):
-            if token in _NON_CRATE_RUST_SYMBOLS:
+            if token in non_crate:
                 continue
             if len(token) == 1 and token.isupper():
                 continue
@@ -6304,6 +6449,393 @@ def verify_exercise_readme_symbol_parity(
                     f"exercises/README.md:{line_no}: exercise-symbol-drift lint: fix-list column "
                     f"references `{sym}` which was not found in exercise crate `{crate_name}`"
                 )
+
+
+def _extract_linked_example_crates(
+    line: str,
+    file_path: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> List[str]:
+    """Return `examples/<crate>` directory names linked via relative Markdown links on `line`."""
+    resolved_root = repo_root.resolve()
+    crates: List[str] = []
+    for m in LINK_RE.finditer(line):
+        raw_target = m.group(1).strip()
+        if not raw_target:
+            continue
+        target = raw_target.split()[0].strip("<>")
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        raw_path = target.split("#", 1)[0]
+        target_path = urllib.parse.unquote(raw_path)
+        if not target_path:
+            continue
+        resolved = (file_path.parent / target_path).resolve()
+        try:
+            resolved_rel = resolved.relative_to(resolved_root)
+        except ValueError:
+            continue
+        if (
+            len(resolved_rel.parts) >= 2
+            and resolved_rel.parts[0] == "examples"
+            and (repo_root / "examples" / resolved_rel.parts[1]).is_dir()
+        ):
+            crate_name = resolved_rel.parts[1]
+            if crate_name not in crates:
+                crates.append(crate_name)
+    return crates
+
+
+def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
+    """Collect Rust identifiers and macros defined inside a lesson's own fenced `rust` blocks."""
+    symbols: Set[str] = set()
+    in_rust = False
+    fence_char = ""
+    fence_len = 0
+    buf: List[str] = []
+    for raw_line in text.splitlines():
+        if not in_rust:
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fc, fl, info = opened
+                tokens = info.strip().split()
+                if tokens and tokens[0] == "rust":
+                    in_rust = True
+                    fence_char, fence_len = fc, fl
+                    buf = []
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                masked = _mask_rust_strings_and_comments("\n".join(buf))
+                symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
+                for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
+                    symbols.add(f"{macro_name}!")
+                in_rust = False
+                buf = []
+            else:
+                buf.append(raw_line)
+    return symbols
+
+
+def verify_example_link_symbol_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    example_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+    exercise_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+) -> None:
+    """Verify backticked crate-local Rust symbols on lesson lines linking to `examples/<crate>`
+    exist in the linked example crate (including workspace path deps) or inline lesson Rust blocks."""
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix != ".md"
+        or rel.name == "README.md"
+    ):
+        return
+
+    lesson_rust_syms = _collect_lesson_rust_block_symbols(text)
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        example_crates = _extract_linked_example_crates(line, file_path, repo_root)
+        if not example_crates:
+            continue
+        allowed_syms: Set[str] = set(lesson_rust_syms)
+        for crate_name in example_crates:
+            allowed_syms.update(
+                _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
+            )
+        exercise_crates, _ = _extract_linked_exercise_crates(line, file_path, repo_root)
+        for ex_crate in exercise_crates:
+            allowed_syms.update(
+                _get_exercise_crate_symbols(repo_root, ex_crate, exercise_symbols_cache)
+            )
+        crate_label = ", ".join(example_crates)
+        for sym in _extract_candidate_rust_symbols(
+            line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+        ):
+            if not _symbol_exists_in_crate(sym, allowed_syms):
+                errors.append(
+                    f"{rel}:{line_no}: example-symbol-drift lint: line references `{sym}` "
+                    f"which was not found in linked example crate `{crate_label}`"
+                )
+
+
+def verify_examples_readme_symbol_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    example_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+) -> None:
+    """Verify backticked crate-local Rust symbols in `examples/README.md` table rows exist
+    in the corresponding `examples/<crate>/` workspace member."""
+    readme_path = repo_root / "examples" / "README.md"
+    if not readme_path.is_file():
+        return
+
+    text = readme_path.read_text(encoding="utf-8")
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if not stripped.startswith("|") or MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+        crate_m = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+        if crate_m is None:
+            continue
+        crate_name = crate_m.group(1)
+        if not (repo_root / "examples" / crate_name).is_dir():
+            continue
+        crate_syms = _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
+        desc_cell = cells[2]
+        for sym in _extract_candidate_rust_symbols(
+            desc_cell, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+        ):
+            if not _symbol_exists_in_crate(sym, crate_syms):
+                errors.append(
+                    f"examples/README.md:{line_no}: example-symbol-drift lint: table row "
+                    f"references `{sym}` which was not found in example crate `{crate_name}`"
+                )
+
+
+def verify_workspace_primitive_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    exempt_pairs: frozenset[Tuple[str, str]] = frozenset(),
+) -> None:
+    """Verify every `examples/level-NN-*` dependency on `examples/*-primitives` is documented
+    in at least one Markdown file inside the corresponding `level-NN-*` directory."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+
+    level_dirs_by_num: Dict[str, pathlib.Path] = {}
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        m = _LEVEL_PREFIX_RE.match(entry.name)
+        if m is not None:
+            level_dirs_by_num[m.group(1)] = entry
+
+    level_text_cache: Dict[str, str] = {}
+    for crate_dir in sorted(examples_dir.iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        m = _LEVEL_PREFIX_RE.match(crate_dir.name)
+        if m is None:
+            continue
+        level_num = m.group(1)
+        level_dir = level_dirs_by_num.get(level_num)
+        if level_dir is None:
+            continue
+
+        for dep_dir in _iter_local_workspace_path_deps(crate_dir, repo_root):
+            prim_name = dep_dir.name
+            if not prim_name.endswith("-primitives"):
+                continue
+            if (crate_dir.name, prim_name) in exempt_pairs:
+                continue
+            if level_num not in level_text_cache:
+                level_text_cache[level_num] = "\n".join(
+                    md.read_text(encoding="utf-8")
+                    for md in sorted(level_dir.glob("*.md"))
+                    if md.is_file()
+                )
+            combined = level_text_cache[level_num]
+            prim_ident = prim_name.replace("-", "_")
+            if prim_name not in combined and prim_ident not in combined:
+                errors.append(
+                    f"{level_dir.name}: workspace-primitive-coverage lint: example crate "
+                    f"`examples/{crate_dir.name}` depends on `examples/{prim_name}` "
+                    f"but no lesson/README in `{level_dir.name}/` documents `{prim_name}`"
+                )
+
+
+_PAE_DEF_IN_RUST_RE = re.compile(r"\bfn\s+(?:pae|encode_pae|encode_kv_transcript)\s*\(")
+_TOKEN_PRIM_CONST_RE = re.compile(
+    r"\bpub\s+const\s+(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*:\s*u64\s*=\s*([0-9_]+)\s*;"
+)
+_LESSON_CONST_VAL_RE = re.compile(
+    r"\b(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*=\s*([0-9_]+)\b"
+)
+
+
+def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
+    blocks: List[Tuple[int, str]] = []
+    in_rust = False
+    fence_char = ""
+    fence_len = 0
+    start_line = 0
+    buf: List[str] = []
+    for idx, raw_line in enumerate(text.splitlines(), 1):
+        if not in_rust:
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fc, fl, info = opened
+                tokens = info.strip().split()
+                if tokens and tokens[0] == "rust":
+                    in_rust = True
+                    fence_char, fence_len = fc, fl
+                    start_line = idx
+                    buf = []
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                blocks.append((start_line, "\n".join(buf)))
+                in_rust = False
+                buf = []
+            else:
+                buf.append(raw_line)
+    return blocks
+
+
+def _has_jwt_vs_paseto_table(text: str) -> bool:
+    for _, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if not stripped.startswith("|") or MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) >= 3:
+            has_jwt = any("JWT" in c for c in cells)
+            has_paseto = any("PASETO" in c for c in cells)
+            if has_jwt and has_paseto:
+                return True
+    return False
+
+
+def verify_canonical_auth_ownership(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce canonical auth ownership boundaries, standalone anchors/cross-links,
+    size budgets, and `token-primitives` constant parity across Lessons 5.3, 6.1, and 9.2b."""
+    l53 = repo_root / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md"
+    l61 = repo_root / "level-06-web-and-application-security" / "01-authentication-identity-and-ato.md"
+    l92b = (
+        repo_root
+        / "level-09-networking-crypto-and-pqc"
+        / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+    )
+    if not (l53.is_file() and l61.is_file() and l92b.is_file()):
+        return
+
+    t53 = l53.read_text(encoding="utf-8")
+    t61 = l61.read_text(encoding="utf-8")
+    t92b = l92b.read_text(encoding="utf-8")
+
+    # 1. Runnable PAE framing code belongs only in Lesson 9.2b.
+    for path, txt in ((l53, t53), (l61, t61)):
+        rel = path.relative_to(repo_root)
+        for start_line, body in _extract_rust_block_bodies_with_lines(txt):
+            if _PAE_DEF_IN_RUST_RE.search(body):
+                errors.append(
+                    f"{rel}:{start_line}: auth-ownership lint: runnable PAE framing code "
+                    "belongs canonically in Lesson 9.2b; keep only a conceptual anchor and link"
+                )
+    if not any(_PAE_DEF_IN_RUST_RE.search(body) for _, body in _extract_rust_block_bodies_with_lines(t92b)):
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 9.2b "
+            "must include the runnable PAE framing implementation"
+        )
+
+    # 2. Full JWT vs PASETO v4 comparison table belongs only in Lesson 9.2b.
+    for path, txt in ((l53, t53), (l61, t61)):
+        if _has_jwt_vs_paseto_table(txt):
+            errors.append(
+                f"{path.relative_to(repo_root)}:1: auth-ownership lint: full JWT vs PASETO v4 "
+                "comparison table belongs canonically in Lesson 9.2b; keep only a brief selection rule and link"
+            )
+    if not _has_jwt_vs_paseto_table(t92b):
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 9.2b "
+            "must contain the JWT vs PASETO v4 comparison table"
+        )
+
+    # 3. 3-layer JWKS Cancel-Safety + Single-Flight runtime spec belongs only in Lesson 5.3.
+    for path, txt in ((l61, t61), (l92b, t92b)):
+        prose = "\n".join(line for _, line in strip_fenced_blocks_for_links(txt))
+        if "Cancel-Safety" in prose and any(
+            marker in prose for marker in ("send_replace", "refresh_gate", "TimeoutLayer", "Pre-Lookup Gate")
+        ):
+            errors.append(
+                f"{path.relative_to(repo_root)}:1: auth-ownership lint: 3-layer JWKS "
+                "Cancel-Safety + Single-Flight runtime spec belongs canonically in Lesson 5.3"
+            )
+    prose53 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t53))
+    if "Cancel-Safety" not in prose53 or "Single-Flight" not in prose53:
+        errors.append(
+            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 5.3 "
+            "must document the 3-layer JWKS Cancel-Safety + Single-Flight runtime spec"
+        )
+
+    # 4. Standalone conceptual anchors and cross-links between the three lessons.
+    if "02b-cryptographic-token-security-jwt-paseto-oauth.md" not in t53 or "PAE" not in prose53:
+        errors.append(
+            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 must keep a "
+            "standalone PAE conceptual anchor and cross-link to Lesson 9.2b"
+        )
+    if "01-authentication-identity-and-ato.md" not in t53:
+        errors.append(
+            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 must cross-link "
+            "to Lesson 6.1 for the canonical JWT/OAuth/ATO attack matrix"
+        )
+    if "03-auth-oauth2-oidc-jwt-paseto.md" not in t92b or "JWKS" not in t92b:
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b must keep a "
+            "standalone JWKS summary anchor and cross-link to Lesson 5.3"
+        )
+    if "01-authentication-identity-and-ato.md" not in t92b:
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b must cross-link "
+            "to Lesson 6.1"
+        )
+    if (
+        "03-auth-oauth2-oidc-jwt-paseto.md" not in t61
+        or "02b-cryptographic-token-security-jwt-paseto-oauth.md" not in t61
+    ):
+        errors.append(
+            f"{l61.relative_to(repo_root)}:1: auth-ownership lint: Lesson 6.1 must cross-link "
+            "to Lessons 5.3 and 9.2b"
+        )
+
+    # 5. Size budgets: Lesson 5.3 < 600 lines; every Rust block in L5.3 and L9.2b <= 70 lines.
+    l53_lines = len(t53.splitlines())
+    if l53_lines >= 600:
+        errors.append(
+            f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 has {l53_lines} lines "
+            "(must be < 600 lines)"
+        )
+    for path, txt in ((l53, t53), (l92b, t92b)):
+        rel = path.relative_to(repo_root)
+        for start_line, body in _extract_rust_block_bodies_with_lines(txt):
+            n_lines = len(body.splitlines())
+            if n_lines > 70:
+                errors.append(
+                    f"{rel}:{start_line}: auth-ownership lint: Rust block has {n_lines} lines "
+                    "(auth lesson budget is <= 70 lines)"
+                )
+
+    # 6. `token-primitives` constant parity across L5.3, L6.1, L9.2b.
+    jwt_rs = repo_root / "examples" / "token-primitives" / "src" / "jwt.rs"
+    if jwt_rs.is_file():
+        jwt_src = jwt_rs.read_text(encoding="utf-8")
+        expected_consts: Dict[str, int] = {
+            m.group(1): int(m.group(2).replace("_", ""))
+            for m in _TOKEN_PRIM_CONST_RE.finditer(jwt_src)
+        }
+        for path, txt in ((l53, t53), (l61, t61), (l92b, t92b)):
+            rel = path.relative_to(repo_root)
+            for line_no, line in enumerate(txt.splitlines(), 1):
+                for m in _LESSON_CONST_VAL_RE.finditer(line):
+                    cname = m.group(1)
+                    if cname not in expected_consts:
+                        continue
+                    got_val = int(m.group(2).replace("_", ""))
+                    if got_val != expected_consts[cname]:
+                        errors.append(
+                            f"{rel}:{line_no}: auth-ownership lint: `{cname} = {m.group(2)}` "
+                            f"drifts from examples/token-primitives/src/jwt.rs "
+                            f"(expected {expected_consts[cname]})"
+                        )
 
 
 def verify_rust_block_length(
@@ -7960,6 +8492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     errors: List[str] = []
     heading_cache: Dict[pathlib.Path, Set[str]] = {}
     exercise_symbol_cache: Dict[str, Set[str]] = {}
+    example_symbol_cache: Dict[str, Set[str]] = {}
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
     crate_features_map = collect_crate_features_map(repo_root) if run_standard else {}
@@ -8046,6 +8579,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                         repo_root,
                         errors,
                         crate_symbols_cache=exercise_symbol_cache,
+                    )
+                    verify_example_link_symbol_parity(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        example_symbols_cache=example_symbol_cache,
+                        exercise_symbols_cache=exercise_symbol_cache,
                     )
                     verify_lesson_table_row_length(
                         md_file,
@@ -8155,6 +8696,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 errors,
                 crate_symbols_cache=exercise_symbol_cache,
             )
+            verify_examples_readme_symbol_parity(
+                repo_root,
+                errors,
+                example_symbols_cache=example_symbol_cache,
+            )
+            verify_workspace_primitive_coverage(
+                repo_root,
+                errors,
+                exempt_pairs=WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS,
+            )
+            verify_canonical_auth_ownership(repo_root, errors)
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_unsafe_code_governance(repo_root, errors)
