@@ -109,43 +109,44 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use std::ops::RangeBounds;
 
-/// معرّف مستخدم موجب (`Newtype` يمنع خلطه مع `TaskId`).
+/// معرّف مستخدم موجب (`Newtype` بتمثيل شفاف وفجوة صفرية `NonZeroU64` يمنع خلطه مع `TaskId`).
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UserId(u64);
+pub struct UserId(NonZeroU64);
 
 impl UserId {
     /// ينشئ معرّف مستخدم صالحًا (`id > 0`).
     pub fn new(id: u64) -> Result<Self, AuthError> {
-        if id == 0 {
-            return Err(AuthError::InvalidId("user_id"));
-        }
-        Ok(Self(id))
+        NonZeroU64::new(id)
+            .map(Self)
+            .ok_or(AuthError::InvalidId("user_id"))
     }
 
     /// يعيد القيمة الرقمية الداخلية للمعرّف.
     pub fn get(self) -> u64 {
-        self.0
+        self.0.get()
     }
 }
 
-/// معرّف مهمة موجب (`Newtype` يمنع خلطه مع `UserId`).
+/// معرّف مهمة موجب (`Newtype` بتمثيل شفاف وفجوة صفرية `NonZeroU64` يمنع خلطه مع `UserId`).
+#[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TaskId(u64);
+pub struct TaskId(NonZeroU64);
 
 impl TaskId {
     /// ينشئ معرّف مهمة صالحًا (`id > 0`).
     pub fn new(id: u64) -> Result<Self, AuthError> {
-        if id == 0 {
-            return Err(AuthError::InvalidId("task_id"));
-        }
-        Ok(Self(id))
+        NonZeroU64::new(id)
+            .map(Self)
+            .ok_or(AuthError::InvalidId("task_id"))
     }
 
     /// يعيد القيمة الرقمية الداخلية للمعرّف.
     pub fn get(self) -> u64 {
-        self.0
+        self.0.get()
     }
 }
 
@@ -882,6 +883,14 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<Session<Unauthenticated>>(),
             std::mem::size_of::<Session<Authenticated>>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<UserId>>(),
+            std::mem::size_of::<u64>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<TaskId>>(),
+            std::mem::size_of::<u64>()
         );
     }
 }

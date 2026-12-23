@@ -69,6 +69,18 @@ fn main() {
 
 - `ValidPort(u16)` مع `#[repr(transparent)]` يفرض قاعدة النطاق (`p >= 1024`) عند نقطة الإنشاء الوحيدة (*Parse, don't validate*)، فلا تحتاج الدوال المستهلِكة إلى إعادة التحقق.
 - `mod sealed` و`PhantomData<fn() -> State>` يغلقان مجموعة الحالات داخل الوحدة `auth` بصفر بايت إضافية، ويحصران `read_secret()` على `Session<Authenticated>` فقط.
+
+يوضح المخطط التالي كيف يفرض `Typestate` المختوم انتقالًا خطيًا أحادي الاتجاه يستهلك الحالة السابقة بالملكية (`self`) ويمنع القفز أو التزوير وقت الترجمة:
+
+```text
+  Session::new(user)          authenticate(self, token)         revoke(self)
+  ──────────────────► ┌─────────────────────────┐ ───────────► ┌───────────────────────┐ ──────────► ┌──────────────────┐
+                      │ Session<Unauthenticated>│              │ Session<Authenticated>│             │ Session<Revoked> │
+                      └─────────────────────────┘              └───────────────────────┘             └──────────────────┘
+                        ✗ read_secret()  -> E0599                ✓ read_secret(&self)                  ✗ read_secret() -> E0599
+                        ✗ تزوير الحقول   -> E0451                ✗ إعادة authenticate -> E0382         ✗ إعادة استخدام  -> E0382
+```
+
 - **توقّع قبل القراءة:** ماذا يحدث عند استدعاء `read_secret()` مباشرةً على `auth::Session::new()` قبل المرور بـ `authenticate(...)`؟
 
 ### خطأ قريب (Near-Miss)

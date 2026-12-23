@@ -1,6 +1,6 @@
 # 2.2ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع
 
-نمط `Typestate` و `Newtype` **ينهار أمنيًا بالكامل** عبر حدود الوحدات والحزم (`Crates`) إذا تركت الحقول `pub` أو سمة الحالة مفتوحة للتنفيذ الخارجي؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و**الباني المؤمَّن بالأنواع (`Typestate Builder`)**، و**البرمجة على مستوى الأنواع (`PhantomData` + `const generics`)** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن، ومنع `Clone`/`Deserialize` غير المحروس).
+نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
 **خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع ضد تزوير `Typestate`، وبناء `Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج الأمنية (`Timing Side-Channel`، `Clone`/`Default`، وفخ `Deserialize`).
 
@@ -193,6 +193,21 @@ fn main() {
 - بعكس `auth_vulnerable` أعلاه، يختم `tls_builder` حالتي `Missing(())` و`Set(())` عبر `mod sealed` ويخفي حقول الباني حتى يستحيل القفز إلى `<Set, Set>` دون تمرير القيم الفعلية.
 - كل دالة ضبط تستهلك `self` وتنقل معامل نوع واحدًا فقط (`Missing -> Set`)، ما يزيل `Result` و`panic!` من `build(self)` بالكامل.
 
+يعرض المخطط التالي شبكة الانتقالات المسموحة لباني الحقلين الإلزاميين وكيف يحصر المترجم `build(self)` في العقدة النهائية وحدها:
+
+```text
+                    .host(self, ..)
+    <Missing, Missing> ───────────────► <Set, Missing>
+           │                                   │
+     .port(self, ..)                     .port(self, ..)
+           ▼                                   ▼
+    <Missing, Set>  ─────────────────►   <Set, Set> ──► .build(self) -> TlsConfig
+                    .host(self, ..)
+    (أي استدعاء لـ .build() قبل <Set, Set> أو تكرار .host() يُرفض وقت الترجمة بـ E0599)
+```
+
+يُجسّد المثال التالي تطبيق هذه الشبكة كاملًا داخل وحدة `tls_builder` مع ختم `FieldState` وحجب حقول الباني:
+
 ```rust
 mod tls_builder {
     use std::marker::PhantomData;
@@ -372,11 +387,10 @@ fn main() {
 }
 ```
 
-2. **خطر اشتقاق `Clone` أو `Copy` أو `Default` على مقابض `Typestate` الأفينية:**
-   قوة `Typestate` الأمنية تعتمد على أن المقبض **أحادي الاستخدام (`Affine`)** يُستهلك عند الانتقال (`self`). إذا أضفت `#[derive(Clone)]` أو `#[derive(Copy)]` إلى `Session<Unauthenticated>` أو `Payment<Pending>`، يستطيع المستدعي استنساخ المقبض قبل الانتقال وتكرار العملية مرتين (**ثغرة إعادة الإرسال / تضاعف الحالة — Replay / State Duplication**)! كما أن اشتقاق `#[derive(Default)]` قد يبني حالة غير صالحة أو يقفز فوق مُنشئ التحقق (`new`).
+2. **خطر اشتقاق `Clone` أو `Copy` أو `Default` على مقابض `Typestate` الأفينية:** تعتمد سلامة `Typestate` على استهلاك المقبض مرة واحدة عبر `self`؛ فاشتقاق `Clone` أو `Copy` يسمح باستنساخه قبل الانتقال وتكرار العملية (**Replay / State Duplication**)، بينما قد يبني `Default` حالة غير صالحة متجاوزًا `new`.
 
-3. **ثغرة `#[derive(Deserialize)]` على هياكل `Newtype` مع `serde`:**
-   إضافة `#[derive(serde::Deserialize)]` مباشرةً على `struct ValidPort(u16);` **تلتفّ بالكامل حول المُنشئ الذكي `ValidPort::new`** لأن ماكرو `serde` يبني الهيكل مباشرةً من البيانات الخام — فيسمح لمدخل JSON مثل `0` بإنتاج `ValidPort(0)` غير صالح! الحل الإلزامي هو توجيه فك التسلسل عبر `TryFrom` باستخدام **`#[serde(try_from = "u16")]`** (أو كتابة `Deserialize` يدويًا):
+3. **ثغرة `#[derive(Deserialize)]` على `Newtype` ودور `From`/`TryFrom`:**
+   توفّر المكتبة القياسية `From<T>` للتحويلات المضمونة النجاح و`TryFrom<T>` للتحويلات القابلة للفشل (`Result<Self, Self::Error>`). اشتقاق `Deserialize` مباشرةً على `struct ValidPort(u16);` يلتفّ حول `new` ويقبل `0` من JSON؛ والحل الإلزامي هو توجيه فك التسلسل عبر `TryFrom` باستخدام **`#[serde(try_from = "u16")]`**:
 
 ```rust
 // [خارجي: يتطلب حزمة serde]
