@@ -413,11 +413,735 @@ mod tests {
         assert_eq!(pair.remaining(), 0);
     }
 
+    fn is_ident_continue_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn consume_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+        if i > 0 && is_ident_continue_byte(bytes[i - 1]) {
+            return None;
+        }
+        let prefix_end = if bytes[i] == b'r' {
+            i + 1
+        } else if (bytes[i] == b'b' || bytes[i] == b'c')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'r'
+        {
+            i + 2
+        } else {
+            return None;
+        };
+
+        let mut j = prefix_end;
+        while j < bytes.len() && bytes[j] == b'#' {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'"' {
+            return None;
+        }
+
+        let hashes = j - prefix_end;
+        j += 1;
+        while j < bytes.len() {
+            if bytes[j] == b'"' {
+                let mut k = j + 1;
+                let mut matched = 0;
+                while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                    matched += 1;
+                    k += 1;
+                }
+                if matched == hashes {
+                    return Some(k);
+                }
+            }
+            j += 1;
+        }
+
+        Some(bytes.len())
+    }
+
+    fn consume_char_or_byte_literal(src: &str, i: usize) -> Option<usize> {
+        let bytes = src.as_bytes();
+        let (is_byte, quote_idx) = if bytes[i] == b'\'' {
+            (false, i)
+        } else if bytes[i] == b'b'
+            && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'\''
+        {
+            (true, i + 1)
+        } else {
+            return None;
+        };
+
+        let content_start = quote_idx + 1;
+        if content_start >= bytes.len() {
+            return None;
+        }
+
+        if bytes[content_start] == b'\\' {
+            let esc_start = content_start + 1;
+            if esc_start >= bytes.len() {
+                return None;
+            }
+            let after_esc = match bytes[esc_start] {
+                b'x' => {
+                    if esc_start + 3 <= bytes.len()
+                        && bytes[esc_start + 1].is_ascii_hexdigit()
+                        && bytes[esc_start + 2].is_ascii_hexdigit()
+                    {
+                        esc_start + 3
+                    } else {
+                        return None;
+                    }
+                }
+                b'u' if !is_byte && esc_start + 1 < bytes.len() && bytes[esc_start + 1] == b'{' => {
+                    let mut k = esc_start + 2;
+                    let mut has_hex = false;
+                    while k < bytes.len() && (bytes[k].is_ascii_hexdigit() || bytes[k] == b'_') {
+                        if bytes[k].is_ascii_hexdigit() {
+                            has_hex = true;
+                        }
+                        k += 1;
+                    }
+                    if has_hex && k < bytes.len() && bytes[k] == b'}' {
+                        k + 1
+                    } else {
+                        return None;
+                    }
+                }
+                b'n' | b'r' | b't' | b'\\' | b'0' | b'\'' | b'"' => esc_start + 1,
+                _ => return None,
+            };
+            if after_esc < bytes.len() && bytes[after_esc] == b'\'' {
+                return Some(after_esc + 1);
+            }
+            return None;
+        }
+
+        let ch = src[content_start..].chars().next()?;
+        if ch == '\'' || ch == '\n' || ch == '\r' || (is_byte && !ch.is_ascii()) {
+            return None;
+        }
+        let after_ch = content_start + ch.len_utf8();
+        if after_ch < bytes.len() && bytes[after_ch] == b'\'' {
+            Some(after_ch + 1)
+        } else {
+            None
+        }
+    }
+
+    fn consume_quoted_string(src: &str, i: usize) -> Option<usize> {
+        let bytes = src.as_bytes();
+        let quote_idx = if bytes[i] == b'"' {
+            i
+        } else if (bytes[i] == b'b' || bytes[i] == b'c')
+            && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'"'
+        {
+            i + 1
+        } else {
+            return None;
+        };
+
+        let mut j = quote_idx + 1;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' {
+                j += 1;
+                if j < bytes.len() {
+                    let escaped = src[j..].chars().next().expect("valid UTF-8 boundary");
+                    j += escaped.len_utf8();
+                }
+                continue;
+            }
+            if bytes[j] == b'"' {
+                return Some(j + 1);
+            }
+            let ch = src[j..].chars().next().expect("valid UTF-8 boundary");
+            j += ch.len_utf8();
+        }
+
+        Some(bytes.len())
+    }
+
+    /// يزيل تعليقات Rust (`//...` و `/* ... */` المتداخلة) مع الحفاظ على السلاسل النصية العادية والخام والمحارف والبايتات.
+    fn strip_rust_comments(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+
+            if let Some(end) = consume_raw_string(bytes, i) {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
+            }
+
+            if let Some(end) = consume_char_or_byte_literal(src, i) {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
+            }
+
+            if let Some(end) = consume_quoted_string(src, i) {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
+            }
+
+            let ch = src[i..].chars().next().expect("valid UTF-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+
+        out
+    }
+
+    /// يستبدل السلاسل النصية وحرفيات المحارف/البايتات بمسافات في شيفرة مجردة من التعليقات.
+    fn mask_rust_literals(code: &str) -> String {
+        let bytes = code.as_bytes();
+        let mut out = String::with_capacity(code.len());
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if let Some(end) = consume_raw_string(bytes, i)
+                .or_else(|| consume_char_or_byte_literal(code, i))
+                .or_else(|| consume_quoted_string(code, i))
+            {
+                for b in &bytes[i..end] {
+                    out.push(if *b == b'\n' { '\n' } else { ' ' });
+                }
+                i = end;
+                continue;
+            }
+
+            let ch = code[i..].chars().next().expect("valid UTF-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+
+        out
+    }
+
+    /// يضغط المسافات المتتالية إلى مسافة واحدة ويزيل المسافات المحيطة بـ `(`, `)`, `;`, `,` لتوحيد المطابقة.
+    fn compact_tokens(code: &str) -> String {
+        let mut out = String::with_capacity(code.len());
+        let mut prev_space = false;
+        for ch in code.chars() {
+            if ch.is_whitespace() {
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                if matches!(ch, '(' | ')' | ';' | ',') && out.ends_with(' ') {
+                    out.pop();
+                }
+                out.push(ch);
+                prev_space = matches!(ch, '(');
+            }
+        }
+        out
+    }
+
+    /// يتحقق من وجود معرّف أو كلمة محجوزة بحدود كلمة كاملة داخل شيفرة مقنّعة الحرفيات.
+    fn contains_ident(masked_code: &str, ident: &str) -> bool {
+        let bytes = masked_code.as_bytes();
+        let needle = ident.as_bytes();
+        if needle.is_empty() || needle.len() > bytes.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i + needle.len() <= bytes.len() {
+            if &bytes[i..i + needle.len()] == needle
+                && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+                && (i + needle.len() == bytes.len()
+                    || !is_ident_continue_byte(bytes[i + needle.len()]))
+            {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// يستخرج جسم الدالة المتوازن بالأقواس المعقوفة `fn <fn_name>(...) { ... }` مع تخطي الحرفيات.
+    fn extract_fn_body<'a>(stripped: &'a str, fn_name: &str) -> Option<&'a str> {
+        let bytes = stripped.as_bytes();
+        let name_bytes = fn_name.as_bytes();
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if let Some(end) = consume_raw_string(bytes, i)
+                .or_else(|| consume_char_or_byte_literal(stripped, i))
+                .or_else(|| consume_quoted_string(stripped, i))
+            {
+                i = end;
+                continue;
+            }
+
+            let is_fn_kw = i + 2 <= bytes.len()
+                && &bytes[i..i + 2] == b"fn"
+                && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+                && (i + 2 == bytes.len() || !is_ident_continue_byte(bytes[i + 2]));
+
+            if is_fn_kw {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j + name_bytes.len() <= bytes.len()
+                    && &bytes[j..j + name_bytes.len()] == name_bytes
+                    && (j + name_bytes.len() == bytes.len()
+                        || !is_ident_continue_byte(bytes[j + name_bytes.len()]))
+                {
+                    let mut k = j + name_bytes.len();
+                    let mut paren_depth = 0usize;
+                    let mut bracket_depth = 0usize;
+                    let mut body_open = None;
+                    while k < bytes.len() {
+                        if let Some(end) = consume_raw_string(bytes, k)
+                            .or_else(|| consume_char_or_byte_literal(stripped, k))
+                            .or_else(|| consume_quoted_string(stripped, k))
+                        {
+                            k = end;
+                            continue;
+                        }
+                        match bytes[k] {
+                            b'(' => paren_depth += 1,
+                            b')' => paren_depth = paren_depth.saturating_sub(1),
+                            b'[' => bracket_depth += 1,
+                            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                            b'{' if paren_depth == 0 && bracket_depth == 0 => {
+                                body_open = Some(k);
+                                break;
+                            }
+                            b';' if paren_depth == 0 && bracket_depth == 0 => break,
+                            _ => {}
+                        }
+                        let ch = stripped[k..].chars().next().expect("valid UTF-8 boundary");
+                        k += ch.len_utf8();
+                    }
+
+                    if let Some(open_idx) = body_open {
+                        let mut depth = 1usize;
+                        let mut m = open_idx + 1;
+                        while m < bytes.len() {
+                            if let Some(end) = consume_raw_string(bytes, m)
+                                .or_else(|| consume_char_or_byte_literal(stripped, m))
+                                .or_else(|| consume_quoted_string(stripped, m))
+                            {
+                                m = end;
+                                continue;
+                            }
+                            match bytes[m] {
+                                b'{' => depth += 1,
+                                b'}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        return Some(&stripped[open_idx + 1..m]);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            let ch = stripped[m..].chars().next().expect("valid UTF-8 boundary");
+                            m += ch.len_utf8();
+                        }
+                        return None;
+                    }
+                }
+            }
+
+            let ch = stripped[i..].chars().next().expect("valid UTF-8 boundary");
+            i += ch.len_utf8();
+        }
+
+        None
+    }
+
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let stripped = strip_rust_comments(raw_src);
+        let masked = mask_rust_literals(&stripped);
+        let compact_masked = compact_tokens(&masked);
+
+        match file_name {
+            "01_rc_not_send.rs" => {
+                if !contains_ident(&masked, "Arc") || !compact_masked.contains("thread::spawn(") {
+                    return Err(
+                        "انتهاك ثابت التدريب 01: يجب استخدام `Arc` مع `thread::spawn` لمشاركة النص عبر الخيط دون نسخه."
+                            .to_string(),
+                    );
+                }
+                if !compact_masked.contains("assert_eq!(") {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 01: يجب الإبقاء على تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                for required in ["\"worker-payload:ok\"", "\"worker-payload\""] {
+                    if !stripped.contains(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 01: يجب الإبقاء على التحقق من {required}."
+                        ));
+                    }
+                }
+            }
+            "02_refcell_not_sync.rs" => {
+                if !contains_ident(&masked, "Arc") || !compact_masked.contains("thread::spawn(") {
+                    return Err(
+                        "انتهاك ثابت التدريب 02: يجب الإبقاء على `Arc` وتوليد الخيوط عبر `thread::spawn`."
+                            .to_string(),
+                    );
+                }
+                if !compact_masked.contains("assert_eq!(")
+                    || !contains_ident(&masked, "100")
+                    || !contains_ident(&masked, "200")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 02: يجب الإبقاء على حلقة الزيادة `100` والتحقق النهائي `assert_eq!(..., 200)`."
+                            .to_string(),
+                    );
+                }
+            }
+            "03_scoped_vs_static_lifetime.rs" => {
+                let Some(fn_body) = extract_fn_body(&stripped, "parallel_sum") else {
+                    return Err(
+                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn parallel_sum` بجسم متوازن."
+                            .to_string(),
+                    );
+                };
+                let masked_body = mask_rust_literals(fn_body);
+                let compact_body = compact_tokens(&masked_body);
+                if !compact_body.contains("scope(") || !compact_body.contains(".spawn(") {
+                    return Err(
+                        "انتهاك ثابت التدريب 03: يجب استخدام `thread::scope` مع `.spawn(...)` داخل `parallel_sum`."
+                            .to_string(),
+                    );
+                }
+                if contains_ident(&masked_body, "Arc")
+                    || compact_body.contains(".to_vec()")
+                    || compact_body.contains(".to_owned()")
+                {
+                    return Err(
+                        "انتهاك قيد التدريب 03: يُمنع نسخ الشريحة أو استخدام `Arc`؛ استعر الشريحة مباشرةً عبر `thread::scope`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = extract_fn_body(&stripped, "main") else {
+                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
+                };
+                let masked_main = mask_rust_literals(main_body);
+                if !contains_ident(&masked_main, "parallel_sum")
+                    || !compact_tokens(&masked_main).contains("assert_eq!(")
+                    || !contains_ident(&masked_main, "210")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 03: يجب الإبقاء على استدعاء `parallel_sum` و`assert_eq!(..., 210)` داخل `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_pin_unpin_self_ref.rs" => {
+                if contains_ident(&masked, "unsafe") {
+                    return Err(
+                        "انتهاك قيد التدريب 04: يُمنع استخدام `unsafe`؛ ثبّت الـ `Future` على المكدّس بأمان عبر `pin!`."
+                            .to_string(),
+                    );
+                }
+                if !contains_ident(&masked, "PhantomPinned")
+                    || !compact_masked.contains("impl Future for PinnedCountdown")
+                {
+                    return Err(
+                        "انتهاك ثابت التدريب 04: يجب الإبقاء على `PhantomPinned` وتطبيق `impl Future for PinnedCountdown`."
+                            .to_string(),
+                    );
+                }
+                let Some(fn_body) = extract_fn_body(&stripped, "drive_pinned") else {
+                    return Err(
+                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة `fn drive_pinned` بجسم متوازن."
+                            .to_string(),
+                    );
+                };
+                let masked_body = mask_rust_literals(fn_body);
+                let compact_body = compact_tokens(&masked_body);
+                if !compact_body.contains("pin!(") || !compact_body.contains(".poll(") {
+                    return Err(
+                        "انتهاك ثابت التدريب 04: يجب استخدام `pin!(...)` و`.poll(...)` داخل `drive_pinned`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = extract_fn_body(&stripped, "main") else {
+                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
+                };
+                let masked_main = mask_rust_literals(main_body);
+                if !contains_ident(&masked_main, "drive_pinned")
+                    || !compact_tokens(&masked_main).contains("assert_eq!(")
+                    || !contains_ident(&masked_main, "42")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 04: يجب الإبقاء على استدعاء `drive_pinned` و`assert_eq!(..., 42)` داخل `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            "05_mutex_guard_across_await.rs" => {
+                if extract_fn_body(&stripped, "assert_send").is_none()
+                    || !compact_masked.contains("Future + Send")
+                {
+                    return Err(
+                        "انتهاك ثابت التدريب 05: يجب الإبقاء على دالة التحقق `fn assert_send<F: Future + Send>`."
+                            .to_string(),
+                    );
+                }
+                let Some(fn_body) = extract_fn_body(&stripped, "record_and_yield") else {
+                    return Err(
+                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `async fn record_and_yield` بجسم متوازن."
+                            .to_string(),
+                    );
+                };
+                let masked_body = mask_rust_literals(fn_body);
+                let compact_body = compact_tokens(&masked_body);
+                if !compact_body.contains(".lock()") || !compact_body.contains(".await") {
+                    return Err(
+                        "انتهاك ثابت التدريب 05: يجب الإبقاء على قفل الـ `Mutex` (`.lock()`) ونقطة `.await` داخل `record_and_yield`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = extract_fn_body(&stripped, "main") else {
+                    return Err("انتهاك بنية التدريب 05: يجب الإبقاء على `fn main`.".to_string());
+                };
+                let masked_main = mask_rust_literals(main_body);
+                let compact_main = compact_tokens(&masked_main);
+                if !compact_main.contains("assert_send(")
+                    || !compact_main.contains("record_and_yield(")
+                    || !compact_main.contains("assert_eq!(")
+                    || !compact_main.contains("vec![1, 2, 3]")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 05: يجب الإبقاء على `assert_send(record_and_yield(...))` والتحقق من `vec![1, 2, 3]` داخل `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    /// فحص ذاتي لحارس التدريبات لضمان دقة إزالة التعليقات وتقنيع الحرفيات ورفض التحايل وقبول الحلول المرجعية.
+    fn assert_drill_harness_self_checks() {
+        // 1. دقة strip_rust_comments و mask_rust_literals مع الحرفيات الصعبة
+        let odd_byte_quote = "let q = b'\"';\n// \"hidden_comment\"\nlet ok = 1;";
+        let stripped_byte_quote = strip_rust_comments(odd_byte_quote);
+        assert!(
+            !stripped_byte_quote.contains("hidden_comment"),
+            "self-check: odd b'\"' must not invert comment stripping"
+        );
+        assert!(stripped_byte_quote.contains("b'\"'"));
+
+        let odd_char_quote =
+            "let q = '\"'; /* hidden_block */ let esc = ('\\'', b'\\\\', '\\u{22}', b'\\x22');";
+        let stripped_char_quote = strip_rust_comments(odd_char_quote);
+        assert!(
+            !stripped_char_quote.contains("hidden_block"),
+            "self-check: odd '\"' must not invert comment stripping"
+        );
+        assert!(stripped_char_quote.contains("'\\u{22}'"));
+
+        let raw_and_lifetimes = "fn f<'a>(s: &'a str) -> &'static str {\n    let _a = br#\"/* keep_br */\"#;\n    let _b = cr\"// keep_cr\";\n    'outer: loop { break 'outer \"ok\"; }\n} // strip_me\n";
+        let stripped_lifetimes = strip_rust_comments(raw_and_lifetimes);
+        assert!(stripped_lifetimes.contains("'a"));
+        assert!(stripped_lifetimes.contains("keep_br"));
+        assert!(stripped_lifetimes.contains("keep_cr"));
+        assert!(!stripped_lifetimes.contains("strip_me"));
+
+        // 2. رفض `fn main() {}` لجميع التدريبات الخمسة
+        let all_drills = [
+            "01_rc_not_send.rs",
+            "02_refcell_not_sync.rs",
+            "03_scoped_vs_static_lifetime.rs",
+            "04_pin_unpin_self_ref.rs",
+            "05_mutex_guard_across_await.rs",
+        ];
+        for drill in all_drills {
+            assert!(
+                verify_drill_source_invariants(drill, "fn main() {}").is_err(),
+                "self-check: empty fn main() {{}} must be rejected for {drill}"
+            );
+        }
+
+        // 3. قبول الحلول المرجعية الصحيحة ورفض محاولات التحايل لكل تدريب
+        let valid_01 = r#"
+use std::sync::Arc;
+use std::thread;
+fn main() {
+    let label = Arc::new(String::from("worker-payload"));
+    let worker_label = Arc::clone(&label);
+    let handle = thread::spawn(move || format!("{}:ok", worker_label));
+    assert_eq!(handle.join().unwrap(), "worker-payload:ok");
+    assert_eq!(label.as_str(), "worker-payload");
+}
+"#;
+        assert!(verify_drill_source_invariants("01_rc_not_send.rs", valid_01).is_ok());
+        let bypass_01 = r#"
+fn main() {
+    let _fake = "Arc thread::spawn assert_eq! \"worker-payload:ok\" \"worker-payload\"";
+}
+"#;
+        assert!(verify_drill_source_invariants("01_rc_not_send.rs", bypass_01).is_err());
+
+        let valid_02 = r#"
+use std::sync::{Arc, Mutex};
+use std::thread;
+fn main() {
+    let counter = Arc::new(Mutex::new(0u32));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            for _ in 0..100 { *c.lock().unwrap() += 1; }
+        }));
+    }
+    for h in handles { h.join().unwrap(); }
+    assert_eq!(*counter.lock().unwrap(), 200);
+}
+"#;
+        assert!(verify_drill_source_invariants("02_refcell_not_sync.rs", valid_02).is_ok());
+        let bypass_02 = "use std::sync::Arc; fn main() { let _ = Arc::new(200); assert_eq!(200, 200); /* thread::spawn( 100 */ }";
+        assert!(verify_drill_source_invariants("02_refcell_not_sync.rs", bypass_02).is_err());
+
+        let valid_03 = r#"
+use std::thread;
+fn parallel_sum(data: &[u32]) -> u32 {
+    let (left, right) = data.split_at(data.len() / 2);
+    thread::scope(|s| {
+        let h1 = s.spawn(|| left.iter().sum::<u32>());
+        let h2 = s.spawn(|| right.iter().sum::<u32>());
+        h1.join().unwrap() + h2.join().unwrap()
+    })
+}
+fn main() {
+    let nums = [10, 20, 30, 40, 50, 60];
+    assert_eq!(parallel_sum(&nums), 210);
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("03_scoped_vs_static_lifetime.rs", valid_03).is_ok()
+        );
+        let bypass_03_arc = r#"
+use std::sync::Arc;
+fn parallel_sum(data: &[u32]) -> u32 {
+    let _a = Arc::new(data.to_vec());
+    std::thread::scope(|s| s.spawn(|| 210).join().unwrap())
+}
+fn main() { assert_eq!(parallel_sum(&[]), 210); }
+"#;
+        assert!(
+            verify_drill_source_invariants("03_scoped_vs_static_lifetime.rs", bypass_03_arc)
+                .is_err()
+        );
+
+        let valid_04 = r#"
+use std::future::Future;
+use std::marker::PhantomPinned;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+struct PinnedCountdown { remaining: u32, _pin: PhantomPinned }
+impl Future for PinnedCountdown {
+    type Output = u32;
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.remaining == 0 { Poll::Ready(42) } else { Poll::Pending }
+    }
+}
+fn drive_pinned<F: Future>(fut: F) -> F::Output {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pinned = pin!(fut);
+    loop {
+        if let Poll::Ready(val) = pinned.as_mut().poll(&mut cx) { return val; }
+    }
+}
+fn main() { assert_eq!(drive_pinned(PinnedCountdown { remaining: 0, _pin: PhantomPinned }), 42); }
+"#;
+        assert!(verify_drill_source_invariants("04_pin_unpin_self_ref.rs", valid_04).is_ok());
+        let bypass_04_unsafe = valid_04.replace(
+            "let mut pinned = pin!(fut);",
+            "let mut pinned = unsafe { Pin::new_unchecked(&mut fut) };",
+        );
+        assert!(
+            verify_drill_source_invariants("04_pin_unpin_self_ref.rs", &bypass_04_unsafe).is_err()
+        );
+
+        let valid_05 = r#"
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+async fn record_and_yield(log: Arc<Mutex<Vec<u32>>>, item: u32) -> usize {
+    let len = {
+        let mut guard = log.lock().unwrap();
+        guard.push(item);
+        guard.len()
+    };
+    std::future::ready(()).await;
+    len
+}
+fn assert_send<F: Future + Send>(fut: F) -> F { fut }
+fn main() {
+    let log = Arc::new(Mutex::new(vec![1, 2]));
+    let mut fut = std::pin::pin!(assert_send(record_and_yield(Arc::clone(&log), 3)));
+    let mut cx = Context::from_waker(Waker::noop());
+    let len = loop { if let Poll::Ready(val) = fut.as_mut().poll(&mut cx) { break val; } };
+    assert_eq!(len, 3);
+    assert_eq!(*log.lock().unwrap(), vec![1, 2, 3]);
+}
+"#;
+        assert!(verify_drill_source_invariants("05_mutex_guard_across_await.rs", valid_05).is_ok());
+        let bypass_05_no_await = valid_05.replace("std::future::ready(()).await;", "");
+        assert!(
+            verify_drill_source_invariants("05_mutex_guard_across_await.rs", &bypass_05_no_await)
+                .is_err()
+        );
+    }
+
     #[test]
     fn drills_compile_and_pass() {
         use std::fs;
         use std::path::Path;
         use std::process::Command;
+
+        assert_drill_harness_self_checks();
 
         let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
         let expected_drills = [
@@ -440,6 +1164,13 @@ mod tests {
         let mut failures = Vec::new();
         for file_name in expected_drills {
             let src_path = drills_dir.join(file_name);
+            let raw_src =
+                fs::read_to_string(&src_path).expect("قراءة ملف التدريب للتحقق من ثوابته");
+            if let Err(msg) = verify_drill_source_invariants(file_name, &raw_src) {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
             let bin_name = file_name.trim_end_matches(".rs");
             let bin_path = out_dir.join(bin_name);
 

@@ -10,7 +10,7 @@
 
 ## مثال عملي
 
-يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمطابقة وسم 16 بايت بزمن ثابت (`ct_tag_match_mask`)، وتبديل شرطي بلا تفرّع على كلمات `u32` (`ct_cswap_u32` المستخدم في سلّم Montgomery)، وحاوية مفتاح سري تصفّر ذاكرتها عبر `ptr::write_volatile` و`compiler_fence` داخل `Drop`:
+يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمطابقة وسم 16 بايت بزمن ثابت (`ct_tag_match_mask`)، وتبديل شرطي بلا تفرّع على كلمات `u32` (`ct_cswap_u32` المستخدم في سلّم Montgomery)، وجدول مفاتيح جولات مُنمَّط (`RoundKeySchedule`) يصفّر كلماته (`[u32; 8]`) ووسمه عبر `ptr::write_volatile` و `compiler_fence` داخل `Drop`:
 
 ```rust
 use std::ptr;
@@ -36,48 +36,53 @@ fn ct_cswap_u32(swap: u8, x: &mut u32, y: &mut u32) {
     *y ^= delta;
 }
 
-// 3) حاوية سرّ تصفّر ذاكرتها تلقائيًا عند الخروج من النطاق (مثل حزمة `zeroize`)
-struct SecretKey([u8; 32]);
-
-impl SecretKey {
-    fn new(bytes: [u8; 32]) -> Self { Self(bytes) }
-    fn tag_prefix(&self) -> &[u8; 16] {
-        self.0[..16].try_into().expect("32-byte key always has 16-byte prefix")
-    }
+// 3) جدول مفاتيح جولات مُنمَّط (`[u32; 8]` + وسم مصادقة) يصفّر ذاكرته تلقائيًا عند `Drop`
+struct RoundKeySchedule {
+    round_words: [u32; 8],
+    auth_tag: [u8; 16],
 }
 
-impl Drop for SecretKey {
+impl RoundKeySchedule {
+    fn new(round_words: [u32; 8], auth_tag: [u8; 16]) -> Self {
+        Self { round_words, auth_tag }
+    }
+    fn round_word(&self, idx: usize) -> u32 { self.round_words[idx] }
+    fn auth_tag(&self) -> &[u8; 16] { &self.auth_tag }
+}
+
+impl Drop for RoundKeySchedule {
     fn drop(&mut self) {
-        for byte in &mut self.0 {
-            // SAFETY: `byte` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store!
-            unsafe { ptr::write_volatile(byte, 0); }
+        // SAFETY: كل مرجع حصري وصالح؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store!
+        for word in &mut self.round_words {
+            unsafe { ptr::write_volatile(word, 0u32); }
         }
+        unsafe { ptr::write_volatile(&mut self.auth_tag, [0u8; 16]); }
         compiler_fence(Ordering::SeqCst); // يمنع إعادة ترتيب التصفير قبل انتهاء الاستخدام
     }
 }
 
 fn main() {
-    let key = SecretKey::new([0xAA; 32]);
+    let schedule = RoundKeySchedule::new([0x1122_3344, 0xAABB_CCDD, 0, 0, 0, 0, 0, 0], [0xAA; 16]);
     let same_tag = [0xAA; 16];
     let bad_tag = [0xAB; 16];
-    assert_eq!(ct_tag_match_mask(key.tag_prefix(), &same_tag), 0xFF);
-    assert_eq!(ct_tag_match_mask(key.tag_prefix(), &bad_tag), 0x00);
+    assert_eq!(ct_tag_match_mask(schedule.auth_tag(), &same_tag), 0xFF);
+    assert_eq!(ct_tag_match_mask(schedule.auth_tag(), &bad_tag), 0x00);
 
-    let (mut left, mut right) = (0x1122_3344u32, 0xAABB_CCDDu32);
+    let (mut left, mut right) = (schedule.round_word(0), schedule.round_word(1));
     ct_cswap_u32(0, &mut left, &mut right);
     assert_eq!((left, right), (0x1122_3344, 0xAABB_CCDD));
     ct_cswap_u32(1, &mut left, &mut right);
     assert_eq!((left, right), (0xAABB_CCDD, 0x1122_3344));
-    println!("constant-time tag mask & cswap passed; key will zeroize on drop");
-} // هنا يُستدعى Drop وتُمسح الـ 32 بايت حتميًا
+    println!("constant-time tag mask & cswap passed; schedule will zeroize on drop");
+} // هنا يُستدعى Drop وتُمسح كلمات الجولات والوسم حتميًا
 ```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
 
 - **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
 - **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن.
-- **`struct SecretKey([u8; 32]);` (Newtype بلا `Debug` وبـ `impl Drop`):** تغليف المصفوفة في هيكل صفّي (Tuple Struct) يخفي الحقل `.0` ويمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند خروج المفتاح من النطاق حتى أثناء فك المكدّس (`unwinding`).
-- **`unsafe { ptr::write_volatile(byte, 0); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u8` ضمنيًا إلى مؤشّر خام `*mut u8`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
+- **`struct RoundKeySchedule` (هيكل مُنمَّط بلا `Debug` وبـ `impl Drop`):** تغليف كلمات الجولات (`[u32; 8]`) والوسم في هيكل بحقول خاصة يمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند الخروج من النطاق حتى أثناء فك المكدّس (`unwinding`).
+- **`unsafe { ptr::write_volatile(word, 0u32); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u32` ضمنيًا إلى مؤشّر خام `*mut u32`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
 - **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
 
 ### خطأ قريب (Near-Miss)
@@ -488,7 +493,7 @@ fn main() {
 
 ## تحدي
 
-اكتب هيكلًا `SecretBytes(Vec<u8>)` يطبّق `Drop` لتصفير كل بايتاته عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)`، ويطبّق `Debug` بطباعة `SecretBytes([REDACTED])`، وتحقّق في `main` من أن `format!("{:?}", s)` لا يحتوي نص السر.
+اكتب هيكلًا `SecretKeyWords(Vec<u64>)` يطبّق `Drop` لتصفير كل كلماته عبر `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)`، ويطبّق `Debug` بطباعة `SecretKeyWords([REDACTED])`، وتحقّق في `main` من أن `format!("{:?}", s)` لا يكشف أي كلمة سرّية.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -498,29 +503,29 @@ use std::fmt;
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
 
-struct SecretBytes(Vec<u8>);
+struct SecretKeyWords(Vec<u64>);
 
-impl Drop for SecretBytes {
+impl Drop for SecretKeyWords {
     fn drop(&mut self) {
-        // ملاحظة: في الإنتاج استخدم `zeroize::Zeroizing<Vec<u8>>` لتصفير السعة الاحتياطية (len..capacity) أيضًا
-        for b in &mut self.0 {
-            // SAFETY: `b` مرجع صالح وحصري لبايت مهيّأ داخل Vec
-            unsafe { ptr::write_volatile(b, 0); }
+        // ملاحظة: في الإنتاج استخدم `zeroize::Zeroizing<Vec<u64>>` لتصفير السعة الاحتياطية (len..capacity) أيضًا
+        for word in &mut self.0 {
+            // SAFETY: `word` مرجع صالح وحصري لكلمة مهيّأة داخل Vec
+            unsafe { ptr::write_volatile(word, 0u64); }
         }
         compiler_fence(Ordering::SeqCst);
     }
 }
 
-impl fmt::Debug for SecretBytes {
+impl fmt::Debug for SecretKeyWords {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretBytes([REDACTED])")
+        f.write_str("SecretKeyWords([REDACTED])")
     }
 }
 
 fn main() {
-    let s = SecretBytes(b"super-secret".to_vec());
+    let s = SecretKeyWords(vec![0xDEAD_BEEF_CAFE_BABEu64, 0x0123_4567_89AB_CDEF]);
     let dbg = format!("{s:?}");
-    assert!(!dbg.contains("super-secret"));
+    assert_eq!(dbg, "SecretKeyWords([REDACTED])");
     println!("{dbg}");
 }
 ```
