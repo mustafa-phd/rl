@@ -10,6 +10,9 @@
 //! - `LoginRateLimiter` (`level-06-web-security::auth`)
 //! - `WebhookNonceState` (`level-06-web-security::protocol`)
 
+#[cfg(feature = "keyed")]
+pub mod keyed;
+
 use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};

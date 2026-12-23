@@ -1,9 +1,10 @@
 //! حراس الحجز الذرّي بمفتاح التكافؤ (`IdempotentReservationGuard`) والحصص الذرّية (`AtomicQuotaGuard`).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, ReservationKeyDomain};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
@@ -33,7 +34,7 @@ pub enum ReservationOutcome {
 struct GuardState {
     remaining: u64,
     next_seq: u64,
-    seen_keys: BoundedTtlStore<Arc<str>, u64>,
+    seen_keys: KeyedTtlStore<ReservationKeyDomain, u64>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
@@ -57,11 +58,13 @@ impl IdempotentReservationGuard {
 
     /// ينشئ حارسًا برصيد أولي محدد وسقف صريح لعدد مفاتيح التكافؤ المخزَّنة لمنع نمو الذاكرة بلا حد.
     pub fn with_max_keys(initial_balance: u64, max_keys: usize) -> Self {
+        let seen_keys = KeyedTtlStore::try_new(max_keys.max(1), OverflowPolicy::EvictSoonest)
+            .expect("OS CSPRNG must be available to initialize IdempotentReservationGuard");
         Self {
             state: Mutex::new(GuardState {
                 remaining: initial_balance,
                 next_seq: 1,
-                seen_keys: BoundedTtlStore::new(max_keys.max(1), OverflowPolicy::EvictSoonest),
+                seen_keys,
             }),
         }
     }
@@ -95,9 +98,7 @@ impl IdempotentReservationGuard {
         let seq = guard.next_seq;
         guard.next_seq = guard.next_seq.saturating_add(1);
         guard.remaining -= amount;
-        let _ = guard
-            .seen_keys
-            .insert(Arc::from(idempotency_key), amount, seq, 0);
+        let _ = guard.seen_keys.insert(idempotency_key, amount, seq, 0);
         Ok(ReservationOutcome::Reserved {
             remaining: guard.remaining,
         })
@@ -169,22 +170,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reservation_guard_shares_arc_keys_between_table_and_fifo_queue() {
+    fn reservation_guard_blinds_idempotency_keys_and_redacts_debug() {
         let guard = IdempotentReservationGuard::with_max_keys(100, 4);
         assert_eq!(
-            guard.reserve("res-key-1", 25),
+            guard.reserve("res-secret-key-1", 25),
             Ok(ReservationOutcome::Reserved { remaining: 75 })
         );
-        let state = guard.state.lock().unwrap();
-        let (map_key, _) = state
-            .seen_keys
-            .get_key_value("res-key-1")
-            .expect("reservation key must exist");
-        let queue_key = state
-            .seen_keys
-            .peek_expiry_key()
-            .expect("queue key must exist");
-        assert!(Arc::ptr_eq(map_key, queue_key));
-        assert_eq!(Arc::strong_count(map_key), 2);
+        assert_eq!(
+            guard.reserve("res-secret-key-1", 25),
+            Ok(ReservationOutcome::Replayed { remaining: 75 })
+        );
+        let rendered = format!("{guard:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("res-secret-key-1"));
     }
 }

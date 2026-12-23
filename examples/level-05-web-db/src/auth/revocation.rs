@@ -1,10 +1,11 @@
 //! قائمة رفض `jti` في الذاكرة محدودة السعة وواعية بالـ `TTL` وهامش انحراف الساعة (`RevocationStore`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use thiserror::Error;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -83,15 +84,15 @@ fn fast_len(packed: u64) -> usize {
 
 #[derive(Debug)]
 struct RevocationState {
-    store: BoundedTtlStore<Arc<str>, ()>,
+    store: KeyedTtlStore<JwtRevocationDomain, ()>,
     /// عند رفض قيد إلغاء جديد بسبب امتلاء السعة، تتحوّل القائمة إلى الفشل المغلق (`Fail-Closed`)
     /// حتى لا يمرّ رمز ملغًى تعذّر تسجيله.
     saturated: bool,
 }
 
-/// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة
-/// وسقف سعة صريح (`BoundedTtlStore<Arc<str>, ()>`) ومسار سريع ذرّي خالٍ من الأقفال (`AtomicU64`)
-/// لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق.
+/// قائمة رفض في الذاكرة مفهرسة ببصمة معرّف الرمز `jti` (`KeyedTtlStore<JwtRevocationDomain, ()>`)
+/// مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة وسقف سعة صريح ومسار سريع ذرّي خالٍ
+/// من الأقفال (`AtomicU64`) لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق.
 #[derive(Debug)]
 pub struct RevocationList {
     state: RwLock<RevocationState>,
@@ -120,9 +121,11 @@ impl RevocationList {
 
     /// ينشئ قائمة إلغاء فارغة بسقف سعة مخصّص وهامش الاحتفاظ الافتراضي.
     pub fn with_max_entries(max_entries: usize) -> Self {
+        let store = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+            .expect("OS CSPRNG must be available to initialize RevocationList");
         Self {
             state: RwLock::new(RevocationState {
-                store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+                store,
                 saturated: false,
             }),
             fast_state: AtomicU64::new(0),
@@ -136,9 +139,11 @@ impl RevocationList {
         max_entries: usize,
     ) -> Result<Self, RevocationError> {
         token_primitives::validate_jwt_leeway(max_leeway_secs)?;
+        let store = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+            .expect("OS CSPRNG must be available to initialize RevocationList");
         Ok(Self {
             state: RwLock::new(RevocationState {
-                store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+                store,
                 saturated: false,
             }),
             fast_state: AtomicU64::new(0),
@@ -178,11 +183,7 @@ impl RevocationList {
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
     pub fn revoke(&self, jti: impl AsRef<str>) {
         let mut guard = self.write_state();
-        if guard
-            .store
-            .insert_permanent(Arc::from(jti.as_ref()), ())
-            .is_err()
-        {
+        if guard.store.insert_permanent(jti.as_ref(), ()).is_err() {
             guard.saturated = true;
         }
         self.sync_fast_state(&guard);
@@ -206,11 +207,7 @@ impl RevocationList {
             }
             return;
         }
-        if guard
-            .store
-            .insert(Arc::from(jti), (), retain_until_unix, 0)
-            .is_err()
-        {
+        if guard.store.insert(jti, (), retain_until_unix, 0).is_err() {
             guard.saturated = true;
         }
         self.sync_fast_state(&guard);
@@ -321,21 +318,16 @@ mod tests {
     }
 
     #[test]
-    fn revocation_list_shares_arc_keys_between_table_and_expiry_queue() {
+    fn revocation_list_blinds_jti_keys_and_redacts_debug() {
         let list = RevocationList::with_max_entries(4);
-        list.revoke_until("jti-shared-1", 1_500);
+        list.revoke_until("jti-secret-blinded-1", 1_500);
 
-        let guard = list.read_state();
-        let (map_key, _) = guard
-            .store
-            .get_key_value("jti-shared-1")
-            .expect("revoked jti must exist in map");
-        let queue_key = guard
-            .store
-            .peek_expiry_key()
-            .expect("revoked jti must exist in expiry queue");
-        assert!(Arc::ptr_eq(map_key, queue_key));
-        assert_eq!(Arc::strong_count(map_key), 2);
+        assert!(list.is_revoked("jti-secret-blinded-1"));
+        assert!(list.is_revoked_at("jti-secret-blinded-1", 1_500));
+
+        let rendered = format!("{list:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("jti-secret-blinded-1"));
     }
 
     #[test]

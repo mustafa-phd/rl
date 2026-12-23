@@ -5,9 +5,8 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, OAuthStateDomain};
 use zeroize::ZeroizeOnDrop;
-
-use super::keyed_store::{KeyDomain, KeyedTtlStore};
 
 /// السقف الافتراضي لعدد حالات `OAuth` المعلّقة في الذاكرة.
 pub const DEFAULT_MAX_PENDING_OAUTH_STATES: usize = 10_000;
@@ -57,11 +56,6 @@ impl fmt::Debug for PendingOAuthState {
     }
 }
 
-struct OAuthStateDomain;
-impl KeyDomain for OAuthStateDomain {
-    const DOMAIN: &'static [u8] = b"level06.oauth.state";
-}
-
 /// حارس ضد هجوم `OAuth Mix-Up` و`Login CSRF` عبر ربط `state` بمعرّف الجلسة
 /// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207` داخل مخزن محدود السعة وواعٍ بالـ `TTL`.
 pub struct OAuthMixUpGuard {
@@ -93,7 +87,8 @@ impl OAuthMixUpGuard {
     /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
     pub fn with_capacity(max_states: usize) -> Self {
         Self {
-            pending_states: KeyedTtlStore::new(max_states, OverflowPolicy::RejectOnFull),
+            pending_states: KeyedTtlStore::try_new(max_states, OverflowPolicy::RejectOnFull)
+                .expect("OS CSPRNG must be available to initialize OAuthMixUpGuard"),
         }
     }
 

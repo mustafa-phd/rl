@@ -1,8 +1,8 @@
 //! محدِّد محاولات الدخول ثنائي الطبقة (`IP/Subnet` + الحساب) ضد التخمين و`Global Login DoS`.
 
-use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{KeyedTtlStore, LoginAccountRateLimitDomain, LoginIpRateLimitDomain};
 
 #[allow(unused_imports)]
 use super::otp::dummy_credential_work;
@@ -39,16 +39,16 @@ struct FailureState {
 /// 3. **منع تعداد المستخدمين (User Enumeration):** عند `account_exists == false` يجب على
 ///    المستدعي تنفيذ عمل وهمي متكافئ الزمن (مثل [`dummy_credential_work`] أو `Argon2id` وهمي)
 ///    وإرجاع رسالة خطأ موحّدة (`InvalidCredentials`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LoginRateLimiter {
     max_failures: u32,
     window_secs: u64,
     lockout_secs: u64,
-    records: BoundedTtlStore<Arc<str>, FailureState>,
+    records: KeyedTtlStore<LoginAccountRateLimitDomain, FailureState>,
     ip_max_failures: u32,
     ip_window_secs: u64,
     ip_lockout_secs: u64,
-    ip_records: BoundedTtlStore<Arc<str>, FailureState>,
+    ip_records: KeyedTtlStore<LoginIpRateLimitDomain, FailureState>,
 }
 
 impl LoginRateLimiter {
@@ -93,15 +93,21 @@ impl LoginRateLimiter {
         ip_lockout_secs: u64,
         ip_max_entries: usize,
     ) -> Self {
+        let records =
+            KeyedTtlStore::try_new(account_max_entries.max(1), OverflowPolicy::RejectOnFull)
+                .expect("OS CSPRNG must be available to initialize LoginRateLimiter");
+        let ip_records =
+            KeyedTtlStore::try_new(ip_max_entries.max(1), OverflowPolicy::RejectOnFull)
+                .expect("OS CSPRNG must be available to initialize LoginRateLimiter");
         Self {
             max_failures: account_max_failures.max(1),
             window_secs: account_window_secs.max(1),
             lockout_secs: account_lockout_secs.max(1),
-            records: BoundedTtlStore::new(account_max_entries.max(1), OverflowPolicy::RejectOnFull),
+            records,
             ip_max_failures: ip_max_failures.max(1),
             ip_window_secs: ip_window_secs.max(1),
             ip_lockout_secs: ip_lockout_secs.max(1),
-            ip_records: BoundedTtlStore::new(ip_max_entries.max(1), OverflowPolicy::RejectOnFull),
+            ip_records,
         }
     }
 
@@ -213,9 +219,7 @@ impl LoginRateLimiter {
                 self.ip_lockout_secs,
             );
             let exp = Self::entry_expires_at(&ip_state, self.ip_window_secs);
-            let _ = self
-                .ip_records
-                .insert(Arc::from(client_ip), ip_state, exp, now_unix);
+            let _ = self.ip_records.insert(client_ip, ip_state, exp, now_unix);
             locked
         };
 
@@ -336,11 +340,7 @@ impl LoginRateLimiter {
                 self.lockout_secs,
             );
             let exp = Self::entry_expires_at(&state, self.window_secs);
-            if self
-                .records
-                .insert(Arc::from(key), state, exp, now_unix)
-                .is_err()
-            {
+            if self.records.insert(key, state, exp, now_unix).is_err() {
                 let unlock_at = self
                     .saturated_unlock_at(now_unix)
                     .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
@@ -366,43 +366,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_rate_limiter_reuses_arc_keys_in_place_on_repeated_failures() {
+    fn login_rate_limiter_updates_failures_in_place_and_redacts_blinded_keys() {
         let mut limiter =
             LoginRateLimiter::with_ip_and_account_limits(3, 60, 120, 4, 5, 60, 120, 4);
         assert_eq!(
             limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_000),
             Ok(())
         );
-        let ip_key_before = Arc::clone(
-            limiter
-                .ip_records
-                .get_key_value("203.0.113.10")
-                .expect("ip key must exist")
-                .0,
-        );
-        let acct_key_before = Arc::clone(
-            limiter
-                .records
-                .get_key_value("alice@example.com")
-                .expect("account key must exist")
-                .0,
-        );
-
         assert_eq!(
             limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_001),
             Ok(())
         );
-        let (ip_key_after, ip_state) = limiter
-            .ip_records
-            .get_key_value("203.0.113.10")
-            .expect("ip key must remain");
-        let (acct_key_after, acct_state) = limiter
-            .records
-            .get_key_value("alice@example.com")
-            .expect("account key must remain");
-        assert!(Arc::ptr_eq(&ip_key_before, ip_key_after));
-        assert!(Arc::ptr_eq(&acct_key_before, acct_key_after));
-        assert_eq!(ip_state.failures, 2);
-        assert_eq!(acct_state.failures, 2);
+        assert_eq!(limiter.ip_records.get("203.0.113.10").unwrap().failures, 2);
+        assert_eq!(
+            limiter.records.get("alice@example.com").unwrap().failures,
+            2
+        );
+        let rendered = format!("{limiter:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("203.0.113.10"));
+        assert!(!rendered.contains("alice@example.com"));
     }
 }
