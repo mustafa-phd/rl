@@ -9018,5 +9018,105 @@ class TestExamplesTargetFeatureSafety(unittest.TestCase):
             self.assertNotIn("`commented_out`", errors[0])
 
 
+class TestSingleGlobalAllocHarness(unittest.TestCase):
+    def test_rl_alloc_counter_passes_unsafe_governance_and_global_alloc_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            harness_src = root / "examples" / "rl-alloc-counter" / "src"
+            harness_src.mkdir(parents=True)
+            (harness_src / "lib.rs").write_text(
+                "#![deny(unsafe_op_in_unsafe_fn)]\n"
+                "use std::alloc::{GlobalAlloc, Layout, System};\n"
+                "pub struct CountingAllocator;\n"
+                "unsafe impl GlobalAlloc for CountingAllocator {\n"
+                "    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {\n"
+                "        // SAFETY: delegated to System.\n"
+                "        unsafe { System.alloc(layout) }\n"
+                "    }\n"
+                "    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {\n"
+                "        // SAFETY: delegated to System.\n"
+                "        unsafe { System.dealloc(ptr, layout) }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["rl-alloc-counter"]\n',
+                encoding="utf-8",
+            )
+
+            self.assertIn("examples/rl-alloc-counter", verify_course.ALLOWED_UNSAFE_CRATES)
+            errors: list[str] = []
+            verify_course.verify_unsafe_code_governance(root, errors)
+            verify_course.verify_single_global_alloc_harness(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_duplicate_global_alloc_in_src_tests_and_examples_but_ignores_comments(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # 1. Duplicate in another crate's src/ (unqualified GlobalAlloc)
+            other_src = root / "examples" / "level-07-unsafe-miri" / "src"
+            other_src.mkdir(parents=True)
+            (other_src / "lib.rs").write_text(
+                "// unsafe impl GlobalAlloc for CommentedOut {}\n"
+                "/* unsafe impl std::alloc::GlobalAlloc for BlockCommented {} */\n"
+                'const DOC: &str = "unsafe impl core::alloc::GlobalAlloc for InString {}";\n'
+                "unsafe impl GlobalAlloc for DupInSrc {}\n",
+                encoding="utf-8",
+            )
+            # 2. Duplicate in another crate's tests/ (std::alloc::GlobalAlloc)
+            other_tests = root / "examples" / "level-05-web-db" / "tests"
+            other_tests.mkdir(parents=True)
+            (other_tests / "allocation_budgets.rs").write_text(
+                "unsafe impl std::alloc::GlobalAlloc for DupInTests {}\n",
+                encoding="utf-8",
+            )
+            # 3. Duplicate in another crate's examples/ (core::alloc::GlobalAlloc + generics)
+            other_examples = root / "examples" / "level-06-web-security" / "examples"
+            other_examples.mkdir(parents=True)
+            (other_examples / "custom_alloc.rs").write_text(
+                "unsafe impl<T> core::alloc::GlobalAlloc for DupInExamples<T> {}\n",
+                encoding="utf-8",
+            )
+            # 4. Comment-only / usage-only file using rl_alloc_counter must pass
+            clean_tests = root / "examples" / "level-06-web-security" / "tests"
+            clean_tests.mkdir(parents=True)
+            (clean_tests / "allocation_budgets.rs").write_text(
+                "/// Reuses rl_alloc_counter instead of `unsafe impl GlobalAlloc`.\n"
+                "use rl_alloc_counter::CountingAllocator;\n"
+                "#[global_allocator]\n"
+                "static ALLOC: CountingAllocator = CountingAllocator::new();\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_single_global_alloc_harness(root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(
+                any("examples/level-07-unsafe-miri/src/lib.rs:4:" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("examples/level-05-web-db/tests/allocation_budgets.rs:1:" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("examples/level-06-web-security/examples/custom_alloc.rs:1:" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(
+                any("level-06-web-security/tests/allocation_budgets.rs" in e for e in errors),
+                errors,
+            )
+
+    def test_real_repo_passes_single_global_alloc_harness(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_single_global_alloc_harness(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
