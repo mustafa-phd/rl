@@ -563,21 +563,14 @@ fn main() { let _ = bad_extract(); }
 
 ## المعايير الأربعة للهوية والرموز (OAuth 2.0، OIDC، JWT، PASETO)
 
-### 1. `OAuth 2.0 Authorization Code + PKCE (S256)` (`RFC 6749` / `RFC 7636` / `RFC 9700`)
+### 1. `OAuth 2.0 Authorization Code + PKCE (S256)` و `OpenID Connect Core` (ملخّص تطبيقي)
 
-- **لماذا Authorization Code + PKCE (`S256`) حصرًا؟** معيار **RFC 9700 (OAuth 2.0 Security BCP)** يُلغي تمامًا **Implicit Flow** (`response_type=token`) و **Resource Owner Password Credentials (ROPC)**، ويفرض **PKCE بـ `S256`** حتى على العملاء السريّين (**Confidential Clients**) لمنع سرقة `authorization_code` أو حقنه.
-- **آلية PKCE (`S256`):**
-  1. يولّد العميل سرًّا عشوائيًا `code_verifier` بطول **43–128 محرفًا** (`256-bit` إنتروبيا من `CSPRNG`) ويحفظه محليًا.
-  2. يحسب `code_challenge = BASE64URL(SHA256(code_verifier))` ويرسله مع `code_challenge_method=S256` في طلب `/authorize`.
-  3. عند استبدال `code` في `/token`، يرسل العميل `code_verifier` الأصلي؛ فيعيد خادم التفويض حساب `SHA256` ويطابقه بـ `code_challenge` قبل إصدار الرموز. (ارفض `plain` دائمًا).
-- **التحقق من `redirect_uri`:** مطابقة حرفية تامة (`==`) ضد قائمة مسجّلة مسبقًا (لا `starts_with` ولا Wildcards) لمنع توجيه `code` نحو نطاق مهاجم.
+- **التدفق المعتمد وحده (`RFC 9700`):** يُلغي معيار **OAuth 2.0 Security BCP** كلًا من **Implicit Flow** و **ROPC**، ويفرض **Authorization Code + PKCE (`S256`)** حتى على العملاء السريّين (**Confidential Clients**): يولّد العميل `code_verifier` عشوائيًا (43–128 محرفًا)، ويرسل بصمة `S256` في `/authorize` (مع رفض `plain` دائمًا)، وتُطابَق `redirect_uri` حرفيًا (`==`) دون Wildcards. *(للمعادلة التشفيرية الكاملة لـ `PKCE S256` ومقارنة البصمة ثابتة الزمن، راجع المرجع القياسي في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).*
+- **`ID Token` مقابل `Access Token` ومفتاح الهوية `(iss, sub)`:** يثبت `ID Token` هوية المستخدم لتطبيقك ولا يُمرَّر لـ APIs خارجية، بينما يفوّض `Access Token` الوصول للـ Resource Server. اربط حساب المستخدم في قاعدة بياناتك دائمًا بالزوج **`(iss, sub)` معًا** (وليس `sub` وحده أبدًا) لمنع **Account Takeover** عند تعدّد مزوّدي الهوية (`IdPs`).
+- **دور `state` و `nonce` باختصار:** يربط **`state`** (عشوائي `256-bit` في `HttpOnly; SameSite=Lax` Cookie) استجابة `/callback` بنفس المتصفح ضد **Login CSRF**، بينما يُوقَّع **`nonce`** داخل `ID Token` لمنع إعادة تشغيله (**Replay**) *(التفاصيل التشفيرية في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
-### 2. `OpenID Connect Core` (التحقق من `ID Token`، تدوير `JWKS`، و`state`/`nonce`)
+### 2. تدوير `JWKS` غير المتماثل بلقطات `watch` وتحصين التحديث (`Anti-DoS Cooldown`)
 
-- **`ID Token` مقابل `Access Token` ومفتاح الهوية الفريد `(iss, sub)`:** `ID Token` هو `JWT` موجَّه **لتطبيقك أنت** لإثبات هوية المستخدم (`sub`, `iss`, `aud`, `exp`, `iat`, `nonce`) ولا يُرسَل لـ APIs خارجية؛ أما `Access Token` فموجَّه لـ **Resource Server (API)** لتفويض الطلبات. **قاعدة ربط الهوية الحاسمة:** المفتاح الفريد للمستخدم في قاعدة بياناتك هو الزوج **`(iss, sub)` معًا**، **وليس `sub` وحده أبدًا** — لأن `sub` فريد داخل مزوّد الهوية الواحد فقط، والاعتماد عليه منفردًا يفتح ثغرة **الاستيلاء على الحسابات (`Account Takeover`)** عند دعم أكثر من `IdP`.
-- **حماية `state` و`nonce`:**
-  - **`state`:** قيمة عشوائية (256-bit) مربوطة بجلسة المتصفح (`HttpOnly` + `SameSite=Lax` Cookie) لمنع **Login CSRF** وربط استجابة `/callback` بنفس المتصفح الذي بدأ الدخول.
-  - **`nonce`:** قيمة عشوائية يُرسلها التطبيق في طلب `/authorize` ويوقّعها المزوّد داخل `ID Token` لمنع **Replay Attack** واستبدال `ID Token`.
 - **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وتحصين التحديث (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**، ويرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق عند الإقلاع. عند ورود طلب:
   1. **قائمة سماح الخوارزميات وفحص `kid` الآمن قبل الكاش (`Pre-Lookup Gate`):** قبل أي قراءة من `watch` أو دخول إلى `refresh_gate`، ارفض فورًا `alg: none` وأي خوارزمية غير مدرجة في قائمة السماح الصريحة (`EdDSA` فقط) وروابط `jku`/`x5u`، وارفض أي `kid` فارغ أو غير آمن (`"."` أو `".."` أو محارف خارج `[A-Za-z0-9._-]` أو أطول من 128 بايت). هذا الحارس يمنع إرسال رموز `HS256` بـ `kid` عشوائي لإطلاق `fetch_jwks` أو حرق نافذة التبريد.
   2. **المسار السريع (بلا انتظار):** يقرأ الطلب أحدث لقطة `Arc` من `watch`، ويثبّت `header.alg == entry.alg` ضد المفتاح الموثوق، ويتحقق من توقيع `Ed25519` مباشرةً حتى لو كان هناك تحديث `JWKS` شبكي بطيء قيد التنفيذ في مهمة أخرى.
@@ -690,11 +683,12 @@ impl PasetoGuard {
         if hex_tag.len() != expected.len() {
             return Err("invalid-mac");
         }
+        // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
         let mut diff = 0u8;
         for (&a, &b) in hex_tag.as_bytes().iter().zip(expected.as_bytes()) {
-            diff |= a ^ b;
+            diff |= std::hint::black_box(a ^ b);
         }
-        if diff == 0 { Ok(payload) } else { Err("auth tag or implicit assertion mismatch") }
+        if std::hint::black_box(diff) == 0 { Ok(payload) } else { Err("auth tag or implicit assertion mismatch") }
     }
 }
 

@@ -39,12 +39,13 @@ fn keyed_digest(pepper: u64, env_prefix: &str, key_id: &str, secret: &str) -> u6
     h
 }
 
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq_u64(a: u64, b: u64) -> bool {
     let mut diff = 0u8;
     for (&x, &y) in a.to_le_bytes().iter().zip(b.to_le_bytes().iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 struct KeyRecord { digest: u64, scopes: HashSet<&'static str>, expires_at: Option<u64>, revoked: bool }
@@ -189,11 +190,12 @@ fn verify_webhook(secret: u64, raw_body: &[u8], ts: u64, now: u64, max_skew: u64
         return Err("timestamp outside replay window");
     }
     let expected = webhook_tag(secret, ts, raw_body);
+    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
     let mut diff = 0u8;
     for (&a, &b) in expected.to_le_bytes().iter().zip(provided_sig.to_le_bytes().iter()) {
-        diff |= a ^ b;
+        diff |= std::hint::black_box(a ^ b);
     }
-    if diff == 0 { Ok(()) } else { Err("invalid webhook signature") }
+    if std::hint::black_box(diff) == 0 { Ok(()) } else { Err("invalid webhook signature") }
 }
 
 fn main() {

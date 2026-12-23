@@ -352,7 +352,7 @@ fn main() {
    مقارنة السلاسل أو الشرائح عبر `token == expected` تتوقف فور أول بايت مختلف (**Short-Circuiting**)، ما يسرّب للمهاجم طول البادئة الصحيحة عبر قياس الفروق الدقيقة في زمن الاستجابة! في الأنظمة الإنتاجية، **لا تقارن أبدًا رموز المصادقة أو مفاتيح API أو توقيعات HMAC بـ `==` أو `!=`**؛ استخدم حزمة **`subtle::ConstantTimeEq`** (التي تمنع أيضًا تحسينات LLVM من إعادة إدخال التفرّع، انظر [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md))، أو دالة مقارنة ثابتة الزمن على مستوى البايتات في البيئات صفرية التبعيات:
 
 ```rust
-// دالة تعليمية صفرية التبعيات للمقارنة ثابتة الزمن (في الإنتاج استخدم `subtle::ConstantTimeEq`)
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -361,7 +361,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     for (&x, &y) in a.iter().zip(b.iter()) {
         diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 fn main() {
