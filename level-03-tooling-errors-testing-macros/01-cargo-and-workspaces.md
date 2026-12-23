@@ -39,12 +39,12 @@ fn main() {
 ```toml
 # الجذر: Cargo.toml (Virtual Workspace)
 [workspace]
-resolver = "3"        # متاح منذ Rust 1.84.0 وافتراضي في Edition 2024 (Rust 1.85.0)
+resolver = "3"        # الافتراضي في Edition 2024 (حلّ واعٍ بـ MSRV)
 members = ["crates/core-lib", "crates/cli-app"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100.1"
 license = "MIT"
 
 [workspace.dependencies]
@@ -65,6 +65,7 @@ strip = "symbols"          # يزيل رموز التصحيح كليًا لتص�
 name = "core-lib"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 
 [features]
 default = []
@@ -175,17 +176,17 @@ workspace = true
 
 - **لماذا `priority = -1` لمجموعات Clippy؟** عند تفعيل مجموعة واسعة مثل `pedantic` مع استثناء أو تشديد قاعدة فرعية داخلها (مثل `unwrap_used = "deny"` أو `module_name_repetitions = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع خطأ تعارض الأولويات في Cargo.
 
-## 3. محلّل التبعيات `resolver = "3"` (منذ Rust 1.84.0 وافتراضي في Edition 2024 / 1.85.0) مقابل `resolver = "2"`
+## 3. محلّل التبعيات `resolver = "3"` في Edition 2024 (ومقارنته بالإصدارات السابقة)
 
-اختيار إصدار المحلّل في `[workspace]` يحدد كيف يوحّد Cargo الـ Features وكيف يختار إصدارات التبعيات المتوافقة مع إصدار المترجم لديك (**MSRV** — Minimum Supported Rust Version). استقرّ **`resolver = "3"`** في **Rust 1.84.0** وأصبح الافتراضي مع **Edition 2024 (Rust 1.85.0)**.
+اختيار إصدار المحلّل في `[workspace]` يحدد كيف يوحّد Cargo الـ Features وكيف يختار إصدارات التبعيات المتوافقة مع إصدار المترجم لديك (**MSRV** — Minimum Supported Rust Version). يُعدّ **`resolver = "3"`** الافتراضي والمعتمد في **Edition 2024** (`rustc 1.100.1+`).
 
 | المحلّل | الإصدار الافتراضي | توحيد Features (`build`/`dev`/target) | الوعي بـ MSRV (`package.rust-version`) | متى تستخدمه؟ |
 | --- | --- | --- | --- | --- |
-| **`resolver = "1"`** | Edition 2015 / 2018 | يدمجها معًا (قد يُفعّل `std` خطأً في `no_std`) | **لا** | مشاريع قديمة فقط — تجنّبه في أي مشروع جديد |
-| **`resolver = "2"`** | Edition 2021 | **يفصلها بدقة** (يمنع تسرب `dev`/`build` Features) | **لا** (يختار أحدث إصدار SemVer حتى لو كسر `rust-version`) | مشاريع Edition 2021 التي لا تعتمد على حل MSRV التلقائي |
-| **`resolver = "3"`** | **Edition 2024 (1.85.0)**؛ متاح منذ **1.84.0** | **يفصلها بدقة** (يرث كل سلوك `"2"`) | **نعم** — يتجنب اختيار إصدارات تبعيات تتطلب `rustc` أحدث من `rust-version` | **الخيار الموصى به** في Edition 2024 ومساحات العمل التي تلتزم بـ MSRV ثابت |
+| **`resolver = "1"`** | تاريخي (2015 / 2018) | يدمجها معًا (قد يُفعّل `std` خطأً في `no_std`) | **لا** | قديم فقط — تجنّبه في أي مشروع جديد |
+| **`resolver = "2"`** | تاريخي (2021) | **يفصلها بدقة** (يمنع تسرب `dev`/`build` Features) | **لا** (يختار أحدث إصدار SemVer حتى لو كسر `rust-version`) | مرجعي تاريخيًا فقط قبل Edition 2024 |
+| **`resolver = "3"`** | **Edition 2024 (المعتمد)** | **يفصلها بدقة** (يرث كل سلوك `"2"`) | **نعم** — يتجنب اختيار إصدارات تبعيات تتطلب `rustc` أحدث من `rust-version` | **الخيار القياسي الموصى به** في جميع مشاريع ومساحات عمل Edition 2024 |
 
-- **ملاحظة Virtual Workspace:** ملف `Cargo.toml` الجذر لمساحة عمل افتراضية لا يملك حقل `edition`؛ لذا يظل الافتراضي فيه `"1"` ما لم تكتب صراحةً **`resolver = "2"`** أو **`resolver = "3"`** داخل `[workspace]`.
+- **ملاحظة Virtual Workspace:** ملف `Cargo.toml` الجذر لمساحة عمل افتراضية لا يملك حقل `edition`؛ لذا يظل الافتراضي فيه `"1"` ما لم تكتب صراحةً **`resolver = "3"`** داخل `[workspace]`.
 - **تتبّع توحيد الميزات وتثبيت السلسلة:** شغّل `cargo tree -e features` لمعرفة أي حزمة فعّلت ميزة غير متوقعة في شجرة التبعيات، وضع ملف `rust-toolchain.toml` في الجذر لتثبيت إصدار `rustc` والمكوّنات (`clippy`, `rustfmt`) عبر CI وبيئات التطوير.
 
 ```text

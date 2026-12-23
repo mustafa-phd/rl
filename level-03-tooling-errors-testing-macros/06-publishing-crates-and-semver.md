@@ -52,7 +52,7 @@ fn main() {
 name = "net-frame-codec"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100.1"
 description = "محلّل إطارات ثنائية صفري النسخ"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/org/net-frame-codec"
