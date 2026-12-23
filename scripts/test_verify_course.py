@@ -6008,5 +6008,96 @@ class TestStarterFailAndNearMissExpectError(unittest.TestCase):
             self.assertTrue(any(":40:" in e and "expects E0507" in e and "E0382" in e for e in errors))
 
 
+class TestToolchainPolicyProse(unittest.TestCase):
+    def test_rejects_msrv_fallback_prose_and_fenced_code_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "02-functions-and-control-flow.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "- إذا كنت تدعم إصدارات Rust أقدم (**MSRV** أقل من 1.100) فاستخدم `Infallible`.\n"
+                "> إذا كان مشروعك يستهدف إصدار MSRV أقدم من 1.87.0 فاستخدم `n % 7 == 0`.\n"
+                "```rust\n"
+                "fn check(n: u32) -> bool {\n"
+                "    n.is_multiple_of(7) // مستقر منذ Rust 1.87.0 (للإصدارات الأقدم: n % 7 == 0)\n"
+                "}\n"
+                "```\n"
+                "- وللتوافق مع مترجمات أقدم استخدم حلقة `is_char_boundary`.\n"
+                "- مع `std::convert::Infallible` لتوافق MSRV الأقدم.\n"
+                "- For MSRV < 1.91.0 use a manual loop.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertGreaterEqual(len(errors), 6)
+            for line_no in (1, 2, 5, 8, 9, 10):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and "MSRV fallback advice" in e for e in errors),
+                    f"Expected MSRV fallback error on line {line_no}, got: {errors}",
+                )
+
+    def test_rejects_resolver2_baseline_framing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "01-cargo-and-workspaces.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                '- **لماذا `resolver = "2"` ضروري (ومتى نرقّي إلى `"3"`)؟**\n'
+                '- Feature Flags يجب أن تكون إضافية دائمًا تحت `resolver = "2"`.\n'
+                '- Use `resolver = "2"` as the baseline in workspaces.\n'
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(len(errors), 3)
+            for line_no in (1, 2, 3):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and 'resolver = "2"' in e for e in errors),
+                    f"Expected resolver=2 baseline error on line {line_no}, got: {errors}",
+                )
+
+    def test_rejects_stale_rustc_18x_19x_toolchain_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-08-performance-profiling-simd" / "02-profiling-and-benchmarking.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "على معمارية Zen 4 (`rustc 1.88+ --release`) نقيس التسريع.\n"
+                "اختبرنا البناء عبر `rustc 1.95+ --profile profiling`.\n"
+                "تشغيل قياس `rustc 1.91.0+ --target x86_64-unknown-linux-gnu`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(len(errors), 3)
+            for line_no in (1, 2, 3):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and "rustc toolchain pin" in e for e in errors),
+                    f"Expected stale rustc pin error on line {line_no}, got: {errors}",
+                )
+
+    def test_allows_legitimate_historical_comparisons_and_modern_toolchain_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "06-rust-2024-edition-features.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# مقارنة تاريخية ومرجعية\n\n"
+                "| القاعدة | في Rust 2021 | في Rust 2024 |\n"
+                "| --- | --- | --- |\n"
+                "| `unsafe extern \"C\"` | `extern \"C\"` بلا `unsafe` | `unsafe extern \"C\"` |\n\n"
+                "| المحلّل | الإصدار الافتراضي | متى تستخدمه؟ |\n"
+                "| --- | --- | --- |\n"
+                '| **`resolver = "2"`** | تاريخي (2021) | مرجعي تاريخيًا فقط قبل Edition 2024 |\n'
+                '| **`resolver = "3"`** | **Edition 2024 (المعتمد)** | الخيار القياسي الموصى به |\n\n'
+                "- النسخة الحديثة **`v0`** (الافتراضية في **`rustc 1.97+`**؛ بينما يولّد `rustc 1.85–1.96` بادئة `_ZN`).\n"
+                "- التشويه التقليدي **`legacy`** (الافتراضي تاريخيًا حتى `rustc 1.96` ولا يزال يظهر في سلاسل الأدوات الأقدم).\n"
+                "| **`a.as_chunks::<8>()`** (Rust 1.88+) | يحذف فحوصات الحدود |\n"
+                "| **Rust 1.87+ و Edition 2024** | تعليمات القيم النقية آمنة داخل `#[target_feature]` |\n"
+                "- قياسات المرجع على `rustc 1.100.1+ --release` مع `resolver = \"3\"`.\n"
+                "- نختم بمحلّل التبعيات `resolver = \"3\"` مقابل `resolver = \"2\"`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

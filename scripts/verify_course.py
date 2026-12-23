@@ -294,6 +294,36 @@ RUST_BOOKWORM_IMAGE_RE = re.compile(r"\brust:(\d+)\.(\d+)-bookworm\b")
 RUST_DOCKER_IMAGE_OVERRIDE_RE = re.compile(
     r'\bRUST_DOCKER_IMAGE\s*=\s*"\$\{RUST_DOCKER_IMAGE:-rust:\d+\.\d+-bookworm\}"'
 )
+TOOLCHAIN_MSRV_FALLBACK_RE = re.compile(
+    r"(?:\*{0,2}\bMSRV\b\*{0,2}\s*(?:<|أقل\s+من|أقدم\s+من)\s*1\.(?:[0-9]{1,2}(?:\.\d+)?|100(?:\.0)?)\b"
+    r"|توافق\s+\*{0,2}MSRV\*{0,2}\s+الأقدم"
+    r"|للإصدارات\s+الأقدم\s*:"
+    r"|للتوافق\s+مع\s+مترجمات\s+أقدم"
+    r"|تدعم\s+إصدارات\s+Rust\s+أقدم)"
+)
+TOOLCHAIN_RESOLVER2_BASELINE_RE = re.compile(
+    r'(?:لماذا\s+`?resolver\s*=\s*"2"`?\s+ضروري'
+    r'|تحت\s+`?resolver\s*=\s*"2"`?'
+    r'|الافتراضي\s+(?:هو\s+)?`?resolver\s*=\s*"2"`?'
+    r'|`?resolver\s*=\s*"2"`?\s+(?:كأساس|as\s+the\s+baseline|is\s+required))'
+)
+TOOLCHAIN_STALE_RUSTC_PIN_RE = re.compile(
+    r"\brustc\s+1\.[89]\d(?:\.\d+)?\+\s+--(?:release|profile|target)\b"
+)
+TOOLCHAIN_POLICY_PROSE_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        TOOLCHAIN_MSRV_FALLBACK_RE,
+        f"stale pre-{REQUIRED_WORKSPACE_RUST_VERSION} MSRV fallback advice",
+    ),
+    (
+        TOOLCHAIN_RESOLVER2_BASELINE_RE,
+        f'stale resolver = "2" baseline framing (use resolver = "{REQUIRED_WORKSPACE_RESOLVER}" for Rust {REQUIRED_WORKSPACE_EDITION})',
+    ),
+    (
+        TOOLCHAIN_STALE_RUSTC_PIN_RE,
+        f"stale pre-{REQUIRED_WORKSPACE_RUST_VERSION} rustc toolchain pin",
+    ),
+)
 
 
 @dataclasses.dataclass
@@ -3955,6 +3985,25 @@ def verify_standalone_framing(
             )
 
 
+def verify_toolchain_policy_prose(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject stale pre-1.100.1 MSRV fallback advice, resolver = "2" baseline framing,
+    and stale rustc 1.8x+/1.9x+ toolchain pins across Markdown prose and fenced code comments.
+    """
+    rel = file_path.relative_to(repo_root)
+    scope_label = describe_exclusion_scope(rel)
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        for pattern, reason in TOOLCHAIN_POLICY_PROSE_RULES:
+            for m in pattern.finditer(line):
+                errors.append(
+                    f"{rel}:{line_no}: {reason} '{m.group(0)}' in {scope_label}"
+                )
+
+
 def verify_companion_crate_links(
     file_path: pathlib.Path,
     text: str,
@@ -5644,6 +5693,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 verify_course_exclusions(md_file, text, repo_root, errors)
                 verify_standalone_framing(md_file, text, repo_root, errors)
+                verify_toolchain_policy_prose(md_file, text, repo_root, errors)
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
                 verify_heading_table_spacing(md_file, text, repo_root, errors)
                 verify_root_manifest_paths(md_file, text, repo_root, errors)
