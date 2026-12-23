@@ -307,6 +307,8 @@ ALLOWED_UNSAFE_CRATES = frozenset(
         "examples/level-07-unsafe-miri",
         "examples/level-08-performance",
         "examples/level-10-nostd",
+        # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
+        "examples/rl-alloc-counter",
         "exercises/ex-04-atomics",
         "exercises/ex-07-unsafe-ffi",
         "exercises/ex-08-perf-swar",
@@ -4021,6 +4023,43 @@ def verify_examples_target_feature_safety(
                 f"`#[target_feature(...)]` function `{fn_name}` must be a safe `fn` under "
                 "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
                 "instead of `unsafe fn`)"
+            )
+
+
+ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
+_UNSAFE_IMPL_GLOBAL_ALLOC_RE = re.compile(
+    r"\bunsafe\s+impl\b"
+    r"(?:\s*<[^;{]*>)?"
+    r"\s*(?:(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*)\bGlobalAlloc\b"
+    r"\s+for\b"
+)
+
+
+def verify_single_global_alloc_harness(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any `unsafe impl GlobalAlloc` in `examples/` outside `examples/rl-alloc-counter/src/lib.rs`."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for rs_file in sorted(examples_dir.rglob("*.rs")):
+        rel_path = rs_file.relative_to(repo_root)
+        if any(part in (".git", "target") for part in rel_path.parts):
+            continue
+        rel_posix = rel_path.as_posix()
+        if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
+            continue
+        raw = rs_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw)
+        if "GlobalAlloc" not in masked or "unsafe" not in masked:
+            continue
+        for match in _UNSAFE_IMPL_GLOBAL_ALLOC_RE.finditer(masked):
+            line_no = raw.count("\n", 0, match.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: global-alloc-harness lint: "
+                f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
+                f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
             )
 
 
@@ -10093,6 +10132,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_unsafe_code_governance(repo_root, errors)
             verify_examples_target_feature_safety(repo_root, errors)
+            verify_single_global_alloc_harness(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
             verify_workflow_policy(repo_root, errors)
