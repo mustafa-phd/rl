@@ -1,13 +1,17 @@
 //! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024.
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprBinary, ExprCall, ExprCast, ExprField, ExprForLoop,
     ExprIndex, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprRawAddr, ExprReference,
     ExprUnary, ExprUnsafe, ExprWhile, File, FnArg, GenericParam, ImplItem, ImplItemFn, Item,
-    ItemFn, ItemImpl, ItemStruct, ItemTrait, Lifetime, Lit, Local, Macro, Member, Meta, Pat, Path,
-    Signature, Stmt, Type, TypeParamBound, UnOp, Visibility,
+    ItemFn, ItemImpl, ItemStruct, ItemTrait, ItemUse, Lifetime, Lit, Local, Macro, Member, Meta,
+    Pat, Path, Signature, Stmt, Token, TraitItemFn, Type, TypeParamBound, UnOp, UseTree,
+    Visibility,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -19,6 +23,7 @@ pub struct ParsedSource {
 /// تمثيل جسم دالة أو أسلوب مستخرج من شجرة الـ AST.
 #[derive(Clone)]
 pub struct FnBody {
+    vis: Visibility,
     sig: Option<Signature>,
     attrs: Vec<Attribute>,
     block: Block,
@@ -242,6 +247,20 @@ impl ParsedSource {
         finder.found
     }
 
+    /// يتحقق من وجود بادئة مسار متتالية (مثل `&["core", "fmt"]`) داخل شجرة `use`
+    /// (`Path`, `Group`, `Name`, `Rename`, `Glob`) أو في بداية أي مسار `syn::Path`.
+    pub fn contains_use_or_path_prefix(&self, prefix: &[&str]) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        let mut finder = UseOrPathPrefixFinder {
+            prefix,
+            found: false,
+        };
+        finder.visit_file(&self.file);
+        finder.found
+    }
+
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي باسم `callee`.
     pub fn contains_call(&self, callee: &str) -> bool {
         self.count_calls(callee) > 0
@@ -361,6 +380,7 @@ impl ImplQuery {
                 && m.sig.ident == method_name
             {
                 return Some(FnBody {
+                    vis: m.vis.clone(),
                     sig: Some(m.sig.clone()),
                     attrs: m.attrs.clone(),
                     block: m.block.clone(),
@@ -410,6 +430,7 @@ impl FnBody {
         let block = syn::parse_str::<Block>(&wrapped)
             .map_err(|err| format!("فشل تحليل كتلة Rust عبر syn: {err}"))?;
         Ok(Self {
+            vis: Visibility::Inherited,
             sig: None,
             attrs: Vec::new(),
             block,
@@ -424,6 +445,20 @@ impl FnBody {
     /// يعيد توقيع الدالة إن وُجد.
     pub fn sig(&self) -> Option<&Signature> {
         self.sig.as_ref()
+    }
+
+    /// يعيد ما إذا كانت الدالة معرّفة بـ `pub`.
+    pub fn is_pub(&self) -> bool {
+        matches!(self.vis, Visibility::Public(_))
+    }
+
+    /// يعيد ما إذا كانت الدالة معرّفة بـ `extern "<abi>"`.
+    pub fn has_extern_abi(&self, abi: &str) -> bool {
+        self.sig
+            .as_ref()
+            .and_then(|s| s.abi.as_ref())
+            .and_then(|a| a.name.as_ref())
+            .is_some_and(|lit| lit.value() == abi)
     }
 
     /// يعيد ما إذا كانت الدالة معرّفة بـ `unsafe fn`.
@@ -465,6 +500,22 @@ impl FnBody {
         self.attrs
             .iter()
             .any(|attr| strip_ws(&attr.to_token_stream().to_string()) == expected)
+    }
+
+    /// يتحقق من وجود سمة باسم المعرّف `attr_name` مباشرةً فوق الدالة
+    /// (يقبل `#[must_use]` و`#[must_use = "..."]` وغيرها).
+    pub fn has_attr_ident(&self, attr_name: &str) -> bool {
+        self.attrs
+            .iter()
+            .any(|attr| attr.path().is_ident(attr_name))
+    }
+
+    /// يتحقق من وجود سمة Rust 2024 `#[unsafe(<name>)]` أو `#[unsafe(<name> = "<value>")]`
+    /// مباشرةً فوق تعريف هذه الدالة.
+    pub fn has_unsafe_attr(&self, attr_name: &str, expected_value: Option<&str>) -> bool {
+        self.attrs
+            .iter()
+            .any(|attr| attr_matches_unsafe(attr, attr_name, expected_value))
     }
 
     /// يتحقق من وجود معرّف داخل التوقيع (وليس الجسم).
@@ -857,6 +908,149 @@ fn path_ends_with(path: &Path, segments: &[&str]) -> bool {
         .all(|(seg, expected)| seg.ident == expected)
 }
 
+fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
+    if prefix.is_empty() || path.segments.len() < prefix.len() {
+        return false;
+    }
+    path.segments
+        .iter()
+        .zip(prefix.iter())
+        .all(|(seg, expected)| seg.ident == expected)
+}
+
+fn attr_matches_unsafe(attr: &Attribute, attr_name: &str, expected_value: Option<&str>) -> bool {
+    if !attr.path().is_ident("unsafe") {
+        return false;
+    }
+    let Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    let Ok(inner) = list.parse_args::<Meta>() else {
+        return false;
+    };
+    match (&inner, expected_value) {
+        (Meta::Path(p), None) => p.is_ident(attr_name),
+        (Meta::NameValue(nv), Some(expected)) => {
+            nv.path.is_ident(attr_name)
+                && matches!(
+                    &nv.value,
+                    Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value() == expected
+                )
+        }
+        _ => false,
+    }
+}
+
+fn walk_use_tree_prefix<'ast>(
+    tree: &'ast UseTree,
+    prefix: &[&str],
+    current: &mut Vec<&'ast proc_macro2::Ident>,
+) -> bool {
+    let matches_prefix = |segs: &[&proc_macro2::Ident]| {
+        segs.len() >= prefix.len()
+            && segs
+                .iter()
+                .zip(prefix.iter())
+                .all(|(ident, expected)| *ident == expected)
+    };
+
+    match tree {
+        UseTree::Path(p) => {
+            current.push(&p.ident);
+            let found = matches_prefix(current) || walk_use_tree_prefix(&p.tree, prefix, current);
+            current.pop();
+            found
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|item| walk_use_tree_prefix(item, prefix, current)),
+        UseTree::Name(n) => {
+            if n.ident == "self" {
+                matches_prefix(current)
+            } else {
+                current.push(&n.ident);
+                let found = matches_prefix(current);
+                current.pop();
+                found
+            }
+        }
+        UseTree::Rename(r) => {
+            if r.ident == "self" {
+                matches_prefix(current)
+            } else {
+                current.push(&r.ident);
+                let found = matches_prefix(current);
+                current.pop();
+                found
+            }
+        }
+        UseTree::Glob(_) => matches_prefix(current),
+    }
+}
+
+fn split_token_stream_on_separators(tokens: TokenStream) -> Vec<TokenStream> {
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    for tt in tokens {
+        if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';') {
+            if !current.is_empty() {
+                chunks.push(current.drain(..).collect());
+            }
+        } else {
+            current.push(tt);
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current.into_iter().collect());
+    }
+    chunks
+}
+
+fn tokens_contain_lit_str(tokens: TokenStream, expected: &str) -> bool {
+    for tt in tokens {
+        match tt {
+            TokenTree::Group(group) => {
+                if tokens_contain_lit_str(group.stream(), expected) {
+                    return true;
+                }
+            }
+            TokenTree::Literal(lit) => {
+                if let Ok(lit_str) =
+                    syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(lit)))
+                    && lit_str.value() == expected
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn tokens_contain_lit_byte_str(tokens: TokenStream, expected: &[u8]) -> bool {
+    for tt in tokens {
+        match tt {
+            TokenTree::Group(group) => {
+                if tokens_contain_lit_byte_str(group.stream(), expected) {
+                    return true;
+                }
+            }
+            TokenTree::Literal(lit) => {
+                if let Ok(lit_bstr) =
+                    syn::parse2::<syn::LitByteStr>(TokenStream::from(TokenTree::Literal(lit)))
+                    && lit_bstr.value() == expected
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn pat_is_wildcard(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
@@ -888,6 +1082,7 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         if node.sig.ident == self.target {
             self.found.push(FnBody {
+                vis: node.vis.clone(),
                 sig: Some(node.sig.clone()),
                 attrs: node.attrs.clone(),
                 block: (*node.block).clone(),
@@ -899,12 +1094,27 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         if node.sig.ident == self.target {
             self.found.push(FnBody {
+                vis: node.vis.clone(),
                 sig: Some(node.sig.clone()),
                 attrs: node.attrs.clone(),
                 block: node.block.clone(),
             });
         }
         visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if node.sig.ident == self.target
+            && let Some(block) = &node.default
+        {
+            self.found.push(FnBody {
+                vis: Visibility::Inherited,
+                sig: Some(node.sig.clone()),
+                attrs: node.attrs.clone(),
+                block: block.clone(),
+            });
+        }
+        visit::visit_trait_item_fn(self, node);
     }
 }
 
@@ -947,6 +1157,7 @@ impl<'ast> Visit<'ast> for DropImplCollector<'_> {
                         && m.sig.ident == "drop"
                     {
                         self.found_body = Some(FnBody {
+                            vis: m.vis.clone(),
                             sig: Some(m.sig.clone()),
                             attrs: m.attrs.clone(),
                             block: m.block.clone(),
@@ -1036,25 +1247,8 @@ struct UnsafeAttrFinder<'a> {
 
 impl<'ast> Visit<'ast> for UnsafeAttrFinder<'_> {
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        if attr.path().is_ident("unsafe")
-            && let Meta::List(list) = &attr.meta
-            && let Ok(inner) = list.parse_args::<Meta>()
-        {
-            match (&inner, self.expected_value) {
-                (Meta::Path(p), None) if p.is_ident(self.attr_name) => {
-                    self.found = true;
-                }
-                (Meta::NameValue(nv), Some(expected))
-                    if nv.path.is_ident(self.attr_name)
-                        && matches!(
-                            &nv.value,
-                            Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value() == expected
-                        ) =>
-                {
-                    self.found = true;
-                }
-                _ => {}
-            }
+        if attr_matches_unsafe(attr, self.attr_name, self.expected_value) {
+            self.found = true;
         }
         visit::visit_attribute(self, attr);
     }
@@ -1136,9 +1330,78 @@ impl<'ast> Visit<'ast> for PathFinder<'_> {
     }
 }
 
+struct UseOrPathPrefixFinder<'a> {
+    prefix: &'a [&'a str],
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for UseOrPathPrefixFinder<'_> {
+    fn visit_path(&mut self, node: &'ast Path) {
+        if path_starts_with(node, self.prefix) {
+            self.found = true;
+        }
+        visit::visit_path(self, node);
+    }
+
+    fn visit_item_use(&mut self, node: &'ast ItemUse) {
+        let mut current = Vec::new();
+        if walk_use_tree_prefix(&node.tree, self.prefix, &mut current) {
+            self.found = true;
+        }
+        visit::visit_item_use(self, node);
+    }
+}
+
 struct CallCounter<'a> {
     callee: &'a str,
     count: usize,
+}
+
+impl CallCounter<'_> {
+    fn visit_macro_tokens(&mut self, tokens: TokenStream) {
+        if tokens.is_empty() {
+            return;
+        }
+        if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone()) {
+            for expr in &exprs {
+                self.visit_expr(expr);
+            }
+            return;
+        }
+        if let Ok(stmts) = Block::parse_within.parse2(tokens.clone()) {
+            for stmt in &stmts {
+                self.visit_stmt(stmt);
+            }
+            return;
+        }
+        let chunks = split_token_stream_on_separators(tokens.clone());
+        if chunks.len() > 1 {
+            for chunk in chunks {
+                self.visit_macro_tokens(chunk);
+            }
+            return;
+        }
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        for (idx, tt) in trees.iter().enumerate() {
+            match tt {
+                TokenTree::Ident(ident) if ident == self.callee => {
+                    let preceded_by_fn = idx > 0
+                        && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+                    let followed_by_parens = matches!(
+                        trees.get(idx + 1),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+                    );
+                    if !preceded_by_fn && followed_by_parens {
+                        self.count += 1;
+                    }
+                }
+                TokenTree::Group(group) => {
+                    self.visit_macro_tokens(group.stream());
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for CallCounter<'_> {
@@ -1160,6 +1423,11 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
             self.count += 1;
         }
         visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        self.visit_macro_tokens(node.tokens.clone());
+        visit::visit_macro(self, node);
     }
 }
 
@@ -1303,6 +1571,13 @@ impl<'ast> Visit<'ast> for StringLitFinder<'_> {
             self.found = true;
         }
     }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if !self.found && tokens_contain_lit_str(node.tokens.clone(), self.expected) {
+            self.found = true;
+        }
+        visit::visit_macro(self, node);
+    }
 }
 
 struct ByteStringLitFinder<'a> {
@@ -1315,6 +1590,13 @@ impl<'ast> Visit<'ast> for ByteStringLitFinder<'_> {
         if node.value() == self.expected {
             self.found = true;
         }
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if !self.found && tokens_contain_lit_byte_str(node.tokens.clone(), self.expected) {
+            self.found = true;
+        }
+        visit::visit_macro(self, node);
     }
 }
 

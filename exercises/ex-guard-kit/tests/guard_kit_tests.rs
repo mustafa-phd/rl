@@ -295,6 +295,129 @@ fn test_drill_suite_runner_and_raii_cleanup() {
     );
 }
 
+fn test_macro_nested_calls_and_literals() {
+    let src = r##"
+fn main() {
+    let items = vec!["audit:first", "audit:second"];
+    let raw = vec![b"hdr:", b"  HDR: payload  "];
+    assert_eq!(sum_all(&items), 2);
+    assert_eq!(c.formatted_with("ops"), "req=30ops");
+    assert_eq!(g.formatted_with('%'), "cpu=70%");
+    assert!(inspect_local_frame(raw[0]));
+    assert!(matches!(inspect_local_frame(raw[1]), true));
+    let _s = format!("v={}", helper_fn());
+    let _c = vec![c"c_only_lit"];
+    let _rep = vec![repeated_call(); 3];
+}
+"##;
+    let parsed = ParsedSource::parse(src).expect("must parse macro-nested source");
+    let main_body = parsed.fn_body("main").expect("main body");
+
+    assert!(main_body.contains_call("sum_all"));
+    assert_eq!(main_body.count_calls("formatted_with"), 2);
+    assert_eq!(main_body.count_calls("inspect_local_frame"), 2);
+    assert!(main_body.contains_call("helper_fn"));
+    assert!(main_body.contains_call("repeated_call"));
+    assert!(!main_body.contains_call("nonexistent_call"));
+
+    assert!(parsed.has_string_literal("audit:first"));
+    assert!(parsed.has_string_literal("audit:second"));
+    assert!(parsed.has_string_literal("req=30ops"));
+    assert!(parsed.has_string_literal("cpu=70%"));
+    assert!(!parsed.has_string_literal("c_only_lit"));
+    assert!(!parsed.has_string_literal("missing"));
+
+    assert!(parsed.has_byte_string_literal(b"hdr:"));
+    assert!(parsed.has_byte_string_literal(b"  HDR: payload  "));
+    assert!(!parsed.has_byte_string_literal(b"other"));
+}
+
+fn test_trait_default_method_collection() {
+    let src = r#"
+use core::fmt::Display;
+trait Metric {
+    fn value(&self) -> u64;
+    fn formatted_with<T: Display>(&self, unit: T) -> usize
+    where
+        Self: Sized,
+    {
+        let _ = unit;
+        self.value() as usize
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("must parse trait default method");
+    assert!(
+        parsed.fn_body("value").is_none(),
+        "bodyless trait method declaration must not be collected as FnBody"
+    );
+    let fmt_fn = parsed
+        .fn_body("formatted_with")
+        .expect("default trait method must be collected by FnCollector");
+    assert!(fmt_fn.sig_contains_ident("Display"));
+    assert!(fmt_fn.sig_compact().contains("Self:Sized"));
+    assert!(fmt_fn.contains_call("value"));
+}
+
+fn test_use_or_path_prefix_and_item_scoped_fn_helpers() {
+    for valid in [
+        "use core::fmt::{self, Write};",
+        "use core::fmt;",
+        "use core::fmt as cfmt;",
+        "use core::fmt::*;",
+        "use core::{fmt::Write, ptr};",
+        "fn f() -> core::fmt::Result { Ok(()) }",
+        "fn f() -> ::core::fmt::Result { Ok(()) }",
+    ] {
+        let p = ParsedSource::parse(valid).expect("valid use/path sample");
+        assert!(
+            p.contains_use_or_path_prefix(&["core", "fmt"]),
+            "expected contains_use_or_path_prefix(&[\"core\", \"fmt\"]) to match: {valid}"
+        );
+    }
+
+    for invalid in [
+        "use std::fmt::{self, Write};",
+        "use my_core::fmt;",
+        "// use core::fmt;\nfn f() { let _ = \"core::fmt\"; }",
+    ] {
+        let p = ParsedSource::parse(invalid).expect("negative sample");
+        assert!(
+            !p.contains_use_or_path_prefix(&["core", "fmt"]),
+            "expected contains_use_or_path_prefix(&[\"core\", \"fmt\"]) to reject: {invalid}"
+        );
+    }
+
+    let scoped_src = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn target_export() -> u32 { 1 }
+
+#[must_use = "reason"]
+fn internal_helper() -> u32 { 2 }
+"#;
+    let parsed = ParsedSource::parse(scoped_src).expect("scoped helpers source");
+    let target = parsed
+        .unique_fn_body("scoped.rs", "target_export")
+        .expect("target_export");
+    assert!(target.is_pub());
+    assert!(target.has_extern_abi("C"));
+    assert!(!target.has_extern_abi("Rust"));
+    assert!(target.has_unsafe_attr("no_mangle", None));
+    assert!(target.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!target.has_unsafe_attr("link_section", Some(".data")));
+    assert!(!target.has_attr_ident("must_use"));
+
+    let helper = parsed
+        .unique_fn_body("scoped.rs", "internal_helper")
+        .expect("internal_helper");
+    assert!(!helper.is_pub());
+    assert!(!helper.has_extern_abi("C"));
+    assert!(!helper.has_unsafe_attr("no_mangle", None));
+    assert!(helper.has_attr_ident("must_use"));
+    assert!(!helper.has_attr_ident("inline"));
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -302,5 +425,8 @@ fn main() {
     test_wildcard_match_arms_and_control_flow();
     test_calls_drop_and_strict_provenance();
     test_drill_suite_runner_and_raii_cleanup();
-    println!("ex-guard-kit self-tests: all 6 groups passed.");
+    test_macro_nested_calls_and_literals();
+    test_trait_default_method_collection();
+    test_use_or_path_prefix_and_item_scoped_fn_helpers();
+    println!("ex-guard-kit self-tests: all 9 groups passed.");
 }
