@@ -103,9 +103,74 @@ mod tests {
         assert!(matches!(clean, Cow::Borrowed(_)));
         assert_eq!(clean, "تم التحقق من الهوية بنجاح 🦀");
 
+        // كلمة "token" بدون فاصل مفتاح-قيمة أو ملتصقة بكلمة أخرى تبقى صفرية النسخ.
+        let mention_only = redact_token("token refreshed successfully");
+        assert!(matches!(mention_only, Cow::Borrowed(_)));
+        assert_eq!(mention_only, "token refreshed successfully");
+
+        let unrelated = redact_token("notatoken=public_val");
+        assert!(matches!(unrelated, Cow::Borrowed(_)));
+        assert_eq!(unrelated, "notatoken=public_val");
+
         let sensitive = redact_token("user=alice token=sec_9912; ip=10.0.0.1");
         assert!(matches!(sensitive, Cow::Owned(_)));
         assert_eq!(sensitive, "user=alice token=[REDACTED]; ip=10.0.0.1");
+    }
+
+    #[test]
+    fn redact_token_blocks_whitespace_after_equals_leak() {
+        let space = redact_token("token= abc123");
+        assert!(matches!(space, Cow::Owned(_)));
+        assert!(!space.contains("abc123"));
+        assert_eq!(space, "token=[REDACTED]");
+
+        let tab_spaces = redact_token("user=alice token=\t  abc123 next=ok");
+        assert!(matches!(tab_spaces, Cow::Owned(_)));
+        assert!(!tab_spaces.contains("abc123"));
+        assert_eq!(tab_spaces, "user=alice token=[REDACTED] next=ok");
+    }
+
+    #[test]
+    fn redact_token_handles_case_insensitivity_prefixes_and_colon_syntax() {
+        let upper = redact_token("TOKEN=abc123");
+        assert!(!upper.contains("abc123"));
+        assert_eq!(upper, "TOKEN=[REDACTED]");
+
+        let mixed = redact_token("Token=XyZ_99 ok=true");
+        assert!(!mixed.contains("XyZ_99"));
+        assert_eq!(mixed, "Token=[REDACTED] ok=true");
+
+        let suffixed = redact_token("api_token=sec_1 access_token=sec_2");
+        assert!(!suffixed.contains("sec_1"));
+        assert!(!suffixed.contains("sec_2"));
+        assert_eq!(suffixed, "api_token=[REDACTED] access_token=[REDACTED]");
+
+        let colon = redact_token("header token: bearer_secret_42, region=eu");
+        assert!(!colon.contains("bearer_secret_42"));
+        assert_eq!(colon, "header token:[REDACTED], region=eu");
+    }
+
+    #[test]
+    fn redact_token_handles_quoted_values_url_delimiters_and_empty_values() {
+        let double_quoted = redact_token("token=\"sec with spaces\" next=ok");
+        assert!(!double_quoted.contains("sec with spaces"));
+        assert_eq!(double_quoted, "token=[REDACTED] next=ok");
+
+        let single_quoted = redact_token("token='my secret val' next=ok");
+        assert!(!single_quoted.contains("my secret val"));
+        assert_eq!(single_quoted, "token=[REDACTED] next=ok");
+
+        let url = redact_token("GET /v1?token=s3cr3t&user=bob (TOKEN=x1) [token=x2] {token:x3}");
+        for leaked in ["s3cr3t", "x1", "x2", "x3"] {
+            assert!(!url.contains(leaked));
+        }
+        assert_eq!(
+            url,
+            "GET /v1?token=[REDACTED]&user=bob (TOKEN=[REDACTED]) [token=[REDACTED]] {token:[REDACTED]}"
+        );
+
+        assert_eq!(redact_token("token="), "token=[REDACTED]");
+        assert_eq!(redact_token("token= "), "token=[REDACTED]");
     }
 
     #[test]

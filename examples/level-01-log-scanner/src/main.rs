@@ -1,5 +1,29 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+const DEFAULT_PREVIEW_BYTES: usize = 32;
+
+/// ملخص فحص ملف سجل حقيقي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScanSummary {
+    line_count: usize,
+    total_bytes: usize,
+    total_chars: usize,
+}
+
+/// أوامر سطر الأوامر المدعومة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliCommand {
+    Demo,
+    Help,
+    ScanFile {
+        path: PathBuf,
+        max_preview_bytes: usize,
+    },
+}
 
 /// يُعيد إحصاءات السطر النصي: (عدد البايتات، عدد قيم Unicode `char`).
 fn text_stats(line: &str) -> (usize, usize) {
@@ -64,7 +88,134 @@ fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> (usize, usize) {
     (total_bytes, total_chars)
 }
 
-fn main() {
+/// يقرأ ملف سجل حقيقيًا من القرص ويفحص سطوره بحدود `UTF-8` آمنة.
+fn scan_file(path: &Path, max_preview_bytes: usize) -> Result<ScanSummary, io::Error> {
+    let content = fs::read_to_string(path)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let (total_bytes, total_chars) = scan_lines(&lines, max_preview_bytes);
+    Ok(ScanSummary {
+        line_count: lines.len(),
+        total_bytes,
+        total_chars,
+    })
+}
+
+/// يحلّل وسائط سطر الأوامر (بدون اسم البرنامج) إلى أمر تشغيل واضح دون `unwrap()`.
+fn parse_cli_args<I>(args: I) -> Result<CliCommand, String>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut iter = args.into_iter();
+    let Some(first) = iter.next() else {
+        return Ok(CliCommand::Demo);
+    };
+
+    if first == "-h" || first == "--help" {
+        return Ok(CliCommand::Help);
+    }
+
+    let mut base: Option<PathBuf> = None;
+    let mut service: Option<String> = None;
+    let mut file_name: Option<String> = None;
+    let mut positional: Option<PathBuf> = None;
+    let mut max_preview_bytes = DEFAULT_PREVIEW_BYTES;
+
+    let mut current = Some(first);
+    while let Some(arg) = current {
+        if let Some(flag) = arg.to_str() {
+            match flag {
+                "--base" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "الخيار --base يتطلب مسار مجلد أساسي".to_string())?;
+                    base = Some(PathBuf::from(val));
+                }
+                "--service" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "الخيار --service يتطلب اسم خدمة".to_string())?;
+                    let val_str = val
+                        .into_string()
+                        .map_err(|_| "قيمة --service يجب أن تكون نص UTF-8 صالحًا".to_string())?;
+                    service = Some(val_str);
+                }
+                "--file" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "الخيار --file يتطلب اسم ملف".to_string())?;
+                    let val_str = val
+                        .into_string()
+                        .map_err(|_| "قيمة --file يجب أن تكون نص UTF-8 صالحًا".to_string())?;
+                    file_name = Some(val_str);
+                }
+                "--max-preview" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "الخيار --max-preview يتطلب عدد بايتات".to_string())?;
+                    let val_str = val
+                        .into_string()
+                        .map_err(|_| "قيمة --max-preview يجب أن تكون عددًا صحيحًا".to_string())?;
+                    max_preview_bytes = val_str
+                        .parse::<usize>()
+                        .map_err(|_| format!("قيمة --max-preview غير صالحة: {val_str}"))?;
+                }
+                "-h" | "--help" => return Ok(CliCommand::Help),
+                other if other.starts_with('-') => {
+                    return Err(format!("خيار غير معروف: {other}"));
+                }
+                _ => {
+                    if positional.is_some() {
+                        return Err(format!("وسيط مسار إضافي غير متوقع: {flag}"));
+                    }
+                    positional = Some(PathBuf::from(arg));
+                }
+            }
+        } else {
+            if positional.is_some() {
+                return Err("وسيط مسار إضافي غير متوقع".to_string());
+            }
+            positional = Some(PathBuf::from(arg));
+        }
+        current = iter.next();
+    }
+
+    let has_safe_flags = base.is_some() || service.is_some() || file_name.is_some();
+    if has_safe_flags && positional.is_some() {
+        return Err("لا يمكن الجمع بين مسار موضعي وخيارات --base/--service/--file".to_string());
+    }
+
+    if has_safe_flags {
+        let base_dir = base.ok_or_else(|| "الخيار --base مطلوب مع --service/--file".to_string())?;
+        let svc = service.ok_or_else(|| "الخيار --service مطلوب مع --base/--file".to_string())?;
+        let fname =
+            file_name.ok_or_else(|| "الخيار --file مطلوب مع --base/--service".to_string())?;
+        let safe_path = build_log_path(&base_dir, &svc, &fname).ok_or_else(|| {
+            format!(
+                "تم رفض المسار غير الآمن: service=\"{svc}\" file=\"{fname}\" (تحقق Path::components())"
+            )
+        })?;
+        return Ok(CliCommand::ScanFile {
+            path: safe_path,
+            max_preview_bytes,
+        });
+    }
+
+    match positional {
+        Some(path) => Ok(CliCommand::ScanFile {
+            path,
+            max_preview_bytes,
+        }),
+        None => Ok(CliCommand::Demo),
+    }
+}
+
+fn print_usage() {
+    println!(
+        "الاستخدام:\n  level-01-log-scanner                      (تشغيل العرض التوضيحي المدمج)\n  level-01-log-scanner <path> [--max-preview <bytes>]\n  level-01-log-scanner --base <dir> --service <svc> --file <name> [--max-preview <bytes>]"
+    );
+}
+
+fn run_demo() {
     // 1. سطور سجل مملوكة ومستعارة تجمع العربية والإيموجي و ASCII
     let owned_alert = String::from("تنبيه: خطأ في الشبكة 🦀");
     let _ = dbg!(&owned_alert);
@@ -116,6 +267,43 @@ fn main() {
     // 5. التحقق من بقاء السلسلة المملوكة صالحة بعد الاستعارة في dbg! و scan_lines
     assert_eq!(owned_alert.chars().count(), 22);
     println!("level-01-log-scanner: all checks passed.");
+}
+
+fn main() -> ExitCode {
+    match parse_cli_args(std::env::args_os().skip(1)) {
+        Ok(CliCommand::Demo) => {
+            run_demo();
+            ExitCode::SUCCESS
+        }
+        Ok(CliCommand::Help) => {
+            print_usage();
+            ExitCode::SUCCESS
+        }
+        Ok(CliCommand::ScanFile {
+            path,
+            max_preview_bytes,
+        }) => match scan_file(&path, max_preview_bytes) {
+            Ok(summary) => {
+                println!(
+                    "scanned={} lines={} bytes={} chars={}",
+                    path.display(),
+                    summary.line_count,
+                    summary.total_bytes,
+                    summary.total_chars
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("خطأ في قراءة ملف السجل '{}': {err}", path.display());
+                ExitCode::FAILURE
+            }
+        },
+        Err(msg) => {
+            eprintln!("خطأ في وسائط التشغيل: {msg}");
+            eprintln!("استخدم --help لعرض الصيغة الصحيحة.");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -255,5 +443,92 @@ mod tests {
         for max_preview_bytes in [0, 1, 3, 7, 16, usize::MAX] {
             assert_eq!(scan_lines(&lines, max_preview_bytes), expected);
         }
+    }
+
+    #[test]
+    fn scan_file_reads_real_temp_file_and_cleans_up() {
+        let unique = format!(
+            "level_01_log_scanner_test_{}_{}.log",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let path = std::env::temp_dir().join(unique);
+        let payload = "INFO ok\nسلام 🦀 Rust\nمَرحبا\n";
+        fs::write(&path, payload).expect("كتابة ملف الاختبار المؤقت");
+
+        let result = scan_file(&path, 7);
+        let _ = fs::remove_file(&path);
+
+        let summary = result.expect("يجب أن ينجح فحص الملف المؤقت");
+        assert_eq!(
+            summary,
+            ScanSummary {
+                line_count: 3,
+                total_bytes: 37,
+                total_chars: 24,
+            }
+        );
+    }
+
+    #[test]
+    fn scan_file_returns_not_found_for_missing_file() {
+        let missing = std::env::temp_dir().join(format!(
+            "level_01_log_scanner_missing_{}.log",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&missing);
+
+        let err = scan_file(&missing, 16).expect_err("الملف غير موجود ويجب إرجاع خطأ I/O");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn parse_cli_args_supports_demo_positional_safe_flags_and_rejects_traversal() {
+        assert_eq!(parse_cli_args(Vec::<OsString>::new()), Ok(CliCommand::Demo));
+
+        assert_eq!(
+            parse_cli_args([OsString::from("/tmp/app.log")]),
+            Ok(CliCommand::ScanFile {
+                path: PathBuf::from("/tmp/app.log"),
+                max_preview_bytes: DEFAULT_PREVIEW_BYTES,
+            })
+        );
+
+        let safe_args = [
+            "--base",
+            "/var/log",
+            "--service",
+            "auth-svc",
+            "--file",
+            "audit.log",
+            "--max-preview",
+            "12",
+        ]
+        .into_iter()
+        .map(OsString::from);
+        assert_eq!(
+            parse_cli_args(safe_args),
+            Ok(CliCommand::ScanFile {
+                path: PathBuf::from("/var/log").join("auth-svc").join("audit.log"),
+                max_preview_bytes: 12,
+            })
+        );
+
+        let traversal_args = [
+            "--base",
+            "/var/log",
+            "--service",
+            "../etc",
+            "--file",
+            "passwd",
+        ]
+        .into_iter()
+        .map(OsString::from);
+        assert!(parse_cli_args(traversal_args).is_err());
+
+        let unknown_flag = [OsString::from("--bogus")];
+        assert!(parse_cli_args(unknown_flag).is_err());
     }
 }

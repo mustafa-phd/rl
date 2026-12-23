@@ -1,9 +1,11 @@
 //! # مختبر المستوى 1: الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ
 //!
-//! الهدف: إكمال التمارين الأربعة عشر (14) أدناه دون تخصيصات زائدة ودون `panic!` على نصوص `UTF-8`
-//! (بما في ذلك العربية والإيموجي) ومسارات نظام التشغيل المحمية عبر `Path::components()`، مع إتقان
-//! أنماط مدقق الاستعارة الأساسية (تقسيم الاستعارات المتغيرة، إعادة الاستعارة الصريحة `&mut *r`،
-//! القيود عالية الرتبة `for<'a>`، والساحة الفهرسية بـ `Vec` وفهارس `usize`) بصفر `unsafe`.
+//! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر `unsafe` وبصفر تبعيات خارجية:
+//! 1. **14 تمرينًا أساسيًا** في `src/lib.rs` تغطي الملكية، مدد الصلاحية، القصّ الصفري النسخ،
+//!    التحقق من المسارات، حجب الأسرار المحصّن بـ `Cow<'a, str>`، وأنماط مدقق الاستعارة.
+//! 2. **5 تدريبات إصلاح أخطاء المترجم** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
+//!    `drills_compile_and_pass`).
+//! 3. **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء ماسح ملفات سجلات حقيقي وآمن.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -12,93 +14,108 @@
 
 #![forbid(unsafe_code)]
 
+pub mod milestone;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// أعد الشريحة الأطول بالبايتات (`len()`) دون أي نسخ (`Zero-Copy`).
+/// أعد الشريحة الأطول بالبايتات بين `a` و `b` دون أي نسخ أو تخصيص.
 ///
-/// إذا تساوى الطول، أعد الشريحة الأولى `a`.
-///
-/// تلميح: مدة الصلاحية `'a` تربط الشريحة المُعادة بكلتا الشريحتين المدخلتين.
-#[allow(unused_variables)]
+/// - عند تساوي الطول بالبايتات، أعد الشريحة الأولى `a`.
+/// - يجب أن ترتبط مدة صلاحية الشريحة المُعادة بكلتا الشريحتين المدخلتين.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn longest_slice<'a>(a: &'a str, b: &'a str) -> &'a str {
-    todo!("أعد الشريحة الأطول بين a و b (أو a عند التساوي)")
+    todo!("أكمل longest_slice وفق المواصفة")
 }
 
 /// أعد أطول بادئة `UTF-8` صالحة من `text` لا يتجاوز طولها بالبايتات `max_bytes`.
 ///
-/// ممنوع حدوث `panic!` عند قصّ حرف عربي أو إيموجي متعدد البايتات في منتصفه.
-///
-/// تلميح: استخدم `text.is_char_boundary(end)` مع إنقاص `end` من `max_bytes.min(text.len())`
-/// أو استعمل `char_indices()`.
+/// - يُمنع حدوث `panic!` عند وقوع `max_bytes` وسط حرف عربي (2 بايت) أو إيموجي (4 بايتات).
+/// - عند `max_bytes >= text.len()` أعد `text` كاملةً دون نسخ.
 pub fn safe_utf8_prefix(text: &str, max_bytes: usize) -> &str {
-    // ثابت مكسور عمدًا: يُعيد نصًا فارغًا دائمًا. أصلحه ليعيد البادئة الآمنة.
+    // ثابت مكسور عمدًا: يُعيد نصًا فارغًا دائمًا حتى تُصلحه.
     let _ = (text, max_bytes);
     ""
 }
 
 /// قسّم سطرًا بصيغة `"key=value"` إلى زوج `(&str, &str)` صفري النسخ عند أول علامة `'='`.
 ///
-/// - أزل المسافات الطرفية (`trim()`) من المفتاح والقيمة.
-/// - أعد `None` إذا لم توجد `'='` أو إذا كان المفتاح فارغًا بعد `trim()`.
-///
-/// تلميح: جرّب `line.split_once('=')`.
-#[allow(unused_variables)]
+/// - أزل المسافات الطرفية من المفتاح والقيمة.
+/// - يُسمح بوجود `'='` إضافية داخل القيمة نفسها.
+/// - أعد `None` إذا غابت `'='` أو أصبح المفتاح فارغًا بعد إزالة المسافات.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn split_key_value(line: &str) -> Option<(&str, &str)> {
-    todo!("قسّم السطر صفري النسخ إلى (key, value) مع إزالة المسافات ورفض المفتاح الفارغ")
+    todo!("أكمل split_key_value وفق المواصفة")
 }
 
-/// ألحِق `src` بنهاية `dst` عبر استعارة قابلة للتعديل دون نسخ وسيط، ثم أعد الطول الجديد بالبايتات.
-#[allow(unused_variables, clippy::ptr_arg)]
+/// ألحِق `src` بنهاية `dst` في مكانه عبر استعارة قابلة للتعديل دون إعادة تخصيص غير ضرورية،
+/// ثم أعد الطول الجديد بالبايتات.
+#[expect(
+    unused_variables,
+    clippy::ptr_arg,
+    reason = "تمرين بداية غير محلول يختبر التعديل الموضعي على &mut String"
+)]
 pub fn append_without_cloning(dst: &mut String, src: &str) -> usize {
-    todo!("استخدم push_str على dst وأعد dst.len()")
+    todo!("أكمل append_without_cloning وفق المواصفة")
 }
 
-/// ادفع مرجعًا نصيًا `item` بعمر `'a` داخل `buf` المستعار تعديليًا بعمر منفصل `'b`.
+/// أضف المرجع النصي `item` ذي العمر `'a` إلى `buf` المستعار تعديليًا بعمر مستقل `'b`.
 ///
-/// فصل `'b` عن `'a` يمنع تجميد `buf` طوال عمر العناصر المخزّنة فيه (درس 1.8).
-///
-/// تلميح: استدعِ `buf.push(item)`.
-#[allow(clippy::needless_lifetimes)]
-pub fn push_ref<'a, 'b>(_buf: &'b mut Vec<&'a str>, _item: &'a str) {
-    todo!("أضف _item إلى _buf دون تقييد عمر الاستعارة المتغيرة بعمر العناصر")
+/// فصل `'b` عن `'a` يمنع تجميد `buf` طوال عمر العناصر المخزّنة فيه.
+#[expect(
+    unused_variables,
+    clippy::needless_lifetimes,
+    clippy::ptr_arg,
+    reason = "تمرين بداية غير محلول يوضح فصل عمر الاستعارة المتغيرة عن عمر العناصر"
+)]
+pub fn push_ref<'a, 'b>(buf: &'b mut Vec<&'a str>, item: &'a str) {
+    todo!("أكمل push_ref وفق المواصفة")
 }
 
-/// اضمُم المقطع `_segment` إلى المسار الأساسي `_base` بأمان عبر فحص `Path::new(_segment).components()`
-/// دون أي افتراض بكون المسار `UTF-8` صالحًا.
+/// اضمُم المقطع `segment` إلى المسار الأساسي `base` بأمان دون افتراض صلاحية `UTF-8` في أسماء الملفات.
 ///
-/// - **القاعدة الأساسية:** لا تستدعِ `_base.join(_segment)` مباشرةً؛ لأن أي مسار مطلق يستبدل `_base` صامتًا،
-///   وأي `..` يسمح بالخروج من المجلد الأساسي (`Path Traversal` — درس 1.6).
-/// - اقبل `Component::Normal(seg)` (أضفه إلى `PathBuf` ناتج) وتجاهل `Component::CurDir` (`.`).
-/// - ارفض فورًا بإرجاع `None` عند مصادفة `Component::RootDir` أو `Component::Prefix(_)` أو `Component::ParentDir`.
-/// - **حدود التمرين:** لا تستخدم `std::fs::canonicalize` هنا حتى يبقى التحقق نقيًا وحتميًا دون الاعتماد على حالة القرص.
-pub fn safe_join(_base: &Path, _segment: &OsStr) -> Option<PathBuf> {
-    todo!(
-        "مرّ على Path::new(_segment).components(): اقبل Normal/CurDir وارفض RootDir/Prefix/ParentDir بـ None"
-    )
+/// المتطلبات والقيود الأمنية:
+/// - ارفض المقاطع الفارغة (`""`).
+/// - ارفض أي مقطع يحتوي فاصل المسار العكسي `'\\'` (لمنع التهريب عبر أنماط Windows على Unix).
+/// - اقبل المقاطع الطبيعية (`Normal`) وتجاهل المجلد الحالي (`.`)، وارفض فورًا أي مسار مطلق
+///   أو بادئة قرص أو صعود للمجلد الأب (`..`) بإرجاع `None`.
+/// - حافظ على البايتات الخام غير الصالحة كـ `UTF-8` في `OsStr` على Unix دون فقدان.
+/// - يجب أن يبقى التحقق نقيًا وحتميًا دون استعلام نظام الملفات (`canonicalize` ممنوع هنا).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn safe_join(base: &Path, segment: &OsStr) -> Option<PathBuf> {
+    todo!("أكمل safe_join وفق القيود الأمنية المحددة")
 }
 
-/// استخرج الحقل التالي من مؤشر شريحة متغير `_cursor: &mut &'a str` حتى أول فاصل `_sep`
-/// وأعده بمدة صلاحية `'a` الأصلية (مفصولة عن عمر `&mut`)، مع تحديث `_cursor` للبقية.
+/// استخرج الحقل التالي من مؤشر شريحة متغير `cursor: &mut &'a str` حتى أول ظهور للفاصل `sep`
+/// وأعده بمدة صلاحية `'a` الأصلية (مفصولة عن عمر `&mut`)، مع تقديم `cursor` لما بعد الفاصل.
 ///
-/// - إذا وُجد `_sep`، حدّث `*_cursor` إلى الجزء بعد الفاصل وأعد الجزء قبله.
-/// - إذا لم يوجد `_sep`، افرغ `*_cursor` (`""`) وأعد المتبقي كاملًا.
-pub fn take_field<'a>(_cursor: &mut &'a str, _sep: char) -> &'a str {
-    todo!("استخدم _cursor.split_once(_sep) لفصل الحقل وتحديث المؤشر دون ربط الناتج بعمر &mut")
+/// - إذا لم يوجد `sep` في المتبقي، أعد المتبقي كاملًا واجعل `*cursor` فارغًا (`""`).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
+    todo!("أكمل take_field وفق المواصفة")
 }
 
-/// احجب أي قيمة تبدأ بـ `"secret="` بالنسخ عند الكتابة (`Cow<'a, str>`).
+/// احجب قيم مفاتيح `secret` بالنسخ عند الكتابة (`Cow<'a, str>`) بمقاومة كاملة لحالات التسريب الشائعة.
 ///
-/// - إذا لم يحتوِ `_line` على `"secret="` أعد `Cow::Borrowed(_line)` بصفر تخصيص.
-/// - وإلا استبدل كل `"secret=<val>"` (حتى أول مسافة أو نهاية السطر) بـ `"secret=[REDACTED]"`
-///   وأعد النتيجة داخل `Cow::Owned`.
-pub fn redact_secret_cow<'a>(_line: &'a str) -> Cow<'a, str> {
-    todo!("أعد Cow::Borrowed إذا لم يوجد secret=، وإلا احجب القيمة وأعد Cow::Owned")
+/// المتطلبات:
+/// - **المسار السريع الصفري النسخ:** إذا لم يوجد نمط مفتاح-قيمة صالح لـ `secret`، أعد `Cow::Borrowed(line)`
+///   دون أي تخصيص على الكومة.
+/// - **عدم الحساسية لحالة الأحرف وحدود المفتاح:** طابق `secret` بأي حالة أحرف (`secret`, `SECRET`, `Secret`)
+///   عند حدّ كلمة أو لاحقة مفتاح مثل `api_secret` (وارفض الالتصاق الأبجدي مثل `notasecret=1`).
+/// - **المسافات والفواصل:** ادعم الفاصلين `=` و `:` مع مسافات أفقية اختيارية (`' '` أو `'\t'`) قبلهما أو بعدهما
+///   حتى لا تتسرّب قيمة مثل `"secret= top123"` أو `"secret=\t  xyz"`.
+/// - **القيم المقتبسة والمحدَّدة بفواصل:** احجب كامل القيمة داخل `"..."` أو `'...'` (بما فيها المسافات)،
+///   أو استهلك القيمة غير المقتبسة حتى مسافة بيضاء أو أحد الفواصل `;`, `,`, `&`, `)`, `]`, `}`.
+/// - حافظ على حالة أحرف المفتاح والفاصل في الناتج واستبدل القيمة بـ `"[REDACTED]"`.
+/// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و `"secret= "` دون `panic!`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
+    todo!("أكمل redact_secret_cow وفق المتطلبات الأمنية")
 }
 
-/// عدّاد استعلامات يستخدم التعديل الداخلي (`RefCell<usize>`) للتحديث عبر `&self` دون `&mut self`.
+/// عدّاد استعلامات يستخدم التعديل الداخلي (`RefCell<usize>`) لتحديث الحالة عبر `&self`.
 #[derive(Debug, Default)]
 pub struct QueryCounter {
     hits: RefCell<usize>,
@@ -110,13 +127,14 @@ impl QueryCounter {
         Self::default()
     }
 
-    /// يزيد العدّاد بمقدار 1 عبر `borrow_mut()` بنطاق قصير ويعيد القيمة الجديدة.
+    /// يزيد العدّاد بمقدار 1 عبر مرجع مشترك `&self` مع إبقاء الاستعارة المتغيرة الداخلية
+    /// أقصر ما يمكن، ويعيد القيمة الجديدة.
     pub fn record_hit(&self) -> usize {
         let _ = &self.hits;
-        todo!("حدّث *self.hits.borrow_mut() += 1 وأعد القيمة الجديدة")
+        todo!("أكمل record_hit عبر التعديل الداخلي الآمن")
     }
 
-    /// يعيد عدد الاستعلامات الحالي عبر `borrow()`.
+    /// يعيد عدد الاستعلامات الحالي.
     pub fn hits(&self) -> usize {
         *self.hits.borrow()
     }
@@ -124,72 +142,79 @@ impl QueryCounter {
 
 /// حلّل دفعة أسطر `key=value` صفريًا مع **تعافٍ مهيكَل من الأخطاء** (بلا `panic!`).
 ///
-/// - يعيد زوجًا `(valid_pairs, rejected_line_numbers)` حيث:
-///   - `valid_pairs`: أزواج `(&'a str, &'a str)` المستخرجة عبر `split_key_value`.
-///   - `rejected_line_numbers`: أرقام الأسطر الفاشلة (تبدأ من `1`).
-pub fn parse_kv_records(_input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
-    todo!("مرّ على _input.lines().enumerate() واجمع الأزواج الصالحة وأرقام الأسطر المرفوضة (1-based)")
+/// - يُعيد `(valid_pairs, rejected_line_numbers)` حيث تحتوي `valid_pairs` على الأزواج الصالحة
+///   المستعارة مباشرةً من `input`، وتحتوي `rejected_line_numbers` على أرقام الأسطر المرفوضة (بدءًا من `1`).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn parse_kv_records(input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
+    todo!("أكمل parse_kv_records وفق المواصفة")
 }
 
-/// قسّم الشريحة المتغيرة `_nums` عند الموضع `_mid` إلى نصفين منفصلين متغيرين دون `unsafe`،
-/// ثم أضف `_left_delta` إلى كل عنصر في النصف الأيسر و`_right_delta` إلى كل عنصر في النصف الأيمن.
+/// قسّم الشريحة المتغيرة `nums` عند الموضع `mid` إلى نصفين منفصلين متغيرين دون `unsafe`،
+/// ثم أضف `left_delta` إلى كل عنصر في النصف الأيسر و `right_delta` إلى كل عنصر في النصف الأيمن.
 ///
-/// - إذا كان `_mid > _nums.len()` أعد `None` بأمان دون `panic!`.
-/// - وإلا أعد `Some((left, right))` ليستطيع المستدعي الاحتفاظ بالمرجعين المتغيرين المنفصلين معًا.
-///
-/// لماذا يعمل هكذا؟ يرفض مدقق الاستعارة استعارتين `&mut` متداخلتين للشريحة نفسها،
-/// لكن `split_at_mut_checked` (أو `split_at_mut` بعد فحص الحدود) يثبت انفصال النطاقين في الذاكرة.
+/// - عند `mid > nums.len()` أعد `None` بأمان دون `panic!`.
+/// - عند النجاح أعد `Some((left, right))` بحيث يظل المرجعان المتغيران حيَّين معًا في نطاق المستدعي.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn split_borrow_add(
-    _nums: &mut [i32],
-    _mid: usize,
-    _left_delta: i32,
-    _right_delta: i32,
+    nums: &mut [i32],
+    mid: usize,
+    left_delta: i32,
+    right_delta: i32,
 ) -> Option<(&mut [i32], &mut [i32])> {
-    todo!(
-        "استخدم _nums.split_at_mut_checked(_mid) لتعديل النصفين باستعارتين متغيرتين منفصلتين دون unsafe"
-    )
+    todo!("أكمل split_borrow_add دون unsafe")
 }
 
-/// دالة مساعدة عامة تقبل أي `T` بالقيمة؛ تمرير `r: &mut String` مباشرةً إليها ينقله (`Move`)
-/// بدل إعادة استعارته ما لم يكتب المستدعي `&mut *r` صراحةً (درس 1.8).
-fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {
-    f(val);
-}
+/// إيصال إثبات لا يُنشأ إلا من داخل [`apply_generic`]؛ حقله الخاص يمنع تجاوز
+/// استدعاء `apply_generic` على مستوى نظام الأنواع.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReborrowReceipt(usize);
 
-/// مرّر `_buf` إلى الدالة العامة `apply_generic` عبر **إعادة استعارة صريحة (`&mut *_buf`)**
-/// لإلحاق `_first`، ثم واصل استخدام `_buf` نفسه بعدها لإلحاق `_second` وأعد الطول النهائي بالبايتات.
+/// دالة مساعدة عامة تقبل أي `T` بالقيمة وتُعيد نتيجة الإغلاق مقترنة بإيصال [`ReborrowReceipt`].
 ///
-/// لماذا نحتاج `&mut *_buf`؟ لأن `&mut String` غير `Copy`، ومعامل `T` العام لا يُجري إعادة استعارة
-/// تلقائية فينقل `_buf`؛ إعادة الاستعارة الصريحة تصنع استعارة فرعية مؤقتة وتبقي `_buf` حيًّا بعدها.
-#[allow(clippy::ptr_arg)]
-pub fn reborrow_through_generic(_buf: &mut String, _first: &str, _second: &str) -> usize {
-    let _ = apply_generic::<&mut String, fn(&mut String)>;
-    todo!(
-        "استدعِ apply_generic(&mut *_buf, |s| s.push_str(_first)) ثم ألحِق _second بـ _buf وأعد _buf.len()"
-    )
+/// تمرير `r: &mut String` مباشرةً إلى معامل عام `T` ينقله (`Move`) بدل إعادة استعارته تلقائيًا،
+/// ما لم يُجرِ المستدعي إعادة استعارة صريحة.
+pub fn apply_generic<T, R, F: FnOnce(T) -> R>(val: T, f: F) -> (R, ReborrowReceipt) {
+    let result = f(val);
+    (result, ReborrowReceipt(std::mem::size_of::<T>()))
 }
 
-/// ابنِ نصًا محليًا مملوكًا (`format!("{_prefix}:{_body}")`)، ثم مرّر شريحته `&str` إلى `_transform`
-/// عبر **قيد عالي الرتبة (`for<'a> Fn(&'a str) -> &'a str`)** وأعد طول الشريحة المُعادة بالبايتات.
+/// ألحِق `first` بـ `buf` عبر تمرير `buf` إلى [`apply_generic`] دون استهلاكه،
+/// ثم ألحِق `second` بـ `buf` نفسه وأعد `(الطول النهائي بالبايتات، الإيصال المُعاد من apply_generic)`.
 ///
-/// لماذا `for<'a>`؟ لأن `String` يُنشأ ويُحرَّر داخل الدالة نفسها؛ وضع `<'a>` على الدالة الخارجية
-/// يجعل المستدعي يختار `'a` فيرفض المترجم استعارة المتغير المحلي بخطأ `E0597` (درسا 1.5 و 1.8).
-pub fn measure_transformed_local<F>(_prefix: &str, _body: &str, _transform: F) -> usize
+/// المتطلب المعماري: يجب أن يمرّ تعديل `first` فعليًا عبر `apply_generic` مع إبقاء `buf`
+/// صالحًا للاستخدام بعدها.
+#[expect(
+    unused_variables,
+    clippy::ptr_arg,
+    reason = "تمرين بداية غير محلول يختبر إعادة الاستعارة الصريحة مع apply_generic"
+)]
+pub fn reborrow_through_generic(
+    buf: &mut String,
+    first: &str,
+    second: &str,
+) -> (usize, ReborrowReceipt) {
+    let _ = apply_generic::<&mut String, (), fn(&mut String)>;
+    todo!("أكمل reborrow_through_generic مع تمرير buf إلى apply_generic وإرجاع الإيصال")
+}
+
+/// كوّن سلسلة محلية مملوكة بصيغة `"{prefix}:{body}"`، مرّر شريحتها `&str` إلى `transform`
+/// عبر قيد عالي الرتبة (`for<'a>`)، وأعد طول الشريحة الناتجة بالبايتات.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn measure_transformed_local<F>(prefix: &str, body: &str, transform: F) -> usize
 where
     F: for<'a> Fn(&'a str) -> &'a str,
 {
-    todo!("أنشئ format!(\"{{_prefix}}:{{_body}}\") محليًا ومرّره لـ _transform ثم أعد الناتج.len()")
+    todo!("أكمل measure_transformed_local وفق المواصفة")
 }
 
-/// عقدة داخل ساحة فهرسية (`IndexArena`) تشير إلى التالية بفهرس `Option<usize>`
-/// بدل مرجع ذاتي (`&'a ArenaNode`) يمنع نموّ الـ `Vec` وإعادة تخصيصه.
+/// عقدة داخل ساحة فهرسية (`IndexArena`) تربط العقدة التالية بفهرس `Option<usize>` بدل مرجع ذاتي.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArenaNode {
     pub label: String,
     pub next: Option<usize>,
 }
 
-/// ساحة فهرسية (`Vec` + فهارس `usize`) لبناء سلاسل مرتبطة بأمان تام وصفر `unsafe` وبلا مراجع ذاتية.
+/// ساحة فهرسية لبناء سلاسل مرتبطة بأمان تام وصفر `unsafe` وبلا مراجع ذاتية.
 #[derive(Debug, Default)]
 pub struct IndexArena {
     nodes: Vec<ArenaNode>,
@@ -201,38 +226,37 @@ impl IndexArena {
         Self::default()
     }
 
-    /// يدرج عقدة جديدة بالوسم `_label` والرابط `_next` ويعيد فهرسها `usize` داخل الساحة.
-    pub fn push(&mut self, _label: impl Into<String>, _next: Option<usize>) -> usize {
+    /// يدرج عقدة جديدة بالوسم `label` والرابط `next` ويعيد فهرسها داخل الساحة.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+    pub fn push(&mut self, label: impl Into<String>, next: Option<usize>) -> usize {
         let _ = &self.nodes;
-        todo!("أدرج ArenaNode في self.nodes وأعد فهرسها (self.nodes.len() قبل الدفع)")
+        todo!("أكمل IndexArena::push وفق المواصفة")
     }
 
-    /// يتتبّع السلسلة بدءًا من `_start` ويعيد وسوم العقد بالترتيب كشرائح `&str` دون نسخ.
+    /// يتتبّع السلسلة بدءًا من `start` ويعيد وسوم العقد بالترتيب كشرائح `&str` دون نسخ.
     ///
-    /// أوقف التتبع بأمان عند `None` أو فهرس خارج الحدود أو عند تجاوز `self.nodes.len()` خطوة (حماية من الدورات).
-    pub fn collect_chain(&self, _start: usize) -> Vec<&str> {
+    /// يجب التوقف بأمان عند `None` أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
+    #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+    pub fn collect_chain(&self, start: usize) -> Vec<&str> {
         let _ = &self.nodes;
-        todo!(
-            "تتبّع السلسلة عبر self.nodes.get(idx) واجمع node.label.as_str() مع حدّ خطوات self.nodes.len()"
-        )
+        todo!("أكمل IndexArena::collect_chain مع الحماية من الدورات والفهارس خارج الحدود")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::process::Command;
 
     #[test]
-    fn longest_slice_returns_longer_or_first_on_tie() {
+    fn longest_slice_and_safe_utf8_prefix_handle_multibyte_boundaries() {
         assert_eq!(longest_slice("rust", "systems"), "systems");
         assert_eq!(longest_slice("alpha", "gamma"), "alpha");
         assert_eq!(longest_slice("مرحبا", "hi"), "مرحبا");
         // "أب" = 4 بايتات UTF-8 (حرفان) مقابل "abc" = 3 بايتات ASCII (3 أحرف).
         assert_eq!(longest_slice("أب", "abc"), "أب");
-    }
 
-    #[test]
-    fn safe_utf8_prefix_never_panics_on_arabic_or_emoji() {
         let text = "مرحبا🦀";
         // كل حرف عربي = 2 بايت ("مرحبا" = 10 بايت)، والإيموجي "🦀" = 4 بايت.
         assert_eq!(safe_utf8_prefix(text, 0), "");
@@ -246,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn split_key_value_is_zero_copy_and_validates_key() {
+    fn split_key_value_and_parse_kv_records_are_zero_copy_with_recovery() {
         let line = String::from("  role = engineer=principal  ");
         let (k, v) = split_key_value(&line).expect("يجب أن ينجح التحليل");
         assert_eq!(k, "role");
@@ -263,10 +287,18 @@ mod tests {
         assert_eq!(split_key_value(""), None);
         assert_eq!(split_key_value("no_equals_here"), None);
         assert_eq!(split_key_value("   =value"), None);
+
+        let batch = "host=127.0.0.1\nbad_line\nport=8443\n=missing_key\nenv=prod";
+        let (valid, rejected) = parse_kv_records(batch);
+        assert_eq!(
+            valid,
+            vec![("host", "127.0.0.1"), ("port", "8443"), ("env", "prod")]
+        );
+        assert_eq!(rejected, vec![2, 4]);
     }
 
     #[test]
-    fn append_without_cloning_mutates_in_place() {
+    fn append_without_cloning_and_push_ref_preserve_ownership_invariants() {
         let mut buf = String::with_capacity(16);
         buf.push_str("Rust");
         let ptr_before = buf.as_ptr();
@@ -275,10 +307,7 @@ mod tests {
         assert_eq!(new_len, 9);
         // التحقق من عدم إعادة التخصيص أو استبدال المخزن في الذاكرة.
         assert_eq!(buf.as_ptr(), ptr_before);
-    }
 
-    #[test]
-    fn push_ref_keeps_borrow_lifetime_separate_from_items() {
         let first = String::from("rust");
         let second = String::from("systems");
         let mut refs: Vec<&str> = Vec::new();
@@ -290,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_join_validates_components_and_preserves_os_str() {
+    fn safe_join_validates_components_backslashes_empty_and_os_str() {
         let joined = safe_join(Path::new("var"), OsStr::new("تقرير.log"));
         assert_eq!(joined, Some(Path::new("var").join("تقرير.log")));
 
@@ -305,7 +334,16 @@ mod tests {
             assert_eq!(joined_raw, Some(Path::new("/tmp").join(raw)));
         }
 
-        // رفض المسار المطلق ومحاولات الصعود (`..`) لمنع Path Traversal.
+        // رفض المقاطع الفارغة وفواصل المسار العكسية (`\`) والمسار المطلق ومحاولات الصعود (`..`).
+        assert_eq!(safe_join(Path::new("/var/app"), OsStr::new("")), None);
+        assert_eq!(
+            safe_join(Path::new("/var/app"), OsStr::new(r"..\secrets.env")),
+            None
+        );
+        assert_eq!(
+            safe_join(Path::new("/var/app"), OsStr::new(r"logs\app.log")),
+            None
+        );
         assert_eq!(
             safe_join(Path::new("/var/app"), OsStr::new("/etc/passwd")),
             None
@@ -334,21 +372,46 @@ mod tests {
     }
 
     #[test]
-    fn redact_secret_cow_avoids_allocation_when_clean() {
+    fn redact_secret_cow_hardened_and_zero_copy_when_clean() {
         let clean = redact_secret_cow("user=alice action=login");
         assert!(matches!(clean, Cow::Borrowed("user=alice action=login")));
+
+        let mention_only = redact_secret_cow("secret rotation completed");
+        assert!(matches!(mention_only, Cow::Borrowed(_)));
+
+        let unrelated = redact_secret_cow("notasecret=public");
+        assert!(matches!(unrelated, Cow::Borrowed(_)));
 
         let dirty = redact_secret_cow("user=alice secret=s3cr3t! role=admin");
         assert!(matches!(dirty, Cow::Owned(_)));
         assert_eq!(dirty, "user=alice secret=[REDACTED] role=admin");
 
-        let multi = redact_secret_cow("a=1 secret=first mid=2 secret=second end=3");
-        assert!(matches!(multi, Cow::Owned(_)));
-        assert_eq!(multi, "a=1 secret=[REDACTED] mid=2 secret=[REDACTED] end=3");
+        // مسافة أو Tab بعد `=` لا يجوز أن تسرّب السر.
+        let with_space = redact_secret_cow("secret= top123 next=ok");
+        assert!(!with_space.contains("top123"));
+        assert_eq!(with_space, "secret=[REDACTED] next=ok");
 
-        let at_end = redact_secret_cow("user=bob secret=tail_token");
-        assert!(matches!(at_end, Cow::Owned(_)));
-        assert_eq!(at_end, "user=bob secret=[REDACTED]");
+        let with_tab = redact_secret_cow("secret=\t  xyz_99; ok=1");
+        assert!(!with_tab.contains("xyz_99"));
+        assert_eq!(with_tab, "secret=[REDACTED]; ok=1");
+
+        // عدم الحساسية لحالة الأحرف ولواحق المفاتيح والفاصل `:`.
+        let upper = redact_secret_cow("SECRET=AbC api_secret=v2&user=bob Secret: col_val");
+        for leaked in ["AbC", "v2", "col_val"] {
+            assert!(!upper.contains(leaked));
+        }
+        assert_eq!(
+            upper,
+            "SECRET=[REDACTED] api_secret=[REDACTED]&user=bob Secret:[REDACTED]"
+        );
+
+        // القيم المقتبسة والقيم الفارغة.
+        let quoted = redact_secret_cow("secret=\"my top secret\" next=ok");
+        assert!(!quoted.contains("my top secret"));
+        assert_eq!(quoted, "secret=[REDACTED] next=ok");
+
+        assert_eq!(redact_secret_cow("secret="), "secret=[REDACTED]");
+        assert_eq!(redact_secret_cow("secret= "), "secret=[REDACTED]");
     }
 
     #[test]
@@ -358,17 +421,6 @@ mod tests {
         assert_eq!(counter.record_hit(), 1);
         assert_eq!(counter.record_hit(), 2);
         assert_eq!(counter.hits(), 2);
-    }
-
-    #[test]
-    fn parse_kv_records_recovers_from_malformed_lines() {
-        let batch = "host=127.0.0.1\nbad_line\nport=8443\n=missing_key\nenv=prod";
-        let (valid, rejected) = parse_kv_records(batch);
-        assert_eq!(
-            valid,
-            vec![("host", "127.0.0.1"), ("port", "8443"), ("env", "prod")]
-        );
-        assert_eq!(rejected, vec![2, 4]);
     }
 
     #[test]
@@ -403,7 +455,9 @@ mod tests {
     fn reborrow_through_generic_keeps_mut_ref_usable() {
         let mut log = String::from("auth");
         let r: &mut String = &mut log;
-        let len = reborrow_through_generic(r, ":ok", ":done");
+        let (len, receipt) = reborrow_through_generic(r, ":ok", ":done");
+        // التحقق من أن `apply_generic` استُدعيت فعليًا بمرجع `&mut String` وليس بقيمة وهمية.
+        assert_eq!(receipt, ReborrowReceipt(std::mem::size_of::<&mut String>()));
         // يظل r قابلًا للاستخدام بعد العودة أيضًا.
         r.push('!');
         assert_eq!(len, 12);
@@ -446,5 +500,63 @@ mod tests {
         assert_eq!((first, second), (0, 1));
         assert_eq!(cycle.collect_chain(first), vec!["a", "b"]);
         assert_eq!(cycle.collect_chain(second), vec!["b", "a"]);
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_move_and_borrow.rs",
+            "02_split_borrow.rs",
+            "03_write_lifetimes.rs",
+            "04_reborrow_and_nll.rs",
+            "05_variance_and_hrtb.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_01_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
     }
 }
