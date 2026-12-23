@@ -23,10 +23,12 @@ struct Frame<'a> {
 enum ParseError {
     Truncated,
     UnsupportedVersion(u8),
+    InvalidFlags(u8),
     PayloadTooLarge(u16),
 }
 
 const PROTOCOL_VERSION: u8 = 1;
+const ALLOWED_FLAGS_MASK: u8 = 0x0F; // البتّات الأربعة العليا محجوزة وتُرفَض إن كانت غير صفرية
 const MAX_PAYLOAD: u16 = 1024; // سقف أمني إلزامي ضد هجمات استنزاف الذاكرة
 
 // مؤشّر صفري النسخ يقرأ الحقول بالتسلسل من `&'a [u8]` بلا `unsafe` وبلا `panic!`
@@ -63,6 +65,9 @@ fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError>
         return Err(ParseError::UnsupportedVersion(version));
     }
     let flags = cur.take_u8()?;
+    if flags & !ALLOWED_FLAGS_MASK != 0 {
+        return Err(ParseError::InvalidFlags(flags));
+    }
     let len = cur.take_u16_be()?;
     if len > MAX_PAYLOAD {
         return Err(ParseError::PayloadTooLarge(len));
@@ -79,6 +84,7 @@ fn main() {
     assert_eq!(frame.payload, b"ok!");
     assert_eq!(remaining, &[0xFF]);
     assert_eq!(parse_frame(&[0x01, 0x00]), Err(ParseError::Truncated));
+    assert_eq!(parse_frame(&[0x01, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
     println!("frame={frame:?}, remaining={remaining:X?}");
 }
 ```
@@ -126,10 +132,11 @@ Receive Buffer (&'a [u8]):
 +---------+-------+-----------+-------------------------+-------------------+
 |<----- 4-byte Header ------->|
         |
-        +--> 1. split_at_checked(4)  -> Truncated if < 4B
-        +--> 2. version == 1         -> UnsupportedVersion
-        +--> 3. len <= MAX_PAYLOAD   -> PayloadTooLarge (before slicing)
-        +--> 4. split_at_checked(len)-> Truncated if payload incomplete
+        +--> 1. split_at_checked(4)        -> Truncated if < 4B
+        +--> 2. version == 1               -> UnsupportedVersion
+        +--> 3. flags & !0x0F == 0         -> InvalidFlags (reserved bits)
+        +--> 4. len <= MAX_PAYLOAD         -> PayloadTooLarge (before slicing)
+        +--> 5. split_at_checked(len)      -> Truncated if payload incomplete
 ```
 
 > **أولوية الفحص الإنتاجية (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs` في المختبر والمثال المرجعي)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات الخطأ `Truncated` بحتمية موحّدة بدل تسريب خطأ إصدار من حزمة مبتورة.
@@ -344,81 +351,95 @@ fn main() -> io::Result<()> {
 ```
 
 - **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_telemetry_packet` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
-- **حدّ إغراق الإطارات الفارغة (`len == 0`):** السماح بإطارات `Ping`/`Keepalive` فارغة بلا سقف يفتح ثغرة **`Empty-Frame / Ping Flood`** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ افرض سقفًا لكل اتصال (**`MAX_FRAMES_PER_SEC`**) وافصل المتجاوز فورًا.
+- **حدّ إغراق الإطارات الفارغة (`len == 0`):** السماح بإطارات `Ping`/`Keepalive` فارغة بلا سقف يفتح ثغرة **`Empty-Frame / Ping Flood`** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ افرض سقفًا للإطارات الفارغة المتتالية داخل `FrameDecoder` (مثل `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES = 8`) مع سقف لمعدل الإطارات على مستوى الاتصال (**`MAX_FRAMES_PER_SEC`**) وافصل المتجاوز فورًا.
 - **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` / `parse_tlv` وفكّ `QUIC Varint` القياسي (`decode_quic_varint`) و`read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات، فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ `Big-Endian`، ومعالجة البتر الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
-### 2. آلة الحالة التراكمية للقراءات الجزئية غير الحاجزة (`Non-Blocking State Machine`)
+### 2. آلة الحالة التراكمية الصفرية النسخ والحالة الطرفية المسمّمة (`Poisoned State Machine`)
 
-في الخوادم غير الحاجزة (`epoll`/`kqueue`/Tokio) لا يمكنك تعليق الخيط داخل `read_exact`، بل تصل دفعات بايتات عشوائية (من بايت واحد حتى عدة إطارات ملتصقة). الحل الهندسي هو **آلة حالة صريحة فوق مخزن محدود السعة (`buf`)** تستهلك الترويسة ثم الحمولة المكتملة عبر `drain` (وفي الإنتاج عالي الإنتاجية يُستبدل `drain` بمؤشّر قراءة `read_pos` مع ضغط دوري أو مخزن حلقي `Ring Buffer` لتفادي إزاحة البايتات المتبقية).
+في الخوادم غير الحاجزة (`epoll`/`kqueue`/Tokio) تصل دفعات بايتات عشوائية (من بايت واحد حتى عدة إطارات ملتصقة). الحل الهندسي الصفري التخصيص في الحالة المستقرة هو **آلة حالة فوق مخزن متصل مسبق الحجز (`Vec<u8>`) مع مؤشّر قراءة `read_pos` وضغط صريح (`compact`)**، بحيث تعيد `next_frame(&mut self)` شريحةً مستعارة `Frame<'_>` مباشرةً من المخزن دون نسخ لكل إطار.
 
-**لماذا لا يكفي `buffered_len() == 0` لاكتشاف البتر عند `EOF`؟** لأن `next_frame` تسحب الترويسة (`HEADER_LEN` بايتات) إلى حالة خاصة `State::ReadingPayload` وتعيد `Ok(None)` ريثما تصل الحمولة؛ عندها يصبح المخزن فارغًا (`buffered_len() == 0`) رغم أن الإطار مبتور.
-
-لذلك يجب إغلاق التدفّق صراحةً عبر **`finish()`** (المبنِي على **`is_idle()`**) وفق مبدأ **الإغلاق الآمن (`Fail-Closed`)**: ينجح فقط عند حدّ إطار نظيف، وإلا يُفرّغ الحالة ويعيد `DecodeError::Truncated`:
+**قاعدتان حرجتان ضد تهريب الإطارات (`Frame Smuggling`) والبتر عند `EOF`:**
+- **الحالة الطرفية المسمّمة (`State::Poisoned`):** إعادة ضبط المحلّل إلى `ReadingHeader` بعد خطأ ترويسة قاتل (`UnsupportedVersion` أو `InvalidFlags` أو `PayloadTooLarge` أو `EmptyFrameFlood`) تسمح بتفسير بايتات الحمولة اللاحقة على نفس اتصال TCP كـ ترويسات جديدة! لذا يجب الانتقال نهائيًا إلى `State::Poisoned` وإفراغ المخزن بحيث تفشل كل استدعاءات `push` و `next_frame` و `finish` اللاحقة بـ `DecodeError::Poisoned` (وتعيد `is_idle()` القيمة `false`) لإجبار المستدعي على إغلاق الاتصال.
+- **الإغلاق الآمن عند `EOF` عبر `finish()`:** لا يكفي `buffered_len() == 0` لأن سحب الترويسة ينقل الآلة إلى `ReadingPayload`؛ لذا ينجح `finish()` فقط عند `is_idle()`، وإلا يسمّم الآلة ويعيد `DecodeError::Truncated`:
 
 ```rust
-// آلة حالة تراكمية تفك تجميع الإطارات مع كشف البتر الصريح عند EOF
 const HEADER_LEN: usize = 4;
 const MAX_PAYLOAD: usize = 64;
-const MAX_FRAME_LEN: usize = HEADER_LEN + MAX_PAYLOAD;
-// سقف المخزن يساوي إطارين كاملين على الأقل لتفادي رفض قراءات TCP الملتصقة (Coalesced Reads)
-const MAX_BUF: usize = 2 * MAX_FRAME_LEN;
+const MAX_BUF: usize = 2 * (HEADER_LEN + MAX_PAYLOAD);
+const ALLOWED_FLAGS_MASK: u8 = 0x0F;
+const MAX_CONSECUTIVE_EMPTY: usize = 8;
 
 #[derive(Debug, PartialEq)]
-enum DecodeError { BufferOverflow, UnsupportedVersion(u8), PayloadTooLarge(u16), Truncated }
+struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
+
+#[derive(Debug, PartialEq)]
+enum DecodeError {
+    BufferOverflow, UnsupportedVersion(u8), InvalidFlags(u8),
+    PayloadTooLarge(u16), EmptyFrameFlood, Truncated, Poisoned,
+}
 
 #[derive(PartialEq)]
-enum State { ReadingHeader, ReadingPayload { version: u8, flags: u8, len: usize } }
+enum State { ReadingHeader, ReadingPayload { version: u8, flags: u8, len: usize }, Poisoned }
 
-struct FrameDecoder { buf: Vec<u8>, state: State }
+struct FrameDecoder { buf: Vec<u8>, read_pos: usize, state: State, empty_run: usize }
 
 impl FrameDecoder {
-    fn new() -> Self { Self { buf: Vec::with_capacity(MAX_BUF), state: State::ReadingHeader } }
-    fn buffered_len(&self) -> usize { self.buf.len() }
-    fn is_idle(&self) -> bool { self.state == State::ReadingHeader && self.buf.is_empty() }
-    fn reset(&mut self) { self.buf.clear(); self.state = State::ReadingHeader; }
+    fn new() -> Self {
+        Self { buf: Vec::with_capacity(MAX_BUF), read_pos: 0, state: State::ReadingHeader, empty_run: 0 }
+    }
+    fn buffered_len(&self) -> usize { self.buf.len() - self.read_pos }
+    fn is_poisoned(&self) -> bool { self.state == State::Poisoned }
+    fn is_idle(&self) -> bool { self.state == State::ReadingHeader && self.buffered_len() == 0 }
+    fn poison(&mut self) { self.buf.clear(); self.read_pos = 0; self.state = State::Poisoned; self.empty_run = 0; }
+    fn compact(&mut self) {
+        let unread = self.buffered_len();
+        if unread == 0 { self.buf.clear(); } else { self.buf.copy_within(self.read_pos.., 0); self.buf.truncate(unread); }
+        self.read_pos = 0;
+    }
 
     fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
-        if self.buf.len().saturating_add(chunk.len()) > MAX_BUF {
-            return Err(DecodeError::BufferOverflow);
-        }
+        if self.is_poisoned() { return Err(DecodeError::Poisoned); }
+        let unread = self.buffered_len();
+        if unread.saturating_add(chunk.len()) > MAX_BUF { return Err(DecodeError::BufferOverflow); }
+        if self.read_pos > 0 && (unread == 0 || self.buf.len() + chunk.len() > MAX_BUF) { self.compact(); }
         self.buf.extend_from_slice(chunk);
         Ok(())
     }
 
-    // تعيد `Ok(Some((version, flags, payload)))` عند اكتمال إطار، أو `Ok(None)` إن احتاجت بايتات إضافية
-    fn next_frame(&mut self) -> Result<Option<(u8, u8, Vec<u8>)>, DecodeError> {
+    fn next_frame(&mut self) -> Result<Option<Frame<'_>>, DecodeError> {
         loop {
             match self.state {
+                State::Poisoned => return Err(DecodeError::Poisoned),
                 State::ReadingHeader => {
-                    if self.buf.len() < HEADER_LEN { return Ok(None); }
-                    let (version, flags) = (self.buf[0], self.buf[1]);
-                    if version != 1 {
-                        self.reset();
-                        return Err(DecodeError::UnsupportedVersion(version));
-                    }
-                    let len = u16::from_be_bytes([self.buf[2], self.buf[3]]);
-                    if usize::from(len) > MAX_PAYLOAD {
-                        self.reset();
-                        return Err(DecodeError::PayloadTooLarge(len));
-                    }
-                    self.buf.drain(..HEADER_LEN);
-                    self.state = State::ReadingPayload { version, flags, len: usize::from(len) };
+                    if self.buffered_len() < HEADER_LEN { return Ok(None); }
+                    let h = &self.buf[self.read_pos..self.read_pos + HEADER_LEN];
+                    let (ver, flags, len) = (h[0], h[1], u16::from_be_bytes([h[2], h[3]]));
+                    if ver != 1 { self.poison(); return Err(DecodeError::UnsupportedVersion(ver)); }
+                    if flags & !ALLOWED_FLAGS_MASK != 0 { self.poison(); return Err(DecodeError::InvalidFlags(flags)); }
+                    if usize::from(len) > MAX_PAYLOAD { self.poison(); return Err(DecodeError::PayloadTooLarge(len)); }
+                    self.read_pos += HEADER_LEN;
+                    self.state = State::ReadingPayload { version: ver, flags, len: usize::from(len) };
                 }
                 State::ReadingPayload { version, flags, len } => {
-                    if self.buf.len() < len { return Ok(None); }
-                    let payload = self.buf.drain(..len).collect();
+                    if self.buffered_len() < len { return Ok(None); }
+                    if len == 0 {
+                        self.empty_run += 1;
+                        if self.empty_run > MAX_CONSECUTIVE_EMPTY { self.poison(); return Err(DecodeError::EmptyFrameFlood); }
+                    } else { self.empty_run = 0; }
+                    let (start, end) = (self.read_pos, self.read_pos + len);
+                    self.read_pos = end;
                     self.state = State::ReadingHeader;
-                    return Ok(Some((version, flags, payload)));
+                    return Ok(Some(Frame { version, flags, payload: &self.buf[start..end] }));
                 }
             }
         }
     }
 
-    // إغلاق آمن عند EOF: يرفض أي بايتات أو ترويسة مسحوبة غير مكتملة ويعيد الآلة لوضع الخمول
     fn finish(&mut self) -> Result<(), DecodeError> {
-        if self.is_idle() { return Ok(()); }
-        self.reset();
+        if self.is_poisoned() { return Err(DecodeError::Poisoned); }
+        if self.is_idle() { self.buf.clear(); self.read_pos = 0; return Ok(()); }
+        self.poison();
         Err(DecodeError::Truncated)
     }
 }
@@ -426,33 +447,20 @@ impl FrameDecoder {
 fn main() {
     let mut dec = FrameDecoder::new();
     let wire = [0x01, 0x01, 0x00, 0x02, b'h', b'i', 0x01, 0x02, 0x00, 0x03, b'b', b'y', b'e'];
-    let mut decoded = Vec::new();
-    for b in &wire[..5] {
-        dec.push(&[*b]).unwrap();
-        if let Some(f) = dec.next_frame().unwrap() { decoded.push(f); }
-    }
-    assert!(decoded.is_empty());
+    for &b in &wire[..5] { dec.push(&[b]).unwrap(); assert!(dec.next_frame().unwrap().is_none()); }
     dec.push(&wire[5..]).unwrap();
-    while let Some(f) = dec.next_frame().unwrap() { decoded.push(f); }
-    assert_eq!(decoded, vec![(1, 1, b"hi".to_vec()), (1, 2, b"bye".to_vec())]);
-    assert!(dec.is_idle());
+    assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 1, payload: b"hi" }));
+    assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 2, payload: b"bye" }));
     assert_eq!(dec.finish(), Ok(()));
 
-    // EOF فور سحب الترويسة: buffered_len() == 0 لكن الآلة ليست خاملة فيرفضه finish() ويعيد ضبطها
-    let mut eof = FrameDecoder::new();
-    eof.push(&[0x01, 0x00, 0x00, 0x04]).unwrap();
-    assert_eq!(eof.next_frame(), Ok(None));
-    assert_eq!(eof.buffered_len(), 0);
-    assert!(!eof.is_idle());
-    assert_eq!(eof.finish(), Err(DecodeError::Truncated));
-    assert!(eof.is_idle());
-
-    // تنظيف المخزن بالكامل فور خطأ الترويسة يمنع بقاء بايتات مسمومة
+    // خطأ قاتل في الترويسة يسمّم الآلة نهائيًا لمنع تهريب البايتات اللاحقة
     let mut bad = FrameDecoder::new();
     bad.push(&[0x09, 0x00, 0x00, 0x00, 0xAA]).unwrap();
     assert_eq!(bad.next_frame(), Err(DecodeError::UnsupportedVersion(9)));
-    assert!(bad.is_idle());
-    println!("incremental state-machine decoder ok: {} frames", decoded.len());
+    assert!(bad.is_poisoned() && !bad.is_idle());
+    assert_eq!(bad.push(&[0x01]), Err(DecodeError::Poisoned));
+    assert_eq!(bad.finish(), Err(DecodeError::Poisoned));
+    println!("zero-copy poisoned FrameDecoder ok");
 }
 ```
 
@@ -528,13 +536,13 @@ fn main() {
 | --- | --- | --- |
 | **تضخيم الذاكرة (`Pre-Allocation OOM`)** | إرسال ترويسة من 4 بايت تدّعي `len = 4 GiB` ليحاول الخادم `Vec::with_capacity(len)` فيسقط بـ OOM | تحقّق من `version` و`len <= MAX_PAYLOAD` **قبل أي تخصيص**؛ أعد استخدام مخزن ثابت السقف |
 | **هجوم التباطؤ (`Slowloris` / Trickle)** | إرسال بايت واحد كل 400ms للتحايل على مهلة القراءة المفردة (`500ms`) وحجز المقابس للأبد | لا تكتفِ بـ `set_read_timeout` لكل قراءة؛ افرض **مهلة إجمالية للترويسة والإطار الكامل (`Total Frame Deadline`)** عبر `Instant::now()` |
-| **عدم تزامن التأطير (`Request Smuggling`)** | استغلال تعدد حقول الطول أو تجاهل بايتات زائدة في اتصال واحد لحقن رسالة مخفية للوكيل الخلفي | حقل طول **واحد وحيد** لكل إطار، رفض صارم لأي إصدار/علم غير معروف، وإغلاق الاتصال فور أي خطأ تأطير |
+| **عدم تزامن التأطير (`Request Smuggling`)** | استغلال تعدد حقول الطول أو تجاهل بايتات زائدة أو إعادة ضبط المحلّل بعد خطأ لحقن رسالة مخفية | حقل طول **واحد وحيد**، رفض أي بتّات أعلام محجوزة (`ALLOWED_FLAGS_MASK`) أو إصدار مجهول، وتسميم آلة الحالة نهائيًا (`DecoderState::Poisoned`) لإغلاق الاتصال فورًا |
 | **استنزاف الخيوط/المخازن (`Queue Exhaustion`)** | فتح آلاف الاتصالات أو التوقف عن القراءة ليتضخم مخزن الإرسال في الخادم | سقف صارم للاتصالات (`MAX_CONNS` / `Semaphore`)، وقنوات محدودة (`Bounded Channels`) تُطبّق **الضغط العكسي (`Backpressure`)** أو تفصل العميل البطيء |
-| **إغراق الإطارات الفارغة (`Empty-Frame / Ping Flood`)** | ضخّ آلاف إطارات `len == 0` (`Ping`/`Keepalive`) في الثانية لاستنزاف المعالج دون تجاوز `MAX_PAYLOAD` | فرض سقف صريح لمعدل الإطارات لكل اتصال (**`MAX_FRAMES_PER_SEC`**) مع إغلاق الاتصال أو تطبيق تقييد معدل (`Token Bucket`) عند التجاوز |
+| **إغراق الإطارات الفارغة (`Empty-Frame / Ping Flood`)** | ضخّ آلاف إطارات `len == 0` (`Ping`/`Keepalive`) في الثانية لاستنزاف المعالج دون تجاوز `MAX_PAYLOAD` | سقف للإطارات الفارغة المتتالية داخل `FrameDecoder` (`DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES`) مع تقييد معدل الاتصال (**`MAX_FRAMES_PER_SEC`** / `Token Bucket`) |
 
 ### فرض المهلة الإجمالية للإطار ضد `Slowloris` عبر `Instant::now()`
 
-مهلة القراءة المفردة (`set_read_timeout(500ms)`) يعيد ضبطها كل بايت واحد يصل من المهاجم! الحل الهندسي هو حساب **`deadline = Instant::now() + total_budget`** مرة واحدة قبل بدء قراءة الإطار، ثم تقليص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط (`deadline.checked_duration_since(Instant::now())`):
+مهلة القراءة المفردة (`set_read_timeout(500ms)`) يعيد ضبطها كل بايت واحد يصل من المهاجم! الحل الهندسي هو حساب **`deadline = Instant::now() + total_budget`** مرة واحدة قبل بدء قراءة الإطار، ثم تقليص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط (`deadline.checked_duration_since(Instant::now())`) — مع التحقق من تجاوز `deadline` بعد القراءة **فقط إذا بقيت بايتات غير مقروءة (`!dst.is_empty()`)** حتى لا يُسقَط إطارٌ اكتملت قراءته عند حدّ المهلة:
 
 ```rust
 use std::io::{self, ErrorKind, Read};

@@ -56,7 +56,7 @@ pub struct BoundedFrameSpec<'a> {
 
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
     fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
-        let flags = u.arbitrary::<u8>()?;
+        let flags = u.arbitrary::<u8>()? & framing::ALLOWED_FLAGS_MASK;
         let max_len = u.len().min(usize::from(MAX_PAYLOAD));
         let len = u.int_in_range(0..=max_len)?;
         let payload = u.bytes(len)?;
@@ -65,17 +65,24 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 
 /// هدف اختبار عشوائي يستخدم التنفيذ اليدوي لـ `Arbitrary<'a>` للتحقق من ثبات جولة الترميز والتحليل
-/// (`encode_frame` -> `parse_frame`) دون أي تخصيصات غير محدودة أو `panic!`.
+/// (`encode_frame` -> `parse_frame`) ورفض بتّات الأعلام المحجوزة دون أي تخصيصات غير محدودة أو `panic!`.
 pub fn fuzz_bounded_frame_spec(data: &[u8]) {
     let mut u = Unstructured::new(data);
     if let Ok(spec) = BoundedFrameSpec::arbitrary(&mut u) {
+        assert_eq!(spec.flags & !framing::ALLOWED_FLAGS_MASK, 0);
         assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
         let wire = framing::encode_frame(framing::PROTOCOL_VERSION, spec.flags, spec.payload)
-            .expect("BoundedFrameSpec always obeys PROTOCOL_VERSION and MAX_PAYLOAD");
+            .expect("BoundedFrameSpec always obeys PROTOCOL_VERSION, flags mask, and MAX_PAYLOAD");
         let (decoded, tail) = framing::parse_frame(&wire).expect("encoded frame must roundtrip");
         assert!(tail.is_empty());
         assert_eq!(decoded.flags, spec.flags);
         assert_eq!(decoded.payload, spec.payload);
+
+        let reserved_flags = spec.flags | !framing::ALLOWED_FLAGS_MASK;
+        assert_eq!(
+            framing::encode_frame(framing::PROTOCOL_VERSION, reserved_flags, spec.payload),
+            Err(framing::ParseError::InvalidFlags(reserved_flags))
+        );
     }
 }
 
@@ -106,8 +113,9 @@ pub fn handle_protocol_msg(msg: &ProtocolMsg) -> Result<usize, ProtocolError> {
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` (قابلة للاستدعاء مباشرة من `fuzz_target!`).
 pub fn fuzz_parse_raw(data: &[u8]) {
     if let Ok((frame, _tail)) = framing::parse_frame(data) {
-        // خاصية ثابتة: أي إطار ناجح يجب أن يحترم سقف الحمولة والإصدار دائمًا
+        // خاصية ثابتة: أي إطار ناجح يجب أن يحترم سقف الحمولة والإصدار وقناع الأعلام دائمًا
         assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+        assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
         assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
     }
     let _ = framing::parse_tlv(data);
@@ -120,34 +128,71 @@ pub fn fuzz_parse_raw(data: &[u8]) {
     }
 }
 
+fn drive_frame_decoder_chunk(decoder: &mut framing::FrameDecoder, chunk: &[u8]) {
+    let was_poisoned = decoder.is_poisoned();
+    let push_res = decoder.push(chunk);
+    if was_poisoned {
+        assert_eq!(push_res, Err(framing::DecodeError::Poisoned));
+        assert!(!decoder.is_idle());
+        assert_eq!(decoder.buffered_len(), 0);
+        assert_eq!(decoder.next_frame(), Err(framing::DecodeError::Poisoned));
+        return;
+    }
+    assert!(decoder.buffered_len() <= decoder.max_buf());
+    loop {
+        match decoder.next_frame() {
+            Ok(Some(frame)) => {
+                assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+                assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
+                assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
+            }
+            Ok(None) => break,
+            Err(_) => {
+                assert!(decoder.is_poisoned());
+                assert!(!decoder.is_idle());
+                assert_eq!(decoder.buffered_len(), 0);
+                assert_eq!(decoder.next_frame(), Err(framing::DecodeError::Poisoned));
+                assert_eq!(decoder.push(&[0x01]), Err(framing::DecodeError::Poisoned));
+                break;
+            }
+        }
+        assert!(decoder.buffered_len() <= decoder.max_buf());
+    }
+    assert!(decoder.buffered_len() <= decoder.max_buf());
+}
+
+fn finish_frame_decoder_and_check(decoder: &mut framing::FrameDecoder) {
+    if decoder.is_poisoned() {
+        assert!(!decoder.is_idle());
+        assert_eq!(decoder.finish(), Err(framing::DecodeError::Poisoned));
+        assert!(decoder.is_poisoned());
+    } else if decoder.is_idle() {
+        assert_eq!(decoder.finish(), Ok(()));
+        assert!(decoder.is_idle());
+        assert!(!decoder.is_poisoned());
+    } else {
+        assert_eq!(decoder.finish(), Err(framing::DecodeError::Truncated));
+        assert!(decoder.is_poisoned());
+        assert!(!decoder.is_idle());
+        assert_eq!(decoder.finish(), Err(framing::DecodeError::Poisoned));
+    }
+    assert_eq!(decoder.buffered_len(), 0);
+}
+
 /// دالة هدف Fuzzing متدفّقة لآلة الحالة [`framing::FrameDecoder`] بدفعات ذات أحجام عشوائية
-/// تتحقق من ثبات `buffered_len() <= max_buf()` وحدود `version` و `MAX_PAYLOAD` لكل إطار مستخرج.
+/// تتحقق من ثبات `buffered_len() <= max_buf()` وحدود `version` و `ALLOWED_FLAGS_MASK`
+/// و `MAX_PAYLOAD` وسلوك الإغلاق الآمن في الحالة الطرفية `Poisoned`.
 pub fn fuzz_frame_decoder(data: &[u8]) {
     let mut decoder = framing::FrameDecoder::new();
     let mut offset = 0usize;
     let mut step = 1usize;
     while offset < data.len() {
         let end = (offset + step).min(data.len());
-        let _ = decoder.push(&data[offset..end]);
-        assert!(decoder.buffered_len() <= decoder.max_buf());
-        while let Ok(Some(frame)) = decoder.next_frame() {
-            assert_eq!(frame.version, framing::PROTOCOL_VERSION);
-            assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
-            assert!(decoder.buffered_len() <= decoder.max_buf());
-        }
-        assert!(decoder.buffered_len() <= decoder.max_buf());
+        drive_frame_decoder_chunk(&mut decoder, &data[offset..end]);
         offset = end;
         step = (step % 7) + 1;
     }
-    let was_idle = decoder.is_idle();
-    let expected = if was_idle {
-        Ok(())
-    } else {
-        Err(framing::DecodeError::Truncated)
-    };
-    assert_eq!(decoder.finish(), expected);
-    assert!(decoder.is_idle());
-    assert_eq!(decoder.buffered_len(), 0);
+    finish_frame_decoder_and_check(&mut decoder);
 
     let mut u = Unstructured::new(data);
     if let Ok(cap_hint) = u.arbitrary::<u16>() {
@@ -160,31 +205,16 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             let Ok(chunk) = u.bytes(chunk_len) else {
                 break;
             };
-            let _ = structured.push(chunk);
-            assert!(structured.buffered_len() <= structured.max_buf());
-            while let Ok(Some(frame)) = structured.next_frame() {
-                assert_eq!(frame.version, framing::PROTOCOL_VERSION);
-                assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
-                assert!(structured.buffered_len() <= structured.max_buf());
-            }
-            assert!(structured.buffered_len() <= structured.max_buf());
+            drive_frame_decoder_chunk(&mut structured, chunk);
         }
-        let structured_was_idle = structured.is_idle();
-        let expected_structured = if structured_was_idle {
-            Ok(())
-        } else {
-            Err(framing::DecodeError::Truncated)
-        };
-        assert_eq!(structured.finish(), expected_structured);
-        assert!(structured.is_idle());
-        assert_eq!(structured.buffered_len(), 0);
+        finish_frame_decoder_and_check(&mut structured);
     }
 }
 
 /// دالة هدف Fuzzing لقارئي الإطارات المحدودين بالتدفّق ([`framing::read_bounded_frame`]
 /// و [`framing::read_bounded_frame_with_deadline`]) فوق `std::io::Cursor` دون أي `thread::sleep`.
 ///
-/// تتحقق من ثبات سقف `MAX_FRAME_LEN` وصحة `framing::parse_frame(&buf)` عند النجاح،
+/// تتحقق من ثبات سقف `MAX_FRAME_LEN` وصحة `framing::parse_frame(&buf)` وقناع `ALLOWED_FLAGS_MASK` عند النجاح،
 /// وإفراغ `buf` عند الخطأ، وصفر تخصيص (`buf.capacity() == 0`) مع `ErrorKind::TimedOut`
 /// عند تمرير مهلة منقضية مسبقًا.
 pub fn fuzz_read_bounded_frame(data: &[u8]) {
@@ -197,6 +227,7 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
                 framing::parse_frame(&buf).expect("read_bounded_frame output must parse cleanly");
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+            assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
             assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
         }
         Err(_) => {
@@ -218,6 +249,7 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
                 .expect("read_bounded_frame_with_deadline output must parse cleanly");
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+            assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
             assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
         }
         Err(_) => {
@@ -1720,6 +1752,15 @@ mod tests {
         );
         fuzz_frame_decoder(&coalesced);
 
+        // اختبار تراجع للأعلام المحجوزة وفيضان الإطارات الفارغة في FrameDecoder
+        fuzz_frame_decoder(&[framing::PROTOCOL_VERSION, 0x80, 0x00, 0x02, b'a', b'b']);
+        let empty_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x00, b"").unwrap();
+        let mut empty_flood = Vec::new();
+        for _ in 0..=framing::DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES {
+            empty_flood.extend_from_slice(&empty_frame);
+        }
+        fuzz_frame_decoder(&empty_flood);
+
         for sample in TOKEN_REGRESSION_CORPUS {
             fuzz_tokens(sample);
             fuzz_aead_open(sample);
@@ -2774,6 +2815,9 @@ mod tests {
             framing::encode_frame(framing::PROTOCOL_VERSION, 0x05, b"bounded").unwrap();
         with_trailing.extend_from_slice(b"extra-tail");
         fuzz_read_bounded_frame(&with_trailing);
+
+        // إطار ببتّات أعلام محجوزة غير صفرية: يجب أن يُرفض مع إفراغ المخزن
+        fuzz_read_bounded_frame(&[framing::PROTOCOL_VERSION, 0x80, 0x00, 0x02, b'n', b'o']);
     }
 
     #[test]
