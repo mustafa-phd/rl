@@ -1,0 +1,408 @@
+#![forbid(unsafe_code)]
+
+//! بدائيات نظافة الأسرار المشتركة عبر حزم الأمان في مساحة العمل (المستويات 5 و 6 و 9 و 11).
+//!
+//! توفّر هذه الحزمة الخفيفة أغلفة قياسية تحت `#![forbid(unsafe_code)]` بالاعتماد على `zeroize`
+//! و `subtle` فقط (دون أي تبعيات شبكة أو تسلسل أو تشفير ما بعد كمّي)، بحيث تُفرض ثلاث ضمانات
+//! على مستوى نظام الأنواع:
+//! - التصفير التلقائي عند التحرير (`Zeroize` و `ZeroizeOnDrop`).
+//! - حجب القيم الخام في `fmt::Debug` (`[REDACTED]`) لمنع التسريب في السجلات.
+//! - المقارنة ثابتة الزمن عبر `subtle::ConstantTimeEq` مع حجب `PartialEq` القصير-الدائرة على أغلفة
+//!   الأسرار الخام، وتنفيذ `PartialEq` على [`CtDigest32`] حصريًا عبر `subtle::ConstantTimeEq`.
+//!
+//! # منع المقارنة قصيرة الدائرة (`==`) وقت الترجمة على الأغلفة الخام
+//!
+//! ```compile_fail,E0369
+//! use secret_primitives::SecretKeyBytes;
+//!
+//! let a = SecretKeyBytes::new([0x11u8; 32]);
+//! let b = SecretKeyBytes::new([0x11u8; 32]);
+//! // ❌ لا يُترجم: SecretKeyBytes لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
+//!
+//! ```compile_fail,E0369
+//! use secret_primitives::SecretBuffer;
+//!
+//! let a = SecretBuffer::new(b"secret".to_vec());
+//! let b = SecretBuffer::new(b"secret".to_vec());
+//! // ❌ لا يُترجم: SecretBuffer لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
+//!
+//! ```compile_fail,E0369
+//! use secret_primitives::SecretString;
+//!
+//! let a = SecretString::new("token-1");
+//! let b = SecretString::new("token-1");
+//! // ❌ لا يُترجم: SecretString لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use subtle::{Choice, ConstantTimeEq};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// مصفوفة بايتات سرية ثابتة الطول (`N` بايت) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
+/// وتحجب محتواها في `Debug`، وتُقارن فقط بزمن ثابت عبر [`ConstantTimeEq`].
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretKeyBytes<const N: usize> {
+    bytes: [u8; N],
+}
+
+impl<const N: usize> SecretKeyBytes<N> {
+    /// ينشئ مفتاحًا سريًا ثابت الطول محميًا بـ `ZeroizeOnDrop`.
+    pub const fn new(bytes: [u8; N]) -> Self {
+        Self { bytes }
+    }
+
+    /// يهيّئ `[0u8; N]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; N])) -> Self {
+        let mut key = Self { bytes: [0u8; N] };
+        fill(&mut key.bytes);
+        key
+    }
+
+    /// يهيّئ `[0u8; N]` في الموضع عبر دالة قد تفشل؛ وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا.
+    pub fn try_from_writer<E>(fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>) -> Result<Self, E> {
+        let mut key = Self { bytes: [0u8; N] };
+        fill(&mut key.bytes)?;
+        Ok(key)
+    }
+
+    /// يعير مصفوفة البايتات الخام للاستخدام المباشر في بدائيات التشفير دون نسخ.
+    pub fn as_bytes(&self) -> &[u8; N] {
+        &self.bytes
+    }
+
+    /// يعير شريحة البايتات الخام.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// يعيد الطول الثابت بالمقدار `N`.
+    pub const fn len(&self) -> usize {
+        N
+    }
+
+    /// يعيد `true` إذا كان الطول `N == 0`.
+    pub const fn is_empty(&self) -> bool {
+        N == 0
+    }
+}
+
+impl<const N: usize> From<[u8; N]> for SecretKeyBytes<N> {
+    fn from(bytes: [u8; N]) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl<const N: usize> ConstantTimeEq for SecretKeyBytes<N> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.bytes.ct_eq(&other.bytes)
+    }
+}
+
+impl<const N: usize> fmt::Debug for SecretKeyBytes<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SecretKeyBytes<{N}>([REDACTED])")
+    }
+}
+
+/// مخزن بايتات سري متغير الطول (مثل النص الواضح بعد فك التشفير أو مواد الجلسة)
+/// يصفّر ذاكرته وسعته الاحتياطية تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
+/// ويحجب محتواه في `Debug`، ويُقارن بزمن ثابت عبر [`ConstantTimeEq`].
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretBuffer {
+    bytes: Vec<u8>,
+}
+
+impl SecretBuffer {
+    /// ينشئ مخزنًا سريًا بامتلاك `Vec<u8>` مباشرةً دون نسخ إضافي.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+
+    /// ينشئ مخزنًا سريًا من أي قيمة قابلة للتحويل إلى `Vec<u8>`.
+    pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            bytes: bytes.into(),
+        }
+    }
+
+    /// يعير البايتات الخام للاستخدام المباشر دون نسخ.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// يعير البايتات الخام كشريحة `&[u8]`.
+    pub fn as_slice(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// طول المخزن بالبايتات.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// يعيد `true` إذا كان المخزن فارغًا.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl From<Vec<u8>> for SecretBuffer {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl AsRef<[u8]> for SecretBuffer {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl ConstantTimeEq for SecretBuffer {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.bytes.as_slice().ct_eq(other.bytes.as_slice())
+    }
+}
+
+impl fmt::Debug for SecretBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretBuffer([REDACTED])")
+    }
+}
+
+/// سلسلة نصية سرية (مثل رموز الاسترداد أو التفعيل) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
+/// وتحجب محتواها في `Debug`، وتُقارن بزمن ثابت عبر [`ConstantTimeEq`].
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretString {
+    inner: String,
+}
+
+impl SecretString {
+    /// ينشئ سلسلة سرية من نص مملوك أو قابل للتحويل إلى `String`.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            inner: value.into(),
+        }
+    }
+
+    /// يعير النص السري كشريحة `&str` دون استنساخ.
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+
+    /// يعير بايتات النص السري.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.inner.as_bytes()
+    }
+
+    /// طول النص بالبايتات.
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// يعيد `true` إذا كانت السلسلة فارغة.
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+}
+
+impl From<String> for SecretString {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl ConstantTimeEq for SecretString {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.inner.as_bytes().ct_eq(other.inner.as_bytes())
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString([REDACTED])")
+    }
+}
+
+/// بصمة أو تجزئة بطول 32 بايت (`HMAC-SHA256` / `SHA-256`) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
+/// وتحجب محتواها في `Debug`، وتنفّذ `PartialEq` حصريًا عبر [`ConstantTimeEq`].
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct CtDigest32 {
+    bytes: [u8; 32],
+}
+
+impl CtDigest32 {
+    /// ينشئ بصمة ثابتة الزمن بطول 32 بايت.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self { bytes }
+    }
+
+    /// يعير مصفوفة البصمة بطول 32 بايت.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+
+    /// يعير شريحة البصمة.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl From<[u8; 32]> for CtDigest32 {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl ConstantTimeEq for CtDigest32 {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.bytes.ct_eq(&other.bytes)
+    }
+}
+
+impl PartialEq for CtDigest32 {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.ct_eq(other))
+    }
+}
+
+impl Eq for CtDigest32 {}
+
+impl Hash for CtDigest32 {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.bytes.hash(state);
+    }
+}
+
+impl fmt::Debug for CtDigest32 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CtDigest32([REDACTED])")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+    #[test]
+    fn all_secret_primitives_implement_zeroize_on_drop() {
+        assert_zeroize_on_drop::<SecretKeyBytes<16>>();
+        assert_zeroize_on_drop::<SecretKeyBytes<32>>();
+        assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<SecretString>();
+        assert_zeroize_on_drop::<CtDigest32>();
+    }
+
+    #[test]
+    fn secret_key_bytes_redacts_debug_zeroizes_and_compares_constant_time() {
+        let mut key_a = SecretKeyBytes::new([0xABu8; 32]);
+        let key_b = SecretKeyBytes::from([0xABu8; 32]);
+        let mut diff_bytes = [0xABu8; 32];
+        diff_bytes[31] ^= 0x01;
+        let key_c = SecretKeyBytes::from_writer(|out| out.copy_from_slice(&diff_bytes));
+
+        assert_eq!(key_a.len(), 32);
+        assert!(!key_a.is_empty());
+        assert!(bool::from(key_a.ct_eq(&key_b)));
+        assert!(!bool::from(key_a.ct_eq(&key_c)));
+
+        let rendered = format!("{key_a:?}");
+        assert_eq!(rendered, "SecretKeyBytes<32>([REDACTED])");
+        assert!(!rendered.contains("171"));
+        assert!(!rendered.contains("AB"));
+
+        key_a.zeroize();
+        assert_eq!(key_a.as_bytes(), &[0u8; 32]);
+
+        let err_res: Result<SecretKeyBytes<32>, &str> = SecretKeyBytes::try_from_writer(|out| {
+            out[0] = 0xFF;
+            Err("kdf failure")
+        });
+        assert_eq!(err_res.unwrap_err(), "kdf failure");
+    }
+
+    #[test]
+    fn secret_buffer_redacts_debug_zeroizes_and_compares_constant_time() {
+        let mut buf_a = SecretBuffer::from_bytes(b"super-secret-plaintext".to_vec());
+        let buf_b = SecretBuffer::from(b"super-secret-plaintext".to_vec());
+        let buf_c = SecretBuffer::new(b"other-plaintext-buffer".to_vec());
+
+        assert_eq!(buf_a.len(), 22);
+        assert!(!buf_a.is_empty());
+        assert_eq!(buf_a.as_ref(), b"super-secret-plaintext");
+        assert!(bool::from(buf_a.ct_eq(&buf_b)));
+        assert!(!bool::from(buf_a.ct_eq(&buf_c)));
+
+        let rendered = format!("{buf_a:?}");
+        assert_eq!(rendered, "SecretBuffer([REDACTED])");
+        assert!(!rendered.contains("super-secret"));
+
+        buf_a.zeroize();
+        assert!(buf_a.is_empty());
+        assert_eq!(buf_a.len(), 0);
+    }
+
+    #[test]
+    fn secret_string_redacts_debug_zeroizes_and_compares_constant_time() {
+        let mut s_a = SecretString::new("pr:42:top-secret-token");
+        let s_b = SecretString::from("pr:42:top-secret-token");
+        let s_c = SecretString::from("pr:42:different-token!".to_string());
+
+        assert_eq!(s_a.as_str(), "pr:42:top-secret-token");
+        assert_eq!(s_a.len(), 22);
+        assert!(!s_a.is_empty());
+        assert!(bool::from(s_a.ct_eq(&s_b)));
+        assert!(!bool::from(s_a.ct_eq(&s_c)));
+
+        let rendered = format!("{s_a:?}");
+        assert_eq!(rendered, "SecretString([REDACTED])");
+        assert!(!rendered.contains("top-secret-token"));
+
+        s_a.zeroize();
+        assert!(s_a.is_empty());
+        assert_eq!(s_a.as_str(), "");
+    }
+
+    #[test]
+    fn ct_digest32_redacts_debug_zeroizes_and_uses_constant_time_equality() {
+        let mut d_a = CtDigest32::new([0x5Cu8; 32]);
+        let d_b = CtDigest32::from([0x5Cu8; 32]);
+        let mut diff = [0x5Cu8; 32];
+        diff[0] ^= 0x01;
+        let d_c = CtDigest32::new(diff);
+
+        assert!(bool::from(d_a.ct_eq(&d_b)));
+        assert!(!bool::from(d_a.ct_eq(&d_c)));
+        assert_eq!(d_a, d_b);
+        assert_ne!(d_a, d_c);
+
+        let mut set = HashSet::new();
+        assert!(set.insert(d_a.clone()));
+        assert!(!set.insert(d_b));
+        assert!(set.contains(&d_a));
+        assert!(!set.contains(&d_c));
+
+        let rendered = format!("{d_a:?}");
+        assert_eq!(rendered, "CtDigest32([REDACTED])");
+        assert!(!rendered.contains("92"));
+        assert!(!rendered.contains("5C"));
+
+        d_a.zeroize();
+        assert_eq!(d_a.as_bytes(), &[0u8; 32]);
+    }
+}

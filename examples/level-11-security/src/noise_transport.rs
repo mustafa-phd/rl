@@ -3,12 +3,13 @@
 //! **تنبيهات الإنتاج عند استخدام النقل فوق الشبكة:**
 //! - **تأطير الطول عبر TCP:** رسائل Noise هي حزم محدّدة الطول (بحدّ أقصى 65,535 بايت) وليست دفق بايتات؛
 //!   اقرن كل `Vec<u8>` ناتج بترويسة طول `u16` بترتيب **Big-Endian** (كما في الدرس `9.1`) قبل الإرسال عبر TCP.
-//! - **تصفير النص الصريح الحساس:** عند فك تشفير بيانات سرية، غلّف الـ `plaintext` المُعاد داخل
-//!   `zeroize::Zeroizing<Vec<u8>>` لضمان مسح الذاكرة عند `Drop`.
+//! - **تصفير النص الصريح الحساس:** تُعيد [`NoiseSession::decrypt`] النص الواضح داخل [`SecretBuffer`]
+//!   (`ZeroizeOnDrop` مع حجب `Debug`) لضمان مسح الذاكرة تلقائيًا عند `Drop`.
 //! - **تثبيت الهوية بعد المصافحة:** فور اكتمال مصافحة `Noise_XX` وقبل الوثوق بأي رسالة، تحقّق من
 //!   [`NoiseSession::remote_static_public_key`] بزمن ثابت عبر `subtle::ConstantTimeEq`
 //!   (كما في [`crate::hardening::verify_pinned_fingerprint`]).
 
+pub use secret_primitives::SecretBuffer;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -125,20 +126,18 @@ impl NoiseSession<Pinned> {
         Ok(buf)
     }
 
-    /// فك تشفير والتحقق من سلامة رسالة مشفّرة واردة من الطرف الآخر.
-    ///
-    /// **نظافة الذاكرة:** للبيانات الحساسة، غلّف الـ `plaintext` المُعاد فورًا بـ
-    /// `zeroize::Zeroizing<Vec<u8>>` لضمان تصفيره تلقائيًا عند انتهاء النطاق.
-    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, NoiseError> {
+    /// فك تشفير والتحقق من سلامة رسالة مشفّرة واردة من الطرف الآخر، وإرجاع النص الصريح
+    /// داخل [`SecretBuffer`] (`ZeroizeOnDrop` مع حجب `Debug`).
+    pub fn decrypt(&mut self, ciphertext: &[u8]) -> Result<SecretBuffer, NoiseError> {
         if ciphertext.len() > MAX_NOISE_MESSAGE_LEN {
             return Err(NoiseError::MessageTooLarge {
                 max: MAX_NOISE_MESSAGE_LEN,
             });
         }
-        let mut buf = vec![0u8; ciphertext.len()];
+        let mut buf = Zeroizing::new(vec![0u8; ciphertext.len()]);
         let read = self.transport.read_message(ciphertext, &mut buf)?;
         buf.truncate(read);
-        Ok(buf)
+        Ok(SecretBuffer::new(std::mem::take(&mut *buf)))
     }
 }
 
@@ -163,8 +162,8 @@ pub fn establish_xx_session_pair()
         .local_private_key(&static_r_private)
         .build_responder()?;
 
-    let mut msg = vec![0u8; 1024];
-    let mut scratch = vec![0u8; 1024];
+    let mut msg = Zeroizing::new(vec![0u8; 1024]);
+    let mut scratch = Zeroizing::new(vec![0u8; 1024]);
 
     // الرسالة 1: Initiator -> Responder (e)
     let len = initiator.write_message(&[], &mut msg)?;
@@ -241,12 +240,13 @@ mod tests {
         let ct1 = initiator.encrypt(b"ping over Noise_XX").unwrap();
         assert_ne!(ct1, b"ping over Noise_XX");
         let pt1 = responder.decrypt(&ct1).unwrap();
-        assert_eq!(pt1, b"ping over Noise_XX");
+        assert_eq!(pt1.as_slice(), b"ping over Noise_XX");
+        assert_eq!(format!("{pt1:?}"), "SecretBuffer([REDACTED])");
 
         // رد من المستجيب إلى المبادر
         let ct2 = responder.encrypt(b"pong authenticated").unwrap();
         let pt2 = initiator.decrypt(&ct2).unwrap();
-        assert_eq!(pt2, b"pong authenticated");
+        assert_eq!(pt2.as_slice(), b"pong authenticated");
     }
 
     #[test]
@@ -310,6 +310,6 @@ mod tests {
         let ct = initiator.encrypt(&max_plaintext).unwrap();
         assert_eq!(ct.len(), MAX_NOISE_MESSAGE_LEN);
         let pt = responder.decrypt(&ct).unwrap();
-        assert_eq!(pt, max_plaintext);
+        assert_eq!(pt.as_slice(), max_plaintext.as_slice());
     }
 }

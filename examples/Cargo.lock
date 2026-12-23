@@ -1524,6 +1524,7 @@ dependencies = [
  "libsql",
  "prost",
  "redb",
+ "secret-primitives",
  "serde",
  "serde_json",
  "subtle",
@@ -1546,6 +1547,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "http-body-util",
+ "secret-primitives",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1583,6 +1585,7 @@ dependencies = [
  "hmac",
  "ml-dsa",
  "ml-kem",
+ "secret-primitives",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1600,6 +1603,7 @@ version = "0.1.0"
 name = "level-11-security"
 version = "0.1.0"
 dependencies = [
+ "secret-primitives",
  "serde",
  "sha2 0.11.3",
  "snow",
@@ -2370,6 +2374,14 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "secret-primitives"
+version = "0.1.0"
+dependencies = [
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "semver"

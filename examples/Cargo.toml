@@ -17,6 +17,7 @@ members = [
     "level-10-nostd",
     "level-11-security",
     "level-12-verification",
+    "secret-primitives",
     "token-primitives",
 ]
 

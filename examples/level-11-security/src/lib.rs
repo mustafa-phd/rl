@@ -41,7 +41,7 @@
 //! let mut responder = responder.pin_remote_static(&initiator_key).unwrap();
 //! let ct = initiator.encrypt(b"level-11-noise").unwrap();
 //! let pt = responder.decrypt(&ct).unwrap();
-//! assert_eq!(pt, b"level-11-noise");
+//! assert_eq!(pt.as_slice(), b"level-11-noise");
 //!
 //! // 4) ضبط موارد Cgroups v2 بتراجع ذرّي وسياسة عزل Linux (الدرس 11.4)
 //! let mut cg = cgroup::CgroupV2::new(65_536, 16);
@@ -70,3 +70,5 @@ pub mod hardening;
 pub mod noise_transport;
 pub mod policy;
 pub mod telemetry;
+
+pub use secret_primitives::SecretBuffer;

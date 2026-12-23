@@ -70,3 +70,5 @@ pub mod csrf;
 pub mod injection;
 pub mod modern_auth;
 pub mod protocol;
+
+pub use secret_primitives::{CtDigest32, SecretString};

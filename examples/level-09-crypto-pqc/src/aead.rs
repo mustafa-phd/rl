@@ -5,6 +5,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
+pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -193,11 +194,10 @@ pub fn seal_aes_256_gcm(
         .map_err(|_| AeadError::EncryptionFailed)
 }
 
-/// يفك تشفير نص مشفّر بـ `AES-256-GCM` ويتحقق من وسم المصادقة والـ `AAD`.
+/// يفك تشفير نص مشفّر بـ `AES-256-GCM` ويتحقق من وسم المصادقة والـ `AAD`،
+/// ويعيد النص الواضح داخل [`SecretBuffer`] (`ZeroizeOnDrop` مع حجب `Debug`).
 ///
-/// **ملاحظات أمنية للمستدعي:**
-/// - المتجه المُعاد `Vec<u8>` **لا يُصفَّر تلقائيًا** عند التحرير؛ إذا كان النص الواضح يحتوي على
-///   بيانات حساسة (مفاتيح جلسة، رموز، بيانات اعتماد) فغلّفه فورًا بـ `zeroize::Zeroizing::new(...)`.
+/// **ملاحظة أمنية للمستدعي:**
 /// - للمدخلات غير الموثوقة، افحص طول `ciphertext` مقابل سقف صريح (`MAX_PLAINTEXT + 16`)
 ///   **قبل** استدعاء فك التشفير لمنع تخصيص ذاكرة غير محدود (OOM DoS).
 pub fn open_aes_256_gcm(
@@ -205,7 +205,7 @@ pub fn open_aes_256_gcm(
     nonce: &[u8; 12],
     aad: &[u8],
     ciphertext: &[u8],
-) -> Result<Vec<u8>, AeadError> {
+) -> Result<SecretBuffer, AeadError> {
     let cipher = Aes256Gcm::new(key.as_bytes().into());
     let nonce = Nonce::from(*nonce);
     cipher
@@ -216,6 +216,7 @@ pub fn open_aes_256_gcm(
                 aad,
             },
         )
+        .map(SecretBuffer::new)
         .map_err(|_| AeadError::AuthenticationFailed)
 }
 
@@ -236,6 +237,7 @@ mod tests {
 
         let decrypted = open_aes_256_gcm(&key, &nonce, aad, &ciphertext).unwrap();
         assert_eq!(decrypted.as_slice(), plaintext);
+        assert_eq!(format!("{decrypted:?}"), "SecretBuffer([REDACTED])");
     }
 
     #[test]
@@ -250,21 +252,21 @@ mod tests {
         // 1) تغيير بت واحد في النص المشفّر يبطل المصادقة فورًا
         ciphertext[0] ^= 0x01;
         assert_eq!(
-            open_aes_256_gcm(&key, &nonce, aad, &ciphertext),
-            Err(AeadError::AuthenticationFailed)
+            open_aes_256_gcm(&key, &nonce, aad, &ciphertext).unwrap_err(),
+            AeadError::AuthenticationFailed
         );
         ciphertext[0] ^= 0x01;
 
         // 2) تغيير البيانات المرتبطة (AAD) يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&key, &nonce, b"session-99", &ciphertext),
-            Err(AeadError::AuthenticationFailed)
+            open_aes_256_gcm(&key, &nonce, b"session-99", &ciphertext).unwrap_err(),
+            AeadError::AuthenticationFailed
         );
 
         // 3) مفتاح خاطئ يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&wrong_key, &nonce, aad, &ciphertext),
-            Err(AeadError::AuthenticationFailed)
+            open_aes_256_gcm(&wrong_key, &nonce, aad, &ciphertext).unwrap_err(),
+            AeadError::AuthenticationFailed
         );
     }
 
@@ -290,6 +292,20 @@ mod tests {
 
         key.zeroize();
         assert_eq!(key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn secret_buffer_and_secret_key_implement_zeroize_on_drop_and_redact_debug() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        assert_zeroize_on_drop::<SecretKey>();
+        assert_zeroize_on_drop::<SecretKeyBytes<32>>();
+        assert_zeroize_on_drop::<SecretBuffer>();
+
+        let buf = SecretBuffer::new(b"sensitive-aead-plaintext".to_vec());
+        let rendered = format!("{buf:?}");
+        assert_eq!(rendered, "SecretBuffer([REDACTED])");
+        assert!(!rendered.contains("sensitive-aead-plaintext"));
     }
 
     #[test]

@@ -61,3 +61,5 @@ pub mod kv_store;
 pub mod libsql_store;
 pub mod rest_patterns;
 pub mod web;
+
+pub use secret_primitives::{CtDigest32, SecretKeyBytes};
