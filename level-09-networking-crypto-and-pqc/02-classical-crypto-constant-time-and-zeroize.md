@@ -143,7 +143,7 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
 - **تطبيق عملي قابل للتشغيل:** اختبر `AES-256-GCM` ورفض التلاعب بـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **توجيه استدعاء `open_aes_256_gcm` (`Vec<u8>`):** تعيد الدالة `Vec<u8>` قياسيًا؛ في الإنتاج: (1) غلّف النص المفكوك الحساس فورًا بـ `Zeroizing::new(...)` لتصفيره وسعته الاحتياطية عند `Drop`، و(2) افرض سقفًا صريحًا `MAX_PLAINTEXT` (مثل `ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
+- **توجيه استدعاء `open_aes_256_gcm` (`SecretBuffer`):** تعيد الدالة `SecretBuffer` (`ZeroizeOnDrop` مع حجب `Debug`) قياسيًا بحيث يُصفَّر النص المفكوك وسعته الاحتياطية تلقائيًا عند `Drop`؛ وفي الإنتاج افرض سقفًا صريحًا `MAX_PLAINTEXT` (مثل `ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟

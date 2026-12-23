@@ -4,11 +4,15 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::fmt;
 use std::sync::Mutex;
 
+pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -67,7 +71,7 @@ enum EntryState {
 
 #[derive(Debug, Clone)]
 struct IdempotencyRecord {
-    request_fingerprint: [u8; 32],
+    request_fingerprint: CtDigest32,
     expires_at_unix: u64,
     generation: u64,
     state: EntryState,
@@ -146,24 +150,51 @@ fn validate_tenant_and_key<'a>(
 /// ومسيّج بتذكرة ملكية معتمة (`IdempotencyLease`) وكومة انتهاء صغرى (`BinaryHeap<Reverse<_>>`)
 /// تربط كل مفتاح ببصمة الحمولة ومهلة انتهاء (`TTL`).
 pub struct IdempotencyStore {
-    fingerprint_key: [u8; 32],
+    fingerprint_key: SecretKeyBytes<32>,
     ttl_secs: u64,
     max_entries: usize,
     state: Mutex<IdempotencyState>,
 }
 
+impl Drop for IdempotencyStore {
+    fn drop(&mut self) {
+        self.fingerprint_key.zeroize();
+        if let Ok(state) = self.state.get_mut() {
+            state.entries.clear();
+            state.expiry_queue.clear();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for IdempotencyStore {}
+
+impl fmt::Debug for IdempotencyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdempotencyStore")
+            .field("fingerprint_key", &self.fingerprint_key)
+            .field("ttl_secs", &self.ttl_secs)
+            .field("max_entries", &self.max_entries)
+            .finish_non_exhaustive()
+    }
+}
+
 impl IdempotencyStore {
-    /// ينشئ مخزن تكافؤ بمفتاح بصمة (`HMAC-SHA256`) ومدة صلاحية (`TTL`) بالثواني وسقف سعة أقصى (`max_entries`).
-    pub fn new(fingerprint_key: [u8; 32], ttl_secs: u64, max_entries: usize) -> Self {
+    /// ينشئ مخزن تكافؤ بمفتاح بصمة (`HMAC-SHA256`) محمي بـ [`SecretKeyBytes<32>`]
+    /// ومدة صلاحية (`TTL`) بالثواني وسقف سعة أقصى (`max_entries`).
+    pub fn new(
+        fingerprint_key: impl Into<SecretKeyBytes<32>>,
+        ttl_secs: u64,
+        max_entries: usize,
+    ) -> Self {
         Self {
-            fingerprint_key,
+            fingerprint_key: fingerprint_key.into(),
             ttl_secs,
             max_entries,
             state: Mutex::new(IdempotencyState::new()),
         }
     }
 
-    fn fingerprint(&self, tenant_id: &str, method: &str, path: &str, body: &[u8]) -> [u8; 32] {
+    fn fingerprint(&self, tenant_id: &str, method: &str, path: &str, body: &[u8]) -> CtDigest32 {
         let mut msg =
             Vec::with_capacity(tenant_id.len() + method.len() + path.len() + body.len() + 32);
         for part in [
@@ -175,7 +206,7 @@ impl IdempotencyStore {
             msg.extend_from_slice(&(part.len() as u64).to_be_bytes());
             msg.extend_from_slice(part);
         }
-        compute_hs256_mac(&self.fingerprint_key, &msg)
+        CtDigest32::new(compute_hs256_mac(self.fingerprint_key.as_bytes(), &msg))
     }
 
     /// يحجز `(tenant_id, key)` ذرّيًا أو يعيد الاستجابة المخزّنة، ويرفض اختلاف الحمولة أو التزامن المكرر أو امتلاء السعة.
@@ -202,7 +233,7 @@ impl IdempotencyStore {
             if existing.expires_at_unix <= now_unix {
                 guard.entries.remove(&scoped_key);
             } else {
-                if existing.request_fingerprint != fp {
+                if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
                     return Err(RestPatternError::PayloadMismatch);
                 }
                 return match &existing.state {
@@ -772,6 +803,27 @@ mod tests {
             Ok(IdempotencyDecision::Replay(resp_k1))
         );
         assert_eq!(store.abort(lease_k3), Ok(()));
+    }
+
+    #[test]
+    fn idempotency_store_and_key_implement_zeroize_on_drop_and_redact_debug() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        assert_zeroize_on_drop::<SecretKeyBytes<32>>();
+        assert_zeroize_on_drop::<CtDigest32>();
+        assert_zeroize_on_drop::<IdempotencyStore>();
+
+        let key = SecretKeyBytes::new([0xDEu8; 32]);
+        let key_debug = format!("{key:?}");
+        assert_eq!(key_debug, "SecretKeyBytes<32>([REDACTED])");
+        assert!(!key_debug.contains("222"));
+        assert!(!key_debug.contains("DE"));
+
+        let store = IdempotencyStore::new(key, 600, 16);
+        let store_debug = format!("{store:?}");
+        assert!(store_debug.contains("[REDACTED]"));
+        assert!(!store_debug.contains("222"));
+        assert!(!store_debug.contains("DE"));
     }
 
     #[test]

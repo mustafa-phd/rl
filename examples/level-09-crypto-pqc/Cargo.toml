@@ -12,6 +12,7 @@ arbitrary = { version = "1.5", features = ["derive"] }
 hmac = { workspace = true }
 ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+secret-primitives = { path = "../secret-primitives" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

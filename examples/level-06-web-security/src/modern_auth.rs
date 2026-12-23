@@ -50,12 +50,14 @@
 //! impl TokenScope for ForgedScope {}
 //! ```
 
+pub use secret_primitives::{CtDigest32, SecretString};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// أخطاء المصادقة الحديثة واسترداد الحسابات والهوية المؤسسية.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -192,12 +194,24 @@ impl TokenScope for PasswordResetScope {}
 
 /// رمز استرداد مقترن بغرضه وقت الترجمة لمنع `Token Purpose Confusion`.
 ///
-/// غير قابل للاستنساخ (`!Clone` / `!Copy`) ليُستهلك بالقيمة مرة واحدة فقط عند التنفيذ.
-#[derive(Debug)]
+/// غير قابل للاستنساخ (`!Clone` / `!Copy`) ليُستهلك بالقيمة مرة واحدة فقط عند التنفيذ،
+/// ويغلّف معرّف الرمز داخل [`SecretString`] لضمان التصفير التلقائي (`ZeroizeOnDrop`) وحجب `Debug`.
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct ScopedToken<S: TokenScope> {
+    #[zeroize(skip)]
     user_id: u64,
-    token_id: String,
+    token_id: SecretString,
+    #[zeroize(skip)]
     _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: TokenScope> fmt::Debug for ScopedToken<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedToken")
+            .field("user_id", &self.user_id)
+            .field("token_id", &self.token_id)
+            .finish()
+    }
 }
 
 impl<S: TokenScope> ScopedToken<S> {
@@ -208,24 +222,59 @@ impl<S: TokenScope> ScopedToken<S> {
 
     /// يعيد المعرّف النصي الفريد المقترن بالنطاق للرمز.
     pub fn token_id(&self) -> &str {
-        &self.token_id
+        self.token_id.as_str()
     }
 }
 
 /// خدمة استرداد الحسابات التي تفرض الاستهلاك الأحادي، وإبطال الرمز النشط السابق عند إعادة الإصدار،
-/// والتحقق من مصدر الرمز، ورفع `session_version` عند إعادة تعيين كلمة المرور.
-#[derive(Debug, Default)]
+/// والتحقق من مصدر الرمز عبر تجزئات `SHA-256` ثابتة الزمن ([`CtDigest32`])، ورفع `session_version`
+/// عند إعادة تعيين كلمة المرور.
+#[derive(Default)]
 pub struct RecoveryService {
-    used_tokens: HashSet<String>,
-    active_email_verifies: HashMap<u64, String>,
-    active_password_resets: HashMap<u64, String>,
+    used_tokens: HashSet<CtDigest32>,
+    active_email_verifies: HashMap<u64, CtDigest32>,
+    active_password_resets: HashMap<u64, CtDigest32>,
     session_versions: HashMap<u64, u64>,
+}
+
+impl Drop for RecoveryService {
+    fn drop(&mut self) {
+        self.used_tokens.clear();
+        self.active_email_verifies.clear();
+        self.active_password_resets.clear();
+    }
+}
+
+impl ZeroizeOnDrop for RecoveryService {}
+
+impl fmt::Debug for RecoveryService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoveryService")
+            .field("used_tokens", &"[REDACTED]")
+            .field("used_tokens_count", &self.used_tokens.len())
+            .field("active_email_verifies", &"[REDACTED]")
+            .field(
+                "active_email_verifies_count",
+                &self.active_email_verifies.len(),
+            )
+            .field("active_password_resets", &"[REDACTED]")
+            .field(
+                "active_password_resets_count",
+                &self.active_password_resets.len(),
+            )
+            .field("session_versions_count", &self.session_versions.len())
+            .finish()
+    }
 }
 
 impl RecoveryService {
     /// ينشئ خدمة استرداد فارغة.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn digest_token(token_id: &str) -> CtDigest32 {
+        CtDigest32::new(Sha256::digest(token_id.as_bytes()).into())
     }
 
     /// يعيد إصدار الجلسة الحالي للمستخدم (الافتراضي `1`).
@@ -244,18 +293,19 @@ impl RecoveryService {
         if trimmed.is_empty() {
             return Err(ModernAuthError::EmptyTokenOrParameter);
         }
-        let token_id = format!("ev:{user_id}:{trimmed}");
-        if self.used_tokens.contains(&token_id) {
+        let token_id = SecretString::new(format!("ev:{user_id}:{trimmed}"));
+        let token_digest = Self::digest_token(token_id.as_str());
+        if self.used_tokens.contains(&token_digest) {
             return Err(ModernAuthError::TokenAlreadyConsumed);
         }
         if self
             .active_email_verifies
             .get(&user_id)
-            .is_some_and(|active_id| active_id == &token_id)
+            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)))
         {
             return Err(ModernAuthError::DuplicateRecoveryToken);
         }
-        if let Some(prev) = self.active_email_verifies.insert(user_id, token_id.clone()) {
+        if let Some(prev) = self.active_email_verifies.insert(user_id, token_digest) {
             self.used_tokens.insert(prev);
         }
         Ok(ScopedToken {
@@ -276,21 +326,19 @@ impl RecoveryService {
         if trimmed.is_empty() {
             return Err(ModernAuthError::EmptyTokenOrParameter);
         }
-        let token_id = format!("pr:{user_id}:{trimmed}");
-        if self.used_tokens.contains(&token_id) {
+        let token_id = SecretString::new(format!("pr:{user_id}:{trimmed}"));
+        let token_digest = Self::digest_token(token_id.as_str());
+        if self.used_tokens.contains(&token_digest) {
             return Err(ModernAuthError::TokenAlreadyConsumed);
         }
         if self
             .active_password_resets
             .get(&user_id)
-            .is_some_and(|active_id| active_id == &token_id)
+            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)))
         {
             return Err(ModernAuthError::DuplicateRecoveryToken);
         }
-        if let Some(prev) = self
-            .active_password_resets
-            .insert(user_id, token_id.clone())
-        {
+        if let Some(prev) = self.active_password_resets.insert(user_id, token_digest) {
             self.used_tokens.insert(prev);
         }
         Ok(ScopedToken {
@@ -305,15 +353,16 @@ impl RecoveryService {
         &mut self,
         token: ScopedToken<EmailVerifyScope>,
     ) -> Result<u64, ModernAuthError> {
+        let token_digest = Self::digest_token(token.token_id());
         let is_active = self
             .active_email_verifies
             .get(&token.user_id)
-            .is_some_and(|active_id| active_id == &token.token_id);
+            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)));
         if !is_active {
             return Err(ModernAuthError::TokenRevokedOrUnknown);
         }
         self.active_email_verifies.remove(&token.user_id);
-        if !self.used_tokens.insert(token.token_id) {
+        if !self.used_tokens.insert(token_digest) {
             return Err(ModernAuthError::TokenAlreadyConsumed);
         }
         Ok(token.user_id)
@@ -325,15 +374,16 @@ impl RecoveryService {
         &mut self,
         token: ScopedToken<PasswordResetScope>,
     ) -> Result<u64, ModernAuthError> {
+        let token_digest = Self::digest_token(token.token_id());
         let is_active = self
             .active_password_resets
             .get(&token.user_id)
-            .is_some_and(|active_id| active_id == &token.token_id);
+            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)));
         if !is_active {
             return Err(ModernAuthError::TokenRevokedOrUnknown);
         }
         self.active_password_resets.remove(&token.user_id);
-        if !self.used_tokens.insert(token.token_id) {
+        if !self.used_tokens.insert(token_digest) {
             return Err(ModernAuthError::TokenAlreadyConsumed);
         }
         let version = self.session_versions.entry(token.user_id).or_insert(1);
@@ -939,6 +989,40 @@ mod tests {
             recovery.issue_password_reset(7, "").unwrap_err(),
             ModernAuthError::EmptyTokenOrParameter
         );
+    }
+
+    #[test]
+    fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        assert_zeroize_on_drop::<SecretString>();
+        assert_zeroize_on_drop::<CtDigest32>();
+        assert_zeroize_on_drop::<ScopedToken<EmailVerifyScope>>();
+        assert_zeroize_on_drop::<ScopedToken<PasswordResetScope>>();
+        assert_zeroize_on_drop::<RecoveryService>();
+
+        let mut recovery = RecoveryService::new();
+        let email_tok = recovery
+            .issue_email_verify(42, "ultra-secret-email-token-999")
+            .unwrap();
+        let reset_tok = recovery
+            .issue_password_reset(42, "ultra-secret-reset-token-888")
+            .unwrap();
+
+        let email_debug = format!("{email_tok:?}");
+        assert!(email_debug.contains("[REDACTED]"));
+        assert!(!email_debug.contains("ultra-secret-email-token-999"));
+        assert!(!email_debug.contains("ev:42:"));
+
+        let reset_debug = format!("{reset_tok:?}");
+        assert!(reset_debug.contains("[REDACTED]"));
+        assert!(!reset_debug.contains("ultra-secret-reset-token-888"));
+        assert!(!reset_debug.contains("pr:42:"));
+
+        let service_debug = format!("{recovery:?}");
+        assert!(service_debug.contains("[REDACTED]"));
+        assert!(!service_debug.contains("ultra-secret-email-token-999"));
+        assert!(!service_debug.contains("ultra-secret-reset-token-888"));
     }
 
     // ---- 2. WebAuthnVerifier ----

@@ -5,30 +5,31 @@
 //! > و `constant_time_eq` العامة) في الحزمة المرجعية `examples/level-09-crypto-pqc` (`aead.rs`)،
 //! > بينما تستخدم هذه الوحدة `subtle` و `zeroize::Zeroizing` مباشرةً لطبقة تحصين المستوى 11.
 
+pub use secret_primitives::SecretBuffer;
 use std::fmt;
 use std::hint::black_box;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// حاوية سرّية متغيرة الطول لبيانات الجلسات وسجلات المراقبة في المستوى 11،
-/// مبنية مباشرةً على `zeroize::Zeroizing<Vec<u8>>` لتصفير الذاكرة والسعة الاحتياطية عند `Drop`
+/// مبنية على [`SecretBuffer`] لتصفير الذاكرة والسعة الاحتياطية عند `Drop` (`ZeroizeOnDrop`)
 /// مع حجب محتواها بالكامل في `Debug` (بخلاف `SecretKey([u8; 32])` التشفيري في `level-09-crypto-pqc`).
-#[derive(Zeroize)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretMaterial {
-    bytes: Zeroizing<Vec<u8>>,
+    bytes: SecretBuffer,
 }
 
 impl SecretMaterial {
-    /// إنشاء حاوية سرّية من بايتات خام مغلّفة بـ `Zeroizing`.
+    /// إنشاء حاوية سرّية من بايتات خام مغلّفة بـ [`SecretBuffer`].
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self {
-            bytes: Zeroizing::new(bytes.into()),
+            bytes: SecretBuffer::from_bytes(bytes),
         }
     }
 
     /// قراءة البايتات الخام عند الحاجة التشفيرية المباشرة فقط.
     pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.as_slice()
+        self.bytes.as_bytes()
     }
 
     /// طول السر بالبايتات.
@@ -43,7 +44,7 @@ impl SecretMaterial {
 
     /// مقارنة ثابتة الزمن مع سرّ آخر عبر `subtle::ConstantTimeEq` مباشرةً.
     pub fn ct_eq(&self, other: &Self) -> bool {
-        bool::from(self.bytes.as_slice().ct_eq(other.bytes.as_slice()))
+        bool::from(self.bytes.ct_eq(&other.bytes))
     }
 }
 
@@ -187,6 +188,11 @@ mod tests {
 
     #[test]
     fn secret_material_redacts_debug_and_zeroizes() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<SecretMaterial>();
+
         let mut secret = SecretMaterial::from_bytes(b"top-secret-session-key".to_vec());
         let same = SecretMaterial::from_bytes(b"top-secret-session-key".to_vec());
         let diff = SecretMaterial::from_bytes(b"other-session-key-0000".to_vec());

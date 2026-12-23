@@ -821,7 +821,7 @@ pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_nonce = [0x01u8; 12];
 
     if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, b"", data) {
-        let re_sealed = aead::seal_aes_256_gcm(&fixed_key, &fixed_nonce, b"", &pt)
+        let re_sealed = aead::seal_aes_256_gcm(&fixed_key, &fixed_nonce, b"", pt.as_slice())
             .expect("decrypted AES-256-GCM plaintext must re-seal");
         assert_eq!(re_sealed.as_slice(), data);
     }
@@ -837,7 +837,7 @@ pub fn fuzz_aead_open(data: &[u8]) {
             if let Ok(ciphertext) = u.bytes(ct_len) {
                 let key = aead::SecretKey::new(key_bytes);
                 if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
-                    let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, &pt)
+                    let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, pt.as_slice())
                         .expect("decrypted AES-256-GCM plaintext must re-seal");
                     assert_eq!(re_sealed.as_slice(), ciphertext);
                 }

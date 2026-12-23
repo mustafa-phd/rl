@@ -48,7 +48,7 @@
 //! assert!(rest.is_empty());
 //! let recv_nonce = aead::derive_nonce(&static_iv, seq);
 //! let pt = aead::open_aes_256_gcm(&session_key, &recv_nonce, b"hdr-v1", frame.payload).unwrap();
-//! assert_eq!(pt, b"hello pqc");
+//! assert_eq!(pt.as_slice(), b"hello pqc");
 //! ```
 
 pub mod aead;
@@ -59,3 +59,4 @@ pub mod pqc;
 pub mod tokens;
 
 pub use pqc::{HybridKeyBinding, SecP256r1PublicKey, derive_hybrid_session_key_with_roles};
+pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};

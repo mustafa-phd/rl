@@ -6,7 +6,6 @@
 use level_09_crypto_pqc::{
     HybridKeyBinding, aead, derive_hybrid_session_key_with_roles, framing, pqc,
 };
-use zeroize::Zeroizing;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1) تبادل مفتاح ما بعد كمّي (ML-KEM-768) + دمج هجين مثبّت الأدوار (ct_X || pk_X) عبر HKDF-SHA256
@@ -46,12 +45,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;
     assert!(tail.is_empty());
     let recv_nonce = aead::derive_nonce(&static_iv, seq);
-    let decrypted = Zeroizing::new(aead::open_aes_256_gcm(
-        &session_key,
-        &recv_nonce,
-        aad.as_bytes(),
-        parsed.payload,
-    )?);
+    let decrypted =
+        aead::open_aes_256_gcm(&session_key, &recv_nonce, aad.as_bytes(), parsed.payload)?;
     assert_eq!(decrypted.as_slice(), b"quantum-safe payload");
     println!(
         "2) Framed + AES-256-GCM verified ({} wire bytes, seq={seq})",
