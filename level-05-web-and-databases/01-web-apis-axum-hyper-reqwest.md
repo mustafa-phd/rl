@@ -563,6 +563,8 @@ fn main() {
 }
 ```
 
+وعلى مستوى وقت الترجمة، يوضح المثال التالي كيف يمنع غلاف النوع الجديد (`EnvSecret`) تمرير سر نصي خام مباشرةً في الشيفرة:
+
 ```rust
 struct EnvSecret(String);
 fn connect(_token: &EnvSecret) {}

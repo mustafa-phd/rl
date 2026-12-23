@@ -244,6 +244,8 @@ no_includes = false
 sys_includes = ["stdint.h", "stddef.h"]
 ```
 
+بعد حفظ ملف التهيئة، نفّذ الأوامر التالية لتوليد ملف الترويسة `C` مباشرةً من دوال `extern "C"` في الصندوق:
+
 ```bash
 # توليد ملف الترويسة C مباشرةً من دوال `extern "C"` وهياكل `#[repr(C)]` في الصندوق:
 cargo install --locked cbindgen

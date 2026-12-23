@@ -70,6 +70,7 @@ DEFAULT_MAX_RUST_BLOCK_LINES = 100
 DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
 DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
+DEFAULT_MAX_LESSON_TABLE_ROW_CHARS = 550
 MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+")
 MARKDOWN_HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
 MARKDOWN_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$")
@@ -1519,19 +1520,70 @@ def verify_consecutive_rust_block_walls(
     _flush_run(current_run)
 
 
-def verify_readme_table_row_length(
+def _count_adjacent_block_separator_lines(
+    lines: List[str],
+    prev_end_line: int,
+    next_start_line: int,
+) -> int:
+    """Count substantive prose or Markdown heading lines strictly between two fenced blocks."""
+    if next_start_line <= prev_end_line + 1:
+        return 0
+    count = 0
+    for raw_line in lines[prev_end_line : next_start_line - 1]:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if MARKDOWN_HR_RE.match(stripped):
+            continue
+        if MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+            continue
+        count += 1
+    return count
+
+
+def verify_adjacent_fenced_blocks(
     file_path: pathlib.Path,
     text: str,
+    all_blocks: List[CodeBlock],
     repo_root: pathlib.Path,
     errors: List[str],
-    max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
 ) -> None:
-    """Enforce the len table-row width ceiling on top-level/workspace README files."""
-    if max_chars <= 0:
+    """Reject any pair of adjacent fenced code blocks (any language) in lessons
+    that have zero substantive prose or heading lines between them.
+    """
+    if len(all_blocks) < 2:
         return
-    rel_posix = file_path.relative_to(repo_root).as_posix()
-    if rel_posix not in README_TABLE_ROW_GUARDRAIL_PATHS:
-        return
+
+    lines = text.splitlines()
+    rel = file_path.relative_to(repo_root).as_posix()
+
+    def _block_end(block: CodeBlock) -> int:
+        if block.end_line > 0:
+            return block.end_line
+        return block.line_no + len(block.body.splitlines()) + 1
+
+    for prev_block, next_block in zip(all_blocks, all_blocks[1:]):
+        prev_end = _block_end(prev_block)
+        if _count_adjacent_block_separator_lines(lines, prev_end, next_block.line_no) == 0:
+            prev_lang = prev_block.info_tokens[0] if prev_block.info_tokens else "plain"
+            next_lang = next_block.info_tokens[0] if next_block.info_tokens else "plain"
+            next_end = _block_end(next_block)
+            errors.append(
+                f"{rel}:{prev_block.line_no}-{next_end}: adjacent fenced code blocks "
+                f"({prev_lang} -> {next_lang}) have zero substantive prose or heading lines "
+                "between them; add a concise transition line explaining the next block"
+            )
+
+
+def _check_table_row_lengths(
+    rel_posix: str,
+    text: str,
+    errors: List[str],
+    max_chars: int,
+    label: str,
+) -> None:
     in_fence = False
     fence_char = ""
     fence_len = 0
@@ -1549,9 +1601,78 @@ def verify_readme_table_row_length(
             continue
         if stripped.startswith("|") and len(raw_line) > max_chars:
             errors.append(
-                f"{rel_posix}:{line_no}: README table row has {len(raw_line)} chars "
+                f"{rel_posix}:{line_no}: {label} table row has {len(raw_line)} chars "
                 f"(exceeds len guardrail limit of {max_chars} chars); condense cell content"
             )
+
+
+def verify_readme_table_row_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
+) -> None:
+    """Enforce the len table-row width ceiling on top-level/workspace README files."""
+    if max_chars <= 0:
+        return
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    if rel_posix not in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return
+    _check_table_row_lengths(rel_posix, text, errors, max_chars, "README")
+
+
+def verify_lesson_table_row_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_TABLE_ROW_CHARS,
+) -> None:
+    """Enforce the len table-row width ceiling on all level-* lessons and level-*/README.md."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+        return
+    label = "level README" if rel.name == "README.md" else "lesson"
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label)
+
+
+def verify_heading_table_spacing(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    prev_was_heading = False
+    prev_line_no = 0
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.lstrip()
+        if not in_fence:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                fence_char = stripped[0]
+                fence_len = len(stripped) - len(stripped.lstrip(fence_char))
+                in_fence = True
+                prev_was_heading = False
+                continue
+        else:
+            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+                in_fence = False
+                prev_was_heading = False
+            continue
+        if prev_was_heading and stripped.startswith("|"):
+            errors.append(
+                f"{rel_posix}:{prev_line_no}-{line_no}: Markdown heading is immediately followed "
+                "by a pipe-delimited table row with zero blank lines; insert a blank line between them"
+            )
+        prev_was_heading = bool(MARKDOWN_HEADING_RE.match(stripped))
+        prev_line_no = line_no
 
 
 def _is_commonmark_whitespace(ch: Optional[str]) -> bool:
@@ -1823,6 +1944,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-lesson-table-row-chars",
+        type=int,
+        default=DEFAULT_MAX_LESSON_TABLE_ROW_CHARS,
+        help=(
+            "Maximum allowed characters per Markdown table row in level-*/*.md lessons and "
+            f"level-*/README.md files (default: {DEFAULT_MAX_LESSON_TABLE_ROW_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -1869,6 +1999,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 verify_course_exclusions(md_file, text, repo_root, errors)
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
+                verify_heading_table_spacing(md_file, text, repo_root, errors)
                 if is_lesson:
                     verify_len_structure(
                         md_file,
@@ -1879,6 +2010,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         source_url_levels=source_url_levels,
                     )
                     verify_companion_crate_links(md_file, text, repo_root, errors)
+                    verify_lesson_table_row_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_lesson_table_row_chars,
+                    )
                 else:
                     verify_readme_table_row_length(
                         md_file,
@@ -1886,6 +2024,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         repo_root,
                         errors,
                         max_chars=args.max_readme_table_row_chars,
+                    )
+                    verify_lesson_table_row_length(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_lesson_table_row_chars,
                     )
 
             all_blocks = extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root)
@@ -1910,6 +2055,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
             if run_standard and is_lesson:
+                verify_adjacent_fenced_blocks(
+                    md_file,
+                    text,
+                    all_blocks,
+                    repo_root,
+                    errors,
+                )
                 verify_consecutive_rust_block_walls(
                     md_file,
                     text,

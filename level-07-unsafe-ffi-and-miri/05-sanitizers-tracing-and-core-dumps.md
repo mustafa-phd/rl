@@ -85,6 +85,8 @@ rust-lldb target/release/my_app -c core.12345  # داخل lldb: نفّذ `bt all
 ulimit -c 0                                    # على مستوى القشرة/الخدمة، وبرمجيًا: prctl(PR_SET_DUMPABLE, 0)
 ```
 
+أما على مستوى التتبّع الهيكلي في الشيفرة، فيُظهر المقطع التالي كيف يحجب `#[tracing::instrument(skip(secret_key))]` الأسرار تلقائيًا من السجلات:
+
 ```rust
 // [خارجي: يتطلب tracing = "0.1" و tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }]
 #[tracing::instrument(skip(secret_key), fields(req_id = %id))]

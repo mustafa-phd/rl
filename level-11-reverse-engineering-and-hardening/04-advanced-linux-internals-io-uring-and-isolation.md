@@ -124,6 +124,8 @@ fn read_with_uring() -> std::io::Result<()> {
 }
 ```
 
+ولعزل العملية نفسها على مستوى النواة بحدود موارد صارمة وفضاءات أسماء مستقلة، طبّق أوامر `Cgroups v2` و `unshare` التالية:
+
 ```bash
 # 1) فرض سقوف الموارد عبر Cgroups v2 (سقف 64 MiB للذاكرة و 16 عملية ضد Fork Bombs):
 echo "+memory +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control

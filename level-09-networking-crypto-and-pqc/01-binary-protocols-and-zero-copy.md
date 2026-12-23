@@ -124,6 +124,8 @@ fn main() {
 }
 ```
 
+بالمقابل، يكشف المثال القريب التالي كيف تعكس `from_ne_bytes` القيمة صمتًا على معالجات `Little-Endian`:
+
 ```rust
 // ❌ [runtime] استخدام from_ne_bytes (Native Endian) يقرأ الطول خطأً على معالجات Little-Endian (x86/ARM)
 fn main() {

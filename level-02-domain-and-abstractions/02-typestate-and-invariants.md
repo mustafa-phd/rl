@@ -207,6 +207,8 @@ fn main() {
 └───────────────┘    (_tag: 0 بايت، يُزال كليًا)
 ```
 
+يثبت المثال التالي تطابق الحجم والمحاذاة عمليًا لـ `TaggedPort<Tls>` مع `u16` تحت `#[repr(transparent)]`:
+
 ```rust
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
