@@ -269,12 +269,41 @@ cargo deny check advisories bans licenses sources
 cargo vet                                      # يثبت أن كل تبعية (أو فرق التحديث) دُقّقت بشريًا (Mozilla/Google)
 cargo auditable build --release --locked       # يدمج شجرة التبعيات داخل الثنائي لفحصه لاحقًا بـ cargo audit bin
 
-# 3) بناء قابل لإعادة الإنتاج (Reproducible Build): يتطلب تثبيت نفس نسخة rustc والهدف (target) بالضبط
+# 3) دورة عمل cargo-afl (AFL++) الكاملة على Rust المستقر (بناء، تشغيل، تقليص Corpus، وتقليص عطل):
+cargo install cargo-afl
+mkdir -p fuzz_afl/in && printf '\x0a\x02\xca\xfe' > fuzz_afl/in/seed_ok.bin
+cargo afl build --release --bin fuzz_tlv_afl                   # يبني الثنائي مُحقونًا بتغطية AFL++
+cargo afl fuzz -i fuzz_afl/in -o fuzz_afl/out -x fuzz/tlv.dict target/release/fuzz_tlv_afl
+cargo afl cmin -i fuzz_afl/out/default/queue -o fuzz_afl/min_corpus -- target/release/fuzz_tlv_afl
+cargo afl tmin -i fuzz_afl/out/default/crashes/id:000000 -o fuzz_afl/min_crash -- target/release/fuzz_tlv_afl
+
+# 4) بناء قابل لإعادة الإنتاج (Reproducible Build): يتطلب تثبيت نفس نسخة rustc والهدف (target) بالضبط
 # ملاحظة: rustc يتجاهل SOURCE_DATE_EPOCH؛ وللتطابق البتّي (SHA-256) أعد تعيين $CARGO_HOME أيضًا إذا كان خارج $HOME:
 RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
 cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 ```
+
+#### هدف `cargo-afl` بالوضع المستمر (`Persistent Mode`) ومتى تختار `cargo-fuzz` مقابل `cargo-afl`؟
+
+يلفّ الماكرو **`afl::fuzz!`** حلقة `__AFL_LOOP` تلقائيًا في الوضع المستمر (**Persistent Mode**)، فيختبر آلاف المدخلات داخل العملية نفسها دون كلفة `fork()` متكررة، ويعمل على **Rust المستقر (`rustc 1.100.1+`)**:
+
+```rust
+// [أداة: يتطلب cargo-afl وحزمة afl — هدف وضع مستمر (Persistent Mode) على Rust المستقر]
+fn main() {
+    // يضخ AFL++ المدخلات عبر ذاكرة مشتركة داخل __AFL_LOOP دون تشغيل عملية جديدة لكل عينة
+    afl::fuzz!(|data: &[u8]| {
+        let _ = my_crate::parse_tlv_fast(data);
+    });
+}
+```
+
+| المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
+| --- | --- | --- |
+| **سلسلة الأدوات (`Toolchain`)** | يتطلب **`nightly`** (لمعاملات `-Z sanitizer` وتغطية LLVM) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** دون الحاجة لـ `nightly` |
+| **المعمارية والتوازي** | داخل العملية (`In-Process`) مع `ASan` مدمج؛ الأسهل في CI السريع | `Forkserver` + وضع مستمر (`afl::fuzz!`) مع توزيع متعدد النوى (`-M`/`-S`) |
+| **نقاط القوة التحويرية** | تكامل فوري مع `#[derive(Arbitrary)]` و`cargo fuzz coverage` | محرّكات تحوير متقدمة (`MOpt`، `CMPLOG`/`RedQueen`) لحملات طويلة |
+| **متى تختاره؟** | الخيار الافتراضي لمكتبات Rust النقية والاختبار الواعي بالبنية وCI | عند تقييد بيئتك بـ `stable` أو تشغيل حملات طويلة على محلّلات معقدة/FFI |
 
 - **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-09-crypto-pqc/src/fuzz_targets.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
@@ -378,4 +407,4 @@ fn main() {
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
 - أدمج شجرة التبعيات في الثنائي بـ **`cargo-auditable`** وأنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و `$PWD` و `$CARGO_HOME` مع تثبيت `rustc` والهدف — علمًا أن `rustc` يتجاهل `SOURCE_DATE_EPOCH`) مع توقيع **SLSA Provenance**.
 
-**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)
