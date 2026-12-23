@@ -134,13 +134,15 @@
          |   PRK = Zeroizing<[u8; 32]>    |           |
          +----------------+---------------+           |
                           |                           v
-                          |           +-------------------------------+
-                          |           | Expand info (Length-Prefixed) |
-                          |           | suite_id || ct_X || pk_X      |
-                          |           | || ct || transcript_context   |
-                          |           +---------------+---------------+
-                          |                           |
-                          +---------------------------+
+                          |           +------------------------------------------+
+                          |           | Expand info (u64 BE Length-Prefixed):    |
+                          |           | ROLE_PINNED_EXPAND_TAG || suite_id (u16) |
+                          |           | || len(ct_X) || ct_X || len(pk_X) || pk_X|
+                          |           | || len(ct) || ct                         |
+                          |           | || len(transcript_context) || context    |
+                          |           +--------------------+---------------------+
+                          |                                |
+                          +--------------------------------+
                           v
          +--------------------------------+
          |      HKDF-SHA256 Expand        |
@@ -358,20 +360,26 @@ ikm[32..].copy_from_slice(sender_ss.as_slice());
 
 // Extract: استخلاص PRK داخل Zeroizing<[u8; 32]> لتصفيره فور انتهاء الدالة
 let mut prk = Zeroizing::new([0u8; 32]);
-let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519MLKEM768").expect("valid salt");
+let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
 extract.update(&ikm[..]);
 FixedOutput::finalize_into(extract, (&mut *prk).into());
 
-// Expand (كتلة واحدة 32 بايت): ربط النص المشفّر ومفتاحَي X25519 العامّين بترتيب أدوار ثابت (ct_X || pk_X) وكتابة OKM مباشرة في session_key
+// Expand (كتلة واحدة 32 بايت): يطابق derive_hybrid_session_key_with_roles بايتًا ببايت
+const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
+let suite_be = 0x11ECu16.to_be_bytes(); // SuiteId::X25519MlKem768
+let transcript_context = b"level-09-session-key";
 let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
 let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
-for chunk in [
-    b"session-key".as_slice(),
-    ct.as_slice(),
-    initiator_x25519_public.as_bytes(), // ct_X: المفتاح العام للمبادر أولًا
-    responder_x25519_public.as_bytes(), // pk_X: المفتاح العام للمستجيب ثانيًا
+expand.update(ROLE_PINNED_EXPAND_TAG);
+expand.update(&suite_be);
+for field in [
+    initiator_x25519_public.as_bytes().as_slice(), // ct_X: المفتاح العام للمبادر أولًا
+    responder_x25519_public.as_bytes().as_slice(), // pk_X: المفتاح العام للمستجيب ثانيًا
+    ct.as_slice(),                                 // النص المغلّف لـ ML-KEM-768
+    transcript_context.as_slice(),                 // سياق المصافحة / وسم الغرض
 ] {
-    expand.update(chunk);
+    expand.update(&(field.len() as u64).to_be_bytes());
+    expand.update(field);
 }
 expand.update(&[0x01u8]);
 FixedOutput::finalize_into(expand, (&mut *session_key).into());
@@ -382,12 +390,13 @@ FixedOutput::finalize_into(expand, (&mut *session_key).into());
 - **توافق `digest 0.11` وتصفير `PRK`:** حزمة `hkdf 0.12` غير متوافقة مع `digest 0.11` (`sha2 0.11` و`hmac 0.13`)، وتحتفظ بمخزن `PRK` داخلي غير مُصفَّر عند `Drop`. التنفيذ المباشر لـ RFC 5869 فوق `Hmac<Sha256>` مع `zeroize` يكتب `PRK` في `Zeroizing<[u8; 32]>` و`OKM` مباشرةً في `session_key` عبر `FixedOutput::finalize_into` بلا نسخة سرية متبقية.
 - **ملاحظة صياغية (`(&mut *prk).into()` و`(&mut *session_key).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` دون نقل أو نسخ السرّ، فتبقى حماية التصفير التلقائي عند `Drop` فعّالة.
 
-**تثبيت ترتيب المفتاحين بالدور (`ct_X || pk_X`) لا بالنسبة للطرف (`peer || our`):**
+**تثبيت الأدوار (`ct_X || pk_X`) ومرونة التشفير وقت الترجمة (`Suite-Tagged Enum`):**
 
-- **القاعدة:** ثبّت دائمًا المفتاح العام للمبادر (`initiator_x25519_public` = `ct_X`) قبل المفتاح العام للمستجيب (`responder_x25519_public` = `pk_X`) داخل `HKDF-Expand` (أو مرّر `transcript_hash` يثبّت الدورَين).
-- **فشل الترتيب النسبي (`peer || our`):** يعكس كل طرف موقع المفتاحين عن الآخر، فيحسب `HMAC-SHA256` على تسلسلَين متعاكسَين ويشتق كل طرف مفتاح جلسة مختلفًا في كل مصافحة.
-- **صدّ الانعكاس والاستبدال (`X-Wing`):** الترتيب غير التبديلي `ct_X || pk_X` يضمن تطابق المفتاح في المصافحة السليمة، ويُنتج مفتاحًا مختلفًا عند عكس الدورَين أو تبديل أي بت (`Key-Substitution / Re-binding`).
-- **فرض الثابت عبر النوع في Rust:** استخدم `derive_hybrid_session_key_with_roles` مع `HybridKeyBinding` في [`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) لأي مصافحة مستقلة خارج TLS؛ فهي تُلزم المستدعي بتسمية `initiator_x25519_public` و`responder_x25519_public` وتُمرّرهما دائمًا بترتيب `ct_X || pk_X` ببادئات طول صريحة.
+- **القاعدة:** ضع دائمًا `ROLE_PINNED_EXPAND_TAG` ثم `suite_id` (`u16` Big-Endian) ثم الحقول المؤطَّرة بطول `u64` Big-Endian بترتيب ثابت: مفتاح المبادر (`ct_X`) قبل مفتاح المستجيب (`pk_X`) ثم `ct` ثم `transcript_context`.
+- **لماذا يفشل الترتيب النسبي (`peer || our`)؟** يعكس كل طرف موقع المفتاحين عن الآخر، فيحسب `HMAC-SHA256` على تسلسلَين متعاكسَين ويشتق كل طرف مفتاح جلسة مختلفًا؛ بينما يصدّ الترتيب غير التبديلي `ct_X || pk_X` هجمات الانعكاس واستبدال المفتاح العام (`X-Wing`).
+- **منع خلط المجموعات وقت الترجمة في Rust ([`src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs)):**
+  - **مجموعات موسومة بالنوع (`Suite-Tagged Enum`):** لا تقبل `derive_hybrid_session_key_with_roles` معامل `SuiteId` منفصلًا، بل تقرأ المعرّف مباشرةً من `HybridKeyBinding::X25519MlKem768` (`&[u8; 32]`) أو `HybridKeyBinding::SecP256r1MlKem768` (`SecP256r1PublicKey`)؛ فيصبح إقران `SecP256r1MlKem768` بمفاتيح `X25519` خطأ ترجمة مستحيل الوقوع.
+  - **تحقّق تأطير `SEC1` قبل الاشتقاق:** تقبل `SecP256r1PublicKey::try_from_sec1_bytes` مفاتيح `33` بايت ببادئة `0x02`/`0x03` أو `65` بايت ببادئة `0x04` فقط، وترفض أي طول أو بادئة غير صالحة قبل الوصول إلى `HKDF-Expand`.
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`#[repr(u16)]`، `Hmac::<Sha256>`، و `(&mut *session_key).into()`)
 
