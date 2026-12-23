@@ -187,6 +187,23 @@ fn main() {
 
 > **ملاحظة تصميمية على `OwnedBox<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على `OwnedBox<T>` ما لم يعبر حدود FFI؛ كما أن `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.
 
+### مخطط دورة حياة `MaybeUninit<T>` مع حارس التفكيك `InitGuard`
+
+يوضّح المخطط التالي كيف يضمن `InitGuard` إسقاط البادئة المهيّأة فقط عند حدوث `panic!` في منتصف التهيئة دون لمس الخانات غير المهيّأة:
+
+```text
+buf: [ MaybeUninit<T>; 4 ]   (guard.initialized = 0)
+  i = 0 -> write(T0) -> initialized = 1  [ Init | Uninit | Uninit | Uninit ]
+  i = 1 -> write(T1) -> initialized = 2  [ Init | Init   | Uninit | Uninit ]
+  i = 2 -> init(2) ──┬── panic! ──> InitGuard::drop() يسقط [0..2] فقط عبر assume_init_drop()
+                     │              (لا تسريب لـ 0..2 ولا UB على 2..4)
+                     └── Ok(T2), Ok(T3) -> initialized = 4
+                                        -> mem::forget(guard)  (تعطيل الحارس)
+                                        -> assume_init()       (إرجاع [T; 4])
+```
+
+بهذا النمط لا يقع تسريب ذاكرة عند التفكيك ولا تُستدعى `Drop` على أي خانة غير مهيّأة، سواء في التخصيص المكدسي أو على الكومة.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **تفكيك عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها):**

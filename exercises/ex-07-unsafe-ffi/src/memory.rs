@@ -5,88 +5,101 @@ use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
-/// هيّئ مصفوفة `[u32; N]` عنصرًا بعنصر عبر `MaybeUninit` ثم حوّلها إلى مصفوفة مهيّأة.
-///
-/// تلميح: أنشئ `let mut arr = [MaybeUninit::<u32>::uninit(); N];`، اكتب كل عنصر عبر
-/// `slot.write(init(i))`، ثم حوّلها عبر `arr.map(|slot| unsafe { slot.assume_init() })`.
-#[allow(unused_variables, unused_mut)]
+/// هيّئ مصفوفة `[u32; N]` عنصرًا بعنصر عبر `MaybeUninit<u32>` باستدعاء `init(i)` بالترتيب `0..N`.
+#[expect(unused_variables, unused_mut, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn init_array<const N: usize>(mut init: impl FnMut(usize) -> u32) -> [u32; N] {
     let _ = MaybeUninit::<u32>::uninit();
-    todo!("هيّئ عناصر المصفوفة بـ MaybeUninit ثم أعدها بأمان")
+    todo!("هيّئ المصفوفة بـ MaybeUninit بالترتيب 0..N")
 }
 
-/// هيّئ مصفوفة عامة `[T; N]` (لأي نوع `T` حتى لو كان يملك `Drop` وغير `Copy`) بأمان كامل ضد
-/// الانهيار (`Panic Safety`) دون تسريب الذاكرة أو إسقاط خانات غير مهيأة.
+/// هيّئ مصفوفة عامة `[T; N]` (حتى للأنواع ذات `Drop` وغير `Copy` و `ZST`) بأمان كامل
+/// ضد الانهيار (`Panic Safety`).
 ///
-/// لماذا هذا التمرين أصعب من `init_array`؟
-/// - `MaybeUninit<T>` لا يستدعي `Drop` تلقائيًا عند الخروج من النطاق؛ لذا لو نجحت تهيئة العناصر
-///   `0..k` ثم وقع `panic!` أثناء `init(k)`، ستتسرّب العناصر الـ `k` المهيأة ما لم تكتب حارس
-///   `Drop` محليًا (`struct InitGuard<'a, T, const N: usize>`) يتتبّع عدد العناصر المهيأة
-///   ويستدعي `unsafe { slot.assume_init_drop(); }` على `0..self.initialized` فقط!
-/// - بعد اكتمال جميع العناصر `N` بنجاح، عطّل الحارس (عبر `std::mem::forget(guard)` مثلًا)
-///   ثم أعد `buf.map(|slot| unsafe { slot.assume_init() })`.
-/// - استخدم `[const { MaybeUninit::uninit() }; N]` لتهيئة المصفوفة لأن `T` ليس `Copy`.
-#[allow(unused_variables, unused_mut)]
+/// العقد المطلوب:
+/// - يُستدعى `init(i)` بالترتيب `0..N` مرة واحدة لكل فهرس.
+/// - إذا أطلق `init(k)` ذعرًا (`panic!`)، يجب إسقاط العناصر المهيأة `0..k` فقط دون تسريب
+///   ودون إسقاط أي خانة غير مهيأة `k..N`.
+/// - عند اكتمال جميع الخانات `N`، لا يجوز إسقاط أي عنصر قبل إرجاع المصفوفة.
+#[expect(unused_variables, unused_mut, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn try_init_array_panic_safe<T, const N: usize>(mut init: impl FnMut(usize) -> T) -> [T; N] {
-    todo!(
-        "هيّئ [const {{ MaybeUninit::uninit() }}; N] مع حارس Drop ينظّف العناصر المهيأة جزئيًا عند panic"
-    )
+    todo!("هيّئ المصفوفة العامة بأمان ضد panic مع تنظيف البادئة المهيأة فقط")
 }
 
-/// غلاف ملكية آمن وبسيط حول مؤشر `NonNull<T>` مخصَّص على الكومة عبر `Box`.
+/// غلاف ملكية آمن حول مؤشر `NonNull<T>` مخصَّص على الكومة، مع `PhantomData<T>` لإبلاغ `dropck`.
 ///
-/// شرح `PhantomData<T>`:
-/// المؤشر الخام `NonNull<T>` لا يخبر مدقق الإسقاط (`dropck`) بأن هذا الهيكل **يملك** قيمة
-/// من النوع `T` وسيشغّل `Drop` عليها لاحقًا؛ إضافة `_marker: PhantomData<T>` بصفر بايت
-/// تُعلم المترجم بعلاقة الملكية الدقيقة وتفرض قواعد Drop Check السليمة.
-///
-/// ملاحظة تصميمية:
-/// - لا يلزم إضافة `#[repr(transparent)]` على `OwnedBox<T>` ما لم يعبر حدود FFI.
-/// - يغفل `OwnedBox<T>` هنا تطبيق `Send`/`Sync` عمدًا (فيبقى `!Send + !Sync` تلقائيًا
-///   بسبب `NonNull<T>`) حتى تُثبت شروط التزامن وتُطبَّق يدويًا.
+/// يغفل `OwnedBox<T>` تطبيق `Send`/`Sync` عمدًا فيبقى `!Send + !Sync` افتراضيًا.
 pub struct OwnedBox<T> {
-    // أزل #[allow(dead_code)] بعد استخدام ptr في get/get_mut/Drop.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     ptr: NonNull<T>,
     _marker: PhantomData<T>,
 }
 
 impl<T> OwnedBox<T> {
-    /// خصّص `value` على الكومة عبر `Box::into_raw(Box::new(value))` وغلّفها بـ `NonNull`.
-    #[allow(unused_variables)]
+    /// خصّص `value` على الكومة وتبنَّ ملكيتها داخل `OwnedBox<T>`.
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn new(value: T) -> Self {
         let _ = PhantomData::<T>;
-        todo!("خصّص القيمة عبر Box::into_raw و NonNull::new_unchecked مع _marker: PhantomData")
+        todo!("خصّص القيمة على الكومة وغلّف مؤشرها بـ NonNull")
     }
 
     /// أعد مرجعًا مشتركًا `&T` إلى القيمة المملوكة.
     pub fn get(&self) -> &T {
-        todo!("أعد مرجعًا عبر unsafe {{ self.ptr.as_ref() }} مع تعليق SAFETY")
+        todo!("أعد مرجعًا مشتركًا إلى القيمة المملوكة")
     }
 
-    /// أعد مرجعًا قابلًا للتعديل `&mut T` إلى القيمة المملوكة.
+    /// أعد مرجعًا حصريًا قابلًا للتعديل `&mut T` إلى القيمة المملوكة.
     pub fn get_mut(&mut self) -> &mut T {
-        todo!("أعد مرجعًا متغيرًا عبر unsafe {{ self.ptr.as_mut() }} مع تعليق SAFETY")
+        todo!("أعد مرجعًا حصريًا إلى القيمة المملوكة")
     }
 }
 
 impl<T> Drop for OwnedBox<T> {
     fn drop(&mut self) {
-        // ثابت مكسور عمدًا: لا يحرّر الذاكرة ولا يستدعي Drop للقيمة T!
-        // أصلحه باستعادة الملكية عبر:
-        // unsafe { drop(Box::from_raw(self.ptr.as_ptr())); }
+        // مكسور عمدًا في المختبر: لا يحرّر الكومة ولا يُسقط القيمة الداخلية T بعد.
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    struct DropTracker<'a>(&'a Cell<usize>, usize);
+    struct DropTracker<'a> {
+        drops: &'a Cell<usize>,
+        log: Option<&'a RefCell<Vec<usize>>>,
+        id: usize,
+    }
+
+    impl<'a> DropTracker<'a> {
+        fn new(drops: &'a Cell<usize>, id: usize) -> Self {
+            Self {
+                drops,
+                log: None,
+                id,
+            }
+        }
+
+        fn logged(drops: &'a Cell<usize>, log: &'a RefCell<Vec<usize>>, id: usize) -> Self {
+            Self {
+                drops,
+                log: Some(log),
+                id,
+            }
+        }
+    }
 
     impl Drop for DropTracker<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+            if let Some(log) = self.log {
+                log.borrow_mut().push(self.id);
+            }
+        }
+    }
+
+    struct ZstDrop<'a>(&'a Cell<usize>);
+    impl Drop for ZstDrop<'_> {
         fn drop(&mut self) {
             self.0.set(self.0.get() + 1);
         }
@@ -94,7 +107,12 @@ mod tests {
 
     #[test]
     fn init_array_populates_all_elements() {
-        let squares: [u32; 5] = init_array(|i| (i * i) as u32);
+        let mut seen = Vec::new();
+        let squares: [u32; 5] = init_array(|i| {
+            seen.push(i);
+            (i * i) as u32
+        });
+        assert_eq!(seen, vec![0, 1, 2, 3, 4]);
         assert_eq!(squares, [0, 1, 4, 9, 16]);
 
         let empty: [u32; 0] = init_array(|_| 99);
@@ -106,9 +124,9 @@ mod tests {
         let drops = Cell::new(0usize);
         {
             let items: [DropTracker<'_>; 4] =
-                try_init_array_panic_safe(|i| DropTracker(&drops, i * 10));
+                try_init_array_panic_safe(|i| DropTracker::new(&drops, i * 10));
             assert_eq!(
-                items.iter().map(|t| t.1).collect::<Vec<_>>(),
+                items.iter().map(|t| t.id).collect::<Vec<_>>(),
                 vec![0, 10, 20, 30]
             );
             assert_eq!(drops.get(), 0);
@@ -118,15 +136,29 @@ mod tests {
             4,
             "يجب إسقاط جميع العناصر الأربعة مرة واحدة عند الخروج"
         );
+
+        let empty: [DropTracker<'_>; 0] = try_init_array_panic_safe(|_| unreachable!());
+        assert!(empty.is_empty());
     }
 
     #[test]
     fn try_init_array_panic_safe_drops_only_initialized_prefix_on_panic() {
+        let zero_drops = Cell::new(0usize);
+        let fail_at_zero = catch_unwind(AssertUnwindSafe(|| {
+            let _items: [DropTracker<'_>; 3] = try_init_array_panic_safe(|i| {
+                assert!(i != 0, "انهيار متعمد عند العنصر 0");
+                DropTracker::new(&zero_drops, i)
+            });
+        }));
+        assert!(fail_at_zero.is_err());
+        assert_eq!(zero_drops.get(), 0, "لا يجوز إسقاط أي خانة عند فشل العنصر 0");
+
         let drops = Cell::new(0usize);
+        let dropped_ids = RefCell::new(Vec::new());
         let result = catch_unwind(AssertUnwindSafe(|| {
             let _items: [DropTracker<'_>; 5] = try_init_array_panic_safe(|i| {
                 assert!(i != 2, "انهيار متعمد عند العنصر 2");
-                DropTracker(&drops, i)
+                DropTracker::logged(&drops, &dropped_ids, i)
             });
         }));
         assert!(result.is_err(), "يجب أن ينهار البناء عند الفهرس 2");
@@ -135,18 +167,28 @@ mod tests {
             2,
             "يجب تنظيف العنصرين المهيأين (0 و 1) فقط دون تسريب ودون إسقاط الخانات غير المهيأة"
         );
+        let mut ids = dropped_ids.into_inner();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![0, 1]);
     }
 
     #[test]
     fn owned_box_reads_mutates_and_runs_drop_once() {
         let drops = Cell::new(0usize);
         {
-            let mut boxed = OwnedBox::new((10u32, DropTracker(&drops, 1)));
-            assert_eq!(boxed.get().0, 10);
-            boxed.get_mut().0 = 42;
-            assert_eq!(boxed.get().0, 42);
+            let mut boxed = OwnedBox::new((String::from("init"), DropTracker::new(&drops, 1)));
+            assert_eq!(boxed.get().0, "init");
+            boxed.get_mut().0.push_str("-mut");
+            assert_eq!(boxed.get().0, "init-mut");
             assert_eq!(drops.get(), 0);
         }
         assert_eq!(drops.get(), 1, "يجب تشغيل Drop مرة واحدة بالضبط دون تسريب");
+
+        let zst_drops = Cell::new(0usize);
+        {
+            let zst_box = OwnedBox::new(ZstDrop(&zst_drops));
+            assert_eq!(zst_box.get().0.get(), 0);
+        }
+        assert_eq!(zst_drops.get(), 1, "يجب إسقاط ZST ذي Drop مرة واحدة بالضبط");
     }
 }

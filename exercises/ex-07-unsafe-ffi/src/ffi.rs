@@ -31,67 +31,57 @@ pub struct FfiInspectResult {
 
 /// تحقّق من ثوابت حدود FFI ثم أنشئ شريحة `&'a [u8]`.
 ///
-/// شرح مدة الصلاحية `'a`:
-/// لأن المؤشر الخام `*const u8` لا يحمل مدة صلاحية، يختار المستدعي `'a` صراحةً أو ضمنيًا
-/// ويتعهّد في عقد `# Safety` بأن تبقى الذاكرة صالحة وغير معدَّلة طوال `'a`.
-///
-/// القواعد المطلوبة:
-/// - إذا كان `len == 0`: أعد `Ok(&[])` فورًا حتى لو كان `ptr` فارغًا (`null`)،
-///   لأن `slice::from_raw_parts` يشترط مؤشرًا غير فارغ حتى عند الطول 0.
-/// - إذا كان `ptr.is_null()` (مع `len > 0`): أعد `Err(FfiError::NullPointer)`.
-/// - إذا كان `len > isize::MAX as usize`: أعد `Err(FfiError::LengthOverflow)`.
-/// - وإلا استدعِ `unsafe { std::slice::from_raw_parts(ptr, len) }` مع تعليق `// SAFETY:`.
+/// العقد المطلوب:
+/// - إذا كان `len == 0`، أعد شريحة فارغة `Ok(&[])` حتى لو كان `ptr` صفريًا.
+/// - إذا كان `ptr` صفريًا مع `len > 0`، أعد `Err(FfiError::NullPointer)`.
+/// - إذا تجاوز `len` الحد الأقصى المسموح به للشرائح (`isize::MAX as usize`)، أعد `Err(FfiError::LengthOverflow)`.
+/// - خلاف ذلك، أعد شريحة `&'a [u8]` تغطي البايتات الصالحة.
 ///
 /// # Safety
 /// إذا كان `ptr` غير فارغ و `len > 0`، يجب أن يشير `ptr` إلى `len` بايت مهيّأ
-/// ومتجاور وصالح للقراءة طوال مدة الصلاحية `'a`.
-#[allow(unused_variables)]
+/// ومتجاور وصالح للقراءة وغير معدَّل طوال مدة الصلاحية `'a`.
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub unsafe fn safe_slice_from_ffi<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], FfiError> {
-    todo!("تحقق من len == 0 و ptr.is_null() و isize::MAX ثم استدعِ slice::from_raw_parts")
+    todo!("تحقق من حدود FFI ثم ابنِ الشريحة بأمان")
 }
 
 /// دالة بواجهة C ABI تفحص نص C منتهيًا ببايت NUL وتعيد طوله داخل `FfiInspectResult`.
 ///
-/// القواعد المطلوبة:
-/// - إذا كان `ptr.is_null()` فأعد فورًا `FfiInspectResult { code: FFI_ERR_NULL, len: 0 }`.
-/// - غلّف قراءة `CStr::from_ptr(ptr)` داخل `std::panic::catch_unwind(AssertUnwindSafe(|| ...))`
-///   بحيث يُعاد `FfiInspectResult { code: FFI_OK, len: cstr.to_bytes().len() }` عند النجاح،
-///   و `FfiInspectResult { code: FFI_ERR_PANIC, len: 0 }` لو وقع أي `panic!`.
+/// العقد المطلوب:
+/// - عند `ptr == null`، أعد `FfiInspectResult { code: FFI_ERR_NULL, len: 0 }`.
+/// - امنع عبور أي `panic!` عبر `extern "C"` وأعد `FFI_ERR_PANIC` مع `len: 0` عند وقوعه.
+/// - عند النجاح أعد `FFI_OK` مع طول البايتات قبل بايت NUL.
 ///
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL (`\0`) طوال الاستدعاء.
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> FfiInspectResult {
-    // ثابت مكسور عمدًا (بدل todo! لأن panic داخل extern "C" يُجهض العملية فورًا بـ SIGABRT):
-    // أصلحه بالتحقق من ptr.is_null() ثم catch_unwind + CStr::from_ptr.
+    // قيمة حارسة مكسورة عمدًا لتفادي SIGABRT الناتج عن panic داخل extern "C".
     FfiInspectResult { code: -99, len: 0 }
 }
 
-/// دالة بواجهة C ABI تحسب `numerator / denominator` داخل `catch_unwind` وتكتب النتيجة في `out`.
+/// دالة بواجهة C ABI تحسب `numerator / denominator` بأمان ضد عبور `panic!` وتكتب النتيجة في `out`.
 ///
-/// القواعد المطلوبة:
-/// - إذا كان `out.is_null()` فأعد `FFI_ERR_NULL` (`-1`).
-/// - احسب `numerator / denominator` داخل `std::panic::catch_unwind`؛ عند القسمة على صفر أو
-///   فيضان `c_int::MIN / -1` سيقع `panic!` داخل Rust ويجب التقاطه وإعادة `FFI_ERR_PANIC` (`-2`)
-///   دون السماح له بالعبور خارج `extern "C"` (الذي يُجهض العملية فورًا في Rust).
-/// - عند النجاح اكتب النتيجة عبر `unsafe { out.write(val); }` (وليس `*out = val`) وأعد `FFI_OK` (`0`).
+/// العقد المطلوب:
+/// - إذا كان `out` صفريًا، أعد `FFI_ERR_NULL` فورًا دون تنفيذ القسمة.
+/// - التقط أي `panic!` ناتج عن القسمة على صفر أو فيضان `c_int::MIN / -1` وأعد `FFI_ERR_PANIC`
+///   دون تعديل `*out`.
+/// - عند النجاح اكتب النتيجة في `out` دون إسقاط محتوى سابق غير مهيأ وأعد `FFI_OK`.
 ///
 /// # Safety
 /// إذا لم يكن `out` صفريًا، يجب أن يكون مؤشرًا محاذًى وصالحًا للكتابة لقيمة `c_int`.
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub unsafe extern "C" fn ffi_guarded_div(
     numerator: c_int,
     denominator: c_int,
     out: *mut c_int,
 ) -> c_int {
-    // ثابت مكسور عمدًا (بدل todo! لأن panic داخل extern "C" يُجهض العملية فورًا بـ SIGABRT):
-    // أصلحه بالتحقق من out.is_null() والتقاط panic القسمة عبر catch_unwind ثم الكتابة بـ out.write.
+    // قيمة حارسة مكسورة عمدًا لتفادي SIGABRT الناتج عن panic داخل extern "C".
     -99
 }
 
 /// تعداد حالة مُعرَّف بتمثيل `i32` لفك ترميز القيم الصحيحة القادمة عبر `extern "C"`
-/// باستخدام [`TryFrom<c_int>`] بدل قبول `enum` مباشرةً عبر حدود FFI (الذي يُحدث UB
-/// فورًا عند استقبال مميّز غير صالح من C).
+/// عبر [`TryFrom<c_int>`] بدل قبول `enum` مباشرةً عبر حدود FFI.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiStatus {
@@ -106,16 +96,14 @@ pub enum FfiStatus {
 impl TryFrom<c_int> for FfiStatus {
     type Error = c_int;
 
-    /// حوّل `0 => Ok(Self::Ok)` و `1 => Ok(Self::Retry)` و `2 => Ok(Self::Denied)`
-    /// وأي قيمة أخرى `other => Err(other)`.
-    #[allow(unused_variables)]
+    /// حوّل القيم المعروفة (`0`/`1`/`2`) إلى المتغير المقابل، وأعد `Err(raw)` لأي قيمة غير معروفة.
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     fn try_from(raw: c_int) -> Result<Self, Self::Error> {
-        todo!("طابق 0/1/2 مع متغيرات FfiStatus وأعد Err(other) لأي قيمة غير صالحة")
+        todo!("نفّذ فك ترميز المميّزات بأمان عبر TryFrom")
     }
 }
 
-/// نوع C معتم (`Opaque Type`) يتبع توصية Rustonomicon الرسمية:
-/// حجمه `0` بايت، و`!Send` و`!Sync` و`!Unpin` بفضل `PhantomData<(*mut u8, PhantomPinned)>`.
+/// نوع C معتم (`Opaque Type`): حجمه `0` بايت، و `!Send` و `!Sync` و `!Unpin`.
 #[repr(C)]
 pub struct OpaqueCContext {
     _data: [u8; 0],
@@ -125,7 +113,7 @@ pub struct OpaqueCContext {
 /// عدّاد رتيب لمرات التحرير عبر [`sim_ctx_destroy`] للتحقق الحتمي من إسقاط RAII لمرة واحدة.
 static SIM_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-/// محاكاة آمنة تحت Miri لدالة C تنشئ سياقًا معتمًا مملوكًا (مجهَّزة مسبقًا لاستخدامها في التمرين).
+/// محاكاة آمنة تحت Miri لدالة C تنشئ سياقًا معتمًا مملوكًا.
 pub extern "C" fn sim_ctx_create() -> *mut OpaqueCContext {
     Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
 }
@@ -152,40 +140,38 @@ pub fn sim_ctx_destroy_count() -> usize {
 
 /// غلاف ملكية صفري التكلفة (**RAII**، `#[repr(transparent)]`) حول [`NonNull<OpaqueCContext>`].
 ///
-/// القواعد المطلوبة:
-/// - لا يطبّق `Copy` ولا `Clone` لمنع التحرير المزدوج (`Double-Free`).
-/// - بفضل `NonNull` يساوي حجم `Option<OpaqueHandle>` حجم `*mut OpaqueCContext` تمامًا (**NPO**).
-/// - في [`Drop::drop`] استدعِ `unsafe { sim_ctx_destroy(self.0.as_ptr()); }` مع تعليق `// SAFETY:`.
-/// - في [`Self::into_raw`] استخدم `std::mem::ManuallyDrop::new(self)` لمنع تشغيل `Drop` عند
-///   تسليم الملكية للخارج.
+/// الثوابت المطلوبة:
+/// - غير قابل للنسخ (`!Copy` و `!Clone`) لمنع التحرير المزدوج.
+/// - يحقّق تحسين المؤشر الصفري (**NPO**): حجم `Option<OpaqueHandle>` يساوي حجم `*mut OpaqueCContext`.
+/// - يحرّر المقبض تلقائيًا مرة واحدة عند الإسقاط عبر [`sim_ctx_destroy`].
 #[repr(transparent)]
 #[derive(Debug)]
-pub struct OpaqueHandle(#[allow(dead_code)] NonNull<OpaqueCContext>);
+pub struct OpaqueHandle(NonNull<OpaqueCContext>);
 
 impl OpaqueHandle {
     /// تبنّي ملكية مؤشر خام قادم من [`sim_ctx_create`] مع إرجاع `None` إذا كان `raw` صفريًا.
     ///
     /// # Safety
     /// إذا لم يكن `raw` صفريًا، يجب أن يكون مقبضًا مملوكًا وحصريًا أُنشئ عبر [`sim_ctx_create`].
-    #[allow(unused_variables)]
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub unsafe fn from_raw(raw: *mut OpaqueCContext) -> Option<Self> {
-        todo!("استخدم NonNull::new(raw).map(Self)")
+        todo!("تبنَّ ملكية المؤشر غير الصفري أو أعد None")
     }
 
     /// استعارة المؤشر الخام دون التخلي عن الملكية.
     pub const fn as_raw(&self) -> *mut OpaqueCContext {
-        panic!("TODO: أعد self.0.as_ptr()")
+        panic!("غير مُنفَّذ بعد")
     }
 
     /// التخلّي عن الملكية وإرجاع المؤشر الخام دون تشغيل [`Drop`].
     pub fn into_raw(self) -> *mut OpaqueCContext {
-        todo!("استخدم ManuallyDrop::new(self) ثم أعد المؤشر الخام")
+        todo!("انقل الملكية للخارج دون تشغيل Drop")
     }
 }
 
 impl Drop for OpaqueHandle {
     fn drop(&mut self) {
-        todo!("استدعِ sim_ctx_destroy(self.0.as_ptr()) داخل unsafe مع تعليق SAFETY")
+        todo!("حرّر المقبض المعتم عبر دالة التحرير المناسبة")
     }
 }
 
@@ -198,40 +184,68 @@ mod tests {
     fn safe_slice_from_ffi_validates_boundaries() {
         let data = [10u8, 20, 30, 40];
 
-        // SAFETY: ptr null مع len == 0 يجب أن يعيد شريحة فارغة دون استدعاء from_raw_parts.
-        let empty = unsafe { safe_slice_from_ffi(std::ptr::null(), 0) };
-        assert_eq!(empty, Ok(&[][..]));
+        // SAFETY: (NULL, 0) و (non-null, 0) يجب أن يعيدا شريحة فارغة دون تفكيك.
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(std::ptr::null(), 0) },
+            Ok(&[][..])
+        );
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(data.as_ptr(), 0) },
+            Ok(&[][..])
+        );
 
         // SAFETY: ptr null مع len > 0 يُرفض قبل أي قراءة.
-        let null_err = unsafe { safe_slice_from_ffi(std::ptr::null(), 4) };
-        assert_eq!(null_err, Err(FfiError::NullPointer));
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(std::ptr::null(), 4) },
+            Err(FfiError::NullPointer)
+        );
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(std::ptr::null(), 1) },
+            Err(FfiError::NullPointer)
+        );
 
         // SAFETY: الطول الأكبر من isize::MAX يُرفض قبل إنشاء الشريحة.
-        let overflow_err = unsafe { safe_slice_from_ffi(data.as_ptr(), (isize::MAX as usize) + 1) };
-        assert_eq!(overflow_err, Err(FfiError::LengthOverflow));
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(data.as_ptr(), (isize::MAX as usize) + 1) },
+            Err(FfiError::LengthOverflow)
+        );
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(data.as_ptr(), usize::MAX) },
+            Err(FfiError::LengthOverflow)
+        );
 
         // SAFETY: data مصفوفة صالحة ومهيأة بطول 4.
-        let valid = unsafe { safe_slice_from_ffi(data.as_ptr(), data.len()) };
-        assert_eq!(valid, Ok(&data[..]));
+        assert_eq!(
+            unsafe { safe_slice_from_ffi(data.as_ptr(), data.len()) },
+            Ok(&data[..])
+        );
     }
 
     #[test]
     fn ffi_inspect_cstr_handles_null_and_valid_c_strings() {
         // SAFETY: نمرر NULL لاختبار مسار الحماية قبل أي قراءة.
-        let null_res = unsafe { ffi_inspect_cstr(std::ptr::null()) };
         assert_eq!(
-            null_res,
+            unsafe { ffi_inspect_cstr(std::ptr::null()) },
             FfiInspectResult {
                 code: FFI_ERR_NULL,
                 len: 0
             }
         );
 
+        let empty = CString::new("").expect("نص فارغ صالح");
+        // SAFETY: `empty` كائن `CString` حيّ ومنتهٍ ببايت NUL.
+        assert_eq!(
+            unsafe { ffi_inspect_cstr(empty.as_ptr()) },
+            FfiInspectResult {
+                code: FFI_OK,
+                len: 0
+            }
+        );
+
         let text = CString::new("rust-ffi-2024").expect("نص صالح بلا NUL داخلي");
         // SAFETY: `text` كائن `CString` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
-        let ok_res = unsafe { ffi_inspect_cstr(text.as_ptr()) };
         assert_eq!(
-            ok_res,
+            unsafe { ffi_inspect_cstr(text.as_ptr()) },
             FfiInspectResult {
                 code: FFI_OK,
                 len: 13
@@ -241,7 +255,11 @@ mod tests {
 
     #[test]
     fn ffi_guarded_div_catches_panics_and_writes_output() {
-        // SAFETY: نختبر رفض المؤشر الصفري قبل الكتابة.
+        // SAFETY: فحص null يجب أن يسبق القسمة حتى لو كان المقام صفرًا.
+        assert_eq!(
+            unsafe { ffi_guarded_div(10, 0, std::ptr::null_mut()) },
+            FFI_ERR_NULL
+        );
         assert_eq!(
             unsafe { ffi_guarded_div(10, 2, std::ptr::null_mut()) },
             FFI_ERR_NULL
@@ -252,20 +270,24 @@ mod tests {
         assert_eq!(unsafe { ffi_guarded_div(42, 6, &raw mut out) }, FFI_OK);
         assert_eq!(out, 7);
 
-        // القسمة على صفر وفيضان c_int::MIN / -1 يجب أن تُلتقط بـ catch_unwind وتعيد FFI_ERR_PANIC.
+        // SAFETY: `&raw mut out` مؤشر محاذًى وصالح للكتابة.
+        assert_eq!(unsafe { ffi_guarded_div(-42, 6, &raw mut out) }, FFI_OK);
+        assert_eq!(out, -7);
+
+        // القسمة على صفر وفيضان c_int::MIN / -1 يجب أن تُلتقط وتعيد FFI_ERR_PANIC دون تعديل out.
         // SAFETY: `&raw mut out` مؤشر صالح، والدالة تلتقط الـ panic ولا تكتب عند الفشل.
         assert_eq!(
             unsafe { ffi_guarded_div(10, 0, &raw mut out) },
             FFI_ERR_PANIC
         );
-        assert_eq!(out, 7);
+        assert_eq!(out, -7);
 
         // SAFETY: `&raw mut out` مؤشر صالح للكتابة.
         assert_eq!(
             unsafe { ffi_guarded_div(c_int::MIN, -1, &raw mut out) },
             FFI_ERR_PANIC
         );
-        assert_eq!(out, 7);
+        assert_eq!(out, -7);
     }
 
     #[test]
@@ -274,7 +296,9 @@ mod tests {
         assert_eq!(FfiStatus::try_from(1), Ok(FfiStatus::Retry));
         assert_eq!(FfiStatus::try_from(2), Ok(FfiStatus::Denied));
         assert_eq!(FfiStatus::try_from(-1), Err(-1));
-        assert_eq!(FfiStatus::try_from(99), Err(99));
+        assert_eq!(FfiStatus::try_from(3), Err(3));
+        assert_eq!(FfiStatus::try_from(c_int::MIN), Err(c_int::MIN));
+        assert_eq!(FfiStatus::try_from(c_int::MAX), Err(c_int::MAX));
     }
 
     #[test]

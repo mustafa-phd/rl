@@ -175,6 +175,22 @@ fn main() {
 | **`std::env::set_var` / `remove_var`** | دالتان آمنتان رغم سباق البيانات في `environ` على POSIX | أصبحتا **`unsafe fn`** صراحةً | منع سباق البيانات (`UB`) مع `getenv` في C/FFI أو خيوط Rust الأخرى |
 | **ارتداد النوع `Never` (`!`)** | التعبيرات المتفرّعة غير المقيّدة ترتدّ إلى `()` | ترتدّ إلى **`!`** (النوع غير المسكون `Never`) | كشف الاستدعاءات المعمّمة و`unsafe` (مثل `mem::zeroed` / `Default`) التي كانت تصنّع `()` عرضيًا |
 
+### مخطط حدود التدقيق في Rust 2024 (`unsafe` Audit Surface)
+
+يبيّن المخطط التالي كيف يضيّق Rust 2024 مساحة التدقيق ويُلزم بوسم كل بوابة خطر صراحةً قبل أن يقبل المترجم الشيفرة:
+
+```text
+                Rust 2021 (خطر ضمني)                Rust 2024 (بوابة تدقيق صريحة)
+                ────────────────────                ─────────────────────────────
+FFI Block   :   extern "C" { fn f(); }       ===>   unsafe extern "C" { safe/unsafe fn f(); }
+Linker Attr :   #[no_mangle]                 ===>   #[unsafe(no_mangle)]
+unsafe fn   :   unsafe fn g() { *p; }        ===>   unsafe fn g() { unsafe { *p } }
+static mut  :   &mut GLOBAL (noalias UB!)    ===>   &raw mut GLOBAL (أو Atomic*/Mutex)
+POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(...) }
+```
+
+بفضل هذه البوابات الخمس يصبح كل موضع قد يُنتج UB مرئيًا لمراجعي الأمن ولسمة `#![deny(unsafe_code)]` دون استثناءات خفية.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **شرط سلامة `safe fn` داخل `unsafe extern "C"`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** ولا تحمل أي شرط مسبق على المستدعي (يستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ استثناء/ذعر عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C)، بينما تصح `safe fn` لدالة مثل `double_wrapping_c` المبنية على `wrapping_mul`.
