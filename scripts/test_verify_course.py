@@ -6099,5 +6099,267 @@ class TestToolchainPolicyProse(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
+    def test_ci_exercise_loom_parity_requires_compile_and_clippy_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-04-atomics"
+            (crate_dir / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-04-atomics"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-04-atomics"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[target.'cfg(loom)'.dev-dependencies]\n"
+                'loom = "0.7"\n',
+                encoding="utf-8",
+            )
+
+            # Missing workflow file fails closed
+            missing_wf_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, missing_wf_errors)
+            self.assertEqual(len(missing_wf_errors), 1)
+            self.assertIn("workflow file is missing", missing_wf_errors[0])
+
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            wf.write_text(
+                "steps:\n"
+                "  - name: Compile exercises\n"
+                "    run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run\n"
+                '  # - run: RUSTFLAGS="--cfg loom" cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n',
+                encoding="utf-8",
+            )
+            missing_steps: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, missing_steps)
+            self.assertEqual(len(missing_steps), 2)
+            self.assertTrue(any("cargo test" in e and "ex-04-atomics" in e for e in missing_steps))
+            self.assertTrue(any("cargo clippy" in e and "ex-04-atomics" in e for e in missing_steps))
+
+            # Both inline RUSTFLAGS steps present -> passes
+            wf.write_text(
+                "steps:\n"
+                "  - name: Verify ex-04-atomics compiles under cfg(loom)\n"
+                '    run: RUSTFLAGS="--cfg loom" cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n'
+                "  - name: Run Clippy on ex-04-atomics under cfg(loom)\n"
+                '    run: RUSTFLAGS="--cfg loom" cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings\n',
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # YAML env: RUSTFLAGS form also passes
+            wf.write_text(
+                "steps:\n"
+                "  - name: Compile loom\n"
+                "    env:\n"
+                '      RUSTFLAGS: "--cfg loom"\n'
+                "    run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run\n"
+                "  - name: Clippy loom\n"
+                "    env:\n"
+                '      RUSTFLAGS: "--cfg loom"\n'
+                "    run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --all-targets -- -D warnings\n",
+                encoding="utf-8",
+            )
+            env_ok_errors: list[str] = []
+            verify_course.verify_ci_exercise_loom_parity(root, env_ok_errors)
+            self.assertEqual(env_ok_errors, [])
+
+    def test_exercise_readme_inventory_requires_integration_tests_and_milestone_coverage(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-03-demo" / "src").mkdir(parents=True)
+            (ex_dir / "ex-03-demo" / "tests").mkdir(parents=True)
+            (ex_dir / "ex-09-demo" / "src").mkdir(parents=True)
+            (ex_dir / "ex-09-demo" / "tests").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-03-demo", "ex-09-demo"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-03-demo" / "src" / "milestone.rs").write_text("", encoding="utf-8")
+            (ex_dir / "ex-09-demo" / "src" / "milestone.rs").write_text("", encoding="utf-8")
+            (ex_dir / "ex-03-demo" / "tests" / "semver_boundary.rs").write_text(
+                "", encoding="utf-8"
+            )
+            (ex_dir / "ex-09-demo" / "tests" / "tlv_differential.rs").write_text(
+                "", encoding="utf-8"
+            )
+
+            # Missing tlv_differential.rs and missing src/milestone.rs coverage
+            (ex_dir / "README.md").write_text(
+                "# Exercises\n\n"
+                "1. راجع `src/lib.rs` و`tests/semver_boundary.rs`.\n",
+                encoding="utf-8",
+            )
+            missing_errors: list[str] = []
+            verify_course.verify_exercise_readme_inventory(root, missing_errors)
+            self.assertEqual(len(missing_errors), 2)
+            self.assertTrue(any("tlv_differential.rs" in e for e in missing_errors))
+            self.assertTrue(any("src/milestone.rs" in e for e in missing_errors))
+
+            # Partial src/milestone.rs mention without stating all crates -> fails
+            (ex_dir / "README.md").write_text(
+                "# Exercises\n\n"
+                "1. راجع `src/lib.rs` و`src/milestone.rs` في `ex-03-demo` "
+                "و`tests/semver_boundary.rs` و`tests/tlv_differential.rs`.\n",
+                encoding="utf-8",
+            )
+            partial_errors: list[str] = []
+            verify_course.verify_exercise_readme_inventory(root, partial_errors)
+            self.assertEqual(len(partial_errors), 1)
+            self.assertIn("all 2 exercise crates", partial_errors[0])
+
+            # Complete inventory -> passes
+            (ex_dir / "README.md").write_text(
+                "# Exercises\n\n"
+                "1. راجع `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 2، "
+                "واختبارَي التكامل `ex-03-demo/tests/semver_boundary.rs` "
+                "و`ex-09-demo/tests/tlv_differential.rs`).\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_readme_inventory(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_exercise_zero_dependency_claims_requires_default_scope_when_deps_exist(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-04-atomics" / "src").mkdir(parents=True)
+            (ex_dir / "ex-09-constant-time" / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-04-atomics", "ex-09-constant-time"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-04-atomics" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-04-atomics"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[target.'cfg(loom)'.dev-dependencies]\n"
+                'loom = "0.7"\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-09-constant-time" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-09-constant-time"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (root / "examples").mkdir(parents=True)
+            (root / "level-04-demo").mkdir(parents=True)
+            (root / "level-09-demo").mkdir(parents=True)
+
+            # Blanket claims fail for workspace & ex-04-atomics, while dep-free ex-09 passes
+            (ex_dir / "README.md").write_text(
+                "مساحة عمل بصفر تبعيات خارجية.\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "> تصفّح مختبرات البداية (بصفر تبعيات خارجية) في [`../exercises/README.md`](../exercises/README.md).\n",
+                encoding="utf-8",
+            )
+            (root / "level-04-demo" / "02-atomics.md").write_text(
+                "- **مختبر البدء (بصفر تبعيات):** طبّق في `ex-04-atomics/src/lib.rs`.\n",
+                encoding="utf-8",
+            )
+            (root / "level-09-demo" / "01-framing.md").write_text(
+                "- **مختبر بداية:** طبّق بصفر تبعيات في `ex-09-constant-time/src/lib.rs` (راجع `exercises/README.md`).\n",
+                encoding="utf-8",
+            )
+
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, bad_errors)
+            self.assertEqual(len(bad_errors), 3)
+            self.assertTrue(any("exercises/README.md:1:" in e for e in bad_errors))
+            self.assertTrue(any("examples/README.md:1:" in e for e in bad_errors))
+            self.assertTrue(any("level-04-demo/02-atomics.md:1:" in e for e in bad_errors))
+
+            # Scoped claims pass cleanly
+            (ex_dir / "README.md").write_text(
+                'مساحة عمل بصفر تبعيات خارجية في الوضع الافتراضي، ومع `loom = "0.7"` اختياريًا تحت `cfg(loom)`.\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "> تصفّح مختبرات البداية (بصفر تبعيات خارجية في الوضع الافتراضي، ومع `loom` اختياريًا تحت `cfg(loom)`) في `exercises/README.md`.\n",
+                encoding="utf-8",
+            )
+            (root / "level-04-demo" / "02-atomics.md").write_text(
+                "- **مختبر البدء (صفر تبعيات افتراضيًا، و`loom` اختياريًا تحت `cfg(loom)`):** طبّق في `ex-04-atomics/src/lib.rs`.\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_exercise_test_counts_rejects_additive_phrasing_and_allows_inclusive_wording(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-09-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-09-demo"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-09-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n#[test]\nfn t3() {}\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n"
+                "| **`ex-09-demo`** | تمارين (3 تمرينًا + 1 `drills/` + `milestone`) |\n",
+                encoding="utf-8",
+            )
+            lvl_dir = root / "level-09-demo"
+            lvl_dir.mkdir(parents=True)
+            (lvl_dir / "README.md").write_text(
+                "# Level 9\n\n"
+                "### مختبر البداية العملي (`exercises` — 3 تمارين فاشلة عمدًا)\n\n"
+                "- الحزمة `ex-09-demo` وتضم **3 اختبارًا فاشلًا عمدًا**، إضافةً إلى مشروع المرحلة `src/milestone.rs`.\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 3 واختبارات مشروع المرحلة (`milestone.rs`) في `ex-09-demo`.\n",
+                encoding="utf-8",
+            )
+
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, bad_errors)
+            self.assertEqual(len(bad_errors), 3)
+            self.assertTrue(
+                any("exercises/README.md" in e and "additive test-count" in e for e in bad_errors)
+            )
+            self.assertTrue(
+                any("level-09-demo/README.md:5:" in e and "additive test-count" in e for e in bad_errors)
+            )
+            self.assertTrue(
+                any("level-09-demo/README.md:6:" in e and "additive test-count" in e for e in bad_errors)
+            )
+
+            # Inclusive wording passes
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n"
+                "| **`ex-09-demo`** | تمارين (3 اختبارًا: تشمل 1 `drills/` و`milestone`) |\n",
+                encoding="utf-8",
+            )
+            (lvl_dir / "README.md").write_text(
+                "# Level 9\n\n"
+                "### مختبر البداية العملي (`exercises` — 3 تمارين فاشلة عمدًا)\n\n"
+                "- الحزمة `ex-09-demo` وتضم **3 اختبارًا فاشلًا عمدًا** (تشمل اختبارات `src/milestone.rs` و`drills/`).\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 3 في `ex-09-demo` (بما فيها اختبارات `milestone.rs`).\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

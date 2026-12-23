@@ -54,7 +54,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 40 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **40 اختبارًا فاشلًا عمدًا** (التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، مُجمِّع `PQC` الهجين، `fuzz_parse_tlv`، `parse_elf64_magic_and_class`، `Vm::exec_bounded`، و `PAE`/`JWT`/`PKCE`)، إضافةً إلى مشروع المرحلة `exercises/ex-09-constant-time/src/milestone.rs` و **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/`.
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **40 اختبارًا فاشلًا عمدًا** (تشمل التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، إلى جانب اختبارَي التكامل في `tests/tlv_differential.rs` واختبارات مشروع المرحلة `src/milestone.rs` واختبار ملفات التشخيص الـ 4 في `drills/`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 40 واختبارات مشروع المرحلة (`milestone.rs`) في `ex-09-constant-time` دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 40 في `ex-09-constant-time` (بما فيها اختبارات `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs`) دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
