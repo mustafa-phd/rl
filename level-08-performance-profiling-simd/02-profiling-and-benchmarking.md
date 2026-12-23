@@ -38,8 +38,8 @@ fn main() {
   - **`FnOnce` (`self` بالملكية):** يستهلك الإغلاق نفسه؛ يلتقط المتغير بالملكية (`Move`) فلا يمكن استدعاؤه إلا **مرة واحدة** (مثل إغلاق ينقل `Vec` إلى `drop` أو دالة مستهلِكة).
   - **`FnMut` (`&mut self`):** يلتقط المتغير باستعارة حصرية `&mut T` (أو يعدّل حالة داخلية)؛ يمكن استدعاؤه **مرات عديدة متتالية** كما تفعل حلقة القياس `b.iter(...)`، لكنه يمنع نقل ملكية متغير ملتقَط (`E0507`) لأن التكرار الثاني سيجده مُستهلكًا!
   - **`Fn` (`&self`):** يلتقط المتغيرات باستعارة مشتركة `&T` فقط؛ يمكن استدعاؤه مرارًا وحتى بالتوازي عبر خيوط متعددة.
-- **لماذا `fn run_bench<F: FnMut() -> u64>(mut f: F)` بالتعميم الساكن بدل `&mut dyn FnMut()`؟**
-  - تمرير **`mut f: F`** يُفعّل **الإرسال الساكن والتخصيص الأحادي (`Static Dispatch & Monomorphization`)**: يولّد المترجم نسخة مخصّصة من `run_bench` لنوع الإغلاق المحدد ويستطيع **تضمين جسم الإغلاق (`Inlining`)** مباشرةً داخل الحلقة بلا أي تكلفة استدعاء.
+- **لماذا `fn sample_loop<F: FnMut() -> u64>(mut f: F)` بالتعميم الساكن بدل `&mut dyn FnMut()`؟**
+  - تمرير **`mut f: F`** يُفعّل **الإرسال الساكن والتخصيص الأحادي (`Static Dispatch & Monomorphization`)**: يولّد المترجم نسخة مخصّصة من `sample_loop` لنوع الإغلاق المحدد ويستطيع **تضمين جسم الإغلاق (`Inlining`)** مباشرةً داخل الحلقة بلا أي تكلفة استدعاء.
   - أما **`&mut dyn FnMut() -> u64`** فيفرض **إرسالًا ديناميكيًا عبر جدول دوال (`vtable Indirect Call`)** يمنع التضمين ويُضيف عبء قفزة غير مباشرة وتنبؤ تفرّع في كل تكرار، وهو عبء كافٍ لتشويه قياس ميكروي لعمليات تستغرق بضع نانوثوانٍ!
 - **دلالات `std::hint::black_box::<T>(dummy: T) -> T` (وحدود التشبيه):** هي دالة محايدة تُدخل حاجز تحسين مبهم (`Optimization Barrier`) يخبر LLVM: «افترض أن أي كود خارجي قد يقرأ/يكتب هذه القيمة»، فتمنع **Constant Folding** و **Dead-Code Elimination** ورفع الحساب خارج الحلقة (**LICM**).
   - **أين ينكسر التشبيه؟** `black_box` **ليست** حاجز ذاكرة للمعالج (`Memory Fence` مثل `fence(SeqCst)` أو `mfence`)، و**لا تُفرّغ الكاش**، و**لا تمنع إعادة ترتيب التعليمات داخل المعالج** (`Out-of-Order Execution`)؛ أثرها محصور في محسّن المترجم فقط.
@@ -104,26 +104,19 @@ valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 ### خطأ قريب (Near-Miss)
 
 ```rust
-use std::hint::black_box;
-
-fn run_bench<F: FnMut() -> u64>(mut f: F) -> u64 {
-    let mut acc = 0u64;
-    for _ in 0..10 {
-        acc = acc.wrapping_add(f());
-    }
-    acc
-}
-
+// ❌ الإغلاق يلتقط مرجعًا متغيّرًا `&mut latencies`؛ قراءة المتجه قبل انتهاء استخدام الإغلاق مرفوضة (E0502)
 fn main() {
-    let data: Vec<u64> = (1..=1_000).collect();
-    // ❌ نقل ملكية data داخل black_box يلتهمها في أول تكرار داخل إغلاق FnMut (E0507)
-    let _ = run_bench(|| black_box(data).iter().sum()); // خطأ ترجمة E0507: cannot move out of `data`, a captured variable in an `FnMut` closure
+    let mut latencies = Vec::with_capacity(8);
+    let mut record = |ns: u64| latencies.push(ns);
+    record(120);
+    println!("count={}", latencies.len()); // خطأ ترجمة E0502: cannot borrow `latencies` as immutable because it is also borrowed as mutable
+    record(145);
 }
 ```
 
-**لماذا يفشل؟** حلقة القياس (`FnMut`) تستدعي الإغلاق مرارًا؛ تمرير `data` بالملكية (`black_box(data)`) ينقلها في التكرار الأول فيمنعه المترجم (`E0507`).
+**لماذا يفشل؟** إغلاق `FnMut` الذي يعدّل `latencies` يحتجز استعارةً حصريةً `&mut latencies` طوال فترة حياته (حتى آخر استدعاء لـ `record`)؛ لذا تمنع قواعد الاستعارة قراءة `latencies.len()` بين استدعاءَين (`E0502`).
 
-**انتبه:** اتباع اقتراح المترجم بكتابة `data.clone()` داخل الحلقة **يفسد القياس** لأنه يقيس تخصيص الـ Heap والنسخ في كل دورة بدل الخوارزمية! الحل الصحيح هو استعارة البيانات **`black_box(&data)`** للقراءة، أو استخدام **`Bencher::iter_batched`** عندما تتطلب الدالة ملكية أو تعديلًا على المدخلات في كل دورة.
+**التصحيح:** أتمّ جميع استدعاءات `record(...)` قبل فحص `latencies`، أو مرّر `&mut latencies` كمعامل صريح إلى الإغلاق بدل التقاطه (`|buf: &mut Vec<u64>, ns: u64| buf.push(ns)`). وتذكّر عند قياس دوال تستهلك المدخلات في `criterion` استخدام **`Bencher::iter_batched`** لفصل التهيئة عن القياس بدل نسخ البيانات داخل الحلقة.
 
 ---
 
@@ -355,30 +348,32 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `bench_ns<F: FnMut()>(iters: u32, mut f: F) -> u128` تقيس متوسط زمن تنفيذ الدالة `f` بالنانو ثانية لكل تكرار باستخدام `Instant::now()`، واستخدمها لقياس دالة تحسب مجموع شريحة `&[u64]` محمية بـ `std::hint::black_box`.
+اكتب دالة `p99_latency_ns(samples: &mut [u64]) -> Option<u64>` تفرز عينات زمن الاستجابة في مكانها عبر `sort_unstable()` وتعيد المئين `99` (بطريقة أقرب رتبة `Nearest-Rank` مع إرجاع `None` للشريحة الفارغة)، ثم أثبت في `main` كيف يكشف `p99` قفزة الذيل بينما يخفيها المتوسط الحسابي.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::hint::black_box;
-use std::time::Instant;
-
-fn bench_ns<F: FnMut()>(iters: u32, mut f: F) -> u128 {
-    let start = Instant::now();
-    for _ in 0..iters {
-        f();
+fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
+    if samples.is_empty() {
+        return None;
     }
-    start.elapsed().as_nanos() / (iters as u128).max(1)
+    samples.sort_unstable();
+    let idx = (samples.len() * 99).div_ceil(100).saturating_sub(1);
+    Some(samples[idx])
 }
 
 fn main() {
-    let xs: Vec<u64> = (0..1_000).collect();
-    let ns = bench_ns(50, || {
-        let s: u64 = black_box(&xs).iter().sum();
-        black_box(s);
-    });
-    println!("avg = {ns} ns/iter");
+    assert_eq!(p99_latency_ns(&mut []), None);
+
+    let mut samples = vec![1_000u64; 98];
+    samples.extend([500_000, 600_000]); // 2% عينات ذيل مرتفعة
+    let mean = samples.iter().sum::<u64>() / samples.len() as u64;
+    let p99 = p99_latency_ns(&mut samples).unwrap();
+
+    assert_eq!(p99, 500_000);
+    assert!(mean < 20_000);
+    println!("mean={mean} ns, p99={p99} ns");
 }
 ```
 
@@ -388,6 +383,6 @@ fn main() {
 
 - قِس دائمًا بـ `--release` (أو `--profile profiling` مع `debug = true` و `force-frame-pointers=yes`) وثبّت التردد والنواة (`taskset`) قبل المقارنة.
 - طبّق **Top-Down (`TMA`)** عبر `perf stat` لتمييز **Bad Speculation** و **Frontend Bound** و **Backend (Memory/Core) Bound** بدل التخمين.
-- افهم التقاط **`FnMut`** لتجنب `data.clone()` المدمّر داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
+- افهم حدود التقاط **`FnMut`** لتجنب تعارض الاستعارة أو التخصيص داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
 
 **المصادر:** [Brendan Gregg — *Systems Performance (2nd ed.)*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، [Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*](https://ieeexplore.ieee.org/document/6844459)، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)
