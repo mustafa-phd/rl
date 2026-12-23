@@ -14,11 +14,11 @@ pub use token_primitives::{
     JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
     PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey,
     PrimitiveError, SecretBuffer, SecretKeyBytes, SplitJwtParts, base64url_decode,
-    base64url_encode, compute_hs256_mac, constant_time_eq, derive_pkce_s256_challenge,
-    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
-    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, sign_jwt_hs256,
-    sign_jwt_hs256_with_header, validate_jwt_temporal_claims, validate_pkce_verifier,
-    verify_jwt_hs256, verify_pkce_s256,
+    base64url_decode_fixed, base64url_encode, compute_hs256_mac, compute_hs256_mac_pae,
+    constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
+    deserialize_non_null_string, deserialize_non_null_u64, open_paseto_v4_local, pae_encode,
+    pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
+    validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
 };
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.

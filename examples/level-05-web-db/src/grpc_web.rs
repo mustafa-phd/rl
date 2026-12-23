@@ -224,86 +224,193 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
     Ok(out)
 }
 
-/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود الحجم والعدد والبايتات الكلية وقاعدة التذييل الختامي.
-pub fn decode_grpc_web_frames(
-    mut input: &[u8],
-    limits: GrpcWebDecodeLimits,
-) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
-    if input.len() > limits.max_total_bytes {
-        return Err(GrpcWebError::TotalBytesExceeded {
-            total: input.len(),
-            max: limits.max_total_bytes,
-        });
+/// عرض صفري النسخ لتذييلات `gRPC-Web` المتحقَّق من صحتها (UTF-8 وبنية سطور `key: value\r\n`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrpcWebTrailersRef<'a> {
+    raw: &'a str,
+}
+
+impl<'a> GrpcWebTrailersRef<'a> {
+    fn parse(payload: &'a [u8]) -> Result<Self, GrpcWebError> {
+        let text = std::str::from_utf8(payload).map_err(|_| GrpcWebError::InvalidTrailersUtf8)?;
+        if !text.is_empty() {
+            let body = text.strip_suffix("\r\n").unwrap_or(text);
+            for line in body.split("\r\n") {
+                if line.is_empty() || line.contains('\r') || line.contains('\n') {
+                    return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                }
+                let Some((raw_k, raw_v)) = line.split_once(':') else {
+                    return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                };
+                if !is_valid_trailer_key(raw_k) {
+                    return Err(GrpcWebError::InvalidTrailerKey(raw_k.to_string()));
+                }
+                let trimmed_v = raw_v.trim_matches(|c| c == ' ' || c == '\t');
+                if !is_valid_trailer_value(trimmed_v) {
+                    return Err(GrpcWebError::InvalidTrailerValue(
+                        raw_k.to_ascii_lowercase(),
+                    ));
+                }
+            }
+        }
+        Ok(Self { raw: text })
     }
 
-    let mut frames = Vec::new();
-    let mut saw_trailers = false;
+    /// يعيد النص الخام المتحقَّق منه لإطار التذييلات.
+    pub const fn as_str(&self) -> &'a str {
+        self.raw
+    }
 
-    while !input.is_empty() {
-        if frames.len() >= limits.max_frames {
-            return Err(GrpcWebError::TooManyFrames {
-                max: limits.max_frames,
+    /// يعيد `true` إذا كان إطار التذييلات فارغًا.
+    pub const fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+
+    /// يُكرّر فوق أزواج `(key, value)` المستعارة مباشرةً من مخزن الدخل دون أي تخصيص كومة.
+    pub fn iter(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let body =
+            (!self.raw.is_empty()).then(|| self.raw.strip_suffix("\r\n").unwrap_or(self.raw));
+        body.into_iter()
+            .flat_map(|b| b.split("\r\n"))
+            .filter_map(|line| {
+                let (raw_k, raw_v) = line.split_once(':')?;
+                Some((raw_k, raw_v.trim_matches([' ', '\t'])))
+            })
+    }
+
+    /// يبحث عن قيمة أول تذييل يطابق `name` دون حساسية لحالة أحرف ASCII ودون أي تخصيص كومة.
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+    }
+
+    /// يحوّل التذييلات المستعارة إلى متجه مملوك بمفاتيح مطبَّعة بأحرف صغيرة.
+    pub fn to_owned_vec(&self) -> Vec<(String, String)> {
+        self.iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
+            .collect()
+    }
+}
+
+/// إطار `gRPC-Web` مستعار صفري النسخ: إما شريحة حمولة بيانات (`0x00`) أو عرض تذييلات (`0x80`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrpcWebFrameRef<'a> {
+    Data(&'a [u8]),
+    Trailers(GrpcWebTrailersRef<'a>),
+}
+
+impl GrpcWebFrameRef<'_> {
+    /// يحوّل الإطار المستعار إلى إطار مملوك ([`GrpcWebFrame`]).
+    pub fn to_owned_frame(&self) -> GrpcWebFrame {
+        match self {
+            Self::Data(payload) => GrpcWebFrame::Data(payload.to_vec()),
+            Self::Trailers(trailers) => GrpcWebFrame::Trailers(trailers.to_owned_vec()),
+        }
+    }
+}
+
+/// مكرّر صفري النسخ فوق إطارات `gRPC-Web` السلكية مع فرض حدود الحجم والعدد والبايتات الكلية وقاعدة التذييل الختامي.
+#[derive(Debug, Clone)]
+pub struct GrpcWebFrameIter<'a> {
+    remaining: &'a [u8],
+    limits: GrpcWebDecodeLimits,
+    frames_decoded: usize,
+    saw_trailers: bool,
+    done: bool,
+}
+
+impl<'a> GrpcWebFrameIter<'a> {
+    /// يُنشئ مكرّرًا صفري النسخ بعد التحقق الفوري من حد `max_total_bytes`.
+    pub fn new(input: &'a [u8], limits: GrpcWebDecodeLimits) -> Result<Self, GrpcWebError> {
+        if input.len() > limits.max_total_bytes {
+            return Err(GrpcWebError::TotalBytesExceeded {
+                total: input.len(),
+                max: limits.max_total_bytes,
             });
         }
-        let Some((header, rest)) = input.split_at_checked(5) else {
-            return Err(GrpcWebError::TruncatedHeader);
+        Ok(Self {
+            remaining: input,
+            limits,
+            frames_decoded: 0,
+            saw_trailers: false,
+            done: false,
+        })
+    }
+}
+
+impl<'a> Iterator for GrpcWebFrameIter<'a> {
+    type Item = Result<GrpcWebFrameRef<'a>, GrpcWebError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done || self.remaining.is_empty() {
+            return None;
+        }
+        if self.frames_decoded >= self.limits.max_frames {
+            self.done = true;
+            return Some(Err(GrpcWebError::TooManyFrames {
+                max: self.limits.max_frames,
+            }));
+        }
+        let Some((header, rest)) = self.remaining.split_at_checked(5) else {
+            self.done = true;
+            return Some(Err(GrpcWebError::TruncatedHeader));
         };
         let flag = header[0];
         let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if len > limits.max_frame_bytes {
-            return Err(GrpcWebError::FrameTooLarge {
+        if len > self.limits.max_frame_bytes {
+            self.done = true;
+            return Some(Err(GrpcWebError::FrameTooLarge {
                 len,
-                max: limits.max_frame_bytes,
-            });
+                max: self.limits.max_frame_bytes,
+            }));
         }
         let Some((payload, tail)) = rest.split_at_checked(len) else {
-            return Err(GrpcWebError::TruncatedPayload);
+            self.done = true;
+            return Some(Err(GrpcWebError::TruncatedPayload));
         };
-        input = tail;
+        self.remaining = tail;
+        self.frames_decoded += 1;
 
         match flag {
             GRPC_WEB_DATA_FLAG => {
-                if saw_trailers {
-                    return Err(GrpcWebError::FrameAfterTrailers);
+                if self.saw_trailers {
+                    self.done = true;
+                    return Some(Err(GrpcWebError::FrameAfterTrailers));
                 }
-                frames.push(GrpcWebFrame::Data(payload.to_vec()));
+                Some(Ok(GrpcWebFrameRef::Data(payload)))
             }
             GRPC_WEB_TRAILER_FLAG => {
-                if saw_trailers {
-                    return Err(GrpcWebError::DuplicateTrailers);
+                if self.saw_trailers {
+                    self.done = true;
+                    return Some(Err(GrpcWebError::DuplicateTrailers));
                 }
-                saw_trailers = true;
-
-                let text =
-                    std::str::from_utf8(payload).map_err(|_| GrpcWebError::InvalidTrailersUtf8)?;
-                let mut trailers = Vec::new();
-                if !text.is_empty() {
-                    let body = text.strip_suffix("\r\n").unwrap_or(text);
-                    for line in body.split("\r\n") {
-                        if line.is_empty() || line.contains('\r') || line.contains('\n') {
-                            return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
-                        }
-                        let Some((raw_k, raw_v)) = line.split_once(':') else {
-                            return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
-                        };
-                        if !is_valid_trailer_key(raw_k) {
-                            return Err(GrpcWebError::InvalidTrailerKey(raw_k.to_string()));
-                        }
-                        let trimmed_v = raw_v.trim_matches(|c| c == ' ' || c == '\t');
-                        if !is_valid_trailer_value(trimmed_v) {
-                            return Err(GrpcWebError::InvalidTrailerValue(
-                                raw_k.to_ascii_lowercase(),
-                            ));
-                        }
-                        trailers.push((raw_k.to_ascii_lowercase(), trimmed_v.to_string()));
+                self.saw_trailers = true;
+                match GrpcWebTrailersRef::parse(payload) {
+                    Ok(trailers) => Some(Ok(GrpcWebFrameRef::Trailers(trailers))),
+                    Err(err) => {
+                        self.done = true;
+                        Some(Err(err))
                     }
                 }
-                frames.push(GrpcWebFrame::Trailers(trailers));
             }
-            other => return Err(GrpcWebError::UnsupportedFlag(other)),
+            other => {
+                self.done = true;
+                Some(Err(GrpcWebError::UnsupportedFlag(other)))
+            }
         }
     }
+}
 
+/// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود الحجم والعدد والبايتات الكلية وقاعدة التذييل الختامي.
+pub fn decode_grpc_web_frames(
+    input: &[u8],
+    limits: GrpcWebDecodeLimits,
+) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
+    let mut frames = Vec::new();
+    for frame in GrpcWebFrameIter::new(input, limits)? {
+        frames.push(frame?.to_owned_frame());
+    }
     Ok(frames)
 }
 
@@ -877,5 +984,37 @@ mod tests {
                 "expected InvalidBase64 from decode_grpc_web_text_demo for {malformed}"
             );
         }
+    }
+
+    #[test]
+    fn grpc_web_frame_iter_borrows_data_and_supports_case_insensitive_trailer_lookup() {
+        let mut wire =
+            encode_grpc_web_frames(&[GrpcWebFrame::Data(vec![0xDE, 0xAD, 0xBE, 0xEF])]).unwrap();
+        let trailer_payload = b"Grpc-Status: 0\r\nX-Custom-Header:\t hello \r\n";
+        wire.push(GRPC_WEB_TRAILER_FLAG);
+        wire.extend_from_slice(&(trailer_payload.len() as u32).to_be_bytes());
+        wire.extend_from_slice(trailer_payload);
+
+        let mut iter = GrpcWebFrameIter::new(&wire, default_test_limits()).unwrap();
+        let first = iter.next().unwrap().unwrap();
+        assert_eq!(first, GrpcWebFrameRef::Data(&[0xDE, 0xAD, 0xBE, 0xEF]));
+
+        let second = iter.next().unwrap().unwrap();
+        match second {
+            GrpcWebFrameRef::Trailers(trailers) => {
+                assert!(!trailers.is_empty());
+                assert_eq!(trailers.get("grpc-status"), Some("0"));
+                assert_eq!(trailers.get("GRPC-STATUS"), Some("0"));
+                assert_eq!(trailers.get("x-custom-header"), Some("hello"));
+                assert_eq!(trailers.get("missing"), None);
+                let pairs: Vec<_> = trailers.iter().collect();
+                assert_eq!(
+                    pairs,
+                    vec![("Grpc-Status", "0"), ("X-Custom-Header", "hello")]
+                );
+            }
+            other => panic!("expected trailers frame, got {other:?}"),
+        }
+        assert!(iter.next().is_none());
     }
 }

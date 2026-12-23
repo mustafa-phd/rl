@@ -17,10 +17,14 @@
 //! - التحقق الزمني الموحّد بفشل مغلق عبر [`validate_jwt_temporal_claims`] (`nbf < exp`، `iat < exp`،
 //!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
-use crate::{Hs256Key, base64url_decode, base64url_encode, compute_hs256_mac, constant_time_eq};
+use crate::{
+    Hs256Key, PrimitiveError, base64url_decode, base64url_decode_fixed, base64url_encode_into,
+    base64url_encoded_len, compute_hs256_mac, constant_time_eq,
+};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv6Addr;
 use std::str::FromStr;
+use zeroize::Zeroizing;
 
 /// السقف الأقصى الافتراضي الموحّد لهامش انحراف الساعة في التحقق من `JWT`/`OIDC` (30 ثانية).
 pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
@@ -384,20 +388,56 @@ impl<'a> JwtValidationPolicy<'a> {
     }
 }
 
+#[derive(Serialize)]
+struct BorrowedJwtHeader<'a> {
+    alg: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    typ: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kid: Option<&'a str>,
+}
+
+fn sign_jwt_hs256_serializable_header<H: Serialize>(
+    key: &Hs256Key,
+    header: &H,
+    claims: &JwtClaims,
+) -> Result<String, JwtError> {
+    let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
+    serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
+    let header_json_end = json_buf.len();
+    serde_json::to_writer(&mut *json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
+
+    let header_json = &json_buf[..header_json_end];
+    let claims_json = &json_buf[header_json_end..];
+    let header_b64_len = base64url_encoded_len(header_json.len());
+    let claims_b64_len = base64url_encoded_len(claims_json.len());
+    const SIG_B64_LEN: usize = base64url_encoded_len(32);
+
+    let signing_input_len = header_b64_len + 1 + claims_b64_len;
+    let total_len = signing_input_len + 1 + SIG_B64_LEN;
+    let mut out = vec![0u8; total_len];
+
+    base64url_encode_into(header_json, &mut out[..header_b64_len])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    out[header_b64_len] = b'.';
+    base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+
+    let tag = compute_hs256_mac(key.as_bytes(), &out[..signing_input_len]);
+    out[signing_input_len] = b'.';
+    base64url_encode_into(&tag, &mut out[signing_input_len + 1..])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+
+    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
+}
+
 /// يوقّع ترويسة ومطالبات `JWT` مخصّصة بخوارزمية `HS256` باستخدام مفتاح [`Hs256Key`] محمي بـ `ZeroizeOnDrop`.
 pub fn sign_jwt_hs256_with_header(
     key: &Hs256Key,
     header: &JwtHeader,
     claims: &JwtClaims,
 ) -> Result<String, JwtError> {
-    let header_json = serde_json::to_vec(header).map_err(|_| JwtError::InvalidJson)?;
-    let claims_json = serde_json::to_vec(claims).map_err(|_| JwtError::InvalidJson)?;
-    let header_b64 = base64url_encode(&header_json);
-    let claims_b64 = base64url_encode(&claims_json);
-    let signing_input = format!("{header_b64}.{claims_b64}");
-    let tag = compute_hs256_mac(key.as_bytes(), signing_input.as_bytes());
-    let sig_b64 = base64url_encode(&tag);
-    Ok(format!("{signing_input}.{sig_b64}"))
+    sign_jwt_hs256_serializable_header(key, header, claims)
 }
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع معرّف مفتاح اختياري `kid` (مفحوص الأمان) ونوع رمز اختياري `typ`.
@@ -410,15 +450,12 @@ pub fn sign_jwt_hs256(
     if let Some(kid) = kid {
         validate_safe_kid(kid)?;
     }
-    let header = JwtHeader {
-        alg: "HS256".to_string(),
-        typ: typ.map(str::to_string),
-        kid: kid.map(str::to_string),
-        jku: None,
-        x5u: None,
-        crit: None,
+    let header = BorrowedJwtHeader {
+        alg: "HS256",
+        typ,
+        kid,
     };
-    sign_jwt_hs256_with_header(key, &header, claims)
+    sign_jwt_hs256_serializable_header(key, &header, claims)
 }
 
 /// يفك ترميز مطالبات `JWT` ويتحقق من `iss` و `aud` والثوابت الزمنية وفق [`JwtValidationPolicy`].
@@ -501,7 +538,11 @@ pub fn verify_jwt_hs256(
         return Err(JwtError::MalformedToken);
     }
 
-    let sig_bytes = base64url_decode(parts.sig_b64).map_err(|_| JwtError::InvalidBase64Url)?;
+    let sig_bytes = match base64url_decode_fixed::<32>(parts.sig_b64) {
+        Ok(bytes) => bytes,
+        Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
+        Err(_) => return Err(JwtError::InvalidSignature),
+    };
     let expected_mac = compute_hs256_mac(key.as_bytes(), parts.signing_input.as_bytes());
     if !constant_time_eq(&expected_mac, &sig_bytes) {
         return Err(JwtError::InvalidSignature);
