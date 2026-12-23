@@ -12,6 +12,8 @@
 //! - فحص أمان محارف `kid` (بما في ذلك رفض `"."`) لمنع اجتياز المسار وحقن الأحرف الخاصة.
 //! - توحيد السقف الأقصى لهامش الساعة (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وإنتروبيا `state`
 //!   (`MIN_OAUTH_STATE_ENTROPY_BITS = 256`).
+//! - التحقق الزمني الموحّد بفشل مغلق عبر [`validate_jwt_temporal_claims`] (`nbf < exp`، `iat < exp`،
+//!   `iat <= now + iat_leeway`، `exp`، و`nbf` بحسابات مشبعة وهامش `<= 30s`).
 
 use crate::base64url_decode;
 use serde::{Deserialize, Serialize};
@@ -109,6 +111,23 @@ pub enum JwtError {
         leeway_secs: u64,
         max_leeway_secs: u64,
     },
+    InvalidTimeWindow {
+        nbf: u64,
+        exp: u64,
+    },
+    InvalidIssuedAt {
+        iat: u64,
+        exp: u64,
+        now: u64,
+    },
+    TokenExpired {
+        exp: u64,
+        now: u64,
+    },
+    TokenNotYetValid {
+        nbf: u64,
+        now: u64,
+    },
 }
 
 impl fmt::Display for JwtError {
@@ -141,6 +160,17 @@ impl fmt::Display for JwtError {
                 f,
                 "JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s"
             ),
+            Self::InvalidTimeWindow { nbf, exp } => write!(
+                f,
+                "invalid JWT temporal window: nbf ({nbf}) must be strictly less than exp ({exp})"
+            ),
+            Self::InvalidIssuedAt { iat, exp, now } => {
+                write!(f, "invalid JWT iat ({iat}) for exp ({exp}) at now ({now})")
+            }
+            Self::TokenExpired { exp, now } => write!(f, "JWT expired at {exp} (now={now})"),
+            Self::TokenNotYetValid { nbf, now } => {
+                write!(f, "JWT not valid before {nbf} (now={now})")
+            }
         }
     }
 }
@@ -245,6 +275,93 @@ pub fn validate_jwt_leeway(leeway_secs: u64) -> Result<(), JwtError> {
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
         });
     }
+    Ok(())
+}
+
+/// المطالبات الزمنية القياسية لرمز `JWT` (`iat`، `nbf`، `exp`) وفق RFC 7519 §§4.1.4-4.1.6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtTemporalClaims {
+    pub iat: Option<u64>,
+    pub nbf: Option<u64>,
+    pub exp: u64,
+}
+
+/// سياسة التحقق الزمني الموحّدة لرمز `JWT` بحسابات مشبعة وهوامش ساعة محصورة (`<= 30s`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JwtTemporalPolicy {
+    pub now_unix: u64,
+    pub exp_nbf_leeway_secs: u64,
+    pub iat_leeway_secs: u64,
+}
+
+impl JwtTemporalPolicy {
+    /// سياسة زمنية بهامش انحراف ساعة موحّد لكل من `exp`/`nbf` و`iat`.
+    pub const fn with_uniform_leeway(now_unix: u64, leeway_secs: u64) -> Self {
+        Self {
+            now_unix,
+            exp_nbf_leeway_secs: leeway_secs,
+            iat_leeway_secs: leeway_secs,
+        }
+    }
+
+    /// سياسة زمنية صارمة بهامش صفري لـ `exp`/`nbf` وهامش مخصّص لـ `iat` فقط.
+    pub const fn strict_exp_nbf(now_unix: u64, iat_leeway_secs: u64) -> Self {
+        Self {
+            now_unix,
+            exp_nbf_leeway_secs: 0,
+            iat_leeway_secs,
+        }
+    }
+}
+
+/// يتحقق بفشل مغلق من جميع الثوابت الزمنية لرمز `JWT` (`exp`، `nbf`، `iat`) بحسابات مشبعة:
+/// 1. يفرض سقف الهامش القياسي (`<= DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) على `exp_nbf_leeway_secs` و`iat_leeway_secs`.
+/// 2. يفرض `nbf < exp` عند وجود `nbf` لمنع النوافذ الفارغة أو المعكوسة `[nbf, exp)` تحت هامش `2 * leeway`.
+/// 3. يفرض `iat < exp` و`iat <= now_unix.saturating_add(iat_leeway_secs)` عند وجود `iat`.
+/// 4. يفرض `now_unix < exp.saturating_add(exp_nbf_leeway_secs)` (RFC 7519 §4.1.4).
+/// 5. يفرض `now_unix.saturating_add(exp_nbf_leeway_secs) >= nbf` عند وجود `nbf` (RFC 7519 §4.1.5).
+pub fn validate_jwt_temporal_claims(
+    claims: &JwtTemporalClaims,
+    policy: &JwtTemporalPolicy,
+) -> Result<(), JwtError> {
+    validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
+    validate_jwt_leeway(policy.iat_leeway_secs)?;
+
+    if let Some(nbf) = claims.nbf {
+        if nbf >= claims.exp {
+            return Err(JwtError::InvalidTimeWindow {
+                nbf,
+                exp: claims.exp,
+            });
+        }
+    }
+
+    if let Some(iat) = claims.iat {
+        if iat >= claims.exp || iat > policy.now_unix.saturating_add(policy.iat_leeway_secs) {
+            return Err(JwtError::InvalidIssuedAt {
+                iat,
+                exp: claims.exp,
+                now: policy.now_unix,
+            });
+        }
+    }
+
+    if policy.now_unix >= claims.exp.saturating_add(policy.exp_nbf_leeway_secs) {
+        return Err(JwtError::TokenExpired {
+            exp: claims.exp,
+            now: policy.now_unix,
+        });
+    }
+
+    if let Some(nbf) = claims.nbf {
+        if policy.now_unix.saturating_add(policy.exp_nbf_leeway_secs) < nbf {
+            return Err(JwtError::TokenNotYetValid {
+                nbf,
+                now: policy.now_unix,
+            });
+        }
+    }
+
     Ok(())
 }
 
@@ -940,5 +1057,204 @@ mod tests {
             }
         );
         assert!(serde_json::from_str::<Sample>(r#"{"nbf":null}"#).is_err());
+    }
+
+    #[test]
+    fn validate_jwt_temporal_claims_rejects_inverted_windows_invalid_iat_and_excessive_leeway() {
+        let now = 1_750_000_100;
+        let policy = JwtTemporalPolicy::with_uniform_leeway(now, DEFAULT_JWT_MAX_LEEWAY_SECS);
+
+        // Valid window passes
+        let valid = JwtTemporalClaims {
+            iat: Some(1_750_000_000),
+            nbf: Some(1_750_000_000),
+            exp: 1_750_000_600,
+        };
+        assert_eq!(validate_jwt_temporal_claims(&valid, &policy), Ok(()));
+
+        // nbf == exp (empty [nbf, exp) window) must fail closed even within leeway
+        let empty_window = JwtTemporalClaims {
+            iat: Some(1_750_000_000),
+            nbf: Some(1_750_000_100),
+            exp: 1_750_000_100,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&empty_window, &policy),
+            Err(JwtError::InvalidTimeWindow {
+                nbf: 1_750_000_100,
+                exp: 1_750_000_100,
+            })
+        );
+
+        // nbf > exp within 2 * leeway_secs must fail closed instead of being accepted
+        let inverted_window = JwtTemporalClaims {
+            iat: Some(1_750_000_000),
+            nbf: Some(1_750_000_120),
+            exp: 1_750_000_080,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&inverted_window, &policy),
+            Err(JwtError::InvalidTimeWindow {
+                nbf: 1_750_000_120,
+                exp: 1_750_000_080,
+            })
+        );
+
+        // iat == exp must fail closed
+        let iat_eq_exp = JwtTemporalClaims {
+            iat: Some(1_750_000_110),
+            nbf: None,
+            exp: 1_750_000_110,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&iat_eq_exp, &policy),
+            Err(JwtError::InvalidIssuedAt {
+                iat: 1_750_000_110,
+                exp: 1_750_000_110,
+                now,
+            })
+        );
+
+        // iat > exp must fail closed
+        let iat_gt_exp = JwtTemporalClaims {
+            iat: Some(1_750_000_120),
+            nbf: None,
+            exp: 1_750_000_110,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&iat_gt_exp, &policy),
+            Err(JwtError::InvalidIssuedAt {
+                iat: 1_750_000_120,
+                exp: 1_750_000_110,
+                now,
+            })
+        );
+
+        // iat > now + leeway_secs must fail closed (boundary +0 passes, +1 fails)
+        let iat_at_boundary = JwtTemporalClaims {
+            iat: Some(now + DEFAULT_JWT_MAX_LEEWAY_SECS),
+            nbf: None,
+            exp: now + DEFAULT_JWT_MAX_LEEWAY_SECS + 60,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&iat_at_boundary, &policy),
+            Ok(())
+        );
+
+        let iat_past_boundary = JwtTemporalClaims {
+            iat: Some(now + DEFAULT_JWT_MAX_LEEWAY_SECS + 1),
+            nbf: None,
+            exp: now + DEFAULT_JWT_MAX_LEEWAY_SECS + 61,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&iat_past_boundary, &policy),
+            Err(JwtError::InvalidIssuedAt {
+                iat: now + DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+                exp: now + DEFAULT_JWT_MAX_LEEWAY_SECS + 61,
+                now,
+            })
+        );
+
+        // Excessive leeway on either exp_nbf_leeway_secs or iat_leeway_secs must fail closed
+        let bad_exp_nbf_leeway = JwtTemporalPolicy {
+            now_unix: now,
+            exp_nbf_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+            iat_leeway_secs: 0,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&valid, &bad_exp_nbf_leeway),
+            Err(JwtError::ExcessiveLeeway {
+                leeway_secs: 31,
+                max_leeway_secs: 30,
+            })
+        );
+
+        let bad_iat_leeway = JwtTemporalPolicy {
+            now_unix: now,
+            exp_nbf_leeway_secs: 0,
+            iat_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS + 1,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&valid, &bad_iat_leeway),
+            Err(JwtError::ExcessiveLeeway {
+                leeway_secs: 31,
+                max_leeway_secs: 30,
+            })
+        );
+    }
+
+    #[test]
+    fn validate_jwt_temporal_claims_handles_u64_max_saturation_and_strict_exp_nbf() {
+        // u64::MAX saturation: now = u64::MAX - 5, leeway = 30, iat = u64::MAX - 1, exp = u64::MAX
+        let max_policy = JwtTemporalPolicy::with_uniform_leeway(u64::MAX - 5, 30);
+        let max_valid = JwtTemporalClaims {
+            iat: Some(u64::MAX - 1),
+            nbf: Some(u64::MAX - 1),
+            exp: u64::MAX,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&max_valid, &max_policy),
+            Ok(())
+        );
+
+        // iat = u64::MAX with exp = u64::MAX fails closed (iat >= exp)
+        let max_iat = JwtTemporalClaims {
+            iat: Some(u64::MAX),
+            nbf: None,
+            exp: u64::MAX,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&max_iat, &max_policy),
+            Err(JwtError::InvalidIssuedAt {
+                iat: u64::MAX,
+                exp: u64::MAX,
+                now: u64::MAX - 5,
+            })
+        );
+
+        // now = u64::MAX with exp = u64::MAX fails closed as TokenExpired (saturating_add)
+        let at_max_policy = JwtTemporalPolicy::with_uniform_leeway(u64::MAX, 30);
+        assert_eq!(
+            validate_jwt_temporal_claims(&max_valid, &at_max_policy),
+            Err(JwtError::TokenExpired {
+                exp: u64::MAX,
+                now: u64::MAX,
+            })
+        );
+
+        // strict_exp_nbf enforces zero leeway for exp/nbf while allowing bounded skew for iat
+        let strict = JwtTemporalPolicy::strict_exp_nbf(1_500, 30);
+        let strict_ok = JwtTemporalClaims {
+            iat: Some(1_530),
+            nbf: Some(1_500),
+            exp: 1_531,
+        };
+        assert_eq!(validate_jwt_temporal_claims(&strict_ok, &strict), Ok(()));
+
+        let strict_nbf_fail = JwtTemporalClaims {
+            iat: Some(1_500),
+            nbf: Some(1_501),
+            exp: 2_000,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&strict_nbf_fail, &strict),
+            Err(JwtError::TokenNotYetValid {
+                nbf: 1_501,
+                now: 1_500,
+            })
+        );
+
+        let strict_exp_fail = JwtTemporalClaims {
+            iat: Some(1_400),
+            nbf: Some(1_400),
+            exp: 1_500,
+        };
+        assert_eq!(
+            validate_jwt_temporal_claims(&strict_exp_fail, &strict),
+            Err(JwtError::TokenExpired {
+                exp: 1_500,
+                now: 1_500,
+            })
+        );
     }
 }

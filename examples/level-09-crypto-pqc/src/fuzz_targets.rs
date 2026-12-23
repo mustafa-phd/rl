@@ -352,7 +352,13 @@ pub fn fuzz_tokens(data: &[u8]) {
     if let Ok(claims) = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, None) {
         assert_eq!(claims.iss, policy.expected_iss);
         assert_eq!(claims.aud, policy.expected_aud);
+        assert!(claims.iat < claims.exp);
+        assert!(claims.iat <= policy.now_unix.saturating_add(policy.leeway_secs));
         assert!(policy.now_unix < claims.exp.saturating_add(policy.leeway_secs));
+        if let Some(nbf) = claims.nbf {
+            assert!(nbf < claims.exp);
+            assert!(policy.now_unix.saturating_add(policy.leeway_secs) >= nbf);
+        }
     }
     let _ = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, Some("at+jwt"));
 
@@ -554,10 +560,18 @@ pub fn fuzz_tokens(data: &[u8]) {
                 assert!(fuzzed_policy.leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
                 assert_eq!(claims.iss, fuzzed_policy.expected_iss);
                 assert_eq!(claims.aud, fuzzed_policy.expected_aud);
+                assert!(claims.iat < claims.exp);
+                assert!(
+                    claims.iat
+                        <= fuzzed_policy
+                            .now_unix
+                            .saturating_add(fuzzed_policy.leeway_secs)
+                );
                 assert!(
                     fuzzed_policy.now_unix < claims.exp.saturating_add(fuzzed_policy.leeway_secs)
                 );
                 if let Some(nbf) = claims.nbf {
+                    assert!(nbf < claims.exp);
                     assert!(
                         fuzzed_policy
                             .now_unix
