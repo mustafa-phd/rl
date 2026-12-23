@@ -256,7 +256,9 @@ fn is_http_tchar(b: u8) -> bool {
 
 fn parse_forwarded_header(raw: &str) -> Result<Vec<Vec<(String, String)>>, &'static str> {
     let bytes = raw.as_bytes();
-    if bytes.iter().any(|&b| is_http_ctl(b)) { return Err("control byte in Forwarded"); }
+    if bytes.iter().any(|&b| is_http_ctl(b) || b >= 0x80) {
+        return Err("control or non-ASCII byte in Forwarded");
+    }
     let (mut elements, mut i) = (Vec::new(), 0);
     while i < bytes.len() && is_http_ows(bytes[i]) { i += 1; }
     if i == bytes.len() { return Ok(elements); }
@@ -322,6 +324,7 @@ fn main() {
     assert_eq!(parsed[1][0], ("host".into(), r#"edge"1,a;b"#.into()));
     assert!(parse_forwarded_header(r#"for="unclosed"#).is_err());
     assert!(parse_forwarded_header("for=192.0.2.1\r\nX-Inject: 1").is_err());
+    assert!(parse_forwarded_header(r#"host="café""#).is_err());
     assert!(parse_forwarded_header("for=192.0.2.1, ").is_err());
     println!("RFC 7239 Forwarded quoted-string parser verified");
 }

@@ -245,6 +245,9 @@ mod tests {
                     i += 2;
                 } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
                     block_depth -= 1;
+                    if block_depth == 0 {
+                        out.push(' ');
+                    }
                     i += 2;
                 } else {
                     if bytes[i] == b'\n' {
@@ -347,10 +350,11 @@ mod tests {
         out
     }
 
-    /// يستخرج جسم الدالة المتوازن بالأقواس المعقوفة `fn <fn_name>(...) { ... }` مع تخطي الحرفيات.
-    fn extract_fn_body<'a>(stripped: &'a str, fn_name: &str) -> Option<&'a str> {
+    /// يستخرج جميع أجسام الدوال المتوازنة بالأقواس المعقوفة `fn <fn_name>(...) { ... }` مع تخطي الحرفيات.
+    fn extract_fn_bodies<'a>(stripped: &'a str, fn_name: &str) -> Option<Vec<&'a str>> {
         let bytes = stripped.as_bytes();
         let name_bytes = fn_name.as_bytes();
+        let mut bodies = Vec::new();
         let mut i = 0;
 
         while i < bytes.len() {
@@ -405,6 +409,7 @@ mod tests {
                     if let Some(open_idx) = body_open {
                         let mut depth = 1usize;
                         let mut m = open_idx + 1;
+                        let mut found_close = false;
                         while m < bytes.len() {
                             if let Some(end) = consume_raw_string(bytes, m)
                                 .or_else(|| consume_char_or_byte_literal(stripped, m))
@@ -418,7 +423,9 @@ mod tests {
                                 b'}' => {
                                     depth -= 1;
                                     if depth == 0 {
-                                        return Some(&stripped[open_idx + 1..m]);
+                                        bodies.push(&stripped[open_idx + 1..m]);
+                                        found_close = true;
+                                        break;
                                     }
                                 }
                                 _ => {}
@@ -426,7 +433,11 @@ mod tests {
                             let ch = stripped[m..].chars().next().expect("valid UTF-8 boundary");
                             m += ch.len_utf8();
                         }
-                        return None;
+                        if !found_close {
+                            return None;
+                        }
+                        i = j + name_bytes.len();
+                        continue;
                     }
                 }
             }
@@ -435,16 +446,85 @@ mod tests {
             i += ch.len_utf8();
         }
 
-        None
+        Some(bodies)
+    }
+
+    fn is_ident_continue_char(ch: char) -> bool {
+        ch == '_' || ch.is_alphanumeric()
+    }
+
+    fn is_single_rust_ident(s: &str) -> bool {
+        let ident = s.strip_prefix("r#").unwrap_or(s);
+        let mut chars = ident.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        (first == '_' || first.is_alphabetic()) && chars.all(is_ident_continue_char)
     }
 
     fn strip_keyword_prefix<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
         let rest = s.strip_prefix(kw)?;
-        let next = rest.as_bytes().first().copied();
-        if next.is_some_and(is_ident_continue_byte) {
+        if rest.chars().next().is_some_and(is_ident_continue_char) {
             return None;
         }
         Some(rest)
+    }
+
+    fn strip_leading_outer_attrs(mut s: &str) -> &str {
+        loop {
+            let trimmed = s.trim_start();
+            let Some(after_hash) = trimmed.strip_prefix('#') else {
+                return trimmed;
+            };
+            let Some(rest) = after_hash.trim_start().strip_prefix('[') else {
+                return trimmed;
+            };
+            let mut depth = 1usize;
+            let mut end = None;
+            for (idx, b) in rest.bytes().enumerate() {
+                match b {
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(idx + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end_idx) = end else {
+                return trimmed;
+            };
+            s = &rest[end_idx..];
+        }
+    }
+
+    fn split_top_level_or(s: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let bytes = s.as_bytes();
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut start = 0usize;
+        for (i, &b) in bytes.iter().enumerate() {
+            match b {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                b'|' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    parts.push(&s[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&s[start..]);
+        parts
     }
 
     fn strip_outer_parens(mut s: &str) -> &str {
@@ -501,13 +581,18 @@ mod tests {
     }
 
     fn is_wildcard_or_catchall_pattern(alt: &str) -> bool {
-        let mut s = strip_outer_parens(alt);
+        let mut s = strip_outer_parens(strip_leading_outer_attrs(alt));
         if s.is_empty() {
             return false;
         }
 
+        let branches = split_top_level_or(s);
+        if branches.len() > 1 {
+            return branches.into_iter().any(is_wildcard_or_catchall_pattern);
+        }
+
         if let Some((_, rhs)) = s.split_once('@') {
-            s = strip_outer_parens(rhs);
+            return is_wildcard_or_catchall_pattern(rhs);
         }
 
         loop {
@@ -528,11 +613,7 @@ mod tests {
             return false;
         }
 
-        let mut bytes = s.bytes();
-        let Some(first) = bytes.next() else {
-            return false;
-        };
-        (first.is_ascii_alphabetic() || first == b'_') && bytes.all(is_ident_continue_byte)
+        is_single_rust_ident(s)
     }
 
     /// يتحقق من وجود ذراع مطابقة شاملة أو ربط عام (`_`, `_other`, `other`, `mut x`, `ref x`) قبل `=>` في شيفرة مقنّعة الحرفيات.
@@ -543,21 +624,25 @@ mod tests {
             if bytes[i] == b'=' && bytes[i + 1] == b'>' {
                 let mut start = i;
                 let mut paren_depth = 0usize;
+                let mut bracket_depth = 0usize;
                 while start > 0 {
                     let b = bytes[start - 1];
                     match b {
                         b')' => paren_depth += 1,
                         b'(' => paren_depth = paren_depth.saturating_sub(1),
-                        b'{' | b',' | b';' | b'}' if paren_depth == 0 => break,
+                        b']' => bracket_depth += 1,
+                        b'[' => bracket_depth = bracket_depth.saturating_sub(1),
+                        b'{' | b',' | b';' | b'}' if paren_depth == 0 && bracket_depth == 0 => {
+                            break;
+                        }
                         _ => {}
                     }
                     start -= 1;
                 }
-                let raw_pat = strip_match_guard(&masked_code[start..i]);
-                for alt in raw_pat.split('|') {
-                    if is_wildcard_or_catchall_pattern(alt) {
-                        return true;
-                    }
+                let pat_without_attrs = strip_leading_outer_attrs(&masked_code[start..i]);
+                let raw_pat = strip_match_guard(pat_without_attrs);
+                if is_wildcard_or_catchall_pattern(raw_pat) {
+                    return true;
                 }
                 i += 2;
             } else {
@@ -704,36 +789,45 @@ mod tests {
                 }
             }
             "04_exhaustive_policy_match.rs" => {
-                let Some(fn_body) = extract_fn_body(&stripped, "evaluate_mutation_policy") else {
+                let Some(fn_bodies) = extract_fn_bodies(&stripped, "evaluate_mutation_policy")
+                else {
                     return Err(
                         "انتهاك بنية التدريب: يجب الإبقاء على الدالة `fn evaluate_mutation_policy` بجسم متوازن."
                             .to_string(),
                     );
                 };
-                let masked_body = mask_rust_literals(fn_body);
-                if !has_match_on_site(&masked_body) {
+                if fn_bodies.is_empty() {
                     return Err(
-                        "انتهاك التغطية الصريحة: يجب استخدام تعبير `match site { ... }` داخل `evaluate_mutation_policy` (يُمنع `matches!`)."
+                        "انتهاك بنية التدريب: يجب الإبقاء على الدالة `fn evaluate_mutation_policy` بجسم متوازن."
                             .to_string(),
                     );
                 }
-                if has_wildcard_match_arm(&masked_body) {
-                    return Err(
-                        "انتهاك التغطية الصريحة: يُمنع استخدام ذراع شاملة أو ربط عام (`_`, `_other`, `other`, `mut x`, `ref x`) في التدريب 04؛ طابق كل حالات `FetchSite` صراحةً."
-                            .to_string(),
-                    );
-                }
-                for variant in [
-                    "SameOrigin",
-                    "SameSite",
-                    "CrossSite",
-                    "NoneHeader",
-                    "Unknown",
-                ] {
-                    if !contains_variant_path(&masked_body, "FetchSite", variant) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب: يجب تغطية `FetchSite::{variant}` صراحةً داخل `evaluate_mutation_policy`."
-                        ));
+                for fn_body in fn_bodies {
+                    let masked_body = mask_rust_literals(fn_body);
+                    if !has_match_on_site(&masked_body) {
+                        return Err(
+                            "انتهاك التغطية الصريحة: يجب استخدام تعبير `match site { ... }` داخل `evaluate_mutation_policy` (يُمنع `matches!`)."
+                                .to_string(),
+                        );
+                    }
+                    if has_wildcard_match_arm(&masked_body) {
+                        return Err(
+                            "انتهاك التغطية الصريحة: يُمنع استخدام ذراع شاملة أو ربط عام (`_`, `_other`, `other`, `mut x`, `ref x`) في التدريب 04؛ طابق كل حالات `FetchSite` صراحةً."
+                                .to_string(),
+                        );
+                    }
+                    for variant in [
+                        "SameOrigin",
+                        "SameSite",
+                        "CrossSite",
+                        "NoneHeader",
+                        "Unknown",
+                    ] {
+                        if !contains_variant_path(&masked_body, "FetchSite", variant) {
+                            return Err(format!(
+                                "انتهاك تأكيدات التدريب: يجب تغطية `FetchSite::{variant}` صراحةً داخل `evaluate_mutation_policy`."
+                            ));
+                        }
                     }
                 }
             }
@@ -772,18 +866,36 @@ mod tests {
         assert!(stripped_lifetimes.contains("keep_cr"));
         assert!(!stripped_lifetimes.contains("strip_me"));
 
+        let stripped_inline_block = strip_rust_comments("match/* */site { }");
+        assert!(
+            stripped_inline_block.contains("match site"),
+            "self-check: inline block comment must not paste adjacent tokens"
+        );
+        let stripped_multiline_block = strip_rust_comments("a/*line1\nline2*/b");
+        assert!(
+            stripped_multiline_block.contains('\n') && !stripped_multiline_block.contains("ab"),
+            "self-check: multiline block comment must preserve newlines and separate tokens"
+        );
+
         // 2. فحوصات التدريب 04: قبول الحل الصحيح ورفض محاولات التحايل
         let drill04_prefix =
             "enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\n";
         let drill04_main = "\nfn main() {\n    assert!(evaluate_mutation_policy(FetchSite::SameOrigin));\n    assert!(!evaluate_mutation_policy(FetchSite::SameSite));\n    assert!(!evaluate_mutation_policy(FetchSite::CrossSite));\n    assert!(!evaluate_mutation_policy(FetchSite::NoneHeader));\n    assert!(!evaluate_mutation_policy(FetchSite::Unknown));\n}\n";
 
-        let valid_drill04 = format!(
-            "{drill04_prefix}fn evaluate_mutation_policy(site: FetchSite) -> bool {{\n    let _note = \"_ => other =>\";\n    match site {{\n        FetchSite::SameOrigin => true,\n        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,\n    }}\n}}{drill04_main}"
-        );
-        assert!(
-            verify_drill_source_invariants("04_exhaustive_policy_match.rs", &valid_drill04).is_ok(),
-            "self-check: valid exhaustive Drill 04 solution must pass"
-        );
+        let valid_drill04_bodies = [
+            "let _note = \"_ => other =>\";\n    match site {\n        FetchSite::SameOrigin => true,\n        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,\n    }",
+            "match/* */site {\n        #[allow(clippy::match_same_arms)] (FetchSite::SameOrigin) => true,\n        (FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown) => false,\n    }",
+        ];
+        for body in valid_drill04_bodies {
+            let valid_drill04 = format!(
+                "{drill04_prefix}fn evaluate_mutation_policy(site: FetchSite) -> bool {{\n    {body}\n}}{drill04_main}"
+            );
+            assert!(
+                verify_drill_source_invariants("04_exhaustive_policy_match.rs", &valid_drill04)
+                    .is_ok(),
+                "self-check: valid exhaustive Drill 04 solution must pass: {body}"
+            );
+        }
 
         let bypass_bodies = [
             "match site { FetchSite::SameOrigin => true, _ => false }",
@@ -791,6 +903,16 @@ mod tests {
             "match site { FetchSite::SameOrigin => true, other => false }",
             "match site { FetchSite::SameOrigin => true, mut x => false }",
             "match site { FetchSite::SameOrigin => true, ref x => false }",
+            "match site { FetchSite::SameOrigin => true, (FetchSite::SameSite | _) => false }",
+            "match site { FetchSite::SameOrigin => true, ((FetchSite::SameSite | (FetchSite::CrossSite | _))) => false }",
+            "match site { FetchSite::SameOrigin => true, x @ (FetchSite::SameSite | _) => false }",
+            "match site { FetchSite::SameOrigin => true, #[allow(unused)] _ => false }",
+            "match site { FetchSite::SameOrigin => true, #[cfg(all())] #[allow(unused_variables, dead_code)] (FetchSite::SameSite | _) => false }",
+            "match site { FetchSite::SameOrigin => true, r#other => false }",
+            "match site { FetchSite::SameOrigin => true, mut r#type => false }",
+            "match site { FetchSite::SameOrigin => true, α => false }",
+            "match site { FetchSite::SameOrigin => true, ref متغير => false }",
+            "match/* */site { FetchSite::SameOrigin => true, mut/* */x => false }",
             "matches!(site, FetchSite::SameOrigin)",
             "match site { FetchSite::SameOrigin => true, FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => { let _ = \"FetchSite::Unknown\"; false } }",
         ];
@@ -804,6 +926,15 @@ mod tests {
                 "self-check: Drill 04 bypass must be rejected: {body}"
             );
         }
+
+        let decoy_module_bypass = format!(
+            "{drill04_prefix}mod decoy {{\n    use super::FetchSite;\n    pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{\n        match site {{\n            FetchSite::SameOrigin => true,\n            FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,\n        }}\n    }}\n}}\nfn evaluate_mutation_policy(site: FetchSite) -> bool {{\n    match site {{\n        FetchSite::SameOrigin => true,\n        _ => false,\n    }}\n}}{drill04_main}"
+        );
+        assert!(
+            verify_drill_source_invariants("04_exhaustive_policy_match.rs", &decoy_module_bypass)
+                .is_err(),
+            "self-check: decoy module shadowing real evaluate_mutation_policy must be rejected"
+        );
     }
 
     #[test]
