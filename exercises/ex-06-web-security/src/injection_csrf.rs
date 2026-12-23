@@ -355,6 +355,11 @@ mod tests {
         assert!(!validate_cors_policy("https://app.example.com\t", false));
 
         for bad_origin in [
+            " https://app.example.com",
+            "https://app.example.com ",
+            "https://",
+            "http://",
+            "https://:443",
             "https://evil.com@app.example.com",
             "https://app.example.com?x=1",
             "https://app.example.com#section",
