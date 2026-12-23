@@ -99,18 +99,19 @@ pub enum GrpcWebContentType {
 impl GrpcWebContentType {
     /// يحلّل ترويسة `Content-Type` للتمييز بين الوضع الثنائي والنصي.
     pub fn parse(header_value: &str) -> Result<Self, GrpcWebError> {
-        let base = header_value
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        match base.as_str() {
-            "application/grpc-web" | "application/grpc-web+proto" => Ok(Self::Proto),
-            "application/grpc-web-text" | "application/grpc-web-text+proto" => Ok(Self::Text),
-            _ => Err(GrpcWebError::UnsupportedContentType(
+        let base = header_value.split(';').next().unwrap_or("").trim();
+        if base.eq_ignore_ascii_case("application/grpc-web")
+            || base.eq_ignore_ascii_case("application/grpc-web+proto")
+        {
+            Ok(Self::Proto)
+        } else if base.eq_ignore_ascii_case("application/grpc-web-text")
+            || base.eq_ignore_ascii_case("application/grpc-web-text+proto")
+        {
+            Ok(Self::Text)
+        } else {
+            Err(GrpcWebError::UnsupportedContentType(
                 header_value.to_string(),
-            )),
+            ))
         }
     }
 }
@@ -159,7 +160,21 @@ fn is_valid_trailer_value(value: &str) -> bool {
 /// يفرض قاعدة التذييل الختامي (صفر أو أكثر من إطارات البيانات يتبعها إطار تذييلات واحد على الأكثر)
 /// ويرفض أي محاولة حقن CRLF أو نقطتين أو NUL في مفاتيح وقيم التذييلات.
 pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
-    let mut out = Vec::new();
+    let total_capacity = frames.iter().fold(0usize, |acc, frame| match frame {
+        GrpcWebFrame::Data(payload) => acc.saturating_add(5).saturating_add(payload.len()),
+        GrpcWebFrame::Trailers(headers) => {
+            let trailers_len = headers.iter().fold(0usize, |t_acc, (k, v)| {
+                t_acc
+                    .saturating_add(k.len())
+                    .saturating_add(2)
+                    .saturating_add(v.len())
+                    .saturating_add(2)
+            });
+            acc.saturating_add(5).saturating_add(trailers_len)
+        }
+    });
+
+    let mut out = Vec::with_capacity(total_capacity);
     let mut saw_trailers = false;
 
     for frame in frames {
@@ -180,7 +195,11 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
                 }
                 saw_trailers = true;
 
-                let mut block = String::new();
+                out.push(GRPC_WEB_TRAILER_FLAG);
+                let len_offset = out.len();
+                out.extend_from_slice(&[0u8; 4]);
+                let payload_start = out.len();
+
                 for (k, v) in headers {
                     if !is_valid_trailer_key(k) {
                         return Err(GrpcWebError::InvalidTrailerKey(k.clone()));
@@ -188,17 +207,16 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
                     if !is_valid_trailer_value(v) {
                         return Err(GrpcWebError::InvalidTrailerValue(k.to_ascii_lowercase()));
                     }
-                    block.push_str(&k.to_ascii_lowercase());
-                    block.push_str(": ");
-                    block.push_str(v);
-                    block.push_str("\r\n");
+                    out.extend(k.bytes().map(|b| b.to_ascii_lowercase()));
+                    out.extend_from_slice(b": ");
+                    out.extend_from_slice(v.as_bytes());
+                    out.extend_from_slice(b"\r\n");
                 }
-                let bytes = block.as_bytes();
-                let len = u32::try_from(bytes.len())
-                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: bytes.len() })?;
-                out.push(GRPC_WEB_TRAILER_FLAG);
-                out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(bytes);
+
+                let payload_len = out.len() - payload_start;
+                let len = u32::try_from(payload_len)
+                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: payload_len })?;
+                out[len_offset..len_offset + 4].copy_from_slice(&len.to_be_bytes());
             }
         }
     }
@@ -404,36 +422,33 @@ pub fn validate_grpc_web_cors(policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebE
         return Err(GrpcWebError::WildcardWithCredentials);
     }
 
-    let methods_upper: Vec<String> = policy
+    if !policy
         .allow_methods
         .iter()
-        .map(|m| m.trim().to_ascii_uppercase())
-        .collect();
-    if !methods_upper.iter().any(|m| m == "POST") {
+        .any(|m| m.trim().eq_ignore_ascii_case("POST"))
+    {
         return Err(GrpcWebError::MissingAllowedMethod("POST"));
     }
 
-    let allowed_headers_lower: Vec<String> = policy
-        .allow_headers
-        .iter()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .collect();
-    if policy.allow_credentials && allowed_headers_lower.iter().any(|h| h == "*") {
+    if policy.allow_credentials && policy.allow_headers.iter().any(|h| h.trim() == "*") {
         return Err(GrpcWebError::WildcardAllowHeaderWithCredentials);
     }
     for required in ["x-grpc-web", "content-type"] {
-        if !allowed_headers_lower.iter().any(|h| h == required) {
+        if !policy
+            .allow_headers
+            .iter()
+            .any(|h| h.trim().eq_ignore_ascii_case(required))
+        {
             return Err(GrpcWebError::MissingAllowedHeader(required));
         }
     }
 
-    let exposed_lower: Vec<String> = policy
-        .expose_headers
-        .iter()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .collect();
     for required in ["grpc-status", "grpc-message"] {
-        if !exposed_lower.iter().any(|h| h == required) {
+        if !policy
+            .expose_headers
+            .iter()
+            .any(|h| h.trim().eq_ignore_ascii_case(required))
+        {
             return Err(GrpcWebError::MissingExposedHeader(required));
         }
     }

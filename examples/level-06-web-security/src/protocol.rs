@@ -16,6 +16,7 @@
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -171,11 +172,15 @@ fn hex_digit_value(b: u8) -> Option<u8> {
 }
 
 /// فك ترميز `%XX` صارم لجولة واحدة: يرفض أي تسلسل `%` مشوّه (أقل من خانتين أو غير ست عشري).
-fn strict_percent_decode_once(input: &str) -> Result<(String, bool), ProtocolError> {
+fn strict_percent_decode_once(input: &str) -> Result<(Cow<'_, str>, bool), ProtocolError> {
     let bytes = input.as_bytes();
+    let Some(first_pct) = bytes.iter().position(|&b| b == b'%') else {
+        return Ok((Cow::Borrowed(input), false));
+    };
+
     let mut out = Vec::with_capacity(bytes.len());
-    let mut changed = false;
-    let mut i = 0;
+    out.extend_from_slice(&bytes[..first_pct]);
+    let mut i = first_pct;
 
     while i < bytes.len() {
         if bytes[i] == b'%' {
@@ -185,7 +190,6 @@ fn strict_percent_decode_once(input: &str) -> Result<(String, bool), ProtocolErr
             let hi = hex_digit_value(bytes[i + 1]).ok_or(ProtocolError::UnsafeRedirect)?;
             let lo = hex_digit_value(bytes[i + 2]).ok_or(ProtocolError::UnsafeRedirect)?;
             out.push((hi << 4) | lo);
-            changed = true;
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -194,7 +198,7 @@ fn strict_percent_decode_once(input: &str) -> Result<(String, bool), ProtocolErr
     }
 
     let decoded = String::from_utf8(out).map_err(|_| ProtocolError::UnsafeRedirect)?;
-    Ok((decoded, changed))
+    Ok((Cow::Owned(decoded), true))
 }
 
 fn contains_forbidden_control_or_backslash(s: &str) -> bool {
@@ -237,7 +241,7 @@ pub fn validate_safe_redirect_with_ports<'a>(
         }
 
         // فحص تكراري للطبقات المفكّكة (حتى 4 جولات) لصدّ /%5cevil.com و /%2f%2fevil.com والترميز المزدوج
-        let mut current = target.to_string();
+        let mut current = Cow::Borrowed(target);
         for _ in 0..MAX_PERCENT_DECODE_LAYERS {
             let (next, changed) = strict_percent_decode_once(&current)?;
             if !changed {
@@ -256,7 +260,7 @@ pub fn validate_safe_redirect_with_ports<'a>(
             {
                 return Err(ProtocolError::UnsafeRedirect);
             }
-            current = next;
+            current = Cow::Owned(next.into_owned());
         }
         // إذا بقي `%` قابل للفك بعد 4 طبقات، نرفضه كترميز متعدد مشبوه
         let (_, still_changing) = strict_percent_decode_once(&current)?;
@@ -288,7 +292,7 @@ pub fn validate_safe_redirect_with_ports<'a>(
     }
 
     // التحقق من عدم إخفاء `\` أو أحرف تحكم مشفّرة داخل المسار/الاستعلام بعد المضيف المسموح
-    let mut current = rest.to_string();
+    let mut current = Cow::Borrowed(rest);
     for _ in 0..MAX_PERCENT_DECODE_LAYERS {
         let (next, changed) = strict_percent_decode_once(&current)?;
         if !changed {
@@ -305,7 +309,7 @@ pub fn validate_safe_redirect_with_ports<'a>(
         if decoded_authority.contains('@') {
             return Err(ProtocolError::UnsafeRedirect);
         }
-        current = next;
+        current = Cow::Owned(next.into_owned());
     }
     let (_, still_changing) = strict_percent_decode_once(&current)?;
     if still_changing {
@@ -712,9 +716,21 @@ const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
     ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".map",
 ];
 
-fn percent_encode_query_component(input: &str) -> String {
+fn percent_encoded_query_component_len(input: &str) -> usize {
+    input
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
+fn push_percent_encoded_query_component(out: &mut String, input: &str) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(b as char);
@@ -724,7 +740,12 @@ fn percent_encode_query_component(input: &str) -> String {
             out.push(HEX[(b & 0x0f) as usize] as char);
         }
     }
-    out
+}
+
+fn ends_with_ascii_ignore_case(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let suf = suffix.as_bytes();
+    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
 }
 
 /// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
@@ -736,10 +757,13 @@ pub fn canonicalize_cache_key(
     req: &CacheKeyRequest<'_>,
     policy: &CacheKeyPolicy<'_>,
 ) -> Result<String, ProtocolError> {
-    let method_upper = req.method.to_ascii_uppercase();
-    if method_upper != "GET" && method_upper != "HEAD" {
+    let method_upper = if req.method.eq_ignore_ascii_case("GET") {
+        "GET"
+    } else if req.method.eq_ignore_ascii_case("HEAD") {
+        "HEAD"
+    } else {
         return Err(ProtocolError::CachePolicyViolation);
-    }
+    };
     if req.body_len > 0 {
         // رفض Fat GET/HEAD
         return Err(ProtocolError::CachePolicyViolation);
@@ -772,70 +796,107 @@ pub fn canonicalize_cache_key(
         return Err(ProtocolError::CachePolicyViolation);
     }
 
-    let mut decoded_segments = Vec::new();
-    let mut canonical_segments = Vec::new();
-    for raw_seg in req.path.split('/') {
-        let (decoded_seg, seg_changed) =
-            strict_percent_decode_once(raw_seg).map_err(|_| ProtocolError::CachePolicyViolation)?;
-        if seg_changed {
-            // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
-            let (_, second_changed) = strict_percent_decode_once(&decoded_seg)
+    let (decoded_path, canonical_path): (Cow<'_, str>, Cow<'_, str>) = if !req.path.contains('%') {
+        (Cow::Borrowed(req.path), Cow::Borrowed(req.path))
+    } else {
+        let mut decoded_buf = String::with_capacity(req.path.len());
+        let mut canonical_buf: Option<String> = None;
+        for (idx, raw_seg) in req.path.split('/').enumerate() {
+            let (decoded_seg, seg_changed) = strict_percent_decode_once(raw_seg)
                 .map_err(|_| ProtocolError::CachePolicyViolation)?;
-            if second_changed {
+            if seg_changed {
+                // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
+                let (_, second_changed) = strict_percent_decode_once(&decoded_seg)
+                    .map_err(|_| ProtocolError::CachePolicyViolation)?;
+                if second_changed {
+                    return Err(ProtocolError::CachePolicyViolation);
+                }
+            }
+            if decoded_seg.contains('\\')
+                || decoded_seg.contains('#')
+                || decoded_seg.contains('?')
+                || decoded_seg.contains(';')
+                || decoded_seg.contains("//")
+                || decoded_seg.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || decoded_seg == "."
+                || decoded_seg == ".."
+                || decoded_seg
+                    .split('/')
+                    .map(|sub| sub.split(';').next().unwrap_or(""))
+                    .any(|sub| sub == "." || sub == "..")
+            {
                 return Err(ProtocolError::CachePolicyViolation);
             }
+
+            if idx > 0 {
+                decoded_buf.push('/');
+                if let Some(canon) = &mut canonical_buf {
+                    canon.push('/');
+                }
+            }
+
+            if decoded_seg.contains('/') {
+                let canon = canonical_buf.get_or_insert_with(|| {
+                    let mut buf = String::with_capacity(req.path.len() + 4);
+                    buf.push_str(&decoded_buf);
+                    buf
+                });
+                for ch in decoded_seg.chars() {
+                    if ch == '/' {
+                        canon.push_str("%2F");
+                    } else {
+                        canon.push(ch);
+                    }
+                }
+            } else if let Some(canon) = &mut canonical_buf {
+                canon.push_str(&decoded_seg);
+            }
+            decoded_buf.push_str(&decoded_seg);
         }
-        if decoded_seg.contains('\\')
-            || decoded_seg.contains('#')
-            || decoded_seg.contains('?')
-            || decoded_seg.contains(';')
-            || decoded_seg.contains("//")
-            || decoded_seg.bytes().any(|b| b < 0x20 || b == 0x7f)
-            || decoded_seg == "."
-            || decoded_seg == ".."
-            || decoded_seg
-                .split('/')
-                .map(|sub| sub.split(';').next().unwrap_or(""))
-                .any(|sub| sub == "." || sub == "..")
-        {
+
+        if !decoded_buf.starts_with('/') || decoded_buf.contains("//") {
             return Err(ProtocolError::CachePolicyViolation);
         }
-        canonical_segments.push(decoded_seg.replace('/', "%2F"));
-        decoded_segments.push(decoded_seg);
-    }
-    let decoded_path = decoded_segments.join("/");
-    let canonical_path = canonical_segments.join("/");
-    if !decoded_path.starts_with('/') || decoded_path.contains("//") {
-        return Err(ProtocolError::CachePolicyViolation);
-    }
+        match canonical_buf {
+            Some(canon) => (Cow::Owned(decoded_buf), Cow::Owned(canon)),
+            None => (Cow::Owned(decoded_buf), Cow::Borrowed("")),
+        }
+    };
+    let canonical_path_str: &str = if canonical_path.is_empty() {
+        &decoded_path
+    } else {
+        &canonical_path
+    };
 
-    let lower_path = decoded_path.to_ascii_lowercase();
-    let trimmed_path = lower_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    let trimmed_path = decoded_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
 
     // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
     for prefix in policy.sensitive_prefixes {
         if prefix.is_empty() {
             continue;
         }
-        let norm_prefix = prefix.to_ascii_lowercase();
-        let norm_prefix_trimmed = norm_prefix.trim_end_matches('/');
-        let matches_prefix = if norm_prefix_trimmed.is_empty() {
-            lower_path.starts_with('/')
+        let prefix_trimmed = prefix.trim_end_matches('/');
+        let matches_prefix = if prefix_trimmed.is_empty() {
+            decoded_path.starts_with('/')
         } else {
-            trimmed_path == norm_prefix_trimmed
-                || trimmed_path.starts_with(&format!("{norm_prefix_trimmed}/"))
+            trimmed_path.eq_ignore_ascii_case(prefix_trimmed)
+                || (trimmed_path.len() > prefix_trimmed.len()
+                    && trimmed_path.as_bytes()[..prefix_trimmed.len()]
+                        .eq_ignore_ascii_case(prefix_trimmed.as_bytes())
+                    && trimmed_path.as_bytes()[prefix_trimmed.len()] == b'/')
         };
         if matches_prefix
-            && (lower_path.contains(';')
-                || STATIC_DECEPTION_EXTENSIONS
-                    .iter()
-                    .any(|ext| lower_path.ends_with(ext) || trimmed_path.ends_with(ext)))
+            && (decoded_path.contains(';')
+                || STATIC_DECEPTION_EXTENSIONS.iter().any(|ext| {
+                    ends_with_ascii_ignore_case(&decoded_path, ext)
+                        || ends_with_ascii_ignore_case(trimmed_path, ext)
+                }))
         {
             return Err(ProtocolError::CachePolicyViolation);
         }
     }
 
-    let mut canonical_params: BTreeMap<String, String> = BTreeMap::new();
+    let mut canonical_params: BTreeMap<Cow<'_, str>, Cow<'_, str>> = BTreeMap::new();
     if let Some(q) = req.query {
         // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
         if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -870,7 +931,7 @@ pub fn canonicalize_cache_key(
             {
                 return Err(ProtocolError::CachePolicyViolation);
             }
-            if policy.allowed_query_params.contains(&decoded_k.as_str())
+            if policy.allowed_query_params.contains(&decoded_k.as_ref())
                 && canonical_params.insert(decoded_k, decoded_v).is_some()
             {
                 // رفض تكرار نفس المعامل بعد فك الترميز (HTTP Parameter Pollution)
@@ -879,53 +940,95 @@ pub fn canonicalize_cache_key(
         }
     }
 
-    let scheme = req.scheme.to_ascii_lowercase();
-    let host = req.canonical_host.to_ascii_lowercase();
-    if canonical_params.is_empty() {
-        Ok(format!("{method_upper} {scheme}://{host}{canonical_path}"))
+    let query_len = if canonical_params.is_empty() {
+        0
     } else {
-        let query_str = canonical_params
-            .into_iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    percent_encode_query_component(&k),
-                    percent_encode_query_component(&v)
-                )
+        1 + canonical_params
+            .iter()
+            .enumerate()
+            .map(|(idx, (k, v))| {
+                usize::from(idx > 0)
+                    + percent_encoded_query_component_len(k)
+                    + 1
+                    + percent_encoded_query_component_len(v)
             })
-            .collect::<Vec<_>>()
-            .join("&");
-        Ok(format!(
-            "{method_upper} {scheme}://{host}{canonical_path}?{query_str}"
-        ))
+            .sum::<usize>()
+    };
+    let total_len = method_upper.len()
+        + 1
+        + req.scheme.len()
+        + 3
+        + req.canonical_host.len()
+        + canonical_path_str.len()
+        + query_len;
+
+    let mut out = String::with_capacity(total_len);
+    out.push_str(method_upper);
+    out.push(' ');
+    for ch in req.scheme.chars() {
+        out.push(ch.to_ascii_lowercase());
     }
+    out.push_str("://");
+    for ch in req.canonical_host.chars() {
+        out.push(ch.to_ascii_lowercase());
+    }
+    out.push_str(canonical_path_str);
+
+    if !canonical_params.is_empty() {
+        out.push('?');
+        for (idx, (k, v)) in canonical_params.iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            push_percent_encoded_query_component(&mut out, k);
+            out.push('=');
+            push_percent_encoded_query_component(&mut out, v);
+        }
+    }
+
+    Ok(out)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CacheControlDirective {
-    name: String,
-    has_value: bool,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CacheControlFlags {
+    has_any_directive: bool,
+    has_unqualified_no_store: bool,
+    has_unqualified_private: bool,
+    has_qualified_no_store_or_private: bool,
+    has_public_or_max_age: bool,
 }
 
 fn is_http_ows(b: u8) -> bool {
     matches!(b, b' ' | b'\t')
 }
 
+fn trim_http_ows(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let Some(start) = bytes.iter().position(|&b| !is_http_ows(b)) else {
+        return "";
+    };
+    let end = bytes
+        .iter()
+        .rposition(|&b| !is_http_ows(b))
+        .expect("non-OWS byte exists");
+    &s[start..=end]
+}
+
 fn is_forbidden_cache_control_ctl(b: u8) -> bool {
     (b <= 0x1F && b != b'\t') || b == 0x7F
 }
 
-/// يحلّل قيمة ترويسة `Cache-Control` وفق قواعد RFC 9111 Section 5.2:
+/// يتحقق بشكل متدفق دون تخصيص من قيمة ترويسة `Cache-Control` وفق قواعد RFC 9111 Section 5.2:
 /// `cache-directive = token [ "=" ( token / quoted-string ) ]`
 /// مع تتبّع حدود السلاسل المقتبسة (`quoted-string`) وأزواج الهروب (`quoted-pair`)
 /// ورفض بايتات التحكم والرموز غير الصالحة.
-fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, ProtocolError> {
+fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, ProtocolError> {
     let bytes = raw.as_bytes();
     if bytes.iter().any(|&b| is_forbidden_cache_control_ctl(b)) {
         return Err(ProtocolError::CachePolicyViolation);
     }
 
-    let mut directives = Vec::new();
+    let mut flags = CacheControlFlags::default();
     let mut i = 0;
 
     while i < bytes.len() && is_http_ows(bytes[i]) {
@@ -933,7 +1036,7 @@ fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, Protocol
     }
 
     if i == bytes.len() {
-        return Ok(directives);
+        return Ok(flags);
     }
 
     loop {
@@ -944,7 +1047,7 @@ fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, Protocol
         if i == name_start {
             return Err(ProtocolError::CachePolicyViolation);
         }
-        let name = raw[name_start..i].to_ascii_lowercase();
+        let name = &raw[name_start..i];
 
         let has_value = if i < bytes.len() && bytes[i] == b'=' {
             i += 1;
@@ -991,7 +1094,25 @@ fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, Protocol
             false
         };
 
-        directives.push(CacheControlDirective { name, has_value });
+        flags.has_any_directive = true;
+        if name.eq_ignore_ascii_case("no-store") {
+            if has_value {
+                flags.has_qualified_no_store_or_private = true;
+            } else {
+                flags.has_unqualified_no_store = true;
+            }
+        } else if name.eq_ignore_ascii_case("private") {
+            if has_value {
+                flags.has_qualified_no_store_or_private = true;
+            } else {
+                flags.has_unqualified_private = true;
+            }
+        } else if name.eq_ignore_ascii_case("public")
+            || name.eq_ignore_ascii_case("s-maxage")
+            || name.eq_ignore_ascii_case("max-age")
+        {
+            flags.has_public_or_max_age = true;
+        }
 
         while i < bytes.len() && is_http_ows(bytes[i]) {
             i += 1;
@@ -1014,37 +1135,33 @@ fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, Protocol
         }
     }
 
-    Ok(directives)
+    Ok(flags)
 }
 
-/// يحلّل قيمة ترويسة `Vary` وفق قواعد RFC 9110 Section 12.5.5:
+/// يتحقق دون تخصيص من صياغة ترويسة `Vary` وفق قواعد RFC 9110 Section 12.5.5:
 /// `Vary = #( "*" / field-name )`
 /// مع رفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة وفق RFC 9110 Section 5.6.2.
-fn parse_vary(raw: &str) -> Result<HashSet<String>, ProtocolError> {
+/// يعيد `Ok(true)` إذا تضمّنت الترويسة الرمز الشامل `*`.
+fn validate_vary_syntax(raw: &str) -> Result<bool, ProtocolError> {
     if raw.bytes().any(is_forbidden_cache_control_ctl) {
         return Err(ProtocolError::CachePolicyViolation);
     }
 
-    let mut tokens = HashSet::new();
+    let mut has_wildcard = false;
     for segment in raw.split(',') {
-        let bytes = segment.as_bytes();
-        let Some(start) = bytes.iter().position(|&b| !is_http_ows(b)) else {
-            return Err(ProtocolError::CachePolicyViolation);
-        };
-        let end = bytes
-            .iter()
-            .rposition(|&b| !is_http_ows(b))
-            .expect("non-OWS byte exists");
-        let trimmed_bytes = &bytes[start..=end];
-
-        if trimmed_bytes != b"*" && !trimmed_bytes.iter().all(|&b| is_valid_http_token_byte(b)) {
+        let trimmed = trim_http_ows(segment);
+        if trimmed.is_empty() {
             return Err(ProtocolError::CachePolicyViolation);
         }
 
-        tokens.insert(segment[start..=end].to_ascii_lowercase());
+        if trimmed == "*" {
+            has_wildcard = true;
+        } else if !trimmed.bytes().all(is_valid_http_token_byte) {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
     }
 
-    Ok(tokens)
+    Ok(has_wildcard)
 }
 
 /// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
@@ -1056,53 +1173,34 @@ pub fn validate_cache_response_headers(
     vary: Option<&str>,
     influencing_headers: &[&str],
 ) -> Result<(), ProtocolError> {
-    let directives = match cache_control {
+    let cc_flags = match cache_control {
         Some(raw) => parse_cache_control(raw)?,
-        None => Vec::new(),
+        None => CacheControlFlags::default(),
     };
-    let vary_tokens = match vary {
-        Some(raw) => parse_vary(raw)?,
-        None => HashSet::new(),
+    let vary_has_wildcard = match vary {
+        Some(raw) => validate_vary_syntax(raw)?,
+        None => false,
     };
 
     if is_authenticated {
-        if directives.is_empty() {
-            return Err(ProtocolError::CachePolicyViolation);
-        }
-
-        let mut has_unqualified_no_store = false;
-        let mut has_unqualified_private = false;
-
-        for directive in &directives {
-            match directive.name.as_str() {
-                "no-store" => {
-                    if directive.has_value {
-                        return Err(ProtocolError::CachePolicyViolation);
-                    }
-                    has_unqualified_no_store = true;
-                }
-                "private" => {
-                    if directive.has_value {
-                        return Err(ProtocolError::CachePolicyViolation);
-                    }
-                    has_unqualified_private = true;
-                }
-                "public" | "s-maxage" | "max-age" => {
-                    return Err(ProtocolError::CachePolicyViolation);
-                }
-                _ => {}
-            }
-        }
-
-        if !has_unqualified_no_store || !has_unqualified_private {
+        if !cc_flags.has_any_directive
+            || cc_flags.has_qualified_no_store_or_private
+            || cc_flags.has_public_or_max_age
+            || !cc_flags.has_unqualified_no_store
+            || !cc_flags.has_unqualified_private
+        {
             return Err(ProtocolError::CachePolicyViolation);
         }
         return Ok(());
     }
 
-    if !vary_tokens.contains("*") {
+    if !vary_has_wildcard {
         for &hdr in influencing_headers {
-            if !vary_tokens.contains(&hdr.to_ascii_lowercase()) {
+            let matched = vary.is_some_and(|raw| {
+                raw.split(',')
+                    .any(|seg| trim_http_ows(seg).eq_ignore_ascii_case(hdr))
+            });
+            if !matched {
                 return Err(ProtocolError::CachePolicyViolation);
             }
         }
@@ -1303,9 +1401,9 @@ pub fn sanitize_graphql_error(message: &str, allow_field_suggestions: bool) -> S
     }
 }
 
-#[derive(Debug, Clone)]
-enum GqlToken {
-    Ident(String),
+#[derive(Debug, Clone, Copy)]
+enum GqlToken<'a> {
+    Ident(&'a str),
     Int(usize),
     LBrace,
     RBrace,
@@ -1318,7 +1416,7 @@ enum GqlToken {
     Dollar,
 }
 
-fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
+fn tokenize_graphql<'a>(query: &'a str) -> Result<Vec<GqlToken<'a>>, ProtocolError> {
     let bytes = query.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0usize;
@@ -1411,7 +1509,7 @@ fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
                 }
                 let ident = std::str::from_utf8(&bytes[start..i])
                     .map_err(|_| ProtocolError::GraphQlMalformed)?;
-                tokens.push(GqlToken::Ident(ident.to_string()));
+                tokens.push(GqlToken::Ident(ident));
             }
             b'0'..=b'9' => {
                 let start = i;
@@ -1430,15 +1528,15 @@ fn tokenize_graphql(query: &str) -> Result<Vec<GqlToken>, ProtocolError> {
 }
 
 #[derive(Debug, Default)]
-struct SelectionSummary {
+struct SelectionSummary<'a> {
     local_depth: usize,
     field_cost: usize,
     aliases: usize,
     /// `(fragment_name, depth_offset, pagination_multiplier)`
-    spreads: Vec<(String, usize, usize)>,
+    spreads: Vec<(&'a str, usize, usize)>,
 }
 
-fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolError> {
+fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(());
     }
@@ -1462,10 +1560,10 @@ fn skip_paren_group(tokens: &[GqlToken], pos: &mut usize) -> Result<(), Protocol
 }
 
 /// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`.
-fn parse_operation_variable_defaults(
-    tokens: &[GqlToken],
+fn parse_operation_variable_defaults<'a>(
+    tokens: &[GqlToken<'a>],
     pos: &mut usize,
-) -> Result<HashMap<String, usize>, ProtocolError> {
+) -> Result<HashMap<&'a str, usize>, ProtocolError> {
     let mut defaults = HashMap::new();
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(defaults);
@@ -1473,11 +1571,11 @@ fn parse_operation_variable_defaults(
 
     let mut pdepth = 0usize;
     let mut brace_depth = 0usize;
-    let mut current_var: Option<String> = None;
+    let mut current_var: Option<&'a str> = None;
     let mut expect_default = false;
 
     while *pos < tokens.len() {
-        match &tokens[*pos] {
+        match tokens[*pos] {
             GqlToken::LParen => {
                 pdepth += 1;
                 expect_default = false;
@@ -1504,7 +1602,7 @@ fn parse_operation_variable_defaults(
             GqlToken::Dollar if pdepth == 1 && brace_depth == 0 => {
                 expect_default = false;
                 if let Some(GqlToken::Ident(name)) = tokens.get(*pos + 1) {
-                    current_var = Some(name.clone());
+                    current_var = Some(*name);
                     *pos += 2;
                     continue;
                 }
@@ -1516,7 +1614,7 @@ fn parse_operation_variable_defaults(
             }
             GqlToken::Int(n) if pdepth == 1 && brace_depth == 0 && expect_default => {
                 if let Some(var_name) = current_var.take() {
-                    defaults.insert(var_name, *n);
+                    defaults.insert(var_name, n);
                 }
                 expect_default = false;
                 *pos += 1;
@@ -1539,10 +1637,10 @@ fn parse_operation_variable_defaults(
 ///   القادمة وقت التشغيل.
 /// - عند تمرير `runtime_vars == Some(vars)`، تُحل القيمة من `vars` أولًا ثم القيمة الافتراضية
 ///   `var_defaults` فقط عند غياب المتغير من `vars`، وإلا يُفشل بشكل مغلق عبر `unbounded_var_multiplier`.
-fn parse_field_args_multiplier(
-    tokens: &[GqlToken],
+fn parse_field_args_multiplier<'a>(
+    tokens: &[GqlToken<'a>],
     pos: &mut usize,
-    var_defaults: &HashMap<String, usize>,
+    var_defaults: &HashMap<&'a str, usize>,
     runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
 ) -> Result<usize, ProtocolError> {
@@ -1554,7 +1652,7 @@ fn parse_field_args_multiplier(
     let mut multiplier = 1usize;
 
     while *pos < tokens.len() {
-        match &tokens[*pos] {
+        match tokens[*pos] {
             GqlToken::LParen => {
                 pdepth += 1;
                 *pos += 1;
@@ -1577,7 +1675,7 @@ fn parse_field_args_multiplier(
             GqlToken::Ident(arg_name)
                 if pdepth == 1
                     && brace_depth == 0
-                    && matches!(arg_name.as_str(), "first" | "last" | "limit") =>
+                    && matches!(arg_name, "first" | "last" | "limit") =>
             {
                 if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
                     match tokens.get(*pos + 2) {
@@ -1590,8 +1688,8 @@ fn parse_field_args_multiplier(
                             if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
                                 let resolved = match runtime_vars {
                                     Some(vars) => vars
-                                        .get(var_name)
-                                        .or_else(|| var_defaults.get(var_name))
+                                        .get(*var_name)
+                                        .or_else(|| var_defaults.get(*var_name))
                                         .copied()
                                         .unwrap_or(unbounded_var_multiplier),
                                     None => unbounded_var_multiplier,
@@ -1615,7 +1713,7 @@ fn parse_field_args_multiplier(
     Err(ProtocolError::GraphQlMalformed)
 }
 
-fn skip_directives(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolError> {
+fn skip_directives(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), ProtocolError> {
     while matches!(tokens.get(*pos), Some(GqlToken::At)) {
         *pos += 1;
         if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
@@ -1629,14 +1727,14 @@ fn skip_directives(tokens: &[GqlToken], pos: &mut usize) -> Result<(), ProtocolE
     Ok(())
 }
 
-fn parse_selection_set(
-    tokens: &[GqlToken],
+fn parse_selection_set<'a>(
+    tokens: &[GqlToken<'a>],
     pos: &mut usize,
     base_depth: usize,
-    var_defaults: &HashMap<String, usize>,
+    var_defaults: &HashMap<&'a str, usize>,
     runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
-) -> Result<SelectionSummary, ProtocolError> {
+) -> Result<SelectionSummary<'a>, ProtocolError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
         return Err(ProtocolError::GraphQlMalformed);
     }
@@ -1651,7 +1749,7 @@ fn parse_selection_set(
     };
 
     while *pos < tokens.len() {
-        match &tokens[*pos] {
+        match tokens[*pos] {
             GqlToken::RBrace => {
                 if !has_selection {
                     return Err(ProtocolError::GraphQlMalformed);
@@ -1663,7 +1761,7 @@ fn parse_selection_set(
                 has_selection = true;
                 *pos += 1;
                 match tokens.get(*pos) {
-                    Some(GqlToken::Ident(kw)) if kw == "on" => {
+                    Some(GqlToken::Ident("on")) => {
                         // Typed inline fragment: `... on Type @dir { ... }`
                         *pos += 1;
                         if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
@@ -1701,7 +1799,7 @@ fn parse_selection_set(
                         summary.spreads.extend(sub.spreads);
                     }
                     Some(GqlToken::Ident(frag_name)) => {
-                        summary.spreads.push((frag_name.clone(), base_depth, 1));
+                        summary.spreads.push((*frag_name, base_depth, 1));
                         *pos += 1;
                         skip_directives(tokens, pos)?;
                     }
@@ -1766,20 +1864,20 @@ fn parse_selection_set(
 }
 
 struct FragmentEvalCtx<'a> {
-    tokens: &'a [GqlToken],
-    fragment_starts: &'a HashMap<String, usize>,
-    var_defaults: &'a HashMap<String, usize>,
+    tokens: &'a [GqlToken<'a>],
+    fragment_starts: &'a HashMap<&'a str, usize>,
+    var_defaults: &'a HashMap<&'a str, usize>,
     runtime_vars: Option<&'a HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
     policy: &'a GraphQlPolicy,
 }
 
-fn expand_fragment_metrics(
-    name: &str,
+fn expand_fragment_metrics<'a>(
+    name: &'a str,
     depth_offset: usize,
-    ctx: &FragmentEvalCtx<'_>,
-    visiting: &mut HashSet<String>,
-    memo: &mut HashMap<String, (usize, usize, usize, usize)>,
+    ctx: &FragmentEvalCtx<'a>,
+    visiting: &mut HashSet<&'a str>,
+    memo: &mut HashMap<&'a str, (usize, usize, usize, usize)>,
     steps: &mut usize,
 ) -> Result<(usize, usize, usize, usize), ProtocolError> {
     *steps = steps.saturating_add(1);
@@ -1814,7 +1912,7 @@ fn expand_fragment_metrics(
             max_depth: ctx.policy.max_depth,
         });
     }
-    if !visiting.insert(name.to_string()) {
+    if !visiting.insert(name) {
         return Err(ProtocolError::GraphQlCyclicFragment);
     }
     let Some(&start_pos) = ctx.fragment_starts.get(name) else {
@@ -1861,10 +1959,10 @@ fn expand_fragment_metrics(
         });
     }
 
-    for (child, child_offset, child_mult) in &frag.spreads {
+    for &(child, child_offset, child_mult) in &frag.spreads {
         let (child_total_depth, c, a, child_expanded) = expand_fragment_metrics(
             child,
-            depth_offset.saturating_add(*child_offset),
+            depth_offset.saturating_add(child_offset),
             ctx,
             visiting,
             memo,
@@ -1872,7 +1970,7 @@ fn expand_fragment_metrics(
         )?;
         let child_rel_depth = child_total_depth.saturating_sub(depth_offset);
         rel_max_depth = rel_max_depth.max(child_rel_depth);
-        total_cost = total_cost.saturating_add(c.saturating_mul(*child_mult));
+        total_cost = total_cost.saturating_add(c.saturating_mul(child_mult));
         total_aliases = total_aliases.saturating_add(a);
         expanded_nodes = expanded_nodes.saturating_add(child_expanded);
         if depth_offset.saturating_add(rel_max_depth) > ctx.policy.max_depth {
@@ -1897,7 +1995,7 @@ fn expand_fragment_metrics(
 
     visiting.remove(name);
     memo.insert(
-        name.to_string(),
+        name,
         (rel_max_depth, total_cost, total_aliases, expanded_nodes),
     );
     Ok((
@@ -1950,7 +2048,7 @@ fn validate_graphql_document_inner(
 
     let tokens = tokenize_graphql(query)?;
     if !policy.allow_introspection {
-        for tok in &tokens {
+        for &tok in &tokens {
             if let GqlToken::Ident(id) = tok
                 && (id == "__schema" || id == "__type")
             {
@@ -1959,26 +2057,25 @@ fn validate_graphql_document_inner(
         }
     }
 
-    let mut fragment_starts: HashMap<String, usize> = HashMap::new();
-    let mut operations: Vec<(SelectionSummary, HashMap<String, usize>)> = Vec::new();
-    let empty_var_defaults: HashMap<String, usize> = HashMap::new();
+    let mut fragment_starts: HashMap<&str, usize> = HashMap::new();
+    let mut operations: Vec<(SelectionSummary<'_>, HashMap<&str, usize>)> = Vec::new();
+    let empty_var_defaults: HashMap<&str, usize> = HashMap::new();
     let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
 
     while pos < tokens.len() {
-        match &tokens[pos] {
-            GqlToken::Ident(kw) if kw == "fragment" => {
+        match tokens[pos] {
+            GqlToken::Ident("fragment") => {
                 pos += 1;
-                let Some(GqlToken::Ident(frag_name)) = tokens.get(pos) else {
+                let Some(GqlToken::Ident(frag_name)) = tokens.get(pos).copied() else {
                     return Err(ProtocolError::GraphQlMalformed);
                 };
                 if frag_name == "on" {
                     return Err(ProtocolError::GraphQlMalformed);
                 }
-                let frag_name = frag_name.clone();
                 pos += 1;
                 match tokens.get(pos) {
-                    Some(GqlToken::Ident(on_kw)) if on_kw == "on" => pos += 1,
+                    Some(GqlToken::Ident("on")) => pos += 1,
                     _ => return Err(ProtocolError::GraphQlMalformed),
                 }
                 if !matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
@@ -1999,7 +2096,7 @@ fn validate_graphql_document_inner(
                     return Err(ProtocolError::GraphQlMalformed);
                 }
             }
-            GqlToken::Ident(kw) if matches!(kw.as_str(), "query" | "mutation" | "subscription") => {
+            GqlToken::Ident("query" | "mutation" | "subscription") => {
                 pos += 1;
                 // اسم العملية الاختياري (يُستهلك هنا حتى لو كان اسمه `fragment`)
                 if matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
@@ -2045,7 +2142,7 @@ fn validate_graphql_document_inner(
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
     let mut total_expanded_nodes = 0usize;
-    let mut visited_in_ops: HashSet<String> = HashSet::new();
+    let mut visited_in_ops: HashSet<&str> = HashSet::new();
     let mut steps: usize = 0;
 
     for (op, var_defaults) in &operations {
@@ -2061,20 +2158,20 @@ fn validate_graphql_document_inner(
             unbounded_var_multiplier,
             policy,
         };
-        let mut op_memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
+        let mut op_memo: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
 
-        for (frag_name, offset, mult) in &op.spreads {
+        for &(frag_name, offset, mult) in &op.spreads {
             let mut visiting = HashSet::new();
             let (d, c, a, expanded) = expand_fragment_metrics(
                 frag_name,
-                *offset,
+                offset,
                 &ctx,
                 &mut visiting,
                 &mut op_memo,
                 &mut steps,
             )?;
             max_depth_seen = max_depth_seen.max(d);
-            estimated_cost = estimated_cost.saturating_add(c.saturating_mul(*mult));
+            estimated_cost = estimated_cost.saturating_add(c.saturating_mul(mult));
             aliases_seen = aliases_seen.saturating_add(a);
             total_expanded_nodes = total_expanded_nodes.saturating_add(expanded);
             if total_expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
@@ -2095,8 +2192,8 @@ fn validate_graphql_document_inner(
         unbounded_var_multiplier,
         policy,
     };
-    let mut unreferenced_memo: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
-    for frag_name in fragment_starts.keys() {
+    let mut unreferenced_memo: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
+    for &frag_name in fragment_starts.keys() {
         if visited_in_ops.contains(frag_name) {
             continue;
         }
