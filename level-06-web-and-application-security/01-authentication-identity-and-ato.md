@@ -205,14 +205,21 @@ fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebt
     if data.claims.nbf >= data.claims.exp {
         return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
     }
+    const MAX_TOKEN_AGE_SECS: u64 = 3_600;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?
+        .as_secs();
     if let Some(iat) = data.claims.iat {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?
-            .as_secs();
-        if iat >= data.claims.exp || iat > now.saturating_add(validation.leeway) {
+        if iat >= data.claims.exp
+            || iat > now.saturating_add(validation.leeway)
+            || data.claims.exp.saturating_sub(iat) > MAX_TOKEN_AGE_SECS
+            || now.saturating_sub(iat) > MAX_TOKEN_AGE_SECS
+        {
             return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
         }
+    } else if data.claims.exp.saturating_sub(now) > MAX_TOKEN_AGE_SECS {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
     }
     Ok(data.claims)
 }

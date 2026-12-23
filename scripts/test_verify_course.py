@@ -1221,7 +1221,7 @@ if !norm.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) { return Err(err); }
 let mut val = Validation::new(Algorithm::RS256);
 val.leeway = 30;
 val.validate_nbf = true;
-if data.claims.nbf >= data.claims.exp { return Err(err); }
+if data.claims.nbf >= data.claims.exp || data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
 """,
             )
             gql_block = self._make_block(
@@ -1254,10 +1254,11 @@ validation.validate_exp = true;
             )
             errors: list[str] = []
             verify_course.verify_security_drift_guardrails(block, root, errors)
-            self.assertEqual(len(errors), 3)
+            self.assertEqual(len(errors), 4)
             self.assertTrue(any("leeway" in e for e in errors))
             self.assertTrue(any("validate_nbf" in e for e in errors))
             self.assertTrue(any("nbf >= exp" in e for e in errors))
+            self.assertTrue(any("bounded token lifetime" in e for e in errors))
 
     def test_excessive_leeway_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1268,7 +1269,7 @@ validation.validate_exp = true;
 let mut validation = Validation::new(Algorithm::RS256);
 validation.leeway = 60;
 validation.validate_nbf = true;
-if data.claims.nbf >= data.claims.exp { return Err(err); }
+if data.claims.nbf >= data.claims.exp || data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
 """,
             )
             errors: list[str] = []
@@ -1287,6 +1288,7 @@ let mut validation = Validation::new(Algorithm::RS256);
 validation.leeway = 30;
 validation.validate_nbf = true;
 let data = decode::<Claims>(token, &key, &validation)?;
+if data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
 Ok(data.claims)
 """,
             )
@@ -1296,7 +1298,7 @@ Ok(data.claims)
 let mut validation = Validation::new(Algorithm::RS256);
 validation.leeway = 30;
 validation.validate_nbf = true;
-if data.claims.nbf > data.claims.exp { return Err(err); }
+if data.claims.nbf > data.claims.exp || data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
 """,
             )
             for block in (missing_guard, strict_gt_only):
@@ -1313,25 +1315,25 @@ if data.claims.nbf > data.claims.exp { return Err(err); }
 let mut val = Validation::new(Algorithm::RS256);
 val.leeway = 30;
 val.validate_nbf = true;
-if data.claims.nbf >= data.claims.exp { return Err(err); }
+if data.claims.nbf >= data.claims.exp || data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
 """,
                 """
 let mut val = Validation::new(Algorithm::EdDSA);
 val.leeway = 30;
 val.validate_nbf = true;
-if data.claims.exp <= data.claims.nbf { return Err(err); }
+if data.claims.exp <= data.claims.nbf || data.claims.exp - data.claims.iat > 900 { return Err(err); }
 """,
                 """
 let mut val = Validation::new(Algorithm::EdDSA);
 val.leeway = 30;
 val.validate_nbf = true;
-if nbf >= exp { return Err(err); }
+if nbf >= exp || exp.saturating_sub(now) > 3_600 { return Err(err); }
 """,
                 """
 let mut val = Validation::new(Algorithm::EdDSA);
 val.leeway = 30;
 val.validate_nbf = true;
-if exp <= nbf { return Err(err); }
+if exp <= nbf || exp.saturating_sub(iat) > max_token_age_secs { return Err(err); }
 """,
                 """
 let mut val = Validation::new(Algorithm::EdDSA);
@@ -1351,6 +1353,57 @@ val.validate_nbf = true;
                 errors: list[str] = []
                 verify_course.verify_security_drift_guardrails(block, root, errors)
                 self.assertEqual(errors, [], f"unexpected errors for variant:\n{body}")
+
+    def test_missing_token_lifetime_bound_fails_and_variants_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            missing_lifetime = self._make_block(
+                root,
+                """
+let mut validation = Validation::new(Algorithm::EdDSA);
+validation.leeway = 30;
+validation.validate_nbf = true;
+let data = decode::<Claims>(token, &key, &validation)?;
+if data.claims.nbf >= data.claims.exp { return Err(err); }
+Ok(data.claims)
+""",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(missing_lifetime, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("bounded token lifetime", bad_errors[0])
+
+            good_variants = [
+                """
+let mut validation = Validation::new(Algorithm::EdDSA);
+validation.leeway = 30;
+validation.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp || data.claims.exp.saturating_sub(data.claims.iat) > 3_600 { return Err(err); }
+""",
+                """
+let mut validation = Validation::new(Algorithm::RS256);
+validation.leeway = 30;
+validation.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp || data.claims.exp.saturating_sub(now) > 3_600 { return Err(err); }
+""",
+                """
+let mut validation = Validation::new(Algorithm::EdDSA);
+validation.leeway = 30;
+validation.validate_nbf = true;
+if data.claims.nbf >= data.claims.exp || data.claims.exp - data.claims.iat > 900 { return Err(err); }
+""",
+                """
+let mut validation = Validation::new(Algorithm::EdDSA);
+validation.leeway = 30;
+validation.validate_nbf = true;
+token_primitives::validate_jwt_temporal_claims(&temporal, &policy)?;
+""",
+            ]
+            for body in good_variants:
+                block = self._make_block(root, body)
+                ok_errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(block, root, ok_errors)
+                self.assertEqual(ok_errors, [], f"unexpected errors for variant:\n{body}")
 
     def test_case_sensitive_header_typ_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1627,6 +1680,13 @@ pub struct JwtClaimsView {
                 'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
                 encoding="utf-8",
             )
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
 
             csrf_file.write_text(
                 'let bad = [":0443", ":00080", ":+443"];\n',
@@ -1741,6 +1801,13 @@ struct Payload { id: u64 }
             )
             ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
             ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
 
             ex05_file.write_text(
                 'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
@@ -1762,6 +1829,42 @@ struct Payload { id: u64 }
             self.assertEqual(len(bad_errors), 2)
             self.assertTrue(any("cooldown-burn" in e for e in bad_errors))
             self.assertTrue(any("alg: none" in e for e in bad_errors))
+
+    def test_exercise_ex09_token_lifetime_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            csrf_file.write_text('let bad = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                encoding="utf-8",
+            )
+
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ex09_file.write_text("pub const MAX_LEEWAY_SECS: u64 = 30;\n", encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("DEFAULT_MAX_TOKEN_AGE_SECS", bad_errors[0])
+            self.assertIn("max_token_age_secs", bad_errors[0])
+            self.assertIn("TokenLifetimeExceeded", bad_errors[0])
 
     def test_nearmiss_blocks_are_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1983,6 +2086,7 @@ struct Claims {
             self.assertTrue(any("leeway = 60" in e for e in errors))
             self.assertTrue(any("validate_nbf" in e for e in errors))
             self.assertTrue(any("nbf >= exp" in e for e in errors))
+            self.assertTrue(any("bounded token lifetime" in e for e in errors))
             self.assertTrue(any("header.typ" in e for e in errors))
             self.assertTrue(any("validate_fragment_graph" in e for e in errors))
             self.assertTrue(any("checked_mul" in e for e in errors))
@@ -2055,6 +2159,14 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            ex09_nested = root / "exercises" / "ex-09-constant-time" / "src" / "tokens" / "jwt.rs"
+            ex09_nested.parent.mkdir(parents=True, exist_ok=True)
+            ex09_nested.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
             self.assertEqual(errors, [])
@@ -2064,16 +2176,19 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             root = pathlib.Path(tmp)
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
-            self.assertEqual(len(errors), 2)
+            self.assertEqual(len(errors), 3)
             self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-09-constant-time/src" in e and "missing" in e for e in errors))
 
-            # Empty src dir (no .rs files) also fails closed.
+            # Empty src dirs (no .rs files) also fail closed.
             (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
+            (root / "exercises" / "ex-09-constant-time" / "src").mkdir(parents=True, exist_ok=True)
             empty_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, empty_errors)
-            self.assertEqual(len(empty_errors), 2)
+            self.assertEqual(len(empty_errors), 3)
             self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
+            self.assertTrue(any("ex-09-constant-time/src" in e for e in empty_errors))
 
 
 class TestDefaultAllLevelSourceUrls(unittest.TestCase):

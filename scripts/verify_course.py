@@ -123,6 +123,10 @@ JWT_NBF_EXP_WINDOW_GUARD_RE = re.compile(
     r"|\b(?:[A-Za-z_]\w*\.)*exp\s*<=\s*(?:[A-Za-z_]\w*\.)*nbf\b"
     r"|\bvalidate_jwt_temporal_claims\b)"
 )
+JWT_LIFETIME_BOUND_GUARD_RE = re.compile(
+    r"(?:\b(?:[A-Za-z_]\w*\.)*exp\s*(?:\.\s*(?:saturating_sub|checked_sub)\s*\([^)\n]+\)|-\s*(?:[A-Za-z_]\w*\.)*(?:iat|now(?:_unix)?)\b)\s*(?:>=?|<=?)\s*"
+    r"|\bvalidate_jwt_temporal_claims\b)"
+)
 JWT_CASE_SENSITIVE_TYP_RE = re.compile(
     r'(?:\bheader\.typ\b[^\n;]*?(?:==|!=)\s*(?:Some\s*\(\s*)?"at\+jwt"|'
     r'(?:Some\s*\(\s*)?"at\+jwt"\s*\)?\s*(?:==|!=)\s*header\.typ\b)',
@@ -153,6 +157,11 @@ EX05_JWKS_COOLDOWN_VECTORS = (
 EX05_ALG_NONE_WHITESPACE_VECTORS = (
     '" none "',
     "JwtHeaderError::AlgNoneRejected",
+)
+EX09_TOKEN_LIFETIME_VECTORS = (
+    "DEFAULT_MAX_TOKEN_AGE_SECS",
+    "max_token_age_secs",
+    "TokenLifetimeExceeded",
 )
 SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b")
 SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
@@ -689,6 +698,12 @@ def _verify_security_drift_code(
                 "`nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, "
                 "`exp <= nbf`, or `validate_jwt_temporal_claims`)"
             )
+        if not JWT_LIFETIME_BOUND_GUARD_RE.search(code):
+            errors.append(
+                f"{loc}: security-drift lint: Validation::new(...) must enforce a bounded token "
+                "lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, "
+                "`exp - iat > ...`, or `validate_jwt_temporal_claims`)"
+            )
 
     if JWT_CASE_SENSITIVE_TYP_RE.search(code):
         errors.append(
@@ -901,8 +916,9 @@ def verify_exercise_security_parity(
 ) -> None:
     """Verify starter exercises keep parity with hardened companion-crate security vectors.
 
-    Scans `exercises/ex-06-web-security/src` and `exercises/ex-05-web-db/src` recursively
-    and fails closed if either source directory is missing or contains no `.rs` files.
+    Scans `exercises/ex-06-web-security/src`, `exercises/ex-05-web-db/src`, and
+    `exercises/ex-09-constant-time/src` recursively and fails closed if any source
+    directory is missing or contains no `.rs` files.
     """
     ex06_src = repo_root / "exercises" / "ex-06-web-security" / "src"
     ex06_rel = ex06_src.relative_to(repo_root).as_posix()
@@ -942,6 +958,23 @@ def verify_exercise_security_parity(
             joined = ", ".join(missing_alg_none)
             errors.append(
                 f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
+                f"vector(s): {joined}"
+            )
+
+    ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
+    ex09_rel = ex09_src.relative_to(repo_root).as_posix()
+    ex09_text = _read_rs_tree_text(ex09_src)
+    if ex09_text is None:
+        errors.append(
+            f"{ex09_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_lifetime = [vec for vec in EX09_TOKEN_LIFETIME_VECTORS if vec not in ex09_text]
+        if missing_lifetime:
+            joined = ", ".join(missing_lifetime)
+            errors.append(
+                f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
                 f"vector(s): {joined}"
             )
 

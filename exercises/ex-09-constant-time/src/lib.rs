@@ -56,9 +56,9 @@ pub use pqc::{
     fips_param_sizes, hybrid_x25519_mlkem768_fits_mtu,
 };
 pub use tokens::{
-    JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy, MAX_LEEWAY_SECS,
-    TokenValidationError, ct_verify_pkce_s256_digest, pae_encode, validate_jwt_claims,
-    validate_jwt_header,
+    DEFAULT_MAX_TOKEN_AGE_SECS, JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy,
+    MAX_LEEWAY_SECS, TokenValidationError, ct_verify_pkce_s256_digest, pae_encode,
+    validate_jwt_claims, validate_jwt_header,
 };
 
 use std::fmt;
