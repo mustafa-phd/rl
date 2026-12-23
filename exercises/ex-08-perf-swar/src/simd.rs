@@ -4,43 +4,45 @@
 //! وتوثيق `// SAFETY:` صريح)، بينما تفرض الوحدات الأخرى `#[forbid(unsafe_code)]`.
 //!
 //! التمارين:
-//! 1. [`dot_product_auto_simd`]: ضرب نقطي آمن صديق للتحويل التلقائي (كسر تبعية الجمع العشري).
-//! 2. [`add_slices_i32_scalar`] و [`add_slices_i32_simd`]: جمع شريحتَي `i32` مع رفع فحص الميزة
-//!    (`Dispatch Hoisting`) وقت التشغيل ومسار قياسي احتياطي مطابق في حالات الفيضان.
+//! 1. [`squared_l2_distance_auto_simd`]: مربع المسافة الإقليدية (`L2^2`) الآمن الصديق للتحويل التلقائي
+//!    باستخدام `as_chunks::<8>()` و8 مجمّعات عمودية لكسر تبعية الجمع العشري.
+//! 2. [`max_slices_i32_scalar`] و [`max_slices_i32_simd`]: الحد الأقصى الموقَّع لكل مسار بين شريحتَي `i32`
+//!    مع رفع فحص الميزة (`Dispatch Hoisting`) وقت التشغيل ومسار قياسي احتياطي مطابق.
 
-/// احسب الضرب النقطي لشريحتَين من `f32` بنمط آمن صديق للتحويل التلقائي (`Auto-Vectorization`).
+/// احسب مربع المسافة الإقليدية (`Σ (a[i] - b[i])²`) لشريحتَين من `f32` بنمط آمن صديق للتحويل التلقائي (`Auto-Vectorization`).
 ///
 /// العقد المطلوب:
 /// - اقتطع الطول إلى `min(a.len(), b.len())` دون `panic!` عند الفراغ أو اختلاف الأطوال.
-/// - اكسر تبعية الجمع العشري باستخدام 8 مجمّعات عمودية مستقلة على كتل بطول 8 عناصر ثم اجمع
-///   المسارات الثمانية مع الذيل غير المحاذى.
+/// - قسّم الشريحتَين عبر `as_chunks::<8>()` واكسر تبعية الجمع العشري باستخدام 8 مجمّعات عمودية مستقلة
+///   (`[0.0f32; 8]`) ثم اجمع المسارات الثمانية مع الذيل غير المحاذى.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
 )]
-pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
-    todo!("نفّذ الضرب النقطي الصديق للتحويل التلقائي مع معالجة الذيل")
+pub fn squared_l2_distance_auto_simd(a: &[f32], b: &[f32]) -> f32 {
+    todo!("نفّذ مربع المسافة الإقليدية الصديق للتحويل التلقائي عبر as_chunks::<8>() و8 مجمّعات")
 }
 
-/// جمع شريحتَي `i32` قياسيًا بدلالة التفاف الفيضان (`wrapping_add`) كخط أساس آمن لجميع المعماريات.
+/// احسب الحد الأقصى الموقَّع لكل عنصر (`a[i].max(b[i])`) لشريحتَي `i32` قياسيًا كخط أساس آمن لجميع المعماريات.
 ///
 /// العقد المطلوب:
 /// - عالج العناصر حتى `min(a.len(), b.len(), out.len())` فقط ولا تلمس أي عنصر خارج هذا الحد.
-/// - التزم بدلالة التفاف الفيضان المطابقة لتعليمات العتاد المتجهية.
+/// - استخدم المقارنة الموقَّعة القياسية (`i32::max`) المطابقة لتعليمات العتاد المتجهية الموقَّعة.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
 )]
-pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!("نفّذ الجمع القياسي الملتف لشريحتَي i32")
+pub fn max_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
+    todo!("نفّذ الحد الأقصى القياسي الموقَّع لشريحتَي i32")
 }
 
-/// نواة `AVX2` لجمع شريحتَي `i32` بكتل 256-بت مع ذيل قياسي.
+/// نواة `AVX2` لحساب الحد الأقصى الموقَّع لكل مسار في شريحتَي `i32` بكتل 256-بت (`_mm256_max_epi32`) مع ذيل قياسي.
 ///
 /// # Safety
 /// يجب استدعاء هذه الدالة فقط بعد التحقق وقت التشغيل من دعم المعالج لـ `avx2`.
 ///
 /// العقد المطلوب:
+/// - استخدم `_mm256_loadu_si256` و `_mm256_max_epi32` و `_mm256_storeu_si256` على كتل 8 عناصر.
 /// - تعامل بأمان مع الشرائح غير المحاذية لحدود 32 بايت والأطوال غير المضاعفة لـ 8.
 /// - التزم بقاعدة `unsafe_op_in_unsafe_fn` (Edition 2024) ووثّق كل كتلة `unsafe` بـ `// SAFETY:`.
 #[cfg(target_arch = "x86_64")]
@@ -49,16 +51,17 @@ pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
 )]
-unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!("نفّذ نواة AVX2 لجمع شرائح i32 غير المحاذية مع الذيل")
+unsafe fn max_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
+    todo!("نفّذ نواة AVX2 لحساب الحد الأقصى الموقَّع لشرائح i32 غير المحاذية مع الذيل")
 }
 
-/// نواة `NEON` لجمع شريحتَي `i32` بكتل 128-بت مع ذيل قياسي.
+/// نواة `NEON` لحساب الحد الأقصى الموقَّع لكل مسار في شريحتَي `i32` بكتل 128-بت (`vmaxq_s32`) مع ذيل قياسي.
 ///
 /// # Safety
 /// تعليمات `neon` إلزامية ومضمونة على جميع معالجات `aarch64`.
 ///
 /// العقد المطلوب:
+/// - استخدم `vld1q_s32` و `vmaxq_s32` و `vst1q_s32` على كتل 4 عناصر.
 /// - تعامل بأمان مع الشرائح غير المحاذية والأطوال غير المضاعفة لـ 4.
 /// - التزم بقاعدة `unsafe_op_in_unsafe_fn` (Edition 2024) ووثّق كل كتلة `unsafe` بـ `// SAFETY:`.
 #[cfg(target_arch = "aarch64")]
@@ -67,15 +70,15 @@ unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
 )]
-unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
-    todo!("نفّذ نواة NEON لجمع شرائح i32 مع الذيل")
+unsafe fn max_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
+    todo!("نفّذ نواة NEON لحساب الحد الأقصى الموقَّع لشرائح i32 مع الذيل")
 }
 
-/// جمع شريحتَي `i32` مع رفع فحص ميزة العتاد (`Dispatch Hoisting`) مرة واحدة خارج الحلقة:
-/// - على `x86_64`: يوجّه إلى نواة `AVX2` عند توفرها وإلا إلى [`add_slices_i32_scalar`].
+/// حساب الحد الأقصى الموقَّع لشريحتَي `i32` مع رفع فحص ميزة العتاد (`Dispatch Hoisting`) مرة واحدة خارج الحلقة:
+/// - على `x86_64`: يوجّه إلى نواة `AVX2` عند توفرها وإلا إلى [`max_slices_i32_scalar`].
 /// - على `aarch64`: يوجّه إلى نواة `NEON`.
-/// - على بقية المعماريات: يستخدم المسار القياسي الآمن [`add_slices_i32_scalar`].
-pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
+/// - على بقية المعماريات: يستخدم المسار القياسي الآمن [`max_slices_i32_scalar`].
+pub fn max_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
 
@@ -83,21 +86,21 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     {
         if std::arch::is_x86_feature_detected!("avx2") {
             // SAFETY: تحقّقنا مرة واحدة وقت التشغيل أن المعالج يدعم AVX2 قبل دخول حلقة الشريحة الكاملة.
-            unsafe { add_slices_i32_avx2(a, b, out) };
+            unsafe { max_slices_i32_avx2(a, b, out) };
             return;
         }
-        add_slices_i32_scalar(a, b, out);
+        max_slices_i32_scalar(a, b, out);
     }
 
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: تعليمات NEON إلزامية ومضمونة دائمًا في معمارية AArch64.
-        unsafe { add_slices_i32_neon(a, b, out) };
+        unsafe { max_slices_i32_neon(a, b, out) };
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        add_slices_i32_scalar(a, b, out);
+        max_slices_i32_scalar(a, b, out);
     }
 }
 
@@ -106,138 +109,136 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dot_product_auto_simd_handles_empty_chunks_tails_and_mismatched_lengths() {
-        assert_eq!(dot_product_auto_simd(&[], &[]), 0.0);
-        assert_eq!(dot_product_auto_simd(&[], &[1.0, 2.0, 3.0]), 0.0);
-        assert_eq!(dot_product_auto_simd(&[1.0, 2.0, 3.0], &[]), 0.0);
+    fn squared_l2_distance_auto_simd_handles_empty_chunks_tails_and_non_assoc() {
+        assert_eq!(squared_l2_distance_auto_simd(&[], &[]), 0.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[], &[1.0, 2.0, 3.0]), 0.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[1.0, 2.0, 3.0], &[]), 0.0);
 
-        assert_eq!(dot_product_auto_simd(&[1.0; 8], &[2.0; 8]), 16.0);
-        assert_eq!(dot_product_auto_simd(&[0.5; 16], &[4.0; 16]), 32.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[3.0; 8], &[1.0; 8]), 32.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[0.5; 16], &[2.5; 16]), 64.0);
         assert_eq!(
-            dot_product_auto_simd(&[1.5, -2.0, 4.0], &[2.0, 3.0, -0.5]),
-            -5.0
+            squared_l2_distance_auto_simd(&[1.5, -2.0, 4.0], &[0.5, 1.0, 2.0]),
+            14.0
         );
-        assert_eq!(dot_product_auto_simd(&[1.0; 19], &[3.0; 19]), 57.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[5.0; 19], &[2.0; 19]), 171.0);
 
         let a: Vec<f32> = (0..25).map(|i| ((i % 4) as f32) * 0.5).collect();
-        let b: Vec<f32> = (0..25).map(|i| (((i + 1) % 4) as f32) * 2.0).collect();
-        let expected_sub: f32 = a[1..18].iter().zip(&b[2..19]).map(|(x, y)| x * y).sum();
-        assert_eq!(dot_product_auto_simd(&a[1..18], &b[2..19]), expected_sub);
-
+        let b: Vec<f32> = (0..25).map(|i| (((i + 1) % 4) as f32) * 1.5).collect();
+        let expected_sub: f32 = a[1..18]
+            .iter()
+            .zip(&b[2..19])
+            .map(|(x, y)| {
+                let d = x - y;
+                d * d
+            })
+            .sum();
         assert_eq!(
-            dot_product_auto_simd(
-                &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
-                &[2.0; 9]
-            ),
-            90.0
+            squared_l2_distance_auto_simd(&a[1..18], &b[2..19]),
+            expected_sub
         );
-        assert_eq!(dot_product_auto_simd(&[2.0; 5], &[3.0; 12]), 30.0);
+
+        assert_eq!(squared_l2_distance_auto_simd(&[1.0; 10], &[3.0; 9]), 36.0);
+        assert_eq!(squared_l2_distance_auto_simd(&[4.0; 5], &[1.0; 12]), 45.0);
 
         // متجه عشري غير تجميعي (IEEE-754 f32) يميّز بدقة البت بين 8 مجمّعات عمودية والمجمّع المفرد:
-        // عند 2^24 (16_777_216.0) تُبتلع إضافة 1.0 في المجمّع المفرد (أو 2/4 مسارات)،
+        // الفارق في العنصر 0 هو 4097.0 - 1.0 = 4096.0 ومربّعه 2^24 (16_777_216.0).
+        // عند 2^24 تُبتلع إضافة 1.0 في المجمّع المفرد (أو 2/4 مسارات)،
         // بينما تُجمع 1.0 + 1.0 = 2.0 في المسارات 1..=7 بشكل مستقل قبل الاختزال الأفقي لتنتج 16_777_230.0 بالضبط.
         let non_assoc_a = [
-            16_777_216.0_f32,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            0.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
-            1.0,
+            4097.0_f32, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0,
         ];
         let non_assoc_b = [1.0_f32; 16];
-        let got_bits = dot_product_auto_simd(&non_assoc_a, &non_assoc_b).to_bits();
+        let got_bits = squared_l2_distance_auto_simd(&non_assoc_a, &non_assoc_b).to_bits();
         assert_eq!(
             got_bits,
             16_777_230.0_f32.to_bits(),
-            "يجب أن يستخدم dot_product_auto_simd 8 مجمّعات عمودية مستقلة لكسر تبعية الجمع العشري"
+            "يجب أن تستخدم squared_l2_distance_auto_simd 8 مجمّعات عمودية مستقلة لكسر تبعية الجمع العشري"
+        );
+
+        let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
+        let l2_body = extract_fn_body(&prod_src, "squared_l2_distance_auto_simd")
+            .expect("يجب أن تبقى الدالة squared_l2_distance_auto_simd معرّفة في simd.rs");
+        assert!(
+            l2_body.contains("as_chunks"),
+            "يجب أن تستخدم squared_l2_distance_auto_simd التقطيع الثابت as_chunks::<8>() على كتل 8 عناصر"
         );
     }
 
     #[test]
-    fn add_slices_i32_scalar_matches_wrapping_addition() {
+    fn max_slices_i32_scalar_matches_signed_maximum() {
         let mut empty = [];
-        add_slices_i32_scalar(&[], &[], &mut empty);
+        max_slices_i32_scalar(&[], &[], &mut empty);
 
         let a = [1, -5, i32::MAX, i32::MIN];
-        let b = [2, 10, 1, -1];
+        let b = [2, -10, -1, 0];
         let mut out = [77; 6];
-        add_slices_i32_scalar(&a, &b, &mut out);
-        assert_eq!(out, [3, 5, i32::MIN, i32::MAX, 77, 77]);
+        max_slices_i32_scalar(&a, &b, &mut out);
+        assert_eq!(out, [2, -5, i32::MAX, 0, 77, 77]);
     }
 
     #[test]
-    fn add_slices_i32_simd_handles_empty_exact_chunks_and_tails() {
+    fn max_slices_i32_simd_handles_empty_exact_chunks_and_tails() {
         for len in [0usize, 1, 3, 4, 7, 8, 9, 15, 16, 17, 23, 32, 33, 64, 65] {
-            let a: Vec<i32> = (0..len).map(|i| (i as i32) * 3 - 7).collect();
+            let a: Vec<i32> = (0..len).map(|i| (i as i32) * 3 - 20).collect();
             let b: Vec<i32> = (0..len).map(|i| (i as i32) * -2 + 11).collect();
             let mut got = vec![0i32; len];
             let mut expected = vec![0i32; len];
 
-            add_slices_i32_simd(&a, &b, &mut got);
-            add_slices_i32_scalar(&a, &b, &mut expected);
+            max_slices_i32_simd(&a, &b, &mut got);
+            max_slices_i32_scalar(&a, &b, &mut expected);
             assert_eq!(got, expected, "mismatch at len={len}");
         }
 
-        // فحص ثوابت المصدر: السماح بتفويض الذيل القياسي مع اشتراط تعليمات التحميل/الجمع/التخزين المتجهية ومنع تفويض الشريحة الكاملة
+        // فحص ثوابت المصدر: السماح بتفويض الذيل القياسي مع اشتراط تعليمات التحميل/المقارنة/التخزين المتجهية ومنع تفويض الشريحة الكاملة
         verify_simd_source_guards();
 
         let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
-        let avx2_body = extract_fn_body(&prod_src, "add_slices_i32_avx2")
-            .expect("يجب أن تبقى الدالة add_slices_i32_avx2 معرّفة في simd.rs");
+        let avx2_body = extract_fn_body(&prod_src, "max_slices_i32_avx2")
+            .expect("يجب أن تبقى الدالة max_slices_i32_avx2 معرّفة في simd.rs");
         assert!(
             !has_whole_slice_scalar_delegation(avx2_body),
-            "يُمنع تفويض الشريحة الكاملة في add_slices_i32_avx2 إلى add_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
+            "يُمنع تفويض الشريحة الكاملة في max_slices_i32_avx2 إلى max_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "x86_64")]
         assert!(
             uses_avx2_intrinsics(avx2_body),
-            "يجب أن تستخدم add_slices_i32_avx2 تعليمات التحميل والجمع والتخزين المتجهية (_mm256_loadu_si256 و _mm256_add_epi32 و _mm256_storeu_si256)"
+            "يجب أن تستخدم max_slices_i32_avx2 تعليمات التحميل والحد الأقصى الموقَّع والتخزين المتجهية (_mm256_loadu_si256 و _mm256_max_epi32 و _mm256_storeu_si256)"
         );
 
-        let neon_body = extract_fn_body(&prod_src, "add_slices_i32_neon")
-            .expect("يجب أن تبقى الدالة add_slices_i32_neon معرّفة في simd.rs");
+        let neon_body = extract_fn_body(&prod_src, "max_slices_i32_neon")
+            .expect("يجب أن تبقى الدالة max_slices_i32_neon معرّفة في simd.rs");
         assert!(
             !has_whole_slice_scalar_delegation(neon_body),
-            "يُمنع تفويض الشريحة الكاملة في add_slices_i32_neon إلى add_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
+            "يُمنع تفويض الشريحة الكاملة في max_slices_i32_neon إلى max_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "aarch64")]
         assert!(
             uses_neon_intrinsics(neon_body),
-            "يجب أن تستخدم add_slices_i32_neon تعليمات التحميل والجمع والتخزين المتجهية (vld1q_s32 و vaddq_s32 و vst1q_s32)"
+            "يجب أن تستخدم max_slices_i32_neon تعليمات التحميل والحد الأقصى الموقَّع والتخزين المتجهية (vld1q_s32 و vmaxq_s32 و vst1q_s32)"
         );
     }
 
     fn has_whole_slice_scalar_delegation(body: &str) -> bool {
         let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        compact.contains("add_slices_i32_scalar(a,b,out)")
+        compact.contains("max_slices_i32_scalar(a,b,out)")
     }
 
     fn uses_avx2_intrinsics(body: &str) -> bool {
         body.contains("_mm256_loadu_si256")
-            && body.contains("_mm256_add_epi32")
+            && body.contains("_mm256_max_epi32")
             && body.contains("_mm256_storeu_si256")
     }
 
     fn uses_neon_intrinsics(body: &str) -> bool {
-        body.contains("vld1q_s32") && body.contains("vaddq_s32") && body.contains("vst1q_s32")
+        body.contains("vld1q_s32") && body.contains("vmaxq_s32") && body.contains("vst1q_s32")
     }
 
     fn verify_simd_source_guards() {
         let valid_avx2_with_tail = r#"{
             let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
             let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
-            _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), _mm256_add_epi32(va, vb));
-            add_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+            _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), _mm256_max_epi32(va, vb));
+            max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
         }"#;
         assert!(uses_avx2_intrinsics(valid_avx2_with_tail));
         assert!(!has_whole_slice_scalar_delegation(valid_avx2_with_tail));
@@ -245,14 +246,14 @@ mod tests {
         let valid_neon_with_tail = r#"{
             let va = vld1q_s32(a.as_ptr().add(i));
             let vb = vld1q_s32(b.as_ptr().add(i));
-            vst1q_s32(out.as_mut_ptr().add(i), vaddq_s32(va, vb));
-            add_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+            vst1q_s32(out.as_mut_ptr().add(i), vmaxq_s32(va, vb));
+            max_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
         }"#;
         assert!(uses_neon_intrinsics(valid_neon_with_tail));
         assert!(!has_whole_slice_scalar_delegation(valid_neon_with_tail));
 
         let whole_slice_fallback =
-            "{\n    add_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}";
+            "{\n    max_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}";
         assert!(has_whole_slice_scalar_delegation(whole_slice_fallback));
         assert!(!uses_avx2_intrinsics(whole_slice_fallback));
         assert!(!uses_neon_intrinsics(whole_slice_fallback));
@@ -350,17 +351,17 @@ mod tests {
     }
 
     #[test]
-    fn add_slices_i32_simd_handles_unaligned_subslices_and_mismatched_lengths() {
-        let a: Vec<i32> = (0..30).map(|i| i * 5).collect();
-        let b: Vec<i32> = (0..30).map(|i| i * -3 + 1).collect();
+    fn max_slices_i32_simd_handles_unaligned_subslices_and_mismatched_lengths() {
+        let a: Vec<i32> = (0..30).map(|i| i * 5 - 40).collect();
+        let b: Vec<i32> = (0..30).map(|i| i * -3 + 10).collect();
         let mut out = [999i32; 25];
 
-        add_slices_i32_simd(&a[1..20], &b[3..20], &mut out[2..17]);
+        max_slices_i32_simd(&a[1..20], &b[3..20], &mut out[2..17]);
 
         assert_eq!(out[0], 999);
         assert_eq!(out[1], 999);
         for i in 0..15 {
-            assert_eq!(out[2 + i], a[1 + i].wrapping_add(b[3 + i]));
+            assert_eq!(out[2 + i], a[1 + i].max(b[3 + i]));
         }
         for &sentinel in &out[17..] {
             assert_eq!(sentinel, 999);
@@ -368,26 +369,56 @@ mod tests {
     }
 
     #[test]
-    fn add_slices_i32_simd_wraps_on_overflow_matching_scalar() {
+    fn max_slices_i32_simd_handles_signed_extremes_matching_scalar() {
+        // مقارنة موقَّعة حقيقية: القيم السالبة يجب أن تكون أصغر من الصفر ومن القيم الموجبة
+        // (التعليمات غير الموقَّعة _mm256_max_epu32 تخطئ هنا وتعدّ -1 أكبر من 0 و i32::MIN أكبر من i32::MAX)
         let a = [
             i32::MAX,
             i32::MIN,
-            i32::MAX,
-            i32::MIN,
-            100,
+            -1,
+            0,
             -100,
-            i32::MAX,
+            100,
             i32::MIN,
             i32::MAX,
+            -1,
             i32::MIN,
             42,
         ];
-        let b = [1, -1, i32::MAX, i32::MIN, -100, 100, 10, -10, 1, -1, -42];
+        let b = [
+            i32::MIN,
+            i32::MAX,
+            0,
+            -1,
+            -200,
+            -100,
+            -1,
+            i32::MAX,
+            1,
+            i32::MIN,
+            -42,
+        ];
         let mut got = [0i32; 11];
         let mut expected = [0i32; 11];
 
-        add_slices_i32_simd(&a, &b, &mut got);
-        add_slices_i32_scalar(&a, &b, &mut expected);
+        max_slices_i32_simd(&a, &b, &mut got);
+        max_slices_i32_scalar(&a, &b, &mut expected);
         assert_eq!(got, expected);
+        assert_eq!(
+            got,
+            [
+                i32::MAX,
+                i32::MAX,
+                0,
+                0,
+                -100,
+                100,
+                -1,
+                i32::MAX,
+                1,
+                i32::MIN,
+                42
+            ]
+        );
     }
 }

@@ -67,7 +67,7 @@ fn main() {
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench layout_and_hot_path
 > ```
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `append_csv_reuse` و `sanitize_tabs` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `format_kv_pairs_reuse` و `sanitize_tabs` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 
