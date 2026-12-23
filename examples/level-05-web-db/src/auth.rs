@@ -41,7 +41,7 @@ pub use token_primitives::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtAudience as Audience,
     JwtClaims, JwtHeader, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
     PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, pae_encode, revocation_retain_until_unix,
+    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, SecretBuffer, pae_encode, revocation_retain_until_unix,
 };
 
 /// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
@@ -439,7 +439,7 @@ pub fn open_paseto_v4_local(
     key: &PasetoLocalKey,
     token: &str,
     implicit_assertion: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), AuthError> {
+) -> Result<(SecretBuffer, Vec<u8>), AuthError> {
     Ok(token_primitives::open_paseto_v4_local(
         key,
         token,
@@ -1287,20 +1287,21 @@ mod tests {
         assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
 
         let (opened, opened_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
-        assert_eq!(opened, plaintext);
+        assert_eq!(opened.as_bytes(), plaintext);
+        assert_eq!(format!("{opened:?}"), "SecretBuffer([REDACTED])");
         assert_eq!(opened_footer, footer);
 
         // بدون تذييل
         let no_footer_token = seal_paseto_v4_local(&key, &nonce, plaintext, b"", implicit).unwrap();
         let (opened2, opened_footer2) =
             open_paseto_v4_local(&key, &no_footer_token, implicit).unwrap();
-        assert_eq!(opened2, plaintext);
+        assert_eq!(opened2.as_bytes(), plaintext);
         assert!(opened_footer2.is_empty());
 
         // رفض ادعاء ضمني مختلف
         assert_eq!(
-            open_paseto_v4_local(&key, &token, b"tenant=other"),
-            Err(AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed))
+            open_paseto_v4_local(&key, &token, b"tenant=other").unwrap_err(),
+            AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed)
         );
 
         // رفض تذييل معدّل
@@ -1309,15 +1310,15 @@ mod tests {
         let tampered_footer_token =
             format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], forged_footer);
         assert_eq!(
-            open_paseto_v4_local(&key, &tampered_footer_token, implicit),
-            Err(AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed))
+            open_paseto_v4_local(&key, &tampered_footer_token, implicit).unwrap_err(),
+            AuthError::Primitive(PrimitiveError::PasetoDecryptionFailed)
         );
 
         // رفض ترويسة غير v4.local.
         let wrong_header = token.replacen("v4.local.", "v4.public.", 1);
         assert_eq!(
-            open_paseto_v4_local(&key, &wrong_header, implicit),
-            Err(AuthError::Primitive(PrimitiveError::InvalidPasetoHeader))
+            open_paseto_v4_local(&key, &wrong_header, implicit).unwrap_err(),
+            AuthError::Primitive(PrimitiveError::InvalidPasetoHeader)
         );
 
         // فصل النطاق في PAE يمنع غموض اللصق

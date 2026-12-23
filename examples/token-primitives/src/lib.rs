@@ -47,10 +47,11 @@ use chacha20::{
     cipher::{KeyIvInit, StreamCipher},
 };
 use hmac::Hmac;
+pub use secret_primitives::{SecretBuffer, SecretKeyBytes};
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
 use std::marker::PhantomData;
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// نوع `HMAC-SHA256` المشترك عبر حزم مساحة العمل.
@@ -119,25 +120,60 @@ impl KeyDomain for ApiKeyPepperDomain {
 /// // ❌ خطأ ترجمة E0308: لا يمكن تمرير Hs256Key حيث يُتوقّع PasetoLocalKey
 /// take_paseto(&hs_key);
 /// ```
+///
+/// كما يمنع المقارنة قصيرة الدائرة (`==`) وقت الترجمة لصالح [`ConstantTimeEq`]:
+///
+/// ```compile_fail,E0369
+/// use token_primitives::PasetoLocalKey;
+///
+/// let a = PasetoLocalKey::new([0x11; 32]);
+/// let b = PasetoLocalKey::new([0x11; 32]);
+/// // ❌ خطأ ترجمة E0369: SecretKey32 لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+/// let _ = a == b;
+/// ```
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey32<Domain> {
-    bytes: [u8; 32],
+    inner: SecretKeyBytes<32>,
     #[zeroize(skip)]
     _domain: PhantomData<fn() -> Domain>,
 }
 
 impl<Domain> SecretKey32<Domain> {
     /// ينشئ مفتاحًا سريًا بطول 32 بايت محميًا بـ `ZeroizeOnDrop`.
-    pub fn new(bytes: [u8; 32]) -> Self {
+    pub const fn new(bytes: [u8; 32]) -> Self {
         Self {
-            bytes,
+            inner: SecretKeyBytes::new(bytes),
             _domain: PhantomData,
         }
     }
 
+    /// يهيّئ `[0u8; 32]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
+        Self {
+            inner: SecretKeyBytes::from_writer(fill),
+            _domain: PhantomData,
+        }
+    }
+
+    /// يهيّئ `[0u8; 32]` في الموضع عبر دالة قد تفشل؛ وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا.
+    pub fn try_from_writer<E>(
+        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            inner: SecretKeyBytes::try_from_writer(fill)?,
+            _domain: PhantomData,
+        })
+    }
+
     /// يعير بايتات المفتاح لبدائيات التوقيع والاشتقاق والتشفير دون نسخ.
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.bytes
+        self.inner.as_bytes()
+    }
+}
+
+impl<Domain> ConstantTimeEq for SecretKey32<Domain> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.inner.ct_eq(&other.inner)
     }
 }
 
@@ -351,16 +387,16 @@ fn compute_paseto_v4_local_tag(
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<[u8; PASETO_V4_LOCAL_TAG_LEN], PrimitiveError> {
-    let pre_auth = pae_encode(&[
+    let pre_auth = SecretBuffer::new(pae_encode(&[
         PASETO_V4_LOCAL_HEADER.as_bytes(),
         nonce,
         ciphertext,
         footer,
         implicit_assertion,
-    ])?;
+    ])?);
     let mut mac =
         Blake2bMac256::new_from_slice(auth_key).expect("BLAKE2b-256 accepts 32-byte keys");
-    mac.update(&pre_auth);
+    mac.update(pre_auth.as_bytes());
     let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
     FixedOutput::finalize_into(mac, (&mut tag).into());
     Ok(tag)
@@ -383,7 +419,7 @@ pub fn seal_paseto_v4_local(
 ) -> Result<String, PrimitiveError> {
     let (enc_key, xnonce_bytes, auth_key) = derive_paseto_v4_local_keys(key, nonce);
 
-    let mut ciphertext = plaintext.to_vec();
+    let mut ciphertext = Zeroizing::new(plaintext.to_vec());
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
         .try_apply_keystream(&mut ciphertext)
@@ -409,15 +445,13 @@ pub fn seal_paseto_v4_local(
 
 /// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 ///
-/// **ملاحظة أمنية (تصفير الأسرار في الذاكرة):** تُعيد هذه الدالة النص الصريح كـ `Vec<u8>` عادي
-/// للتوافق المرن مع الطبقات الأعلى؛ عند التعامل مع بيانات حساسة أو أسرار داخل الحمولة، لفّ
-/// المتجه المُعاد فورًا داخل [`zeroize::Zeroizing<Vec<u8>>`](zeroize::Zeroizing) لضمان تصفير
-/// بايتاته تلقائيًا عند التحرير (`Drop`).
+/// تعيد الدالة النص الصريح داخل [`SecretBuffer`] (`ZeroizeOnDrop` مع حجب `Debug` ومنع `==`
+/// قصيرة الدائرة) إلى جانب التذييل غير المشفّر (`Vec<u8>`).
 pub fn open_paseto_v4_local(
     key: &PasetoLocalKey,
     token: &str,
     implicit_assertion: &[u8],
-) -> Result<(Vec<u8>, Vec<u8>), PrimitiveError> {
+) -> Result<(SecretBuffer, Vec<u8>), PrimitiveError> {
     let rest = token
         .strip_prefix(PASETO_V4_LOCAL_HEADER)
         .ok_or(PrimitiveError::InvalidPasetoHeader)?;
@@ -456,13 +490,13 @@ pub fn open_paseto_v4_local(
         return Err(PrimitiveError::PasetoDecryptionFailed);
     }
 
-    let mut plaintext = ciphertext.to_vec();
+    let mut plaintext = Zeroizing::new(ciphertext.to_vec());
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
         .try_apply_keystream(&mut plaintext)
         .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
 
-    Ok((plaintext, footer))
+    Ok((SecretBuffer::new(std::mem::take(&mut *plaintext)), footer))
 }
 
 /// يتحقق من مطابقة `code_verifier` لقيود RFC 7636 (الطول `43..=128` وأحرف `unreserved` فقط).
@@ -593,7 +627,9 @@ mod tests {
         assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
 
         let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
-        assert_eq!(pt, payload);
+        assert_eq!(pt.as_bytes(), payload);
+        assert_eq!(format!("{pt:?}"), "SecretBuffer([REDACTED])");
+        assert!(!format!("{pt:?}").contains("user-42"));
         assert_eq!(decoded_footer, footer);
 
         // العبث بوسم BLAKE2b-256
@@ -607,17 +643,17 @@ mod tests {
             base64url_encode(&body)
         );
         assert_eq!(
-            open_paseto_v4_local(&key, &tampered_tag, implicit),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&key, &tampered_tag, implicit).unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
 
         assert_eq!(
-            open_paseto_v4_local(&key, &token, b"tenant=other"),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&key, &token, b"tenant=other").unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
         assert_eq!(
-            open_paseto_v4_local(&key, "v2.local.abc", implicit),
-            Err(PrimitiveError::InvalidPasetoHeader)
+            open_paseto_v4_local(&key, "v2.local.abc", implicit).unwrap_err(),
+            PrimitiveError::InvalidPasetoHeader
         );
     }
 
@@ -632,10 +668,9 @@ mod tests {
         let expected_4e1 = "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACJ9-FQi28Bj60m8wi4FU0K5kNSrzOWAn0jlvUK52fM_A";
         let tok_4e1 = seal_paseto_v4_local(&key, &nonce_zero, b"", b"", b"").unwrap();
         assert_eq!(tok_4e1, expected_4e1);
-        assert_eq!(
-            open_paseto_v4_local(&key, expected_4e1, b"").unwrap(),
-            (Vec::new(), Vec::new())
-        );
+        let (pt_4e1, footer_4e1) = open_paseto_v4_local(&key, expected_4e1, b"").unwrap();
+        assert!(pt_4e1.is_empty());
+        assert!(footer_4e1.is_empty());
 
         // 4-E-5: حمولة مع تذييل وبدون ادعاء ضمني
         let nonce_5: [u8; 32] = [
@@ -648,10 +683,9 @@ mod tests {
         let expected_4e5 = "v4.local.RXQsl21oT_hOvcDeWYCal82i9kyE_aGbDt56TCgxIxxEwglrNPoNKK5hze3aGsXm9duFHfVDd7tvb5QCXS4wcqDv3HwJey7I29wr7p4HOB2Sk4qXR7_16--D1scu6kL7g7QaHRu_9mIa3n2WCDjtd8E7sEcVvmsICLMtqUHKCsq75f7heg.eyJraWQiOiJ6VmhNaVBCUDlmUXAyUnp2ak9yaWVudG9oUUNycGExNnZjbkFlcm9HSndSdCJ9";
         let tok_4e5 = seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, b"").unwrap();
         assert_eq!(tok_4e5, expected_4e5);
-        assert_eq!(
-            open_paseto_v4_local(&key, expected_4e5, b"").unwrap(),
-            (payload_5.to_vec(), footer_5.to_vec())
-        );
+        let (pt_4e5, footer_4e5) = open_paseto_v4_local(&key, expected_4e5, b"").unwrap();
+        assert_eq!(pt_4e5.as_bytes(), payload_5);
+        assert_eq!(footer_4e5, footer_5);
 
         // 4-E-6: حمولة مع تذييل وادعاء ضمني
         let implicit_6 = br#"{"test-vector":"4-E-6"}"#;
@@ -659,10 +693,9 @@ mod tests {
         let tok_4e6 =
             seal_paseto_v4_local(&key, &nonce_5, payload_5, footer_5, implicit_6).unwrap();
         assert_eq!(tok_4e6, expected_4e6);
-        assert_eq!(
-            open_paseto_v4_local(&key, expected_4e6, implicit_6).unwrap(),
-            (payload_5.to_vec(), footer_5.to_vec())
-        );
+        let (pt_4e6, footer_4e6) = open_paseto_v4_local(&key, expected_4e6, implicit_6).unwrap();
+        assert_eq!(pt_4e6.as_bytes(), payload_5);
+        assert_eq!(footer_4e6, footer_5);
     }
 
     #[test]
@@ -672,8 +705,8 @@ mod tests {
             let short_body = vec![0xAAu8; len];
             let token = format!("{PASETO_V4_LOCAL_HEADER}{}", base64url_encode(&short_body));
             assert_eq!(
-                open_paseto_v4_local(&key, &token, b""),
-                Err(PrimitiveError::PasetoPayloadTooShort)
+                open_paseto_v4_local(&key, &token, b"").unwrap_err(),
+                PrimitiveError::PasetoPayloadTooShort
             );
         }
     }
@@ -690,19 +723,56 @@ mod tests {
     }
 
     #[test]
-    fn secret_key32_aliases_redact_debug_and_zeroize() {
+    fn secret_key32_aliases_redact_debug_zeroize_and_support_ct_eq_and_writers() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<PasetoLocalKey>();
+        assert_zeroize_on_drop::<Hs256Key>();
+        assert_zeroize_on_drop::<ApiKeyPepper>();
+        assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<SecretKeyBytes<32>>();
+
         let mut paseto_key = PasetoLocalKey::new([0xCDu8; 32]);
+        let paseto_same = PasetoLocalKey::from_writer(|out| out.fill(0xCD));
+        let paseto_diff = PasetoLocalKey::try_from_writer::<&str>(|out| {
+            out.fill(0xCE);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(format!("{paseto_key:?}"), "PasetoLocalKey([REDACTED])");
+        assert!(bool::from(paseto_key.ct_eq(&paseto_same)));
+        assert!(!bool::from(paseto_key.ct_eq(&paseto_diff)));
+        let paseto_err: Result<PasetoLocalKey, &str> = PasetoLocalKey::try_from_writer(|out| {
+            out[0] = 0xFF;
+            Err("kdf failure")
+        });
+        assert_eq!(paseto_err.unwrap_err(), "kdf failure");
         paseto_key.zeroize();
         assert_eq!(paseto_key.as_bytes(), &[0u8; 32]);
 
         let mut hs_key = Hs256Key::new([0xABu8; 32]);
+        let hs_same = Hs256Key::from_writer(|out| out.fill(0xAB));
+        let hs_diff = Hs256Key::try_from_writer::<&str>(|out| {
+            out.fill(0xAC);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(format!("{hs_key:?}"), "Hs256Key([REDACTED])");
+        assert!(bool::from(hs_key.ct_eq(&hs_same)));
+        assert!(!bool::from(hs_key.ct_eq(&hs_diff)));
         hs_key.zeroize();
         assert_eq!(hs_key.as_bytes(), &[0u8; 32]);
 
         let mut pepper = ApiKeyPepper::new([0xEFu8; 32]);
+        let pepper_same = ApiKeyPepper::from_writer(|out| out.fill(0xEF));
+        let pepper_diff = ApiKeyPepper::try_from_writer::<&str>(|out| {
+            out.fill(0xEE);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
+        assert!(bool::from(pepper.ct_eq(&pepper_same)));
+        assert!(!bool::from(pepper.ct_eq(&pepper_diff)));
         pepper.zeroize();
         assert_eq!(pepper.as_bytes(), &[0u8; 32]);
     }

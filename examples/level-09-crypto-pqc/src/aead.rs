@@ -7,25 +7,33 @@ use aes_gcm::{
 };
 pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};
 use std::fmt;
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`.
+/// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
+/// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
+///
+/// ```compile_fail,E0369
+/// use level_09_crypto_pqc::aead::SecretKey;
+///
+/// let a = SecretKey::new([0x11u8; 32]);
+/// let b = SecretKey::new([0x11u8; 32]);
+/// // ❌ خطأ ترجمة E0369: SecretKey لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+/// let _ = a == b;
+/// ```
 #[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey([u8; 32]);
+pub struct SecretKey(SecretKeyBytes<32>);
 
 impl SecretKey {
     /// ينشئ مفتاحًا سريًا محميًا بـ `ZeroizeOnDrop`.
-    pub fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(SecretKeyBytes::new(bytes))
     }
 
     /// ينشئ مفتاحًا سريًا بتهيئة `[0u8; 32]` مباشرة داخل `SecretKey` وملء البايتات في الموضع
     /// دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
     pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
-        let mut key = Self([0u8; 32]);
-        fill(&mut key.0);
-        key
+        Self(SecretKeyBytes::from_writer(fill))
     }
 
     /// ينشئ مفتاحًا سريًا بملء البايتات في الموضع عبر دالة قد تفشل؛
@@ -33,14 +41,18 @@ impl SecretKey {
     pub fn try_from_writer<E>(
         fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
     ) -> Result<Self, E> {
-        let mut key = Self([0u8; 32]);
-        fill(&mut key.0)?;
-        Ok(key)
+        Ok(Self(SecretKeyBytes::try_from_writer(fill)?))
     }
 
     /// يعير بايتات المفتاح للاستخدام المباشر في بدائيات التشفير دون نسخ غير ضروري.
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        self.0.as_bytes()
+    }
+}
+
+impl ConstantTimeEq for SecretKey {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.0.ct_eq(&other.0)
     }
 }
 
@@ -91,12 +103,26 @@ pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
 /// // ❌ خطأ ترجمة E0599: `NonceSequence` لا يطبّق `Clone` لمنع تكرار الـ Nonce
 /// let _dup = nonces.clone();
 /// ```
-#[derive(Debug)]
+#[derive(ZeroizeOnDrop)]
 pub struct NonceSequence {
-    static_iv: [u8; 12],
+    static_iv: SecretKeyBytes<12>,
+    #[zeroize(skip)]
     next_seq: Option<u64>,
+    #[zeroize(skip)]
     emitted: u64,
+    #[zeroize(skip)]
     max_messages: u64,
+}
+
+impl fmt::Debug for NonceSequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NonceSequence")
+            .field("static_iv", &"[REDACTED]")
+            .field("next_seq", &self.next_seq)
+            .field("emitted", &self.emitted)
+            .field("max_messages", &self.max_messages)
+            .finish()
+    }
 }
 
 impl NonceSequence {
@@ -109,7 +135,7 @@ impl NonceSequence {
     /// ينشئ مولّد `Nonce` يبدأ من `0` مع سقف رسائل مخصّص (`max_messages`) يفرض إعادة توليد المفتاح عند بلوغه.
     pub fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
         Self {
-            static_iv,
+            static_iv: SecretKeyBytes::new(static_iv),
             next_seq: Some(0),
             emitted: 0,
             max_messages,
@@ -120,7 +146,7 @@ impl NonceSequence {
     /// مع الإبقاء على سقف [`DEFAULT_MAX_MESSAGES`].
     pub fn starting_at(static_iv: [u8; 12], start_seq: u64) -> Self {
         Self {
-            static_iv,
+            static_iv: SecretKeyBytes::new(static_iv),
             next_seq: Some(start_seq),
             emitted: 0,
             max_messages: DEFAULT_MAX_MESSAGES,
@@ -146,7 +172,7 @@ impl NonceSequence {
         let seq = self.next_seq.ok_or(AeadError::NonceOverflow)?;
         self.next_seq = seq.checked_add(1);
         self.emitted += 1;
-        Ok((derive_nonce(&self.static_iv, seq), seq))
+        Ok((derive_nonce(self.static_iv.as_bytes(), seq), seq))
     }
 }
 
@@ -270,6 +296,11 @@ mod tests {
     #[test]
     fn secret_key_debug_redacts_material_and_zeroizes_explicitly() {
         let mut key = SecretKey::new([0xDEu8; 32]);
+        let same_key = SecretKey::new([0xDEu8; 32]);
+        let diff_key = SecretKey::new([0xDFu8; 32]);
+        assert!(bool::from(key.ct_eq(&same_key)));
+        assert!(!bool::from(key.ct_eq(&diff_key)));
+
         let rendered = format!("{key:?}");
         assert_eq!(rendered, "SecretKey([REDACTED])");
         assert!(!rendered.contains("222"));
@@ -286,11 +317,37 @@ mod tests {
         assert_zeroize_on_drop::<SecretKey>();
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<NonceSequence>();
 
         let buf = SecretBuffer::new(b"sensitive-aead-plaintext".to_vec());
         let rendered = format!("{buf:?}");
         assert_eq!(rendered, "SecretBuffer([REDACTED])");
         assert!(!rendered.contains("sensitive-aead-plaintext"));
+    }
+
+    #[test]
+    fn nonce_sequence_implements_zeroize_on_drop_and_redacts_static_iv_in_debug() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<NonceSequence>();
+
+        let iv = [
+            0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
+        ];
+        let mut seq = NonceSequence::with_limit(iv, 16);
+        let _ = seq.next_nonce().unwrap();
+
+        let rendered = format!("{seq:?}");
+        assert!(rendered.contains("NonceSequence"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("emitted: 1"));
+        assert!(rendered.contains("max_messages: 16"));
+        for byte in iv {
+            assert!(
+                !rendered.contains(&byte.to_string()),
+                "Debug output leaked static_iv byte {byte}: {rendered}"
+            );
+        }
     }
 
     #[test]
