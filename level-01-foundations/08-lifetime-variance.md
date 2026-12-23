@@ -131,11 +131,11 @@ fn main() {
 | **`PhantomData<*const T>`** | — | **Covariant** | تباين طردي بلا ملكية Drop Check (لكن يلغي `Send`/`Sync`) |
 | **`PhantomData<*mut T>`** | — | **Invariant** | تباين ثابت بلا ملكية Drop Check (ويلغي `Send`/`Sync`) |
 
-- **تمييز مهم (`PhantomPinned` لا `PhantomData`):** يتحكم `PhantomData<...>` في التباين و`Send`/`Sync` و`dropck`، لكنه **لا يُلغي السمة التلقائية `Unpin`**؛ إذا أردت جعل هيكل ما `!Unpin` (للأنواع ذاتية الإشارة والـ `Pin`)، أضف الحقل **`std::marker::PhantomPinned`** (بحجم 0 بايت أيضًا).
+- **قاعدة `Unpin` مع `PhantomData<T>` و `PhantomPinned`:** يرث `PhantomData<T>` السمة التلقائية **`Unpin`** من معامل النوع `T`؛ لذا يُلغي كلٌّ من **`PhantomData<PhantomPinned>`** و **`PhantomData<(*mut u8, PhantomPinned)>`** سمة `Unpin` (كما في `OpaqueCtx` في الدرس `7.3`)، بينما يبقى **`PhantomData<*mut T>`** متّسمًا بـ `Unpin` لأن `*mut T: Unpin`. لإخراج هيكل من `Unpin` (للأنواع ذاتية الإشارة و `Pin`)، استخدم **`std::marker::PhantomPinned`** مباشرةً كحقل أو داخل `PhantomData<...>` (كلاهما بحجم 0 بايت).
 
 ### فخّ `IterMut<'a, T>` عند إغفال `PhantomData<&'a mut T>`
 
-إذا بنيت مكرّرًا تعديليًا فوق مؤشّر خام `*const T` (أو `*mut T` مع `PhantomData<&'a T>`) دون **`PhantomData<&'a mut T>`**، فسيرث الهيكل تباينًا **طرديًا (`Covariant`)** خاطئًا في `T` (أو يفقد ربط `'a`)، فيسمح بتقصير `IterMut<'a, &'static str>` إلى `IterMut<'a, &'short str>` ثم الكتابة فيها بمرجع قصير العمر عبر `&mut T` (**Use-After-Free**)! لذلك يجب أن يحمل أي مكرّر تعديلي `PhantomData<&'a mut T>` ليفرض **الثبات (`Invariant`)** في `T`:
+إذا بنيت مكرّرًا تعديليًا فوق مؤشّر طردي مثل `*const T` أو `NonNull<T>` مع `PhantomData<&'a T>` (أو `PhantomData<&'a ()>`) دون **`PhantomData<&'a mut T>`**، فسيرث الهيكل تباينًا **طرديًا (`Covariant`)** خاطئًا في `T` (بخلاف `*mut T` الثابت أصلًا في `T`، والذي يظل محتاجًا لـ `PhantomData<&'a mut T>` لربط `'a` والملكية المنطقية للاستعارة)، فيسمح بتقصير `IterMut<'a, &'static str>` إلى `IterMut<'a, &'short str>` ثم الكتابة فيها بمرجع قصير العمر عبر `&mut T` (**Use-After-Free**)! لذلك يجب أن يحمل أي مكرّر تعديلي `PhantomData<&'a mut T>` ليفرض **الثبات (`Invariant`)** في `T` ويربط `'a`:
 
 ```rust
 use std::marker::PhantomData;

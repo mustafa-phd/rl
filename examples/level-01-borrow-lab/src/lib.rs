@@ -3,6 +3,41 @@
 //! - [`parser`]: مدد صلاحية صريحة (`EventView<'a>`, `ParserCursor<'a>`) وتقسيم شرائح صفري النسخ وحدود `UTF-8`.
 //! - [`normalize`]: حجب الأسرار بالنسخ عند الكتابة (`Cow<'a, str>`).
 //! - [`session`]: التعديل الداخلي (`RefCell<AuditMetrics>`) عبر `&self` دون تعطيل القراءة المرجعية.
+//!
+//! ## فحوصات ترجمة لقواعد `PhantomData` (`Unpin` والتباين)
+//!
+//! يتحقق هذا الاختبار من أن `PhantomData<(*mut u8, PhantomPinned)>` يُلغي `Unpin`:
+//!
+//! ```compile_fail,E0277
+//! use std::marker::{PhantomData, PhantomPinned};
+//!
+//! struct OpaqueCtx {
+//!     _data: [u8; 0],
+//!     _marker: PhantomData<(*mut u8, PhantomPinned)>,
+//! }
+//!
+//! fn require_unpin<T: Unpin>() {}
+//!
+//! require_unpin::<OpaqueCtx>();
+//! ```
+//!
+//! ويتحقق هذا الاختبار من أن `*mut T` مع `PhantomData<&'a T>` يبقى ثابتًا (`Invariant`) في `T`
+//! ولا يقبل تقصير `&'static str` إلى `&'b str`:
+//!
+//! ```compile_fail
+//! use std::marker::PhantomData;
+//!
+//! struct MutPtrWithSharedPhantom<'a, T> {
+//!     _ptr: *mut T,
+//!     _marker: PhantomData<&'a T>,
+//! }
+//!
+//! fn shrink<'a, 'b>(
+//!     w: MutPtrWithSharedPhantom<'a, &'static str>,
+//! ) -> MutPtrWithSharedPhantom<'a, &'b str> {
+//!     w
+//! }
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -127,5 +162,35 @@ malformed_line_without_delimiters
         assert_eq!(metrics.previews_rendered, 1);
         assert_eq!(metrics.zero_copy_events, 1);
         assert_eq!(metrics.redacted_events, 1);
+    }
+
+    #[test]
+    fn phantom_data_unpin_and_nonnull_covariance_rules() {
+        use std::marker::PhantomData;
+        use std::ptr::NonNull;
+
+        fn assert_unpin<T: Unpin>() {}
+
+        // `PhantomData<*mut T>` يبقى `Unpin` لأن `*mut T: Unpin`.
+        assert_unpin::<PhantomData<*mut u8>>();
+
+        // `NonNull<T>` + `PhantomData<&'a T>` طردي (`Covariant`) في `T`.
+        struct CovariantNonNull<'a, T> {
+            ptr: NonNull<T>,
+            _marker: PhantomData<&'a T>,
+        }
+
+        fn shrink_covariant<'a, 'b>(
+            w: CovariantNonNull<'a, &'static str>,
+        ) -> CovariantNonNull<'a, &'b str> {
+            w
+        }
+
+        let wrapper: CovariantNonNull<'static, &'static str> = CovariantNonNull {
+            ptr: NonNull::dangling(),
+            _marker: PhantomData,
+        };
+        let narrowed: CovariantNonNull<'_, &str> = shrink_covariant(wrapper);
+        assert_eq!(narrowed.ptr, NonNull::dangling());
     }
 }
