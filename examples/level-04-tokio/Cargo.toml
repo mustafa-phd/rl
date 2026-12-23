@@ -12,5 +12,8 @@ thiserror = { workspace = true }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [lints]
 workspace = true
