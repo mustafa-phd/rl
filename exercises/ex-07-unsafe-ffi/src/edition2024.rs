@@ -21,11 +21,38 @@ pub unsafe fn swap_with_raw_ptrs<T>(a: *mut T, b: *mut T) {
     todo!("نفّذ التبديل بالمؤشرات الخام داخل كتلة unsafe صريحة")
 }
 
-/// أضف `delta` إلى `value` عبر مؤشر خام مشتق بـ `&raw mut` ثم اقرأ النتيجة عبر `&raw const`
-/// دون تداخل عمري المؤشرين عبر الكتابة تحت Miri.
+/// قيمة عددية مغلَّفة غير قابلة للنسخ (`!Copy`) تُستخدم داخل [`PackedCounter`] لفرض الوصول
+/// عبر المؤشرات الخام والقراءة/الكتابة غير المحاذاتين بدل النسخ الضمني أو المراجع المحظورة `E0793`.
+#[repr(transparent)]
+pub struct PackedU64(u64);
+
+impl PackedU64 {
+    /// أنشئ قيمة `PackedU64` جديدة.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// استخرج القيمة العددية الكامنة باستهلاك الغلاف.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// عدّاد مضغوط بلا حشو (`padding`) حيث يكون الحقل `total` غير محاذٍ على 8 بايت،
+/// مما يمنع أخذ مرجع `&` أو `&mut` مباشر إليه (خطأ الترجمة `E0793`) ويفرض استخدام
+/// معاملي `&raw mut` و `&raw const` مع القراءة والكتابة غير المحاذاتين.
+#[repr(C, packed)]
+pub struct PackedCounter {
+    pub tag: u8,
+    pub total: PackedU64,
+}
+
+/// أضف `delta` بالجمع الملتفّ إلى الحقل غير المحاذى `counter.total` عبر `&raw mut` والكتابة
+/// غير المحاذاة، ثم اقرأ النتيجة عبر `&raw const` والقراءة غير المحاذاة دون إنشاء أي مرجع
+/// `&` أو `&mut` للحقل المضغوط ودون تداخل عمري المؤشرين عبر الكتابة تحت Miri.
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
-pub fn increment_via_raw_mut(value: &mut u64, delta: u64) -> u64 {
-    todo!("حدّث القيمة ثم اقرأها بمؤشرات خام متتابعة دون ترادف")
+pub fn increment_via_raw_mut(counter: &mut PackedCounter, delta: u64) -> u64 {
+    todo!("حدّث الحقل المضغوط عبر &raw mut ثم اقرأه عبر &raw const بقراءة وكتابة غير محاذاتين")
 }
 
 /// أضف `delta` بالجمع الملتفّ (`wrapping`) إلى العداد العالمي `RAW_LAB_COUNTER` عبر مؤشرات خام
@@ -90,11 +117,21 @@ mod tests {
 
     #[test]
     fn increment_via_raw_mut_updates_and_reads_value() {
-        let mut total = 10u64;
-        assert_eq!(increment_via_raw_mut(&mut total, 0), 10);
-        assert_eq!(increment_via_raw_mut(&mut total, 5), 15);
-        assert_eq!(increment_via_raw_mut(&mut total, 27), 42);
-        assert_eq!(total, 42);
+        assert_eq!(std::mem::size_of::<PackedCounter>(), 9);
+        assert_eq!(std::mem::align_of::<PackedCounter>(), 1);
+
+        let mut counter = PackedCounter {
+            tag: 7,
+            total: PackedU64::new(10),
+        };
+        assert_eq!(increment_via_raw_mut(&mut counter, 0), 10);
+        assert_eq!(increment_via_raw_mut(&mut counter, 5), 15);
+        assert_eq!(increment_via_raw_mut(&mut counter, 27), 42);
+        let tag = counter.tag;
+        assert_eq!(tag, 7);
+        // SAFETY: `&raw const counter.total` مؤشر صالح لقيمة `PackedU64` مهيأة تُقرأ دون محاذاة.
+        let final_total = unsafe { (&raw const counter.total).read_unaligned() }.get();
+        assert_eq!(final_total, 42);
     }
 
     #[test]

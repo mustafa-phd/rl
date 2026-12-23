@@ -786,9 +786,10 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 /// `UnsafeCell` صلاحية القراءة عبر `ptr` سليمة عند استدعاء [`Self::as_bytes`]`(Pin<&Self>)`.
 ///
 /// # سلامة الترادف (لماذا `Pin<Rc<Self>>` بدلًا من `Self` أو `Pin<Box<Self>>`؟)
-/// - لا يكفي `!Unpin` (`PhantomPinned`) وحده لإلغاء سمة **`noalias` / `Unique`** التي يفرضها
-///   LLVM ونموذجا **Stacked Borrows** و **Tree Borrows** على أي مرجع **`&mut Self`** (بما في ذلك
-///   الغلاف الشفاف `Pin<&mut Self>`).
+/// - يعطّل `rustc` حاليًا سمة **`noalias`** في LLVM على **`&mut T`** عندما يكون **`T: !Unpin`**
+///   كحلٍّ مؤقت بانتظار استقرار **`UnsafePinned<T>`** (RFC 3467)، لكن نموذجي **Stacked Borrows**
+///   و **Tree Borrows** لا يزالان يعاملان أي مرجع **`&mut Self`** (بما في ذلك الغلاف الشفاف
+///   `Pin<&mut Self>`) بوسم **`Unique`**.
 /// - لو أُعيد `Self` بالقيمة أو `Pin<Box<Self>>`، لأمكن لأي مستدعٍ آمن استدعاء `as_mut()`
 ///   (لأن `Box<T>` يطبّق `DerefMut`) أو نقل `Box<Self>` مما يعيد وسم كامل الهيكل بـ `Unique`
 ///   ويُبطِل المؤشّر الذاتي `ptr` تحت **Stacked Borrows** حتى دون نقل الكائن الفعلي.

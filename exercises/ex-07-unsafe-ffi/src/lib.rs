@@ -40,8 +40,8 @@ pub mod observability;
 pub mod pointers;
 
 pub use edition2024::{
-    bump_static_mut_counter, double_via_safe_extern_c, increment_via_raw_mut,
-    rl_ed2024_double_wrapping, swap_with_raw_ptrs,
+    PackedCounter, PackedU64, bump_static_mut_counter, double_via_safe_extern_c,
+    increment_via_raw_mut, rl_ed2024_double_wrapping, swap_with_raw_ptrs,
 };
 pub use ffi::{
     FFI_ERR_NULL, FFI_ERR_PANIC, FFI_OK, FfiError, FfiInspectResult, FfiStatus, OpaqueCContext,
