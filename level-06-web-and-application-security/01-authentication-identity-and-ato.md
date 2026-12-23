@@ -149,6 +149,7 @@ fn main() {
 
 ```rust,ignore
 // [خارجي: يتطلب jsonwebtoken و subtle و serde (ميزة derive)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{decode, decode_header, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use subtle::ConstantTimeEq;
 
@@ -166,6 +167,8 @@ struct Claims {
     aud: Audience,
     exp: u64,
     nbf: u64,
+    #[serde(default)] // في الإنتاج: ارفض "iat": null صراحةً عبر token_primitives::deserialize_non_null_u64
+    iat: Option<u64>,
     tenant_id: String,
 }
 
@@ -202,6 +205,15 @@ fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebt
     if data.claims.nbf >= data.claims.exp {
         return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
     }
+    if let Some(iat) = data.claims.iat {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?
+            .as_secs();
+        if iat >= data.claims.exp || iat > now.saturating_add(validation.leeway) {
+            return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+        }
+    }
     Ok(data.claims)
 }
 
@@ -209,6 +221,11 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 ```
+
+**نقطة فحص قبل الخطأ القريب:**
+- **إغلاق النوافذ الزمنية الشاذة (`nbf < exp` و`iat`):** فحص `nbf >= exp` يمنع قبول نافذة `[nbf, exp)` فارغة أو معكوسة تحت هامش `2 * leeway`، بينما يرفض `iat >= exp` و`iat > now.saturating_add(30)` الرموز الصادرة في المستقبل دون فيضان حسابي.
+- **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
+- **توقّع الخطأ القريب:** عند تمرير `&AuthSession<PasswordVerified>` إلى دالة تتطلب `&AuthSession<MfaVerified>`، في أي مرحلة يُرفَض الخطأ؟
 
 ### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
 
@@ -274,7 +291,7 @@ fn main() {
 | **خلط `RS256 → HS256`** | يغيّر المهاجم `alg` إلى `HS256` ويوقّع الرمز باستخدام **المفتاح العام (Public Key)** كسرّ HMAC؛ الخادم يمرّر المفتاح العام نفسه لدالة التحقق فينجح التوقيع! | استخراج `JWKS` العام وتوقيع رمز `HS256` به | فصل أنواع المفاتيح (`DecodingKey::from_rsa_pem` فقط مع `Algorithm::RS256`)؛ عدم خلط خوارزميات متماثلة وغير متماثلة في نفس نقطة التحقق |
 | **حقن `kid` / `jku` / `x5u`** | حقن `kid: "."` أو `kid: "../../dev/null"` (توقيع بمفتاح فارغ) أو `kid: "' UNION SELECT 'secret'"` أو توجيه `jku`/`x5u` لخادم المهاجم لجلب مفاتيحه | فحص قبول `jku`/`x5u` خارجي أو مضيف IPv6 غير محصور بأقواس أو `kid == "."` أو رموز مسار/SQL في `kid` | رفض `jku`/`x5u` افتراضيًا (ورفض الحقول المجهولة بـ `#[serde(deny_unknown_fields)]`)؛ وعند السماح بها عبر `is_allowed_https_url_with_ports` يُفرَض `https://` والتحقق المعياري من قائمة المضيفين (بما فيها `IPv6` المحصور بأقواس `[...]`) والمنافذ غير الصفرية؛ ورفض `kid == "."` وفحص محارف `kid` ضد خريطة مفاتيح محلية ثابتة |
 | **تجاهل `crit` أو خلط `typ`** | حقن `crit: null` أو `crit: []` أو امتداد غير مدعوم لتجاوز قيد أمني (RFC 7515 §4.1.11)، أو تمرير `ID Token` مكان `Access Token` | إرسال `crit: null` / `crit: []` أو `typ: "id_token"` نحو API يتوقع `at+jwt` | رفض `crit: null` و`crit: []` وأي `crit` غير مدعوم بفشل مغلق (`deserialize_non_null_crit`)، ومقارنة `typ` دون حساسية لحالة الأحرف (`AT+JWT` يطابق `at+jwt` وفق RFC 9068) |
-| **غياب `exp`/`iss`/`aud` أو `nbf`/`iat` بـ `null` أو تراخي الساعة** | إعادة استخدام رمز منتهٍ أو صادر لتطبيق آخر (`Cross-Service Token Replay`) أو تمرير `"nbf": null` / `"iat": null` لتجاوز فحص الصلاحية | تمرير رمز من خدمة أخرى أو بدون `exp` أو بـ `nbf: null` / `iat: null` أو بهامش ساعة مفرط | إلزام `exp`/`nbf`/`iss`/`aud`/`sub` مع هامش ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS`) ورفض `null` الصريح للمطالبات الاختيارية `nbf`/`iat` عبر `deserialize_non_null_u64` مع `skip_serializing_if = "Option::is_none"` ومدة حياة قصيرة (5–15 دقيقة) مع تدوير `Refresh Token` |
+| **غياب `exp`/`iss`/`aud` أو نافذة معكوسة (`nbf >= exp`) أو `iat` مستقبلي أو `null`** | إعادة استخدام رمز منتهٍ أو من خدمة أخرى (`Cross-Service Replay`)، أو نافذة `[nbf, exp)` فارغة/معكوسة تُقبَل تحت `2 * leeway`، أو `iat` مستقبلي/بعد `exp`، أو تمرير `"nbf": null` / `"iat": null` | تمرير رمز من خدمة أخرى أو بلا `exp` أو بـ `nbf >= exp` أو `iat >= exp` أو `iat > now + 30s` أو `nbf`/`iat: null` أو هامش ساعة مفرط | إلزام `exp`/`nbf`/`iss`/`aud`/`sub` وتوحيد الفحص الزمني عبر `token_primitives::validate_jwt_temporal_claims` (`leeway <= 30s` عبر `DEFAULT_JWT_MAX_LEEWAY_SECS`، و`nbf < exp`، و`iat < exp`، و`iat <= now + leeway` بحسابات مشبعة)، ورفض `null` الصريح عبر `deserialize_non_null_u64` مع `skip_serializing_if = "Option::is_none"` ومدة حياة قصيرة (5–15 دقيقة) مع تدوير `Refresh Token` |
 
 ### 3. ثغرات `SAML → ATO` ومعرّف تطبيق `Okta` المشترك (`Shared Okta App ID`)
 

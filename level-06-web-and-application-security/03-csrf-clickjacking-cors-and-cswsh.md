@@ -125,7 +125,7 @@ fn main() {
 ```rust,ignore
 // [خارجي: يتطلب hmac, sha2, subtle, axum, tower_http]
 use axum::http::{header, HeaderValue, Method};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tower_http::cors::CorsLayer;
@@ -135,9 +135,9 @@ type HmacSha256 = Hmac<Sha256>;
 fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
     // إدراج الطول (Length-Prefixed) يمنع تضارب حدود السلاسل بين session_id و nonce
-    mac.update(&(session_id.len() as u32).to_be_bytes());
+    mac.update(&(session_id.len() as u64).to_be_bytes());
     mac.update(session_id.as_bytes());
-    mac.update(&(nonce.len() as u32).to_be_bytes());
+    mac.update(&(nonce.len() as u64).to_be_bytes());
     mac.update(nonce.as_bytes());
     mac.finalize().into_bytes().to_vec()
 }
