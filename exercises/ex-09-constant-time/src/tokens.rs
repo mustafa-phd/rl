@@ -4,7 +4,8 @@
 //! 1. **التحقق الصارم من ترويسة `JWT` (`validate_jwt_header`):** رفض `alg: none` وأي خوارزمية
 //!    غير `"HS256"`، ورفض أي معرّف مفتاح `kid` غير مثبّت (`pinned_kid`) أو غير آمن (`UnsafeKid`).
 //! 2. **التحقق من مطالبات `JWT` (`validate_jwt_claims`):** فحص `iss` و `aud` و `exp` و `nbf` و `iat`
-//!    بفشل مغلق (`nbf < exp` وحدود `iat`) مع هامش السماح (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add`).
+//!    بفشل مغلق (`nbf < exp` وحدود `iat` وسقف عمر الرمز `max_token_age_secs`) مع هامش السماح
+//!    (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add` و `saturating_sub`).
 //! 3. **ترميز `PAE` القياسي (`pae_encode`):** ترميز `Pre-Authentication Encoding` وفق مواصفة
 //!    PASETO لمنع غموض اللصق بين الحقول.
 //! 4. **مقارنة بصمة `PKCE S256` بزمن ثابت (`ct_verify_pkce_s256_digest`):** مقارنة بصمتي
@@ -51,6 +52,9 @@ pub struct JwtClaimsView<'a> {
 /// السقف الأقصى المسموح به لهامش انحراف الساعة في التحقق من مطالبات `JWT` (`30` ثانية).
 pub const MAX_LEEWAY_SECS: u64 = 30;
 
+/// السقف الأقصى الافتراضي المسموح به لعمر رمز `JWT` بالثواني (`3_600` ثانية = ساعة واحدة).
+pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
+
 /// سياسة التحقق الحتمية من مطالبات `JWT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtPolicy<'a> {
@@ -58,6 +62,8 @@ pub struct JwtPolicy<'a> {
     pub expected_aud: &'a str,
     pub now_unix: u64,
     pub leeway_secs: u64,
+    /// السقف الأقصى لعمر الرمز بالثواني (`exp - iat` و`now_unix - iat` عند وجود `iat`، أو `exp - now_unix` عند غيابه).
+    pub max_token_age_secs: u64,
 }
 
 /// أخطاء التحقق الصارم من ترويسات ومطالبات `JWT`.
@@ -83,6 +89,8 @@ pub enum TokenValidationError {
     TokenExpired,
     /// الرمز لم يدخل حيّز الصلاحية بعد (`now_unix + leeway_secs < nbf`).
     TokenNotYetValid,
+    /// عمر الرمز يتجاوز السقف المسموح به `policy.max_token_age_secs`.
+    TokenLifetimeExceeded,
 }
 
 /// تحقّق بصرامة من ترويسة `JWT` وفق ترتيب فحص حتمي يغلق خلط الخوارزميات وحقن `kid`:
@@ -117,12 +125,23 @@ pub fn validate_jwt_header(
 ///    `Err(TokenValidationError::TokenExpired)`.
 /// 7. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
 ///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
+/// 8. افرض سقف العمر الأقصى `policy.max_token_age_secs` بحسابات مشبعة (`saturating_sub`) مطابقًا لـ
+///    `token_primitives::validate_jwt_temporal_claims`:
+///    - إذا كانت `claims.iat` تساوي `Some(iat)` وكان
+///      `claims.exp.saturating_sub(iat) > policy.max_token_age_secs` أو
+///      `policy.now_unix.saturating_sub(iat) > policy.max_token_age_secs`، أعد
+///      `Err(TokenValidationError::TokenLifetimeExceeded)`.
+///    - وإذا كانت `claims.iat` تساوي `None` وكان
+///      `claims.exp.saturating_sub(policy.now_unix) > policy.max_token_age_secs`، أعد
+///      `Err(TokenValidationError::TokenLifetimeExceeded)`.
 #[allow(unused_variables)]
 pub fn validate_jwt_claims(
     claims: &JwtClaimsView<'_>,
     policy: &JwtPolicy<'_>,
 ) -> Result<(), TokenValidationError> {
-    todo!("تحقّق من سقف leeway_secs ثم iss و aud ثم nbf < exp و iat ثم exp و nbf مع saturating_add")
+    todo!(
+        "تحقّق من سقف leeway_secs ثم iss و aud ثم nbf < exp و iat ثم exp و nbf ثم max_token_age_secs مع saturating_add/saturating_sub"
+    )
 }
 
 /// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
@@ -256,6 +275,7 @@ mod tests {
             expected_aud: "orders-api",
             now_unix: 2_000,
             leeway_secs: 30,
+            max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
         };
 
         let ok_claims = JwtClaimsView {
@@ -394,7 +414,7 @@ mod tests {
             Ok(())
         );
 
-        // فرض saturating_add على exp + leeway_secs عند exp == u64::MAX مع leeway_secs > 0
+        // رفض exp == u64::MAX عندما يكون now_unix == 2_000 و iat == Some(1_950) دون فيضان (TokenLifetimeExceeded)
         assert_eq!(
             validate_jwt_claims(
                 &JwtClaimsView {
@@ -404,7 +424,7 @@ mod tests {
                 },
                 &policy
             ),
-            Ok(())
+            Err(TokenValidationError::TokenLifetimeExceeded)
         );
 
         // فرض saturating_add على now_unix + leeway_secs عند الاقتراب من u64::MAX على نافذة صالحة غير فارغة
@@ -479,6 +499,7 @@ mod tests {
             expected_aud: "orders-api",
             now_unix: 2_000,
             leeway_secs: 30,
+            max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
         };
 
         let ok_claims = JwtClaimsView {
@@ -651,6 +672,159 @@ mod tests {
                 &policy
             ),
             Err(TokenValidationError::InvalidTimeWindow)
+        );
+    }
+
+    #[test]
+    fn validate_jwt_claims_enforces_max_token_age_bounds_and_precedence() {
+        assert_eq!(DEFAULT_MAX_TOKEN_AGE_SECS, 3_600);
+
+        let policy = JwtPolicy {
+            expected_iss: "https://idp.internal",
+            expected_aud: "orders-api",
+            now_unix: 2_000,
+            leeway_secs: 30,
+            max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
+        };
+        let base_claims = JwtClaimsView {
+            iss: "https://idp.internal",
+            aud: JwtAudienceView::Single("orders-api"),
+            exp: 2_100,
+            nbf: Some(1_950),
+            iat: Some(1_950),
+        };
+
+        // مع iat: Some(_): قبول الحد الدقيق exp - iat == max_token_age_secs ورفض الزيادة بثانية واحدة
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_950),
+                    exp: 1_950 + DEFAULT_MAX_TOKEN_AGE_SECS,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_950),
+                    exp: 1_950 + DEFAULT_MAX_TOKEN_AGE_SECS + 1,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenLifetimeExceeded)
+        );
+
+        // مع iat: Some(_): قبول الحد الدقيق now_unix - iat == max_token_age_secs ورفض تجاوز عمر الرمز
+        let short_age_policy = JwtPolicy {
+            now_unix: 2_000,
+            leeway_secs: 30,
+            max_token_age_secs: 100,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_900),
+                    nbf: Some(1_900),
+                    exp: 2_000,
+                    ..base_claims
+                },
+                &short_age_policy
+            ),
+            Ok(())
+        );
+        // exp - iat == 100 (ضمن السقف) و exp + leeway > now (غير منتهٍ)، لكن now_unix - iat == 101 > 100
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_899),
+                    nbf: Some(1_899),
+                    exp: 1_999,
+                    ..base_claims
+                },
+                &short_age_policy
+            ),
+            Err(TokenValidationError::TokenLifetimeExceeded)
+        );
+
+        // مع iat: None: قبول الحد الدقيق exp - now_unix == max_token_age_secs ورفض الزيادة بثانية أو u64::MAX
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: None,
+                    nbf: None,
+                    exp: 2_000 + DEFAULT_MAX_TOKEN_AGE_SECS,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: None,
+                    nbf: None,
+                    exp: 2_000 + DEFAULT_MAX_TOKEN_AGE_SECS + 1,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenLifetimeExceeded)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: None,
+                    nbf: None,
+                    exp: u64::MAX,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenLifetimeExceeded)
+        );
+
+        // أولوية الأخطاء: TokenExpired و TokenNotYetValid و InvalidIssuedAt قبل TokenLifetimeExceeded
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_000),
+                    nbf: None,
+                    exp: 1_970,
+                    ..base_claims
+                },
+                &short_age_policy
+            ),
+            Err(TokenValidationError::TokenExpired)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(1_950),
+                    nbf: Some(2_031),
+                    exp: 10_000,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::TokenNotYetValid)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(2_031),
+                    nbf: None,
+                    exp: 10_000,
+                    ..base_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
         );
     }
 

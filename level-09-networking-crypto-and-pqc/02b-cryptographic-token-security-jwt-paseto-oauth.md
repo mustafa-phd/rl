@@ -125,10 +125,11 @@ fn main() {
 
 ### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومقارنة `PKCE S256` ثابتة الزمن
 
-بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و`nbf < exp`، و`iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add`)، ونقارن بصمات `PKCE S256` بزمن ثابت دون خروج مبكر:
+بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و`nbf < exp`، و`iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`)، ونقارن بصمات `PKCE S256` بزمن ثابت دون خروج مبكر:
 
 ```rust
 const MAX_LEEWAY_SECS: u64 = 30;
+const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
 #[derive(Clone, Copy)]
 enum AudienceView<'a> { Single(&'a str), Multiple(&'a [&'a str]) }
@@ -142,25 +143,18 @@ impl AudienceView<'_> {
 }
 
 struct JwtClaimsView<'a> {
-    iss: &'a str,
-    aud: AudienceView<'a>,
-    sub: &'a str,
-    iat: u64,
-    exp: u64,
-    nbf: Option<u64>,
+    iss: &'a str, aud: AudienceView<'a>, sub: &'a str, iat: u64, exp: u64, nbf: Option<u64>,
 }
 
 struct ValidationPolicy<'a> {
-    expected_iss: &'a str,
-    expected_aud: &'a str,
-    now_unix: u64,
-    leeway_secs: u64,
+    expected_iss: &'a str, expected_aud: &'a str,
+    now_unix: u64, leeway_secs: u64, max_token_age_secs: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ClaimsError {
-    InvalidIssuer, InvalidAudience, ExcessiveLeeway,
-    InvalidTimeWindow, InvalidIssuedAt, Expired, NotYetValid,
+    InvalidIssuer, InvalidAudience, ExcessiveLeeway, InvalidTimeWindow,
+    InvalidIssuedAt, Expired, NotYetValid, TokenLifetimeExceeded,
 }
 
 fn validate_verified_claims<'a>(
@@ -186,24 +180,25 @@ fn validate_verified_claims<'a>(
             return Err(ClaimsError::NotYetValid);
         }
     }
+    if claims.exp.saturating_sub(claims.iat) > policy.max_token_age_secs
+        || policy.now_unix.saturating_sub(claims.iat) > policy.max_token_age_secs
+    {
+        return Err(ClaimsError::TokenLifetimeExceeded);
+    }
     Ok(claims.sub)
 }
 
 // مقارنة ثابتة الزمن لبصمتي SHA-256 (32 بايت) في PKCE S256 (للتعليم؛ في الإنتاج: subtle::ConstantTimeEq)
 fn ct_eq_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= std::hint::black_box(x ^ y);
-    }
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
     std::hint::black_box(diff) == 0
 }
 
 fn main() {
     let policy = ValidationPolicy {
-        expected_iss: "https://auth.example.internal",
-        expected_aud: "payments-api",
-        now_unix: 1_700_000_100,
-        leeway_secs: 30,
+        expected_iss: "https://auth.example.internal", expected_aud: "payments-api",
+        now_unix: 1_700_000_100, leeway_secs: 30, max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
     };
     let valid = JwtClaimsView {
         iss: "https://auth.example.internal", aud: AudienceView::Single("payments-api"),
@@ -223,6 +218,9 @@ fn main() {
     let future_iat = JwtClaimsView { iat: 1_700_000_131, ..valid };
     assert_eq!(validate_verified_claims(&future_iat, &policy), Err(ClaimsError::InvalidIssuedAt));
 
+    let long_lived = JwtClaimsView { exp: 1_700_003_601, ..valid };
+    assert_eq!(validate_verified_claims(&long_lived, &policy), Err(ClaimsError::TokenLifetimeExceeded));
+
     assert!(ct_eq_digest(&[0x5A; 32], &[0x5A; 32]));
     assert!(!ct_eq_digest(&[0x5A; 32], &[0x5B; 32]));
     println!("claims validation & PKCE S256 constant-time check passed");
@@ -230,8 +228,8 @@ fn main() {
 ```
 
 - **مدة الصلاحية الصريحة `JwtClaimsView<'a>` و `Result<&'a str, ClaimsError>`:** تربط `'a` شريحة `sub` المُرجَعة مباشرةً بذاكرة المخزن المؤقت للرمز الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &ValidationPolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
-- **لماذا `nbf < exp` وحدود `iat` إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `leeway <= 30s` يفتح ثغرة عرضها `2 * leeway` تقبل نافذة معكوسة أو فارغة `[nbf, exp)` (مثل `exp = now - 20` و`nbf = now + 20`)، كما أن إهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مؤرَّخة في المستقبل؛ لذلك توحّد `token_primitives::validate_jwt_temporal_claims` هذه الثوابت بفشل مغلق عبر المستويات 5 و6 و9.
-- **`exp.saturating_add(policy.leeway_secs)`:** إذا أرسل مهاجم `exp = u64::MAX`، فإن الجمع العادي `exp + leeway` يسبّب `panic!` في وضع التصحيح أو التفافًا إلى رقم صغير في وضع الإطلاق؛ أما `saturating_add` فيتشبّع عند `u64::MAX` بأمان.
+- **لماذا `nbf < exp` وحدود `iat` وسقف `max_token_age_secs` إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `leeway <= 30s` يفتح ثغرة عرضها `2 * leeway` تقبل نافذة معكوسة أو فارغة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مؤرَّخة في المستقبل، بينما يترك غياب سقف العمر (`DEFAULT_MAX_TOKEN_AGE_SECS = 3_600`) الباب مفتوحًا لرموز طويلة الأمد (حتى `exp = u64::MAX`)؛ لذلك توحّد `token_primitives::validate_jwt_temporal_claims` هذه الثوابت بفشل مغلق عبر المستويات 5 و6 و9.
+- **`saturating_add` و `saturating_sub`:** إذا أرسل مهاجم `exp = u64::MAX`، فإن الجمع العادي `exp + leeway` يسبّب `panic!` في وضع التصحيح أو التفافًا إلى رقم صغير في وضع الإطلاق؛ أما `saturating_add` و`saturating_sub` فيمنعان الفيضان والالتفاف ثم يرفض فحص `max_token_age_secs` الرمز غير المحدود بـ `TokenLifetimeExceeded`.
 - **`subtle::Choice` مقابل `bool` في الإنتاج:** `Choice` يغلّف `u8` (`0` أو `1`) خلف حاجز تحسين يمنع محسّن LLVM من استبدال الأقنعة البتّية بتفرّعات شرطية (`jmp`)، كما أن تغليف المفاتيح السرية في `#[derive(Zeroize, ZeroizeOnDrop)]` يمسحها عند `Drop` ويحجبها في `Debug`.
 
 ### الخطوة 3: تأطير ما قبل المصادقة القياسي (`PAE` في `PASETO v4`) لمنع غموض اللصق
@@ -311,8 +309,11 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
+
+const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -326,6 +327,7 @@ struct Claims {
     sub: String,
     iss: String,
     aud: Audience,
+    iat: u64,
     exp: u64,
     nbf: u64,
 }
@@ -335,14 +337,23 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.set_issuer(&["https://auth.example.internal"]);
     validation.set_audience(&["payments-api"]);
-    validation.set_required_spec_claims(&["exp", "nbf", "iss", "aud", "sub"]);
+    validation.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
     validation.validate_nbf = true;
     validation.leeway = 30;
 
     let key = DecodingKey::from_ed_der(ed25519_der_pub);
     // تنبيه: يطلق jsonwebtoken v10+ خطأ panic وقت التشغيل إن لم تُفعَّل ميزة خلفية التشفير (rust_crypto أو aws_lc_rs)
     let data = decode::<Claims>(token, &key, &validation)?;
-    if data.claims.nbf >= data.claims.exp {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?
+        .as_secs();
+    if data.claims.nbf >= data.claims.exp
+        || data.claims.iat >= data.claims.exp
+        || data.claims.iat > now_unix.saturating_add(validation.leeway)
+        || data.claims.exp.saturating_sub(data.claims.iat) > DEFAULT_MAX_TOKEN_AGE_SECS
+        || now_unix.saturating_sub(data.claims.iat) > DEFAULT_MAX_TOKEN_AGE_SECS
+    {
         return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
     }
     Ok(data.claims)
