@@ -99,15 +99,15 @@ mod private {
 /// بحيث لا يمكن لأي شيفرة خارجية اختراع حالة مزيّفة لتجاوز `MFA`.
 pub trait SessionState: private::Sealed {}
 
-/// حالة جلسة غير مصادَق عليها بعد.
+/// حالة جلسة غير مصادَق عليها بعد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
-pub struct Unauthenticated;
+pub struct Unauthenticated(());
 /// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز التحقق متعدد العوامل (`MFA`).
 #[derive(Debug)]
-pub struct PasswordVerified;
-/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل.
+pub struct PasswordVerified(());
+/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
-pub struct MfaVerified;
+pub struct MfaVerified(());
 
 impl private::Sealed for Unauthenticated {}
 impl private::Sealed for PasswordVerified {}

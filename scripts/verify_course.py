@@ -131,6 +131,8 @@ SIMPLE_STRUCT_DECL_RE = re.compile(
 ZST_STRUCT_DECL_RE = re.compile(
     r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*(?:;|\(\s*(?:\(\s*\))?\s*\)\s*;)"
 )
+PUB_UNIT_STRUCT_DECL_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z]\w*)\s*;")
+SEALED_IMPL_FOR_RE = re.compile(r"\bimpl\s+sealed::Sealed\s+for\s+([A-Z]\w*)\s*\{")
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
 PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 MAX_JWT_LEEWAY_SECS = 30
@@ -714,6 +716,7 @@ def _verify_typestate_code(
     errors: List[str],
     *,
     require_inline_mod: bool = True,
+    check_sealed_unit_markers: bool = False,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     mod_spans = _find_mod_spans(code)
@@ -887,6 +890,22 @@ def _verify_typestate_code(
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
 
+    # 3. Sealed typestate unit marker structs in lessons must use private-field tuple `pub struct Name(());`
+    if check_sealed_unit_markers:
+        sealed_impl_types = set(SEALED_IMPL_FOR_RE.findall(code))
+        if sealed_impl_types:
+            reported_markers: Set[str] = set()
+            for um in PUB_UNIT_STRUCT_DECL_RE.finditer(code):
+                marker_name = um.group(1)
+                if marker_name in sealed_impl_types and marker_name not in reported_markers:
+                    reported_markers.add(marker_name)
+                    errors.append(
+                        f"{loc}: sealed typestate marker '{marker_name}' uses a publicly constructible "
+                        f"unit struct (`pub struct {marker_name};`) instead of a private-field "
+                        f"zero-byte tuple struct (`pub struct {marker_name}(());`) "
+                        "(or tag intentional demos with `// typestate-lint: allow`)"
+                    )
+
 
 def verify_typestate_compliance(
     block: CodeBlock,
@@ -901,6 +920,8 @@ def verify_typestate_compliance(
       - Private struct fields (no `pub` fields on typestate structs).
       - `PhantomData<fn() -> ...>` (or `fn(...) -> ...`) instead of bare `PhantomData<S>`.
       - `mod sealed` and a trait-bounded state parameter for generic typestates.
+      - Private-field zero-byte tuple markers (`pub struct Name(());`) instead of
+        publicly constructible unit structs (`pub struct Name;`) for `sealed::Sealed` types.
 
     Intentional vulnerability or variance anti-pattern demos can opt out with
     `// typestate-lint: allow`.
@@ -911,7 +932,13 @@ def verify_typestate_compliance(
     rel = block.file_path.relative_to(repo_root)
     loc = f"{rel}:{block.line_no}"
     code = strip_line_comments(block.body)
-    _verify_typestate_code(code, loc, errors, require_inline_mod=True)
+    _verify_typestate_code(
+        code,
+        loc,
+        errors,
+        require_inline_mod=True,
+        check_sealed_unit_markers=True,
+    )
 
 
 def verify_rust_file_typestate_compliance(

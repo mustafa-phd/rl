@@ -787,6 +787,92 @@ class TestTypestateComplianceLint(unittest.TestCase):
             verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
             self.assertEqual(errors, [])
 
+    def test_sealed_public_unit_marker_struct_fails_in_lesson_block(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait AuthState: sealed::Sealed {}\n"
+                "    pub struct PasswordVerified;\n"
+                "    pub struct MfaVerified;\n"
+                "    impl sealed::Sealed for PasswordVerified {}\n"
+                "    impl sealed::Sealed for MfaVerified {}\n"
+                "    impl AuthState for PasswordVerified {}\n"
+                "    impl AuthState for MfaVerified {}\n"
+                "    pub struct AuthSession<S: AuthState> {\n"
+                "        user_id: u64,\n"
+                "        _s: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("PasswordVerified" in e and "pub struct PasswordVerified(());" in e for e in errors)
+            )
+            self.assertTrue(
+                any("MfaVerified" in e and "pub struct MfaVerified(());" in e for e in errors)
+            )
+
+    def test_sealed_public_unit_marker_allow_comment_and_workspace_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            allowed_lesson_code = (
+                "// typestate-lint: allow (intentional unit marker demo)\n"
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait AuthState: sealed::Sealed {}\n"
+                "    pub struct MfaVerified;\n"
+                "    impl sealed::Sealed for MfaVerified {}\n"
+                "    impl AuthState for MfaVerified {}\n"
+                "    pub struct AuthSession<S: AuthState> { _s: PhantomData<fn() -> S> }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, allowed_lesson_code), root, errors
+            )
+            self.assertEqual(errors, [])
+
+            # Workspace `.rs` files outside lessons are out of scope for the sealed unit-marker lint
+            rs_file = root / "examples" / "level-11-security" / "src" / "policy.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_code = (
+                "use std::marker::PhantomData;\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait ArtifactState: sealed::Sealed {}\n"
+                "pub struct Unverified;\n"
+                "impl sealed::Sealed for Unverified {}\n"
+                "impl ArtifactState for Unverified {}\n"
+                "pub struct Artifact<S: ArtifactState> { _s: PhantomData<fn() -> S> }\n"
+            )
+            rs_file.write_text(rs_code, encoding="utf-8")
+            verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_non_sealed_private_trait_unit_struct_does_not_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod crypto_api {\n"
+                "    mod private { pub trait Sealed {} }\n"
+                "    pub trait HashAlg: private::Sealed { fn name(&self) -> &'static str; }\n"
+                "    pub struct Sha256;\n"
+                "    impl private::Sealed for Sha256 {}\n"
+                "    impl HashAlg for Sha256 { fn name(&self) -> &'static str { \"SHA-256\" } }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            self.assertEqual(errors, [])
+
     def test_external_skipped_block_typestate_compliance_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

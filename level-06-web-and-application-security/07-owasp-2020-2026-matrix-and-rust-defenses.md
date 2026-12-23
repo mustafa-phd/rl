@@ -109,8 +109,8 @@ mod policy {
     // سمة مختومة تمنع تزوير حالات خارجية لـ PolicyToken
     pub trait PolicyState: sealed::Sealed {}
 
-    pub struct Unverified;
-    pub struct Verified;
+    pub struct Unverified(());
+    pub struct Verified(());
 
     impl sealed::Sealed for Unverified {}
     impl sealed::Sealed for Verified {}

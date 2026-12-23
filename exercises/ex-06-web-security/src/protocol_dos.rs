@@ -1,6 +1,6 @@
 //! # وحدة البروتوكولات و GraphQL والتزامن وحماية DoS وتجاوز الترقيعات (الدروس 6.5 و 6.5ب و 6.5ج و 6.6)
 //!
-//! تغطي هذه الوحدة 8 ثوابت أمنية أساسية بصفر تبعيات خارجية (`std` فقط):
+//! تغطي هذه الوحدة 10 ثوابت أمنية أساسية بصفر تبعيات خارجية (`std` فقط):
 //! 1. **حارس SSRF (`is_safe_ssrf_ip`):** منع الشبكات الخاصة و `169.254.169.254` و IPv4-mapped IPv6 و SIIT.
 //! 2. **حارس Open Redirect (`validate_safe_redirect`):** صدّ `//evil.com` و `/\evil.com` والترميز النسبي المزدوج.
 //! 3. **ميزانية GraphQL (`GraphQlLimits`, `GraphQlStats`, `check_graphql_budget`):** سقف العمق والأسماء المستعارة.
@@ -9,6 +9,8 @@
 //! 6. **حارس قنابل فك الضغط (`check_decompression_budget`):** سقف الحجم المطلق ونسبة التضخّم.
 //! 7. **تطبيع المسار ضد Patch Bypass (`is_admin_path`):** تجريد معاملات `;` قبل تطبيع `.`/`..` لصدّ `/public/..;/admin` و `/public/..%3b/admin`.
 //! 8. **كشف سجلات CNAME المعلّقة (`detect_dangling_cname`):** منع Subdomain Takeover.
+//! 9. **مطبّع مفتاح الكاش (`canonicalize_cache_key`):** صدّ `Unkeyed Headers` و `Fat GET/HEAD` و `Parameter Cloaking` و `Web Cache Deception`.
+//! 10. **مدقّق ترويسات استجابة الكاش (`validate_cache_response_headers`):** تحليل `Cache-Control` وفق `RFC 9111 §5.2` و `Vary` وفق `RFC 9110 §12.5.5`.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -104,6 +106,8 @@ pub enum ProtocolError {
     LimitOverrun,
     /// تسمّم قفل الحالة الداخلية (`Mutex` poisoned).
     StatePoisoned,
+    /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع الكاش أو ترويسة `Cache-Control`/`Vary` غير صالحة).
+    CachePolicyViolation,
 }
 
 impl fmt::Display for ProtocolError {
@@ -130,6 +134,9 @@ impl fmt::Display for ProtocolError {
             }
             Self::LimitOverrun => f.write_str("insufficient balance for reservation"),
             Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
+            Self::CachePolicyViolation => {
+                f.write_str("cache key or Cache-Control/Vary response policy violation")
+            }
         }
     }
 }
@@ -357,6 +364,106 @@ pub fn is_admin_path(_raw_path: &str) -> bool {
 ///   وأعد `false` إذا تطابق مع مورد نشط.
 pub fn detect_dangling_cname(_cname_target: &str, _active_cloud_resources: &[&str]) -> bool {
     todo!("طبّع أسماء DNS وتحقق مما إذا كان cname_target غائبًا عن active_cloud_resources")
+}
+
+// ============================================================================
+// التمرين 9 (درس 6.5ب): مطبّع مفتاح الكاش ضد التسميم والخداع (canonicalize_cache_key)
+// ============================================================================
+
+/// وصف طلب HTTP لبناء مفتاح كاش معياري محصَّن.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheKeyRequest<'a> {
+    pub method: &'a str,
+    pub scheme: &'a str,
+    pub canonical_host: &'a str,
+    pub path: &'a str,
+    pub query: Option<&'a str>,
+    pub body_len: usize,
+    pub headers: &'a [(&'a str, &'a str)],
+}
+
+/// سياسة تطبيع مفتاح الكاش ومنع التسميم (`Web Cache Poisoning`) والخداع (`Web Cache Deception`).
+#[derive(Debug, Clone, Copy)]
+pub struct CacheKeyPolicy<'a> {
+    /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح الكاش فقط.
+    pub allowed_query_params: &'a [&'a str],
+    /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
+    pub sensitive_prefixes: &'a [&'a str],
+    /// هل الطلب قادم عبر وكيل عكسي موثوق؟ إذا `false` تُرفض ترويسات التسميم غير المفهرَسة.
+    pub trusted_proxy: bool,
+}
+
+/// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning**
+/// و **Web Cache Deception** بـ [`ProtocolError::CachePolicyViolation`].
+///
+/// القواعد المطلوبة:
+/// 1. **الطرق المسموحة و `Fat GET/HEAD`:** اقبل `GET` و `HEAD` فقط (بعد `to_ascii_uppercase()`)،
+///    وارفض أي طريقة أخرى أو أي طلب يحمل `body_len > 0`.
+/// 2. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إذا كان `!policy.trusted_proxy` ارفض أي ترويسة
+///    من القائمة (دون حساسية لحالة الأحرف): `forwarded`، `x-forwarded-host`، `x-forwarded-proto`،
+///    `x-forwarded-port`، `x-original-url`، `x-rewrite-url`، `x-forwarded-scheme`، `x-host`،
+///    `x-http-method-override`، `x-method-override`.
+/// 3. **تطبيع المسار وفك الترميز لطبقة واحدة:**
+///    - ارفض المسار الذي لا يبدأ بـ `/` أو يحتوي على `\` أو `#` أو `?` أو `;` أو `//` أو بايتات
+///      التحكم (`b < 0x20 || b == 0x7f`) أو مقاطع `.`/`..` (بعد تجريد `;`).
+///    - فكّ `%XX` لكل مقطع بين `/` لجولة واحدة فقط مع رفض `%` المشوّه أو UTF-8 غير الصالح
+///      أو الترميز متعدد الطبقات (مثل `%252ecss` أو `%252F`).
+///    - بعد فك الترميز لكل مقطع: ارفض `\` و `#` و `?` و `;` و `//` وبايتات التحكم ومقاطع `.`/`..`،
+///      وأعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F` في `canonical_path` (حتى يختلف `%2f` عن `/` الحرفي).
+/// 4. **منع `Web Cache Deception`:** لأي بادئة غير فارغة في `policy.sensitive_prefixes` تطابق المسار
+///    على حدود المقطع (أو الجذر `/` عند تمرير `"/"`): ارفض إذا احتوى المسار المفكّك على `;` أو انتهى
+///    (خامًا أو بعد إزالة `/` والمسافات الطرفية) بامتداد ثابت مثل `.css`, `.js`, `.png`, `.jpg`,
+///    `.jpeg`, `.gif`, `.svg`, `.ico`, `.woff`, `.woff2`, `.map`.
+/// 5. **تطبيع معاملات الاستعلام (`Parameter Cloaking` و `HPP`):**
+///    - ارفض `;` أو `#` أو بايتات التحكم في الاستعلام الخام أو بعد فك طبقة واحدة (مع رفض الترميز
+///      متعدد الطبقات).
+///    - أبقِ فقط المفاتيح الموجودة في `policy.allowed_query_params` داخل `BTreeMap` (للترتيب الحتمي)،
+///      وارفض تكرار أي مفتاح مسموح (`HPP`).
+///    - أعد ترميز كل مفتاح وقيمة (`percent-encode` لكل بايت غير `[A-Za-z0-9._~-]`) لمنع تصادم `&`/`=`.
+/// 6. أعد `"{METHOD} {scheme}://{host}{canonical_path}"` (مع `?{query}` إذا وُجدت معاملات مسموحة)
+///    بعد تحويل `scheme` و `canonical_host` إلى أحرف ASCII صغيرة.
+pub fn canonicalize_cache_key(
+    _req: &CacheKeyRequest<'_>,
+    _policy: &CacheKeyPolicy<'_>,
+) -> Result<String, ProtocolError> {
+    todo!(
+        "طبّق قواعد canonicalize_cache_key: GET/HEAD بلا جسم، رفض الترويسات غير المفهرَسة، تطبيع المسار والاستعلام، ومنع Web Cache Deception"
+    )
+}
+
+// ============================================================================
+// التمرين 10 (درس 6.5ب): مدقّق ترويسات استجابة الكاش (RFC 9111 §5.2 و RFC 9110 §12.5.5)
+// ============================================================================
+
+/// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`) ويعيد
+/// [`ProtocolError::CachePolicyViolation`] عند أي مخالفة أو صيغة مشوّهة.
+///
+/// القواعد المطلوبة:
+/// 1. **تحليل `Cache-Control` وفق `RFC 9111 §5.2`** (`cache-directive = token [ "=" ( token / quoted-string ) ]`):
+///    - ارفض بايتات التحكم (`(b <= 0x1F && b != b'\t') || b == 0x7F`)؛ اسمح فقط بـ `OWS` (`' '` أو `'\t'`) حول الفواصل.
+///    - تتبّع حدود السلاسل المقتبسة (`"..."`) وأزواج الهروب (`\` يليها بايت واحد) حتى لا يُخدَع المحلّل
+///      بتوجيهات مهرَّبة داخل اقتباس مثل `no-cache="X-Foo, no-store, private, X-Bar"` أو `x-note="a\\", max-age=0`.
+///    - ارفض الاقتباس غير المغلق، و`\` المعلّقة، والمسافات حول `=`، والقيمة الفارغة بعد `=`، والنص الزائد
+///      بعد الإغلاق، والفواصل الفارغة/البادئة/الختامية، ورموز التوكن غير الصالحة وفق `RFC 9110 §5.6.2`.
+/// 2. **تحليل `Vary` وفق `RFC 9110 §12.5.5`** (`Vary = #( "*" / field-name )`):
+///    - عند وجود `vary = Some(raw)` (سواء كانت الاستجابة مصادَقًا عليها أم لا): ارفض بايتات التحكم،
+///      والعناصر الفارغة أو المحتوية على `OWS` فقط، والفواصل البادئة/الختامية/المتتالية، وأي عنصر
+///      ليس `*` ولا توكن HTTP صالحًا.
+/// 3. **قواعد الاستجابة المصادَق عليها (`is_authenticated == true`):**
+///    - يجب وجود توجيهات غير فارغة تشمل `no-store` و `private` **غير مقيَّدَين بقيمة** (`has_value == false`) معًا.
+///    - ارفض أي ظهور لـ `private="..."` (مثل `private="Set-Cookie"`) أو `no-store=...` (حتى مع تكرار غير مقيّد)،
+///      وارفض أي ظهور لـ `public` أو `s-maxage` أو `max-age` (بقيمة أو بدون قيمة).
+/// 4. **قواعد الاستجابة غير المصادَق عليها (`is_authenticated == false`):**
+///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`.
+pub fn validate_cache_response_headers(
+    _is_authenticated: bool,
+    _cache_control: Option<&str>,
+    _vary: Option<&str>,
+    _influencing_headers: &[&str],
+) -> Result<(), ProtocolError> {
+    todo!(
+        "حلّل Cache-Control (مع تتبّع quoted-string و quoted-pair) و Vary وفق RFC 9111 §5.2 و RFC 9110 §12.5.5 وافرض سياسة الاستجابات المصادَق عليها وغير المصادَق عليها"
+    )
 }
 
 #[cfg(test)]
@@ -890,5 +997,311 @@ mod tests {
             &active
         ));
         assert!(detect_dangling_cname("", &active));
+    }
+
+    #[test]
+    fn test_canonicalize_cache_key() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &["lang", "page"],
+            sensitive_prefixes: &["/account", "/api/private"],
+            trusted_proxy: false,
+        };
+
+        let ok_req = CacheKeyRequest {
+            method: "GET",
+            scheme: "HTTPS",
+            canonical_host: "App.Example.com",
+            path: "/docs/rust",
+            query: Some("page=2&utm_source=ads&lang=ar"),
+            body_len: 0,
+            headers: &[("accept-encoding", "gzip")],
+        };
+        assert_eq!(
+            canonicalize_cache_key(&ok_req, &policy).unwrap(),
+            "GET https://app.example.com/docs/rust?lang=ar&page=2"
+        );
+
+        let head_req = CacheKeyRequest {
+            method: "head",
+            ..ok_req
+        };
+        assert_eq!(
+            canonicalize_cache_key(&head_req, &policy).unwrap(),
+            "HEAD https://app.example.com/docs/rust?lang=ar&page=2"
+        );
+
+        // Non-cacheable methods and Fat GET/HEAD must be rejected
+        for bad_method in ["POST", "PUT", "DELETE", "OPTIONS"] {
+            let req = CacheKeyRequest {
+                method: bad_method,
+                ..ok_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation)
+            );
+        }
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    body_len: 16,
+                    ..ok_req
+                },
+                &policy
+            ),
+            Err(ProtocolError::CachePolicyViolation)
+        );
+
+        // Unkeyed poison headers rejected when trusted_proxy == false
+        for bad_hdr in [
+            ("X-Forwarded-Host", "evil.com"),
+            ("X-Original-URL", "/admin"),
+            ("X-Forwarded-Scheme", "http"),
+            ("Forwarded", "host=evil.com"),
+            ("X-HTTP-Method-Override", "POST"),
+        ] {
+            let poisoned = CacheKeyRequest {
+                headers: &[bad_hdr],
+                ..ok_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&poisoned, &policy),
+                Err(ProtocolError::CachePolicyViolation)
+            );
+        }
+
+        // Parameter Cloaking, HPP duplicates, double-encoding, and delimiter collision prevention
+        for bad_query in [
+            "utm_content=1;callback=evil",
+            "lang=ar%3bcallback=evil",
+            "lang=ar&lang=en",
+            "lang=ar%2526page=2",
+        ] {
+            let req = CacheKeyRequest {
+                query: Some(bad_query),
+                ..ok_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "must reject query {bad_query}"
+            );
+        }
+        let encoded_delims = canonicalize_cache_key(
+            &CacheKeyRequest {
+                query: Some("lang=ar%26page%3d2"),
+                ..ok_req
+            },
+            &policy,
+        )
+        .unwrap();
+        let separate_params = canonicalize_cache_key(
+            &CacheKeyRequest {
+                query: Some("lang=ar&page=2"),
+                ..ok_req
+            },
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(
+            encoded_delims,
+            "GET https://app.example.com/docs/rust?lang=ar%26page%3D2"
+        );
+        assert_ne!(encoded_delims, separate_params);
+
+        // Web Cache Deception & path confusion
+        for bad_path in [
+            "/account/settings/nonexistent.css",
+            "/account/settings/x.css%20",
+            "/account/profile%2fstatic.js",
+            "/account/settings;v=1.png",
+            "/%61ccount/settings/x.css",
+            "/static/..;/account/settings/x.css",
+            "/docs/%252e%252e/secret",
+        ] {
+            let req = CacheKeyRequest {
+                path: bad_path,
+                query: None,
+                ..ok_req
+            };
+            assert_eq!(
+                canonicalize_cache_key(&req, &policy),
+                Err(ProtocolError::CachePolicyViolation),
+                "must reject deception/unsafe path {bad_path}"
+            );
+        }
+
+        // Segment-boundary prefix check: /accountant/logo.css is NOT under /account/
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    path: "/accountant/logo.css",
+                    query: None,
+                    ..ok_req
+                },
+                &policy
+            )
+            .unwrap(),
+            "GET https://app.example.com/accountant/logo.css"
+        );
+
+        // Encoded slash (%2F) must stay distinct from literal '/'
+        let enc_slash = canonicalize_cache_key(
+            &CacheKeyRequest {
+                path: "/files/a%2fb",
+                query: None,
+                ..ok_req
+            },
+            &policy,
+        )
+        .unwrap();
+        let lit_slash = canonicalize_cache_key(
+            &CacheKeyRequest {
+                path: "/files/a/b",
+                query: None,
+                ..ok_req
+            },
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(enc_slash, "GET https://app.example.com/files/a%2Fb");
+        assert_ne!(enc_slash, lit_slash);
+    }
+
+    #[test]
+    fn test_validate_cache_response_headers() {
+        // Valid authenticated responses
+        assert!(
+            validate_cache_response_headers(true, Some("no-store, private"), None, &[]).is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some(r#"no-store, private, x-note="a\"b, c""#),
+                None,
+                &[]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(
+                true,
+                Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
+                Some("Accept-Encoding, Accept-Language"),
+                &[]
+            )
+            .is_ok()
+        );
+
+        // Invalid authenticated Cache-Control (missing, smuggled, field-qualified, conflicting, malformed)
+        assert_eq!(
+            validate_cache_response_headers(true, None, None, &[]),
+            Err(ProtocolError::CachePolicyViolation)
+        );
+        for bad_auth_cc in [
+            "",
+            "   \t  ",
+            "public, max-age=300",
+            "no-store, private, s-maxage=3600",
+            "no-store, private, s-maxage",
+            "no-store, private, max-age=60",
+            "no-store, private, public",
+            // RFC 9111 §5.2 quoted-string smuggling
+            r#"no-cache="X-Foo, no-store, private, X-Bar""#,
+            // RFC 9111 §5.2.2.7 field-qualified private (alone & duplicated)
+            r#"no-store, private="Set-Cookie""#,
+            r#"no-store, private, private="Set-Cookie""#,
+            // RFC 9111 §5.2.2.5 parameterized no-store
+            "no-store=1, private",
+            "no-store, no-store=1, private",
+            // Escaped backslash before closing quote exposes max-age=0
+            r#"no-store, private, x-note="a\\", max-age=0"#,
+            // Malformed syntax & control bytes
+            r#"no-store, private, x-note="unclosed"#,
+            r#"no-store, private, x-note="dangling\"#,
+            r#"no-store, private, x-note="ok"garbage"#,
+            "no-store, private\r\n",
+            "no-store, private, x-note=\"a\x00b\"",
+            "no-store, private, x-ext =1",
+            "no-store, private, x-ext=",
+            "no-store, , private",
+            ", no-store, private",
+            "no-store, private,",
+        ] {
+            assert_eq!(
+                validate_cache_response_headers(true, Some(bad_auth_cc), None, &[]),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected authenticated Cache-Control rejection for {bad_auth_cc:?}"
+            );
+        }
+
+        // Unauthenticated cacheable responses & Vary enforcement
+        assert!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some(" \tAccept-Encoding\t , Accept-Language "),
+                &["Accept-Encoding", "Accept-Language"]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[])
+                .is_ok()
+        );
+        assert_eq!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                Some("Accept-Encoding"),
+                &["X-Custom-Lang"]
+            ),
+            Err(ProtocolError::CachePolicyViolation)
+        );
+        assert_eq!(
+            validate_cache_response_headers(
+                false,
+                Some(r#"public, x-bad="unclosed"#),
+                Some("Accept-Encoding"),
+                &["Accept-Encoding"]
+            ),
+            Err(ProtocolError::CachePolicyViolation)
+        );
+
+        // RFC 9110 §12.5.5 Vary validation (rejected for both unauthenticated and authenticated)
+        for bad_vary in [
+            "Accept-Language\r\n",
+            "Accept-Language, bad\x00header",
+            "",
+            " \t ",
+            ", Accept-Encoding",
+            "Accept-Encoding,",
+            "Accept-Encoding, , Accept-Language",
+            "Accept-Encoding Accept-Language",
+            "Accept:Encoding",
+            "Accept-Encoding;q=1",
+            "Accept-Encoding\u{00A0}",
+        ] {
+            assert_eq!(
+                validate_cache_response_headers(
+                    false,
+                    Some("public, max-age=60"),
+                    Some(bad_vary),
+                    &[]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected unauthenticated Vary rejection for {bad_vary:?}"
+            );
+            assert_eq!(
+                validate_cache_response_headers(
+                    true,
+                    Some("no-store, private"),
+                    Some(bad_vary),
+                    &[]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected authenticated Vary rejection for {bad_vary:?}"
+            );
+        }
     }
 }

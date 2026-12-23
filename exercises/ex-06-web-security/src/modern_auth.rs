@@ -206,13 +206,13 @@ mod sealed {
 /// سمة مغلقة تحصر نطاقات رموز الاسترداد داخل هذه الوحدة فقط لمنع تزوير نطاق خارجي.
 pub trait TokenScope: sealed::Sealed {}
 
-/// نطاق التحقق من البريد الإلكتروني.
+/// نطاق التحقق من البريد الإلكتروني (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
-pub struct EmailVerifyScope;
+pub struct EmailVerifyScope(());
 
-/// نطاق إعادة تعيين كلمة المرور.
+/// نطاق إعادة تعيين كلمة المرور (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
-pub struct PasswordResetScope;
+pub struct PasswordResetScope(());
 
 impl sealed::Sealed for EmailVerifyScope {}
 impl sealed::Sealed for PasswordResetScope {}

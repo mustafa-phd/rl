@@ -81,8 +81,8 @@ mod auth {
     mod sealed { pub trait Sealed {} }
     pub trait AuthState: sealed::Sealed {}
 
-    pub struct PasswordVerified;
-    pub struct MfaVerified;
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
     impl sealed::Sealed for PasswordVerified {}
     impl sealed::Sealed for MfaVerified {}
     impl AuthState for PasswordVerified {}
@@ -245,8 +245,8 @@ mod auth {
     }
     pub trait AuthState: sealed::Sealed {}
 
-    pub struct PasswordVerified;
-    pub struct MfaVerified;
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
     impl sealed::Sealed for PasswordVerified {}
     impl sealed::Sealed for MfaVerified {}
     impl AuthState for PasswordVerified {}
