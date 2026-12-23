@@ -29,8 +29,8 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use token_primitives::{
-    JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError, SplitJwtParts,
-    constant_time_eq,
+    AlgorithmPolicy, JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+    PrimitiveError, SplitJwtParts, constant_time_eq,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
@@ -268,7 +268,12 @@ fn validate_jwt_header(
 ) -> Result<(), AuthError> {
     token_primitives::validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
     token_primitives::validate_jwt_leeway(policy.iat_leeway_secs)?;
-    let header_policy = JwtHeaderPolicy::with_allowlist(allowed_algorithms, policy.expected_typ);
+    let header_policy = JwtHeaderPolicy {
+        algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
+        expected_typ: policy.expected_typ,
+        allowed_jku_hosts: policy.allowed_jku_hosts,
+        validate_kid_chars: policy.pinned_kid.is_none(),
+    };
     Ok(token_primitives::validate_jwt_header(
         header,
         &header_policy,
@@ -803,6 +808,16 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             .as_deref()
             .filter(|k| !k.is_empty())
             .ok_or(AuthError::MissingKeyId)?;
+
+        if let Some(pinned_kid) = policy.pinned_kid {
+            if kid != pinned_kid {
+                return Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+                    expected: pinned_kid.to_string(),
+                    actual: kid.to_string(),
+                }));
+            }
+            token_primitives::validate_safe_kid(kid)?;
+        }
 
         // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
         let snapshot = Arc::clone(&*self.keys_tx.borrow());
@@ -2676,5 +2691,176 @@ mod tests {
         assert!(revocations.is_saturated());
         assert!(revocations.is_revoked("jti-unseen"));
         assert!(revocations.is_revoked_at("jti-unseen", 900));
+    }
+
+    fn sign_eddsa_with_custom_header(
+        key: &SigningKey,
+        header: &JwtHeader,
+        claims: &JwtClaims,
+    ) -> String {
+        let header_b64 = token_primitives::base64url_encode(&serde_json::to_vec(header).unwrap());
+        let claims_b64 = token_primitives::base64url_encode(&serde_json::to_vec(claims).unwrap());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let sig_b64 =
+            token_primitives::base64url_encode(&key.sign(signing_input.as_bytes()).to_bytes());
+        format!("{signing_input}.{sig_b64}")
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
+        let sk_v1 = SigningKey::from_bytes(&[0xA1; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0xB2; 32]);
+        let sk_v3 = SigningKey::from_bytes(&[0xC3; 32]);
+
+        let clock = Arc::new(ManualClock::new());
+        let provider = MockJwksProvider::new(vec![
+            (sk_v1.verifying_key(), "kid-v1".to_string()),
+            (sk_v2.verifying_key(), "kid-v2".to_string()),
+            (sk_v3.verifying_key(), "kid-v3".to_string()),
+        ]);
+        let verifier = JwksVerifier::with_clock(
+            vec![
+                JwkEntry::ed25519("kid-v1", sk_v1.verifying_key()),
+                JwkEntry::ed25519("kid-v2", sk_v2.verifying_key()),
+            ],
+            60,
+            provider,
+            Arc::clone(&clock),
+        )
+        .unwrap();
+
+        let claims = sample_jwt_claims();
+        let pinned_policy = sample_jwt_policy(1_700_000_100).with_pinned_kid("kid-v1");
+
+        // 1. الرمز الموقّع بالمفتاح المثبّت ينجح.
+        let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&tok_v1, &pinned_policy, None).await,
+            Ok(claims.clone())
+        );
+
+        // 2. رمز صالح موقّع بمفتاح آخر موجود في الكاش يُرفض بـ UnpinnedKeyId دون استدعاء المزوّد.
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+        assert_eq!(
+            verifier.verify_jwt(&tok_v2, &pinned_policy, None).await,
+            Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+                expected: "kid-v1".to_string(),
+                actual: "kid-v2".to_string(),
+            }))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 3. رمز بـ kid مجهول يُرفض بـ UnpinnedKeyId قبل قفل التحديث ودون أي جلب أو تفعيل تبريد.
+        let tok_unknown = sign_jwt_eddsa_with_kid(&sk_v3, "kid-unknown", &claims).unwrap();
+        assert_eq!(
+            verifier
+                .verify_jwt(&tok_unknown, &pinned_policy, None)
+                .await,
+            Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+                expected: "kid-v1".to_string(),
+                actual: "kid-unknown".to_string(),
+            }))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 4. kid غير آمن لا يطابق pinned_kid يعيد UnpinnedKeyId أولًا، بينما pinned_kid غير الآمن المطابق يعيد UnsafeKid.
+        let unsafe_hdr = JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: Some("../evil".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        let tok_unsafe = sign_eddsa_with_custom_header(&sk_v1, &unsafe_hdr, &claims);
+        assert_eq!(
+            verifier.verify_jwt(&tok_unsafe, &pinned_policy, None).await,
+            Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+                expected: "kid-v1".to_string(),
+                actual: "../evil".to_string(),
+            }))
+        );
+        let unsafe_pinned_policy = sample_jwt_policy(1_700_000_100).with_pinned_kid("../evil");
+        assert_eq!(
+            verifier
+                .verify_jwt(&tok_unsafe, &unsafe_pinned_policy, None)
+                .await,
+            Err(AuthError::Jwt(JwtError::UnsafeKid))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 5. بما أن التبريد لم يُفعَّل، ينجح تدوير kid-v3 فورًا دون تقديم الساعة الرتيبة.
+        let tok_v3 = sign_jwt_eddsa_with_kid(&sk_v3, "kid-v3", &claims).unwrap();
+        let unpinned_policy = sample_jwt_policy(1_700_000_100);
+        assert_eq!(
+            verifier.verify_jwt(&tok_v3, &unpinned_policy, None).await,
+            Ok(claims)
+        );
+        assert_eq!(verifier.provider.fetch_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn jwks_verifier_enforces_allowed_jku_hosts_policy() {
+        let sk = SigningKey::from_bytes(&[0xD4; 32]);
+        let verifier = JwksVerifier::new(
+            vec![JwkEntry::ed25519("kid-jku", sk.verifying_key())],
+            60,
+            MockJwksProvider::new(vec![]),
+        )
+        .unwrap();
+
+        let claims = sample_jwt_claims();
+        let allowed_hosts = vec!["jwks.example.test".to_string()];
+        let policy_with_jku =
+            sample_jwt_policy(1_700_000_100).with_allowed_jku_hosts(&allowed_hosts);
+
+        // 1. مضيف jku مدرج في القائمة المسموحة عبر HTTPS يُقبل.
+        let allowed_hdr = JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: Some("kid-jku".to_string()),
+            jku: Some("https://jwks.example.test/.well-known/jwks.json".to_string()),
+            x5u: None,
+            crit: None,
+        };
+        let allowed_tok = sign_eddsa_with_custom_header(&sk, &allowed_hdr, &claims);
+        assert_eq!(
+            verifier
+                .verify_jwt(&allowed_tok, &policy_with_jku, None)
+                .await,
+            Ok(claims.clone())
+        );
+
+        // 2. نفس الرمز يُرفض عند استخدام السياسة الافتراضية (قائمة allowed_jku_hosts فارغة).
+        let default_policy = sample_jwt_policy(1_700_000_100);
+        assert_eq!(
+            verifier
+                .verify_jwt(&allowed_tok, &default_policy, None)
+                .await,
+            Err(AuthError::Jwt(JwtError::UntrustedKeyUrl))
+        );
+
+        // 3. مضيف jku غير موثوق أو بروتوكول HTTP غير آمن يُرفض بفشل مغلق ودون استدعاء المزوّد.
+        for untrusted_url in [
+            "https://evil.example.test/.well-known/jwks.json",
+            "http://jwks.example.test/.well-known/jwks.json",
+        ] {
+            let untrusted_hdr = JwtHeader {
+                alg: "EdDSA".to_string(),
+                typ: Some("JWT".to_string()),
+                kid: Some("kid-unknown".to_string()),
+                jku: Some(untrusted_url.to_string()),
+                x5u: None,
+                crit: None,
+            };
+            let untrusted_tok = sign_eddsa_with_custom_header(&sk, &untrusted_hdr, &claims);
+            assert_eq!(
+                verifier
+                    .verify_jwt(&untrusted_tok, &policy_with_jku, None)
+                    .await,
+                Err(AuthError::Jwt(JwtError::UntrustedKeyUrl))
+            );
+        }
+        assert_eq!(verifier.provider.fetch_count(), 0);
     }
 }
