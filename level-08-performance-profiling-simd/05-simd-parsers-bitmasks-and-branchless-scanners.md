@@ -49,13 +49,13 @@ fn main() {
 
 - **`fn scan_structural(input: &[u8]) -> Vec<(usize, &[u8])>` وبنية `Token<'a>` / `Tape<'a>`:**
   - وفق قواعد حذف مدد الصلاحية (Lifetime Elision)، يربط المترجم عمر الشرائح داخل المتجه المرجَع بعمر `input` نفسه (`fn scan_structural<'a>(input: &'a [u8]) -> Vec<(usize, &'a [u8])>`)؛ فلا يُنسخ أي بايت من النص الأصلي.
-  - في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) نُصرّح بهذا العقد في النوع نفسه عبر **`pub struct Token<'a> { pub kind: TokenKind, pub pos: usize, pub slice: &'a [u8] }`** و **`pub type Tape<'a> = Vec<Token<'a>>`**. معامل العمر **`'a`** يُخبر مدقّق الاستعارة أن كل شريحة `slice` داخل الشريط المسطّح مستعارة من مخزن المدخل `input: &'a [u8]`، فيمنع وقت الترجمة إسقاط `input` أو تعديله طالما بقيت `Tape<'a>` حية (أمان صفري النسخ بلا أي `unsafe` ولا `Dangling Pointer`).
+  - في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) نُصرّح بهذا العقد عبر **`pub struct Token<'a> { pub kind: TokenKind, pub pos: usize, pub slice: &'a [u8] }`** و **`pub type Tape<'a> = Vec<Token<'a>>`**. يربط العمر **`'a`** كل شريحة بـ `input: &'a [u8]` فيمنع إسقاطه أو تعديله وقت الترجمة بلا `unsafe`.
 - **`((str_mask as i8) >> 7) as u8` (الإزاحة الحسابية لتمديد الإشارة):** التحويل إلى `i8` يجعل الإزاحة اليمينية `>> 7` **حسابية (Arithmetic Shift)** تنسخ البت 7 إلى كل البتات الثمانية: إمّا `0x00` (خارج النص) أو `0xFF` (داخل النص) لترحيل الحالة للكتلة التالية بلا `if`.
 - **`active.trailing_zeros()` و `active &= active - 1`:** تُترجم `trailing_zeros()` إلى تعليمة `tzcnt`/`ctz` العتادية لمعرفة موقع أدنى بت مضاء في دورة واحدة، ويمسح `active &= active - 1` (تعليمة `blsr` على BMI1) ذلك البت فقط دون تفرّع.
 - **`br#"{"a":"{,}", "b":1}"#` و `&b"{"[..]`:** البادئة `br#"..."#` تنشئ شريحة بايتات خامًا (`&'static [u8; N]`) تسمح بعلامات `"` و `\` دون تهريب، وتحوّل `[..]` مرجع المصفوفة `&[u8; 1]` إلى شريحة `&[u8]`.
-- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]`:** تُصرّف الدالة فقط على `x86_64` وتُفعّل تعليمات `AVX2` داخلها. وكما فصّلنا في [8.4 المعالجة المتجهية (`SIMD`)](04-simd-vectorization-and-intrinsics.md)، يجوز منذ **Rust 1.86** وضع `#[target_feature]` على دالة آمنة (`fn` دون `unsafe` عندما لا تفرض الدالة شروط أمان إضافية)، بينما يظل استدعاؤها من مستدعٍ لا يفعّل `avx2` يتطلب كتلة **`unsafe { ... }`** مسبوقة بفحص **`is_x86_feature_detected!("avx2")`** لأن تنفيذها على معالج بلا `AVX2` يسبّب **`SIGILL` / UB**.
+- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]`:** تُصرّف الدالة على `x86_64` وتفعّل `AVX2` داخلها (منذ **Rust 1.86** يجوز وضعها على `fn` آمنة)، لكن استدعاءها من مستدعٍ عادي يتطلب `unsafe` بعد فحص **`is_x86_feature_detected!("avx2")`** لتفادي **`SIGILL` / UB**.
 
-- **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و`scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و[`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-08-performance` و`cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
+- **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` و **`scan_simd`** (64 بايت `AVX2`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و`prefix_xor` و`count_structural_commas` و`compute_escaped_mask_u64` و`validate_utf8_3lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
@@ -83,6 +83,27 @@ fn main() { let _ = load_tail(b"abc"); }
 1. **تصفير البت الأعلى (`x & 0x7F7F_...`):** يصبح كل مسار في المدى `0x00..=0x7F` (البت 7 = `0` دائمًا).
 2. **جمع `0x7F` لكل مسار:** أقصى مجموع ممكن في أي مسار هو `0x7F + 0x7F = 0xFE < 0x100`؛ لذا **يستحيل خروج أي حمل (`Carry`)** إلى البايت المجاور. وإذا كانت البتات السبع السفلى كلها أصفارًا، يبقى البت 7 مساويًا `0` (`0x00 + 0x7F = 0x7F`)، وإلا يصبح `1` (`0x80..=0xFE`).
 3. **الدمج والعكس (`| x | MASK_7F` ثم `!`):** يبقى البت 7 مساويًا `0` قبل العكس **إذا وفقط إذا** كان `x[i] == 0x00` (البتات السفلى والبت 7 أصفارًا معًا)، فيقلب `!` البت 7 إلى `1` (`0x80`) للبايتات المطابقة وحدها.
+
+```text
+خط أنابيب SWAR لـ 8 بايت بلا استلاف (eq_mask_u64) + مسح المرحلة 1 و 2:
+
+  word (8B) : [ b7 | b6 | b5 | b4 | b3 | b2 | b1 | b0 ]
+                 |  XOR (LO * target)     --> البايت المطابق يصبح 0x00
+                 v
+  x         : [ x7 | x6 | x5 | x4 | x3 | x2 | x1 | x0 ]
+                 |  ((x & 0x7F) + 0x7F)   --> أقصى مجموع 0xFE (صفر حمل/استلاف بين المسارات!)
+                 |  | x | 0x7F  ثم  !     --> 0x80 للمطابق فقط، 0x00 لغيره
+                 v
+  movemask  : z.wrapping_mul(0x0002_0408_1020_4081) >> 56  ==> قناع 8-بت [m7..m0]
+
+  المرحلة 1 (Bitmasks):  struct_mask & !prefix_xor(quotes & !escaped) & valid
+                                         |
+                                         v
+  المرحلة 2 (Flat Tape): while active != 0 { pos = active.trailing_zeros(); active &= active - 1; }
+                         ==> Vec<Token<'a>> يشير صفريًا إلى &input[pos..pos+1]
+```
+
+في المقابل، يوضّح المثال السلبي التالي كيف تُنتج صيغة Mycroft التقليدية إيجابيةً كاذبةً فورًا عند تجاور `,` و `-`:
 
 ```rust
 // ❌ [runtime] صيغة Mycroft تنتج إيجابية كاذبة على `target ^ 1` بعد أي بايت مطابق
@@ -504,7 +525,7 @@ fn main() {
 
 بينما يُنتج الماسح التعليمي `Tape<'a> = Vec<Token<'a>>` شرائح مسطّحة، ترتقي `simdjson` الإنتاجية بالمرحلة 2 عبر ثلاث ركائز هندسية:
 - **الشريط المفهرَس للقفز (`8-Byte Tagged u64 Jump-Indexed Tape`):** كل عنصر في الشريط كلمة `u64` واحدة (البايت الأعلى = الوسم/النوع مثل `'{'`/`'}'`/`'['`/`']'`/`'"'`/`'l'`/`'d'`، والـ 56 بتًا السفلى = الحمولة أو الفهرس؛ وتُخزَّن القيم الكاملة `i64`/`f64` في الكلمة التالية مباشرةً). عند فتح `{` أو `[` يُخزَّن في حمولته **فهرس القوس المُغلق المقابل**، ما يتيح **القفز فوق شجرة فرعية كاملة بـ `O(1)`** دون قراءة محتواها!
-- **تحليل الأرقام العشرية فائق السرعة في المرحلة 2 (خوارزمية `Eisel-Lemire`):** تحويل النص العشري (`"3.141592653589793e-10"`) إلى `f64` دقيق وفق IEEE-754 كان عنق زجاجة تقليديًا. تحلّ خوارزمية **`Eisel-Lemire`** (المعتمدة في `simdjson` وكذلك في `str::parse::<f64>()` داخل المكتبة القياسية لـ Rust!) أكثر من **99%** من الحالات عبر **ضرب صحيح واحد بعرض 128-بت** للمانتيسا العشرية في جدول مضغوط لقوى العدد 10 خلال ~20–30 دورة ساعة، ولا تلجأ لحساب الأعداد الضخمة (`BigInt`) إلا في حالات المنتصف النادرة جدًا (`Exact Midpoint Ties`).
+- **تحليل الأرقام العشرية (`Eisel-Lemire`):** تحلّ خوارزمية **`Eisel-Lemire`** (في `simdjson` و `str::parse::<f64>()` في Rust) أكثر من **99%** من الحالات بـ **ضرب صحيح واحد 128-بت** للمانتيسا في جدول قوى 10 خلال ~20–30 دورة، ولا تلجأ لـ `BigInt` إلا في حالات المنتصف النادرة جدًا (`Exact Midpoint Ties`).
 - **التحليل عند الطلب (`On-Demand Stage 2`):** بدل بناء شريط كامل للمستند كله عندما لا يحتاج التطبيق إلا حقلًا واحدًا من مستند 10 MiB، تُبقي `simdjson On-Demand` فقط فهرس البتات الهيكلية من المرحلة 1 (`u32` offsets) وتحلّل الأرقام والنصوص كسولًا عند الحقل المطلوب وحده، فتقلّص استهلاك الذاكرة وتضاعف السرعة.
 
 ### ب. معمارية `simdxml` (أقنعة الوسوم و `CDATA` على شريط مسطّح من مرحلتين)
@@ -582,7 +603,7 @@ fn main() {
 - **الخطأ 1 (قناع الذيل):** حشو الذيل بأصفار `[0u8; 64]` ثم نسيان تقنيع النتائج بـ `& valid` (فتُطابق الأصفار الوهمية أو تفسد ترحيل `prev_in_string`).
   - **التصحيح:** قنّع دائمًا نتائج الذيل بـ `valid = (1u64 << rem.len()) - 1` حتى لا تتسرب بتات خارج طول المدخل الفعلي.
 - **الخطأ 2 (التهريب خارج النصوص وحالة `\"` المشوّهة):** تطبيق حالة `escaped` في `scan_naive` عندما `in_string == false` يُسقط `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
-  - **التصحيح والحد المعماري للمرحلة 1:** احصر معالجة `\` داخل `in_string == true` في الماسح المرجعي. وهناك **تباين موثّق في المرحلة 1** عند ورود **`\"` خارج أي نص** (`[b'\\', b'"', b'{']` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)): لأن المرحلة 1 تحسب `escaped_mask` قبل معرفة `in_string` فتعتبر `"` مُهرَّبة وتُصدر `{` بينما يراها `scan_naive` بداية نص؛ لا يؤثر ذلك على أي JSON صالح (`\` مرفوضة خارج النصوص في المرحلة 2) ويؤكد القاعدة: **لا تعتمد على المرحلة 1 دون تحقق المرحلة 2 على مدخلات غير موثوقة**.
+  - **التصحيح والحد المعماري:** احصر `\` داخل `in_string == true` في الماسح المرجعي. عند ورود **`\"` خارج نص** (`[b'\\', b'"', b'{']` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs))، تحسب المرحلة 1 `escaped_mask` قبل `in_string`؛ لا يؤثر ذلك على أي JSON صالح، ويؤكد القاعدة: **لا تعتمد على المرحلة 1 دون تحقق المرحلة 2 على مدخل غير موثوق**.
 - **الخطأ 3 (صيغة Mycroft في `eq_mask_u64` دون حماية الاستلاف):** استخدام `x.wrapping_sub(LO) & !x & HI`؛ فيُضيء استلاف البايت المطابق بتًا كاذبًا على `target ^ 1` المجاور (مثل `-` بعد `,` في `[1,-2]` أو `#` بعد `"` في `{"a":"#{"}`).
   - **التصحيح:** استخدم الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`، وأعد التحقق من البايت الفعلي في المرحلة 2 (`Option<TokenKind>`) كخط دفاع ثانٍ.
 

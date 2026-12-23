@@ -1,45 +1,57 @@
 //! # وحدة القياس الدقيق، المسار الصفري التخصيص، والشريط المسطّح (`zero_copy` — دروس 8.2، 8.3، 8.5)
 //!
 //! تغطي هذه الوحدة أربع لبنات متدرّجة:
-//! 1. [`measure_ns_per_iter`]: القياس الدقيق بـ `Instant` ومنع حذف الكود الميت عبر `black_box`.
-//! 2. [`append_csv_reuse`]: إعادة استخدام مخزن `String` عبر `clear()` و `std::fmt::Write` دون إعادة تخصيص.
-//! 3. [`sanitize_tabs`]: الاستعارة الصفرية عبر `Cow::Borrowed` للنصوص النظيفة.
+//! 1. [`measure_ns_per_iter`]: القياس الدقيق مع منع حذف الشيفرة الميتة (`DCE`).
+//! 2. [`append_csv_reuse`]: إعادة استخدام مخزن `String` دون إعادة تخصيص.
+//! 3. [`sanitize_tabs`]: الاستعارة الصفرية للنصوص النظيفة.
 //! 4. [`scan_flat_tape`]: فهرسة الرموز الهيكلية والنصوص داخل شريط مسطّح صفري النسخ ([`Tape<'a>`] / [`Token<'a>`]).
 
 use std::borrow::Cow;
 
-/// قِس متوسط زمن تنفيذ الدالة `f` بالنانو ثانية عبر `iters` دورة باستخدام `std::time::Instant`
-/// وحاجز التحسين `std::hint::black_box`.
+/// قِس متوسط زمن تنفيذ الدالة `f` بالنانو ثانية عبر `iters` دورة دون السماح للمحسّن بحذف ناتجها.
 ///
-/// المطلوب:
-/// - إذا كان `iters == 0`: أعد `0` مباشرةً دون استدعاء `f` ودون قسمة على صفر.
-/// - وإلا: ابدأ القياس بـ `std::time::Instant::now()`، ثم نفّذ `f()` عدد `iters` مرة مع تغليف
-///   ناتج كل استدعاء بـ `std::hint::black_box(f())` لمنع LLVM من حذف الحساب (`DCE`) أو رفعه خارج الحلقة،
-///   ثم أعد `start.elapsed().as_nanos() / u128::from(iters)`.
-#[allow(unused_variables, unused_mut)]
+/// العقد المطلوب:
+/// - إذا كان `iters == 0`: أعد `0` فورًا دون استدعاء `f` ودون قسمة على صفر.
+/// - نفّذ `f()` عدد `iters` مرة بالضبط مع تمرير ناتج كل استدعاء عبر حاجز التحسين القياسي.
+/// - أعد متوسط الزمن بالنانو ثانية لكل تكرار كقيمة صحيحة `u128`.
+#[expect(
+    unused_variables,
+    unused_mut,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn measure_ns_per_iter<F, R>(iters: u32, mut f: F) -> u128
 where
     F: FnMut() -> R,
 {
-    todo!("احرس iters == 0، وقِس الزمن بـ Instant::now() مع لفّ ناتج f() بـ std::hint::black_box")
+    todo!("نفّذ قياس متوسط الزمن بالنانو ثانية مع حراسة iters == 0 وحاجز التحسين")
 }
 
-/// اكتب عناصر `items` مفصولة بفاصلة `,` داخل `buf` بعد تفريغه بـ `buf.clear()` دون تحرير سعته.
+/// اكتب عناصر `items` مفصولة بفاصلة `,` داخل `buf` مع الحفاظ على سعته المحجوزة (`capacity`).
 ///
-/// - إذا كانت `items` فارغة، يصبح `buf` فارغًا مع بقاء `capacity()` كما هي.
-/// - تلميح: استخدم `std::fmt::Write` (`write!(buf, "{n}")`) بدل `format!`.
-#[allow(unused_variables, clippy::ptr_arg)]
+/// العقد المطلوب:
+/// - استبدل المحتوى السابق لـ `buf` بالمخرج الجديد دون تحرير المخزن المحجوز.
+/// - عند تمرير شريحة فارغة يصبح `buf` فارغًا مع بقاء `capacity()` وعنوان المخزن كما هما.
+/// - عند كفاية السعة المحجوزة مسبقًا يجب ألّا يحدث أي تخصيص Heap جديد.
+#[expect(
+    unused_variables,
+    clippy::ptr_arg,
+    reason = "توقيع &mut String مقصود لإعادة استخدام السعة في التمرين"
+)]
 pub fn append_csv_reuse(buf: &mut String, items: &[u32]) {
-    todo!("فرّغ buf بـ clear() ثم اكتب العناصر مفصولة بفاصلة عبر std::fmt::Write دون تخصيص جديد")
+    todo!("اكتب عناصر items مفصولة بفاصلة داخل buf دون إعادة تخصيص")
 }
 
-/// استبدل محرف الجدولة `'\t'` بمسافة `' '` دون تخصيص Heap عندما يكون النص نظيفًا.
+/// استبدل كل محرف جدولة `'\t'` بمسافة `' '` مع تفادي تخصيص Heap للنصوص النظيفة.
 ///
-/// - إذا لم يحتوِ `input` على `'\t'`: أعد `Cow::Borrowed(input)` (صفر تخصيص).
-/// - إذا احتوى على `'\t'`: أعد `Cow::Owned(input.replace('\t', " "))`.
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - إذا لم يحتوِ `input` على `'\t'`: أعد نسخة مستعارة تشير إلى نفس عنوان `input` بلا تخصيص.
+/// - إذا احتوى على `'\t'`: أعد نسخة مملوكة مع استبدال كل `'\t'` بمسافة واحدة `' '`.
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn sanitize_tabs(input: &str) -> Cow<'_, str> {
-    todo!("أعد Cow::Borrowed للنص النظيف و Cow::Owned عند وجود '\\t'")
+    todo!("استبدل محارف الجدولة مع استعارة صفرية للنص النظيف")
 }
 
 /// نوع الرمز الهيكلي في الشريط المسطّح (`Flat Tape`).
@@ -65,18 +77,21 @@ pub struct Token<'a> {
 /// الشريط المسطّح (`Flat Tape`): مصفوفة متجاورة في الذاكرة بدل شجرة AST مبعثرة على الـ Heap.
 pub type Tape<'a> = Vec<Token<'a>>;
 
-/// امسح مدخل بايتات JSON-like إلى شريط مسطّح صفري النسخ [`Tape<'_>`] (`Vec<Token<'_>>`).
+/// امسح مدخل بايتات JSON-like إلى شريط مسطّح صفري النسخ [`Tape<'_>`].
 ///
-/// المطلوب (مطابق لـ `examples/level-08-performance/src/scanner.rs`):
-/// - استخرج الرموز الهيكلية الواقعة **خارج** النصوص فقط: `{` (`LBrace`)، `}` (`RBrace`)،
-///   `[` (`LBracket`)، `]` (`RBracket`)، `:` (`Colon`)، `,` (`Comma`) مع `pos` ومقطع `&input[pos..pos + 1]`.
-/// - للنصوص المحصورة بين `"..."`، احترم التهريب بـ `\` (مثل `\"` و `\\` و `\\\"`) ولا تصدر الرموز
-///   الهيكلية الواقعة داخل النص؛ وعند إغلاق الاقتباس أضف `Token { kind: TokenKind::String, pos: open_quote, slice: &input[open_quote + 1..close_quote] }`.
-/// - إذا بقي اقتباس مفتوحًا حتى نهاية المدخل دون إغلاق، تجاهله دون `panic!`.
-/// - تلميح: يمكنك البناء خطوةً بخطوة بماسح بايتي أو إعادة استخدام بدائيات `SWAR` (`eq_mask_u64` و `prefix_xor`).
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - استخرج الرموز الهيكلية الواقعة **خارج** النصوص فقط (`{`, `}`, `[`, `]`, `:`, `,`)
+///   مع إزاحة البايت `pos` وشريحة بطول بايت واحد مستعارة من `input`.
+/// - داخل النصوص المحصورة بين `"..."`، احترم سلاسل التهريب بـ `\` (الفردية والزوجية) وتجاهل أي
+///   رموز هيكلية داخلية؛ وعند الإغلاق أصدر `TokenKind::String` عند إزاحة الاقتباس الافتتاحي مع
+///   شريحة المحتوى الداخلي دون علامتي الاقتباس.
+/// - إذا بقي اقتباس غير مغلق حتى نهاية المدخل فتجاهله بأمان دون `panic!`.
+#[expect(
+    unused_variables,
+    reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
+)]
 pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
-    todo!("ابنِ شريط Flat Tape صفري النسخ للرموز الهيكلية والنصوص مع احترام تهريب '\\'")
+    todo!("ابنِ شريط Flat Tape صفري النسخ للرموز الهيكلية والنصوص")
 }
 
 #[cfg(test)]
@@ -85,7 +100,6 @@ mod tests {
 
     #[test]
     fn measure_ns_per_iter_guards_zero_and_executes_exact_iterations() {
-        // حراسة iters == 0 تمنع القسمة على صفر ولا تستدعي الدالة
         let mut zero_calls = 0u32;
         let zero_ns = measure_ns_per_iter(0, || {
             zero_calls += 1;
@@ -94,12 +108,20 @@ mod tests {
         assert_eq!(zero_ns, 0);
         assert_eq!(zero_calls, 0);
 
-        // تنفيذ دقيق لعدد الدورات المطلوب مع إرجاع قيمة قابلة للتغليف بـ black_box
+        let mut single_calls = 0u32;
+        let _ = measure_ns_per_iter(1, || {
+            single_calls += 1;
+            single_calls
+        });
+        assert_eq!(single_calls, 1);
+
         let mut calls = 0u32;
         let data: Vec<u64> = (1..=256).collect();
         let avg_ns = measure_ns_per_iter(50, || {
             calls += 1;
-            data.iter().map(|&x| x.wrapping_mul(x)).sum::<u64>()
+            data.iter()
+                .map(|&x| x.wrapping_mul(x))
+                .fold(0u64, u64::wrapping_add)
         });
         assert_eq!(calls, 50);
         assert!(avg_ns < 10_000_000_000);
@@ -114,8 +136,11 @@ mod tests {
         append_csv_reuse(&mut buf, &[10, 20, 30]);
         assert_eq!(buf, "10,20,30");
 
-        append_csv_reuse(&mut buf, &[1, 2, 3, 4]);
-        assert_eq!(buf, "1,2,3,4");
+        append_csv_reuse(&mut buf, &[0, u32::MAX]);
+        assert_eq!(buf, format!("0,{}", u32::MAX));
+
+        append_csv_reuse(&mut buf, &[7]);
+        assert_eq!(buf, "7");
 
         append_csv_reuse(&mut buf, &[]);
         assert_eq!(buf, "");
@@ -126,21 +151,26 @@ mod tests {
 
     #[test]
     fn sanitize_tabs_borrows_clean_and_owns_dirty() {
+        let empty = "";
+        let res_empty = sanitize_tabs(empty);
+        assert!(matches!(res_empty, Cow::Borrowed(_)));
+        assert_eq!(res_empty.as_ref(), "");
+
         let clean = "rust-2024-zero-alloc";
         let res_clean = sanitize_tabs(clean);
         assert!(matches!(res_clean, Cow::Borrowed(_)));
         assert_eq!(res_clean.as_ref(), clean);
         assert_eq!(res_clean.as_ptr(), clean.as_ptr());
 
-        let dirty = "col1\tcol2\tcol3";
+        let dirty = "\tcol1\t\tcol2\t";
         let res_dirty = sanitize_tabs(dirty);
         assert!(matches!(res_dirty, Cow::Owned(_)));
-        assert_eq!(res_dirty.as_ref(), "col1 col2 col3");
+        assert_eq!(res_dirty.as_ref(), " col1  col2 ");
     }
 
     #[test]
     fn scan_flat_tape_indexes_structural_tokens_and_zero_copy_slices() {
-        let input = br#"{"k":["v1","v2"]}"#;
+        let input = br#"{"k":["v1",""]}"#;
         let tape = scan_flat_tape(input);
 
         let expected = vec![
@@ -177,22 +207,21 @@ mod tests {
             Token {
                 kind: TokenKind::String,
                 pos: 11,
-                slice: b"v2",
+                slice: b"",
             },
             Token {
                 kind: TokenKind::RBracket,
-                pos: 15,
+                pos: 13,
                 slice: b"]",
             },
             Token {
                 kind: TokenKind::RBrace,
-                pos: 16,
+                pos: 14,
                 slice: b"}",
             },
         ];
         assert_eq!(tape, expected);
 
-        // التحقق من الاستعارة الصفرية: كل شريحة تقع داخل نطاق ذاكرة `input` الأصلي
         let base = input.as_ptr() as usize;
         let end = base + input.len();
         for tok in &tape {
@@ -203,7 +232,7 @@ mod tests {
 
     #[test]
     fn scan_flat_tape_ignores_structural_bytes_inside_strings_and_escapes() {
-        let input = br#"{"a":"{,}[]:\"hi\"\\","b":"\\\"end"}"#;
+        let input = br##"{"a":"#{,}[]:\"hi\"\\","b":"\\\"end",-1}"##;
         let tape = scan_flat_tape(input);
 
         let kinds: Vec<TokenKind> = tape.iter().map(|t| t.kind).collect();
@@ -218,10 +247,11 @@ mod tests {
                 TokenKind::String,
                 TokenKind::Colon,
                 TokenKind::String,
+                TokenKind::Comma,
                 TokenKind::RBrace,
             ]
         );
-        assert_eq!(tape[3].slice, br#"{,}[]:\"hi\"\\"#);
+        assert_eq!(tape[3].slice, br##"#{,}[]:\"hi\"\\"##);
         assert_eq!(tape[7].slice, br#"\\\"end"#);
     }
 
@@ -230,7 +260,6 @@ mod tests {
         assert!(scan_flat_tape(b"").is_empty());
         assert!(scan_flat_tape(b"   \n\t  ").is_empty());
 
-        // اقتباس غير مغلق في النهاية لا يسبّب panic ولا يُصدر رمز String ناقصًا
         let unterminated = br#"{"ok":"done","open": "no-close"#;
         let tape = scan_flat_tape(unterminated);
         let kinds: Vec<TokenKind> = tape.iter().map(|t| t.kind).collect();
@@ -247,7 +276,6 @@ mod tests {
             ]
         );
 
-        // نص يعبر حدود 8 و 16 بايت مع رموز هيكلية داخله وخارجه
         let multi = br#"["0123456789,:{[]}abcdef","tail"]"#;
         let multi_tape = scan_flat_tape(multi);
         assert_eq!(multi_tape.len(), 5);
