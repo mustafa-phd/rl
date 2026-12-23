@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدرس 6.2 والدرس 6.6).
+//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدرس 6.2 والدرس 6.4 والدرس 6.6).
 
 use std::time::Duration;
 
@@ -191,4 +191,29 @@ fn exercise_06_cors_canonical_port_parity() {
             ex_path.display()
         );
     }
+}
+
+#[test]
+fn lesson_6_4_serde_json_duplicate_key_struct_rejects_and_value_overwrites() {
+    #[derive(Debug, Deserialize)]
+    struct RolePayload {
+        role: String,
+    }
+
+    let valid: RolePayload =
+        serde_json::from_str(r#"{"role":"user"}"#).expect("single-key JSON must deserialize");
+    assert_eq!(valid.role, "user");
+
+    let duplicate_payload = r#"{"role":"user","role":"admin"}"#;
+
+    let err = serde_json::from_str::<RolePayload>(duplicate_payload)
+        .expect_err("derived struct must reject duplicate JSON keys");
+    assert!(
+        err.to_string().contains("duplicate field"),
+        "expected duplicate field error, got: {err}"
+    );
+
+    let value: serde_json::Value = serde_json::from_str(duplicate_payload)
+        .expect("serde_json::Value overwrites duplicate keys");
+    assert_eq!(value["role"], "admin");
 }
