@@ -2325,6 +2325,240 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             verify_course.verify_security_drift_guardrails(compile_fail, root, exempt_errors)
             self.assertEqual(exempt_errors, [])
 
+    def test_constant_time_helper_enforced_on_rs_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_rs = root / "examples" / "demo" / "src" / "lib.rs"
+            bad_rs.parent.mkdir(parents=True, exist_ok=True)
+            bad_text = (
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() { return false; }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            bad_rs.write_text(bad_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(bad_rs, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("examples/demo/src/lib.rs", bad_errors[0])
+            self.assertIn("fn constant_time_eq", bad_errors[0])
+
+            good_text = (
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() { return false; }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }\n"
+                "    std::hint::black_box(diff) == 0\n"
+                "}\n"
+            )
+            good_rs = root / "examples" / "demo" / "src" / "good.rs"
+            good_rs.write_text(good_text, encoding="utf-8")
+            good_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(good_rs, good_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
+    def test_constant_time_helper_masks_nested_fn_bodies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "nested.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            text = (
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    fn decoy(x: u8) -> u8 { std::hint::black_box(x) }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    let _ = decoy;\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            rs_file.write_text(text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("fn constant_time_eq", errors[0])
+
+    def test_constant_time_helper_test_and_stub_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "exercises" / "ex-09" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            exempt_text = (
+                'pub fn ct_eq(_a: &[u8], _b: &[u8]) -> bool { todo!("implement") }\n'
+                'pub fn ct_eq_alt(_a: &[u8], _b: &[u8]) -> bool { unimplemented!("later") }\n'
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                '    #[should_panic(expected = "bad [0]")]\n'
+                "    fn ct_eq_matches_standard_equality() {\n"
+                "        assert!(super::ct_eq(b\"a\", b\"a\"));\n"
+                "    }\n"
+                "}\n"
+            )
+            rs_file.write_text(exempt_text, encoding="utf-8")
+            exempt_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, exempt_text, root, exempt_errors)
+            self.assertEqual(exempt_errors, [])
+
+            # String literal or comment mentioning `todo!(` / `unimplemented!(` must NOT exempt a bare-XOR helper.
+            string_literal_text = (
+                "fn ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                '    let _hint = "todo!() unimplemented!()";\n'
+                "    // todo!()\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, string_literal_text, root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("fn ct_eq", bad_errors[0])
+
+            # `#[cfg(test)]` or a prior `#[test]` function must NOT exempt a non-test helper.
+            cfg_test_text = (
+                "#[test]\n"
+                "fn unrelated_test() {}\n"
+                "#[cfg(test)]\n"
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            cfg_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, cfg_test_text, root, cfg_errors
+            )
+            self.assertEqual(len(cfg_errors), 1)
+            self.assertIn("fn constant_time_eq", cfg_errors[0])
+
+    def test_constant_time_helper_thin_wrapper_delegation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "exercises" / "ex-09" / "src" / "wrap.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            valid_wrapper = (
+                'pub fn ct_eq(_a: &[u8], _b: &[u8]) -> bool { todo!("implement") }\n'
+                "pub struct SecretBuf([u8; 4]);\n"
+                "impl SecretBuf {\n"
+                "    pub fn constant_time_eq(&self, other: &Self) -> bool {\n"
+                "        ct_eq(&self.0, &other.0)\n"
+                "    }\n"
+                "}\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, valid_wrapper, root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            # Missing in-file target helper must fail.
+            missing_target = (
+                "pub struct SecretBuf([u8; 4]);\n"
+                "impl SecretBuf {\n"
+                "    pub fn constant_time_eq(&self, other: &Self) -> bool {\n"
+                "        ct_eq(&self.0, &other.0)\n"
+                "    }\n"
+                "}\n"
+            )
+            missing_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, missing_target, root, missing_errors
+            )
+            self.assertEqual(len(missing_errors), 1)
+            self.assertIn("fn constant_time_eq", missing_errors[0])
+
+            # Wrapper containing a raw XOR loop must fail even if it also calls an in-file helper.
+            xor_wrapper = (
+                'pub fn ct_eq(_a: &[u8], _b: &[u8]) -> bool { todo!("implement") }\n'
+                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let _ = ct_eq(&[], &[]);\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            xor_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, xor_wrapper, root, xor_errors
+            )
+            self.assertEqual(len(xor_errors), 1)
+            self.assertIn("fn constant_time_eq", xor_errors[0])
+
+            # Lone self-recursive function must not self-exempt.
+            self_rec = (
+                "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    constant_time_eq(a, b)\n"
+                "}\n"
+            )
+            self_rec_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, self_rec, root, self_rec_errors
+            )
+            self.assertEqual(len(self_rec_errors), 1)
+            self.assertIn("fn constant_time_eq", self_rec_errors[0])
+
+    def test_constant_time_helper_hint_mod_and_subtle_glob_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "imports.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            valid_cases = [
+                (
+                    "std_hint_mod",
+                    "use std::hint;\n"
+                    "fn ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                    "    let mut diff = 0u8;\n"
+                    "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= hint::black_box(x ^ y); }\n"
+                    "    hint::black_box(diff) == 0\n"
+                    "}\n",
+                ),
+                (
+                    "core_hint_mod",
+                    "use core::hint;\n"
+                    "fn ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                    "    let mut diff = 0u8;\n"
+                    "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= hint::black_box(x ^ y); }\n"
+                    "    hint::black_box(diff) == 0\n"
+                    "}\n",
+                ),
+                (
+                    "subtle_glob",
+                    "use subtle::*;\n"
+                    "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                    "    bool::from(a.ct_eq(b))\n"
+                    "}\n",
+                ),
+            ]
+            for name, text in valid_cases:
+                with self.subTest(case=name):
+                    errors: list[str] = []
+                    verify_course.verify_rust_file_security_drift_guardrails(
+                        rs_file, text, root, errors
+                    )
+                    self.assertEqual(errors, [])
+
+            # `hint::black_box(` without `use std::hint;` / `use core::hint;` must fail.
+            no_import = (
+                "fn ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= hint::black_box(x ^ y); }\n"
+                "    hint::black_box(diff) == 0\n"
+                "}\n"
+            )
+            no_import_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, no_import, root, no_import_errors
+            )
+            self.assertEqual(len(no_import_errors), 1)
+            self.assertIn("fn ct_eq", no_import_errors[0])
+
 
 class TestMarkdownBoldDelimiters(unittest.TestCase):
     def _check(self, text: str) -> list[str]:
