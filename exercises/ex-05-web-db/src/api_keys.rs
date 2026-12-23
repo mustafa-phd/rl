@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 /// الحد الأدنى لطول الجزء السري في مفتاح API (43 حرفًا تقابل 32 بايت Base64url = 256 بت).
 pub const MIN_SECRET_CHARS: usize = 43;
@@ -41,11 +42,21 @@ pub enum ApiKeyError {
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ParsedApiKey<'a> {
     pub env_prefix: &'a str,
     pub key_id: &'a str,
     pub secret: &'a str,
+}
+
+impl fmt::Debug for ParsedApiKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParsedApiKey")
+            .field("env_prefix", &self.env_prefix)
+            .field("key_id", &self.key_id)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl<'a> ParsedApiKey<'a> {
@@ -106,10 +117,18 @@ pub struct VerifiedApiKey {
 }
 
 /// مخزن مفاتيح API يدعم التحقق **MAC-first** بزمن ثابت وتدوير المفاتيح بلا توقف.
-#[derive(Debug)]
 pub struct ApiKeyStore {
     pepper: [u8; 32],
     records: HashMap<String, ApiKeyRecord>,
+}
+
+impl fmt::Debug for ApiKeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKeyStore")
+            .field("pepper", &"[REDACTED]")
+            .field("record_count", &self.records.len())
+            .finish()
+    }
 }
 
 impl ApiKeyStore {
@@ -218,14 +237,20 @@ mod tests {
     #[test]
     fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
         let valid = format!("sk_live_k-01-Prod_{SECRET_V1}");
+        let parsed = ParsedApiKey::parse(&valid).unwrap();
         assert_eq!(
-            ParsedApiKey::parse(&valid),
-            Ok(ParsedApiKey {
+            parsed,
+            ParsedApiKey {
                 env_prefix: "sk_live",
                 key_id: "k-01-Prod",
                 secret: SECRET_V1,
-            })
+            }
         );
+        let parsed_dbg = format!("{parsed:?}");
+        assert!(parsed_dbg.contains("sk_live"));
+        assert!(parsed_dbg.contains("k-01-Prod"));
+        assert!(parsed_dbg.contains("[REDACTED]"));
+        assert!(!parsed_dbg.contains(SECRET_V1));
 
         let test_key = format!("sk_test_t1_{SECRET_V2}");
         assert_eq!(
@@ -284,6 +309,11 @@ mod tests {
                 Some(2_000),
             )
             .unwrap();
+        let store_dbg = format!("{store:?}");
+        assert!(store_dbg.contains("[REDACTED]"));
+        assert!(store_dbg.contains("record_count: 1"));
+        assert!(!store_dbg.contains("165"));
+        assert!(!store_dbg.contains(SECRET_V1));
 
         assert!(ct_digest_eq(&[0x11; 32], &[0x11; 32]));
         assert!(!ct_digest_eq(&[0x11; 32], &[0x12; 32]));

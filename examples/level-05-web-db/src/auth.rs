@@ -1140,18 +1140,35 @@ impl sealed::Sealed for Verified {}
 impl TokenState for Unverified {}
 impl TokenState for Verified {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum TokenPayload {
     Raw(String),
     Verified(JwtClaims),
 }
 
+impl fmt::Debug for TokenPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Raw(_) => f.debug_tuple("Raw").field(&"[REDACTED]").finish(),
+            Self::Verified(claims) => f.debug_tuple("Verified").field(claims).finish(),
+        }
+    }
+}
+
 /// غلاف `Typestate` محصّن للرمز يحفظ الحقول خاصة ويستخدم `PhantomData<fn() -> State>`
 /// غير المالِكة حتى لا يفرض Drop Check ولا يسرّب `!Send`/`!Sync`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthToken<State: TokenState> {
     payload: TokenPayload,
     _state: PhantomData<fn() -> State>,
+}
+
+impl<State: TokenState> fmt::Debug for AuthToken<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthToken")
+            .field("payload", &self.payload)
+            .finish()
+    }
 }
 
 impl AuthToken<Unverified> {
@@ -2266,6 +2283,39 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, AuthError::TokenRevoked(claims.jti));
+    }
+
+    #[tokio::test]
+    async fn auth_token_debug_redacts_raw_jwt_and_formats_verified_claims() {
+        let sk = SigningKey::from_bytes(&[0x77; 32]);
+        let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-1".to_string())]);
+        let verifier = JwksVerifier::new(vec![], 15, provider).unwrap();
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        let raw = sign_jwt_eddsa_with_kid(&sk, "kid-1", &claims).unwrap();
+        assert_eq!(
+            format!("{:?}", TokenPayload::Raw(raw.clone())),
+            "Raw(\"[REDACTED]\")"
+        );
+
+        let unverified = AuthToken::from_raw(raw.clone());
+        let unverified_dbg = format!("{unverified:?}");
+        assert!(unverified_dbg.contains("[REDACTED]"));
+        assert!(unverified_dbg.contains("Raw(\"[REDACTED]\")"));
+        assert!(!unverified_dbg.contains(&raw));
+        for segment in raw.split('.') {
+            assert!(!unverified_dbg.contains(segment));
+        }
+
+        let verified = unverified
+            .verify_with_jwks(&verifier, &policy, None)
+            .await
+            .unwrap();
+        let verified_dbg = format!("{verified:?}");
+        assert!(verified_dbg.contains(&claims.sub));
+        assert!(verified_dbg.contains(&claims.jti));
+        assert!(!verified_dbg.contains(&raw));
     }
 
     fn sign_hs256_custom_header(key: &Hs256Key, header: &JwtHeader, claims: &JwtClaims) -> String {

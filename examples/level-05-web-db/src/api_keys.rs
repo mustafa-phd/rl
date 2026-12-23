@@ -87,11 +87,21 @@ impl fmt::Debug for IssuedApiKey {
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct ParsedApiKey<'a> {
     pub env_prefix: &'a str,
     pub key_id: &'a str,
     pub secret: &'a str,
+}
+
+impl fmt::Debug for ParsedApiKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParsedApiKey")
+            .field("env_prefix", &self.env_prefix)
+            .field("key_id", &self.key_id)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl<'a> ParsedApiKey<'a> {
@@ -148,6 +158,15 @@ pub struct VerifiedApiKey {
 pub struct ApiKeyStore {
     pepper: ApiKeyPepper,
     records: HashMap<String, ApiKeyRecord>,
+}
+
+impl fmt::Debug for ApiKeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKeyStore")
+            .field("pepper", &"[REDACTED]")
+            .field("record_count", &self.records.len())
+            .finish()
+    }
 }
 
 impl ApiKeyStore {
@@ -654,6 +673,21 @@ mod tests {
             .issue("sk_test", "t1", "ci-bot", &[0x55; 32], &["read"], None)
             .unwrap();
         assert_eq!(format!("{key:?}"), "IssuedApiKey([REDACTED])");
+
+        let parsed = ParsedApiKey::parse(key.expose_once()).unwrap();
+        let parsed_dbg = format!("{parsed:?}");
+        assert!(parsed_dbg.contains("sk_test"));
+        assert!(parsed_dbg.contains("t1"));
+        assert!(parsed_dbg.contains("[REDACTED]"));
+        assert!(!parsed_dbg.contains(parsed.secret));
+        assert!(!parsed_dbg.contains(key.expose_once()));
+
+        let store_dbg = format!("{store:?}");
+        assert!(store_dbg.contains("[REDACTED]"));
+        assert!(store_dbg.contains("record_count: 1"));
+        assert!(!store_dbg.contains("153"));
+        assert!(!store_dbg.contains(parsed.secret));
+
         key.zeroize();
         assert!(key.expose_once().is_empty());
     }
