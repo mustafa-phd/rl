@@ -158,9 +158,12 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
 
 /// قارن بصمتي `SHA-256` (32 بايت) لتحدي `PKCE S256` بزمن ثابت دون خروج مبكر.
 ///
-/// راكم `diff |= a ^ b` عبر جميع الـ 32 بايت ثم أعد `diff == 0`.
+/// راكم `diff |= std::hint::black_box(x ^ y)` عبر جميع الـ 32 بايت ثم أعد
+/// `std::hint::black_box(diff) == 0`.
 ///
-/// **ملاحظة تعليمية:** للتدريب فقط؛ في الإنتاج استخدم `subtle::ConstantTimeEq`.
+/// **ملاحظة تعليمية:** `std::hint::black_box` تلميح لقياس الأداء ولا يقدّم ضمانًا تشفيريًا
+/// رسميًا ضد تحسينات المترجم؛ هذا التطبيق للتدريب فقط، وفي الإنتاج استخدم
+/// `subtle::ConstantTimeEq` (راجع الدرس 9.2 و 9.2b).
 #[allow(unused_variables)]
 pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
     todo!("قارن جميع الـ 32 بايت بتراكم XOR/OR دون خروج مبكر")
@@ -507,6 +510,60 @@ mod tests {
                 &excessive_leeway_policy
             ),
             Err(TokenValidationError::ExcessiveLeeway)
+        );
+
+        // حدود دقيقة عند leeway_secs == 0 (دون أي هامش انحراف ساعة)
+        let zero_leeway_policy = JwtPolicy {
+            leeway_secs: 0,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_000,
+                    nbf: Some(1_950),
+                    iat: Some(1_950),
+                    ..ok_claims
+                },
+                &zero_leeway_policy
+            ),
+            Err(TokenValidationError::TokenExpired)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_001,
+                    nbf: Some(2_000),
+                    iat: Some(2_000),
+                    ..ok_claims
+                },
+                &zero_leeway_policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_100,
+                    nbf: Some(2_001),
+                    iat: Some(2_000),
+                    ..ok_claims
+                },
+                &zero_leeway_policy
+            ),
+            Err(TokenValidationError::TokenNotYetValid)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_100,
+                    nbf: Some(1_950),
+                    iat: Some(2_001),
+                    ..ok_claims
+                },
+                &zero_leeway_policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
         );
     }
 
@@ -857,11 +914,116 @@ mod tests {
             ),
             Err(TokenValidationError::InvalidIssuedAt)
         );
+
+        // أولوية الأخطاء متعددة الأعطال عبر سلسلة التحقق الكاملة:
+        // ExcessiveLeeway -> InvalidIssuer -> InvalidAudience -> InvalidTimeWindow -> InvalidIssuedAt -> TokenExpired
+        let excessive_leeway_policy = JwtPolicy {
+            leeway_secs: MAX_LEEWAY_SECS + 1,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://evil.example",
+                    aud: JwtAudienceView::Single("other-api"),
+                    exp: 1_900,
+                    nbf: Some(2_100),
+                    iat: Some(2_200),
+                },
+                &excessive_leeway_policy
+            ),
+            Err(TokenValidationError::ExcessiveLeeway)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://evil.example",
+                    aud: JwtAudienceView::Single("other-api"),
+                    exp: 1_900,
+                    nbf: Some(2_100),
+                    iat: Some(2_200),
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuer)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://idp.internal",
+                    aud: JwtAudienceView::Single("other-api"),
+                    exp: 1_900,
+                    nbf: Some(2_100),
+                    iat: Some(2_200),
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidAudience)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://idp.internal",
+                    aud: JwtAudienceView::Single("orders-api"),
+                    exp: 1_900,
+                    nbf: Some(2_100),
+                    iat: Some(2_200),
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://idp.internal",
+                    aud: JwtAudienceView::Single("orders-api"),
+                    exp: 1_970,
+                    nbf: Some(1_900),
+                    iat: Some(1_970),
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://idp.internal",
+                    aud: JwtAudienceView::Single("orders-api"),
+                    exp: 2_200,
+                    nbf: Some(2_031),
+                    iat: Some(2_031),
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iss: "https://idp.internal",
+                    aud: JwtAudienceView::Single("orders-api"),
+                    exp: 1_970,
+                    nbf: Some(1_000),
+                    iat: Some(1_000),
+                },
+                &short_age_policy
+            ),
+            Err(TokenValidationError::TokenExpired)
+        );
     }
 
     #[test]
     fn pae_encode_matches_canonical_le64_layout_and_prevents_ambiguity() {
         assert_eq!(pae_encode(&[]), Some(0u64.to_le_bytes().to_vec()));
+
+        // قطعة فارغة واحدة &[b""] يجب أن تختلف عن &[] وتُرمَّز بـ count=1 ثم len=0 (16 بايت)
+        let mut expected_single_empty = Vec::with_capacity(16);
+        expected_single_empty.extend_from_slice(&1u64.to_le_bytes());
+        expected_single_empty.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(pae_encode(&[b""]), Some(expected_single_empty));
+        assert_ne!(pae_encode(&[b""]), pae_encode(&[]));
 
         let left = pae_encode(&[b"v4.local.", b"ab", b"c"]).expect("valid PAE encoding");
         let right = pae_encode(&[b"v4.local.", b"a", b"bc"]).expect("valid PAE encoding");
@@ -874,18 +1036,33 @@ mod tests {
         expected.extend_from_slice(&1u64.to_le_bytes());
         expected.extend_from_slice(b"c");
         assert_eq!(pae_encode(&[b"ab", b"c"]), Some(expected));
+
+        // قطعة بطول >= 256 بايت للتحقق من ترميز u64 Little-Endian الكامل دون اقتطاع
+        let large_piece = vec![0x5Au8; 300];
+        let mut expected_large = Vec::with_capacity(16 + large_piece.len());
+        expected_large.extend_from_slice(&1u64.to_le_bytes());
+        expected_large.extend_from_slice(&(large_piece.len() as u64).to_le_bytes());
+        expected_large.extend_from_slice(&large_piece);
+        assert_eq!(pae_encode(&[large_piece.as_slice()]), Some(expected_large));
     }
 
     #[test]
     fn ct_verify_pkce_s256_digest_matches_exact_32_byte_digest() {
         let digest = [0x42u8; 32];
-        let mut flipped_first = digest;
-        flipped_first[0] ^= 0x01;
-        let mut flipped_last = digest;
-        flipped_last[31] ^= 0x80;
-
         assert!(ct_verify_pkce_s256_digest(&digest, &digest));
-        assert!(!ct_verify_pkce_s256_digest(&digest, &flipped_first));
-        assert!(!ct_verify_pkce_s256_digest(&digest, &flipped_last));
+
+        // قلب كل بايت (البداية والداخل والنهاية) بالاتجاهين لمنع تمرير المقارنات الجزئية
+        for idx in 0..digest.len() {
+            let mut flipped = digest;
+            flipped[idx] ^= if idx == digest.len() - 1 { 0x80 } else { 0x01 };
+            assert!(
+                !ct_verify_pkce_s256_digest(&digest, &flipped),
+                "expected mismatch when flipping byte {idx}"
+            );
+            assert!(
+                !ct_verify_pkce_s256_digest(&flipped, &digest),
+                "expected symmetric mismatch when flipping byte {idx}"
+            );
+        }
     }
 }

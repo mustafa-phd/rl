@@ -175,6 +175,24 @@ mod tests {
             build_hybrid_kdf_input(b"suite", &s1, &s2, &huge_ct),
             Err(HybridCombinerError::CiphertextTooLarge)
         );
+
+        // أولوية الأخطاء متعددة الأعطال: أخطاء suite_label تسبق أخطاء pqc_ciphertext
+        assert_eq!(
+            build_hybrid_kdf_input(b"", &s1, &s2, b""),
+            Err(HybridCombinerError::EmptySuiteLabel)
+        );
+        assert_eq!(
+            build_hybrid_kdf_input(b"", &s1, &s2, &huge_ct),
+            Err(HybridCombinerError::EmptySuiteLabel)
+        );
+        assert_eq!(
+            build_hybrid_kdf_input(&huge_label, &s1, &s2, b""),
+            Err(HybridCombinerError::LabelTooLong)
+        );
+        assert_eq!(
+            build_hybrid_kdf_input(&huge_label, &s1, &s2, &huge_ct),
+            Err(HybridCombinerError::LabelTooLong)
+        );
     }
 
     #[test]
@@ -247,7 +265,14 @@ mod tests {
 
     #[test]
     fn hybrid_wire_budget_checks_mss_and_prevents_overflow() {
-        // حصة العميل = 32 + 1184 = 1216 B؛ مع 200 B ترويسات = 1416 <= 1460 (MSS)
+        // حصة العميل = 32 + 1184 = 1216 B؛ فحص mtu_bytes < 1216 يمنع underflow في (mtu_bytes - 1216)
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(0, 0));
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(10, 0));
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(0, 1215));
+        // الحد الدقيق mtu_bytes == 1216: يتسع مع overhead_bytes == 0 ويفشل مع overhead_bytes == 1
+        assert!(hybrid_x25519_mlkem768_fits_mtu(0, 1216));
+        assert!(!hybrid_x25519_mlkem768_fits_mtu(1, 1216));
+        // مع 200 B ترويسات = 1416 <= 1460 (MSS)
         assert!(hybrid_x25519_mlkem768_fits_mtu(200, 1460));
         // الحد الدقيق: 1216 + 244 = 1460 (يتسع بالضبط)، و 1216 + 245 = 1461 (يتجاوز ببايت واحد)
         assert!(hybrid_x25519_mlkem768_fits_mtu(244, 1460));
