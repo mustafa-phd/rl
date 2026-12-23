@@ -135,7 +135,11 @@ fn main() {
 
 ## تحدي
 
-استخدم `thread::scope` لتشغيل خيطين على نفس شريحة الأرقام `let nums = [3, 9, 1, 7, 4, 8];` دون نسخها ودون `Arc`: الخيط الأول يحسب أكبر قيمة في النصف الأول، والثاني يحسب أكبر قيمة في النصف الثاني، ثم تطبع `main` القيمة العظمى النهائية (`9`).
+استخدم `thread::scope` لتشغيل خيطين على شريحة السجلات التالية دون نسخها ودون `Arc`:
+
+- الخيط الأول يعدّ الأسطر التي تبدأ بـ `"ERROR"` في النصف الأول من الشريحة.
+- الخيط الثاني يعدّ الأسطر التي تبدأ بـ `"ERROR"` في النصف الثاني.
+- تجمع `main` العددين وتتحقق من أن المجموع يساوي `3`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -144,14 +148,22 @@ fn main() {
 use std::thread;
 
 fn main() {
-    let nums = [3, 9, 1, 7, 4, 8];
-    let (left, right) = nums.split_at(nums.len() / 2);
-    let max_val = thread::scope(|s| {
-        let h1 = s.spawn(|| *left.iter().max().unwrap());
-        let h2 = s.spawn(|| *right.iter().max().unwrap());
-        h1.join().unwrap().max(h2.join().unwrap())
+    let logs = [
+        "INFO boot",
+        "ERROR disk full",
+        "WARN retry",
+        "ERROR timeout",
+        "INFO ok",
+        "ERROR auth failed",
+    ];
+    let (left, right) = logs.split_at(logs.len() / 2);
+    let total_errors = thread::scope(|s| {
+        let h1 = s.spawn(|| left.iter().filter(|line| line.starts_with("ERROR")).count());
+        let h2 = s.spawn(|| right.iter().filter(|line| line.starts_with("ERROR")).count());
+        h1.join().unwrap() + h2.join().unwrap()
     });
-    println!("max={max_val}");
+    assert_eq!(total_errors, 3);
+    println!("errors={total_errors}");
 }
 ```
 

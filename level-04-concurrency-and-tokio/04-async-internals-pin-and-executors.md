@@ -16,11 +16,11 @@
 
 ```rust
 // [خارجي: توضيح مفهومي لتحويل async fn قبل تفكيك rustc]
-async fn fetch_and_sum(seed: u32) -> u32 {
-    let base = seed + 10;                 // متغير محلي حيّ عبر أول .await
-    let first = async_step_one(base).await; // نقطة التعليق 1
-    let second = async_step_two(first).await; // نقطة التعليق 2
-    base + second                         // نحتاج `base` هنا -> يُحفظ داخل الـ enum!
+async fn handshake_frame(client_nonce: u16) -> u16 {
+    let tag = client_nonce ^ 0xA5A5;          // متغير محلي حيّ عبر نقطتَي .await
+    let header_len = read_header(tag).await;  // نقطة التعليق 1
+    let ack_mask = read_ack(header_len).await; // نقطة التعليق 2
+    tag ^ ack_mask                            // نحتاج `tag` هنا -> يُحفظ داخل الـ enum!
 }
 ```
 
@@ -31,49 +31,61 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-// تمثيل مكافئ لما يولّده rustc لدالة async fn ذات نقطتي .await
-enum FetchAndSumMachine {
-    Start { seed: u32 },
-    AwaitingFirst { base: u32, first_ready: bool },
-    AwaitingSecond { base: u32, first: u32, second_ready: bool },
-    Done,
+// تمثيل مكافئ لما يولّده rustc لدالة مصافحة إطار بروتوكول ذات نقطتَي .await
+enum FrameHandshakeMachine {
+    Init { client_nonce: u16 },
+    WaitingHeader { tag: u16, header_arrived: bool },
+    WaitingAck { tag: u16, header_len: u16, ack_arrived: bool },
+    Closed,
 }
 
-impl Future for FetchAndSumMachine {
-    type Output = u32;
+impl Future for FrameHandshakeMachine {
+    type Output = u16;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u16> {
         let this = self.get_mut(); // آمن لأن جميع الحقول هنا Unpin
         loop {
             match this {
-                FetchAndSumMachine::Start { seed } => {
-                    let base = *seed + 10;
-                    *this = FetchAndSumMachine::AwaitingFirst { base, first_ready: false };
-                }
-                FetchAndSumMachine::AwaitingFirst { base, first_ready } => {
-                    if !*first_ready {
-                        *first_ready = true;
-                        cx.waker().wake_by_ref(); // تنازل تعاوني للجولة التالية
-                        return Poll::Pending;
-                    }
-                    let first = *base * 2;
-                    *this = FetchAndSumMachine::AwaitingSecond {
-                        base: *base,
-                        first,
-                        second_ready: false,
+                FrameHandshakeMachine::Init { client_nonce } => {
+                    let tag = *client_nonce ^ 0xA5A5;
+                    *this = FrameHandshakeMachine::WaitingHeader {
+                        tag,
+                        header_arrived: false,
                     };
                 }
-                FetchAndSumMachine::AwaitingSecond { base, first, second_ready } => {
-                    if !*second_ready {
-                        *second_ready = true;
-                        cx.waker().wake_by_ref();
+                FrameHandshakeMachine::WaitingHeader {
+                    tag,
+                    header_arrived,
+                } => {
+                    if !*header_arrived {
+                        *header_arrived = true;
+                        cx.waker().wake_by_ref(); // تنازل تعاوني بانتظار الترويسة
                         return Poll::Pending;
                     }
-                    let out = *base + (*first + 5);
-                    *this = FetchAndSumMachine::Done;
-                    return Poll::Ready(out);
+                    let header_len = (*tag & 0x00FF) + 16;
+                    *this = FrameHandshakeMachine::WaitingAck {
+                        tag: *tag,
+                        header_len,
+                        ack_arrived: false,
+                    };
                 }
-                FetchAndSumMachine::Done => panic!("async fn resumed after completion"),
+                FrameHandshakeMachine::WaitingAck {
+                    tag,
+                    header_len,
+                    ack_arrived,
+                } => {
+                    if !*ack_arrived {
+                        *ack_arrived = true;
+                        cx.waker().wake_by_ref(); // تنازل تعاوني بانتظار تأكيد الإطار
+                        return Poll::Pending;
+                    }
+                    let session_token = *tag ^ *header_len;
+                    *this = FrameHandshakeMachine::Closed;
+                    return Poll::Ready(session_token);
+                }
+                FrameHandshakeMachine::Closed => {
+                    panic!("FrameHandshakeMachine resumed after completion")
+                }
             }
         }
     }
@@ -81,13 +93,18 @@ impl Future for FetchAndSumMachine {
 
 fn main() {
     // 1) بناء الـ Future كسول تمامًا: لا تنفيذ ولا تغيير حالة قبل أول poll
-    let mut fut = std::pin::pin!(FetchAndSumMachine::Start { seed: 5 });
+    let mut fut = std::pin::pin!(FrameHandshakeMachine::Init {
+        client_nonce: 0x1234,
+    });
     let mut cx = Context::from_waker(Waker::noop());
 
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // ينفّذ Start -> AwaitingFirst
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // ينفّذ AwaitingFirst -> AwaitingSecond
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(50)); // (15) + (30 + 5) = 50
-    println!("desugared state machine size={} bytes", std::mem::size_of_val(&*fut));
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // Init -> WaitingHeader
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // WaitingHeader -> WaitingAck
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(0xB730)); // 0xB791 ^ 0x00A1
+    println!(
+        "handshake state machine size={} bytes",
+        std::mem::size_of_val(&*fut)
+    );
 }
 ```
 
@@ -224,7 +241,7 @@ fn main() {
 
 ### `Unpin` مقابل `!Unpin`، والتثبيت على المكدّس (`pin!`) مقابل الكومة (`Box::pin`)
 
-- **`Unpin` (الافتراضي لمعظم الأنواع مثل `u8` و `FetchAndSumMachine`):** لا يحمل مراجع ذاتية؛ لذا يسمح `Pin<&mut T>` بالحصول على `&mut T` بأمان (`self.get_mut()`).
+- **`Unpin` (الافتراضي لمعظم الأنواع مثل `u8` و `FrameHandshakeMachine`):** لا يحمل مراجع ذاتية؛ لذا يسمح `Pin<&mut T>` بالحصول على `&mut T` بأمان (`self.get_mut()`).
 - **`!Unpin` (آلات حالات `async fn` ذات المراجع الذاتية أو الأنواع الحاملة لـ `PhantomPinned`):** يمنع `Pin<&mut T>` استخراج `&mut T` آمنًا؛ ولتعديل حقولها نستخدم إسقاطًا مثبّتًا هيكليًا (**Structural Pin Projection**) عبر حزمة **`pin-project-lite`** بدل كتابة `unsafe { self.map_unchecked_mut(...) }` يدويًا.
 - **ضمان الإسقاط (`Pin` Drop Guarantee) وعلاقته بـ `std::mem::forget`:** ينصّ عقد `Pin` على أن ذاكرة أي قيمة `!Unpin` مثبّتة **لا يجوز تحريرها أو إعادة استخدامها قبل تشغيل `Drop::drop` عليها**. تحجب `std::pin::pin!` المتغير الأصلي داخل النطاق فتضمن تشغيل `drop` قبل الخروج من إطار المكدّس، بينما في `Box::pin` يؤدي `mem::forget` إلى تسريب ذاكرة الكومة دون إعادة استخدامها أبدًا حفاظًا على سلامة المؤشرات.
 
@@ -359,7 +376,7 @@ fn main() {
 
 > **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات السطرية أو المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على نفس الخيط؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)** عند محاولة حجز القفل نفسه داخل `poll()`.
 
-> **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` قبل `Poll::Pending` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** كما في `FetchAndSumMachine` أو `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU (`Busy-Spin`)**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى الـ Reactor يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة للأبد.
+> **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` قبل `Poll::Pending` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** كما في `FrameHandshakeMachine` أو `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU (`Busy-Spin`)**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى الـ Reactor يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة للأبد.
 
 ### تفكيك `RawWakerVTable` (ما الذي يخفيه `std::task::Wake` داخليًا؟)
 
