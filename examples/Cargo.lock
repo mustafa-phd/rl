@@ -311,6 +311,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2558,7 +2567,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5009f31bf053078fec5741f014e5ab0dfc17fb474a105a7bc3ff3a41b1481444"
 dependencies = [
  "aes-gcm 0.10.3",
- "blake2",
+ "blake2 0.10.6",
  "chacha20poly1305",
  "curve25519-dalek",
  "rand_core 0.6.4",
@@ -2798,7 +2807,7 @@ name = "token-primitives"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "blake2",
+ "blake2 0.11.0",
  "chacha20 0.9.1",
  "hmac",
  "serde",
