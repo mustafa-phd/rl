@@ -188,6 +188,15 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    static CHANNEL_CLOSE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_channel_close_counter() -> MutexGuard<'static, ()> {
+        CHANNEL_CLOSE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
     #[repr(align(8))]
     struct FrameMeta {
@@ -218,6 +227,7 @@ mod tests {
             std::mem::size_of::<*mut RawChannel>()
         );
 
+        let _guard = lock_channel_close_counter();
         let before = channel_close_count();
         // SAFETY: `null_mut()` يعيد `None` دون استدعاء `channel_close`.
         assert!(unsafe { ChannelHandle::from_raw(std::ptr::null_mut()) }.is_none());
@@ -344,6 +354,7 @@ mod tests {
 
     #[test]
     fn milestone_end_to_end_gateway_workflow() {
+        let _guard = lock_channel_close_counter();
         let before = channel_close_count();
         let meta = FrameMeta {
             stream_id: 42,
