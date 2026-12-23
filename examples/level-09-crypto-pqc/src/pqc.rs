@@ -93,14 +93,88 @@ fn hkdf_sha256_single_block(
     Ok(())
 }
 
+/// ربط مفاتيح المصافحة الهجينة بترتيب أدوار ثابت (`ct_X || pk_X`) وفق `X-Wing`
+/// لمنع تعارض اشتقاق المفاتيح بين الطرفين وهجمات الانعكاس واستبدال المفتاح العام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HybridKeyBinding<'a> {
+    /// المفتاح العام لـ `X25519` الخاص بالمبادر (`ct_X` — الطرف الذي يُغلِّف سرّ `ML-KEM`).
+    pub initiator_x25519_public: &'a [u8; 32],
+    /// المفتاح العام لـ `X25519` الخاص بالمستجيب (`pk_X` — صاحب مفتاح تغليف `ML-KEM`).
+    pub responder_x25519_public: &'a [u8; 32],
+    /// النص المغلّف لـ `ML-KEM` (`kem_ciphertext`).
+    pub kem_ciphertext: &'a [u8],
+    /// سياق نص المصافحة أو وسم الغرض (`transcript_context`) لربط الجلسة ومنع الخلط.
+    pub transcript_context: &'a [u8],
+}
+
+/// وسم فصل نطاق داخلي ثابت لتمييز مخرجات [`derive_hybrid_session_key_with_roles`]
+/// عن مخرجات [`derive_hybrid_session_key`] الخام.
+const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
+
+/// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بترتيب أدوار ثابت ومفروض بالنوع:
+/// يُربط [`HybridKeyBinding::initiator_x25519_public`] (`ct_X`) قبل
+/// [`HybridKeyBinding::responder_x25519_public`] (`pk_X`) مع [`SuiteId`] و `kem_ciphertext`
+/// و `transcript_context` ببادئات طول صريحة (`u64` Big-Endian)، مع تصفير `IKM` و `PRK` و `OKM`
+/// تلقائيًا عبر `Zeroizing` و [`SecretKey::try_from_writer`].
+///
+/// استخدم هذه الدالة في أي مصافحة هجينة مستقلة خارج طبقة TLS لضمان تطابق المفتاح المشتق بين
+/// المبادر والمستجيب ومنع هجمات الانعكاس واستبدال المفتاح العام.
+pub fn derive_hybrid_session_key_with_roles(
+    suite: SuiteId,
+    classical_shared: &[u8; 32],
+    pqc_shared: &[u8; 32],
+    domain_label: &[u8],
+    binding: HybridKeyBinding<'_>,
+) -> Result<SecretKey, PqcError> {
+    if domain_label.is_empty() {
+        return Err(PqcError::EmptyDomainLabel);
+    }
+    if binding.kem_ciphertext.is_empty() {
+        return Err(PqcError::EmptyCiphertext);
+    }
+
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(classical_shared);
+    ikm[32..].copy_from_slice(pqc_shared);
+
+    let suite_be = (suite as u16).to_be_bytes();
+    let ct_x_len_be = (binding.initiator_x25519_public.len() as u64).to_be_bytes();
+    let pk_x_len_be = (binding.responder_x25519_public.len() as u64).to_be_bytes();
+    let kem_ct_len_be = (binding.kem_ciphertext.len() as u64).to_be_bytes();
+    let ctx_len_be = (binding.transcript_context.len() as u64).to_be_bytes();
+
+    // ترتيب الأدوار ثابت قياسيًا: ct_X (المبادر) أولًا ثم pk_X (المستجيب) ثانيًا.
+    SecretKey::try_from_writer(|okm| {
+        hkdf_sha256_single_block(
+            domain_label,
+            &ikm[..],
+            &[
+                ROLE_PINNED_EXPAND_TAG,
+                &suite_be,
+                &ct_x_len_be,
+                binding.initiator_x25519_public.as_slice(),
+                &pk_x_len_be,
+                binding.responder_x25519_public.as_slice(),
+                &kem_ct_len_be,
+                binding.kem_ciphertext,
+                &ctx_len_be,
+                binding.transcript_context,
+            ],
+            okm,
+        )
+    })
+}
+
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
 /// مع ربط معرّف المجموعة (`SuiteId`) والنص المغلّف (`kem_ciphertext`) ووسم فصل النطاق (`domain_label`)
 /// وسياق التوسعة (`info`)، مع تصفير `IKM` و `PRK` و `OKM` تلقائيًا عبر `Zeroizing` و `ZeroizeOnDrop`.
 ///
-/// **مطلب أمني حرج (التوافق مع `X-Wing`):**
-/// يجب على المستدعي تضمين المفتاحين العامّين لـ `X25519` لكلا الطرفين (`pk_X` و `ct_X`)
-/// أو بصمة سجل المصافحة الكامل (`transcript_hash`) داخل المعامل `info` لمنع هجمات استبدال
-/// المفتاح العام وإعادة التغليف، بما يتوافق مع مُجمِّع `X-Wing` الهجين.
+/// **مطلب أمني حرج (الترتيب القياسي `ct_X || pk_X` وفق `X-Wing`):**
+/// يجب على المستدعي خارج طبقة TLS تضمين المفتاحين العامّين لـ `X25519` بترتيب أدوار ثابت
+/// (`ct_X || pk_X` أي المفتاح العام للمبادر أولًا ثم المفتاح العام للمستجيب، وليس ترتيبًا نسبيًا
+/// مثل `peer || our`) أو بصمة سجل المصافحة الكامل (`transcript_hash`) داخل `info` لمنع فشل
+/// الاتفاق وهجمات الانعكاس واستبدال المفتاح العام. يُنصح للمستدعين خارج TLS باستخدام
+/// [`derive_hybrid_session_key_with_roles`] التي تفرض هذا الترتيب عبر [`HybridKeyBinding`].
 pub fn derive_hybrid_session_key(
     suite: SuiteId,
     classical_shared: &[u8; 32],
@@ -139,8 +213,10 @@ pub fn derive_hybrid_session_key(
 
 /// مُجمِّع هجين حتمي بـ `SHA-256` (FIPS 180-4) مطابق لمثال الدرس 9.3: يربط معرّف المجموعة
 /// (`SuiteId`) والسياق (`context`) والنص المغلّف (`kem_ciphertext`) بالأطوال الصريحة
-/// ويصفّر المخزن الوسيط تلقائيًا عبر `Zeroizing`. يُفضَّل في الإنتاج استخدام `HKDF-SHA256`
-/// عبر [`derive_hybrid_session_key`].
+/// ويصفّر المخزن الوسيط تلقائيًا عبر `Zeroizing`. عند استخدامه خارج طبقة TLS يجب تضمين
+/// المفتاحين العامّين لـ `X25519` بالترتيب القياسي المثبَّت بالدور (`ct_X || pk_X`) داخل `context`؛
+/// ويُفضَّل في الإنتاج استخدام `HKDF-SHA256` عبر [`derive_hybrid_session_key_with_roles`]
+/// (أو [`derive_hybrid_session_key`] مع `transcript_hash` كامل).
 pub fn combine_hybrid_sha256(
     suite: SuiteId,
     classical_shared: &[u8; 32],
@@ -493,6 +569,232 @@ mod tests {
             0x70, 0xfc, 0x36, 0xaa,
         ];
         assert!(constant_time_eq(derived.as_bytes(), &expected_hybrid_okm));
+    }
+
+    #[test]
+    fn hybrid_role_pinned_hkdf_agrees_between_initiator_and_responder() {
+        let (responder_dk, responder_ek) = MlKem768::generate_keypair();
+        let (kem_ct, initiator_pqc_ss) = responder_ek.encapsulate();
+        let initiator_pqc_ss = Zeroizing::new(initiator_pqc_ss);
+        let responder_pqc_ss = Zeroizing::new(responder_dk.decapsulate(&kem_ct));
+
+        // سرّ X25519 المشترك تبديلي بين الطرفين، بينما المفتاحان العامّان مميَّزان بالدور (ct_X, pk_X).
+        let x25519_shared = [0x42u8; 32];
+        let initiator_x25519_pub = [0xA1u8; 32];
+        let responder_x25519_pub = [0xB2u8; 32];
+        let domain = b"X25519-MLKEM768-v1";
+        let transcript = b"handshake-transcript-v1";
+
+        let initiator_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            initiator_pqc_ss.as_slice().try_into().unwrap(),
+            domain,
+            HybridKeyBinding {
+                initiator_x25519_public: &initiator_x25519_pub,
+                responder_x25519_public: &responder_x25519_pub,
+                kem_ciphertext: kem_ct.as_slice(),
+                transcript_context: transcript,
+            },
+        )
+        .unwrap();
+
+        let responder_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            responder_pqc_ss.as_slice().try_into().unwrap(),
+            domain,
+            HybridKeyBinding {
+                initiator_x25519_public: &initiator_x25519_pub,
+                responder_x25519_public: &responder_x25519_pub,
+                kem_ciphertext: kem_ct.as_slice(),
+                transcript_context: transcript,
+            },
+        )
+        .unwrap();
+
+        assert!(constant_time_eq(
+            initiator_key.as_bytes(),
+            responder_key.as_bytes()
+        ));
+        assert!(!constant_time_eq(initiator_key.as_bytes(), &x25519_shared));
+        assert!(!constant_time_eq(
+            initiator_key.as_bytes(),
+            initiator_pqc_ss.as_slice()
+        ));
+    }
+
+    #[test]
+    fn hybrid_role_pinned_hkdf_rejects_swapped_roles() {
+        let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
+        let x25519_shared = [0x42u8; 32];
+        let initiator_x25519_pub = [0xA1u8; 32];
+        let responder_x25519_pub = [0xB2u8; 32];
+        let domain = b"X25519-MLKEM768-v1";
+        let transcript = b"handshake-transcript-v1";
+
+        let canonical_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            domain,
+            HybridKeyBinding {
+                initiator_x25519_public: &initiator_x25519_pub,
+                responder_x25519_public: &responder_x25519_pub,
+                kem_ciphertext: &kem_ct,
+                transcript_context: transcript,
+            },
+        )
+        .unwrap();
+
+        // محاكاة الخطأ النسبي (peer || our) بعكس دورَي المبادر والمستجيب.
+        let swapped_roles_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            domain,
+            HybridKeyBinding {
+                initiator_x25519_public: &responder_x25519_pub,
+                responder_x25519_public: &initiator_x25519_pub,
+                kem_ciphertext: &kem_ct,
+                transcript_context: transcript,
+            },
+        )
+        .unwrap();
+
+        assert!(!constant_time_eq(
+            canonical_key.as_bytes(),
+            swapped_roles_key.as_bytes()
+        ));
+    }
+
+    #[test]
+    fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
+        let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
+        let x25519_shared = [0x42u8; 32];
+        let initiator_x25519_pub = [0xA1u8; 32];
+        let responder_x25519_pub = [0xB2u8; 32];
+        let mut substituted_initiator = initiator_x25519_pub;
+        substituted_initiator[0] ^= 0x01;
+        let mut substituted_responder = responder_x25519_pub;
+        substituted_responder[31] ^= 0x80;
+        let mut altered_ct = kem_ct.clone();
+        altered_ct[0] ^= 0x01;
+
+        let base_binding = HybridKeyBinding {
+            initiator_x25519_public: &initiator_x25519_pub,
+            responder_x25519_public: &responder_x25519_pub,
+            kem_ciphertext: &kem_ct,
+            transcript_context: b"handshake-transcript-v1",
+        };
+        let base_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            base_binding,
+        )
+        .unwrap();
+
+        let sub_init_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            HybridKeyBinding {
+                initiator_x25519_public: &substituted_initiator,
+                ..base_binding
+            },
+        )
+        .unwrap();
+        let sub_resp_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            HybridKeyBinding {
+                responder_x25519_public: &substituted_responder,
+                ..base_binding
+            },
+        )
+        .unwrap();
+        let other_suite_key = derive_hybrid_session_key_with_roles(
+            SuiteId::SecP256r1MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            base_binding,
+        )
+        .unwrap();
+        let other_ct_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            HybridKeyBinding {
+                kem_ciphertext: &altered_ct,
+                ..base_binding
+            },
+        )
+        .unwrap();
+        let other_ctx_key = derive_hybrid_session_key_with_roles(
+            SuiteId::X25519MlKem768,
+            &x25519_shared,
+            pqc_ss.as_bytes(),
+            b"X25519-MLKEM768-v1",
+            HybridKeyBinding {
+                transcript_context: b"handshake-transcript-v2",
+                ..base_binding
+            },
+        )
+        .unwrap();
+
+        assert!(!constant_time_eq(
+            base_key.as_bytes(),
+            sub_init_key.as_bytes()
+        ));
+        assert!(!constant_time_eq(
+            base_key.as_bytes(),
+            sub_resp_key.as_bytes()
+        ));
+        assert!(!constant_time_eq(
+            base_key.as_bytes(),
+            other_suite_key.as_bytes()
+        ));
+        assert!(!constant_time_eq(
+            base_key.as_bytes(),
+            other_ct_key.as_bytes()
+        ));
+        assert!(!constant_time_eq(
+            base_key.as_bytes(),
+            other_ctx_key.as_bytes()
+        ));
+
+        assert_eq!(
+            derive_hybrid_session_key_with_roles(
+                SuiteId::X25519MlKem768,
+                &x25519_shared,
+                pqc_ss.as_bytes(),
+                b"",
+                base_binding,
+            )
+            .unwrap_err(),
+            PqcError::EmptyDomainLabel
+        );
+        assert_eq!(
+            derive_hybrid_session_key_with_roles(
+                SuiteId::X25519MlKem768,
+                &x25519_shared,
+                pqc_ss.as_bytes(),
+                b"X25519-MLKEM768-v1",
+                HybridKeyBinding {
+                    kem_ciphertext: b"",
+                    ..base_binding
+                },
+            )
+            .unwrap_err(),
+            PqcError::EmptyCiphertext
+        );
     }
 
     #[test]
