@@ -55,7 +55,7 @@ fn main() {
 
 > **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` وماسح **AVX2 بكتل 64 بايت (`scan_simd`)** مع قناع التهريب بلا تفرّع في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) — شغّل: `cargo test --manifest-path examples/Cargo.toml -p level-08-performance` و `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و `prefix_xor` و `count_structural_commas` من الصفر في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `eq_mask_u64` و `prefix_xor` و `count_structural_commas` و `compute_escaped_mask_u64` ومُحقِّق `validate_utf8_3lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` الصفري النسخ في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 
