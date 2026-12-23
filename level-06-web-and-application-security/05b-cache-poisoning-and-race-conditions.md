@@ -2,7 +2,7 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق **تفاوت التفسير بين الـ CDN والخادم (`Cache Poisoning/Deception`)** و**نوافذ التزامن بالميكروثانية (`TOCTOU` و`Single-Packet Attack`)**؛ فلا تنفع فحوصات التطبيق السطحية إلا بتطبيع صارم لمفتاح الكاش وعمليات ذرّية (`CAS` / `UPDATE ... WHERE`) ومفاتيح تكافؤ (`Idempotency Keys`) مقترنة بقيد `UNIQUE`.
 
-**خريطة الدرس:** نبدأ بحارس مسار وترويسات الكاش وتطبيع الاستعلام ضد `Cache Poisoning/Deception`، ثم نعرض خطأ قريبًا لتخزين `Set-Cookie`، ثم نعالج شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و`Idempotency`.
+**خريطة الدرس:** نبدأ بحارس مسار وترويسات الكاش وتطبيع الاستعلام ضد `Cache Poisoning/Deception` وتحقق ترويستَي الاستجابة (`Cache-Control` و `Vary` وفق `RFC 9111/9110`)، ثم نعرض خطأ قريبًا لتهريب التوجيهات عبر `split(',')`، ثم نعالج شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و `Idempotency`.
 
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
 >

@@ -989,6 +989,15 @@ mod tests {
         assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
         assert_eq!(guard.accept_step(9, 0, 0, 1), Ok(()));
         assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
+        assert_eq!(
+            guard.accept_step(11, 58_000_098, 58_000_100, 1),
+            Err(ModernAuthError::TotpStepOutOfWindow {
+                current_step: 58_000_100,
+                max_skew: 1,
+                received_step: 58_000_098,
+            })
+        );
+        assert_eq!(guard.last_accepted_step(11), None);
     }
 
     #[test]
