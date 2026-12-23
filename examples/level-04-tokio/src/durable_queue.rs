@@ -92,6 +92,8 @@ struct StoreInner {
 pub struct DurableJobStore {
     inner: Arc<Mutex<StoreInner>>,
     notify: Arc<Notify>,
+    #[cfg(test)]
+    completion_notify: Arc<Notify>,
 }
 
 impl DurableJobStore {
@@ -240,25 +242,29 @@ impl DurableJobStore {
 
     /// تأكيد اكتمال المهمة بعد حفظ الأثر الجانبي (`ACK after commit`) مع تسييج `lease_token`.
     pub fn ack_completed(&self, job_id: u64, lease_token: u64) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let old_locked_until = {
-            let Some(job) = inner.jobs.get_mut(&job_id) else {
-                return false;
-            };
-            match &job.status {
-                JobStatus::Leased {
-                    lease_token: active_token,
-                    locked_until,
-                    ..
-                } if *active_token == lease_token => {
-                    let old = *locked_until;
-                    job.status = JobStatus::Completed;
-                    old
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let old_locked_until = {
+                let Some(job) = inner.jobs.get_mut(&job_id) else {
+                    return false;
+                };
+                match &job.status {
+                    JobStatus::Leased {
+                        lease_token: active_token,
+                        locked_until,
+                        ..
+                    } if *active_token == lease_token => {
+                        let old = *locked_until;
+                        job.status = JobStatus::Completed;
+                        old
+                    }
+                    _ => return false,
                 }
-                _ => return false,
-            }
-        };
-        inner.leased_index.remove(&(old_locked_until, job_id));
+            };
+            inner.leased_index.remove(&(old_locked_until, job_id));
+        }
+        #[cfg(test)]
+        self.completion_notify.notify_waiters();
         true
     }
 
@@ -363,6 +369,28 @@ impl DurableJobStore {
     pub fn get_job(&self, job_id: u64) -> Option<JobRecord> {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.jobs.get(&job_id).cloned()
+    }
+
+    #[cfg(test)]
+    async fn wait_for_completed(&self, job_id: u64, timeout: Duration) {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let notified = self.completion_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if matches!(
+                    self.get_job(job_id).map(|job| job.status),
+                    Some(JobStatus::Completed)
+                ) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("job {job_id} was not acknowledged as Completed within {timeout:?}")
+        });
     }
 }
 
@@ -939,7 +967,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         let store = DurableJobStore::new();
         let now = Instant::now();
@@ -1389,6 +1417,7 @@ mod tests {
             .await
             .expect("idle worker must wake immediately on enqueue");
         assert_eq!(processed_count.load(Ordering::Acquire), 1);
+        store.wait_for_completed(1, Duration::from_secs(1)).await;
 
         // 2) الإيقاظ الفوري عند release_lease (مهمة مؤجّرة مسبقًا تُحرَّر الآن)
         let t_rel = Instant::now();
@@ -1405,11 +1434,13 @@ mod tests {
                 t_rel + Duration::from_secs(60),
             )
             .expect("manual lease for release test");
+        assert_eq!(manual_lease.id, 2);
         assert!(store.release_lease(manual_lease.id, manual_lease.lease_token, Instant::now()));
         tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
             .await
             .expect("idle worker must wake immediately on release_lease");
         assert_eq!(processed_count.load(Ordering::Acquire), 2);
+        store.wait_for_completed(2, Duration::from_secs(1)).await;
 
         // 3) الإيقاظ الفوري عند fail_or_dlq (إعادة جدولة بتأخير 0)
         let t_fail = Instant::now();
@@ -1426,6 +1457,7 @@ mod tests {
                 t_fail + Duration::from_secs(60),
             )
             .expect("manual lease for fail_or_dlq test");
+        assert_eq!(manual_lease2.id, 3);
         assert_eq!(
             store.fail_or_dlq(
                 manual_lease2.id,
@@ -1440,6 +1472,7 @@ mod tests {
             .await
             .expect("idle worker must wake immediately on fail_or_dlq");
         assert_eq!(processed_count.load(Ordering::Acquire), 3);
+        store.wait_for_completed(3, Duration::from_secs(1)).await;
 
         cancel.cancel();
         let report = worker_task.await.unwrap();
