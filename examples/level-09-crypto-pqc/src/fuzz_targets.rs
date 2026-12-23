@@ -301,10 +301,12 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         domain_label,
         info,
     );
-    if domain_label.is_empty() {
+    let raw_hkdf_pair = if domain_label.is_empty() {
         assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+        None
     } else if kem_ciphertext.is_empty() {
         assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
+        None
     } else {
         let key1 = hkdf_res.expect("valid HKDF inputs must derive a hybrid session key");
         let key2 = pqc::derive_hybrid_session_key(
@@ -330,7 +332,12 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             key1.as_bytes(),
             key_other_suite.as_bytes()
         ));
-    }
+        Some(if suite_bit {
+            (key1, key_other_suite)
+        } else {
+            (key_other_suite, key1)
+        })
+    };
 
     // تمرين derive_hybrid_session_key_with_roles لكلا المتغيرَين (X25519MlKem768 و SecP256r1MlKem768).
     let initiator_x25519 = u.arbitrary::<[u8; 32]>().unwrap_or(classical_shared);
@@ -403,6 +410,13 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
         assert!(aead::constant_time_eq(kp1.as_bytes(), kp2.as_bytes()));
         assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
+        if let Some((ref raw_x25519, ref raw_p256)) = raw_hkdf_pair {
+            assert!(!aead::constant_time_eq(
+                kx1.as_bytes(),
+                raw_x25519.as_bytes()
+            ));
+            assert!(!aead::constant_time_eq(kp1.as_bytes(), raw_p256.as_bytes()));
+        }
         if initiator_x25519 != responder_x25519 {
             let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
                 &classical_shared,
@@ -979,19 +993,162 @@ fn pe_coff_oracle(raw: &[u8]) -> Option<binary_vm::PeCoffHeader> {
     })
 }
 
+/// محلّل مرجعي مبسّط لجدول ترويسات البرنامج `ELF64` (`Elf64_Phdr`) للاختبار التفاضلي
+/// (`Differential Oracle`) يتحقق من `p_filesz <= p_memsz`، ومحاذاة `PT_LOAD`، وعزل صفحات 4 KiB
+/// (مع تجاهل `p_memsz == 0`)، وسياسة `W^X`، وحدود الملف.
+fn elf64_program_headers_oracle(
+    raw: &[u8],
+    hdr: &binary_vm::Elf64Header,
+) -> Option<Vec<binary_vm::Elf64ProgramHeader>> {
+    if hdr.e_phnum == 0 {
+        return Some(Vec::new());
+    }
+    if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64
+        || hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE
+    {
+        return None;
+    }
+    let table_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
+    let table_start = usize::try_from(hdr.e_phoff).ok()?;
+    let table_len = usize::try_from(table_bytes).ok()?;
+    let table_end = table_start.checked_add(table_len)?;
+    let table = raw.get(table_start..table_end)?;
+
+    let is_le = hdr.is_little_endian;
+    let read_u32 = |entry: &[u8], off: usize| -> Option<u32> {
+        let bytes: [u8; 4] = entry.get(off..off + 4)?.try_into().ok()?;
+        Some(if is_le {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    let read_u64 = |entry: &[u8], off: usize| -> Option<u64> {
+        let bytes: [u8; 8] = entry.get(off..off + 8)?.try_into().ok()?;
+        Some(if is_le {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        })
+    };
+
+    let entry_size = usize::from(hdr.e_phentsize);
+    let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
+    let mut load_pages: Vec<(u64, u64)> = Vec::new();
+
+    for entry in table.chunks_exact(entry_size) {
+        let phdr = binary_vm::Elf64ProgramHeader {
+            p_type: read_u32(entry, 0)?,
+            p_flags: read_u32(entry, 4)?,
+            p_offset: read_u64(entry, 8)?,
+            p_vaddr: read_u64(entry, 16)?,
+            p_paddr: read_u64(entry, 24)?,
+            p_filesz: read_u64(entry, 32)?,
+            p_memsz: read_u64(entry, 40)?,
+            p_align: read_u64(entry, 48)?,
+        };
+
+        if phdr.p_filesz > phdr.p_memsz {
+            return None;
+        }
+        let vaddr_end = phdr.p_vaddr.checked_add(phdr.p_memsz)?;
+
+        if phdr.p_type == binary_vm::PT_LOAD {
+            let page_congruent = (phdr.p_offset % binary_vm::ELF64_PAGE_SIZE)
+                == (phdr.p_vaddr % binary_vm::ELF64_PAGE_SIZE);
+            let align_valid = phdr.p_align <= 1
+                || (phdr.p_align.is_power_of_two()
+                    && (phdr.p_offset % phdr.p_align) == (phdr.p_vaddr % phdr.p_align));
+            if !page_congruent || !align_valid {
+                return None;
+            }
+            if phdr.p_memsz > 0 {
+                let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
+                let page_end = vaddr_end.checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)?;
+                load_pages.push((page_start, page_end));
+            }
+        }
+
+        let rwx = (phdr.p_flags & (binary_vm::PF_W | binary_vm::PF_X))
+            == (binary_vm::PF_W | binary_vm::PF_X)
+            || (phdr.p_type == binary_vm::PT_GNU_STACK && (phdr.p_flags & binary_vm::PF_X) != 0);
+        if rwx {
+            return None;
+        }
+
+        if phdr.p_filesz > 0 {
+            let seg_start = usize::try_from(phdr.p_offset).ok()?;
+            let seg_len = usize::try_from(phdr.p_filesz).ok()?;
+            let seg_end = seg_start.checked_add(seg_len)?;
+            raw.get(seg_start..seg_end)?;
+        }
+
+        out.push(phdr);
+    }
+
+    load_pages.sort_unstable();
+    for pair in load_pages.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return None;
+        }
+    }
+
+    Some(out)
+}
+
+/// محلّل مرجعي مبسّط لجدول مقاطع `PE/COFF` (`Section Table`) للاختبار التفاضلي (`Differential Oracle`).
+fn pe_section_table_oracle<'a>(raw: &'a [u8], coff: &binary_vm::PeCoffHeader) -> Option<&'a [u8]> {
+    if coff.pe_offset < binary_vm::PE_DOS_HEADER_MIN_LEN
+        || coff.number_of_sections > binary_vm::PE_MAX_SECTIONS
+    {
+        return None;
+    }
+    let headers_end = coff
+        .pe_offset
+        .checked_add(4)?
+        .checked_add(binary_vm::PE_COFF_HEADER_LEN)?
+        .checked_add(usize::from(coff.size_of_optional_header))?;
+    raw.get(..headers_end)?;
+    if coff.number_of_sections == 0 {
+        return Some(&[]);
+    }
+    let table_len =
+        usize::from(coff.number_of_sections).checked_mul(binary_vm::PE_SECTION_HEADER_LEN)?;
+    let table_end = headers_end.checked_add(table_len)?;
+    raw.get(headers_end..table_end)
+}
+
 /// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
-/// بالمحلّل المرجعي المبسّط لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
+/// (بما في ذلك جداول `Program Headers` و `Section Table`) بالمحلّلات المرجعية المبسّطة
+/// لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
 pub fn fuzz_differential_binary(data: &[u8]) {
+    let elf_hdr = binary_vm::parse_elf64_header(data).ok();
     assert_eq!(
-        binary_vm::parse_elf64_header(data).ok(),
+        elf_hdr,
         elf64_header_oracle(data),
         "ELF64 differential mismatch"
     );
+    if let Some(hdr) = elf_hdr {
+        assert_eq!(
+            binary_vm::parse_elf64_program_headers(data, &hdr).ok(),
+            elf64_program_headers_oracle(data, &hdr),
+            "ELF64 program headers differential mismatch"
+        );
+    }
+
+    let pe_coff = binary_vm::parse_pe_coff_header(data).ok();
     assert_eq!(
-        binary_vm::parse_pe_coff_header(data).ok(),
+        pe_coff,
         pe_coff_oracle(data),
         "PE/COFF differential mismatch"
     );
+    if let Some(coff) = pe_coff {
+        assert_eq!(
+            coff.section_table(data).ok(),
+            pe_section_table_oracle(data, &coff),
+            "PE/COFF section table differential mismatch"
+        );
+    }
 }
 
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` لمحلّلات الصيغ الثنائية (`ELF64` و `PE/COFF`).
@@ -1693,19 +1850,188 @@ mod tests {
         empty_ct.extend_from_slice(b"dom");
         fuzz_pqc_kdf(&empty_ct);
 
-        // 3) مدخل صالح بالكامل لكلا معرّفي SuiteId -> الحتمية وفصل المجموعات
+        // 3) مدخل صالح بالكامل لكلا معرّفي SuiteId مع مفاتيح مبادر/مستجيب مختلفة ومتساوية
         for suite_bit in [0u8, 1u8] {
-            let mut valid = vec![suite_bit];
-            valid.extend_from_slice(&[0x11u8; 32]); // classical_shared
-            valid.extend_from_slice(&[0x22u8; 32]); // pqc_shared
-            valid.push(8); // kem_ciphertext len = 8
-            valid.extend_from_slice(b"mlkem-ct");
-            valid.push(6); // domain_label len = 6
-            valid.extend_from_slice(b"pqc-v1");
-            valid.push(4); // info len = 4
-            valid.extend_from_slice(b"info");
-            fuzz_pqc_kdf(&valid);
+            for equal_roles in [false, true] {
+                let mut valid = vec![suite_bit];
+                valid.extend_from_slice(&[0x11u8; 32]); // classical_shared
+                valid.extend_from_slice(&[0x22u8; 32]); // pqc_shared
+                valid.push(8); // kem_ciphertext len = 8
+                valid.extend_from_slice(b"mlkem-ct");
+                valid.push(6); // domain_label len = 6
+                valid.extend_from_slice(b"pqc-v1");
+                valid.push(4); // info len = 4
+                valid.extend_from_slice(b"info");
+                valid.push(33); // raw_sec1_candidate len = 33 (compressed SEC1)
+                valid.push(0x02);
+                valid.extend_from_slice(&[0x33u8; 32]);
+                valid.extend_from_slice(&[0x44u8; 32]); // initiator_x25519
+                valid.extend_from_slice(if equal_roles {
+                    &[0x44u8; 32]
+                } else {
+                    &[0x55u8; 32]
+                }); // responder_x25519
+                fuzz_pqc_kdf(&valid);
+            }
         }
+    }
+
+    #[test]
+    fn fuzz_differential_binary_covers_elf64_phdr_and_pe_section_table_oracles() {
+        let make_elf = |phnum: u16, total_len: usize| -> Vec<u8> {
+            let mut elf = vec![0u8; total_len];
+            elf[0..4].copy_from_slice(b"\x7fELF");
+            elf[4] = 2;
+            elf[5] = 1;
+            elf[6] = 1;
+            elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+            elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+            elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+            elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+            elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
+            elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+            elf[56..58].copy_from_slice(&phnum.to_le_bytes());
+            elf
+        };
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          p_type: u32,
+                          p_flags: u32,
+                          p_offset: u64,
+                          p_vaddr: u64,
+                          p_filesz: u64,
+                          p_memsz: u64,
+                          p_align: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+            buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+            buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+        };
+
+        // 1) ELF64 صالحة تتضمن PT_LOAD بحجم p_memsz == 0 (تُتجاهل في فحص تداخل الصفحات)
+        let mut valid_with_zero_memsz = make_elf(2, 0x2000);
+        write_phdr(
+            &mut valid_with_zero_memsz,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_X,
+            0x1000,
+            0x40_1000,
+            64,
+            64,
+            0x1000,
+        );
+        write_phdr(
+            &mut valid_with_zero_memsz,
+            1,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W,
+            0x1000,
+            0x40_1000,
+            0,
+            0,
+            0x1000,
+        );
+        let hdr = binary_vm::parse_elf64_header(&valid_with_zero_memsz).unwrap();
+        assert!(binary_vm::parse_elf64_program_headers(&valid_with_zero_memsz, &hdr).is_ok());
+        fuzz_differential_binary(&valid_with_zero_memsz);
+
+        // 2) ELF64 غير محاذية على صفحة 4 KiB (حتى عند p_align == 0)
+        let mut misaligned_page = make_elf(1, 0x2000);
+        write_phdr(
+            &mut misaligned_page,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_X,
+            0x1004,
+            0x40_1000,
+            64,
+            64,
+            0,
+        );
+        let hdr = binary_vm::parse_elf64_header(&misaligned_page).unwrap();
+        assert!(matches!(
+            binary_vm::parse_elf64_program_headers(&misaligned_page, &hdr),
+            Err(binary_vm::PhdrError::InvalidLoadAlignment { .. })
+        ));
+        fuzz_differential_binary(&misaligned_page);
+
+        // 3) ELF64 بـ p_align ليست قوة للعدد 2
+        let mut non_pow2_align = make_elf(1, 0x2000);
+        write_phdr(
+            &mut non_pow2_align,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_X,
+            0x1000,
+            0x40_1000,
+            64,
+            64,
+            0x3000,
+        );
+        let hdr = binary_vm::parse_elf64_header(&non_pow2_align).unwrap();
+        assert!(matches!(
+            binary_vm::parse_elf64_program_headers(&non_pow2_align, &hdr),
+            Err(binary_vm::PhdrError::InvalidLoadAlignment { .. })
+        ));
+        fuzz_differential_binary(&non_pow2_align);
+
+        // 4) ELF64 بانتهاك W^X (PF_W | PF_X) على PT_LOAD
+        let mut rwx_load = make_elf(1, 0x2000);
+        write_phdr(
+            &mut rwx_load,
+            0,
+            binary_vm::PT_LOAD,
+            binary_vm::PF_R | binary_vm::PF_W | binary_vm::PF_X,
+            0x1000,
+            0x40_1000,
+            64,
+            64,
+            0x1000,
+        );
+        let hdr = binary_vm::parse_elf64_header(&rwx_load).unwrap();
+        assert!(matches!(
+            binary_vm::parse_elf64_program_headers(&rwx_load, &hdr),
+            Err(binary_vm::PhdrError::WritableExecutableSegment { .. })
+        ));
+        fuzz_differential_binary(&rwx_load);
+
+        // 5) PE/COFF بجدول مقاطع صالح (0 مقاطع ومقطعين مع OptionalHeader) وجدول مبتور
+        let make_pe = |num_sections: u16, opt_len: u16, total_len: usize| -> Vec<u8> {
+            let mut pe = vec![0u8; total_len];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+            pe[80..84].copy_from_slice(b"PE\0\0");
+            pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+            pe[86..88].copy_from_slice(&num_sections.to_le_bytes());
+            pe[100..102].copy_from_slice(&opt_len.to_le_bytes());
+            pe
+        };
+
+        // headers_end = 80 + 4 + 20 + 112 = 216; 2 sections = 80 bytes -> 296 bytes
+        let valid_pe_sections = make_pe(2, 112, 296);
+        let coff = binary_vm::parse_pe_coff_header(&valid_pe_sections).unwrap();
+        assert_eq!(coff.section_table(&valid_pe_sections).unwrap().len(), 80);
+        fuzz_differential_binary(&valid_pe_sections);
+
+        // جدول مقاطع مبتور ببايت واحد
+        let truncated_pe_sections = &valid_pe_sections[..295];
+        assert_eq!(
+            coff.section_table(truncated_pe_sections),
+            Err(binary_vm::BinaryParseError::OutOfBounds)
+        );
+        fuzz_differential_binary(truncated_pe_sections);
+
+        // 0 مقاطع مع OptionalHeader مكتمل ومع OptionalHeader مبتور
+        let zero_sec_ok = make_pe(0, 112, 216);
+        let coff_zero = binary_vm::parse_pe_coff_header(&zero_sec_ok).unwrap();
+        assert_eq!(coff_zero.section_table(&zero_sec_ok), Ok(&[][..]));
+        fuzz_differential_binary(&zero_sec_ok);
+        fuzz_differential_binary(&zero_sec_ok[..200]);
     }
 
     #[test]
