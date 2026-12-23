@@ -550,6 +550,7 @@ fn main() {
 - **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار (`Fail-Closed`):**
   - **فشل مغلق للأسرار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط.
   - **حظر البدائل الصلبة (CWE-798):** **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة **Hardcoded Credentials** وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
+  - **بدائيات نظافة الأسرار (`secret-primitives`):** توحّد [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) (وتُعيد `level-05-web-db` تصدير `SecretKeyBytes` و `CtDigest32` منها) أربعة أغلفة تحت `#![forbid(unsafe_code)]`: **`SecretKeyBytes`** (مفتاح ثابت الطول)، **`SecretBuffer`** (مخزن بايتات)، **`SecretString`** (نص سري)، و **`CtDigest32`** (بصمة 32 بايت)؛ جميعها تفرض **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust

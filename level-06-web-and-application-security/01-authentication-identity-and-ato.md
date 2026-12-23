@@ -76,25 +76,28 @@ fn main() {
 }
 ```
 
-### 2) آلة حالة الجلسة المختومة (`AuthSession<PasswordVerified>` ← `AuthSession<MfaVerified>`)
+### 2) آلة حالة الجلسة ثلاثية المراحل (`Unauthenticated` ← `PasswordVerified` ← `MfaVerified`)
 
 **ثوابت تطبيع الهوية قبل بناء آلة حالة الجلسة:**
 - **لماذا نرفض `Unicode` الخفي وأحرف التحكم قبل المطابقة؟** تمرير `\u{200B}` أو `\r\n` أو مسافات داخلية يخلق تباينًا بين مزوّد الهوية وقاعدة البيانات ويفتح ثغرة `Pre-Hijacking`.
 - **حدود `RFC 5321/1035`:** حصر الطول الكلي بـ `254` بايت، والجزء المحلي بـ `64`، وكل مقطع DNS بـ `63` بايت مع توحيد الأحرف الصغيرة يضمن مفتاح هوية حتمي.
-- **الانتقال لترقية الجلسة (`Typestate`):** بعد تطبيع الهوية، نفرض عبر `mod sealed` و`PhantomData<fn() -> State>` أن أي عملية حساسة لا تقبل إلا `AuthSession<MfaVerified>`، مع استهلاك `self` بالقيمة وإصدار رمز جلسة جديد لمنع `Session Fixation`:
+- **الانتقال ثلاثي المراحل عبر سمات التدقيق (`PasswordVerifier` و `MfaVerifier`):** بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `AuthSession<Unauthenticated>`، ثم تُرقّى إلى `PasswordVerified` فقط عبر `verify_password(self, password, &impl PasswordVerifier)`، ثم إلى `MfaVerified` فقط عبر `verify_mfa(self, otp_code, &impl MfaVerifier)` مع استهلاك `self` بالقيمة وتدوير معرّف الجلسة لمنع `Session Fixation`:
 
 ```text
-  AuthSession::from_password(user_id, tenant_id)
+  AuthSession::new(session_id)
          |
          v
-  [AuthSession<PasswordVerified>]  --X-->  change_primary_email(&AuthSession<MfaVerified>, ...)
-         |                                 ^ Compile Error E0308 (MFA bypass impossible)
-         |  verify_mfa(self, expected_otp, provided_otp)  (Move + rotate session_token -> defeats Fixation)
+  [AuthSession<Unauthenticated>]
+         |  verify_password(self, password, &impl PasswordVerifier)  (Move)
          v
-  [AuthSession<MfaVerified>]       ----->  change_primary_email(&AuthSession<MfaVerified>, ...)  [OK]
+  [AuthSession<PasswordVerified>]  --X-->  perform_privileged_action(&AuthSession<MfaVerified>, ...)
+         |                                 ^ Compile Error E0308 (MFA bypass impossible)
+         |  verify_mfa(self, otp_code, &impl MfaVerifier)  (Move + rotate session_id -> defeats Fixation)
+         v
+  [AuthSession<MfaVerified>]       ----->  perform_privileged_action(&AuthSession<MfaVerified>, ...)  [OK]
 ```
 
-يُترجِم الكود التالي هذا المخطط إلى وحدة `auth` معزولة بـ `mod sealed` ومقارنة ثابتة الزمن للرمز:
+يُجسّد الكود التالي آلة الحالة ثلاثية المراحل نفسها عبر بوابات سمات تدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`) ووحدة مغلقة `mod sealed`:
 
 ```rust
 mod step_up {
@@ -103,67 +106,82 @@ mod step_up {
     mod sealed { pub trait Sealed {} }
     pub trait TrustTier: sealed::Sealed {}
 
-    pub struct BasicTier(());
+    pub struct GuestTier(());
+    pub struct PrimaryTier(());
     pub struct StepUpTier(());
-    impl sealed::Sealed for BasicTier {}
+    impl sealed::Sealed for GuestTier {}
+    impl sealed::Sealed for PrimaryTier {}
     impl sealed::Sealed for StepUpTier {}
-    impl TrustTier for BasicTier {}
+    impl TrustTier for GuestTier {}
+    impl TrustTier for PrimaryTier {}
     impl TrustTier for StepUpTier {}
 
+    pub trait PrimaryFactorVerifier { fn verify_primary(&self, secret: &str) -> bool; }
+    pub trait StepUpVerifier { fn verify_step_up(&self, code: &str) -> bool; }
+
     pub struct ElevatedSession<Tier: TrustTier> {
-        actor_id: u64,
-        org_id: u64,
-        token: String, // يُعاد توليده عند الترقية لمنع Session Fixation
+        token: String, // يُدوَّر عند الترقية لمنع Session Fixation
         _tier: PhantomData<fn() -> Tier>,
     }
 
-    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        if a.len() != b.len() { return false; }
-        let mut diff = 0u8;
-        for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-        std::hint::black_box(diff) == 0
+    impl ElevatedSession<GuestTier> {
+        pub fn start(token: impl Into<String>) -> Self {
+            Self { token: token.into(), _tier: PhantomData }
+        }
+        pub fn pass_primary(
+            self,
+            secret: &str,
+            verifier: &impl PrimaryFactorVerifier,
+        ) -> Result<ElevatedSession<PrimaryTier>, &'static str> {
+            if !verifier.verify_primary(secret) { return Err("invalid primary credentials"); }
+            Ok(ElevatedSession { token: self.token, _tier: PhantomData })
+        }
     }
 
-    impl ElevatedSession<BasicTier> {
-        pub fn start(actor_id: u64, org_id: u64) -> Self {
-            Self { actor_id, org_id, token: format!("basic-{actor_id}"), _tier: PhantomData }
-        }
-
-        pub fn elevate_with_code(
+    impl ElevatedSession<PrimaryTier> {
+        pub fn elevate(
             self,
-            expected_code: &[u8],
-            provided_code: &[u8],
+            code: &str,
+            verifier: &impl StepUpVerifier,
         ) -> Result<ElevatedSession<StepUpTier>, &'static str> {
-            if !ct_eq(expected_code, provided_code) { return Err("invalid step-up code"); }
-            Ok(ElevatedSession {
-                actor_id: self.actor_id,
-                org_id: self.org_id,
-                token: format!("stepup-{}-{}", self.org_id, self.actor_id),
-                _tier: PhantomData,
-            })
+            if !verifier.verify_step_up(code) { return Err("invalid step-up code"); }
+            Ok(ElevatedSession { token: format!("rot-{}", self.token), _tier: PhantomData })
         }
     }
 
     impl ElevatedSession<StepUpTier> {
-        pub fn actor_id(&self) -> u64 { self.actor_id }
-        pub fn org_id(&self) -> u64 { self.org_id }
         pub fn token(&self) -> &str { &self.token }
     }
 }
 
-use step_up::{ElevatedSession, StepUpTier};
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+    std::hint::black_box(diff) == 0
+}
 
-fn rotate_signing_key(session: &ElevatedSession<StepUpTier>, key_id: &str) -> String {
-    format!("org={} actor={} token={} -> {key_id}", session.org_id(), session.actor_id(), session.token())
+struct DemoVerifier(&'static str);
+impl step_up::PrimaryFactorVerifier for DemoVerifier {
+    fn verify_primary(&self, secret: &str) -> bool { ct_eq(self.0.as_bytes(), secret.as_bytes()) }
+}
+impl step_up::StepUpVerifier for DemoVerifier {
+    fn verify_step_up(&self, code: &str) -> bool { ct_eq(self.0.as_bytes(), code.as_bytes()) }
+}
+
+fn rotate_signing_key(session: &step_up::ElevatedSession<step_up::StepUpTier>, key_id: &str) -> String {
+    format!("{}:{key_id}", session.token())
 }
 
 fn main() {
-    let basic = ElevatedSession::start(42, 7);
-    let elevated = basic.elevate_with_code(b"482910", b"482910").unwrap();
-    let audit = rotate_signing_key(&elevated, "kms-key-2026");
-    assert!(audit.contains("stepup-7-42"));
-    println!("{audit}");
+    let pw = DemoVerifier("correct-horse-battery");
+    let otp = DemoVerifier("482910");
+    let guest = step_up::ElevatedSession::start("sess-42");
+    let primary = guest.pass_primary("correct-horse-battery", &pw).unwrap();
+    let elevated = primary.elevate("482910", &otp).unwrap();
+    assert_eq!(rotate_signing_key(&elevated, "kms-2026"), "rot-sess-42:kms-2026");
+    println!("three-state verifier-gated typestate verified: {}", elevated.token());
 }
 ```
 
@@ -178,7 +196,7 @@ fn main() {
 | `PhantomData<fn() -> State>` | يربط النوع `AuthSession<State>` بالحالة دون امتلاك قيمة من `State` | `PhantomData<State>` يزعم ملكية `State` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
 | `fmt::Debug` و `fmt::Display` على `Secret<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
 
-- **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يدمّر `AuthSession<PasswordVerified>` فورًا ويمنع إعادة استخدام رمز `pre-mfa-*` القديم بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
+- **استهلاك `self` بالقيمة وبوابات السمات (`PasswordVerifier` و `MfaVerifier`):** الانتقال من `AuthSession<Unauthenticated>` عبر `verify_password(self, password, &impl PasswordVerifier)` ثم `verify_mfa(self, otp_code, &impl MfaVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `session_id` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **متى ينكشف السرّ في `Secret<T>`؟** عبر دالة صريحة واحدة فقط مثل `expose_secret(&self) -> &T` تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
 - **مثال مستقل على حجب `Secret<T>` في `Debug` و`Display`:**
 
@@ -238,38 +256,55 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 mod auth {
     use std::marker::PhantomData;
 
-    mod sealed {
-        pub trait Sealed {}
-    }
+    mod sealed { pub trait Sealed {} }
     pub trait AuthState: sealed::Sealed {}
 
+    pub struct Unauthenticated(());
     pub struct PasswordVerified(());
     pub struct MfaVerified(());
+    impl sealed::Sealed for Unauthenticated {}
     impl sealed::Sealed for PasswordVerified {}
     impl sealed::Sealed for MfaVerified {}
+    impl AuthState for Unauthenticated {}
     impl AuthState for PasswordVerified {}
     impl AuthState for MfaVerified {}
 
+    pub trait PasswordVerifier { fn verify_password(&self, password: &str) -> bool; }
+    pub trait MfaVerifier { fn verify_mfa(&self, otp_code: &str) -> bool; }
+
     pub struct AuthSession<State: AuthState> {
-        _uid: u64,
+        session_id: String,
         _state: PhantomData<fn() -> State>,
     }
 
-    impl AuthSession<PasswordVerified> {
-        pub fn from_password(uid: u64) -> Self {
-            Self { _uid: uid, _state: PhantomData }
+    impl AuthSession<Unauthenticated> {
+        pub fn new(session_id: impl Into<String>) -> Self {
+            Self { session_id: session_id.into(), _state: PhantomData }
+        }
+        pub fn verify_password(
+            self,
+            password: &str,
+            verifier: &impl PasswordVerifier,
+        ) -> Result<AuthSession<PasswordVerified>, &'static str> {
+            if !verifier.verify_password(password) { return Err("invalid credentials"); }
+            Ok(AuthSession { session_id: self.session_id, _state: PhantomData })
         }
     }
 }
 
-use auth::{AuthSession, MfaVerified};
+use auth::{AuthSession, MfaVerified, PasswordVerifier};
 
-fn change_primary_email(_session: &AuthSession<MfaVerified>) {}
+struct FixedPwVerifier;
+impl PasswordVerifier for FixedPwVerifier {
+    fn verify_password(&self, password: &str) -> bool { password == "s3cr3t!" }
+}
+
+fn perform_privileged_action(_session: &AuthSession<MfaVerified>) {}
 
 fn main() {
-    let step1 = AuthSession::from_password(42);
+    let step1 = AuthSession::new("sess-42").verify_password("s3cr3t!", &FixedPwVerifier).unwrap();
     // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PasswordVerified مباشرة للعملية الحساسة
-    change_primary_email(&step1); // E0308: expected `&AuthSession<MfaVerified>`, found `&AuthSession<PasswordVerified>`
+    perform_privileged_action(&step1); // E0308: expected `&AuthSession<MfaVerified>`, found `&AuthSession<PasswordVerified>`
 }
 ```
 
@@ -288,7 +323,7 @@ fn main() {
 
 ### 2. تجاوز المصادقة في `JWT` (المصفوفة القياسية للهجمات والدفاع في `token-primitives`)
 
-> **توزيع المرجعيات:** يمتلك هذا القسم المصفوفة القياسية لهجمات `JWT`؛ بينما يغطي [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) المقارنة القياسية بين `JWT` و`PASETO v4` وتدوير `JWKS`، ويغطي [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) البنية السلكية لـ `JWS`/`JWE`/`PAE` وربط `DPoP`/`mTLS`.
+> **توزيع المرجعيات:** يمتلك هذا القسم المصفوفة القياسية لهجمات `JWT` (`SAML`/`OAuth`/`ATO`)؛ بينما يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير `JWKS` وإلغاء `jti`، ويمتلك [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) البنية السلكية لـ `JWS`/`JWE`/`PAE` وجدول المقارنة القياسي `JWT` مقابل `PASETO v4` وربط `DPoP`/`mTLS`.
 
 | هجوم `JWT` | كيف يحدث الاستغلال؟ | الكشف في التدقيق | الدفاع الصارم في Rust (`token-primitives`) |
 | --- | --- | --- | --- |
