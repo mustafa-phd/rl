@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn debug_output_redacts_secrets_and_pepper_and_types_zeroize() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
         assert_zeroize_on_drop::<ApiKeyPepper>();
         assert_zeroize_on_drop::<IssuedApiKey>();
 

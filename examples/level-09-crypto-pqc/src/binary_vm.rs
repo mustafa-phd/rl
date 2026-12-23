@@ -2,8 +2,6 @@
 //! محدودة الموارد (سقف الوقود `fuel`، سقف المكدس `MAX_STACK`، وحسابات `checked_*`)
 //! تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية (`std` فقط).
 
-use std::fmt;
-
 /// الطول الثابت لترويسة `ELF64` بالبايت.
 pub const ELF64_HEADER_LEN: usize = 64;
 
@@ -112,90 +110,50 @@ pub const PF_W: u32 = 2;
 /// علم القراءة في `Elf64_Phdr::p_flags` (`PF_R`).
 pub const PF_R: u32 = 4;
 
-/// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryParseError {
-    Truncated,
-    InvalidMagic,
-    UnsupportedClass(u8),
-    InvalidEndianness(u8),
-    UnsupportedVersion(u8),
-    UnsupportedHeaderVersion(u32),
-    InvalidHeaderSize(u16),
-    InvalidProgramHeaderSize(u16),
-    InvalidSectionHeaderSize(u16),
-    InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
-    TooManySections(u16),
-    InvalidOptionalHeaderMagic(u16),
-    OverlappingHeaderRegion,
-    OffsetOverflow,
-    OutOfBounds,
-}
-
-impl fmt::Display for BinaryParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => f.write_str("truncated binary header"),
-            Self::InvalidMagic => f.write_str("invalid binary magic signature"),
-            Self::UnsupportedClass(class) => write!(f, "unsupported ELF class: {class}"),
-            Self::InvalidEndianness(endian) => write!(f, "invalid ELF endianness: {endian}"),
-            Self::UnsupportedVersion(ver) => write!(f, "unsupported ELF ident version: {ver}"),
-            Self::UnsupportedHeaderVersion(ver) => {
-                write!(f, "unsupported ELF header version: {ver}")
-            }
-            Self::InvalidHeaderSize(sz) => {
-                write!(
-                    f,
-                    "invalid ELF64 header size {sz} (expected {ELF64_HEADER_LEN})"
-                )
-            }
-            Self::InvalidProgramHeaderSize(sz) => {
-                write!(
-                    f,
-                    "invalid ELF64 program header entry size {sz} (minimum {ELF64_PHDR_MIN_SIZE})"
-                )
-            }
-            Self::InvalidSectionHeaderSize(sz) => {
-                write!(
-                    f,
-                    "invalid ELF64 section header entry size {sz} (minimum {ELF64_SHDR_MIN_SIZE})"
-                )
-            }
-            Self::InvalidSectionStringIndex { shstrndx, shnum } => {
-                if *shnum == 0 {
-                    write!(
-                        f,
-                        "invalid ELF64 e_shstrndx {shstrndx} (must be 0 / SHN_UNDEF when e_shnum == 0)"
-                    )
-                } else {
-                    write!(
-                        f,
-                        "invalid ELF64 e_shstrndx {shstrndx} (must be < e_shnum {shnum})"
-                    )
-                }
-            }
-            Self::TooManySections(count) => {
-                write!(
-                    f,
-                    "PE/COFF NumberOfSections {count} exceeds practical Windows Loader cap ({PE_MAX_SECTIONS})"
-                )
-            }
-            Self::InvalidOptionalHeaderMagic(magic) => {
-                write!(
-                    f,
-                    "unsupported PE OptionalHeader magic 0x{magic:04x} (expected PE32 0x010b or PE32+ 0x020b)"
-                )
-            }
-            Self::OverlappingHeaderRegion => {
-                f.write_str("ELF64 or PE/COFF table overlaps fixed header region")
-            }
-            Self::OffsetOverflow => f.write_str("binary offset or size arithmetic overflow"),
-            Self::OutOfBounds => f.write_str("binary offset or region out of bounds"),
-        }
+fn format_shstrndx_reason(shnum: u16) -> String {
+    if shnum == 0 {
+        "must be 0 / SHN_UNDEF when e_shnum == 0".to_string()
+    } else {
+        format!("must be < e_shnum {shnum}")
     }
 }
 
-impl std::error::Error for BinaryParseError {}
+/// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BinaryParseError {
+    #[error("truncated binary header")]
+    Truncated,
+    #[error("invalid binary magic signature")]
+    InvalidMagic,
+    #[error("unsupported ELF class: {0}")]
+    UnsupportedClass(u8),
+    #[error("invalid ELF endianness: {0}")]
+    InvalidEndianness(u8),
+    #[error("unsupported ELF ident version: {0}")]
+    UnsupportedVersion(u8),
+    #[error("unsupported ELF header version: {0}")]
+    UnsupportedHeaderVersion(u32),
+    #[error("invalid ELF64 header size {0} (expected {ELF64_HEADER_LEN})")]
+    InvalidHeaderSize(u16),
+    #[error("invalid ELF64 program header entry size {0} (minimum {ELF64_PHDR_MIN_SIZE})")]
+    InvalidProgramHeaderSize(u16),
+    #[error("invalid ELF64 section header entry size {0} (minimum {ELF64_SHDR_MIN_SIZE})")]
+    InvalidSectionHeaderSize(u16),
+    #[error("invalid ELF64 e_shstrndx {shstrndx} ({})", format_shstrndx_reason(*.shnum))]
+    InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
+    #[error(
+        "PE/COFF NumberOfSections {0} exceeds practical Windows Loader cap ({PE_MAX_SECTIONS})"
+    )]
+    TooManySections(u16),
+    #[error("unsupported PE OptionalHeader magic 0x{0:04x} (expected PE32 0x010b or PE32+ 0x020b)")]
+    InvalidOptionalHeaderMagic(u16),
+    #[error("ELF64 or PE/COFF table overlaps fixed header region")]
+    OverlappingHeaderRegion,
+    #[error("binary offset or size arithmetic overflow")]
+    OffsetOverflow,
+    #[error("binary offset or region out of bounds")]
+    OutOfBounds,
+}
 
 /// حقول أساسية مستخرجة صفري النسخ من ترويسة `ELF64` شاملةً `Program Headers` (رؤية المحمّل).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,79 +352,37 @@ impl Elf64ProgramHeader {
 }
 
 /// أخطاء فحص مداخل `Elf64_Phdr` (ثوابت الأحجام وحدود الملف وسياسة `W^X`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PhdrError {
+    #[error("{0}")]
     Parse(BinaryParseError),
+    #[error("ELF64 phdr[{index}] violates p_filesz ({filesz}) <= p_memsz ({memsz})")]
     FileSizeExceedsMemSize {
         index: usize,
         filesz: u64,
         memsz: u64,
     },
-    WritableExecutableSegment {
-        index: usize,
-        p_type: u32,
-    },
-    SegmentOutOfBounds {
-        index: usize,
-    },
-    VirtualAddressOverflow {
-        index: usize,
-    },
+    #[error("ELF64 phdr[{index}] (type=0x{p_type:x}) violates W^X (PF_W | PF_X)")]
+    WritableExecutableSegment { index: usize, p_type: u32 },
+    #[error("ELF64 phdr[{index}] file range out of bounds")]
+    SegmentOutOfBounds { index: usize },
+    #[error("ELF64 phdr[{index}] p_vaddr + p_memsz overflows u64")]
+    VirtualAddressOverflow { index: usize },
+    #[error(
+        "ELF64 PT_LOAD phdr[{index}] has invalid alignment p_align={p_align} (must be 0, 1, or a power of two with p_offset ({p_offset}) % p_align == p_vaddr ({p_vaddr}) % p_align)"
+    )]
     InvalidLoadAlignment {
         index: usize,
         p_offset: u64,
         p_vaddr: u64,
         p_align: u64,
     },
+    #[error("ELF64 PT_LOAD phdr[{first_index}] and phdr[{second_index}] overlap in virtual memory")]
     OverlappingLoadSegments {
         first_index: usize,
         second_index: usize,
     },
 }
-
-impl fmt::Display for PhdrError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Parse(e) => write!(f, "{e}"),
-            Self::FileSizeExceedsMemSize {
-                index,
-                filesz,
-                memsz,
-            } => write!(
-                f,
-                "ELF64 phdr[{index}] violates p_filesz ({filesz}) <= p_memsz ({memsz})"
-            ),
-            Self::WritableExecutableSegment { index, p_type } => write!(
-                f,
-                "ELF64 phdr[{index}] (type=0x{p_type:x}) violates W^X (PF_W | PF_X)"
-            ),
-            Self::SegmentOutOfBounds { index } => {
-                write!(f, "ELF64 phdr[{index}] file range out of bounds")
-            }
-            Self::VirtualAddressOverflow { index } => {
-                write!(f, "ELF64 phdr[{index}] p_vaddr + p_memsz overflows u64")
-            }
-            Self::InvalidLoadAlignment {
-                index,
-                p_offset,
-                p_vaddr,
-                p_align,
-            } => write!(
-                f,
-                "ELF64 PT_LOAD phdr[{index}] has invalid alignment p_align={p_align} (must be 0, 1, or a power of two with p_offset ({p_offset}) % p_align == p_vaddr ({p_vaddr}) % p_align)"
-            ),
-            Self::OverlappingLoadSegments {
-                first_index,
-                second_index,
-            } => write!(
-                f,
-                "ELF64 PT_LOAD phdr[{first_index}] and phdr[{second_index}] overlap in virtual memory"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PhdrError {}
 
 /// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من الثوابت الأمنية التالية:
 /// 1) `p_filesz <= p_memsz`،
@@ -761,55 +677,33 @@ pub fn parse_pe_coff_header(raw: &[u8]) -> Result<PeCoffHeader, BinaryParseError
 }
 
 /// أخطاء تنفيذ آلة البايت كود المحصَّنة دون أي `panic!`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VmError {
+    #[error("bytecode VM program exceeded MAX_CODE_LEN ({MAX_CODE_LEN})")]
     CodeTooLarge,
+    #[error("bytecode VM exhausted fuel budget")]
     OutOfFuel,
+    #[error("bytecode VM stack exceeded MAX_STACK ({MAX_STACK})")]
     StackOverflow,
+    #[error("bytecode VM stack underflow")]
     StackUnderflow,
+    #[error("bytecode VM memory access exceeded MAX_MEM ({MAX_MEM})")]
     MemoryOutOfBounds,
+    #[error("bytecode VM integer arithmetic overflow")]
     IntOverflow,
+    #[error("bytecode VM division by zero")]
     DivisionByZero,
+    #[error("bytecode VM hostcall denied (missing capability)")]
     CapabilityDenied,
+    #[error("bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")]
     OutputLimitExceeded,
+    #[error("bytecode VM encountered invalid opcode or operand")]
     BadOpcode,
+    #[error("bytecode VM jump target is out of bounds or not an instruction boundary")]
     InvalidJumpTarget,
+    #[error("bytecode VM reached end of code without Halt")]
     MissingHalt,
 }
-
-impl fmt::Display for VmError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::CodeTooLarge => {
-                write!(
-                    f,
-                    "bytecode VM program exceeded MAX_CODE_LEN ({MAX_CODE_LEN})"
-                )
-            }
-            Self::OutOfFuel => f.write_str("bytecode VM exhausted fuel budget"),
-            Self::StackOverflow => write!(f, "bytecode VM stack exceeded MAX_STACK ({MAX_STACK})"),
-            Self::StackUnderflow => f.write_str("bytecode VM stack underflow"),
-            Self::MemoryOutOfBounds => {
-                write!(f, "bytecode VM memory access exceeded MAX_MEM ({MAX_MEM})")
-            }
-            Self::IntOverflow => f.write_str("bytecode VM integer arithmetic overflow"),
-            Self::DivisionByZero => f.write_str("bytecode VM division by zero"),
-            Self::CapabilityDenied => {
-                f.write_str("bytecode VM hostcall denied (missing capability)")
-            }
-            Self::OutputLimitExceeded => {
-                write!(f, "bytecode VM host output exceeded MAX_EMIT ({MAX_EMIT})")
-            }
-            Self::BadOpcode => f.write_str("bytecode VM encountered invalid opcode or operand"),
-            Self::InvalidJumpTarget => f.write_str(
-                "bytecode VM jump target is out of bounds or not an instruction boundary",
-            ),
-            Self::MissingHalt => f.write_str("bytecode VM reached end of code without Halt"),
-        }
-    }
-}
-
-impl std::error::Error for VmError {}
 
 /// يتحقق سكونيًا قبل التنفيذ (وبصفر تخصيصات على الكومة `Heap`) من أن طول البرنامج لا يتجاوز
 /// [`MAX_CODE_LEN`]، وأن جميع التعليمات مكتملة، وأن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`)

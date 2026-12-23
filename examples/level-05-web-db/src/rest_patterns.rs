@@ -3,8 +3,7 @@
 //! وترقيم الصفحات بالمؤشر المعتم (`Opaque Base64url Keyset Cursor`) الثابت تحت الكتابات المتزامنة.
 
 use std::borrow::Borrow;
-use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_length_prefixed};
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -175,61 +175,17 @@ enum EntryState {
 #[derive(Debug, Clone)]
 struct IdempotencyRecord {
     request_fingerprint: CtDigest32,
-    expires_at_unix: u64,
-    generation: u64,
     state: EntryState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct ExpiryEntry {
-    expires_at_unix: u64,
-    generation: u64,
-    scoped_key: ScopedIdempotencyKey,
-}
-
 struct IdempotencyState {
-    entries: HashMap<ScopedIdempotencyKey, IdempotencyRecord>,
-    expiry_queue: BinaryHeap<Reverse<ExpiryEntry>>,
-    next_generation: u64,
+    store: BoundedTtlStore<ScopedIdempotencyKey, IdempotencyRecord>,
 }
 
 impl IdempotencyState {
-    fn new() -> Self {
+    fn new(max_entries: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-            expiry_queue: BinaryHeap::new(),
-            next_generation: 0,
-        }
-    }
-
-    /// يقلم السجلات المنتهية من قمة كومة الانتهاء الصغرى (`BinaryHeap<Reverse<_>>`) المرتّبة بـ `(expires_at_unix, generation)`
-    /// حتى يظل الإخلاء صحيحًا بعد تراجع ساعة النظام (مثل تعديلات NTP).
-    fn prune_expired(&mut self, now_unix: u64) {
-        while let Some(Reverse(earliest)) = self.expiry_queue.peek() {
-            if earliest.expires_at_unix > now_unix {
-                break;
-            }
-            let Some(Reverse(expired)) = self.expiry_queue.pop() else {
-                break;
-            };
-            if let Some(rec) = self.entries.get(&expired.scoped_key)
-                && rec.generation == expired.generation
-                && rec.expires_at_unix <= now_unix
-            {
-                self.entries.remove(&expired.scoped_key);
-            }
-        }
-    }
-
-    fn compact_expiry_queue_if_needed(&mut self, max_entries: usize) {
-        let threshold = max_entries.saturating_mul(2).max(16);
-        if self.expiry_queue.len() > threshold {
-            let entries = &self.entries;
-            self.expiry_queue.retain(|Reverse(item)| {
-                entries
-                    .get(&item.scoped_key)
-                    .is_some_and(|rec| rec.generation == item.generation)
-            });
+            store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
         }
     }
 }
@@ -263,8 +219,7 @@ impl Drop for IdempotencyStore {
     fn drop(&mut self) {
         self.fingerprint_key.zeroize();
         if let Ok(state) = self.state.get_mut() {
-            state.entries.clear();
-            state.expiry_queue.clear();
+            state.store.clear();
         }
     }
 }
@@ -293,7 +248,7 @@ impl IdempotencyStore {
             fingerprint_key: fingerprint_key.into(),
             ttl_secs,
             max_entries,
-            state: Mutex::new(IdempotencyState::new()),
+            state: Mutex::new(IdempotencyState::new(max_entries)),
         }
     }
 
@@ -328,11 +283,11 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.prune_expired(now_unix);
+        guard.store.prune_expired(now_unix);
 
-        if let Some(existing) = guard.entries.get(lookup) {
-            if existing.expires_at_unix <= now_unix {
-                guard.entries.remove(lookup);
+        if let Some((existing, expires_at_unix, _)) = guard.store.get_entry(lookup) {
+            if expires_at_unix.is_some_and(|exp| exp <= now_unix) {
+                guard.store.remove(lookup);
             } else {
                 if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
                     return Err(RestPatternError::PayloadMismatch);
@@ -344,30 +299,20 @@ impl IdempotencyStore {
             }
         }
 
-        if guard.entries.len() >= self.max_entries {
-            return Err(RestPatternError::StoreCapacityExceeded);
-        }
-
         let scoped_key = ScopedIdempotencyKey::new(tenant, trimmed_key);
-        guard.next_generation = guard.next_generation.wrapping_add(1);
-        let generation = guard.next_generation;
         let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
-
-        guard.entries.insert(
-            scoped_key.clone(),
-            IdempotencyRecord {
-                request_fingerprint: fp,
+        let generation = guard
+            .store
+            .insert(
+                scoped_key.clone(),
+                IdempotencyRecord {
+                    request_fingerprint: fp,
+                    state: EntryState::InFlight,
+                },
                 expires_at_unix,
-                generation,
-                state: EntryState::InFlight,
-            },
-        );
-        guard.expiry_queue.push(Reverse(ExpiryEntry {
-            expires_at_unix,
-            generation,
-            scoped_key: scoped_key.clone(),
-        }));
-        guard.compact_expiry_queue_if_needed(self.max_entries);
+                now_unix,
+            )
+            .map_err(|_| RestPatternError::StoreCapacityExceeded)?;
 
         Ok(IdempotencyDecision::Proceed(IdempotencyLease {
             scoped_key,
@@ -386,10 +331,10 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(rec) = guard.entries.get_mut(&lease.scoped_key) else {
+        let Some((rec, _, generation)) = guard.store.get_entry_mut(&lease.scoped_key) else {
             return Err(RestPatternError::StaleLease);
         };
-        if rec.generation != lease.generation || !matches!(rec.state, EntryState::InFlight) {
+        if generation != lease.generation || !matches!(rec.state, EntryState::InFlight) {
             return Err(RestPatternError::StaleLease);
         }
         rec.state = EntryState::Completed(response);
@@ -403,13 +348,17 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let is_valid_inflight = guard.entries.get(&lease.scoped_key).is_some_and(|rec| {
-            rec.generation == lease.generation && matches!(rec.state, EntryState::InFlight)
-        });
+        let is_valid_inflight =
+            guard
+                .store
+                .get_entry(&lease.scoped_key)
+                .is_some_and(|(rec, _, generation)| {
+                    generation == lease.generation && matches!(rec.state, EntryState::InFlight)
+                });
         if !is_valid_inflight {
             return Err(RestPatternError::StaleLease);
         }
-        guard.entries.remove(&lease.scoped_key);
+        guard.store.remove(&lease.scoped_key);
         Ok(())
     }
 }
@@ -909,7 +858,7 @@ mod tests {
 
     #[test]
     fn idempotency_store_and_key_implement_zeroize_on_drop_and_redact_debug() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<CtDigest32>();
@@ -956,15 +905,15 @@ mod tests {
         assert_eq!(Arc::strong_count(&lease.scoped_key.joined), 3);
         let guard = store.state.lock().unwrap();
         let (entry_key, _) = guard
-            .entries
+            .store
             .get_key_value(&lease.scoped_key)
             .expect("entry must exist");
-        let Reverse(expiry_entry) = guard.expiry_queue.peek().expect("expiry entry must exist");
+        let expiry_key = guard
+            .store
+            .peek_expiry_key()
+            .expect("expiry entry must exist");
         assert!(Arc::ptr_eq(&lease.scoped_key.joined, &entry_key.joined));
-        assert!(Arc::ptr_eq(
-            &lease.scoped_key.joined,
-            &expiry_entry.scoped_key.joined
-        ));
+        assert!(Arc::ptr_eq(&lease.scoped_key.joined, &expiry_key.joined));
     }
 
     #[test]

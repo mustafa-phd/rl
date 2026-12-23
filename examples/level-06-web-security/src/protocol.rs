@@ -14,8 +14,7 @@
 //!   سقف العمق والأسماء المستعارة والتكلفة، كشف المقاطع الدائرية، تعطيل Introspection، وتفويض الحقول لكل محلّل.
 //! - [`IdempotentReservationGuard`] و [`AtomicQuotaGuard`]: حراسة ذرّية بمفتاح تكافؤ وCAS ضد سباقات التزامن.
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use hmac::{KeyInit, Mac};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -24,10 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::parse_strict_port;
+use token_primitives::{HmacSha256, hex_decode_fixed, hex_encode, parse_strict_port};
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 use zeroize::{Zeroize, ZeroizeOnDrop};
-
-type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MIN_WEBHOOK_SECRET_LEN: usize = 32;
@@ -2446,9 +2444,11 @@ impl fmt::Debug for WebhookSecret {
 
 #[derive(Debug)]
 struct WebhookNonceState {
-    max_nonces: usize,
-    seen_nonces: HashSet<Arc<str>>,
-    nonce_order: VecDeque<Arc<str>>,
+    store: BoundedTtlStore<Arc<str>, ()>,
+}
+
+fn i64_to_ordered_u64(ts: i64) -> u64 {
+    (ts as u64) ^ (1u64 << 63)
 }
 
 /// مدقّق `Webhooks` إنتاجي بـ `HMAC-SHA256` مسبوق بالطول (`Length-Prefixed`) مع نافذة حداثة
@@ -2490,9 +2490,7 @@ impl WebhookVerifier {
             secret: WebhookSecret(secret),
             max_skew_secs,
             state: Mutex::new(WebhookNonceState {
-                max_nonces: max_nonces.max(1),
-                seen_nonces: HashSet::new(),
-                nonce_order: VecDeque::new(),
+                store: BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::EvictSoonest),
             }),
         })
     }
@@ -2508,7 +2506,7 @@ impl WebhookVerifier {
             return Err(ProtocolError::WebhookEmptyNonce);
         }
         let tag = self.compute_mac(timestamp, nonce, raw_body)?;
-        Ok(hex_encode_bytes(&tag))
+        Ok(hex_encode(&tag))
     }
 
     /// يتحقق من صلاحية توقيع الـ `Webhook` وحداثته وعدم إعادة تشغيل `nonce`.
@@ -2526,8 +2524,8 @@ impl WebhookVerifier {
         if now_unix.abs_diff(timestamp) > self.max_skew_secs {
             return Err(ProtocolError::WebhookStaleTimestamp);
         }
-        let provided_tag =
-            hex_decode_32(provided_sig_hex).ok_or(ProtocolError::WebhookMalformedSignature)?;
+        let provided_tag = hex_decode_fixed::<32>(provided_sig_hex)
+            .ok_or(ProtocolError::WebhookMalformedSignature)?;
         let expected_tag = self.compute_mac(timestamp, nonce, raw_body)?;
 
         let mac_ok: bool = expected_tag.as_slice().ct_eq(&provided_tag).into();
@@ -2535,25 +2533,23 @@ impl WebhookVerifier {
             return Err(ProtocolError::WebhookInvalidSignature);
         }
 
+        let now_ordered = i64_to_ordered_u64(now_unix);
+        let expires_at_ordered = i64_to_ordered_u64(timestamp)
+            .saturating_add(self.max_skew_secs)
+            .saturating_add(1);
+
         let mut guard = self
             .state
             .lock()
             .map_err(|_| ProtocolError::StatePoisoned)?;
-        if guard.seen_nonces.contains(nonce) {
+        guard.store.prune_expired(now_ordered);
+        if guard.store.get_live(nonce, now_ordered).is_some() {
             return Err(ProtocolError::WebhookReplayedNonce);
         }
 
-        while guard.seen_nonces.len() >= guard.max_nonces {
-            if let Some(oldest) = guard.nonce_order.pop_front() {
-                guard.seen_nonces.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-
-        let shared_nonce: Arc<str> = Arc::from(nonce);
-        guard.seen_nonces.insert(Arc::clone(&shared_nonce));
-        guard.nonce_order.push_back(shared_nonce);
+        let _ = guard
+            .store
+            .insert(Arc::from(nonce), (), expires_at_ordered, now_ordered);
         Ok(())
     }
 
@@ -2563,7 +2559,7 @@ impl WebhookVerifier {
             .state
             .lock()
             .map_err(|_| ProtocolError::StatePoisoned)?;
-        Ok(guard.seen_nonces.len())
+        Ok(guard.store.len())
     }
 
     fn compute_mac(
@@ -2584,30 +2580,6 @@ impl WebhookVerifier {
         out.copy_from_slice(&bytes);
         Ok(out)
     }
-}
-
-fn hex_encode_bytes(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0F) as usize] as char);
-    }
-    out
-}
-
-fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let hi = hex_digit_value(bytes[2 * i])?;
-        let lo = hex_digit_value(bytes[2 * i + 1])?;
-        *slot = (hi << 4) | lo;
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -4329,13 +4301,32 @@ mod tests {
         );
         {
             let state = verifier.state.lock().unwrap();
-            let set_key = state
-                .seen_nonces
-                .get("nonce-shared-1")
+            let (map_key, _) = state
+                .store
+                .get_key_value("nonce-shared-1")
                 .expect("nonce must exist");
-            let queue_key = state.nonce_order.front().expect("queue nonce must exist");
-            assert!(Arc::ptr_eq(set_key, queue_key));
-            assert_eq!(Arc::strong_count(set_key), 2);
+            let queue_key = state
+                .store
+                .peek_expiry_key()
+                .expect("queue nonce must exist");
+            assert!(Arc::ptr_eq(map_key, queue_key));
+            assert_eq!(Arc::strong_count(map_key), 2);
         }
+    }
+
+    #[test]
+    fn webhook_verifier_prunes_expired_nonces_via_bounded_ttl_store() {
+        let verifier = WebhookVerifier::try_with_config(vec![0xABu8; 32], 60, 2).unwrap();
+        let body = b"{}";
+        let sig1 = verifier.sign(1_000, "n1", body).unwrap();
+        let sig2 = verifier.sign(1_000, "n2", body).unwrap();
+        assert_eq!(verifier.verify(1_000, 1_000, "n1", body, &sig1), Ok(()));
+        assert_eq!(verifier.verify(1_000, 1_000, "n2", body, &sig2), Ok(()));
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
+
+        // After timestamp + max_skew_secs (1_060), n1 and n2 are expired and pruned on the next verify.
+        let sig3 = verifier.sign(1_100, "n3", body).unwrap();
+        assert_eq!(verifier.verify(1_100, 1_100, "n3", body, &sig3), Ok(()));
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
     }
 }

@@ -9,14 +9,11 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use hmac::{KeyInit, Mac};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::parse_strict_port;
+use token_primitives::{HmacSha256, hex_decode, hex_encode, parse_strict_port};
 use zeroize::{Zeroize, ZeroizeOnDrop};
-
-type HmacSha256 = Hmac<Sha256>;
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
@@ -363,41 +360,6 @@ impl SecurityHeaders {
     /// يعيد قائمة أزواج `(Header-Name, Header-Value)`.
     pub fn as_slice(&self) -> &[(&'static str, &'static str)] {
         &self.headers
-    }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0F) as usize] as char);
-    }
-    s
-}
-
-#[allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
-fn hex_decode(hex: &str) -> Option<Vec<u8>> {
-    // نستخدم `% 2 != 0` و `chunks_exact(2)` للحفاظ على قابلية النقل عبر إصدارات Rust المستقرة
-    if hex.len() % 2 != 0 {
-        return None;
-    }
-    let bytes = hex.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let hi = from_hex_digit(pair[0])?;
-        let lo = from_hex_digit(pair[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Some(out)
-}
-
-fn from_hex_digit(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
     }
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "rl-test-utils"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+zeroize = ["dep:zeroize"]
+
+[dependencies]
+zeroize = { workspace = true, optional = true }
+
+[lints]
+workspace = true

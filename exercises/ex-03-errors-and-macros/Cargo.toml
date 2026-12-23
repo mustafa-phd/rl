@@ -11,6 +11,9 @@ default = []
 # ميزة إضافية (Additive) تفعّل دالة وسوم التدقيق دون كسر البناء الافتراضي تحت Feature Unification
 audit-tags = []
 
+[dev-dependencies]
+rl-test-utils = { path = "../../examples/rl-test-utils" }
+
 [lints]
 workspace = true
 

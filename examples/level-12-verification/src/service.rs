@@ -2,7 +2,6 @@
 //! `raw bytes -> protocol::decode_exact -> RingQueue<Frame, N> -> async worker`
 //! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
 
-use core::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,42 +37,18 @@ impl Default for ServiceConfig {
 }
 
 /// أخطاء مسار الاستقبال والإغلاق في الخدمة.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ServiceError {
-    Protocol(ProtocolError),
+    #[error("protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
+    #[error("backpressure: bounded ring queue is full")]
     BackpressureFull,
+    #[error("backpressure: timed out waiting for queue capacity")]
     BackpressureTimeout,
+    #[error("service is shutting down")]
     ShuttingDown,
+    #[error("background worker exited unexpectedly")]
     WorkerExited,
-}
-
-impl fmt::Display for ServiceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Protocol(err) => write!(f, "protocol error: {err}"),
-            Self::BackpressureFull => write!(f, "backpressure: bounded ring queue is full"),
-            Self::BackpressureTimeout => {
-                write!(f, "backpressure: timed out waiting for queue capacity")
-            }
-            Self::ShuttingDown => write!(f, "service is shutting down"),
-            Self::WorkerExited => write!(f, "background worker exited unexpectedly"),
-        }
-    }
-}
-
-impl std::error::Error for ServiceError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Protocol(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<ProtocolError> for ServiceError {
-    fn from(value: ProtocolError) -> Self {
-        Self::Protocol(value)
-    }
 }
 
 /// تقرير المقاييس النهائي للخدمة (يُعاد بعد الإغلاق المنظّم أو كـ Snapshot أثناء التشغيل).

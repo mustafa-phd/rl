@@ -220,12 +220,10 @@ fn lesson_6_4_serde_json_duplicate_key_struct_rejects_and_value_overwrites() {
 
 #[test]
 fn lesson_6_1b_and_6_3_hmac_0_13_key_init_and_csrf_u64_parity() {
-    use hmac::{Hmac, KeyInit, Mac};
+    use hmac::{KeyInit, Mac};
     use level_06_web_security::csrf::CsrfTokenManager;
-    use sha2::Sha256;
     use subtle::ConstantTimeEq;
-
-    type HmacSha256 = Hmac<Sha256>;
+    use token_primitives::{HmacSha256, hex_encode};
 
     // مقتطف الدرس 6.1ب: apply_pepper مع KeyInit تحت hmac 0.13
     fn apply_pepper(password: &[u8], pepper_key: &[u8]) -> [u8; 32] {
@@ -246,15 +244,6 @@ fn lesson_6_1b_and_6_3_hmac_0_13_key_init_and_csrf_u64_parity() {
 
     fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
         expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
-    }
-
-    fn hex_encode(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len() * 2);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "{b:02x}");
-        }
-        out
     }
 
     let pepper_a = apply_pepper(b"correct-horse-battery-staple", b"kms-pepper-v1");
@@ -478,12 +467,10 @@ fn lesson_6_5b_atomic_withdraw_cas_and_markdown_parity() {
 
 #[test]
 fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
-    use hmac::{Hmac, KeyInit, Mac};
+    use hmac::{KeyInit, Mac};
     use level_06_web_security::protocol::{ProtocolError, WebhookVerifier};
-    use sha2::Sha256;
     use std::path::Path;
-
-    type HmacSha256 = Hmac<Sha256>;
+    use token_primitives::{HmacSha256, hex_encode};
 
     fn reference_webhook_hmac_hex(
         secret: &[u8],
@@ -498,12 +485,7 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
         mac.update(&(raw_body.len() as u64).to_be_bytes());
         mac.update(raw_body);
         let bytes = mac.finalize().into_bytes();
-        let mut hex = String::with_capacity(64);
-        for b in bytes {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{b:02x}");
-        }
-        hex
+        hex_encode(&bytes)
     }
 
     let secret = [0x3Cu8; 32];

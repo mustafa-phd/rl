@@ -914,7 +914,7 @@ mod tests {
 
     #[test]
     fn sealed_tx_transitions_and_send_sync_zero_size() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<SealedTx<Draft>>();
         assert_send_sync::<SealedTx<Signed>>();
         assert_send_sync::<SealedTx<Committed>>();

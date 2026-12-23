@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn milestone_ledger_conserves_supply_and_enforces_monotonic_sealed_transfers() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<TransferRequest<Pending, 3>>();
         assert_send_sync::<TransferRequest<Authorized, 3>>();
         assert_send_sync::<TransferRequest<Settled, 3>>();

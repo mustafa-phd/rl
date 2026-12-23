@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<VerifiedTx<Draft>>();
         assert_send_sync::<VerifiedTx<Signed>>();
         assert_send_sync::<VerifiedTx<Committed>>();

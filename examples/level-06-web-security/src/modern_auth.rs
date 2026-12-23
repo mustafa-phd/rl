@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         assert_zeroize_on_drop::<SecretString>();
         assert_zeroize_on_drop::<CtDigest32>();

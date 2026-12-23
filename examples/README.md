@@ -1,10 +1,10 @@
 # مساحة عمل المشاريع المرجعية الكاملة (`examples/`)
 
-مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع والوحدات المرجعية الإنتاجية القابلة للبناء والتشغيل والاختبار المحلي للمرجع الهندسي الشامل في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 18 (المستويات 1–12 والحزمتان المشتركتان `secret-primitives` و `token-primitives`) ونطاق كل منها وأمر التحقق المعتمد له.
+مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع والوحدات المرجعية الإنتاجية القابلة للبناء والتشغيل والاختبار المحلي للمرجع الهندسي الشامل في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 20 (المستويات 1–12 والحزم المشتركة `secret-primitives` و `token-primitives` و `ttl-store` و `rl-test-utils`) ونطاق كل منها وأمر التحقق المعتمد له.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية في الوضع الافتراضي دون إنترنت، ومع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (18 حزمة)
+## محتوى مساحة العمل (20 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -25,11 +25,13 @@
 | **`level-11-security`** | المستوى 11 (11.1–11.5) | حزمة `#![forbid(unsafe_code)]`: بصمات `ABI` (`abi`)، البحث ثابت الزمن وقناع Spectre v1 (`hardening`)، مصافحة `Noise_XX` بـ `snow` (`noise_transport`)، `CgroupV2::try_admit` (`cgroup`)، سياسات العزل وآلة `Artifact<State>` بـ `SLSA`/`SBOM` (`policy`)، ومحلّل `traceparent` (`telemetry`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-11-security` |
 | **`level-12-verification`** | المستوى 12 (12.1–12.5) | اختبارات `proptest` + حزم **Kani** (`#[cfg(kani)]`) + مواصفات **Verus**/**Creusot** في [`formal/`](level-12-verification/formal/) + سكربت [`verify_formal.sh`](level-12-verification/verify_formal.sh) + نظام التخرج (`protocol`/`queue`/`service`/`fuzz`) ومثال `capstone_system` | `./examples/level-12-verification/verify_formal.sh` (أو `--strict`) |
 | **`secret-primitives`** | مشترك (المستويات 5 و 6 و 9 و 11) | مكتبة بدائيات نظافة الأسرار تحت `#![forbid(unsafe_code)]` (`zeroize` و `subtle` فقط): `SecretKeyBytes<N>`، `SecretBuffer`، `SecretString`، و `CtDigest32` مع `ZeroizeOnDrop` وحجب `Debug` ومقارنة ثابتة الزمن | `cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives` |
-| **`token-primitives`** | مشترك (المستويات 5 و 6 و 9) | مكتبة بدائيات رموز تشفيرية مشتركة تحت `#![forbid(unsafe_code)]`: ترميز `Base64url` غير المبطَّن، وسم `HMAC-SHA256`، تأطير `PAE`، تشفير `PASETO v4.local`، والتحقق من `PKCE S256` بزمن ثابت والتحقق الصارم من `JWT` (`jwt`) (يُعاد تصديرها من `level-09-crypto-pqc::tokens` وتفوّض إليها حزمتا المستويين 5 و 6) | `cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives` |
+| **`token-primitives`** | مشترك (المستويات 5 و 6 و 9) | مكتبة بدائيات رموز تشفيرية مشتركة تحت `#![forbid(unsafe_code)]`: ترميز `Base64`/`Base64url` و`hex`، وسم `HMAC-SHA256`، تأطير `PAE`، تشفير `PASETO v4.local`، والتحقق من `PKCE S256` بزمن ثابت والتحقق الصارم من `JWT` (`jwt`) (يُعاد تصديرها من `level-09-crypto-pqc::tokens` وتفوّض إليها حزمتا المستويين 5 و 6) | `cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives` |
+| **`ttl-store`** | مشترك (المستويان 5 و 6) | مخزن TTL محصور السعة بصفر تبعيات خارجية تحت `#![forbid(unsafe_code)]`: `BoundedTtlStore<K, V>` وسياسات الامتلاء `OverflowPolicy::{RejectOnFull, EvictSoonest}` لتخزين مفاتيح التكافؤ وإلغاء الرموز ومحدّدات المعدل ومضادات إعادة تشغيل Webhooks | `cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store` |
+| **`rl-test-utils`** | مشترك (`dev-dependencies` فقط) | حزمة أدوات اختبار وقت الترجمة تحت `#![no_std]` و`#![forbid(unsafe_code)]`: `assert_send_sync` و`assert_send_sync_static`، و`assert_zeroize_on_drop` تحت ميزة `zeroize` الاختيارية | `cargo test --locked --manifest-path examples/Cargo.toml -p rl-test-utils --all-features` |
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 18 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 20 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc

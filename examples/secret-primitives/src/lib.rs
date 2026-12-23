@@ -297,7 +297,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    use rl_test_utils::assert_zeroize_on_drop;
 
     #[test]
     fn all_secret_primitives_implement_zeroize_on_drop() {

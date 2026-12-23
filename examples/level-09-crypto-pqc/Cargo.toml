@@ -21,5 +21,8 @@ thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+
 [lints]
 workspace = true

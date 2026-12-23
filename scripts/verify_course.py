@@ -4797,9 +4797,61 @@ def verify_exercise_readme_inventory(
                 )
 
 
+def _is_in_repo_zero_dep_path_dependency(
+    manifest_path: pathlib.Path,
+    spec: object,
+    repo_root: Optional[pathlib.Path],
+) -> bool:
+    """Return True if a dependency entry points to an in-repo path crate with no active external deps."""
+    if repo_root is None or not isinstance(spec, dict):
+        return False
+    rel_path = spec.get("path")
+    if not isinstance(rel_path, str):
+        return False
+    if any(k in spec for k in ("version", "git", "registry")):
+        return False
+    try:
+        dep_manifest = (manifest_path.parent / rel_path / "Cargo.toml").resolve()
+        dep_manifest.relative_to(repo_root.resolve())
+    except (OSError, ValueError):
+        return False
+    if not dep_manifest.is_file():
+        return False
+    try:
+        dep_data = tomllib.loads(dep_manifest.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
+
+    enabled_features: Set[str] = set()
+    features_table = dep_data.get("features")
+    if isinstance(features_table, dict):
+        default_enabled = spec.get("default-features", True) is not False
+        if default_enabled and isinstance(features_table.get("default"), list):
+            enabled_features.update(
+                f for f in features_table["default"] if isinstance(f, str)
+            )
+    if isinstance(spec.get("features"), list):
+        enabled_features.update(f for f in spec["features"] if isinstance(f, str))
+
+    deps = dep_data.get("dependencies")
+    if isinstance(deps, dict):
+        for dep_name, dep_spec in deps.items():
+            is_optional = isinstance(dep_spec, dict) and dep_spec.get("optional") is True
+            if (
+                is_optional
+                and dep_name not in enabled_features
+                and f"dep:{dep_name}" not in enabled_features
+            ):
+                continue
+            if not _is_in_repo_zero_dep_path_dependency(dep_manifest, dep_spec, repo_root):
+                return False
+    return True
+
+
 def _crate_external_dependency_names(
     manifest_path: pathlib.Path,
     workspace_pkgs: Set[str],
+    repo_root: Optional[pathlib.Path] = None,
 ) -> Set[str]:
     """Return external dependency names declared in a Cargo.toml (including target-specific tables)."""
     if not manifest_path.is_file():
@@ -4813,7 +4865,12 @@ def _crate_external_dependency_names(
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
         table = data.get(section)
         if isinstance(table, dict):
-            ext.update(k for k in table.keys() if k not in workspace_pkgs)
+            ext.update(
+                k
+                for k, spec in table.items()
+                if k not in workspace_pkgs
+                and not _is_in_repo_zero_dep_path_dependency(manifest_path, spec, repo_root)
+            )
 
     targets = data.get("target")
     if isinstance(targets, dict):
@@ -4823,7 +4880,14 @@ def _crate_external_dependency_names(
             for section in ("dependencies", "dev-dependencies", "build-dependencies"):
                 table = cfg_table.get(section)
                 if isinstance(table, dict):
-                    ext.update(k for k in table.keys() if k not in workspace_pkgs)
+                    ext.update(
+                        k
+                        for k, spec in table.items()
+                        if k not in workspace_pkgs
+                        and not _is_in_repo_zero_dep_path_dependency(
+                            manifest_path, spec, repo_root
+                        )
+                    )
     return ext
 
 
@@ -4875,7 +4939,7 @@ def verify_exercise_zero_dependency_claims(
     for member in members:
         crate_dir = exercises_dir / member
         manifest = crate_dir / "Cargo.toml"
-        if _crate_external_dependency_names(manifest, workspace_pkgs):
+        if _crate_external_dependency_names(manifest, workspace_pkgs, repo_root):
             crates_with_deps.add(member)
             crates_with_deps.add(_crate_package_name(crate_dir))
 

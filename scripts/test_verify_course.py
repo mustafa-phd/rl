@@ -6928,6 +6928,35 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             verify_course.verify_exercise_zero_dependency_claims(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+            # An in-repo path dev-dependency with only disabled optional deps is not external
+            (root / "examples" / "rl-test-utils" / "src").mkdir(parents=True)
+            (root / "examples" / "rl-test-utils" / "Cargo.toml").write_text(
+                '[package]\nname = "rl-test-utils"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ndefault = []\nzeroize = [\"dep:zeroize\"]\n\n"
+                "[dependencies]\nzeroize = { version = \"1\", optional = true }\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-09-constant-time" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-09-constant-time"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dev-dependencies]\nrl-test-utils = { path = \"../../examples/rl-test-utils\" }\n",
+                encoding="utf-8",
+            )
+            path_dep_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, path_dep_errors)
+            self.assertEqual(path_dep_errors, [])
+
+            # Enabling an optional external feature on the path dev-dependency must be flagged
+            (ex_dir / "ex-09-constant-time" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-09-constant-time"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dev-dependencies]\n"
+                'rl-test-utils = { path = "../../examples/rl-test-utils", features = ["zeroize"] }\n',
+                encoding="utf-8",
+            )
+            feat_dep_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, feat_dep_errors)
+            self.assertEqual(len(feat_dep_errors), 1)
+            self.assertIn("level-09-demo/01-framing.md:1:", feat_dep_errors[0])
+
     def test_exercise_test_counts_rejects_additive_phrasing_and_allows_inclusive_wording(
         self,
     ) -> None:

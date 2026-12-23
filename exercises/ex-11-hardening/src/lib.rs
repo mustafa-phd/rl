@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn slsa_artifact_typestate_verifies_builder_and_digest_before_deploy() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<Artifact<Unverified>>();
         assert_send_sync::<Artifact<ProvenanceVerified>>();
 
