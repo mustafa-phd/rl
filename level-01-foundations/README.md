@@ -84,7 +84,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 14 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 تمرينًا فاشلًا عمدًا** (الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`)، إضافةً إلى ملف مشروع المرحلة `exercises/ex-01-ownership/src/milestone.rs` و**5 تمارين تشخيص أخطاء المترجم** في `exercises/ex-01-ownership/drills/`.
+- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا بالإجمال** (12 في `src/lib.rs` تشمل `drills_compile_and_pass` لـ**5 تمارين تشخيص أخطاء المترجم** في `drills/`، و2 في `src/milestone.rs`): الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -104,7 +104,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 14 واختبارات مشروع المرحلة (`milestone.rs`) في `ex-01-ownership` بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` (12 في `src/lib.rs` تشمل `drills_compile_and_pass`، و2 في `src/milestone.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0502`/`E0597`).
 - [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
 - [ ] تكتب شيفرة تقصّ نصوص `UTF-8` وتفحص مسارات الملفات دون أي `panic!` أو ثغرة `Path Traversal`.

@@ -30,6 +30,7 @@ import argparse
 import dataclasses
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1993,7 +1994,66 @@ def verify_index_and_manifest_parity(
                         f"does not match [workspace] members in {manifest_rel} ({len(members)})"
                     )
 
-    # 3. ex-05-web-db `pub mod` declarations vs level-05-web-and-databases/README.md
+    # 3. مصادر.txt header counts and level headings vs disk level-* dirs and lessons
+    sources_file = repo_root / "مصادر.txt"
+    if all_lessons and sources_file.is_file():
+        sources_text = sources_file.read_text(encoding="utf-8")
+        first_line = sources_text.splitlines()[0] if sources_text.splitlines() else ""
+        header_m = re.search(
+            r"\((\d+)\s+مستو(?:ى|يان|يين|يات)\s*[—–-]\s*(\d+)\s+(?:درسًا|دروس|درس)\)",
+            first_line,
+        )
+        if not header_m:
+            errors.append(
+                "مصادر.txt:1: index-parity lint: header is missing '(N مستوى — M درسًا)' level/lesson summary"
+            )
+        else:
+            declared_levels = int(header_m.group(1))
+            declared_lessons = int(header_m.group(2))
+            if declared_levels != len(level_dirs):
+                errors.append(
+                    f"مصادر.txt:1: index-parity lint: declared level count ({declared_levels}) "
+                    f"does not match level-* directories on disk ({len(level_dirs)})"
+                )
+            if declared_lessons != len(all_lessons):
+                errors.append(
+                    f"مصادر.txt:1: index-parity lint: declared lesson count ({declared_lessons}) "
+                    f"does not match lessons on disk ({len(all_lessons)})"
+                )
+
+        expected_level_nums: List[int] = []
+        for ldir in level_dirs:
+            lm = re.match(r"^level-(\d+)(?:-|$)", ldir.name)
+            if lm:
+                expected_level_nums.append(int(lm.group(1)))
+        found_level_nums: List[int] = []
+        seen_level_nums: Set[int] = set()
+        for line_no, sline in enumerate(sources_text.splitlines(), start=1):
+            hm = re.match(r"^##\s+المستوى\s+(\d+)\s*:", sline.strip())
+            if not hm:
+                continue
+            lvl_num = int(hm.group(1))
+            if lvl_num in seen_level_nums:
+                errors.append(
+                    f"مصادر.txt:{line_no}: index-parity lint: duplicate heading for '## المستوى {lvl_num}:'"
+                )
+            seen_level_nums.add(lvl_num)
+            found_level_nums.append(lvl_num)
+
+        expected_set = set(expected_level_nums)
+        for lvl_num in expected_level_nums:
+            if lvl_num not in seen_level_nums:
+                errors.append(
+                    f"مصادر.txt: index-parity lint: missing level heading '## المستوى {lvl_num}:'"
+                )
+        for lvl_num in found_level_nums:
+            if lvl_num not in expected_set:
+                errors.append(
+                    f"مصادر.txt: index-parity lint: unexpected level heading '## المستوى {lvl_num}:' "
+                    "has no matching level-* directory on disk"
+                )
+
+    # 4. ex-05-web-db `pub mod` declarations vs level-05-web-and-databases/README.md
     verify_ex05_module_readme_parity(repo_root, errors)
 
 
@@ -2304,6 +2364,491 @@ def verify_all_features_flag_usage(
         for m in INLINE_CODE_RE.finditer(line):
             span = m.group(0).strip("`")
             _check_all_features_command(span, rel, line_no, crate_features_map, errors)
+
+
+NON_SHELL_FENCE_LANGS = frozenset(
+    {
+        "rust",
+        "rs",
+        "toml",
+        "json",
+        "yaml",
+        "yml",
+        "c",
+        "cpp",
+        "c++",
+        "h",
+        "python",
+        "py",
+        "sql",
+        "html",
+        "xml",
+        "http",
+        "dockerfile",
+        "docker",
+        "asm",
+        "x86asm",
+        "nasm",
+        "diff",
+        "markdown",
+        "md",
+        "proto",
+        "protobuf",
+        "graphql",
+        "text",
+        "txt",
+        "ini",
+        "cfg",
+    }
+)
+ENV_ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+CARGO_PLACEHOLDER_RE = re.compile(r"^(?:<[^>]+>|\.{3}|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)$")
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkspaceCrateMeta:
+    workspace: str
+    manifest_path: str
+    package_name: str
+    member_dir: str
+    bins: frozenset[str]
+    examples: frozenset[str]
+    features: frozenset[str]
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkspaceCargoCatalog:
+    by_name: Dict[str, WorkspaceCrateMeta]
+    by_workspace: Dict[str, Dict[str, WorkspaceCrateMeta]]
+    manifest_to_workspace: Dict[str, str]
+
+
+def collect_workspace_cargo_metadata(repo_root: pathlib.Path) -> WorkspaceCargoCatalog:
+    """Inspect `examples/Cargo.toml` and `exercises/Cargo.toml` members, targets, and features."""
+    by_name: Dict[str, WorkspaceCrateMeta] = {}
+    by_workspace: Dict[str, Dict[str, WorkspaceCrateMeta]] = {}
+    manifest_to_workspace: Dict[str, str] = {}
+
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        ws_manifest = ws_dir / "Cargo.toml"
+        members = _parse_workspace_members(ws_manifest)
+        if members is None:
+            continue
+        manifest_rel = f"{ws_name}/Cargo.toml"
+        manifest_to_workspace[manifest_rel] = ws_name
+        ws_crates: Dict[str, WorkspaceCrateMeta] = {}
+
+        for member in members:
+            crate_dir = ws_dir / member
+            crate_manifest = crate_dir / "Cargo.toml"
+            if not crate_manifest.is_file():
+                continue
+            try:
+                data = tomllib.loads(crate_manifest.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError:
+                continue
+
+            pkg = data.get("package")
+            pkg_dict = pkg if isinstance(pkg, dict) else {}
+            pkg_name = (
+                pkg_dict.get("name")
+                if isinstance(pkg_dict.get("name"), str)
+                else member
+            )
+
+            features: Set[str] = set()
+            raw_features = data.get("features")
+            if isinstance(raw_features, dict):
+                for feat_name in raw_features:
+                    if isinstance(feat_name, str):
+                        features.add(feat_name)
+            for dep_table_key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                dep_table = data.get(dep_table_key)
+                if isinstance(dep_table, dict):
+                    for dep_name, dep_spec in dep_table.items():
+                        if isinstance(dep_spec, dict) and dep_spec.get("optional") is True:
+                            features.add(dep_name)
+
+            bins: Set[str] = set()
+            raw_bins = data.get("bin")
+            if isinstance(raw_bins, list):
+                for entry in raw_bins:
+                    if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                        bins.add(entry["name"])
+            if pkg_dict.get("autobins", True) is not False:
+                if (crate_dir / "src" / "main.rs").is_file():
+                    bins.add(pkg_name)
+                src_bin_dir = crate_dir / "src" / "bin"
+                if src_bin_dir.is_dir():
+                    for child in src_bin_dir.iterdir():
+                        if child.is_file() and child.suffix == ".rs":
+                            bins.add(child.stem)
+                        elif child.is_dir() and (child / "main.rs").is_file():
+                            bins.add(child.name)
+
+            examples: Set[str] = set()
+            raw_examples = data.get("example")
+            if isinstance(raw_examples, list):
+                for entry in raw_examples:
+                    if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                        examples.add(entry["name"])
+            if pkg_dict.get("autoexamples", True) is not False:
+                ex_dir = crate_dir / "examples"
+                if ex_dir.is_dir():
+                    for child in ex_dir.iterdir():
+                        if child.is_file() and child.suffix == ".rs":
+                            examples.add(child.stem)
+                        elif child.is_dir() and (child / "main.rs").is_file():
+                            examples.add(child.name)
+
+            meta = WorkspaceCrateMeta(
+                workspace=ws_name,
+                manifest_path=manifest_rel,
+                package_name=pkg_name,
+                member_dir=member,
+                bins=frozenset(bins),
+                examples=frozenset(examples),
+                features=frozenset(features),
+            )
+            by_name[pkg_name] = meta
+            by_name[member] = meta
+            ws_crates[pkg_name] = meta
+            ws_crates[member] = meta
+
+        by_workspace[ws_name] = ws_crates
+
+    return WorkspaceCargoCatalog(
+        by_name=by_name,
+        by_workspace=by_workspace,
+        manifest_to_workspace=manifest_to_workspace,
+    )
+
+
+def _strip_shell_comment(line: str) -> str:
+    """Strip an unquoted `# ...` shell comment from a command line."""
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+
+def _tokenize_shell_segment(segment: str) -> List[str]:
+    """Tokenize a shell command segment safely using `shlex` with an unbalanced-quote fallback."""
+    cleaned = segment.strip()
+    if not cleaned:
+        return []
+    try:
+        return shlex.split(cleaned)
+    except ValueError:
+        stripped = cleaned.strip("\"'")
+        try:
+            return shlex.split(stripped)
+        except ValueError:
+            return [tok.strip("\"'") for tok in stripped.split() if tok.strip("\"'")]
+
+
+def _normalize_manifest_path(raw: str) -> str:
+    norm = raw.strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _is_placeholder_arg(val: str) -> bool:
+    return bool(CARGO_PLACEHOLDER_RE.match(val)) or "<" in val or ">" in val
+
+
+def _extract_cargo_tokens(tokens: List[str]) -> Optional[List[str]]:
+    """Return tokens starting after `cargo` (skipping leading env vars and wrappers), or None."""
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in ("(", "{", "!"):
+            idx += 1
+            continue
+        if ENV_ASSIGN_TOKEN_RE.match(tok):
+            idx += 1
+            continue
+        if tok in ("env", "time", "sudo"):
+            idx += 1
+            continue
+        if tok == "taskset":
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith("-") or tokens[idx].isdigit() or "," in tokens[idx]):
+                if tokens[idx] in ("-c", "-p"):
+                    idx += 2
+                else:
+                    idx += 1
+            continue
+        if tok == "cargo":
+            return tokens[idx + 1 :]
+        return None
+    return None
+
+
+def _validate_cargo_segment(
+    segment: str,
+    rel: pathlib.Path,
+    line_no: int,
+    cwd_ws: Optional[str],
+    catalog: WorkspaceCargoCatalog,
+    errors: List[str],
+) -> Optional[str]:
+    """Validate one command segment and return updated `cwd_ws` if it executes `cd`."""
+    raw_seg = segment.strip()
+    if not raw_seg:
+        return cwd_ws
+    in_subshell = raw_seg.startswith("(")
+    stripped_seg = raw_seg.lstrip("(").rstrip(")").strip()
+    tokens = _tokenize_shell_segment(stripped_seg)
+    if not tokens:
+        return cwd_ws
+
+    if tokens[0] == "cd" and len(tokens) >= 2:
+        target = tokens[1].rstrip("/")
+        while target.startswith("./"):
+            target = target[2:]
+        if target in catalog.by_workspace:
+            return target
+        return None
+
+    cargo_args = _extract_cargo_tokens(tokens)
+    if not cargo_args:
+        return cwd_ws
+
+    manifest_path_raw: Optional[str] = None
+    packages: List[str] = []
+    examples: List[str] = []
+    bins: List[str] = []
+    features: List[str] = []
+
+    idx = 0
+    while idx < len(cargo_args):
+        tok = cargo_args[idx]
+        if tok == "--":
+            break
+        if tok == "--manifest-path" and idx + 1 < len(cargo_args):
+            manifest_path_raw = cargo_args[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--manifest-path="):
+            manifest_path_raw = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok in ("-p", "--package") and idx + 1 < len(cargo_args):
+            packages.append(cargo_args[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith("--package="):
+            packages.append(tok.split("=", 1)[1])
+            idx += 1
+            continue
+        if tok == "--example" and idx + 1 < len(cargo_args):
+            examples.append(cargo_args[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith("--example="):
+            examples.append(tok.split("=", 1)[1])
+            idx += 1
+            continue
+        if tok == "--bin" and idx + 1 < len(cargo_args):
+            bins.append(cargo_args[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith("--bin="):
+            bins.append(tok.split("=", 1)[1])
+            idx += 1
+            continue
+        if tok in ("-F", "--features") and idx + 1 < len(cargo_args):
+            features.extend(f for f in re.split(r"[,\s]+", cargo_args[idx + 1]) if f)
+            idx += 2
+            continue
+        if tok.startswith("--features="):
+            features.extend(f for f in re.split(r"[,\s]+", tok.split("=", 1)[1]) if f)
+            idx += 1
+            continue
+        idx += 1
+
+    norm_manifest = _normalize_manifest_path(manifest_path_raw) if manifest_path_raw else None
+    manifest_ws = catalog.manifest_to_workspace.get(norm_manifest) if norm_manifest else None
+    real_packages = [p for p in packages if not _is_placeholder_arg(p)]
+    known_packages = [p for p in real_packages if p in catalog.by_name]
+
+    has_ws_flags = bool(real_packages or examples or bins or features)
+    if manifest_ws is None and not known_packages and not (cwd_ws is not None and has_ws_flags):
+        return None if in_subshell else cwd_ws
+
+    # 1. Check manifest path presence and workspace consistency
+    if manifest_ws is None:
+        for pkg in known_packages:
+            meta = catalog.by_name[pkg]
+            if cwd_ws != meta.workspace:
+                errors.append(
+                    f"{rel}:{line_no}: cargo-command lint: workspace crate '{pkg}' requires "
+                    f"'--manifest-path {meta.manifest_path}' when run from the repository root"
+                )
+    active_ws = manifest_ws or cwd_ws
+
+    resolved_metas: List[WorkspaceCrateMeta] = []
+    if real_packages:
+        for pkg in real_packages:
+            if active_ws is not None:
+                ws_crates = catalog.by_workspace.get(active_ws, {})
+                if pkg in ws_crates:
+                    resolved_metas.append(ws_crates[pkg])
+                elif pkg in catalog.by_name:
+                    expected = catalog.by_name[pkg].manifest_path
+                    errors.append(
+                        f"{rel}:{line_no}: cargo-command lint: package '{pkg}' belongs to "
+                        f"'{expected}', not '{active_ws}/Cargo.toml'"
+                    )
+                else:
+                    errors.append(
+                        f"{rel}:{line_no}: cargo-command lint: unknown workspace package '{pkg}' "
+                        f"for '{active_ws}/Cargo.toml'"
+                    )
+            elif pkg in catalog.by_name:
+                resolved_metas.append(catalog.by_name[pkg])
+    elif active_ws is not None:
+        resolved_metas = list(catalog.by_workspace.get(active_ws, {}).values())
+
+    if resolved_metas:
+        allowed_examples: Set[str] = set()
+        allowed_bins: Set[str] = set()
+        allowed_features: Set[str] = set()
+        for meta in resolved_metas:
+            allowed_examples.update(meta.examples)
+            allowed_bins.update(meta.bins)
+            allowed_features.update(meta.features)
+
+        scope_label = ", ".join(sorted({m.package_name for m in resolved_metas})) if real_packages else f"{active_ws}/Cargo.toml"
+
+        for ex_name in examples:
+            if _is_placeholder_arg(ex_name):
+                continue
+            if ex_name not in allowed_examples:
+                errors.append(
+                    f"{rel}:{line_no}: cargo-command lint: unknown '--example {ex_name}' "
+                    f"for {scope_label}"
+                )
+
+        for bin_name in bins:
+            if _is_placeholder_arg(bin_name):
+                continue
+            if bin_name not in allowed_bins:
+                errors.append(
+                    f"{rel}:{line_no}: cargo-command lint: unknown '--bin {bin_name}' "
+                    f"for {scope_label}"
+                )
+
+        for feat_name in features:
+            if _is_placeholder_arg(feat_name) or "/" in feat_name or feat_name.startswith("dep:"):
+                continue
+            if feat_name not in allowed_features:
+                errors.append(
+                    f"{rel}:{line_no}: cargo-command lint: unknown '--features {feat_name}' "
+                    f"for {scope_label}"
+                )
+
+    return cwd_ws
+
+
+def _validate_cargo_command_line(
+    cmd_line: str,
+    rel: pathlib.Path,
+    line_no: int,
+    cwd_ws: Optional[str],
+    catalog: WorkspaceCargoCatalog,
+    errors: List[str],
+) -> Optional[str]:
+    """Split a shell command line into segments and validate each `cargo` invocation."""
+    cleaned = _strip_shell_comment(cmd_line).strip()
+    if not cleaned:
+        return cwd_ws
+    cur_ws = cwd_ws
+    for seg in re.split(r"&&|\|\||;|\|", cleaned):
+        cur_ws = _validate_cargo_segment(seg, rel, line_no, cur_ws, catalog, errors)
+    return cur_ws
+
+
+def verify_workspace_cargo_commands(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    catalog: WorkspaceCargoCatalog,
+    errors: List[str],
+) -> None:
+    """Validate documented workspace `cargo` commands (`--manifest-path`, `-p`, `--example`, `--bin`, `--features`)."""
+    if not catalog.by_name and not catalog.by_workspace:
+        return
+    if "cargo" not in text:
+        return
+
+    rel = file_path.relative_to(repo_root)
+    lines = text.splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_shell = False
+    cwd_ws: Optional[str] = None
+    buf = ""
+    buf_start_line = 0
+
+    for line_no, raw_line in enumerate(lines, start=1):
+        bq_stripped = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
+        if in_fence:
+            if _is_fence_close(bq_stripped, fence_char, fence_len):
+                if fence_is_shell and buf:
+                    _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
+                    buf = ""
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                fence_is_shell = False
+                cwd_ws = None
+                continue
+            if not fence_is_shell:
+                continue
+            stripped = bq_stripped.rstrip()
+            if not buf:
+                buf_start_line = line_no
+            if stripped.endswith("\\"):
+                buf += stripped[:-1] + " "
+            else:
+                buf += stripped
+                cwd_ws = _validate_cargo_command_line(buf, rel, buf_start_line, cwd_ws, catalog, errors)
+                buf = ""
+            continue
+
+        opened = _parse_fence_open(bq_stripped)
+        if opened is not None:
+            in_fence = True
+            fence_char, fence_len, info = opened
+            lang = info.strip().split()[0].lower() if info.strip() else ""
+            fence_is_shell = lang not in NON_SHELL_FENCE_LANGS
+            cwd_ws = None
+            buf = ""
+            continue
+
+        for m in INLINE_CODE_RE.finditer(raw_line):
+            span = m.group(0).strip("`")
+            if "cargo" in span:
+                _validate_cargo_command_line(span, rel, line_no, None, catalog, errors)
 
 
 def _extract_lint_level(lint_entry: object) -> Optional[str]:
@@ -4084,6 +4629,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
     crate_features_map = collect_crate_features_map(repo_root) if run_standard else {}
+    ws_cargo_catalog = (
+        collect_workspace_cargo_metadata(repo_root)
+        if run_standard
+        else WorkspaceCargoCatalog(by_name={}, by_workspace={}, manifest_to_workspace={})
+    )
 
     with tempfile.TemporaryDirectory(prefix="verify_course_") as tmp:
         tmp_dir = pathlib.Path(tmp)
@@ -4107,6 +4657,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
                 verify_heading_table_spacing(md_file, text, repo_root, errors)
                 verify_root_manifest_paths(md_file, text, repo_root, errors)
+                verify_workspace_cargo_commands(
+                    md_file, text, repo_root, ws_cargo_catalog, errors
+                )
                 verify_all_features_flag_usage(
                     md_file, text, repo_root, crate_features_map, errors
                 )

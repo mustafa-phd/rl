@@ -3927,6 +3927,53 @@ class TestIndexAndManifestParity(unittest.TestCase):
             self.assertTrue(any("ex-02-missing" in e and "exercises/README.md" in e for e in errors))
             self.assertTrue(any("declared crate count (99)" in e for e in errors))
 
+    def test_valid_sources_txt_header_and_level_headings_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- The Rust Reference — https://doc.rust-lang.org/reference/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- The Book — https://doc.rust-lang.org/book/\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_sources_txt_header_and_level_heading_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "level-02-domain").mkdir(parents=True)
+            (root / "level-02-domain" / "01-types.md").write_text("# 2.1\n", encoding="utf-8")
+            (root / "level-02-domain" / "README.md").write_text(
+                "## المنهج المرتّب (1 درس)\n\n| 2.1 | [Types](./01-types.md) |\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "مرجع في **2 درسًا**.\n"
+                "1. [1.1](level-01-foundations/01-intro.md)\n"
+                "2. [2.1](level-02-domain/01-types.md)\n",
+                encoding="utf-8",
+            )
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 99 درسًا)\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "## المستوى 1: مكرر\n"
+                "## المستوى 9: غير موجود\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertTrue(any("مصادر.txt:1: index-parity lint: declared level count (12)" in e for e in errors))
+            self.assertTrue(any("مصادر.txt:1: index-parity lint: declared lesson count (99)" in e for e in errors))
+            self.assertTrue(any("duplicate heading for '## المستوى 1:'" in e for e in errors))
+            self.assertTrue(any("missing level heading '## المستوى 2:'" in e for e in errors))
+            self.assertTrue(any("unexpected level heading '## المستوى 9:'" in e for e in errors))
+
 
 class TestRustFileTypestateCompliance(unittest.TestCase):
     def test_compliant_crate_file_passes_without_inline_mod_wrapper(self) -> None:
@@ -5083,6 +5130,104 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
             self.assertIn("nav-parity lint", err_text)
             self.assertIn("exercise-count lint", err_text)
             self.assertIn("all-features lint", err_text)
+
+
+class TestWorkspaceCargoCommandValidation(unittest.TestCase):
+    def _create_workspaces(self, root: pathlib.Path) -> verify_course.WorkspaceCargoCatalog:
+        ex_crate = root / "examples" / "demo-app"
+        (ex_crate / "src").mkdir(parents=True)
+        (ex_crate / "examples").mkdir(parents=True)
+        (root / "examples" / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "3"\nmembers = ["demo-app"]\n',
+            encoding="utf-8",
+        )
+        (ex_crate / "Cargo.toml").write_text(
+            '[package]\nname = "demo-app"\nversion = "0.1.0"\n\n'
+            '[features]\ndefault = []\nserde = []\n',
+            encoding="utf-8",
+        )
+        (ex_crate / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (ex_crate / "examples" / "sim.rs").write_text("fn main() {}\n", encoding="utf-8")
+
+        lab_crate = root / "exercises" / "ex-01-lab"
+        (lab_crate / "src").mkdir(parents=True)
+        (root / "exercises" / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "3"\nmembers = ["ex-01-lab"]\n',
+            encoding="utf-8",
+        )
+        (lab_crate / "Cargo.toml").write_text(
+            '[package]\nname = "ex-01-lab"\nversion = "0.1.0"\n\n'
+            '[features]\ndefault = []\naudit-tags = []\n',
+            encoding="utf-8",
+        )
+        (lab_crate / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+        return verify_course.collect_workspace_cargo_metadata(root)
+
+    def test_valid_workspace_cargo_commands_and_scoped_cd_blocks_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            catalog = self._create_workspaces(root)
+            doc = root / "guide.md"
+            text = (
+                "```bash\n"
+                "cargo run --manifest-path examples/Cargo.toml -p demo-app --bin demo-app\n"
+                "cargo run --manifest-path examples/Cargo.toml -p demo-app --example sim --features serde\n"
+                "cargo test --manifest-path exercises/Cargo.toml -p ex-01-lab --features audit-tags\n"
+                "# Generic illustrative snippets outside workspace must be ignored:\n"
+                "cargo flamegraph --profile profiling --bin my-service\n"
+                "RUSTFLAGS=\"-C force-frame-pointers=yes\" cargo build --profile profiling\n"
+                "docker run --rm rust:1.100-bookworm bash -lc \"cargo test --manifest-path examples/Cargo.toml -p demo-app\"\n"
+                "```\n\n"
+                "```bash\n"
+                "cd exercises\n"
+                "cargo test -p ex-01-lab --features audit-tags\n"
+                "```\n\n"
+                "Inline: `cargo test --manifest-path exercises/Cargo.toml -p ex-01-lab` "
+                "and `cargo test --manifest-path exercises/Cargo.toml -p <crate>`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_cargo_commands(doc, text, root, catalog, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_missing_manifest_path_outside_cd_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            catalog = self._create_workspaces(root)
+            doc = root / "guide.md"
+            text = (
+                "```bash\n"
+                "cargo asm --lib -p demo-app sum_squares\n"
+                "```\n\n"
+                "Inline: `cargo +nightly miri test -p ex-01-lab`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_cargo_commands(doc, text, root, catalog, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("demo-app" in e and "--manifest-path examples/Cargo.toml" in e for e in errors))
+            self.assertTrue(any("ex-01-lab" in e and "--manifest-path exercises/Cargo.toml" in e for e in errors))
+
+    def test_rejects_mismatched_manifest_and_unknown_package_target_feature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            catalog = self._create_workspaces(root)
+            doc = root / "guide.md"
+            text = (
+                "```bash\n"
+                "cargo test --manifest-path examples/Cargo.toml -p ex-01-lab\n"
+                "cargo test --manifest-path examples/Cargo.toml -p nonexistent-crate\n"
+                "cargo run --manifest-path examples/Cargo.toml -p demo-app --example missing_ex\n"
+                "cargo run --manifest-path examples/Cargo.toml -p demo-app --bin missing_bin\n"
+                "cargo test --manifest-path examples/Cargo.toml -p demo-app --features missing_feat\n"
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_cargo_commands(doc, text, root, catalog, errors)
+            self.assertEqual(len(errors), 5)
+            self.assertTrue(any("belongs to 'exercises/Cargo.toml'" in e for e in errors))
+            self.assertTrue(any("unknown workspace package 'nonexistent-crate'" in e for e in errors))
+            self.assertTrue(any("unknown '--example missing_ex'" in e for e in errors))
+            self.assertTrue(any("unknown '--bin missing_bin'" in e for e in errors))
+            self.assertTrue(any("unknown '--features missing_feat'" in e for e in errors))
 
 
 if __name__ == "__main__":
