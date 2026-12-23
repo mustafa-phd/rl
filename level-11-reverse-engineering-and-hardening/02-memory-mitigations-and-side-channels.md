@@ -235,7 +235,7 @@ checksec --file=target/release/my_app                        # تقرير موح
 
 ```rust
 fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
-    let mask = 0u32.wrapping_sub(cond as u32);
+    let mask = 0u32.wrapping_sub(std::hint::black_box(cond as u32));
     (a & mask) | (b & !mask)
 }
 fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99)); }
@@ -246,7 +246,7 @@ fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99
 
 ستطبع **`10 | 99`**؛ عند `true` يصبح `mask = 0xFFFF_FFFF` فتمر `a`، وعند `false` يصبح `0` فتمر `b` كتمثيل تعليمي للاختيار بالقناع البتّي دون `if` في الشيفرة المصدرية.
 
-> **تنبيه إنتاجي (`ct_select`):** تحويل `bool` إلى قناع يدوي (`wrapping_sub(cond as u32)`) يشرح المفهوم فقط، **إذ قد يُعيد LLVM إدخال فروع شرطية** عند التحسين؛ في الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
+> **تنبيه إنتاجي (`ct_select`):** تحويل `bool` إلى قناع يدوي عبر `std::hint::black_box` يشرح المفهوم فقط، **إذ قد يُعيد LLVM إدخال فروع شرطية** عند التحسين؛ للمرجع القياسي لبدائيات الزمن الثابت راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
 
 </details>
 
@@ -259,7 +259,7 @@ fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99
 
 ```rust
 fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
-    let diff = (*a ^ *b) & 0u64.wrapping_sub(cond as u64);
+    let diff = (*a ^ *b) & 0u64.wrapping_sub(std::hint::black_box(cond as u64));
     *a ^= diff; *b ^= diff;
 }
 fn main() {
@@ -270,7 +270,7 @@ fn main() {
 }
 ```
 
-> **تنبيه إنتاجي (`ct_swap`):** كما في `ct_select`، القناع اليدوي من `bool` أداة تعليمية فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ في الإنتاج اعتمد `subtle::Choice` و `subtle::ConditionallySelectable::conditional_swap` (راجع [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
+> **تنبيه إنتاجي (`ct_swap`):** كما في `ct_select`، القناع اليدوي مع `std::hint::black_box` أداة تعليمية فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) لبدائيات الزمن الثابت القياسية، وفي الإنتاج اعتمد `subtle::Choice` و `subtle::ConditionallySelectable::conditional_swap` (راجع [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 

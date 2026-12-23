@@ -435,24 +435,25 @@ fn main() {
 
 ## مصفوفة تحصين `GraphQL` الإنتاجية (Defense-in-Depth)
 
-لأن العميل يكتب شكل الاستعلام بنفسه، يفشل تقييد المعدل التقليدي (عدد الطلبات في الثانية) وحده في حماية `GraphQL`؛ فطلب واحد خبيث قد يكافئ 10,000 استعلام SQL. طبّق الطبقات الست معًا:
+لأن العميل يكتب شكل الاستعلام بنفسه، يفشل تقييد المعدل التقليدي (عدد الطلبات في الثانية) وحده في حماية `GraphQL`؛ فطلب واحد خبيث قد يكافئ 10,000 استعلام SQL. طبّق الضوابط المعمارية الستة معًا:
 
 1. **حدّ العمق (`limit_depth`) ومضاعف التعقيد (`limit_complexity`):** اضبط عمقًا أقصى (مثل `6`) وميزانية تكلفة تراعي مضاعفات القوائم (`orders(first: 100) { items(first: 50) }` = `100 × 50`).
-2. **حدّ الأسماء المستعارة (`Alias Limit`) ومنع هجوم الدفعات (`Aliasing / Batching DoS`):** المهاجم قد يرسل 500 استدعاء `a1: login(...) a2: login(...)` في طلب HTTP واحد لتجاوز Rate Limiting؛ فرض سقف صارم للأسماء المستعارة (مثل `≤ 10`) وتعطيل `HTTP Array Batching` غير المقيد يغلق هذه الثغرة.
-3. **منع المقاطع الدائرية (`Cyclic Fragments`) وتكرار التوجيهات (`Directive Overloading`):** تحقّق من خلو رسم انتشار المقاطع (`...FragA → ...FragB → ...FragA`) من الدورات، وقيّد عدد التوجيهات وحجم الاستعلام الخام عبر `DefaultBodyLimit`.
-4. **الاستعلامات المثبَّتة (`Persisted Queries` / `APQ` و`Allowlisted Documents`):** في الأنظمة عالية الحساسية أو لتفعيل كاش `GET`/CDN، لا تقبل استعلامات نصية حرة في الإنتاج؛ بل اسمح فقط بمعرّفات بصمات `SHA-256` مسجّلة مسبقًا أثناء بناء العميل (**Trusted Documents / Allowlist**).
-5. **التفويض على مستوى الحقل (`Field-Level Authorization`):** بوابة HTTP تتحقق من المصادقة (`401`) فقط؛ أما التفويض الدقيق (مثل حقل `User.ssn` أو `Order.internalNotes`) فيجب فرضه عبر **Guards داخل الـ Resolvers** لأن العميل قد يصل للكائن نفسه من عدة مسارات مختلفة في الرسم البياني!
-6. **تعطيل `Introspection` و`GraphiQL` في الإنتاج:** فعّل `.disable_introspection()` ولا تركّب مسار واجهة `GraphiQL` إلا خلف بوابة بيئة التطوير (`#[cfg(debug_assertions)]` أو علم بيئة صريح)، مع إخفاء رسائل أخطاء قاعدة البيانات الداخلية.
+2. **حدّ الأسماء المستعارة (`Alias Limit`) وتعطيل `HTTP Array Batching` غير المقيد:** افرض سقفًا صارمًا للأسماء المستعارة (مثل `≤ 10`) لمنع تجاوز `Rate Limiting` عبر طلب HTTP واحد.
+3. **حراسة رسم المقاطع (`Fragments`) وحجم الاستعلام الخام:** امنع الدورات وتوسّع المقاطع الأسي، وقيّد عدد التوجيهات وحجم جسم الطلب عبر `DefaultBodyLimit`.
+4. **الاستعلامات المثبَّتة (`Persisted Queries` / `APQ` و`Allowlisted Documents`):** في الأنظمة عالية الحساسية أو لتفعيل كاش `GET`/CDN، اقبل فقط بصمات `SHA-256` مسجّلة مسبقًا أثناء بناء العميل (**Trusted Documents**).
+5. **التفويض على مستوى الحقل (`Field-Level Authorization`):** بوابة HTTP تتحقق من المصادقة (`401`) فقط؛ أما التفويض الدقيق (مثل `User.ssn` أو `Order.internalNotes`) فيُفرَض عبر **Guards داخل الـ Resolvers**.
+6. **تعطيل `Introspection` و`GraphiQL` في الإنتاج:** فعّل `.disable_introspection()` ولا تركّب `GraphiQL` إلا خلف بوابة تطوير صريحة (`#[cfg(debug_assertions)]`)، مع إخفاء أخطاء قاعدة البيانات الداخلية.
 
-### ثلاث ثغرات دقيقة في الحارس الساكن (وما يغلقها في `graphql_guard.rs`)
+### نقطتان دقيقتان في الحارس الساكن (وما يفوَّض إلى الدرس 6.5ج)
 
-حجب كل حقل يبدأ بـ `__` أو الاعتماد على كشف الدورات وحده يترك أعطالًا وثغرات DoS خفية؛ القاعدة العملية تفصل بين كل حالة بوضوح:
+حجب كل حقل يبدأ بـ `__` أو إهمال قوائم القيم البدائية يترك أعطالًا وثغرات خفية في تصميم المخطط:
 
-| القاعدة | ما يُسمح به أو يُحسَب | ما يُرفض (ولماذا؟) |
+| القاعدة المعمارية | ما يُسمح به أو يُحسَب | ما يُرفض (ولماذا؟) |
 | --- | --- | --- |
 | **`__typename` مقابل `Introspection`** | يبقى **`__typename`** مسموحًا حتى عند تعطيل `Introspection` وفق **GraphQL Spec §4.1** لأن عملاء Apollo/Relay/urql يعتمدون عليه لتمييز أنواع `Union`/`Interface` وتطبيع الكاش. | يُرفض **`__schema`** و **`__type`** وسائر الحقول المحجوزة التي تبدأ بـ `__` لأنها تكشف المخطط الكامل للاستطلاع الهجومي. |
 | **مضاعف قوائم القيم البدائية (`Leaf Scalar Lists`)** | للعقد الورقية بلا أبناء (مثل `tags(first: 1000)`) تُحتسَب التكلفة كـ **`cost × list_multiplier`**، بينما تحتفظ قوائم الكائنات المتداخلة بـ **`cost + children_cost × list_multiplier`**. | ضرب `children_cost` وحده يُنتج `0` عند غياب الأبناء، فيسمح للمهاجم بطلب قوائم نصية/رقمية ضخمة دون استهلاك ميزانية التعقيد. |
-| **قنابل المقاطع الماسية وسلاسل المكدس (`Fragment Bombs & Stack DoS`)** | يجمع **`validate_fragment_graph`** بين **مكدس عمل تكراري على الكومة (`Vec`)** لثبات مكدس الخيط `O(1)`، وكشف الدورات (`CyclicFragment`)، و**التخزين المؤقت (`memoization`) + الجمع المُشبَع (`saturating_add`)** بزمن خطي `O(V + E)`. | فحص الدورات وحده يمرّر مخططًا ماسيًا بلا دورات (`F1 -> [F2, F2]` حتى `F20 -> [F21, F21]`) يتضخم إلى **`2^21 - 1` عقدة**، بينما الاستدعاء العودي على سلسلة خطية عميقة (`20,000` مقطع) يُسقط الخادم بـ **Stack Overflow** قبل التحقق. |
+
+> **حدود الملكية الهجومية (`GraphQL DoS` وقنابل المقاطع):** للتشريح الهجومي الكامل لـ **`Acyclic Fragment Bombs`** (المخططات الماسية وتضخّمها الأسي)، واختبار سلاسل المقاطع الخطية بعمق مكدس `O(1)` على الكومة، وحجب تلميحات `Field Suggestions`، وهجمات `Batching`/`Aliasing`، راجع المرجع القياسي في [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
 
@@ -486,56 +487,65 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `has_fragment_cycle(edges: &[(&str, &str)]) -> bool` تفحص مخطط انتشار مقاطع GraphQL (`FragA -> FragB`) وتُرجع `true` إذا وُجدت دورة (مثل `A -> B -> A`) و`false` إن كان المخطط لا دائريًا، واختبر الحالتين في `main`.
+اكتب دالة `check_complexity_budget(nodes: &[QueryNode], max_budget: u64) -> Result<u64, &'static str>` لحساب تكلفة شجرة استعلام `GraphQL` بحساب مشبَع (`saturating_mul` / `saturating_add`):
+
+- **العقدة الورقية (`children.is_empty()`):** التكلفة هي `base_cost * list_multiplier` (لمنع تجاوز الميزانية بقوائم بدائية مثل `tags(first: 1000)`).
+- **العقدة المتداخلة:** التكلفة هي `base_cost + children_cost * list_multiplier`.
+- **التحقق والمرجعية:** اختبر قبول استعلام متوازن ورفض قائمة بدائية ضخمة في `main`، ولتحليل الدورات وقنابل المقاطع الماسية راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::{HashMap, HashSet};
+struct QueryNode {
+    base_cost: u64,
+    list_multiplier: u64,
+    children: Vec<QueryNode>,
+}
 
-fn has_fragment_cycle(edges: &[(&str, &str)]) -> bool {
-    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
-    for &(from, to) in edges {
-        adj.entry(from).or_default().push(to);
-        adj.entry(to).or_default();
+fn node_cost(node: &QueryNode) -> u64 {
+    let mult = node.list_multiplier.max(1);
+    if node.children.is_empty() {
+        node.base_cost.saturating_mul(mult)
+    } else {
+        let children_cost = node
+            .children
+            .iter()
+            .fold(0u64, |acc, child| acc.saturating_add(node_cost(child)));
+        node.base_cost
+            .saturating_add(children_cost.saturating_mul(mult))
     }
-    let (mut visiting, mut visited) = (HashSet::new(), HashSet::new());
-    let mut stack: Vec<(bool, &str)> = Vec::new();
+}
 
-    for &start in adj.keys() {
-        if visited.contains(start) {
-            continue;
-        }
-        stack.push((false, start));
-        while let Some((is_exit, u)) = stack.pop() {
-            if is_exit {
-                visiting.remove(u);
-                visited.insert(u);
-                continue;
-            }
-            if visited.contains(u) {
-                continue;
-            }
-            if !visiting.insert(u) {
-                return true;
-            }
-            stack.push((true, u));
-            if let Some(nexts) = adj.get(u) {
-                for &v in nexts.iter().rev() {
-                    if !visited.contains(v) {
-                        stack.push((false, v));
-                    }
-                }
-            }
-        }
+fn check_complexity_budget(nodes: &[QueryNode], max_budget: u64) -> Result<u64, &'static str> {
+    let total = nodes
+        .iter()
+        .fold(0u64, |acc, n| acc.saturating_add(node_cost(n)));
+    if total > max_budget {
+        Err("complexity budget exceeded")
+    } else {
+        Ok(total)
     }
-    false
 }
 
 fn main() {
-    assert!(has_fragment_cycle(&[("FragA", "FragB"), ("FragB", "FragA")]));
-    assert!(!has_fragment_cycle(&[("UserFields", "AuditFields")]));
-    println!("fragment cycle guard ok");
+    let normal = vec![QueryNode {
+        base_cost: 2,
+        list_multiplier: 10,
+        children: vec![QueryNode { base_cost: 1, list_multiplier: 1, children: vec![] }],
+    }];
+    assert_eq!(check_complexity_budget(&normal, 250), Ok(12));
+
+    // قائمة قيم بدائية (Leaf Scalar List): tags(first: 1000) بلا أبناء يجب أن تُحسَب بتكلفة 1000 لا 1!
+    let leaf_list_abuse = vec![QueryNode {
+        base_cost: 1,
+        list_multiplier: 1_000,
+        children: vec![],
+    }];
+    assert_eq!(
+        check_complexity_budget(&leaf_list_abuse, 250),
+        Err("complexity budget exceeded")
+    );
+    println!("GraphQL complexity budget guard verified");
 }
 ```
 
