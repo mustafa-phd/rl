@@ -118,7 +118,7 @@ where
     let mut service: Option<String> = None;
     let mut file_name: Option<String> = None;
     let mut positional: Option<PathBuf> = None;
-    let mut max_preview_bytes = DEFAULT_PREVIEW_BYTES;
+    let mut max_preview_bytes: Option<usize> = None;
 
     let mut current = Some(first);
     while let Some(arg) = current {
@@ -155,9 +155,10 @@ where
                     let val_str = val
                         .into_string()
                         .map_err(|_| "قيمة --max-preview يجب أن تكون عددًا صحيحًا".to_string())?;
-                    max_preview_bytes = val_str
+                    let parsed = val_str
                         .parse::<usize>()
                         .map_err(|_| format!("قيمة --max-preview غير صالحة: {val_str}"))?;
+                    max_preview_bytes = Some(parsed);
                 }
                 "-h" | "--help" => return Ok(CliCommand::Help),
                 other if other.starts_with('-') => {
@@ -196,15 +197,19 @@ where
         })?;
         return Ok(CliCommand::ScanFile {
             path: safe_path,
-            max_preview_bytes,
+            max_preview_bytes: max_preview_bytes.unwrap_or(DEFAULT_PREVIEW_BYTES),
         });
     }
 
     match positional {
         Some(path) => Ok(CliCommand::ScanFile {
             path,
-            max_preview_bytes,
+            max_preview_bytes: max_preview_bytes.unwrap_or(DEFAULT_PREVIEW_BYTES),
         }),
+        None if max_preview_bytes.is_some() => Err(
+            "الخيار --max-preview يتطلب تحديد مسار ملف أو خيارات --base/--service/--file"
+                .to_string(),
+        ),
         None => Ok(CliCommand::Demo),
     }
 }
@@ -530,5 +535,40 @@ mod tests {
 
         let unknown_flag = [OsString::from("--bogus")];
         assert!(parse_cli_args(unknown_flag).is_err());
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_standalone_max_preview_and_allows_path_or_help() {
+        let standalone = ["--max-preview", "3"].into_iter().map(OsString::from);
+        let err = parse_cli_args(standalone)
+            .expect_err("يجب رفض --max-preview بدون مسار ملف أو خيارات --base/--service/--file");
+        assert!(err.contains("--max-preview"));
+
+        let with_path_after = ["--max-preview", "3", "/tmp/app.log"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(
+            parse_cli_args(with_path_after),
+            Ok(CliCommand::ScanFile {
+                path: PathBuf::from("/tmp/app.log"),
+                max_preview_bytes: 3,
+            })
+        );
+
+        let with_path_before = ["/tmp/app.log", "--max-preview", "3"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(
+            parse_cli_args(with_path_before),
+            Ok(CliCommand::ScanFile {
+                path: PathBuf::from("/tmp/app.log"),
+                max_preview_bytes: 3,
+            })
+        );
+
+        let with_help = ["--max-preview", "3", "--help"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(parse_cli_args(with_help), Ok(CliCommand::Help));
     }
 }

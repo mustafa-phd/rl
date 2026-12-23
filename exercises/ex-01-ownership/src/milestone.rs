@@ -66,7 +66,8 @@ pub struct ScanReport {
 /// 2. **قراءة الملف:** اقرأ الملف نصيًا من القرص؛ عند أي خطأ I/O أعد `Err(ScanError::Io(_))`.
 /// 3. **تحليل السطور والتعافي:** لكل سطر (بترقيم يبدأ من `1`):
 ///    - تجاهل السطور الفارغة (أو المكونة من مسافات فقط) باعتبارها سطورًا تالفة تُسجَّل في `rejected_lines`.
-///    - السطر الصالح يتبع الصيغة `LEVEL|SERVICE|MESSAGE` (ثلاثة حقول غير فارغة بعد `trim()`).
+///    - السطر الصالح يتبع الصيغة `LEVEL|SERVICE|MESSAGE`: يُفصل حقلا `LEVEL` و `SERVICE` عند أول فاصلَي `'|'`،
+///      ويحمل `MESSAGE` بقية السطر، ويفشل السطر إذا كان أي حقل فارغًا بعد `trim()`.
 ///    - أي سطر لا يطابق الصيغة يُضاف رقمه إلى `rejected_lines` دون `panic!`.
 /// 4. **حجب الأسرار الصفري النسخ:** احجب أي نمط مفتاح `secret` (غير حسّاس لحالة الأحرف،
 ///    مع مسافات اختيارية حول `=` أو `:` وقيم مقتبسة أو محدّدة بفواصل) داخل `MESSAGE` باستخدام `Cow<'a, str>`،
@@ -142,7 +143,7 @@ corrupted_line_without_pipes
 AUDIT|auth-svc|SECRET= top_9912 ok=1
 WARN|auth-svc|api_secret=\"my top secret\" user=alice
    
-ERROR|auth-svc| |";
+ERROR| |خدمة فارغة";
         fs::write(&log_path, content).expect("كتابة ملف السجل المؤقت");
 
         let empty_result = scan_log_file(&base, "auth-svc", "empty.log", 12);
