@@ -83,12 +83,30 @@ fn main() {
 
 ```rust
 use std::collections::HashMap;
+use std::sync::atomic::{compiler_fence, Ordering};
+use std::{fmt, ptr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 
-#[derive(Debug)]
 enum KeyKind { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
+impl Drop for KeyKind {
+    fn drop(&mut self) {
+        if let Self::HmacSecret(secret) = self {
+            // SAFETY: `secret` مرجع صالح وحصري؛ write_volatile يمنع حذف التصفير كـ Dead Store.
+            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
+            compiler_fence(Ordering::SeqCst);
+        }
+    }
+}
+impl fmt::Debug for KeyKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(),
+            Self::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])"),
+        }
+    }
+}
 impl KeyKind {
     fn expected_alg(&self) -> PinnedAlg {
         match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
@@ -99,24 +117,19 @@ impl KeyKind {
 }
 
 struct JwtHeaderView<'a> { alg: &'a str, kid: &'a str }
-
 #[derive(Debug, PartialEq, Eq)]
 enum KeyError { AlgorithmMismatch, UnknownKeyId, KeyAlgorithmConflict }
-
 trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&KeyKind>; }
 struct JwksStore { keys: HashMap<String, KeyKind> }
 impl KeyResolver for JwksStore {
     fn resolve(&self, kid: &str) -> Option<&KeyKind> { self.keys.get(kid) }
 }
-
 fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
     match alg { "EdDSA" => Some(PinnedAlg::EdDsa), "HS256" => Some(PinnedAlg::Hs256), _ => None }
 }
 
 fn resolve_pinned_key<'a, R: KeyResolver>(
-    header: &JwtHeaderView<'_>,
-    pinned_alg: PinnedAlg,
-    resolver: &'a R,
+    header: &JwtHeaderView<'_>, pinned_alg: PinnedAlg, resolver: &'a R,
 ) -> Result<&'a KeyKind, KeyError> {
     let parsed = parse_pinned_alg(header.alg).ok_or(KeyError::AlgorithmMismatch)?;
     if parsed != pinned_alg { return Err(KeyError::AlgorithmMismatch); }
@@ -130,9 +143,9 @@ fn main() {
     keys.insert("ed-2026-01".to_string(), KeyKind::Ed25519Public([0x11; 32]));
     keys.insert("hs-legacy".to_string(), KeyKind::HmacSecret([0x22; 32]));
     let store = JwksStore { keys };
-
     let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap();
     assert_eq!((key.expected_alg(), key.len()), (PinnedAlg::EdDsa, 32));
+    assert_eq!(format!("{:?}", store.resolve("hs-legacy").unwrap()), "HmacSecret([REDACTED])");
     assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
     assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
     println!("key pinning resolver verified");
@@ -364,7 +377,10 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 **تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
 
 - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-- **تشديد `sign_jws_hs256` و`verify_jws_hs256` (`kid` و`crit` و`header.typ`):** يفرض `sign_jws_hs256` و`sign_jws_hs256_with_typ` التحقق عبر **`validate_safe_kid`** قبل التوقيع، ويرفض `verify_jws_hs256` (و`verify_jws_hs256_with_typ`) **أي** ترويسة تحتوي حقل **`crit`** — بما في ذلك **`crit: []`** المحظورة في **RFC 7515 §4.1.11** — بينما يوفّر `verify_jws_hs256_with_typ` التحقق الاختياري من **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
+- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) (`SecretKey` و`SecretBuffer`).
+- **تشديد `sign_jws_hs256` و`verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
+  - **فحص `kid` ورفض `crit`:** يفرض `sign_jws_hs256` و`sign_jws_hs256_with_typ` التحقق عبر **`validate_safe_kid`** قبل التوقيع، ويرفض `verify_jws_hs256` و`verify_jws_hs256_with_typ` **أي** ترويسة تحتوي حقل **`crit`** بما في ذلك **`crit: []`** (RFC 7515 §4.1.11).
+  - **تقييد `header.typ`:** يوفّر `verify_jws_hs256_with_typ` التحقق الاختياري من **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
 
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 
