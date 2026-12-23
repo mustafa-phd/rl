@@ -1,0 +1,314 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use level_06_web_security::protocol::{
+    CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, canonicalize_cache_key,
+    validate_cache_response_headers, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_safe_redirect,
+};
+
+struct CountingAllocator {
+    allocs: AtomicUsize,
+    reallocs: AtomicUsize,
+}
+
+impl CountingAllocator {
+    const fn new() -> Self {
+        Self {
+            allocs: AtomicUsize::new(0),
+            reallocs: AtomicUsize::new(0),
+        }
+    }
+
+    fn snapshot(&self) -> (usize, usize) {
+        (
+            self.allocs.load(Ordering::SeqCst),
+            self.reallocs.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+// SAFETY: Delegates directly to `std::alloc::System` with identical layouts and pointers,
+// using only lock-free atomic counters to avoid re-entrancy or internal heap allocations.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller guarantees valid non-zero `layout`; delegated directly to `System`.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            self.allocs.fetch_add(1, Ordering::SeqCst);
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller guarantees valid non-zero `layout`; delegated directly to `System`.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            self.allocs.fetch_add(1, Ordering::SeqCst);
+        }
+        ptr
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions; delegated directly to `System`.
+        let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new_ptr.is_null() {
+            self.reallocs.fetch_add(1, Ordering::SeqCst);
+        }
+        new_ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller guarantees `ptr` was allocated by this allocator with `layout`.
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AllocDelta {
+    allocs: usize,
+    reallocs: usize,
+}
+
+fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, AllocDelta) {
+    let (allocs_before, reallocs_before) = ALLOC.snapshot();
+    let result = f();
+    let (allocs_after, reallocs_after) = ALLOC.snapshot();
+    (
+        result,
+        AllocDelta {
+            allocs: allocs_after - allocs_before,
+            reallocs: reallocs_after - reallocs_before,
+        },
+    )
+}
+
+fn assert_cache_response_headers_zero_allocs() {
+    let influencing = ["Accept-Encoding", "Accept-Language", "Origin"];
+
+    let (auth_res, auth_delta) = measure_allocs(|| {
+        validate_cache_response_headers(
+            true,
+            Some("Private, No-Store, Must-Revalidate"),
+            Some("Accept-Encoding, Origin"),
+            &influencing,
+        )
+    });
+    assert_eq!(auth_res, Ok(()));
+    assert_eq!(
+        auth_delta,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        },
+        "validate_cache_response_headers (authenticated) allocated: {auth_delta:?}"
+    );
+
+    let (wild_res, wild_delta) = measure_allocs(|| {
+        validate_cache_response_headers(false, Some("public, max-age=300"), Some("*"), &influencing)
+    });
+    assert_eq!(wild_res, Ok(()));
+    assert_eq!(
+        wild_delta,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        },
+        "validate_cache_response_headers (Vary: *) allocated: {wild_delta:?}"
+    );
+
+    let (explicit_res, explicit_delta) = measure_allocs(|| {
+        validate_cache_response_headers(
+            false,
+            Some("public, s-maxage=60"),
+            Some("accept-encoding, ACCEPT-LANGUAGE, origin"),
+            &influencing,
+        )
+    });
+    assert_eq!(explicit_res, Ok(()));
+    assert_eq!(
+        explicit_delta,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        },
+        "validate_cache_response_headers (explicit Vary) allocated: {explicit_delta:?}"
+    );
+}
+
+fn assert_safe_redirect_unencoded_zero_allocs() {
+    let allowed = ["app.example.com"];
+
+    let (rel_res, rel_delta) =
+        measure_allocs(|| validate_safe_redirect("/settings/team", &allowed));
+    assert_eq!(rel_res, Ok("/settings/team"));
+    assert_eq!(
+        rel_delta,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        },
+        "validate_safe_redirect allocated on unencoded relative path: {rel_delta:?}"
+    );
+
+    let (abs_res, abs_delta) =
+        measure_allocs(|| validate_safe_redirect("https://app.example.com/profile", &allowed));
+    assert_eq!(abs_res, Ok("https://app.example.com/profile"));
+    assert_eq!(
+        abs_delta,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        },
+        "validate_safe_redirect allocated on unencoded https URL: {abs_delta:?}"
+    );
+}
+
+fn assert_canonicalize_cache_key_budget() {
+    let policy = CacheKeyPolicy {
+        allowed_query_params: &["a", "b", "c", "d", "e", "f", "lang", "page"],
+        sensitive_prefixes: &["/Account", "/Admin/", "/Billing"],
+        trusted_proxy: false,
+    };
+
+    let req_no_query = CacheKeyRequest {
+        method: "get",
+        scheme: "HTTPS",
+        canonical_host: "API.Example.COM",
+        path: "/catalog/items/rust-book",
+        query: None,
+        body_len: 0,
+        headers: &[("Accept", "application/json")],
+    };
+    let (key_no_q, delta_no_q) = measure_allocs(|| canonicalize_cache_key(&req_no_query, &policy));
+    assert_eq!(
+        key_no_q.expect("valid cache key"),
+        "GET https://api.example.com/catalog/items/rust-book"
+    );
+    assert_eq!(
+        delta_no_q,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "canonicalize_cache_key without query should allocate only the output String: {delta_no_q:?}"
+    );
+
+    let req_two_params = CacheKeyRequest {
+        query: Some("page=2&utm_source=ignored&lang=en"),
+        ..req_no_query
+    };
+    let (key_two, delta_two) = measure_allocs(|| canonicalize_cache_key(&req_two_params, &policy));
+    assert_eq!(
+        key_two.expect("valid cache key with 2 params"),
+        "GET https://api.example.com/catalog/items/rust-book?lang=en&page=2"
+    );
+
+    let req_eight_params = CacheKeyRequest {
+        query: Some("page=2&f=6&e=5&utm_campaign=drop&d=4&c=3&b=2&a=1&lang=en"),
+        ..req_no_query
+    };
+    let (key_eight, delta_eight) =
+        measure_allocs(|| canonicalize_cache_key(&req_eight_params, &policy));
+    assert_eq!(
+        key_eight.expect("valid cache key with 8 params"),
+        "GET https://api.example.com/catalog/items/rust-book?a=1&b=2&c=3&d=4&e=5&f=6&lang=en&page=2"
+    );
+
+    assert_eq!(
+        delta_two,
+        AllocDelta {
+            allocs: 2,
+            reallocs: 0
+        },
+        "canonicalize_cache_key with 2 unencoded params should allocate only BTreeMap root + output String: {delta_two:?}"
+    );
+    assert_eq!(
+        delta_eight, delta_two,
+        "canonicalize_cache_key allocations must not grow per query param: 2 params={delta_two:?}, 8 params={delta_eight:?}"
+    );
+}
+
+fn assert_graphql_zero_per_identifier_allocs() {
+    let policy = GraphQlPolicy {
+        max_depth: 8,
+        max_aliases: 32,
+        max_cost: 512,
+        max_batch_size: 10,
+        allow_introspection: false,
+        allow_field_suggestions: false,
+    };
+
+    let small_query = "query GetUser { user { id name } }";
+    let large_query = "\
+        query GetWorkspaceOverview { \
+            user { \
+                id name email avatar bio locale timezone role status \
+                a1: id a2: name a3: email a4: avatar a5: bio a6: locale \
+                a7: timezone a8: role a9: status a10: id a11: name a12: email \
+                profile { headline company website github twitter location } \
+                settings { theme density language notifications digest alerts } \
+            } \
+        }";
+
+    let (small_rep, small_delta) =
+        measure_allocs(|| validate_graphql_document(small_query, &policy));
+    assert!(small_rep.is_ok());
+
+    let (large_rep, large_delta) =
+        measure_allocs(|| validate_graphql_document(large_query, &policy));
+    assert!(large_rep.is_ok());
+
+    assert_eq!(
+        small_delta.allocs, 2,
+        "simple query should allocate only token Vec and operations Vec: {small_delta:?}"
+    );
+    assert_eq!(
+        large_delta.allocs, small_delta.allocs,
+        "adding 40+ identifiers and aliases must not perform per-identifier String allocations: small={small_delta:?}, large={large_delta:?}"
+    );
+
+    let frag_small = "\
+        query ListItems($limit: Int = 5) { \
+            items(first: $limit) { ...ItemFields } \
+        } \
+        fragment ItemFields on Item { id title }";
+    let frag_large = "\
+        query ListItems($limit: Int = 5) { \
+            items(first: $limit) { ...ItemFields } \
+        } \
+        fragment ItemFields on Item { \
+            id title sku price currency stock category brand weight width height depth \
+            f1: id f2: title f3: sku f4: price f5: currency f6: stock \
+        }";
+    let runtime_vars: HashMap<String, usize> = HashMap::from([("limit".to_string(), 4)]);
+
+    let (frag_small_rep, frag_small_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(frag_small, &runtime_vars, &policy)
+    });
+    assert!(frag_small_rep.is_ok());
+
+    let (frag_large_rep, frag_large_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(frag_large, &runtime_vars, &policy)
+    });
+    assert!(frag_large_rep.is_ok());
+
+    assert_eq!(
+        frag_large_delta.allocs, frag_small_delta.allocs,
+        "fragment & variable validation must not allocate per identifier: small={frag_small_delta:?}, large={frag_large_delta:?}"
+    );
+}
+
+/// Runs all protocol allocation budget assertions in a single test thread so the
+/// global `CountingAllocator` observes deterministic counts without parallel test noise.
+#[test]
+fn protocol_allocation_budgets() {
+    assert_cache_response_headers_zero_allocs();
+    assert_safe_redirect_unencoded_zero_allocs();
+    assert_canonicalize_cache_key_budget();
+    assert_graphql_zero_per_identifier_allocs();
+}
