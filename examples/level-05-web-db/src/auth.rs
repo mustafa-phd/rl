@@ -938,6 +938,9 @@ pub enum JwkAlgorithm {
 }
 
 impl JwkAlgorithm {
+    /// قائمة الخوارزميات غير المتماثلة المدعومة للتحقق المبكر قبل البحث في الكاش أو تحديث `JWKS`.
+    pub const SUPPORTED_ALGORITHMS: &'static [&'static str] = &[Self::EdDsa.as_str()];
+
     /// الاسم القياسي للخوارزمية وفق سجل IANA JOSE.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1035,7 +1038,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     }
 
     /// يتحقق من رمز `JWT` غير متزامنًا عبر:
-    /// 1. رفض `alg: none` (بأي حالة أحرف) والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي استعلام `JWKS`.
+    /// 1. رفض `alg: none` (بأي حالة أحرف) وأي خوارزمية غير مدرجة في `JwkAlgorithm::SUPPORTED_ALGORITHMS` والترويسات الحرجة `crit` و`typ` غير المطابق مبكرًا قبل أي بحث في الكاش أو تحديث `JWKS`.
     /// 2. استخراج `kid` غير الفارغ من الترويسة، وقراءة لقطة `watch` فورًا دون قفل كتابة.
     /// 3. عند غياب `kid`: الدخول إلى بوابة `tokio::sync::Mutex` (دون حجب القارئين المخزَّنين)،
     ///    إعادة فحص اللقطة، تطبيق حارس التبريد الرتيب `cooldown`، وجلب `fetch_jwks().await` مرة واحدة:
@@ -1055,7 +1058,11 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let (header_b64, claims_b64, sig_b64) = split_jwt_parts(token)?;
         let header = decode_jwt_header(header_b64)?;
 
-        validate_jwt_header(&header, AlgorithmPolicy::DeferredToKeyEntry, policy)?;
+        validate_jwt_header(
+            &header,
+            AlgorithmPolicy::AllowList(JwkAlgorithm::SUPPORTED_ALGORITHMS),
+            policy,
+        )?;
 
         let kid = header
             .kid
@@ -2153,6 +2160,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown() {
+        let sk_v1 = SigningKey::from_bytes(&[0x19; 32]);
+        let sk_v2 = SigningKey::from_bytes(&[0x29; 32]);
+
+        let provider = MockJwksProvider::new(vec![
+            (sk_v1.verifying_key(), "kid-v1".to_string()),
+            (sk_v2.verifying_key(), "kid-v2".to_string()),
+        ]);
+        let clock = Arc::new(ManualClock::new());
+        let verifier = JwksVerifier::with_clock(
+            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            30,
+            provider,
+            Arc::clone(&clock),
+        );
+        let revocations = RevocationList::new();
+        let claims = sample_jwt_claims();
+        let policy = sample_jwt_policy(1_700_000_100);
+
+        // 1. رمز HS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في الكاش أو جلب JWKS
+        let hs_key = Hs256Key::new([0xAA; 32]);
+        let hs256_unknown_kid =
+            sign_jwt_hs256_with_kid(&hs_key, "kid-unknown-hs256", &claims).unwrap();
+        assert_eq!(
+            verifier
+                .verify_jwt(&hs256_unknown_kid, &policy, Some(&revocations))
+                .await,
+            Err(AuthError::UnsupportedAlgorithm("HS256".to_string()))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 2. رمز RS256 بـ kid مجهول يُرفض مبكرًا قبل البحث في الكاش أو جلب JWKS
+        let rs256_hdr = token_primitives::base64url_encode(
+            br#"{"alg":"RS256","typ":"JWT","kid":"kid-unknown-rs256"}"#,
+        );
+        let payload_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
+        let rs256_unknown_kid = format!("{rs256_hdr}.{payload_b64}.sig");
+        assert_eq!(
+            verifier
+                .verify_jwt(&rs256_unknown_kid, &policy, Some(&revocations))
+                .await,
+            Err(AuthError::UnsupportedAlgorithm("RS256".to_string()))
+        );
+        assert_eq!(verifier.provider.fetch_count(), 0);
+
+        // 3. دون تقديم الساعة الرتيبة: التبريد لم يُستهلك، فينجح تدوير مفتاح EdDSA صالح فورًا
+        let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
+        assert_eq!(
+            verifier
+                .verify_jwt(&tok_v2, &policy, Some(&revocations))
+                .await,
+            Ok(claims)
+        );
+        assert_eq!(verifier.provider.fetch_count(), 1);
+    }
+
+    #[tokio::test]
     async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached_reads() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
@@ -2906,7 +2970,7 @@ mod tests {
             Err(AuthError::InvalidJson)
         );
 
-        // JWKS مع DeferredToKeyEntry يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
+        // JWKS مع AllowList يرفض `alg: none` و `kid: "."` قبل البحث في الكاش
         let sk = SigningKey::from_bytes(&[0x6A; 32]);
         let verifier = JwksVerifier::new(
             vec![JwkEntry::ed25519("kid-ok", sk.verifying_key())],
