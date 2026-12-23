@@ -1011,6 +1011,12 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !parsed.struct_field_is_private("NonZeroRate", "0") {
+                    return Err(
+                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا (وليس `pub u32`) في التدريب 01."
+                            .to_string(),
+                    );
+                }
                 let Some(new_body) = parsed.method_body("NonZeroRate", "new") else {
                     return Err(
                         "انتهاك بوابة الإنشاء: يجب الإبقاء على `NonZeroRate::new` في التدريب 01."
@@ -1207,6 +1213,30 @@ mod tests {
             )
             .is_err(),
             "يجب رفض إضافة `Copy`/`Clone` إلى `WritePermit` في التدريب 04"
+        );
+
+        let drill01_pub_field_bypass = concat!(
+            "mod policy {\n",
+            "    pub struct NonZeroRate(pub u32);\n",
+            "    impl NonZeroRate {\n",
+            "        pub const fn new(r: u32) -> Option<Self> { if r > 0 { Some(Self(r)) } else { None } }\n",
+            "        pub const fn per_sec(self) -> u32 { self.0 }\n",
+            "    }\n",
+            "}\n",
+            "fn burst_budget(r: policy::NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
+            "fn main() {\n",
+            "    assert_eq!(policy::NonZeroRate::new(0), None);\n",
+            "    let r = policy::NonZeroRate::new(5).unwrap();\n",
+            "    assert_eq!(burst_budget(r, 4), 20);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "01_private_witness_constructor.rs",
+                drill01_pub_field_bypass
+            )
+            .is_err(),
+            "يجب رفض جعل حقل `NonZeroRate` عامًا في التدريب 01"
         );
     }
 

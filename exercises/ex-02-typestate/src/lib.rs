@@ -946,40 +946,6 @@ mod tests {
 
     // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/) ---
 
-    fn strip_comments_compact(src: &str) -> String {
-        let mut out = String::with_capacity(src.len());
-        let b = src.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
-                let mut depth = 1usize;
-                i += 2;
-                while i + 1 < b.len() && depth > 0 {
-                    if b[i] == b'/' && b[i + 1] == b'*' {
-                        depth += 1;
-                        i += 2;
-                    } else if b[i] == b'*' && b[i + 1] == b'/' {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-            } else {
-                let ch = src[i..].chars().next().unwrap_or(' ');
-                if !ch.is_whitespace() {
-                    out.push(ch);
-                }
-                i += ch.len_utf8();
-            }
-        }
-        out
-    }
-
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
 
@@ -994,34 +960,22 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let compact = strip_comments_compact(raw_src);
-                if compact.contains("pubuser:")
-                    || compact.contains("pub_state:")
-                    || compact.contains("pub(super)user:")
-                    || compact.contains("pub(crate)user:")
-                    || compact.contains("pub(super)_state:")
-                    || compact.contains("pub(crate)_state:")
+                if !parsed.struct_field_is_private("Session", "user")
+                    || !parsed.struct_field_is_private("Session", "_state")
                 {
                     return Err(
                         "انتهاك التغليف في التدريب 01: يُمنع إضعاف رؤية الحقول الخاصة `user` أو `_state` داخل `mod auth`."
                             .to_string(),
                     );
                 }
-                let Some(auth_fn) = parsed.fn_body("authenticate") else {
-                    return Err(
-                        "انتهاك بنية التدريب 01: يجب الإبقاء على `fn authenticate` داخل `mod auth`."
-                            .to_string(),
-                    );
-                };
+                let auth_fn = parsed.unique_fn_body(file_name, "authenticate")?;
                 if !auth_fn.sig_contains_ident("Authenticated") {
                     return Err(
                         "انتهاك توقيع التدريب 01: يجب أن تُعيد `authenticate` جلسة `Session<Authenticated>`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 01: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("new")
                     || !main_body.contains_call("authenticate")
                     || !main_body.contains_call("user")
@@ -1041,12 +995,7 @@ mod tests {
                 }
             }
             "02_dyn_compat_where_self_sized.rs" => {
-                let Some(fmt_fn) = parsed.fn_body("formatted_with") else {
-                    return Err(
-                        "انتهاك بنية التدريب 02: يجب الإبقاء على الدالة العامة `formatted_with` داخل `trait Metric`."
-                            .to_string(),
-                    );
-                };
+                let fmt_fn = parsed.unique_fn_body(file_name, "formatted_with")?;
                 if !fmt_fn.sig_contains_ident("Display")
                     || !fmt_fn.sig_compact().contains("Self:Sized")
                 {
@@ -1055,20 +1004,14 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(sum_fn) = parsed.fn_body("sum_all") else {
-                    return Err(
-                        "انتهاك بنية التدريب 02: يجب الإبقاء على الدالة `fn sum_all`.".to_string(),
-                    );
-                };
+                let sum_fn = parsed.unique_fn_body(file_name, "sum_all")?;
                 if !sum_fn.sig_compact().contains("dynMetric") {
                     return Err(
                         "انتهاك توقيع التدريب 02: يجب أن تستقبل `sum_all` شريحة `&[&dyn Metric]`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("sum_all")
                     || main_body.count_calls("formatted_with") < 2
                     || !main_body.contains_macro_call("assert_eq")
@@ -1103,21 +1046,14 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(send_fn) = parsed.fn_body("assert_send") else {
-                    return Err(
-                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn assert_send<T: Send>`."
-                            .to_string(),
-                    );
-                };
+                let send_fn = parsed.unique_fn_body(file_name, "assert_send")?;
                 if !send_fn.sig_contains_ident("Send") {
                     return Err(
                         "انتهاك توقيع التدريب 03: يجب أن تشترط `assert_send` القيد `T: Send`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("assert_send")
                     || !main_body.contains_call("size_of")
                     || !main_body.contains_macro_call("assert_eq")
@@ -1129,21 +1065,14 @@ mod tests {
                 }
             }
             "04_fnonce_vs_fnmut_capture.rs" => {
-                let Some(apply_fn) = parsed.fn_body("apply_twice") else {
-                    return Err(
-                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة `fn apply_twice`."
-                            .to_string(),
-                    );
-                };
+                let apply_fn = parsed.unique_fn_body(file_name, "apply_twice")?;
                 if !apply_fn.sig_contains_ident("FnMut") || apply_fn.count_calls("f") < 2 {
                     return Err(
                         "انتهاك توقيع التدريب 04: يجب أن تشترط `apply_twice` القيد `FnMut` وتستدعي `f` مرتين."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("apply_twice")
                     || !main_body.contains_macro_call("assert_eq")
                 {
@@ -1169,12 +1098,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(inspect_fn) = parsed.fn_body("inspect_local_frame") else {
-                    return Err(
-                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn inspect_local_frame`."
-                            .to_string(),
-                    );
-                };
+                let inspect_fn = parsed.unique_fn_body(file_name, "inspect_local_frame")?;
                 if !inspect_fn.has_hrtb_trait_bound("SliceValidator")
                     || !inspect_fn.contains_call("validate")
                 {
@@ -1183,9 +1107,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 05: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if main_body.count_calls("inspect_local_frame") < 2
                     || !main_body.contains_macro_call("assert_eq")
                 {
@@ -1244,6 +1166,10 @@ mod tests {
             (
                 "05_hrtb_for_lifetime.rs",
                 "trait SliceValidator<'a> { fn validate(&self, _: &'a [u8]) -> Result<usize, &'static str>; } struct AsciiPrefixValidator; fn inspect_local_frame<'a, V: SliceValidator<'a>>(raw: &'a [u8], v: &V) -> Result<usize, &'static str> { v.validate(raw) } fn main() { assert_eq!(b\"hdr:\", b\"  HDR: payload  \"); }",
+            ),
+            (
+                "04_fnonce_vs_fnmut_capture.rs",
+                "fn apply_twice<F: FnMut(&str)>(mut f: F) { f(\"audit\"); f(\"audit\"); } #[allow(dead_code)] mod decoy { fn main() { super::apply_twice(|_| {}); assert_eq!(\"audit:first\", \"audit:second\"); } } fn main() {}",
             ),
         ];
         for (drill, bypass) in bypass_cases {

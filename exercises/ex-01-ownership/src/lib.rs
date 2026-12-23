@@ -724,12 +724,7 @@ mod tests {
 
         match file_name {
             "01_move_and_borrow.rs" => {
-                let Some(count_fn) = parsed.fn_body("count_bytes") else {
-                    return Err(
-                        "انتهاك بنية التدريب 01: يجب الإبقاء على الدالة `fn count_bytes`."
-                            .to_string(),
-                    );
-                };
+                let count_fn = parsed.unique_fn_body(file_name, "count_bytes")?;
                 if !count_fn.sig_compact().contains('&') {
                     return Err(
                         "انتهاك الاستعارة في التدريب 01: يجب أن تستقبل `count_bytes` مرجعًا (`&str` أو `&String`) بدل امتلاك القيمة."
@@ -742,9 +737,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 01: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("count_bytes")
                     || !main_body.contains_macro_call("assert_eq")
                     || !parsed.has_string_literal("AUDIT|auth|ok")
@@ -757,9 +750,7 @@ mod tests {
                 }
             }
             "02_split_borrow.rs" => {
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if main_body.has_unsafe_block() {
                     return Err(
                         "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
@@ -792,12 +783,7 @@ mod tests {
                         "انتهاك بنية التدريب 03: يجب الإبقاء على البنية `HeaderView`.".to_string(),
                     );
                 }
-                let Some(pick_fn) = parsed.fn_body("pick_longer") else {
-                    return Err(
-                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn pick_longer`."
-                            .to_string(),
-                    );
-                };
+                let pick_fn = parsed.unique_fn_body(file_name, "pick_longer")?;
                 let pick_sig = pick_fn.sig_compact();
                 if !pick_sig.contains('\'')
                     || !pick_sig.contains("->&'")
@@ -808,9 +794,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_ident("HeaderView")
                     || !main_body.contains_call("pick_longer")
                     || !main_body.contains_macro_call("assert_eq")
@@ -829,21 +813,14 @@ mod tests {
                 }
             }
             "04_reborrow_and_nll.rs" => {
-                let Some(apply_fn) = parsed.fn_body("apply_generic") else {
-                    return Err(
-                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة العامة `fn apply_generic`."
-                            .to_string(),
-                    );
-                };
+                let apply_fn = parsed.unique_fn_body(file_name, "apply_generic")?;
                 if !apply_fn.sig_contains_ident("FnOnce") || apply_fn.sig_contains_ident("String") {
                     return Err(
                         "انتهاك توقيع التدريب 04: يجب أن تبقى `apply_generic<T, F: FnOnce(T)>` عامة دون تخصيصها لـ `String`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 let main_compact = main_body.body_compact();
                 if !main_body.contains_call("apply_generic")
                     || !(main_compact.contains("&mut*r") || main_compact.contains("&mut(*r)"))
@@ -870,12 +847,7 @@ mod tests {
                 }
             }
             "05_variance_and_hrtb.rs" => {
-                let Some(measure_fn) = parsed.fn_body("measure_local") else {
-                    return Err(
-                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn measure_local`."
-                            .to_string(),
-                    );
-                };
+                let measure_fn = parsed.unique_fn_body(file_name, "measure_local")?;
                 if !measure_fn.has_hrtb_trait_bound("Fn") || !measure_fn.contains_call("transform")
                 {
                     return Err(
@@ -883,21 +855,14 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let Some(replace_fn) = parsed.fn_body("replace_if_nonempty") else {
-                    return Err(
-                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn replace_if_nonempty`."
-                            .to_string(),
-                    );
-                };
+                let replace_fn = parsed.unique_fn_body(file_name, "replace_if_nonempty")?;
                 if !replace_fn.sig_compact().contains("&mut&'") {
                     return Err(
                         "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` في `replace_if_nonempty`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 05: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("measure_local")
                     || !main_body.contains_call("replace_if_nonempty")
                     || !main_body.contains_macro_call("assert_eq")
@@ -956,6 +921,10 @@ mod tests {
             (
                 "05_variance_and_hrtb.rs",
                 "fn measure_local<'a, F: Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { transform(\"srv:ready\").len() } fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; } fn main() { let mut s = \"v2\"; replace_if_nonempty(&mut s, \"v2\"); assert_eq!(measure_local(\"\", \"\", |x| x), 9); }",
+            ),
+            (
+                "02_split_borrow.rs",
+                "#[allow(dead_code)] mod decoy { fn main() { let mut scores = [1, 2, 3, 4]; let _ = scores.split_at_mut(2); assert_eq!(scores, [15, 25, 28, 38]); } } fn main() {}",
             ),
         ];
         for (drill, bypass) in bypass_cases {

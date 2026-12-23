@@ -30,6 +30,6 @@ pub mod ast;
 pub mod drills;
 pub mod safety;
 
-pub use ast::{FnBody, ImplQuery, ParsedSource};
+pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
 pub use drills::{DrillSpec, DrillSuite};
 pub use safety::check_safety_comments_for_unsafe_blocks;

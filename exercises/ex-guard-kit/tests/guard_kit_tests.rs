@@ -13,7 +13,9 @@
 
 #![forbid(unsafe_code)]
 
-use ex_guard_kit::{DrillSuite, FnBody, ParsedSource, check_safety_comments_for_unsafe_blocks};
+use ex_guard_kit::{
+    DrillSuite, ParsedBlock, ParsedSource, check_safety_comments_for_unsafe_blocks,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -198,7 +200,7 @@ fn check(c: Color) -> bool {
     let p_id = ParsedSource::parse(with_catchall_ident).unwrap();
     assert!(p_id.fn_body("check").unwrap().has_wildcard_match_arm());
 
-    let loop_early = FnBody::parse_block(
+    let loop_early_block = ParsedBlock::parse(
         r#"
         if a.len() != b.len() { return false; }
         for (&x, &y) in a.iter().zip(b.iter()) {
@@ -208,10 +210,11 @@ fn check(c: Color) -> bool {
         "#,
     )
     .unwrap();
+    let loop_early = loop_early_block.as_body();
     assert!(loop_early.has_loop_early_exit());
     assert!(!loop_early.has_equality_on_ident("a", false));
 
-    let loop_ct = FnBody::parse_block(
+    let loop_ct_block = ParsedBlock::parse(
         r#"
         if a.len() != b.len() { return false; }
         let mut diff = 0u8;
@@ -222,6 +225,7 @@ fn check(c: Color) -> bool {
         "#,
     )
     .unwrap();
+    let loop_ct = loop_ct_block.as_body();
     assert!(!loop_ct.has_loop_early_exit());
     assert!(loop_ct.has_bitwise_op("^"));
     assert!(loop_ct.has_bitwise_op("|="));
@@ -418,6 +422,348 @@ fn internal_helper() -> u32 { 2 }
     assert!(!helper.has_attr_ident("inline"));
 }
 
+fn test_lexical_safety_comment_bypasses() {
+    // 1) تجاوزات مرفوضة: "// SAFETY:" داخل سلاسل نصية عادية أو خام أو بايتية أو C أو متعددة الأسطر
+    let bypasses = [
+        (
+            "same-line string literal",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = "// SAFETY: fake"; unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "preceding-line string literal",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = "// SAFETY: fake";
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "multiline string literal",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = "
+// SAFETY: fake
+";
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "raw multiline string literal",
+            r##"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = r#"
+// SAFETY: fake
+"#;
+    unsafe { core::ptr::read_volatile(p) }
+}
+"##,
+        ),
+        (
+            "c-string literal",
+            r##"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = c"// SAFETY: fake"; unsafe { core::ptr::read_volatile(p) }
+}
+"##,
+        ),
+        (
+            "byte-string literal",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    let _ = b"// SAFETY: fake"; unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "blank line breaks contiguity",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    // SAFETY: stale
+
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+    ];
+    for (label, src) in bypasses {
+        assert!(
+            check_safety_comments_for_unsafe_blocks(src).is_err(),
+            "safety bypass `{label}` must be rejected"
+        );
+    }
+
+    // 2) حالات مشروعة مقبولة
+    let valid_cases = [
+        (
+            "block comment inline",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    /* SAFETY: valid block comment */ unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "multiline block comment above",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    /*
+     * SAFETY: valid multiline block comment
+     */
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "intervening attribute",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    // SAFETY: valid with attribute
+    #[allow(unused_unsafe)]
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#,
+        ),
+        (
+            "let binding with preceding safety comment",
+            r#"
+pub unsafe fn f(p: *const u32) -> u32 {
+    // SAFETY: valid let binding
+    let v = unsafe { core::ptr::read_volatile(p) };
+    v
+}
+"#,
+        ),
+    ];
+    for (label, src) in valid_cases {
+        assert!(
+            check_safety_comments_for_unsafe_blocks(src).is_ok(),
+            "valid safety comment `{label}` must be accepted"
+        );
+    }
+}
+
+fn test_hardened_ast_primitives() {
+    // 1) #[expect(...)] + #[allow(...)] مع reason
+    let expect_src = r#"
+#![expect(private_interfaces, reason = "bypass attempt")]
+fn f() {}
+"#;
+    assert!(
+        ParsedSource::parse(expect_src)
+            .unwrap()
+            .has_allow_lint("private_interfaces")
+    );
+    let expect_reason_first = r#"
+#[expect(reason = "bypass", private_interfaces)]
+fn f() {}
+"#;
+    assert!(
+        ParsedSource::parse(expect_reason_first)
+            .unwrap()
+            .has_allow_lint("private_interfaces")
+    );
+
+    // 2) ExactIdentArgsCallFinder على استدعاءات الأساليب أيضًا
+    let method_call_block = ParsedBlock::parse("self.fallback_scalar(a, b, out);").unwrap();
+    assert!(
+        method_call_block
+            .as_body()
+            .has_call_with_exact_ident_args("fallback_scalar", &["a", "b", "out"])
+    );
+    assert!(
+        !method_call_block
+            .as_body()
+            .has_call_with_exact_ident_args("fallback_scalar", &["a", "b"])
+    );
+
+    // 3) struct_has_derive و struct_field_is_private و struct_field_type_contains_any_ident
+    let structs_src = r#"
+#[derive(Debug, Clone)]
+struct Helper(u32);
+
+struct OneShotNonce([u8; 12]);
+
+pub struct Session<S> {
+    user: String,
+    pub(crate) leaked: u8,
+    _state: core::marker::PhantomData<S>,
+}
+
+pub struct RawKey(u64);
+pub struct BadKey(pub u64);
+
+struct AppState {
+    in_flight: std::sync::atomic::AtomicUsize,
+}
+
+fn decoy_str() {
+    let _ = "struct FakeState { in_flight: AtomicUsize }";
+}
+"#;
+    let ps = ParsedSource::parse(structs_src).unwrap();
+    assert!(ps.struct_has_derive("Helper", "Debug"));
+    assert!(ps.struct_has_derive("Helper", "Clone"));
+    assert!(!ps.struct_has_derive("OneShotNonce", "Clone"));
+    assert!(!ps.struct_has_derive("OneShotNonce", "Copy"));
+
+    assert!(ps.struct_field_is_private("Session", "user"));
+    assert!(ps.struct_field_is_private("Session", "_state"));
+    assert!(!ps.struct_field_is_private("Session", "leaked"));
+    assert!(ps.struct_field_is_private("RawKey", "0"));
+    assert!(!ps.struct_field_is_private("BadKey", "0"));
+
+    assert!(ps.struct_field_type_contains_any_ident(
+        "AppState",
+        "in_flight",
+        &["AtomicUsize", "Mutex", "RwLock"]
+    ));
+    assert!(!ps.struct_field_type_contains_any_ident(
+        "FakeState",
+        "in_flight",
+        &["AtomicUsize", "Mutex", "RwLock"]
+    ));
+
+    // 4) param_is_owned_type و has_attr_path و has_index_or_loop_or_bool_combinator
+    let fn_src = r#"
+#[must_use = "must inspect result"]
+fn seal_owned(nonce: OneShotNonce, data: &[u8]) -> usize { data.len() }
+fn seal_ref(nonce: &OneShotNonce) {}
+fn seal_mut_ref(nonce: &mut OneShotNonce) {}
+fn seal_lt_ref<'a>(nonce: &'a OneShotNonce) {}
+
+fn ct_select_index(a: u8, b: u8, choice: u8) -> u8 { [b, a][(choice & 1) as usize] }
+fn ct_select_bool(a: bool, b: bool) -> bool { a && b }
+fn ct_select_clean(a: u8, b: u8, choice: u8) -> u8 {
+    let mask = 0u8.wrapping_sub(choice & 1);
+    (a & mask) | (b & !mask)
+}
+"#;
+    let pf = ParsedSource::parse(fn_src).unwrap();
+    let owned = pf.fn_body("seal_owned").unwrap();
+    assert!(owned.has_attr_path("must_use"));
+    assert!(owned.param_is_owned_type("OneShotNonce"));
+    assert!(
+        !pf.fn_body("seal_ref")
+            .unwrap()
+            .param_is_owned_type("OneShotNonce")
+    );
+    assert!(
+        !pf.fn_body("seal_mut_ref")
+            .unwrap()
+            .param_is_owned_type("OneShotNonce")
+    );
+    assert!(
+        !pf.fn_body("seal_lt_ref")
+            .unwrap()
+            .param_is_owned_type("OneShotNonce")
+    );
+
+    assert!(
+        pf.fn_body("ct_select_index")
+            .unwrap()
+            .has_index_or_loop_or_bool_combinator()
+    );
+    assert!(
+        pf.fn_body("ct_select_bool")
+            .unwrap()
+            .has_index_or_loop_or_bool_combinator()
+    );
+    assert!(
+        !pf.fn_body("ct_select_clean")
+            .unwrap()
+            .has_index_or_loop_or_bool_combinator()
+    );
+
+    // 5) macro_rules_contains_tokens و has_use_path و has_unsafe_extern_block
+    let macro_and_ffi_src = r#"
+use super::render_metric;
+
+macro_rules! format_metric {
+    ($n:expr, $v:expr) => {{
+        $crate::render_metric($n, $v)
+    }};
+}
+
+macro_rules! decoy_macro {
+    () => { "$crate::render_metric @munch stringify!" };
+}
+
+unsafe extern "C" {
+    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;
+}
+"#;
+    let pm = ParsedSource::parse(macro_and_ffi_src).unwrap();
+    assert!(
+        pm.macro_rules_contains_tokens("format_metric", &["$", "crate", ":", ":", "render_metric"])
+    );
+    assert!(
+        !pm.macro_rules_contains_tokens("decoy_macro", &["$", "crate", ":", ":", "render_metric"])
+    );
+    assert!(pm.has_use_path(&["super", "render_metric"]));
+    assert!(!pm.has_use_path(&["crate", "render_metric"]));
+    assert!(pm.has_unsafe_extern_block("C", "rl_drill02_triple_wrapping"));
+    assert!(!pm.has_unsafe_extern_block("C", "other_fn"));
+
+    // 6) has_short_circuit_on_secret_bindings في الكتل المتداخلة وتفكيك الأنماط
+    let nested_block = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        {
+            if tag == mac { return false; }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(nested_block.as_body().has_short_circuit_on_secret_bindings(
+        &["compute_tag"],
+        &["expected_digest"],
+        &["ct_eq"]
+    ));
+
+    let tuple_destructure = ParsedBlock::parse(
+        r#"
+        let (t1, _) = (compute_tag(), 0u8);
+        if t1 != mac { return false; }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        tuple_destructure
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            )
+    );
+
+    let struct_destructure = ParsedBlock::parse(
+        r#"
+        let Pair { secret: s, .. } = wrap(compute_tag());
+        match ok {
+            true => { if s.eq(mac) { return true; } }
+            false => {}
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        struct_destructure
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            )
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -428,5 +774,7 @@ fn main() {
     test_macro_nested_calls_and_literals();
     test_trait_default_method_collection();
     test_use_or_path_prefix_and_item_scoped_fn_helpers();
-    println!("ex-guard-kit self-tests: all 9 groups passed.");
+    test_lexical_safety_comment_bypasses();
+    test_hardened_ast_primitives();
+    println!("ex-guard-kit self-tests: all 11 groups passed.");
 }

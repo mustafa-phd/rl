@@ -121,6 +121,12 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !parsed.has_unsafe_extern_block("C", "rl_drill02_triple_wrapping") {
+                    return Err(
+                        "انتهاك كتلة FFI في Rust 2024: يجب الإبقاء على `unsafe extern \"C\" { ... fn rl_drill02_triple_wrapping(...); }` في التدريب 02."
+                            .to_string(),
+                    );
+                }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if main_body.has_unsafe_block() {
                     return Err(
@@ -226,6 +232,12 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !parsed.struct_field_is_private("OpaqueHandle", "ptr") {
+                    return Err(
+                        "انتهاك التغليف: يجب أن يظل الحقل `OpaqueHandle::ptr` خاصًا لمنع بناء مقبض غير مفحوص خارج `ffi_boundary`."
+                            .to_string(),
+                    );
+                }
                 let Some(from_raw_body) = parsed.method_body("OpaqueHandle", "from_raw") else {
                     return Err(
                         "انتهاك الباني المفحوص: يجب الإبقاء على `OpaqueHandle::from_raw` في التدريب 05."
@@ -252,6 +264,7 @@ mod tests {
                             .to_string(),
                     );
                 }
+                check_safety_comments_for_unsafe_blocks(raw_src)?;
             }
             _ => {}
         }
@@ -323,6 +336,48 @@ mod tests {
             verify_drill_source_invariants("03_pin_unpin_bound.rs", drill03_no_phantom_bypass)
                 .is_err(),
             "يجب رفض إزالة `PhantomPinned` من `PinnedRecord`"
+        );
+
+        let drill02_missing_foreign_mod = concat!(
+            "#[unsafe(no_mangle)]\n",
+            "pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
+            "fn main() {\n",
+            "    assert_eq!(rl_drill02_triple_wrapping(14), 42);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_extern_and_no_mangle.rs",
+                drill02_missing_foreign_mod
+            )
+            .is_err(),
+            "يجب رفض حذف كتلة `unsafe extern \"C\"` في التدريب 02"
+        );
+
+        let drill05_pub_ptr_bypass = concat!(
+            "mod ffi_boundary {\n",
+            "    pub struct RawCtx;\n",
+            "    pub fn create_raw() -> *mut RawCtx { core::ptr::null_mut() }\n",
+            "    pub fn drop_count() -> usize { 1 }\n",
+            "    pub struct OpaqueHandle { pub ptr: *mut RawCtx }\n",
+            "    impl OpaqueHandle {\n",
+            "        pub unsafe fn from_raw(p: *mut RawCtx) -> Option<Self> { Some(Self { ptr: p }) }\n",
+            "        pub fn as_raw(&self) -> *mut RawCtx { self.ptr }\n",
+            "    }\n",
+            "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let raw = ffi_boundary::create_raw();\n",
+            "    // SAFETY: test\n",
+            "    let h = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() };\n",
+            "    assert_eq!(h.as_raw(), raw);\n",
+            "    assert_eq!(ffi_boundary::drop_count(), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("05_sealed_opaque_handle.rs", drill05_pub_ptr_bypass)
+                .is_err(),
+            "يجب رفض جعل `OpaqueHandle::ptr` عامًا في التدريب 05"
         );
     }
 

@@ -563,9 +563,9 @@ pub fn read(&self) -> u32 {
             .is_err(),
             "يجب رفض الإشارة العارية إلى المعرّف دون تعبير استدعاء حقيقي"
         );
-        let decoy_inner = ex_guard_kit::FnBody::parse_block("fn read_volatile() {} 0")
+        let decoy_inner = ex_guard_kit::ParsedBlock::parse("fn read_volatile() {} 0")
             .expect("تحليل عيّنة تعريف دالة داخلية مزيفة");
-        assert!(!decoy_inner.contains_call("read_volatile"));
+        assert!(!decoy_inner.as_body().contains_call("read_volatile"));
 
         // 4) توقيع يحتوي مصفوفة `[T; N]` بفاصلة منقوطة داخل التوقيع يجب ألا يكسر استخراج الجسم
         let array_sig_src = r#"

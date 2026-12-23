@@ -221,24 +221,24 @@ mod tests {
         );
     }
 
-    fn has_whole_slice_scalar_delegation(body: &ex_guard_kit::FnBody) -> bool {
+    fn has_whole_slice_scalar_delegation(body: &ex_guard_kit::FnBody<'_>) -> bool {
         body.has_call_with_exact_ident_args("max_slices_i32_scalar", &["a", "b", "out"])
     }
 
-    fn uses_avx2_intrinsics(body: &ex_guard_kit::FnBody) -> bool {
+    fn uses_avx2_intrinsics(body: &ex_guard_kit::FnBody<'_>) -> bool {
         body.contains_call("_mm256_loadu_si256")
             && body.contains_call("_mm256_max_epi32")
             && body.contains_call("_mm256_storeu_si256")
     }
 
-    fn uses_neon_intrinsics(body: &ex_guard_kit::FnBody) -> bool {
+    fn uses_neon_intrinsics(body: &ex_guard_kit::FnBody<'_>) -> bool {
         body.contains_call("vld1q_s32")
             && body.contains_call("vmaxq_s32")
             && body.contains_call("vst1q_s32")
     }
 
     fn verify_simd_source_guards() {
-        let valid_avx2_with_tail = ex_guard_kit::FnBody::parse_block(
+        let valid_avx2_with_tail = ex_guard_kit::ParsedBlock::parse(
             r#"{
                 let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
                 let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
@@ -247,10 +247,12 @@ mod tests {
             }"#,
         )
         .expect("تحليل عيّنة AVX2");
-        assert!(uses_avx2_intrinsics(&valid_avx2_with_tail));
-        assert!(!has_whole_slice_scalar_delegation(&valid_avx2_with_tail));
+        assert!(uses_avx2_intrinsics(&valid_avx2_with_tail.as_body()));
+        assert!(!has_whole_slice_scalar_delegation(
+            &valid_avx2_with_tail.as_body()
+        ));
 
-        let valid_neon_with_tail = ex_guard_kit::FnBody::parse_block(
+        let valid_neon_with_tail = ex_guard_kit::ParsedBlock::parse(
             r#"{
                 let va = vld1q_s32(a.as_ptr().add(i));
                 let vb = vld1q_s32(b.as_ptr().add(i));
@@ -259,16 +261,19 @@ mod tests {
             }"#,
         )
         .expect("تحليل عيّنة NEON");
-        assert!(uses_neon_intrinsics(&valid_neon_with_tail));
-        assert!(!has_whole_slice_scalar_delegation(&valid_neon_with_tail));
+        assert!(uses_neon_intrinsics(&valid_neon_with_tail.as_body()));
+        assert!(!has_whole_slice_scalar_delegation(
+            &valid_neon_with_tail.as_body()
+        ));
 
-        let whole_slice_fallback = ex_guard_kit::FnBody::parse_block(
+        let whole_slice_fallback = ex_guard_kit::ParsedBlock::parse(
             "{\n    max_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}",
         )
         .expect("تحليل عيّنة التفويض القياسي");
-        assert!(has_whole_slice_scalar_delegation(&whole_slice_fallback));
-        assert!(!uses_avx2_intrinsics(&whole_slice_fallback));
-        assert!(!uses_neon_intrinsics(&whole_slice_fallback));
+        let whole_body = whole_slice_fallback.as_body();
+        assert!(has_whole_slice_scalar_delegation(&whole_body));
+        assert!(!uses_avx2_intrinsics(&whole_body));
+        assert!(!uses_neon_intrinsics(&whole_body));
     }
 
     #[test]
