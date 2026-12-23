@@ -1,11 +1,8 @@
 //! مُحقِّق UTF-8 متجهي بلا تفرّع بخوارزمية **Keiser & Lemire** (ثلاثة جداول بحث `vpshufb` / 3-LUT):
 //! يكتشف الترميزات المفرطة الطول (`Overlong`)، البدائل غير القانونية (`UTF-16 Surrogates` `U+D800..=U+DFFF`)،
 //! النقاط فوق `U+10FFFF`، بايتات الاستمرار اليتيمة، وال sequences المبتورة عبر حدود الكتل،
-//! مع مسار سريع لكتل ASCII النقية وتوجيه تلقائي وقت التشغيل إلى **AVX2** ومسار محمول مطابق.
-//!
-//! > **ملاحظة معمارية (`aarch64`):** على `aarch64` (`Apple Silicon` / `AWS Graviton`) يعود `utf8.rs`
-//! > إلى المسار المحمول (`validate_utf8_portable`)، بينما يوفّر [`crate::scanner`] و [`crate::gigatoken`]
-//! > مسارَي **ARM64 NEON** أصليين (ويمثّل نقل 3-LUT إلى `vqtbl1q_u8` على NEON تمرينًا توسعيًا ممتازًا للمتعلّمين).
+//! مع مسار سريع لكتل ASCII النقية وتوجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
+//! أو **ARM64 NEON** (`aarch64` عبر `vqtbl1q_u8` و `vextq_u8`) ومسار محمول مطابق.
 
 // بتّات الأخطاء الثمانية في خوارزمية Keiser-Lemire 3-LUT:
 const TOO_SHORT: u8 = 1 << 0; // 0x01: بايت بادئ لم يتبعه بايت استمرار (10xxxxxx)
@@ -287,16 +284,105 @@ unsafe fn validate_utf8_avx2(input: &[u8]) -> bool {
     tail_state.finish()
 }
 
-/// التحقق السريع من صلاحية UTF-8 مع توجيه تلقائي وقت التشغيل إلى **AVX2** (Keiser-Lemire 3-LUT)
-/// ومسار احتياطي محمول مطابق لجميع المعماريات.
-///
-/// ملاحظة: على `aarch64` (`Apple Silicon` / `AWS Graviton`) يعود هذا المسار إلى [`validate_utf8_portable`]،
-/// بعكس [`crate::scanner`] و [`crate::gigatoken`] اللذين يوفّران مسارَي `ARM64 NEON` أصليين.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn validate_utf8_neon(input: &[u8]) -> bool {
+    use std::arch::aarch64::*;
+
+    // SAFETY: `BYTE_1_HIGH` و `BYTE_1_LOW` و `BYTE_2_HIGH` مصفوفات ثابتة بطول 16 بايت بالضبط،
+    // و `vld1q_u8` يقرأ 16 بايت متتالية داخل `#[target_feature(enable = "neon")]`.
+    let (lut_b1h, lut_b1l, lut_b2h) = unsafe {
+        (
+            vld1q_u8(BYTE_1_HIGH.as_ptr()),
+            vld1q_u8(BYTE_1_LOW.as_ptr()),
+            vld1q_u8(BYTE_2_HIGH.as_ptr()),
+        )
+    };
+    let mask_0f = vdupq_n_u8(0x0F);
+    let max_2 = vdupq_n_u8(0xDF);
+    let max_3 = vdupq_n_u8(0xEF);
+    let bit_80 = vdupq_n_u8(0x80);
+    let zero = vdupq_n_u8(0);
+    // حدود الكشف عن تسلسل غير مكتمل في آخر 3 بايتات من كتلة 16 بايت (المواضع 13، 14، 15):
+    const INCOMPLETE_LIMITS: [u8; 16] = [
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0xDF,
+        0xBF,
+    ];
+    // SAFETY: `INCOMPLETE_LIMITS` مصفوفة ثابتة بطول 16 بايت بالضبط، و `vld1q_u8` يقرأ 16 بايت متتالية.
+    let incomplete_limits = unsafe { vld1q_u8(INCOMPLETE_LIMITS.as_ptr()) };
+
+    let mut prev_input = zero;
+    let mut prev_incomplete = zero;
+    let mut error = zero;
+
+    let (chunks, remainder) = input.as_chunks::<16>();
+    for chunk in chunks {
+        // SAFETY: `chunk` مصفوفة صالحة بطول 16 بايت بالضبط (`&[u8; 16]`)، و `vld1q_u8` لا يشترط محاذاة 16B.
+        let curr = unsafe { vld1q_u8(chunk.as_ptr()) };
+
+        if vmaxvq_u8(curr) < 0x80 {
+            // مسار ASCII السريع: كل البايتات < 0x80، نتحقق فقط من عدم وجود تسلسل مبتور من الكتلة السابقة
+            error = vorrq_u8(error, prev_incomplete);
+            prev_incomplete = zero;
+        } else {
+            let p1 = vextq_u8::<15>(prev_input, curr);
+            let p2 = vextq_u8::<14>(prev_input, curr);
+            let p3 = vextq_u8::<13>(prev_input, curr);
+
+            let p1_hi = vshrq_n_u8::<4>(p1);
+            let p1_lo = vandq_u8(p1, mask_0f);
+            let curr_hi = vshrq_n_u8::<4>(curr);
+
+            let b1h = vqtbl1q_u8(lut_b1h, p1_hi);
+            let b1l = vqtbl1q_u8(lut_b1l, p1_lo);
+            let b2h = vqtbl1q_u8(lut_b2h, curr_hi);
+            let mut err = vandq_u8(vandq_u8(b1h, b1l), b2h);
+
+            // `p2 >= 0xE0 || p3 >= 0xF0` عبر الطرح المشبَع غير الموقّع (`vqsubq_u8`)
+            let is_3 = vqsubq_u8(p2, max_2);
+            let is_4 = vqsubq_u8(p3, max_3);
+            let is_34 = vorrq_u8(is_3, is_4);
+            // تحويل أي قيمة غير صفرية إلى 0x80 (`TWO_CONTS`)
+            let must23 = vbicq_u8(bit_80, vceqq_u8(is_34, zero));
+            err = veorq_u8(err, must23);
+
+            error = vorrq_u8(error, err);
+            prev_incomplete = vqsubq_u8(curr, incomplete_limits);
+        }
+
+        prev_input = curr;
+    }
+
+    if vmaxvq_u8(error) != 0 {
+        return false;
+    }
+
+    // استخراج آخر 3 بايتات من آخر كتلة 16 بايت لمعالجة الذيل (< 16 بايت) وفحص الاكتمال النهائي
+    let mut tail_state = Utf8State::default();
+    if let Some(last_chunk) = chunks.last() {
+        tail_state.prev3 = last_chunk[13];
+        tail_state.prev2 = last_chunk[14];
+        tail_state.prev1 = last_chunk[15];
+    }
+    if !remainder.is_empty() {
+        tail_state.check_block_portable(remainder);
+    }
+    tail_state.finish()
+}
+
+/// التحقق السريع من صلاحية UTF-8 مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
+/// أو **ARM64 NEON** (`aarch64` بـ `vqtbl1q_u8` و `vextq_u8`) وفق خوارزمية Keiser-Lemire 3-LUT،
+/// مع مسار احتياطي محمول مطابق لجميع المعماريات.
 pub fn validate_utf8_simd(input: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وجميع التحميلات تستخدم `loadu` على كتل 32 بايت صالحة.
         return unsafe { validate_utf8_avx2(input) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم NEON، وجميع التحميلات تستخدم `vld1q_u8` على كتل 16 بايت صالحة.
+        return unsafe { validate_utf8_neon(input) };
     }
     validate_utf8_portable(input)
 }
@@ -317,6 +403,12 @@ mod tests {
             expected,
             "simd mismatch on {input:02X?}"
         );
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: تحقّقنا من دعم NEON وقت التشغيل قبل استدعاء النواة المتجهية مباشرة.
+            let neon = unsafe { validate_utf8_neon(input) };
+            assert_eq!(neon, expected, "neon mismatch on {input:02X?}");
+        }
     }
 
     #[test]
@@ -410,7 +502,9 @@ mod tests {
             &[0xE2, 0x82],             // Truncated 3-byte قبل ASCII
         ];
 
-        for prefix_len in [28usize, 29, 30, 31, 32, 33, 60, 61, 62, 63, 64, 65] {
+        for prefix_len in [
+            12usize, 13, 14, 15, 16, 17, 28, 29, 30, 31, 32, 33, 60, 61, 62, 63, 64, 65,
+        ] {
             for &seq in sequences {
                 // متبوع بكتلة ASCII نقية (تفحص المسار السريع ASCII مع prev_incomplete!)
                 let mut with_ascii_tail = vec![b'x'; prefix_len];

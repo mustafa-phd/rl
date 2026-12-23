@@ -241,35 +241,6 @@ pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-#[inline]
-unsafe fn neon_movemask_64(
-    p0: std::arch::aarch64::uint8x16_t,
-    p1: std::arch::aarch64::uint8x16_t,
-    p2: std::arch::aarch64::uint8x16_t,
-    p3: std::arch::aarch64::uint8x16_t,
-) -> u64 {
-    use std::arch::aarch64::*;
-
-    const BIT_WEIGHTS: [u8; 16] = [
-        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
-        0x80,
-    ];
-    // SAFETY: `BIT_WEIGHTS` مصفوفة صالحة بطول 16 بايت.
-    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS.as_ptr()) };
-    let t0 = vandq_u8(p0, bit_mask);
-    let t1 = vandq_u8(p1, bit_mask);
-    let t2 = vandq_u8(p2, bit_mask);
-    let t3 = vandq_u8(p3, bit_mask);
-
-    let sum0 = vpaddq_u8(t0, t1);
-    let sum1 = vpaddq_u8(t2, t3);
-    let sum0 = vpaddq_u8(sum0, sum1);
-    let sum0 = vpaddq_u8(sum0, sum0);
-    vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0)
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
 unsafe fn utf8_continuation_mask_64_neon(block: &[u8; 64]) -> u64 {
     use std::arch::aarch64::*;
 
@@ -289,7 +260,7 @@ unsafe fn utf8_continuation_mask_64_neon(block: &[u8; 64]) -> u64 {
     let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
     let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
     // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
-    unsafe { neon_movemask_64(c0, c1, c2, c3) }
+    unsafe { crate::neon_movemask_64(c0, c1, c2, c3) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -637,7 +608,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
         let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
         // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
-        let cont = unsafe { neon_movemask_64(c0, c1, c2, c3) };
+        let cont = unsafe { crate::neon_movemask_64(c0, c1, c2, c3) };
 
         let cls0 = vandq_u8(
             vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask_0f)),
@@ -658,7 +629,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
 
         // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & ws_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let ws = unsafe {
-            neon_movemask_64(
+            crate::neon_movemask_64(
                 vtstq_u8(cls0, ws_planes),
                 vtstq_u8(cls1, ws_planes),
                 vtstq_u8(cls2, ws_planes),
@@ -667,7 +638,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         };
         // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & digit_plane) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let digit = unsafe {
-            neon_movemask_64(
+            crate::neon_movemask_64(
                 vtstq_u8(cls0, digit_plane),
                 vtstq_u8(cls1, digit_plane),
                 vtstq_u8(cls2, digit_plane),
@@ -676,7 +647,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         };
         // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & word_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let word = unsafe {
-            neon_movemask_64(
+            crate::neon_movemask_64(
                 vtstq_u8(cls0, word_planes),
                 vtstq_u8(cls1, word_planes),
                 vtstq_u8(cls2, word_planes),

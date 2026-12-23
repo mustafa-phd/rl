@@ -519,9 +519,9 @@ fn main() {
 }
 ```
 
-> **التطبيق الكامل بمسار `AVX2` وتغطية `aarch64`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و`validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
+> **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
 
-- **ملاحظة معمارية (`ARM64 NEON`):** يملك **`scanner.rs`** و **`gigatoken.rs`** مسارات **`ARM64 NEON`** أصلية على `aarch64` (`Apple Silicon`/`AWS Graviton`)، بينما يعود **`utf8.rs`** و **`simdxml.rs`** حاليًا إلى المسار المحمول (`portable`) — ويُعدّ نقلهما إلى `NEON` (`vqtbl1q_u8` و`vpaddq_u8`) تمرينًا توسعيًا ممتازًا.
+- **ملاحظة معمارية (`ARM64 NEON`):** توفّر الماسحات الأربعة في المستوى الثامن — **`scanner.rs`** و **`gigatoken.rs`** و **`utf8.rs`** و **`simdxml.rs`** — مسارات **`ARM64 NEON`** أصلية على `aarch64` (`Apple Silicon`/`AWS Graviton`) باستخدام `vqtbl1q_u8` و `vpaddq_u8` (عبر `neon_movemask_64` المشترك في `lib.rs`) إلى جانب مسارات `AVX2` والمسار المحمول الآمن.
 
 ### أ.3 معمارية المرحلة 2 في `simdjson`: شريط `u64` المفهرَس للقفز، تحليل الأعداد (`Eisel-Lemire`)، و `On-Demand`
 
