@@ -31,9 +31,9 @@ use std::sync::Mutex;
 ///   بروتوكول IETF (`192.0.0.0/24`)، القياس المرجعي (`198.18.0.0/15`)، والمحجوز (`240.0.0.0/4`).
 /// - IPv6:
 ///   - فكّ أولًا عناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254`، `::ffff:127.0.0.1`،
-///     و `::ffff:93.184.216.34`) عبر `v6.to_ipv4_mapped()` وطبّق عليها قواعد IPv4
+///     و `::ffff:93.184.216.34`) وطبّق عليها قواعد IPv4
 ///     (تُرفض العناوين الخاصة/المحجوزة وتُقبل العامة مثل `::ffff:93.184.216.34`).
-///   - استخدم قائمة سماح **Global Unicast** (`2000::/3`، أي `(segs[0] & 0xe000) == 0x2000`)
+///   - استخدم قائمة سماح **Global Unicast** (`2000::/3`)
 ///     بحيث تُرفض جميع النطاقات غير العالمية تلقائيًا (`::1`، `::`، ULA `fc00::/7`،
 ///     المحلي للوصلة `fe80::/10`، المحلي للموقع `fec0::/10`، المتعدد `ff00::/8`،
 ///     التجاهل `100::/64`، NAT64 `64:ff9b::/96` و `64:ff9b:1::/48`، IPv4-compatible `::/96`،
@@ -42,9 +42,7 @@ use std::sync::Mutex;
 ///     Teredo (`2001::/32`)، القياس المرجعي (`2001:2::/48`)، ORCHID/ORCHIDv2
 ///     (`2001:10::/28` و `2001:20::/28`)، التوثيق (`2001:db8::/32` و `3fff::/20`)، و 6to4 (`2002::/16`).
 pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
-    todo!(
-        "ارفض نطاقات IPv4 غير العامة (بما فيها التوثيق و IETF والقياس المرجعي والمحجوز 240/4)، وافحص v6.to_ipv4_mapped()، وطبّق قائمة السماح 2000::/3 مع استثناء النطاقات المحجوزة"
-    )
+    todo!("أكمل is_safe_ssrf_ip وفق المواصفة")
 }
 
 // ============================================================================
@@ -80,9 +78,7 @@ pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
 ///     (قائمة سماح منافذ HTTPS في `1..=65535` مع رفض الأصفار البادئة وإشارات `+`/`-` مثل `:0443` و`:00080` و`:+443`).
 /// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير المسموحة (`:80`, `:8080`, `:8443`).
 pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
-    todo!(
-        "اقبل المسارات النسبية الآمنة أو مضيفي https المسموحين وارفض //evil.com و /\\evil.com و /%5cevil.com والترميز المزدوج و javascript:"
-    )
+    todo!("أكمل validate_safe_redirect وفق المواصفة")
 }
 
 // ============================================================================
@@ -172,7 +168,7 @@ pub fn check_graphql_budget(
     _query: &str,
     _limits: GraphQlLimits,
 ) -> Result<GraphQlStats, ProtocolError> {
-    todo!("افحص عمق التحديدات وكائنات الإدخال وعدد الأسماء المستعارة مع تجاهل النصوص والتعليقات")
+    todo!("أكمل check_graphql_budget وفق المواصفة")
 }
 
 // ============================================================================
@@ -221,12 +217,12 @@ pub struct IdempotentReservationGuard {
 impl IdempotentReservationGuard {
     /// ينشئ حارسًا برصيد أولي وسقف افتراضي (`10_000`) لعدد مفاتيح التكافؤ المخزَّنة.
     pub fn new(_initial_balance: u64) -> Self {
-        todo!("أنشئ IdempotentReservationGuard عبر with_max_keys(initial_balance, 10_000)")
+        todo!("أكمل IdempotentReservationGuard::new وفق المواصفة")
     }
 
-    /// ينشئ حارسًا برصيد أولي وسقف صريح (`max_keys.max(1)`) لعدد المفاتيح المخزَّنة.
+    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة.
     pub fn with_max_keys(_initial_balance: u64, _max_keys: usize) -> Self {
-        todo!("هيّئ Mutex<GuardState> بالرصيد الأولي وسقف المفاتيح")
+        todo!("أكمل IdempotentReservationGuard::with_max_keys وفق المواصفة")
     }
 
     /// يحجز مبلغًا بشكل ذرّي مع ضمان التكافؤ ومنع الخصم المزدوج وتجاوز الحد.
@@ -235,12 +231,12 @@ impl IdempotentReservationGuard {
         _idempotency_key: &str,
         _amount: u64,
     ) -> Result<ReservationOutcome, ProtocolError> {
-        todo!("تحقق من المفتاح والمبلغ ونفّذ الحجز أو الإعادة تحت قفل Mutex")
+        todo!("أكمل IdempotentReservationGuard::reserve وفق المواصفة")
     }
 
     /// يعيد الرصيد المتبقي الحالي.
     pub fn remaining(&self) -> Result<u64, ProtocolError> {
-        todo!("اقرأ الرصيد المتبقي من داخل Mutex")
+        todo!("أكمل IdempotentReservationGuard::remaining وفق المواصفة")
     }
 }
 
@@ -278,16 +274,16 @@ impl fmt::Display for DosError {
 impl std::error::Error for DosError {}
 
 /// يحلّل حزمة ثنائية (ترويسة 4 بايتات Big-Endian: `kind: u16` ثم `declared_len: u16`)
-/// دون أي `unwrap()` أو فهرسة مباشرة تسبّب `panic!` (`Unauthenticated API Crash`).
+/// بصفر نسخ ودون أي `unwrap()` أو فهرسة مباشرة تسبّب `panic!` (`Unauthenticated API Crash`).
 ///
 /// القواعد المطلوبة:
-/// - افصل أول 4 بايتات عبر `raw.split_at_checked(4)`؛ عند الفشل أعد `Err(DosError::TruncatedHeader)`.
-/// - اقرأ `kind` و `declared_len` بـ `u16::from_be_bytes`.
+/// - إذا كانت الحزمة أقصر من 4 بايتات أعد `Err(DosError::TruncatedHeader)`.
+/// - اقرأ `kind` و `declared_len` بصيغة Big-Endian.
 /// - إذا كان `declared_len > max_payload` أعد `Err(DosError::PayloadExceedsLimit)`.
-/// - اقتطع الحمولة عبر `body.get(..declared_len)`؛ عند الفشل أعد `Err(DosError::DeclaredLengthOutOfBounds)`.
-/// - أعد `Ok((kind, payload))`.
+/// - إذا كان جسم الحزمة أقصر من `declared_len` أعد `Err(DosError::DeclaredLengthOutOfBounds)`.
+/// - أعد `Ok((kind, payload))` كشريحة مستعارة مباشرةً من `raw`.
 pub fn parse_bounded_header(_raw: &[u8], _max_payload: usize) -> Result<(u16, &[u8]), DosError> {
-    todo!("استخدم split_at_checked و get(..declared_len) لتحليل الحزمة بلا أي panic!")
+    todo!("أكمل parse_bounded_header وفق المواصفة")
 }
 
 // ============================================================================
@@ -298,11 +294,9 @@ pub fn parse_bounded_header(_raw: &[u8], _max_payload: usize) -> Result<(u16, &[
 ///
 /// القواعد المطلوبة:
 /// - إذا كان `output_bytes > max_output` أعد `Err(DosError::OutputExceedsCap)`.
-/// - احسب `denom = compressed_bytes.max(1)` (لتفادي القسمة على صفر أو اعتبار `0` نسبة صفرية).
-/// - تحقّق من نسبة التضخّم عبر **ضرب آمن من الفيض** بدلًا من القسمة الصحيحة الباترة:
-///   إذا كان `output_bytes > denom.saturating_mul(max_ratio)` (أو مقارنة `(output_bytes as u128) > (denom as u128) * (max_ratio as u128)`)
-///   أعد `Err(DosError::RatioExceeded)`.
-///   *(لماذا لا نستخدم `output_bytes / denom > max_ratio`؟ لأن القسمة الصحيحة تبتر الباقي فتقبل خطأً مثلًا `10_001 / 100 == 100` رغم تجاوز النسبة `100`!)*
+/// - عامل `compressed_bytes == 0` كمقام مساوٍ لـ `1` (لتفادي القسمة على صفر أو اعتبار النسبة صفرية).
+/// - تحقّق من نسبة التضخّم بحساب آمن من الفيض والقصّ العشري (بحيث يُرفض `10_001` عند نسبة `100`
+///   لمدخل `100` ولا يحدث فيض على `usize::MAX`)؛ عند التجاوز أعد `Err(DosError::RatioExceeded)`.
 /// - خلاف ذلك أعد `Ok(())`.
 pub fn check_decompression_budget(
     _compressed_bytes: usize,
@@ -310,9 +304,7 @@ pub fn check_decompression_budget(
     _max_output: usize,
     _max_ratio: usize,
 ) -> Result<(), DosError> {
-    todo!(
-        "تحقق من السقف المطلق max_output ونسبة التضخم عبر ضرب آمن من الفيض (saturating_mul أو u128)"
-    )
+    todo!("أكمل check_decompression_budget وفق المواصفة")
 }
 
 // ============================================================================
@@ -323,7 +315,7 @@ pub fn check_decompression_budget(
 /// وفق سياسة **الفشل المغلق (`Fail-Closed`)**.
 ///
 /// القواعد المطلوبة (الترتيب حاسم أمنيًا!):
-/// 1. أزل الاستعلام والمقطع اللاحق (`raw_path.split(['?', '#']).next().unwrap_or("")`).
+/// 1. أزل الاستعلام والمقطع اللاحق (`?` و `#`) قبل التطبيع.
 /// 2. **فشل مغلق (`true`) على أحرف التحكم الخام:** إذا احتوى المسار على أي بايت تحكم ASCII
 ///    (`b < 0x20 || b == 0x7f`) أعد `true` فورًا.
 /// 3. **فشل مغلق (`true`) على الترميز النسبي `%XX` المشوّه:** فكّ `%XX` لجولة واحدة بشكل آمن دون `panic!`،
@@ -334,20 +326,14 @@ pub fn check_decompression_budget(
 /// 5. **فشل مغلق (`true`) على الفواصل وأحرف التحكم المفكّكة:** إذا ظهر `?` أو `#` أو أي بايت تحكم ASCII
 ///    (`b < 0x20 || b == 0x7f`) بعد فك الترميز (مثل `/%3f/../admin`، `/%23/../admin`، `/admin%3fx=1`،
 ///    أو `/admin%00`)، أعد `true` فورًا لمنع بتر اجتياز `..` أو حقن البايت الصفري.
-/// 6. قسّم المسار المفكّك على كلٍّ من `'/'` و `'\\'` (`decoded.split(['/', '\\'])` لصدّ
-///    `/admin\users` و `/public\..\admin`)، ولكل مقطع:
-///    - **أولًا: جرّد معاملات المسار (`;...`) عبر `seg.split(';').next().unwrap_or("")`**
-///      **قبل** تطبيع مقاطع النقاط `.` و `..`!
+/// 6. قسّم المسار المفكّك على كلٍّ من `'/'` و `'\\'` لصدّ `/admin\users` و `/public\..\admin`، ولكل مقطع:
+///    - **أولًا: جرّد معاملات المسار (`;...`) قبل تطبيع مقاطع النقاط `.` و `..`!**
 ///      *(لماذا؟ لأن `/public/..;/admin` و `/public/..%3b/admin` تتحولان بعد تجريد `;`
-///      إلى `..` فتسحب `public` من المكدّس وتكشف أن المقطع الجذري هو `admin`!)*
-///    - ثانيًا: طبّع المقاطع عبر مكدّس `Vec<&str>`:
-///      تجاهل `""` و `"."`، واسحب العنصر الأخير عند `".."` (`stack.pop()` دون `panic!`)،
-///      وادفع أي مقطع آخر.
-/// 7. أعد `true` إذا كان أول مقطع في المكدّس مطابقًا لـ `"admin"` دون حساسية لحالة الأحرف.
+///      إلى `..` فتصعدان فوق `public` وتكشفان أن المقطع الجذري هو `admin`!)*
+///    - ثانيًا: طبّع المقاطع بإهمال `""` و `"."`، والعودة خطوة عند `".."` دون `panic!`، والاحتفاظ بأي مقطع آخر.
+/// 7. أعد `true` إذا كان أول مقطع مطبَّع مطابقًا لـ `"admin"` دون حساسية لحالة الأحرف.
 pub fn is_admin_path(_raw_path: &str) -> bool {
-    todo!(
-        "طبّق فشلًا مغلقًا (true) على أحرف التحكم الخام والترميز %XX المشوّه (% المبتور أو غير الست عشري %ZZ أو UTF-8 غير الصالح %FF) أو متعدد الطبقات و ?/#/التحكم المفكّكة، وقسّم على / و \\، وجرّد معاملات ; قبل تطبيع . و .. ثم قارن أول مقطع بـ admin"
-    )
+    todo!("أكمل is_admin_path وفق المواصفة")
 }
 
 // ============================================================================
@@ -363,7 +349,7 @@ pub fn is_admin_path(_raw_path: &str) -> bool {
 /// - أعد `true` إذا لم يتطابق `cname_target` المطبَّع مع أي مورد في `active_cloud_resources` بعد تطبيعه،
 ///   وأعد `false` إذا تطابق مع مورد نشط.
 pub fn detect_dangling_cname(_cname_target: &str, _active_cloud_resources: &[&str]) -> bool {
-    todo!("طبّع أسماء DNS وتحقق مما إذا كان cname_target غائبًا عن active_cloud_resources")
+    todo!("أكمل detect_dangling_cname وفق المواصفة")
 }
 
 // ============================================================================
@@ -426,9 +412,7 @@ pub fn canonicalize_cache_key(
     _req: &CacheKeyRequest<'_>,
     _policy: &CacheKeyPolicy<'_>,
 ) -> Result<String, ProtocolError> {
-    todo!(
-        "طبّق قواعد canonicalize_cache_key: GET/HEAD بلا جسم، رفض الترويسات غير المفهرَسة، تطبيع المسار والاستعلام، ومنع Web Cache Deception"
-    )
+    todo!("أكمل canonicalize_cache_key وفق المواصفة")
 }
 
 // ============================================================================
@@ -461,9 +445,7 @@ pub fn validate_cache_response_headers(
     _vary: Option<&str>,
     _influencing_headers: &[&str],
 ) -> Result<(), ProtocolError> {
-    todo!(
-        "حلّل Cache-Control (مع تتبّع quoted-string و quoted-pair) و Vary وفق RFC 9111 §5.2 و RFC 9110 §12.5.5 وافرض سياسة الاستجابات المصادَق عليها وغير المصادَق عليها"
-    )
+    todo!("أكمل validate_cache_response_headers وفق المواصفة")
 }
 
 #[cfg(test)]
@@ -875,13 +857,21 @@ mod tests {
 
     #[test]
     fn test_parse_bounded_header() {
-        assert_eq!(
-            parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64),
-            Ok((7, b"OK".as_slice()))
-        );
+        let frame = [0u8, 7, 0, 2, b'O', b'K'];
+        let (kind, payload) = parse_bounded_header(&frame, 64).expect("valid frame");
+        assert_eq!((kind, payload), (7, b"OK".as_slice()));
+        // التحقق من الاستعارة الصفرية النسخ مباشرة من شريحة المدخل
+        let base = frame.as_ptr() as usize;
+        let end = base + frame.len();
+        assert!((base..=end).contains(&(payload.as_ptr() as usize)));
+
         assert_eq!(
             parse_bounded_header(&[0, 7, 0, 2, b'O', b'K', b'E', b'X', b'T', b'R', b'A'], 64),
             Ok((7, b"OK".as_slice()))
+        );
+        assert_eq!(
+            parse_bounded_header(&[0, 9, 0, 0], 64),
+            Ok((9, b"".as_slice()))
         );
         assert_eq!(
             parse_bounded_header(&[0, 1], 64),
@@ -997,6 +987,8 @@ mod tests {
             &active
         ));
         assert!(detect_dangling_cname("", &active));
+        assert!(detect_dangling_cname("   ", &active));
+        assert!(detect_dangling_cname("...", &active));
     }
 
     #[test]

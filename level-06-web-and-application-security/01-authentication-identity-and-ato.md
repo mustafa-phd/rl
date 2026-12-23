@@ -73,6 +73,19 @@ fn main() {
 - **حدود `RFC 5321/1035`:** حصر الطول الكلي بـ `254` بايت، والجزء المحلي بـ `64`، وكل مقطع DNS بـ `63` بايت مع توحيد الأحرف الصغيرة يضمن مفتاح هوية حتمي.
 - **الانتقال لترقية الجلسة (`Typestate`):** بعد تطبيع الهوية، نفرض عبر `mod sealed` و`PhantomData<fn() -> State>` أن أي عملية حساسة لا تقبل إلا `AuthSession<MfaVerified>`، مع استهلاك `self` بالقيمة وإصدار رمز جلسة جديد لمنع `Session Fixation`:
 
+```text
+  [Unauthenticated]
+         |  verify_password(self, pwd_ok)   (Move: destroys previous state)
+         v
+  [PasswordVerified]  --X-->  privileged_action(&AuthSession<MfaVerified>)
+         |                    ^ Compile Error E0308 (MFA bypass impossible)
+         |  verify_mfa(self, otp)  (Move + rotate session_token -> defeats Fixation)
+         v
+  [MfaVerified]       ----->  privileged_action(&AuthSession<MfaVerified>)  [OK]
+```
+
+يُترجِم الكود التالي هذا المخطط إلى وحدة `auth` معزولة بـ `mod sealed` ومقارنة ثابتة الزمن للرمز:
+
 ```rust
 mod auth {
     use std::marker::PhantomData;

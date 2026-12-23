@@ -44,18 +44,20 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- بوابة دفاعات أمن الويب و `OWASP` تحت `#![forbid(unsafe_code)]` (`auth`، `modern_auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
+> **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-06-web-security` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
+
+- بوابة دفاعات أمن الويب و `OWASP` (مرجع مقارنة تحت `#![forbid(unsafe_code)]` — `auth`، `modern_auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-06-web-security
 cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 ```
 
-### مختبر البداية العملي (`exercises` — 27 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 32 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (أربع وحدات بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`: `auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`).
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (صفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`) وتضم **27 تمرينًا** عبر أربع وحدات (`auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`)، و**4 تمارين تشخيص أخطاء مترجم** في `exercises/ex-06-web-security/drills/` (يختبرها `drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `exercises/ex-06-web-security/src/milestone.rs` (**المجموع: 32 `#[test]`**).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security
@@ -64,24 +66,26 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security auth_acces
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security injection_csrf
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security drills_compile_and_pass
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security milestone
 ```
 
 ---
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-06-web-security/`](../examples/level-06-web-security/) بإضافة قاعدة فحص أمنية جديدة لبوابة الويب (عزل مستأجرين `TenantScoped<T>` أو حارس `SSRF`/`GraphQL`/رفع ملفات بـ `Magic Bytes`) تحت `#![forbid(unsafe_code)]` وبلا أي `unwrap()` على مدخلات غير موثوقة.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة قبول الطلبات وسياسة الكاش غير المحلولة في `exercises/ex-06-web-security/src/milestone.rs` (`evaluate_gateway`: مصادقة `MFA`، عزل المستأجرين مع إخفاء `404`، `CSRF`/`CORS`، منع تجاوز الترقيعات، `Path Traversal`، `ORDER BY`، `SSRF`، `Open Redirect`، ومفتاح وترويسات الكاش) دون `unsafe` أو `unwrap()`، وأكمل التمارين الـ 27، وأصلح **4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-06-web-security/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-06-web-security \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings \
-  && cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-06-web-security --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الوحدات الأربع في `ex-06-web-security` بصفر `unsafe` وصفر `unwrap()` على مدخلات المستخدم.
+- [ ] تجتاز جميع الاختبارات الـ 32 في `ex-06-web-security` (27 تمرينًا + `drills_compile_and_pass` + 4 اختبارات في `milestone.rs`) بلا تعديل على تأكيدات الاختبار وصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-06-web-security/drills/` وتفهم سبب كل خطأ (`E0423`/`E0451`/`E0515`/`E0004`).
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تفسّر لماذا لا تكفي قائمة حظر نطاقات ضد `SSRF` وكيف يغلق تثبيت `SocketAddr` ثغرة `DNS Rebinding`.
 - [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و `API 2023` بدفاع معماري محدد في Rust.
