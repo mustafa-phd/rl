@@ -27,17 +27,17 @@ impl<'a> Span<'a> {
     }
 }
 
-// دالة تحقق حدود قبل تمرير مخزن إلى مكتبة C عبر FFI (تمنع Buffer Over-read الذي يصيده ASan)
-fn checked_ffi_slice(buf: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
+// دالة تحقق حدود قبل تمرير نطاق إزاحة وطول إلى مكتبة C عبر FFI (تمنع Buffer Over-read الذي يصيده ASan)
+fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
     let end = offset.checked_add(len)?;
-    buf.get(offset..end)
+    (end <= cap).then_some(end)
 }
 
 fn main() {
     let span = Span::new("ffi_decode", 9042);
     let packet = [0x10u8, 0x20, 0x30, 0x40];
-    match checked_ffi_slice(&packet, 1, 2) {
-        Some(slice) => span.event("INFO", "slice verified", format!("len={}", slice.len())),
+    match checked_ffi_extent(packet.len(), 1, 2) {
+        Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
         None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
     }
 }
@@ -47,7 +47,7 @@ fn main() {
 
 - **`fields: impl fmt::Display` في `Span::event`:** معامل عام مختصر يقبل أي نوع يطبّق `Display` (سواء كان `&str` مثل `"offset=1 len=2"` أو `String` من `format!(...)`) عبر إرسال ثابت بلا تخصيص `Box<dyn Display>`.
 - **`struct Span<'a>` و `impl<'a> Span<'a>`:** يربط العمر `'a` حقل `name: &'a str` بعمر النص المستعار؛ ويمكن الاستعاضة عن تكراره بتوقيع `Span<'_>` متى لم يحتج الناتج لإرجاع `'a`.
-- **`let end = offset.checked_add(len)?;` + `buf.get(offset..end)`:** تُرجع `checked_add` القيمة `None` عند فيضان `usize` بدل الالتفاف الصامت، ثم تفحص `buf.get(offset..end)` حدود الشريحة وتُرجع `Option<&[u8]>` بلا `panic!`.
+- **`let end = offset.checked_add(len)?;` + `(end <= cap).then_some(end)`:** تُرجع `checked_add` القيمة `None` عند فيضان `usize` بدل الالتفاف الصامت، ثم يتحقّق `then_some` من عدم تجاوز النهاية لسعة المخزن `cap` ويُرجع `Option<usize>` بلا `panic!`.
 - **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`:** ماكرو سمة يلفّ الدالة بـ `Span` تلقائيًا؛ تحجب `skip(...)` المعاملات الحساسة عن السجلات، والبادئة **`%`** قبل `id` تفرض تنسيقه عبر سمة **`Display`** (بينما **`?`** تستخدم **`Debug`**).
 
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا
@@ -180,25 +180,22 @@ fn main() {
 
 ## توقّع النتيجة
 
-ماذا يعيد `checked_ffi_slice` عندما يمرّر مهاجم `offset = usize::MAX` و `len = 1`؟
+ماذا يحدث عند فحص `offset = usize::MAX` و `len = 1` أمام سعة `cap = 4` باستخدام `wrapping_add` مقابل `checked_add`؟
 
 ```rust
-fn checked_ffi_slice(buf: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
-    let end = offset.checked_add(len)?;
-    buf.get(offset..end)
-}
-
 fn main() {
-    let data = [1u8, 2, 3, 4];
-    println!("{:?}", checked_ffi_slice(&data, usize::MAX, 1));
+    let (cap, offset, len) = (4usize, usize::MAX, 1usize);
+    let wrapped_ok = offset.wrapping_add(len) <= cap;
+    let checked_ok = offset.checked_add(len).is_some_and(|end| end <= cap);
+    println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`None`** بأمان تام!
-لو كتبنا `offset + len` في وضع `release` لحدث فيضان (Wrap-around) إلى `0` وتجاوز فحص الطول، مما قد يسبّب قراءة خاطئة أو تجاوز مخزن في كود FFI؛ أما `checked_add` فيرفض الفيضان فورًا.
+سيطبع **`wrapped_ok=true, checked_ok=false`**!
+في وضع `release` يلتف الجمع العادي `offset + len` (تمامًا مثل `wrapping_add`) من `usize::MAX + 1` إلى `0`، فيجتاز شرط `<= 4` خداعًا ويسمح بتجاوز المخزن عبر FFI؛ بينما ترفض `checked_add` الفيضان فورًا وتعيد `None`.
 
 </details>
 
