@@ -67,10 +67,12 @@ use std::sync::atomic::Ordering;
 /// قارن شريحتي بايتات بزمن ثابت (دون خروج مبكر عند أول بايت مختلف).
 ///
 /// - إذا اختلف الطولان، أعد `false`.
-/// - إذا تساوى الطولان، راكم `diff |= x ^ y` على جميع البايتات ثم أعد `diff == 0`.
+/// - إذا تساوى الطولان، راكم `diff |= std::hint::black_box(x ^ y)` على جميع البايتات
+///   ثم أعد `std::hint::black_box(diff) == 0`.
 ///
-/// **ملاحظة تعليمية:** هذا التطبيق اليدوي للتدريب فقط؛ لأن LLVM قد يعيد إدخال
-/// تفرّعات أثناء التحسين. في الإنتاج استخدم `subtle::ConstantTimeEq`.
+/// **ملاحظة تعليمية:** `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا
+/// رسميًا ضد تحسينات المترجم؛ هذا التطبيق اليدوي للتدريب فقط لأن LLVM قد يعيد إدخال
+/// تفرّعات أثناء التحسين. في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2).
 #[allow(unused_variables)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     todo!("قارن جميع البايتات بتراكم XOR/OR دون خروج مبكر")
@@ -78,13 +80,13 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// اختر `a` إذا كان البتّ الأدنى `choice & 1 == 1` وإلا `b` بدون تفرّع شرطي (`if`).
 ///
-/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(choice & 1);`
+/// تلميح: احسب القناع `let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1));`
 /// ثم أعد `(a & mask) | (b & !mask)`.
 ///
 /// **ملاحظة تعليمية:** نستخدم `choice: u8` مع `choice & 1` بدل `bool` لتفادي تحفيز LLVM
-/// على توليد تفرّع شرطي من نوع منطقي، ومع ذلك يظل هذا التطبيق للتدريب فقط؛ لأن LLVM
-/// قد يحوّل القناع البتّي إلى تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم
-/// `subtle::ConditionallySelectable`.
+/// على توليد تفرّع شرطي من نوع منطقي، غير أن `std::hint::black_box` تلميح قياس أداء ولا يقدّم
+/// ضمانًا تشفيريًا رسميًا؛ لذا يظل هذا التطبيق للتدريب فقط لأن LLVM قد يحوّل القناع البتّي إلى
+/// تفرّع شرطي على بعض الأهداف. في الإنتاج استخدم `subtle::ConditionallySelectable` (راجع الدرس 9.2).
 #[allow(unused_variables)]
 pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
     todo!("نفّذ الاختيار بلا تفرّع باستخدام قناع بتّي مبني على choice & 1")
@@ -143,9 +145,21 @@ mod tests {
     #[test]
     fn ct_eq_matches_standard_equality() {
         assert!(ct_eq(b"", b""));
-        assert!(ct_eq(b"secret-token-123", b"secret-token-123"));
-        assert!(!ct_eq(b"secret-token-123", b"Xecret-token-123"));
-        assert!(!ct_eq(b"secret-token-123", b"secret-token-124"));
+        let secret = b"secret-token-123";
+        assert!(ct_eq(secret, secret));
+        // قلب كل بايت (البداية والداخل والنهاية) بالاتجاهين لمنع تمرير المقارنات الجزئية
+        for idx in 0..secret.len() {
+            let mut flipped = *secret;
+            flipped[idx] ^= 0x01;
+            assert!(
+                !ct_eq(secret, &flipped),
+                "expected mismatch when flipping byte {idx}"
+            );
+            assert!(
+                !ct_eq(&flipped, secret),
+                "expected symmetric mismatch when flipping byte {idx}"
+            );
+        }
         assert!(!ct_eq(b"short", b"longer"));
         // بادئة مطابقة بطول مختلف بالاتجاهين لمنع تمرير حلول zip بلا فحص طول
         assert!(!ct_eq(b"secret", b"secret-longer"));

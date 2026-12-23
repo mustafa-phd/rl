@@ -244,6 +244,50 @@ mod tests {
                 phnum: 0,
             }
         );
+
+        // قبول phoff > 64 و phentsize > 56 الصالحَين (لمنع تمرير فحوصات المساواة الصارمة == 64 أو == 56)
+        let shifted_phoff_elf = sample_elf64(true, 128, 56, 2, 128 + 56 * 2);
+        assert_eq!(
+            parse_elf64_magic_and_class(&shifted_phoff_elf),
+            Ok(Elf64Summary {
+                endianness: Endianness::Little,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x401000,
+                phoff: 128,
+                phentsize: 56,
+                phnum: 2,
+            })
+        );
+
+        let extended_phentsize_elf = sample_elf64(false, 64, 64, 2, 64 + 64 * 2);
+        assert_eq!(
+            parse_elf64_magic_and_class(&extended_phentsize_elf),
+            Ok(Elf64Summary {
+                endianness: Endianness::Big,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x401000,
+                phoff: 64,
+                phentsize: 64,
+                phnum: 2,
+            })
+        );
+
+        // قبول جدول Program Headers يتجاوز حجمه u16::MAX (64 * 1025 = 65_600 > 65_535) عند توفر البايتات كاملة
+        let wide_phdr_elf = sample_elf64(true, 64, 64, 1025, 64 + 64 * 1025);
+        assert_eq!(
+            parse_elf64_magic_and_class(&wide_phdr_elf),
+            Ok(Elf64Summary {
+                endianness: Endianness::Little,
+                e_type: 3,
+                machine: 0x3E,
+                entry_point: 0x401000,
+                phoff: 64,
+                phentsize: 64,
+                phnum: 1025,
+            })
+        );
     }
 
     #[test]
@@ -329,6 +373,18 @@ mod tests {
                 Err(ElfError::InvalidProgramHeaderTable)
             );
         }
+
+        // مخزن مقطوع سيمرّ خطأً إذا التفّ ضرب phentsize * phnum داخل u16 (64u16.wrapping_mul(1025) == 64)
+        let u16_wrap_truncated = sample_elf64(true, 64, 64, 1025, 64 + 64);
+        assert_eq!(
+            parse_elf64_magic_and_class(&u16_wrap_truncated),
+            Err(ElfError::InvalidProgramHeaderTable)
+        );
+        let wide_off_by_one = sample_elf64(true, 64, 64, 1025, 64 + 64 * 1025 - 1);
+        assert_eq!(
+            parse_elf64_magic_and_class(&wide_off_by_one),
+            Err(ElfError::InvalidProgramHeaderTable)
+        );
     }
 
     #[test]
@@ -408,19 +464,31 @@ mod tests {
             Err(VmError::StackUnderflow)
         );
 
-        // فيضان حسابي في Add و Sub
+        // فيضان حسابي في Add و Sub بالاتجاهين الموجب والسالب
         assert_eq!(
             vm.exec_bounded(&[Op::Push(i64::MAX), Op::Push(1), Op::Add, Op::Halt], 10),
+            Err(VmError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            vm.exec_bounded(&[Op::Push(i64::MIN), Op::Push(-1), Op::Add, Op::Halt], 10),
             Err(VmError::ArithmeticOverflow)
         );
         assert_eq!(
             vm.exec_bounded(&[Op::Push(i64::MIN), Op::Push(1), Op::Sub, Op::Halt], 10),
             Err(VmError::ArithmeticOverflow)
         );
+        assert_eq!(
+            vm.exec_bounded(&[Op::Push(i64::MAX), Op::Push(-1), Op::Sub, Op::Halt], 10),
+            Err(VmError::ArithmeticOverflow)
+        );
 
-        // غياب Halt (بما في ذلك برنامج فارغ مع رصيد وقود صفر)
+        // غياب Halt (بما في ذلك استهلاك آخر وحدة وقود بالضبط على Op::Push(7) أو برنامج فارغ برصيد صفر)
         assert_eq!(
             vm.exec_bounded(&[Op::Push(7)], 10),
+            Err(VmError::MissingHalt)
+        );
+        assert_eq!(
+            vm.exec_bounded(&[Op::Push(7)], 1),
             Err(VmError::MissingHalt)
         );
         assert_eq!(vm.exec_bounded(&[], 0), Err(VmError::MissingHalt));
