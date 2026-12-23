@@ -2440,6 +2440,34 @@ pub fn insecure_sibling() {
             self.assertTrue(any("leeway" in e for e in errors))
             self.assertTrue(any("validate_nbf" in e for e in errors))
 
+    def test_rs_file_compliant_nested_fn_does_not_mask_unhardened_outer_fn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-05-web-db" / "src" / "nested_auth.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            text = """
+pub fn outer_unhardened() {
+    fn inner_compliant(now: u64, nbf: u64, exp: u64) {
+        let mut v = Validation::new(Algorithm::RS256);
+        v.leeway = 30;
+        v.validate_nbf = true;
+        if nbf >= exp || exp.saturating_sub(now) > 3600 {
+            return;
+        }
+    }
+    let _v = Validation::new(Algorithm::RS256);
+}
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, text, root, errors)
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(all("outer_unhardened" in e for e in errors))
+            self.assertFalse(any("inner_compliant" in e for e in errors))
+            self.assertTrue(any("leeway" in e for e in errors))
+            self.assertTrue(any("validate_nbf" in e for e in errors))
+            self.assertTrue(any("nbf >= exp" in e for e in errors))
+            self.assertTrue(any("bounded token lifetime" in e for e in errors))
+
 
 class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
     def test_recursive_submodules_satisfy_exercise_security_parity(self) -> None:
@@ -3117,6 +3145,50 @@ impl Door<Locked> {
             doc_errors: list[str] = []
             verify_course.verify_rust_file_typestate_compliance(allow_file, doc_only, root, doc_errors)
             self.assertEqual(doc_errors, [])
+
+    def test_crate_file_single_line_allow_does_not_exempt_other_unhardened_structs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-02-auth-fsm" / "src" / "mixed.rs"
+            rs_file.parent.mkdir(parents=True)
+            mixed_code = """
+use std::marker::PhantomData;
+mod sealed { pub trait Sealed {} }
+pub trait State: sealed::Sealed {}
+pub struct Locked;
+pub struct Unlocked;
+impl sealed::Sealed for Locked {}
+impl sealed::Sealed for Unlocked {}
+impl State for Locked {}
+impl State for Unlocked {}
+pub struct ExemptedDoor<S: State> {
+    pub id: u64, // typestate-lint: allow
+    _state: PhantomData<fn() -> S>,
+}
+pub struct UnhardenedDoor<S> {
+    pub id: u64,
+    _state: PhantomData<S>,
+}
+impl UnhardenedDoor<Locked> {
+    pub fn unlock(self) -> UnhardenedDoor<Unlocked> {
+        UnhardenedDoor { id: self.id, _state: PhantomData }
+    }
+}
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(rs_file, mixed_code, root, errors)
+            self.assertEqual(len(errors), 3)
+            self.assertTrue(all("UnhardenedDoor" in e for e in errors))
+            self.assertFalse(any("ExemptedDoor" in e for e in errors))
+            self.assertTrue(any("must not expose `pub` fields" in e for e in errors))
+            self.assertTrue(any("PhantomData<S>" in e for e in errors))
+            self.assertTrue(any("`mod sealed` state trait" in e for e in errors))
+
+            allow_file_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, f"// typestate-lint: allow-file\n{mixed_code}", root, allow_file_errors
+            )
+            self.assertEqual(allow_file_errors, [])
 
 
 class TestWorkspaceManifestHygiene(unittest.TestCase):
