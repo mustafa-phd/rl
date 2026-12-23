@@ -2,13 +2,19 @@
 
 use secret_primitives::CtDigest32;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use ttl_store::OverflowPolicy;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::SecretMapKey;
+use super::keyed_store::{KeyDomain, KeyedTtlStore};
+
+/// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
+pub const DEFAULT_MAX_REMEMBER_ME_RECORDS: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية جلسة «تذكّرني» بالثواني (`30` يومًا).
+pub const DEFAULT_REMEMBER_ME_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// أخطاء مخزن جلسات «تذكّرني» (`Remember-Me`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -25,6 +31,9 @@ pub enum RememberMeError {
     /// محاولة تدوير كوكي «تذكّرني» بنفس `validator` الحالي (رفض التدوير الذاتي).
     #[error("remember-me rotation must use a fresh validator distinct from the current one")]
     ValidatorReused,
+    /// امتلاء سعة مخزن جلسات «تذكّرني» (فشل مغلق).
+    #[error("remember-me store capacity exceeded")]
+    CapacityExceeded,
     /// تطابق `selector` مع فشل `validator`: يُشتبه في سرقة الكوكي وتم إبطال كل جلسات المستخدم.
     #[error("remember-me token theft detected for user {user_id}; all sessions revoked")]
     TheftDetected { user_id: u64 },
@@ -46,17 +55,28 @@ impl fmt::Debug for RememberMeRecord {
     }
 }
 
-/// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator`.
+struct RememberMeSelectorDomain;
+impl KeyDomain for RememberMeSelectorDomain {
+    const DOMAIN: &'static [u8] = b"level06.remember_me.selector";
+}
+
+/// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator` ومخزن محدود السعة وواعٍ بالـ `TTL`.
 ///
+/// - يُخزَّن `selector` كبصمة `HMAC-SHA256` مفصولة بالنطاق داخل [`KeyedTtlStore`] دون حفظ النص الخام.
 /// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`CtDigest32`].
 /// - تُقارن التجزئة بزمن ثابت عبر [`subtle::ConstantTimeEq`].
 /// - يرفض تكرار `selector`، ويفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`)، ويرفض التدوير الذاتي.
 /// - عند النجاح يُدوَّر `validator` فورًا.
 /// - عند تطابق `selector` مع خطأ `validator` يُكتشَف اختراق السلسلة فتُبطَل **جميع**
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
-#[derive(Default)]
 pub struct RememberMeStore {
-    records: HashMap<SecretMapKey, RememberMeRecord>,
+    records: KeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
+}
+
+impl Default for RememberMeStore {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
+    }
 }
 
 impl ZeroizeOnDrop for RememberMeStore {}
@@ -64,16 +84,22 @@ impl ZeroizeOnDrop for RememberMeStore {}
 impl fmt::Debug for RememberMeStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RememberMeStore")
-            .field("records", &"[REDACTED]")
-            .field("records_count", &self.records.len())
+            .field("records", &self.records)
             .finish()
     }
 }
 
 impl RememberMeStore {
-    /// ينشئ مخزنًا فارغًا.
+    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
+    pub fn with_capacity(max_records: usize) -> Self {
+        Self {
+            records: KeyedTtlStore::new(max_records, OverflowPolicy::RejectOnFull),
+        }
     }
 
     fn hash_validator(validator: &str) -> CtDigest32 {
@@ -100,7 +126,7 @@ impl RememberMeStore {
         Ok((selector, validator))
     }
 
-    /// يُصدر كوكي `selector:validator` ويخزّن تجزئة `SHA-256(validator)` فقط،
+    /// يُصدر كوكي `selector:validator` بمهلة الصلاحية الافتراضية ويخزّن تجزئة `SHA-256(validator)` فقط،
     /// مع رفض `selector` المكرّر وفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`).
     pub fn issue(
         &mut self,
@@ -108,24 +134,47 @@ impl RememberMeStore {
         selector: impl Into<String>,
         validator: &str,
     ) -> Result<String, RememberMeError> {
-        let selector = SecretMapKey::new(selector);
-        if !Self::is_valid_cookie_component(selector.as_str())
+        self.issue_at(
+            user_id,
+            selector,
+            validator,
+            0,
+            DEFAULT_REMEMBER_ME_TTL_SECS,
+        )
+    }
+
+    /// يُصدر كوكي `selector:validator` بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
+    pub fn issue_at(
+        &mut self,
+        user_id: u64,
+        selector: impl Into<String>,
+        validator: &str,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<String, RememberMeError> {
+        let selector = selector.into();
+        if !Self::is_valid_cookie_component(&selector)
             || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
-        if self.records.contains_key(selector.as_str()) {
+        self.records.prune_expired(now_unix);
+        if self.records.contains_live(&selector, now_unix) {
             return Err(RememberMeError::DuplicateSelector);
         }
         let validator_hash = Self::hash_validator(validator);
-        let cookie = format!("{}:{validator}", selector.as_str());
-        self.records.insert(
-            selector,
-            RememberMeRecord {
-                user_id,
-                validator_hash,
-            },
-        );
+        let cookie = format!("{selector}:{validator}");
+        self.records
+            .insert(
+                &selector,
+                RememberMeRecord {
+                    user_id,
+                    validator_hash,
+                },
+                now_unix.saturating_add(ttl_secs),
+                now_unix,
+            )
+            .map_err(|_| RememberMeError::CapacityExceeded)?;
         Ok(cookie)
     }
 
@@ -136,15 +185,26 @@ impl RememberMeStore {
         cookie: &str,
         new_validator: &str,
     ) -> Result<(u64, String), RememberMeError> {
+        self.verify_and_rotate_at(cookie, new_validator, 0)
+    }
+
+    /// يتحقق من كوكي `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها.
+    pub fn verify_and_rotate_at(
+        &mut self,
+        cookie: &str,
+        new_validator: &str,
+        now_unix: u64,
+    ) -> Result<(u64, String), RememberMeError> {
         let (selector, provided_validator) = Self::parse_cookie(cookie)?;
         if !Self::is_valid_cookie_component(new_validator) {
             return Err(RememberMeError::MalformedCookie);
         }
 
+        self.records.prune_expired(now_unix);
         let (user_id, matches) = {
             let record = self
                 .records
-                .get(selector)
+                .get_live(selector, now_unix)
                 .ok_or(RememberMeError::UnknownSelector)?;
             let provided_hash = Self::hash_validator(provided_validator);
             let is_match = bool::from(provided_hash.ct_eq(&record.validator_hash));
@@ -158,7 +218,7 @@ impl RememberMeStore {
         }
 
         let new_hash = Self::hash_validator(new_validator);
-        if let Some(record) = self.records.get_mut(selector) {
+        if let Some(record) = self.records.get_live_mut(selector, now_unix) {
             if bool::from(new_hash.ct_eq(&record.validator_hash)) {
                 return Err(RememberMeError::ValidatorReused);
             }
@@ -170,15 +230,38 @@ impl RememberMeStore {
 
     /// يُبطل كافة جلسات «تذكّرني» النشطة لمستخدم معيّن.
     pub fn revoke_all_for_user(&mut self, user_id: u64) {
-        self.records.retain(|_, record| record.user_id != user_id);
+        self.records.retain(|record| record.user_id != user_id);
     }
 
-    /// يعيد عدد جلسات «تذكّرني» النشطة للمستخدم.
+    /// يعيد عدد جلسات «تذكّرني» المخزّنة للمستخدم (بغض النظر عن الساعة).
     pub fn active_sessions_for_user(&self, user_id: u64) -> usize {
         self.records
             .values()
             .filter(|record| record.user_id == user_id)
             .count()
+    }
+
+    /// يعيد عدد جلسات «تذكّرني» الحية للمستخدم عند اللحظة `now_unix`.
+    pub fn active_sessions_for_user_at(&self, user_id: u64, now_unix: u64) -> usize {
+        self.records
+            .values_live(now_unix)
+            .filter(|record| record.user_id == user_id)
+            .count()
+    }
+
+    /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        self.records.prune_expired(now_unix)
+    }
+
+    /// يعيد العدد الإجمالي للسجلات المخزّنة حاليًا.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// يعيد `true` إذا كان المخزن فارغًا.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
     }
 }
 

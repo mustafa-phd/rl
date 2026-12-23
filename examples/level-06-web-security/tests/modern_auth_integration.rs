@@ -835,3 +835,174 @@ fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
     assert!(!oauth_debug.contains("oauth-state-secret-111"));
     assert!(!oauth_debug.contains("oauth-session-secret-222"));
 }
+
+#[test]
+fn bounded_ttl_store_supports_ct_digest32_without_ord() {
+    use secret_primitives::CtDigest32;
+    use ttl_store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};
+
+    let mut store: BoundedTtlStore<CtDigest32, ()> =
+        BoundedTtlStore::new(2, OverflowPolicy::RejectOnFull);
+    let d1 = CtDigest32::new([0x11; 32]);
+    let d2 = CtDigest32::new([0x22; 32]);
+    let d3 = CtDigest32::new([0x33; 32]);
+
+    store.insert(d1.clone(), (), 1_100, 1_000).unwrap();
+    store.insert(d2.clone(), (), 1_200, 1_000).unwrap();
+    assert_eq!(
+        store.insert(d3.clone(), (), 1_300, 1_050),
+        Err(CapacityExceeded)
+    );
+
+    // After d1 expires at 1_100, d3 fits.
+    store.insert(d3.clone(), (), 1_300, 1_100).unwrap();
+    assert_eq!(store.get_live(&d1, 1_100), None);
+    assert_eq!(store.get_live(&d2, 1_100), Some(&()));
+    assert_eq!(store.get_live(&d3, 1_100), Some(&()));
+}
+
+#[test]
+fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+    let mut verifier = WebAuthnVerifier::with_capacity("https://auth.example.com", rp_hash, 2, 1);
+
+    // Credential capacity cap (max_credentials = 1)
+    verifier
+        .register_credential(
+            "cred-1",
+            StoredPasskey {
+                owner_user_id: 7,
+                last_sign_count: 1,
+                is_synced_passkey: false,
+                frozen: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        verifier.register_credential(
+            "cred-2",
+            StoredPasskey {
+                owner_user_id: 8,
+                last_sign_count: 1,
+                is_synced_passkey: false,
+                frozen: false,
+            },
+        ),
+        Err(WebAuthnError::CapacityExceeded)
+    );
+
+    // Challenge capacity cap (max_pending_challenges = 2) and TTL expiration
+    verifier
+        .issue_challenge_at("chal-1", 7, true, 1_000, 60)
+        .unwrap();
+    verifier
+        .issue_challenge_at("chal-2", 7, true, 1_000, 120)
+        .unwrap();
+    assert_eq!(
+        verifier.issue_challenge_at("chal-3", 7, true, 1_030, 60),
+        Err(WebAuthnError::CapacityExceeded)
+    );
+    assert_eq!(verifier.pending_challenges_len(), 2);
+
+    // Expired challenge is rejected at now = 1_060 and frees a slot for chal-3
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "chal-1",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 2,
+            },
+            1_060,
+        ),
+        Err(WebAuthnError::UnknownOrReplayedChallenge)
+    );
+    verifier
+        .issue_challenge_at("chal-3", 7, true, 1_060, 60)
+        .unwrap();
+    assert_eq!(verifier.pending_challenges_len(), 2);
+
+    // Live challenge succeeds before expiry
+    verifier
+        .verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "chal-3",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 2,
+            },
+            1_119,
+        )
+        .unwrap();
+    assert_eq!(verifier.prune_expired_challenges(1_120), 1);
+    assert_eq!(verifier.pending_challenges_len(), 0);
+}
+
+#[test]
+fn remember_me_store_enforces_capacity_and_ttl() {
+    let mut store = RememberMeStore::with_capacity(2);
+    let c1 = store.issue_at(42, "sel-1", "val-1", 1_000, 100).unwrap();
+    let c2 = store.issue_at(42, "sel-2", "val-2", 1_000, 200).unwrap();
+    assert_eq!(
+        store.issue_at(99, "sel-3", "val-3", 1_050, 100),
+        Err(RememberMeError::CapacityExceeded)
+    );
+    assert_eq!(store.active_sessions_for_user_at(42, 1_050), 2);
+    assert_eq!(store.active_sessions_for_user_at(42, 1_100), 1);
+
+    // Expired cookie c1 is rejected at now = 1_100
+    assert_eq!(
+        store.verify_and_rotate_at(&c1, "val-new", 1_100),
+        Err(RememberMeError::UnknownSelector)
+    );
+    // Pruning expired c1 makes room for sel-3
+    let c3 = store.issue_at(99, "sel-3", "val-3", 1_100, 200).unwrap();
+    assert_eq!(store.len(), 2);
+    assert!(!store.is_empty());
+
+    // Live cookies c2 and c3 rotate cleanly before expiry
+    let (uid2, _) = store.verify_and_rotate_at(&c2, "val-2b", 1_150).unwrap();
+    assert_eq!(uid2, 42);
+    let (uid3, _) = store.verify_and_rotate_at(&c3, "val-3b", 1_150).unwrap();
+    assert_eq!(uid3, 99);
+    assert_eq!(store.prune_expired(1_500), 2);
+    assert!(store.is_empty());
+}
+
+#[test]
+fn oauth_mixup_guard_enforces_capacity_and_ttl() {
+    let mut guard = OAuthMixUpGuard::with_capacity(2);
+    guard
+        .start_flow_at("st-1", "sess-1", "https://idp-a.example.com", 1_000, 60)
+        .unwrap();
+    guard
+        .start_flow_at("st-2", "sess-2", "https://idp-a.example.com", 1_000, 120)
+        .unwrap();
+    assert_eq!(
+        guard.start_flow_at("st-3", "sess-3", "https://idp-a.example.com", 1_030, 60),
+        Err(OAuthMixUpError::CapacityExceeded)
+    );
+    assert_eq!(guard.pending_states_len(), 2);
+
+    // Expired state st-1 is rejected at now = 1_060
+    assert_eq!(
+        guard.verify_callback_at("st-1", "sess-1", Some("https://idp-a.example.com"), 1_060),
+        Err(OAuthMixUpError::UnknownState)
+    );
+    // After expiry, st-3 can be inserted
+    guard
+        .start_flow_at("st-3", "sess-3", "https://idp-a.example.com", 1_060, 60)
+        .unwrap();
+    assert_eq!(
+        guard.verify_callback_at("st-3", "sess-3", Some("https://idp-a.example.com"), 1_100),
+        Ok("https://idp-a.example.com".to_string())
+    );
+    assert_eq!(guard.prune_expired(1_120), 1);
+    assert_eq!(guard.pending_states_len(), 0);
+}

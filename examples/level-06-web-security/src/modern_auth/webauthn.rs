@@ -1,13 +1,23 @@
 //! التحقق الصارم من تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` ([`WebAuthnVerifier`]).
 
+use secret_primitives::CtDigest32;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use ttl_store::OverflowPolicy;
+use zeroize::ZeroizeOnDrop;
 
-use super::SecretMapKey;
+use super::keyed_store::{KeyDomain, KeyedTtlStore};
+
+/// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
+pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 10_000;
+
+/// السقف الافتراضي لعدد مفاتيح `WebAuthn` / `Passkeys` المسجّلة في الذاكرة.
+pub const DEFAULT_MAX_CREDENTIALS: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية تحدّي `WebAuthn` بالثواني (`5` دقائق).
+pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 300;
 
 /// أخطاء التحقق من تأكيدات `WebAuthn` / `Passkeys`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -45,6 +55,9 @@ pub enum WebAuthnError {
     /// المفتاح لا ينتمي إلى الحساب المطالَب به (`Cross-Account Credential Binding`).
     #[error("WebAuthn credential does not belong to claimed user")]
     CredentialOwnerMismatch,
+    /// امتلاء سعة مخزن التحدّيات المعلّقة أو المفاتيح المسجّلة (فشل مغلق).
+    #[error("WebAuthn store capacity exceeded")]
+    CapacityExceeded,
     /// اشتباه في استنساخ مفتاح عتادي بسبب عدم تقدّم `signCount`.
     #[error(
         "cloned authenticator suspected (stored signCount={stored_count}, received={received_count})"
@@ -97,6 +110,16 @@ struct PendingChallenge {
     require_uv: bool,
 }
 
+struct WebAuthnChallengeDomain;
+impl KeyDomain for WebAuthnChallengeDomain {
+    const DOMAIN: &'static [u8] = b"level06.webauthn.challenge";
+}
+
+struct WebAuthnCredentialDomain;
+impl KeyDomain for WebAuthnCredentialDomain {
+    const DOMAIN: &'static [u8] = b"level06.webauthn.credential";
+}
+
 /// مدقّق تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` على الخادم.
 ///
 /// يتحقق بالترتيب من:
@@ -110,18 +133,9 @@ struct PendingChallenge {
 ///    مع دعم مفاتيح Passkeys المتزامنة (`0 -> 0`).
 pub struct WebAuthnVerifier {
     expected_origin: String,
-    expected_rp_id_hash: [u8; 32],
-    pending_challenges: HashMap<SecretMapKey, PendingChallenge>,
-    credentials: HashMap<String, StoredPasskey>,
-}
-
-impl Drop for WebAuthnVerifier {
-    fn drop(&mut self) {
-        self.expected_rp_id_hash.zeroize();
-        for (mut cred_id, _) in self.credentials.drain() {
-            cred_id.zeroize();
-        }
-    }
+    expected_rp_id_hash: CtDigest32,
+    pending_challenges: KeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
+    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,
 }
 
 impl ZeroizeOnDrop for WebAuthnVerifier {}
@@ -130,26 +144,43 @@ impl fmt::Debug for WebAuthnVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebAuthnVerifier")
             .field("expected_origin", &self.expected_origin)
-            .field("expected_rp_id_hash", &"[REDACTED]")
-            .field("pending_challenges", &"[REDACTED]")
-            .field("pending_challenges_count", &self.pending_challenges.len())
-            .field("credentials_count", &self.credentials.len())
+            .field("expected_rp_id_hash", &self.expected_rp_id_hash)
+            .field("pending_challenges", &self.pending_challenges)
+            .field("credentials", &self.credentials)
             .finish()
     }
 }
 
 impl WebAuthnVerifier {
-    /// ينشئ مدقّق `WebAuthn` لأصل وتجزئة `rpIdHash` محددين.
+    /// ينشئ مدقّق `WebAuthn` لأصل وتجزئة `rpIdHash` محددين بالسعات الافتراضية.
     pub fn new(expected_origin: impl Into<String>, expected_rp_id_hash: [u8; 32]) -> Self {
+        Self::with_capacity(
+            expected_origin,
+            expected_rp_id_hash,
+            DEFAULT_MAX_PENDING_CHALLENGES,
+            DEFAULT_MAX_CREDENTIALS,
+        )
+    }
+
+    /// ينشئ مدقّق `WebAuthn` بسقوف سعة صريحة للتحدّيات المعلّقة والمفاتيح المسجّلة.
+    pub fn with_capacity(
+        expected_origin: impl Into<String>,
+        expected_rp_id_hash: [u8; 32],
+        max_pending_challenges: usize,
+        max_credentials: usize,
+    ) -> Self {
         Self {
             expected_origin: expected_origin.into(),
-            expected_rp_id_hash,
-            pending_challenges: HashMap::new(),
-            credentials: HashMap::new(),
+            expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
+            pending_challenges: KeyedTtlStore::new(
+                max_pending_challenges,
+                OverflowPolicy::RejectOnFull,
+            ),
+            credentials: KeyedTtlStore::new(max_credentials, OverflowPolicy::RejectOnFull),
         }
     }
 
-    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويرفض المعرّف الفارغ أو المكرَّر.
+    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويرفض المعرّف الفارغ أو المكرَّر أو عند امتلاء السعة.
     pub fn register_credential(
         &mut self,
         cred_id: impl Into<String>,
@@ -162,32 +193,68 @@ impl WebAuthnVerifier {
         if self.credentials.contains_key(&cred_id) {
             return Err(WebAuthnError::DuplicateCredential);
         }
-        self.credentials.insert(cred_id, key);
+        self.credentials
+            .insert_permanent(&cred_id, key)
+            .map_err(|_| WebAuthnError::CapacityExceeded)?;
         Ok(())
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بمعرّف المستخدم المتوقَّع وسياسة `require_uv`.
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بمعرّف المستخدم المتوقَّع وسياسة `require_uv`
+    /// بمهلة صلاحية افتراضية.
     pub fn issue_challenge(
         &mut self,
         challenge: impl Into<String>,
         expected_user_id: u64,
         require_uv: bool,
     ) -> Result<(), WebAuthnError> {
-        let challenge = SecretMapKey::new(challenge);
-        if challenge.as_str().trim().is_empty() {
+        self.issue_challenge_at(
+            challenge,
+            expected_user_id,
+            require_uv,
+            0,
+            DEFAULT_CHALLENGE_TTL_SECS,
+        )
+    }
+
+    /// يُصدر تحدّيًا أحادي الاستخدام بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
+    pub fn issue_challenge_at(
+        &mut self,
+        challenge: impl Into<String>,
+        expected_user_id: u64,
+        require_uv: bool,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), WebAuthnError> {
+        let challenge = challenge.into();
+        if challenge.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }
-        if self.pending_challenges.contains_key(challenge.as_str()) {
+        self.pending_challenges.prune_expired(now_unix);
+        if self.pending_challenges.contains_live(&challenge, now_unix) {
             return Err(WebAuthnError::DuplicateChallenge);
         }
-        self.pending_challenges.insert(
-            challenge,
-            PendingChallenge {
-                expected_user_id,
-                require_uv,
-            },
-        );
+        self.pending_challenges
+            .insert(
+                &challenge,
+                PendingChallenge {
+                    expected_user_id,
+                    require_uv,
+                },
+                now_unix.saturating_add(ttl_secs),
+                now_unix,
+            )
+            .map_err(|_| WebAuthnError::CapacityExceeded)?;
         Ok(())
+    }
+
+    /// يقلّم التحدّيات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired_challenges(&mut self, now_unix: u64) -> usize {
+        self.pending_challenges.prune_expired(now_unix)
+    }
+
+    /// يعيد عدد التحدّيات المعلّقة المخزّنة حاليًا.
+    pub fn pending_challenges_len(&self) -> usize {
+        self.pending_challenges.len()
     }
 
     /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.
@@ -202,17 +269,26 @@ impl WebAuthnVerifier {
 
     /// يتحقق من تأكيد `WebAuthn` ويحدّث `last_sign_count` عند النجاح، أو يجمّد المفتاح عند اشتباه الاستنساخ.
     pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
+        self.verify_assertion_at(input, 0)
+    }
+
+    /// يتحقق من تأكيد `WebAuthn` عند اللحظة `now_unix` مع رفض التحدّيات المنتهية صلاحيتها.
+    pub fn verify_assertion_at(
+        &mut self,
+        input: &AssertionInput<'_>,
+        now_unix: u64,
+    ) -> Result<(), WebAuthnError> {
         // 1. استهلاك التحدّي ذرّيًا أولًا لمنع Replay ومنع إعادة المحاولة عند فشل أي فحص لاحق
         let pending = self
             .pending_challenges
-            .remove(input.challenge)
+            .remove_live(input.challenge, now_unix)
             .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
 
         // 2. التحقق الحرفي من الأصل (Origin) وتجزئة rpIdHash بزمن ثابت
         if input.origin != self.expected_origin {
             return Err(WebAuthnError::OriginMismatch);
         }
-        if !bool::from(input.rp_id_hash.ct_eq(&self.expected_rp_id_hash)) {
+        if !bool::from(input.rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes())) {
             return Err(WebAuthnError::RpIdHashMismatch);
         }
 
