@@ -58,7 +58,7 @@ fn main() {
 }
 ```
 
-### خطأ قريب (Near-Miss): تمرير نوع غير `Send` (`Rc`) عبر حدود مهمة متزامنة
+### خطأ قريب (Near-Miss 1): تمرير نوع غير `Send` (`Rc`) عبر حدود مهمة متزامنة
 ```rust
 use std::rc::Rc;
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
@@ -70,7 +70,40 @@ fn main() {
     });
 }
 ```
-**لماذا يفشل؟** في **Work-Stealing Multi-Thread Runtime** قد تُنقل المهمة لتنفيذها أو استكمالها على خيط آخر؛ لذا يشترط `tokio::spawn` أن تكون كل القيم الملتقطة داخل `async move` أو المحتجزة عبر `.await` محقِّقةً لقيد **`Send + 'static`** (راجع شرح `Send` و`T: 'static` في [الدرس 4.1](01-threads-channels-and-sync.md)). هنا التُقطت `Rc<i32>` داخل `async move` رغم عدم وجود `.await`، ففشل الـ `Future` في تحقيق `Send`؛ استبدل `Rc` بـ `Arc`.
+**لماذا يفشل؟** في **Work-Stealing Multi-Thread Runtime** قد تُنقل المهمة لتنفيذها أو استكمالها على خيط آخر؛ لذا يشترط `tokio::spawn` أن تكون كل القيم الملتقطة داخل `async move` أو المحتجزة عبر `.await` محقِّقةً لقيد **`Send + 'static`** (راجع شرح `Send` و `T: 'static` في [الدرس 4.1](01-threads-channels-and-sync.md)). هنا التُقطت `Rc<i32>` داخل `async move` ففشل الـ `Future` في تحقيق `Send`؛ استبدل `Rc` بـ `Arc`.
+
+### قيود `Send` عبر نقاط `.await` واختيار القفل (`std::sync::Mutex` مقابل `tokio::sync::Mutex`)
+
+في مُجدوِل **Work-Stealing** قد تبدأ المهمة على الخيط العامل رقم 1، ثم تتوقف عند `.await`، ثم يستأنفها الخيط العامل رقم 2. لأن `rustc` يُخزّن كل متغير محلي حيّ عبر `.await` داخل حقل في `enum` آلة الحالات، فإن بقاء **أي قيمة `!Send`** (مثل `Rc<T>` أو **`std::sync::MutexGuard<'_, T>`**) حيةً عبر `.await` يجعل الـ `enum` كله `!Send` ويرفض المترجم تمريره إلى `tokio::spawn`.
+
+#### خطأ قريب (Near-Miss 2): الإمساك بـ `std::sync::MutexGuard` عبر نقطة `.await`
+
+```rust
+use std::sync::{Arc, Mutex};
+
+fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
+
+fn main() {
+    let counter = Arc::new(Mutex::new(0u32));
+    spawn_like(async move {
+        let mut guard = counter.lock().unwrap(); // MutexGuard<'_, u32> هو !Send
+        *guard += 1;
+        // ❌ خطأ ترجمة: future cannot be sent between threads safely لأن guard حيّ عبر .await!
+        std::future::ready(()).await;
+        drop(guard); // متأخر جدًا: guard ما زال مخزّنًا في حالة الـ enum أثناء التعليق
+    });
+}
+```
+
+**التصحيح الدقيق وفخ تمديد عمر المؤقّتات (Temporary Lifetime Extension):**
+- **التصحيح:** احصر القفل داخل كتلة ضيّقة `{ let mut guard = counter.lock().unwrap(); *guard += 1; }` **قبل** `.await`، فلا يدخل `MutexGuard` أصلًا في حالة الـ `enum` المعلّقة.
+- **فخ شائع في Rust 2021:** كتابة `if *counter.lock().unwrap() > 0 { do_io().await; }` تُبقي الـ `MutexGuard` المؤقّت حيًا حتى نهاية كتلة `if` فتكسر `Send`! انسخ القيمة أولًا في متغير محلي: `let active = *counter.lock().unwrap() > 0; if active { do_io().await; }`.
+
+| الخيار | سمة `Send` للحارس | التكلفة والميكانيكا | متى تختاره؟ |
+| --- | --- | --- | --- |
+| **`std::sync::Mutex` (يُسقَط قبل `.await`)** | `!Send` (يُحرَّر قبل التعليق) | أسرع بكثير؛ قفل نظام تشغيل مباشر بلا جدولة async | **الافتراضي** للأقسام الحرجة القصيرة في الذاكرة (تحديث `HashMap`، عدّادات، مخازن) |
+| **`tokio::sync::Mutex` (عبر `.await`)** | **`Send`** (آمن للترحيل بين الخيوط) | أبطأ نسبيًا؛ طابور انتظار async مع `Waker` | **فقط** عندما يلزم حقًا إمساك القفل عبر `.await` (مثل حماية مقبس I/O أو معاملة DB مشتركة) |
+| **مهمة مالكة + قناة `mpsc` (Actor)** | لا حاجة لأقفال مشتركة | تمرير رسائل منظّم بضغط عكسي واضح | غالبًا أنظف من `tokio::sync::Mutex` لإدارة الموارد غير المتزامنة المشتركة |
 
 ## مقارنة أوقات التشغيل (`Tokio` vs `smol` vs `async-std`) وقنوات Tokio
 | العنصر | السلوك / الوضع في المنظومة | متى تستخدمه؟ |
@@ -108,17 +141,55 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), tokio:
 }
 ```
 
-### مصفوفة سلامة الإلغاء (Cancel Safety) في `tokio::select!`
+### سلامة الإلغاء (Cancellation Safety) في `tokio::select!`
 
-عندما يفوز أحد فروع `tokio::select!` تُسقَط (`drop`) الفروع الخاسرة فورًا؛ يجب معرفة أي العمليات آمنة للإلغاء وأيّها تفقد بيانات وسيطة:
+إلغاء أي `Future` في Rust يحدث **بإسقاطه (`drop`) فورًا عند نقطة التعليق `.await` الحالية**: أي شيفرة تلي `.await` **لن تُنفَّذ أبدًا**، ولا يعمل سوى `Drop::drop` للحقول الحية داخل المتغيّر (`variant`) النشط من آلة الحالات. داخل `tokio::select!`: عندما يفوز أحد الفروع تُسقَط الفروع الخاسرة فورًا وتُفقد أي حالة داخلية غير محفوظة خارجها.
 
 | العملية داخل فرع `select!` | آمنة للإلغاء؟ | السلوك عند الإسقاط (`drop`) والبديل الآمن |
 | --- | --- | --- |
 | `mpsc::Receiver::recv` | **نعم (Cancel-Safe)** | إمّا أن تسحب رسالة كاملة أو تتركها في القناة دون فقدان |
-| `broadcast::Receiver::recv` / `watch::Receiver::changed` | **نعم (Cancel-Safe)** | لا تفقد الرسائل غير المقروءة؛ تذكّر تثبيت `sleep` خارج الحلقة إن أردت مهلة ثابتة |
-| `AsyncReadExt::read` / `read_buf` | **نعم (Cancel-Safe)** | تُكمل قراءة ذرّية واحدة عند الجاهزية أو لا تقرأ شيئًا |
+| `broadcast::Receiver::recv` / `watch::Receiver::changed` | **نعم (Cancel-Safe)** | لا تفقد الرسائل غير المقروءة؛ ثبّت `sleep` خارج الحلقة بـ `tokio::pin!` لمهلة ثابتة |
+| `AsyncReadExt::read` / `read_buf` | **نعم (Cancel-Safe)** | تُكمل قراءة ذرّية واحدة في مخزن خارجي (`BytesMut`) أو لا تقرأ شيئًا |
 | `AsyncReadExt::read_exact` / `read_to_end` | **لا (غير آمن)** | قد تقرأ جزءًا من البايتات ثم تُسقَط فيضيع العدّاد ويتلف التأطير؛ **البديل:** `read_buf` في `BytesMut` أو `tokio_util::codec::Framed` |
 | `AsyncWriteExt::write_all` | **لا (غير آمن)** | قد تكتب جزءًا من البايتات للمقبس قبل الإلغاء؛ **البديل:** تتبّع الإزاحة بـ `write()` أو فصل الكاتب في مهمة مستقلة |
+
+#### مثال مقارنة: `read_exact` (غير آمن للإلغاء) مقابل `read_buf` + `BytesMut` و `tokio::pin!` (آمن للإلغاء)
+
+في النمط غير الآمن، لو وصلت أول 2 بايت من إطار طوله 4 بايت ثم فاز فرع `heartbeat.tick()`، يُسقَط `read_exact` فتتبخّر الـ 2 بايت الأولى نهائيًا وتنحرف حدود الإطارات التالية. في النمط الآمن نُبقي **`BytesMut`** (والمهلة المثبّتة عبر **`tokio::pin!`**) **خارج `tokio::select!`** فلا تُفقد بايت واحدة عند الإلغاء:
+
+```rust
+// [خارجي: يتطلب حزم tokio و bytes] نمط Cancel-Safe في select! عبر read_buf + BytesMut و tokio::pin!
+use bytes::BytesMut;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut BytesMut, // مخزن دائم خارج select! يحفظ البايتات الجزئية عبر الإلغاءات
+    frame_len: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let deadline = tokio::time::sleep(Duration::from_secs(2));
+    tokio::pin!(deadline); // تثبيت المهلة خارج الحلقة حتى لا تُعاد من الصفر في كل دورة!
+
+    while buf.len() < frame_len {
+        tokio::select! {
+            // ❌ لو وضعنا `reader.read_exact(&mut tmp)` هنا لضاعت البايتات الجزئية عند فوز فرع آخر!
+            res = reader.read_buf(buf) => {
+                if res? == 0 {
+                    return Ok(None); // EOF قبل اكتمال الإطار
+                }
+            }
+            _ = &mut deadline => {
+                return Ok(None); // انتهت المهلة الكلية دون فقدان ما قُرئ بالفعل في `buf`
+            }
+        }
+    }
+    Ok(Some(buf.split_to(frame_len).to_vec()))
+}
+```
+
+> **تطبيق عملي واختبارات حتمية لسلامة الإلغاء:** قارن اختبار فقدان البايتات في `read_exact` مقابل حفظها الكامل بـ `read_buf` + `BytesMut` واختبار `tokio::pin!` خارج الحلقة في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs) وشغّل المثال عبر:
+> `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
 
 - **متى يسبّب `biased;` في `tokio::select!` مجاعةً للفروع السفلى (`Starvation`)؟** افتراضيًا يُعشوائي `tokio::select!` ترتيب استطلاع الفروع في كل دورة لضمان العدالة. إضافة **`biased;`** تفرض استطلاعًا صارمًا من الأعلى للأسفل (مفيدة لإعطاء أولوية قصوى لفرع الإلغاء `cancel.cancelled()` قبل قبول عمل جديد)، **لكن** إذا وُضع فرع ساخن جاهز دائمًا في الأعلى (مثل قناة `mpsc` تحت ضغط مستمر)، فلن يصل الدور أبدًا إلى الفروع السفلى فتدخل في **مجاعة كاملة (`Starvation`)**.
 
@@ -497,7 +568,7 @@ fn main() {
 ```
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` (تحرير `MutexGuard` قبل `.await` مع تحقق `Send` وقت الترجمة) و `CancelSafeFrameAccumulator` (تجميع إطارات آمن للإلغاء يحفظ البايتات الجزئية عبر التوقفات) بصفر تبعيات في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.

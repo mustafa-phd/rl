@@ -63,6 +63,39 @@ pub fn poll_to_ready<F: Future>(_fut: F) -> F::Output {
     todo!("ثبّت الـ Future بـ std::pin::pin! واستطلعه بـ Waker::noop() حتى Poll::Ready")
 }
 
+/// آلة حالات `enum` من مرحلتين تحاكي تفكيك `rustc` لدالة `async fn` ذات نقطتَي `.await`:
+///
+/// 1. `Start { seed }`: يحسب `base = seed + 10` وينتقل إلى `AwaitingFirst { base }`
+///    ثم يستدعي `cx.waker().wake_by_ref()` ويعيد `Poll::Pending`.
+/// 2. `AwaitingFirst { base }`: يحسب `first = base * 2` وينتقل إلى `AwaitingSecond { base, first }`
+///    ثم يستدعي `cx.waker().wake_by_ref()` ويعيد `Poll::Pending`.
+/// 3. `AwaitingSecond { base, first }`: يحسب `base + first + 5` وينتقل إلى `Done`
+///    ويعيد `Poll::Ready(result)`.
+/// 4. `Done`: يُطلق `panic!("TwoStageStateMachine resumed after completion")`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TwoStageStateMachine {
+    Start { seed: u32 },
+    AwaitingFirst { base: u32 },
+    AwaitingSecond { base: u32, first: u32 },
+    Done,
+}
+
+impl TwoStageStateMachine {
+    pub fn new(seed: u32) -> Self {
+        Self::Start { seed }
+    }
+}
+
+impl Future for TwoStageStateMachine {
+    type Output = u32;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        todo!(
+            "نفّذ انتقالات Start -> AwaitingFirst -> AwaitingSecond -> Done مع wake_by_ref عند كل Pending"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +166,35 @@ mod tests {
         assert_eq!(poll_to_ready(SumFuture::new(0)), 0);
         assert_eq!(poll_to_ready(SumFuture::new(4)), 10);
         assert_eq!(poll_to_ready(async { 21 + 21 }), 42);
+    }
+
+    #[test]
+    fn two_stage_state_machine_is_lazy_and_advances_across_two_suspensions() {
+        let mut fut = std::pin::pin!(TwoStageStateMachine::new(5));
+        assert_eq!(*fut, TwoStageStateMachine::Start { seed: 5 });
+
+        let counting = Arc::new(CountingWaker {
+            wakes: AtomicUsize::new(0),
+        });
+        let waker = Waker::from(Arc::clone(&counting));
+        let mut cx = Context::from_waker(&waker);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(*fut, TwoStageStateMachine::AwaitingFirst { base: 15 });
+        assert_eq!(counting.wakes.load(Ordering::Relaxed), 1);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(
+            *fut,
+            TwoStageStateMachine::AwaitingSecond {
+                base: 15,
+                first: 30
+            }
+        );
+        assert_eq!(counting.wakes.load(Ordering::Relaxed), 2);
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(50));
+        assert_eq!(*fut, TwoStageStateMachine::Done);
+        assert_eq!(counting.wakes.load(Ordering::Relaxed), 2);
     }
 }

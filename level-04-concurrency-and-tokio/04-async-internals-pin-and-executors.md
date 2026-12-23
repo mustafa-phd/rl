@@ -1,61 +1,193 @@
-# 4.4 داخليات `async`/`Future`، `Pin`، والضغط العكسي (Backpressure)
+# 4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات (Executors & Reactors)
 
-دالة `async fn` في Rust لا تُشغّل خيطًا ولا تبدأ التنفيذ عند استدعائها؛ هي تُحوَّل وقت الترجمة إلى **آلة حالات (State Machine)** تطبّق سمة **`Future`**، ولا تتقدّم خطوة واحدة إلا عندما يستدعي المنفّذ (**Executor** مثل Tokio) دالة **`poll(Pin<&mut Self>, &mut Context)`**.
+دالة `async fn` في Rust لا تُنشئ خيطًا ولا تبدأ التنفيذ عند استدعائها؛ بل يحوّلها المترجم `rustc` وقت الترجمة إلى **آلة حالات تعاونية (Cooperative State Machine)** على هيئة `enum` مجهول يطبّق سمة **`Future`**، وتظلّ **كسولةً تمامًا (Lazy / Pull-based)** لا تُنجز عملية واحدة حتى يستدعي المنفّذ (**Executor**) دالة **`Future::poll(self: Pin<&mut Self>, cx: &mut Context<'_>)`** ويسجّل الـ **`Waker`** لدى مفاعل نظام التشغيل (**Reactor**).
 
-**خريطة الدرس:** نبدأ بمثال عملي لـ `Future` و`Poll` و`Waker`، ثم نقارن التزامن بالخيوط مقابل `async`/Tokio ونشرح دور `Pin` في منع نقل الهياكل ذاتية الإشارة وقواعد الضغط العكسي (`Backpressure`).
+**خريطة الدرس:** نفكّك أولًا كيف يحوّل `rustc` الدالة `async fn` إلى `enum` آلة حالات ونقارن كسل `Future` بـ JS `Promise` و Go Goroutines، ثم نشرح تشريح `Future::poll` والمراجع الذاتية و `Pin<&mut Self>` و `!Unpin`، ثم نربط دورة **Executor ↔ Reactor (`Waker` / `epoll`)** بمثال منفّذ حقيقي بلا دوران نشط (`0% CPU`)، ونختم بمخاطر الحجب والضغط العكسي (`Backpressure`).
 
-## مثال عملي
+---
+
+## 1. آلة الحالات التعاونية: كيف يفكّك `rustc` دالة `async fn` ولماذا `Future` كسول؟
+
+عندما تكتب دالة `async fn` تحتوي نقاط `.await`، يقوم المترجم `rustc` بتحويلها وقت الترجمة إلى:
+1. دالة عادية تعيد نوعًا مجهولًا يطبّق `Future<Output = T>` (بصفر تخصيص على الكومة افتراضيًا).
+2. **`enum` مجهول (State Machine)** يمثّل كل متغيّر (`variant`) فيه حالةَ التنفيذ عند نقطة `.await` محدّدة، ويخزّن **فقط المتغيرات المحلية الحية عبر تلك النقطة** مع الـ `Future` الفرعي الجاري انتظاره.
+
+تأمّل الدالة التالية ذات نقطتَي `.await`:
+
+```rust
+// [خارجي: توضيح مفهومي لتحويل async fn قبل تفكيك rustc]
+async fn fetch_and_sum(seed: u32) -> u32 {
+    let base = seed + 10;                 // متغير محلي حيّ عبر أول .await
+    let first = async_step_one(base).await; // نقطة التعليق 1
+    let second = async_step_two(first).await; // نقطة التعليق 2
+    base + second                         // نحتاج `base` هنا -> يُحفظ داخل الـ enum!
+}
+```
+
+في المقابل، يولّد `rustc` ما يكافئ هذه الآلة الحالتية الصريحة (قابلة للتشغيل والتحقق مباشرةً بـ `rustc`):
 
 ```rust
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, Waker};
 
-// تنفيذ Future يدويًا لفهم آلية Poll::Pending مقابل Poll::Ready
-struct Countdown(u8);
-
-impl Future for Countdown {
-    type Output = &'static str;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.0 == 0 {
-            Poll::Ready("تمّ الإنجاز!")
-        } else {
-            self.0 -= 1;
-            cx.waker().wake_by_ref(); // يخبر المنفّذ: أيقظني لاحقًا لإعادة الـ poll
-            Poll::Pending
-        }
-    }
+// تمثيل مكافئ لما يولّده rustc لدالة async fn ذات نقطتي .await
+enum FetchAndSumMachine {
+    Start { seed: u32 },
+    AwaitingFirst { base: u32, first_ready: bool },
+    AwaitingSecond { base: u32, first: u32, second_ready: bool },
+    Done,
 }
 
-// منفّذ (Executor) تعليمي مصغّر بـ std فقط (استطلاع نشط للـ Futures الجاهزة محليًا فقط)
-fn block_on<F: Future>(fut: F) -> F::Output {
-    fn clone(_: *const ()) -> RawWaker { dummy_raw_waker() }
-    fn noop(_: *const ()) {}
-    fn dummy_raw_waker() -> RawWaker {
-        const VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        RawWaker::new(std::ptr::null(), &VT)
-    }
-    let waker = unsafe { Waker::from_raw(dummy_raw_waker()) };
-    let mut cx = Context::from_waker(&waker);
-    let mut fut = std::pin::pin!(fut); // تثبيت الـ Future في الذاكرة قبل أول poll
-    loop {
-        if let Poll::Ready(val) = fut.as_mut().poll(&mut cx) {
-            return val;
+impl Future for FetchAndSumMachine {
+    type Output = u32;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let this = self.get_mut(); // آمن لأن جميع الحقول هنا Unpin
+        loop {
+            match this {
+                FetchAndSumMachine::Start { seed } => {
+                    let base = *seed + 10;
+                    *this = FetchAndSumMachine::AwaitingFirst { base, first_ready: false };
+                }
+                FetchAndSumMachine::AwaitingFirst { base, first_ready } => {
+                    if !*first_ready {
+                        *first_ready = true;
+                        cx.waker().wake_by_ref(); // تنازل تعاوني للجولة التالية
+                        return Poll::Pending;
+                    }
+                    let first = *base * 2;
+                    *this = FetchAndSumMachine::AwaitingSecond {
+                        base: *base,
+                        first,
+                        second_ready: false,
+                    };
+                }
+                FetchAndSumMachine::AwaitingSecond { base, first, second_ready } => {
+                    if !*second_ready {
+                        *second_ready = true;
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    let out = *base + (*first + 5);
+                    *this = FetchAndSumMachine::Done;
+                    return Poll::Ready(out);
+                }
+                FetchAndSumMachine::Done => panic!("async fn resumed after completion"),
+            }
         }
     }
 }
 
 fn main() {
-    let result = block_on(Countdown(2));
-    println!("{result}");
+    // 1) بناء الـ Future كسول تمامًا: لا تنفيذ ولا تغيير حالة قبل أول poll
+    let mut fut = std::pin::pin!(FetchAndSumMachine::Start { seed: 5 });
+    let mut cx = Context::from_waker(Waker::noop());
+
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // ينفّذ Start -> AwaitingFirst
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // ينفّذ AwaitingFirst -> AwaitingSecond
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(50)); // (15) + (30 + 5) = 50
+    println!("desugared state machine size={} bytes", std::mem::size_of_val(&*fut));
 }
 ```
 
-> **حدود المنفّذ التعليمي (`block_on`) وتقييد `cx.waker().wake_by_ref()`:**
-> - **متى يصحّ `cx.waker().wake_by_ref()` داخل `poll`؟** استدعاء `wake_by_ref()` فورًا قبل إرجاع `Poll::Pending` كما في `Countdown` صالح **فقط للتنازل التعاوني (Cooperative Yielding)** — أي عندما تكون المهمة جاهزة للمتابعة فورًا لكنها تفسح الدور لمهام أخرى (مثل `tokio::task::yield_now()`). **لا يجوز استخدامه أبدًا عند انتظار I/O أو حدث خارجي:** استدعاؤه بلا شرط يسبّب **دورانًا نشطًا بنسبة 100% CPU (Busy-Spin)** لأن المنفّذ يعيد استطلاع المهمة فورًا، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى مفاعل نظام التشغيل أو مصدر الحدث يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة إلى الأبد.
-> - **حدود `block_on` التعليمي:** تعتمد دالة `block_on` هنا على حلقة استطلاع نشط (Busy-Polling) غير محدودة مع `RawWaker` وهمي لا يفعل شيئًا، وهي مخصّصة فقط للـ `Future` التعليمية المتزامنة التي تجهز محليًا. أمّا منفّذات الإنتاج مثل **Tokio** فتُركن الخيط عند `Poll::Pending` ولا تُوقظه إلا عبر مفاعل نظام التشغيل (**OS Reactor**: `epoll`/`kqueue`/`io_uring`) واستدعاء `Waker::wake()`. كما يوفّر Rust 1.85+ الدالة الآمنة `std::task::Waker::noop()` بديلًا عن `unsafe { Waker::from_raw(...) }` (وأبقينا `RawWaker` هنا للتوافق مع الإصدارات الأقدم).
+**نتيجة معمارية حاسمة لحجم الـ `Future`:** حجم آلة الحالات (`std::mem::size_of_val(&fut)`) يساوي **حجم أكبر متغيّر (`variant`)** في الـ `enum` (وليس مجموع كل المتغيرات). أي مصفوفة ضخمة مثل `[u8; 8192]` تبقى حيةً عبر `.await` تُضخّم حجم الـ `Future` على المكدّس وتُنسخ عند تحريكه قبل التثبيت؛ لذلك تُقلّص المتغيرات الحية عبر `.await` أو تُنقل إلى `Box` عند ضخامتها.
 
-### خطأ قريب (Near-Miss)
+### مقارنة الكسل (Lazy / Pull) مقابل التنفيذ الفوري (Eager / Push)
+
+| المعيار | Rust `Future` (**كسول / Pull-based**) | JavaScript `Promise` (**فوري / Push-based**) | Go Goroutine (**فوري / Stackful**) |
+| --- | --- | --- | --- |
+| متى يبدأ التنفيذ؟ | **صفر عمل** عند البناء؛ لا يتحرك إلا عند أول `poll` | يبدأ **فورًا** بمجرد إنشاء الـ `Promise` | يبدأ **فورًا** بجدولته عبر `go fn()` |
+| التخصيص الافتراضي | **صفر Heap** (`enum` مضمَّن على المكدّس أو داخل المهمة الأم) | تخصيص كائن `Promise` على الكومة + GC | مكدّس قابل للنمو (~2 KB مبدئيًا) + GC |
+| تكلفة الإلغاء | إسقاط فوري (`drop(fut)`) يحرّر كل الموارد بـ RAII | يتطلب `AbortController` تعاونيًا يدويًا | يتطلب تمرير `context.Context` وفحصه يدويًا |
+| التنازل عن المعالج | **تعاوني صريح** عند `.await` فقط | تعاوني عند `await` على حلقة الأحداث | استباقي تعاوني عبر نقاط فحص في Runtime |
+
+> **حدود التشبيه:** تشبيه `Future` بـ «إطار مكدّس مُجمَّد» صحيح في أنه يحفظ المتغيرات المحلية ونقطة الاستئناف، **لكنه يتوقف** عند حقيقة أن Rust `Future` **عديم المكدّس (`Stackless`)**: لا يملك مكدّسًا منفصلًا، ولا يمكن استئنافه من عمق دالة متزامنة اعتباطية؛ الاستئناف لا يحدث إلا عند نقاط `.await` المعروفة وقت الترجمة.
+
+---
+
+## 2. تشريح `Future::poll`، المراجع الذاتية، و `Pin<&mut Self>` مقابل `!Unpin`
+
+توقيع دالة الاستطلاع في المكتبة القياسية مضغوط بدقة هندسية مقصودة:
+
+```rust
+// [خارجي: توقيع السمة القياسية std::future::Future للتشريح]
+pub trait Future {
+    type Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
+}
+```
+
+- **`self: Pin<&mut Self>` (مستقبل مخصّص — Arbitrary Self Type):** يمنع استدعاء `.poll(cx)` مباشرةً على `F` أو `&mut F`؛ يجب أولًا تثبيت الـ `Future` في عنوان ذاكرة ثابت، ثم تمرير مقبض مثبّت في كل جولة عبر `fut.as_mut().poll(&mut cx)`.
+- **`cx: &mut Context<'_>`:** غلاف يحمل مرجعًا إلى **`&Waker`** (`cx.waker()`)؛ عندما يعجز الـ `Future` عن الإكمال فورًا، يستنسخ هذا الـ `Waker` ويسجّله لدى الـ Reactor ليُوقظه فور جهوزية الحدث.
+- **`Poll<Self::Output>`:** إمّا **`Poll::Ready(val)`** (انتهت آلة الحالات؛ يُحظر استطلاعها مجددًا)، أو **`Poll::Pending`** (علّقت آلة الحالات عند نقطة `.await` وتنتظر إيقاظ `Waker`).
+
+### لماذا تصبح آلات حالات `.await` ذاتية المرجع (`Self-Referential`)؟
+
+تأمّل دالة `async fn` تحجز مصفوفة محلية `buf` ثم تأخذ شريحة `&buf[..]` وتحتفظ بها عبر `.await`:
+
+```text
+قبل النقل في الذاكرة (العنوان 0x1000):
+┌─────────────────────────────────────────────┐
+│ StateMachine::Awaiting                      │
+│   buf: [u8; 4] = b"rust"   @ 0x1000         │
+│   slice_ptr: *const u8  ──► 0x1000 (صالح)   │
+└─────────────────────────────────────────────┘
+
+لو سُمح بنقل الهيكل بـ std::mem::swap إلى العنوان 0x2000:
+┌─────────────────────────────────────────────┐
+│ StateMachine::Awaiting                      │
+│   buf: [u8; 4] = b"rust"   @ 0x2000         │
+│   slice_ptr: *const u8  ──► 0x1000 (مؤشر معلّق / UB!) │
+└─────────────────────────────────────────────┘
+```
+
+بمجرد أن تبدأ آلة الحالات التنفيذ (`poll`) وتُنشئ هذا المؤشر الداخلي، يصبح نقلها إلى عنوان جديد **سلوكًا غير معرَّف (`UB`)**. الحل في Rust بلا جامع قمامة (GC) وبلا فرض تخصيص Heap لكل `Future` هو دمج **`Pin<&mut T>`** مع سمة التمييز **`!Unpin`** (عبر `PhantomPinned`):
+
+```rust
+use std::cell::Cell;
+use std::marker::PhantomPinned;
+use std::pin::Pin;
+
+// هيكل ذاتي المرجع (!Unpin): يربط مؤشرًا داخليًا بحقله `buf` بعد التثبيت فقط
+struct SelfRefFrame {
+    buf: [u8; 4],
+    ptr_to_buf: Cell<*const u8>,
+    _pin: PhantomPinned, // يجعل النوع !Unpin -> يمنع Pin::get_mut و std::mem::swap!
+}
+
+impl SelfRefFrame {
+    fn new(data: [u8; 4]) -> Self {
+        Self {
+            buf: data,
+            ptr_to_buf: Cell::new(std::ptr::null()), // لا يُربط قبل التثبيت لأن القيمة قابلة للنقل
+            _pin: PhantomPinned,
+        }
+    }
+
+    fn init(self: Pin<&Self>) {
+        // ربط آمن بعد التثبيت: عنوان self.buf ثابت طوال حياة الهيكل المثبّت
+        self.ptr_to_buf.set(self.buf.as_ptr());
+    }
+
+    fn as_slice(self: Pin<&Self>) -> &[u8] {
+        let ptr = self.ptr_to_buf.get();
+        assert!(!ptr.is_null(), "يجب استدعاء init بعد التثبيت");
+        // SAFETY: العنوان ثابت بموجب عقد Pin، ولم يُنشأ أي &mut Self بعد init، والطول مطابق لـ self.buf
+        unsafe { std::slice::from_raw_parts(ptr, self.buf.len()) }
+    }
+}
+
+fn main() {
+    let frame = std::pin::pin!(SelfRefFrame::new(*b"rust"));
+    let pinned = frame.as_ref();
+    pinned.init();
+    assert_eq!(pinned.as_slice(), b"rust");
+    println!("self-referential Pin invariant verified: {:?}", pinned.as_slice());
+}
+```
+
+### خطأ قريب (Near-Miss 1): استدعاء `poll` على `Future` غير مثبّت
 
 ```rust
 use std::future::Future;
@@ -68,141 +200,204 @@ fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
 fn main() {}
 ```
 
-**لماذا يفشل؟** قد تحتوي آلة الحالات المولّدة من `async fn` على **مراجع ذاتية (Self-Referential Pointers)** عبر نقاط `.await`؛ لو نُقلت الـ `Future` في الذاكرة بعد بدء `poll` لفسدت تلك المراجع. **`Pin<&mut F>`** يمنع نقلها بعد التثبيت.
+**لماذا يفشل؟** لأن `Future::poll` يفرض المستقبل `self: Pin<&mut Self>`؛ يرفض المترجم استدعاءها على `F` أو `&mut F` قبل تثبيته بـ `std::pin::pin!` أو `Box::pin`.
 
-### تفكيك `async fn` وصيغة `self: Pin<&mut Self>` وآلة الحالات الذاتية المرجع
-
-- **صيغة المستقبل `self: Pin<&mut Self>`:** هي صيغة مستقبل مخصّص (Arbitrary Self Type) تمنع استدعاء `.poll(cx)` مباشرةً على `F` أو `&mut F` (لذلك فشل المثال القريب أعلاه بـ `E0599`)؛ يجب أولًا تثبيت الـ `Future` ثم استعارة `Pin<&mut F>` في كل جولة عبر `fut.as_mut().poll(&mut cx)` دون استهلاك التثبيت.
-- **تفكيك `async fn`:** تُحوِّل `rustc` الدالة `async fn read_len() -> usize` إلى دالة عادية `fn read_len() -> impl Future<Output = usize>` تُعيد `enum` مجهولًا (آلة حالات) يمثّل كل متغيّر (`variant`) فيه نقطة تعليق عند `.await` ويحفظ المتغيرات الحية عبر تلك النقطة.
-- **لماذا ينكسر النقل عبر `.await`؟** إذا احتفظت الدالة بمرجع لمتغير محلي عبر `.await`، يتحوّل المرجع داخل الـ `enum` إلى مؤشر داخلي يشير إلى عنوان الحقل الآخر داخل نفس الـ `enum`. عند نقل القيمة إلى عنوان جديد في الذاكرة يتغيّر عنوان الحقل بينما يبقى المؤشر الداخلي مشيرًا للعنوان القديم (مؤشر معلّق / UB):
+### خطأ قريب (Near-Miss 2): محاولة نقل قيمة `!Unpin` مثبّتة عبر `Pin::get_mut` و `std::mem::swap`
 
 ```rust
 use std::marker::PhantomPinned;
-use std::pin::Pin;
 
-// تمثيل مبسّط لآلة الحالات التي يولّدها المترجم عند الاحتفاظ بمرجع لـ `buf` عبر `.await`
-enum SelfRefState {
-    Start,
-    Awaiting {
-        buf: [u8; 4],          // مخزّن مضمَّن داخل الـ enum نفسه (يتغيّر عنوانه عند أي نقل!)
-        ptr_to_buf: *const u8, // يشير إلى عنوان `buf` بعد التثبيت؛ أي نقل للـ enum يجعله مؤشرًا معلّقًا!
-        _pin: PhantomPinned,   // يجعله !Unpin فيمنع استخراج &mut Self من Pin<&mut Self>
-    },
-    Done,
+struct SelfRef {
+    _buf: [u8; 4],
+    _pin: PhantomPinned,
 }
 
-fn inspect_pinned(state: Pin<&mut SelfRefState>) -> usize {
-    match &*state {
-        SelfRefState::Start | SelfRefState::Done => 0,
-        SelfRefState::Awaiting { buf, ptr_to_buf, .. } => {
-            let _ = ptr_to_buf.is_null();
-            buf.len()
+fn main() {
+    let mut a = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
+    let mut b = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
+    // ❌ خطأ ترجمة E0277: SelfRef لا يطبّق Unpin، لذا ترفض Pin::get_mut إعطاء &mut SelfRef
+    std::mem::swap(a.as_mut().get_mut(), b.as_mut().get_mut());
+}
+```
+
+**لماذا يفشل؟** لأن وجود `PhantomPinned` يُسقط سمة `Unpin` التلقائية؛ فتمنع `Pin::get_mut()` استخراج `&mut SelfRef` آمنًا وتقطع الطريق على `std::mem::swap` وقت الترجمة، فتبقى المؤشرات الداخلية صالحة طوال حياة القيمة.
+
+### `Unpin` مقابل `!Unpin`، والتثبيت على المكدّس (`pin!`) مقابل الكومة (`Box::pin`)
+
+- **`Unpin` (الافتراضي لمعظم الأنواع مثل `u8` و `FetchAndSumMachine`):** لا يحمل مراجع ذاتية؛ لذا يسمح `Pin<&mut T>` بالحصول على `&mut T` بأمان (`self.get_mut()`).
+- **`!Unpin` (آلات حالات `async fn` ذات المراجع الذاتية أو الأنواع الحاملة لـ `PhantomPinned`):** يمنع `Pin<&mut T>` استخراج `&mut T` آمنًا؛ ولتعديل حقولها نستخدم إسقاطًا مثبّتًا هيكليًا (**Structural Pin Projection**) عبر حزمة **`pin-project-lite`** بدل كتابة `unsafe { self.map_unchecked_mut(...) }` يدويًا.
+- **ضمان الإسقاط (`Pin` Drop Guarantee) وعلاقته بـ `std::mem::forget`:** ينصّ عقد `Pin` على أن ذاكرة أي قيمة `!Unpin` مثبّتة **لا يجوز تحريرها أو إعادة استخدامها قبل تشغيل `Drop::drop` عليها**. تحجب `std::pin::pin!` المتغير الأصلي داخل النطاق فتضمن تشغيل `drop` قبل الخروج من إطار المكدّس، بينما في `Box::pin` يؤدي `mem::forget` إلى تسريب ذاكرة الكومة دون إعادة استخدامها أبدًا حفاظًا على سلامة المؤشرات.
+
+| أسلوب التثبيت | مكان التخصيص | قابلية نقل المقبض | متى تستخدمه؟ |
+| --- | --- | --- | --- |
+| **`std::pin::pin!(fut)`** | على **المكدّس (Stack)** — صفر Heap | لا يمكن إرجاعه خارج النطاق (`Pin<&mut F>`) | الاستطلاع المحلي داخل دالة واحدة (`block_on`، `tokio::select!`) |
+| **`Box::pin(fut)`** | على **الكومة (Heap)** — تخصيص واحد | `Pin<Box<F>>` يحقّق `Unpin` ويمكن نقله/إرجاعه لأن عنوان `F` ثابت | إرجاع `Future` من دالة، أو تخزين `Pin<Box<dyn Future>>` في `Vec` أو `struct` |
+
+---
+
+## 3. المنفّذ مقابل المفاعل (`Executor` vs. `Reactor`) ودورة الجدولة التعاونية
+
+في أوقات التشغيل الحقيقية مثل **Tokio**، ينقسم التنفيذ إلى مكوّنَين منفصلين يعملان بلا دوران نشط (`0% CPU` أثناء الانتظار):
+
+```text
+┌─────────────────── Executor (طابور المهام الجاهزة) ───────────────────┐
+│ 1. يسحب مهمة من الطابور ويستدعي fut.poll(cx)                           │
+│ 2. تعيد Poll::Pending -> يركن الخيط أو ينتقل لمهمة جاهزة أخرى (0% CPU) │
+│ 6. يستقبل المهمة مجددًا في الطابور ويستدعي fut.poll(cx) -> Poll::Ready │
+└───────────────────────────────┬──────────────────────▲────────────────┘
+                                │ 3. تسجيل Waker       │ 5. waker.wake()
+                                ▼                      │
+┌─────────────────── Reactor (مفاعل OS: epoll / timer wheel) ───────────┐
+│ 4. ينتظر إشعار النواة (epoll_wait / انتهاء مؤقّت) دون استهلاك معالج    │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+1. يستدعي الـ **Executor** دالة `poll(pinned, &mut cx)` على المهمة.
+2. يُصدر الـ `Future` الطرفي (مثل مقبس غير حاجب) استدعاء نظام غير حاجب؛ إذا أعادت النواة `EAGAIN`/`EWOULDBLOCK`، يستنسخ الـ `Future` مقبض `cx.waker().clone()` ويسجّله لدى الـ **Reactor** ثم يعيد `Poll::Pending`.
+3. لا يعيد الـ Executor استطلاع المهمة؛ بل يخدم مهام أخرى جاهزة أو يُركن خيط العامل حتى يُوقَظ.
+4. عندما تُعلم النواةُ الـ Reactor (عبر `epoll_wait` على Linux أو انتهاء عجلة المؤقّتات)، يستدعي الـ Reactor **`waker.wake()`**.
+5. تدفع `waker.wake()` المهمة مجددًا إلى طابور المهام الجاهزة في الـ Executor وتُوقظ خيط العامل لإعادة استطلاعها حتى `Poll::Ready`.
+
+## مثال عملي: منفّذ ومفاعل حقيقيان بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)
+
+يبني المثال التالي **Executor** قائمًا على طابور `mpsc::channel` (ينام عند `rx.recv()` بصفر استهلاك معالج) و **Reactor** مؤقّتات في خيط خلفي يوقظ المهمة فعليًا عبر **`std::task::Wake`** (`Waker::from(Arc<Task>)`) دون سطر `unsafe` واحد:
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{mpsc, Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
+use std::time::Duration;
+
+// 1) Reactor مؤقّت مبسّط: يسجّل Waker في خيط خلفي ويوقظ المنفّذ عند انتهاء المهلة
+struct TimerState {
+    completed: bool,
+    waker: Option<Waker>,
+}
+
+struct TimerFuture {
+    state: Arc<Mutex<TimerState>>,
+}
+
+impl TimerFuture {
+    fn new(delay: Duration) -> Self {
+        let state = Arc::new(Mutex::new(TimerState { completed: false, waker: None }));
+        let reactor_state = Arc::clone(&state);
+        thread::spawn(move || {
+            thread::sleep(delay); // محاكاة انتظار النواة (epoll_wait / timer wheel) داخل الـ Reactor
+            let mut st = reactor_state.lock().unwrap();
+            st.completed = true;
+            if let Some(waker) = st.waker.take() {
+                waker.wake(); // إيقاظ الـ Executor عبر دفع المهمة لطابور الجاهزية
+            }
+        });
+        Self { state }
+    }
+}
+
+impl Future for TimerFuture {
+    type Output = &'static str;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut st = self.state.lock().unwrap();
+        if st.completed {
+            Poll::Ready("استيقظت المهمة من الـ Reactor!")
+        } else {
+            // نحدّث الـ Waker دائمًا في كل poll (عقد Spurious Wakeups وتبديل المنفّذ)
+            st.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+// 2) Executor يعتمد std::task::Wake الآمن (صفر unsafe) وينام عند rx.recv() بلا Busy-Spin
+struct ReadySignal(mpsc::Sender<()>);
+
+impl Wake for ReadySignal {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.send(()); // يُعيد المهمة لطابور الجاهزية ويُوقظ خيط المنفّذ
+    }
+}
+
+fn block_on_reactor<F: Future>(fut: F) -> F::Output {
+    let (tx, rx) = mpsc::channel();
+    let waker = Waker::from(Arc::new(ReadySignal(tx)));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(val) => return val,
+            Poll::Pending => {
+                // نوم حقيقي (0% CPU) حتى يستدعي الـ Reactor الدالة waker.wake()
+                rx.recv().expect("lost wakeup: أُغلق الـ Reactor قبل الإيقاظ");
+            }
         }
     }
 }
 
 fn main() {
-    let mut s = std::pin::pin!(SelfRefState::Start);
-    assert_eq!(inspect_pinned(s.as_mut()), 0);
-    let mut waiting = std::pin::pin!(SelfRefState::Awaiting {
-        buf: *b"rust",
-        ptr_to_buf: std::ptr::null(), // يُربط بـ buf.as_ptr() فقط بعد التثبيت
-        _pin: PhantomPinned,
-    });
-    assert_eq!(inspect_pinned(waiting.as_mut()), 4);
-    let mut done = std::pin::pin!(SelfRefState::Done);
-    assert_eq!(inspect_pinned(done.as_mut()), 0);
-    println!("self-referential state machine pinned");
+    let msg = block_on_reactor(TimerFuture::new(Duration::from_millis(15)));
+    assert_eq!(msg, "استيقظت المهمة من الـ Reactor!");
+    println!("{msg}");
 }
 ```
 
-### `Unpin` مقابل `!Unpin`، والتثبيت على المكدّس (`pin!`) مقابل الكومة (`Box::pin`)
+> **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` قبل `Poll::Pending` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** كما في `FetchAndSumMachine` أو `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU (`Busy-Spin`)**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى الـ Reactor يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة للأبد.
 
-تسمح `Countdown::poll` بتعديل `self.0` مباشرةً عبر `Pin<&mut Self>` لأن `u8` (وبالتالي `Countdown`) يطبّق سمة التمييز التلقائية **`Unpin`**، التي تُعلم المترجم أن نقل القيمة في الذاكرة آمن دائمًا:
+### تفكيك `RawWakerVTable` (ما الذي يخفيه `std::task::Wake` داخليًا؟)
 
-- **`Unpin` (الافتراضي لمعظم الأنواع، مثل `u8` و `Countdown`):** لا يحمل مراجع ذاتية، لذلك يتيح `Pin<&mut T>` الحصول على `&mut T` بأمان (عبر `DerefMut` أو `Pin::get_mut`) وتعديل الحقول مباشرةً كما في `self.0 -= 1`.
-- **`!Unpin` (الأنواع التي تحتوي `std::marker::PhantomPinned` مثل آلات حالات `async fn` ذات المراجع الذاتية):** يمنع `Pin<&mut T>` استخراج `&mut T` آمنًا حتى لا تُنقل القيمة (مثلًا عبر `std::mem::swap`) فتتلف مؤشراتها الداخلية؛ ولا يُسمح بتعديل حقولها إلا بإسقاط مثبّت هيكلي (**Structural Pin Projection**) عبر حزمة **`pin-project-lite`** الآمنة بدل كتابة `unsafe { self.map_unchecked_mut(...) }` يدويًا.
-- **ضمان الإسقاط في `Pin` (`Pin` Drop Guarantee) وعلاقته بـ `std::mem::forget`:** ينصّ عقد `Pin` على أن ذاكرة أي قيمة `!Unpin` مثبّتة **لا يجوز تحريرها أو إعادة استخدامها أبدًا قبل تشغيل `Drop::drop` عليها**. ولأن `std::mem::forget` دالة آمنة تتخطّى `Drop::drop`، لو ثُبّتت قيمة `!Unpin` (مثل مخزن DMA/io_uring أو عقدة قائمة متداخلة) على المكدّس ثم أُسقِط إطار المكدّس بعد `mem::forget` دون تشغيل `Drop::drop`، لأُعيد استخدام ذاكرة المكدّس بينما لا تزال المؤشرات الداخلية أو النواة تشير إليها (**Use-After-Free / UB**)! لذلك تحجب `std::pin::pin!` المتغير الأصلي داخل النطاق وتضمن استدعاء `drop` قبل الخروج، بينما في `Box::pin` يؤدي `mem::forget` إلى تسريب ذاكرة الكومة دون إعادة استخدامها أبدًا حفاظًا على الضمان.
-
-| أسلوب التثبيت | مكان التخصيص | قابلية نقل المقبض | متى تستخدمه؟ |
-| --- | --- | --- | --- |
-| **`std::pin::pin!(fut)`** | على **المكدّس (Stack)** — صفر تخصيص Heap | لا يمكن إرجاعه خارج النطاق الحالي (`Pin<&mut F>`) | الاستطلاع المحلي داخل دالة واحدة (`block_on`، `tokio::select!`) |
-| **`Box::pin(fut)`** | على **الكومة (Heap)** — تخصيص واحد | المقبض `Pin<Box<F>>` يحقّق `Unpin` ويمكن نقله/إرجاعه لأن عنوان `F` على الكومة ثابت | إرجاع `Future` من دالة، تخزين `Pin<Box<dyn Future>>` في `Vec`/`struct`، أو تمريره عبر خيوط |
-
-```rust
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
-
-fn poll_once<F: Future + ?Sized>(fut: Pin<&mut F>) -> Poll<F::Output> {
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    fut.poll(&mut cx)
-}
-
-fn main() {
-    // 1) تثبيت على المكدّس: صفر Heap، محصور في النطاق الحالي
-    let mut stack_fut = std::pin::pin!(async { 21 + 21 });
-    assert_eq!(poll_once(stack_fut.as_mut()), Poll::Ready(42));
-
-    // 2) تثبيت على الكومة: يمكن تخزينه في مصفوفة أو إرجاعه من دالة (Pin<Box<dyn Future>>)
-    let mut heap_fut: Pin<Box<dyn Future<Output = u32>>> = Box::pin(async { 7 * 6 });
-    assert_eq!(poll_once(heap_fut.as_mut()), Poll::Ready(42));
-    println!("stack pin! and heap Box::pin verified");
-}
-```
-
-### تفكيك `RawWakerVTable` (مؤشرات الدوال الأربع)
-
-يتكوّن `Waker` داخليًا من مؤشر بيانات معتم `*const ()` (غالبًا مؤشر إلى مهمة مغلّفة في `Arc<Task>`) وجدول دوال ثابت `&'static RawWakerVTable` يضمّ أربع دوال تحكم ملكية الإيقاظ وإعادة جدولة المهمة:
+داخليًا يتكوّن `Waker` من مؤشر بيانات معتم `*const ()` (غالبًا مؤشر إلى `Arc<Task>`) وجدول دوال ثابت `&'static RawWakerVTable` يضمّ أربع دوال تحكم ملكية الإيقاظ:
 
 | مؤشر الدالة في `RawWakerVTable` | التوقيع | المسؤولية ودلالات الملكية |
 | --- | --- | --- |
-| **`clone`** | `unsafe fn(*const ()) -> RawWaker` | ينسخ المقبض بزيادة عدّاد المراجع (مثل `Arc::increment_strong_count`) ويعيد `RawWaker` جديدًا لنفس المهمة |
-| **`wake`** | `unsafe fn(*const ())` | يُوقظ المهمة (يعيدها لطابور المنفّذ) **ويستهلك** ملكية الـ `Waker` (يُنقص عدّاد المراجع أو يُحرّر المقبض) |
-| **`wake_by_ref`** | `unsafe fn(*const ())` | يُوقظ المهمة **دون استهلاك** الـ `Waker` — يتفادى تكلفة `clone + drop` عند الإيقاظ المتكرر |
-| **`drop`** | `unsafe fn(*const ())` | يُحرّر الموارد ويُنقص عدّاد المراجع عند إسقاط الـ `Waker` دون استدعاء `wake` |
+| **`clone`** | `unsafe fn(*const ()) -> RawWaker` | ينسخ المقبض بزيادة عدّاد المراجع (`Arc::increment_strong_count`) ويعيد `RawWaker` جديدًا |
+| **`wake`** | `unsafe fn(*const ())` | يُوقظ المهمة (يعيدها لطابور المنفّذ) **ويستهلك** ملكية الـ `Waker` |
+| **`wake_by_ref`** | `unsafe fn(*const ())` | يُوقظ المهمة **دون استهلاك** الـ `Waker` لتفادي تكلفة `clone + drop` |
+| **`drop`** | `unsafe fn(*const ())` | يُنقص عدّاد المراجع ويحرّر الموارد عند إسقاط الـ `Waker` دون استدعاء `wake` |
 
-> **عقد الأمان `Send + Sync` لدوال `RawWakerVTable`:** يطبّق **`Waker`** سمتَي **`Send + Sync`** بلا شروط! لذلك يُلزم العقد غير الآمن لـ `Waker::from_raw` أن يكون مؤشر البيانات `*const ()` **وجميع الدوال الأربع في `RawWakerVTable` (`clone`، `wake`، `wake_by_ref`، `drop`) آمنةً تمامًا للتنفيذ المتزامن عبر الخيوط (`Send + Sync`)** — مثل استخدام عدّاد مراجع ذرّي (`Arc`) وطابور إيقاظ متزامن. استخدام حالة غير متزامنة (مثل `Rc` أو مؤشر محلي لخيط واحد) خلف `RawWaker` يسبّب **سباق بيانات (Data Race UB)** فور إرسال الـ `Waker` أو نسخه عبر خيط آخر.
+> **عقد الأمان `Send + Sync` لـ `RawWakerVTable`:** يطبّق `Waker` سمتَي `Send + Sync` بلا شروط؛ لذا يُلزم `Waker::from_raw` أن يكون المؤشر وجميع الدوال الأربع آمنةً للتنفيذ المتزامن عبر الخيوط (كما يضمن `std::task::Wake` عبر `Arc<Self>` حيث `Self: Send + Sync`).
 
-## مقارنة: التزامن بالخيوط مقابل `async`/Tokio + قواعد الضغط العكسي
+---
 
-| المعيار | خيوط نظام التشغيل (`std::thread`) | `async` + Runtime (مثل **Tokio**) |
+## 4. التنازل التعاوني مقابل حجب خيط نظام التشغيل والضغط العكسي
+
+| المعيار | التنازل التعاوني (`tokio::time::sleep`، Async I/O) | حجب خيط OS (`std::thread::sleep`، I/O متزامن، CPU ثقيل) |
 | --- | --- | --- |
-| المثالي لـ | حسابات ثقيلة على المعالج (CPU-bound) | آلاف الاتصالات المتزامنة (I/O-bound: شبكات، مقابس) |
-| تكلفة المهمة | ~2MB Stack لكل خيط + تبديل سياق بالنواة | بضع مئات بايت (State Machine) + تبديل تعاوني سريع |
-| خطر الحجب | عادي | **خطير:** أي `std::thread::sleep` أو قفل ثقيل يعطّل كامل خيط العامل في Tokio! |
+| سلوك خيط العامل | يعيد `Poll::Pending` فورًا في < 100 µs ويخدم مئات المهام الشقيقة | **يُجمّد كامل خيط العامل في النواة** فلا يُستطلع أي `Future` شقيق |
+| أثره تحت الحمل | استجابة مستقرة لآلاف الاتصالات المتزامنة | **مجاعة المهام (`Starvation`)** وتضخم ذيل زمن الاستجابة (`Tail Latency`) |
+| أين يُنفَّذ العمل الحاجب؟ | مباشرةً داخل `tokio::spawn` | يُعزل في **`tokio::task::spawn_blocking`** (مقيّدًا بـ `Semaphore`) أو مجمّع **`rayon`** |
 
-- **الضغط العكسي (Backpressure) في الأنظمة الإنتاجية:**
-  - استخدم قنوات محدودة (`tokio::sync::mpsc::channel(cap)`) ومحدّدات تزامن (`tokio::sync::Semaphore`) بدل إطلاق `tokio::spawn` بلا سقف لكل طلب قادم.
-  - ضع مهلة (`tokio::time::timeout`) لكل عملية شبكة، وتذكّر أن إلغاء `Future` يتم ببساطة بإسقاطه (`drop`) عند أي `.await` (**Cancel Safety**).
+- **الضغط العكسي (Backpressure) في الأنظمة الإنتاجية:** استخدم قنوات محدودة (`tokio::sync::mpsc::channel(cap)`) ومحدّدات تزامن (`tokio::sync::Semaphore`) مع `tokio::time::timeout` بدل إطلاق `tokio::spawn` بلا سقف لكل طلب قادم.
 
 ```rust
 // [خارجي: يتطلب حزمة tokio] نمط Backpressure إنتاجي بـ Semaphore + timeout
 let permit = semaphore.acquire_owned().await?;
 tokio::spawn(async move {
-    let _permit = permit; // يُحرّر تلقائيًا عند انتهاء المهمة أو إلغائها
+    let _permit = permit; // يُحرّر تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها
     let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
 });
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب ضغط `tokio::sync::Semaphore` العكسي بـ `acquire_owned` مع اختبار حتمي يتحقق من عدم تجاوز سقف التزامن في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
+> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`MiniExecutor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
+> `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
 >
-> **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يغطّي الدرس 4.5 بالتفصيل تقييد `spawn_blocking` بـ `Semaphore` وعزل حسابات المعالج في `rayon::ThreadPool` + `oneshot` ومخاطر `block_in_place`، إضافةً إلى **طوابير المهام الدائمة (Durable Job Queues)** ونمط **Transactional Outbox** وعقود الإيجار (`SKIP LOCKED` / `libsql` WAL) و `DLQ` لأن قنوات `mpsc` في الذاكرة تفقد مهامها عند `OOMKill`/`SIGKILL`.
+> **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يفصّل الدرس 4.5 جدولة `Work-Stealing`، قيود `Send` عبر `.await` واختيار الأقفال، وسلامة الإلغاء (`Cancel Safety`) في `tokio::select!`، وعزل `spawn_blocking`/`rayon` وطوابير المهام الدائمة.
+
+---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نموذج السحب (Poll-based) في Rust فريد؟** في لغات أخرى تبدأ الـ Promise فورًا وتخصّص Heap؛ في Rust الـ `Future` كسول وصفري التخصيص حتى يُشغَّل، وإلغاء مهمة يعني مجرد `drop(fut)` فتتحرر كل مواردها فورًا.
+- **لماذا نموذج السحب (`Poll-based`) في Rust فريد؟** لأنه يجمع بين صفر تخصيص افتراضي لآلة الحالات، وسلامة المراجع الذاتية بـ `Pin` + `!Unpin` دون GC، وإلغاءٍ فوريٍّ بمجرد `drop(fut)`.
 - **عقود استطلاع المنفّذ (Executor Poll Contracts):**
-  - **الإيقاظ الزائف (Spurious Wakeups):** يحقّ للمنفّذ استدعاء `poll` في أي وقت حتى لو لم يجهز المورد بعد؛ لذلك يجب على كل تطبيق `Future::poll` إعادة فحص شرط الجاهزية وتخزين أحدث `cx.waker()` قبل إرجاع `Poll::Pending` (لا تفترض أبدًا أن الاستدعاء يعني الجاهزية).
-  - **الاستطلاع بعد `Poll::Ready` (Poll After Ready):** فور إرجاع `Poll::Ready` يُعدّ الـ `Future` منتهيًا؛ إعادة استطلاعه تنتهك عقد السمة وتسبّب **`panic!`** في آلات حالات `async fn` (`async fn resumed after completion`) ما لم يُغلَّف بـ `FusedFuture`. يجب على المنفّذ التوقف عن استطلاعه أو إسقاطه فورًا.
-- **خطر Cancel Safety:** إذا أُلغيت مهمة عبر `tokio::select!` أثناء انتظار `.await` بعد أن قرأت نصف بيانات من قناة، قد تُفقد حالة وسيطة إن لم تصمّم المهمة لتكون آمنة للإلغاء.
+  - **الإيقاظ الزائف (`Spurious Wakeups`):** يحقّ للمنفّذ استدعاء `poll` حتى لو لم يجهز المورد بعد؛ لذا يجب على كل `Future::poll` إعادة فحص شرط الجاهزية وتخزين أحدث `cx.waker().clone()` قبل إرجاع `Poll::Pending`.
+  - **الاستطلاع بعد الاكتمال (`Poll After Ready`):** فور إرجاع `Poll::Ready` تُصبح آلة الحالات منتهية؛ إعادة استطلاعها تنتهك عقد السمة وتُطلق **`panic!`** (`async fn resumed after completion`) ما لم تُغلَّف بـ `FusedFuture`.
+- **متى يتوقف نموذج `async` عن كونه مفيدًا؟** للحسابات الكثيفة على المعالج (`CPU-bound`) التي لا تتضمن انتظار I/O، لا يضيف `async` أي مكسب بل قد يُجوّع المفاعل؛ استخدم خيوط OS أو مجمّع `rayon` المعزول.
 
 ## خطأ شائع
 
-> **الخطأ:** الإمساك بقفل `std::sync::Mutex` عبر نقطة `.await` داخل `async fn`.
-> **التصحيح:** `MutexGuard` لا يطبّق `Send` وقد يعطّل خيط المنفّذ أو يسبّب Deadlock؛ حرّر قفل `std::sync::Mutex` قبل `.await` دائمًا (داخل `{ ... }`)، ولا تستخدم `tokio::sync::Mutex` إلا عند الضرورة القصوى لحماية مورد عبر `.await`.
+> **الخطأ:** استدعاء `std::thread::sleep` أو قراءة ملف متزامنة ثقيلة أو الإمساك بقفل `std::sync::Mutex` عبر `.await` داخل مهمة `Tokio`.
+> **التصحيح:** استخدم `tokio::time::sleep` وعمليات I/O غير المتزامنة أو انقل العمل الحاجب إلى `tokio::task::spawn_blocking`؛ وحرّر `std::sync::MutexGuard` دائمًا قبل `.await` (داخل كتلة `{ ... }`) لأن `MutexGuard` غير `Send` وقد يُجمّد العامل.
 
 ## توقّع النتيجة
 
@@ -223,13 +418,13 @@ fn main() {
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`انتهى main` فقط** ولن يطبع `"بدأ التنفيذ"` أبدًا!
-لأن `work()` يُنشئ `Future` كسولًا فقط دون استدعاء `poll` عليه (استدعاء `work();` وحده دون ربط يُطلق تحذير `unused_must_use` من المترجم، بينما ربطه بالمتغير `_fut` هنا يُسكت هذا التحذير).
+لأن `work()` يبني آلة حالات `Future` كسولةً فقط دون استدعاء `poll` عليها (استدعاء `work();` وحده دون ربط يُطلق تحذير `unused_must_use` من المترجم، بينما ربطه بالمتغير `_fut` هنا يُسكت التحذير ويُسقط الـ `Future` دون تشغيله).
 
 </details>
 
 ## تحدي
 
-عدّل هيكل `Countdown` من المثال العملي ليحمل رقمًا `n: u32` ويجمع الأرقام من `n` حتى `1` (في كل `poll` يضيف `n` إلى `acc` وينقص `n`) ويعيد `Poll::Ready(acc)` عند `n == 0`، وشغّله عبر `block_on` لـ `n = 4` (النتيجة `10`).
+عدّل هيكل `Countdown` ليبني `SumFuture { n: u32, acc: u32 }` يجمع الأرقام من `n` حتى `1` (في كل `poll` يضيف `n` إلى `acc` وينقص `n` ثم ينادي `cx.waker().wake_by_ref()` ويعيد `Poll::Pending`) ويعيد `Poll::Ready(acc)` عند `n == 0`، وشغّله بمنفّذ استطلاع آمن بصفر `unsafe` (`Waker::noop()`) لقيمة `n = 4` (النتيجة `10`).
 
 <details>
 <summary>الحل المقترح</summary>
@@ -237,56 +432,52 @@ fn main() {
 ```rust
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, Waker};
 
-struct SumFuture { n: u32, acc: u32 }
+struct SumFuture {
+    n: u32,
+    acc: u32,
+}
 
 impl Future for SumFuture {
     type Output = u32;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
-        if self.n == 0 {
-            Poll::Ready(self.acc)
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let this = self.get_mut();
+        if this.n == 0 {
+            Poll::Ready(this.acc)
         } else {
-            let cur = self.n;
-            self.acc += cur;
-            self.n -= 1;
+            this.acc += this.n;
+            this.n -= 1;
             cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
 }
 
-// منفّذ تعليمي بالاستطلاع النشط (Busy-Polling) مع RawWaker صامت:
-// مناسب للـ Futures التعليمية الجاهزة محليًا فقط، وليس لمهام I/O الحقيقية (Poll::Pending).
-fn block_on<F: Future>(fut: F) -> F::Output {
-    fn clone(_: *const ()) -> RawWaker { raw() }
-    fn noop(_: *const ()) {}
-    fn raw() -> RawWaker {
-        const VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-        RawWaker::new(std::ptr::null(), &VT)
-    }
-    let waker = unsafe { Waker::from_raw(raw()) };
-    let mut cx = Context::from_waker(&waker);
+fn poll_to_ready<F: Future>(fut: F) -> F::Output {
+    let mut cx = Context::from_waker(Waker::noop());
     let mut fut = std::pin::pin!(fut);
     loop {
-        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) { return v; }
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
     }
 }
 
 fn main() {
-    assert_eq!(block_on(SumFuture { n: 4, acc: 0 }), 10);
+    assert_eq!(poll_to_ready(SumFuture { n: 4, acc: 0 }), 10);
     println!("sum=10");
 }
 ```
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `SumFuture` (`Future::poll` مع `Pin<&mut Self>`) و `poll_to_ready` (منفّذ استطلاع آمن بصفر `unsafe` عبر `Waker::noop()`) في [`ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `SumFuture` و `TwoStageStateMachine` (آلة حالات `enum` من مرحلتين تحاكي تفكيك `rustc`) و `poll_to_ready` بصفر `unsafe` في [`ex-04-atomics/src/futures.rs`](../exercises/ex-04-atomics/src/futures.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 
-- `async fn` يولّد آلة حالات كسولة (`Future`) لا تتحرك إلا عبر `poll(Pin<&mut Self>, &mut Context)` من Executor.
-- `Pin` يحمي الأنواع `!Unpin` (التي تحتوي `PhantomPinned` أو مراجع ذاتية) من النقل في الذاكرة بعد بدء التنفيذ، بينما تسمح الأنواع `Unpin` بالتعديل المباشر عبر `Pin<&mut Self>`.
-- في خدمات الإنتاج: لا تحجب خيوط Tokio، حرّر `std::sync::Mutex` قبل `.await`، وطبّق Backpressure بـ Bounded Channels و `Semaphore` و `timeout`.
+- تحوّل `rustc` كل `async fn` إلى `enum` آلة حالات كسولة (`Future`) تحفظ المتغيرات الحية عبر كل `.await` ولا تبدأ العمل حتى تُستطلَع بـ `poll`.
+- يجمع `Pin<&mut Self>` مع `!Unpin` (`PhantomPinned`) لمنع نقل آلات الحالات ذاتية المرجع (`std::mem::swap`) بعد بدء التنفيذ دون GC أو فرض Heap.
+- يفصل وقت التشغيل بين **Executor** (طابور مهام جاهزة) و **Reactor** (`epoll` / مؤقّتات) عبر `Waker::wake()` لصفر دوران نشط، بينما أي حجب متزامن يجمّد العامل ويجوّع المهام الشقيقة.
 
-**المصادر:** [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/)، [Tokio Tutorial](https://tokio.rs/tokio/tutorial)، Rust for Rustaceans (Ch. 8) | **السابق:** [4.3 الأنماط الخالية من الأقفال (Lock-Free)](03-lock-free-patterns.md) | **التالي:** [4.5 وقت تشغيل Tokio: الأنماط، القنوات، والمزالق](05-tokio-runtime-patterns-and-pitfalls.md)
+**المصادر:** [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/)، [std::pin Module Docs](https://doc.rust-lang.org/std/pin/index.html)، [std::future::Future Docs](https://doc.rust-lang.org/std/future/trait.Future.html)، [Tokio Tutorial](https://tokio.rs/tokio/tutorial) | **السابق:** [4.3 الأنماط الخالية من الأقفال (Lock-Free)](03-lock-free-patterns.md) | **التالي:** [4.5 وقت تشغيل Tokio: الأنماط، القنوات، والمزالق](05-tokio-runtime-patterns-and-pitfalls.md)
