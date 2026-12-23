@@ -88,17 +88,24 @@ fn main() {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ عدم اشتقاق Debug أو منع تسريب السر في السجلات (Logs):
-// هنا خطأ ترجمة مقصود عند محاولة طباعة SecretKey بـ {:?} لأنه لا يطبّق Debug عمدًا!
-struct SecretKey([u8; 32]);
+// ❌ عدم اشتقاق Debug لهيكل إعدادات متعدد الحقول يحوي مادة مفتاح لمنع تسريب السر في السجلات
+struct TlsClientConfig {
+    server_name: &'static str,
+    ticket_key: [u8; 16],
+    alpn_port: u16,
+}
 
 fn main() {
-    let k = SecretKey([0x55; 32]);
-    println!("{k:?}"); // خطأ ترجمة E0277: `SecretKey` doesn't implement `Debug`
+    let cfg = TlsClientConfig {
+        server_name: "vault.internal",
+        ticket_key: [0x55; 16],
+        alpn_port: 8443,
+    };
+    println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't implement `Debug`
 }
 ```
 
-**لماذا يفشل (وهي ميزة أمنية!)?** إزالة `#[derive(Debug)]` (أو تطبيق `Debug` يدويًا يطبع `"[REDACTED]"`) ومنع `Clone`/`Copy` عن حاويات الأسرار يمنع تسريب المفاتيح في السجلات (`tracing`/`log`) أو مضاعفة نسخها غير المصفَّرة في الذاكرة.
+**لماذا يفشل (وهي ميزة أمنية!)؟** إزالة `#[derive(Debug)]` (أو تطبيق `fmt::Debug` يدويًا عبر `DebugStruct::finish_non_exhaustive` لإخفاء الحقول الحساسة) ومنع `Clone`/`Copy` عن هياكل الإعدادات والأسرار يمنع تسريب المفاتيح في السجلات (`tracing`/`log`) أو مضاعفة نسخها غير المصفَّرة في الذاكرة.
 
 وعلى المبدأ نفسه، يحمي نظام الأنواع واجهات التشفير عبر **نقل الملكية الأحادي (`Move Semantics`)** لاستهلاك الـ `Nonce` مرة واحدة فقط، وعبر **آلة الحالة المختومة (`Sealed Typestate`)** لمنع فك التشفير قبل اكتمال التحقق من ربط المفتاح.
 
@@ -130,7 +137,7 @@ use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Zeroize, ZeroizeOnDrop)]
-struct SessionSecret([u8; 32]);
+struct EphemeralSeed([u8; 32]);
 
 fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> (bool, u8) {
     let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
@@ -473,36 +480,52 @@ fn open_record(
 
 ## توقّع النتيجة
 
-لماذا يجب تنفيذ `fmt::Debug` يدويًا لطباعة `ApiToken([REDACTED])` بدل `#[derive(Debug)]`؟
+لماذا ننفّذ `fmt::Debug` يدويًا على هيكل إعدادات متعدد الحقول عبر `DebugStruct::finish_non_exhaustive()` بدل اشتقاق `#[derive(Debug)]`؟
 
 ```rust
 use std::fmt;
 
-struct ApiToken(String);
-impl fmt::Debug for ApiToken {
+struct GatewayConfig {
+    endpoint: &'static str,
+    timeout_ms: u16,
+    bearer_secret: String,
+}
+
+impl fmt::Debug for GatewayConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ApiToken([REDACTED])")
+        f.debug_struct("GatewayConfig")
+            .field("endpoint", &self.endpoint)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
     }
 }
 
 fn main() {
-    let t = ApiToken("sk_live_999".into());
-    assert!(!t.0.is_empty());
-    println!("{t:?}");
+    let cfg = GatewayConfig {
+        endpoint: "https://api.internal",
+        timeout_ms: 2_500,
+        bearer_secret: "sk_live_999".into(),
+    };
+    assert!(!cfg.bearer_secret.is_empty());
+    let rendered = format!("{cfg:?}");
+    assert!(rendered.contains("endpoint: \"https://api.internal\""));
+    assert!(rendered.contains(".."));
+    assert!(!rendered.contains("sk_live_999"));
+    println!("{rendered}");
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`ApiToken([REDACTED])`** بدل كشف `"sk_live_999"`.
-بهذا يمكنك اشتقاق `#[derive(Debug)]` لهياكل الإعدادات الأعلى بأمان دون خوف من طباعة المفاتيح في سجلات الأخطاء أو Telemetry.
+سيطبع **`GatewayConfig { endpoint: "https://api.internal", timeout_ms: 2500, .. }`** فيُظهر الحقول التشخيصية الآمنة ويحجب `bearer_secret` بالكامل دون كشف `"sk_live_999"`.
+بذلك تبقى سجلات الأخطاء وTelemetry مفيدة للتشخيص دون أي تسريب لمادة المفتاح.
 
 </details>
 
 ## تحدي
 
-اكتب هيكلًا `SecretKeyWords(Vec<u64>)` يطبّق `Drop` لتصفير كل كلماته عبر `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)`، ويطبّق `Debug` بطباعة `SecretKeyWords([REDACTED])`، وتحقّق في `main` من أن `format!("{:?}", s)` لا يكشف أي كلمة سرّية.
+اكتب هيكلًا `SecretKeyWords(Vec<u64>)` يطبّق `Drop` لتصفير كل كلماته عبر `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)`، ويطبّق `Debug` عبر `DebugStruct::finish_non_exhaustive()` مع عرض عدد الكلمات فقط دون قيمها، وتحقّق في `main` من أن `format!("{:?}", s)` لا يكشف أي كلمة سرّية.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -527,14 +550,16 @@ impl Drop for SecretKeyWords {
 
 impl fmt::Debug for SecretKeyWords {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretKeyWords([REDACTED])")
+        f.debug_struct("SecretKeyWords")
+            .field("word_count", &self.0.len())
+            .finish_non_exhaustive()
     }
 }
 
 fn main() {
     let s = SecretKeyWords(vec![0xDEAD_BEEF_CAFE_BABEu64, 0x0123_4567_89AB_CDEF]);
     let dbg = format!("{s:?}");
-    assert_eq!(dbg, "SecretKeyWords([REDACTED])");
+    assert_eq!(dbg, "SecretKeyWords { word_count: 2, .. }");
     println!("{dbg}");
 }
 ```

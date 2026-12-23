@@ -4,7 +4,7 @@
 
 ونحصّن **آلة البايت كود (Bytecode VM)** بستة سدود حتمية: **سقف وقود (`fuel`)**، **مكدس وذاكرة خطية محدودة السقف**، **استدعاءات مضيف قائمة على الصلاحيات (`Capability-Based Hostcalls`)**، **تصنيف أخطاء مهيكل بلا `panic!` مع حسابات `checked_*`**، **اختبار ثابت الصفر انهيار (`0 Panics`)**، و **التحقق السكوني من حدود أهداف القفز (`verify_jump_targets`)**.
 
-**خريطة الدرس:** نبدأ بالتشريح الثنائي لملفات `ELF`/`PE` ومعمارية آلة البايت كود المحصَّنة، ثم نبني محلّل `ELF64` صفري النسخ وآلة بايت كود محدودة الوقود والذاكرة على 3 خطوات، ونختم بمقارنة الدفاعات والتحدي.
+**خريطة الدرس:** نبدأ بالتشريح الثنائي لملفات `ELF`/`PE` ومعمارية آلة البايت كود المحصَّنة، ثم نبني محلّل بيان برمجي ثنائي صفري النسخ (`FirmwareHeader`) وآلة بايت كود محدودة الوقود والذاكرة على 3 خطوات، ونختم بمقارنة الدفاعات والتحدي.
 
 ## 1. التشريح الثنائي على مستوى البايت (`Wire-Level Binary Anatomy`)
 
@@ -46,7 +46,7 @@ ELF64 File (&'a [u8]):
 
 ##### فحوصات الإنتاج الإضافية في `ELF64`
 
-- **حدود المحلّل التعليمي وفحوصات الإنتاج الإضافية في `ELF64`:** يقتصر المحلّل التعليمي في هذا الدرس على التحقق من الترويسة (`e_version == 1`، `e_ehsize == 64`) وحدود جدول `Program Headers`؛ أما في محلّل ELF64 إنتاجي فيجب فرض أربعة فحوص إضافية:
+- **حدود مختبر `ELF64` الأساسي وفحوصات الإنتاج الإضافية:** يقتصر مختبر البداية في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) على التحقق من الترويسة (`e_version == 1`، `e_ehsize == 64`) وحدود جدول `Program Headers`؛ أما في محلّل ELF64 إنتاجي فيجب فرض أربعة فحوص إضافية:
   1. **فهرس جدول أسماء المقاطع:** فرض **`e_shstrndx == 0`** (`SHN_UNDEF`) عند `e_shnum == 0`، و **`e_shstrndx < e_shnum`** عند `e_shnum > 0` (ورفض أي قيمة غير صفرية بما فيها `0xFFFF` عند غياب دعم `SHN_XINDEX`) قبل فهرسة `.shstrtab`.
   2. **تطابق محاذاة `PT_LOAD` وتطابق صفحة 4 KiB الإلزامي:** التحقق دائمًا من **`p_offset % 0x1000 == p_vaddr % 0x1000`** أيًا كانت قيمة `p_align` (فقيمتا `0` و`1` تعفيان من المحاذاة الإضافية فحسب ولا تلغيان تطابق صفحة النظام الأساسي)، وعند كون `p_align > 1` نتحقق أيضًا من كونها قوة للعدد 2 ومن **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية التعيين (`mmap`) بلا تعارض.
   3. **فيضان العناوين الافتراضية:** فحص **`p_vaddr.checked_add(p_memsz)`** لمنع التفاف نطاق الذاكرة الافتراضية للمقطع.
@@ -97,89 +97,105 @@ ELF64 File (&'a [u8]):
 
 ---
 
-## مثال عملي متدرّج: محلّل `ELF64` صفري النسخ وآلة البايت كود المحصَّنة في 3 خطوات
+## مثال عملي متدرّج: محلّل بيان ثنائي صفري النسخ (`FirmwareHeader`) وآلة البايت كود المحصَّنة في 3 خطوات
 
-نفصل التطبيق العملي إلى ثلاث وحدات مستقلة قابلة للتشغيل تحت `#![forbid(unsafe_code)]`: محلّل ترويسة `ELF64`، ومدقّق أهداف القفز السكوني، ثم حلقة تنفيذ آلة البايت كود المحصَّنة.
+نفصل التطبيق العملي إلى ثلاث وحدات مستقلة قابلة للتشغيل تحت `#![forbid(unsafe_code)]`: محلّل ترويسة بيان برمجي (`FirmwareHeader`) وحدود جدول مقاطعه، ومدقّق أهداف القفز السكوني، ثم حلقة تنفيذ آلة البايت كود المحصَّنة.
 
-### الخطوة 1: محلّل `ELF64` صفري النسخ (الترويسة + حدود جدول `Program Headers`)
+### الخطوة 1: محلّل بيان ثنائي صفري النسخ (`FirmwareHeader` + حدود جدول المقاطع)
 
-يتحقّق هذا المحلّل من البايتات السحرية، ومعمارية `64-bit`، وترتيب البايتات، و`e_version == 1`، و`e_ehsize == 64`، ثم يفحص حدود جدول `Program Headers` بـ `checked_mul`/`checked_add` و`usize::try_from` دون أي نسخ أو `panic!`:
+يتحقّق هذا المحلّل من ترويسة بيان برمجي بطول ثابت `32` بايت (`FWv2`)، وترتيب البايتات، وإصدار المخطط (`schema == 2`)، وطول الترويسة المعلَن (`header_len == 32`)، ثم يفحص حدود جدول المقاطع بـ `checked_mul` و`checked_add` و`usize::try_from` و`raw.get` دون أي نسخ أو `panic!` — وهي نفس الآليات التي ستطبّقها باستقلالية على `ELF64` في المختبر:
 
 ```rust
 #![forbid(unsafe_code)]
 
-#[derive(Debug, PartialEq, Eq)]
-struct Elf64Header {
-    is_little_endian: bool,
-    e_type: u16,
-    machine: u16,
-    entry_point: u64,
-    phoff: u64,
-    phentsize: u16,
-    phnum: u16,
+const MANIFEST_HEADER_LEN: usize = 32;
+const MIN_SEGMENT_DESC_LEN: u16 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteOrder { Little, Big }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FirmwareHeader {
+    order: ByteOrder, flags: u16, board_id: u16, crc32: u32,
+    seg_table_off: u64, seg_desc_size: u16, seg_count: u16, load_base: u32,
 }
 
-fn parse_elf64_header(raw: &[u8]) -> Option<Elf64Header> {
-    let hdr = raw.get(..64)?;                          // ELF64 header = 64 بايت بالضبط
-    if &hdr[0..4] != b"\x7fELF" { return None; }       // فحص البايتات السحرية (Magic)
-    if hdr[4] != 2 { return None; }                    // Class 2 = 64-bit فقط
-    let is_le = match hdr[5] { 1 => true, 2 => false, _ => return None };
-    if hdr[6] != 1 { return None; }                    // EI_VERSION = 1
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManifestError {
+    Truncated, BadMagic, UnsupportedByteOrder(u8),
+    UnsupportedSchema(u8), InvalidHeaderLen(u16), InvalidSegmentTable,
+}
 
-    let read_u16 = |b: [u8; 2]| if is_le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) };
-    let read_u32 = |b: [u8; 4]| if is_le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
-    let read_u64 = |b: [u8; 8]| if is_le { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) };
+fn parse_firmware_manifest(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
+    let hdr = raw.get(..MANIFEST_HEADER_LEN).ok_or(ManifestError::Truncated)?;
+    if &hdr[0..4] != b"FWv2" { return Err(ManifestError::BadMagic); }
+    let order = match hdr[4] {
+        1 => ByteOrder::Little,
+        2 => ByteOrder::Big,
+        other => return Err(ManifestError::UnsupportedByteOrder(other)),
+    };
+    if hdr[5] != 2 { return Err(ManifestError::UnsupportedSchema(hdr[5])); }
 
-    let e_type = read_u16(hdr[16..18].try_into().ok()?);
-    let machine = read_u16(hdr[18..20].try_into().ok()?);
-    if read_u32(hdr[20..24].try_into().ok()?) != 1 { return None; } // e_version = EV_CURRENT
-    let entry_point = read_u64(hdr[24..32].try_into().ok()?);
-    let phoff = read_u64(hdr[32..40].try_into().ok()?);
-    if read_u16(hdr[52..54].try_into().ok()?) != 64 { return None; } // e_ehsize = 64
-    let phentsize = read_u16(hdr[54..56].try_into().ok()?);
-    let phnum = read_u16(hdr[56..58].try_into().ok()?);
+    let read_u16 = |b: [u8; 2]| if order == ByteOrder::Little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) };
+    let read_u32 = |b: [u8; 4]| if order == ByteOrder::Little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+    let read_u64 = |b: [u8; 8]| if order == ByteOrder::Little { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) };
 
-    // التحقق من عدم تداخل جدول Program Headers مع الترويسة ومن حدوده بحسابات checked_*
-    if phnum > 0 {
-        if phoff < 64 || phentsize < 56 { return None; }
-        let table_size = u64::from(phentsize).checked_mul(u64::from(phnum))?;
-        let table_end = phoff.checked_add(table_size)?;
-        let start = usize::try_from(phoff).ok()?;
-        let end = usize::try_from(table_end).ok()?;
-        raw.get(start..end)?; // يضمن أن الجدول كله داخل حدود الملف
+    let flags = read_u16(hdr[6..8].try_into().map_err(|_| ManifestError::Truncated)?);
+    let header_len = read_u16(hdr[8..10].try_into().map_err(|_| ManifestError::Truncated)?);
+    if usize::from(header_len) != MANIFEST_HEADER_LEN { return Err(ManifestError::InvalidHeaderLen(header_len)); }
+    let board_id = read_u16(hdr[10..12].try_into().map_err(|_| ManifestError::Truncated)?);
+    let crc32 = read_u32(hdr[12..16].try_into().map_err(|_| ManifestError::Truncated)?);
+    let seg_table_off = read_u64(hdr[16..24].try_into().map_err(|_| ManifestError::Truncated)?);
+    let seg_desc_size = read_u16(hdr[24..26].try_into().map_err(|_| ManifestError::Truncated)?);
+    let seg_count = read_u16(hdr[26..28].try_into().map_err(|_| ManifestError::Truncated)?);
+    let load_base = read_u32(hdr[28..32].try_into().map_err(|_| ManifestError::Truncated)?);
+
+    // التحقق من عدم تداخل جدول المقاطع مع الترويسة ومن حدوده بحسابات checked_*
+    if seg_count > 0 {
+        let min_off = u64::try_from(MANIFEST_HEADER_LEN).map_err(|_| ManifestError::InvalidSegmentTable)?;
+        if seg_table_off < min_off || seg_desc_size < MIN_SEGMENT_DESC_LEN { return Err(ManifestError::InvalidSegmentTable); }
+        let table_bytes = u64::from(seg_desc_size).checked_mul(u64::from(seg_count)).ok_or(ManifestError::InvalidSegmentTable)?;
+        let table_end = seg_table_off.checked_add(table_bytes).ok_or(ManifestError::InvalidSegmentTable)?;
+        let start = usize::try_from(seg_table_off).map_err(|_| ManifestError::InvalidSegmentTable)?;
+        let end = usize::try_from(table_end).map_err(|_| ManifestError::InvalidSegmentTable)?;
+        raw.get(start..end).ok_or(ManifestError::InvalidSegmentTable)?;
     }
-    Some(Elf64Header { is_little_endian: is_le, e_type, machine, entry_point, phoff, phentsize, phnum })
+
+    Ok(FirmwareHeader { order, flags, board_id, crc32, seg_table_off, seg_desc_size, seg_count, load_base })
 }
 
 fn main() {
-    let mut elf = [0u8; 120];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; elf[5] = 1; elf[6] = 1; // 64-bit Little-Endian v1
-    elf[16..18].copy_from_slice(&3u16.to_le_bytes());    // ET_DYN (PIE)
-    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());    // e_version = 1
-    elf[24..32].copy_from_slice(&0x401000u64.to_le_bytes());
-    elf[32..40].copy_from_slice(&64u64.to_le_bytes());   // e_phoff = 64
-    elf[52..54].copy_from_slice(&64u16.to_le_bytes());   // e_ehsize = 64
-    elf[54..56].copy_from_slice(&56u16.to_le_bytes());   // e_phentsize = 56
-    elf[56..58].copy_from_slice(&1u16.to_le_bytes());    // e_phnum = 1
+    let mut img = [0u8; 80];
+    img[0..4].copy_from_slice(b"FWv2");
+    img[4] = 1; img[5] = 2; // Little-Endian, Schema v2
+    img[6..8].copy_from_slice(&0x0003u16.to_le_bytes());       // flags
+    img[8..10].copy_from_slice(&32u16.to_le_bytes());          // header_len = 32
+    img[10..12].copy_from_slice(&0x04A1u16.to_le_bytes());     // board_id
+    img[12..16].copy_from_slice(&0x9E37_79B9u32.to_le_bytes());
+    img[16..24].copy_from_slice(&32u64.to_le_bytes());         // seg_table_off = 32
+    img[24..26].copy_from_slice(&24u16.to_le_bytes());         // seg_desc_size = 24
+    img[26..28].copy_from_slice(&2u16.to_le_bytes());          // seg_count = 2 (48B)
+    img[28..32].copy_from_slice(&0x0800_0000u32.to_le_bytes());
 
-    let parsed = parse_elf64_header(&elf).expect("valid ELF64");
-    assert_eq!((parsed.is_little_endian, parsed.e_type, parsed.machine, parsed.entry_point), (true, 3, 0x3E, 0x401000));
-    assert_eq!((parsed.phoff, parsed.phentsize, parsed.phnum), (64, 56, 1));
-    assert_eq!(parse_elf64_header(&elf[..100]), None); // جدول Program Headers مبتور يُرفض بأمان
-    let mut overlap = elf;
-    overlap[32..40].copy_from_slice(&8u64.to_le_bytes()); // e_phoff < 64 يتداخل مع الترويسة
-    assert_eq!(parse_elf64_header(&overlap), None);
-    println!("ELF64 verified: {parsed:?}");
+    let parsed = parse_firmware_manifest(&img).expect("valid firmware manifest");
+    assert_eq!((parsed.order, parsed.flags, parsed.board_id, parsed.crc32, parsed.load_base), (ByteOrder::Little, 0x0003, 0x04A1, 0x9E37_79B9, 0x0800_0000));
+    assert_eq!((parsed.seg_table_off, parsed.seg_desc_size, parsed.seg_count), (32, 24, 2));
+    assert_eq!(parse_firmware_manifest(&img[..70]), Err(ManifestError::InvalidSegmentTable));
+    let mut overlap = img;
+    overlap[16..24].copy_from_slice(&16u64.to_le_bytes()); // seg_table_off < 32 يتداخل مع الترويسة
+    assert_eq!(parse_firmware_manifest(&overlap), Err(ManifestError::InvalidSegmentTable));
+    let mut overflow = img;
+    overflow[16..24].copy_from_slice(&u64::MAX.to_le_bytes()); // فيضان عند checked_add
+    assert_eq!(parse_firmware_manifest(&overflow), Err(ManifestError::InvalidSegmentTable));
+    println!("Firmware manifest verified: {parsed:?}");
 }
 ```
 
-### تفكيك صياغة Rust في محلّل `ELF64` (`get(..64)?`، `try_into().ok()?`، و `usize::try_from`)
+### تفكيك صياغة Rust في محلّل `FirmwareHeader` (`get(..32)`، `checked_mul`/`checked_add`، و `usize::try_from`)
 
-- **`let hdr = raw.get(..64)?;`:** الفهرسة عبر `raw[..64]` تُحدث `panic!` إذا كان الملف أقصر من 64 بايت؛ أما `get(..64)` فتُرجع `Option<&[u8]>` ويُنهي `?` الدالة بـ `None` بأمان.
-- **`hdr[16..18].try_into().ok()?`:** المترجم يستنتج النوع المستهدف `[u8; 2]` من معامل `read_u16`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتحوّل `.ok()` خطأ `Result` إلى `Option` ليوافق نوع إرجاع الدالة دون `panic!`.
-- **`u64::from(phentsize).checked_mul(...)` + `usize::try_from(table_end).ok()?`:** التحويل `as usize` يقتطع البتّات العليا صامتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
+- **`let hdr = raw.get(..MANIFEST_HEADER_LEN).ok_or(ManifestError::Truncated)?;`:** الفهرسة عبر `raw[..32]` تُحدث `panic!` إذا كان الملف أقصر من 32 بايت؛ أما `get(..32)` فتُرجع `Option<&[u8]>` ويحوّلها `ok_or(...)` إلى خطأ مهيكَل بأمان.
+- **`hdr[16..24].try_into().map_err(...)?`:** المترجم يستنتج النوع المستهدف `[u8; 8]` من معامل `read_u64`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتُرجع نتيجة مفحوصة الطول دون `panic!`.
+- **`u64::from(seg_desc_size).checked_mul(...)` + `usize::try_from(table_end)`:** التحويل `as usize` يقتطع البتّات العليا صمتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
 
 ### الخطوة 2: المدقّق السكوني لحدود أهداف القفز (`verify_jump_targets`) بصفر تخصيصات
 
