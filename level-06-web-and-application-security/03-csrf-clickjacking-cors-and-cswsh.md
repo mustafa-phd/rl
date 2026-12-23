@@ -215,7 +215,7 @@ fn main() {
   [2] Fetch Metadata: Sec-Fetch-Site == "same-origin" (fail-closed on mutating)
          |  (blocks cross-site & same-site/subdomain mutations)
          v
-  [3] Origin / CORS Policy: exact allowlist match (reject "*", "null" w/ creds)
+  [3] Origin / CORS Policy: exact allowlist match (reject "*" w/ creds; always reject "null")
          |  (blocks CSWSH & cross-origin credentialed reads)
          v
   [4] HMAC Session-Bound Double-Submit Token: ct_eq(cookie, header) + HMAC(sid, nonce)
@@ -225,7 +225,7 @@ fn main() {
             (blocks Clickjacking framing of legitimate CSRF-bearing UI)
 ```
 
-#### أ. الكوكيز (`SameSite`) وترويسات `Fetch Metadata` و`Origin`
+### أ. الكوكيز (`SameSite`) وترويسات `Fetch Metadata` و`Origin`
 
 1. **سمة `SameSite` في الكوكيز وتحفّظات `Lax`:**
    - **`Strict`:** لا يُرسل الكوكي في أي طلب خارجي (حتى عند النقر على رابط من بريد إلكتروني، ما قد يكسر تجربة الدخول).
@@ -236,7 +236,7 @@ fn main() {
    - **قاعدة `Sec-Fetch-Site: none` والغياب:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة) وتُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`/`OPTIONS`) فقط؛ أما في طلبات **`POST`/`PUT`/`PATCH`/`DELETE`** المغيِّرة للحالة فإن `verify_fetch_metadata` **يفشل بشكل مغلق (`Fail-Closed`)** عند `Sec-Fetch-Site: none` أو غياب الترويسة (`None`).
    - **مسار التحويل الصارم (`verify_fetch_metadata_or_origin`):** تُحوّل هذه الدالة حالتَي `none` وغياب الترويسة إلزاميًا إلى التحقق الصارم من قائمة سماح `Origin`/`Referer` بمطابقة حرفية تامة (مع استخدام `Referer` كاحتياط للعملاء القدامى الذين لا يرسلون `Origin` فقط)، بدل اعتبار `none` تصريحًا مجانيًا!
 
-#### ب. فخاخ `CORS` والترويسات المخصّصة وحماية `Clickjacking`
+### ب. فخاخ `CORS` والترويسات المخصّصة وحماية `Clickjacking`
 
 3. **فخاخ `CORS` القاتلة:**
    - **فخ عكس `Origin` مع `Access-Control-Allow-Credentials: true`:** نسخ قيمة ترويسة `Origin` القادمة من الطلب إلى `Access-Control-Allow-Origin` مع تفعيل `Credentials` يمنح **كل موقع على الإنترنت** صلاحية قراءة بيانات المستخدم المصادَق عليها بالكامل (أخطر من CSRF!).

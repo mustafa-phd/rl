@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، و6.6).
+//! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
 
 use std::time::Duration;
 
@@ -473,5 +473,86 @@ fn lesson_6_5b_atomic_withdraw_cas_and_markdown_parity() {
         lesson_src
             .contains("compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)"),
         "Lesson 6.5b must use compare_exchange_weak with AcqRel/Acquire"
+    );
+}
+
+#[test]
+fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
+    use hmac::{Hmac, KeyInit, Mac};
+    use level_06_web_security::protocol::{ProtocolError, WebhookVerifier};
+    use sha2::Sha256;
+    use std::path::Path;
+
+    type HmacSha256 = Hmac<Sha256>;
+
+    fn reference_webhook_hmac_hex(
+        secret: &[u8],
+        timestamp: i64,
+        nonce: &str,
+        raw_body: &[u8],
+    ) -> String {
+        let mut mac = HmacSha256::new_from_slice(secret).expect("valid HMAC key");
+        mac.update(&timestamp.to_be_bytes());
+        mac.update(&(nonce.len() as u64).to_be_bytes());
+        mac.update(nonce.as_bytes());
+        mac.update(&(raw_body.len() as u64).to_be_bytes());
+        mac.update(raw_body);
+        let bytes = mac.finalize().into_bytes();
+        let mut hex = String::with_capacity(64);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        hex
+    }
+
+    let secret = [0x3Cu8; 32];
+    let verifier = WebhookVerifier::try_new(secret.to_vec()).expect("valid 32-byte secret");
+    let ts = 1_760_000_000i64;
+    let body = br#"{"event":"invoice.paid","amount":500}"#;
+
+    let expected_hex = reference_webhook_hmac_hex(&secret, ts, "evt_1", body);
+    let verifier_hex = verifier.sign(ts, "evt_1", body).expect("sign must succeed");
+    assert_eq!(verifier_hex, expected_hex);
+
+    assert_eq!(
+        verifier.verify(ts + 20, ts, "evt_1", body, &expected_hex),
+        Ok(())
+    );
+    assert_eq!(
+        verifier.verify(ts + 25, ts, "evt_1", body, &expected_hex),
+        Err(ProtocolError::WebhookReplayedNonce)
+    );
+    assert_eq!(
+        verifier.verify(ts + 26, ts, "evt_forged", body, &expected_hex),
+        Err(ProtocolError::WebhookInvalidSignature)
+    );
+    assert_eq!(
+        verifier.verify(ts + 400, ts, "evt_2", body, &expected_hex),
+        Err(ProtocolError::WebhookStaleTimestamp)
+    );
+    let extreme_ts = ts.wrapping_sub(i64::MIN);
+    let extreme_hex = reference_webhook_hmac_hex(&secret, extreme_ts, "evt_3", body);
+    assert_eq!(
+        verifier.verify(ts, extreme_ts, "evt_3", body, &extreme_hex),
+        Err(ProtocolError::WebhookStaleTimestamp)
+    );
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+    );
+    let lesson_src =
+        std::fs::read_to_string(&lesson_path).expect("Lesson 6.5c markdown file must exist");
+    assert!(
+        lesson_src.contains("examples/level-06-web-security/src/protocol.rs"),
+        "Lesson 6.5c must reference examples/level-06-web-security/src/protocol.rs"
+    );
+    assert!(
+        lesson_src.contains("now_unix.abs_diff(timestamp) > 300"),
+        "Lesson 6.5c must use abs_diff for timestamp freshness window"
+    );
+    assert!(
+        lesson_src.contains("let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();"),
+        "Lesson 6.5c must length-prefix nonce in big-endian bytes"
     );
 }

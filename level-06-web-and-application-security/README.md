@@ -56,7 +56,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-06-web-security
 cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 32 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 32 اختبارًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (صفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`) وتضم **27 تمرينًا** عبر أربع وحدات (`auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`)، و**4 تمارين تشخيص أخطاء مترجم** في `exercises/ex-06-web-security/drills/` (يختبرها `drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `exercises/ex-06-web-security/src/milestone.rs` (**المجموع: 32 `#[test]`**).
 
@@ -87,7 +87,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 ### قائمة الإتقان الذاتي
 
 - [ ] تجتاز جميع الاختبارات الـ 32 في `ex-06-web-security` (27 تمرينًا + `drills_compile_and_pass` + 4 اختبارات في `milestone.rs`) بلا تعديل على تأكيدات الاختبار وصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-06-web-security/drills/` وتفهم سبب كل خطأ (`E0423`/`E0308`/`E0515`/`E0004`).
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-06-web-security/drills/` وتفهم سبب كل خطأ (`E0423`/`E0308`/`E0515`/`E0106`/`E0004`).
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تفسّر لماذا لا تكفي قائمة حظر نطاقات ضد `SSRF` وكيف يغلق تثبيت `SocketAddr` ثغرة `DNS Rebinding`.
 - [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و `API 2023` بدفاع معماري محدد في Rust.

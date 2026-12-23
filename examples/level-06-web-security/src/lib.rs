@@ -24,7 +24,8 @@
 //!   Path Traversal و Zip Slip، ترميز HTML، التحقق من Magic Bytes للصور، وتجريد بيانات EXIF.
 //! - [`protocol`] (الدروس 6.5 و 6.5ب و 6.5ج و 6.6): حارس SSRF (بما يشمل `169.254.169.254` و IPv4-mapped IPv6)،
 //!   مُدقّق تهريب HTTP (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`)، مطبّع مفتاح الكاش وسياسة `Cache-Control`/`Vary`،
-//!   حارس Open Redirect (بما فيه صدّ `/%5cevil.com` والترميز المزدوج)، ميزانية ومحلّل مقاطع وتفويض حقول GraphQL،
+//!   حارس Open Redirect (بما فيه صدّ `/%5cevil.com` والترميز المزدوج)، مدقّق [`protocol::WebhookVerifier`]
+//!   بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل، ميزانية ومحلّل مقاطع وتفويض حقول GraphQL،
 //!   وحارس حجز ذرّي متكافئ + `AtomicQuotaGuard` ضد تجاوز الحدود وسباقات التزامن.
 //!
 //! # مثال سريع

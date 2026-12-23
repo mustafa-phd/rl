@@ -4,8 +4,8 @@
 //! بصفر تبعيات خارجية (`std` فقط) وتحت `#![forbid(unsafe_code)]`:
 //! 1. **المصادقة وعزل المستأجرين (6.1 و 6.2):** فرض إتمام `MFA`، والتحقق من عزل `tenant_id`
 //!    مع إعادة `GatewayDecision::NotFound` (`404` لا `403`) عند التجاوز العابر للمستأجرين.
-//! 2. **حماية `CSRF` و `CORS` (6.3):** فحص `Fetch Metadata` وسياسة `CORS` وقائمة سماح `Origin`
-//!    للطلبات المغيِّرة للحالة.
+//! 2. **حماية `CSRF` و `CORS` (6.3):** فحص `Fetch Metadata` على جميع الطلبات (بعد توحيد اسم الطريقة إلى
+//!    أحرف ASCII كبيرة) وسياسة `CORS` وقائمة سماح `Origin` عند وجود ترويسة `origin`.
 //! 3. **الحقن والمسارات وتجاوز الترقيعات (6.4 و 6.6):** منع مسارات `/admin` المموَّهة لغير المشرفين،
 //!    وفحص مسار الرفع النسبي ضد `Path Traversal` / `Zip Slip`، والتحقق من `ORDER BY` بقائمة سماح مغلقة.
 //! 4. **البروتوكولات والكاش (6.5، 6.5ب، 6.5ج):** فحص عناوين `SSRF` للـ Webhooks، وفحص `Open Redirect`،
@@ -86,7 +86,7 @@ pub enum GatewayRejection {
     MfaRequired,
     /// وصول عابر للمستأجرين — يجب تعيينه إلى `404 Not Found` لمنع تعداد المستأجرين.
     NotFound,
-    /// محاولة وصول إلى مورد داخل نفس المستأجر دون ملكية أو صلاحية مشرف، أو مسار `/admin` لغير مشرف.
+    /// محاولة وصول غير مصادَق عليه إلى `target_resource`، أو إلى مورد داخل نفس المستأجر دون ملكية أو صلاحية مشرف، أو مسار `/admin` لغير مشرف.
     Forbidden,
     /// رفض `CSRF` (`Fetch Metadata`) أو أصل `Origin` غير صالح / خارج قائمة السماح.
     CsrfOrCorsBlocked,
@@ -120,14 +120,19 @@ impl std::error::Error for GatewayRejection {}
 ///    (بما يشمل محاولات التمويه مثل `/public/..;/admin` أو `/%61dmin`)، ارفض بـ
 ///    [`GatewayRejection::Forbidden`] ما لم يكن الفاعل مصادَقًا عليه بـ `mfa_verified == true`
 ///    ودوره `Role::Admin`.
-/// 2. **المصادقة وعزل المستأجرين:** عند وجود `actor`:
-///    - إذا كان `!actor.mfa_verified` -> [`GatewayRejection::MfaRequired`].
-///    - عند وجود `target_resource`:
-///      - إذا اختلف `actor.tenant_id != target.tenant_id` -> [`GatewayRejection::NotFound`] (`404` دائمًا، حتى للمشرف!).
-///      - إذا تطابق المستأجر ولم يكن الفاعل هو المالك ولا `Role::Admin` -> [`GatewayRejection::Forbidden`].
-/// 3. **دفاع `CSRF` و `CORS` للطلبات المغيِّرة للحالة (`POST`/`PUT`/`PATCH`/`DELETE`):**
-///    - تحقّق من سياسة `Fetch Metadata`؛ عند الرفض -> [`GatewayRejection::CsrfOrCorsBlocked`].
-///    - إذا وُجدت ترويسة `origin`: يجب أن تجتاز التحقق الصارم لـ `CORS` (مع `allow_credentials = true`)
+/// 2. **المصادقة وعزل المستأجرين:**
+///    - إذا كان `req.actor.is_none()` و `req.target_resource.is_some()` -> [`GatewayRejection::Forbidden`] (فشل مغلق لطلب مورد محمي بلا هوية).
+///    - عند وجود `actor`:
+///      - إذا كان `!actor.mfa_verified` -> [`GatewayRejection::MfaRequired`].
+///      - عند وجود `target_resource`:
+///        - إذا اختلف `actor.tenant_id != target.tenant_id` -> [`GatewayRejection::NotFound`] (`404` دائمًا، حتى للمشرف!).
+///        - إذا تطابق المستأجر ولم يكن الفاعل هو المالك ولا `Role::Admin` -> [`GatewayRejection::Forbidden`].
+/// 3. **دفاع `CSRF` و `CORS` لجميع الطلبات:**
+///    - حوّل `req.method` إلى أحرف ASCII كبيرة (`req.method.to_ascii_uppercase()`) ثم تحقّق من سياسة
+///      `Fetch Metadata` عبر `injection_csrf::verify_fetch_metadata` (ما يحظر طلبات `GET`/`HEAD` العابرة
+///      للمواقع غير الملاحية `cross-site` مع `mode != navigate` مع الإبقاء على التنقّل العام `navigate`)؛
+///      عند الرفض -> [`GatewayRejection::CsrfOrCorsBlocked`].
+///    - إذا وُجدت ترويسة `origin`: يجب أن تجتاز التحقق الصارم لـ `CORS` (`validate_cors_policy(origin, true)`)
 ///      وأن تطابق حرفيًا أحد الأصول في `policy.allowed_origins`؛ وإلا -> [`GatewayRejection::CsrfOrCorsBlocked`].
 /// 4. **حراسة المسار وحقن SQL:**
 ///    - عند وجود `upload_relative_path`: تحقّق منه داخل `policy.upload_root` دون `Path Traversal` أو `Zip Slip`؛
@@ -253,6 +258,23 @@ mod tests {
             evaluate_gateway(&same_tenant_bola, &policy),
             Err(GatewayRejection::Forbidden)
         );
+
+        // طلب GET مصادَق عليه يُقبل ولكن لا يولّد مفتاح كاش مشتركًا أبدًا (canonical_cache_key == None)
+        let mut auth_get = req;
+        auth_get.method = "GET";
+        auth_get.body_len = 0;
+        let auth_get_admitted =
+            evaluate_gateway(&auth_get, &policy).expect("authenticated GET must pass");
+        assert_eq!(auth_get_admitted.canonical_cache_key, None);
+
+        // طلب غير مصادَق عليه (actor: None) يستهدف موردًا محميًا (target_resource: Some) يُرفض بـ Forbidden
+        let mut unauth_resource = auth_get;
+        unauth_resource.actor = None;
+        unauth_resource.response_cache_control = Some("public, max-age=60");
+        assert_eq!(
+            evaluate_gateway(&unauth_resource, &policy),
+            Err(GatewayRejection::Forbidden)
+        );
     }
 
     #[test]
@@ -300,6 +322,38 @@ mod tests {
             mfa_verified: true,
         });
         assert!(evaluate_gateway(&admin_ok, &policy).is_ok());
+
+        // وصول غير مصادَق عليه أو لمشرف بلا MFA إلى /admin يُرفض بـ Forbidden
+        let mut unauth_admin = bypass_member;
+        unauth_admin.actor = None;
+        assert_eq!(
+            evaluate_gateway(&unauth_admin, &policy),
+            Err(GatewayRejection::Forbidden)
+        );
+
+        let mut admin_no_mfa = admin_ok;
+        admin_no_mfa.actor = Some(ActorContext {
+            mfa_verified: false,
+            ..admin_ok.actor.unwrap()
+        });
+        assert_eq!(
+            evaluate_gateway(&admin_no_mfa, &policy),
+            Err(GatewayRejection::Forbidden)
+        );
+
+        // Fetch Metadata يُطبَّق على GET أيضًا (بما فيها الأحرف الصغيرة): cross-site غير ملاحي يُرفض
+        for method in ["GET", "get"] {
+            let mut cross_site_get = base;
+            cross_site_get.method = method;
+            cross_site_get.body_len = 0;
+            cross_site_get.sec_fetch_site = Some("cross-site");
+            cross_site_get.sec_fetch_mode = Some("cors");
+            assert_eq!(
+                evaluate_gateway(&cross_site_get, &policy),
+                Err(GatewayRejection::CsrfOrCorsBlocked),
+                "must block cross-site non-navigate {method}"
+            );
+        }
     }
 
     #[test]
@@ -318,7 +372,7 @@ mod tests {
             );
         }
 
-        // Open Redirect: /%5cevil.com و //evil.com
+        // Open Redirect: /%5cevil.com و //evil.com تُرفض، بينما رابط https:// ضمن القائمة المسموحة يُقبل
         for bad_redir in ["/%5cevil.com", "//evil.com", "https://evil.com/phish"] {
             let mut req = base;
             req.redirect_target = Some(bad_redir);
@@ -328,6 +382,13 @@ mod tests {
                 "must block redirect {bad_redir}"
             );
         }
+
+        let mut allowed_https_redir = base;
+        allowed_https_redir.redirect_target = Some("https://docs.example.com/guide");
+        assert!(
+            evaluate_gateway(&allowed_https_redir, &policy).is_ok(),
+            "allowed https redirect host must pass"
+        );
 
         // Path Traversal و SQLi في ORDER BY
         let mut traversal = base;
@@ -375,6 +436,42 @@ mod tests {
         assert_eq!(
             admitted.canonical_cache_key.as_deref(),
             Some("GET https://app.example.com/docs/security?lang=ar&page=2")
+        );
+
+        // تطبيع الطرق بأحرف صغيرة ("get" و "head") إلى أحرف كبيرة في مفتاح الكاش
+        let mut lower_get = public_get;
+        lower_get.method = "get";
+        assert_eq!(
+            evaluate_gateway(&lower_get, &policy)
+                .expect("lowercase public get must pass")
+                .canonical_cache_key
+                .as_deref(),
+            Some("GET https://app.example.com/docs/security?lang=ar&page=2")
+        );
+
+        let mut lower_head = public_get;
+        lower_head.method = "head";
+        assert_eq!(
+            evaluate_gateway(&lower_head, &policy)
+                .expect("lowercase public head must pass")
+                .canonical_cache_key
+                .as_deref(),
+            Some("HEAD https://app.example.com/docs/security?lang=ar&page=2")
+        );
+
+        // Fat GET (جسم غير فارغ مع GET) وخداع الكاش بمسار حساس وامتداد ثابت يُرفضان
+        let mut fat_get = public_get;
+        fat_get.body_len = 16;
+        assert_eq!(
+            evaluate_gateway(&fat_get, &policy),
+            Err(GatewayRejection::CachePolicyViolation)
+        );
+
+        let mut cache_deception = public_get;
+        cache_deception.path = "/account/profile.css";
+        assert_eq!(
+            evaluate_gateway(&cache_deception, &policy),
+            Err(GatewayRejection::CachePolicyViolation)
         );
 
         // ترويسة تسميم غير مفهرَسة تُرفض

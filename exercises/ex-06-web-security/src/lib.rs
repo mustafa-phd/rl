@@ -78,6 +78,230 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
+    /// يزيل تعليقات Rust (`//...` و `/* ... */` المتداخلة) مع الحفاظ على السلاسل النصية العادية والخام.
+    fn strip_rust_comments(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        let mut block_depth = 0usize;
+
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+
+            // بداية تعليق سطري `//`
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+
+            // بداية تعليق كتلي `/*`
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+
+            // سلسلة نصية خام `r"..."` أو `r#"..."#`
+            if bytes[i] == b'r' {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    let hashes = j - (i + 1);
+                    let start = i;
+                    j += 1;
+                    while j < bytes.len() {
+                        if bytes[j] == b'"' {
+                            let mut k = j + 1;
+                            let mut matched = 0;
+                            while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                                matched += 1;
+                                k += 1;
+                            }
+                            if matched == hashes {
+                                out.push_str(&src[start..k]);
+                                i = k;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    if j >= bytes.len() {
+                        out.push_str(&src[start..]);
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            // سلسلة نصية عادية `"..."`
+            if bytes[i] == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push_str(&src[start..i]);
+                continue;
+            }
+
+            let ch = src[i..].chars().next().expect("valid UTF-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+
+        out
+    }
+
+    /// يضغط المسافات المتتالية إلى مسافة واحدة ويزيل المسافات المحيطة بـ `(`, `)`, `;` لتوحيد المطابقة.
+    fn compact_tokens(code: &str) -> String {
+        let mut out = String::with_capacity(code.len());
+        let mut prev_space = false;
+        for ch in code.chars() {
+            if ch.is_whitespace() {
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                if matches!(ch, '(' | ')' | ';') && out.ends_with(' ') {
+                    out.pop();
+                }
+                out.push(ch);
+                prev_space = matches!(ch, '(');
+            }
+        }
+        out
+    }
+
+    /// يتحقق من وجود ذراع مطابقة شاملة `_ =>` في شيفرة مجردة من التعليقات.
+    fn has_wildcard_match_arm(code: &str) -> bool {
+        let bytes = code.as_bytes();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'=' && bytes[i + 1] == b'>' {
+                let mut back = i;
+                while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+                    back -= 1;
+                }
+                if back > 0 && bytes[back - 1] == b'_' {
+                    let before_underscore = if back >= 2 { bytes[back - 2] } else { b' ' };
+                    if !before_underscore.is_ascii_alphanumeric() && before_underscore != b'_' {
+                        return true;
+                    }
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        false
+    }
+
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let stripped = strip_rust_comments(raw_src);
+        let compact = compact_tokens(&stripped);
+
+        match file_name {
+            "01_sealed_mfa_typestate.rs" => {
+                if !compact.contains("pub struct MfaVerified(());") {
+                    return Err(
+                        "انتهاك ثابت الإغلاق: يجب أن يبقى `pub struct MfaVerified(());` بحقل خاص (يُمنع `pub ()`)."
+                            .to_string(),
+                    );
+                }
+                if !stripped.contains("\"rotated:rot-sess-42\"") {
+                    return Err(
+                        "انتهاك تأكيدات التدريب: يجب الإبقاء على التحقق من `\"rotated:rot-sess-42\"`."
+                            .to_string(),
+                    );
+                }
+            }
+            "02_validated_origin_newtype.rs" => {
+                if !compact.contains("pub struct VerifiedOrigin(String);") {
+                    return Err(
+                        "انتهاك ثابت الإغلاق: يجب أن يبقى `pub struct VerifiedOrigin(String);` بحقل خاص (يُمنع `pub String`)."
+                            .to_string(),
+                    );
+                }
+                for required in [
+                    "\"ws-upgraded:https://app.example.com\"",
+                    "\"https://evil.example\"",
+                    "\"null\"",
+                ] {
+                    if !stripped.contains(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب: يجب الإبقاء على التحقق من {required}."
+                        ));
+                    }
+                }
+            }
+            "03_zero_copy_header_lifetime.rs" => {
+                for required in [
+                    "\"no-store, private\"",
+                    "no-cache=\"X-Foo, no-store, private\"",
+                    ".as_ptr()",
+                ] {
+                    if !stripped.contains(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب: يجب الإبقاء على فحص `{required}`."
+                        ));
+                    }
+                }
+            }
+            "04_exhaustive_policy_match.rs" => {
+                if has_wildcard_match_arm(&stripped) {
+                    return Err(
+                        "انتهاك التغطية الصريحة: يُمنع استخدام ذراع شاملة `_ =>` في التدريب 04؛ طابق كل حالات `FetchSite` صراحةً."
+                            .to_string(),
+                    );
+                }
+                for variant in [
+                    "FetchSite::SameOrigin",
+                    "FetchSite::SameSite",
+                    "FetchSite::CrossSite",
+                    "FetchSite::NoneHeader",
+                    "FetchSite::Unknown",
+                ] {
+                    if !stripped.contains(variant) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب: يجب الإبقاء على اختبار وتغطية `{variant}`."
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn drills_compile_and_pass() {
         let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
@@ -100,6 +324,13 @@ mod tests {
         let mut failures = Vec::new();
         for file_name in expected_drills {
             let src_path = drills_dir.join(file_name);
+            let raw_src =
+                fs::read_to_string(&src_path).expect("قراءة ملف التدريب للتحقق من ثوابته");
+            if let Err(msg) = verify_drill_source_invariants(file_name, &raw_src) {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
             let bin_name = file_name.trim_end_matches(".rs");
             let bin_path = out_dir.join(bin_name);
 
