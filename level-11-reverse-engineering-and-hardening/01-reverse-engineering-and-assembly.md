@@ -84,7 +84,7 @@ fn main() {}
 
 عند فتح ثنائي مجرَّد في Ghidra أو `objdump`، أول سؤال تطرحه على كل دالة هو: **أين تقع المعاملات، وأين تعود النتيجة، وما السجلات التي تحفظها الدالة؟**
 
-| البُعد | `x86_64` — **`System V AMD64`** (Linux / macOS / BSD) | `ARM64` — **`AAPCS64`** (Linux ARM64) |
+| البُعد | `x86_64` — **`System V AMD64`** (Linux / BSD) | `ARM64` — **`AAPCS64`** (Linux ARM64) |
 | --- | --- | --- |
 | **معاملات الأعداد والمؤشرات** | `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` (ثم المكدس من اليمين لليسار) | `x0`, `x1`, `x2`, `x3`, `x4`, `x5`, `x6`, `x7` (ثم المكدس) |
 | **معاملات الفاصلة العائمة / SIMD** | `xmm0..xmm7` | `v0..v7` (`d0..d7` / `s0..s7`) |
@@ -92,7 +92,7 @@ fn main() {}
 | **سجلات محفوظة عبر الاستدعاء (`Callee-Saved`)** | `rbx`, `rbp`, `r12`, `r13`, `r14`, `r15` (يجب على الدالة المستدعاة حفظها واستعادتها) | `x19..x28`، ومؤشر الإطار `x29` (`fp`)، ومؤشر المكدس `sp` |
 | **سجلات مؤقتة (`Caller-Saved`)** | `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8..r11` (يحق للدالة الكتابة فوقها بحرية) | `x0..x15` (`x16`/`x17` للرابط PLT، `x18` محجوز للمنصة؛ وتعليمة `bl` تكتب فوق `x30` (`lr`) فتحفظه الدوال غير الورقية فقط من أجل `ret` الخاصة بها) |
 | **محاذاة المكدس (`Stack Alignment`)** | `rsp` محاذًى لـ **16 بايت** قبل تعليمة `call` (تُدفع 8B عنوان العودة فيصبح `rsp % 16 == 8` عند دخول الدالة) | `sp` محاذًى لـ **16 بايت** دائمًا عند أي وصول للذاكرة (وإلا استثناء عتادي `Alignment Fault`) |
-| **المنطقة الحمراء (`Red Zone`)** | **128 بايت أسفل `rsp`** متاحة للدوال الورقية (Leaf) بلا تحريك `rsp` (ممنوعة في النواة عبر `-C no-redzone=yes` أو هدف مخصّص) | **لا توجد Red Zone** في Linux `AAPCS64` القياسي (توجد 128B في Darwin/macOS فقط) |
+| **المنطقة الحمراء (`Red Zone`)** | **128 بايت أسفل `rsp`** متاحة للدوال الورقية (Leaf) بلا تحريك `rsp` (ممنوعة في النواة عبر `-C no-redzone=yes` أو هدف مخصّص) | **لا توجد Red Zone** في Linux `AAPCS64` القياسي |
 
 ### تشريح مقدمة وخاتمة إطار المكدس (`Prologue` / `Epilogue`)
 
@@ -108,12 +108,28 @@ ret                        ; سحب عنوان العودة من rsp
 
 > **ملاحظة ميدانية:** في بناء `--release` قد يحذف LLVM مؤشر الإطار (`Frame Pointer Omission`) لتوفير سجل `rbp`/`x29`، فتختفي `push rbp` ويُخاطَب المكدس مباشرةً عبر إزاحات من `rsp`/`sp`. لتسهيل التتبع (`perf` و `DWARF`-less stack unwinding) في الإنتاج، فعّل `-C force-frame-pointers=yes`.
 
+يُظهر المخطط التالي كيف يرتبط إطار المكدس (`System V AMD64`) بمؤشر `&dyn Trait` السمين (`16B` في `rdi`/`rsi`) وجدول الدوال الافتراضية في قسم `.data.rel.ro`:
+
+```text
+  Stack (نمو نحو العناوين الأدنى)          Registers (System V AMD64)          .data.rel.ro (Vtable)
++-----------------------------------+      +----------------------+          +-------------------------+
+| Saved RIP (عنوان العودة)          |      | rdi = data_ptr       |----+     | +0x00: drop_in_place    |
++-----------------------------------+      | rsi = vtable_ptr     |----|---->| +0x08: size  (u64 LE)   |
+| Saved RBP  <--- rbp               |      | rdx = arg_1 (token)  |    |     | +0x10: align (2^k)      |
++-----------------------------------+      +----------------------+    |     | +0x18: method_0 (check) |
+| Local vars (32B) <--- rsp         |                                  |     +-------------------------+
++-----------------------------------+      Heap / Stack Object         |
+| Red Zone (128B للدوال الورقية)    |      +----------------------+    |
++-----------------------------------+      | Gate { key: u64 }    |<---+
+                                           +----------------------+
+```
+
 ### لماذا `extern "Rust"` غير مستقر ويُعيد ترتيب الحقول والمعاملات؟
 
 بالمقارنة مع C (`#[repr(C)]` و `extern "C"`):
 - **إعادة ترتيب حقول الهياكل (`Struct Field Reordering`):** في Rust الافتراضي (`#[repr(Rust)]`) يرتّب المترجم الحقول من الأكبر محاذاةً إلى الأصغر لتقليص حشو المحاذاة (`Padding`)، لذا قد لا تطابق إزاحة حقل في Ghidra ترتيبه في الكود المصدري.
 - **إعادة ترتيب وتفكيك المعاملات (`ScalarPair` / Register Packing):** قد يفكّك المترجم هيكلًا صغيرًا إلى سجلات متفرقة، أو يعيد ترتيب المعاملات لتقليل حركات `mov`، أو يُسقط معاملات غير مستخدمة (`ZST` مثل `()` و `PhantomData<T>` لا تستهلك أي سجل أو بايت!).
-- **متى يهمك ذلك؟** في الهندسة العكسية لا تفترض ترتيب حقول `struct` قياسي في Rust إلا إذا كان موسومًا بـ `#[repr(C)]`؛ وفي حدود FFI أو دوال التصدير الثابتة ثبّت العقد دائمًا بـ `extern "C"` و `#[repr(C)]`.
+- **متى يهمك ذلك وقواعد `unsafe_op_in_unsafe_fn` (Rust 2024)؟** ثبّت تخطيط الحقول بـ `#[repr(C)]` واتفاقية الاستدعاء بـ `extern "C"` عند حدود ABI، وفي **Rust 2024** يلزم حصر كل قراءة لمؤشر خام (`*const T`) داخل كتلة `unsafe { ... }` صريحة حتى لو كانت الدالة نفسها `unsafe fn`.
 
 ---
 
@@ -242,4 +258,4 @@ fn main() {
 - تحقق من كود الآلة الفعلي بـ `cargo-show-asm` و `objdump -dC` وفق اتفاقيتي `System V AMD64` و `AAPCS64`، وثبّت حدود ABI بـ `#[unsafe(no_mangle)]` + `extern "C"` + `#[repr(C)]`.
 - تذكّر أن `strip=symbols` لا يزيل `.rodata` ولا `panic_bounds_check`؛ اقرنه بـ `panic=abort` و `--remap-path-prefix` ولا تضع أي سر داخل الثنائي.
 
-**المصادر:** System V AMD64 ABI، ARM64 AAPCS64 Spec، [Rust Reference (ABI & Type Layout)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Inline Assembly](https://doc.rust-lang.org/reference/inline-assembly.html)، [`cargo-show-asm`](https://github.com/pacak/cargo-show-asm)، [Ghidra Docs](https://ghidra-sre.org/) | **السابق:** [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) | **التالي:** [11.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)، [ARM64 AAPCS64 Spec](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst)، [Rust Reference (ABI & Type Layout)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Inline Assembly](https://doc.rust-lang.org/reference/inline-assembly.html)، [`cargo-show-asm`](https://github.com/pacak/cargo-show-asm)، [Ghidra Docs](https://ghidra-sre.org/) | **السابق:** [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) | **التالي:** [11.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md) | **الدليل:** [دليل المستوى](./README.md)

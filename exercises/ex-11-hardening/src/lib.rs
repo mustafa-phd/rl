@@ -11,6 +11,10 @@
 //! 4. **أمن سلسلة التوريد والمراقبة الموزَّعة (درس 11.5):**
 //!    بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`)
 //!    ومحلّل ترويسة W3C `traceparent` مع نشر المقطع الفرعي (`child_traceparent`).
+//! 5. **مشروع المرحلة غير المحلول ([`milestone`]):** بوابة النشر والعزل المتكاملة
+//!    `HardenedReleaseGate` (`Pending -> Attested -> Admitted`).
+//! 6. **تدريبات تشخيص أخطاء المترجم (`drills/`):** 5 ملفات Rustlings-style مستقلة (`01` حتى `05`)
+//!    يختبرها `drills_compile_and_pass` تحت `rustc --edition 2024 -D warnings`.
 //!
 //! > **التمييز المنهجي عن `ex-09-constant-time`:** يمتلك المختبر `exercises/ex-09-constant-time`
 //! > (درس 9.2) المرجع الأساسي لبدائيات التشفير العامة (`ct_eq`، `ct_select`، `zeroize_bytes`،
@@ -31,21 +35,21 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
+pub mod milestone;
+
 // ============================================================================
 // الركيزة 1 (درس 11.1): الهندسة العكسية وبصمات ABI وتشويه الرموز وترويسة Vtable
 // ============================================================================
 
-/// دوّر القيمة `x` يسارًا بمقدار `n` بت عبر `u32::rotate_left`.
+/// دوّر القيمة `x` يسارًا بمقدار `n` بت مع التفاف الإزاحة بتردّد 32 (`n % 32`).
 ///
-/// - يلتف مقدار الإزاحة `n` تلقائيًا بتردّد 32 (`n % 32`)، بحيث تعطي `rotl32(0x8000_0001, 1)`
-///   و `rotl32(0x8000_0001, 33)` النتيجة نفسها (`0x0000_0003`).
 /// - **ملاحظة (Rust 2024):** في ثنائي مستقل أو حدّ FFI نستخدم `#[unsafe(no_mangle)] pub extern "C"`
 ///   لتثبيت الرمز واتفاقية الاستدعاء، لكنها مستبعدة هنا لأن الحزمة تفرض `#![forbid(unsafe_code)]`.
 pub fn rotl32(_x: u32, _n: u32) -> u32 {
-    todo!("أعد x.rotate_left(n)")
+    todo!("دوّر القيمة يسارًا مع التفاف الإزاحة بتردّد 32")
 }
 
-/// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`/`Mach-O`/`PE`.
+/// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManglingScheme {
     /// التشويه التقليدي (`legacy`) المشتق من Itanium C++ بالبادئة `_ZN`.
@@ -58,19 +62,13 @@ pub enum ManglingScheme {
 
 /// صنّف اسم رمز ثنائي حسب بنية تشويه رموز Rust.
 ///
-/// - إذا بدأ الرمز بـ `"_ZN"` أعد `ManglingScheme::Legacy`.
-/// - إذا بدأ الرمز بـ `"_R"` متبوعًا ببنية مسار `v0` صالحة وفق **RFC 2603** (وسم مسار جذري
-///   من `N`، `C`، `M`، `X`، `Y`، `I` متبوعًا بوسم/نطاق/رقم صالح مثل `_RNv...`، `_RINv...`،
-///   `_RIC...`، `_RC...`) أعد `ManglingScheme::V0`.
-/// - خلاف ذلك (مثل رموز C الخام `_READ` و `_RESET` و `_RUNTIME_INIT` أو `_R` المجرّدة)
-///   أعد `ManglingScheme::Unknown`.
+/// - يميّز بين `Legacy` (`_ZN...`) و `V0` وفق **RFC 2603** (بادئة `_R` متبوعةً ببنية مسار صالحة،
+///   وليس رموز C الخام مثل `_READ` أو `_RESET` أو `_RUNTIME_INIT`) و `Unknown`.
 ///
 /// > **ملاحظة:** هذه الدالة استدلال تصنيف سريع (`fast classification heuristic`) يُستخدم قبل
 /// > فك التشويه الكامل عبر `rustfilt` أو حزمة `rustc-demangle`.
 pub fn classify_rust_symbol(_symbol: &str) -> ManglingScheme {
-    todo!(
-        "تحقق من _ZN لـ Legacy ومن بنية RFC 2603 بعد _R (وسم مسار N/C/M/X/Y/I ووسم لاحق صالح) لـ V0"
-    )
+    todo!("صنّف الرمز بين Legacy و V0 وفق RFC 2603 و Unknown")
 }
 
 /// ترويسة جدول الدوال الافتراضية (`Vtable Header`) على معمارية 64-بت (أول 24 بايت في `.data.rel.ro`).
@@ -86,13 +84,9 @@ pub struct VtableHeader {
 
 /// فكّ ترميز ترويسة `VtableHeader` من شريحة بطول **24 بايت بالضبط** بترتيب Little-Endian دون `panic!`.
 ///
-/// - إذا لم يكن `bytes.len() == 24` (أقصر أو أطول من 24 بايت)، أعد `None`.
-/// - اقرأ ثلاثة أعداد `u64` بترتيب Little-Endian (`drop_ptr` في `0..8`، `size` في `8..16`، `align` في `16..24`).
-/// - تحقّق أن `align.is_power_of_two()` (يرفض الصفر والقيم التي ليست قوة للعدد 2) وإلا أعد `None`.
+/// - ارفض أي شريحة يختلف طولها عن 24 بايت أو أي محاذاة ليست قوة للعدد 2 بإعادة `None`.
 pub fn parse_vtable_header(_bytes: &[u8]) -> Option<VtableHeader> {
-    todo!(
-        "تحقق من طول 24 بايت بالضبط ثم فكّ 3 قيم u64 بـ from_le_bytes وتحقق من align.is_power_of_two()"
-    )
+    todo!("فكّ ترويسة VtableHeader بطول 24 بايت LE وتحقق من ثوابت المحاذاة")
 }
 
 // ============================================================================
@@ -102,40 +96,29 @@ pub fn parse_vtable_header(_bytes: &[u8]) -> Option<VtableHeader> {
 /// قارن بصمتين مثبَّتتين (`Noise_IK` / TLS Pinning وبصمات `SLSA` في `Artifact::verify`)
 /// بزمن ثابت دون خروج مبكر عند أول بايت مختلف.
 ///
-/// - إذا اختلف الطولان، أعد `false`.
-/// - وإلا راكم `diff |= a ^ b` على جميع البايتات ثم أعد `diff == 0`.
-///
 /// **الترابط والحدّ التعليمي:** للبدائيات التشفيرية العامة (`ct_eq`/`ct_select`) راجع مختبر
 /// `exercises/ex-09-constant-time` (درس 9.2). في الإنتاج اعتمد مباشرةً على `subtle::ConstantTimeEq`.
 pub fn verify_pinned_fingerprint(_expected: &[u8], _received: &[u8]) -> bool {
-    todo!("تحقق من تساوي الطولين ثم راكم XOR/OR على جميع البايتات دون خروج مبكر")
+    todo!("قارن البصمتين بزمن ثابت دون خروج مبكر عند اختلاف البايتات")
 }
 
 /// احسب قناع حدود خاليًا من الفروع وفق خوارزمية نواة Linux (`array_index_mask_nospec`).
 ///
 /// - عند `index < size` (مع `size <= isize::MAX as usize`) أعد `usize::MAX` (`!0usize`).
 /// - عند `size == 0` أو `index >= size` (بما يشمل `usize::MAX` و `(isize::MAX as usize) + 1`) أعد `0`.
-/// - الصيغة الدقيقة:
-///   `!((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize`
-/// - مرّر `index` و `size` عبر `std::hint::black_box` (مكافئ `OPTIMIZER_HIDE_VAR`) لمنع LLVM
-///   من اختزال القناع بعد فحص الحدود.
+/// - امنع المُحسِّن من اختزال القناع عبر حاجز اعتمادية بيانات مناسب (`black_box`).
 pub fn array_index_mask_nospec(_index: usize, _size: usize) -> usize {
-    todo!(
-        "طبّق قناع نواة Linux: !((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize"
-    )
+    todo!("احسب قناع حدود نواة Linux الخالي من الفروع لكل الحالات الحدية")
 }
 
 /// قراءة آمنة من أي شريحة `&[u8]` مع قناع حدود نواة Linux ضد التنفيذ التخميني (**Spectre v1**).
 ///
-/// - إذا كان `buf.is_empty() || idx >= buf.len()` أعد `None` (فحص `is_empty()` حاسم لأن الفهرس `0`
-///   نفسه خارج الحدود للشريحة الفارغة).
-/// - وإلا احسب `let mask = array_index_mask_nospec(idx, buf.len());` ثم أعد `Some(buf[idx & mask])`.
+/// - ارفض الشريحة الفارغة أو الفهرس خارج الحدود بإعادة `None` دون `panic!`.
+/// - قيّد الفهرسة داخليًا عبر [`array_index_mask_nospec`].
 ///
 /// **حدّ تعليمي:** `black_box` يمنع اختزال المُحسِّن؛ في أنوية الإنتاج (`unsafe`) يُدعَّم بحاجز عتادي (`sbb`/`cmov` أو `csdb`).
 pub fn spectre_safe_get(_buf: &[u8], _idx: usize) -> Option<u8> {
-    todo!(
-        "تحقق من buf.is_empty() || idx >= buf.len() ثم اقرأ عبر buf[idx & array_index_mask_nospec(idx, buf.len())]"
-    )
+    todo!("اقرأ من الشريحة بحماية حدود وقناع Spectre v1")
 }
 
 /// حارس نطاق مستعار (`Borrowed RAII Guard`) يغلف شريحة بايتات مملوكة للمستدعي (`&'a mut [u8]`)
@@ -164,7 +147,7 @@ impl<'a> SecretBuf<'a> {
 impl fmt::Debug for SecretBuf<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // ثابت مكسور عمدًا: يسرّب بايتات السر في سجلات التنقيح!
-        // أصلحه ليكتب "SecretBuf([REDACTED])" بدل محتوى البايتات.
+        // المطلوب: حجب المحتوى بالكامل بالصيغة "SecretBuf([REDACTED])".
         f.debug_tuple("SecretBuf").field(&self.bytes).finish()
     }
 }
@@ -172,10 +155,7 @@ impl fmt::Debug for SecretBuf<'_> {
 impl Drop for SecretBuf<'_> {
     fn drop(&mut self) {
         // ثابت مكسور عمدًا: يترك البايتات السرية في الذاكرة بعد انتهاء العمر!
-        // أصلحه عبر:
-        // self.bytes.fill(0);
-        // std::hint::black_box(&*self.bytes);
-        // std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        // المطلوب: تصفير كامل البايتات مع حاجز يمنع حذف الكتابة الميتة (DSE) تحت #![forbid(unsafe_code)].
         let _ = &mut self.bytes;
     }
 }
@@ -238,13 +218,10 @@ impl CgroupV2 {
 
     /// احجز ذاكرة (`kb`) وعمليات (`pids`) بشكل ذرّي وآمن من الفيضان.
     ///
-    /// - احسب `next_mem = self.mem_used_kb.checked_add(kb)` وتحقق أنه `<= self.mem_max_kb`،
-    ///   وإلا أعد `Err(CgroupError::MemoryLimitExceeded)`.
-    /// - احسب `next_pids = self.pids_used.checked_add(pids)` وتحقق أنه `<= self.pids_max`،
-    ///   وإلا أعد `Err(CgroupError::PidsLimitExceeded)`.
-    /// - **تراجع ذرّي:** لا تعدّل `self.mem_used_kb` أو `self.pids_used` إلا بعد نجاح الفحصين معًا!
+    /// - افحص سقف الذاكرة أولًا ثم سقف العمليات (مع حماية الفيضان العددي).
+    /// - **تراجع ذرّي:** لا تعدّل أي عدّاد داخلي إلا بعد نجاح الفحصين معًا.
     pub fn try_admit(&mut self, _kb: u64, _pids: u32) -> Result<(), CgroupError> {
-        todo!("احسب next_mem و next_pids بـ checked_add وحدّث الحقلين فقط بعد نجاح الفحصين")
+        todo!("نفّذ الحجز الذرّي الآمن من الفيضان لسقفي الذاكرة والعمليات")
     }
 }
 
@@ -296,21 +273,15 @@ impl IsolationPolicy {
 
     /// تحقّق من استيفاء جميع ضوابط العزل الأساسية قبل تشغيل الخدمة.
     ///
-    /// الترتيب المطلوب للتحقق:
-    /// 1. `drop_all_caps` -> وإلا `CapabilitiesNotDropped`
-    /// 2. `read_only_rootfs` -> وإلا `WritableRootfs`
-    /// 3. `memory_limit_bytes > 0` -> وإلا `UnboundedMemory`
-    /// 4. `pids_limit > 0` -> وإلا `UnboundedPids`
-    /// 5. `!allowed_syscalls.is_empty()` -> وإلا `EmptySyscallAllowlist`
+    /// الترتيب الإلزامي للتحقق: إسقاط القدرات، نظام ملفات جذري للقراءة فقط، سقف ذاكرة غير صفري،
+    /// سقف عمليات غير صفري، وقائمة `seccomp` غير فارغة.
     pub fn validate_baseline(&self) -> Result<(), PolicyViolation> {
-        todo!("تحقق من جميع ضوابط العزل الخمسة وأعد أول PolicyViolation عند الإخلال")
+        todo!("تحقق من ضوابط العزل الخمسة بالترتيب المحدّد")
     }
 
     /// افحص هل استدعاء النظام (`syscall`) موجود في قائمة `seccomp` البيضاء أم مرفوض.
-    ///
-    /// تلميح: إن لم يكن موجودًا في `self.allowed_syscalls` أعد `Err(PolicyViolation::DeniedSyscall(syscall.to_string()))`.
     pub fn check_syscall(&self, _syscall: &str) -> Result<(), PolicyViolation> {
-        todo!("تحقق من احتواء self.allowed_syscalls على syscall وإلا أعد DeniedSyscall")
+        todo!("افحص استدعاء النظام مقابل قائمة seccomp البيضاء")
     }
 }
 
@@ -384,23 +355,14 @@ impl Artifact<Unverified> {
         }
     }
 
-    /// تحقّق من تطابق اسم الثنائي والباني الموثوق وبصمة الثنائي للانتقال إلى `Artifact<ProvenanceVerified>`.
-    ///
-    /// - إن كان `self.name != att.artifact_name` أعد `Err(ProvenanceError::ArtifactNameMismatch)`
-    ///   (يمنع استبدال إثبات مصدر `Provenance Substitution` بين ثنائيين مختلفين).
-    /// - إن كان `att.trusted_builder.is_empty()` أو `builder != att.trusted_builder` أعد
-    ///   `Err(ProvenanceError::UntrustedBuilder)`.
-    /// - إن كانت البصمة فارغة أو لم تطابق `att.expected_sha256` عبر `verify_pinned_fingerprint`
-    ///   أعد `Err(ProvenanceError::DigestMismatch)`.
-    /// - عند النجاح انقل `name` و `sha256` إلى `Artifact<ProvenanceVerified>`.
+    /// تحقّق من تطابق اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة الثنائي (غير الفارغة وبزمن ثابت)
+    /// بالترتيب، للانتقال إلى `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
         _att: &SlsaAttestation,
         _builder: &str,
     ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-        todo!(
-            "تحقق من self.name == att.artifact_name ثم الباني الموثوق ثم قارن البصمتين بـ verify_pinned_fingerprint وانقل الحالة"
-        )
+        todo!("تحقق من ثوابت SLSA بالترتيب وانتقل إلى Artifact<ProvenanceVerified>")
     }
 }
 
@@ -431,25 +393,17 @@ pub struct TraceContext {
 
 /// حلّل ترويسة W3C `traceparent` بصيغة `00-<trace-id>-<parent-id>-<flags>` دون `panic!`.
 ///
-/// شروط الصحة:
-/// - 4 أجزاء بالضبط مفصولة بـ `'-'` (لا أجزاء ناقصة ولا إضافية).
-/// - الإصدار يساوي `"00"`.
-/// - `trace-id`: 32 محرفًا ست عشريًا صغيرًا (`0-9` أو `a-f`) وليست جميعها أصفارًا.
-/// - `parent-id`: 16 محرفًا ست عشريًا صغيرًا (`0-9` أو `a-f`) وليست جميعها أصفارًا.
-/// - `flags`: محرفان ست عشريان صغيران (`0-9` أو `a-f`).
+/// يلتزم بصرامة مواصفة **W3C Trace Context Level 1** (الإصدار `00`، 4 أجزاء بالضبط، محارف ست عشرية
+/// صغيرة فقط `0-9`/`a-f`، ورفض المعرّفات الصفرية بالكامل).
 pub fn parse_traceparent(_header: &str) -> Option<TraceContext> {
-    todo!("قسّم الترويسة بـ '-' وتحقق من الإصدار والأطوال والأحرف الست عشرية الصغيرة وعدم الصفرية")
+    todo!("حلّل ترويسة W3C traceparent بصرامة كاملة دون panic")
 }
 
 impl TraceContext {
-    /// أنشئ ترويسة `traceparent` لمقطع فرعي جديد يحافظ على `trace_id` و `flags` ويستبدل `parent_id`.
-    ///
-    /// - تحقّق أن `child_span_id` بطول 16 محرفًا ست عشريًا صغيرًا وليست جميعها أصفارًا، وإلا أعد `None`.
-    /// - عند الصحة أعد `Some(format!("00-{}-{}-{}", self.trace_id, child_span_id, self.flags))`.
+    /// أنشئ ترويسة `traceparent` لمقطع فرعي جديد يحافظ على `trace_id` و `flags` ويستبدل `parent_id`
+    /// بعد التحقق من صلاحية `child_span_id` (16 محرفًا ست عشريًا صغيرًا غير صفري).
     pub fn child_traceparent(&self, _child_span_id: &str) -> Option<String> {
-        todo!(
-            "تحقق من صلاحية child_span_id ثم نسّق ترويسة المقطع الفرعي مع الحفاظ على trace_id و flags"
-        )
+        todo!("تحقق من صلاحية child_span_id وأنتج ترويسة المقطع الفرعي")
     }
 }
 
@@ -461,7 +415,10 @@ mod tests {
     fn rotl32_rotates_bits_and_wraps_shift_amount() {
         assert_eq!(rotl32(0x8000_0001, 1), 0x0000_0003);
         assert_eq!(rotl32(0x8000_0001, 33), 0x0000_0003);
+        assert_eq!(rotl32(0x0000_0001, 31), 0x8000_0000);
+        assert_eq!(rotl32(0x8000_0000, 1), 0x0000_0001);
         assert_eq!(rotl32(0x1234_5678, 8), 0x3456_7812);
+        assert_eq!(rotl32(0x1234_5678, 100), 0x2345_6781);
         assert_eq!(rotl32(0xDEAD_BEEF, 0), 0xDEAD_BEEF);
         assert_eq!(rotl32(0xDEAD_BEEF, 32), 0xDEAD_BEEF);
     }
@@ -553,19 +510,29 @@ mod tests {
         too_long[..24].copy_from_slice(&raw);
         assert_eq!(parse_vtable_header(&too_long), None);
 
-        // محاذاة صفرية أو ليست قوة للعدد 2 تُرفض
+        // محاذاة صفرية أو ليست قوة للعدد 2 تُرفض، بينما قوى العدد 2 الكبيرة تُقبل
+        let mut big_align = raw;
+        big_align[16..24].copy_from_slice(&(1u64 << 63).to_le_bytes());
+        assert_eq!(
+            parse_vtable_header(&big_align).map(|h| h.align),
+            Some(1u64 << 63)
+        );
+
         let mut zero_align = raw;
         zero_align[16..24].copy_from_slice(&0u64.to_le_bytes());
         assert_eq!(parse_vtable_header(&zero_align), None);
 
-        let mut bad_align = raw;
-        bad_align[16..24].copy_from_slice(&6u64.to_le_bytes());
-        assert_eq!(parse_vtable_header(&bad_align), None);
+        for bad in [3u64, 6, 12, u64::MAX] {
+            let mut bad_align = raw;
+            bad_align[16..24].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(parse_vtable_header(&bad_align), None);
+        }
     }
 
     #[test]
     fn verify_pinned_fingerprint_compares_bytes_and_lengths() {
         assert!(verify_pinned_fingerprint(b"", b""));
+        assert!(!verify_pinned_fingerprint(b"", b"\0"));
         assert!(verify_pinned_fingerprint(
             b"pinned-ed25519-fp",
             b"pinned-ed25519-fp"
@@ -576,25 +543,39 @@ mod tests {
         ));
         assert!(!verify_pinned_fingerprint(
             b"pinned-ed25519-fp",
+            b"pinned-Xd25519-fp"
+        ));
+        assert!(!verify_pinned_fingerprint(
+            b"pinned-ed25519-fp",
             b"pinned-ed25519-fX"
         ));
         assert!(!verify_pinned_fingerprint(b"short", b"longer"));
+        assert!(!verify_pinned_fingerprint(b"abc", b"abcd"));
     }
 
     #[test]
     fn array_index_mask_nospec_handles_empty_bounds_and_high_bit_indices() {
         let sign_bit = (isize::MAX as usize) + 1;
 
-        for idx in [0, 1, isize::MAX as usize, sign_bit, usize::MAX] {
+        for idx in [
+            0,
+            1,
+            isize::MAX as usize,
+            sign_bit,
+            usize::MAX - 1,
+            usize::MAX,
+        ] {
             assert_eq!(array_index_mask_nospec(idx, 0), 0);
         }
 
-        for size in [1usize, 5, 8] {
+        for size in [1usize, 2, 3, 5, 8, 17] {
             assert_eq!(array_index_mask_nospec(0, size), usize::MAX);
             assert_eq!(array_index_mask_nospec(size - 1, size), usize::MAX);
             assert_eq!(array_index_mask_nospec(size, size), 0);
             assert_eq!(array_index_mask_nospec(size + 1, size), 0);
+            assert_eq!(array_index_mask_nospec(isize::MAX as usize, size), 0);
             assert_eq!(array_index_mask_nospec(sign_bit, size), 0);
+            assert_eq!(array_index_mask_nospec(usize::MAX - 1, size), 0);
             assert_eq!(array_index_mask_nospec(usize::MAX, size), 0);
         }
     }
@@ -630,10 +611,19 @@ mod tests {
             let secret = SecretBuf::new(&mut backing);
             assert_eq!(secret.as_bytes(), &[0xDE, 0xAD, 0xBE, 0xEF]);
             let dbg = format!("{secret:?}");
+            let pretty = format!("{secret:#?}");
             assert_eq!(dbg, "SecretBuf([REDACTED])");
+            assert_eq!(pretty, "SecretBuf([REDACTED])");
             assert!(!dbg.contains("222")); // 0xDE == 222 لا يجب أن يتسرّب
         }
         assert_eq!(backing, [0u8; 4]);
+
+        let mut empty: [u8; 0] = [];
+        {
+            let secret = SecretBuf::new(&mut empty);
+            assert_eq!(secret.as_bytes(), &[]);
+            assert_eq!(format!("{secret:?}"), "SecretBuf([REDACTED])");
+        }
     }
 
     #[test]
@@ -670,9 +660,11 @@ mod tests {
         );
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (8_192, 4));
 
-        // الوصول الدقيق إلى الحدّين الأقصيين ينجح
+        // الوصول الدقيق إلى الحدّين الأقصيين ينجح، والحجز الصفري ينجح حتى عند الامتلاء
         assert_eq!(cg.try_admit(65_536 - 8_192, 12), Ok(()));
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (65_536, 16));
+        assert_eq!(cg.try_admit(0, 0), Ok(()));
+        assert_eq!(cg.try_admit(1, 1), Err(CgroupError::MemoryLimitExceeded));
     }
 
     #[test]
@@ -869,6 +861,76 @@ mod tests {
         assert_eq!(
             parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"),
             None
+        );
+        assert_eq!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n"),
+            None
+        );
+        assert_eq!(
+            parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+            None
+        );
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_sealed_artifact_typestate.rs",
+            "02_repr_c_and_rust2024_unsafe.rs",
+            "03_uring_buffer_lifetime_escape.rs",
+            "04_non_cloneable_hsm_handle.rs",
+            "05_rodata_immutability_and_nospec.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_11_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let stem = file_name.trim_end_matches(".rs");
+            let out_path = out_dir.join(stem);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&out_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&out_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
         );
     }
 }

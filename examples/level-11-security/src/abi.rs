@@ -15,7 +15,7 @@ pub const fn rotl32(x: u32, n: u32) -> u32 {
     x.rotate_left(n)
 }
 
-/// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`/`Mach-O`/`PE`.
+/// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManglingScheme {
     /// التشويه التقليدي (`legacy`) المشتق من Itanium C++ بالبادئة `_ZN`.
