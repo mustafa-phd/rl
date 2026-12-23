@@ -98,7 +98,7 @@ proptest! {
 
     // استراتيجية تعبير نمطي (Regex Strategy) لتوليد نصوص متنوعة واختبار Idempotence
     #[test]
-    fn slug_is_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
+    fn canonicalize_slug_is_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
         let once = canonicalize_slug(&s);
         prop_assert_eq!(canonicalize_slug(&once), once);
     }
