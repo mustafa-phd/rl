@@ -7,6 +7,27 @@ use core::sync::atomic::{Ordering, fence};
 
 /// غلاف سجل MMIO محاكى في الذاكرة (RAM) يعتمد على `UnsafeCell<T>` لمنع المحسّن (LLVM)
 /// من افتراض ثبات القيمة خلف `&self` أو حذف/دمج القراءات والكتابات.
+///
+/// يثبت اختبار `compile_fail` أن `VolatileReg<u32>` هو `!Sync` ولا يمكن مشاركته عبر الخيوط بلا مزامنة:
+///
+/// ```compile_fail,E0277
+/// use level_10_nostd::VolatileReg;
+///
+/// fn assert_sync<T: Sync>() {}
+/// // ❌ خطأ ترجمة E0277: `VolatileReg<u32>` يحتوي `UnsafeCell<u32>` لذا هو `!Sync`
+/// assert_sync::<VolatileReg<u32>>();
+/// ```
+///
+/// كما يثبت أن الكتابة تتطلب مرجعًا حصريًا `&mut self` ولا تُقبل عبر مرجع مشترك `&self`:
+///
+/// ```compile_fail,E0596
+/// use level_10_nostd::VolatileReg;
+///
+/// let reg = VolatileReg::new(0u32);
+/// let shared: &VolatileReg<u32> = &reg;
+/// // ❌ خطأ ترجمة E0596: `write` تتطلب `&mut self` لمنع الكتابة المتزامنة غير المنسّقة
+/// shared.write(1);
+/// ```
 #[repr(transparent)]
 pub struct VolatileReg<T>(UnsafeCell<T>);
 
@@ -56,6 +77,7 @@ impl VolatileReg<u32> {
     /// ينتظر جاهزية أي بت من `mask` ضمن سقف محاولات محدود `max_polls` لمنع التعليق الأبدي.
     ///
     /// يعيد `false` فورًا دون قراءة السجل إذا كان `max_polls == 0`.
+    #[must_use]
     pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
         for _ in 0..max_polls {
             if (self.read() & mask) != 0 {
@@ -69,6 +91,7 @@ impl VolatileReg<u32> {
 
 /// غلاف توافقي يفوّض إلى [`VolatileReg::wait_ready`] لانتظار جاهزية بتّات الحالة
 /// ضمن سقف محاولات محدود لمنع التعليق الأبدي.
+#[must_use]
 pub fn wait_ready(status_reg: &VolatileReg<u32>, mask: u32, max_polls: usize) -> bool {
     status_reg.wait_ready(mask, max_polls)
 }

@@ -65,6 +65,9 @@ version = "0.1.0"
 [[package]]
 name = "ex-10-nostd-mmio"
 version = "0.1.0"
+dependencies = [
+ "rl-test-utils",
+]
 
 [[package]]
 name = "ex-11-hardening"

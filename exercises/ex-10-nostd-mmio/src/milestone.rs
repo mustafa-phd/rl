@@ -269,8 +269,7 @@ mod tests {
             .join("milestone.rs");
         let raw_src =
             std::fs::read_to_string(&path).expect("قراءة src/milestone.rs للتحقق من التفويض");
-        let prod_src = crate::source_guards::production_source(&raw_src);
-        crate::source_guards::strip_comments_and_literals(prod_src)
+        rl_test_utils::source_guards::production_source(&raw_src)
     }
 
     const ALLOWED_READ: SeccompData = SeccompData {
@@ -333,18 +332,25 @@ mod tests {
         );
 
         // حراس منع الاختصارات: ثوابت الحزمة وتفويض `inspect_packet` إلى `eval_seccomp_filter` و`xdp_filter_packet`
-        crate::source_guards::assert_crate_safety_invariants();
-        let stripped = read_milestone_prod_stripped();
-        let inspect_body = crate::source_guards::extract_fn_body(&stripped, "inspect_packet")
-            .expect("تعذّر استخراج جسم `TelemetryGate::inspect_packet` من `src/milestone.rs`");
-        assert!(
-            inspect_body.contains("eval_seccomp_filter"),
-            "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `eval_seccomp_filter`."
-        );
-        assert!(
-            inspect_body.contains("xdp_filter_packet"),
-            "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `xdp_filter_packet`."
-        );
+        crate::assert_crate_safety_invariants();
+        let prod_masked = read_milestone_prod_stripped();
+        if let Err(msg) = crate::verify_unique_fn_calls(
+            &prod_masked,
+            "src/milestone.rs",
+            "inspect_packet",
+            &[
+                (
+                    "eval_seccomp_filter",
+                    "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `eval_seccomp_filter(...)`.",
+                ),
+                (
+                    "xdp_filter_packet",
+                    "انتهاك التفويض: يجب أن تستدعي `inspect_packet` الدالة `xdp_filter_packet(...)`.",
+                ),
+            ],
+        ) {
+            panic!("{msg}");
+        }
     }
 
     #[test]
@@ -423,20 +429,25 @@ mod tests {
         );
 
         // حراس منع الاختصارات: ثوابت الحزمة وتفويض `authorize_artifact_path` إلى `eval_seccomp_filter` و`validate_landlock_rel_path`
-        crate::source_guards::assert_crate_safety_invariants();
-        let stripped = read_milestone_prod_stripped();
-        let auth_body = crate::source_guards::extract_fn_body(&stripped, "authorize_artifact_path")
-            .expect(
-                "تعذّر استخراج جسم `TelemetryGate::authorize_artifact_path` من `src/milestone.rs`",
-            );
-        assert!(
-            auth_body.contains("eval_seccomp_filter"),
-            "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `eval_seccomp_filter`."
-        );
-        assert!(
-            auth_body.contains("validate_landlock_rel_path"),
-            "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `validate_landlock_rel_path`."
-        );
+        crate::assert_crate_safety_invariants();
+        let prod_masked = read_milestone_prod_stripped();
+        if let Err(msg) = crate::verify_unique_fn_calls(
+            &prod_masked,
+            "src/milestone.rs",
+            "authorize_artifact_path",
+            &[
+                (
+                    "eval_seccomp_filter",
+                    "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `eval_seccomp_filter(...)`.",
+                ),
+                (
+                    "validate_landlock_rel_path",
+                    "انتهاك التفويض: يجب أن تستدعي `authorize_artifact_path` الدالة `validate_landlock_rel_path(...)`.",
+                ),
+            ],
+        ) {
+            panic!("{msg}");
+        }
     }
 
     #[test]

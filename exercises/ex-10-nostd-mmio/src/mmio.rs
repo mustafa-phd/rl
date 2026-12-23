@@ -36,6 +36,27 @@ mod cell {
 ///
 /// ملاحظة معمارية: `UnsafeCell<T>` يجعل النوع `!Sync` تلقائيًا وهو سليم تحت Miri
 /// لاختبارات المحاكاة؛ أما على عتاد Bare-Metal حقيقي فيُستخدم عنوان خام `*mut T`.
+///
+/// يثبت اختبار `compile_fail` أن `VolatileReg<u32>` هو `!Sync` ولا يمكن مشاركته عبر الخيوط بلا مزامنة:
+///
+/// ```compile_fail,E0277
+/// use ex_10_nostd_mmio::VolatileReg;
+///
+/// fn assert_sync<T: Sync>() {}
+/// // ❌ خطأ ترجمة E0277: `VolatileReg<u32>` يحتوي `UnsafeCell<u32>` لذا هو `!Sync`
+/// assert_sync::<VolatileReg<u32>>();
+/// ```
+///
+/// كما يثبت أن الكتابة تتطلب مرجعًا حصريًا `&mut self` ولا تُقبل عبر مرجع مشترك `&self`:
+///
+/// ```compile_fail,E0596
+/// use ex_10_nostd_mmio::VolatileReg;
+///
+/// let reg = VolatileReg::new(0u32);
+/// let shared: &VolatileReg<u32> = &reg;
+/// // ❌ خطأ ترجمة E0596: `write` تتطلب `&mut self` لمنع الكتابة المتزامنة غير المنسّقة
+/// shared.write(1);
+/// ```
 #[repr(transparent)]
 pub struct VolatileReg<T>(cell::RegCell<T>);
 
@@ -100,6 +121,7 @@ impl VolatileReg<u32> {
     ///   الخام خارج الحلقة) حتى يرصُد خطّاف الاختبار في `RegCell::get()` كل دورة استطلاع،
     ///   وأعد `true` فور تفعيل أي بت من `mask`.
     /// - استخدم إشارة تخفيف الانتظار النشط للمعالج بين الدورات، وأعد `false` عند استنفاد الميزانية لمنع التعليق الأبدي.
+    #[must_use]
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
         todo!("نفّذ الانتظار المحدود بـ max_polls مع قراءة متطايرة وتخفيف الانتظار النشط")
@@ -214,30 +236,41 @@ mod tests {
         ctrl.clear_bits(1 << 7);
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
 
-        // حارس منع الاختصارات على شيفرة الإنتاج في `src/mmio.rs` (قبل `#[cfg(test)]`)
+        // حارس منع الاختصارات على شيفرة الإنتاج في `src/mmio.rs` (بعد حجب التعليقات والنصوص وتجريد `#[cfg(test)]`)
         let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("mmio.rs");
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من ثوابت MMIO");
-        let prod_src = crate::source_guards::production_source(&raw_src);
-        let stripped = crate::source_guards::strip_comments_and_literals(prod_src);
+        let prod_masked = rl_test_utils::source_guards::production_source(&raw_src);
 
-        let read_body = crate::source_guards::extract_fn_body(&stripped, "read")
-            .expect("تعذّر استخراج جسم `VolatileReg::read` من `src/mmio.rs`");
-        assert!(
-            read_body.contains("read_volatile"),
-            "انتهاك MMIO: يجب أن تستخدم `VolatileReg::read` الدالة `read_volatile` بدل فك المرجعية الخام."
-        );
+        if let Err(msg) = crate::verify_unique_fn_calls(
+            &prod_masked,
+            "src/mmio.rs",
+            "read",
+            &[(
+                "read_volatile",
+                "انتهاك MMIO: يجب أن تستدعي `VolatileReg::read` الدالة `read_volatile(...)` بدل فك المرجعية الخام.",
+            )],
+        ) {
+            panic!("{msg}");
+        }
 
-        let write_body = crate::source_guards::extract_fn_body(&stripped, "write")
-            .expect("تعذّر استخراج جسم `VolatileReg::write` من `src/mmio.rs`");
-        assert!(
-            write_body.contains("write_volatile"),
-            "انتهاك MMIO: يجب أن تستخدم `VolatileReg::write` الدالة `write_volatile` بدل الكتابة غير المتطايرة."
-        );
+        if let Err(msg) = crate::verify_unique_fn_calls(
+            &prod_masked,
+            "src/mmio.rs",
+            "write",
+            &[(
+                "write_volatile",
+                "انتهاك MMIO: يجب أن تستدعي `VolatileReg::write` الدالة `write_volatile(...)` بدل الكتابة غير المتطايرة.",
+            )],
+        ) {
+            panic!("{msg}");
+        }
 
-        if let Err(msg) = crate::source_guards::check_safety_comments_for_unsafe_blocks(prod_src) {
+        if let Err(msg) =
+            rl_test_utils::source_guards::check_safety_comments_for_unsafe_blocks(&raw_src)
+        {
             panic!("src/mmio.rs: {msg}");
         }
     }
@@ -282,20 +315,24 @@ mod tests {
         assert!(!shared.wait_ready(DMA_EN, 4));
         assert!(!shared.wait_ready(TX_READY, 0));
 
-        // حارس منع الاختصارات: التحقق من استخدام `spin_loop` داخل `VolatileReg::wait_ready`
+        // حارس منع الاختصارات: التحقق من استدعاء `spin_loop()` داخل `VolatileReg::wait_ready`
         let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
             .join("mmio.rs");
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من spin_loop");
-        let prod_src = crate::source_guards::production_source(&raw_src);
-        let stripped = crate::source_guards::strip_comments_and_literals(prod_src);
+        let prod_masked = rl_test_utils::source_guards::production_source(&raw_src);
 
-        let wait_body = crate::source_guards::extract_fn_body(&stripped, "wait_ready")
-            .expect("تعذّر استخراج جسم `VolatileReg::wait_ready` من `src/mmio.rs`");
-        assert!(
-            wait_body.contains("spin_loop"),
-            "انتهاك الانتظار النشط: يجب استدعاء `core::hint::spin_loop()` داخل `VolatileReg::wait_ready`."
-        );
+        if let Err(msg) = crate::verify_unique_fn_calls(
+            &prod_masked,
+            "src/mmio.rs",
+            "wait_ready",
+            &[(
+                "spin_loop",
+                "انتهاك الانتظار النشط: يجب استدعاء `core::hint::spin_loop()` داخل `VolatileReg::wait_ready`.",
+            )],
+        ) {
+            panic!("{msg}");
+        }
     }
 }
