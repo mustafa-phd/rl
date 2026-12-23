@@ -283,18 +283,18 @@ where
     /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
     pub fn load_many(&mut self, keys: &[K]) -> Vec<Option<V>> {
         let mut missing = Vec::new();
-        let mut seen_missing = HashSet::new();
+        let mut seen_missing: HashSet<&K> = HashSet::new();
         for key in keys {
-            if !self.cache.contains_key(key) && seen_missing.insert(key.clone()) {
+            if !self.cache.contains_key(key) && seen_missing.insert(key) {
                 missing.push(key.clone());
             }
         }
 
         if !missing.is_empty() {
             self.batch_calls += 1;
-            let loaded = (self.batch_fn)(&missing);
+            let mut loaded = (self.batch_fn)(&missing);
             for key in missing {
-                let val = loaded.get(&key).cloned();
+                let val = loaded.remove(&key);
                 self.cache.insert(key, val);
             }
         }
@@ -630,5 +630,110 @@ mod tests {
         handle
             .join()
             .expect("deep linear fragment chain overflowed or panicked on 512 KiB stack");
+    }
+
+    #[test]
+    fn request_batch_loader_minimizes_key_and_value_clones() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct CountedKey {
+            id: u64,
+            clones: Arc<AtomicUsize>,
+        }
+
+        impl PartialEq for CountedKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        impl Eq for CountedKey {}
+
+        impl Hash for CountedKey {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+
+        impl Clone for CountedKey {
+            fn clone(&self) -> Self {
+                self.clones.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    id: self.id,
+                    clones: Arc::clone(&self.clones),
+                }
+            }
+        }
+
+        #[derive(Debug)]
+        struct CountedValue {
+            label: &'static str,
+            clones: Arc<AtomicUsize>,
+        }
+
+        impl Clone for CountedValue {
+            fn clone(&self) -> Self {
+                self.clones.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    label: self.label,
+                    clones: Arc::clone(&self.clones),
+                }
+            }
+        }
+
+        let key_clones = Arc::new(AtomicUsize::new(0));
+        let val_clones = Arc::new(AtomicUsize::new(0));
+        let mk_key = |id| CountedKey {
+            id,
+            clones: Arc::clone(&key_clones),
+        };
+        let batch_val_clones = Arc::clone(&val_clones);
+
+        let mut loader = RequestBatchLoader::new(move |missing: &[CountedKey]| {
+            missing
+                .iter()
+                .filter_map(|k| {
+                    let label = match k.id {
+                        1 => "Alice",
+                        2 => "Bob",
+                        3 => "Carol",
+                        _ => return None,
+                    };
+                    Some((
+                        CountedKey {
+                            id: k.id,
+                            clones: Arc::clone(&k.clones),
+                        },
+                        CountedValue {
+                            label,
+                            clones: Arc::clone(&batch_val_clones),
+                        },
+                    ))
+                })
+                .collect()
+        });
+
+        // 5 مفاتيح فيها 3 مفاتيح فريدة مفقودة: 3 نسخ مفاتيح فقط (مرة لكل مفتاح فريد)
+        // و0 نسخ قيم عند الإدراج في الكاش (5 نسخ فقط لمتجه الإرجاع)
+        let batch = [mk_key(1), mk_key(2), mk_key(1), mk_key(3), mk_key(2)];
+        let results = loader.load_many(&batch);
+        assert_eq!(results.len(), 5);
+        assert_eq!(results[0].as_ref().unwrap().label, "Alice");
+        assert_eq!(results[1].as_ref().unwrap().label, "Bob");
+        assert_eq!(results[3].as_ref().unwrap().label, "Carol");
+        assert_eq!(loader.batch_calls(), 1);
+        assert_eq!(key_clones.load(Ordering::Relaxed), 3);
+        assert_eq!(val_clones.load(Ordering::Relaxed), 5);
+
+        // استدعاء ثانٍ من الكاش: 0 نسخ مفاتيح إضافية ونسختان فقط للقيم المُعادة
+        let cached = loader.load_many(&[mk_key(1), mk_key(3)]);
+        assert_eq!(cached.len(), 2);
+        assert_eq!(loader.batch_calls(), 1);
+        assert_eq!(key_clones.load(Ordering::Relaxed), 3);
+        assert_eq!(val_clones.load(Ordering::Relaxed), 7);
     }
 }

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hint::black_box;
+use std::sync::Arc;
 
 pub use secret_primitives::CtDigest32;
 use secret_primitives::SecretString;
@@ -124,14 +125,52 @@ impl<'a> ParsedApiKey<'a> {
     }
 }
 
+/// بادئة بيئة مفتاح API المعتمدة (`sk_live` أو `sk_test`) بنوع `Copy` بلا تخصيص كومة.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EnvPrefix {
+    Live,
+    Test,
+}
+
+impl EnvPrefix {
+    /// يعيد التمثيل النصي الثابت للبادئة.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "sk_live",
+            Self::Test => "sk_test",
+        }
+    }
+
+    /// يحلّل بادئة البيئة النصية إلى [`EnvPrefix`] أو يعيد [`ApiKeyError::MalformedFormat`].
+    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
+        match raw {
+            "sk_live" => Ok(Self::Live),
+            "sk_test" => Ok(Self::Test),
+            _ => Err(ApiKeyError::MalformedFormat),
+        }
+    }
+}
+
+impl fmt::Debug for EnvPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for EnvPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// سجل مفتاح API المخزّن في قاعدة البيانات (بصمة `HMAC-SHA256` فقط — صفر نص خام!).
 #[derive(Debug, Clone)]
 pub struct ApiKeyRecord {
-    pub key_id: String,
-    pub owner_id: String,
-    pub env_prefix: String,
+    pub key_id: Arc<str>,
+    pub owner_id: Arc<str>,
+    pub env_prefix: EnvPrefix,
     pub digest: CtDigest32,
-    pub scopes: HashSet<String>,
+    pub scopes: Arc<HashSet<String>>,
     pub expires_at_unix: Option<u64>,
     pub revoked: bool,
 }
@@ -147,7 +186,7 @@ pub struct VerifiedApiKey<'a> {
 /// مخزن مفاتيح API يدعم البحث بـ `O(1)` عبر `key_id`، التحقق ثابت الزمن، وتدوير المفاتيح بلا توقف.
 pub struct ApiKeyStore {
     pepper: ApiKeyPepper,
-    records: HashMap<String, ApiKeyRecord>,
+    records: HashMap<Arc<str>, ApiKeyRecord>,
 }
 
 impl fmt::Debug for ApiKeyStore {
@@ -168,6 +207,42 @@ impl ApiKeyStore {
         }
     }
 
+    fn insert_new_key(
+        &mut self,
+        env_prefix: EnvPrefix,
+        key_id: &str,
+        owner_id: Arc<str>,
+        secret_entropy: &[u8; MIN_API_KEY_SECRET_BYTES],
+        scopes: Arc<HashSet<String>>,
+        expires_at_unix: Option<u64>,
+    ) -> Result<IssuedApiKey, ApiKeyError> {
+        if !is_valid_key_id(key_id) {
+            return Err(ApiKeyError::MalformedFormat);
+        }
+        if self.records.contains_key(key_id) {
+            return Err(ApiKeyError::DuplicateKeyId);
+        }
+
+        let secret_b64 = Zeroizing::new(base64url_encode(secret_entropy));
+        let env_str = env_prefix.as_str();
+        let digest = compute_api_key_mac(&self.pepper, env_str, key_id, &secret_b64);
+        let shared_key_id: Arc<str> = Arc::from(key_id);
+        let record = ApiKeyRecord {
+            key_id: Arc::clone(&shared_key_id),
+            owner_id,
+            env_prefix,
+            digest,
+            scopes,
+            expires_at_unix,
+            revoked: false,
+        };
+        self.records.insert(shared_key_id, record);
+        Ok(IssuedApiKey(SecretString::new(format!(
+            "{env_str}_{key_id}_{}",
+            secret_b64.as_str()
+        ))))
+    }
+
     /// يُصدر مفتاح API جديدًا من 32 بايت إنتروبيا (256-bit) ويخزّن البصمة فقط.
     pub fn issue(
         &mut self,
@@ -178,9 +253,7 @@ impl ApiKeyStore {
         scopes: &[&str],
         expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        if env_prefix != "sk_live" && env_prefix != "sk_test" {
-            return Err(ApiKeyError::MalformedFormat);
-        }
+        let env_prefix = EnvPrefix::parse(env_prefix)?;
         if !is_valid_key_id(key_id) {
             return Err(ApiKeyError::MalformedFormat);
         }
@@ -188,22 +261,17 @@ impl ApiKeyStore {
             return Err(ApiKeyError::DuplicateKeyId);
         }
 
-        let secret_b64 = Zeroizing::new(base64url_encode(secret_entropy));
-        let digest = compute_api_key_mac(&self.pepper, env_prefix, key_id, &secret_b64);
-        let record = ApiKeyRecord {
-            key_id: key_id.to_string(),
-            owner_id: owner_id.to_string(),
-            env_prefix: env_prefix.to_string(),
-            digest,
-            scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+        let owner_id: Arc<str> = Arc::from(owner_id);
+        let scopes: Arc<HashSet<String>> =
+            Arc::new(scopes.iter().map(|s| (*s).to_string()).collect());
+        self.insert_new_key(
+            env_prefix,
+            key_id,
+            owner_id,
+            secret_entropy,
+            scopes,
             expires_at_unix,
-            revoked: false,
-        };
-        self.records.insert(key_id.to_string(), record);
-        Ok(IssuedApiKey(SecretString::new(format!(
-            "{env_prefix}_{key_id}_{}",
-            secret_b64.as_str()
-        ))))
+        )
     }
 
     /// يتحقق من مفتاح API بنهج MAC-أولًا وبزمن ثابت (`subtle::ConstantTimeEq`)
@@ -230,7 +298,7 @@ impl ApiKeyStore {
         };
 
         let mac_matches = bool::from(candidate.ct_eq(&record.digest));
-        if !mac_matches || record.env_prefix != parsed.env_prefix {
+        if !mac_matches || record.env_prefix.as_str() != parsed.env_prefix {
             return Err(ApiKeyError::InvalidKey);
         }
 
@@ -252,7 +320,7 @@ impl ApiKeyStore {
     }
 
     /// يبدأ تدويرًا بلا توقف: يتحقق من صلاحية المفتاح القديم وتوفّر `new_key_id` قبل أي تعديل،
-    /// ثم يُصدر المفتاح الجديد بصلاحية صريحة ويُبقي القديم نشطًا لنافذة سماح (`grace_window_secs`).
+    /// ثم يُصدر المفتاح الجديد بصلاحية صريحة بمشاركة البيانات الوصفية عبر `Arc::clone` ويُبقي القديم نشطًا لنافذة سماح (`grace_window_secs`).
     pub fn rotate_with_grace(
         &mut self,
         old_key_id: &str,
@@ -274,26 +342,18 @@ impl ApiKeyStore {
                 return Err(ApiKeyError::Expired);
             }
             (
-                old.env_prefix.clone(),
-                old.owner_id.clone(),
-                old.scopes.clone(),
+                old.env_prefix,
+                Arc::clone(&old.owner_id),
+                Arc::clone(&old.scopes),
             )
         };
 
-        if !is_valid_key_id(new_key_id) {
-            return Err(ApiKeyError::MalformedFormat);
-        }
-        if self.records.contains_key(new_key_id) {
-            return Err(ApiKeyError::DuplicateKeyId);
-        }
-
-        let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-        let issued = self.issue(
-            &env_prefix,
+        let issued = self.insert_new_key(
+            env_prefix,
             new_key_id,
-            &owner_id,
+            owner_id,
             new_secret_entropy,
-            &scope_refs,
+            scopes,
             new_expires_at_unix,
         )?;
 
@@ -713,5 +773,36 @@ mod tests {
 
         key.zeroize();
         assert!(key.expose_once().is_empty());
+    }
+
+    #[test]
+    fn issue_and_rotate_with_grace_share_arc_metadata_without_reallocation() {
+        let mut store = ApiKeyStore::new(ApiKeyPepper::new([0x7E; 32]));
+        let _k1 = store
+            .issue(
+                "sk_live",
+                "k-rot-1",
+                "svc-payments",
+                &[0x11; 32],
+                &["payments:read", "payments:write"],
+                Some(4000),
+            )
+            .unwrap();
+        let _k2 = store
+            .rotate_with_grace("k-rot-1", "k-rot-2", &[0x22; 32], 1000, 300, Some(8000))
+            .unwrap();
+
+        let (map_k1, rec1) = store.records.get_key_value("k-rot-1").unwrap();
+        let (map_k2, rec2) = store.records.get_key_value("k-rot-2").unwrap();
+
+        // مفتاح الخريطة وحقل key_id يتشاركان نفس تخصيص Arc<str>
+        assert!(Arc::ptr_eq(map_k1, &rec1.key_id));
+        assert!(Arc::ptr_eq(map_k2, &rec2.key_id));
+
+        // التدوير يتشارك owner_id و scopes عبر Arc::clone دون إعادة تخصيص
+        assert_eq!(rec1.env_prefix, EnvPrefix::Live);
+        assert_eq!(rec2.env_prefix, EnvPrefix::Live);
+        assert!(Arc::ptr_eq(&rec1.owner_id, &rec2.owner_id));
+        assert!(Arc::ptr_eq(&rec1.scopes, &rec2.scopes));
     }
 }
