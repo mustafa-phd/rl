@@ -6,7 +6,10 @@
 
 بعدها نغوص في مُركِّبات الاستراتيجيات (`prop_map`, `prop_flat_map`, `prop_filter`, `prop_oneof!`)، وبنية التقليص الداخلية `ValueTree`، وبذور التراجع `proptest-regressions/`، وأخيرًا **الاختبار الخصائصي ذو الحالة (`Stateful / Model-Based Testing`)**.
 
-> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**12.1**) فوق أساسيات اختبارات الوحدة والتكامل و`rustdoc` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) ليتخصص في **الاختبار الخصائصي (`proptest`)** وتوليد المدخلات وتقليص الأمثلة المضادة (`Shrinking`). أما الاختبار العشوائي الموجَّه بالتغطية على مستوى بايتات المحلّلات (`cargo-fuzz`/`AFL++`) ودمجه مع المعقّمات فمرجعه الأساسي في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`12.1`):** يبني فوق اختبارات الوحدة والتكامل و`rustdoc` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) ليتخصص في **الاختبار الخصائصي (`proptest`)** وتوليد المدخلات وتقليص الأمثلة المضادة (`Shrinking`).
+- **الاختبار العشوائي بالتغطية:** مرجع `cargo-fuzz`/`AFL++` ودمجه مع المعقّمات في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 
 ## مثال عملي: التحقق من خاصية الرحلة الكاملة (`Roundtrip`) والاتساق (`Idempotence`)
 
@@ -91,10 +94,8 @@ proptest! {
 
 > **لماذا لا يكفي `any::<u32>()` وحده للقيم الحدية؟** فضاء `u32` يحوي $2^{32} = 4{,}294{,}967{,}296$ قيمة. عند سحب 256 عينة عشوائية منتظمة (`Uniform Sampling`)، احتمال ظهور `0` أو `u32::MAX` هو تقريبًا $256 / 2^{32} \approx 6 \times 10^{-8}$ — عمليًا **صفر**! لذلك يقرن المهندسون `any::<T>()` بـ `prop_oneof!` لتوزين القيم الحدية صراحةً عند اختبار المحلّلات والعمليات الحسابية.
 
-> **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (بما فيها `encode_u32`/`decode_u32` و `normalize_spaces` و `rle_encode` و `RingBuffer`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن حزمة [`level-12-verification`](../examples/level-12-verification/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و `normalize_spaces`) من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **تطبيق عملي قابل للتشغيل:** جرّب اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`، و`RingBuffer`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -260,7 +261,10 @@ fn main() {
 }
 ```
 
-> **حراسة السعة الصفرية (`N == 0`) وقت الترجمة:** يفرض السطر `const { assert!(N > 0, ...); }` داخل `RingBuffer::new()` أن السعة `N` موجبة وقت الترجمة، فتُرفض أي محاولة لبناء `RingBuffer::<0>::new()` قبل تشغيل البرنامج. **لماذا؟** لأن العملية `% N` في `push` و `pop` تطلق `panic!` فوريًا (باقي القسمة على صفر) إن وُصل إليها عند `N == 0`؛ وحتى لو صادف أن الشروط `self.len == N` و `self.len == 0` تُرجع مبكرًا عند السعة الصفرية، فالاعتماد على ذلك ضمنيًا يترك الثابت هشًّا أمام أي دالة مساعدة أو تعديل لاحق يستخدم `% N` مباشرةً. (وفي الدرس [12.5](05-capstone-principal-systems-architecture.md) نرى النمط المكمّل في `RingQueue` الذي يُلغي `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة أصلًا.)
+**حراسة السعة الصفرية (`N == 0`) وقت الترجمة:**
+
+- **لماذا `const { assert!(N > 0, ...); }` داخل `RingBuffer::new()`؟** ترفض أي محاولة لبناء `RingBuffer::<0>::new()` قبل التشغيل لأن العملية `% N` في `push` و`pop` تطلق `panic!` فوريًا (باقي القسمة على صفر) عند `N == 0`؛ وحتى لو أرجعت الشروط `self.len == N` و`self.len == 0` مبكرًا، فالاعتماد على ذلك ضمنيًا يترك الثابت هشًّا أمام أي دالة مساعدة تستخدم `% N`.
+- **النمط المكمّل بلا قسمة:** في [الدرس 12.5](05-capstone-principal-systems-architecture.md) يُلغي `RingQueue` العملية `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة.
 
 وعند ربطه بـ `proptest!`، يتحول السطر الأخير إلى استراتيجية `vec(op_strategy(), 0..100)`؛ وإذا وُجدت علة التفاف بعد 47 عملية، يُقلّصها `proptest` تلقائيًا إلى أقصر تسلسل فاشل (مثل `[Push(0), Push(0), Pop, Push(1), Pop]`)!
 

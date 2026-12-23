@@ -183,11 +183,10 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ 1:** تحويل المسار إلى `&str` عبر `path.to_str().unwrap()` لتمريره أو طباعته.
-> **التصحيح:** على Linux/Windows قد يحتوي اسم الملف على تسلسل غير صالح كـ UTF-8 (بايتات خام على Linux أو ترميز WTF-16 غير مقترن على Windows) فتنهار `.unwrap()` بـ `panic!`. استخدم `path.display()` للطباعة، و`&Path`/`&OsStr` للتمرير، و`to_string_lossy()` عند الحاجة لنص عرض آمن.
->
-> **الخطأ 2:** تمرير اسم ملف قادم من مستخدم مباشرةً إلى `base_dir.join(user_path)` مع افتراض أنه سيبقى داخل `base_dir`.
-> **التصحيح:** إذا أرسل المهاجم `"/etc/passwd"` فإن `join` تستبدل `base_dir` بالكامل! افحص دائمًا `Path::components()` لقبول `Component::Normal` فقط.
+- **الخطأ 1:** تحويل المسار إلى `&str` عبر `path.to_str().unwrap()` لتمريره أو طباعته.
+  - **التصحيح:** على Linux/Windows قد يحتوي اسم الملف على تسلسل غير صالح كـ UTF-8 (بايتات خام على Linux أو ترميز WTF-16 غير مقترن على Windows) فتنهار `.unwrap()` بـ `panic!`. استخدم `path.display()` للطباعة، و`&Path`/`&OsStr` للتمرير، و`to_string_lossy()` لنص عرض آمن.
+- **الخطأ 2:** تمرير اسم ملف قادم من مستخدم مباشرةً إلى `base_dir.join(user_path)` مع افتراض أنه سيبقى داخل `base_dir`.
+  - **التصحيح:** إذا أرسل المهاجم `"/etc/passwd"` فإن `join` تستبدل `base_dir` بالكامل! افحص دائمًا `Path::components()` لقبول `Component::Normal` فقط.
 
 ## توقّع النتيجة
 
@@ -240,7 +239,7 @@ fn main() {
 
 </details>
 
-> **تطبيق عملي:** جرّب فحص `UTF-8` والمعاينة الآمنة وحجب الأسرار عبر `Cow<'a, str>` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs))، و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه `redact_secret_cow`).
+> **تطبيق عملي:** جرّب فحص `UTF-8` وحجب الأسرار بـ `Cow<'a, str>` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs))، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (`redact_secret_cow`).
 
 ---
 

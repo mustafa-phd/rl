@@ -77,9 +77,8 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 }
 ```
 
-> **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000` و`PRAGMA foreign_keys = ON`) و **`BEGIN IMMEDIATE`** مع **عزل كل عملية على اتصال مستقل للملفات** وتسلسل الوصول بـ **`tokio::sync::Mutex`** لـ `:memory:` في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db/src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)، ثم طبّق ربط معاملات `libsql` الموضعية (`?1`/`?2`) وترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`) وسجل معاملات `ACID` بالتراجع التلقائي عند الخطأ و `Drop` (`AcidKvLog`/`AcidWriteTx`) في [`ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx`.
+- **حزمة عملية (`libsql` + `redb`):** جرّب استعلامات **`libsql`** المعلَّمة بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000` و`PRAGMA foreign_keys = ON`) و **`BEGIN IMMEDIATE`** مع **عزل كل عملية على اتصال مستقل للملفات** وتسلسل الوصول بـ **`tokio::sync::Mutex`** لـ `:memory:` في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db/src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)، ثم ربط معاملات `libsql` (`?1`/`?2`) وترتيب `PRAGMA busy_timeout` قبل `WAL` و`BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`) وسجل `ACID` بالتراجع التلقائي عند `Drop` (`AcidKvLog`/`AcidWriteTx`) في [`ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -336,8 +335,8 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أسماء أعمدة/اتجاه `ORDER BY` من المستخدم دون `allowlist`، أو مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async` والظن أن `WAL` أو `RETURNING id` يعزلان معاملاته، أو فتح معاملة كتابة في SQLite/`libsql` بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` مباشرةً أثناء Rolling Deploy.
-> **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id` مع **اتصال معزول لكل عملية** على الملفات (أو `tokio::sync::Mutex<Connection>` لـ `:memory:`)، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
+- **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أعمدة/اتجاه `ORDER BY` دون `allowlist`، أو مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async` والظن أن `WAL` أو `RETURNING id` يعزلان معاملاته، أو فتح معاملة كتابة بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` أثناء Rolling Deploy.
+- **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id` مع **اتصال معزول لكل عملية** على الملفات (أو `tokio::sync::Mutex<Connection>` لـ `:memory:`)، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 

@@ -2,7 +2,10 @@
 
 بينما يكتشف **Miri** أخطاء الذاكرة في كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **وعبر حدود FFI مع C**؛ وفي الإنتاج يوفّر **`tracing`** تتبعًا مهيكَلًا مترابطًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة الدقيقة لحظة الانهيار.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**7.5**) هو المرجع الأساسي لتشغيل **معقّمات LLVM** (`ASan`/`TSan`/`MSan`) عبر حدود FFI، وتأسيس **`tracing`** (`Span`/`Event`)، وتحليل **تفريغات النواة (`Core Dumps`)**. لدمج هذه المعقّمات مع الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`) راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير مقاطع `tracing` عبر **`OpenTelemetry`/`OTLP`** ومعيار **W3C Trace Context** في الأنظمة الموزَّعة راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**7.5**) هو المرجع الأساسي لتشغيل **معقّمات LLVM** (`ASan`/`TSan`/`MSan`) عبر حدود FFI، وتأسيس **`tracing`** (`Span`/`Event`)، وتحليل **تفريغات النواة (`Core Dumps`)**.
+
+- **دمج المعقّمات مع الاختبار العشوائي (`cargo-fuzz`/`AFL++`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+- **تصدير `tracing` عبر `OpenTelemetry`/`OTLP` وW3C Trace Context:** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 **خريطة الدرس:** نبدأ بمثال عملي لسياق تتبّع مهيكَل (`Span`) مع حارس حدود FFI، ثم نقارن **Miri** ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) وتفريغ النواة (`Core Dumps`) ومتى تستخدم كل أداة، ونختم بالأخطاء الشائعة والتحدي.
 

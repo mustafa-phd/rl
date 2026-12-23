@@ -4,7 +4,10 @@
 
 ولتحقيق **مبدأ أقل صلاحية (Least Privilege)** في الأنظمة الإنتاجية عالية الأمان، لا نكتفي بأمان الذاكرة في Rust، بل نحاصر العملية بطبقات متعامدة: قائمة بيضاء لاستدعاءات النظام (**`seccomp-bpf`**)، وتقييد الوصول لنظام الملفات (**Landlock LSM** و **`openat2` + `RESOLVE_BENEATH`**)، و **فصل الامتيازات (Privilege Separation)** مع فرض أمان واصفات الملفات وقت الترجمة (**I/O Safety**).
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**10.3**) هو المرجع الأساسي لواجهة استدعاءات النظام (`x86_64`/`ARM64` و `vDSO` و `rustix`)، وأمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، وتقييد العملية بـ **`seccomp-bpf`** (بما فيها `AUDIT_ARCH` و `PR_SET_NO_NEW_PRIVS`) و **Landlock LSM** و `openat2`/`cap-std` وفصل الامتيازات. أما عزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط `Capabilities`) وإدخال/إخراج **`io_uring`** (`tokio-uring`) فمرجعها الأساسي في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`10.3`):** واجهة استدعاءات النظام (`x86_64`/`ARM64` و`vDSO` و`rustix`)، أمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، تقييد العملية بـ **`seccomp-bpf`** (`AUDIT_ARCH` و`PR_SET_NO_NEW_PRIVS`) و**Landlock LSM** و`openat2`/`cap-std` وفصل الامتيازات.
+- **عزل الحاويات و`io_uring`:** مرجع **الـ 8 `Namespaces`** و`pivot_root` و **`Cgroups v2`** و`Capabilities` و **`io_uring`** (`tokio-uring`) في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
 **خريطة الدرس:** نبدأ بمثال العزل وتفكيك تراكيبه، ثم نشرح آلية استدعاءات النظام (`Ring 3` إلى `Ring 0`)، ونتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
 
@@ -89,9 +92,8 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> **مزامنة الخيوط في `seccompiler` (`apply_filter` مقابل `apply_filter_all_threads`):** الدالة **`seccompiler::apply_filter(&filter)`** تطبّق المرشّح على **الخيط المستدعي فقط** (وخيوطه الأبناء اللاحقة)؛ لذا في بيئات التشغيل متعددة الخيوط مثل **Tokio** تبقى خيوط العاملين الأخرى غير محصّنة ما لم تستخدم **`seccompiler::apply_filter_all_threads(&filter)`** التي تمرّر العلم **`SECCOMP_FILTER_FLAG_TSYNC`** للنواة لمزامنة المرشّح ذريًا عبر جميع خيوط العملية. كما أن استدعاء `write` الخام قد يعيد كتابة جزئية أو يفشل بـ `EINTR`، لذا تضمن حلقة `write_all` مع `rustix::io::retry_on_intr` إتمام الكتابة أو إنهاءها بخطأ `Errno::IO` عند `Ok(0)`.
-
-> **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة المصغّرة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ في ثنائية Linux حقيقية مربوطة بـ `glibc` أو `std` ستحتاج العملية عادةً استدعاءات إضافية (مثل استدعاءات التخصيص `brk`/`mmap`/`munmap`، و`futex`، و`rt_sigreturn`). استخرج القائمة الفعلية بدقة باستخدام **`strace -f`** ثم اختبر المرشّح أولًا بوضع التسجيل **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`** في الإنتاج.
+- **مزامنة الخيوط في `seccompiler` (`apply_filter` مقابل `apply_filter_all_threads`):** تطبّق `seccompiler::apply_filter(&filter)` المرشّح على **الخيط المستدعي فقط** (وخيوطه الأبناء اللاحقة)؛ لذا في بيئات مثل **Tokio** استخدم **`seccompiler::apply_filter_all_threads(&filter)`** لتمرير **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح ذريًا عبر جميع الخيوط. كما تضمن حلقة `write_all` مع `rustix::io::retry_on_intr` معالجة الكتابة الجزئية و`EINTR` وإنهاءها بـ `Errno::IO` عند `Ok(0)`.
+- **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ تحتاج الثنائيات الحقيقية استدعاءات إضافية (`brk`/`mmap`/`munmap`، `futex`، `rt_sigreturn`). استخرج القائمة بـ **`strace -f`** واختبرها بوضع **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`**.
 
 ### خطأ قريب (Near-Miss)
 
@@ -157,9 +159,11 @@ fn main() {}
 
 ### قاعدة أمنية حرجة: فحص `AUDIT_ARCH_X86_64` و `AUDIT_ARCH_AARCH64` لمنع تجاوز Compat-ABI!
 
-> **تحذير أمني من الدرجة الأولى:** أرقام استدعاءات النظام **ليست ثابتة بين معماريات التشغيل (`ABI`)**! على معالج `x86_64` تدعم النواة افتراضيًا استدعاءات 32-بت عبر تعليمة **`int 0x80`** (حيث `arch == AUDIT_ARCH_I386`)، كما تشترك واجهة **`x32`** في نفس قيمة **`AUDIT_ARCH_X86_64`** مع `x86_64` الأصلية لكن مع ضبط البت **`0x4000_0000`** (`__X32_SYSCALL_BIT`) على رقم الـ Syscall. وبالمثل على معمارية **`ARM64` (`AArch64`)**، تسمح أنوية Linux المبنية بالخيار **`CONFIG_COMPAT=y`** بتنفيذ استدعاءات 32-بت بواجهة **`AUDIT_ARCH_ARM`** (بجدول أرقام مختلف تمامًا عن جدول `AArch64`!).
-> - في `x86_64`: الرقم `11` هو `munmap` (غير خطير)، بينما في `i386` عبر `int 0x80` الرقم `11` هو **`execve`**! وفي `ARM64` مع `CONFIG_COMPAT=y`: يختلف ترقيم `AUDIT_ARCH_ARM` عن `AUDIT_ARCH_AARCH64`، فيمكن لمهاجم تمرير استدعاء 32-بت محظور إذا أهمل المرشّح التحقق من `AUDIT_ARCH_AARCH64`.
-> - أي مرشّح `seccomp-bpf` يفحص `seccomp_data.nr` **دون التحقق أولًا من `seccomp_data.arch == AUDIT_ARCH_X86_64`** (على `x86_64`) أو **`seccomp_data.arch == AUDIT_ARCH_AARCH64`** (على `ARM64`) قابل للاختراق بالكامل عبر طبقة التوافق 32-بت! ومع أن هذا الفحص يصدّ `i386` و `AUDIT_ARCH_ARM`، فإنه على `x86_64` **لا يكفي وحده** لحجب `x32` لأنها تحمل نفس `AUDIT_ARCH_X86_64`؛ لذا يجب على قوائم المنع (Blocklists) أو مرشّحات النطاقات رفض أي Syscall يحمل البت `0x4000_0000` (`__X32_SYSCALL_BIT`) صراحةً (أما القوائم البيضاء الدقيقة فتصدّه تلقائيًا، ومكتبة `seccompiler` تضيف فحص المعمارية تلقائيًا عند تمرير `TargetArch::x86_64` أو `TargetArch::aarch64`).
+**تحذير أمني من الدرجة الأولى — تضارب أرقام `Syscall` بين معماريات `ABI`:**
+
+- **تعدّد واجهات الاستدعاء:** على `x86_64` تدعم النواة افتراضيًا 32-بت عبر **`int 0x80`** (`AUDIT_ARCH_I386`)، وتشارك **`x32`** نفس **`AUDIT_ARCH_X86_64`** لكن مع البت **`0x4000_0000`** (`__X32_SYSCALL_BIT`) على رقم الـ Syscall. وعلى **`ARM64` (`AArch64`)** مع **`CONFIG_COMPAT=y`** تتاح واجهة 32-بت **`AUDIT_ARCH_ARM`** بجدول أرقام مختلف تمامًا.
+- **مثال عملي:** في `x86_64` الرقم `11` هو `munmap` (غير خطير)، بينما في `i386` عبر `int 0x80` الرقم `11` هو **`execve`**! وبالمثل على `ARM64` مع `CONFIG_COMPAT=y` يمكّن إهمال فحص `AUDIT_ARCH_AARCH64` تمرير استدعاء 32-بت محظور.
+- **شرط التحقق الإلزامي (`AUDIT_ARCH` + `x32`):** أي مرشّح `seccomp-bpf` يفحص `seccomp_data.nr` دون التحقق أولًا من **`seccomp_data.arch == AUDIT_ARCH_X86_64`** (أو **`AUDIT_ARCH_AARCH64`** على `ARM64`) قابل للاختراق عبر طبقة 32-بت. وعلى `x86_64` يجب في قوائم المنع (Blocklists) أو مرشّحات النطاقات رفض أي Syscall يحمل البت `0x4000_0000` (`__X32_SYSCALL_BIT`) صراحةً (أما القوائم البيضاء الدقيقة فتصدّه تلقائيًا، وتضيف `seccompiler` فحص المعمارية تلقائيًا عبر `TargetArch::x86_64`/`aarch64`).
 
 ### مقارنة إجراءات `seccomp-bpf` عند مخالفة السياسة
 
@@ -287,14 +291,14 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-> **حدود `validate_landlock_rel_path`:** تقبل الدالة المسار النسبي `"pub/./a.txt"` (طبيعي تمامًا على Linux)، وتفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:` كما في تمارين `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا داخل طبقة VFS في النواة.
+- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **حدود `validate_landlock_rel_path`:** تقبل المسار النسبي `"pub/./a.txt"` (طبيعي على Linux)، وتفترض **Linux فقط** (لا تفحص بادئات Windows مثل `C:` كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` لا بديل عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا في VFS بالنواة.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `seccomp-bpf` (`eval_seccomp_filter` مع فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب Landlock (`validate_landlock_rel_path`) في [`ex-10-nostd-mmio` (`sandbox.rs`)](../exercises/ex-10-nostd-mmio/src/sandbox.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### 3. معمارية فصل الامتيازات (**Privilege Separation** — نموذج OpenSSH)
 
-> **تشبيه وحدوده:** فكّر في معمارية فصل الامتيازات كـ **صندوق بريد مقفل داخل غرفة معزولة**: المحلّل غير الموثوق (`Worker`) يعمل بلا صلاحيات ولا يستطيع فتح أي باب أو نافذة، بينما الحارس المميز (`Monitor`) يفتح له الملف المطلوب فقط ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix، الحارس لا ينسخ محتوى الملف للغرفة بالضرورة، بل يمرّر **واصف الملف المفتوح نفسه (`OwnedFd`)** عبر النواة فلا يدفع كلفة نسخ إضافية ويبقي صلاحية `openat` محظورة كليًا على العامل!
+> **تشبيه وحدوده:** فصل الامتيازات كصندوق بريد مقفل داخل غرفة معزولة: يعمل `Worker` بلا صلاحيات، بينما يفتح الحارس (`Monitor`) الملف المطلوب ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix لا ينسخ الحارس محتوى الملف، بل يمرّر **واصف الملف المفتوح (`OwnedFd`)** عبر النواة بلا نسخ إضافي وتبقى `openat` محظورة كليًا على العامل.
 
 في تصميم الإنتاج (مثل `sshd` و متصفح Chromium وخوادم الشبكة الصلبة):
 1. تبدأ عملية **المراقب (`Monitor`)** صغيرة وبسيطة الكود (بلا محلّلات معقّدة)، وتنشئ قناة محلية عبر **`socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)`**.

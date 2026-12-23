@@ -2,7 +2,10 @@
 
 نشر مكتبة Rust على **`crates.io`** التزام دائم لا يُحذف (فقط يُعلَّق بـ `cargo yank`)؛ لذا يتطلب تجهيز بيانات **`Cargo.toml`** (`license`, `description`, `readme`, `docs.rs`)، والتحقق بـ **`cargo publish --dry-run`**، والالتزام بقواعد **الإصدارات الدلالية (`SemVer`)** لحماية مستخدمي حزمتك من الكسر المفاجئ.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**3.6**) هو المرجع الأساسي لنشر الحزم على `crates.io` وقواعد التوافق الدلالي (`SemVer`، `#[non_exhaustive]`، و `Sealed Traits`). أما تحصين سلسلة التوريد وقت التطوير والبناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`) فمرجعه [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وتوثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`) فمرجعه [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**3.6**) هو المرجع الأساسي لنشر الحزم على `crates.io` وقواعد التوافق الدلالي (`SemVer`، `#[non_exhaustive]`، و `Sealed Traits`).
+
+- **تحصين سلسلة التوريد وقت البناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+- **توثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`):** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 **خريطة الدرس:** نبدأ بمثال واجهة قابلة للتطور بـ `#[non_exhaustive]`، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) ومخاطر السمات التلقائية (`Auto-Trait SemVer`) مع حارس `assert_send_sync::<T>()`.
 
@@ -59,7 +62,7 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 # قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
 ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق قواعد توافق `SemVer` (`SemVer::is_cargo_compatible` لـ `>=1.0.0` و `0.x.y` و `0.0.x`) ومطابقة التعداد القابل للتطور `#[non_exhaustive]` (`ApiStatus` و `classify_api_status`) مع اختبار حدود الحزمة (بما في ذلك اختبار ميزة `audit-tags` في `tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق توافق `SemVer` (`SemVer::is_cargo_compatible` لـ `>=1.0.0` و `0.x.y` و `0.0.x`) ومطابقة `#[non_exhaustive]` (`ApiStatus` و `classify_api_status`) واختبار ميزة `audit-tags` (`tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
 
 ### خطأ قريب (Near-Miss)
 

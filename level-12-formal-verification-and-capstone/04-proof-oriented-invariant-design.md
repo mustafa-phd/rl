@@ -38,12 +38,15 @@ fn main() {
 }
 ```
 
-> **تصحيح هندسي حاسم (النوع مقابل مُحسِّن LLVM):** يضمن `BoundedIndex<N>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `idx < N`؛ **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!** فإذا فُصلت `read_slot` عن `BoundedIndex::new` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < N` ويُبقي استدعاء `panic_bounds_check`. للتحقق من اختفاء الفحص في الإنتاج افحص التجميع دائمًا بـ **`cargo asm --release`** (كما في [الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
->
-> ```bash
-> # إذا ظهر `core::panicking::panic_bounds_check` في الناتج ففحص الحدود ما زال موجودًا!
-> cargo asm --release my_crate::read_slot
-> ```
+**تصحيح هندسي حاسم (النوع مقابل مُحسِّن LLVM):**
+
+- يضمن `BoundedIndex<N>` **انعدام الـ `panic!` على مستوى التصميم والنوع** لأن أي نسخة منه عبرت بوابة `idx < N`، **لكن ذلك لا يضمن تلقائيًا حذف تعليمة فحص الحدود في كود الآلة!**
+- إذا فُصلت `read_slot` عن `BoundedIndex::new` عبر حدود وحدة أو `#[inline(never)]` أو استدعاء ديناميكي، يفقد LLVM المعرفة بأن `self.0 < N` ويُبقي `panic_bounds_check`؛ تحقّق دائمًا بـ **`cargo asm --release`** ([الدرس 11.1](../level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md)):
+
+```bash
+# إذا ظهر `core::panicking::panic_bounds_check` في الناتج ففحص الحدود ما زال موجودًا!
+cargo asm --release my_crate::read_slot
+```
 
 ### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
 
@@ -69,9 +72,8 @@ fn main() {
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (`Representation Invariant`)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
-> **حزمة مرافقة في المستودع:** لتطبيق مبادئ الثوابت المحروسة عمليًا، توفر حزمة [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و **Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و **Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` وآلة الحالة المختومة `SealedTx<S>` من اختبارات فاشلة دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **حزمة مرافقة في المستودع:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و**Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و**Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ---
 

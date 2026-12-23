@@ -4,11 +4,8 @@
 
 **خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Secret<T>` لحجب الأسرار ثم تعقيم صيغ `CSV`، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لعزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+- **التطبيق المرجعي المرافق:** راجع عزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Secret<T>`، وحماية تصدير `CSV`
 

@@ -4095,7 +4095,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
 
             exact_prose = "x" * 450
             over_prose = "y" * 451
-            long_blockquote = "> **خريطة الدرس:** " + ("q" * 600)
+            short_blockquote = "> **خريطة الدرس:** " + ("q" * 100)
             long_table = "| " + ("t" * 500) + " |"
             long_heading = "## " + ("h" * 500)
             long_html = "<summary>" + ("s" * 500) + "</summary>"
@@ -4106,7 +4106,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
                 "\n".join(
                     [
                         exact_prose,
-                        long_blockquote,
+                        short_blockquote,
                         long_table,
                         long_heading,
                         long_html,
@@ -4129,6 +4129,160 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
             self.assertEqual(len(errors_over), 1)
             self.assertIn("level-02-domain/01-prose.md:3", errors_over[0])
             self.assertIn("451 chars", errors_over[0])
+
+    def test_wrapped_multiline_prose_paragraph_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-09-crypto" / "04-fuzzing.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Two wrapped lines joining to exactly 450 chars (224 + 1 space + 225) -> OK
+            ok_text = ("a" * 224) + "\n" + ("b" * 225) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, ok_text, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Two wrapped lines joining to 451 chars -> flagged with line range 1-2
+            over_text = ("a" * 225) + "\n" + ("b" * 225) + "\n"
+            errors_over: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, over_text, root, errors_over)
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-09-crypto/04-fuzzing.md:1-2", errors_over[0])
+            self.assertIn("451 chars", errors_over[0])
+
+            # Separated by blank line or heading -> treated as separate paragraphs -> OK
+            split_text = ("a" * 225) + "\n\n" + ("b" * 225) + "\n## Heading\n" + ("c" * 225) + "\n"
+            errors_split: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, split_text, root, errors_split)
+            self.assertEqual(errors_split, [])
+
+    def test_blockquote_line_bullet_block_caps_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-sec" / "01-auth.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Boundary pass: 450-char blockquote line (2 prefix + 448 chars), excluded quoted fence/table/footer
+            exact_bq_line = "> " + ("a" * 448)  # 450 raw chars, 448 inner chars
+            quoted_fence = "> ```bash\n> " + ("f" * 700) + "\n> ```"
+            quoted_table = "> | " + ("t" * 700) + " |"
+            quoted_heading = "> ### " + ("h" * 700)
+            quoted_html = "> <summary>" + ("s" * 700) + "</summary>"
+            quoted_footer = "> **المصادر:** " + ("u" * 700)
+            ok_text = "\n".join(
+                [exact_bq_line, quoted_fence, quoted_table, quoted_heading, quoted_html, quoted_footer]
+            ) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_blockquote_length(lesson, ok_text, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Single blockquote line over 450 chars (451 raw chars, 449 inner chars -> only line error)
+            over_bq_line = "> " + ("b" * 449) + "\n"
+            errors_line: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_bq_line, root, errors_line)
+            self.assertEqual(len(errors_line), 1)
+            self.assertIn("level-06-sec/01-auth.md:1", errors_line[0])
+            self.assertIn("blockquote line has 451 chars", errors_line[0])
+
+            # Quoted bullet boundary: 600 chars OK, 601 chars flagged
+            exact_qbullet = "> - " + ("c" * 596) + "\n"  # 600 raw chars, 598 inner chars
+            errors_qb_ok: list[str] = []
+            verify_course.verify_blockquote_length(lesson, exact_qbullet, root, errors_qb_ok)
+            self.assertEqual(errors_qb_ok, [])
+
+            over_qbullet = "> - " + ("d" * 597) + "\n"  # 601 raw chars, 599 inner chars
+            errors_qb_over: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_qbullet, root, errors_qb_over)
+            self.assertEqual(len(errors_qb_over), 1)
+            self.assertIn("quoted bullet has 601 chars", errors_qb_over[0])
+
+            # Contiguous blockquote block: two 301-char inner lines -> joined 603 chars -> block error only
+            over_block = "> " + ("e" * 301) + "\n> " + ("f" * 301) + "\n"
+            errors_block: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_block, root, errors_block)
+            self.assertEqual(len(errors_block), 1)
+            self.assertIn("level-06-sec/01-auth.md:1-2", errors_block[0])
+            self.assertIn("blockquote block has 603 chars", errors_block[0])
+
+            # Zero disables individual caps independently
+            errors_disabled: list[str] = []
+            verify_course.verify_blockquote_length(
+                lesson,
+                over_bq_line + "\n" + over_qbullet + "\n" + over_block,
+                root,
+                errors_disabled,
+                max_line_chars=0,
+                max_bullet_chars=0,
+                max_block_chars=0,
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_readme_prose_bullet_and_blockquote_enforcement_and_cli_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            root_readme = root / "README.md"
+            level_readme = root / "level-01-foundations" / "README.md"
+            level_readme.parent.mkdir(parents=True)
+
+            root_readme.write_text(
+                "# Course\n\n"
+                + ("p" * 230)
+                + "\n"
+                + ("q" * 230)
+                + "\n\n"
+                + "- "
+                + ("b" * 600)
+                + "\n\n"
+                + "> "
+                + ("x" * 450)
+                + "\n> "
+                + ("y" * 200)
+                + "\n",
+                encoding="utf-8",
+            )
+            level_readme.write_text(
+                "# Level 1\n\n> - " + ("z" * 598) + "\n",
+                encoding="utf-8",
+            )
+
+            # Direct verifier checks on READMEs
+            errors: list[str] = []
+            root_text = root_readme.read_text(encoding="utf-8")
+            verify_course.verify_lesson_prose_length(root_readme, root_text, root, errors)
+            verify_course.verify_lesson_bullet_length(root_readme, root_text, root, errors)
+            verify_course.verify_blockquote_length(root_readme, root_text, root, errors)
+            verify_course.verify_blockquote_length(
+                level_readme, level_readme.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertTrue(any("README.md:3-4: README prose paragraph has 461 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:6: README bullet has 602 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:8: README blockquote line has 452 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:8-9: README blockquote block has 651 chars" in e for e in errors), errors)
+            self.assertTrue(
+                any("level-01-foundations/README.md:3: level README quoted bullet has 602 chars" in e for e in errors),
+                errors,
+            )
+
+            # CLI flags --max-blockquote-line-chars=0 and --max-blockquote-block-chars=0 disable blockquote checks
+            clean_root = root / "cli_check"
+            clean_root.mkdir()
+            (clean_root / "README.md").write_text(
+                "# Clean\n\n> " + ("w" * 460) + "\n> " + ("v" * 200) + "\n",
+                encoding="utf-8",
+            )
+            rc_fail = verify_course.main(["--root", str(clean_root)])
+            self.assertEqual(rc_fail, 1)
+            rc_pass = verify_course.main(
+                [
+                    "--root",
+                    str(clean_root),
+                    "--max-blockquote-line-chars",
+                    "0",
+                    "--max-blockquote-block-chars",
+                    "0",
+                ]
+            )
+            self.assertEqual(rc_pass, 0)
 
     def test_closing_takeaway_length_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

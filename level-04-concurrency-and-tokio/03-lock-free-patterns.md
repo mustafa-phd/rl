@@ -129,7 +129,9 @@ fn main() {
 }
 ```
 
-> **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فإن احتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بمشاركة `&T` عبر `Deref` بين خيطين وحدوث سباق بيانات في Rust آمن. إضافة `PhantomData<&'a mut T>` تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
+> **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بسباق بيانات في Rust آمن عبر `Deref`.
+
+- **الأثر الدقيق لـ `PhantomData<&'a mut T>`:** تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`unsafe impl Sync`، `UnsafeCell<T>`، و `SpinGuard<'_, T>`)
 
@@ -319,9 +321,8 @@ fn main() {
 
 </details>
 
-> **حزمة عملية:** جرّب `BoundedCounter` و `oneshot` مع فحص التداخلات الشامل بـ `loom` في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+- **حزمة عملية (`loom`):** جرّب `BoundedCounter` و `oneshot` مع فحص التداخلات الشامل في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` بصفر تبعيات في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 

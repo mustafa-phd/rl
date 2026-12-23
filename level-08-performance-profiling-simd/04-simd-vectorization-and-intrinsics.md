@@ -170,8 +170,8 @@ fn main() {
 > cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench simd_benchmarks
 > ```
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق الضرب النقطي `dot_product_auto_simd` وجمع الشرائح الموجَّه وقت التشغيل `add_slices_i32_simd` (`AVX2`/`NEON`/المسار القياسي) في [`ex-08-perf-swar` (`simd.rs`)](../exercises/ex-08-perf-swar/src/simd.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+
+- **مختبر بداية عملي (`Starter Lab`):** طبّق الضرب النقطي `dot_product_auto_simd` وجمع الشرائح الموجَّه وقت التشغيل `add_slices_i32_simd` (`AVX2`/`NEON`/المسار القياسي) في [`ex-08-perf-swar` (`simd.rs`)](../exercises/ex-08-perf-swar/src/simd.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 

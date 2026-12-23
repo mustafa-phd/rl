@@ -185,7 +185,10 @@ fn main() {
 }
 ```
 
-> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و **`match_index[peer]`** (أعلى فهرس مؤكَّد). تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحساب تقدّم رتيب لـ `matched` يحمي من الردود المتأخرة، بينما تُعيد `entry(from).or_insert(floor)` مرجعًا قابلًا للتعديل (`&mut usize`) في بحث واحد لتقليص `*next` تدريجيًا دون النزول أسفل `floor = match_index + 1`؛ وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
+> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs):
+
+- **`next_index[peer]` و `match_index[peer]`:** يبدأ `next_index` عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين، بينما يسجّل `match_index` أعلى فهرس مؤكَّد.
+- **التقدّم الرتيب وبوابة `InstallSnapshot`:** تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحماية `matched` من الردود المتأخرة، وتُعيد `entry(from).or_insert(floor)` مرجعًا `&mut usize` لتقليص `*next` دون النزول أسفل `floor = match_index + 1`؛ وعندما يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`**.
 
 **ثوابت العقدة الواحدة قبل توسيعها إلى عنقود من 5 عقد:**
 - **انضباط `Raft Fig.2`:** تنحية `Candidate` إلى `Follower` وتصفير المهلة عند استلام `AppendReq` في نفس الدورة — حتى عند فشل مطابقة `prev_idx` — يمنع تعطّل القيادة الحية.
@@ -371,7 +374,9 @@ fn main() {
 
 ## الإجماع البيزنطي بأسلوب **HotStuff** المبسّط (ذي المرحلتين) وكشف الازدواجية (`Equivocation`)
 
-> **تنبيه معماري دقيق (3 مراحل في الورقة الأصلية مقابل مرحلتين في المحاكي):** بروتوكول **HotStuff الأساسي** في الورقة الأصلية (Yin et al., PODC 2019) هو بروتوكول **ثلاثي المراحل (`Prepare` ← `Pre-Commit` ← `Commit` ثم `Decide`)** لتحقيق الاستجابة الخطّية ($O(n)$) عند تبديل القائد (`View Change`). أمّا المحاكي في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) فهو **نسخة تعليمية مبسّطة ثنائية المرحلة (`Prepare` ← `Commit`)** مُصمَّمة خصيصًا لتوضيح القفل العابر للجولات (`locked_qc`)، وقاعدة **`safeNode`**، وتقاطع النصاب البيزنطي (`2q - n >= f + 1`).
+> **تنبيه معماري دقيق (3 مراحل في الورقة الأصلية مقابل مرحلتين في المحاكي):** بروتوكول **HotStuff الأساسي** (Yin et al., PODC 2019) **ثلاثي المراحل (`Prepare` ← `Pre-Commit` ← `Commit` ثم `Decide`)** لتحقيق استجابة خطّية ($O(n)$) عند `View Change`.
+
+- **نطاق المحاكي التعليمي ([`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs)):** نسخة مبسّطة **ثنائية المرحلة (`Prepare` ← `Commit`)** تركز على توضيح القفل العابر للجولات (`locked_qc`)، وقاعدة **`safeNode`**، وتقاطع النصاب البيزنطي (`2q - n >= f + 1`).
 
 في نموذج **BFT** قد يرسل قائد خبيث كتلتين متعارضتين (`block_a` و`block_b`) إلى مجموعتين من النسخ الصادقة في نفس الجولة (`View`) أو يحاول في جولة أعلى الكتابة فوق كتلة مقفولة، بينما تصوّت النسخ البيزنطية لكلا الكتلتين معًا (**Equivocation**). يعالج محاكي [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) هذا الهجوم عبر ثلاث ركائز:
 

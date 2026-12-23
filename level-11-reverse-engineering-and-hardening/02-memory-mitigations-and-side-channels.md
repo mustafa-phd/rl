@@ -8,7 +8,7 @@
 
 بعدها نفصّل مصفوفة أعلام المترجم والعتاد (بتمييز صريح بين **المستقر `-C`** و **الليلي `-Z`**) وأوامر التحقق (`readelf`, `checksec`, `objdump`)، وأخيرًا نغوص في ميكانيكا `Spectre v1/v2` وقنوات الكاش (`Flush+Reload`, `Prime+Probe`).
 
-> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات التشفير ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`) المشروحة بمرجعية كاملة في [9.2 التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا حصريًا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`array_index_mask_nospec`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات `subtle` و`zeroize` في [9.2 التشفير الكلاسيكي والعمليات ثابتة الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`array_index_mask_nospec`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
 
 ## مثال عملي: بحث ثابت الزمن + قناع نواة Linux الكامل `array_index_mask_nospec` ضد Spectre v1
 
@@ -134,10 +134,11 @@ fn main() { corrupt_rodata(b"CONST"); }
 
 في الأنظمة الإنتاجية (خصوصًا عند ربط Rust بمكتبات C/C++ أو `unsafe` أو بناء مكونات نواة)، **افصل دائمًا بين الأعلام المستقرة (`-C` / Linker)** التي تعمل على `stable` دون مفاجآت، و**الأعلام الليلية (`-Z`)** التي تتطلب `nightly`.
 
-> **حقيقة حرجة حول المكتبة القياسية `std` (`rustup`):** نسخ `std` و `core` المبنية مسبقًا التي يشحنها `rustup` تُبنى بتحصينات ثابتة فقط (`PIC`، `NX`، و `-z relro -z now` عند الربط)، لذا تنقسم أعلام `-Z` إلى **ثلاث فئات** تجاه `-Z build-std` (مع مكوّن `rust-src`):
-> - **فئة (أ) — أعلام مغيِّرة للـ ABI (إلزامي `-Z build-std` للترجمة):** `-Z retpoline`، `-Z sanitizer=cfi`، `-Z sanitizer=kcfi`، `-Z sanitizer=shadow-call-stack`، و **`-Z branch-protection`** (`ARM64 PAC+BTI`) تفشل في الترجمة ضد `std` المبنية مسبقًا بخطأ عدم تطابق ABI ما لم يُعَد بناؤها بـ `-Z build-std` + `rust-src`.
-> - **فئة (ب) — أعلام تقاطع خصائص ELF عند الرابط (إلزامي `-Z build-std` للتفعيل الفعلي):** **`-Z cf-protection=full`** (`Intel CET`) يترجم ضد `std` المبنية مسبقًا، لكن الرابط يقاطع سجل `.note.gnu.property` عبر جميع ملفات الكائنات ويُسقط `IBT`/`SHSTK` فلا تفعّل Linux آلية CET ما لم يُعَد بناء `std` بـ `-Z build-std` + `rust-src` (وبناء أي ملفات C/تجميع مرتبطة بـ `-fcf-protection=full`).
-> - **فئة (ج) — أعلام محلية للحزمة (اختياري `-Z build-std`):** **`-Z stack-protector`** يعمل على شيفرة حزمتك دون `-Z build-std`، ويُحتاج إليه فقط لتغطية شيفرة `std` نفسها.
+**حقيقة حرجة حول المكتبة القياسية `std` (`rustup`):** نسخ `std` و`core` المبنية مسبقًا التي يشحنها `rustup` تُبنى بتحصينات ثابتة فقط (`PIC`، `NX`، و`-z relro -z now` عند الربط)، لذا تنقسم أعلام `-Z` إلى **ثلاث فئات** تجاه `-Z build-std` (مع `rust-src`):
+
+- **فئة (أ) — أعلام مغيِّرة للـ ABI (إلزامي `-Z build-std` للترجمة):** `-Z retpoline`، `-Z sanitizer=cfi`، `-Z sanitizer=kcfi`، `-Z sanitizer=shadow-call-stack`، و **`-Z branch-protection`** (`ARM64 PAC+BTI`) تفشل في الترجمة ضد `std` المبنية مسبقًا بخطأ عدم تطابق ABI ما لم يُعَد بناؤها بـ `-Z build-std` + `rust-src`.
+- **فئة (ب) — أعلام تقاطع خصائص ELF عند الرابط (إلزامي `-Z build-std` للتفعيل الفعلي):** **`-Z cf-protection=full`** (`Intel CET`) يترجم ضد `std` المبنية مسبقًا، لكن الرابط يقاطع سجل `.note.gnu.property` عبر جميع ملفات الكائنات ويُسقط `IBT`/`SHSTK` فلا تفعّل Linux آلية CET ما لم يُعَد بناء `std` بـ `-Z build-std` + `rust-src` (وبناء أي ملفات C/تجميع مرتبطة بـ `-fcf-protection=full`).
+- **فئة (ج) — أعلام محلية للحزمة (اختياري `-Z build-std`):** **`-Z stack-protector`** يعمل على شيفرة حزمتك دون `-Z build-std`، ويُحتاج إليه فقط لتغطية شيفرة `std` نفسها.
 
 ### 1. المصفوفة الشاملة: الأعلام، العتاد، نموذج التهديد، وكلفة الأداء
 
@@ -246,7 +247,7 @@ fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99
 
 ستطبع **`10 | 99`**؛ عند `true` يصبح `mask = 0xFFFF_FFFF` فتمر `a`، وعند `false` يصبح `0` فتمر `b` كتمثيل تعليمي للاختيار بالقناع البتّي دون `if` في الشيفرة المصدرية.
 
-> **تنبيه إنتاجي (`ct_select`):** تحويل `bool` إلى قناع يدوي عبر `std::hint::black_box` يشرح المفهوم فقط، **إذ قد يُعيد LLVM إدخال فروع شرطية** عند التحسين؛ للمرجع القياسي لبدائيات الزمن الثابت راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
+> **تنبيه إنتاجي (`ct_select`):** القناع اليدوي عبر `std::hint::black_box` تعليمي فقط **إذ قد يُعيد LLVM إدخال فروع شرطية** عند التحسين؛ للمرجع راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج استخدم `subtle::Choice`/`ConstantTimeEq`/`ConditionallySelectable` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 
@@ -270,7 +271,7 @@ fn main() {
 }
 ```
 
-> **تنبيه إنتاجي (`ct_swap`):** كما في `ct_select`، القناع اليدوي مع `std::hint::black_box` أداة تعليمية فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) لبدائيات الزمن الثابت القياسية، وفي الإنتاج اعتمد `subtle::Choice` و `subtle::ConditionallySelectable::conditional_swap` (راجع [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
+> **تنبيه إنتاجي (`ct_swap`):** القناع اليدوي مع `std::hint::black_box` تعليمي فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج اعتمد `subtle::Choice` و`ConditionallySelectable::conditional_swap` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 

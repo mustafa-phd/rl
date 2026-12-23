@@ -4,13 +4,10 @@
 
 **خريطة الدرس:** نبدأ بحارس **`SSRF`** في Rust يحظر جميع نطاقات `IPv4`/`IPv6` غير العامة ويفكّ تغليف `IPv4-mapped IPv6` ويطبّق **تثبيت العنوان المحلول (`PinnedPublicEndpoint` — Resolve-Once)** لمنع `DNS Rebinding`، ثم نعرض تطبيق التثبيت وتعطيل إعادة التوجيه في `reqwest` وقاعدة **`IMDSv2`**؛ وبعدها نفكّك **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مدقّقَي تأطير قابلَين للتشغيل وفق **`RFC 9112/9113`**.
 
-> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ](05b-cache-poisoning-and-race-conditions.md) (تسميم وخداع الكاش وسباقات `Single-Packet`/`TOCTOU` و`Idempotency`) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) (حقن `Host` و`Open Redirect` و`Webhooks` وأمن `GraphQL`).
->
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لحراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 1 (`is_safe_ssrf_ip`) وبقية تمارين البروتوكولات في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+> **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ](05b-cache-poisoning-and-race-conditions.md) (الكاش وسباقات `Single-Packet`/`TOCTOU` و`Idempotency`) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) (حقن `Host` و`Open Redirect` و`Webhooks` و`GraphQL`).
+
+- **التطبيق المرجعي المرافق:** راجع حراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 1 (`is_safe_ssrf_ip`) وبقية تمارين البروتوكولات في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) وتثبيت `PinnedPublicEndpoint`
 

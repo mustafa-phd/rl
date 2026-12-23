@@ -4,13 +4,12 @@
 
 **خريطة الدرس:** نبدأ بتطبيع البريد `CanonicalEmail` ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين). ويُكمِّله [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md) بتغطية `WebAuthn`/`Passkeys`، `Argon2id`+`HIBP`، `Password Spraying`، مزالق `MFA` و`RFC 8628`، استرداد الحسابات والروابط السحرية، وهوية `M2M`/المؤسسات (`DPoP`/`mTLS`/`SCIM`). أما بناء وسطاء ومستخرجات `Axum`/`Tower` وتدفقات `OIDC` فيغطّيه [الدرس 5.3: المصادقة والتفويض في الويب](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومعمارية مفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، بينما يغطّي البنية السلكية التشفيرية المرجعية (`JWS`/`JWE`، تأطير `PAE`، `PASETO v4`، و`PKCE S256`) [الدرس 9.2ب: أمن الرموز التشفيرية](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
->
-> **الحزمة العملية والمختبر المرافق:** راجع التنفيذ المرجعي في [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض بدائيات `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، و`AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر:
-> `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
+
+- **الدروس المكمِّلة في المصادقة الحديثة والهوية:** [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) (`Passkeys`، `HIBP`، `Password Spraying`، `RFC 8628`) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md) (الروابط السحرية، `M2M`، `DPoP`/`mTLS`/`SCIM`).
+- **بناء الوسطاء والبدائيات السلكية:** وسطاء `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JWS`/`JWE`/`PAE`/`PASETO v4`/`PKCE S256` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الحزمة المرجعية:** راجع [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) في [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض `HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) من `level-09-crypto-pqc`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **مختبر البداية (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: تطبيع البريد الصارم وخط أنابيب مصادقة `MFA` بـ `Typestate`
 
@@ -276,8 +275,8 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** الاكتفاء بتقييد معدل المحاولات (`Rate Limiting`) بناءً على عنوان IP فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية رموز `OTP`، أو إبقاء نفس معرّف الجلسة بعد تسجيل الدخول دون تدوير (`Session Regeneration`) أو إبطال خادمي عند تغيير كلمة المرور. (لأخطاء تثبيت `header.alg` ورموز `JWT` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).
-> **التصحيح:** طبّق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** مع سقف محاولات صارم يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي فقط)، ودوّر معرّف الجلسة فور كل رفع امتياز مع رفع `session_version` وإبطال الجلسات النشطة خادميًا عند تغيير كلمة المرور أو الاشتباه بالاختراق.
+- **الخطأ:** الاكتفاء بتقييد معدل المحاولات (`Rate Limiting`) بناءً على IP فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية رموز `OTP`، أو إبقاء معرّف الجلسة بعد تسجيل الدخول دون تدوير (`Session Regeneration`) أو إبطال خادمي عند تغيير كلمة المرور. (لأخطاء `header.alg` و`JWT` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).
+- **التصحيح:** طبّق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** بسقف صارم يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي فقط)، ودوّر معرّف الجلسة فور كل رفع امتياز مع رفع `session_version` وإبطال الجلسات النشطة خادميًا عند تغيير كلمة المرور أو الاشتباه بالاختراق.
 
 ## توقّع النتيجة
 

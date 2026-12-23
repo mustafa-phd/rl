@@ -186,7 +186,9 @@ fn main() {
 }
 ```
 
-> **ربط حاسم مع القسم 2 (`Set-Associativity Conflict` داخل البلاطة!):** إذا شغّلت `transpose_tiled` على مصفوفة **`n = 1024`** من `u32` فإن خطوة الصف تساوي **`1024 × 4B = 4096B`** (قوة للعدد 2!). حتى مع تقطيع `16 × 16`، تقع صفوف البلاطة الـ 16 كلها في **نفس مجموعة الكاش (`Set 0`)** داخل L1d ذي 8 طرق (`32 KiB`)، فتحدث **تصادمات طرد (`Conflict Thrashing`) داخل البلاطة نفسها** ويضيع معظم مكسب التقطيع! **الحل:** أضف **حشو صف (`Row Padding`)** بجعل خطوة التخزين `stride = n + 16` (`4160B` بدل `4096B`) لتوزيع الصفوف على جميع المجموعات الـ 64، أو خزّن المصفوفة بترتيب منحنى **`Z-order` / `Morton`** الذي يحفظ المحلية في البُعدَين معًا بلا تصادم خطوات.
+> **ربط حاسم مع القسم 2 (`Set-Associativity Conflict` داخل البلاطة!):** عند تشغيل `transpose_tiled` على مصفوفة **`n = 1024`** من `u32` (خطوة صف **`1024 × 4B = 4096B`**، قوة للعدد 2)، تقع صفوف البلاطة الـ 16 كلها في **نفس مجموعة الكاش (`Set 0`)** داخل L1d ذي 8 طرق (`32 KiB`)، فتحدث **تصادمات طرد (`Conflict Thrashing`)** داخل البلاطة ويضيع معظم مكسب التقطيع.
+
+- **الحل:** أضف **حشو صف (`Row Padding`)** بجعل خطوة التخزين `stride = n + 16` (`4160B` بدل `4096B`) لتوزيع الصفوف على المجموعات الـ 64، أو خزّن المصفوفة بترتيب منحنى **`Z-order` / `Morton`** الذي يحفظ المحلية في البُعدَين معًا بلا تصادم خطوات.
 
 ### 5. البُعد الأمني: قنوات توقيت كاش `L1d` الجانبية (`Prime+Probe` و `Flush+Reload`)
 
@@ -196,14 +198,14 @@ fn main() {
 - **`Flush+Reload`:** عندما تشترك الذاكرة (مكتبة مشتركة أو صفحة مقروءة فقط)، يطرد المهاجم سطرًا محددًا بتعليمة `clflush` (`Flush`) ثم يقيس زمن إعادة تحميله (`Reload`): إصابة L1/L3 (`~30` دورة) تثبت أن الضحية قرأت ذلك الفهرس، وإخفاق DRAM (`~200+` دورة) ينفيه.
 - **القاعدة الهندسية للأمن والأداء معًا:** لا تفهرس مصفوفات الذاكرة بقيم سرية أبدًا (لا `table[secret]`). استبدل جداول البحث الذاكرية في الشيفرات التشفيرية بحسابات **ثابتة الزمن (`Constant-Time`)** داخل السجلات فقط (بتّات مقطّعة `Bitsliced` أو تعليمات `AES-NI`/`vpshufb`، كما نفصّل في [8.4](04-simd-vectorization-and-intrinsics.md) و [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md)).
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `ParticleAos` مقابل `ParticlesSoa`، وعزل `CachePaddedCounters` (128B)، ودوال تصادم المجموعات (`cache_set_index`, `count_unique_cache_sets`, `strided_sum_u64`) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات `criterion` في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
+> **تطبيق عملي (`level-08-performance`):** جرّب `ParticleAos`/`ParticlesSoa`، و`CachePaddedCounters` (128B)، و`cache_set_index`/`count_unique_cache_sets`/`strided_sum_u64` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs) و[`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench layout_and_hot_path
 > cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench simd_benchmarks -- cache_set_stride
 > ```
->
-> **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord`، محاذاة `CachePaddedSlot`، وتحويل `ParticleAos` إلى `ParticleSoa` مع `update_positions_soa` في [`ex-08-perf-swar` (`layout.rs`)](../exercises/ex-08-perf-swar/src/layout.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+
+- **مختبر بداية عملي (`Starter Lab`):** طبّق إعادة ترتيب `CompactRecord`، ومحاذاة `CachePaddedSlot`، وتحويل `ParticleAos` إلى `ParticleSoa` مع `update_positions_soa` في [`ex-08-perf-swar` (`layout.rs`)](../exercises/ex-08-perf-swar/src/layout.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

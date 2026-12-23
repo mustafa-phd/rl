@@ -111,13 +111,13 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 }
 ```
 
-> **لماذا `.buffer(1024)` قبل `.rate_limit(...)` في `serve_grpc`؟**
-> `RateLimit<T>` لا يطبّق `Clone` (لأنه يمتلك مؤقت `Pin<Box<Sleep>>`)، بينما يشترط `tonic::transport::Router::serve` أن يكون `L::Service: Clone` لاستنساخ الخدمة لكل اتصال/طلب؛ لذا يفشل تركيب `.rate_limit(...)` مباشرةً بخطأ `E0277`.
-> - **كيف يحل `.buffer(1024)` المشكلة:** يغلّف `Buffer` الخدمة الداخلية خلف مقبض قناة `Clone` يرسل الطلبات إلى مهمة `Tokio` خلفية (`tokio::spawn`)، ولذلك يجب بناء الطبقة أو تطبيقها داخل سياق وقت تشغيل `Tokio`.
-> - **لماذا يبقى `LoadShedLayer` خارج `.buffer(1024)`:** وضعه خارجًا يرفض الطلبات الزائدة فور امتلاء سعة المخزن المؤقت؛ أما وضعه داخله فيؤخر الرفض إلى ما بعد دخول الطلبات إلى طابور `Buffer`.
-> - **بديل بلا `Buffer`:** إذا أردت سقفًا لعدد الطلبات المتزامنة لا معدل الطلبات في الثانية، فإن `ConcurrencyLimitLayer` يطبّق `Clone` مباشرةً ولا يحتاج `.buffer(...)`.
+> **لماذا `.buffer(1024)` قبل `.rate_limit(...)` في `serve_grpc`؟** `RateLimit<T>` لا يطبّق `Clone` (يمتلك مؤقت `Pin<Box<Sleep>>`)، بينما يشترط `tonic::transport::Router::serve` أن يكون `L::Service: Clone`؛ لذا يفشل تركيب `.rate_limit(...)` مباشرةً بخطأ `E0277`.
 
-> **حزمة عملية:** جرّب اختبارات خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) وطبقات وسيط `tower` (`HandleErrorLayer` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs)، و`GrpcStatusErrorLayer` المخصّصة في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، وتأطير `gRPC-Web` و`CORS` في [`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)) في [`examples/level-05-web-db`](../examples/level-05-web-db).
+- **كيف يحل `.buffer(1024)` المشكلة:** يغلّف `Buffer` الخدمة الداخلية خلف مقبض قناة `Clone` يرسل الطلبات إلى مهمة `Tokio` خلفية (`tokio::spawn`)، ولذلك يجب بناء الطبقة أو تطبيقها داخل سياق وقت تشغيل `Tokio`.
+- **لماذا يبقى `LoadShedLayer` خارج `.buffer(1024)`:** وضعه خارجًا يرفض الطلبات الزائدة فور امتلاء سعة المخزن المؤقت؛ أما وضعه داخله فيؤخر الرفض إلى ما بعد دخول الطلبات إلى طابور `Buffer`.
+- **بديل بلا `Buffer`:** إذا أردت سقفًا لعدد الطلبات المتزامنة لا معدل الطلبات في الثانية، فإن `ConcurrencyLimitLayer` يطبّق `Clone` مباشرةً ولا يحتاج `.buffer(...)`.
+
+> **حزمة عملية:** جرّب خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) في [`examples/level-05-web-db`](../examples/level-05-web-db): `HandleErrorLayer` ([`src/web.rs`](../examples/level-05-web-db/src/web.rs))، `GrpcStatusErrorLayer` ([`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs))، وتأطير `gRPC-Web`/`CORS` ([`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -526,8 +526,8 @@ fn main() {
 
 ## خطأ شائع
 
-> **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`، أو إرجاع **`Status::internal(err.to_string())`** مباشرةً للعملاء.
-> **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** ومهلة لكل محاولة داخل `Retry` وميزانية كلية خارجه، التزم بعقد `ready().await?.call(req)`، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`، وسجّل الأخطاء الداخلية بـ `tracing::error!` مع إرجاع `Status::internal("internal error")` فقط.
+- **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`، أو إرجاع **`Status::internal(err.to_string())`** للعملاء.
+- **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** ومهلة لكل محاولة داخل `Retry` وميزانية كلية خارجه، التزم بعقد `ready().await?.call(req)`، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`، وسجّل الأخطاء الداخلية بـ `tracing::error!` مع إرجاع `Status::internal("internal error")` فقط.
 
 ## توقّع النتيجة
 

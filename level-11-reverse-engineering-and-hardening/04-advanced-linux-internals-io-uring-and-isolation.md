@@ -37,7 +37,10 @@
 
 ## 2. عزل العمليات والحاويات العميق (`Namespaces` + `Cgroups v2` + `Capabilities`)
 
-> **حدود الملكية والترابط المنهجي:** يمتلك [10.3 استدعاءات النظام وعزل العمليات](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) المرجع الأساسي لتقييد العملية على مستوى الـ Syscall (`seccomp-bpf`، فحص `AUDIT_ARCH`، و `PR_SET_NO_NEW_PRIVS`) ونظام الملفات (`Landlock LSM` و `openat2`/`cap-std`) وفصل الامتيازات، بينما يغطّي [10.4 تقنية eBPF ومراقبة النواة والشبكة (`aya`)](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) المراقبة والتدقيق داخل النواة عبر `XDP` و`Tracepoints` و`BPF_LSM`. يبني هذا الدرس (**11.4**) فوق تلك الطبقات ليتخصص في **`io_uring`** (`tokio-uring`) وعزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط **`Capabilities`**).
+**حدود الملكية والترابط المنهجي:**
+
+- **الأسس في المستوى 10:** يمتلك [10.3 استدعاءات النظام وعزل العمليات](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) مرجع `seccomp-bpf` (`AUDIT_ARCH` و`PR_SET_NO_NEW_PRIVS`) و`Landlock LSM` و`openat2`/`cap-std` وفصل الامتيازات، بينما يغطّي [10.4 تقنية eBPF ومراقبة النواة والشبكة (`aya`)](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) `XDP` و`Tracepoints` و`BPF_LSM`.
+- **نطاق هذا الدرس (`11.4`):** يبني فوق تلك الطبقات ليتخصص في **`io_uring`** (`tokio-uring`) وعزل الحاويات متعدد الطبقات (**الـ 8 `Namespaces`**، `pivot_root`، سقوف **`Cgroups v2`**، وإسقاط **`Capabilities`**).
 
 ### مساحات الأسماء الثمانية في Linux (`8 Namespaces`) و `pivot_root` مقابل `chroot`
 الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **8 مساحات أسماء (`Namespaces`)**:

@@ -4,7 +4,9 @@
 
 **خريطة الدرس:** نبدأ بتشريح هجمات التوجيه وتحقّق `Webhooks` (توقيع الجسم الخام + الطابع الزمني + `Nonce`)، ثم خطأ قريب لـ `/%5cevil.com`، ثم سطح هجوم `GraphQL` بجزأين متدرجين (حارس المقاطع التكراري بلا عودية، ثم تفويض الحقول والتكلفة الضربية).
 
-> **المرجع التأسيسي والمختبر المرافق:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينه الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` (بما فيها [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs))؛ ويبني هذا الدرس عليها من زاوية الاستغلال الهجومي في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
+> **المرجع التأسيسي والمختبر المرافق:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينه الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` ([`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)).
+
+- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 
 ## مثال عملي: تحصين التوجيه والـ `Webhooks` (`Host Injection`, `Open Redirect`, `HPP`/`SSPP` & `HMAC`)
 

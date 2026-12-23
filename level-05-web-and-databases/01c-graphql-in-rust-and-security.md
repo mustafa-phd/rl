@@ -4,10 +4,10 @@
 
 يتطلب الإنتاج مصفوفة تحصين إلزامية ضد هجمات طبقة الاستعلام: **حدود العمق والتعقيد والأسماء المستعارة والمقاطع الدائرية، الاستعلامات المثبَّتة `Persisted Queries`، التفويض على مستوى الحقل داخل الـ Resolver، وتعطيل `Introspection` و `GraphiQL` في الإنتاج**.
 
-> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md). أما الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race) من منظور الفريق الأحمر فمرجعه الأساسي في [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
->
-> **الحزمة العملية المرافقة:** راجع وحدة [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) ضمن [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`
+> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
+
+- **الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race):** راجع [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+- **الحزمة العملية المرافقة:** راجع [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) في [`examples/level-05-web-db`](../examples/level-05-web-db) (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
 **خريطة الدرس:** نبدأ بمقارنة النموذج الذهني بين `GraphQL` و`REST` و`gRPC`، ثم نقارن `Schema-First` بـ `Code-First` في `async-graphql`، ونحلّ مشكلة `N+1` عبر `DataLoader` مع حارس العمق والتعقيد، ونختم بمصفوفة التحصين الإنتاجي.
 

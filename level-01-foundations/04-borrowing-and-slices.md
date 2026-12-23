@@ -238,7 +238,7 @@ fn main() {
 
 </details>
 
-> **تطبيق عملي:** طبّق الشرائح والاستعارة عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، والمشروع المتعدد الوحدات [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) (تحديدًا وحدة تقسيم الشرائح [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) والتعافي المهيكَل [`error.rs`](../examples/level-01-borrow-lab/src/error.rs))، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+> **تطبيق عملي:** طبّق الشرائح والاستعارة في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، و[`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و[`error.rs`](../examples/level-01-borrow-lab/src/error.rs))، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 ---
 
