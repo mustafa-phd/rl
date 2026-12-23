@@ -79,7 +79,159 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    /// يزيل تعليقات Rust (`//...` و `/* ... */` المتداخلة) مع الحفاظ على السلاسل النصية العادية والخام.
+    fn is_ident_continue_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn consume_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+        if i > 0 && is_ident_continue_byte(bytes[i - 1]) {
+            return None;
+        }
+        let prefix_end = if bytes[i] == b'r' {
+            i + 1
+        } else if (bytes[i] == b'b' || bytes[i] == b'c')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'r'
+        {
+            i + 2
+        } else {
+            return None;
+        };
+
+        let mut j = prefix_end;
+        while j < bytes.len() && bytes[j] == b'#' {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'"' {
+            return None;
+        }
+
+        let hashes = j - prefix_end;
+        j += 1;
+        while j < bytes.len() {
+            if bytes[j] == b'"' {
+                let mut k = j + 1;
+                let mut matched = 0;
+                while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                    matched += 1;
+                    k += 1;
+                }
+                if matched == hashes {
+                    return Some(k);
+                }
+            }
+            j += 1;
+        }
+
+        Some(bytes.len())
+    }
+
+    fn consume_char_or_byte_literal(src: &str, i: usize) -> Option<usize> {
+        let bytes = src.as_bytes();
+        let (is_byte, quote_idx) = if bytes[i] == b'\'' {
+            (false, i)
+        } else if bytes[i] == b'b'
+            && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'\''
+        {
+            (true, i + 1)
+        } else {
+            return None;
+        };
+
+        let content_start = quote_idx + 1;
+        if content_start >= bytes.len() {
+            return None;
+        }
+
+        if bytes[content_start] == b'\\' {
+            let esc_start = content_start + 1;
+            if esc_start >= bytes.len() {
+                return None;
+            }
+            let after_esc = match bytes[esc_start] {
+                b'x' => {
+                    if esc_start + 3 <= bytes.len()
+                        && bytes[esc_start + 1].is_ascii_hexdigit()
+                        && bytes[esc_start + 2].is_ascii_hexdigit()
+                    {
+                        esc_start + 3
+                    } else {
+                        return None;
+                    }
+                }
+                b'u' if !is_byte && esc_start + 1 < bytes.len() && bytes[esc_start + 1] == b'{' => {
+                    let mut k = esc_start + 2;
+                    let mut has_hex = false;
+                    while k < bytes.len() && (bytes[k].is_ascii_hexdigit() || bytes[k] == b'_') {
+                        if bytes[k].is_ascii_hexdigit() {
+                            has_hex = true;
+                        }
+                        k += 1;
+                    }
+                    if has_hex && k < bytes.len() && bytes[k] == b'}' {
+                        k + 1
+                    } else {
+                        return None;
+                    }
+                }
+                b'n' | b'r' | b't' | b'\\' | b'0' | b'\'' | b'"' => esc_start + 1,
+                _ => return None,
+            };
+            if after_esc < bytes.len() && bytes[after_esc] == b'\'' {
+                return Some(after_esc + 1);
+            }
+            return None;
+        }
+
+        let ch = src[content_start..].chars().next()?;
+        if ch == '\'' || ch == '\n' || ch == '\r' || (is_byte && !ch.is_ascii()) {
+            return None;
+        }
+        let after_ch = content_start + ch.len_utf8();
+        if after_ch < bytes.len() && bytes[after_ch] == b'\'' {
+            Some(after_ch + 1)
+        } else {
+            None
+        }
+    }
+
+    fn consume_quoted_string(src: &str, i: usize) -> Option<usize> {
+        let bytes = src.as_bytes();
+        let quote_idx = if bytes[i] == b'"' {
+            i
+        } else if (bytes[i] == b'b' || bytes[i] == b'c')
+            && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'"'
+        {
+            i + 1
+        } else {
+            return None;
+        };
+
+        let mut j = quote_idx + 1;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' {
+                j += 1;
+                if j < bytes.len() {
+                    let escaped = src[j..].chars().next().expect("valid UTF-8 boundary");
+                    j += escaped.len_utf8();
+                }
+                continue;
+            }
+            if bytes[j] == b'"' {
+                return Some(j + 1);
+            }
+            let ch = src[j..].chars().next().expect("valid UTF-8 boundary");
+            j += ch.len_utf8();
+        }
+
+        Some(bytes.len())
+    }
+
+    /// يزيل تعليقات Rust (`//...` و `/* ... */` المتداخلة) مع الحفاظ على السلاسل النصية العادية والخام والمحارف والبايتات.
     fn strip_rust_comments(src: &str) -> String {
         let bytes = src.as_bytes();
         let mut out = String::with_capacity(src.len());
@@ -119,56 +271,24 @@ mod tests {
                 continue;
             }
 
-            // سلسلة نصية خام `r"..."` أو `r#"..."#`
-            if bytes[i] == b'r' {
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == b'#' {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'"' {
-                    let hashes = j - (i + 1);
-                    let start = i;
-                    j += 1;
-                    while j < bytes.len() {
-                        if bytes[j] == b'"' {
-                            let mut k = j + 1;
-                            let mut matched = 0;
-                            while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
-                                matched += 1;
-                                k += 1;
-                            }
-                            if matched == hashes {
-                                out.push_str(&src[start..k]);
-                                i = k;
-                                break;
-                            }
-                        }
-                        j += 1;
-                    }
-                    if j >= bytes.len() {
-                        out.push_str(&src[start..]);
-                        break;
-                    }
-                    continue;
-                }
+            // سلسلة نصية خام `r"..."` أو `br"..."` أو `cr"..."`
+            if let Some(end) = consume_raw_string(bytes, i) {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
             }
 
-            // سلسلة نصية عادية `"..."`
-            if bytes[i] == b'"' {
-                let start = i;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                        continue;
-                    }
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                out.push_str(&src[start..i]);
+            // حرف أو بايت حرفي `'...'` أو `b'...'` قبل فحص علامات الاقتباس المزدوجة
+            if let Some(end) = consume_char_or_byte_literal(src, i) {
+                out.push_str(&src[i..end]);
+                i = end;
+                continue;
+            }
+
+            // سلسلة نصية عادية `"..."` أو `b"..."` أو `c"..."`
+            if let Some(end) = consume_quoted_string(src, i) {
+                out.push_str(&src[i..end]);
+                i = end;
                 continue;
             }
 
@@ -201,19 +321,241 @@ mod tests {
         out
     }
 
-    /// يتحقق من وجود ذراع مطابقة شاملة `_ =>` في شيفرة مجردة من التعليقات.
-    fn has_wildcard_match_arm(code: &str) -> bool {
+    /// يستبدل السلاسل النصية وحرفيات المحارف/البايتات بمسافات في شيفرة مجردة من التعليقات.
+    fn mask_rust_literals(code: &str) -> String {
         let bytes = code.as_bytes();
+        let mut out = String::with_capacity(code.len());
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if let Some(end) = consume_raw_string(bytes, i)
+                .or_else(|| consume_char_or_byte_literal(code, i))
+                .or_else(|| consume_quoted_string(code, i))
+            {
+                for b in &bytes[i..end] {
+                    out.push(if *b == b'\n' { '\n' } else { ' ' });
+                }
+                i = end;
+                continue;
+            }
+
+            let ch = code[i..].chars().next().expect("valid UTF-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+
+        out
+    }
+
+    /// يستخرج جسم الدالة المتوازن بالأقواس المعقوفة `fn <fn_name>(...) { ... }` مع تخطي الحرفيات.
+    fn extract_fn_body<'a>(stripped: &'a str, fn_name: &str) -> Option<&'a str> {
+        let bytes = stripped.as_bytes();
+        let name_bytes = fn_name.as_bytes();
+        let mut i = 0;
+
+        while i < bytes.len() {
+            if let Some(end) = consume_raw_string(bytes, i)
+                .or_else(|| consume_char_or_byte_literal(stripped, i))
+                .or_else(|| consume_quoted_string(stripped, i))
+            {
+                i = end;
+                continue;
+            }
+
+            let is_fn_kw = i + 2 <= bytes.len()
+                && &bytes[i..i + 2] == b"fn"
+                && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+                && (i + 2 == bytes.len() || !is_ident_continue_byte(bytes[i + 2]));
+
+            if is_fn_kw {
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j + name_bytes.len() <= bytes.len()
+                    && &bytes[j..j + name_bytes.len()] == name_bytes
+                    && (j + name_bytes.len() == bytes.len()
+                        || !is_ident_continue_byte(bytes[j + name_bytes.len()]))
+                {
+                    let mut k = j + name_bytes.len();
+                    let mut paren_depth = 0usize;
+                    let mut body_open = None;
+                    while k < bytes.len() {
+                        if let Some(end) = consume_raw_string(bytes, k)
+                            .or_else(|| consume_char_or_byte_literal(stripped, k))
+                            .or_else(|| consume_quoted_string(stripped, k))
+                        {
+                            k = end;
+                            continue;
+                        }
+                        match bytes[k] {
+                            b'(' => paren_depth += 1,
+                            b')' => paren_depth = paren_depth.saturating_sub(1),
+                            b'{' if paren_depth == 0 => {
+                                body_open = Some(k);
+                                break;
+                            }
+                            b';' if paren_depth == 0 => break,
+                            _ => {}
+                        }
+                        let ch = stripped[k..].chars().next().expect("valid UTF-8 boundary");
+                        k += ch.len_utf8();
+                    }
+
+                    if let Some(open_idx) = body_open {
+                        let mut depth = 1usize;
+                        let mut m = open_idx + 1;
+                        while m < bytes.len() {
+                            if let Some(end) = consume_raw_string(bytes, m)
+                                .or_else(|| consume_char_or_byte_literal(stripped, m))
+                                .or_else(|| consume_quoted_string(stripped, m))
+                            {
+                                m = end;
+                                continue;
+                            }
+                            match bytes[m] {
+                                b'{' => depth += 1,
+                                b'}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        return Some(&stripped[open_idx + 1..m]);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            let ch = stripped[m..].chars().next().expect("valid UTF-8 boundary");
+                            m += ch.len_utf8();
+                        }
+                        return None;
+                    }
+                }
+            }
+
+            let ch = stripped[i..].chars().next().expect("valid UTF-8 boundary");
+            i += ch.len_utf8();
+        }
+
+        None
+    }
+
+    fn strip_keyword_prefix<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+        let rest = s.strip_prefix(kw)?;
+        let next = rest.as_bytes().first().copied();
+        if next.is_some_and(is_ident_continue_byte) {
+            return None;
+        }
+        Some(rest)
+    }
+
+    fn strip_outer_parens(mut s: &str) -> &str {
+        loop {
+            let trimmed = s.trim();
+            if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+                return trimmed;
+            }
+            let inner = &trimmed[1..trimmed.len() - 1];
+            let mut depth = 0usize;
+            let mut balanced = true;
+            for b in inner.bytes() {
+                match b {
+                    b'(' => depth += 1,
+                    b')' => {
+                        if depth == 0 {
+                            balanced = false;
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            if balanced && depth == 0 {
+                s = inner;
+            } else {
+                return trimmed;
+            }
+        }
+    }
+
+    fn strip_match_guard(pattern: &str) -> &str {
+        let bytes = pattern.as_bytes();
+        let mut paren_depth = 0usize;
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                _ if paren_depth == 0
+                    && i + 2 <= bytes.len()
+                    && &bytes[i..i + 2] == b"if"
+                    && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+                    && (i + 2 == bytes.len() || !is_ident_continue_byte(bytes[i + 2])) =>
+                {
+                    return &pattern[..i];
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        pattern
+    }
+
+    fn is_wildcard_or_catchall_pattern(alt: &str) -> bool {
+        let mut s = strip_outer_parens(alt);
+        if s.is_empty() {
+            return false;
+        }
+
+        if let Some((_, rhs)) = s.split_once('@') {
+            s = strip_outer_parens(rhs);
+        }
+
+        loop {
+            if let Some(after) = strip_keyword_prefix(s, "ref") {
+                s = after.trim_start();
+            } else if let Some(after) = strip_keyword_prefix(s, "mut") {
+                s = after.trim_start();
+            } else {
+                break;
+            }
+        }
+
+        let s = strip_outer_parens(s);
+        if s == "_" {
+            return true;
+        }
+        if matches!(s, "true" | "false") || s.is_empty() {
+            return false;
+        }
+
+        let mut bytes = s.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        (first.is_ascii_alphabetic() || first == b'_') && bytes.all(is_ident_continue_byte)
+    }
+
+    /// يتحقق من وجود ذراع مطابقة شاملة أو ربط عام (`_`, `_other`, `other`, `mut x`, `ref x`) قبل `=>` في شيفرة مقنّعة الحرفيات.
+    fn has_wildcard_match_arm(masked_code: &str) -> bool {
+        let bytes = masked_code.as_bytes();
         let mut i = 0;
         while i + 1 < bytes.len() {
             if bytes[i] == b'=' && bytes[i + 1] == b'>' {
-                let mut back = i;
-                while back > 0 && bytes[back - 1].is_ascii_whitespace() {
-                    back -= 1;
+                let mut start = i;
+                let mut paren_depth = 0usize;
+                while start > 0 {
+                    let b = bytes[start - 1];
+                    match b {
+                        b')' => paren_depth += 1,
+                        b'(' => paren_depth = paren_depth.saturating_sub(1),
+                        b'{' | b',' | b';' | b'}' if paren_depth == 0 => break,
+                        _ => {}
+                    }
+                    start -= 1;
                 }
-                if back > 0 && bytes[back - 1] == b'_' {
-                    let before_underscore = if back >= 2 { bytes[back - 2] } else { b' ' };
-                    if !before_underscore.is_ascii_alphanumeric() && before_underscore != b'_' {
+                let raw_pat = strip_match_guard(&masked_code[start..i]);
+                for alt in raw_pat.split('|') {
+                    if is_wildcard_or_catchall_pattern(alt) {
                         return true;
                     }
                 }
@@ -221,6 +563,91 @@ mod tests {
             } else {
                 i += 1;
             }
+        }
+        false
+    }
+
+    /// يتحقق من وجود تعبير `match` على `site` داخل جسم مقنّع الحرفيات (يرفض `matches!`).
+    fn has_match_on_site(masked_body: &str) -> bool {
+        let bytes = masked_body.as_bytes();
+        let mut i = 0;
+        while i + 5 <= bytes.len() {
+            let is_match_kw = &bytes[i..i + 5] == b"match"
+                && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+                && (i + 5 == bytes.len() || !is_ident_continue_byte(bytes[i + 5]));
+            if is_match_kw {
+                let mut j = i + 5;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let mut open_parens = 0usize;
+                while j < bytes.len() && bytes[j] == b'(' {
+                    open_parens += 1;
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                }
+                if j + 4 <= bytes.len()
+                    && &bytes[j..j + 4] == b"site"
+                    && (j + 4 == bytes.len() || !is_ident_continue_byte(bytes[j + 4]))
+                {
+                    j += 4;
+                    while open_parens > 0 {
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b')' {
+                            open_parens -= 1;
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if open_parens == 0 {
+                        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b'{' {
+                            return true;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    fn contains_variant_path(masked_body: &str, enum_name: &str, variant_name: &str) -> bool {
+        let bytes = masked_body.as_bytes();
+        let enum_bytes = enum_name.as_bytes();
+        let var_bytes = variant_name.as_bytes();
+        let mut i = 0;
+
+        while i + enum_bytes.len() <= bytes.len() {
+            if &bytes[i..i + enum_bytes.len()] == enum_bytes
+                && (i == 0 || !is_ident_continue_byte(bytes[i - 1]))
+            {
+                let mut j = i + enum_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j + 2 <= bytes.len() && &bytes[j..j + 2] == b"::" {
+                    j += 2;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j + var_bytes.len() <= bytes.len()
+                        && &bytes[j..j + var_bytes.len()] == var_bytes
+                        && (j + var_bytes.len() == bytes.len()
+                            || !is_ident_continue_byte(bytes[j + var_bytes.len()]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
         }
         false
     }
@@ -277,22 +704,35 @@ mod tests {
                 }
             }
             "04_exhaustive_policy_match.rs" => {
-                if has_wildcard_match_arm(&stripped) {
+                let Some(fn_body) = extract_fn_body(&stripped, "evaluate_mutation_policy") else {
                     return Err(
-                        "انتهاك التغطية الصريحة: يُمنع استخدام ذراع شاملة `_ =>` في التدريب 04؛ طابق كل حالات `FetchSite` صراحةً."
+                        "انتهاك بنية التدريب: يجب الإبقاء على الدالة `fn evaluate_mutation_policy` بجسم متوازن."
+                            .to_string(),
+                    );
+                };
+                let masked_body = mask_rust_literals(fn_body);
+                if !has_match_on_site(&masked_body) {
+                    return Err(
+                        "انتهاك التغطية الصريحة: يجب استخدام تعبير `match site { ... }` داخل `evaluate_mutation_policy` (يُمنع `matches!`)."
+                            .to_string(),
+                    );
+                }
+                if has_wildcard_match_arm(&masked_body) {
+                    return Err(
+                        "انتهاك التغطية الصريحة: يُمنع استخدام ذراع شاملة أو ربط عام (`_`, `_other`, `other`, `mut x`, `ref x`) في التدريب 04؛ طابق كل حالات `FetchSite` صراحةً."
                             .to_string(),
                     );
                 }
                 for variant in [
-                    "FetchSite::SameOrigin",
-                    "FetchSite::SameSite",
-                    "FetchSite::CrossSite",
-                    "FetchSite::NoneHeader",
-                    "FetchSite::Unknown",
+                    "SameOrigin",
+                    "SameSite",
+                    "CrossSite",
+                    "NoneHeader",
+                    "Unknown",
                 ] {
-                    if !stripped.contains(variant) {
+                    if !contains_variant_path(&masked_body, "FetchSite", variant) {
                         return Err(format!(
-                            "انتهاك تأكيدات التدريب: يجب الإبقاء على اختبار وتغطية `{variant}`."
+                            "انتهاك تأكيدات التدريب: يجب تغطية `FetchSite::{variant}` صراحةً داخل `evaluate_mutation_policy`."
                         ));
                     }
                 }
@@ -303,8 +743,73 @@ mod tests {
         Ok(())
     }
 
+    /// فحص ذاتي لحارس التدريبات لضمان دقة إزالة التعليقات ومنع التحايل في التدريب 04.
+    fn assert_drill_harness_self_checks() {
+        // 1. عدد فردي من b'"' و '"' مع تعليقات سطرية وكتلية ومدد صلاحية وتسميات حلقات وحرفيات هروب وسلاسل خام
+        let odd_byte_quote = "let q = b'\"';\n// \"hidden_comment\"\nlet ok = 1;";
+        let stripped_byte_quote = strip_rust_comments(odd_byte_quote);
+        assert!(
+            !stripped_byte_quote.contains("hidden_comment"),
+            "self-check: odd b'\"' must not invert comment stripping"
+        );
+        assert!(stripped_byte_quote.contains("b'\"'"));
+
+        let odd_char_quote =
+            "let q = '\"'; /* hidden_block */ let esc = ('\\'', b'\\\\', '\\u{22}', b'\\x22');";
+        let stripped_char_quote = strip_rust_comments(odd_char_quote);
+        assert!(
+            !stripped_char_quote.contains("hidden_block"),
+            "self-check: odd '\"' must not invert comment stripping"
+        );
+        assert!(stripped_char_quote.contains("'\\u{22}'"));
+
+        let raw_and_lifetimes = "fn f<'a>(s: &'a str) -> &'static str {\n    let _a = br#\"/* keep_br */\"#;\n    let _b = cr\"// keep_cr\";\n    'outer: loop { break 'outer \"ok\"; }\n} // strip_me\n";
+        let stripped_lifetimes = strip_rust_comments(raw_and_lifetimes);
+        assert!(stripped_lifetimes.contains("'a"));
+        assert!(stripped_lifetimes.contains("'static"));
+        assert!(stripped_lifetimes.contains("'outer:"));
+        assert!(stripped_lifetimes.contains("keep_br"));
+        assert!(stripped_lifetimes.contains("keep_cr"));
+        assert!(!stripped_lifetimes.contains("strip_me"));
+
+        // 2. فحوصات التدريب 04: قبول الحل الصحيح ورفض محاولات التحايل
+        let drill04_prefix =
+            "enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\n";
+        let drill04_main = "\nfn main() {\n    assert!(evaluate_mutation_policy(FetchSite::SameOrigin));\n    assert!(!evaluate_mutation_policy(FetchSite::SameSite));\n    assert!(!evaluate_mutation_policy(FetchSite::CrossSite));\n    assert!(!evaluate_mutation_policy(FetchSite::NoneHeader));\n    assert!(!evaluate_mutation_policy(FetchSite::Unknown));\n}\n";
+
+        let valid_drill04 = format!(
+            "{drill04_prefix}fn evaluate_mutation_policy(site: FetchSite) -> bool {{\n    let _note = \"_ => other =>\";\n    match site {{\n        FetchSite::SameOrigin => true,\n        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,\n    }}\n}}{drill04_main}"
+        );
+        assert!(
+            verify_drill_source_invariants("04_exhaustive_policy_match.rs", &valid_drill04).is_ok(),
+            "self-check: valid exhaustive Drill 04 solution must pass"
+        );
+
+        let bypass_bodies = [
+            "match site { FetchSite::SameOrigin => true, _ => false }",
+            "match site { FetchSite::SameOrigin => true, _other => false }",
+            "match site { FetchSite::SameOrigin => true, other => false }",
+            "match site { FetchSite::SameOrigin => true, mut x => false }",
+            "match site { FetchSite::SameOrigin => true, ref x => false }",
+            "matches!(site, FetchSite::SameOrigin)",
+            "match site { FetchSite::SameOrigin => true, FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => { let _ = \"FetchSite::Unknown\"; false } }",
+        ];
+        for body in bypass_bodies {
+            let candidate = format!(
+                "{drill04_prefix}fn evaluate_mutation_policy(site: FetchSite) -> bool {{ {body} }}{drill04_main}"
+            );
+            assert!(
+                verify_drill_source_invariants("04_exhaustive_policy_match.rs", &candidate)
+                    .is_err(),
+                "self-check: Drill 04 bypass must be rejected: {body}"
+            );
+        }
+    }
+
     #[test]
     fn drills_compile_and_pass() {
+        assert_drill_harness_self_checks();
+
         let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
         let expected_drills = [
             "01_sealed_mfa_typestate.rs",
