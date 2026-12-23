@@ -1,15 +1,22 @@
-//! # درس 4.5: انضباط تحرير الأقفال عبر `.await` وشرط `Send`
+//! # درس 4.5: انضباط تحرير الأقفال عبر `.await`، شرط `Send`، وسلامة الإلغاء مع `Future` و `Pin`
 //!
-//! في أوقات التشغيل متعددة الخيوط (`Work-Stealing` مثل Tokio)، يجب أن تكون المهمة `Send`
-//! حتى تُنقل بين الخيوط بعد أي نقطة `.await`. إمساك `std::sync::MutexGuard` عبر `.await`
-//! يكسر `Send` وقد يسبّب Deadlock فوريًا.
+//! - في أوقات التشغيل متعددة الخيوط (`Work-Stealing` مثل Tokio)، يجب أن تكون المهمة `Send`
+//!   حتى تُنقل بين الخيوط بعد أي نقطة `.await`. إمساك `std::sync::MutexGuard` عبر `.await`
+//!   يكسر `Send` وقد يسبّب Deadlock فوريًا.
+//! - عند إلغاء فرع داخل `select!` وإسقاط `Future` في منتصف القراءة (`Drop`)، يضمن فصل مخزن
+//!   البايتات الجزئية خارج الـ `Future` (`CancelSafeFrameAccumulator` + `CancelSafeFrameFuture`)
+//!   عدم ضياع أي بايت عند إنشاء `Future` جديد للاستئناف.
 //!
 //! شغّل اختبارات هذه الوحدة:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics async_locks::
 //! ```
 
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 /// أضف `_value` إلى المتجه المحمي بـ `Mutex` وأعد الطول الجديد بعد نقطة `.await` دون كسر `Send`.
 ///
@@ -54,6 +61,70 @@ impl CancelSafeFrameAccumulator {
     pub fn try_take_frame(&mut self) -> Option<Vec<u8>> {
         let _ = (&self.buf, self.frame_len);
         todo!("استخرج أول self.frame_len بايت باستخدام drain(..self.frame_len) إذا اكتمل الإطار")
+    }
+}
+
+/// مصدر دفق حتمي في الذاكرة يسلّم دفعات بايتات جزئية لمحاكاة مقبس شبكي غير متزامن دون تبعيات خارجية.
+#[derive(Debug, Default)]
+pub struct ChunkedStream {
+    chunks: VecDeque<Vec<u8>>,
+}
+
+impl ChunkedStream {
+    /// أنشئ مصدر دفق جديدًا فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// أضف دفعة بايتات جديدة ستُقرأ عند الاستطلاع التالي.
+    pub fn push_chunk(&mut self, chunk: &[u8]) {
+        self.chunks.push_back(chunk.to_vec());
+    }
+
+    /// اسحب الدفعة التالية إن وُجدت (وإلا `None` بمعنى عدم توفر بايتات بعد -> `Poll::Pending`).
+    pub fn next_chunk(&mut self) -> Option<Vec<u8>> {
+        self.chunks.pop_front()
+    }
+
+    /// عدد الدفعات المتبقية في الدفق.
+    pub fn remaining_chunks(&self) -> usize {
+        self.chunks.len()
+    }
+}
+
+/// `Future` لقراءة إطار كامل بشكل آمن للإلغاء (`Cancel-Safe`):
+/// يحتفظ بالبايتات الجزئية داخل `CancelSafeFrameAccumulator` خارجي مستعار (`&'a mut`)
+/// بدل تخزينها داخل الـ `Future` نفسه؛ فإذا أُسقط هذا الـ `Future` في منتصف الإطار (مثل فرع
+/// خاسر في `tokio::select!`) تبقى جميع البايتات المقروءة محفوظةً لـ `Future` لاحق.
+pub struct CancelSafeFrameFuture<'a> {
+    stream: &'a mut ChunkedStream,
+    acc: &'a mut CancelSafeFrameAccumulator,
+}
+
+impl<'a> CancelSafeFrameFuture<'a> {
+    /// أنشئ `Future` قراءة إطار يربط مصدر الدفق بالمجمّع الخارجي.
+    pub fn new(stream: &'a mut ChunkedStream, acc: &'a mut CancelSafeFrameAccumulator) -> Self {
+        Self { stream, acc }
+    }
+}
+
+impl Future for CancelSafeFrameFuture<'_> {
+    type Output = Vec<u8>;
+
+    /// استطلع الدفق حتى يكتمل إطار أو تنفد الدفعات المتاحة حاليًا:
+    ///
+    /// 1. استخدم `let this = self.get_mut();` (لأن `CancelSafeFrameFuture` يطبّق `Unpin`).
+    /// 2. افحص أولًا `if let Some(frame) = this.acc.try_take_frame()` وأعد `Poll::Ready(frame)`
+    ///    (فربما كانت البايتات المتبقية من استطلاع سابق تكفي لإطار كامل).
+    /// 3. كرّر `while let Some(chunk) = this.stream.next_chunk()`:
+    ///    - ادفع الدفعة إلى المجمّع الخارجي `this.acc.push_chunk(&chunk)`.
+    ///    - إذا أعاد `this.acc.try_take_frame()` قيمة `Some(frame)` فأعد `Poll::Ready(frame)`.
+    /// 4. إذا نفدت الدفعات قبل اكتمال الإطار، أعد `Poll::Pending` مع بقاء البايتات الجزئية آمنةً في `this.acc`.
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let _ = (&self.stream, &self.acc);
+        todo!(
+            "افحص try_take_frame ثم اقرأ الدفعات من stream إلى acc الخارجي وأعد Poll::Ready عند اكتمال إطار وإلا Poll::Pending"
+        )
     }
 }
 
@@ -105,6 +176,45 @@ mod tests {
         // اكتمال الإطار الثاني
         acc.push_chunk(b"GH");
         assert_eq!(acc.try_take_frame(), Some(b"EFGH".to_vec()));
+        assert_eq!(acc.buffered_len(), 0);
+    }
+
+    #[test]
+    fn mid_flight_future_drop_preserves_partial_frame_bytes() {
+        let mut stream = ChunkedStream::new();
+        let mut acc = CancelSafeFrameAccumulator::new(4);
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // وصول بايتين جزئيين فقط ("AB") ثم استطلاع Future مثبَّت بـ Pin وإسقاطه في منتصف الرحلة
+        stream.push_chunk(b"AB");
+        {
+            let mut fut = std::pin::pin!(CancelSafeFrameFuture::new(&mut stream, &mut acc));
+            assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+            // هنا يُسقط fut قبل اكتمال الإطار كما يحدث عند فوز فرع آخر في tokio::select!
+        }
+
+        // البايتات الجزئية ما زالت محفوظة في المجمّع الخارجي بعد إسقاط الـ Future
+        assert_eq!(stream.remaining_chunks(), 0);
+        assert_eq!(acc.buffered_len(), 2);
+
+        // استئناف عبر Future جديد مثبَّت بـ Pin بعد وصول بقية الإطار الأول + بداية الإطار الثاني
+        stream.push_chunk(b"CDEF");
+        {
+            let mut resumed_fut = std::pin::pin!(CancelSafeFrameFuture::new(&mut stream, &mut acc));
+            assert_eq!(
+                resumed_fut.as_mut().poll(&mut cx),
+                Poll::Ready(b"ABCD".to_vec())
+            );
+        }
+        assert_eq!(acc.buffered_len(), 2);
+
+        // وصول بقية الإطار الثاني واستكماله بـ Future ثالث دون أي فقدان أو إزاحة
+        stream.push_chunk(b"GH");
+        let mut next_fut = std::pin::pin!(CancelSafeFrameFuture::new(&mut stream, &mut acc));
+        assert_eq!(
+            next_fut.as_mut().poll(&mut cx),
+            Poll::Ready(b"EFGH".to_vec())
+        );
         assert_eq!(acc.buffered_len(), 0);
     }
 }

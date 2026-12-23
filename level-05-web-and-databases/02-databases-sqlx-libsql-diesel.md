@@ -77,7 +77,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 
 > **حزمة عملية:** جرّب استعلامات **`libsql`** غير المتزامنة المعلَّمة ومعاملاتها بوضع **`WAL`** (`synchronous = NORMAL` و`busy_timeout = 5000` و`PRAGMA foreign_keys = ON`) و **`BEGIN IMMEDIATE`** مع **عزل كل عملية على اتصال مستقل للملفات** وتسلسل الوصول بـ **`tokio::sync::Mutex`** لـ `:memory:` في [`examples/level-05-web-db/src/libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs)، ومعاملات `redb` ACID في [`examples/level-05-web-db/src/kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db/src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)، ثم طبّق ربط معاملات `libsql` الموضعية (`?1`/`?2`) وترتيب `PRAGMA busy_timeout` قبل `WAL` ونمذجة `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`) وسجل معاملات `ACID` بالتراجع التلقائي عند الخطأ و `Drop` (`AcidKvLog`/`AcidWriteTx`) في [`ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx`.
 
 ### خطأ قريب (Near-Miss)
 
