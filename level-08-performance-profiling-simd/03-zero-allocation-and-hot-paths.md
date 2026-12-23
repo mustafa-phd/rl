@@ -10,13 +10,21 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-// 1) صفر تخصيص في الحالة الشائعة (عندما لا يحتوي النص على محرف الجدولة '\t')
-fn sanitize(input: &str) -> Cow<'_, str> {
-    if !input.contains('\t') {
-        Cow::Borrowed(input) // لا تخصيص Heap!
-    } else {
-        Cow::Owned(input.replace('\t', " "))
+// 1) صفر تخصيص في الحالة الشائعة (مسار HTTP نظيف لا يحتوي على شرطات مزدوجة "//")
+fn normalize_path(path: &str) -> Cow<'_, str> {
+    if !path.contains("//") {
+        return Cow::Borrowed(path); // لا تخصيص Heap!
     }
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' && prev_slash {
+            continue;
+        }
+        prev_slash = ch == '/';
+        out.push(ch);
+    }
+    Cow::Owned(out)
 }
 
 // 2) إعادة استخدام نفس String عبر كل دورة: clear() يصفّر len ويبقي capacity محجوزة
@@ -32,8 +40,10 @@ fn format_batch(ids: &[u32]) -> usize {
 }
 
 fn main() {
-    assert!(matches!(sanitize("clean"), Cow::Borrowed(_)));
-    assert!(matches!(sanitize("has\ttab"), Cow::Owned(_)));
+    assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
+    let normalized = normalize_path("/api//v1///health");
+    assert!(matches!(normalized, Cow::Owned(_)));
+    assert_eq!(normalized.as_ref(), "/api/v1/health");
     assert_eq!(format_batch(&[1, 22, 333]), 15);
     println!("zero-alloc hot path verified");
 }
@@ -47,7 +57,7 @@ fn main() {
 
 - **`Cow<'_, str>` (النسخ عند الكتابة والعمر المجهول `'_`):**
   - `Cow<'a, B>` هو `enum` ذو حالتين فقط: `Borrowed(&'a B)` أو `Owned(<B as ToOwned>::Owned)`.
-  - كتابة **`'_`** في توقيع `fn sanitize(input: &str) -> Cow<'_, str>` هي اختصار صريح لربط عمر القيمة المرجعة بعمر المدخل `input` (مكافئة لـ `fn sanitize<'a>(input: &'a str) -> Cow<'a, str>`).
+  - كتابة **`'_`** في توقيع `fn normalize_path(path: &str) -> Cow<'_, str>` هي اختصار صريح لربط عمر القيمة المرجعة بعمر المدخل `path` (مكافئة لـ `fn normalize_path<'a>(path: &'a str) -> Cow<'a, str>`).
   - بفضل تطبيق `Deref<Target = str>`، يتعامل المستدعي مع النتيجة كـ `&str` موحّد سواء جاءت من استعارة مجانية أو من `String` مخصّص.
 - **سمة `ToOwned` (وعلاقتها بـ `Clone` و `Borrow`):** لا يمكن تطبيق `Clone` على `str` أو `[u8]` لأنهما غير محدّدَي الحجم (`?Sized`) ولا يمكن إرجاعهما بالقيمة؛ لذا تعمّم **`ToOwned`** النسخ لتحويل نوع مستعار إلى نظيره المملوك (`str → String`، `[T] → Vec<T>`). وتكمّلها السمة العكسية **`Borrow<B>`** التي تستعير `String` كـ `&str` دون تخصيص.
 - **`&mut Vec<T>` مقابل `&mut [T]`:**
@@ -97,8 +107,8 @@ fn main() {
 
 ```text
 [1] مسار Cow<'_, str> الصفري التخصيص:
-  input: &str --+--> (لا يوجد '\t') --> Cow::Borrowed(input)   [0 alloc, نفس العنوان!]
-                +--> (يوجد '\t')    --> Cow::Owned(String)     [1 alloc عند الحاجة فقط]
+  path: &str  --+--> (لا يوجد "//") --> Cow::Borrowed(path)    [0 alloc, نفس العنوان!]
+                +--> (يوجد "//")    --> Cow::Owned(String)     [1 alloc عند الحاجة فقط]
 
 [2] مخصّص الساحة (BumpArena) وتقييد العمر بـ &mut self:
   storage: [ header (6B) | pad (2B) | body (12B) | ........... مساحة حرة ........... ]

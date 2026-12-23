@@ -8088,5 +8088,135 @@ class TestLessonProseSymbolDrift(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
+    def _create_valid_fixture(self, root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+        layout_rs = root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
+        drills_dir = root / "exercises" / "ex-08-perf-swar" / "drills"
+        level08_dir = root / "level-08-performance-profiling-simd"
+        layout_rs.parent.mkdir(parents=True, exist_ok=True)
+        drills_dir.mkdir(parents=True, exist_ok=True)
+        level08_dir.mkdir(parents=True, exist_ok=True)
+
+        layout_rs.write_text(
+            "#[repr(C)]\n"
+            "pub struct CompactRecord { pub tag: u8, pub timestamp: u64, pub flags: u8 }\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "    use std::mem::offset_of;\n"
+            "    #[deny(improper_ctypes_definitions)]\n"
+            '    extern "C" fn assert_c_abi(r: CompactRecord) -> CompactRecord { r }\n'
+            "    #[test]\n"
+            "    fn layout_check() {\n"
+            "        let _ = offset_of!(CompactRecord, tag);\n"
+            "        let _ = assert_c_abi;\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (drills_dir / "04_fnmut_bench_capture_move.rs").write_text(
+            "fn run_bench<F: FnMut() -> u64>(mut f: F) -> u64 { f() }\n"
+            "fn main() {}\n",
+            encoding="utf-8",
+        )
+        lesson = level08_dir / "01-memory-layout-and-cache-locality.md"
+        lesson.write_text(
+            "# Lesson 8.1\n\n"
+            "```rust\n"
+            "#[repr(C)]\n"
+            "struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 }\n"
+            "fn main() { let _ = std::mem::size_of::<LooseRingDesc>(); }\n"
+            "```\n",
+            encoding="utf-8",
+        )
+        return layout_rs, lesson
+
+    def test_valid_level08_abi_guard_and_decoupled_lesson_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_fixture(root)
+            errors: list[str] = []
+            verify_course.verify_level08_abi_and_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_missing_improper_ctypes_guard_or_offset_of_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            layout_rs, _ = self._create_valid_fixture(root)
+            layout_rs.write_text(
+                "#[repr(C)]\n"
+                "pub struct CompactRecord { pub tag: u8, pub timestamp: u64, pub flags: u8 }\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n"
+                "    #[test]\n"
+                "    fn layout_check() { assert_eq!(std::mem::size_of::<CompactRecord>(), 16); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_level08_abi_and_anti_spoilers(root, errors)
+            self.assertTrue(any("improper_ctypes_definitions" in e for e in errors), errors)
+            self.assertTrue(any("offset_of!(CompactRecord" in e for e in errors), errors)
+
+    def test_reintroduced_level08_lesson_and_drill_spoilers_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _, lesson = self._create_valid_fixture(root)
+            lesson.write_text(
+                "# Lesson 8.1\n\n"
+                "```rust\n"
+                "#[repr(align(48))]\n"
+                "struct BadAlign { x: u64 }\n"
+                "struct WireHeader { tag: u8, len: u32 }\n"
+                "struct CachePaddedCounter { val: u64 }\n"
+                "struct BadC { a: u8, b: u32, c: u8 }\n"
+                "fn run_bench() {}\n"
+                "fn bench_ns() {}\n"
+                "fn sanitize(s: &str) -> bool { s.contains('\\t') }\n"
+                "fn load_tail(rem: &[u8]) -> u64 { u64::from_le_bytes(rem) }\n"
+                "fn count_active_commas() {}\n"
+                "fn scan_structural() {}\n"
+                "fn main() {}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_level08_abi_and_anti_spoilers(root, errors)
+            for needle in (
+                "#[repr(align(48))]",
+                "WireHeader",
+                "CachePaddedSlot",
+                "CompactRecord",
+                "measure_ns_per_iter",
+                "sanitize_tabs",
+                "u64::from_le_bytes(rem)",
+                "count_structural_commas",
+                "scan_flat_tape",
+                "drill symbol `run_bench`",
+            ):
+                self.assertTrue(
+                    any(needle in e for e in errors),
+                    f"expected {needle!r} in errors, got: {errors}",
+                )
+
+    def test_real_repo_level_08_passes_abi_anti_spoiler_and_prose_drift(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        abi_errors: list[str] = []
+        verify_course.verify_level08_abi_and_anti_spoilers(repo_root, abi_errors)
+        self.assertEqual(abi_errors, [])
+
+        drift_errors: list[str] = []
+        verify_course.verify_lesson_prose_symbol_drift(
+            repo_root,
+            drift_errors,
+            level_mappings=[
+                ("level-08-performance-profiling-simd", "exercises/ex-08-perf-swar/src")
+            ],
+            exempt_pairs=frozenset(),
+        )
+        self.assertEqual(drift_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

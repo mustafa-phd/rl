@@ -2,48 +2,51 @@
 
 سرعة المعالج الحديث أسرع بـ **100 مرة** من الوصول للذاكرة الرئيسية (`DRAM`)؛ لذلك فإن تنظيم البايتات داخل الهيكل (`Alignment`, `#[repr(...)]`, `Niche Optimization`)، وتفادي **تصادمات مجموعات الكاش (Cache-Set Conflict Misses)** و **التشارك الزائف (False Sharing)**، واختيار **`SoA` مقابل `AoS`** يصنع فارقًا يصل إلى **5×–20×** في الأداء الحقيقي قبل أي تحسين خوارزمي آخر.
 
-**خريطة الدرس:** نبدأ بمثال قابل للتشغيل يقيس أثر `#[repr(...)]` والمحاذاة و `Niche Optimization`، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[repr(C/align/packed/transparent)]`، Turbofish `::<T>`، و `&raw const`/`&raw mut` بجانب `std::ptr::addr_of!`)، ثم نغوص في **ترابط مجموعات الكاش وتصادمات قوى العدد 2**، **حدود المُجلِب العتادي (Prefetcher)**، و **TLB والصفحات الضخمة (Huge Pages)**، وأخيرًا نطبّق العزل بـ 128 بايت و `read_unaligned`.
+**خريطة الدرس:** نبدأ بمثال لموصّفات حلقات العتاد (`RingDesc`) يقيس أثر `#[repr(...)]` والمحاذاة و `Niche Optimization`، ثم نفكّك صياغة Rust (`#[repr(C/align/packed/transparent)]`، Turbofish `::<T>`، و `&raw const`/`&raw mut`)، ثم نغوص في **تصادمات مجموعات الكاش** و **حدود المُجلِب** و **`TLB`/Huge Pages**، وأخيرًا نطبّق `write_unaligned` مع `&raw mut`.
 
 ## مثال عملي: ترتيب الحقول، `#[repr(...)]`، و `Niche Optimization`
 
 ```rust
 use std::mem::{align_of, size_of};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 // بـ #[repr(C)] يحتفظ المترجم بترتيب الحقول تمامًا كما كتبته -> حشو (Padding) مهدر!
 #[repr(C)]
-struct PaddedC { a: u8, b: u64, c: u8 } // 1 + (7 pad) + 8 + 1 + (7 pad) = 24 بايت
+struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 2 + (6 pad) + 8 + 4 + (4 pad) = 24 بايت
 
 // Rust الافتراضي (#[repr(Rust)]) يعيد ترتيب الحقول تلقائيًا لتقليل الحشو
-struct AutoRust { a: u8, b: u64, c: u8 } // 8 + 1 + 1 + (6 pad) = 16 بايت
+struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 } // 8 + 4 + 2 + (2 pad) = 16 بايت
 
 // #[repr(transparent)] غلاف صفري التكلفة له نفس تخطيط و ABI الحقل الوحيد غير الصفري
 #[repr(transparent)]
-struct MeterId(u64);
+struct QueueId(u32);
 
-// منع التشارك الزائف (False Sharing): كل عدّاد في نطاق 128 بايت مستقل
-#[repr(align(128))]
-struct CachePaddedCounter {
-    val: AtomicU64,
+// محاذاة موصّف حلقة DMA على حدود سطر كاش كامل (64 بايت) مع تخطيط C حتمي
+#[repr(C, align(64))]
+struct AlignedRingDesc {
+    dma_addr: u64,
+    len: u32,
+    flags: u16,
 }
 
 fn main() {
-    let p = PaddedC { a: 1, b: 2, c: 3 };
-    let r = AutoRust { a: 1, b: 2, c: 3 };
-    let id = MeterId(42);
-    let ctr = CachePaddedCounter { val: AtomicU64::new(id.0) };
+    let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+    let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+    let qid = QueueId(7);
+    let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
 
-    assert_eq!(p.a as u64 + p.b + p.c as u64, r.a as u64 + r.b + r.c as u64);
-    assert_eq!(ctr.val.load(Ordering::Relaxed), 42);
-    assert_eq!(size_of::<PaddedC>(), 24);
-    assert_eq!(size_of::<AutoRust>(), 16);
-    assert_eq!(size_of::<MeterId>(), size_of::<u64>());
-    assert_eq!(align_of::<CachePaddedCounter>(), 128);
-    assert_eq!(size_of::<CachePaddedCounter>(), 128);
+    assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
+    assert_eq!(loose.flags, auto.flags);
+    assert_eq!((aligned.dma_addr, aligned.len, aligned.flags), (0x4000, 512, 0x03));
+    assert_eq!(qid.0, 7);
+    assert_eq!(size_of::<LooseRingDesc>(), 24);
+    assert_eq!(size_of::<AutoRingDesc>(), 16);
+    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+    assert_eq!(align_of::<AlignedRingDesc>(), 64);
+    assert_eq!(size_of::<AlignedRingDesc>(), 64);
 
     // Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
     assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-    println!("PaddedC=24B, AutoRust=16B, MeterId=8B, CachePadded=128B");
+    println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
 }
 ```
 
@@ -56,24 +59,25 @@ fn main() {
 - **`#[repr(u8)]` (أو `#[repr(C, u8)]`) للتعدادات:** يُجبر المميّز (`Discriminant`) في `enum` على أخذ عرض بايت واحد (`u8`) بالضبط بدل العرض الافتراضي، فيُقلّص حجم التعدادات الصغرى ويضمن تطابق القيم الرقمية عبر حدود FFI والبروتوكولات الثنائية.
 - **`#[repr(C, packed)]` (أو `#[repr(packed(N))]`):** يُسقط المحاذاة إلى `1` بايت (أو `N`) ويحذف الحشو بين الحقول؛ لا يجوز أخذ مرجع `&s.field` على حقل غير محاذًى لأن مراجع Rust تشترط المحاذاة (`UB` وخطأ `E0793`)، لذا استخرج مؤشرًا خامًا عبر `&raw const` / `&raw mut`.
 - **`#[repr(transparent)]`:** يُطبّق فقط على `struct` أو `enum` يحوي **حقلًا واحدًا غير صفري الحجم** (وأي حقول `1-ZST` مثل `PhantomData`)؛ يضمن تطابق الحجم والمحاذاة و ABI مع الحقل الداخلي، فيمنح أمان أنواع صفري التكلفة حتى عبر FFI.
-- **عامل Turbofish (`::<T>`):** في `size_of::<PaddedC>()` و `align_of::<CachePaddedCounter>()` نمرّر `::<T>` صراحةً لعدم وجود معاملات يُستنتج منها النوع؛ وتُقيَّم القيمتان وقت الترجمة كثوابت فورية بلا أي تكلفة تشغيلية.
-- **`&raw const` / `&raw mut` و `std::ptr::addr_of!`:** يولّدان مؤشرًا خامًا (`*const`/`*mut`) إلى الحقل **دون إنشاء مرجع وسيط**؛ وصيغة `&raw` المستقرّة منذ Rust 1.82 والأساسية في Edition 2024 (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)) هي الأساس قبل `std::ptr::read_unaligned`.
+- **عامل Turbofish (`::<T>`):** في `size_of::<LooseRingDesc>()` و `align_of::<AlignedRingDesc>()` نمرّر `::<T>` صراحةً لعدم وجود معاملات يُستنتج منها النوع؛ وتُقيَّم القيمتان وقت الترجمة كثوابت فورية بلا أي تكلفة تشغيلية.
+- **`&raw const` / `&raw mut` و `std::ptr::addr_of!`:** يولّدان مؤشرًا خامًا (`*const`/`*mut`) إلى الحقل **دون إنشاء مرجع وسيط**؛ وصيغة `&raw` المستقرّة منذ Rust 1.82 والأساسية في Edition 2024 (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)) هي الأساس قبل `std::ptr::read_unaligned` و `std::ptr::write_unaligned`.
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
-// ❌ محاولة وضع محاذاة ليست من قوى العدد 2 في #[repr(align(N))]
-#[repr(align(48))] // خطأ ترجمة E0589: invalid `repr(align)` attribute: not a power of two
-struct BadAlign {
-    x: u64,
+// ❌ وضع حقلَين غير صفريَّي الحجم داخل #[repr(transparent)]
+#[repr(transparent)] // خطأ ترجمة E0690: transparent struct needs at most one field with non-trivial size or alignment, but has 2
+struct BadHandle {
+    fd: u32,
+    epoch: u32,
 }
 
 fn main() {
-    let _ = std::mem::size_of::<BadAlign>();
+    let _ = std::mem::size_of::<BadHandle>();
 }
 ```
 
-**لماذا يفشل؟** دوائر فك العنونة في المعالج والكاش تعتمد على إزاحة البتات (`addr & (align - 1) == 0`)، لذا تشترط المحاذاة دائمًا قوة للعدد 2 (`1, 2, 4, 8, 16, 32, 64, 128, ...`).
+**لماذا يفشل؟** تشترط `#[repr(transparent)]` تطابق التخطيط و `ABI` مع **حقل واحد فقط** غير صفري الحجم (مع جواز حقول `1-ZST` مثل `PhantomData`)؛ وجود حقلَين من نوع `u32` يكسر هذا الضمان فيرفضه المترجم (`E0690`). استخدم `#[repr(C)]` للهياكل متعددة الحقول.
 
 ---
 
@@ -245,21 +249,25 @@ fn main() {
 
 - **لماذا `#[repr(align(128))]` أدق من 64 بايت في الإنتاج؟** يعمل MESI على سطر 64 بايت، لكن معالجات `x86_64` تفعّل **المُجلِب المكاني (Adjacent Cache-Line Prefetcher)** الذي يجلب 128 بايت معًا، كما تستخدم Apple Silicon سطور 128 بايت؛ لذا العزل بـ 128 بايت يحمي جميع المعماريات. طبّقه على العدّادات المتنازَع عليها فقط لا على مصفوفات ضخمة.
 - **تضخّم الـ `enum` وحلّه بـ `Box<T>` (Enum Variant Boxing):** حجم أي `enum` يساوي حجم **أكبر حالة فيه** زائد المميّز؛ فإذا كانت حالة نادرة تحمل `[u8; 512]` فستدفع كل الحالات الشائعة 512+ بايت! تغليف الحالة الضخمة النادرة بـ `Large(Box<[u8; 512]>)` يقلّص حجم الـ `enum` إلى حجم مؤشر واحد ويضاعف العناصر داخل L1/L2.
-- **خطر `#[repr(packed)]` والقراءة الآمنة غير المحاذاة:** لقراءة حقل داخل هيكل `#[repr(packed)]` دون UB، استخرج عنوانه بمؤشر خام مباشرةً عبر `&raw const hdr.len` (أو `std::ptr::addr_of!(hdr.len)`) ثم اقرأه بـ `std::ptr::read_unaligned` (راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)):
+- **خطر `#[repr(packed)]` والكتابة الآمنة غير المحاذاة:** للكتابة في حقل داخل هيكل `#[repr(packed)]` (مثل تذييل تدقيق ثنائي `AuditFooter`) دون UB، استخرج عنوانه بمؤشر خام مباشرةً عبر `&raw mut footer.crc32` ثم اكتب بـ `std::ptr::write_unaligned` (وبالمثل `read_unaligned` مع `&raw const` للقراءة؛ راجع [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)):
 
 ```rust
-use std::ptr::read_unaligned;
+use std::ptr::write_unaligned;
 
 #[repr(C, packed)]
-struct WireHeader { tag: u8, len: u32 }
+struct AuditFooter {
+    version: u8,
+    crc32: u32,
+}
 
 fn main() {
-    let hdr = WireHeader { tag: 1, len: 1024 };
-    // SAFETY: المؤشر يشير إلى حقل `len` الصالح والمهيّأ داخل `hdr`، و read_unaligned لا يشترط محاذاة 4B.
-    let len = unsafe { read_unaligned(&raw const hdr.len) };
-    assert_eq!(hdr.tag, 1);
-    assert_eq!(len, 1024);
-    assert_eq!(std::mem::size_of::<WireHeader>(), 5);
+    let mut footer = AuditFooter { version: 1, crc32: 0 };
+    // SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`، و write_unaligned لا يشترط محاذاة 4B.
+    unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
+    let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
+    assert_eq!(footer.version, 1);
+    assert_eq!(crc, 0xCAFE_BABE);
+    assert_eq!(std::mem::size_of::<AuditFooter>(), 5);
 }
 ```
 
@@ -292,7 +300,7 @@ fn main() {
 
 ## تحدي
 
-قارن في `main` حجم هيكل `#[repr(C)] struct BadC { a: u8, b: u32, c: u8 }` مقابل `#[repr(C)] struct GoodC { b: u32, a: u8, c: u8 }` وأثبت بـ `assert_eq!` أن إعادة ترتيب الحقول وفّرت ثلث الحجم (12 بايت → 8 بايت).
+قارن في `main` حجم موصّف حلقة DMA مبعثر الحقول `#[repr(C)] struct DmaDescRaw { flags: u16, dma_addr: u64, byte_len: u32, ring_slot: u16 }` مقابل نسخة مرتّبة تنازليًا حسب المحاذاة `#[repr(C)] struct DmaDescCompact { dma_addr: u64, byte_len: u32, flags: u16, ring_slot: u16 }`، وأثبت بـ `assert_eq!` أن إعادة الترتيب أزالت كل بايتات الحشو (24 بايت → 16 بايت).
 
 <details>
 <summary>الحل المقترح</summary>
@@ -301,19 +309,30 @@ fn main() {
 use std::mem::size_of;
 
 #[repr(C)]
-struct BadC { a: u8, b: u32, c: u8 }
+struct DmaDescRaw {
+    flags: u16,
+    dma_addr: u64,
+    byte_len: u32,
+    ring_slot: u16,
+}
 
 #[repr(C)]
-struct GoodC { b: u32, a: u8, c: u8 }
+struct DmaDescCompact {
+    dma_addr: u64,
+    byte_len: u32,
+    flags: u16,
+    ring_slot: u16,
+}
 
 fn main() {
-    let bad = BadC { a: 1, b: 2, c: 3 };
-    let good = GoodC { b: 2, a: 1, c: 3 };
-    assert_eq!(bad.b, good.b);
-    assert_eq!(bad.a + bad.c, good.a + good.c);
-    assert_eq!(size_of::<BadC>(), 12);
-    assert_eq!(size_of::<GoodC>(), 8);
-    println!("BadC=12B -> GoodC=8B (33% saved)");
+    let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
+    let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
+    assert_eq!(raw.dma_addr, compact.dma_addr);
+    assert_eq!(raw.byte_len, compact.byte_len);
+    assert_eq!(raw.flags + raw.ring_slot, compact.flags + compact.ring_slot);
+    assert_eq!(size_of::<DmaDescRaw>(), 24);
+    assert_eq!(size_of::<DmaDescCompact>(), 16);
+    println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
 }
 ```
 
@@ -323,6 +342,6 @@ fn main() {
 
 - ترتيب الحقول و `Niche Optimization` و `#[repr(transparent)]` وتغليف حالات `enum` الضخمة بـ `Box<T>` تقلّص بصمة الذاكرة وترفع الإصابة في L1/L2/L3 و TLB.
 - تجنّب خطوات قوى العدد 2 (مثل 4096B) لمنع **Cache-Set Conflict Misses**، وتجنّب مطاردة المؤشرات لإبقاء المُجلِب العتادي فعّالًا، وفكّر بصفحات `2 MiB` للبيانات الضخمة العشوائية.
-- استخدم **`#[repr(align(128))]`** لعزل العدّادات المتنازَع عليها ومنع **False Sharing**، ومع `#[repr(packed)]` اقرأ الحقول عبر **`&raw const`/`&raw mut`** (أو `std::ptr::addr_of!`) و `read_unaligned` (كما في [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)).
+- استخدم **`#[repr(align(128))]`** لعزل العدّادات المتنازَع عليها ومنع **False Sharing**، ومع `#[repr(packed)]` تعامل مع الحقول عبر **`&raw const`/`&raw mut`** و `read_unaligned`/`write_unaligned` (كما في [7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) و [7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md)).
 
 **المصادر:** [Ulrich Drepper — *What Every Programmer Should Know About Memory*](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf)، [Hennessy & Patterson — *Computer Architecture: A Quantitative Approach*](https://www.elsevier.com/books-and-journals/book-companion/9780128119051)، [*The Rust Performance Book*](https://nnethercote.github.io/perf-book/)، [*The Rust Reference (Type Layout)*](https://doc.rust-lang.org/reference/type-layout.html)، [*Rust Atomics and Locks (Ch. 7 — Cache Coherence)*](https://mara.nl/atomics/foreword.html) | **السابق:** [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) | **التالي:** [8.2 التحليل (Profiling) والقياس الدقيق (`perf`, Flamegraphs, `criterion`)](02-profiling-and-benchmarking.md) | **الدليل:** [دليل المستوى](./README.md)

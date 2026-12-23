@@ -4913,6 +4913,134 @@ def verify_lesson_prose_symbol_drift(
                         )
 
 
+_L08_REPR_C_STRUCT_RE = re.compile(
+    r"#\[repr\([^)]*\bC\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+struct\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+_L08_DRILL_ITEM_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+_L08_DRILL_IGNORED_NAMES: frozenset[str] = frozenset({"main", "new", "get"})
+_L08_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"#\[repr\(\s*align\s*\(\s*48\s*\)\s*\)\]"),
+        "mirrors drills/01_cache_line_alignment.rs (`#[repr(align(48))]`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+WireHeader\b"),
+        "mirrors drills/05_repr_packed_unaligned_read.rs (`WireHeader`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+CachePaddedCounter\b"),
+        "mirrors exercises/ex-08-perf-swar/src/layout.rs (`CachePaddedSlot`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+(?:BadC|GoodC)\b"),
+        "mirrors exercises/ex-08-perf-swar/src/layout.rs (`CompactRecord` reordering)",
+    ),
+    (
+        re.compile(r"\bfn\s+bench_ns\b"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`measure_ns_per_iter`)",
+    ),
+    (
+        re.compile(r"\bfn\s+sanitize\b[\s\S]{0,200}'\\t'"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`sanitize_tabs`)",
+    ),
+    (
+        re.compile(r"\bfn\s+load_tail\b[\s\S]{0,120}from_le_bytes\s*\(\s*rem\s*\)"),
+        "mirrors drills/03_slice_chunks_tail_handling.rs (`u64::from_le_bytes(rem)`)",
+    ),
+    (
+        re.compile(r"\bfn\s+count_active_commas\b"),
+        "mirrors exercises/ex-08-perf-swar/src/swar_parsers.rs (`count_structural_commas`)",
+    ),
+    (
+        re.compile(r"\bfn\s+scan_structural\b"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`scan_flat_tape`)",
+    ),
+)
+
+
+def verify_level08_abi_and_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 8 compile-time `#[repr(C)]` ABI proof (`#[deny(improper_ctypes_definitions)]`
+    + `extern \"C\" fn` + `offset_of!`) in `exercises/ex-08-perf-swar/src/layout.rs` and prevent
+    Level 8 lessons from leaking `ex-08-perf-swar` exercise or drill solutions."""
+    layout_rs = repo_root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
+    if layout_rs.is_file():
+        src = layout_rs.read_text(encoding="utf-8")
+        parts = src.split("#[cfg(test)]", 1)
+        prod_src = parts[0]
+        test_src = parts[1] if len(parts) > 1 else ""
+        rel_layout = layout_rs.relative_to(repo_root).as_posix()
+
+        for match in _L08_REPR_C_STRUCT_RE.finditer(prod_src):
+            struct_name = match.group(1)
+            c_abi_guard_re = re.compile(
+                rf"#\[deny\(\s*improper_ctypes_definitions\s*\)\]\s*"
+                rf"(?:#\[[^\]]*\]\s*)*"
+                rf"(?:pub\s+)?(?:unsafe\s+)?extern\s+\"C\"\s+fn\s+[A-Za-z_][A-Za-z0-9_]*\s*"
+                rf"\([^)]*\b{re.escape(struct_name)}\b"
+            )
+            if not c_abi_guard_re.search(test_src):
+                errors.append(
+                    f"{rel_layout}: level-08 ABI guard lint: `#[repr(C)] pub struct {struct_name}` "
+                    f"must have a `#[deny(improper_ctypes_definitions)] extern \"C\" fn` proof "
+                    f"in `#[cfg(test)]`"
+                )
+            offset_of_re = re.compile(rf"\boffset_of!\s*\(\s*{re.escape(struct_name)}\s*,")
+            if not offset_of_re.search(test_src):
+                errors.append(
+                    f"{rel_layout}: level-08 ABI guard lint: `#[repr(C)] pub struct {struct_name}` "
+                    f"must verify field offsets via `offset_of!({struct_name}, ...)` in `#[cfg(test)]`"
+                )
+
+    level08_dir = repo_root / "level-08-performance-profiling-simd"
+    if not level08_dir.is_dir():
+        return
+
+    drill_symbols: Dict[str, str] = {}
+    drills_dir = repo_root / "exercises" / "ex-08-perf-swar" / "drills"
+    if drills_dir.is_dir():
+        for drill_file in sorted(drills_dir.glob("*.rs")):
+            if not drill_file.is_file():
+                continue
+            rel_drill = drill_file.relative_to(repo_root).as_posix()
+            drill_text = drill_file.read_text(encoding="utf-8")
+            for m in _L08_DRILL_ITEM_RE.finditer(drill_text):
+                sym = m.group(1)
+                if sym not in _L08_DRILL_IGNORED_NAMES:
+                    drill_symbols.setdefault(sym, rel_drill)
+
+    for md_file in sorted(level08_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = md_file.read_text(encoding="utf-8")
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            for pattern, reason in _L08_ANTI_SPOILER_PATTERNS:
+                if pattern.search(block.body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-08 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+            if drill_symbols:
+                block_items = {
+                    m.group(1)
+                    for m in _L08_DRILL_ITEM_RE.finditer(block.body)
+                    if m.group(1) not in _L08_DRILL_IGNORED_NAMES
+                }
+                for sym in sorted(block_items & drill_symbols.keys()):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-08 anti-spoiler lint: Rust block "
+                        f"defines drill symbol `{sym}` from {drill_symbols[sym]}"
+                    )
+
+
 def verify_ci_example_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -8971,6 +9099,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
+                verify_level08_abi_and_anti_spoilers(repo_root, errors)
                 verify_lesson_prose_symbol_drift(
                     repo_root,
                     errors,

@@ -90,21 +90,41 @@ pub fn update_positions_soa(particles: &mut ParticleSoa, dt: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::{align_of, size_of};
+    use std::mem::{align_of, offset_of, size_of};
     use std::sync::atomic::Ordering;
+
+    /// إثبات وقت الترجمة لبقاء `CompactRecord` متوافقًا مع `C ABI` (`#[repr(C)]`).
+    /// حذف `#[repr(C)]` يفشل الترجمة فورًا بخطأ `improper_ctypes_definitions`.
+    #[deny(improper_ctypes_definitions)]
+    extern "C" fn assert_compact_record_c_abi(rec: CompactRecord) -> CompactRecord {
+        rec
+    }
 
     #[test]
     fn compact_record_reordered_to_16_bytes() {
-        let rec = CompactRecord {
+        const SIZE: usize = size_of::<CompactRecord>();
+        const ALIGN: usize = align_of::<CompactRecord>();
+        const TAG_OFF: usize = offset_of!(CompactRecord, tag);
+        const TS_OFF: usize = offset_of!(CompactRecord, timestamp);
+        const FLAGS_OFF: usize = offset_of!(CompactRecord, flags);
+
+        let rec = assert_compact_record_c_abi(CompactRecord {
             tag: 7,
             timestamp: 0x0102_0304_0506_0708,
             flags: 0xAA,
-        };
+        });
         assert_eq!(rec.tag, 7);
         assert_eq!(rec.timestamp, 0x0102_0304_0506_0708);
         assert_eq!(rec.flags, 0xAA);
-        assert_eq!(size_of::<CompactRecord>(), 16);
-        assert_eq!(align_of::<CompactRecord>(), 8);
+        assert_eq!(SIZE, 16);
+        assert_eq!(ALIGN, 8);
+        assert!(
+            matches!(
+                (TS_OFF, TAG_OFF, FLAGS_OFF),
+                (0, 8, 9) | (0, 9, 8) | (8, 0, 1) | (8, 1, 0)
+            ),
+            "ترتيب #[repr(C)] غير صالح بحجم 16 بايت: timestamp@{TS_OFF}, tag@{TAG_OFF}, flags@{FLAGS_OFF}"
+        );
     }
 
     #[test]
