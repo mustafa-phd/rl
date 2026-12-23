@@ -599,8 +599,9 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
         0x40,
     ];
 
-    // SAFETY: `LO_LANE` و `HI_LANE` مصفوفتان ثابتتان بطول 16 بايت بالضبط.
+    // SAFETY: `LO_LANE` مصفوفة ثابتة صالحة بطول 16 بايت بالضبط، و `vld1q_u8` يعمل داخل `#[target_feature(enable = "neon")]`.
     let lo_tbl = unsafe { vld1q_u8(LO_LANE.as_ptr()) };
+    // SAFETY: `HI_LANE` مصفوفة ثابتة صالحة بطول 16 بايت بالضبط، و `vld1q_u8` يعمل داخل `#[target_feature(enable = "neon")]`.
     let hi_tbl = unsafe { vld1q_u8(HI_LANE.as_ptr()) };
     let mask_0f = vdupq_n_u8(0x0F);
     let neg64 = vdupq_n_s8(-64);
@@ -655,7 +656,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
             vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
         );
 
-        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & plane) != 0`، ثم نحول 4×16 إلى `u64`.
+        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & ws_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let ws = unsafe {
             neon_movemask_64(
                 vtstq_u8(cls0, ws_planes),
@@ -664,6 +665,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
                 vtstq_u8(cls3, ws_planes),
             )
         };
+        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & digit_plane) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let digit = unsafe {
             neon_movemask_64(
                 vtstq_u8(cls0, digit_plane),
@@ -672,6 +674,7 @@ unsafe fn tokenize_simd_neon(input: &[u8]) -> TokenTape<'_> {
                 vtstq_u8(cls3, digit_plane),
             )
         };
+        // SAFETY: `vtstq_u8` تعيد 0xFF لكل بايت يحقق `(cls & word_planes) != 0`، ونحن داخل `#[target_feature(enable = "neon")]`.
         let word = unsafe {
             neon_movemask_64(
                 vtstq_u8(cls0, word_planes),

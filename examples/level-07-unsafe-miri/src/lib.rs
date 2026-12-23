@@ -1139,22 +1139,22 @@ mod tests {
         assert_eq!(unsafe { ffi_add_checked(15, 27, &mut out) }, FFI_OK);
         assert_eq!(out, 42);
 
-        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان يترك `out` دون تغيير.
         assert_eq!(
+            // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان يترك `out` دون تغيير.
             unsafe { ffi_add_checked(c_int::MAX, 1, &mut out) },
             FFI_ERR_OVERFLOW
         );
         assert_eq!(out, 42);
 
-        // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان السالب يترك `out` دون تغيير.
         assert_eq!(
+            // SAFETY: `&mut out` مؤشر محاذٍ وصالح للكتابة؛ الفيضان السالب يترك `out` دون تغيير.
             unsafe { ffi_add_checked(c_int::MIN, -1, &mut out) },
             FFI_ERR_OVERFLOW
         );
         assert_eq!(out, 42);
 
-        // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
         assert_eq!(
+            // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
             unsafe { ffi_add_checked(1, 2, ptr::null_mut()) },
             FFI_ERR_NULL
         );
@@ -1172,15 +1172,15 @@ mod tests {
         assert_eq!(unsafe { ffi_guarded_div(84, 0, &mut out) }, FFI_ERR_PANIC);
         assert_eq!(out, 42);
 
-        // SAFETY: قسمة `c_int::MIN / -1` تُطلق panic! ويحتويه `catch_unwind` دون تعديل `out`.
         assert_eq!(
+            // SAFETY: قسمة `c_int::MIN / -1` تُطلق panic! ويحتويه `catch_unwind` دون تعديل `out`.
             unsafe { ffi_guarded_div(c_int::MIN, -1, &mut out) },
             FFI_ERR_PANIC
         );
         assert_eq!(out, 42);
 
-        // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
         assert_eq!(
+            // SAFETY: تمرير مؤشر صفري مدعوم صراحةً ويعيد `FFI_ERR_NULL`.
             unsafe { ffi_guarded_div(10, 2, ptr::null_mut()) },
             FFI_ERR_NULL
         );
@@ -1248,20 +1248,20 @@ mod tests {
         // SAFETY: `(NULL, 0)` يعيد شريحة فارغة دون استدعاء `slice::from_raw_parts`.
         assert_eq!(unsafe { ffi_bytes_from_raw(ptr::null(), 0) }, Ok(&[][..]));
 
-        // SAFETY: مؤشر صفري مع طول غير صفري يُرفض قبل أي قراءة.
         assert_eq!(
+            // SAFETY: مؤشر صفري مع طول غير صفري يُرفض قبل أي قراءة.
             unsafe { ffi_bytes_from_raw(ptr::null(), 3) },
             Err(FfiSliceError::NullPointer)
         );
 
-        // SAFETY: طول أكبر من `isize::MAX` يُرفض قبل إنشاء الشريحة.
         assert_eq!(
+            // SAFETY: طول أكبر من `isize::MAX` يُرفض قبل إنشاء الشريحة.
             unsafe { ffi_bytes_from_raw(payload.as_ptr(), (isize::MAX as usize) + 1) },
             Err(FfiSliceError::LengthOverflow)
         );
 
-        // SAFETY: `payload` شريحة صالحة ومهيأة بطول 3.
         assert_eq!(
+            // SAFETY: `payload` شريحة صالحة ومهيأة بطول 3.
             unsafe { ffi_bytes_from_raw(payload.as_ptr(), payload.len()) },
             Ok(&payload[..])
         );

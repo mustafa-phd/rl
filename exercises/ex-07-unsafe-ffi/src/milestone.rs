@@ -338,8 +338,8 @@ mod tests {
     #[test]
     fn milestone_c_gateway_decode_validates_bounds_and_null() {
         let payload = b"level-07-gateway";
-        // SAFETY: اختبار رفض المؤشر الصفري للمخرج.
         assert_eq!(
+            // SAFETY: اختبار رفض المؤشر الصفري للمخرج.
             unsafe {
                 rl_l7_milestone_gateway_decode(
                     payload.as_ptr(),
@@ -351,22 +351,22 @@ mod tests {
         );
 
         let mut checksum = 0u32;
-        // SAFETY: `(NULL, 0)` إطار فارغ صالح ويجب أن يكتب البذرة الابتدائية.
         assert_eq!(
+            // SAFETY: `(NULL, 0)` إطار فارغ صالح ويجب أن يكتب البذرة الابتدائية.
             unsafe { rl_l7_milestone_gateway_decode(std::ptr::null(), 0, &raw mut checksum) },
             GATEWAY_OK
         );
         assert_eq!(checksum, expected_fnv1a(&[]));
 
-        // SAFETY: `(NULL, 4)` يجب رفضه دون تغيير `checksum`.
         assert_eq!(
+            // SAFETY: `(NULL, 4)` يجب رفضه دون تغيير `checksum`.
             unsafe { rl_l7_milestone_gateway_decode(std::ptr::null(), 4, &raw mut checksum) },
             GATEWAY_ERR_NULL
         );
         assert_eq!(checksum, expected_fnv1a(&[]));
 
-        // SAFETY: تجاوز `isize::MAX` يجب رفضه دون تغيير `checksum`.
         assert_eq!(
+            // SAFETY: تجاوز `isize::MAX` يجب رفضه دون تغيير `checksum`.
             unsafe {
                 rl_l7_milestone_gateway_decode(
                     payload.as_ptr(),
@@ -378,8 +378,8 @@ mod tests {
         );
         assert_eq!(checksum, expected_fnv1a(&[]));
 
-        // SAFETY: `payload` صالح ومهيّأ بطول `payload.len()`.
         assert_eq!(
+            // SAFETY: `payload` صالح ومهيّأ بطول `payload.len()`.
             unsafe {
                 rl_l7_milestone_gateway_decode(payload.as_ptr(), payload.len(), &raw mut checksum)
             },

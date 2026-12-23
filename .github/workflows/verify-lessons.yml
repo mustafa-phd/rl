@@ -63,6 +63,9 @@ jobs:
       - name: Run level-04-loom exhaustive concurrency model tests
         run: RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
 
+      - name: Run Clippy on level-04-loom under cfg(loom)
+        run: RUSTFLAGS="--cfg loom" cargo clippy --locked --manifest-path examples/Cargo.toml -p level-04-loom --all-targets -- -D warnings
+
       - name: Run level-04-tokio tasks_and_channels example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 

@@ -44,7 +44,10 @@ zeroize = { version = "1.9", features = ["derive"] }
 [workspace.lints.rust]
 # يسمح بسمتَي #[cfg(kani)] و #[cfg(loom)] دون تحذير unexpected_cfgs أثناء تشغيل cargo test العادي
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }
-unsafe_op_in_unsafe_fn = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
 
 [profile.profiling]
 inherits = "release"

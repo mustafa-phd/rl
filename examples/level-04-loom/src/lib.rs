@@ -335,15 +335,23 @@ mod loom_tests {
             let d_prod = Arc::clone(&data);
             let r_prod = Arc::clone(&ready);
             let producer = thread::spawn(move || {
-                d_prod.with_mut(|ptr| unsafe {
-                    *ptr = 42;
+                d_prod.with_mut(|ptr| {
+                    // SAFETY: `ptr` مؤشر صالح ومحاذٍ بمصدرية كتابة من `UnsafeCell::with_mut`؛
+                    // هذا الاختبار (`#[should_panic]`) يُحدث عمدًا سباق بيانات بـ `Relaxed` ليلتقطه `loom`.
+                    unsafe {
+                        *ptr = 42;
+                    }
                 });
                 // خطأ متعمَّد: Relaxed لا ينشئ علاقة Happens-Before للكتابة داخل UnsafeCell
                 r_prod.store(true, Ordering::Relaxed);
             });
 
             if ready.load(Ordering::Relaxed) {
-                let observed = data.with_mut(|ptr| unsafe { *ptr });
+                let observed = data.with_mut(|ptr| {
+                    // SAFETY: `ptr` مؤشر صالح ومحاذٍ بمصدرية صالحة من `UnsafeCell::with_mut`؛
+                    // القراءة المتزامنة بلا `Acquire`/`Release` متعمَّدة داخل اختبار `#[should_panic]` لكشف سباق البيانات عبر `loom`.
+                    unsafe { *ptr }
+                });
                 assert_eq!(observed, 42);
             }
 

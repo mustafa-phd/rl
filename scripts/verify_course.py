@@ -300,7 +300,24 @@ REQUIRED_WORKSPACE_EDITION = "2024"
 REQUIRED_WORKSPACE_RUST_VERSION = "1.100.1"
 REQUIRED_WORKSPACE_RESOLVER = "3"
 DISALLOWED_BLOCK_EDITIONS = frozenset({"edition2015", "edition2018", "edition2021"})
-ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"warn", "deny", "forbid"})
+ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"deny", "forbid"})
+ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS = frozenset({"deny", "forbid"})
+ALLOWED_UNSAFE_CRATES = frozenset(
+    {
+        "examples/level-04-loom",
+        "examples/level-07-unsafe-miri",
+        "examples/level-08-performance",
+        "examples/level-10-nostd",
+        "exercises/ex-04-atomics",
+        "exercises/ex-07-unsafe-ffi",
+        "exercises/ex-08-perf-swar",
+        "exercises/ex-09-constant-time",
+        "exercises/ex-10-nostd-mmio",
+    }
+)
+FORBID_UNSAFE_CODE_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+SAFETY_COMMENT_RE = re.compile(r"(?://|/\*)\s*SAFETY:")
 ZEROIZE_REQUIRED_CRYPTO_CRATES = ("hmac", "sha2")
 MIN_LEVEL12_DOCKER_RUST_VERSION = (1, 100)
 RUST_BOOKWORM_IMAGE_RE = re.compile(r"\brust:(\d+)\.(\d+)-bookworm\b")
@@ -685,7 +702,7 @@ def _miri_manifest_text(edition: str = REQUIRED_WORKSPACE_EDITION) -> str:
         f'edition = "{edition}"\n'
         '\n'
         '[lints.rust]\n'
-        'unsafe_op_in_unsafe_fn = "warn"\n'
+        'unsafe_op_in_unsafe_fn = "deny"\n'
     )
 
 
@@ -3571,6 +3588,20 @@ def verify_workspace_manifest_hygiene(
                 f"found {unsafe_op_level!r}"
             )
 
+        ws_clippy_lints = ws_lints.get("clippy") if isinstance(ws_lints, dict) else None
+        undocumented_unsafe_level = (
+            _extract_lint_level(ws_clippy_lints.get("undocumented_unsafe_blocks"))
+            if isinstance(ws_clippy_lints, dict)
+            else None
+        )
+        if undocumented_unsafe_level not in ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS:
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace.lints.clippy] must set "
+                f"undocumented_unsafe_blocks to one of "
+                f"{sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, "
+                f"found {undocumented_unsafe_level!r}"
+            )
+
         ws_deps_raw = ws_table.get("dependencies")
         ws_deps: Dict[str, object] = ws_deps_raw if isinstance(ws_deps_raw, dict) else {}
 
@@ -3697,6 +3728,113 @@ def verify_workspace_manifest_hygiene(
                 "examples/level-12-verification: manifest-hygiene lint: Docker image pin mismatch "
                 f"between README.md ({sorted(tag_sets[0])}) and verify_formal.sh ({sorted(tag_sets[1])})"
             )
+
+
+def _has_preceding_safety_comment(
+    raw_lines: List[str],
+    masked_lines: List[str],
+    line_no: int,
+    col: int,
+) -> bool:
+    """Return True if an `unsafe {` block at 1-based `line_no`/`col` has a preceding `// SAFETY:` comment."""
+    if SAFETY_COMMENT_RE.search(raw_lines[line_no - 1][:col]):
+        return True
+
+    idx = line_no - 2
+    while idx >= 0:
+        raw_s = raw_lines[idx].strip()
+        masked_s = masked_lines[idx].strip()
+        if not raw_s:
+            return False
+        if SAFETY_COMMENT_RE.search(raw_s):
+            return True
+        if not masked_s:
+            idx -= 1
+            continue
+        if masked_s.startswith("#["):
+            idx -= 1
+            continue
+        if (
+            idx == line_no - 2
+            and masked_s.endswith("=")
+            and not masked_s.endswith(("==", "!=", "<=", ">="))
+        ):
+            idx -= 1
+            continue
+        return False
+    return False
+
+
+def verify_unsafe_code_governance(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Cfg-agnostic static unsafe-code governance audit across `examples/` and `exercises/`.
+
+    1. Every pure-safe crate root (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`) outside
+       `ALLOWED_UNSAFE_CRATES` must declare `#![forbid(unsafe_code)]`.
+    2. Every `unsafe { ... }` block across `examples/` and `exercises/` (excluding
+       intentional negative-test `drills/` fixtures) must have a preceding `// SAFETY:`
+       comment, regardless of `#[cfg(...)]` target or feature gating.
+    """
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+
+        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        if members:
+            crate_dirs = [ws_dir / m for m in members if (ws_dir / m).is_dir()]
+        else:
+            crate_dirs = [
+                d
+                for d in sorted(ws_dir.iterdir())
+                if d.is_dir()
+                and d.name not in ("target", ".git")
+                and (d / "Cargo.toml").is_file()
+            ]
+
+        for crate_dir in crate_dirs:
+            crate_rel = crate_dir.relative_to(repo_root).as_posix()
+            if crate_rel in ALLOWED_UNSAFE_CRATES:
+                continue
+            src_dir = crate_dir / "src"
+            root_files: List[pathlib.Path] = []
+            for candidate in (src_dir / "lib.rs", src_dir / "main.rs"):
+                if candidate.is_file():
+                    root_files.append(candidate)
+            bin_dir = src_dir / "bin"
+            if bin_dir.is_dir():
+                root_files.extend(sorted(bin_dir.glob("*.rs")))
+
+            for root_file in root_files:
+                raw_root = root_file.read_text(encoding="utf-8")
+                masked_root = _mask_rust_strings_and_comments(raw_root)
+                if not FORBID_UNSAFE_CODE_RE.search(masked_root):
+                    root_rel = root_file.relative_to(repo_root).as_posix()
+                    errors.append(
+                        f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
+                        "'#![forbid(unsafe_code)]'"
+                    )
+
+        for rs_file in sorted(ws_dir.rglob("*.rs")):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target", "drills") for part in rel_path.parts):
+                continue
+            raw = rs_file.read_text(encoding="utf-8")
+            masked = _mask_rust_strings_and_comments(raw)
+            if "unsafe" not in masked:
+                continue
+            raw_lines = raw.splitlines()
+            masked_lines = masked.splitlines()
+            for match in UNSAFE_BLOCK_RE.finditer(masked):
+                line_no = raw.count("\n", 0, match.start()) + 1
+                col = match.start() - (raw.rfind("\n", 0, match.start()) + 1)
+                if not _has_preceding_safety_comment(raw_lines, masked_lines, line_no, col):
+                    errors.append(
+                        f"{rel_path.as_posix()}:{line_no}: unsafe-governance lint: "
+                        "unsafe block is missing a preceding '// SAFETY:' comment"
+                    )
 
 
 def verify_ex05_module_readme_parity(
@@ -7353,6 +7491,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
+            verify_unsafe_code_governance(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
 

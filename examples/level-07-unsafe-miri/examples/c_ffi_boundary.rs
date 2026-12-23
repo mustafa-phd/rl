@@ -55,8 +55,8 @@ fn main() {
     assert_eq!(unsafe { ffi_add_checked(10, 32, &mut sum) }, FFI_OK);
     assert_eq!(sum, 42);
 
-    // SAFETY: `&mut sum` لا يزال مؤشرًا محاذًى وصالحًا للكتابة؛ الفيضان يتركه دون تعديل.
     assert_eq!(
+        // SAFETY: `&mut sum` لا يزال مؤشرًا محاذًى وصالحًا للكتابة؛ الفيضان يتركه دون تعديل.
         unsafe { ffi_add_checked(c_int::MAX, 1, &mut sum) },
         FFI_ERR_OVERFLOW
     );
@@ -68,8 +68,8 @@ fn main() {
     assert_eq!(unsafe { ffi_guarded_div(84, 2, &mut quotient) }, FFI_OK);
     assert_eq!(quotient, 42);
 
-    // SAFETY: القسمة على صفر تُلتقط بـ `catch_unwind` وتُرجع `FFI_ERR_PANIC` بدل إجهاض العملية.
     assert_eq!(
+        // SAFETY: القسمة على صفر تُلتقط بـ `catch_unwind` وتُرجع `FFI_ERR_PANIC` بدل إجهاض العملية.
         unsafe { ffi_guarded_div(84, 0, &mut quotient) },
         FFI_ERR_PANIC
     );

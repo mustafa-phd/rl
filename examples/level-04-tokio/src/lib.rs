@@ -8,6 +8,8 @@
 //! - [`raft_dst`]: محاكاة حتمية لبروتوكول الإجماع **Raft** (`DST`).
 //! - [`bft_dst`]: محاكاة حتمية لبروتوكول الإجماع البيزنطي **BFT** (`HotStuff` و`QuorumCertificate`).
 
+#![forbid(unsafe_code)]
+
 pub mod async_internals;
 pub mod bft_dst;
 pub mod blocking_isolation;

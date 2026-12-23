@@ -4519,7 +4519,9 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'hmac = { version = "0.13", features = ["zeroize"] }\n'
             'sha2 = { version = "0.11", features = ["zeroize"] }\n\n'
             '[workspace.lints.rust]\n'
-            'unsafe_op_in_unsafe_fn = "warn"\n',
+            'unsafe_op_in_unsafe_fn = "deny"\n\n'
+            '[workspace.lints.clippy]\n'
+            'undocumented_unsafe_blocks = "deny"\n',
             encoding="utf-8",
         )
         (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
@@ -4545,7 +4547,9 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'edition = "2024"\n'
             'rust-version = "1.100.1"\n\n'
             '[workspace.lints.rust]\n'
-            'unsafe_op_in_unsafe_fn = "warn"\n',
+            'unsafe_op_in_unsafe_fn = "deny"\n\n'
+            '[workspace.lints.clippy]\n'
+            'undocumented_unsafe_blocks = "deny"\n',
             encoding="utf-8",
         )
         (root / "exercises" / "ex-01" / "Cargo.toml").write_text(
@@ -4610,6 +4614,9 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 any("examples/Cargo.toml" in e and "rust-version must be '1.100.1'" in e for e in errors)
             )
             self.assertTrue(any("examples/Cargo.toml" in e and "unsafe_op_in_unsafe_fn" in e for e in errors))
+            self.assertTrue(
+                any("examples/Cargo.toml" in e and "undocumented_unsafe_blocks" in e for e in errors)
+            )
             self.assertTrue(any("exercises/ex-01/Cargo.toml" in e and "edition must inherit" in e for e in errors))
             self.assertTrue(
                 any("exercises/ex-01/Cargo.toml" in e and "rust-version must inherit" in e for e in errors)
@@ -4651,7 +4658,9 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 'hmac = "0.13"\n'
                 'sha2 = "0.11"\n\n'
                 '[workspace.lints.rust]\n'
-                'unsafe_op_in_unsafe_fn = "warn"\n',
+                'unsafe_op_in_unsafe_fn = "deny"\n\n'
+                '[workspace.lints.clippy]\n'
+                'undocumented_unsafe_blocks = "deny"\n',
                 encoding="utf-8",
             )
             (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
@@ -5213,7 +5222,7 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             manifest = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn('edition = "2024"', manifest)
             self.assertIn("[lints.rust]", manifest)
-            self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest)
+            self.assertIn('unsafe_op_in_unsafe_fn = "deny"', manifest)
 
             fake_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
             with mock.patch("verify_course.subprocess.run", return_value=fake_ok):
@@ -5230,7 +5239,7 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
                 manifest_default = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
                 self.assertIn('edition = "2024"', manifest_default)
                 self.assertIn("[lints.rust]", manifest_default)
-                self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_default)
+                self.assertIn('unsafe_op_in_unsafe_fn = "deny"', manifest_default)
 
                 legacy_unsafe = self._make_block(
                     root,
@@ -7123,6 +7132,116 @@ class TestExerciseSymbolDriftGuardrail(unittest.TestCase):
             self.assertIn("`kv_pairs!`", joined)
             self.assertIn("`SemVer::is_cargo_compatible`", joined)
             self.assertEqual(len(bad_errors), 3)
+
+
+class TestUnsafeCodeGovernance(unittest.TestCase):
+    def test_rejects_warn_level_unsafe_op_and_missing_undocumented_unsafe_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples" / "demo").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'resolver = "3"\n'
+                'members = ["demo"]\n\n'
+                '[workspace.package]\n'
+                'edition = "2024"\n'
+                'rust-version = "1.100.1"\n\n'
+                '[workspace.lints.rust]\n'
+                'unsafe_op_in_unsafe_fn = "warn"\n\n'
+                '[workspace.lints.clippy]\n'
+                'undocumented_unsafe_blocks = "warn"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "demo"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n'
+                'rust-version.workspace = true\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(
+                any("unsafe_op_in_unsafe_fn" in e and "found 'warn'" in e for e in errors)
+            )
+            self.assertTrue(
+                any("undocumented_unsafe_blocks" in e and "found 'warn'" in e for e in errors)
+            )
+
+    def test_enforces_forbid_unsafe_code_on_pure_safe_roots_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Pure-safe crate missing #![forbid(unsafe_code)]
+            (root / "examples" / "level-03-cli" / "src").mkdir(parents=True)
+            (root / "examples" / "level-03-cli" / "src" / "main.rs").write_text(
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            # Pure-safe crate with #![forbid(unsafe_code)]
+            (root / "examples" / "level-03-core-lib" / "src").mkdir(parents=True)
+            (root / "examples" / "level-03-core-lib" / "src" / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            # Allowlisted unsafe crate without #![forbid(unsafe_code)]
+            (root / "examples" / "level-04-loom" / "src").mkdir(parents=True)
+            (root / "examples" / "level-04-loom" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\n'
+                'members = ["level-03-cli", "level-03-core-lib", "level-04-loom"]\n',
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("examples/level-03-cli/src/main.rs", errors[0])
+            self.assertIn("#![forbid(unsafe_code)]", errors[0])
+
+    def test_enforces_safety_comments_in_inactive_cfg_blocks_and_exempts_drills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            loom_src = root / "examples" / "level-04-loom" / "src"
+            loom_src.mkdir(parents=True)
+            (loom_src / "lib.rs").write_text(
+                "#[cfg(target_arch = \"aarch64\")]\n"
+                "pub fn neon_bad(p: *const u8) -> u8 {\n"
+                "    unsafe { *p }\n"
+                "}\n\n"
+                "#[cfg(loom)]\n"
+                "pub fn loom_good(p: *const u8) -> u8 {\n"
+                "    // SAFETY: pointer is valid for read.\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-04-loom"]\n',
+                encoding="utf-8",
+            )
+
+            drills_dir = root / "exercises" / "ex-07-unsafe-ffi" / "drills"
+            drills_dir.mkdir(parents=True)
+            (drills_dir / "bad_fixture.rs").write_text(
+                "fn drill(p: *const u8) -> u8 { unsafe { *p } }\n",
+                encoding="utf-8",
+            )
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-07-unsafe-ffi"]\n',
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("examples/level-04-loom/src/lib.rs:3", errors[0])
+            self.assertIn("// SAFETY:", errors[0])
 
 
 if __name__ == "__main__":

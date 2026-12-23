@@ -666,7 +666,7 @@ where
             )
         };
 
-        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`.
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `vceqq_u8` تعيد أقنعة 0xFF/0x00.
         let bs_mask = unsafe {
             neon_movemask_64(
                 vceqq_u8(v0, v_bs),
@@ -675,6 +675,7 @@ where
                 vceqq_u8(v3, v_bs),
             )
         };
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `vceqq_u8` تعيد أقنعة 0xFF/0x00.
         let quote_mask = unsafe {
             neon_movemask_64(
                 vceqq_u8(v0, v_quote),
@@ -701,6 +702,7 @@ where
             vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask_0f)),
             vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
         );
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `s0..s3` أقنعة 0xFF/0x00 من `vtstq_u8`.
         let struct_mask = unsafe { neon_movemask_64(s0, s1, s2, s3) };
         (bs_mask, quote_mask, struct_mask)
     }
@@ -1210,8 +1212,9 @@ mod tests {
 
         for &input in tail_cases {
             let naive = scan_naive(input);
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
+            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2`.
             let avx2 = unsafe { scan_simd_avx2(input) };
+            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
             let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(input) };
             assert_eq!(avx2_pclmul, avx2, "avx2_pclmul vs avx2 mismatch");
             assert_eq!(avx2_pclmul, naive, "avx2_pclmul vs naive mismatch");
@@ -1227,8 +1230,9 @@ mod tests {
                 buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
                 let naive = scan_naive(&buf);
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
+                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2`.
                 let avx2 = unsafe { scan_simd_avx2(&buf) };
+                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `avx2` و `pclmulqdq`.
                 let avx2_pclmul = unsafe { scan_simd_avx2_pclmul(&buf) };
                 assert_eq!(
                     avx2_pclmul, avx2,
@@ -1270,8 +1274,9 @@ mod tests {
 
         for &input in tail_cases {
             let naive = scan_naive(input);
-            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
+            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon`.
             let neon = unsafe { scan_simd_neon(input) };
+            // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
             let neon_pmull = unsafe { scan_simd_neon_pmull(input) };
             assert_eq!(neon_pmull, neon, "neon_pmull vs neon mismatch");
             assert_eq!(neon_pmull, naive, "neon_pmull vs naive mismatch");
@@ -1287,8 +1292,9 @@ mod tests {
                 buf.extend_from_slice(br#""{,}:[]","after":[1,2]}"#);
 
                 let naive = scan_naive(&buf);
-                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
+                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon`.
                 let neon = unsafe { scan_simd_neon(&buf) };
+                // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `neon` و `aes` و `pmull`.
                 let neon_pmull = unsafe { scan_simd_neon_pmull(&buf) };
                 assert_eq!(
                     neon_pmull, neon,
