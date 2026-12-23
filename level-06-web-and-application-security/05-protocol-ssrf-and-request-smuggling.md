@@ -256,39 +256,48 @@ fn main() {
 يفحص المدقّق التالي ترويسات `HTTP/1.1` الخام ويرفض فوريًا أي `Bare CR/LF` أو `obs-fold` أو مسافة قبل `:` أو تكرار `Host`/`Content-Length` أو اجتماع `CL` مع `TE` (بفرض وجود `Host` واحد صالح التحقق عبر المدقّق القياسي أعلاه):
 
 ```rust
+use std::net::Ipv6Addr;
+
 fn is_http_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
-    if raw_head.is_empty() || raw_head.contains('\0') {
-        return Err("empty or NUL header block rejected");
+fn is_valid_http_port(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()) && matches!(p.parse::<u16>(), Ok(n) if n > 0)
+}
+
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty() || !val.is_ascii() || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')) {
+        return false;
     }
-    if raw_head.bytes().enumerate().any(|(i, b)| {
-        (b == b'\n' && (i == 0 || raw_head.as_bytes()[i - 1] != b'\r'))
-            || (b == b'\r' && raw_head.as_bytes().get(i + 1) != Some(&b'\n'))
-    }) {
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else { return false; };
+        if val[1..close].parse::<Ipv6Addr>().is_err() { return false; }
+        let rest = &val[close + 1..];
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port);
+    }
+    let host = match val.split_once(':') {
+        Some((h, p)) if is_valid_http_port(p) => h,
+        Some(_) => return false,
+        None => val,
+    };
+    !host.is_empty() && host.len() <= 253 && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
+        && host.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> {
+    if raw_head.is_empty() || raw_head.contains('\0') { return Err("empty or NUL header block rejected"); }
+    let bytes = raw_head.as_bytes();
+    if bytes.iter().enumerate().any(|(i, &b)| (b == b'\n' && (i == 0 || bytes[i - 1] != b'\r')) || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))) {
         return Err("bare CR/LF smuggling rejected");
     }
-    let header_block = raw_head
-        .strip_suffix("\r\n\r\n")
-        .ok_or("unterminated header block rejected")?;
-    if header_block.contains("\r\n\r\n") {
-        return Err("embedded smuggled header block rejected");
-    }
+    let header_block = raw_head.strip_suffix("\r\n\r\n").ok_or("unterminated header block rejected")?;
+    if header_block.contains("\r\n\r\n") { return Err("embedded smuggled header block rejected"); }
     let mut lines = header_block.split("\r\n");
-    let request_line = lines.next().ok_or("missing request line")?;
-    let mut parts = request_line.split(' ');
-    let (method, target, version) = (
-        parts.next().unwrap_or(""),
-        parts.next().unwrap_or(""),
-        parts.next().unwrap_or(""),
-    );
-    if parts.next().is_some()
-        || method.is_empty()
-        || !method.bytes().all(is_http_token)
-        || target.is_empty()
-        || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    let mut parts = lines.next().ok_or("missing request line")?.split(' ');
+    let (method, target, version) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if parts.next().is_some() || method.is_empty() || !method.bytes().all(is_http_token)
+        || target.is_empty() || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || !matches!(version, "HTTP/1.1" | "HTTP/1.0")
     {
         return Err("invalid HTTP/1 request line rejected");
@@ -298,33 +307,23 @@ fn validate_http1_framing(raw_head: &str) -> Result<&'static str, &'static str> 
         if line.is_empty() { return Err("unexpected empty header line"); }
         if line.starts_with([' ', '\t']) { return Err("obs-fold rejected"); }
         let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
-        if name.is_empty() || !name.bytes().all(is_http_token) {
-            return Err("invalid header name (e.g. space before colon)");
-        }
-        if raw_val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-            return Err("control character in header value rejected");
-        }
+        if name.is_empty() || !name.bytes().all(is_http_token) { return Err("invalid header name (e.g. space before colon)"); }
+        if raw_val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("control character in header value rejected"); }
         let val = raw_val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("host") {
             host_count += 1;
-            if host_count > 1 || val.is_empty() || val.contains(['@', '/', '\\']) {
-                return Err("duplicate or invalid Host header rejected");
-            }
+            if host_count > 1 || !is_valid_http_host_header(val) { return Err("duplicate or invalid Host header rejected"); }
         } else if name.eq_ignore_ascii_case("content-length") {
             if has_cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) || val.parse::<usize>().is_err() {
                 return Err("duplicate or invalid Content-Length");
             }
             has_cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if version == "HTTP/1.0" || has_te || !val.eq_ignore_ascii_case("chunked") {
-                return Err("TE.TE obfuscation rejected");
-            }
+            if version == "HTTP/1.0" || has_te || !val.eq_ignore_ascii_case("chunked") { return Err("TE.TE obfuscation rejected"); }
             has_te = true;
         }
     }
-    if version == "HTTP/1.1" && host_count != 1 {
-        return Err("HTTP/1.1 requires exactly one Host header");
-    }
+    if version == "HTTP/1.1" && host_count != 1 { return Err("HTTP/1.1 requires exactly one Host header"); }
     match (has_cl, has_te) {
         (true, true) => Err("CL.TE / TE.CL ambiguity rejected"),
         (false, true) => Ok("chunked"),
@@ -342,7 +341,9 @@ fn main() {
     assert!(validate_http1_framing("GET / HTTP/1.1\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n").is_err());
     assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: a\r\nX-Test: bad\x07val\r\n\r\n").is_err());
-    assert!(validate_http1_framing("GET / HTTP/1.1\r\nHost: evil.com@good.com\r\n\r\n").is_err());
+    for bad in ["evil.com@good.com", "a/b", "a b", "a?x=1", "a#f", "a:0", "a:0443", "a:+443", "a:99999", "[::1", "[::1]80", "[::1]:00080"] {
+        assert!(validate_http1_framing(&format!("GET / HTTP/1.1\r\nHost: {bad}\r\n\r\n")).is_err());
+    }
     assert_eq!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"), Ok("no-body"));
     println!("RFC 9112 HTTP/1.1 framing invariants verified");
 }
@@ -353,6 +354,31 @@ fn main() {
 عندما يضطر وكيل حافة لتخفيض `HTTP/2` إلى `HTTP/1.1`، يجب التحقق من الأحرف الصغيرة في أسماء الترويسات، ومنع ترويسات `hop-by-hop` وأحرف التحكم، ومطابقة `content-length` للطول الفعلي لجسم الإطارات (مع تمرير قيمة `host` إلى `is_valid_http_host_header` في الفقرة أ):
 
 ```rust
+use std::net::Ipv6Addr;
+
+fn is_valid_http_port(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()) && matches!(p.parse::<u16>(), Ok(n) if n > 0)
+}
+
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty() || !val.is_ascii() || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')) {
+        return false;
+    }
+    if val.starts_with('[') {
+        let Some(close) = val.find(']') else { return false; };
+        if val[1..close].parse::<Ipv6Addr>().is_err() { return false; }
+        let rest = &val[close + 1..];
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port);
+    }
+    let host = match val.split_once(':') {
+        Some((h, p)) if is_valid_http_port(p) => h,
+        Some(_) => return false,
+        None => val,
+    };
+    !host.is_empty() && host.len() <= 253 && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
+        && host.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
     let is_token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let mut declared_cl: Option<usize> = None;
@@ -375,7 +401,7 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
                 return Err("H2.TE non-trailers TE header rejected");
             }
             "host" => {
-                if host_seen || val.is_empty() || val.contains(['@', '/', '\\']) {
+                if host_seen || !is_valid_http_host_header(val) {
                     return Err("H2 duplicate or invalid host header rejected");
                 }
                 host_seen = true;
@@ -405,7 +431,9 @@ fn main() {
     assert!(validate_h2_downgrade(&[("x-hdr", "bad\x0bval")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "bad\x7fval")], 0).is_err());
     assert!(validate_h2_downgrade(&[("x-hdr", "ok\tval")], 0).is_ok());
-    assert!(validate_h2_downgrade(&[("host", "evil.com@good.com")], 0).is_err());
+    for bad in ["evil.com@good.com", "a/b", "a b", "a?x=1", "a#f", "a:0", "a:0443", "a:+443", "a:99999", "[::1", "[::1]80", "[::1]:00080"] {
+        assert!(validate_h2_downgrade(&[("host", bad)], 0).is_err());
+    }
     assert!(validate_h2_downgrade(&[("host", "api.example.com:443"), ("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9113 H2 downgrade smuggling invariants verified");
 }
