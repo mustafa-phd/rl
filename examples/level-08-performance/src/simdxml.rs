@@ -1,4 +1,4 @@
-//! ماسح XML فائق السرعة بنمط **`simdxml`** (64 بايت بـ **AVX2** + مسار محمول آمن)
+//! ماسح XML فائق السرعة بنمط **`simdxml`** (64 بايت بـ **AVX2** على `x86_64` و **ARM64 NEON** على `aarch64` + مسار محمول آمن)
 //! يعيد استخدام `eq_mask_u64` و `prefix_xor_u64` من [`crate::scanner`]، وتستخدم الحلقة الساخنة
 //! أقنعة مزاحة مع ترحيل عبر حدود 64 بايت لكشف محدّدَي الإغلاق `]]>` و `-->` دون تفرّع بينما
 //! تتحقق من `<![CDATA[` و `<!--` عند `<`، وتبقى [`DelimiterCarry`] عامة لتعليم الأقنعة المزاحة
@@ -12,9 +12,9 @@
 //!   رفض `<!DOCTYPE` و `<!ENTITY` صراحةً على مدخلات XML غير الموثوقة.
 //! - **إرجاع `Err` صريح للبنى غير المغلقة:** بينما تكتمل المرحلة 1 بزمن خطي `O(n)` دون `panic!`،
 //!   يجب على المرحلة 2 إرجاع `Err` صريح عند وجود نصوص مقتبسة أو وسوم أو مقاطع `CDATA` أو تعليقات غير مغلقة/مبتورة.
-//! - **دعم المعماريات (`aarch64`):** على `aarch64` (`Apple Silicon` / `AWS Graviton`) يعود `simdxml.rs`
-//!   تلقائيًا إلى المسار المحمول الآمن (`scan_xml_simd_portable`)، بينما يوفّر [`crate::scanner`]
-//!   و [`crate::gigatoken`] مسارَي **ARM64 NEON** أصليين (ويمثّل إضافة مسار NEON هنا تمرينًا توسعيًا ممتازًا للمتعلّمين).
+//! - **دعم المعماريات (`aarch64`):** يوفّر `simdxml.rs` مسار **ARM64 NEON** أصليًا بكتل 64 بايت
+//!   (`vqtbl1q_u8` و `vtstq_u8` و `vceqq_u8` و [`crate::neon_movemask_64`]) على `Apple Silicon`
+//!   و `AWS Graviton` بتطابق كامل مع مسار `AVX2` والمسار المحمول الآمن (`scan_xml_simd_portable`).
 
 use crate::scanner::{eq_mask_u64, prefix_xor_u64};
 
@@ -774,7 +774,140 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
     state.finish(input)
 }
 
-/// ماسح XML فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** ومسار احتياطي محمول آمن.
+/// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)**:
+/// جدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) لتصنيف المحارف الهيكلية الـ 11 معًا
+/// (`< > / ! ? [ ] = " ' -`) + `vceqq_u8` و [`crate::neon_movemask_64`] لإنتاج الأقنعة الفردية.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn scan_xml_simd_neon(input: &[u8]) -> XmlTape<'_> {
+    use std::arch::aarch64::*;
+
+    // جدول Nibble لتصنيف الرموز الـ 11 (< > / ! ? [ ] = " ' -) دون أي إيجابيات كاذبة:
+    // bit 0 (0x01): '!'(0x21), '"'(0x22), '\''(0x27), '-'(0x2D), '/'(0x2F) -> hi = 2, lo in {1, 2, 7, D, F}
+    // bit 1 (0x02): '<'(0x3C), '='(0x3D), '>'(0x3E), '?'(0x3F)             -> hi = 3, lo in {C, D, E, F}
+    // bit 2 (0x04): '['(0x5B), ']'(0x5D)                                   -> hi = 5, lo in {B, D}
+    const LO_LANE: [u8; 16] = [
+        0, 0x01, 0x01, 0, 0, 0, 0, 0x01, 0, 0, 0, 0x04, 0x02, 0x07, 0x02, 0x03,
+    ];
+    const HI_LANE: [u8; 16] = [0, 0, 0x01, 0x02, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    struct NeonTables {
+        lo_tbl: uint8x16_t,
+        hi_tbl: uint8x16_t,
+        mask_0f: uint8x16_t,
+        v_lt: uint8x16_t,
+        v_gt: uint8x16_t,
+        v_rbracket: uint8x16_t,
+        v_dquote: uint8x16_t,
+        v_squote: uint8x16_t,
+        v_dash: uint8x16_t,
+    }
+
+    // SAFETY: `LO_LANE` و `HI_LANE` مصفوفتان ثابتتان بطول 16 بايت بالضبط، ونحن داخل `#[target_feature(enable = "neon")]`.
+    let (lo_tbl, hi_tbl) = unsafe { (vld1q_u8(LO_LANE.as_ptr()), vld1q_u8(HI_LANE.as_ptr())) };
+    let tbl = NeonTables {
+        lo_tbl,
+        hi_tbl,
+        mask_0f: vdupq_n_u8(0x0F),
+        v_lt: vdupq_n_u8(b'<'),
+        v_gt: vdupq_n_u8(b'>'),
+        v_rbracket: vdupq_n_u8(b']'),
+        v_dquote: vdupq_n_u8(b'"'),
+        v_squote: vdupq_n_u8(b'\''),
+        v_dash: vdupq_n_u8(b'-'),
+    };
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn eq_mask_64(
+        v0: uint8x16_t,
+        v1: uint8x16_t,
+        v2: uint8x16_t,
+        v3: uint8x16_t,
+        target: uint8x16_t,
+    ) -> u64 {
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `vceqq_u8` تعيد أقنعة 0xFF/0x00.
+        unsafe {
+            crate::neon_movemask_64(
+                vceqq_u8(v0, target),
+                vceqq_u8(v1, target),
+                vceqq_u8(v2, target),
+                vceqq_u8(v3, target),
+            )
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn classify_64(ptr: *const u8, t: &NeonTables) -> XmlBlockMasks {
+        // SAFETY: المستدعي يضمن صلاحية قراءة 64 بايت متتالية بدءًا من `ptr`، و `vld1q_u8` لا يشترط محاذاة 16B.
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                vld1q_u8(ptr),
+                vld1q_u8(ptr.add(16)),
+                vld1q_u8(ptr.add(32)),
+                vld1q_u8(ptr.add(48)),
+            )
+        };
+
+        let s0 = vtstq_u8(
+            vqtbl1q_u8(t.lo_tbl, vandq_u8(v0, t.mask_0f)),
+            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v0)),
+        );
+        let s1 = vtstq_u8(
+            vqtbl1q_u8(t.lo_tbl, vandq_u8(v1, t.mask_0f)),
+            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v1)),
+        );
+        let s2 = vtstq_u8(
+            vqtbl1q_u8(t.lo_tbl, vandq_u8(v2, t.mask_0f)),
+            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v2)),
+        );
+        let s3 = vtstq_u8(
+            vqtbl1q_u8(t.lo_tbl, vandq_u8(v3, t.mask_0f)),
+            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v3)),
+        );
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]` و `s0..s3` أقنعة 0xFF/0x00 من `vtstq_u8`.
+        let structural = unsafe { crate::neon_movemask_64(s0, s1, s2, s3) };
+        if structural == 0 {
+            return XmlBlockMasks::default();
+        }
+        // SAFETY: نحن داخل دالة `#[target_feature(enable = "neon")]`، و `eq_mask_64` تستخدم NEON فقط على سجلات قيَم.
+        unsafe {
+            XmlBlockMasks {
+                lt: eq_mask_64(v0, v1, v2, v3, t.v_lt),
+                gt: eq_mask_64(v0, v1, v2, v3, t.v_gt),
+                rbracket: eq_mask_64(v0, v1, v2, v3, t.v_rbracket),
+                dquote: eq_mask_64(v0, v1, v2, v3, t.v_dquote),
+                squote: eq_mask_64(v0, v1, v2, v3, t.v_squote),
+                dash: eq_mask_64(v0, v1, v2, v3, t.v_dash),
+                structural,
+            }
+        }
+    }
+
+    let mut state = XmlScanState::with_capacity(input.len() / 8);
+    let (chunks, remainder) = input.as_chunks::<64>();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        // SAFETY: `chunk` بطول 64 بايت بالضبط (`&[u8; 64]`)، ونحن داخل دالة `neon`.
+        let masks = unsafe { classify_64(chunk.as_ptr(), &tbl) };
+        state.process_block(masks, u64::MAX, idx * 64, input);
+    }
+
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 64];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        let valid_mask = (1u64 << remainder.len()) - 1;
+        // SAFETY: `tail` مصفوفة مكدس بطول 64 بايت بالضبط (`[u8; 64]`)، ونحن داخل دالة `neon`.
+        let masks = unsafe { classify_64(tail.as_ptr(), &tbl) };
+        state.process_block(masks, valid_mask, chunks.len() * 64, input);
+    }
+
+    state.finish(input)
+}
+
+/// ماسح XML فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
+/// أو **ARM64 NEON** (`aarch64`) ومسار احتياطي محمول آمن.
 ///
 /// # ملاحظات أمنية ومعمارية
 /// - **تأطير `DTD`:** تجاهل توسيع `DTD` يمنع *تنفيذ* `XXE`/`Billion-Laughs`، لكن
@@ -783,14 +916,20 @@ unsafe fn scan_xml_simd_avx2(input: &[u8]) -> XmlTape<'_> {
 ///   على المدخلات غير الموثوقة.
 /// - **البنى غير المغلقة:** تكتمل المرحلة 1 بزمن خطي `O(n)` دون `panic!`، لكن يجب على المرحلة 2
 ///   إرجاع `Err` صريح عند وجود نصوص أو وسوم أو تعليقات غير مغلقة.
-/// - **معمارية `aarch64`:** يعود هذا الماسح على `Apple Silicon` / `AWS Graviton` إلى المسار المحمول،
-///   بعكس [`crate::scanner`] و [`crate::gigatoken`] اللذين يوفّران مسارَي `ARM64 NEON` أصليين.
+/// - **معمارية `aarch64`:** يوجَّه هذا الماسح على `Apple Silicon` / `AWS Graviton` تلقائيًا إلى
+///   مسار `ARM64 NEON` الأصلي (64 بايت عبر `vqtbl1q_u8` و `vtstq_u8` و [`crate::neon_movemask_64`]).
 pub fn scan_xml_simd(input: &[u8]) -> XmlTape<'_> {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2، وكل تحميلات الذاكرة تستخدم `_mm256_loadu_si256`
         // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
         return unsafe { scan_xml_simd_avx2(input) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم NEON، وكل تحميلات الذاكرة تستخدم `vld1q_u8`
+        // على كتل 64 بايت كاملة أو مخزن ذيل `[0u8; 64]` على المكدس.
+        return unsafe { scan_xml_simd_neon(input) };
     }
     scan_xml_simd_portable(input)
 }
@@ -829,6 +968,12 @@ mod tests {
             // SAFETY: تحقّقنا من دعم AVX2 وقت التشغيل.
             let avx2 = unsafe { scan_xml_simd_avx2(input) };
             assert_eq!(avx2, naive, "scan_xml_simd_avx2 mismatch on {label}");
+        }
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: تحقّقنا من دعم NEON وقت التشغيل قبل استدعاء النواة المتجهية مباشرة.
+            let neon = unsafe { scan_xml_simd_neon(input) };
+            assert_eq!(neon, naive, "scan_xml_simd_neon mismatch on {label}");
         }
 
         // التحقق أن جميع شرائح الشريط المسطّح صفرية النسخ وتشير مباشرة إلى داخل `input`

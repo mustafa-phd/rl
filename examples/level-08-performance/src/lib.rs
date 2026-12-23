@@ -285,6 +285,40 @@ unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     out
 }
 
+/// اختزال 4 متجهات مقارنة NEON (كل منها 16 بايت `0xFF`/`0x00`) إلى قناع `u64` واحد (64 بت).
+///
+/// لأن ARM64 NEON لا يملك تعليمة `movemask` مباشرة مثل `x86_64` (`_mm256_movemask_epi8`)،
+/// نضرب كل مسار بوزنه البتّي `[1, 2, 4, 8, 16, 32, 64, 128]` عبر `vandq_u8` ثم نجمع الأزواج
+/// ثلاث مرات بـ `vpaddq_u8` لتجميع الـ 64 بتًا داخل أدنى كلمة `u64`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+pub(crate) unsafe fn neon_movemask_64(
+    p0: std::arch::aarch64::uint8x16_t,
+    p1: std::arch::aarch64::uint8x16_t,
+    p2: std::arch::aarch64::uint8x16_t,
+    p3: std::arch::aarch64::uint8x16_t,
+) -> u64 {
+    use std::arch::aarch64::*;
+
+    const BIT_WEIGHTS: [u8; 16] = [
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
+        0x80,
+    ];
+    // SAFETY: `BIT_WEIGHTS` مصفوفة ثابتة صالحة بطول 16 بايت، و `vld1q_u8` يقرأ 16 بايت متتالية دون اشتراط محاذاة 16B.
+    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS.as_ptr()) };
+    let t0 = vandq_u8(p0, bit_mask);
+    let t1 = vandq_u8(p1, bit_mask);
+    let t2 = vandq_u8(p2, bit_mask);
+    let t3 = vandq_u8(p3, bit_mask);
+
+    let sum0 = vpaddq_u8(t0, t1);
+    let sum1 = vpaddq_u8(t2, t3);
+    let sum0 = vpaddq_u8(sum0, sum1);
+    let sum0 = vpaddq_u8(sum0, sum0);
+    vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0)
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn add_i32x8_neon(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
