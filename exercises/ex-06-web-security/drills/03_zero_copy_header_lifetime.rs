@@ -5,7 +5,7 @@
 //! ومع ربط مدد الصلاحية بدقة.
 
 /// يستخرج قيمة الترويسة المطلوبة (دون حساسية لحالة أحرف الاسم) من كتلة ترويسات خام بصفر نسخ.
-fn extract_header_value<'a>(raw_headers: &'a str, target_name: &str) -> Option<&'a str> {
+pub fn extract_header_value<'a>(raw_headers: &'a str, target_name: &str) -> Option<&'a str> {
     let normalized = raw_headers.to_string();
     for line in normalized.lines() {
         let Some((name, val)) = line.split_once(':') else {
@@ -83,7 +83,7 @@ fn has_cache_directive(header_value: &str, directive_name: &str) -> bool {
 
 /// يختار سياسة `Cache-Control` الأكثر تشددًا بين سياستين مستعارتين (`no-store` لها الأولوية).
 // خطأ مقصود (E0106): غياب معامل مدة الصلاحية لربط المرجع المُعاد بكلا المدخلين.
-fn select_stricter_policy(primary: &str, fallback: &str) -> &str {
+pub fn select_stricter_policy(primary: &str, fallback: &str) -> &str {
     if has_cache_directive(primary, "no-store") {
         primary
     } else if has_cache_directive(fallback, "no-store") {
@@ -93,6 +93,7 @@ fn select_stricter_policy(primary: &str, fallback: &str) -> &str {
     }
 }
 
+#[cfg(not(test))]
 fn main() {
     let headers = "Host: app.example.com\r\nCache-Control: no-store, private\r\nVary: Accept-Encoding";
     let cc = extract_header_value(headers, "cache-control").expect("header present");

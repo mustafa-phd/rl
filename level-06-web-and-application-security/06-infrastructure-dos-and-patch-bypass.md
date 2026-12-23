@@ -9,7 +9,7 @@
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 
-### 1) محلّل إطارات `TLV` بلا `panic!` وحارس حصة تضخم الأرشيف
+### 1) محلّل إطارات `TLV` بلا `panic!` ومتتبّع حصة التضخّم المتدفق (`StreamingInflationGuard`)
 
 ```rust
 // 1) محلّل TLV (1B tag + 1B flags + 2B length + value) بلا unwrap() ولا فهرسة [] لمنع إسقاط API
@@ -32,21 +32,43 @@ fn parse_tlv_record(frame: &[u8], max_value: usize) -> Result<TlvRecord<'_>, &'s
     Ok(TlvRecord { tag, flags, value })
 }
 
-// 2) حارس حصة توسّع الأرشيف: يجمع سقفًا مطلقًا للبايتات وسقفًا لمعامل التضخم عبر saturating_mul
-fn verify_archive_expansion(
-    entry_compressed: usize,
-    entry_expanded: usize,
-    max_expanded: usize,
-    max_factor: usize,
-) -> Result<(), &'static str> {
-    if entry_expanded > max_expanded {
-        return Err("archive entry exceeds byte cap");
+// 2) متتبّع حصة تضخّم متدفق عبر إطارات متعددة: يفرض سقفًا تراكميًا للحجم ومعامل التضخّم
+#[derive(Debug, PartialEq, Eq)]
+enum InflationError {
+    ByteCeilingExceeded,
+    RatioCeilingExceeded,
+}
+
+struct StreamingInflationGuard {
+    max_total_expanded: u64,
+    max_ratio: u64,
+    total_compressed: u64,
+    total_expanded: u64,
+}
+
+impl StreamingInflationGuard {
+    fn new(max_total_expanded: u64, max_ratio: u64) -> Self {
+        Self { max_total_expanded, max_ratio, total_compressed: 0, total_expanded: 0 }
     }
-    let ratio_limit = entry_compressed.max(1).saturating_mul(max_factor);
-    if entry_expanded > ratio_limit {
-        return Err("archive expansion factor exceeded");
+
+    fn record_chunk(&mut self, compressed_delta: u64, expanded_delta: u64) -> Result<(), InflationError> {
+        let next_expanded = self.total_expanded.saturating_add(expanded_delta);
+        if next_expanded > self.max_total_expanded {
+            return Err(InflationError::ByteCeilingExceeded);
+        }
+        let next_compressed = self.total_compressed.saturating_add(compressed_delta);
+        let ratio_ceiling = next_compressed.max(1).saturating_mul(self.max_ratio);
+        if next_expanded > ratio_ceiling {
+            return Err(InflationError::RatioCeilingExceeded);
+        }
+        self.total_compressed = next_compressed;
+        self.total_expanded = next_expanded;
+        Ok(())
     }
-    Ok(())
+
+    fn totals(&self) -> (u64, u64) {
+        (self.total_compressed, self.total_expanded)
+    }
 }
 
 fn main() {
@@ -55,64 +77,93 @@ fn main() {
     let rec = parse_tlv_record(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
     assert_eq!((rec.tag, rec.flags, rec.value), (0x2A, 0x03, b"OK".as_slice()));
 
-    assert!(verify_archive_expansion(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
-    assert!(verify_archive_expansion(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
-    assert!(verify_archive_expansion(100, 1001, 10_000, 10).is_err());
-    assert!(verify_archive_expansion(100, 1000, 10_000, 10).is_ok());
-    println!("Zero-panic TLV parser & archive expansion guard verified");
+    let mut stream = StreamingInflationGuard::new(10 * 1024 * 1024, 20);
+    assert!(stream.record_chunk(512, 4_096).is_ok());
+    assert!(stream.record_chunk(512, 4_096).is_ok());
+    assert_eq!(stream.totals(), (1_024, 8_192));
+    assert_eq!(stream.record_chunk(16, 200_000), Err(InflationError::RatioCeilingExceeded));
+    assert_eq!(stream.totals(), (1_024, 8_192)); // لا تتغير الحالة عند الرفض
+
+    let mut capped = StreamingInflationGuard::new(16_384, 100);
+    assert_eq!(capped.record_chunk(2_048, 20_000), Err(InflationError::ByteCeilingExceeded));
+    println!("Zero-panic TLV parser & StreamingInflationGuard verified");
 }
 ```
 
-### 2) تطبيع المسار الصارم (`Canonicalization`) لحماية مسار `/metrics` من `Patch Bypass`
+### 2) مصنّف التوجيه التشخيصي (`RouteDecision`) وتطبيع المسار ضد `Patch Bypass`
 
 **ثوابت التحليل المحدود قبل الانتقال لتطبيع المسارات:**
 - **القراءة بلا `panic!` (`split_at_checked` + `.get(..)`):** رفض الترويسة المبتورة أو الطول المعلَن الأكبر من `max_value` يعيد `Err` رخيصًا بدل إسقاط الخادم.
-- **سقفان مستقلان ضد `Zip Bomb`:** الحد المطلق (`max_expanded`) يمنع `OOM`، وحدّ النسبة (`entry_compressed.max(1).saturating_mul(max_factor)`) يكشف التضخم الشاذ مبكرًا بلا فيض حسابي.
-- **منع تجاوز الترقيعات (`Patch Bypass`):** عند حماية مسار داخلي حساس مثل `/metrics`، يجب فك ترميز `%` لطبقة واحدة فقط، ورفض أحرف التحكم والترميز متعدد الطبقات، وتوحيد `\` وإزالة معاملات المصفوفة `;` قبل حل `.` و `..` بفشل مغلق (`Fail-Closed`):
+- **سقفان تراكميان ضد `Zip Bomb` (`StreamingInflationGuard`):** يجمع المتتبّع الحجم التراكمي عبر الإطارات بـ `saturating_add`؛ فالحد المطلق (`max_total_expanded`) يمنع `OOM`، وحدّ النسبة (`next_compressed.max(1).saturating_mul(max_ratio)`) يكشف التضخم الشاذ مبكرًا دون تعديل الحالة عند الرفض.
+- **مصنّف توجيه تشخيصي متعدد الأصناف (`RouteDecision::Public | Internal | Rejected(RejectReason)`):** بدل دالة منطقية صمّاء، يفصل `classify_route` المسار الصالح (`Public` مقابل `Internal` لمساري `/metrics` و`/debug`) عن المسار المرفوض تشخيصيًا (`Rejected(RejectReason)`) عبر فك طبقة `%` واحدة، ورفض أحرف التحكم والترميز متعدد الطبقات والفواصل المفكّكة، وتجريد معاملات `;` قبل حل `.` و`..`:
 
 ```rust
-fn nibble_from_hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
+#[derive(Debug, PartialEq, Eq)]
+enum RejectReason {
+    ControlByte,
+    MalformedEncoding,
+    MultiLayerEncoding,
+    DecodedDelimiter,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RouteDecision {
+    Public,
+    Internal,
+    Rejected(RejectReason),
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
 }
 
-fn decode_single_percent_layer(raw: &str) -> Result<(String, bool), &'static str> {
+fn decode_once(raw: &str) -> Result<(String, bool), RejectReason> {
     let bytes = raw.as_bytes();
-    let (mut out, mut decoded_any, mut idx) = (Vec::with_capacity(bytes.len()), false, 0);
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            let (Some(&h1), Some(&h2)) = (bytes.get(idx + 1), bytes.get(idx + 2)) else {
-                return Err("truncated percent sequence");
+    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return Err(RejectReason::MalformedEncoding);
             };
-            let (Some(hi), Some(lo)) = (nibble_from_hex(h1), nibble_from_hex(h2)) else {
-                return Err("invalid hex nibble");
+            let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) else {
+                return Err(RejectReason::MalformedEncoding);
             };
             out.push((hi << 4) | lo);
-            decoded_any = true;
-            idx += 3;
+            changed = true;
+            i += 3;
         } else {
-            out.push(bytes[idx]);
-            idx += 1;
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    Ok((String::from_utf8(out).map_err(|_| "non-UTF8 percent payload")?, decoded_any))
+    String::from_utf8(out)
+        .map(|s| (s, changed))
+        .map_err(|_| RejectReason::MalformedEncoding)
 }
 
-fn normalize_route_segments(raw_uri: &str) -> Result<Vec<String>, &'static str> {
+fn classify_route(raw_uri: &str) -> RouteDecision {
     let path_only = raw_uri.split(['?', '#']).next().unwrap_or("");
     if path_only.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("raw control character");
+        return RouteDecision::Rejected(RejectReason::ControlByte);
     }
-    let (once, changed) = decode_single_percent_layer(path_only)?;
-    if changed && decode_single_percent_layer(&once)?.1 {
-        return Err("multi-layer percent encoding");
+    let (once, changed) = match decode_once(path_only) {
+        Ok(res) => res,
+        Err(reason) => return RouteDecision::Rejected(reason),
+    };
+    if changed {
+        match decode_once(&once) {
+            Ok((_, true)) => return RouteDecision::Rejected(RejectReason::MultiLayerEncoding),
+            Err(reason) => return RouteDecision::Rejected(reason),
+            Ok((_, false)) => {}
+        }
     }
     if once.contains(['?', '#']) || once.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("decoded delimiter or control character");
+        return RouteDecision::Rejected(RejectReason::DecodedDelimiter);
     }
     let mut segments: Vec<String> = Vec::new();
     for part in once.split(['/', '\\']) {
@@ -122,37 +173,34 @@ fn normalize_route_segments(raw_uri: &str) -> Result<Vec<String>, &'static str> 
             clean => segments.push(clean.to_ascii_lowercase()),
         }
     }
-    Ok(segments)
-}
-
-fn is_internal_metrics_route(raw_uri: &str) -> bool {
-    normalize_route_segments(raw_uri)
-        .map_or(true, |segs| segs.first().is_some_and(|s| s == "metrics"))
+    if segments.first().is_some_and(|s| s == "metrics" || s == "debug") {
+        RouteDecision::Internal
+    } else {
+        RouteDecision::Public
+    }
 }
 
 fn main() {
-    for bypass in [
-        "/metrics", "//METRICS/prom", "/metrics;format=text/raw", "/metrics?debug=1",
-        "/metrics%3fdebug=1", "/%3f/../metrics", "/%23/../metrics", "/metrics%00",
-        "/%256detrics", r"/metrics\prom", "/health/../metrics", "/../../../metrics",
-        "/%6detrics", "/health/%2e%2e/metrics;v=1", "/health/..;/metrics",
-        "/.;/metrics", "/;v=1/metrics", "/health/..%3b/metrics",
+    for internal in [
+        "/metrics", "//METRICS/prom", "/metrics;format=text/raw", r"/debug\pprof",
+        "/health/../metrics", "/health/..;/metrics", "/health/..%3b/metrics", "/%6detrics",
     ] {
-        assert!(is_internal_metrics_route(bypass), "failed to catch {bypass}");
+        assert_eq!(classify_route(internal), RouteDecision::Internal, "missed {internal}");
     }
-    assert!(normalize_route_segments("/%256detrics").is_err());
-    for malformed in ["/%", "/%ZZ/ok", "/metrics%ZZ", "/metrics%FF"] {
-        assert!(is_internal_metrics_route(malformed));
-    }
-    assert!(!is_internal_metrics_route("/health/ready"));
-    println!("Internal metrics route canonicalizer verified");
+    assert_eq!(classify_route("/health/ready"), RouteDecision::Public);
+    assert_eq!(classify_route("/%256detrics"), RouteDecision::Rejected(RejectReason::MultiLayerEncoding));
+    assert_eq!(classify_route("/%3f/../metrics"), RouteDecision::Rejected(RejectReason::DecodedDelimiter));
+    assert_eq!(classify_route("/metrics%00"), RouteDecision::Rejected(RejectReason::DecodedDelimiter));
+    assert_eq!(classify_route("/%ZZ/ok"), RouteDecision::Rejected(RejectReason::MalformedEncoding));
+    assert_eq!(classify_route("/ok\r\n"), RouteDecision::Rejected(RejectReason::ControlByte));
+    println!("RouteDecision diagnostic classifier verified");
 }
 ```
 
 ### طبقات حماية التوافر في `Axum` / `tower_http` (`Body Limit`, `Timeout`, `ConcurrencyLimit`)
 
 **كيف تتكامل حماية التطبيع السابقة مع طبقات توافر `Axum` / `tower_http`؟**
-- **فشل مغلق على المسارات المشوّهة (`map_or(true, ...)`):** أي مسار تالف (`/%` أو `/%ZZ` أو ترميز مزدوج `/%256detrics`) يُعامَل كمسار محظور بدل تمريره للخادم الخلفي.
+- **فشل مغلق تشخيصي على المسارات المشوّهة (`RouteDecision::Rejected(RejectReason)`):** أي مسار تالف (`/%` أو `/%ZZ` أو ترميز مزدوج `/%256detrics`) يُرفض صراحةً مع سبب الرفض بدل تمريره للخادم الخلفي.
 - **عزل التوافر قبل الوصول للمعالج:** تطبيق `RequestBodyLimitLayer` (`1 MiB`) و`TimeoutLayer` (`10s`) و`ConcurrencyLimitLayer` (`256`) عبر `ServiceBuilder` يوقف `OOM DoS` و`Slowloris` في طبقة الوسيط.
 - **ملاحظة تركيبية:** في الإنتاج، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer` لتحويل أخطاء `BoxError` إلى استجابات HTTP كما فصّلنا في [الدرس 5.1ب](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 
