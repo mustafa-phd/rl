@@ -62,10 +62,276 @@ pub use pointers::{
 
 #[cfg(test)]
 mod tests {
+    use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
+
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_unsafe_op_in_unsafe_fn.rs" => {
+                if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
+                    || parsed.contains_ident("unsafe_op_in_unsafe_fn")
+                {
+                    return Err(
+                        "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف عمليات المؤشر الخام داخل كتلة `unsafe { ... }` صريحة."
+                            .to_string(),
+                    );
+                }
+                let add_body = parsed.unique_fn_body(file_name, "add_and_read")?;
+                if !add_body.is_unsafe_fn() {
+                    return Err(
+                        "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn add_and_read` في التدريب 01."
+                            .to_string(),
+                    );
+                }
+                if !add_body.has_unsafe_block() {
+                    return Err(
+                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف عمليات المؤشر الخام داخل كتلة `unsafe { ... }` صريحة في `add_and_read`."
+                            .to_string(),
+                    );
+                }
+                if !add_body.contains_call("wrapping_add") {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `wrapping_add` داخل `add_and_read`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("add_and_read")
+                    || !main_body.has_raw_ref_mut()
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `add_and_read(&raw mut ...)` مع تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                check_safety_comments_for_unsafe_blocks(raw_src)?;
+            }
+            "02_rust2024_extern_and_no_mangle.rs" => {
+                if !parsed.has_unsafe_attr("no_mangle", None) {
+                    return Err(
+                        "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(no_mangle)]` في التدريب 02."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_extern_fn("C", "rl_drill02_triple_wrapping", true) {
+                    return Err(
+                        "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn rl_drill02_triple_wrapping` في التدريب 02."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if main_body.has_unsafe_block() {
+                    return Err(
+                        "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `main` دون كتلة `unsafe`."
+                            .to_string(),
+                    );
+                }
+                if !main_body.contains_call("rl_drill02_triple_wrapping")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `rl_drill02_triple_wrapping` مع تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "03_pin_unpin_bound.rs" => {
+                if !parsed.contains_ident("PhantomPinned") {
+                    return Err(
+                        "انتهاك التثبيت: يُمنع إزالة `PhantomPinned` من `PinnedRecord` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_call("get_mut") || parsed.contains_call("get_unchecked_mut") {
+                    return Err(
+                        "انتهاك قيد `Pin`: يُمنع استخدام `get_mut()` أو `get_unchecked_mut()` لفك التثبيت في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                let read_body = parsed.unique_fn_body(file_name, "read_id")?;
+                if !read_body.sig_contains_ident("Pin")
+                    || !read_body.sig_contains_ident("PinnedRecord")
+                    || read_body.has_unsafe_block()
+                {
+                    return Err(
+                        "انتهاك توقيع `read_id`: يجب الإبقاء على `Pin<&mut PinnedRecord>` دون استخدام `unsafe` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_macro_call("pin")
+                    || !main_body.contains_macro_call("assert_eq")
+                    || !main_compact.contains("read_id(")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستخدم `main` الماكرو `pin!` ويستدعي `read_id` مع تأكيدات `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_phantom_variance_lifetime.rs" => {
+                if !parsed.contains_ident("ReadOnlySlot")
+                    || !parsed.contains_ident("NonNull")
+                    || !parsed.contains_ident("PhantomData")
+                {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `ReadOnlySlot` و`NonNull` و`PhantomData` في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                let Some(get_body) = parsed.method_body("ReadOnlySlot", "get") else {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على الأسلوب `unsafe fn get` داخل `impl ReadOnlySlot`."
+                            .to_string(),
+                    );
+                };
+                if !get_body.is_unsafe_fn() {
+                    return Err(
+                        "انتهاك توقيع الأسلوب: يجب أن يبقى `ReadOnlySlot::get` معرّفًا بـ `unsafe fn`."
+                            .to_string(),
+                    );
+                }
+                let shrink_body = parsed.unique_fn_body(file_name, "shrink_slot")?;
+                if !shrink_body.sig_contains_ident("ReadOnlySlot")
+                    || !shrink_body.contains_ident("slot")
+                {
+                    return Err(
+                        "انتهاك اختبار التغاير: يجب الإبقاء على `fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str>`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("from_ref")
+                    || !main_body.contains_call("shrink_slot")
+                    || !main_body.contains_call("get")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدوال `from_ref` و`shrink_slot` و`get` مع `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                check_safety_comments_for_unsafe_blocks(raw_src)?;
+            }
+            "05_sealed_opaque_handle.rs" => {
+                if !parsed.contains_ident("OpaqueHandle")
+                    || !parsed.contains_ident("RawCtx")
+                    || parsed.drop_impl_body("OpaqueHandle").is_none()
+                {
+                    return Err(
+                        "انتهاك حدود السلامة: يجب الإبقاء على `OpaqueHandle` و`RawCtx` وتطبيق `Drop for OpaqueHandle` في التدريب 05."
+                            .to_string(),
+                    );
+                }
+                let Some(from_raw_body) = parsed.method_body("OpaqueHandle", "from_raw") else {
+                    return Err(
+                        "انتهاك الباني المفحوص: يجب الإبقاء على `OpaqueHandle::from_raw` في التدريب 05."
+                            .to_string(),
+                    );
+                };
+                if !from_raw_body.is_unsafe_fn() {
+                    return Err(
+                        "انتهاك عقد السلامة: يجب أن يبقى `OpaqueHandle::from_raw` معرّفًا بـ `unsafe fn`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_call("create_raw")
+                    || !main_body.contains_call("from_raw")
+                    || !main_body.has_unsafe_block()
+                    || !main_compact.contains(".as_raw()")
+                    || !main_compact.contains("drop_count()")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك حدود السلامة في `main`: يجب بناء المقبض عبر `unsafe { OpaqueHandle::from_raw(...) }` والتحقق من `as_raw()` و`drop_count()`."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_guard_self_tests() {
+        let empty_stub = "fn main() {}";
+        for drill in [
+            "01_unsafe_op_in_unsafe_fn.rs",
+            "02_rust2024_extern_and_no_mangle.rs",
+            "03_pin_unpin_bound.rs",
+            "04_phantom_variance_lifetime.rs",
+            "05_sealed_opaque_handle.rs",
+        ] {
+            assert!(
+                verify_drill_source_invariants(drill, empty_stub).is_err(),
+                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+            );
+        }
+
+        let drill01_allow_bypass = concat!(
+            "#[allow(unsafe_op_in_unsafe_fn)]\n",
+            "unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
+            "    *ptr = (*ptr).wrapping_add(delta);\n",
+            "    *ptr\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut counter = 10u64;\n",
+            "    // SAFETY: valid\n",
+            "    let updated = unsafe { add_and_read(&raw mut counter, 32) };\n",
+            "    assert_eq!(updated, 42);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_unsafe_op_in_unsafe_fn.rs", drill01_allow_bypass)
+                .is_err(),
+            "يجب رفض التحايل عبر `#[allow(unsafe_op_in_unsafe_fn)]`"
+        );
+
+        let drill02_unsafe_main_bypass = concat!(
+            "#[unsafe(no_mangle)]\n",
+            "pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
+            "fn main() {\n",
+            "    let res = unsafe { rl_drill02_triple_wrapping(14) };\n",
+            "    assert_eq!(res, 42);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_extern_and_no_mangle.rs",
+                drill02_unsafe_main_bypass
+            )
+            .is_err(),
+            "يجب رفض استدعاء `rl_drill02_triple_wrapping` داخل كتلة `unsafe` في `main`"
+        );
+
+        let drill03_no_phantom_bypass = concat!(
+            "use std::pin::{Pin, pin};\n",
+            "struct PinnedRecord { id: u64 }\n",
+            "fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
+            "fn main() {\n",
+            "    let mut rec = pin!(PinnedRecord { id: 707 });\n",
+            "    assert_eq!(read_id(rec.as_mut()), 707);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("03_pin_unpin_bound.rs", drill03_no_phantom_bypass)
+                .is_err(),
+            "يجب رفض إزالة `PhantomPinned` من `PinnedRecord`"
+        );
+    }
+
     #[test]
     #[cfg_attr(miri, ignore)]
     fn drills_compile_and_pass() {
-        ex_guard_kit::DrillSuite::new("ex_07", env!("CARGO_MANIFEST_DIR"))
+        assert_drill_guard_self_tests();
+
+        DrillSuite::new("ex_07", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_unsafe_op_in_unsafe_fn.rs",
                 "02_rust2024_extern_and_no_mangle.rs",
@@ -73,6 +339,7 @@ mod tests {
                 "04_phantom_variance_lifetime.rs",
                 "05_sealed_opaque_handle.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }

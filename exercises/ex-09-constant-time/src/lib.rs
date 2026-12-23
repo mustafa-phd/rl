@@ -262,8 +262,242 @@ mod tests {
         );
     }
 
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_oneshot_nonce_move.rs" => {
+                if !parsed.contains_ident("OneShotNonce") || !parsed.contains_ident("NonceCounter")
+                {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `OneShotNonce` و`NonceCounter` في التدريب 01."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_ident("derive")
+                    || parsed.contains_ident("Copy")
+                    || parsed.contains_ident("Clone")
+                {
+                    return Err(
+                        "انتهاك أحادية الاستخدام: يُمنع إضافة `Copy` أو `Clone` إلى `OneShotNonce` في التدريب 01."
+                            .to_string(),
+                    );
+                }
+                let seal_body = parsed.unique_fn_body(file_name, "seal_record")?;
+                if !seal_body.sig_contains_ident("OneShotNonce")
+                    || seal_body.sig_compact().contains("&OneShotNonce")
+                {
+                    return Err(
+                        "انتهاك دلالات النقل: يجب أن تستهلك `seal_record` المعامل `OneShotNonce` بالقيمة لا بالمرجع."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if main_body.count_calls("next_nonce") < 2
+                    || main_body.count_calls("seal_record") < 2
+                    || !main_body.contains_macro_call("assert_ne")
+                {
+                    return Err(
+                        "انتهاك استخراج Nonce مستقل: يجب أن يستدعي `main` الدالة `next_nonce()` مرتين على الأقل و`seal_record` مرتين مع `assert_ne!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "02_sealed_key_typestate.rs" => {
+                if !parsed.has_pub_sealed_unit_struct("Unverified")
+                    || !parsed.has_pub_sealed_unit_struct("Verified")
+                {
+                    return Err(
+                        "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Unverified(());` و`pub struct Verified(());` في التدريب 02."
+                            .to_string(),
+                    );
+                }
+                let Some(verify_body) = parsed.method_body("KeyEnvelope", "verify_binding") else {
+                    return Err(
+                        "انتهاك بوابة التحقق: يجب الإبقاء على `KeyEnvelope::verify_binding` في التدريب 02."
+                            .to_string(),
+                    );
+                };
+                if !verify_body.has_attr("#[must_use]")
+                    || !verify_body.sig_contains_ident("Verified")
+                {
+                    return Err(
+                        "انتهاك انتقال الحالة: يجب الإبقاء على `#[must_use]` وإرجاع `KeyEnvelope<Verified>` في `verify_binding`."
+                            .to_string(),
+                    );
+                }
+                let decrypt_body = parsed.unique_fn_body(file_name, "decrypt_with_verified")?;
+                if !decrypt_body.sig_contains_ident("KeyEnvelope")
+                    || !decrypt_body.sig_contains_ident("Verified")
+                {
+                    return Err(
+                        "انتهاك توقيع فك التشفير: يجب أن تقبل `decrypt_with_verified` النوع `&KeyEnvelope<Verified>` فقط."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("verify_binding")
+                    || !main_body.contains_call("decrypt_with_verified")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تدفق التحقق في `main`: يجب تمرير الغلاف عبر `verify_binding` ثم `decrypt_with_verified` مع `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "03_zero_copy_tlv_lifetime.rs" => {
+                if !parsed.contains_ident("TlvSlice") || !parsed.contains_ident("parse_first_tlv") {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `TlvSlice` و`parse_first_tlv` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_call("to_vec")
+                    || parsed.contains_ident("Vec")
+                    || parsed.contains_path(&["Box", "leak"])
+                    || parsed.has_static_or_static_lifetime()
+                {
+                    return Err(
+                        "انتهاك الصفرية في النسخ: يُمنع التخصيص بـ `Vec`/`to_vec` أو التسريب بـ `Box::leak` أو `'static` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                let extract_body = parsed.unique_fn_body(file_name, "extract_first_tlv")?;
+                if !extract_body.sig_contains_ident("TlvSlice")
+                    || !extract_body.contains_call("parse_first_tlv")
+                {
+                    return Err(
+                        "انتهاك استخراج TLV: يجب أن تعيد `extract_first_tlv` النوع `Option<TlvSlice<'a>>` وتفوّض إلى `parse_first_tlv`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("extract_first_tlv")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `extract_first_tlv` مع `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_secret_redaction_no_clone.rs" => {
+                if !parsed.contains_ident("SessionSecret") {
+                    return Err(
+                        "انتهاك بنية التدريب: يجب الإبقاء على `SessionSecret` في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_ident("derive")
+                    || parsed.contains_ident("Copy")
+                    || parsed.contains_ident("Clone")
+                {
+                    return Err(
+                        "انتهاك حظر الاشتقاق والاستنساخ: يُمنع استخدام `#[derive(...)]` أو `Copy`/`Clone` في التدريب 04؛ طبّق `Debug` يدويًا."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_trait_impl_for("Debug", "SessionSecret") {
+                    return Err(
+                        "انتهاك حجب الأسرار: يجب تطبيق `fmt::Debug` يدويًا للنوع `SessionSecret` في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_macro_call("format")
+                    || !main_body.contains_macro_call("assert_eq")
+                    || !main_body.contains_macro_call("assert")
+                    || !main_compact.contains(".byte_len()")
+                    || !main_compact.contains("SessionSecret([REDACTED])")
+                {
+                    return Err(
+                        "انتهاك بنية الاختبار: يجب الإبقاء على فحوص حجب `Debug` (`SessionSecret([REDACTED])`) و`byte_len()` في `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_guard_self_tests() {
+        let empty_stub = "fn main() {}";
+        for drill in [
+            "01_oneshot_nonce_move.rs",
+            "02_sealed_key_typestate.rs",
+            "03_zero_copy_tlv_lifetime.rs",
+            "04_secret_redaction_no_clone.rs",
+        ] {
+            assert!(
+                verify_drill_source_invariants(drill, empty_stub).is_err(),
+                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+            );
+        }
+
+        let drill01_clone_bypass = concat!(
+            "#[derive(Clone, Copy)]\n",
+            "struct OneShotNonce([u8; 12]);\n",
+            "struct NonceCounter;\n",
+            "fn seal_record(n: OneShotNonce, _p: &[u8]) -> Vec<u8> { n.0.to_vec() }\n",
+            "fn main() {\n",
+            "    let n = OneShotNonce([0; 12]);\n",
+            "    let c1 = seal_record(n, b\"a\");\n",
+            "    let c2 = seal_record(n, b\"b\");\n",
+            "    assert_ne!(c1, c2);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_oneshot_nonce_move.rs", drill01_clone_bypass)
+                .is_err(),
+            "يجب رفض إضافة `#[derive(Clone, Copy)]` إلى `OneShotNonce`"
+        );
+
+        let drill03_leak_bypass = concat!(
+            "struct TlvSlice<'a> { value: &'a [u8] }\n",
+            "fn parse_first_tlv<'a>(buf: &'a [u8]) -> Option<TlvSlice<'a>> { Some(TlvSlice { value: buf }) }\n",
+            "fn extract_first_tlv<'a>(raw: &[u8]) -> Option<TlvSlice<'a>> {\n",
+            "    let leaked: &'static [u8] = Box::leak(raw.to_vec().into_boxed_slice());\n",
+            "    parse_first_tlv(leaked)\n",
+            "}\n",
+            "fn main() {\n",
+            "    let _ = extract_first_tlv(b\"x\");\n",
+            "    assert_eq!(1, 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("03_zero_copy_tlv_lifetime.rs", drill03_leak_bypass)
+                .is_err(),
+            "يجب رفض التحايل عبر `Box::leak` أو `'static` في التدريب 03"
+        );
+
+        let drill04_derive_debug_bypass = concat!(
+            "#[derive(Debug)]\n",
+            "struct SessionSecret([u8; 32]);\n",
+            "fn main() {\n",
+            "    let s = SessionSecret([0; 32]);\n",
+            "    let _ = format!(\"{s:?}\");\n",
+            "    assert_eq!(1, 1);\n",
+            "    assert!(true);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "04_secret_redaction_no_clone.rs",
+                drill04_derive_debug_bypass
+            )
+            .is_err(),
+            "يجب رفض التحايل عبر `#[derive(Debug)]` في التدريب 04"
+        );
+    }
+
     #[test]
     fn drills_compile_and_pass() {
+        assert_drill_guard_self_tests();
+
         ex_guard_kit::DrillSuite::new("ex_09", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_oneshot_nonce_move.rs",
@@ -271,6 +505,7 @@ mod tests {
                 "03_zero_copy_tlv_lifetime.rs",
                 "04_secret_redaction_no_clone.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }
