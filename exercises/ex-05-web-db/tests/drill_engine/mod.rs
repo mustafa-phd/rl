@@ -11,47 +11,66 @@ pub use ast_impl::{assert_drill_harness_self_checks, verify_drill_source_invaria
 #[cfg(not(test))]
 pub use standalone_fallback::{assert_drill_harness_self_checks, verify_drill_source_invariants};
 
-#[cfg(not(test))]
-mod standalone_fallback {
-    fn compact(s: &str) -> String {
-        s.chars().filter(|c| !c.is_whitespace()).collect()
-    }
-
-    fn strip_comments_only(src: &str) -> String {
-        let mut out = String::with_capacity(src.len());
-        let b = src.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
-                while i < b.len() && b[i] != b'\n' {
+fn strip_comments_and_compact(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+            let mut depth = 1usize;
+            i += 2;
+            while i + 1 < b.len() && depth > 0 {
+                if b[i] == b'/' && b[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && b[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
                     i += 1;
                 }
-            } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
-                let mut depth = 1usize;
-                i += 2;
-                while i + 1 < b.len() && depth > 0 {
-                    if b[i] == b'/' && b[i + 1] == b'*' {
-                        depth += 1;
-                        i += 2;
-                    } else if b[i] == b'*' && b[i + 1] == b'/' {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-            } else {
-                let ch = src[i..].chars().next().unwrap_or(' ');
-                out.push(ch);
-                i += ch.len_utf8();
             }
+        } else {
+            let ch = src[i..].chars().next().unwrap_or(' ');
+            if !ch.is_whitespace() {
+                out.push(ch);
+            }
+            i += ch.len_utf8();
         }
-        out
     }
+    out
+}
+
+fn app_state_in_flight_is_thread_safe(raw_src: &str) -> bool {
+    let c = strip_comments_and_compact(raw_src);
+    let Some(start) = c.find("structAppState{") else {
+        return false;
+    };
+    let rest = &c[start + "structAppState{".len()..];
+    let Some(end) = rest.find('}') else {
+        return false;
+    };
+    let struct_body = &rest[..end];
+    let Some(field_idx) = struct_body.find("in_flight:") else {
+        return false;
+    };
+    let after_colon = &struct_body[field_idx + "in_flight:".len()..];
+    let field_ty = after_colon
+        .split_once(',')
+        .map_or(after_colon, |(ty, _)| ty);
+    field_ty.contains("AtomicUsize") || field_ty.contains("Mutex") || field_ty.contains("RwLock")
+}
+
+#[cfg(not(test))]
+mod standalone_fallback {
+    use super::{app_state_in_flight_is_thread_safe, strip_comments_and_compact};
 
     pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let cleaned = strip_comments_only(raw_src);
-        let c = compact(&cleaned);
+        let c = strip_comments_and_compact(raw_src);
         match file_name {
             "01_sealed_auth_typestate.rs" => {
                 for req in [
@@ -78,6 +97,16 @@ mod standalone_fallback {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
                     }
+                }
+                if !app_state_in_flight_is_thread_safe(raw_src) {
+                    return Err(format!(
+                        "missing thread-safe interior mutability (`AtomicUsize`/`Mutex`/`RwLock`) on `AppState::in_flight` in {file_name}"
+                    ));
+                }
+                if c.contains("letmutstate") {
+                    return Err(format!(
+                        "forbidden plain mutable `let mut state` bypass in {file_name}"
+                    ));
                 }
             }
             "03_oneshot_idempotency_lease.rs" => {
@@ -126,11 +155,17 @@ mod standalone_fallback {
         ] {
             assert!(verify_drill_source_invariants(drill, "fn main() {}").is_err());
         }
+        let plain_usize_bypass = "struct AppState { in_flight: usize } fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s } fn main() { let mut state = mount_shared_state(AppState { in_flight: 0 }); state.in_flight += 2; assert_eq!(state.in_flight, 2); }";
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass)
+                .is_err()
+        );
     }
 }
 
 #[cfg(test)]
 mod ast_impl {
+    use super::app_state_in_flight_is_thread_safe;
     use ex_guard_kit::ParsedSource;
 
     /// يتحقق من الثوابت البنيوية لملفات تدريبات المستوى 5 لمنع التحايل على أخطاء المترجم.
@@ -189,6 +224,15 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
+                let has_sync_type = parsed.contains_ident("AtomicUsize")
+                    || parsed.contains_ident("Mutex")
+                    || parsed.contains_ident("RwLock");
+                if !has_sync_type || !app_state_in_flight_is_thread_safe(raw_src) {
+                    return Err(
+                        "انتهاك التعديل الداخلي الآمن في التدريب 02: يجب استخدام نوع تعديل داخلي آمن بين الخيوط (`AtomicUsize` أو `Mutex` أو `RwLock`) للحقل `AppState::in_flight` بدل `usize` العادي."
+                            .to_string(),
+                    );
+                }
                 let Some(mount) = parsed.fn_body("mount_shared_state") else {
                     return Err(
                         "انتهاك بنية التدريب 02: يجب الإبقاء على `fn mount_shared_state`."
@@ -204,9 +248,27 @@ mod ast_impl {
                 let Some(main_body) = parsed.fn_body("main") else {
                     return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
                 };
+                let main_compact = main_body.body_compact();
+                if main_compact.contains("letmutstate") {
+                    return Err(
+                        "انتهاك ثابت التدريب 02: يُمنع التحايل عبر `let mut state`؛ يجب تعديل `in_flight` بالتعديل الداخلي الآمن عبر مرجع مشترك غير متغيّر."
+                            .to_string(),
+                    );
+                }
+                let has_interior_mut_op = main_body.contains_call("fetch_add")
+                    || main_body.contains_call("fetch_update")
+                    || main_body.contains_call("store")
+                    || main_body.contains_call("lock")
+                    || main_body.contains_call("write");
+                if !has_interior_mut_op {
+                    return Err(
+                        "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`store`/`lock`/`write`)."
+                            .to_string(),
+                    );
+                }
                 if !main_body.contains_call("mount_shared_state")
                     || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.body_compact().contains('2')
+                    || !main_compact.contains('2')
                 {
                     return Err(
                         "انتهاك تأكيدات التدريب 02: يجب استدعاء `mount_shared_state(...)` والإبقاء على `assert_eq!(..., 2)` داخل `main`."
@@ -361,5 +423,12 @@ fn alpha_demo<T: Default>(input: T) -> usize {
                 "self-check: empty fn main() {{}} must be rejected for {drill}"
             );
         }
+
+        let plain_usize_bypass = "struct AppState { in_flight: usize } fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s } fn main() { let mut state = mount_shared_state(AppState { in_flight: 0 }); state.in_flight += 1; state.in_flight += 1; assert_eq!(state.in_flight, 2); }";
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass)
+                .is_err(),
+            "self-check: plain mutable usize bypass must be rejected for 02_send_sync_app_state.rs"
+        );
     }
 }

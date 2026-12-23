@@ -719,8 +719,257 @@ mod tests {
         assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
     }
 
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_move_and_borrow.rs" => {
+                let Some(count_fn) = parsed.fn_body("count_bytes") else {
+                    return Err(
+                        "انتهاك بنية التدريب 01: يجب الإبقاء على الدالة `fn count_bytes`."
+                            .to_string(),
+                    );
+                };
+                if !count_fn.sig_compact().contains('&') {
+                    return Err(
+                        "انتهاك الاستعارة في التدريب 01: يجب أن تستقبل `count_bytes` مرجعًا (`&str` أو `&String`) بدل امتلاك القيمة."
+                            .to_string(),
+                    );
+                }
+                if parsed.contains_call("clone") || parsed.contains_call("to_owned") {
+                    return Err(
+                        "انتهاك ثابت التدريب 01: يُمنع استخدام `.clone()` أو `.to_owned()` للتحايل على خطأ النقل `E0382`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 01: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("count_bytes")
+                    || !main_body.contains_macro_call("assert_eq")
+                    || !parsed.has_string_literal("AUDIT|auth|ok")
+                    || !main_body.body_compact().contains("13")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 01: يجب استدعاء `count_bytes` والإبقاء على تأكيدات `assert_eq!` للنص \"AUDIT|auth|ok\" والطول `13`."
+                            .to_string(),
+                    );
+                }
+            }
+            "02_split_borrow.rs" => {
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if main_body.has_unsafe_block() {
+                    return Err(
+                        "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
+                            .to_string(),
+                    );
+                }
+                if !(main_body.contains_call("split_at_mut")
+                    || main_body.contains_call("split_at_mut_checked")
+                    || main_body.contains_call("chunks_mut")
+                    || main_body.contains_call("chunks_exact_mut"))
+                {
+                    return Err(
+                        "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الشريحة بواجهة آمنة مثل `split_at_mut` للحصول على مرجعين `&mut` منفصلين معًا."
+                            .to_string(),
+                    );
+                }
+                if !main_body.contains_ident("scores")
+                    || !main_body.contains_macro_call("assert_eq")
+                    || !main_body.body_compact().contains("[15,25,28,38]")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 02: يجب الإبقاء على `scores` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
+                            .to_string(),
+                    );
+                }
+            }
+            "03_write_lifetimes.rs" => {
+                if !parsed.contains_ident("HeaderView") {
+                    return Err(
+                        "انتهاك بنية التدريب 03: يجب الإبقاء على البنية `HeaderView`.".to_string(),
+                    );
+                }
+                let Some(pick_fn) = parsed.fn_body("pick_longer") else {
+                    return Err(
+                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn pick_longer`."
+                            .to_string(),
+                    );
+                };
+                let pick_sig = pick_fn.sig_compact();
+                if !pick_sig.contains('\'')
+                    || !pick_sig.contains("->&'")
+                    || pick_fn.sig_contains_ident("String")
+                {
+                    return Err(
+                        "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `pick_longer` تُعيد مرجعًا (`&'a str`) دون تخصيص `String`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_ident("HeaderView")
+                    || !main_body.contains_call("pick_longer")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 03: يجب إنشاء `HeaderView` واستدعاء `pick_longer` مع الإبقاء على `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                for required in ["authorization=bearer_xyz", "authorization", "bearer_xyz"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 03: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            "04_reborrow_and_nll.rs" => {
+                let Some(apply_fn) = parsed.fn_body("apply_generic") else {
+                    return Err(
+                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة العامة `fn apply_generic`."
+                            .to_string(),
+                    );
+                };
+                if !apply_fn.sig_contains_ident("FnOnce") || apply_fn.sig_contains_ident("String") {
+                    return Err(
+                        "انتهاك توقيع التدريب 04: يجب أن تبقى `apply_generic<T, F: FnOnce(T)>` عامة دون تخصيصها لـ `String`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
+                };
+                let main_compact = main_body.body_compact();
+                if !main_body.contains_call("apply_generic")
+                    || !(main_compact.contains("&mut*r") || main_compact.contains("&mut(*r)"))
+                {
+                    return Err(
+                        "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير `&mut *r` صراحةً إلى `apply_generic` بدل استهلاك `r`."
+                            .to_string(),
+                    );
+                }
+                if !main_body.contains_call("push_str")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 04: يجب الإبقاء على `push_str` وتأكيدات `assert_eq!` داخل `main`."
+                            .to_string(),
+                    );
+                }
+                for required in [":ok", ":done", "auth:ok:done"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            "05_variance_and_hrtb.rs" => {
+                let Some(measure_fn) = parsed.fn_body("measure_local") else {
+                    return Err(
+                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn measure_local`."
+                            .to_string(),
+                    );
+                };
+                if !measure_fn.has_hrtb_trait_bound("Fn") || !measure_fn.contains_call("transform")
+                {
+                    return Err(
+                        "انتهاك HRTB في التدريب 05: يجب تقييد `measure_local` بـ `for<'a> Fn(&'a str) -> &'a str` واستدعاء `transform`."
+                            .to_string(),
+                    );
+                }
+                let Some(replace_fn) = parsed.fn_body("replace_if_nonempty") else {
+                    return Err(
+                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn replace_if_nonempty`."
+                            .to_string(),
+                    );
+                };
+                if !replace_fn.sig_compact().contains("&mut&'") {
+                    return Err(
+                        "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` في `replace_if_nonempty`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 05: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("measure_local")
+                    || !main_body.contains_call("replace_if_nonempty")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 05: يجب استدعاء `measure_local` و`replace_if_nonempty` مع الإبقاء على `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                for required in ["srv:ready", "v2"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_harness_self_checks() {
+        let drills = [
+            "01_move_and_borrow.rs",
+            "02_split_borrow.rs",
+            "03_write_lifetimes.rs",
+            "04_reborrow_and_nll.rs",
+            "05_variance_and_hrtb.rs",
+        ];
+        for drill in drills {
+            assert!(
+                verify_drill_source_invariants(drill, "fn main() {}").is_err(),
+                "self-check: empty fn main() {{}} must be rejected for {drill}"
+            );
+        }
+
+        let bypass_cases = [
+            (
+                "01_move_and_borrow.rs",
+                "fn count_bytes(msg: String) -> usize { msg.len() } fn main() { let p = String::from(\"AUDIT|auth|ok\"); assert_eq!(count_bytes(p.clone()), 13); }",
+            ),
+            (
+                "02_split_borrow.rs",
+                "fn main() { let scores = [15, 25, 28, 38]; assert_eq!(scores, [15, 25, 28, 38]); }",
+            ),
+            (
+                "03_write_lifetimes.rs",
+                "struct HeaderView { key: String, value: String } fn pick_longer(a: &str, b: &str) -> String { a.to_string() } fn main() { let v = HeaderView { key: String::new(), value: String::new() }; assert_eq!(pick_longer(\"authorization=bearer_xyz\", \"bearer_xyz\"), \"authorization\"); }",
+            ),
+            (
+                "04_reborrow_and_nll.rs",
+                "fn apply_generic<F: FnOnce(&mut String)>(val: &mut String, f: F) { f(val); } fn main() { let mut r = String::new(); apply_generic(&mut r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); assert_eq!(r, \"auth:ok:done\"); }",
+            ),
+            (
+                "05_variance_and_hrtb.rs",
+                "fn measure_local<'a, F: Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { transform(\"srv:ready\").len() } fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; } fn main() { let mut s = \"v2\"; replace_if_nonempty(&mut s, \"v2\"); assert_eq!(measure_local(\"\", \"\", |x| x), 9); }",
+            ),
+        ];
+        for (drill, bypass) in bypass_cases {
+            assert!(
+                verify_drill_source_invariants(drill, bypass).is_err(),
+                "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+    }
+
     #[test]
     fn drills_compile_and_pass() {
+        assert_drill_harness_self_checks();
+
         ex_guard_kit::DrillSuite::new("ex_01", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_move_and_borrow.rs",
@@ -729,6 +978,7 @@ mod tests {
                 "04_reborrow_and_nll.rs",
                 "05_variance_and_hrtb.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }

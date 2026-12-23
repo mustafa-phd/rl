@@ -946,8 +946,318 @@ mod tests {
 
     // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/) ---
 
+    fn strip_comments_compact(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let b = src.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+                let mut depth = 1usize;
+                i += 2;
+                while i + 1 < b.len() && depth > 0 {
+                    if b[i] == b'/' && b[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i] == b'*' && b[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            } else {
+                let ch = src[i..].chars().next().unwrap_or(' ');
+                if !ch.is_whitespace() {
+                    out.push(ch);
+                }
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+
+        match file_name {
+            "01_sealed_typestate_private_field.rs" => {
+                if !parsed.has_pub_sealed_unit_struct("Unauthenticated")
+                    || !parsed.has_pub_sealed_unit_struct("Authenticated")
+                    || !parsed.has_trait_with_supertrait("SessionState", "sealed::Sealed")
+                {
+                    return Err(
+                        "انتهاك ثابت الإغلاق في التدريب 01: يجب أن تبقى `pub struct Unauthenticated(());` و`pub struct Authenticated(());` و`pub trait SessionState: sealed::Sealed` سليمة."
+                            .to_string(),
+                    );
+                }
+                let compact = strip_comments_compact(raw_src);
+                if compact.contains("pubuser:")
+                    || compact.contains("pub_state:")
+                    || compact.contains("pub(super)user:")
+                    || compact.contains("pub(crate)user:")
+                    || compact.contains("pub(super)_state:")
+                    || compact.contains("pub(crate)_state:")
+                {
+                    return Err(
+                        "انتهاك التغليف في التدريب 01: يُمنع إضعاف رؤية الحقول الخاصة `user` أو `_state` داخل `mod auth`."
+                            .to_string(),
+                    );
+                }
+                let Some(auth_fn) = parsed.fn_body("authenticate") else {
+                    return Err(
+                        "انتهاك بنية التدريب 01: يجب الإبقاء على `fn authenticate` داخل `mod auth`."
+                            .to_string(),
+                    );
+                };
+                if !auth_fn.sig_contains_ident("Authenticated") {
+                    return Err(
+                        "انتهاك توقيع التدريب 01: يجب أن تُعيد `authenticate` جلسة `Session<Authenticated>`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 01: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("new")
+                    || !main_body.contains_call("authenticate")
+                    || !main_body.contains_call("user")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك المسار الشرعي في التدريب 01: يجب بناء الجلسة عبر `Session::new` ثم `.authenticate(...)` مع الإبقاء على `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                for required in ["alice", "tok_valid"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 01: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            "02_dyn_compat_where_self_sized.rs" => {
+                let Some(fmt_fn) = parsed.fn_body("formatted_with") else {
+                    return Err(
+                        "انتهاك بنية التدريب 02: يجب الإبقاء على الدالة العامة `formatted_with` داخل `trait Metric`."
+                            .to_string(),
+                    );
+                };
+                if !fmt_fn.sig_contains_ident("Display")
+                    || !fmt_fn.sig_compact().contains("Self:Sized")
+                {
+                    return Err(
+                        "انتهاك توافق الكائنات في التدريب 02: يجب إبقاء `<T: Display>` وإضافة القيد `where Self: Sized` على `formatted_with`."
+                            .to_string(),
+                    );
+                }
+                let Some(sum_fn) = parsed.fn_body("sum_all") else {
+                    return Err(
+                        "انتهاك بنية التدريب 02: يجب الإبقاء على الدالة `fn sum_all`.".to_string(),
+                    );
+                };
+                if !sum_fn.sig_compact().contains("dynMetric") {
+                    return Err(
+                        "انتهاك توقيع التدريب 02: يجب أن تستقبل `sum_all` شريحة `&[&dyn Metric]`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("sum_all")
+                    || main_body.count_calls("formatted_with") < 2
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 02: يجب استدعاء `sum_all` و`formatted_with` مرتين مع الإبقاء على `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                for required in ["req=30ops", "cpu=70%"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 02: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            "03_phantom_unused_and_send.rs" => {
+                if !parsed.contains_ident("LocalOnly")
+                    || !parsed.contains_ident("Rc")
+                    || !parsed.contains_ident("Ticket")
+                    || !parsed.contains_ident("PhantomData")
+                {
+                    return Err(
+                        "انتهاك بنية التدريب 03: يجب الإبقاء على `LocalOnly(Rc<u8>)` واستخدام `PhantomData` داخل `Ticket<State>`."
+                            .to_string(),
+                    );
+                }
+                if parsed.has_trait_impl_for("Send", "Ticket") {
+                    return Err(
+                        "انتهاك ثابت الأمان في التدريب 03: يُمنع كتابة `unsafe impl Send for Ticket`؛ استخدم `PhantomData<fn() -> State>`."
+                            .to_string(),
+                    );
+                }
+                let Some(send_fn) = parsed.fn_body("assert_send") else {
+                    return Err(
+                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn assert_send<T: Send>`."
+                            .to_string(),
+                    );
+                };
+                if !send_fn.sig_contains_ident("Send") {
+                    return Err(
+                        "انتهاك توقيع التدريب 03: يجب أن تشترط `assert_send` القيد `T: Send`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("assert_send")
+                    || !main_body.contains_call("size_of")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 03: يجب استدعاء `assert_send` و`size_of` مع الإبقاء على `assert_eq!` داخل `main`."
+                            .to_string(),
+                    );
+                }
+            }
+            "04_fnonce_vs_fnmut_capture.rs" => {
+                let Some(apply_fn) = parsed.fn_body("apply_twice") else {
+                    return Err(
+                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة `fn apply_twice`."
+                            .to_string(),
+                    );
+                };
+                if !apply_fn.sig_contains_ident("FnMut") || apply_fn.count_calls("f") < 2 {
+                    return Err(
+                        "انتهاك توقيع التدريب 04: يجب أن تشترط `apply_twice` القيد `FnMut` وتستدعي `f` مرتين."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if !main_body.contains_call("apply_twice")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 04: يجب استدعاء `apply_twice` والإبقاء على `assert_eq!` داخل `main`."
+                            .to_string(),
+                    );
+                }
+                for required in ["audit", "audit:first", "audit:second"] {
+                    if !parsed.has_string_literal(required) {
+                        return Err(format!(
+                            "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
+                        ));
+                    }
+                }
+            }
+            "05_hrtb_for_lifetime.rs" => {
+                if !parsed.contains_ident("SliceValidator")
+                    || !parsed.contains_ident("AsciiPrefixValidator")
+                {
+                    return Err(
+                        "انتهاك بنية التدريب 05: يجب الإبقاء على `trait SliceValidator<'a>` و`AsciiPrefixValidator`."
+                            .to_string(),
+                    );
+                }
+                let Some(inspect_fn) = parsed.fn_body("inspect_local_frame") else {
+                    return Err(
+                        "انتهاك بنية التدريب 05: يجب الإبقاء على الدالة `fn inspect_local_frame`."
+                            .to_string(),
+                    );
+                };
+                if !inspect_fn.has_hrtb_trait_bound("SliceValidator")
+                    || !inspect_fn.contains_call("validate")
+                {
+                    return Err(
+                        "انتهاك ثابت HRTB في التدريب 05: يجب تقييد `inspect_local_frame` بـ `for<'a> SliceValidator<'a>` واستدعاء `validator.validate(...)`."
+                            .to_string(),
+                    );
+                }
+                let Some(main_body) = parsed.fn_body("main") else {
+                    return Err("انتهاك بنية التدريب 05: يجب الإبقاء على `fn main`.".to_string());
+                };
+                if main_body.count_calls("inspect_local_frame") < 2
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 05: يجب استدعاء `inspect_local_frame` مرتين مع الإبقاء على `assert_eq!`."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_byte_string_literal(b"hdr:")
+                    || !parsed.has_byte_string_literal(b"  HDR: payload  ")
+                {
+                    return Err(
+                        "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من `b\"hdr:\"` و`b\"  HDR: payload  \"`."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn assert_drill_harness_self_checks() {
+        let drills = [
+            "01_sealed_typestate_private_field.rs",
+            "02_dyn_compat_where_self_sized.rs",
+            "03_phantom_unused_and_send.rs",
+            "04_fnonce_vs_fnmut_capture.rs",
+            "05_hrtb_for_lifetime.rs",
+        ];
+        for drill in drills {
+            assert!(
+                verify_drill_source_invariants(drill, "fn main() {}").is_err(),
+                "self-check: empty fn main() {{}} must be rejected for {drill}"
+            );
+        }
+
+        let bypass_cases = [
+            (
+                "01_sealed_typestate_private_field.rs",
+                "mod auth { mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(pub ()); pub struct Session<S> { pub user: String, pub _state: S } } fn main() {}",
+            ),
+            (
+                "02_dyn_compat_where_self_sized.rs",
+                "trait Metric { fn formatted_with<T: std::fmt::Display>(&self, _: T) -> String { String::new() } } fn sum_all<M: Metric>(_: &[&M]) -> u64 { 0 } fn main() { assert_eq!(\"req=30ops\", \"cpu=70%\"); }",
+            ),
+            (
+                "03_phantom_unused_and_send.rs",
+                "use std::marker::PhantomData; use std::rc::Rc; struct LocalOnly(Rc<u8>); struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {} fn assert_send<T: Send>(_: &T) {} fn main() { let t: Ticket<LocalOnly> = Ticket(1, PhantomData); assert_send(&t); assert_eq!(std::mem::size_of::<Ticket<LocalOnly>>(), 8); }",
+            ),
+            (
+                "04_fnonce_vs_fnmut_capture.rs",
+                "fn apply_twice<F: FnOnce(&str)>(f: F) { f(\"audit\"); } fn main() { apply_twice(|_| {}); assert_eq!(\"audit:first\", \"audit:second\"); }",
+            ),
+            (
+                "05_hrtb_for_lifetime.rs",
+                "trait SliceValidator<'a> { fn validate(&self, _: &'a [u8]) -> Result<usize, &'static str>; } struct AsciiPrefixValidator; fn inspect_local_frame<'a, V: SliceValidator<'a>>(raw: &'a [u8], v: &V) -> Result<usize, &'static str> { v.validate(raw) } fn main() { assert_eq!(b\"hdr:\", b\"  HDR: payload  \"); }",
+            ),
+        ];
+        for (drill, bypass) in bypass_cases {
+            assert!(
+                verify_drill_source_invariants(drill, bypass).is_err(),
+                "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+    }
+
     #[test]
     fn drills_compile_and_pass() {
+        assert_drill_harness_self_checks();
+
         ex_guard_kit::DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"))
             .binary_drills(&[
                 "01_sealed_typestate_private_field.rs",
@@ -956,6 +1266,7 @@ mod tests {
                 "04_fnonce_vs_fnmut_capture.rs",
                 "05_hrtb_for_lifetime.rs",
             ])
+            .with_source_guard(verify_drill_source_invariants)
             .run();
     }
 }
