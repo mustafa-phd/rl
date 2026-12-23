@@ -44,9 +44,11 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-09-constant-time` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
 
 - مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، أهداف `Arbitrary`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+- مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 - مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
+cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
 cargo test --manifest-path examples/Cargo.toml -p token-primitives
 cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
@@ -65,7 +67,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
 - **المخرج العملي (Standalone Milestone):** نفّذ بوابة التحقق المحصَّنة غير المحلولة في `exercises/ex-09-constant-time/src/milestone.rs` (فكّ إطار ثنائي صفري النسخ + استخراج سجلات `TLV` + تحقق `JWT` + ربط `PAE` بسياق جلسة `X25519 + ML-KEM-768` + مقارنة وسم ثابتة الزمن تحت `#[forbid(unsafe_code)]`).
-- **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/token-primitives/`](../examples/token-primitives/).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية، وأصلح **4 ملفات تشخيص أخطاء المترجم** في `exercises/ex-09-constant-time/drills/` — ثم قارن حلّك بالحزم المرجعية [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/) و [`../examples/secret-primitives/`](../examples/secret-primitives/) و [`../examples/token-primitives/`](../examples/token-primitives/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

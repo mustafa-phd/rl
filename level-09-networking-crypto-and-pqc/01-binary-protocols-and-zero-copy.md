@@ -235,10 +235,10 @@ fn parse_header_zerocopy(buf: &[u8]) -> Option<(&WireHeader, &[u8])> {
 
 ### 1. التأطير الحاجز (`Blocking Framing`) على `std::net`
 
-**ثلاث قواعد إلزامية قبل قراءة جسم أي إطار فوق `TcpStream`:**
-- **فحص الإصدار وسقف الطول قبل التخصيص (`hdr[0] != 1` و`len > MAX_PAYLOAD`):** يمنع هجوم `OOM DoS` حيث يرسل مهاجم ترويسة من 4 بايتات تدّعي طولًا ضخمًا دون إرسال الحمولة.
-- **إعادة استخدام المخزن (`buf.clear()` + `resize`):** يتفادى تخصيصًا متكررًا لكل إطار، ويمسح البايتات الجزئية الفاسدة فور فشل `read_exact`.
-- **الحدود والمهل (`MAX_CONNS` و`IO_TIMEOUT`):** في نموذج الخيط-لكل-اتصال نقيّد عدد الاتصالات ونضبط مهلة القراءة والكتابة (مع توحيد المهلة الإجمالية ضد `Slowloris` في `read_exact_with_deadline`).
+**ثلاث قواعد إلزامية قبل قراءة جسم أي حزمة قياس عن بُعد (`TelemetryPacket`) فوق `TcpStream`:**
+- **فحص البادئة السحرية وسقف الطول قبل التخصيص (`magic != b"TM"` و `len > MAX_BODY`):** يمنع هجوم `OOM DoS` حيث يرسل مهاجم ترويسة من 7 بايتات تدّعي طولًا ضخمًا دون إرسال الحمولة.
+- **إعادة استخدام المخزن (`buf.clear()` + `resize`):** يتفادى تخصيصًا متكررًا لكل حزمة، ويمسح البايتات الجزئية الفاسدة فور فشل `read_exact`.
+- **الحدود والمهل (`MAX_CONNS` و `IO_TIMEOUT`):** في نموذج الخيط-لكل-اتصال نقيّد عدد الاتصالات ونضبط مهلة القراءة والكتابة (مع توحيد المهلة الإجمالية ضد `Slowloris` في `read_exact_with_deadline`).
 
 ```rust
 use std::io::{self, Read, Write};
@@ -246,43 +246,50 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-const MAX_PAYLOAD: u16 = 1024;
+// تنسيق سلك حزمة قياس عن بُعد (7 بايتات ترويسة):
+// [magic: 2B = "TM"][opcode: u8][seq: u16 BE][len: u16 BE][body: len bytes]
+const MAGIC: [u8; 2] = *b"TM";
+const HEADER_LEN: usize = 7;
+const MAX_BODY: u16 = 512;
 const MAX_CONNS: usize = 2; // سقف اتصالات يمنع استنزاف الخيوط/المقابس
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, PartialEq)]
-struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
+struct TelemetryPacket<'a> { opcode: u8, seq: u16, body: &'a [u8] }
 
 #[derive(Debug, PartialEq)]
-enum ParseError { Truncated, UnsupportedVersion(u8), PayloadTooLarge(u16) }
+enum PacketError { Truncated, BadMagic([u8; 2]), BodyTooLarge(u16) }
 
-fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
-    let (hdr, rest) = input.split_at_checked(4).ok_or(ParseError::Truncated)?;
-    if hdr[0] != 1 { return Err(ParseError::UnsupportedVersion(hdr[0])); }
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(len)); }
-    let (payload, tail) = rest.split_at_checked(len as usize).ok_or(ParseError::Truncated)?;
-    Ok((Frame { version: hdr[0], flags: hdr[1], payload }, tail))
+fn decode_telemetry_packet<'a>(
+    input: &'a [u8],
+) -> Result<(TelemetryPacket<'a>, &'a [u8]), PacketError> {
+    let (hdr, rest) = input.split_at_checked(HEADER_LEN).ok_or(PacketError::Truncated)?;
+    let magic = [hdr[0], hdr[1]];
+    if magic != MAGIC { return Err(PacketError::BadMagic(magic)); }
+    let opcode = hdr[2];
+    let seq = u16::from_be_bytes([hdr[3], hdr[4]]);
+    let len = u16::from_be_bytes([hdr[5], hdr[6]]);
+    if len > MAX_BODY { return Err(PacketError::BodyTooLarge(len)); }
+    let (body, tail) = rest.split_at_checked(usize::from(len)).ok_or(PacketError::Truncated)?;
+    Ok((TelemetryPacket { opcode, seq, body }, tail))
 }
 
-fn read_bounded_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
-    // ملاحظة إنتاجية: يعتمد هذا المثال الأساسي مهلة قراءة مفردة (`set_read_timeout`)؛
-    // في الإنتاج استبدل `read_exact` بـ `read_exact_with_deadline` أدناه لفرض مهلة إجمالية
-    // واحدة (`Total Frame Deadline`) عبر الترويسة والحمولة معًا ضد هجمات Slowloris.
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr)?; // ينتظر اكتمال 4 بايت حتى لو تجزّأت عبر TCP
-    if hdr[0] != 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported protocol version"));
+fn read_telemetry_packet(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
+    // في الإنتاج استبدل `read_exact` بـ `read_exact_with_deadline` أدناه لفرض مهلة إجمالية واحدة
+    let mut hdr = [0u8; HEADER_LEN];
+    stream.read_exact(&mut hdr)?; // ينتظر اكتمال 7 بايتات حتى لو تجزّأت عبر TCP
+    if hdr[..2] != MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid telemetry magic"));
     }
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD {
+    let len = u16::from_be_bytes([hdr[5], hdr[6]]);
+    if len > MAX_BODY {
         // رفض فوري قبل أي resize/تخصيص ذاكرة (حماية من OOM DoS)
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "payload exceeds MAX_PAYLOAD"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "body exceeds MAX_BODY"));
     }
     buf.clear();
     buf.extend_from_slice(&hdr);
-    buf.resize(4 + len as usize, 0);
-    if let Err(err) = stream.read_exact(&mut buf[4..]) {
+    buf.resize(HEADER_LEN + usize::from(len), 0);
+    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) {
         buf.clear(); // تفريغ المخزن عند فشل القراءة لمنع بقاء بايتات جزئية فاسدة
         return Err(err);
     }
@@ -299,39 +306,40 @@ fn main() -> io::Result<()> {
             let mut stream = conn?;
             stream.set_read_timeout(Some(IO_TIMEOUT))?;
             stream.set_write_timeout(Some(IO_TIMEOUT))?;
-            if read_bounded_frame(&mut stream, &mut buf).is_ok() {
-                if let Ok((frame, _)) = parse_frame(&buf) {
-                    assert_eq!(frame.payload, b"ok!");
-                    stream.write_all(b"ACK")?;
-                }
+            if read_telemetry_packet(&mut stream, &mut buf).is_err() {
+                continue;
+            }
+            if let Ok((pkt, _)) = decode_telemetry_packet(&buf) {
+                assert_eq!((pkt.opcode, pkt.seq, pkt.body), (0x02, 7, b"ok!".as_slice()));
+                stream.write_all(b"ACK")?;
             }
         }
         Ok(())
     });
 
-    // عميل 1: يرسل إطارًا صالحًا على دفعتين لمحاكاة تجزئة TCP
+    // عميل 1: يرسل حزمة صالحة على دفعتين لمحاكاة تجزئة TCP
     let mut c1 = TcpStream::connect(addr)?;
     c1.set_read_timeout(Some(IO_TIMEOUT))?;
     c1.set_write_timeout(Some(IO_TIMEOUT))?;
-    c1.write_all(&[0x01, 0x04])?;
-    c1.write_all(&[0x00, 0x03, b'o', b'k', b'!'])?;
+    c1.write_all(b"TM\x02\x00")?;
+    c1.write_all(&[0x07, 0x00, 0x03, b'o', b'k', b'!'])?;
     let mut ack = [0u8; 3];
     c1.read_exact(&mut ack)?;
     assert_eq!(&ack, b"ACK");
 
-    // عميل 2: يرسل ترويسة بطول يتجاوز MAX_PAYLOAD (2048 > 1024) فتُرفض قبل التخصيص
+    // عميل 2: يرسل ترويسة بطول يتجاوز MAX_BODY (1024 > 512) فتُرفض قبل التخصيص
     let mut c2 = TcpStream::connect(addr)?;
     c2.set_write_timeout(Some(IO_TIMEOUT))?;
-    c2.write_all(&[0x01, 0x00, 0x08, 0x00])?;
+    c2.write_all(&[b'T', b'M', 0x02, 0x00, 0x08, 0x04, 0x00])?;
     drop(c2);
 
     server.join().expect("server thread panicked")?;
-    println!("tcp framing ok");
+    println!("tcp telemetry framing ok");
     Ok(())
 }
 ```
 
-- **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_bounded_frame` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
+- **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_telemetry_packet` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
 - **حدّ إغراق الإطارات الفارغة (`len == 0`):** السماح بإطارات `Ping`/`Keepalive` فارغة بلا سقف يفتح ثغرة **`Empty-Frame / Ping Flood`** التي تستنزف المعالج بتحليل ملايين الترويسات الصغيرة؛ افرض سقفًا لكل اتصال (**`MAX_FRAMES_PER_SEC`**) وافصل المتجاوز فورًا.
 - **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` / `parse_tlv` وفكّ `QUIC Varint` القياسي (`decode_quic_varint`) و`read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_bounded_frame` (فصل الترويسة 4 بايتات، فحص الإصدار و`MAX_PAYLOAD` قبل الاقتطاع، فكّ `Big-Endian`، ومعالجة البتر الصفري النسخ عبر `FrameHeader` و`BoundedFrame<'a>`) بصفر تبعيات في [`ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.

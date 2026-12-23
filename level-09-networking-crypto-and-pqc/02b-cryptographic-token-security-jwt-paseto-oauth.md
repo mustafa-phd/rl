@@ -40,11 +40,9 @@ enum KeyMaterial {
 impl Drop for KeyMaterial {
     fn drop(&mut self) {
         if let KeyMaterial::HmacSecret(secret) = self {
-            for byte in secret {
-                // SAFETY: `byte` مرجع صالح وحصري لبايت داخل المصفوفة؛
-                // write_volatile يمنع LLVM من حذف التصفير كـ Dead Store قبل تحرير الذاكرة.
-                unsafe { ptr::write_volatile(byte, 0); }
-            }
+            // SAFETY: `secret` مرجع صالح وحصري للمصفوفة؛
+            // write_volatile يمنع LLVM من حذف التصفير كـ Dead Store قبل تحرير الذاكرة.
+            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
             compiler_fence(Ordering::SeqCst);
         }
     }
@@ -127,9 +125,9 @@ fn main() {
   - **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
   - **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
 
-### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومقارنة `PKCE S256` ثابتة الزمن
+### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومطابقة بصمة 128-بت (`at_hash` / `nonce`) بزمن ثابت
 
-بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و`nbf < exp`، و`iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`)، ونقارن بصمات `PKCE S256` بزمن ثابت دون خروج مبكر:
+بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و `nbf < exp`، و `iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add` وسقف العمر `max_token_age_secs = 3_600` عبر `saturating_sub`)، ونراكم فروق بصمة 16 بايت (مثل نصف التجزئة الأيسر `at_hash` في OIDC) بزمن ثابت دون خروج مبكر:
 
 ```rust
 const MAX_LEEWAY_SECS: u64 = 30;
@@ -192,11 +190,13 @@ fn validate_verified_claims<'a>(
     Ok(claims.sub)
 }
 
-// مقارنة تعليمية ثابتة الزمن لبصمتي SHA-256 (32 بايت) في PKCE S256 — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-fn ct_eq_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-    std::hint::black_box(diff) == 0
+// تراكم فروق ثابت الزمن لبصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/nonce في OIDC):
+// يعيد `0` فقط عند التطابق التام؛ في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
+    expected
+        .iter()
+        .zip(actual.iter())
+        .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
 }
 
 fn main() {
@@ -225,9 +225,9 @@ fn main() {
     let long_lived = JwtClaimsView { exp: 1_700_003_601, ..valid };
     assert_eq!(validate_verified_claims(&long_lived, &policy), Err(ClaimsError::TokenLifetimeExceeded));
 
-    assert!(ct_eq_digest(&[0x5A; 32], &[0x5A; 32]));
-    assert!(!ct_eq_digest(&[0x5A; 32], &[0x5B; 32]));
-    println!("claims validation & PKCE S256 constant-time check passed");
+    assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
+    assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
+    println!("claims validation & 128-bit digest constant-time check passed");
 }
 ```
 
@@ -311,9 +311,19 @@ fn main() {
 - **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader`، `JwsHeader`، `JwtClaims`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
 - **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader`/`JwsHeader` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لإبقاء مطالبات الامتداد وفق **RFC 7519** مقبولة، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `serde_with::rust::maps_duplicate_key_is_error` أو `serde::de::Visitor` مخصّص.
 
-### الثوابت التشفيرية الإلزامية للتحقق من `JOSE` (`RFC 8725` و`RFC 7515 §4.1.11`)
+### مصفوفة هجمات `JWT` الخمس القاتلة وثوابت التحقق (`RFC 8725` و `RFC 7515 §4.1.11`)
 
-> **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الخمس القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
+قبل تفكيك سياسة التحقق، يلخّص الجدول التالي الهجمات الخمس الأساسية التي تستغل الثقة في ترويسة `JOSE` غير الموثوقة، مع السبب الجذري والدفاع التشفيري الإلزامي:
+
+| الهجوم | الآلية الاستغلالية في الترويسة | الدفاع التشفيري الإلزامي |
+| --- | --- | --- |
+| **`alg: none`** | تعديل الترويسة إلى `"alg":"none"` وحذف مقطع التوقيع لتمرير رمز غير موقَّع | حظر `none` مطلقًا وتثبيت خوارزمية واحدة متوقَّعة خارج الرمز |
+| **خلط `RS256/EdDSA → HS256`** | تبديل `alg` إلى `HS256` والتوقيع بالمفتاح العام للخادم كسرّ `HMAC` مشترك | فصل أنواع المفاتيح (`Asymmetric` مقابل `HMAC`) ومنع خلطها في نقطة التحقق |
+| **حقن `kid` واجتياز المسار** | تمرير `../../dev/null` أو حمولة SQL داخل `kid` لتوجيه الخادم إلى مفتاح خاضع للمهاجم | حصر `kid` في `[A-Za-z0-9._-]` بطول مضبوط والبحث حصريًا داخل خريطة ذاكرة موثوقة |
+| **`jku` / `x5u` (`SSRF`)** | توجيه الخادم لجلب مفاتيح أو شهادات من خادم المهاجم أو عنوان داخلي | رفض `jku`/`x5u` افتراضيًا، أو تقييدها بـ `https://` وقائمة مضيفين ومنافذ مثبّتة |
+| **تضمين `jwk` في الترويسة** | إرفاق مفتاح المهاجم العام مباشرةً داخل حقل `jwk` والتوقيع بمفتاحه الخاص المقابل | تجاهل وحظر `jwk` المضمَّن كليًا (`deny_unknown_fields`) والاعتماد على مخزن مفاتيح خارجي |
+
+*(توحّد [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9؛ ولقراءة تعمّقية اختيارية في سياق تدقيق الويب واستغلال الهوية راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).)*
 
 #### أ. تثبيت الخوارزمية والمفتاح ورفض `null` الصريح و`crit`
 
