@@ -254,9 +254,12 @@ mod tests {
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || {
                 std::thread::sleep(delay);
-                let mut guard = bg_state.lock().expect("delayed wake state poisoned");
-                guard.completed = true;
-                if let Some(waker) = guard.waker.take() {
+                let waker = {
+                    let mut guard = bg_state.lock().expect("delayed wake state poisoned");
+                    guard.completed = true;
+                    guard.waker.take()
+                };
+                if let Some(waker) = waker {
                     waker.wake();
                 }
             });
@@ -291,5 +294,47 @@ mod tests {
             "المنفّذ يجب أن ينام على mpsc حتى إشارة Wake بدل الدوران النشط (عدد الاستطلاعات: {total_polls})"
         );
         assert_eq!(block_on_reactor(TwoStageStateMachine::new(5)), 50);
+    }
+
+    #[test]
+    fn delayed_wake_future_supports_reentrant_waker_without_deadlock() {
+        struct InlineReEntrantWaker {
+            future: Arc<std::sync::Mutex<DelayedWakeFuture>>,
+            done_tx: std::sync::mpsc::Sender<&'static str>,
+        }
+
+        impl Wake for InlineReEntrantWaker {
+            fn wake(self: Arc<Self>) {
+                let waker = Waker::from(Arc::clone(&self));
+                let mut cx = Context::from_waker(&waker);
+                let mut fut = self.future.lock().expect("future lock poisoned");
+                if let Poll::Ready(val) = Pin::new(&mut *fut).poll(&mut cx) {
+                    let _ = self.done_tx.send(val);
+                }
+            }
+        }
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let future = Arc::new(std::sync::Mutex::new(DelayedWakeFuture::new(
+            std::time::Duration::from_millis(30),
+            Arc::clone(&polls),
+        )));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waker = Waker::from(Arc::new(InlineReEntrantWaker {
+            future: Arc::clone(&future),
+            done_tx,
+        }));
+
+        {
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = future.lock().expect("future lock poisoned");
+            assert_eq!(Pin::new(&mut *fut).poll(&mut cx), Poll::Pending);
+        }
+
+        let out = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("re-entrant wake deadlocked: MutexGuard must be dropped before waker.wake()");
+        assert_eq!(out, "woken-by-reactor");
+        assert_eq!(polls.load(Ordering::Acquire), 2);
     }
 }

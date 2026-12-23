@@ -106,9 +106,12 @@ impl TimerFuture {
         let reactor_state = Arc::clone(&state);
         thread::spawn(move || {
             thread::sleep(delay);
-            let mut st = reactor_state.lock().expect("timer state poisoned");
-            st.completed = true;
-            if let Some(waker) = st.waker.take() {
+            let waker = {
+                let mut st = reactor_state.lock().expect("timer state poisoned");
+                st.completed = true;
+                st.waker.take()
+            };
+            if let Some(waker) = waker {
                 waker.wake();
             }
         });
@@ -345,5 +348,62 @@ mod tests {
         let fut = assert_send(push_with_tokio_mutex_across_await(Arc::clone(&shared), 3));
         assert_eq!(fut.await, 3);
         assert_eq!(*shared.lock().await, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn timer_future_supports_reentrant_waker_without_deadlock() {
+        struct InlineReEntrantWaker {
+            future: Arc<StdMutex<TimerFuture>>,
+            done_tx: std_mpsc::Sender<&'static str>,
+        }
+
+        impl Wake for InlineReEntrantWaker {
+            fn wake(self: Arc<Self>) {
+                let waker = Waker::from(Arc::clone(&self));
+                let mut cx = Context::from_waker(&waker);
+                let mut fut = self.future.lock().expect("future lock poisoned");
+                if let Poll::Ready(val) = Pin::new(&mut *fut).poll(&mut cx) {
+                    let _ = self.done_tx.send(val);
+                }
+            }
+        }
+
+        let future = Arc::new(StdMutex::new(TimerFuture::new(Duration::from_millis(30))));
+        let (done_tx, done_rx) = std_mpsc::channel();
+        let waker = Waker::from(Arc::new(InlineReEntrantWaker {
+            future: Arc::clone(&future),
+            done_tx,
+        }));
+
+        {
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = future.lock().expect("future lock poisoned");
+            assert_eq!(Pin::new(&mut *fut).poll(&mut cx), Poll::Pending);
+        }
+
+        let out = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("re-entrant wake deadlocked: MutexGuard must be dropped before waker.wake()");
+        assert_eq!(out, "woken-by-reactor");
+    }
+
+    #[tokio::test]
+    async fn std_mutex_local_binding_before_await_remains_send() {
+        fn assert_send<F: Future + Send>(f: F) -> F {
+            f
+        }
+
+        let shared = Arc::new(StdMutex::new(Some(42u32)));
+        let fut = assert_send(async move {
+            // نسخ القيمة في متغير محلي يُسقط std::sync::MutexGuard قبل if let وقبل .await
+            let maybe_val = *shared.lock().expect("shared mutex poisoned");
+            if let Some(val) = maybe_val {
+                tokio::task::yield_now().await;
+                val
+            } else {
+                0
+            }
+        });
+        assert_eq!(fut.await, 42);
     }
 }
