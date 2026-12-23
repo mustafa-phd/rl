@@ -171,7 +171,7 @@ impl Connection<Connected> {
     /// انتقل أفينيًا من `Connected` إلى `Authenticated`.
     ///
     /// العقد:
-    /// - يجب أن يبدأ `token` بالبادئة `"tok_"` وألا يكون ما بعدها فارغًا (`token.len() > 4`).
+    /// - يجب أن يبدأ `token` بالبادئة `"tok_"` متبوعة بلاحقة غير فارغة.
     /// - وإلا أعد `Err(ConnError::InvalidToken)`.
     #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn authenticate(self, token: &str) -> Result<Connection<Authenticated>, ConnError> {
@@ -184,7 +184,7 @@ impl Connection<Authenticated> {
     ///
     /// العقد:
     /// - ارفض الأمر الفارغ (بعد إزالة المسافات الطرفية) بـ `Err(ConnError::EmptyCommand)`.
-    /// - أعد `Ok(format!("{}:{}> {}", self.host, self.port.get(), trimmed_cmd))`.
+    /// - أعد `Ok` يحمل النص المنسَّق بالصيغة `"{host}:{port}> {trimmed_cmd}"` بعد إزالة المسافات الطرفية من الأمر.
     #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn send_command(&self, cmd: &str) -> Result<String, ConnError> {
         todo!("تحقّق من الأمر وأعد نص الإرسال المنسَّق")
@@ -304,14 +304,19 @@ pub fn sum_err_payload_lens(_logs: &[&str]) -> (usize, usize) {
     todo!("احسب عدد سطور الأخطاء ومجموع أطوال رسائلها بعد البادئة ERR ")
 }
 
-/// حلّل شريحة نصوص إلى `Vec<u16>` بقصر الدائرة عند أول خطأ تحليل.
+/// حلّل عناصر مكرّر نصوص إلى `Vec<u16>` بقصر الدائرة عند أول خطأ تحليل.
 ///
-/// العقد: أزل المسافات الطرفية من كل عنصر قبل التحليل، وتوقّف فور أول `Err`.
-pub fn parse_all_ports(_raw: &[&str]) -> Result<Vec<u16>, ParseIntError> {
-    todo!("حلّل جميع المنافذ وأعد أول خطأ فور حدوثه")
+/// العقد:
+/// - أزل المسافات الطرفية من كل عنصر قبل التحليل إلى `u16`.
+/// - توقّف فور أول `Err` دون سحب أي عناصر لاحقة من المكرّر.
+pub fn parse_all_ports<'a, I>(_raw: I) -> Result<Vec<u16>, ParseIntError>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    todo!("حلّل جميع المنافذ بقصر الدائرة دون استهلاك العناصر بعد أول خطأ")
 }
 
-/// استدعِ دالة مغلقة من نوع `Fn` مرتين وأعد `(f(first), f(second))`.
+/// استدعِ الدالة المغلقة `Fn` على `first` ثم على `second` وأعد الزوج المرتّب لنتيجتيهما.
 pub fn call_twice_fn<F>(_first: &str, _second: &str, _f: F) -> (String, String)
 where
     F: Fn(&str) -> String,
@@ -764,21 +769,32 @@ mod tests {
         assert_eq!(sum_err_payload_lens(&[]), (0, 0));
 
         assert_eq!(
-            parse_all_ports(&[" 80", "443 ", "8080"]).unwrap(),
+            parse_all_ports([" 80", "443 ", "8080"]).unwrap(),
             vec![80, 443, 8080]
         );
-        assert_eq!(parse_all_ports(&[]).unwrap(), Vec::<u16>::new());
-        // التحقق من قصر الدائرة: التوقف عند أول خطأ وإرجاع نوعه بدقة لا الخطأ اللاحق
-        let err_invalid_first = parse_all_ports(&["80", "bad", "99999"]).unwrap_err();
+        assert_eq!(parse_all_ports([]).unwrap(), Vec::<u16>::new());
+        // التحقق من قصر الدائرة بعدّ العناصر المسحوبة فعليًا: التوقف فور أول خطأ دون تقييم البقية
+        let evaluated_invalid = std::cell::Cell::new(0usize);
+        let counted_invalid = ["80", "bad", "99999", "8080"].into_iter().inspect(|_| {
+            evaluated_invalid.set(evaluated_invalid.get() + 1);
+        });
+        let err_invalid_first = parse_all_ports(counted_invalid).unwrap_err();
         assert_eq!(
             *err_invalid_first.kind(),
             std::num::IntErrorKind::InvalidDigit
         );
-        let err_overflow_first = parse_all_ports(&["80", "99999", "bad"]).unwrap_err();
+        assert_eq!(evaluated_invalid.get(), 2);
+
+        let evaluated_overflow = std::cell::Cell::new(0usize);
+        let counted_overflow = ["80", "99999", "bad"].into_iter().inspect(|_| {
+            evaluated_overflow.set(evaluated_overflow.get() + 1);
+        });
+        let err_overflow_first = parse_all_ports(counted_overflow).unwrap_err();
         assert_eq!(
             *err_overflow_first.kind(),
             std::num::IntErrorKind::PosOverflow
         );
+        assert_eq!(evaluated_overflow.get(), 2);
     }
 
     #[test]
@@ -809,8 +825,10 @@ mod tests {
 
     #[test]
     fn lesson_2_5_cow_borrows_clean_paths_and_owns_normalized() {
-        let clean = normalize_slashes("/etc/hosts");
+        let runtime_clean = String::from("/etc/hosts");
+        let clean = normalize_slashes(&runtime_clean);
         assert!(matches!(clean, Cow::Borrowed("/etc/hosts")));
+        assert!(std::ptr::eq(clean.as_ref(), runtime_clean.as_str()));
 
         let empty = normalize_slashes("");
         assert!(matches!(empty, Cow::Borrowed("")));
