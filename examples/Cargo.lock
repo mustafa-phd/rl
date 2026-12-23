@@ -2846,6 +2846,7 @@ dependencies = [
  "chacha20 0.9.1",
  "hmac",
  "rl-test-utils",
+ "secret-primitives",
  "serde",
  "serde_json",
  "sha2 0.11.3",

@@ -13,11 +13,12 @@ pub use token_primitives::{
     JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
     JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
     PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey,
-    PrimitiveError, SplitJwtParts, base64url_decode, base64url_encode, compute_hs256_mac,
-    constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
-    deserialize_non_null_string, deserialize_non_null_u64, open_paseto_v4_local, pae_encode,
-    seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header, validate_jwt_temporal_claims,
-    validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
+    PrimitiveError, SecretBuffer, SecretKeyBytes, SplitJwtParts, base64url_decode,
+    base64url_encode, compute_hs256_mac, constant_time_eq, derive_pkce_s256_challenge,
+    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
+    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, sign_jwt_hs256,
+    sign_jwt_hs256_with_header, validate_jwt_temporal_claims, validate_pkce_verifier,
+    verify_jwt_hs256, verify_pkce_s256,
 };
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.
@@ -343,14 +344,15 @@ mod tests {
         let token = seal_paseto_v4_local(&key, &nonce, payload, footer, implicit).unwrap();
         assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
         let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
-        assert_eq!(pt, payload);
+        assert_eq!(pt.as_bytes(), payload);
+        assert_eq!(format!("{pt:?}"), "SecretBuffer([REDACTED])");
         assert_eq!(decoded_footer, footer);
 
         // بدون footer
         let no_footer_token = seal_paseto_v4_local(&key, &nonce, payload, b"", implicit).unwrap();
         assert_eq!(no_footer_token.matches('.').count(), 2);
         let (pt2, empty_footer) = open_paseto_v4_local(&key, &no_footer_token, implicit).unwrap();
-        assert_eq!(pt2, payload);
+        assert_eq!(pt2.as_bytes(), payload);
         assert!(empty_footer.is_empty());
     }
 
@@ -375,32 +377,32 @@ mod tests {
             base64url_encode(&body_bytes)
         );
         assert_eq!(
-            open_paseto_v4_local(&key, &tampered_payload, implicit),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&key, &tampered_payload, implicit).unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
 
         // 2) العبث بالتذييل (footer)
         let forged_footer = base64url_encode(b"kid=v4-attacker");
         let tampered_footer = format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.{forged_footer}");
         assert_eq!(
-            open_paseto_v4_local(&key, &tampered_footer, implicit),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&key, &tampered_footer, implicit).unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
 
         // 3) تغيير الادعاء الضمني (implicit assertion)
         assert_eq!(
-            open_paseto_v4_local(&key, &token, b"tenant=other"),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&key, &token, b"tenant=other").unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
 
         // 4) مفتاح خاطئ أو ترويسة خاطئة
         assert_eq!(
-            open_paseto_v4_local(&wrong_key, &token, implicit),
-            Err(PrimitiveError::PasetoDecryptionFailed)
+            open_paseto_v4_local(&wrong_key, &token, implicit).unwrap_err(),
+            PrimitiveError::PasetoDecryptionFailed
         );
         assert_eq!(
-            open_paseto_v4_local(&key, "v2.local.abc", implicit),
-            Err(PrimitiveError::InvalidPasetoHeader)
+            open_paseto_v4_local(&key, "v2.local.abc", implicit).unwrap_err(),
+            PrimitiveError::InvalidPasetoHeader
         );
     }
 

@@ -777,8 +777,8 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         let mut tampered_assertion = implicit_assertion.to_vec();
         tampered_assertion.push(0xFF);
         assert_eq!(
-            tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion),
-            Err(tokens::PrimitiveError::PasetoDecryptionFailed)
+            tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion).unwrap_err(),
+            tokens::PrimitiveError::PasetoDecryptionFailed
         );
     }
 
