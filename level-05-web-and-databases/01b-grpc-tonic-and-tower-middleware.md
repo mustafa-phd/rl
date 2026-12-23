@@ -571,18 +571,29 @@ fn main() { println!("calls={}", run_retries(2, 1)); }
 
 ## تحدي
 
-اكتب `backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64) -> u64` تحسب **Exponential Backoff** (`base_ms * 2^attempt`) مقصوصًا بسقف `cap_ms` دون فيضان، واختبرها في `main`.
+اكتب `remaining_attempt_budget_ms(total_budget_ms: u64, elapsed_ms: u64, per_attempt_cap_ms: u64) -> Option<u64>` تحسب مهلة المحاولة التالية داخل `Retry`: تُرجع `None` عند استنفاد الميزانية الكلية (`elapsed_ms >= total_budget_ms`)، وإلا المتبقي مقصوصًا بسقف `per_attempt_cap_ms`، واختبرها في `main`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn backoff_ms(attempt: u32, base_ms: u64, cap_ms: u64) -> u64 {
-    let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
-    base_ms.saturating_mul(factor).min(cap_ms)
+fn remaining_attempt_budget_ms(
+    total_budget_ms: u64,
+    elapsed_ms: u64,
+    per_attempt_cap_ms: u64,
+) -> Option<u64> {
+    let remaining = total_budget_ms.checked_sub(elapsed_ms)?;
+    (remaining > 0).then(|| remaining.min(per_attempt_cap_ms))
 }
 fn main() {
-    assert_eq!((backoff_ms(0, 50, 500), backoff_ms(3, 50, 500), backoff_ms(10, 50, 500)), (50, 400, 500));
-    println!("backoff ok");
+    assert_eq!(
+        (
+            remaining_attempt_budget_ms(500, 120, 200),
+            remaining_attempt_budget_ms(500, 450, 200),
+            remaining_attempt_budget_ms(500, 500, 200),
+        ),
+        (Some(200), Some(50), None)
+    );
+    println!("budget ok");
 }
 ```
 </details>

@@ -123,9 +123,16 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 // التمرين 2 (درس 5.1 — الجاهزية السحابية): حارس الأسرار (`EnvSecret`)
 // ============================================================================
 
-/// غلاف محروس لسر محقون من البيئة أو Secret Manager يضمن أن قيمته ليست فارغة ولا مسافات فقط.
-#[derive(Debug, PartialEq, Eq)]
+/// غلاف محروس لسر محقون من البيئة أو Secret Manager يضمن أن قيمته ليست فارغة ولا مسافات فقط،
+/// ويحجب قيمته الخام عند تنسيق `Debug` لمنع تسريب الأسرار في السجلات أو رسائل الذعر.
+#[derive(PartialEq, Eq)]
 pub struct EnvSecret(String);
+
+impl fmt::Debug for EnvSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnvSecret([REDACTED])")
+    }
+}
 
 impl EnvSecret {
     /// بوابة الإنشاء: ارفض السلسلة الفارغة أو المكوّنة من مسافات بيضاء فقط بإرجاع `None`،
@@ -921,6 +928,13 @@ mod tests {
             .expect("القيمة غير الفارغة يجب أن تُقبل كسر صالح");
         assert!(!secret.is_empty());
         assert_eq!(secret.len(), "injected-secret-token".len());
+
+        let debug_compact = format!("{secret:?}");
+        let debug_pretty = format!("{secret:#?}");
+        assert_eq!(debug_compact, "EnvSecret([REDACTED])");
+        assert_eq!(debug_pretty, "EnvSecret([REDACTED])");
+        assert!(!debug_compact.contains("injected-secret-token"));
+        assert!(!debug_pretty.contains("injected-secret-token"));
     }
 
     #[test]

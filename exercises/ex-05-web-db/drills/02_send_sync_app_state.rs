@@ -7,8 +7,8 @@
 //!
 //! المطلوب إصلاحه:
 //! - لا تعدّل توقيع `mount_shared_state<S: Send + Sync + 'static>`.
-//! - استبدل `Rc<RefCell<usize>>` ببنية آمنة للخيوط (`Arc<Mutex<usize>>` أو `Arc<AtomicUsize>`)
-//!   وأتمّ اختبار الزيادة المتزامنة عبر خيطين.
+//! - استبدل تمثيل العدّاد داخل `AppState` بتمثيل يقبل التعديل الداخلي ويحقق `Send + Sync + 'static`
+//!   بحيث تجتاز الحالة فحص `mount_shared_state` وتبقى النتيجة النهائية للعدّاد مساوية لـ `2`.
 //!
 //! للتحقق يدويًا:
 //! `rustc --edition 2024 -D warnings exercises/ex-05-web-db/drills/02_send_sync_app_state.rs -o /tmp/drill02 && /tmp/drill02`
@@ -25,7 +25,7 @@ fn mount_shared_state<S: Send + Sync + 'static>(state: S) -> S {
 }
 
 fn main() {
-    // TODO: استبدل Rc<RefCell<usize>> بـ Arc<Mutex<usize>> (أو Arc<AtomicUsize>) ليجتاز قيد Send + Sync + 'static.
+    // TODO: أصلح خطأ E0277 هنا — يجب أن تحقق `AppState` قيد `Send + Sync + 'static` مع دعم تعديل العدّاد.
     let state = mount_shared_state(AppState {
         in_flight: Rc::new(RefCell::new(0)),
     });
