@@ -113,6 +113,7 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
 
 /// مخزن أسرار ثابت الحجم يحجب محتواه في `Debug` (يطبع `"SecretBuf([REDACTED])"`)
 /// ويصفّر ذاكرته تلقائيًا عند `Drop`.
+#[repr(transparent)]
 pub struct SecretBuf<const N: usize> {
     bytes: [u8; N],
 }
@@ -141,7 +142,9 @@ impl<const N: usize> fmt::Debug for SecretBuf<N> {
 
 impl<const N: usize> Drop for SecretBuf<N> {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.bytes);
+        if !std::thread::panicking() {
+            todo!("صفّر بايتات المخزن عبر zeroize_bytes عند انتهاء عمر SecretBuf")
+        }
     }
 }
 
@@ -208,6 +211,20 @@ mod tests {
         let dbg = format!("{s1:?}");
         assert_eq!(dbg, "SecretBuf([REDACTED])");
         assert!(!dbg.contains("17")); // 0x11 == 17 لا يجب أن يظهر في المخرج
+
+        // التحقق الحتمي من تصفير بايتات المخزن فعليًا عند Drop دون استخدام بعد التحرير (سليم تحت Miri)
+        let mut slot = std::mem::MaybeUninit::new(SecretBuf::new([0xA5u8; 16]));
+        // SAFETY: `slot` مُهيَّأ بقيمة `SecretBuf<16>` صالحة؛ نستدعي `drop_in_place` مرة واحدة،
+        // وبما أن `SecretBuf<16>` مُوسَم بـ `#[repr(transparent)]` فوق `[u8; 16]` فلا توجد حشوة
+        // غير مهيَّأة، وتبقى ذاكرة المكدس حيّة في `slot` لقراءة البايتات بـ `read_volatile` بعد الهدم.
+        let wiped = unsafe {
+            std::ptr::drop_in_place(slot.as_mut_ptr());
+            std::ptr::read_volatile(slot.as_ptr().cast::<[u8; 16]>())
+        };
+        assert_eq!(
+            wiped, [0u8; 16],
+            "SecretBuf::drop يجب أن يصفّر جميع بايتات المخزن عند الهدم"
+        );
     }
 
     #[test]
