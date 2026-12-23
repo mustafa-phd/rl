@@ -37,10 +37,24 @@ mod sealed {
 pub trait FrameState: sealed::Sealed {}
 
 /// حالة ابتدائية لإطار مُحلَّل لم يُوثَّق وسمه بعد (صفر بايت، غير قابلة للإنشاء خارج الحزمة).
+///
+/// ```compile_fail,E0423
+/// use level_10_nostd::Unverified;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Unverified(());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unverified(());
 
 /// حالة موثَّقة تسمح بالوصول إلى بيانات الإطار وحمولته (صفر بايت، غير قابلة للإنشاء خارج الحزمة).
+///
+/// ```compile_fail,E0423
+/// use level_10_nostd::Verified;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن اصطناع حالة التوثيق من خارج الوحدة
+/// let _forged = Verified(());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verified(());
 
@@ -65,6 +79,17 @@ pub enum KernelErr {
 ///
 /// استخدام `PhantomData<fn() -> State>` بدل `PhantomData<State>` يفصل علامة الحالة عن الملكية
 /// فلا يسرّب سمات `!Send`/`!Sync` أو `Drop`، مع إبقاء الحجم الإضافي صفر بايت.
+///
+/// كما يمنع نظام الأنواع استدعاء [`SecureFrame::verify_tag`] مرتين بعد الانتقال إلى [`Verified`]:
+///
+/// ```compile_fail,E0599
+/// use level_10_nostd::SecureFrame;
+///
+/// let wire = [0x01, 0x01, 0x00, 0x00, 0x00, 0x07, 0x10, 0x20];
+/// let verified = SecureFrame::parse(&wire).unwrap().verify_tag(0x30).unwrap();
+/// // ❌ خطأ ترجمة E0599: `verify_tag()` غير متاحة إلا على `SecureFrame<'a, Unverified>`
+/// let _ = verified.verify_tag(0x30);
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct SecureFrame<'a, State: FrameState> {
     suite_id: u16,

@@ -1,6 +1,7 @@
 //! التمرين 5 (درس 10.4): مرشّح حزم `XDP` بفحوصات حدود eBPF Verifier الصريحة.
 
 /// قرار مرشّح `XDP` عند بطاقة الشبكة.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XdpAction {
     Pass,
@@ -42,6 +43,7 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 /// **تنبيه أمني:** يُسقِط هذا المرشّح شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed،
 /// لكنه يمرّر قيم `next_header` في IPv6 غير TCP/UDP كما هي؛ لذا يجب على جدران حماية XDP الإنتاجية
 /// معالجة ترويسات امتداد IPv6 بحلقة محدودة السقف (أو إسقاطها Fail-Closed).
+#[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     todo!("نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان بسياسة Fail-Closed وبلا panic!")

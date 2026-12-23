@@ -20,6 +20,7 @@ pub enum AuditArch {
 }
 
 /// قرار مرشّح `seccomp-bpf` عند تقييم استدعاء نظام.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeccompVerdict {
     /// السماح بتنفيذ الاستدعاء (`SECCOMP_RET_ALLOW`).
@@ -54,6 +55,7 @@ pub const WORKER_ALLOWED_SYSCALLS: [u32; 4] = [0, 1, 11, 231];
 /// 3. السماح فقط بأرقام [`WORKER_ALLOWED_SYSCALLS`].
 /// 4. إعادة [`SeccompVerdict::Errno(ENOSYS)`] لاستدعاء [`SYS_STATX`] الاختياري.
 /// 5. قتل العملية افتراضيًا لأي استدعاء آخر (`execve=59`، `socket=41`، إلخ).
+#[must_use = "يجب فحص قرار مرشّح seccomp-bpf وعدم تجاهله"]
 pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
     if data.arch != AuditArch::X86_64 {
         return SeccompVerdict::KillProcess;

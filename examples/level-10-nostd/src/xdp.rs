@@ -3,6 +3,7 @@
 //! وترويسات **IPv4 (`0x0800`)** و**IPv6 (`0x86DD`)** بسياسة إغلاق آمن (**Fail-Closed**).
 
 /// قرار مرشّح `XDP` عند بطاقة الشبكة.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XdpAction {
     /// تمرير الحزمة إلى مكدّس الشبكة في النواة (`XDP_PASS`).
@@ -236,6 +237,7 @@ fn parse_l4_ports(
 /// **تنبيه أمني:** يُسقِط هذا المرشّح شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed،
 /// لكنه يمرّر قيم `next_header` في IPv6 غير TCP/UDP كما هي؛ لذا يجب على جدران حماية XDP الإنتاجية
 /// معالجة ترويسات امتداد IPv6 بحلقة محدودة السقف (أو إسقاطها Fail-Closed).
+#[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
     let parsed = match parse_xdp_packet(pkt) {
         Ok(Some(parsed)) => parsed,
