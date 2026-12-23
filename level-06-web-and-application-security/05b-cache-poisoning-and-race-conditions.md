@@ -25,12 +25,7 @@
 
 ```rust
 fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None }
 }
 
 fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
@@ -58,12 +53,8 @@ fn validate_cache_request_path(
     headers: &[(&str, &str)],
 ) -> Result<String, &'static str> {
     let method_upper = method.to_ascii_uppercase();
-    if method_upper != "GET" && method_upper != "HEAD" {
-        return Err("non-cacheable HTTP method rejected");
-    }
-    if body_len > 0 {
-        return Err("Fat GET/HEAD rejected");
-    }
+    if method_upper != "GET" && method_upper != "HEAD" { return Err("non-cacheable HTTP method rejected"); }
+    if body_len > 0 { return Err("Fat GET/HEAD rejected"); }
     for &(h, _) in headers {
         if matches!(
             h.to_ascii_lowercase().as_str(),
@@ -74,28 +65,35 @@ fn validate_cache_request_path(
             return Err("unkeyed poison header rejected");
         }
     }
-    let bad_path = |p: &str| {
-        !p.starts_with('/')
-            || p.contains(['\\', '#', '?', ';'])
-            || p.contains("//")
-            || p.bytes().any(|b| b < 0x20 || b == 0x7f)
-            || p.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
-    };
-    if bad_path(path) || path.to_ascii_lowercase().contains("%2f") {
-        return Err("unsafe or encoded-slash cache path rejected");
+    if !path.starts_with('/') || path.contains(['\\', '#', '?', ';']) || path.contains("//")
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || path.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
+    {
+        return Err("unsafe raw cache path rejected");
     }
-    let (decoded, changed) = percent_decode_once(path)?;
-    if (changed && percent_decode_once(&decoded)?.1) || bad_path(&decoded) {
-        return Err("multi-layer or unsafe decoded cache path rejected");
+    let (mut decoded_segs, mut canonical_segs) = (Vec::new(), Vec::new());
+    for raw_seg in path.split('/') {
+        let (seg, changed) = percent_decode_once(raw_seg)?;
+        if changed && percent_decode_once(&seg)?.1 { return Err("multi-layer cache path encoding rejected"); }
+        if seg.contains(['\\', '#', '?', ';']) || seg.contains("//")
+            || seg.bytes().any(|b| b < 0x20 || b == 0x7f) || seg == "." || seg == ".."
+            || seg.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
+        {
+            return Err("unsafe decoded cache path segment rejected");
+        }
+        canonical_segs.push(seg.replace('/', "%2F"));
+        decoded_segs.push(seg);
     }
-    let lower = decoded.to_ascii_lowercase();
+    let (decoded_path, canonical_path) = (decoded_segs.join("/"), canonical_segs.join("/"));
+    if !decoded_path.starts_with('/') || decoded_path.contains("//") { return Err("unsafe decoded cache path rejected"); }
+    let lower = decoded_path.to_ascii_lowercase();
     let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
     if (trimmed == "/account" || trimmed.starts_with("/account/"))
         && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
     {
         return Err("Web Cache Deception path confusion rejected");
     }
-    Ok(format!("{method_upper} {decoded}"))
+    Ok(format!("{method_upper} {canonical_path}"))
 }
 
 fn main() {
@@ -108,7 +106,13 @@ fn main() {
     assert!(validate_cache_request_path("GET", "/account/settings/x.css%20", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings%3bv=1.js", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/%61ccount/settings/x.css", 0, &[]).is_err());
-    assert!(validate_cache_request_path("GET", "/files/a%2Fb", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account/profile%2fstatic.js", 0, &[]).is_err());
+    let enc_upper = validate_cache_request_path("GET", "/docs/user%2Fprofile", 0, &[]).unwrap();
+    let enc_lower = validate_cache_request_path("GET", "/docs/user%2fprofile", 0, &[]).unwrap();
+    let lit_slash = validate_cache_request_path("GET", "/docs/user/profile", 0, &[]).unwrap();
+    assert_eq!(enc_upper, "GET /docs/user%2Fprofile");
+    assert_eq!(enc_lower, enc_upper);
+    assert_ne!(enc_upper, lit_slash);
     assert_eq!(validate_cache_request_path("GET", "/accountant/logo.css", 0, &[]), Ok("GET /accountant/logo.css".into()));
     assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));
     assert_eq!(validate_cache_request_path("HEAD", "/docs", 0, &[]), Ok("HEAD /docs".into()));
@@ -119,8 +123,8 @@ fn main() {
 ### الجزء 2: تطبيع معاملات الاستعلام (`Parameter Cloaking` و`HPP` وإعادة الترميز القياسي)
 
 **نقطة فحص على حارس المسار قبل تطبيع الاستعلام:**
-- **فك ترميز طبقة واحدة فقط (`percent_decode_once`):** رفض `%2f` والترميز المزدوج (`changed && percent_decode_once(&decoded)?.1`) يسدّ التباين بين `CDN` وخادم التطبيق حول فواصل المسار ومقاطع `..;`.
-- **تطابق البادئة بحدّ مقطع المسار:** لاحظ أن `/accountant/logo.css` يُقبل لأنه ليس ضمن `/account/`، بينما يُرفض `/account/settings/x.css%20` و`/%61ccount/settings/x.css` بعد التطبيع.
+- **فك الترميز لكل مقطع وإعادة ترميز `/` إلى `%2F`:** فكّ كل مقطع بين `/` على حدة لطبقة واحدة (`percent_decode_once`) ثم أعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F` حتى يتوحّد `/docs/user%2Fprofile` و`/docs/user%2fprofile` على `GET /docs/user%2Fprofile` دون تصادم مع فاصل المسار الحرفي `GET /docs/user/profile`، مع رفض الترميز المزدوج ومقاطع `..;`.
+- **تطابق البادئة بحدّ مقطع المسار وحماية `Web Cache Deception`:** لاحظ أن `/accountant/logo.css` يُقبل لأنه ليس ضمن `/account/`، بينما يُرفض `/account/settings/x.css%20` و`/%61ccount/settings/x.css` و`/account/profile%2fstatic.js` بعد فك المقاطع.
 - **الانتقال لمعاملات الاستعلام:** بعد قبول المسار نُطبّع الاستعلام بقائمة سماح (`allowed`) ونرفض `;` (`Parameter Cloaking`) وتكرار المفاتيح (`HPP`)؛ وتجد التنفيذ الموحّد بلا تكرار في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
 
 ```rust
@@ -209,10 +213,123 @@ fn main() {
 }
 ```
 
-**نقطة فحص قبل الخطأ القريب:**
+**نقطة فحص على تطبيع الاستعلام:**
 - **منع تصادم مفتاح الكاش بإعادة الترميز (`percent_encode_component`):** إعادة ترميز `&` و`=` داخل القيم يضمن اختلاف `/docs?lang=ar%26page%3D2` عن `/docs?lang=ar&page=2` تمامًا.
 - **حتمية الترتيب بـ `BTreeMap`:** ترتيب المفاتيح المسموحة أبجديًا يمنع تجزئة الكاش عبر تبديل ترتيب المعاملات (`?b=2&a=1` مقابل `?a=1&b=2`).
-- **توقّع الخطأ القريب:** إذا تحقّق مدقّق ترويسة `Cache-Control` عبر `split(',')` الساذج بحثًا عن `no-store` و`private`، فكيف تنجح ثلاث حمولات `RFC 9111 §5.2` في خداعه لتمرير استجابة مصادَق عليها إلى الكاش المشترك؟
+
+### الجزء 3: تحقق ترويسات الاستجابة (`Cache-Control` وفق `RFC 9111 §5.2` و`Vary` وفق `RFC 9110 §12.5.5`)
+
+لا يكفي تطبيع الطلب وحده؛ إذ يجب تحليل ترويستَي الاستجابة `Cache-Control` و`Vary` نحويًا قبل اتخاذ أي قرار تخزين:
+- **`Cache-Control` الواعي بالاقتباسات (`RFC 9111 §5.2`):** تتبّع حدود السلاسل المقتبسة (`"..."`) وأزواج الهروب (`\"` و`\\`)، وارفض بايتات التحكم والاقتباسات غير المغلقة. في الاستجابات المصادَق عليها اشترط وجود `no-store` و`private` **غير مقيَّدَين بقيمة** (`has_value == false`)، وارفض `private="Set-Cookie"` و`no-store=1` وأي توجيه متعارض (`public` / `s-maxage` / `max-age`).
+- **`Vary` الصارم مع دعم `*` (`RFC 9110 §12.5.5` و`RFC 9111 §4.1`):** ارفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة قبل أي مطابقة؛ وإذا صحّت صيغة `Vary` واحتوت على `*` (مثل `Vary: *` أو `Vary: *, Accept-Encoding`) فإنها تستوفي جميع الترويسات المؤثّرة (`influencing_headers`)، بينما تفشل الصيغ المشوّهة مثل `"*, "` أو `"*, Bad\r\nHeader"` فشلًا مغلقًا.
+
+```rust
+use std::collections::HashSet;
+
+fn is_ows(b: u8) -> bool { matches!(b, b' ' | b'\t') }
+fn is_ctl(b: u8) -> bool { (b <= 0x1F && b != b'\t') || b == 0x7F }
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn parse_cache_control(raw: &str) -> Result<Vec<(String, bool)>, &'static str> {
+    let bytes = raw.as_bytes();
+    if bytes.iter().any(|&b| is_ctl(b)) { return Err("control byte in Cache-Control"); }
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
+    if i == bytes.len() { return Ok(out); }
+    loop {
+        let start = i;
+        while i < bytes.len() && is_tchar(bytes[i]) { i += 1; }
+        if i == start { return Err("invalid Cache-Control token"); }
+        let name = raw[start..i].to_ascii_lowercase();
+        let has_val = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            if i == bytes.len() { return Err("missing directive value"); }
+            if bytes[i] == b'"' {
+                i += 1;
+                let mut closed = false;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => { i += 2; if i > bytes.len() { return Err("dangling escape"); } }
+                        b'"' => { i += 1; closed = true; break; }
+                        _ => i += 1,
+                    }
+                }
+                if !closed { return Err("unclosed quoted-string"); }
+            } else {
+                let v = i;
+                while i < bytes.len() && is_tchar(bytes[i]) { i += 1; }
+                if i == v { return Err("invalid directive value"); }
+            }
+            true
+        } else { false };
+        out.push((name, has_val));
+        while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
+        if i == bytes.len() { break; }
+        if bytes[i] != b',' { return Err("expected comma"); }
+        i += 1;
+        while i < bytes.len() && is_ows(bytes[i]) { i += 1; }
+        if i == bytes.len() { return Err("trailing comma"); }
+    }
+    Ok(out)
+}
+
+fn parse_vary(raw: &str) -> Result<HashSet<String>, &'static str> {
+    if raw.bytes().any(is_ctl) { return Err("control byte in Vary"); }
+    let mut tokens = HashSet::new();
+    for seg in raw.split(',') {
+        let b = seg.as_bytes();
+        let start = b.iter().position(|&c| !is_ows(c)).ok_or("empty Vary item")?;
+        let end = b.iter().rposition(|&c| !is_ows(c)).unwrap();
+        let slice = &b[start..=end];
+        if slice != b"*" && !slice.iter().all(|&c| is_tchar(c)) { return Err("invalid Vary token"); }
+        tokens.insert(seg[start..=end].to_ascii_lowercase());
+    }
+    Ok(tokens)
+}
+
+fn validate_cache_response_headers(
+    is_authenticated: bool, cache_control: Option<&str>, vary: Option<&str>, influencing: &[&str],
+) -> Result<(), &'static str> {
+    let dirs = match cache_control { Some(r) => parse_cache_control(r)?, None => Vec::new() };
+    let vary_tokens = match vary { Some(r) => parse_vary(r)?, None => HashSet::new() };
+    if is_authenticated {
+        let (mut no_store, mut private) = (false, false);
+        for (name, has_val) in &dirs {
+            match name.as_str() {
+                "no-store" if !has_val => no_store = true,
+                "private" if !has_val => private = true,
+                "no-store" | "private" | "public" | "s-maxage" | "max-age" => return Err("forbidden auth directive"),
+                _ => {}
+            }
+        }
+        return if no_store && private { Ok(()) } else { Err("missing no-store/private") };
+    }
+    if !vary_tokens.contains("*") && influencing.iter().any(|h| !vary_tokens.contains(&h.to_ascii_lowercase())) {
+        return Err("missing Vary header");
+    }
+    Ok(())
+}
+
+fn main() {
+    assert!(validate_cache_response_headers(true, Some(r#"no-store, private, x-note="a\"b""#), None, &[]).is_ok());
+    assert!(validate_cache_response_headers(true, Some(r#"no-cache="X-Foo, no-store, private, X-Bar""#), None, &[]).is_err());
+    assert!(validate_cache_response_headers(true, Some(r#"no-store, private="Set-Cookie""#), None, &[]).is_err());
+    assert!(validate_cache_response_headers(true, Some("no-store=1, private"), None, &[]).is_err());
+    assert!(validate_cache_response_headers(true, Some("no-store, private, s-maxage=3600"), None, &[]).is_err());
+    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &["Accept-Encoding", "Accept-Language"]).is_ok());
+    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, Accept-Encoding"), &["X-Custom-Lang"]).is_ok());
+    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, "), &["Accept-Encoding"]).is_err());
+    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), Some("*, Bad\r\nHeader"), &["Accept-Encoding"]).is_err());
+    println!("RFC 9111 Cache-Control & RFC 9110 Vary validator verified");
+}
+```
+
+**نقطة فحص على ترويسات الاستجابة قبل الخطأ القريب:**
+- **تحليل `Vary` يسبق مطابقة `*` دائمًا:** استدعاء `parse_vary` أولًا يضمن فشل القيم المشوّهة مثل `"*, "` و`"*, Bad\r\nHeader"` قبل السماح بالرمز العام `*`.
+- **التمييز بين التوجيه المجرّد والمقيَّد بقيمة:** وجود `=` في `private="Set-Cookie"` أو `no-store=1` يُفقد الاستجابة المصادَق عليها ضمان الحجب الكامل، ولذلك يُرفض صراحةً.
+- **توقّع الخطأ القريب:** إذا استبدل مطوّر هذا المحلّل بتقسيم `split(',')` الساذج بحثًا عن `no-store` و`private`، فكيف تنجح ثلاث حمولات `RFC 9111 §5.2` في خداعه لتمرير استجابة مصادَق عليها إلى الكاش المشترك؟
 
 ### خطأ قريب (Near-Miss): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 
