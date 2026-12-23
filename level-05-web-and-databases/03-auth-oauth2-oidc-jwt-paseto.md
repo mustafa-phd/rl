@@ -49,100 +49,100 @@ fn main() {
 }
 ```
 
-### 2) تدوير `JWKS` محمي بالتبريد ومخزن إلغاء `jti` محدود بـ `TTL`
+### 2) تدوير مفاتيح التوقيع بحارس تبريد وسجل حظر محدود بـ `TTL` (نموذج `Webhook` و`DPoP` متماثل البنية)
 
-**نقطة فحص ذهنية قبل الانتقال إلى `JWKS`:**
+**نقطة فحص ذهنية قبل الانتقال إلى تدوير المفاتيح:**
 - **لماذا فشل مغلق قبل إصدار الرمز؟** رفض `code_verifier` خارج النطاق `43..=128` أو عدم تطابق `state`/`nonce` يمنع اعتراض رمز التفويض (PKCE)، وهجوم `Login CSRF` (`state`)، وإعادة تشغيل `ID Token` (`nonce`) قبل لمس طبقة الجلسة.
-- **ماذا يحدث بعد إصدار الرمز؟** ينتقل عبء التحقق إلى خادم الموارد الذي يحتاج مفتاح التحقق العام من نقطة `JWKS` دون أن يفتح سطح هجوم **JWKS Cache-Busting DoS** عبر مفاتيح `kid` مزوّرة.
-- **المرجع التنفيذي الكامل:** يختبر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) مسارات `PKCE S256` وتبريد `JWKS` وتقليم `jti` ببدائيات تشفيرية فعلية.
+- **ما الخطر المشترك عند تدوير المفاتيح عن بُعد؟** سواء كنت تجلب مفاتيح `JWKS` لرموز `JWT` أو مفاتيح توقيع **`Webhook`** لشريك خارجي، فإن طلبًا بمعرّف مفتاح مزوّر يمكنه إطلاق **Cache-Busting DoS** ما لم تحمِ المسار ببوابة فحص مسبقة وحارس تبريد (`cooldown_secs`).
+- **المرجع التنفيذي الكامل لـ `JWKS` و`jti`:** يختبر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) مسارات `PKCE S256` وتبريد `JWKS` وتقليم `jti` ببدائيات تشفيرية فعلية.
 
-عند ظهور `kid` جديد أثناء تدوير المفاتيح، يحدّث `JwksCache` اللقطة مرةً واحدةً فقط مع حارس تبريد (`cooldown_secs`) يمنع إغراق مزوّد الهوية بطلبات `kid` عشوائية:
+لترسيخ نقل المبدأ عبر النطاقات، نُطبّق الثوابت المعمارية نفسها هنا على حلقة مفاتيح `Webhook` (`WebhookKeyRing`) وسجل إعادة تشغيل `DPoP` (`DpopReplayGuard`):
 
 ```rust
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Alg { EdDsa }
+enum SigScheme { Ed25519 }
 
-fn is_safe_kid(kid: &str) -> bool {
-    !kid.is_empty() && kid != "." && kid.len() <= 128 && !kid.contains("..")
-        && kid.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+fn is_safe_signer_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id.len() <= 128 && !id.contains("..")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-struct JwksCache { keys: HashMap<&'static str, (Alg, u64)>, cooldown_secs: u64, last_refresh_tick: Option<u64> }
+struct WebhookKeyRing { signers: HashMap<&'static str, (SigScheme, u64)>, cooldown_secs: u64, last_sync_tick: Option<u64> }
 
-impl JwksCache {
-    fn new(initial: Vec<(&'static str, Alg, u64)>, cooldown_secs: u64) -> Self {
-        Self { keys: initial.into_iter().map(|(k, a, v)| (k, (a, v))).collect(), cooldown_secs, last_refresh_tick: None }
+impl WebhookKeyRing {
+    fn new(initial: Vec<(&'static str, SigScheme, u64)>, cooldown_secs: u64) -> Self {
+        Self { signers: initial.into_iter().map(|(k, s, v)| (k, (s, v))).collect(), cooldown_secs, last_sync_tick: None }
     }
-    fn resolve_with_refresh<F>(&mut self, kid: &str, header_alg: &str, now_tick: u64, refresh: F) -> Result<(Alg, u64), &'static str>
-    where F: FnOnce() -> Result<Vec<(&'static str, Alg, u64)>, &'static str> {
-        if header_alg != "EdDSA" { return Err("unsupported algorithm (pre-lookup allowlist)"); }
-        if !is_safe_kid(kid) { return Err("unsafe kid rejected before lookup"); }
-        if let Some(&entry) = self.keys.get(kid) { return Ok(entry); }
-        if self.last_refresh_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
-            return Err("unknown kid (refresh cooldown active)");
+    fn sync_and_resolve<F>(&mut self, signer_id: &str, declared_scheme: &str, now_tick: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
+    where F: FnOnce() -> Result<Vec<(&'static str, SigScheme, u64)>, &'static str> {
+        if declared_scheme != "Ed25519" { return Err("unsupported scheme (pre-lookup allowlist)"); }
+        if !is_safe_signer_id(signer_id) { return Err("unsafe signer id rejected before lookup"); }
+        if let Some(&entry) = self.signers.get(signer_id) { return Ok(entry); }
+        if self.last_sync_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
+            return Err("unknown signer (sync cooldown active)");
         }
-        let fetched = refresh();
-        self.last_refresh_tick = Some(now_tick); // ختم التبريد فور الجلب قبل فحص الخطأ/الحمولة
+        let fetched = fetch();
+        self.last_sync_tick = Some(now_tick); // ختم التبريد فور الجلب قبل فحص الخطأ أو الحمولة
         let fetched = fetched?;
-        if fetched.is_empty() { return Err("empty jwks rejected"); }
-        let mut next = HashMap::with_capacity(fetched.len());
-        for (k, a, v) in fetched {
-            if !is_safe_kid(k) { return Err("unsafe kid in jwks rejected"); }
-            if next.insert(k, (a, v)).is_some() { return Err("duplicate kid in jwks rejected"); }
+        if fetched.is_empty() { return Err("empty keyring rejected"); }
+        let mut staged = HashMap::with_capacity(fetched.len());
+        for (id, scheme, pub_fp) in fetched {
+            if !is_safe_signer_id(id) { return Err("unsafe signer id in keyring rejected"); }
+            if staged.insert(id, (scheme, pub_fp)).is_some() { return Err("duplicate signer id rejected"); }
         }
-        self.keys = next;
-        self.keys.get(kid).copied().ok_or("unknown kid after refresh")
+        self.signers = staged;
+        self.signers.get(signer_id).copied().ok_or("unknown signer after sync")
     }
 }
 
 fn main() {
-    let mut jwks = JwksCache::new(vec![("key-2026-01", Alg::EdDsa, 9917)], 30);
-    let mut calls = 0usize;
-    assert!(jwks.resolve_with_refresh("unknown-kid", "HS256", 1500, || { calls += 1; Ok(vec![]) }).is_err());
-    assert!(jwks.resolve_with_refresh("../etc/passwd", "EdDSA", 1500, || { calls += 1; Ok(vec![]) }).is_err());
-    assert_eq!(calls, 0);
-    let entry = jwks.resolve_with_refresh("key-2026-02", "EdDSA", 1500, || { calls += 1; Ok(vec![("key-2026-01", Alg::EdDsa, 9917), ("key-2026-02", Alg::EdDsa, 4242)]) }).unwrap();
-    assert_eq!((entry, calls), ((Alg::EdDsa, 4242), 1));
-    assert!(jwks.resolve_with_refresh("kid-attacker", "EdDSA", 1505, || { calls += 1; Ok(vec![]) }).is_err());
-    assert_eq!(jwks.resolve_with_refresh("kid-missing", "EdDSA", 1530, || { calls += 1; Err("idp 503") }), Err("idp 503"));
-    assert_eq!(jwks.resolve_with_refresh("kid-missing", "EdDSA", 1560, || { calls += 1; Ok(vec![]) }), Err("empty jwks rejected"));
-    assert_eq!((calls, jwks.resolve_with_refresh("key-2026-01", "EdDSA", 1565, || unreachable!())), (3, Ok((Alg::EdDsa, 9917))));
-    println!("JWKS pre-lookup allowlist & cooldown rotation verified");
+    let mut ring = WebhookKeyRing::new(vec![("wh-2026-01", SigScheme::Ed25519, 9917)], 30);
+    let mut fetches = 0usize;
+    assert!(ring.sync_and_resolve("unknown-id", "HMAC-SHA256", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
+    assert!(ring.sync_and_resolve("../etc/passwd", "Ed25519", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
+    assert_eq!(fetches, 0);
+    let entry = ring.sync_and_resolve("wh-2026-02", "Ed25519", 1500, || { fetches += 1; Ok(vec![("wh-2026-01", SigScheme::Ed25519, 9917), ("wh-2026-02", SigScheme::Ed25519, 4242)]) }).unwrap();
+    assert_eq!((entry, fetches), ((SigScheme::Ed25519, 4242), 1));
+    assert!(ring.sync_and_resolve("wh-attacker", "Ed25519", 1505, || { fetches += 1; Ok(vec![]) }).is_err());
+    assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1530, || { fetches += 1; Err("partner 503") }), Err("partner 503"));
+    assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1560, || { fetches += 1; Ok(vec![]) }), Err("empty keyring rejected"));
+    assert_eq!((fetches, ring.sync_and_resolve("wh-2026-01", "Ed25519", 1565, || unreachable!())), (3, Ok((SigScheme::Ed25519, 9917))));
+    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
 }
 ```
 
-**ثوابت `JWKS` والإلغاء الشامل لهامش الساعة:**
-- **قائمة السماح قبل البحث والتبريد (`Pre-Lookup Allowlist`):** رفض `header_alg != "EdDSA"` أو `kid` غير الآمن قبل استدعاء `refresh` يمنع المهاجم من حرق نافذة التبريد.
-- **ختم ساعة التبريد فور الجلب (`last_refresh_tick = Some(now_tick)`):** يُسجَّل التوقيت قبل فحص الخطأ أو فراغ الحمولة، بحيث لا تتحوّل أعطال مزوّد الهوية (`503`) إلى عاصفة إعادة محاولة.
-- **سقف الاحتفاظ بـ `jti` (`exp + max_leeway_secs`):** تقليم القيد قبل انتهاء هامش `30s` يسمح لرمز مُلغى بالعودة للحياة ("Zombie Token")؛ كما يثبت `RevocationStore` أدناه (والمختبر الكامل في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)):
+**ثوابت التبريد وسجل الحظر الشامل لهامش الساعة (تُطبَّق بالمبدأ نفسه على `JWKS` وإلغاء `jti`):**
+- **قائمة السماح قبل البحث (`Pre-Lookup Allowlist`):** رفض الخوارزمية غير المسموحة أو المعرّف غير الآمن قبل لمس الكاش أو استدعاء `fetch` يمنع المهاجم من حرق نافذة التبريد.
+- **ختم التبريد فور الجلب (`last_sync_tick = Some(now_tick)`):** يُسجَّل التوقيت قبل فحص الخطأ (`?`) أو فراغ الحمولة، ثم تُفحص اللقطة الجديدة كاملةً في `staged` قبل استبدال الكاش، فلا تتحوّل أعطال المزوّد (`503`) إلى عاصفة إعادة محاولة ولا يُمسح الكاش الصالح.
+- **سقف الاحتفاظ بهامش الساعة (`exp + skew_leeway_secs`):** حذف قيد الحظر عند `exp` وحده قبل انقضاء هامش انحراف الساعة (`30s`) يبعث برهانًا أو رمزًا ملغًى للحياة ("Zombie Proof / Zombie Token")؛ كما يثبت `DpopReplayGuard` أدناه (والمختبر الكامل لـ `jti` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)):
 
 ```rust
 use std::collections::HashMap;
 
-struct RevocationStore { entries: HashMap<&'static str, u64>, max_leeway_secs: u64 }
-impl Default for RevocationStore {
-    fn default() -> Self { Self { entries: HashMap::new(), max_leeway_secs: 30 } }
+struct DpopReplayGuard { blocked: HashMap<&'static str, u64>, skew_leeway_secs: u64 }
+impl Default for DpopReplayGuard {
+    fn default() -> Self { Self { blocked: HashMap::new(), skew_leeway_secs: 30 } }
 }
-impl RevocationStore {
-    fn revoke_until(&mut self, jti: &'static str, expires_at_unix: u64) {
-        let retain_until = expires_at_unix.saturating_add(self.max_leeway_secs);
-        self.entries.entry(jti).and_modify(|u| *u = (*u).max(retain_until)).or_insert(retain_until);
+impl DpopReplayGuard {
+    fn block_until(&mut self, proof_id: &'static str, expires_at_unix: u64) {
+        let retain_until = expires_at_unix.saturating_add(self.skew_leeway_secs);
+        self.blocked.entry(proof_id).and_modify(|u| *u = (*u).max(retain_until)).or_insert(retain_until);
     }
-    fn is_revoked_at(&self, jti: &str, now: u64) -> bool { self.entries.get(jti).is_some_and(|&u| now < u) }
-    fn prune_expired(&mut self, now: u64) -> usize {
-        let before = self.entries.len();
-        self.entries.retain(|_, until| *until > now);
-        before - self.entries.len()
+    fn is_blocked_at(&self, proof_id: &str, now: u64) -> bool { self.blocked.get(proof_id).is_some_and(|&u| now < u) }
+    fn sweep_expired(&mut self, now: u64) -> usize {
+        let before = self.blocked.len();
+        self.blocked.retain(|_, until| *until > now);
+        before - self.blocked.len()
     }
 }
 
 fn main() {
-    let mut rev = RevocationStore::default();
-    rev.revoke_until("jti-old-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
-    assert_eq!((rev.prune_expired(1400), rev.is_revoked_at("jti-old-1", 1429), rev.prune_expired(1430)), (0, true, 1));
-    println!("jti TTL revocation with leeway retention verified");
+    let mut guard = DpopReplayGuard::default();
+    guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
+    assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
+    println!("DPoP replay guard with clock-skew leeway retention verified");
 }
 ```
 

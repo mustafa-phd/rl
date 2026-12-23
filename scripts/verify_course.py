@@ -5041,6 +5041,96 @@ def verify_level08_abi_and_anti_spoilers(
                     )
 
 
+_EMBEDDED_DRILL_SOLUTION_RE = re.compile(r"\b(?:let|const|static)\s+(valid_0\d+)\b")
+_EX05_SRC_DRILL_HARNESS_RE = re.compile(
+    r"\bfn\s+(assert_drill_harness_self_checks|verify_drill_source_invariants)\b"
+)
+_L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bstruct\s+JwksCache\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JwksCache`)",
+    ),
+    (
+        re.compile(r"\bfn\s+is_safe_kid\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`validate_safe_kid`)",
+    ),
+    (
+        re.compile(r"\bfn\s+resolve_with_refresh\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JwksCache::resolve_and_pin_alg`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+RevocationStore\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JtiRevocationStore`)",
+    ),
+    (
+        re.compile(r"\bfn\s+protected_billing_handler\b"),
+        "mirrors exercises/ex-05-web-db/drills/01_sealed_auth_typestate.rs (`protected_billing_handler`)",
+    ),
+    (
+        re.compile(r"\bfn\s+mount_shared_state\b"),
+        "mirrors exercises/ex-05-web-db/drills/02_send_sync_app_state.rs (`mount_shared_state`)",
+    ),
+)
+
+
+def verify_embedded_drill_solutions_and_l05_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject embedded drill solution bindings (`valid_0*`) across `exercises/*/{src,tests}/`,
+    ensure `exercises/ex-05-web-db/src/` stays free of the drill harness engine, and prevent
+    Level 5 lessons from mirroring `ex-05-web-db` auth stubs or drill solutions."""
+    exercises_dir = repo_root / "exercises"
+    if exercises_dir.is_dir():
+        for crate_dir in sorted(exercises_dir.iterdir()):
+            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                continue
+            for subdir_name in ("src", "tests"):
+                subdir = crate_dir / subdir_name
+                if not subdir.is_dir():
+                    continue
+                for rs_file in sorted(subdir.rglob("*.rs")):
+                    if not rs_file.is_file():
+                        continue
+                    rel_rs = rs_file.relative_to(repo_root).as_posix()
+                    content = rs_file.read_text(encoding="utf-8")
+                    for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(content):
+                        line_no = content.count("\n", 0, match.start()) + 1
+                        errors.append(
+                            f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
+                            f"embedded drill solution binding `{match.group(1)}` inside "
+                            f"learner-accessible exercise crate; move reference solutions "
+                            f"to maintainer tests in scripts/test_verify_course.py"
+                        )
+                    if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
+                        for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(content):
+                            line_no = content.count("\n", 0, match.start()) + 1
+                            errors.append(
+                                f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
+                                f"`fn {match.group(1)}` must not live in learner-facing "
+                                f"`exercises/ex-05-web-db/src/`; keep drill verification "
+                                f"under `exercises/ex-05-web-db/tests/`"
+                            )
+
+    level05_dir = repo_root / "level-05-web-and-databases"
+    if not level05_dir.is_dir():
+        return
+    for md_file in sorted(level05_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = md_file.read_text(encoding="utf-8")
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            for pattern, reason in _L05_ANTI_SPOILER_PATTERNS:
+                if pattern.search(block.body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-05 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+
 def verify_ci_example_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -9099,6 +9189,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
+                verify_embedded_drill_solutions_and_l05_anti_spoilers(repo_root, errors)
                 verify_level08_abi_and_anti_spoilers(repo_root, errors)
                 verify_lesson_prose_symbol_drift(
                     repo_root,
