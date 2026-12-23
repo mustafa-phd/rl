@@ -1385,6 +1385,51 @@ def _extract_paren_args(code: str, open_paren_idx: int) -> Optional[str]:
     return None
 
 
+def _find_fn_params_open_paren(sig: str) -> int:
+    """Locate the `(` starting a function's parameter list, skipping balanced `<...>` generics."""
+    n = len(sig)
+    scan = 0
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    while scan < n:
+        ch = sig[scan]
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(sig, scan)
+            if raw_end is not None:
+                scan = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(sig, scan)
+            if str_end is not None:
+                scan = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(sig, scan)
+            if char_end is not None:
+                scan = char_end
+                continue
+        if ch == "(":
+            if angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                return scan
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
+            if scan > 0 and sig[scan - 1] == "-":
+                pass
+            elif angle_depth > 0:
+                angle_depth -= 1
+        scan += 1
+    return -1
+
+
 def _verify_webhook_nonce_mac_binding(
     code: str,
     loc: str,
@@ -1395,7 +1440,7 @@ def _verify_webhook_nonce_mac_binding(
         if fn_name != "verify_webhook":
             continue
         sig = code[decl_start:body_start]
-        open_paren = sig.find("(")
+        open_paren = _find_fn_params_open_paren(sig)
         if open_paren == -1:
             continue
         params = _extract_paren_args(sig, open_paren)
