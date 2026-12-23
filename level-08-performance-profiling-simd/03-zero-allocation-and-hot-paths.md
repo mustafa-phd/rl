@@ -199,6 +199,8 @@ fn main() {
 }
 ```
 
+وفي شيفرة الإنتاج، تختصر حزمة `zeroize` هذا النمط تلقائيًا عند إسقاط المفتاح دون كتابة أي `unsafe` يدوي:
+
 ```rust
 // [خارجي: يتطلب حزمة zeroize في Cargo.toml مع ميزة derive]
 use zeroize::{Zeroize, ZeroizeOnDrop};

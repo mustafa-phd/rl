@@ -2122,5 +2122,223 @@ class TestDefaultAllLevelSourceUrls(unittest.TestCase):
             self.assertIn("clickable https:// Markdown link", stderr_buf.getvalue())
 
 
+class TestAdjacentFencedBlocksGuardrail(unittest.TestCase):
+    def _wrap_lesson(self, body: str) -> str:
+        return (
+            "# 3.99\n\n"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            f"{body}\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_zero_prose_pairs_across_languages_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```rust\nfn main() {}\n```\n\n"
+                "```rust\nfn main() {}\n```\n\n"
+                "جملة فاصلة واضحة.\n\n"
+                "```toml\n[package]\nname = \"a\"\n```\n\n"
+                "```toml\n[dependencies]\n```\n\n"
+                "جملة فاصلة أخرى.\n\n"
+                "```rust\nfn main() {}\n```\n\n"
+                "```bash\ncargo test\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 3)
+            self.assertIn("(rust -> rust)", errors[0])
+            self.assertIn("(toml -> toml)", errors[1])
+            self.assertIn("(rust -> bash)", errors[2])
+
+    def test_prose_or_heading_between_fenced_blocks_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```rust\nfn main() {}\n```\n\n"
+                "يشرح المقطع التالي أمر التشغيل:\n\n"
+                "```bash\ncargo test\n```\n\n"
+                "### تهيئة الاعتماديات\n\n"
+                "```toml\n[dependencies]\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_hr_or_details_wrapper_only_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "03-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```toml\n[workspace]\n```\n\n"
+                "---\n\n"
+                "```bash\ncargo check\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("(toml -> bash)", errors[0])
+
+    def test_main_enforces_adjacent_fenced_blocks_on_lessons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-03-tooling" / "04-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                self._wrap_lesson("```toml\n[package]\n```\n\n```bash\ncargo check\n```"),
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("adjacent fenced code blocks (toml -> bash)", stderr_buf.getvalue())
+
+
+class TestLessonAndLevelReadmeTableRowGuardrail(unittest.TestCase):
+    def test_lesson_and_level_readme_enforce_550_char_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_str, expected_label in (
+                ("level-06-web/01-auth.md", "lesson"),
+                ("level-06-web/README.md", "level README"),
+            ):
+                path = root / rel_str
+                path.parent.mkdir(parents=True, exist_ok=True)
+                exact = "| " + ("a" * (verify_course.DEFAULT_MAX_LESSON_TABLE_ROW_CHARS - 4)) + " |"
+                over = "| " + ("a" * (verify_course.DEFAULT_MAX_LESSON_TABLE_ROW_CHARS - 3)) + " |"
+
+                errors_ok: list[str] = []
+                verify_course.verify_lesson_table_row_length(path, f"{exact}\n", root, errors_ok)
+                self.assertEqual(errors_ok, [])
+
+                errors_fail: list[str] = []
+                verify_course.verify_lesson_table_row_length(path, f"{over}\n", root, errors_fail)
+                self.assertEqual(len(errors_fail), 1)
+                self.assertIn(f"{rel_str}:1: {expected_label} table row has 551 chars", errors_fail[0])
+
+    def test_fenced_pipe_lines_and_root_readme_ignored_by_lesson_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web" / "02-authz.md"
+            lesson.parent.mkdir(parents=True)
+            long_pipe = "| " + ("x" * 700) + " |"
+            text = f"```markdown\n{long_pipe}\n```\n~~~\n{long_pipe}\n~~~\n"
+            errors: list[str] = []
+            verify_course.verify_lesson_table_row_length(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+            root_readme = root / "README.md"
+            verify_course.verify_lesson_table_row_length(root_readme, f"{long_pipe}\n", root, errors)
+            self.assertEqual(errors, [])
+
+    def test_main_enforces_lesson_and_level_readme_table_limits_and_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_readme = root / "level-06-web" / "README.md"
+            level_readme.parent.mkdir(parents=True)
+            over_row = "| " + ("a" * 548) + " |"
+            level_readme.write_text(
+                f"# Level 6\n\n| Col |\n| --- |\n{over_row}\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("level-06-web/README.md:5: level README table row", stderr_buf.getvalue())
+
+            stdout_ok, stderr_ok = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_ok), contextlib.redirect_stderr(stderr_ok):
+                rc_relaxed = verify_course.main(
+                    ["--root", str(root), "--max-lesson-table-row-chars", "600"]
+                )
+            self.assertEqual(rc_relaxed, 0)
+
+            stdout_off, stderr_off = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_off), contextlib.redirect_stderr(stderr_off):
+                rc_disabled = verify_course.main(
+                    ["--root", str(root), "--max-lesson-table-row-chars", "0"]
+                )
+            self.assertEqual(rc_disabled, 0)
+
+
+class TestHeadingTableSpacingGuardrail(unittest.TestCase):
+    def test_heading_immediately_before_table_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-04-concurrency-and-tokio" / "05-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "## المقارنة\n"
+                "| العنصر | الوصف |\n"
+                "| --- | --- |\n"
+                "| A | B |\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_heading_table_spacing(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-04-concurrency-and-tokio/05-demo.md:1-2", errors[0])
+
+    def test_blank_line_prose_and_fenced_blocks_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            text = (
+                "## جدول صحيح\n\n"
+                "| العنصر | الوصف |\n"
+                "| --- | --- |\n"
+                "| A | B |\n\n"
+                "```markdown\n"
+                "## عنوان داخل كود\n"
+                "| عمود |\n"
+                "```\n\n"
+                "~~~markdown\n"
+                "### عنوان داخل tilde\n"
+                "| عمود |\n"
+                "~~~\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_heading_table_spacing(readme, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_main_enforces_heading_table_spacing_across_markdown_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                "# Title\n\n"
+                "## الجدول\n"
+                "| عمود |\n"
+                "| --- |\n"
+                "| قيمة |\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("README.md:3-4: Markdown heading is immediately followed", stderr_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

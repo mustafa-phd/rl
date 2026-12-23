@@ -130,6 +130,8 @@ fn main() {
 }
 ````
 
+لتشغيل اختبارات التوثيق والتحقق من إخفاء الأسطر المبدوءة بـ `# ` عند بناء HTML، نفّذ:
+
 ```bash
 cargo test --doc                # يشغّل اختبارات التوثيق فقط (بما فيها compile_fail و no_run)
 cargo doc --no-deps --open      # يبني توثيق HTML ويخفي الأسطر المبدوءة بـ `# ` تلقائيًا
@@ -179,6 +181,8 @@ fn caps_discount_at_hundred_percent() {
     assert_eq!(apply_discount(common::sample_price(), 150), 0);
 }
 ```
+
+شغّل جميع الاختبارات أو استهدف ملف التكامل وحده عبر الأوامر التالية:
 
 ```bash
 cargo test                      # يشغّل اختبارات الوحدة والتكامل والتوثيق معًا

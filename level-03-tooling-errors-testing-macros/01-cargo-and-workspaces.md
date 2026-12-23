@@ -57,6 +57,8 @@ strip = "symbols"          # يزيل رموز التصحيح كليًا لتص�
 # بديل للإنتاج القابل للتشخيص: split-debuginfo = "packed" يفصل الرموز في ملف جانبي بدل حذفها
 ```
 
+في ملف الحزمة العضو داخل الـ Workspace، نرث الإصدار والتبعية من الجذر ونعرّف ميزة اختيارية إضافية:
+
 ```toml
 # داخل crates/core-lib/Cargo.toml (وراثة من الجذر + Feature إضافية)
 [package]
@@ -162,6 +164,8 @@ elided_lifetimes_in_paths = "warn"
 pedantic = { level = "warn", priority = -1 } # priority = -1 يسمح بتخصيص قواعد فردية دون تعارض
 unwrap_used = "deny"                         # منع .unwrap() العشوائي في كود الإنتاج
 ```
+
+ثم ترث كل حزمة عضو سياسة التدقيق هذه بسطر واحد داخل `Cargo.toml` الخاص بها:
 
 ```toml
 # داخل crates/core-lib/Cargo.toml — وراثة تلقائية من الجذر

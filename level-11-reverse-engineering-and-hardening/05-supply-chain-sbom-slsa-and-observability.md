@@ -145,6 +145,8 @@ cargo auditable build --release --locked && cargo audit bin target/release/edge-
 cosign verify-blob-attestation --type slsaprovenance1 --bundle target/release/edge-gw.intoto.jsonl.bundle --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/<org>/<repo>/\.github/workflows/release\.yml@refs/tags/v.*$' target/release/edge-gw
 ```
 
+وبعد التحقق من سلامة الثنائي وإثبات مصدره، يربط المقطع التالي سجلات النشر بـ `OpenTelemetry` مع حجب الأسرار عبر `skip(secret)`:
+
 ```rust
 // [خارجي: يتطلب tracing و tracing-subscriber و tracing-opentelemetry و opentelemetry_sdk و opentelemetry-otlp]
 use tracing::instrument;

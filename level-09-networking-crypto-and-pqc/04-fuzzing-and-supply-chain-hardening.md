@@ -73,6 +73,8 @@ unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 ```
 
+إلى جانب بوابات `deny.toml` الآلية، يربط `cargo-vet` شجرة التبعيات بتدقيقات بشرية موثّقة عبر ملفَّي `config.toml` و `audits.toml`:
+
 ```toml
 # supply-chain/config.toml — استيراد شبكة ثقة Mozilla و Google في cargo-vet
 [imports.mozilla]
@@ -168,6 +170,8 @@ fuzz_target!(|data: &[u8]| {
 });
 ```
 
+وعند اختبار منطق بروتوكول متعدد الحقول بدل البايتات الخام، يحوّل اشتقاق `#[derive(Arbitrary)]` مدخلات الفاحص مباشرةً إلى رسائل مهيكلة:
+
 ```rust
 // [أداة: يتطلب cargo-fuzz و arbitrary مع ميزة derive على nightly — اختبار واعٍ بالبنية]
 #![no_main]
@@ -232,6 +236,8 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(fast, oracle);
 });
 ```
+
+لتنفيذ دورة الاختبار العشوائي كاملةً مقرونةً ببوابات سلسلة التوريد والبناء القابل لإعادة الإنتاج، شغّل الأوامر التالية:
 
 ```bash
 # 1) دورة عمل cargo-fuzz الكاملة (تهيئة، قاموس، تشغيل، إعادة إنتاج، وتقليص Corpus وعطل):

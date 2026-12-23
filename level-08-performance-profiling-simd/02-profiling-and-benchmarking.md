@@ -61,6 +61,8 @@ criterion_group!(benches, bench_sum);
 criterion_main!(benches);
 ```
 
+وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص الأوامر التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة على مستوى النظام:
+
 ```bash
 # تفعيل رموز التصحيح داخل release (debug = true) دون التأثير على سرعة opt-level = 3:
 # [profile.profiling]
