@@ -20,21 +20,17 @@ use std::marker::PhantomData;
 /// قارن شريحتَي بايتات بزمن ثابت لمنع تسريب توقيت التوقيعات ورموز CSRF/OTP.
 ///
 /// القواعد المطلوبة:
-/// - إذا اختلف الطولان (`a.len() != b.len()`), أعد `false`.
-/// - عند تساوي الطولين، اجمع الفروق عبر عملية `XOR` و `OR` التراكمي
-///   (`diff |= std::hint::black_box(x ^ y)`) دون أي توقّف مبكر (`return false` داخل الحلقة)،
-///   ثم أعد `std::hint::black_box(diff) == 0`.
+/// - إذا اختلف الطولان، أعد `false`.
+/// - عند تساوي الطولين، قارن جميع البايتات بتراكم الفروق دون أي توقّف مبكر عند أول اختلاف،
+///   ومرّر الفروق عبر حاجز تحسين (`std::hint::black_box`) قبل الفحص النهائي.
 ///
 /// تحذير: `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا؛
 /// هذه الدالة اليدوية تعليمية فقط (بصفر تبعيات) — في الإنتاج استخدم
-/// `subtle::ConstantTimeEq` لأن المحسِّن (`LLVM`) قد يحوّل حلقة `XOR`/`OR`
+/// `subtle::ConstantTimeEq` لأن المحسِّن (`LLVM`) قد يحوّل حلقة المقارنة
 /// اليدوية إلى تفرّع مبكر عبر الأهداف.
 pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
-    // تحذير: دالة تعليمية فقط — في الإنتاج استخدم subtle::ConstantTimeEq
-    // لأن المحسِّن (LLVM) قد يحوّل الحلقة اليدوية (XOR/OR) إلى تفرّع مبكر عبر الأهداف.
-    todo!(
-        "قارن كل البايتات بتراكم diff |= std::hint::black_box(x ^ y) دون توقف مبكر وأعد std::hint::black_box(diff) == 0"
-    )
+    // تحذير: دالة تعليمية فقط — في الإنتاج استخدم subtle::ConstantTimeEq.
+    todo!("أكمل constant_time_eq وفق المواصفة")
 }
 
 // ============================================================================
@@ -82,12 +78,12 @@ pub struct CanonicalEmail(#[allow(dead_code)] String);
 impl CanonicalEmail {
     /// يحلّل البريد الإلكتروني ويطبّعه؛ يرفض الصيغ المشوّهة أو أحرف التحكم بـ [`AuthError::InvalidEmail`].
     pub fn parse(_raw: &str) -> Result<Self, AuthError> {
-        todo!("طبّع البريد الإلكتروني وتحقق من الطول وASCII و@ والنطاق الصالح")
+        todo!("أكمل CanonicalEmail::parse وفق المواصفة")
     }
 
     /// يعيد التمثيل النصي المطبَّع للبريد الإلكتروني.
     pub fn as_str(&self) -> &str {
-        todo!("أعد مرجع السلسلة المطبَّعة داخل CanonicalEmail")
+        todo!("أكمل CanonicalEmail::as_str وفق المواصفة")
     }
 }
 
@@ -135,7 +131,7 @@ pub struct AuthSession<State: SessionState> {
 impl AuthSession<Unauthenticated> {
     /// يُنشئ جلسة جديدة في حالة `Unauthenticated`.
     pub fn new(_session_id: impl Into<String>) -> Self {
-        todo!("أنشئ AuthSession<Unauthenticated> بمعرّف الجلسة و PhantomData")
+        todo!("أكمل AuthSession::new وفق المواصفة")
     }
 
     /// ينقل الجلسة إلى `PasswordVerified` فقط إذا كان `password_ok == true`،
@@ -144,7 +140,7 @@ impl AuthSession<Unauthenticated> {
         self,
         _password_ok: bool,
     ) -> Result<AuthSession<PasswordVerified>, AuthError> {
-        todo!("تحقق من password_ok وانقل الجلسة إلى AuthSession<PasswordVerified>")
+        todo!("أكمل AuthSession::verify_password وفق المواصفة")
     }
 }
 
@@ -152,19 +148,19 @@ impl AuthSession<PasswordVerified> {
     /// ينقل الجلسة إلى `MfaVerified` فقط إذا كان `mfa_ok == true`،
     /// وإلا يعيد `Err(AuthError::InvalidMfaCode)`.
     pub fn verify_mfa(self, _mfa_ok: bool) -> Result<AuthSession<MfaVerified>, AuthError> {
-        todo!("تحقق من mfa_ok وانقل الجلسة إلى AuthSession<MfaVerified>")
+        todo!("أكمل AuthSession::verify_mfa وفق المواصفة")
     }
 }
 
 impl AuthSession<MfaVerified> {
     /// ينفّذ عملية حساسة متاحة **فقط** بعد اجتياز `MFA` ويعيد `"{session_id}:{action}"`.
     pub fn perform_privileged_action(&self, _action: &str) -> String {
-        todo!("أعد النص بصيغة session_id:action بعد التأكد من حالة MfaVerified")
+        todo!("أكمل perform_privileged_action وفق المواصفة")
     }
 
     /// يعيد معرّف الجلسة الموثَّقة.
     pub fn session_id(&self) -> &str {
-        todo!("أعد مرجع session_id")
+        todo!("أكمل session_id وفق المواصفة")
     }
 }
 
@@ -194,7 +190,7 @@ pub fn authorize_tenant_resource(
     _resource_tenant_id: u64,
     _resource_owner_id: u64,
 ) -> bool {
-    todo!("تحقق من تطابق tenant_id أولًا ثم ملكية المورد أو Role::Admin")
+    todo!("أكمل authorize_tenant_resource وفق المواصفة")
 }
 
 // ============================================================================
@@ -212,24 +208,24 @@ pub struct Secret<T>(#[allow(dead_code)] T);
 impl<T> Secret<T> {
     /// يغلّف قيمة سرية لمنع تسريبها العرضي في السجلات.
     pub fn new(_value: T) -> Self {
-        todo!("غلّف القيمة السرية داخل Secret")
+        todo!("أكمل Secret::new وفق المواصفة")
     }
 
     /// وصول صريح ومقصود إلى القيمة السرية عند الحاجة فقط.
     pub fn expose_secret(&self) -> &T {
-        todo!("أعد مرجعًا إلى القيمة السرية الداخلية")
+        todo!("أكمل Secret::expose_secret وفق المواصفة")
     }
 }
 
 impl<T> fmt::Debug for Secret<T> {
     fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("اكتب [REDACTED] في Debug دون كشف القيمة الداخلية")
+        todo!("أكمل fmt::Debug لـ Secret وفق المواصفة")
     }
 }
 
 impl<T> fmt::Display for Secret<T> {
     fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("اكتب [REDACTED] في Display دون كشف القيمة الداخلية")
+        todo!("أكمل fmt::Display لـ Secret وفق المواصفة")
     }
 }
 
@@ -251,7 +247,7 @@ impl<T> fmt::Display for Secret<T> {
 /// - **افتراض التصدير (RFC 4180):** يُفترض تمرير الناتج لاحقًا إلى مُسلسِل CSV متوافق مع
 ///   **RFC 4180** (مثل حزمة `csv`) لتولّي التنصيص وهروب الفواصل والأسطر الجديدة.
 pub fn sanitize_csv_cell(_cell: &str) -> String {
-    todo!("اسبِق خلايا CSV الخطرة بعلامة ' لمنع تنفيذ الصيغ عند التصدير")
+    todo!("أكمل sanitize_csv_cell وفق المواصفة")
 }
 
 #[cfg(test)]
@@ -393,6 +389,11 @@ mod tests {
         assert_eq!(format!("{api_key:?}"), "[REDACTED]");
         assert_eq!(format!("{api_key}"), "[REDACTED]");
         assert_eq!(api_key.expose_secret(), "sk_live_very_secret_token");
+
+        let db_pass = Secret::new("pg_pass_9f8e7d".to_string());
+        assert_eq!(format!("{db_pass:?}"), "[REDACTED]");
+        assert_eq!(format!("{db_pass}"), "[REDACTED]");
+        assert_eq!(db_pass.expose_secret(), "pg_pass_9f8e7d");
     }
 
     #[test]

@@ -11,6 +11,26 @@
 
 ## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
 
+```text
+  Incoming Request                    Cache Key Gate (canonicalize_cache_key)
+  ----------------                    ---------------------------------------
+  Method + Body   ---> [Reject non-GET/HEAD & Fat GET (body_len > 0)]
+  Headers         ---> [Reject unkeyed poison headers if !trusted_proxy]
+  Path (%XX)      ---> [Single-layer decode, keep %2F != /, block .css on /account/*]
+  Query (?a=1&b)  ---> [Reject ';' cloaking & HPP duplicates; BTreeMap allowlist]
+                                              |
+                                              v
+                               Canonical Key -> Origin Server
+                                              |
+                                              v
+                       Response Header Gate (validate_cache_response_headers)
+                       ------------------------------------------------------
+  Authenticated?  ---> MUST have bare `no-store` + `private` (RFC 9111 §5.2 parser);
+                       REJECT `public`, `max-age`, `s-maxage`, or quoted smuggling.
+  Public/Shared?  ---> `Vary` (RFC 9110 §12.5.5) MUST cover all influencing_headers
+                       (or `*`), with zero control bytes or malformed tokens.
+```
+
 يخزّن الـ CDN الاستجابة بمفتاح كاش (`Cache Key`) يشمل عادةً `Host + Path` فقط، متجاهلًا مدخلات تؤثر في الاستجابة (**Unkeyed Inputs**):
 1. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إرسال `X-Forwarded-Host: evil.com` أو `X-Original-URL: /admin` أو `X-Forwarded-Scheme: http`؛ إذا عكس التطبيق `X-Forwarded-Host` داخل `<script src="https://evil.com/app.js">` تُخزَّن الصفحة المسمومة لكل الزوار.
 2. **`Fat GET`:** إرسال طلب `GET /api/data` يحمل جسمًا (`body: "callback=evil"`)؛ الـ CDN يتجاهل جسم `GET` في مفتاح الكاش بينما يقرأه التطبيق ويعكسه!

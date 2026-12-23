@@ -34,7 +34,7 @@ pub fn verify_fetch_metadata(
     _sec_fetch_site: Option<&str>,
     _sec_fetch_mode: Option<&str>,
 ) -> bool {
-    todo!("طبّق سياسة Sec-Fetch-Site و Sec-Fetch-Mode لمنع الطلبات العابرة للمواقع المغيِّرة للحالة")
+    todo!("أكمل verify_fetch_metadata وفق المواصفة")
 }
 
 // ============================================================================
@@ -44,12 +44,11 @@ pub fn verify_fetch_metadata(
 /// يتحقق من أمان تهيئة `CORS` (`Access-Control-Allow-Origin` مع `Access-Control-Allow-Credentials`).
 ///
 /// القواعد المطلوبة:
-/// - افحص أحرف التحكم أولًا على قيمة `allow_origin` **قبل** التشذيب (`allow_origin.chars().any(char::is_control)`)،
-///   وارفض (`false`) إذا وُجد أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ) حتى في بداية النص أو نهايته
-///   (لأن `trim()` يزيل `\r` و `\n` و `\t` وقد يُخفي حقن CRLF مثل `"https://app.example.com\r\n"`).
+/// - ارفض (`false`) إذا احتوت قيمة `allow_origin` على أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ)
+///   حتى في بدايتها أو نهايتها (لحظر حقن CRLF مثل `"https://app.example.com\r\n"` قبل أي تشذيب).
 /// - ارفض (`false`) الأصل الفارغ أو المحتوي على مسافات طرفية/داخلية (مثل `" * "` أو `"   "`).
-/// - اقبل `"*"` **الحرفية فقط** (`allow_origin == "*"`) عندما يكون `allow_credentials == false`،
-///   وارفض (`false`) `"*"` أو `" * "` عند `allow_credentials == true` (وكذلك `" * "` عند `allow_credentials == false`).
+/// - اقبل `"*"` **الحرفية فقط** عندما يكون `allow_credentials == false`،
+///   وارفض (`false`) `"*"` عند `allow_credentials == true`.
 /// - خلاف ذلك، اشترط أن يكون `allow_origin` **أصل HTTP(S) مجردًا وصالحًا** (`http://host[:port]` أو
 ///   `https://host[:port]`):
 ///   - ارفض `"null"` (دون حساسية لحالة الأحرف) حتى مع `allow_credentials == false`.
@@ -60,19 +59,14 @@ pub fn verify_fetch_metadata(
 ///     و `"https://evil.com@app.example.com"`.
 ///   - **قواعد المضيف (`host`) والمنفذ:**
 ///     - اقبل عناوين **IPv6 الحرفية بين قوسين مربعين** (`[ipv6]` أو `[ipv6]:port`) بعد التحقق من صحة
-///       العنوان داخل القوسين عبر `std::net::Ipv6Addr` (مثل `"http://[::1]:3000"` و `"https://[2001:db8::1]:8443"`
-///       و `"https://[::1]"`، مع رفض الأقواس غير المغلقة أو العناوين غير الصالحة أو أي نص زائد بعد `]`
-///       مثل `"https://[not-ipv6]:443"` و `"https://[::1"` و `"https://[::1]extra"`).
+///       العنوان داخل القوسين (مع رفض الأقواس غير المغلقة أو العناوين غير الصالحة أو أي نص زائد بعد `]`).
 ///     - خلاف ذلك، تحقّق من صحة اسم المضيف وفق **قواعد مقاطع RFC 1035**: طول إجمالي في `1..=253`،
 ///       بلا نقطة بادئة أو ختامية أو نقطتين متتاليتين (`..`)، وكل مقطع بطول `1..=63` يتكوّن من حروف
-///       وأرقام ASCII و `-` فقط دون أن يبدأ أو ينتهي بـ `-` (فارفض `"-bad.example.com"` و `"bad-.example.com"`
-///       و `"bad..example.com"` و `".example.com"` و `"example.com."` و `"bad_host.example.com"` و `"bad!host.example.com"`).
+///       وأرقام ASCII و `-` فقط دون أن يبدأ أو ينتهي بـ `-`.
 ///     - تحقّق من أن المنفذ الاختياري عدد عشري قياسي في `1..=65535`
 ///       (أرقام ASCII فقط بلا أصفار بادئة أو إشارات مثل `:0` أو `:0443` أو `:00080` أو `:+443`).
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
-    todo!(
-        "افحص char::is_control قبل trim()، اقبل '*' فقط مع allow_credentials=false، واشترط أصل HTTP(S) مجردًا وصالحًا خلاف ذلك"
-    )
+    todo!("أكمل validate_cors_policy وفق المواصفة")
 }
 
 // ============================================================================
@@ -82,21 +76,18 @@ pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bo
 /// ادمج مسارًا نسبيًا غير موثوق داخل `base_root` مع منع Path Traversal و Zip Slip.
 ///
 /// القواعد المطلوبة:
-/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على أي حرف تحكم (`char::is_control` بما يشمل
-///   `\0`, `\r`, `\n`, `\x1b`, `\x7f`) أو `\` أو يبدأ بـ `/`.
-/// - افحص مكوّنات المسار عبر `Path::new(untrusted_rel).components()`:
-///   اقبل `Component::Normal` (بعد التأكد من عدم وجود `:` كبادئة قرص) وتجاهل `Component::CurDir`،
-///   وارفض (`None`) أي `Component::ParentDir` (`..`) أو `RootDir` أو `Prefix`.
+/// - ارفض (`None`) المسار الفارغ أو الذي يحتوي على أي حرف تحكم (`\0`, `\r`, `\n`, `\x1b`, `\x7f`, إلخ)
+///   أو `\` أو يبدأ بـ `/`.
+/// - افحص مكوّنات المسار: اقبل المقاطع الطبيعية فقط (بعد التأكد من عدم وجود `:` كبادئة قرص)
+///   وتجاهل المجلد الحالي (`.`)، وارفض (`None`) أي صعود للمجلد الأب (`..`) أو مسار جذري أو بادئة قرص.
 /// - إذا لم يبقَ أي مكوّن عادي، أعد `None`.
-/// - أعد `Some(base_root.join(clean_rel))` بعد التأكد من أن الناتج يبدأ بـ `base_root`.
+/// - أعد المسار المدموج تحت `base_root` بعد التأكد من بقائه محصورًا داخل `base_root`.
 ///
 /// **تحذير أمني:** التطبيع المعجمي وحده لا يمنع الروابط الرمزية على القرص (`symlinks`) ولا سباقات
 /// `TOCTOU` (الإنتاج يتطلب `openat2(RESOLVE_BENEATH)` أو `cap-std`) ولا أسماء أجهزة Windows المحجوزة
 /// (`CON`, `NUL`, `COM1`, ...).
 pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
-    todo!(
-        "نظّف المكوّنات وارفض .. و / و \\ وجميع أحرف التحكم (char::is_control) ثم أعد Some(base_root.join(clean_rel))"
-    )
+    todo!("أكمل safe_join_relative_path وفق المواصفة")
 }
 
 // ============================================================================
@@ -153,12 +144,12 @@ impl SortColumn {
     /// يحوّل النص الوارد من المستخدم إلى عمود مسموح حرفيًا (`created_at`, `updated_at`,
     /// `email`, `invoice_total`) أو يعيد `Err(InjectionError::DisallowedSortColumn)`.
     pub fn parse(_input: &str) -> Result<Self, InjectionError> {
-        todo!("طابق اسم العمود مقابل قائمة السماح المغلقة فقط")
+        todo!("أكمل SortColumn::parse وفق المواصفة")
     }
 
     /// يعيد المعرّف الثابت الآمن للدمج في SQL (`"created_at"`, `"updated_at"`, `"email"`, `"invoice_total"`).
     pub fn as_sql_identifier(self) -> &'static str {
-        todo!("أعد اسم العمود الثابت المقابل لقيمة SortColumn")
+        todo!("أكمل SortColumn::as_sql_identifier وفق المواصفة")
     }
 }
 
@@ -173,12 +164,12 @@ impl SortDirection {
     /// يقبل `"asc"` أو `"desc"` دون حساسية لحالة الأحرف، ويرفض أي قيمة أخرى
     /// بـ `Err(InjectionError::DisallowedSortDirection)`.
     pub fn parse(_input: &str) -> Result<Self, InjectionError> {
-        todo!("اقبل asc/desc فقط دون حساسية لحالة الأحرف")
+        todo!("أكمل SortDirection::parse وفق المواصفة")
     }
 
     /// يعيد `"ASC"` أو `"DESC"`.
     pub fn as_sql(self) -> &'static str {
-        todo!("أعد ASC أو DESC")
+        todo!("أكمل SortDirection::as_sql وفق المواصفة")
     }
 }
 
@@ -190,14 +181,14 @@ pub struct OrderByClause {
 }
 
 impl OrderByClause {
-    /// يتحقق من العمود والاتجاه معًا عبر [`SortColumn::parse`] و [`SortDirection::parse`].
+    /// يتحقق من العمود والاتجاه معًا عبر قائمة السماح المغلقة.
     pub fn parse(_column: &str, _direction: &str) -> Result<Self, InjectionError> {
-        todo!("حلّل column و direction وأنشئ OrderByClause")
+        todo!("أكمل OrderByClause::parse وفق المواصفة")
     }
 
     /// يعيد جملة `"ORDER BY <col> <dir>"` آمنة تمامًا من حقن SQL.
     pub fn to_sql(self) -> String {
-        todo!("أعد النص بصيغة ORDER BY <col> <dir>")
+        todo!("أكمل OrderByClause::to_sql وفق المواصفة")
     }
 }
 
@@ -215,7 +206,7 @@ impl OrderByClause {
 /// - `'` -> `&#x27;`
 /// - باقي المحارف تُنسخ كما هي دون تعديل.
 pub fn escape_html(_input: &str) -> String {
-    todo!("رمّز & و < و > و \" و ' إلى كيانات HTML الآمنة")
+    todo!("أكمل escape_html وفق المواصفة")
 }
 
 // ============================================================================
@@ -246,7 +237,7 @@ pub fn validate_image_magic_bytes(
     _bytes: &[u8],
     _max_bytes: usize,
 ) -> Result<ImageFormat, InjectionError> {
-    todo!("تحقق من الحجم، وافحص حمولات polyglot في كامل المخزن، ثم تحقق من Magic Bytes لـ PNG/JPEG")
+    todo!("أكمل validate_image_magic_bytes وفق المواصفة")
 }
 
 #[cfg(test)]
@@ -480,6 +471,7 @@ mod tests {
             "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;y&#x27;)&lt;/script&gt;"
         );
         assert_eq!(escape_html("safe text 123"), "safe text 123");
+        assert_eq!(escape_html("مرحبا & أهلًا"), "مرحبا &amp; أهلًا");
         assert_eq!(escape_html(""), "");
     }
 

@@ -233,12 +233,12 @@ pub struct ScopedToken<S: TokenScope> {
 impl<S: TokenScope> ScopedToken<S> {
     /// يعيد معرّف المستخدم المرتبط بالرمز.
     pub fn user_id(&self) -> u64 {
-        todo!("أعد self.user_id")
+        todo!("أكمل ScopedToken::user_id وفق المواصفة")
     }
 
     /// يعيد المعرّف النصي الفريد للرمز.
     pub fn token_id(&self) -> &str {
-        todo!("أعد &self.token_id")
+        todo!("أكمل ScopedToken::token_id وفق المواصفة")
     }
 }
 
@@ -264,37 +264,33 @@ impl RecoveryService {
 
     /// يعيد إصدار الجلسة الحالي للمستخدم (الافتراضي `1`).
     pub fn session_version(&self, _user_id: u64) -> u64 {
-        todo!("أعد session_versions.get(&user_id).copied().unwrap_or(1)")
+        todo!("أكمل RecoveryService::session_version وفق المواصفة")
     }
 
     /// يُصدر رمزًا مقصورًا على [`EmailVerifyScope`] بصيغة `ev:{user_id}:{trimmed_id}`.
-    /// - ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`].
-    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا (الموجود في `used_tokens`) بـ [`ModernAuthError::TokenAlreadyConsumed`].
+    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`].
+    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
     /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`ModernAuthError::DuplicateRecoveryToken`].
-    /// - سجّل الرمز الجديد كنشط في `active_email_verifies`، وإذا أبطل رمزًا نشطًا سابقًا فسجّل المعرّف السابق في `used_tokens` لمنع إعادة إصداره لاحقًا.
+    /// - سجّل الرمز الجديد كنشط، وإذا أبطل رمزًا نشطًا سابقًا فامنَع إعادة إصدار المعرّف السابق لاحقًا.
     pub fn issue_email_verify(
         &mut self,
         _user_id: u64,
         _id: &str,
     ) -> Result<ScopedToken<EmailVerifyScope>, ModernAuthError> {
-        todo!(
-            "تحقق من عدم فراغ id، ارفض المستهلَك بـ TokenAlreadyConsumed والنشط المكرر بـ DuplicateRecoveryToken، وسجّل الرمز السابق المبطَل في used_tokens"
-        )
+        todo!("أكمل issue_email_verify وفق المواصفة")
     }
 
     /// يُصدر رمزًا مقصورًا على [`PasswordResetScope`] بصيغة `pr:{user_id}:{trimmed_id}`.
-    /// - ارفض المعرّف الفارغ بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`].
-    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا (الموجود في `used_tokens`) بـ [`ModernAuthError::TokenAlreadyConsumed`].
+    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`].
+    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
     /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`ModernAuthError::DuplicateRecoveryToken`].
-    /// - سجّل الرمز الجديد كنشط في `active_password_resets`، وإذا أبطل رمزًا نشطًا سابقًا فسجّل المعرّف السابق في `used_tokens` لمنع إعادة إصداره لاحقًا.
+    /// - سجّل الرمز الجديد كنشط، وإذا أبطل رمزًا نشطًا سابقًا فامنَع إعادة إصدار المعرّف السابق لاحقًا.
     pub fn issue_password_reset(
         &mut self,
         _user_id: u64,
         _id: &str,
     ) -> Result<ScopedToken<PasswordResetScope>, ModernAuthError> {
-        todo!(
-            "تحقق من عدم فراغ id، ارفض المستهلَك بـ TokenAlreadyConsumed والنشط المكرر بـ DuplicateRecoveryToken، وسجّل الرمز السابق المبطَل في used_tokens"
-        )
+        todo!("أكمل issue_password_reset وفق المواصفة")
     }
 
     /// يستهلك رمز [`EmailVerifyScope`] النشط في هذه الخدمة مرة واحدة فقط ويعيد `user_id` دون رفع `session_version`.
@@ -304,20 +300,16 @@ impl RecoveryService {
         &mut self,
         _token: ScopedToken<EmailVerifyScope>,
     ) -> Result<u64, ModernAuthError> {
-        todo!(
-            "تحقق من وجود token.token_id في active_email_verifies، أزله، وأدرجه في used_tokens ثم أعد user_id"
-        )
+        todo!("أكمل complete_email_verify وفق المواصفة")
     }
 
     /// يستهلك رمز [`PasswordResetScope`] النشط في هذه الخدمة مرة واحدة فقط، ويرفع `session_version`
-    /// بمقدار 1 (من 1 إلى 2...)، ويعيد الإصدار الجديد.
+    /// بمقدار 1 (من 1 إلى 2...) بأمان من الفيض، ويعيد الإصدار الجديد.
     pub fn complete_password_reset(
         &mut self,
         _token: ScopedToken<PasswordResetScope>,
     ) -> Result<u64, ModernAuthError> {
-        todo!(
-            "تحقق من active_password_resets، استهلك الرمز في used_tokens وارفع session_versions[user_id] بـ saturating_add(1)"
-        )
+        todo!("أكمل complete_password_reset وفق المواصفة")
     }
 }
 
@@ -390,7 +382,7 @@ impl WebAuthnVerifier {
         _cred_id: impl Into<String>,
         _key: StoredPasskey,
     ) -> Result<(), ModernAuthError> {
-        todo!("تحقق من عدم فراغ cred_id وعدم تكراره في credentials ثم أدرجه")
+        todo!("أكمل register_credential وفق المواصفة")
     }
 
     /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة `require_uv`.
@@ -401,7 +393,7 @@ impl WebAuthnVerifier {
         _expected_user_id: u64,
         _require_uv: bool,
     ) -> Result<(), ModernAuthError> {
-        todo!("تحقق من عدم فراغ challenge وعدم تكراره واحفظ PendingChallenge في pending_challenges")
+        todo!("أكمل issue_challenge وفق المواصفة")
     }
 
     /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.
@@ -415,16 +407,15 @@ impl WebAuthnVerifier {
     }
 
     /// يتحقق من تأكيد `WebAuthn` بالترتيب:
-    /// 1. استهلاك التحدّي لمرة واحدة أولًا من `pending_challenges` (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
-    /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` عبر `lab_ct_eq` (`RpIdHashMismatch`).
-    /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند `pending.require_uv` (`UserVerificationRequired`).
-    /// 4. تطابق `claimed_user_id == pending.expected_user_id`، وجود `credential_id` (`UnknownCredential`)،
-    ///    عدم تجميد المفتاح (`CredentialFrozen`)، وتطابق `owner_user_id == pending.expected_user_id` (`CredentialOwnerMismatch`).
-    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط إذا كان `is_synced_passkey == true`،
-    ///    وإلا إذا كان `input.sign_count <= stored.last_sign_count` فجمّد المفتاح (`stored.frozen = true`)
-    ///    وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
+    /// 1. استهلاك التحدّي لمرة واحدة أولًا (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
+    /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` (`RpIdHashMismatch`).
+    /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
+    /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي، ووجود `credential_id` (`UnknownCredential`)،
+    ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
+    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`is_synced_passkey == true`)،
+    ///    وإلا عند عدم تقدّم العدّاد جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
     pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-        todo!("طبّق خطوات التحقق المحصَّنة لـ WebAuthnVerifier دون unwrap أو panic")
+        todo!("أكمل verify_assertion وفق المواصفة")
     }
 }
 
@@ -451,9 +442,9 @@ impl TotpReplayGuard {
         self.last_accepted_step.get(&user_id).copied()
     }
 
-    /// يقبل `time_step` فقط إذا كان ضمن `[current_step.saturating_sub(max_skew), current_step.saturating_add(max_skew)]`
-    /// (وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة) وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم
-    /// (وإلا [`ModernAuthError::TotpReplayDetected`]).
+    /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف `[current_step - max_skew, current_step + max_skew]`
+    /// بحساب مشبَع يمنع الفيض (وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة)
+    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`ModernAuthError::TotpReplayDetected`]).
     pub fn accept_step(
         &mut self,
         _user_id: u64,
@@ -461,7 +452,7 @@ impl TotpReplayGuard {
         _current_step: u64,
         _max_skew: u64,
     ) -> Result<(), ModernAuthError> {
-        todo!("تحقق من حدود الانحراف بحساب مشبَع ثم ارفض time_step <= last_accepted_step")
+        todo!("أكمل TotpReplayGuard::accept_step وفق المواصفة")
     }
 }
 
@@ -490,7 +481,7 @@ impl RememberMeStore {
         Self::default()
     }
 
-    /// يُصدر كوكي `selector:validator` ويخزّن `lab_hash_validator(validator)` فقط.
+    /// يُصدر كوكي `selector:validator` ويخزّن تجزئة `validator` فقط دون نصّه الصريح.
     /// ارفض `selector` أو `validator` الفارغين أو المحتويين على أي بايت خارج قائمة سماح
     /// `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:` (`0x21`, `0x23..=0x2B`, `0x2D..=0x39`,
     /// `0x3C..=0x5B`, `0x5D..=0x7E` — فيُرفض `"` و`,` و`\` و`;` و`:` ومسافات/تحكم و`0x7F` وغير ASCII)
@@ -501,31 +492,27 @@ impl RememberMeStore {
         _selector: impl Into<String>,
         _validator: &str,
     ) -> Result<String, ModernAuthError> {
-        todo!(
-            "تحقق من صلاحية selector و validator وعدم تكرار selector وخزّن التجزئة وأعد selector:validator"
-        )
+        todo!("أكمل RememberMeStore::issue وفق المواصفة")
     }
 
     /// يتحقق من كوكي `selector:validator`:
     /// - يحلّل الكوكي ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedRememberMeCookie`).
     /// - يبحث بـ `selector` (`UnknownRememberMeSelector`).
-    /// - يقارن `lab_hash_validator(provided_validator)` بالمخزَّن بزمن ثابت (`lab_ct_eq`).
+    /// - يقارن تجزئة `validator` بالمخزَّن بزمن ثابت.
     /// - عند عدم التطابق: يُبطل **جميع** جلسات هذا المستخدم ويعيد `RememberMeTheftDetected { user_id }`.
     /// - عند تطابق `new_validator` مع القيمة الحالية: يرفض التدوير الذاتي بـ `RememberMeValidatorReused` دون إبطال الجلسة.
-    /// - عند النجاح: يدوّر `validator_hash` إلى `lab_hash_validator(new_validator)` ويعيد `Ok((user_id, new_cookie))`.
+    /// - عند النجاح: يدوّر تجزئة `validator` إلى قيمة `new_validator` ويعيد `Ok((user_id, new_cookie))`.
     pub fn verify_and_rotate(
         &mut self,
         _cookie: &str,
         _new_validator: &str,
     ) -> Result<(u64, String), ModernAuthError> {
-        todo!(
-            "تحقق بزمن ثابت، ارفض التدوير الذاتي، دوّر عند النجاح، وأبطل جميع جلسات المستخدم عند السرقة"
-        )
+        todo!("أكمل RememberMeStore::verify_and_rotate وفق المواصفة")
     }
 
     /// يعيد عدد جلسات «تذكّرني» النشطة للمستخدم.
     pub fn active_sessions_for_user(&self, _user_id: u64) -> usize {
-        todo!("احسب عدد السجلات التي ينتمي فيها record.user_id == user_id")
+        todo!("أكمل active_sessions_for_user وفق المواصفة")
     }
 }
 
@@ -555,7 +542,7 @@ impl OAuthMixUpGuard {
     }
 
     /// يسجّل بداية تدفق `OAuth` بربط `state` بـ `session_id` والمصدِر المتوقَّع `expected_issuer`.
-    /// ارفض القيم الفارغة بعد `trim()` بـ [`ModernAuthError::EmptyTokenOrParameter`]
+    /// ارفض القيم الفارغة بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`]
     /// وارفض تكرار `state` النشط بـ [`ModernAuthError::DuplicateOAuthState`].
     pub fn start_flow(
         &mut self,
@@ -563,12 +550,12 @@ impl OAuthMixUpGuard {
         _session_id: impl Into<String>,
         _expected_issuer: impl Into<String>,
     ) -> Result<(), ModernAuthError> {
-        todo!("تحقق من عدم فراغ state و session_id و expected_issuer وعدم تكرار state واحفظها")
+        todo!("أكمل OAuthMixUpGuard::start_flow وفق المواصفة")
     }
 
     /// يستهلك `state` لمرة واحدة أولًا (`UnknownOAuthState`) حتى عند الفشل:
-    /// - يتحقق من تطابق `session_id` عبر `lab_ct_eq` -> `OAuthSessionMismatch`.
-    /// - إذا كان `received_iss` يساوي `None` أو فارغًا بعد `trim()` -> `MissingIssuer`.
+    /// - يتحقق من تطابق `session_id` بزمن ثابت -> `OAuthSessionMismatch`.
+    /// - إذا كان `received_iss` يساوي `None` أو فارغًا بعد التشذيب -> `MissingIssuer`.
     /// - إذا لم يطابق `expected_issuer` حرفيًا (بما في ذلك الشرطة المائلة اللاحقة) -> `IssuerMismatch`.
     /// - وإلا يعيد `Ok(expected_issuer)`.
     pub fn verify_callback(
@@ -577,7 +564,7 @@ impl OAuthMixUpGuard {
         _session_id: &str,
         _received_iss: Option<&str>,
     ) -> Result<String, ModernAuthError> {
-        todo!("استهلك state وتحقق من الجلسة ومن معرّف المصدِر iss حرفيًا وفق RFC 9207")
+        todo!("أكمل OAuthMixUpGuard::verify_callback وفق المواصفة")
     }
 }
 
