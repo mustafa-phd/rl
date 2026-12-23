@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hint::black_box;
 
+pub use secret_primitives::CtDigest32;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
@@ -29,12 +30,12 @@ fn compute_api_key_mac(
     env_prefix: &str,
     key_id: &str,
     secret: &str,
-) -> [u8; 32] {
+) -> CtDigest32 {
     let msg = Zeroizing::new(
         pae_encode(&[env_prefix.as_bytes(), key_id.as_bytes(), secret.as_bytes()])
             .expect("PAE encoding of API key components cannot overflow usize"),
     );
-    compute_hs256_mac(pepper.as_bytes(), &msg)
+    CtDigest32::new(compute_hs256_mac(pepper.as_bytes(), &msg))
 }
 
 /// أخطاء تحليل والتحقق من مفاتيح API.
@@ -129,7 +130,7 @@ pub struct ApiKeyRecord {
     pub key_id: String,
     pub owner_id: String,
     pub env_prefix: String,
-    pub digest: [u8; 32],
+    pub digest: CtDigest32,
     pub scopes: HashSet<String>,
     pub expires_at_unix: Option<u64>,
     pub revoked: bool,
@@ -223,7 +224,7 @@ impl ApiKeyStore {
 
         let Some(record) = self.records.get(parsed.key_id) else {
             // مقارنة وهمية ثابتة الزمن عند غياب key_id لإخفاء وجود المفتاح وإرجاع خطأ واحد معتم
-            let dummy_digest = [0u8; 32];
+            let dummy_digest = CtDigest32::new([0u8; 32]);
             black_box(candidate.ct_eq(&dummy_digest));
             return Err(ApiKeyError::InvalidKey);
         };
@@ -654,6 +655,7 @@ mod tests {
         use rl_test_utils::assert_zeroize_on_drop;
         assert_zeroize_on_drop::<ApiKeyPepper>();
         assert_zeroize_on_drop::<IssuedApiKey>();
+        assert_zeroize_on_drop::<CtDigest32>();
 
         let mut pepper = ApiKeyPepper::new([0x99; 32]);
         assert_eq!(format!("{pepper:?}"), "ApiKeyPepper([REDACTED])");
@@ -673,6 +675,35 @@ mod tests {
         assert!(parsed_dbg.contains("[REDACTED]"));
         assert!(!parsed_dbg.contains(parsed.secret));
         assert!(!parsed_dbg.contains(key.expose_once()));
+
+        let record = store.records.get("t1").unwrap();
+        let record_dbg = format!("{record:?}");
+        assert!(record_dbg.contains("digest: CtDigest32([REDACTED])"));
+        assert!(record_dbg.contains("t1"));
+        assert!(record_dbg.contains("ci-bot"));
+        assert!(record_dbg.contains("sk_test"));
+        let raw_decimal = format!("{:?}", record.digest.as_bytes());
+        assert!(!record_dbg.contains(&raw_decimal));
+        let raw_hex_lower: String = record
+            .digest
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let raw_hex_upper = raw_hex_lower.to_ascii_uppercase();
+        assert!(!record_dbg.contains(&raw_hex_lower));
+        assert!(!record_dbg.contains(&raw_hex_upper));
+        for chunk in record.digest.as_bytes().as_chunks::<4>().0 {
+            let chunk_hex_lower = format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                chunk[0], chunk[1], chunk[2], chunk[3]
+            );
+            let chunk_hex_upper = chunk_hex_lower.to_ascii_uppercase();
+            assert!(!record_dbg.contains(&chunk_hex_lower));
+            assert!(!record_dbg.contains(&chunk_hex_upper));
+            let chunk_decimal = format!("{}, {}, {}, {}", chunk[0], chunk[1], chunk[2], chunk[3]);
+            assert!(!record_dbg.contains(&chunk_decimal));
+        }
 
         let store_dbg = format!("{store:?}");
         assert!(store_dbg.contains("[REDACTED]"));
