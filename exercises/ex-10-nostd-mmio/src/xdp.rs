@@ -179,6 +179,12 @@ mod tests {
         trunc_vlan[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         assert_eq!(xdp_filter_packet(&trunc_vlan), XdpAction::Drop);
 
+        // وسم VLAN ثانٍ مبتور (14B Ethernet + 4B وسم أول + 2B فقط من الوسم الثاني) -> Drop (Fail-Closed)
+        let mut trunc_second_vlan = [0u8; 20];
+        trunc_second_vlan[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+        trunc_second_vlan[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&trunc_second_vlan), XdpAction::Drop);
+
         // 3 وسوم VLAN متداخلة (تتجاوز MAX_VLAN_TAGS=2) -> Drop (Fail-Closed)
         let mut triple_vlan = [0u8; 32];
         triple_vlan[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
@@ -244,6 +250,20 @@ mod tests {
         let (trunc_icmp_opts, _) = build_ipv4_packet(&[], 6, 1, 0, 23);
         assert_eq!(
             xdp_filter_packet(&trunc_icmp_opts[..ETH_HLEN + 6 * 4 - 1]),
+            XdpAction::Drop
+        );
+
+        // بروتوكول ICMPv6 (58) داخل IPv6 سليم -> Pass، لكن المبتور أو ذو الإصدار الخاطئ -> Drop
+        let (icmpv6, len_icmpv6) = build_ipv6_packet(&[], 58, 0, 23);
+        assert_eq!(xdp_filter_packet(&icmpv6[..len_icmpv6]), XdpAction::Pass);
+        assert_eq!(
+            xdp_filter_packet(&icmpv6[..ETH_HLEN + IPV6_HLEN - 1]),
+            XdpAction::Drop
+        );
+        let mut bad_icmpv6_ver = icmpv6;
+        bad_icmpv6_ver[ETH_HLEN] = 5 << 4;
+        assert_eq!(
+            xdp_filter_packet(&bad_icmpv6_ver[..len_icmpv6]),
             XdpAction::Drop
         );
 
