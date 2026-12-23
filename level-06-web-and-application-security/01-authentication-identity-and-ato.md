@@ -153,13 +153,54 @@ fn main() {
 }
 ```
 
-### تفكيك صياغة Rust الأمنية من المبادئ الأولى
+### تفكيك صياغة Rust الأمنية من المبادئ الأولى (تمهيد مستقل بلا اعتماد على مستويات أخرى)
 
-- **`AuthSession<State>` المحصّنة بـ `Typestate` (`PhantomData<fn() -> State>` + `mod sealed` داخل `mod auth`):** بحصر حقول الجلسة داخل `mod auth` وختم `AuthState: sealed::Sealed`، يستحيل تزوير حالة مصادقة خارجية أو بناء `AuthSession<MfaVerified>` دون المرور ببوابة `verify_mfa` (لتفاصيل `PhantomData<fn() -> S>` والتباين وآليات الإغلاق الأربع راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
-- **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
+يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم مختبر `ex-06-web-security`:
+
+| التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
+| --- | --- | --- |
+| `mod sealed { pub trait Sealed {} }` | يختم السمة `AuthState: sealed::Sealed` داخل وحدة `auth` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية كتابة `impl AuthState for FakeMfa {}` وتجاوز `MFA` |
+| `pub struct MfaVerified(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct MfaVerified;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
+| `PhantomData<fn() -> State>` | يربط النوع `AuthSession<State>` بالحالة دون امتلاك قيمة من `State` | `PhantomData<State>` يزعم ملكية `State` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
+| `fmt::Debug` و `fmt::Display` على `Secret<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
+
+- **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يدمّر `AuthSession<PasswordVerified>` فورًا ويمنع إعادة استخدام رمز `pre-mfa-*` القديم بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
+- **متى ينكشف السرّ في `Secret<T>`؟** عبر دالة صريحة واحدة فقط مثل `expose_secret(&self) -> &T` تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
+- **مثال مستقل على حجب `Secret<T>` في `Debug` و`Display`:**
+
+```rust
+use std::fmt;
+
+struct Secret<T>(T);
+
+impl<T> Secret<T> {
+    fn new(val: T) -> Self { Self(val) }
+    fn expose_secret(&self) -> &T { &self.0 }
+}
+
+impl<T> fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<T> fmt::Display for Secret<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+fn main() {
+    let tok = Secret::new("sk_live_secret_token");
+    assert_eq!(format!("{tok:?}"), "[REDACTED]");
+    assert_eq!(format!("{tok}"), "[REDACTED]");
+    assert_eq!(*tok.expose_secret(), "sk_live_secret_token");
+}
+```
+
 - **مقارنة `OTP` الإنتاجية بـ `subtle` وثوابت فك تشفير `JWT` الصارم:**
-  - استخدم `subtle::ConstantTimeEq` للمقارنات السرية (`verify_otp_ct` أدناه) بدل المقارنات المعتادة.
-  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية — راجع التنفيذ المرجعي الكامل في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+  - استخدم `subtle::ConstantTimeEq` للمقارنات السرية (`verify_otp_ct` أدناه) بدل المقارنات المعتادة التي تتوقّف مبكرًا عند أول بايت مختلف.
+  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية (وللتعمّق الاختياري في تفاصيل `Axum`/`JWKS` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 
 مثال مقارنة `OTP` الإنتاجية بزمن ثابت عبر `subtle::ConstantTimeEq`:
 

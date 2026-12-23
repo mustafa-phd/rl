@@ -255,7 +255,7 @@ pub enum DosError {
     DeclaredLengthOutOfBounds,
     /// حجم المخرجات المفكوك ضغطها يتجاوز السقف المطلق `max_output`.
     OutputExceedsCap,
-    /// نسبة التضخّم تتجاوز `max_ratio` (وفق ضرب آمن من الفيض: `output_bytes > compressed_bytes.max(1).saturating_mul(max_ratio)` أو ضرب `u128`).
+    /// نسبة التضخّم تتجاوز `max_ratio` (بحساب آمن من الفيض والقصّ العشري مع معاملة المدخل الصفري كمقام مساوٍ لـ `1`).
     RatioExceeded,
 }
 
