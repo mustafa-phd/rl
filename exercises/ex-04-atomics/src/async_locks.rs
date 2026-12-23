@@ -18,11 +18,21 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-/// أضف `_value` إلى المتجه المحمي بـ `Mutex` وأعد الطول الجديد عبر نقطة تعليق `.await` دون كسر `Send`.
+/// أضف `_value` إلى المتجه المحمي بـ `Mutex`، ثم حرّر حارس القفل (`MutexGuard`) قبل
+/// استدعاء `.await` على `_yield_point` وأعد الطول الجديد مع الحفاظ على `Send`.
 ///
 /// - يجب أن يبقى الـ `Future` الناتج محققًا لقيد `Send` (لا يجوز احتجاز حارس القفل عبر `.await`).
-pub async fn push_and_len_send(_data: Arc<Mutex<Vec<u32>>>, _value: u32) -> usize {
-    todo!("حدّث المتجه وأعد طوله عبر نقطة async مع الحفاظ على Send")
+/// - يتحقّق الاختبار من تعليق التنفيذ (`Poll::Pending`) ومن تحرير القفل (`try_lock().is_ok()`)
+///   أثناء التعليق قبل الاستئناف إلى `Poll::Ready`.
+pub async fn push_and_len_send<F>(
+    _data: Arc<Mutex<Vec<u32>>>,
+    _value: u32,
+    _yield_point: F,
+) -> usize
+where
+    F: Future<Output = ()> + Send,
+{
+    todo!("حدّث المتجه وحرّر MutexGuard قبل _yield_point.await ثم أعد الطول الجديد")
 }
 
 /// مجمّع إطارات آمن للإلغاء (`Cancel-Safe`) يحفظ البايتات الجزئية في مخزن خارجي
@@ -128,12 +138,21 @@ mod tests {
         fut
     }
 
-    fn poll_once_or_until_ready<F: Future>(fut: F) -> F::Output {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            if let Poll::Ready(val) = fut.as_mut().poll(&mut cx) {
-                return val;
+    #[derive(Default)]
+    struct YieldOnce {
+        yielded: bool,
+    }
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.yielded {
+                Poll::Ready(())
+            } else {
+                self.yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
             }
         }
     }
@@ -141,10 +160,30 @@ mod tests {
     #[test]
     fn push_and_len_send_releases_mutex_guard_before_await() {
         let data = Arc::new(Mutex::new(vec![10, 20]));
-        let fut = assert_send(push_and_len_send(Arc::clone(&data), 99));
-        let new_len = poll_once_or_until_ready(fut);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = std::pin::pin!(assert_send(push_and_len_send(
+            Arc::clone(&data),
+            99,
+            YieldOnce::default(),
+        )));
 
-        assert_eq!(new_len, 3);
+        assert_eq!(
+            fut.as_mut().poll(&mut cx),
+            Poll::Pending,
+            "يجب أن يعلّق الـ Future عند _yield_point.await في الاستطلاع الأول"
+        );
+        {
+            let guard = data
+                .try_lock()
+                .expect("يجب تحرير MutexGuard قبل التعليق عند .await");
+            assert_eq!(
+                *guard,
+                vec![10, 20, 99],
+                "يجب إضافة القيمة وتحرير القفل قبل التعليق عند _yield_point.await"
+            );
+        }
+
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(3));
         assert_eq!(*data.lock().expect("mutex not poisoned"), vec![10, 20, 99]);
     }
 
