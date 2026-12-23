@@ -105,6 +105,69 @@ mod tests {
     use crate::{assert_crate_safety_invariants, verify_unique_fn_calls};
     use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
 
+    const DRILL01_DRIVER_SRC: &str = r#"
+use core::fmt::Write;
+
+fn main() {
+    let mut log = ex10_drill01::TinyLog::new();
+    ex10_drill01::format_boot_tag(&mut log, 3).expect("format_boot_tag must succeed");
+    assert_eq!(log.as_str(), "cpu=3:ok");
+
+    let mut full = ex10_drill01::TinyLog::new();
+    assert_eq!(full.write_str("0123456789abcdef0123456789abcdef"), Ok(()));
+    assert_eq!(full.write_str("!"), Err(core::fmt::Error));
+}
+"#;
+
+    fn is_borrowed_u8_slice_sig(sig_compact: &str) -> bool {
+        let Some(rest) = sig_compact.strip_prefix("fnextract_l3_header") else {
+            return false;
+        };
+        let (lifetime, params_and_ret) = if let Some(after_lt) = rest.strip_prefix("<'") {
+            let Some((lt_name, tail)) = after_lt.split_once('>') else {
+                return false;
+            };
+            if lt_name.is_empty()
+                || !lt_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return false;
+            }
+            (Some(lt_name), tail)
+        } else {
+            (None, rest)
+        };
+        let Some((params, ret)) = params_and_ret.split_once("->") else {
+            return false;
+        };
+        let Some(inner_params) = params.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+            return false;
+        };
+        let Some((_, param_ty)) = inner_params.split_once(':') else {
+            return false;
+        };
+        match lifetime {
+            Some(lt) => {
+                let expected = format!("&'{lt}[u8]");
+                param_ty == expected
+                    && (ret == format!("Option<{expected}>")
+                        || ret == format!("core::option::Option<{expected}>"))
+            }
+            None => {
+                let param_ok = matches!(param_ty, "&[u8]" | "&'_[u8]");
+                let ret_ok = matches!(
+                    ret,
+                    "Option<&[u8]>"
+                        | "Option<&'_[u8]>"
+                        | "core::option::Option<&[u8]>"
+                        | "core::option::Option<&'_[u8]>"
+                );
+                param_ok && ret_ok
+            }
+        }
+    }
+
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let parsed = ParsedSource::parse(raw_src)?;
 
@@ -116,7 +179,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.contains_path(&["core", "fmt"]) {
+                if !parsed.contains_use_or_path_prefix(&["core", "fmt"]) {
                     return Err(
                         "انتهاك اعتماد `core`: يجب استخدام `core::fmt` بدل `std::fmt` في التدريب 01."
                             .to_string(),
@@ -128,30 +191,36 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let sig_ok = parsed.fn_body("format_boot_tag").is_some_and(|b| {
-                    b.sig_compact() == "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->fmt::Result"
-                });
+                let fmt_fn = parsed.unique_fn_body(file_name, "format_boot_tag")?;
+                let sig = fmt_fn.sig_compact();
+                let sig_ok = fmt_fn.is_pub()
+                    && matches!(
+                        sig.as_str(),
+                        "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->fmt::Result"
+                            | "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->core::fmt::Result"
+                    );
                 if !sig_ok {
                     return Err(
-                        "انتهاك توقيع الدالة: يجب الإبقاء على `pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result`."
+                        "انتهاك توقيع الدالة: يجب الإبقاء على `pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result` (أو `core::fmt::Result`)."
                             .to_string(),
                     );
                 }
             }
             "02_rust2024_unsafe_attr.rs" => {
-                if !parsed.has_unsafe_attr("no_mangle", None) {
+                let xdp_fn = parsed.unique_fn_body(file_name, "xdp_status_code")?;
+                if !xdp_fn.has_unsafe_attr("no_mangle", None) {
                     return Err(
-                        "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(no_mangle)]` في التدريب 02."
+                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(no_mangle)]` مباشرةً فوق `xdp_status_code` في التدريب 02."
                             .to_string(),
                     );
                 }
-                if !parsed.has_unsafe_attr("link_section", Some(".text")) {
+                if !xdp_fn.has_unsafe_attr("link_section", Some(".text")) {
                     return Err(
-                        "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(link_section = \".text\")]` في التدريب 02."
+                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(link_section = \".text\")]` مباشرةً فوق `xdp_status_code` في التدريب 02."
                             .to_string(),
                     );
                 }
-                if !parsed.has_extern_fn("C", "xdp_status_code", true) {
+                if !xdp_fn.is_pub() || !xdp_fn.has_extern_abi("C") {
                     return Err(
                         "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
                             .to_string(),
@@ -220,27 +289,23 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let apply_body = parsed.fn_body("apply_sandbox");
-                if !apply_body
-                    .as_ref()
-                    .is_some_and(|b| b.has_attr("#[must_use]"))
-                {
+                let apply_body = parsed.unique_fn_body(file_name, "apply_sandbox")?;
+                if !apply_body.has_attr_ident("must_use") {
                     return Err(
                         "انتهاك سمة الانتقال: يجب الإبقاء على `#[must_use]` فوق `apply_sandbox` في التدريب 04."
                             .to_string(),
                     );
                 }
-                if !apply_body.as_ref().is_some_and(|b| {
-                    b.sig_compact() == "fnapply_sandbox(self)->WorkerContext<Sandboxed>"
-                }) {
+                if apply_body.sig_compact() != "fnapply_sandbox(self)->WorkerContext<Sandboxed>" {
                     return Err(
                         "انتهاك انتقال الحالة: يجب الإبقاء على `fn apply_sandbox(self) -> WorkerContext<Sandboxed>`."
                             .to_string(),
                     );
                 }
-                if !parsed.fn_body("run_isolated_worker").is_some_and(|b| {
-                    b.sig_compact() == "fnrun_isolated_worker(ctx:&WorkerContext<Sandboxed>)->u16"
-                }) {
+                let worker_body = parsed.unique_fn_body(file_name, "run_isolated_worker")?;
+                if worker_body.sig_compact()
+                    != "fnrun_isolated_worker(ctx:&WorkerContext<Sandboxed>)->u16"
+                {
                     return Err(
                         "انتهاك توقيع العزل: يجب الإبقاء على `fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16`."
                             .to_string(),
@@ -248,15 +313,12 @@ mod tests {
                 }
             }
             "05_xdp_slice_lifetime_escape.rs" => {
-                if parsed.contains_path(&["Box", "leak"]) {
+                if parsed.contains_path(&["Box", "leak"])
+                    || parsed.contains_path(&["Vec", "leak"])
+                    || parsed.contains_call("leak")
+                {
                     return Err(
-                        "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `Box::leak` في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                if parsed.contains_path(&["Vec", "leak"]) {
-                    return Err(
-                        "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `Vec::leak` في التدريب 05."
+                        "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `leak` (`Box::leak` أو `Vec::leak` أو `.leak()`) في التدريب 05."
                             .to_string(),
                     );
                 }
@@ -266,9 +328,17 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.contains_call("as_ptr") {
+                let extract_fn = parsed.unique_fn_body(file_name, "extract_l3_header")?;
+                if !is_borrowed_u8_slice_sig(&extract_fn.sig_compact()) {
                     return Err(
-                        "انتهاك تأكيدات الصفرية في النسخ: يجب الإبقاء على فحص هوية المؤشر `.as_ptr()` في التدريب 05."
+                        "انتهاك توقيع الصفرية في النسخ: يجب أن تعيد `extract_l3_header` شريحة مستعارة `Option<&[u8]>` (أو `Option<&'a [u8]>`) من `pkt: &[u8]`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("as_ptr") {
+                    return Err(
+                        "انتهاك تأكيدات الصفرية في النسخ: يجب الإبقاء على فحص هوية المؤشر `.as_ptr()` داخل `main` في التدريب 05."
                             .to_string(),
                     );
                 }
@@ -324,6 +394,76 @@ fn spoof<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
         );
         assert!(bodies[0].contains_ident("buf") && bodies[0].contains_ident("tag"));
 
+        // التدريب 01: قبول `use core::fmt::{self, Write}` و`core::fmt::Result` ورفض `std::fmt` أو إسقاط `pub`
+        let drill01_valid_use = r#"
+#![no_std]
+use core::fmt::{self, Write};
+pub struct TinyLog;
+impl Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_valid_use).is_ok(),
+            "يجب قبول التدريب 01 مع `use core::fmt::{{self, Write}}`"
+        );
+
+        let drill01_valid_qualified = r#"
+#![no_std]
+pub struct TinyLog;
+impl core::fmt::Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> core::fmt::Result { Ok(()) }
+}
+pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> core::fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_valid_qualified)
+                .is_ok(),
+            "يجب قبول التدريب 01 مع المسارات المؤهّلة `core::fmt::Result`"
+        );
+
+        let drill01_missing_core = r#"
+#![no_std]
+use std::fmt::{self, Write};
+pub struct TinyLog;
+impl Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_missing_core)
+                .is_err(),
+            "يجب رفض التدريب 01 عند استخدام `std::fmt` بدل `core::fmt`"
+        );
+
+        let drill01_private_fn = r#"
+#![no_std]
+use core::fmt::{self, Write};
+pub struct TinyLog;
+impl Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_private_fn).is_err(),
+            "يجب رفض التدريب 01 عند إزالة `pub` من `format_boot_tag`"
+        );
+
         // 1) مسار التحايل: تعليق أو نص متعدد الأسطر يحتوي `#[cfg(test)]` قبل كتلة `unsafe` غير موثّقة
         let cfg_test_comment_bypass = r#"
 // #[cfg(test)]
@@ -363,6 +503,22 @@ unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             )
             .is_err(),
             "يجب رفض محاولة إخفاء `unsafe` خلف سلسلة نصية متعددة الأسطر تحتوي `#[cfg(test)]`"
+        );
+
+        let drill03_valid = r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive valid aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) }
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", drill03_valid)
+                .is_ok(),
+            "يجب قبول التدريب 03 عند تغليف العمليات غير الآمنة بتعليق `// SAFETY:`"
         );
 
         // 2) مسار التحايل: دالة وهمية مكررة قبل التعريف الحقيقي
@@ -429,7 +585,7 @@ pub fn read_pair(&self, mask: [u32; 2]) -> [u32; 2] {
             "يجب أن يدعم `unique_fn_body` الفاصلة المنقوطة داخل `[T; N]` في التوقيع"
         );
 
-        // التدريب 02: رفض التزوير النصي أو المقطع/ABI الخاطئ وقبول التوقيع الحقيقي فقط
+        // التدريب 02: رفض التزوير النصي أو السمات الوهمية على دالة أخرى أو المقطع/ABI الخاطئ
         let drill02_spoofed_str = r##"
 fn main() {
     let _ = "#[unsafe(no_mangle)] #[unsafe(link_section = \".text\")] pub extern \"C\" fn xdp_status_code";
@@ -438,6 +594,24 @@ fn main() {
         assert!(
             verify_drill_source_invariants("02_rust2024_unsafe_attr.rs", drill02_spoofed_str)
                 .is_err()
+        );
+
+        let drill02_decoy_attr_elsewhere = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn decoy_symbol() -> u32 { 0 }
+
+pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
+    u32::from(allow)
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_unsafe_attr.rs",
+                drill02_decoy_attr_elsewhere,
+            )
+            .is_err(),
+            "يجب رفض وضع سمات `#[unsafe(...)]` على دالة وهمية بدل `xdp_status_code`"
         );
 
         let drill02_wrong_section = r#"
@@ -476,6 +650,103 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
         assert!(
             verify_drill_source_invariants("02_rust2024_unsafe_attr.rs", drill02_valid).is_ok()
         );
+
+        // التدريب 04: قبول `#[must_use]` و`#[must_use = "..."]` ورفض الدالة الوهمية المكرّرة
+        let drill04_valid = r#"
+pub struct Unverified(());
+pub struct Sandboxed(());
+struct WorkerContext<S>(core::marker::PhantomData<fn() -> S>);
+impl WorkerContext<Unverified> {
+    #[must_use = "must use sandboxed context"]
+    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+}
+fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { let _ = ctx; 0 }
+"#;
+        assert!(
+            verify_drill_source_invariants("04_sealed_sandbox_typestate.rs", drill04_valid).is_ok(),
+            "يجب قبول التدريب 04 مع `#[must_use = \"...\"]`"
+        );
+
+        let drill04_duplicate_decoy = r#"
+pub struct Unverified(());
+pub struct Sandboxed(());
+mod decoy {
+    #[must_use]
+    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+}
+impl WorkerContext<Unverified> {
+    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+}
+fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { let _ = ctx; 0 }
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "04_sealed_sandbox_typestate.rs",
+                drill04_duplicate_decoy
+            )
+            .is_err(),
+            "يجب رفض الدالة الوهمية المكرّرة لـ `apply_sandbox` في التدريب 04"
+        );
+
+        // التدريب 05: قبول العمر الضمني أو `'a` ورفض `v.leak()` أو إرجاع `Vec<u8>` أو `as_ptr` خارج `main`
+        let drill05_valid_elided = r#"
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
+fn main() {
+    let l3 = extract_l3_header(&stub_frame).unwrap();
+    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
+}
+"#;
+        assert!(
+            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_valid_elided)
+                .is_ok(),
+            "يجب قبول التدريب 05 بالعمر الضمني واستدعاء `as_ptr` داخل `assert_eq!`"
+        );
+
+        let drill05_valid_explicit_lt = r#"
+fn extract_l3_header<'a>(pkt: &'a [u8]) -> Option<&'a [u8]> { stub_body(pkt) }
+fn main() {
+    let l3 = extract_l3_header(&stub_frame).unwrap();
+    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_valid_explicit_lt,
+            )
+            .is_ok(),
+            "يجب قبول التدريب 05 بالعمر الصريح `'a`"
+        );
+
+        let drill05_method_leak_bypass = r#"
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
+    let v = stub_vec(pkt);
+    Some(v.leak())
+}
+fn main() {
+    let l3 = extract_l3_header(&stub_frame).unwrap();
+    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_method_leak_bypass,
+            )
+            .is_err(),
+            "يجب رفض التحايل عبر استدعاء الأسلوب `v.leak()` في التدريب 05"
+        );
+
+        let drill05_decoy_as_ptr = r#"
+fn decoy(x: &[u8]) -> *const u8 { x.as_ptr() }
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
+fn main() { let _ = decoy(&stub_frame); }
+"#;
+        assert!(
+            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_decoy_as_ptr)
+                .is_err(),
+            "يجب رفض نقل فحص `as_ptr()` خارج `main` إلى دالة وهمية في التدريب 05"
+        );
     }
 
     #[test]
@@ -484,7 +755,12 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
         assert_source_guard_self_tests();
 
         DrillSuite::new("ex_10", env!("CARGO_MANIFEST_DIR"))
-            .add_nostd_lib("01_nostd_core_not_std.rs")
+            .add_lib_with_driver(
+                "01_nostd_core_not_std.rs",
+                "ex10_drill01",
+                true,
+                DRILL01_DRIVER_SRC,
+            )
             .binary_drills(&[
                 "02_rust2024_unsafe_attr.rs",
                 "03_unsafe_op_in_unsafe_fn_mmio.rs",
