@@ -50,7 +50,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-02-typestate` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مكتبة آلة حالة المصادقة الصفرية التبعيات (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+- مكتبة آلة حالة المصادقة المعتمدة على `std` و `subtle` فقط للمقارنة ثابتة الزمن (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm

@@ -1,18 +1,44 @@
 //! تدريب 05 — القيود عالية الرتبة على الأعمار (`for<'a>` HRTB / `E0597`).
 //!
-//! المهمة: رفع العمر `'a` إلى رأس الدالة `transform_local<'a, F>` يجعل المستدعي يختار `'a`
-//! بحيث يمتد لما بعد جسم الدالة، فيفشل استعارة `owned` المحلي (`E0597`).
-//! أصلح توقيع `transform_local` باستخدام قيد `for<'a>` دون تعديل `main`.
+//! المهمة: رفع العمر `'a` إلى رأس الدالة `inspect_local_frame<'a, V>` يجعل المستدعي يختار `'a`
+//! بحيث يمتد لما بعد جسم الدالة، فيفشل استعارة المخزن المحلي `normalized` (`E0597`).
+//! أصلح توقيع `inspect_local_frame` باستخدام قيد `for<'a> SliceValidator<'a>` دون تعديل `main`.
 
-fn transform_local<'a, F>(raw: &str, f: F) -> String
+trait SliceValidator<'a> {
+    fn validate(&self, frame: &'a [u8]) -> Result<usize, &'static str>;
+}
+
+struct AsciiPrefixValidator {
+    prefix: &'static [u8],
+}
+
+impl<'a> SliceValidator<'a> for AsciiPrefixValidator {
+    fn validate(&self, frame: &'a [u8]) -> Result<usize, &'static str> {
+        if !frame.starts_with(self.prefix) {
+            return Err("بادئة الإطار غير صالحة");
+        }
+        Ok(frame.len() - self.prefix.len())
+    }
+}
+
+fn inspect_local_frame<'a, V>(raw: &[u8], validator: &V) -> Result<usize, &'static str>
 where
-    F: Fn(&'a str) -> &'a str,
+    V: SliceValidator<'a>,
 {
-    let owned = raw.trim().to_owned();
-    f(&owned).to_owned()
+    let normalized: Vec<u8> = raw
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .map(|b| b.to_ascii_lowercase())
+        .collect();
+    validator.validate(&normalized)
 }
 
 fn main() {
-    let out = transform_local("  rust-2024  ", |s| s.strip_prefix("rust-").unwrap_or(s));
-    assert_eq!(out, "2024");
+    let validator = AsciiPrefixValidator { prefix: b"hdr:" };
+    assert_eq!(inspect_local_frame(b"  HDR: payload  ", &validator), Ok(7));
+    assert_eq!(
+        inspect_local_frame(b"BAD: data", &validator),
+        Err("بادئة الإطار غير صالحة")
+    );
 }
