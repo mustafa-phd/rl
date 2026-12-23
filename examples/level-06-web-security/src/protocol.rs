@@ -994,6 +994,36 @@ fn parse_cache_control(raw: &str) -> Result<Vec<CacheControlDirective>, Protocol
     Ok(directives)
 }
 
+/// يحلّل قيمة ترويسة `Vary` وفق قواعد RFC 9110 Section 12.5.5:
+/// `Vary = #( "*" / field-name )`
+/// مع رفض بايتات التحكم والعناصر الفارغة ورموز التوكن غير الصالحة وفق RFC 9110 Section 5.6.2.
+fn parse_vary(raw: &str) -> Result<HashSet<String>, ProtocolError> {
+    if raw.bytes().any(is_forbidden_cache_control_ctl) {
+        return Err(ProtocolError::CachePolicyViolation);
+    }
+
+    let mut tokens = HashSet::new();
+    for segment in raw.split(',') {
+        let bytes = segment.as_bytes();
+        let Some(start) = bytes.iter().position(|&b| !is_http_ows(b)) else {
+            return Err(ProtocolError::CachePolicyViolation);
+        };
+        let end = bytes
+            .iter()
+            .rposition(|&b| !is_http_ows(b))
+            .expect("non-OWS byte exists");
+        let trimmed_bytes = &bytes[start..=end];
+
+        if trimmed_bytes != b"*" && !trimmed_bytes.iter().all(|&b| is_valid_http_token_byte(b)) {
+            return Err(ProtocolError::CachePolicyViolation);
+        }
+
+        tokens.insert(segment[start..=end].to_ascii_lowercase());
+    }
+
+    Ok(tokens)
+}
+
 /// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
 /// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
 /// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`.
@@ -1006,6 +1036,10 @@ pub fn validate_cache_response_headers(
     let directives = match cache_control {
         Some(raw) => parse_cache_control(raw)?,
         None => Vec::new(),
+    };
+    let vary_tokens = match vary {
+        Some(raw) => parse_vary(raw)?,
+        None => HashSet::new(),
     };
 
     if is_authenticated {
@@ -1042,13 +1076,6 @@ pub fn validate_cache_response_headers(
         }
         return Ok(());
     }
-
-    let vary_tokens: HashSet<String> = vary
-        .unwrap_or("")
-        .split(',')
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
 
     for &hdr in influencing_headers {
         if !vary_tokens.contains(&hdr.to_ascii_lowercase()) {
@@ -2657,6 +2684,83 @@ mod tests {
             ),
             Err(ProtocolError::CachePolicyViolation)
         );
+        // RFC 9110 §12.5.5 Vary strict validation (unauthenticated & authenticated)
+        assert!(
+            validate_cache_response_headers(false, Some("public, max-age=60"), None, &[]).is_ok()
+        );
+        assert!(
+            validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[])
+                .is_ok()
+        );
+        assert!(validate_cache_response_headers(
+            false,
+            Some("public, max-age=60"),
+            Some(" \tAccept-Encoding\t , Accept-Language "),
+            &["Accept-Encoding", "Accept-Language"]
+        )
+        .is_ok());
+        assert!(
+            validate_cache_response_headers(true, Some("no-store, private"), Some("*"), &[])
+                .is_ok()
+        );
+        assert!(validate_cache_response_headers(
+            true,
+            Some("no-store, private"),
+            Some("Accept-Encoding, Accept-Language"),
+            &[]
+        )
+        .is_ok());
+        assert!(validate_cache_response_headers(
+            true,
+            Some("no-store, private"),
+            Some(" \tAccept-Encoding\t , Accept-Language "),
+            &[]
+        )
+        .is_ok());
+        for bad_vary in [
+            // CRLF injection
+            "Accept-Language\r\n",
+            "Accept-Language\r\nX-Injected: 1, Accept-Encoding",
+            "Cookie\r\nSet-Cookie: evil=1",
+            // NUL and control bytes (0x00..=0x1F except HTAB, plus 0x7F)
+            "Accept-Language, bad\x00header",
+            "\x0bAccept-Language",
+            "Accept-Language\x0c",
+            "Accept-Language\x7f",
+            // Empty, OWS-only, leading, trailing, and consecutive commas
+            "",
+            " \t ",
+            ", Accept-Encoding",
+            "Accept-Encoding,",
+            "Accept-Encoding, , Accept-Language",
+            // Invalid RFC 9110 §5.6.2 token characters & non-OWS whitespace
+            "Accept-Encoding Accept-Language",
+            "Accept:Encoding",
+            "Accept/Encoding",
+            "Accept-Encoding;q=1",
+            "Accept-Encoding\u{00A0}",
+        ] {
+            assert_eq!(
+                validate_cache_response_headers(
+                    false,
+                    Some("public, max-age=60"),
+                    Some(bad_vary),
+                    &[]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected unauthenticated Vary violation for {bad_vary:?}"
+            );
+            assert_eq!(
+                validate_cache_response_headers(
+                    true,
+                    Some("no-store, private"),
+                    Some(bad_vary),
+                    &[]
+                ),
+                Err(ProtocolError::CachePolicyViolation),
+                "expected authenticated Vary violation for {bad_vary:?}"
+            );
+        }
     }
 
     #[test]
