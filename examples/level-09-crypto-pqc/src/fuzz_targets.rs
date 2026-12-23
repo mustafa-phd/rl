@@ -11,8 +11,22 @@
 use crate::aead;
 use crate::binary_vm;
 use crate::framing::{self, MAX_PAYLOAD};
+use crate::pqc;
 use crate::tokens;
 use arbitrary::{Arbitrary, Unstructured};
+use std::io::{Cursor, ErrorKind};
+use std::time::{Duration, Instant};
+
+fn take_bounded_bytes<'a>(u: &mut Unstructured<'a>, max_len: usize) -> arbitrary::Result<&'a [u8]> {
+    let bound = u.len().min(max_len);
+    let len = u.int_in_range(0..=bound)?;
+    u.bytes(len)
+}
+
+fn take_bounded_string(u: &mut Unstructured<'_>, max_len: usize) -> arbitrary::Result<String> {
+    let raw = take_bounded_bytes(u, max_len)?;
+    Ok(String::from_utf8_lossy(raw).into_owned())
+}
 
 /// رمز عملية بروتوكول يُولَّد آليًا عبر `#[derive(Arbitrary)]`.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +161,181 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
     }
 }
 
+/// دالة هدف Fuzzing لقارئي الإطارات المحدودين بالتدفّق ([`framing::read_bounded_frame`]
+/// و [`framing::read_bounded_frame_with_deadline`]) فوق `std::io::Cursor` دون أي `thread::sleep`.
+///
+/// تتحقق من ثبات سقف `MAX_FRAME_LEN` وصحة `framing::parse_frame(&buf)` عند النجاح،
+/// وإفراغ `buf` عند الخطأ، وصفر تخصيص (`buf.capacity() == 0`) مع `ErrorKind::TimedOut`
+/// عند تمرير مهلة منقضية مسبقًا.
+pub fn fuzz_read_bounded_frame(data: &[u8]) {
+    let mut cursor = Cursor::new(data);
+    let mut buf = Vec::new();
+    match framing::read_bounded_frame(&mut cursor, &mut buf) {
+        Ok(()) => {
+            assert!(buf.len() <= framing::MAX_FRAME_LEN);
+            let (frame, tail) =
+                framing::parse_frame(&buf).expect("read_bounded_frame output must parse cleanly");
+            assert!(tail.is_empty());
+            assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+            assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
+        }
+        Err(_) => {
+            assert!(buf.is_empty());
+        }
+    }
+
+    let mut future_cursor = Cursor::new(data);
+    let mut future_buf = Vec::new();
+    let future_deadline = Instant::now() + Duration::from_secs(60);
+    match framing::read_bounded_frame_with_deadline(
+        &mut future_cursor,
+        &mut future_buf,
+        future_deadline,
+    ) {
+        Ok(()) => {
+            assert!(future_buf.len() <= framing::MAX_FRAME_LEN);
+            let (frame, tail) = framing::parse_frame(&future_buf)
+                .expect("read_bounded_frame_with_deadline output must parse cleanly");
+            assert!(tail.is_empty());
+            assert_eq!(frame.version, framing::PROTOCOL_VERSION);
+            assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
+        }
+        Err(_) => {
+            assert!(future_buf.is_empty());
+        }
+    }
+
+    let mut expired_cursor = Cursor::new(data);
+    let mut expired_buf = Vec::new();
+    let expired_deadline = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(Instant::now);
+    let err = framing::read_bounded_frame_with_deadline(
+        &mut expired_cursor,
+        &mut expired_buf,
+        expired_deadline,
+    )
+    .expect_err("already-expired deadline must fail with TimedOut");
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    assert!(expired_buf.is_empty());
+    assert_eq!(expired_buf.capacity(), 0);
+}
+
+/// دالة هدف Fuzzing لاشتقاق المفاتيح الهجينة ما بعد الكمّية ([`pqc::derive_hybrid_session_key`]
+/// و [`pqc::combine_hybrid_sha256`]) عبر مدخلات `Unstructured` محدودة السقف.
+///
+/// تتحقق من أخطاء `EmptyDomainLabel` و `EmptyCiphertext` الدقيقة، ومن الحتمية عبر
+/// `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) عند المدخلات الصالحة.
+pub fn fuzz_pqc_kdf(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(suite_bit) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let (suite, other_suite) = if suite_bit {
+        (
+            pqc::SuiteId::X25519MlKem768,
+            pqc::SuiteId::SecP256r1MlKem768,
+        )
+    } else {
+        (
+            pqc::SuiteId::SecP256r1MlKem768,
+            pqc::SuiteId::X25519MlKem768,
+        )
+    };
+    let Ok(classical_shared) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(pqc_shared) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(kem_ciphertext) = take_bounded_bytes(&mut u, 1280) else {
+        return;
+    };
+    let Ok(domain_label) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(info) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+
+    let hkdf_res = pqc::derive_hybrid_session_key(
+        suite,
+        &classical_shared,
+        &pqc_shared,
+        kem_ciphertext,
+        domain_label,
+        info,
+    );
+    if domain_label.is_empty() {
+        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if kem_ciphertext.is_empty() {
+        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
+    } else {
+        let key1 = hkdf_res.expect("valid HKDF inputs must derive a hybrid session key");
+        let key2 = pqc::derive_hybrid_session_key(
+            suite,
+            &classical_shared,
+            &pqc_shared,
+            kem_ciphertext,
+            domain_label,
+            info,
+        )
+        .expect("repeated HKDF derivation must succeed");
+        let key_other_suite = pqc::derive_hybrid_session_key(
+            other_suite,
+            &classical_shared,
+            &pqc_shared,
+            kem_ciphertext,
+            domain_label,
+            info,
+        )
+        .expect("alternate SuiteId HKDF derivation must succeed");
+        assert!(aead::constant_time_eq(key1.as_bytes(), key2.as_bytes()));
+        assert!(!aead::constant_time_eq(
+            key1.as_bytes(),
+            key_other_suite.as_bytes()
+        ));
+    }
+
+    let sha_res = pqc::combine_hybrid_sha256(
+        suite,
+        &classical_shared,
+        &pqc_shared,
+        kem_ciphertext,
+        domain_label,
+    );
+    if domain_label.is_empty() {
+        assert_eq!(sha_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if kem_ciphertext.is_empty() {
+        assert_eq!(sha_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
+    } else {
+        let sha1 = sha_res.expect("valid SHA-256 combiner inputs must derive a hybrid key");
+        let sha2 = pqc::combine_hybrid_sha256(
+            suite,
+            &classical_shared,
+            &pqc_shared,
+            kem_ciphertext,
+            domain_label,
+        )
+        .expect("repeated SHA-256 hybrid derivation must succeed");
+        let sha_other_suite = pqc::combine_hybrid_sha256(
+            other_suite,
+            &classical_shared,
+            &pqc_shared,
+            kem_ciphertext,
+            domain_label,
+        )
+        .expect("alternate SuiteId SHA-256 derivation must succeed");
+        assert!(aead::constant_time_eq(sha1.as_bytes(), sha2.as_bytes()));
+        assert!(!aead::constant_time_eq(
+            sha1.as_bytes(),
+            sha_other_suite.as_bytes()
+        ));
+    }
+}
+
 /// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`
-/// وبدائيات `token_primitives::jwt`) على مدخلات UTF-8 اعتباطية دون `panic!`.
+/// و `PAE` وبدائيات `token_primitives::jwt`) على مدخلات خام ومهيكَلة عبر `Unstructured` دون `panic!`.
 pub fn fuzz_tokens(data: &[u8]) {
     let jws_key = tokens::HmacSigningKey::new([0x5Au8; 32]);
     let policy = tokens::JwsValidationPolicy {
@@ -248,6 +435,211 @@ pub fn fuzz_tokens(data: &[u8]) {
                 assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
                 assert!(hdr.crit.is_none());
             }
+        }
+    }
+
+    // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
+    // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات السياسة الزمنية.
+    let mut u_jws = Unstructured::new(data);
+    if let (
+        Ok(alg_sel),
+        Ok(kid_sel),
+        Ok(typ_sel),
+        Ok(crit_sel),
+        Ok(expected_typ_sel),
+        Ok(now_unix),
+        Ok(leeway_in_bounds),
+        Ok(raw_leeway),
+        Ok(use_structured_claims),
+    ) = (
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u8>(),
+        u_jws.arbitrary::<u64>(),
+        u_jws.arbitrary::<bool>(),
+        u_jws.arbitrary::<u64>(),
+        u_jws.arbitrary::<bool>(),
+    ) {
+        let alg = match alg_sel % 4 {
+            0 | 1 => "HS256".to_string(),
+            2 => "none".to_string(),
+            _ => take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
+        };
+        let kid = match kid_sel % 3 {
+            0 | 1 => policy.pinned_kid.clone(),
+            _ => take_bounded_string(&mut u_jws, 32).unwrap_or_default(),
+        };
+        let typ = match typ_sel % 4 {
+            0 => None,
+            1 => Some("at+jwt".to_string()),
+            2 => Some("JWT".to_string()),
+            _ => Some(take_bounded_string(&mut u_jws, 24).unwrap_or_default()),
+        };
+        let crit = match crit_sel % 4 {
+            0..=2 => None,
+            _ => Some(vec![take_bounded_string(&mut u_jws, 16).unwrap_or_default()]),
+        };
+        let expected_typ = match expected_typ_sel % 3 {
+            0 => None,
+            1 => Some("at+jwt"),
+            _ => Some("JWT"),
+        };
+        let leeway_secs = if leeway_in_bounds {
+            raw_leeway % (tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1)
+        } else {
+            raw_leeway
+        };
+        let fuzzed_policy = tokens::JwsValidationPolicy {
+            expected_iss: policy.expected_iss.clone(),
+            expected_aud: policy.expected_aud.clone(),
+            pinned_kid: policy.pinned_kid.clone(),
+            now_unix,
+            leeway_secs,
+        };
+
+        let header = tokens::JwsHeader {
+            alg,
+            kid,
+            typ,
+            crit,
+        };
+        let claims_bytes: Vec<u8> = if use_structured_claims {
+            let iss = if u_jws.arbitrary::<bool>().unwrap_or(true) {
+                fuzzed_policy.expected_iss.clone()
+            } else {
+                take_bounded_string(&mut u_jws, 32).unwrap_or_default()
+            };
+            let aud = if u_jws.arbitrary::<bool>().unwrap_or(true) {
+                fuzzed_policy.expected_aud.clone()
+            } else {
+                take_bounded_string(&mut u_jws, 32).unwrap_or_default()
+            };
+            let sub = take_bounded_string(&mut u_jws, 32).unwrap_or_default();
+            let iat = u_jws.arbitrary::<u64>().unwrap_or(0);
+            let exp = u_jws.arbitrary::<u64>().unwrap_or(0);
+            let nbf = if u_jws.arbitrary::<bool>().unwrap_or(false) {
+                Some(u_jws.arbitrary::<u64>().unwrap_or(0))
+            } else {
+                None
+            };
+            let claims = tokens::JwtClaims {
+                sub,
+                iss,
+                aud,
+                iat,
+                exp,
+                nbf,
+            };
+            serde_json::to_vec(&claims).unwrap_or_default()
+        } else {
+            take_bounded_bytes(&mut u_jws, 512).unwrap_or(&[]).to_vec()
+        };
+
+        if let Ok(header_json) = serde_json::to_vec(&header) {
+            let header_b64 = tokens::base64url_encode(&header_json);
+            let claims_b64 = tokens::base64url_encode(&claims_bytes);
+            let signing_input = format!("{header_b64}.{claims_b64}");
+            let mac = tokens::compute_hs256_mac(jws_key.as_bytes(), signing_input.as_bytes());
+            let sig_b64 = tokens::base64url_encode(&mac);
+            let signed_token = format!("{signing_input}.{sig_b64}");
+
+            if let Ok(claims) = tokens::verify_jws_hs256_with_typ(
+                &signed_token,
+                &jws_key,
+                &fuzzed_policy,
+                expected_typ,
+            ) {
+                assert!(fuzzed_policy.leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+                assert_eq!(claims.iss, fuzzed_policy.expected_iss);
+                assert_eq!(claims.aud, fuzzed_policy.expected_aud);
+                assert!(
+                    fuzzed_policy.now_unix < claims.exp.saturating_add(fuzzed_policy.leeway_secs)
+                );
+                if let Some(nbf) = claims.nbf {
+                    assert!(
+                        fuzzed_policy
+                            .now_unix
+                            .saturating_add(fuzzed_policy.leeway_secs)
+                            >= nbf
+                    );
+                }
+            }
+        }
+    }
+
+    // 2) مسار PASETO v4.local الواعي بالبنية عبر Unstructured: يختم ويفتح ثم يتحقق من رفض العبث.
+    let mut u_paseto = Unstructured::new(data);
+    if let Ok(nonce) = u_paseto.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() {
+        if let (Ok(plaintext), Ok(footer), Ok(implicit_assertion)) = (
+            take_bounded_bytes(&mut u_paseto, 256),
+            take_bounded_bytes(&mut u_paseto, 128),
+            take_bounded_bytes(&mut u_paseto, 128),
+        ) {
+            if let Ok(sealed) = tokens::seal_paseto_v4_local(
+                &paseto_key,
+                &nonce,
+                plaintext,
+                footer,
+                implicit_assertion,
+            ) {
+                let (opened_pt, opened_footer) =
+                    tokens::open_paseto_v4_local(&paseto_key, &sealed, implicit_assertion)
+                        .expect("sealed PASETO v4.local token must open with matching assertion");
+                assert_eq!(opened_pt.as_slice(), plaintext);
+                assert_eq!(opened_footer.as_slice(), footer);
+
+                let mut tampered_assertion = implicit_assertion.to_vec();
+                tampered_assertion.push(0xFF);
+                assert_eq!(
+                    tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion),
+                    Err(tokens::PrimitiveError::PasetoDecryptionFailed)
+                );
+            }
+        }
+    }
+
+    // 3) اختبار ترميز PAE القياسي والتحقق من صيغة الطول الدقيقة: 8 + sum(8 + piece.len()).
+    let mut u_pae = Unstructured::new(data);
+    if let Ok(piece_count) = u_pae.int_in_range(0..=8usize) {
+        let mut pieces = Vec::with_capacity(piece_count);
+        for _ in 0..piece_count {
+            let Ok(piece) = take_bounded_bytes(&mut u_pae, 128) else {
+                break;
+            };
+            pieces.push(piece);
+        }
+        let encoded =
+            tokens::pae_encode(&pieces).expect("bounded PAE pieces cannot overflow encoded length");
+        let expected_len: usize = 8 + pieces.iter().map(|p| 8 + p.len()).sum::<usize>();
+        assert_eq!(encoded.len(), expected_len);
+        assert_eq!(&encoded[..8], &(pieces.len() as u64).to_le_bytes());
+    }
+
+    // 4) اختبار حساب لحظة الاحتفاظ بإلغاء JWT وحدود هامش الساعة المشبع.
+    let mut u_rev = Unstructured::new(data);
+    if let (Ok(exp), Ok(raw_leeway), Ok(in_bounds)) = (
+        u_rev.arbitrary::<u64>(),
+        u_rev.arbitrary::<u64>(),
+        u_rev.arbitrary::<bool>(),
+    ) {
+        let leeway_secs = if in_bounds {
+            raw_leeway % (tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1)
+        } else {
+            raw_leeway
+        };
+        let res = token_primitives::jwt::revocation_retain_until_unix(exp, leeway_secs);
+        if leeway_secs > tokens::DEFAULT_JWT_MAX_LEEWAY_SECS {
+            assert_eq!(
+                res,
+                Err(tokens::JwtError::ExcessiveLeeway {
+                    leeway_secs,
+                    max_leeway_secs: tokens::DEFAULT_JWT_MAX_LEEWAY_SECS,
+                })
+            );
+        } else {
+            assert_eq!(res, Ok(exp.saturating_add(leeway_secs)));
         }
     }
 }
@@ -725,6 +1117,8 @@ mod tests {
             }
             fuzz_parse_raw(&buf[..len]);
             fuzz_frame_decoder(&buf[..len]);
+            fuzz_read_bounded_frame(&buf[..len]);
+            fuzz_pqc_kdf(&buf[..len]);
             fuzz_tokens(&buf[..len]);
             fuzz_aead_open(&buf[..len]);
             fuzz_protocol_msg(&buf[..len]);
@@ -942,5 +1336,119 @@ mod tests {
             })
         );
         fuzz_parse_binary(&same_page_wx);
+    }
+
+    #[test]
+    fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
+        // مدخلات حتمية تضمن تغطية مسار JWS المهيكَل (ترويسة صالحة ومشوَّهة، مطالبات خام JSON
+        // تشمل nbf: null، ومطالبات مهيكَلة صالحة مع nbf و exp)، ومسار PASETO مع وبدون footer،
+        // ومسار pae_encode، ومسار revocation_retain_until_unix داخل السقف وخارجه وعند u64::MAX.
+        let mut raw_nbf_null_input = [0u8; 64];
+        // alg_sel=0 ("HS256"), kid_sel=0 (pinned), typ_sel=1 ("at+jwt"), crit_sel=0 (None),
+        // expected_typ_sel=1 (Some("at+jwt")), now_unix=0, leeway_in_bounds=1, raw_leeway=10,
+        // use_structured_claims=0 (raw claims bytes)
+        raw_nbf_null_input[0] = 0;
+        raw_nbf_null_input[1] = 0;
+        raw_nbf_null_input[2] = 1;
+        raw_nbf_null_input[3] = 0;
+        raw_nbf_null_input[4] = 1;
+        raw_nbf_null_input[13] = 1;
+        raw_nbf_null_input[14] = 10;
+        raw_nbf_null_input[22] = 0;
+        let nbf_null_json = br#"{"sub":"u","iss":"https://auth.example.internal","aud":"billing-api","iat":1,"exp":9999999,"nbf":null}"#;
+        let mut raw_jws_case = raw_nbf_null_input[..23].to_vec();
+        raw_jws_case.push(nbf_null_json.len() as u8);
+        raw_jws_case.extend_from_slice(nbf_null_json);
+        fuzz_tokens(&raw_jws_case);
+
+        // عينة مهيكَلة بـ use_structured_claims=1 تضمن بلوغ Ok(claims) مع nbf: Some(...) و exp صالح
+        let mut valid_structured_case = Vec::new();
+        valid_structured_case.extend_from_slice(&[0, 0, 1, 0, 1]); // HS256, pinned kid, at+jwt, crit=None, expected=at+jwt
+        valid_structured_case.extend_from_slice(&1_750_000_100u64.to_le_bytes()); // now_unix
+        valid_structured_case.push(1); // leeway_in_bounds = true
+        valid_structured_case.extend_from_slice(&15u64.to_le_bytes()); // raw_leeway -> 15
+        valid_structured_case.push(1); // use_structured_claims = true
+        valid_structured_case.push(1); // iss = expected_iss
+        valid_structured_case.push(1); // aud = expected_aud
+        valid_structured_case.push(4); // sub len
+        valid_structured_case.extend_from_slice(b"u-42");
+        valid_structured_case.extend_from_slice(&1_750_000_000u64.to_le_bytes()); // iat
+        valid_structured_case.extend_from_slice(&1_750_000_600u64.to_le_bytes()); // exp
+        valid_structured_case.push(1); // nbf = Some(...)
+        valid_structured_case.extend_from_slice(&1_750_000_050u64.to_le_bytes()); // nbf
+        fuzz_tokens(&valid_structured_case);
+
+        // عينة تغطي PASETO v4.local بحمولة و footer و implicit_assertion غير فارغة + pae_encode
+        let mut paseto_and_pae_case = vec![0x33u8; tokens::PASETO_V4_LOCAL_NONCE_LEN];
+        paseto_and_pae_case.extend_from_slice(&[
+            5, b'h', b'e', b'l', b'l', b'o', // plaintext
+            3, b'k', b'i', b'd', // footer
+            4, b'b', b'i', b'n', b'd', // implicit_assertion
+        ]);
+        fuzz_tokens(&paseto_and_pae_case);
+
+        // عينات تراجع مباشرة لحالات revocation_retain_until_unix الحدودية (u64::MAX و ExcessiveLeeway)
+        let mut rev_saturating = Vec::new();
+        rev_saturating.extend_from_slice(&u64::MAX.to_le_bytes()); // exp = u64::MAX
+        rev_saturating.extend_from_slice(&30u64.to_le_bytes()); // leeway = 30
+        rev_saturating.push(1); // in_bounds = true
+        fuzz_tokens(&rev_saturating);
+
+        let mut rev_excessive = Vec::new();
+        rev_excessive.extend_from_slice(&1_750_000_000u64.to_le_bytes());
+        rev_excessive.extend_from_slice(&(tokens::DEFAULT_JWT_MAX_LEEWAY_SECS + 1).to_le_bytes());
+        rev_excessive.push(0); // in_bounds = false -> 31 > 30
+        fuzz_tokens(&rev_excessive);
+    }
+
+    #[test]
+    fn fuzz_read_bounded_frame_covers_valid_truncated_oversized_and_expired() {
+        for sample in RAW_REGRESSION_CORPUS {
+            fuzz_read_bounded_frame(sample);
+        }
+
+        let empty_payload_frame =
+            framing::encode_frame(framing::PROTOCOL_VERSION, 0x00, b"").unwrap();
+        fuzz_read_bounded_frame(&empty_payload_frame);
+
+        let max_payload = vec![0xABu8; usize::from(MAX_PAYLOAD)];
+        let max_frame =
+            framing::encode_frame(framing::PROTOCOL_VERSION, 0x0F, &max_payload).unwrap();
+        fuzz_read_bounded_frame(&max_frame);
+
+        // إطار صالح متبوع ببايتات زائدة: يجب أن يقرأ الإطار الأول فقط دون خطأ
+        let mut with_trailing =
+            framing::encode_frame(framing::PROTOCOL_VERSION, 0x05, b"bounded").unwrap();
+        with_trailing.extend_from_slice(b"extra-tail");
+        fuzz_read_bounded_frame(&with_trailing);
+    }
+
+    #[test]
+    fn fuzz_pqc_kdf_covers_empty_errors_determinism_and_suite_separation() {
+        // 1) مدخل فارغ -> domain_label فارغ -> EmptyDomainLabel
+        fuzz_pqc_kdf(&[]);
+
+        // 2) kem_ciphertext فارغ مع domain_label غير فارغ -> EmptyCiphertext
+        let mut empty_ct = vec![1u8]; // suite_bit = true (X25519MlKem768)
+        empty_ct.extend_from_slice(&[0x11u8; 32]); // classical_shared
+        empty_ct.extend_from_slice(&[0x22u8; 32]); // pqc_shared
+        empty_ct.push(0); // kem_ciphertext len = 0
+        empty_ct.push(3); // domain_label len = 3
+        empty_ct.extend_from_slice(b"dom");
+        fuzz_pqc_kdf(&empty_ct);
+
+        // 3) مدخل صالح بالكامل لكلا معرّفي SuiteId -> الحتمية وفصل المجموعات
+        for suite_bit in [0u8, 1u8] {
+            let mut valid = vec![suite_bit];
+            valid.extend_from_slice(&[0x11u8; 32]); // classical_shared
+            valid.extend_from_slice(&[0x22u8; 32]); // pqc_shared
+            valid.push(8); // kem_ciphertext len = 8
+            valid.extend_from_slice(b"mlkem-ct");
+            valid.push(6); // domain_label len = 6
+            valid.extend_from_slice(b"pqc-v1");
+            valid.push(4); // info len = 4
+            valid.extend_from_slice(b"info");
+            fuzz_pqc_kdf(&valid);
+        }
     }
 }
