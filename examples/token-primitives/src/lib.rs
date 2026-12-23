@@ -223,6 +223,20 @@ pub fn compute_hs256_mac(key: &[u8], signing_input: &[u8]) -> [u8; 32] {
     tag
 }
 
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
+/// دون أي تخصيص وسيط لـ `Vec<u8>`، مما يمنع غموض اللصق بين الحقول (`["ab", "c"] != ["a", "bc"]`).
+pub fn compute_hs256_mac_length_prefixed(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts keys of any length");
+    for part in parts {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    let result = mac.finalize().into_bytes();
+    let mut tag = [0u8; 32];
+    tag.copy_from_slice(&result);
+    tag
+}
+
 fn pae_encoded_len(
     piece_lens: impl IntoIterator<Item = usize>,
     piece_count: usize,
@@ -470,6 +484,34 @@ mod tests {
         let mac_b = compute_hs256_mac(&key_b, msg);
         assert_eq!(mac_a1, mac_a2);
         assert_ne!(mac_a1, mac_b);
+    }
+
+    #[test]
+    fn hs256_mac_length_prefixed_matches_concatenated_and_prevents_ambiguity() {
+        let key = [0x5Au8; 32];
+        let parts: [&[u8]; 4] = [b"tenant-a", b"POST", b"/payments", br#"{"amount":500}"#];
+
+        let mut expected_msg = Vec::new();
+        for part in parts {
+            expected_msg.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            expected_msg.extend_from_slice(part);
+        }
+        let expected = compute_hs256_mac(&key, &expected_msg);
+        let streaming = compute_hs256_mac_length_prefixed(&key, &parts);
+        assert_eq!(streaming, expected);
+
+        assert_ne!(
+            compute_hs256_mac_length_prefixed(&key, &[b"ab", b"c"]),
+            compute_hs256_mac_length_prefixed(&key, &[b"a", b"bc"])
+        );
+        assert_eq!(
+            compute_hs256_mac_length_prefixed(&key, &[]),
+            compute_hs256_mac(&key, b"")
+        );
+        assert_ne!(
+            compute_hs256_mac_length_prefixed(&key, &[b""]),
+            compute_hs256_mac_length_prefixed(&key, &[])
+        );
     }
 
     #[test]
