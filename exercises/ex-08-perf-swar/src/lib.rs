@@ -1,4 +1,4 @@
-//! # مختبر المستوى 8: تخطيط الذاكرة، المسار الصفري التخصيص، `SIMD`، وماسحات `SWAR`/`UTF-8`
+//! # مختبر المستوى 8: تخطيط الذاكرة، المسار الصفري التخصيص، `SIMD`، وماسحات `SWAR`/`2-LUT`
 //!
 //! الهدف: إتقان ركائز المستوى 8 الخمس (دروس `8.1` حتى `8.5`) عبر أربع وحدات أساسية
 //! زائد 5 تدريبات تشخيص أخطاء مترجم في `drills/` ومشروع المرحلة غير المحلول في `milestone`
@@ -7,14 +7,14 @@
 //!    عزل سطر الكاش في [`CachePaddedSlot`]، والتحويل إلى `SoA` عبر [`ParticleAos`]/[`ParticleSoa`]
 //!    و[`update_positions_soa`].
 //! 2. **وحدة [`zero_copy`] (دروس 8.2، 8.3، 8.5):** القياس الدقيق [`measure_ns_per_iter`]،
-//!    إعادة استخدام المخازن [`append_csv_reuse`]، الاستعارة الصفرية [`sanitize_tabs`]،
+//!    إعادة استخدام المخازن [`format_kv_pairs_reuse`]، الاستعارة الصفرية [`sanitize_tabs`]،
 //!    وفهرسة الشريط المسطّح الصفري النسخ [`scan_flat_tape`] ([`TokenKind`]، [`Token`]).
-//! 3. **وحدة [`simd`] (درس 8.4):** الضرب النقطي الصديق للتحويل التلقائي [`dot_product_auto_simd`]،
-//!    وجمع الشرائح مع رفع فحص ميزة العتاد وقت التشغيل [`add_slices_i32_simd`].
+//! 3. **وحدة [`simd`] (درس 8.4):** مربع المسافة الإقليدية الصديق للتحويل التلقائي [`squared_l2_distance_auto_simd`]،
+//!    والحد الأقصى الموقَّع للشرائح مع رفع فحص ميزة العتاد وقت التشغيل [`max_slices_i32_simd`].
 //!    هذه هي الوحدة الوحيدة المسموح لها بـ `unsafe` المعزول خلف واجهة آمنة وتوثيق `// SAFETY:`.
-//! 4. **وحدة [`swar_parsers`] (درس 8.5):** بدائيات `SWAR` المحمولة [`eq_mask_u64`] و[`prefix_xor`]،
-//!    عدّ الفواصل الهيكلية [`count_structural_commas`]، قناع التهريب [`compute_escaped_mask_u64`]،
-//!    وخطوة/مُحقِّق `UTF-8` المحمول بخوارزمية Keiser-Lemire 3-LUT ([`utf8_3lut_step`]، [`validate_utf8_3lut`]).
+//! 4. **وحدة [`swar_parsers`] (درس 8.5):** بدائيات `SWAR` المحمولة [`delim_pair_mask_u64`] و[`prefix_or_u8`]،
+//!    عدّ الفواصل الهيكلية [`count_structural_commas`]، قناع نطاق التعليقات [`comment_span_mask_u64`]،
+//!    وخطوة/مُحقِّق رموز `HTTP` (`RFC 9110`) بجدولَي Nibble ([`http_tchar_2lut_step`]، [`validate_http_token_2lut`]).
 //! 5. **تدريبات تشخيص المترجم (`drills/`):** 5 ملفات مستقلة تفشل عمدًا على أخطاء المحاذاة و `#[target_feature]`
 //!    وذيل الشرائح والتقاط `FnMut` و `#[repr(C, packed)]`، يُتحقّق منها عبر `drills_compile_and_pass`.
 //! 6. **مشروع المرحلة (`milestone`):** محرّك فحص وتجميع قياسات صفري التخصيص في `src/milestone.rs`.
@@ -38,13 +38,14 @@ pub use layout::{CachePaddedSlot, CompactRecord, ParticleAos, ParticleSoa, updat
 pub use milestone::{
     FrameError, FrameSummary, SampleAos, SampleBatchSoa, ShardMetrics, inspect_telemetry_frame,
 };
-pub use simd::{add_slices_i32_scalar, add_slices_i32_simd, dot_product_auto_simd};
+pub use simd::{max_slices_i32_scalar, max_slices_i32_simd, squared_l2_distance_auto_simd};
 pub use swar_parsers::{
-    compute_escaped_mask_u64, count_structural_commas, eq_mask_u64, prefix_xor, utf8_3lut_step,
-    validate_utf8_3lut,
+    comment_span_mask_u64, count_structural_commas, delim_pair_mask_u64, http_tchar_2lut_step,
+    prefix_or_u8, validate_http_token_2lut,
 };
 pub use zero_copy::{
-    Tape, Token, TokenKind, append_csv_reuse, measure_ns_per_iter, sanitize_tabs, scan_flat_tape,
+    Tape, Token, TokenKind, format_kv_pairs_reuse, measure_ns_per_iter, sanitize_tabs,
+    scan_flat_tape,
 };
 
 #[cfg(test)]

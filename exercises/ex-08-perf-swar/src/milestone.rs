@@ -4,8 +4,9 @@
 //! 1. **عزل سطر الكاش (`ShardMetrics`):** عدّادات ذرّية لكل شريحة تنفيذ بمحاذاة `64` بايت لمنع `False Sharing`.
 //! 2. **تخطيط `SoA` والتجميع المقطّع (`SampleBatchSoa`):** تحويل `AoS -> SoA`، تجميع أزمنة الاستجابة بكتل 8 عناصر
 //!    مع معالجة الذيل، وعدّ أعلام الأخطاء بمسح `SWAR` متوازٍ على 8 بايتات دون لمس الحقول الباردة.
-//! 3. **خط أنابيب فحص الإطارات (`inspect_telemetry_frame`):** التحقق من `UTF-8` بمسار `ASCII` السريع،
-//!    عدّ الفواصل الهيكلية خارج النصوص مع احترام التهريب بـ `\` وكشف النصوص غير المغلقة، وحساب مجموع تحقق مقطّع
+//! 3. **خط أنابيب فحص الإطارات (`inspect_telemetry_frame`):** التحقق من رمز الترويسة (`RFC 9110`) بجدولَي Nibble
+//!    عبر `validate_http_token_2lut`، تقنيع التعليقات السطرية `#...\n` عبر `comment_span_mask_u64`،
+//!    عدّ الفواصل الهيكلية خارج التعليقات والنصوص عبر `delim_pair_mask_u64`، وحساب مجموع تحقق مقطّع
 //!    مع تحديث [`ShardMetrics`] ذرّيًا.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,9 +89,9 @@ impl SampleBatchSoa {
 /// أخطاء فحص إطار القياس في خط الأنابيب.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
-    /// الإطار يحتوي تسلسل `UTF-8` غير صالح (Overlong أو Surrogate أو مبتور).
-    InvalidUtf8,
-    /// الإطار ينتهي بعلامة اقتباس `"` غير مغلقة.
+    /// غياب فاصل الترويسة `:` أو فشل رمز الترويسة أمام `:` في التحقق وفق `RFC 9110` (`validate_http_token_2lut`).
+    InvalidHeaderToken,
+    /// الإطار ينتهي بعلامة اقتباس `"` غير مغلقة خارج التعليقات.
     UnterminatedString,
 }
 
@@ -99,18 +100,21 @@ pub enum FrameError {
 pub struct FrameSummary {
     pub bytes: usize,
     pub structural_commas: usize,
+    pub comment_bytes: usize,
     pub checksum: u64,
-    pub ascii_fast_path: bool,
 }
 
-/// افحص إطار قياس نصّيًا (JSON/CSV-like) وحدّث عدّادات الشريحة [`ShardMetrics`]:
+/// افحص إطار قياس نصّيًا بصيغة `header-token:payload` وحدّث عدّادات الشريحة [`ShardMetrics`]:
 ///
 /// العقد المطلوب:
-/// 1. تحقّق من صلاحية `UTF-8` (مع رصد `ascii_fast_path = true` إذا كانت جميع بايتات الإطار `< 0x80`).
-///    عند الفشل، زِد `metrics.errors` بمقدار `1` وأعد `Err(FrameError::InvalidUtf8)`.
-/// 2. احسب عدد الفواصل الهيكلية `,` الواقعة **خارج** النصوص المحصورة بين `"..."` مع احترام سلاسل التهريب
-///    بـ `\` (الفردية والزوجية) عبر حدود الكتل. إذا بقي اقتباس غير مغلق عند نهاية الإطار، زِد
-///    `metrics.errors` بمقدار `1` وأعد `Err(FrameError::UnterminatedString)`.
+/// 1. استخرج رمز الترويسة قبل أول `:` وتحقّق منه عبر [`crate::swar_parsers::validate_http_token_2lut`].
+///    إذا غاب `:` أو فشل التحقق، زِد `metrics.errors` بمقدار `1` وأعد `Err(FrameError::InvalidHeaderToken)`.
+/// 2. امسح الإطار بكتل 64 بايت (8 كلمات `u64` عبر [`crate::swar_parsers::delim_pair_mask_u64`]) لحساب:
+///    - قناع نطاق التعليقات السطرية `#...\n` عبر [`crate::swar_parsers::comment_span_mask_u64`]،
+///      وسجّل عدد بايتات التعليقات في `comment_bytes`.
+///    - عدد الفواصل الهيكلية `,` الواقعة **خارج** التعليقات (`#...\n`) و**خارج** النصوص المحصورة بين `"..."`
+///      (تُتجاهل علامات `"` الواقعة داخل التعليقات). إذا بقي اقتباس غير مغلق عند نهاية الإطار، زِد
+///      `metrics.errors` بمقدار `1` وأعد `Err(FrameError::UnterminatedString)`.
 /// 3. احسب `checksum` كمجموع `u64` الملتفّ لقيم جميع بايتات `frame` (مقسّمًا إلى 8 مسارات عمودية + ذيل).
 /// 4. عند النجاح، زِد `metrics.frames` بمقدار `1` و `metrics.bytes` بمقدار `frame.len() as u64`.
 #[expect(
@@ -121,7 +125,9 @@ pub fn inspect_telemetry_frame(
     frame: &[u8],
     metrics: &ShardMetrics,
 ) -> Result<FrameSummary, FrameError> {
-    todo!("نفّذ خط أنابيب فحص الإطار: UTF-8 + SWAR للفواصل والتهريب + checksum + تحديث ShardMetrics")
+    todo!(
+        "نفّذ خط أنابيب فحص الإطار: 2-LUT للترويسة + SWAR للتعليقات والفواصل + checksum + تحديث ShardMetrics"
+    )
 }
 
 #[cfg(test)]
@@ -200,7 +206,7 @@ mod tests {
             .expect("يجب أن تبقى الدالة count_error_flags_swar معرّفة في milestone.rs");
         assert!(
             uses_swar_error_flag_scan(swar_body),
-            "يجب أن تستخدم count_error_flags_swar مسح SWAR بكتل 8 بايت (عبر eq_mask_u64 أو تحميل كلمات u64 مع count_ones) بدل حلقة بايت ببايت ساذجة"
+            "يجب أن تستخدم count_error_flags_swar مسح SWAR بكتل 8 بايت (عبر delim_pair_mask_u64 أو تحميل كلمات u64 مع count_ones) بدل حلقة بايت ببايت ساذجة"
         );
         assert!(
             !swar_body.contains("timestamps_ns") && !swar_body.contains("latencies_ns"),
@@ -209,44 +215,54 @@ mod tests {
     }
 
     #[test]
-    fn inspect_telemetry_frame_handles_ascii_utf8_escapes_and_metrics() {
+    fn inspect_telemetry_frame_handles_tokens_comments_quotes_and_metrics() {
         let metrics = ShardMetrics::new();
 
-        let ascii = br##"{"node":"s1,s2","note":"a\"b\\","vals":[-1,-2]}"##;
-        let s1 = inspect_telemetry_frame(ascii, &metrics).expect("إطار ASCII صالح");
-        assert!(s1.ascii_fast_path);
-        assert_eq!(s1.bytes, ascii.len());
-        assert_eq!(s1.structural_commas, 3);
+        let frame1 = b"x-node-1:k1=\"a,b\",k2=2 # comment,with,\"quote\"\nk3=3,k4=4";
+        let s1 = inspect_telemetry_frame(frame1, &metrics).expect("إطار قياس صالح");
+        assert_eq!(s1.bytes, frame1.len());
+        assert_eq!(s1.structural_commas, 2);
+        assert_eq!(s1.comment_bytes, b"# comment,with,\"quote\"".len());
         assert_eq!(
             s1.checksum,
-            ascii.iter().map(|&b| u64::from(b)).sum::<u64>()
+            frame1.iter().map(|&b| u64::from(b)).sum::<u64>()
         );
 
-        let utf8 = "مرحبا,\"أ,ب\",🚀,1".as_bytes();
-        let s2 = inspect_telemetry_frame(utf8, &metrics).expect("إطار UTF-8 صالح");
-        assert!(!s2.ascii_fast_path);
-        assert_eq!(s2.bytes, utf8.len());
+        // إطار يتجاوز 64 بايت مع تعليق يمتد عبر حد 64 بايت
+        let mut frame2 = b"metric_v2:a=1,b=2,".to_vec();
+        frame2.extend_from_slice(&[b'x'; 42]);
+        frame2.extend_from_slice(b"#long,comment,crossing,64,byte,boundary\nc=3,d=\"e,f\"");
+        let s2 = inspect_telemetry_frame(&frame2, &metrics).expect("إطار متعدد الكتل صالح");
+        assert_eq!(s2.bytes, frame2.len());
         assert_eq!(s2.structural_commas, 3);
-        assert_eq!(s2.checksum, utf8.iter().map(|&b| u64::from(b)).sum::<u64>());
+        assert_eq!(
+            s2.comment_bytes,
+            b"#long,comment,crossing,64,byte,boundary".len()
+        );
+        assert_eq!(
+            s2.checksum,
+            frame2.iter().map(|&b| u64::from(b)).sum::<u64>()
+        );
 
         assert_eq!(
             metrics.snapshot(),
-            (2, (ascii.len() + utf8.len()) as u64, 0)
+            (2, (frame1.len() + frame2.len()) as u64, 0)
         );
 
-        // فحص ثوابت المصدر: منع str::from_utf8 واشتراط بدائيات 3-LUT و SWAR وتجميع checksum بـ 8 مسارات
+        // فحص ثوابت المصدر: اشتراط بدائيات 2-LUT و SWAR وتجميع checksum بـ 8 مسارات
         let prod_src = strip_comments_and_tests(include_str!("milestone.rs"));
-        assert!(
-            !prod_src.contains("from_utf8"),
-            "يُمنع استخدام str::from_utf8 في milestone.rs؛ يجب استخدام validate_utf8_3lut"
-        );
+        for forbidden_helper in ["is_ascii_alphanumeric", "is_ascii_graphic"] {
+            assert!(
+                !prod_src.contains(forbidden_helper),
+                "يُمنع استخدام `{forbidden_helper}` في milestone.rs؛ يجب استخدام validate_http_token_2lut"
+            );
+        }
         let inspect_body = extract_fn_body(&prod_src, "inspect_telemetry_frame")
             .expect("يجب أن تبقى الدالة inspect_telemetry_frame معرّفة في milestone.rs");
         for required in [
-            "validate_utf8_3lut",
-            "eq_mask_u64",
-            "prefix_xor",
-            "compute_escaped_mask_u64",
+            "validate_http_token_2lut",
+            "delim_pair_mask_u64",
+            "comment_span_mask_u64",
         ] {
             assert!(
                 inspect_body.contains(required),
@@ -260,28 +276,34 @@ mod tests {
     }
 
     #[test]
-    fn inspect_telemetry_frame_rejects_invalid_utf8_and_unterminated_strings() {
+    fn inspect_telemetry_frame_rejects_invalid_header_tokens_and_unterminated_strings() {
         let metrics = ShardMetrics::new();
 
-        let bad_utf8 = &[b'{', b'"', 0xED, 0xA0, 0x80, b'"', b'}'];
+        let bad_space = b"bad header:k=1";
         assert_eq!(
-            inspect_telemetry_frame(bad_utf8, &metrics),
-            Err(FrameError::InvalidUtf8)
+            inspect_telemetry_frame(bad_space, &metrics),
+            Err(FrameError::InvalidHeaderToken)
         );
 
-        let overlong = &[0xC0, 0x80];
+        let missing_colon = b"no-colon-here";
         assert_eq!(
-            inspect_telemetry_frame(overlong, &metrics),
-            Err(FrameError::InvalidUtf8)
+            inspect_telemetry_frame(missing_colon, &metrics),
+            Err(FrameError::InvalidHeaderToken)
         );
 
-        let unterminated = br#"{"k":"unclosed\"#;
+        let empty_header = b":k=1";
+        assert_eq!(
+            inspect_telemetry_frame(empty_header, &metrics),
+            Err(FrameError::InvalidHeaderToken)
+        );
+
+        let unterminated = b"x-node:k=\"unclosed";
         assert_eq!(
             inspect_telemetry_frame(unterminated, &metrics),
             Err(FrameError::UnterminatedString)
         );
 
-        assert_eq!(metrics.snapshot(), (0, 0, 3));
+        assert_eq!(metrics.snapshot(), (0, 0, 4));
     }
 
     fn compact_whitespace(src: &str) -> String {
@@ -300,7 +322,7 @@ mod tests {
     }
 
     fn uses_swar_error_flag_scan(body: &str) -> bool {
-        if body.contains("eq_mask_u64") {
+        if body.contains("delim_pair_mask_u64") {
             return true;
         }
         let compact = compact_whitespace(body);

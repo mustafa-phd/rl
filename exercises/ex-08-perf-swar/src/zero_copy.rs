@@ -2,7 +2,7 @@
 //!
 //! تغطي هذه الوحدة أربع لبنات متدرّجة:
 //! 1. [`measure_ns_per_iter`]: القياس الدقيق مع منع حذف الشيفرة الميتة (`DCE`).
-//! 2. [`append_csv_reuse`]: إعادة استخدام مخزن `String` دون إعادة تخصيص.
+//! 2. [`format_kv_pairs_reuse`]: إعادة استخدام مخزن `String` لتنسيق أزواج `key=val` دون إعادة تخصيص.
 //! 3. [`sanitize_tabs`]: الاستعارة الصفرية للنصوص النظيفة.
 //! 4. [`scan_flat_tape`]: فهرسة الرموز الهيكلية والنصوص داخل شريط مسطّح صفري النسخ ([`Tape<'a>`] / [`Token<'a>`]).
 
@@ -26,10 +26,11 @@ where
     todo!("نفّذ قياس متوسط الزمن بالنانو ثانية مع حراسة iters == 0 وحاجز التحسين")
 }
 
-/// اكتب عناصر `items` مفصولة بفاصلة `,` داخل `buf` مع الحفاظ على سعته المحجوزة (`capacity`).
+/// اكتب أزواج `(key, val)` من `pairs` بصيغة `key=val` مفصولة بالفاصل `sep` داخل `buf` مع الحفاظ على سعته المحجوزة (`capacity`).
 ///
 /// العقد المطلوب:
-/// - استبدل المحتوى السابق لـ `buf` بالمخرج الجديد دون تحرير المخزن المحجوز.
+/// - استبدل المحتوى السابق لـ `buf` بالمخرج الجديد دون تحرير المخزن المحجوز (`buf.clear()`).
+/// - اكتب كل زوج بالصيغة `key=val` وافصل بين الأزواج المتجاورة بالمحرف `sep` (دون فاصل زائد في البداية أو النهاية).
 /// - عند تمرير شريحة فارغة يصبح `buf` فارغًا مع بقاء `capacity()` وعنوان المخزن كما هما.
 /// - عند كفاية السعة المحجوزة مسبقًا يجب ألّا يحدث أي تخصيص Heap جديد.
 #[expect(
@@ -37,8 +38,8 @@ where
     clippy::ptr_arg,
     reason = "توقيع &mut String مقصود لإعادة استخدام السعة في التمرين"
 )]
-pub fn append_csv_reuse(buf: &mut String, items: &[u32]) {
-    todo!("اكتب عناصر items مفصولة بفاصلة داخل buf دون إعادة تخصيص")
+pub fn format_kv_pairs_reuse(buf: &mut String, pairs: &[(&str, u32)], sep: char) {
+    todo!("اكتب أزواج key=val مفصولة بالمحرف sep داخل buf دون إعادة تخصيص")
 }
 
 /// استبدل كل محرف جدولة `'\t'` بمسافة `' '` مع تفادي تخصيص Heap للنصوص النظيفة.
@@ -86,8 +87,8 @@ pub type Tape<'a> = Vec<Token<'a>>;
 ///   رموز هيكلية داخلية؛ وعند الإغلاق أصدر `TokenKind::String` عند إزاحة الاقتباس الافتتاحي مع
 ///   شريحة المحتوى الداخلي دون علامتي الاقتباس.
 /// - إذا بقي اقتباس غير مغلق حتى نهاية المدخل فتجاهله بأمان دون `panic!`.
-/// - استدعِ [`crate::swar_parsers::eq_mask_u64`] داخل الدالة مع [`crate::swar_parsers::prefix_xor`]
-///   أو تنفيذ shift-XOR مضمّن (`<< 1` و `^=`) بدل حلقة بايت ببايت ساذجة.
+/// - استدعِ [`crate::swar_parsers::delim_pair_mask_u64`] داخل الدالة مع تنفيذ shift-XOR مضمّن (`<< 1` و `^=`)
+///   بدل حلقة بايت ببايت ساذجة.
 #[expect(
     unused_variables,
     reason = "معامل غير مستخدم في قالب البداية حتى يكتمل الحل"
@@ -146,21 +147,24 @@ mod tests {
     }
 
     #[test]
-    fn append_csv_reuse_preserves_capacity_without_realloc() {
-        let mut buf = String::with_capacity(64);
+    fn format_kv_pairs_reuse_preserves_capacity_and_formats_custom_sep() {
+        let mut buf = String::with_capacity(96);
         let initial_cap = buf.capacity();
         let initial_ptr = buf.as_ptr();
 
-        append_csv_reuse(&mut buf, &[10, 20, 30]);
-        assert_eq!(buf, "10,20,30");
+        format_kv_pairs_reuse(&mut buf, &[("host", 8080), ("workers", 4)], ';');
+        assert_eq!(buf, "host=8080;workers=4");
 
-        append_csv_reuse(&mut buf, &[0, u32::MAX]);
-        assert_eq!(buf, format!("0,{}", u32::MAX));
+        format_kv_pairs_reuse(&mut buf, &[("min", 0), ("max", u32::MAX)], ',');
+        assert_eq!(buf, format!("min=0,max={}", u32::MAX));
 
-        append_csv_reuse(&mut buf, &[7]);
-        assert_eq!(buf, "7");
+        format_kv_pairs_reuse(&mut buf, &[("single", 7)], '|');
+        assert_eq!(buf, "single=7");
 
-        append_csv_reuse(&mut buf, &[]);
+        format_kv_pairs_reuse(&mut buf, &[("", 1), ("k", 2)], ' ');
+        assert_eq!(buf, "=1 k=2");
+
+        format_kv_pairs_reuse(&mut buf, &[], ';');
         assert_eq!(buf, "");
 
         assert_eq!(buf.capacity(), initial_cap);
@@ -300,11 +304,11 @@ mod tests {
         assert_eq!(multi_tape[1].slice, b"0123456789,:{[]}abcdef");
         assert_eq!(multi_tape[3].slice, b"tail");
 
-        // فحص ثوابت المصدر: اشتراط بدائيات SWAR داخل جسم scan_flat_tape نفسه (eq_mask_u64 مع prefix_xor أو shift-XOR مضمّن)
+        // فحص ثوابت المصدر: اشتراط بدائيات SWAR داخل جسم scan_flat_tape نفسه (delim_pair_mask_u64 مع shift-XOR مضمّن)
         verify_scan_flat_tape_source_guard();
         assert!(
             scan_flat_tape_uses_swar(include_str!("zero_copy.rs")),
-            "يجب أن تستخدم scan_flat_tape نفسها eq_mask_u64 مع prefix_xor أو تنفيذ shift-XOR مضمّن (<< 1 و ^=) بدل حلقة بايت ساذجة"
+            "يجب أن تستخدم scan_flat_tape نفسها delim_pair_mask_u64 مع تنفيذ shift-XOR مضمّن (<< 1 و ^=) بدل حلقة بايت ساذجة"
         );
     }
 
@@ -314,25 +318,15 @@ mod tests {
             return false;
         };
         let compact: String = scan_body.chars().filter(|c| !c.is_whitespace()).collect();
-        let has_eq_mask = scan_body.contains("eq_mask_u64");
-        let has_prefix_xor = scan_body.contains("prefix_xor");
+        let has_delim_mask = scan_body.contains("delim_pair_mask_u64");
         let has_inline_shift_xor = compact.contains("<<1") && compact.contains("^=");
-        has_eq_mask && (has_prefix_xor || has_inline_shift_xor)
+        has_delim_mask && has_inline_shift_xor
     }
 
     fn verify_scan_flat_tape_source_guard() {
-        let with_prefix_xor = r#"
-            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
-                let q = crate::swar_parsers::eq_mask_u64(0, b'"');
-                let _ = crate::swar_parsers::prefix_xor(q);
-                Vec::new()
-            }
-        "#;
-        assert!(scan_flat_tape_uses_swar(with_prefix_xor));
-
         let with_inline_shift_xor = r#"
             pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
-                let mut m = crate::swar_parsers::eq_mask_u64(0, b'"');
+                let mut m = crate::swar_parsers::delim_pair_mask_u64(0, b'"', b'"');
                 m ^= m << 1;
                 m ^= m << 2;
                 m ^= m << 4;
@@ -342,8 +336,16 @@ mod tests {
         "#;
         assert!(scan_flat_tape_uses_swar(with_inline_shift_xor));
 
+        let missing_shift_xor = r#"
+            pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
+                let _ = crate::swar_parsers::delim_pair_mask_u64(0, b'"', b',');
+                Vec::new()
+            }
+        "#;
+        assert!(!scan_flat_tape_uses_swar(missing_shift_xor));
+
         let unused_import_bypass = r#"
-            use crate::swar_parsers::{eq_mask_u64, prefix_xor};
+            use crate::swar_parsers::delim_pair_mask_u64;
             pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
                 for &b in input { let _ = b; }
                 Vec::new()
@@ -353,7 +355,7 @@ mod tests {
 
         let commented_bypass = r#"
             pub fn scan_flat_tape(input: &[u8]) -> Tape<'_> {
-                // eq_mask_u64 prefix_xor
+                // delim_pair_mask_u64 << 1 ^=
                 Vec::new()
             }
         "#;
