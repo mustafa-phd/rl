@@ -5,7 +5,10 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
-pub use secret_primitives::{CtDigest32, SecretBuffer, SecretKeyBytes};
+pub use secret_primitives::{
+    AesGcmNonce, AesGcmNonceDomain, CtDigest32, NonceDomain, OneTimeNonce, SecretBuffer,
+    SecretKeyBytes,
+};
 use std::fmt;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -163,16 +166,20 @@ impl NonceSequence {
         self.emitted
     }
 
-    /// ينتج `(nonce, seq)` التالي بشكل رتيب؛ ويرجع `Err(AeadError::RekeyRequired)` عند بلوغ `max_messages`
+    /// ينتج `(nonce, seq)` التالي كقيمة أفينية أحادية الاستخدام ([`AesGcmNonce`])؛
+    /// ويرجع `Err(AeadError::RekeyRequired)` عند بلوغ `max_messages`
     /// أو `Err(AeadError::NonceOverflow)` بعد استنفاد `u64::MAX`.
-    pub fn next_nonce(&mut self) -> Result<([u8; 12], u64), AeadError> {
+    pub fn next_nonce(&mut self) -> Result<(AesGcmNonce, u64), AeadError> {
         if self.emitted >= self.max_messages {
             return Err(AeadError::RekeyRequired);
         }
         let seq = self.next_seq.ok_or(AeadError::NonceOverflow)?;
         self.next_seq = seq.checked_add(1);
         self.emitted += 1;
-        Ok((derive_nonce(self.static_iv.as_bytes(), seq), seq))
+        Ok((
+            AesGcmNonce::from_bytes(derive_nonce(self.static_iv.as_bytes(), seq)),
+            seq,
+        ))
     }
 }
 
@@ -183,15 +190,27 @@ pub use secret_primitives::constant_time_eq;
 
 /// يشفّر رسالة ويصادق عليها مع بيانات مرتبطة (`AAD`) باستخدام `AES-256-GCM`.
 ///
-/// **قاعدة أمنية:** يجب أن يكون `nonce` (12 بايت) فريدًا تمامًا لكل رسالة تحت نفس المفتاح.
+/// **قاعدة أمنية:** تستهلك هذه الدالة [`AesGcmNonce`] بالملكية (`move`) لمنع إعادة استخدام
+/// نفس الـ `nonce` (12 بايت) مرتين تحت نفس المفتاح وقت الترجمة:
+///
+/// ```compile_fail,E0382
+/// use level_09_crypto_pqc::aead::{NonceSequence, SecretKey, seal_aes_256_gcm};
+///
+/// let key = SecretKey::new([0x42u8; 32]);
+/// let mut seq = NonceSequence::new([0x01u8; 12]);
+/// let (nonce, _) = seq.next_nonce().unwrap();
+/// let _ct1 = seal_aes_256_gcm(&key, nonce, b"hdr", b"msg-1").unwrap();
+/// // ❌ خطأ ترجمة E0382: تم استهلاك الـ AesGcmNonce بالنقل ولا يمكن إعادة استخدامه
+/// let _ct2 = seal_aes_256_gcm(&key, nonce, b"hdr", b"msg-2").unwrap();
+/// ```
 pub fn seal_aes_256_gcm(
     key: &SecretKey,
-    nonce: &[u8; 12],
+    nonce: AesGcmNonce,
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, AeadError> {
     let cipher = Aes256Gcm::new(key.as_bytes().into());
-    let nonce = Nonce::from(*nonce);
+    let nonce = Nonce::from(*nonce.as_bytes());
     cipher
         .encrypt(
             &nonce,
@@ -385,15 +404,16 @@ mod tests {
     #[test]
     fn aes_256_gcm_roundtrip_succeeds() {
         let key = SecretKey::new([0x42u8; 32]);
-        let nonce = [0x01u8; 12];
+        let nonce_bytes = [0x01u8; 12];
         let aad = b"frame-hdr-v1";
         let plaintext = b"confidential telemetry payload";
 
-        let ciphertext = seal_aes_256_gcm(&key, &nonce, aad, plaintext).unwrap();
+        let ciphertext =
+            seal_aes_256_gcm(&key, AesGcmNonce::from_bytes(nonce_bytes), aad, plaintext).unwrap();
         assert_ne!(ciphertext.as_slice(), plaintext);
         assert_eq!(ciphertext.len(), plaintext.len() + 16); // + 16-byte GCM tag
 
-        let decrypted = open_aes_256_gcm(&key, &nonce, aad, &ciphertext).unwrap();
+        let decrypted = open_aes_256_gcm(&key, &nonce_bytes, aad, &ciphertext).unwrap();
         assert_eq!(decrypted.as_slice(), plaintext);
         assert_eq!(format!("{decrypted:?}"), "SecretBuffer([REDACTED])");
     }
@@ -402,28 +422,34 @@ mod tests {
     fn aes_256_gcm_rejects_tampered_ciphertext_aad_and_wrong_key() {
         let key = SecretKey::new([0x42u8; 32]);
         let wrong_key = SecretKey::new([0x43u8; 32]);
-        let nonce = [0x09u8; 12];
+        let nonce_bytes = [0x09u8; 12];
         let aad = b"session-42";
 
-        let mut ciphertext = seal_aes_256_gcm(&key, &nonce, aad, b"transfer=100").unwrap();
+        let mut ciphertext = seal_aes_256_gcm(
+            &key,
+            AesGcmNonce::from_bytes(nonce_bytes),
+            aad,
+            b"transfer=100",
+        )
+        .unwrap();
 
         // 1) تغيير بت واحد في النص المشفّر يبطل المصادقة فورًا
         ciphertext[0] ^= 0x01;
         assert_eq!(
-            open_aes_256_gcm(&key, &nonce, aad, &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&key, &nonce_bytes, aad, &ciphertext).unwrap_err(),
             AeadError::AuthenticationFailed
         );
         ciphertext[0] ^= 0x01;
 
         // 2) تغيير البيانات المرتبطة (AAD) يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&key, &nonce, b"session-99", &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&key, &nonce_bytes, b"session-99", &ciphertext).unwrap_err(),
             AeadError::AuthenticationFailed
         );
 
         // 3) مفتاح خاطئ يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&wrong_key, &nonce, aad, &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&wrong_key, &nonce_bytes, aad, &ciphertext).unwrap_err(),
             AeadError::AuthenticationFailed
         );
     }
@@ -465,6 +491,7 @@ mod tests {
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<SecretBuffer>();
         assert_zeroize_on_drop::<NonceSequence>();
+        assert_zeroize_on_drop::<AesGcmNonce>();
 
         let buf = SecretBuffer::new(b"sensitive-aead-plaintext".to_vec());
         let rendered = format!("{buf:?}");
@@ -526,18 +553,21 @@ mod tests {
         let (n1, s1) = seq_gen.next_nonce().unwrap();
         assert_eq!(s0, 0);
         assert_eq!(s1, 1);
-        assert_eq!(n0, iv);
-        assert_eq!(&n1[0..4], &iv[0..4]);
-        assert_eq!(n1[11], 0x0F ^ 0x01);
-        assert_ne!(n0, n1);
-        assert_eq!(derive_nonce(&iv, 1), n1);
+        assert_eq!(n0.as_bytes(), &iv);
+        assert_eq!(&n1.as_bytes()[0..4], &iv[0..4]);
+        assert_eq!(n1.as_bytes()[11], 0x0F ^ 0x01);
+        assert_ne!(n0.as_bytes(), n1.as_bytes());
+        assert_eq!(&derive_nonce(&iv, 1), n1.as_bytes());
 
         // عند الوصول إلى u64::MAX يُسمح باستخدامه مرة واحدة ثم يُرفض الالتفاف بـ NonceOverflow
         let mut near_limit = NonceSequence::starting_at(iv, u64::MAX);
         let (n_max, s_max) = near_limit.next_nonce().unwrap();
         assert_eq!(s_max, u64::MAX);
-        assert_eq!(n_max, derive_nonce(&iv, u64::MAX));
-        assert_eq!(near_limit.next_nonce(), Err(AeadError::NonceOverflow));
+        assert_eq!(n_max.as_bytes(), &derive_nonce(&iv, u64::MAX));
+        assert_eq!(
+            near_limit.next_nonce().unwrap_err(),
+            AeadError::NonceOverflow
+        );
     }
 
     #[test]
@@ -556,12 +586,15 @@ mod tests {
         assert_eq!(limited.next_nonce().unwrap().1, 1);
         assert_eq!(limited.next_nonce().unwrap().1, 2);
         assert_eq!(limited.emitted(), 3);
-        assert_eq!(limited.next_nonce(), Err(AeadError::RekeyRequired));
-        assert_eq!(limited.next_nonce(), Err(AeadError::RekeyRequired));
+        assert_eq!(limited.next_nonce().unwrap_err(), AeadError::RekeyRequired);
+        assert_eq!(limited.next_nonce().unwrap_err(), AeadError::RekeyRequired);
 
         // سقف صفري يرفض التشفير فورًا ويطلب إعادة توليد المفتاح
         let mut zero_limit = NonceSequence::with_limit(iv, 0);
-        assert_eq!(zero_limit.next_nonce(), Err(AeadError::RekeyRequired));
+        assert_eq!(
+            zero_limit.next_nonce().unwrap_err(),
+            AeadError::RekeyRequired
+        );
     }
 
     struct MockKms {

@@ -910,8 +910,13 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             take_bounded_bytes(&mut u_paseto, 128),
             take_bounded_bytes(&mut u_paseto, 128),
         )
-        && let Ok(sealed) =
-            tokens::seal_paseto_v4_local(&paseto_key, &nonce, plaintext, footer, implicit_assertion)
+        && let Ok(sealed) = tokens::seal_paseto_v4_local(
+            &paseto_key,
+            tokens::PasetoLocalNonce::from_bytes(nonce),
+            plaintext,
+            footer,
+            implicit_assertion,
+        )
     {
         let (opened_pt, opened_footer) =
             tokens::open_paseto_v4_local(&paseto_key, &sealed, implicit_assertion)
@@ -980,8 +985,13 @@ pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_nonce = [0x01u8; 12];
 
     if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, b"", data) {
-        let re_sealed = aead::seal_aes_256_gcm(&fixed_key, &fixed_nonce, b"", pt.as_slice())
-            .expect("decrypted AES-256-GCM plaintext must re-seal");
+        let re_sealed = aead::seal_aes_256_gcm(
+            &fixed_key,
+            aead::AesGcmNonce::from_bytes(fixed_nonce),
+            b"",
+            pt.as_slice(),
+        )
+        .expect("decrypted AES-256-GCM plaintext must re-seal");
         assert_eq!(re_sealed.as_slice(), data);
     }
     let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, data, data);
@@ -996,8 +1006,13 @@ pub fn fuzz_aead_open(data: &[u8]) {
             if let Ok(ciphertext) = u.bytes(ct_len) {
                 let key = aead::SecretKey::new(key_bytes);
                 if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
-                    let re_sealed = aead::seal_aes_256_gcm(&key, &nonce, aad, pt.as_slice())
-                        .expect("decrypted AES-256-GCM plaintext must re-seal");
+                    let re_sealed = aead::seal_aes_256_gcm(
+                        &key,
+                        aead::AesGcmNonce::from_bytes(nonce),
+                        aad,
+                        pt.as_slice(),
+                    )
+                    .expect("decrypted AES-256-GCM plaintext must re-seal");
                     assert_eq!(re_sealed.as_slice(), ciphertext);
                 }
             }
@@ -1479,7 +1494,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
     for _ in 0..steps {
         let res = seq_gen.next_nonce();
         if expected_emitted >= seq_gen.max_messages() {
-            assert_eq!(res, Err(aead::AeadError::RekeyRequired));
+            assert_eq!(res.unwrap_err(), aead::AeadError::RekeyRequired);
             assert_eq!(seq_gen.emitted(), expected_emitted);
         } else if let Some(exp_seq) = expected_next_seq {
             let (nonce, seq) = res.expect("NonceSequence below limit and u64::MAX must succeed");
@@ -1487,9 +1502,10 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             if let Some(prev) = prev_seq {
                 assert!(seq > prev);
             }
-            assert_eq!(nonce, aead::derive_nonce(&static_iv, seq));
+            let nonce_bytes = *nonce.as_bytes();
+            assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
             assert!(
-                seen_nonces.insert(nonce),
+                seen_nonces.insert(nonce_bytes),
                 "NonceSequence must never emit duplicate nonces"
             );
             prev_seq = Some(seq);
@@ -1497,7 +1513,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             expected_emitted += 1;
             assert_eq!(seq_gen.emitted(), expected_emitted);
         } else {
-            assert_eq!(res, Err(aead::AeadError::NonceOverflow));
+            assert_eq!(res.unwrap_err(), aead::AeadError::NonceOverflow);
             assert_eq!(seq_gen.emitted(), expected_emitted);
         }
     }
@@ -1711,8 +1727,8 @@ mod tests {
 
         // عينات AEAD صالحة ومشوَّهة لاختبار مسار النجاح والفشل في fuzz_aead_open
         let aead_key = aead::SecretKey::new([0x42u8; 32]);
-        let aead_nonce = [0x01u8; 12];
-        let valid_aead = aead::seal_aes_256_gcm(&aead_key, &aead_nonce, b"", b"hello").unwrap();
+        let aead_nonce = aead::AesGcmNonce::from_bytes([0x01u8; 12]);
+        let valid_aead = aead::seal_aes_256_gcm(&aead_key, aead_nonce, b"", b"hello").unwrap();
         fuzz_aead_open(&valid_aead);
         let mut tampered_aead = valid_aead;
         tampered_aead[0] ^= 0x01;
@@ -1735,9 +1751,14 @@ mod tests {
         fuzz_tokens(valid_jws.as_bytes());
 
         let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
-        let valid_paseto =
-            tokens::seal_paseto_v4_local(&paseto_key, &[0x12u8; 32], b"payload", b"footer", b"")
-                .unwrap();
+        let valid_paseto = tokens::seal_paseto_v4_local(
+            &paseto_key,
+            tokens::PasetoLocalNonce::from_bytes([0x12u8; 32]),
+            b"payload",
+            b"footer",
+            b"",
+        )
+        .unwrap();
         fuzz_tokens(valid_paseto.as_bytes());
 
         for sample in BINARY_AND_VM_CORPUS {

@@ -34,12 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut nonces = aead::NonceSequence::new(static_iv);
     let (nonce, seq) = nonces.next_nonce()?;
     let aad = format!("v1|flags=0x01|seq={seq}");
-    let ciphertext = aead::seal_aes_256_gcm(
-        &session_key,
-        &nonce,
-        aad.as_bytes(),
-        b"quantum-safe payload",
-    )?;
+    let ciphertext =
+        aead::seal_aes_256_gcm(&session_key, nonce, aad.as_bytes(), b"quantum-safe payload")?;
     let wire_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, &ciphertext)?;
 
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;

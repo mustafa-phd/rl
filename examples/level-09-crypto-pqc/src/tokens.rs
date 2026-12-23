@@ -13,10 +13,10 @@ pub use token_primitives::{
     HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
     JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
     PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, PrimitiveError, SecretBuffer, SecretKeyBytes,
-    SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
-    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
-    constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
+    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, PasetoLocalNonce, PrimitiveError, SecretBuffer,
+    SecretKeyBytes, SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode,
+    compute_hs256_mac, compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
+    compute_hs256_mac_pae, constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
     deserialize_non_null_string, deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local,
     pae_encode, pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
     validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
@@ -340,7 +340,14 @@ mod tests {
         let implicit = b"tenant=acme;channel=mtls";
 
         // مع footer و implicit assertion
-        let token = seal_paseto_v4_local(&key, &nonce, payload, footer, implicit).unwrap();
+        let token = seal_paseto_v4_local(
+            &key,
+            PasetoLocalNonce::from_bytes(nonce),
+            payload,
+            footer,
+            implicit,
+        )
+        .unwrap();
         assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
         let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
         assert_eq!(pt.as_bytes(), payload);
@@ -348,7 +355,14 @@ mod tests {
         assert_eq!(decoded_footer, footer);
 
         // بدون footer
-        let no_footer_token = seal_paseto_v4_local(&key, &nonce, payload, b"", implicit).unwrap();
+        let no_footer_token = seal_paseto_v4_local(
+            &key,
+            PasetoLocalNonce::from_bytes([0x13u8; 32]),
+            payload,
+            b"",
+            implicit,
+        )
+        .unwrap();
         assert_eq!(no_footer_token.matches('.').count(), 2);
         let (pt2, empty_footer) = open_paseto_v4_local(&key, &no_footer_token, implicit).unwrap();
         assert_eq!(pt2.as_bytes(), payload);
@@ -359,12 +373,12 @@ mod tests {
     fn paseto_v4_local_rejects_tampered_payload_footer_and_implicit_assertion() {
         let key = PasetoLocalKey::new([0x77u8; 32]);
         let wrong_key = PasetoLocalKey::new([0x78u8; 32]);
-        let nonce = [0x34u8; 32];
+        let nonce = PasetoLocalNonce::from_bytes([0x34u8; 32]);
         let payload = b"secret session state";
         let footer = b"kid=v4-primary";
         let implicit = b"tenant=acme";
 
-        let token = seal_paseto_v4_local(&key, &nonce, payload, footer, implicit).unwrap();
+        let token = seal_paseto_v4_local(&key, nonce, payload, footer, implicit).unwrap();
         let rest = token.strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
         let (body_b64, footer_b64) = rest.split_once('.').unwrap();
 

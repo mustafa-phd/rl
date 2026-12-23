@@ -80,7 +80,7 @@ impl fmt::Debug for IssuedApiKey {
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
 pub struct ParsedApiKey<'a> {
-    pub env_prefix: &'a str,
+    pub env_prefix: EnvPrefix,
     pub key_id: &'a str,
     pub secret: &'a str,
 }
@@ -99,9 +99,9 @@ impl<'a> ParsedApiKey<'a> {
     /// يحلّل مفتاحًا بالصيغة `sk_live_<key_id>_<secret>` أو `sk_test_<key_id>_<secret>`.
     pub fn parse(raw: &'a str) -> Result<Self, ApiKeyError> {
         let (env_prefix, rest) = if let Some(r) = raw.strip_prefix("sk_live_") {
-            ("sk_live", r)
+            (EnvPrefix::Live, r)
         } else if let Some(r) = raw.strip_prefix("sk_test_") {
-            ("sk_test", r)
+            (EnvPrefix::Test, r)
         } else {
             return Err(ApiKeyError::MalformedFormat);
         };
@@ -163,6 +163,33 @@ impl fmt::Display for EnvPrefix {
     }
 }
 
+/// مرادف دلالي لبيئة مفتاح API ([`EnvPrefix`]) ببايت واحد على المكدس دون تخصيص كومة.
+pub type ApiKeyEnv = EnvPrefix;
+
+/// حالة دورة حياة مفتاح API بنوع مغلق يمنع الحالات المتناقضة (نشط ومُلغًى معًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyStatus {
+    /// مفتاح نشط بصلاحية اختيارية (`expires_at_unix`).
+    Active { expires_at_unix: Option<u64> },
+    /// مفتاح مُلغًى نهائيًا لا يقبل أي تحقق أو تدوير.
+    Revoked,
+}
+
+impl ApiKeyStatus {
+    /// يعيد `true` إذا كان المفتاح مُلغًى.
+    pub const fn is_revoked(self) -> bool {
+        matches!(self, Self::Revoked)
+    }
+
+    /// يعيد طابع انتهاء الصلاحية إذا كان المفتاح نشطًا، أو `None` إذا كان مُلغًى أو بلا انتهاء.
+    pub const fn expires_at_unix(self) -> Option<u64> {
+        match self {
+            Self::Active { expires_at_unix } => expires_at_unix,
+            Self::Revoked => None,
+        }
+    }
+}
+
 /// سجل مفتاح API المخزّن في قاعدة البيانات (بصمة `HMAC-SHA256` فقط — صفر نص خام!).
 #[derive(Debug, Clone)]
 pub struct ApiKeyRecord {
@@ -171,8 +198,7 @@ pub struct ApiKeyRecord {
     pub env_prefix: EnvPrefix,
     pub digest: CtDigest32,
     pub scopes: Arc<HashSet<String>>,
-    pub expires_at_unix: Option<u64>,
-    pub revoked: bool,
+    pub status: ApiKeyStatus,
 }
 
 /// هوية العميل المستعارة بعد نجاح التحقق من مفتاح API دون نسخ في المسار الساخن.
@@ -233,8 +259,7 @@ impl ApiKeyStore {
             env_prefix,
             digest,
             scopes,
-            expires_at_unix,
-            revoked: false,
+            status: ApiKeyStatus::Active { expires_at_unix },
         };
         self.records.insert(shared_key_id, record);
         Ok(IssuedApiKey(SecretString::new(format!(
@@ -275,7 +300,7 @@ impl ApiKeyStore {
     }
 
     /// يتحقق من مفتاح API بنهج MAC-أولًا وبزمن ثابت (`subtle::ConstantTimeEq`)
-    /// قبل أي فحص لحالة السجل (`revoked` / `expires_at_unix` / `scopes`) لمنع كواشف الحالة.
+    /// قبل أي فحص لحالة السجل (`status` / `scopes`) لمنع كواشف الحالة.
     pub fn verify(
         &self,
         raw_key: &str,
@@ -285,7 +310,7 @@ impl ApiKeyStore {
         let parsed = ParsedApiKey::parse(raw_key)?;
         let candidate = compute_api_key_mac(
             &self.pepper,
-            parsed.env_prefix,
+            parsed.env_prefix.as_str(),
             parsed.key_id,
             parsed.secret,
         );
@@ -298,15 +323,17 @@ impl ApiKeyStore {
         };
 
         let mac_matches = bool::from(candidate.ct_eq(&record.digest));
-        if !mac_matches || record.env_prefix.as_str() != parsed.env_prefix {
+        if !mac_matches || record.env_prefix != parsed.env_prefix {
             return Err(ApiKeyError::InvalidKey);
         }
 
-        if record.revoked {
-            return Err(ApiKeyError::Revoked);
-        }
-        if record.expires_at_unix.is_some_and(|exp| now_unix >= exp) {
-            return Err(ApiKeyError::Expired);
+        match record.status {
+            ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
+            ApiKeyStatus::Active { expires_at_unix } => {
+                if expires_at_unix.is_some_and(|exp| now_unix >= exp) {
+                    return Err(ApiKeyError::Expired);
+                }
+            }
         }
         if !record.scopes.contains(required_scope) {
             return Err(ApiKeyError::MissingScope(required_scope.to_string()));
@@ -335,11 +362,13 @@ impl ApiKeyStore {
                 .records
                 .get(old_key_id)
                 .ok_or(ApiKeyError::UnknownKeyId)?;
-            if old.revoked {
-                return Err(ApiKeyError::Revoked);
-            }
-            if old.expires_at_unix.is_some_and(|exp| now_unix >= exp) {
-                return Err(ApiKeyError::Expired);
+            match old.status {
+                ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
+                ApiKeyStatus::Active { expires_at_unix } => {
+                    if expires_at_unix.is_some_and(|exp| now_unix >= exp) {
+                        return Err(ApiKeyError::Expired);
+                    }
+                }
             }
             (
                 old.env_prefix,
@@ -358,11 +387,10 @@ impl ApiKeyStore {
         )?;
 
         let grace_exp = now_unix.saturating_add(grace_window_secs);
-        if let Some(old) = self.records.get_mut(old_key_id) {
-            old.expires_at_unix = Some(
-                old.expires_at_unix
-                    .map_or(grace_exp, |prev| prev.min(grace_exp)),
-            );
+        if let Some(old) = self.records.get_mut(old_key_id)
+            && let ApiKeyStatus::Active { expires_at_unix } = &mut old.status
+        {
+            *expires_at_unix = Some(expires_at_unix.map_or(grace_exp, |prev| prev.min(grace_exp)));
         }
 
         Ok(issued)
@@ -374,7 +402,7 @@ impl ApiKeyStore {
             .records
             .get_mut(key_id)
             .ok_or(ApiKeyError::UnknownKeyId)?;
-        rec.revoked = true;
+        rec.status = ApiKeyStatus::Revoked;
         Ok(())
     }
 }
@@ -563,7 +591,9 @@ mod tests {
         // معرّفات تحتوي على أحرف ASCII أبجدية رقمية و '-' مقبولة
         let raw_valid = format!("sk_live_k-01-Prod_{valid_secret}");
         let parsed = ParsedApiKey::parse(&raw_valid).unwrap();
-        assert_eq!(parsed.env_prefix, "sk_live");
+        assert_eq!(parsed.env_prefix, ApiKeyEnv::Live);
+        assert_eq!(parsed.env_prefix.as_str(), "sk_live");
+        assert_eq!(std::mem::size_of::<ApiKeyEnv>(), 1);
         assert_eq!(parsed.key_id, "k-01-Prod");
         assert_eq!(parsed.secret, valid_secret);
 
@@ -667,7 +697,7 @@ mod tests {
             ApiKeyError::Revoked
         );
         assert!(!store.records.contains_key("k-rev-2"));
-        assert_eq!(store.records["k-rev"].expires_at_unix, Some(5000));
+        assert_eq!(store.records["k-rev"].status, ApiKeyStatus::Revoked);
 
         // 2) تدوير مفتاح منتهي الصلاحية مرفوض ولا يُنشئ المفتاح الجديد ولا يعدّل القديم
         assert_eq!(
@@ -677,32 +707,57 @@ mod tests {
             ApiKeyError::Expired
         );
         assert!(!store.records.contains_key("k-exp-2"));
-        assert_eq!(store.records["k-exp"].expires_at_unix, Some(1000));
+        assert_eq!(
+            store.records["k-exp"].status,
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(1000)
+            }
+        );
 
-        // 3) تدوير إلى new_key_id مكرّر مرفوض دون تعديل expires_at_unix للقديم
+        // 3) تدوير إلى new_key_id مكرّر مرفوض دون تعديل حالة القديم
         assert_eq!(
             store
                 .rotate_with_grace("k-ok", "k-exp", &[0x13; 32], 1200, 300, Some(9000))
                 .unwrap_err(),
             ApiKeyError::DuplicateKeyId
         );
-        assert_eq!(store.records["k-ok"].expires_at_unix, Some(5000));
+        assert_eq!(
+            store.records["k-ok"].status,
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(5000)
+            }
+        );
 
-        // 4) تدوير إلى new_key_id غير صالح مرفوض دون تعديل expires_at_unix للقديم
+        // 4) تدوير إلى new_key_id غير صالح مرفوض دون تعديل حالة القديم
         assert_eq!(
             store
                 .rotate_with_grace("k-ok", "bad:id", &[0x14; 32], 1200, 300, Some(9000))
                 .unwrap_err(),
             ApiKeyError::MalformedFormat
         );
-        assert_eq!(store.records["k-ok"].expires_at_unix, Some(5000));
+        assert_eq!(
+            store.records["k-ok"].status,
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(5000)
+            }
+        );
 
         // 5) التدوير الصالح يطبّق new_expires_at_unix الصريح ويُقلّص صلاحية القديم بنافذة السماح
         let rotated = store
             .rotate_with_grace("k-ok", "k-ok-2", &[0x15; 32], 1200, 300, Some(8000))
             .unwrap();
-        assert_eq!(store.records["k-ok"].expires_at_unix, Some(1500));
-        assert_eq!(store.records["k-ok-2"].expires_at_unix, Some(8000));
+        assert_eq!(
+            store.records["k-ok"].status,
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(1500)
+            }
+        );
+        assert_eq!(
+            store.records["k-ok-2"].status,
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(8000)
+            }
+        );
         assert!(store.verify(rotated.expose_once(), "read", 7999).is_ok());
         assert_eq!(
             store.verify(rotated.expose_once(), "read", 8000),
