@@ -4,8 +4,6 @@
 //! و `BinaryHeap` و `Vec`) وعزل الوقت والشبكة والعشوائية خلف سمات (`Clock` و `Network` و `Rng`)
 //! لضمان إعادة إنتاج مطابقة بتًّا لبت داخل بيئة المحاكاة أحادية الخيط.
 
-#![forbid(unsafe_code)]
-
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 

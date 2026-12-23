@@ -2,6 +2,8 @@
 //! تجمع بين `clap`، و `anyhow` مع سياق الأخطاء، و `BufReader`/`BufWriter`،
 //! و `#[derive(TypeName)]`، وتسلسل التقارير عبر `serde_json`.
 
+#![forbid(unsafe_code)]
+
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;

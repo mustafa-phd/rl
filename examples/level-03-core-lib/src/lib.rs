@@ -3,6 +3,8 @@
 //! - هرمية أخطاء مُنمَّطة عبر `thiserror::Error`.
 //! - اختبارات الوحدة (`#[cfg(test)]`)، التكامل (`tests/`)، والتوثيق (`rustdoc`).
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, BufRead, Write};
 use std::num::ParseIntError;
 

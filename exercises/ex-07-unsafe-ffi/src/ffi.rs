@@ -184,38 +184,41 @@ mod tests {
     fn safe_slice_from_ffi_validates_boundaries() {
         let data = [10u8, 20, 30, 40];
 
-        // SAFETY: (NULL, 0) و (non-null, 0) يجب أن يعيدا شريحة فارغة دون تفكيك.
         assert_eq!(
+            // SAFETY: (NULL, 0) يجب أن يعيد شريحة فارغة دون تفكيك.
             unsafe { safe_slice_from_ffi(std::ptr::null(), 0) },
             Ok(&[][..])
         );
         assert_eq!(
+            // SAFETY: (non-null, 0) يجب أن يعيد شريحة فارغة دون تفكيك.
             unsafe { safe_slice_from_ffi(data.as_ptr(), 0) },
             Ok(&[][..])
         );
 
-        // SAFETY: ptr null مع len > 0 يُرفض قبل أي قراءة.
         assert_eq!(
+            // SAFETY: ptr null مع len > 0 يُرفض قبل أي قراءة.
             unsafe { safe_slice_from_ffi(std::ptr::null(), 4) },
             Err(FfiError::NullPointer)
         );
         assert_eq!(
+            // SAFETY: ptr null مع len == 1 يُرفض قبل أي قراءة.
             unsafe { safe_slice_from_ffi(std::ptr::null(), 1) },
             Err(FfiError::NullPointer)
         );
 
-        // SAFETY: الطول الأكبر من isize::MAX يُرفض قبل إنشاء الشريحة.
         assert_eq!(
+            // SAFETY: الطول الأكبر من isize::MAX يُرفض قبل إنشاء الشريحة.
             unsafe { safe_slice_from_ffi(data.as_ptr(), (isize::MAX as usize) + 1) },
             Err(FfiError::LengthOverflow)
         );
         assert_eq!(
+            // SAFETY: الطول usize::MAX يُرفض قبل إنشاء الشريحة.
             unsafe { safe_slice_from_ffi(data.as_ptr(), usize::MAX) },
             Err(FfiError::LengthOverflow)
         );
 
-        // SAFETY: data مصفوفة صالحة ومهيأة بطول 4.
         assert_eq!(
+            // SAFETY: data مصفوفة صالحة ومهيأة بطول 4.
             unsafe { safe_slice_from_ffi(data.as_ptr(), data.len()) },
             Ok(&data[..])
         );
@@ -223,8 +226,8 @@ mod tests {
 
     #[test]
     fn ffi_inspect_cstr_handles_null_and_valid_c_strings() {
-        // SAFETY: نمرر NULL لاختبار مسار الحماية قبل أي قراءة.
         assert_eq!(
+            // SAFETY: نمرر NULL لاختبار مسار الحماية قبل أي قراءة.
             unsafe { ffi_inspect_cstr(std::ptr::null()) },
             FfiInspectResult {
                 code: FFI_ERR_NULL,
@@ -233,8 +236,8 @@ mod tests {
         );
 
         let empty = CString::new("").expect("نص فارغ صالح");
-        // SAFETY: `empty` كائن `CString` حيّ ومنتهٍ ببايت NUL.
         assert_eq!(
+            // SAFETY: `empty` كائن `CString` حيّ ومنتهٍ ببايت NUL.
             unsafe { ffi_inspect_cstr(empty.as_ptr()) },
             FfiInspectResult {
                 code: FFI_OK,
@@ -243,8 +246,8 @@ mod tests {
         );
 
         let text = CString::new("rust-ffi-2024").expect("نص صالح بلا NUL داخلي");
-        // SAFETY: `text` كائن `CString` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
         assert_eq!(
+            // SAFETY: `text` كائن `CString` حيّ ومنتهٍ ببايت NUL طوال الاستدعاء.
             unsafe { ffi_inspect_cstr(text.as_ptr()) },
             FfiInspectResult {
                 code: FFI_OK,
@@ -255,12 +258,13 @@ mod tests {
 
     #[test]
     fn ffi_guarded_div_catches_panics_and_writes_output() {
-        // SAFETY: فحص null يجب أن يسبق القسمة حتى لو كان المقام صفرًا.
         assert_eq!(
+            // SAFETY: فحص null يجب أن يسبق القسمة حتى لو كان المقام صفرًا.
             unsafe { ffi_guarded_div(10, 0, std::ptr::null_mut()) },
             FFI_ERR_NULL
         );
         assert_eq!(
+            // SAFETY: فحص null يجب أن يرفض مؤشر المخرج الصفري قبل أي كتابة.
             unsafe { ffi_guarded_div(10, 2, std::ptr::null_mut()) },
             FFI_ERR_NULL
         );
@@ -275,15 +279,15 @@ mod tests {
         assert_eq!(out, -7);
 
         // القسمة على صفر وفيضان c_int::MIN / -1 يجب أن تُلتقط وتعيد FFI_ERR_PANIC دون تعديل out.
-        // SAFETY: `&raw mut out` مؤشر صالح، والدالة تلتقط الـ panic ولا تكتب عند الفشل.
         assert_eq!(
+            // SAFETY: `&raw mut out` مؤشر صالح، والدالة تلتقط الـ panic ولا تكتب عند الفشل.
             unsafe { ffi_guarded_div(10, 0, &raw mut out) },
             FFI_ERR_PANIC
         );
         assert_eq!(out, -7);
 
-        // SAFETY: `&raw mut out` مؤشر صالح للكتابة.
         assert_eq!(
+            // SAFETY: `&raw mut out` مؤشر صالح للكتابة.
             unsafe { ffi_guarded_div(c_int::MIN, -1, &raw mut out) },
             FFI_ERR_PANIC
         );

@@ -1,5 +1,7 @@
 //! تطبيق عملي يشغّل خط أنابيب التدقيق الصفري النسخ متعدد الوحدات (المستوى 1).
 
+#![forbid(unsafe_code)]
+
 use level_01_borrow_lab::ingest_batch;
 use level_01_borrow_lab::parser::Level;
 

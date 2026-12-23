@@ -274,8 +274,9 @@ pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
 unsafe fn add_i32x8_avx2(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
     use std::arch::x86_64::*;
 
-    // SAFETY: `a` و `b` مصفوفتان صالحتان بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
+    // SAFETY: `a` مصفوفة صالحة بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
     let va = unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) };
+    // SAFETY: `b` مصفوفة صالحة بحجم 32 بايت، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
     let vb = unsafe { _mm256_loadu_si256(b.as_ptr() as *const __m256i) };
     let sum = _mm256_add_epi32(va, vb);
     let mut out = [0i32; 8];
@@ -345,9 +346,9 @@ unsafe fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
     let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: كل من `ac` و `bc` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)،
-        // و `_mm256_loadu_si256` يدعم التحميل غير المحاذى (لا يشترط محاذاة 32B).
+        // SAFETY: `ac` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
         let va = unsafe { _mm256_loadu_si256(ac.as_ptr() as *const __m256i) };
+        // SAFETY: `bc` مصفوفة صالحة بطول `[i32; 8]` (32 بايت)، و `_mm256_loadu_si256` يدعم التحميل غير المحاذى.
         let vb = unsafe { _mm256_loadu_si256(bc.as_ptr() as *const __m256i) };
         let sum = _mm256_add_epi32(va, vb);
         // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 8]` (32 بايت)،
@@ -370,9 +371,9 @@ unsafe fn add_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
     let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
-        // SAFETY: كل من `ac` و `bc` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)،
-        // و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
+        // SAFETY: `ac` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)، و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
         let va = unsafe { vld1q_s32(ac.as_ptr()) };
+        // SAFETY: `bc` مصفوفة صالحة بطول `[i32; 4]` (16 بايت)، و `vld1q_s32` يقرأ 4 عناصر `i32` متجاورة بمحاذاة `i32`.
         let vb = unsafe { vld1q_s32(bc.as_ptr()) };
         let sum = vaddq_s32(va, vb);
         // SAFETY: `oc` مصفوفة حصرية صالحة للكتابة بطول `[i32; 4]` (16 بايت).
