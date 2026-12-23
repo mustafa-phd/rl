@@ -1,13 +1,13 @@
 //! # مختبر المستوى 4: التزامن النظمي، الذرّيات، `Future`/`Pin`، والإجماع الموزَّع
 //!
-//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 بلغة Rust الآمنة (`#![forbid(unsafe_code)]`)
-//! وبصفر تبعيات خارجية عبر الدروس `4.1` حتى `4.6`:
+//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 عبر الدروس `4.1` حتى `4.6` مع عزل `unsafe`
+//! حصريًا داخل `OnceSignal` (مع تعليقات `// SAFETY:` صريحة وإلزام `#[forbid(unsafe_code)]`
+//! على جميع الوحدات الأخرى) ودعم التحقق الشامل من التداخلات عبر `loom`:
 //! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
-//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter`، `OnceSignal`، و `DropBarrier`
-//!    بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم.
-//!    ولنشر البيانات غير الذرّية عبر `UnsafeCell` وفحص التداخلات الشامل بـ `loom` قارن بعد الحل بالحزمة المرجعية
-//!    `examples/level-04-loom` (`RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`).
+//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter`، `OnceSignal` (نشر بيانات غير ذرّية عبر
+//!    `UnsafeCell`)، و `DropBarrier` بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم
+//!    وفحص النماذج بـ `loom`.
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
 //!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
 //! 4. **درس 4.5 (`async_locks`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
@@ -21,17 +21,60 @@
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
+//! RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics
 //! ```
 
-#![forbid(unsafe_code)]
-
+#[forbid(unsafe_code)]
 pub mod async_locks;
+#[forbid(unsafe_code)]
 pub mod consensus;
+#[forbid(unsafe_code)]
 pub mod futures;
+#[forbid(unsafe_code)]
 pub mod milestone;
+#[forbid(unsafe_code)]
 pub mod threads;
 
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+/// طبقة تجريد رقيقة تبدّل بدائيات التزامن بين `std` و `loom` عند التجميع تحت `cfg(all(loom, test))`.
+mod sync {
+    #[cfg(all(loom, test))]
+    pub use loom::cell::UnsafeCell;
+    #[cfg(all(loom, test))]
+    pub use loom::sync::Arc;
+    #[cfg(all(loom, test))]
+    #[allow(unused_imports)]
+    pub use loom::sync::atomic::{AtomicU8, AtomicUsize, Ordering, fence};
+    #[cfg(all(loom, test))]
+    pub use loom::thread;
+
+    #[cfg(not(all(loom, test)))]
+    #[allow(unused_imports)]
+    pub use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering, fence};
+
+    #[cfg(not(all(loom, test)))]
+    #[derive(Debug)]
+    pub struct UnsafeCell<T>(std::cell::UnsafeCell<T>);
+
+    #[cfg(not(all(loom, test)))]
+    impl<T> UnsafeCell<T> {
+        pub fn new(data: T) -> Self {
+            Self(std::cell::UnsafeCell::new(data))
+        }
+
+        #[allow(dead_code)]
+        pub fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
+            f(self.0.get())
+        }
+
+        #[allow(dead_code)]
+        pub fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
+            f(self.0.get())
+        }
+    }
+}
+
+#[allow(unused_imports)]
+use crate::sync::{AtomicU8, AtomicUsize, Ordering, UnsafeCell, fence};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 pub struct BoundedCounter {
@@ -66,12 +109,18 @@ impl BoundedCounter {
     }
 }
 
-/// إشارة نشر أحادية آمنة مع عدّة منتجين وقارئين عبر آلة حالات ذرّية ثلاثية
-/// (`EMPTY` -> `PUBLISHING` -> `READY`) تضمن علاقة `Happens-Before` بين النشر والقراءة.
+/// إشارة نشر أحادية آمنة لبيانات غير ذرّية عبر `UnsafeCell` مع عدّة منتجين وقارئين
+/// بآلة حالات ذرّية ثلاثية (`EMPTY` -> `PUBLISHING` -> `READY`) تضمن علاقة `Happens-Before`
+/// بين النشر والقراءة (ويُحصَر `unsafe` داخل هذه البنية فقط مع تعليقات `// SAFETY:` صريحة).
 pub struct OnceSignal {
     state: AtomicU8,
-    payload: AtomicUsize,
+    payload: UnsafeCell<usize>,
 }
+
+// SAFETY: يمتلك المنتج الوحيد الذي ينجح في نقل `state` من `EMPTY` إلى `PUBLISHING` حق الكتابة
+// الحصري في `payload` قبل إعلان `READY` بترتيب `Release`؛ ولا يقرأ أي مستهلك من `payload` إلا
+// بعد ملاحظة `READY` بترتيب `Acquire`، مما يؤسس علاقة Happens-Before تمنع أي سباق بيانات.
+unsafe impl Sync for OnceSignal {}
 
 impl OnceSignal {
     const EMPTY: u8 = 0;
@@ -81,28 +130,29 @@ impl OnceSignal {
     pub fn new() -> Self {
         Self {
             state: AtomicU8::new(Self::EMPTY),
-            payload: AtomicUsize::new(0),
+            payload: UnsafeCell::new(0),
         }
     }
 
-    /// انشر `value` مرة واحدة فقط بأمان حتى عند تنافس عدّة خيوط منتجة في آنٍ واحد.
+    /// انشر `value` مرة واحدة فقط بأمان داخل `UnsafeCell` حتى عند تنافس عدّة خيوط منتجة في آنٍ واحد.
     ///
     /// - يجب أن يفوز منتج واحد فقط ويعيد `true`؛ بينما يعيد أي منتج لاحق أو خاسر `false`
     ///   دون الكتابة فوق `payload` (حتى لو كانت القيمة المنشورة `0`).
-    /// - يجب ألّا يتمكّن أي قارئ من ملاحظة قيمة غير مهيّأة أو ممزّقة أثناء النشر،
-    ///   وعند إعلان الجاهزية يجب أن يؤسّس ترتيب الذاكرة علاقة `Happens-Before` مع `try_read`.
+    /// - استخدم واجهة `self.payload.with_mut(...)` (مع تعليق `// SAFETY:`) حتى يتحقّق `loom`
+    ///   من عدم وجود سباق بيانات، وأسّس علاقة `Happens-Before` مع `try_read` عند إعلان الجاهزية.
     pub fn publish(&self, value: usize) -> bool {
         let _ = (value, Self::EMPTY, Self::PUBLISHING, Self::READY);
-        todo!("نفّذ النشر الأحادي المتزامن بآلة الحالات الثلاثية وترتيب ذاكرة سليم")
+        todo!("نفّذ النشر الأحادي المتزامن عبر UnsafeCell بآلة الحالات الثلاثية وترتيب ذاكرة سليم")
     }
 
-    /// اقرأ القيمة المنشورة إن كانت الإشارة جاهزة بالفعل (`READY`).
+    /// اقرأ القيمة المنشورة من `UnsafeCell` إن كانت الإشارة جاهزة بالفعل (`READY`).
     ///
-    /// - أعد `Some(value)` فقط بعد اكتمال نشر القيمة بضمان `Happens-Before` مع المنتج الفائز.
+    /// - أعد `Some(value)` عبر `self.payload.with(...)` (مع تعليق `// SAFETY:`) فقط بعد اكتمال
+    ///   نشر القيمة بضمان `Happens-Before` مع المنتج الفائز.
     /// - أعد `None` ما دامت الإشارة فارغة أو قيد النشر.
     pub fn try_read(&self) -> Option<usize> {
         let _ = (&self.state, &self.payload, Self::READY);
-        todo!("اقرأ القيمة المنشورة بأمان عند اكتمال الجاهزية فقط")
+        todo!("اقرأ القيمة المنشورة بأمان من UnsafeCell عند اكتمال الجاهزية فقط")
     }
 }
 
@@ -131,14 +181,15 @@ impl DropBarrier {
     /// أنقص عداد المراجع بمقدار 1 بأسلوب `Arc::drop`:
     ///
     /// - الخيط الوحيد الذي ينقص العدّاد من `1` إلى `0` يعيد `true` (المالك الأخير) ويجب أن
-    ///   يؤسّس ترتيب الذاكرة علاقة `Happens-Before` مع جميع عمليات التحرير السابقة عبر كل الخيوط.
+    ///   يؤسّس ترتيب الذاكرة علاقة `Happens-Before` مع جميع عمليات التحرير السابقة عبر كل الخيوط
+    ///   (استخدم `fence` المستورد من `crate::sync` حتى يرصد `loom` الحاجز).
     /// - جميع الخيوط الأخرى تعيد `false` مع تجنّب حاجز قراءة غير ضروري على المسار السريع.
     pub fn release_one(&self) -> bool {
         todo!("نفّذ إنقاص العدّاد وانتخاب المالك الأخير بضمان Happens-Before")
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use std::sync::Barrier;
@@ -422,5 +473,146 @@ mod tests {
             "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
             failures.join("\n---\n")
         );
+    }
+}
+
+#[cfg(all(loom, test))]
+mod loom_tests {
+    use super::*;
+    use crate::sync::{Arc, UnsafeCell, thread};
+
+    #[test]
+    fn loom_bounded_counter_never_exceeds_max() {
+        loom::model(|| {
+            let counter = Arc::new(BoundedCounter::new(2));
+            let c1 = Arc::clone(&counter);
+            let c2 = Arc::clone(&counter);
+
+            let t1 = thread::spawn(move || {
+                let mut wins = Vec::new();
+                while let Some(v) = c1.try_increment() {
+                    wins.push(v);
+                }
+                wins
+            });
+
+            let t2 = thread::spawn(move || {
+                let mut wins = Vec::new();
+                while let Some(v) = c2.try_increment() {
+                    wins.push(v);
+                }
+                wins
+            });
+
+            let mut all = t1.join().unwrap();
+            all.extend(t2.join().unwrap());
+            all.sort_unstable();
+            assert_eq!(all, vec![1, 2]);
+            assert_eq!(counter.current(), 2);
+        });
+    }
+
+    #[test]
+    fn loom_once_signal_publishes_non_atomic_payload_with_release_acquire() {
+        loom::model(|| {
+            let signal = Arc::new(OnceSignal::new());
+            let prod = Arc::clone(&signal);
+
+            let producer = thread::spawn(move || {
+                assert!(prod.publish(0xCAFE_BABE));
+                assert!(!prod.publish(0xDEAD_BEEF));
+            });
+
+            if let Some(v) = signal.try_read() {
+                assert_eq!(v, 0xCAFE_BABE);
+            }
+
+            producer.join().unwrap();
+            assert_eq!(signal.try_read(), Some(0xCAFE_BABE));
+        });
+    }
+
+    #[test]
+    fn loom_once_signal_allows_single_winner_under_two_producers() {
+        loom::model(|| {
+            let signal = Arc::new(OnceSignal::new());
+            let p1 = Arc::clone(&signal);
+            let p2 = Arc::clone(&signal);
+
+            let t1 = thread::spawn(move || p1.publish(11));
+            let t2 = thread::spawn(move || p2.publish(22));
+
+            let mid_read = signal.try_read();
+            let w1 = t1.join().unwrap();
+            let w2 = t2.join().unwrap();
+
+            assert!(w1 ^ w2, "يجب أن ينجح منتج واحد فقط في النشر");
+            let expected = if w1 { 11 } else { 22 };
+            if let Some(observed) = mid_read {
+                assert_eq!(observed, expected);
+            }
+            assert_eq!(signal.try_read(), Some(expected));
+        });
+    }
+
+    #[test]
+    fn loom_drop_barrier_synchronizes_non_atomic_writes_before_last_owner() {
+        loom::model(|| {
+            let barrier = Arc::new(DropBarrier::new(2));
+            let cell_a = Arc::new(UnsafeCell::new(0usize));
+            let cell_b = Arc::new(UnsafeCell::new(0usize));
+
+            let b1 = Arc::clone(&barrier);
+            let a1 = Arc::clone(&cell_a);
+            let b_cell_1 = Arc::clone(&cell_b);
+
+            let t1 = thread::spawn(move || {
+                a1.with_mut(|ptr| {
+                    // SAFETY: الخيط t1 وحده يكتب في cell_a قبل استدعاء release_one.
+                    unsafe {
+                        *ptr = 101;
+                    }
+                });
+                if b1.release_one() {
+                    let a_val = a1.with_mut(|ptr| {
+                        // SAFETY: t1 هو المالك الأخير بعد Release -> fence(Acquire).
+                        unsafe { *ptr }
+                    });
+                    let b_val = b_cell_1.with_mut(|ptr| {
+                        // SAFETY: t1 هو المالك الأخير بعد Release -> fence(Acquire).
+                        unsafe { *ptr }
+                    });
+                    assert_eq!((a_val, b_val), (101, 202));
+                    true
+                } else {
+                    false
+                }
+            });
+
+            cell_b.with_mut(|ptr| {
+                // SAFETY: الخيط الرئيسي وحده يكتب في cell_b قبل استدعاء release_one.
+                unsafe {
+                    *ptr = 202;
+                }
+            });
+            let main_last = if barrier.release_one() {
+                let a_val = cell_a.with_mut(|ptr| {
+                    // SAFETY: الخيط الرئيسي هو المالك الأخير بعد Release -> fence(Acquire).
+                    unsafe { *ptr }
+                });
+                let b_val = cell_b.with_mut(|ptr| {
+                    // SAFETY: الخيط الرئيسي هو المالك الأخير بعد Release -> fence(Acquire).
+                    unsafe { *ptr }
+                });
+                assert_eq!((a_val, b_val), (101, 202));
+                true
+            } else {
+                false
+            };
+
+            let t1_last = t1.join().unwrap();
+            assert!(t1_last ^ main_last, "يجب انتخاب مالك أخير واحد بالضبط");
+            assert_eq!(barrier.remaining(), 0);
+        });
     }
 }

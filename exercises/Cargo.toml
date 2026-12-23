@@ -21,4 +21,5 @@ license = "MIT"
 publish = false
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 unsafe_op_in_unsafe_fn = "warn"
