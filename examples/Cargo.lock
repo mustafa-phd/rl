@@ -1332,6 +1332,7 @@ dependencies = [
 name = "level-04-tokio"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "tokio",
  "tokio-util",
 ]
@@ -2499,6 +2500,7 @@ version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

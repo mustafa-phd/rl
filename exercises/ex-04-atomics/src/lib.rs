@@ -8,10 +8,10 @@
 //!    `OnceSignal` (`Release`/`Acquire`)، و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`).
 //!    ولنشر البيانات غير الذرّية عبر `UnsafeCell` وفحص التداخلات الشامل بـ `loom` راجع الحزمة المرافقة
 //!    `examples/level-04-loom` (`RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`).
-//! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture`)
+//! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
 //!    ومنفّذ استطلاع آمن بصفر `unsafe` (`poll_to_ready` عبر `Waker::noop()`).
 //! 4. **درس 4.5 (`async_locks`):** تحرير `MutexGuard` قبل `.await` للحفاظ على `Send`
-//!    (`push_and_len_send`).
+//!    (`push_and_len_send`) وتجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator`).
 //! 5. **درس 4.6 (`consensus`):** نصاب Raft و BFT (`raft_quorum` و `bft_quorum`)
 //!    وثوابت أمان الانتخاب والمحاكاة الحتمية بالبذرة (`ElectionSafetyTracker` و `seeded_dst_election_trace`).
 //!

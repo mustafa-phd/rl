@@ -29,8 +29,8 @@
 | 4.1 | [الخيوط، القنوات، وسمتا `Send`/`Sync`](./01-threads-channels-and-sync.md) | `thread::scope`، القنوات المحدودة `sync_channel`، `Arc<Mutex/RwLock>`، وضبط التزامن بلا سباقات بيانات أو جمود. |
 | 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
 | 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock`، ومشكلة `ABA` والتحقق بـ `loom`. |
-| 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تحويل الدوال غير المتزامنة إلى آلات حالة، دور `Poll`/`Waker`، ولماذا يمنع `Pin` تحريك المراجع الذاتية. |
-| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، تقييد `spawn_blocking` وعزل `rayon`، وطوابير المهام الدائمة (`Outbox`/`Leases`/`DLQ`). |
+| 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تفكيك `rustc` لآلات الحالات الكسولة، تشريح `Future::poll`، المراجع الذاتية و `Pin`/`!Unpin`، ودورة **Executor ↔ Reactor** (`Waker`/`epoll`) بلا دوران نشط. |
+| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قيود `Send` عبر `.await` واختيار الأقفال، سلامة الإلغاء في `select!` (`read_buf`/`BytesMut`/`tokio::pin!`)، تقييد `spawn_blocking` وعزل `rayon`، وطوابير المهام الدائمة (`Outbox`/`Leases`/`DLQ`). |
 | 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، `AppendEntries`، تسييج القراءة، وبناء محاكاة حتمية قابلة لإعادة الإنتاج ببذرة ثابتة. |
 
 ---
@@ -48,6 +48,7 @@
 cargo test --locked --manifest-path ../examples/Cargo.toml -p level-04-loom
 RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples/Cargo.toml -p level-04-loom
 cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio
+cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
 cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
@@ -86,7 +87,8 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio \
 
 - [ ] تجتاز جميع اختبارات `ex-04-atomics` وتتحقق من تداخلات `level-04-loom` بـ `RUSTFLAGS="--cfg loom"`.
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
-- [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`.
+- [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
+- [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`، وتصمّم فروع `tokio::select!` آمنةً للإلغاء (`read_buf`/`BytesMut`/`tokio::pin!`).
 - [ ] تُعيد إنتاج سيناريو انقسام شبكة في `raft_dst_sim` حتميًا بنفس البذرة.
 
 ---

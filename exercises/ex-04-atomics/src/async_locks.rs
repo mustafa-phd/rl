@@ -22,6 +22,41 @@ pub async fn push_and_len_send(_data: Arc<Mutex<Vec<u32>>>, _value: u32) -> usiz
     todo!("حرّر MutexGuard داخل كتلة قصيرة قبل std::future::ready(len).await")
 }
 
+/// مجمّع إطارات آمن للإلغاء (`Cancel-Safe`) يحفظ البايتات الجزئية في مخزن خارجي
+/// بدل فقدانها عند إسقاط `Future` قراءة في منتصف إطار داخل `select!`.
+pub struct CancelSafeFrameAccumulator {
+    buf: Vec<u8>,
+    frame_len: usize,
+}
+
+impl CancelSafeFrameAccumulator {
+    /// أنشئ مجمّعًا يقطع الإطارات بطول ثابت `frame_len` (يجب أن يكون `frame_len > 0`).
+    pub fn new(frame_len: usize) -> Self {
+        assert!(frame_len > 0, "frame_len must be greater than 0");
+        Self {
+            buf: Vec::with_capacity(frame_len),
+            frame_len,
+        }
+    }
+
+    /// أضف شريحة بايتات جزئية وصلت من قراءة ذرّية (`read_buf`).
+    pub fn push_chunk(&mut self, _chunk: &[u8]) {
+        todo!("ألحق البايتات الواردة في self.buf دون مسح البايتات الجزئية السابقة")
+    }
+
+    /// عدد البايتات الجزئية المخزّنة حاليًا بانتظار اكتمال الإطار.
+    pub fn buffered_len(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// إن بلغ `self.buf.len() >= self.frame_len`، استخرج أول `frame_len` بايت وأبقِ الباقي
+    /// للإطار التالي؛ وإلا أعد `None` دون تعديل المخزن.
+    pub fn try_take_frame(&mut self) -> Option<Vec<u8>> {
+        let _ = (&self.buf, self.frame_len);
+        todo!("استخرج أول self.frame_len بايت باستخدام drain(..self.frame_len) إذا اكتمل الإطار")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +85,26 @@ mod tests {
 
         assert_eq!(new_len, 3);
         assert_eq!(*data.lock().expect("mutex not poisoned"), vec![10, 20, 99]);
+    }
+
+    #[test]
+    fn cancel_safe_frame_accumulator_preserves_partial_bytes_across_interruptions() {
+        let mut acc = CancelSafeFrameAccumulator::new(4);
+
+        // وصول بايتين فقط ثم مقاطعة/إلغاء قبل اكتمال الإطار
+        acc.push_chunk(b"AB");
+        assert_eq!(acc.buffered_len(), 2);
+        assert_eq!(acc.try_take_frame(), None);
+
+        // وصول بقية الإطار الأول + بداية الإطار الثاني
+        acc.push_chunk(b"CDEF");
+        assert_eq!(acc.try_take_frame(), Some(b"ABCD".to_vec()));
+        assert_eq!(acc.buffered_len(), 2);
+        assert_eq!(acc.try_take_frame(), None);
+
+        // اكتمال الإطار الثاني
+        acc.push_chunk(b"GH");
+        assert_eq!(acc.try_take_frame(), Some(b"EFGH".to_vec()));
+        assert_eq!(acc.buffered_len(), 0);
     }
 }
