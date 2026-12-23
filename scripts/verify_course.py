@@ -38,7 +38,7 @@ import tempfile
 import tomllib
 import unicodedata
 import urllib.parse
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 
 SKIP_COMMENT_PREFIXES = (
@@ -74,6 +74,10 @@ SOURCE_BOILERPLATE_RE = re.compile(r"[\s،,؛;·•/|:\-–—()\[\]«»\"'؟?!.
 DEFAULT_MAX_UNLINKED_SOURCE_CHARS = 24
 DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13))
 DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
+DEFAULT_ANTI_SPOILER_LEVEL_MAPPINGS: Tuple[Tuple[str, str], ...] = (
+    ("level-04-concurrency-and-tokio", "exercises/ex-04-atomics/src"),
+    ("level-06-web-and-application-security", "exercises/ex-06-web-security/src"),
+)
 DEFAULT_MAX_RUST_BLOCK_LINES = 100
 DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
@@ -3555,6 +3559,213 @@ def verify_ex05_module_readme_parity(
             )
 
 
+_TOP_LEVEL_PUB_FN_RE = re.compile(
+    r"pub\s+(?:(?:const|async|unsafe)\s+)*fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b"
+)
+_FN_DEF_RE = re.compile(r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
+_TODO_MACRO_RE = re.compile(r"\btodo!\s*[\(\[\{]")
+_IMPL_OR_TRAIT_RE = re.compile(r"\b(?:impl|trait)\b")
+
+
+def _mask_rust_strings_and_comments(code: str) -> str:
+    """Replace Rust comments, string literals, and char literals with spaces (preserving newlines)."""
+    out: List[str] = []
+    n = len(code)
+    i = 0
+
+    def _emit_spaces(segment: str) -> None:
+        out.append("".join("\n" if c == "\n" else " " for c in segment))
+
+    while i < n:
+        ch = code[i]
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, i)
+            if raw_end is not None:
+                _emit_spaces(code[i:raw_end])
+                i = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, i)
+            if str_end is not None:
+                _emit_spaces(code[i:str_end])
+                i = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, i)
+            if char_end is not None:
+                _emit_spaces(code[i:char_end])
+                i = char_end
+                continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            start = i
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            _emit_spaces(code[start:i])
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            start = i
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if code[i] == "/" and i + 1 < n and code[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif code[i] == "*" and i + 1 < n and code[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            _emit_spaces(code[start:i])
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def collect_exercise_todo_free_fns(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, str]:
+    """Collect top-level free `pub fn` items containing `todo!(` from `exercise_src_dir/*.rs`.
+
+    Ignores methods inside `impl`, `trait`, or nested `mod` blocks (brace depth > 0)
+    as well as helper functions that do not call `todo!(`.
+    Returns a mapping of `{fn_name: source_path_str}`.
+    """
+    stubs: Dict[str, str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+        n = len(masked)
+        depth = 0
+        i = 0
+        while i < n:
+            ch = masked[i]
+            if depth == 0 and ch == "p" and (i == 0 or not _is_ident_char(masked[i - 1])):
+                m = _TOP_LEVEL_PUB_FN_RE.match(masked, i)
+                if m is not None:
+                    fn_name = m.group(1)
+                    j = m.end()
+                    brace_pos = -1
+                    while j < n:
+                        if masked[j] == "{":
+                            brace_pos = j
+                            break
+                        if masked[j] == ";":
+                            break
+                        j += 1
+                    if brace_pos == -1:
+                        i = j + 1
+                        continue
+                    b_depth = 0
+                    k = brace_pos
+                    while k < n:
+                        if masked[k] == "{":
+                            b_depth += 1
+                        elif masked[k] == "}":
+                            b_depth -= 1
+                            if b_depth == 0:
+                                break
+                        k += 1
+                    body = masked[brace_pos : k + 1]
+                    if _TODO_MACRO_RE.search(body):
+                        stubs[fn_name] = rel
+                    i = k + 1
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            i += 1
+    return stubs
+
+
+def extract_free_fn_definitions(code: str) -> Set[str]:
+    """Extract free `fn <name>` definitions from Rust code, ignoring `impl`/`trait` methods."""
+    masked = _mask_rust_strings_and_comments(code)
+    n = len(masked)
+    found: Set[str] = set()
+    block_stack: List[str] = []
+    pending_impl_or_trait = False
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if ch in ("i", "t") and (i == 0 or not _is_ident_char(masked[i - 1])):
+            m_it = _IMPL_OR_TRAIT_RE.match(masked, i)
+            if m_it is not None:
+                pending_impl_or_trait = True
+                i = m_it.end()
+                continue
+        if ch == "f" and (i == 0 or not _is_ident_char(masked[i - 1])):
+            m_fn = _FN_DEF_RE.match(masked, i)
+            if m_fn is not None:
+                in_impl_or_trait = bool(block_stack) and block_stack[-1] == "impl_or_trait"
+                if not in_impl_or_trait:
+                    found.add(m_fn.group(1))
+                pending_impl_or_trait = False
+                i = m_fn.end()
+                continue
+        if ch == "{":
+            block_stack.append("impl_or_trait" if pending_impl_or_trait else "other")
+            pending_impl_or_trait = False
+        elif ch == "}":
+            if block_stack:
+                block_stack.pop()
+            pending_impl_or_trait = False
+        elif ch == ";":
+            pending_impl_or_trait = False
+        i += 1
+    return found
+
+
+def verify_lesson_exercise_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Sequence[Tuple[str, str]] = DEFAULT_ANTI_SPOILER_LEVEL_MAPPINGS,
+) -> None:
+    """Fail if any positive fenced `rust` block in configured level lessons defines an unsolved
+    top-level free `pub fn` `todo!()` stub from that level's exercise crate.
+
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and ignores `impl`/`trait` methods.
+    """
+    for level_dir_rel, exercise_src_rel in level_mappings:
+        level_dir = repo_root / level_dir_rel
+        exercise_src_dir = repo_root / exercise_src_rel
+        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+            continue
+        todo_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        if not todo_stubs:
+            continue
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = md_file.read_text(encoding="utf-8")
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                defined_fns = extract_free_fn_definitions(block.body)
+                for fn_name in sorted(defined_fns & todo_stubs.keys()):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                        f"defines unsolved exercise stub 'fn {fn_name}' from {todo_stubs[fn_name]}"
+                    )
+
+
 def verify_ci_example_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -6622,6 +6833,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
+                verify_lesson_exercise_anti_spoilers(repo_root, errors)
                 verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
                 if args.check_starter_fail:
                     verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)

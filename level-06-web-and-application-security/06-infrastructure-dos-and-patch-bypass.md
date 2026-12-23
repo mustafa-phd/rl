@@ -9,120 +9,150 @@
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 
-### 1) التحليل المحدود بلا `panic!` وحارس `Zip Bomb`
+### 1) محلّل إطارات `TLV` بلا `panic!` وحارس حصة تضخم الأرشيف
 
 ```rust
-// 1) تحليل آمن بلا unwrap() ولا فهرسة مباشرة [] -> يمنع Unauthenticated API Crash!
-fn parse_bounded_header(raw: &[u8], max_payload: usize) -> Result<(u16, &[u8]), &'static str> {
-    let (hdr, body) = raw.split_at_checked(4).ok_or("truncated header")?;
-    let kind = u16::from_be_bytes([hdr[0], hdr[1]]);
-    let declared_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    if declared_len > max_payload { return Err("payload exceeds limit"); }
-    let payload = body.get(..declared_len).ok_or("declared length out of bounds")?;
-    Ok((kind, payload))
+// 1) محلّل TLV (1B tag + 1B flags + 2B length + value) بلا unwrap() ولا فهرسة [] لمنع إسقاط API
+#[derive(Debug, PartialEq, Eq)]
+struct TlvRecord<'a> {
+    tag: u8,
+    flags: u8,
+    value: &'a [u8],
 }
 
-// 2) حارس Zip/Decompression Bomb: يفرض سقفًا مطلقًا للحجم وسقفًا لنسبة التضخم
-fn check_decompression_budget(
-    compressed_bytes: usize, output_bytes: usize, max_output: usize, max_ratio: usize,
+fn parse_tlv_record(frame: &[u8], max_value: usize) -> Result<TlvRecord<'_>, &'static str> {
+    let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated TLV header")?;
+    let tag = hdr[0];
+    let flags = hdr[1];
+    let value_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+    if value_len > max_value {
+        return Err("TLV value exceeds ceiling");
+    }
+    let value = rest.get(..value_len).ok_or("TLV length exceeds frame")?;
+    Ok(TlvRecord { tag, flags, value })
+}
+
+// 2) حارس حصة توسّع الأرشيف: يجمع سقفًا مطلقًا للبايتات وسقفًا لمعامل التضخم عبر saturating_mul
+fn verify_archive_expansion(
+    entry_compressed: usize,
+    entry_expanded: usize,
+    max_expanded: usize,
+    max_factor: usize,
 ) -> Result<(), &'static str> {
-    if output_bytes > max_output { return Err("decompressed output exceeds hard cap"); }
-    if output_bytes > compressed_bytes.max(1).saturating_mul(max_ratio) {
-        return Err("decompression ratio bomb detected");
+    if entry_expanded > max_expanded {
+        return Err("archive entry exceeds byte cap");
+    }
+    let ratio_limit = entry_compressed.max(1).saturating_mul(max_factor);
+    if entry_expanded > ratio_limit {
+        return Err("archive expansion factor exceeded");
     }
     Ok(())
 }
 
 fn main() {
-    assert!(parse_bounded_header(&[0, 1], 64).is_err());
-    assert!(parse_bounded_header(&[0, 1, 0, 200, 9], 64).is_err());
-    assert_eq!(parse_bounded_header(&[0, 7, 0, 2, b'O', b'K'], 64), Ok((7, b"OK".as_slice())));
+    assert!(parse_tlv_record(&[0x10, 0x01], 64).is_err());
+    assert!(parse_tlv_record(&[0x10, 0x01, 0, 200, 9], 64).is_err());
+    let rec = parse_tlv_record(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
+    assert_eq!((rec.tag, rec.flags, rec.value), (0x2A, 0x03, b"OK".as_slice()));
 
-    assert!(check_decompression_budget(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
-    assert!(check_decompression_budget(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
-    assert!(check_decompression_budget(100, 1001, 10_000, 10).is_err());
-    assert!(check_decompression_budget(100, 1000, 10_000, 10).is_ok());
-    println!("No-panic parser & zip-bomb guard verified");
+    assert!(verify_archive_expansion(1024, 50 * 1024 * 1024, 10 * 1024 * 1024, 100).is_err());
+    assert!(verify_archive_expansion(4096, 32 * 1024, 10 * 1024 * 1024, 100).is_ok());
+    assert!(verify_archive_expansion(100, 1001, 10_000, 10).is_err());
+    assert!(verify_archive_expansion(100, 1000, 10_000, 10).is_ok());
+    println!("Zero-panic TLV parser & archive expansion guard verified");
 }
 ```
 
-### 2) تطبيع المسار الصارم (`Canonicalization`) لمنع `Patch Bypass`
+### 2) تطبيع المسار الصارم (`Canonicalization`) لحماية مسار `/metrics` من `Patch Bypass`
 
 **ثوابت التحليل المحدود قبل الانتقال لتطبيع المسارات:**
-- **القراءة بلا `panic!` (`split_at_checked` + `.get(..)`):** رفض الترويسة المبتورة أو الطول المعلَن الأكبر من `max_payload` يعيد `Err` رخيصًا بدل إسقاط الخادم.
-- **سقفان مستقلان ضد `Zip Bomb`:** الحد المطلق (`max_output`) يمنع `OOM`، وحدّ النسبة (`compressed_bytes.max(1).saturating_mul(max_ratio)`) يكشف التضخم الشاذ مبكرًا.
-- **منع تجاوز الترقيعات (`Patch Bypass`):** عند حماية مسارات إدارية مثل `/admin`، يجب فك ترميز `%` لطبقة واحدة فقط، ورفض أحرف التحكم والترميز متعدد الطبقات، وإزالة معاملات `;` قبل حل `.` و`..` بفشل مغلق (`Fail-Closed`):
+- **القراءة بلا `panic!` (`split_at_checked` + `.get(..)`):** رفض الترويسة المبتورة أو الطول المعلَن الأكبر من `max_value` يعيد `Err` رخيصًا بدل إسقاط الخادم.
+- **سقفان مستقلان ضد `Zip Bomb`:** الحد المطلق (`max_expanded`) يمنع `OOM`، وحدّ النسبة (`entry_compressed.max(1).saturating_mul(max_factor)`) يكشف التضخم الشاذ مبكرًا بلا فيض حسابي.
+- **منع تجاوز الترقيعات (`Patch Bypass`):** عند حماية مسار داخلي حساس مثل `/metrics`، يجب فك ترميز `%` لطبقة واحدة فقط، ورفض أحرف التحكم والترميز متعدد الطبقات، وتوحيد `\` وإزالة معاملات المصفوفة `;` قبل حل `.` و `..` بفشل مغلق (`Fail-Closed`):
 
 ```rust
-fn hex_val(b: u8) -> Option<u8> {
-    match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None }
+fn nibble_from_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
-fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
-    let bytes = input.as_bytes();
-    let (mut out, mut changed, mut i) = (Vec::with_capacity(bytes.len()), false, 0);
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
-                return Err("truncated percent encoding rejected");
+fn decode_single_percent_layer(raw: &str) -> Result<(String, bool), &'static str> {
+    let bytes = raw.as_bytes();
+    let (mut out, mut decoded_any, mut idx) = (Vec::with_capacity(bytes.len()), false, 0);
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let (Some(&h1), Some(&h2)) = (bytes.get(idx + 1), bytes.get(idx + 2)) else {
+                return Err("truncated percent sequence");
             };
-            let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) else {
-                return Err("invalid hex digit in percent encoding");
+            let (Some(hi), Some(lo)) = (nibble_from_hex(h1), nibble_from_hex(h2)) else {
+                return Err("invalid hex nibble");
             };
             out.push((hi << 4) | lo);
-            changed = true;
-            i += 3;
+            decoded_any = true;
+            idx += 3;
         } else {
-            out.push(bytes[i]);
-            i += 1;
+            out.push(bytes[idx]);
+            idx += 1;
         }
     }
-    Ok((String::from_utf8(out).map_err(|_| "invalid UTF-8")?, changed))
+    Ok((String::from_utf8(out).map_err(|_| "non-UTF8 percent payload")?, decoded_any))
 }
 
-fn canonical_first_segment(raw_path: &str) -> Result<String, &'static str> {
-    let without_query = raw_path.split(['?', '#']).next().unwrap_or("");
-    if without_query.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("raw control char"); }
-    let (decoded, changed) = percent_decode_once(without_query)?;
-    if changed && percent_decode_once(&decoded)?.1 { return Err("multi-layer encoding"); }
-    if decoded.contains(['?', '#']) || decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err("decoded delimiter or control char");
+fn normalize_route_segments(raw_uri: &str) -> Result<Vec<String>, &'static str> {
+    let path_only = raw_uri.split(['?', '#']).next().unwrap_or("");
+    if path_only.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("raw control character");
     }
-    let mut stack: Vec<&str> = Vec::new();
-    for raw_seg in decoded.split(['/', '\\']) {
-        match raw_seg.split(';').next().unwrap_or("") {
+    let (once, changed) = decode_single_percent_layer(path_only)?;
+    if changed && decode_single_percent_layer(&once)?.1 {
+        return Err("multi-layer percent encoding");
+    }
+    if once.contains(['?', '#']) || once.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("decoded delimiter or control character");
+    }
+    let mut segments: Vec<String> = Vec::new();
+    for part in once.split(['/', '\\']) {
+        match part.split(';').next().unwrap_or("") {
             "" | "." => {}
-            ".." => { stack.pop(); }
-            other => stack.push(other),
+            ".." => { segments.pop(); }
+            clean => segments.push(clean.to_ascii_lowercase()),
         }
     }
-    Ok(stack.first().copied().unwrap_or("").to_string())
+    Ok(segments)
 }
 
-fn is_admin_path(raw_path: &str) -> bool {
-    canonical_first_segment(raw_path).map_or(true, |seg| seg.eq_ignore_ascii_case("admin"))
+fn is_internal_metrics_route(raw_uri: &str) -> bool {
+    normalize_route_segments(raw_uri)
+        .map_or(true, |segs| segs.first().is_some_and(|s| s == "metrics"))
 }
 
 fn main() {
     for bypass in [
-        "/admin", "//ADMIN/users", "/admin;v=1/panel", "/admin?x=1", "/admin%3fx=1",
-        "/%3f/../admin", "/%23/../admin", "/admin%00", "/%2561dmin", r"/admin\users",
-        "/public/../admin", "/../../../admin", "/%61dmin", "/public/%2e%2e/admin;v=1",
-        "/public/..;/admin", "/.;/admin", "/;v=1/admin", "/public/..%3b/admin",
+        "/metrics", "//METRICS/prom", "/metrics;format=text/raw", "/metrics?debug=1",
+        "/metrics%3fdebug=1", "/%3f/../metrics", "/%23/../metrics", "/metrics%00",
+        "/%256detrics", r"/metrics\prom", "/health/../metrics", "/../../../metrics",
+        "/%6detrics", "/health/%2e%2e/metrics;v=1", "/health/..;/metrics",
+        "/.;/metrics", "/;v=1/metrics", "/health/..%3b/metrics",
     ] {
-        assert!(is_admin_path(bypass), "failed to catch {bypass}");
+        assert!(is_internal_metrics_route(bypass), "failed to catch {bypass}");
     }
-    assert!(canonical_first_segment("/%2561dmin").is_err());
-    for malformed in ["/%", "/%ZZ/ok", "/admin%ZZ", "/admin%FF"] { assert!(is_admin_path(malformed)); }
-    assert!(!is_admin_path("/public/items"));
-    println!("Path canonicalizer verified");
+    assert!(normalize_route_segments("/%256detrics").is_err());
+    for malformed in ["/%", "/%ZZ/ok", "/metrics%ZZ", "/metrics%FF"] {
+        assert!(is_internal_metrics_route(malformed));
+    }
+    assert!(!is_internal_metrics_route("/health/ready"));
+    println!("Internal metrics route canonicalizer verified");
 }
 ```
 
 ### طبقات حماية التوافر في `Axum` / `tower_http` (`Body Limit`, `Timeout`, `ConcurrencyLimit`)
 
 **كيف تتكامل حماية التطبيع السابقة مع طبقات توافر `Axum` / `tower_http`؟**
-- **فشل مغلق على المسارات المشوّهة (`map_or(true, ...)`):** أي مسار تالف (`/%` أو `/%ZZ` أو ترميز مزدوج `/%2561dmin`) يُعامَل كمسار محظور بدل تمريره للخادم الخلفي.
+- **فشل مغلق على المسارات المشوّهة (`map_or(true, ...)`):** أي مسار تالف (`/%` أو `/%ZZ` أو ترميز مزدوج `/%256detrics`) يُعامَل كمسار محظور بدل تمريره للخادم الخلفي.
 - **عزل التوافر قبل الوصول للمعالج:** تطبيق `RequestBodyLimitLayer` (`1 MiB`) و`TimeoutLayer` (`10s`) و`ConcurrencyLimitLayer` (`256`) عبر `ServiceBuilder` يوقف `OOM DoS` و`Slowloris` في طبقة الوسيط.
 - **ملاحظة تركيبية:** في الإنتاج، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer` لتحويل أخطاء `BoxError` إلى استجابات HTTP كما فصّلنا في [الدرس 5.1ب](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 

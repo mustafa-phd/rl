@@ -70,19 +70,26 @@ fn main() {
 }
 ```
 
-### 2) حماية تصدير `CSV` من حقن الصيغ (`Formula Injection`)
+### 2) كشف حقن الصيغ (`Formula Injection`) قبل التصدير الجدولي
 
 **ثوابت عزل المستأجر وحجب الأسرار قبل الانتقال لتصدير البيانات:**
 - **بوابة `TenantScoped::get_for`:** لا يمكن الوصول إلى `Invoice` إلا بمطابقة `actor_tenant` الموثَّق أولًا، ثم مطابقة `owner_id == actor_user` — ما يغلق `BOLA`/`IDOR` عبر المستأجرين.
-- **تعتيم السجلات عبر `Secret<T>`:** تطبيق `Debug` و`Display` لإرجاع `"[REDACTED]"` يضمن عدم تسرب المفاتيح في `tracing` أو رسائل الانهيار مع إتاحة الوصول الصريح عبر `.expose()` فقط.
-- **حماية طبقة التصدير (`CSV`):** حتى بعد التفويض الصحيح، قد يحقن مستخدم صيغة `=CMD|...` مسبوقة بـ `BOM` أو `ZWSP` أو حرف تحكم لتُنفَّذ عند فتح ملف التصدير في جدول بيانات؛ لذا نعقّم كل خلية قبل الكتابة:
+- **تعتيم السجلات عبر `Secret<T>`:** تطبيق `Debug` و `Display` لإرجاع `"[REDACTED]"` يضمن عدم تسرب المفاتيح في `tracing` أو رسائل الانهيار مع إتاحة الوصول الصريح عبر `.expose()` فقط.
+- **حماية طبقة التصدير الجدولي (`TSV`/`CSV`):** حتى بعد التفويض الصحيح، قد يحقن مستخدم صيغة `=CMD|...` مسبوقة بـ `BOM` أو `ZWSP` أو حرف تحكم لتُنفَّذ عند فتح ملف التصدير في جدول بيانات؛ يوضّح المصنّف التالي (لمصدِّر تدقيق `TSV` قبل تسلسله وفق `RFC 4180` في `CSV`) كيف نكشف البادئات الخطرة بنمط مُنمَّط:
 
 ```rust
-fn is_csv_ignorable_leading_char(c: char) -> bool {
-    c.is_whitespace()
-        || c.is_control()
+#[derive(Debug, PartialEq, Eq)]
+enum AuditCellRisk {
+    Safe,
+    ControlPrefix(char),
+    FormulaTrigger(char),
+}
+
+fn is_invisible_spreadsheet_prefix(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
         || matches!(
-            c,
+            ch,
             '\u{00AD}'
                 | '\u{061C}'
                 | '\u{200B}'..='\u{200F}'
@@ -93,34 +100,39 @@ fn is_csv_ignorable_leading_char(c: char) -> bool {
         )
 }
 
-// تعقّم الخلية ضد حقن الصيغ فقط؛ وتفترض تمرير الناتج إلى مُسلسِل CSV متوافق مع RFC 4180 (مثل حزمة csv)
-fn sanitize_csv_cell(raw: &str) -> String {
-    let first_significant = raw.trim_start_matches(is_csv_ignorable_leading_char).chars().next();
-    let dangerous = matches!(raw.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n'))
-        || matches!(first_significant, Some('=' | '+' | '-' | '@'));
-    if dangerous { format!("'{raw}") } else { raw.to_string() }
+// مصنّف مخاطرة لخلايا تصدير التدقيق (TSV) يكشف محفّزات الصيغ المباشرة والمخفية خلف محارف غير مرئية
+// في تصدير CSV الإنتاجي: عقّم الخلية الخطرة ثم مرّر الناتج إلى مُسلسِل متوافق مع RFC 4180 (مثل حزمة csv).
+fn classify_tsv_audit_cell(raw: &str) -> AuditCellRisk {
+    if let Some(first @ ('\t' | '\r' | '\n')) = raw.chars().next() {
+        return AuditCellRisk::ControlPrefix(first);
+    }
+    let first_visible = raw.trim_start_matches(is_invisible_spreadsheet_prefix).chars().next();
+    match first_visible {
+        Some(trigger @ ('=' | '+' | '-' | '@')) => AuditCellRisk::FormulaTrigger(trigger),
+        _ => AuditCellRisk::Safe,
+    }
 }
 
 fn main() {
-    assert_eq!(sanitize_csv_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
-    assert_eq!(sanitize_csv_cell("\t1+1"), "'\t1+1");
-    assert_eq!(sanitize_csv_cell(" =1+1"), "' =1+1");
-    assert_eq!(sanitize_csv_cell("\u{00AD}=1+1"), "'\u{00AD}=1+1");
-    assert_eq!(sanitize_csv_cell("\u{061C}+1"), "'\u{061C}+1");
-    assert_eq!(sanitize_csv_cell("\u{FEFF}=1+1"), "'\u{FEFF}=1+1");
-    assert_eq!(sanitize_csv_cell("\u{200B}+1"), "'\u{200B}+1");
-    assert_eq!(sanitize_csv_cell("\u{202E}=1+1"), "'\u{202E}=1+1");
-    assert_eq!(sanitize_csv_cell("\u{2066}-1"), "'\u{2066}-1");
-    assert_eq!(sanitize_csv_cell("\x00=CMD"), "'\x00=CMD");
-    assert_eq!(sanitize_csv_cell("\u{200F}مرحبا"), "\u{200F}مرحبا");
-    println!("CSV formula injection neutralized");
+    assert_eq!(classify_tsv_audit_cell("=CMD|' /C calc'!A0"), AuditCellRisk::FormulaTrigger('='));
+    assert_eq!(classify_tsv_audit_cell("\t1+1"), AuditCellRisk::ControlPrefix('\t'));
+    assert_eq!(classify_tsv_audit_cell(" =1+1"), AuditCellRisk::FormulaTrigger('='));
+    assert_eq!(classify_tsv_audit_cell("\u{00AD}=1+1"), AuditCellRisk::FormulaTrigger('='));
+    assert_eq!(classify_tsv_audit_cell("\u{061C}+1"), AuditCellRisk::FormulaTrigger('+'));
+    assert_eq!(classify_tsv_audit_cell("\u{FEFF}=1+1"), AuditCellRisk::FormulaTrigger('='));
+    assert_eq!(classify_tsv_audit_cell("\u{200B}+1"), AuditCellRisk::FormulaTrigger('+'));
+    assert_eq!(classify_tsv_audit_cell("\u{202E}=1+1"), AuditCellRisk::FormulaTrigger('='));
+    assert_eq!(classify_tsv_audit_cell("\u{2066}-1"), AuditCellRisk::FormulaTrigger('-'));
+    assert_eq!(classify_tsv_audit_cell("\x00@SUM(A1)"), AuditCellRisk::FormulaTrigger('@'));
+    assert_eq!(classify_tsv_audit_cell("\u{200F}مرحبا"), AuditCellRisk::Safe);
+    println!("TSV audit formula-trigger classifier verified");
 }
 ```
 
 ### تفكيك صياغة Rust الأمنية من المبادئ الأولى (`#[serde(deny_unknown_fields)]` و DTOs)
 
 **من تعقيم المخرجات إلى تحصين المدخلات ضد `Mass Assignment`:**
-- **لماذا نفحص `first_significant` بعد `trim_start_matches`؟** تجاهل المسافات و`BOM` (`\u{FEFF}`) و`ZWSP` (`\u{200B}`) و`\x00` قبل فحص `=`/`+`/`-`/`@` يُحبط حيل إخفاء بداية الصيغة في Excel/LibreOffice.
+- **لماذا نفحص `first_visible` بعد `trim_start_matches`؟** تجاهل المسافات و `BOM` (`\u{FEFF}`) و `ZWSP` (`\u{200B}`) و `\x00` قبل فحص `=`/`+`/`-`/`@` يُحبط حيل إخفاء بداية الصيغة في Excel/LibreOffice.
 - **فصل `DTO` عن نموذج قاعدة البيانات:** عند فك تسلسل `JSON` قادم من العميل، استخدام `UserModel` مباشرةً يسمح بحقن `{"role":"admin","is_verified":true}`؛ لذا نستخدم هيكل `DTO` مخصّصًا مع `#[serde(deny_unknown_fields)]`.
 - **مصدر الهوية الوحيد:** لاحظ في معالج `Axum` أدناه أن `user_id` و`tenant_id` يُستخرجان حصرًا من `AuthenticatedUser` (الجلسة الموقَّعة) ولا يُقرآن أبدًا من جسم الطلب.
 

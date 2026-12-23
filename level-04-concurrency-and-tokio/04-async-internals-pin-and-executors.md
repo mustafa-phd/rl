@@ -258,19 +258,20 @@ fn main() {
 4. عندما تُعلم النواةُ الـ Reactor (عبر `epoll_wait` على Linux أو انتهاء عجلة المؤقّتات)، يستدعي الـ Reactor **`waker.wake()`**.
 5. تدفع `waker.wake()` المهمة مجددًا إلى طابور المهام الجاهزة في الـ Executor وتُوقظ خيط العامل لإعادة استطلاعها حتى `Poll::Ready`.
 
-## مثال عملي: منفّذ ومفاعل حقيقيان بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)
+## مثال عملي: إيقاظ خيط بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)
 
-يبني المثال التالي **Executor** قائمًا على طابور `mpsc::channel` (ينام عند `rx.recv()` بصفر استهلاك معالج) و **Reactor** مؤقّتات في خيط خلفي يوقظ المهمة فعليًا عبر **`std::task::Wake`** (`Waker::from(Arc<Task>)`) دون سطر `unsafe` واحد:
+يبني المثال التالي **Reactor** مؤقّتات في خيط خلفي يوقظ خيط `main` فعليًا عبر **`std::task::Wake`** (`ThreadUnparker`) وعَلَم `AtomicBool` يحمي `thread::park` من الإيقاظ الزائف (`Spurious Wakeups`) مع `std::pin::pin!` ودون سطر `unsafe` واحد:
 
 ```rust
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
 
-// 1) Reactor مؤقّت مبسّط: يسجّل Waker في خيط خلفي ويوقظ المنفّذ عند انتهاء المهلة
+// 1) Reactor مؤقّت مبسّط: يسجّل Waker في خيط خلفي ويوقظ الخيط عند انتهاء المهلة
 struct TimerState {
     completed: bool,
     waker: Option<Waker>,
@@ -292,7 +293,7 @@ impl TimerFuture {
                 st.waker.take()
             }; // يسقط MutexGuard هنا قبل استدعاء wake()
             if let Some(waker) = waker {
-                waker.wake(); // إيقاظ الـ Executor عبر دفع المهمة لطابور الجاهزية بعد تحرير القفل
+                waker.wake(); // إيقاظ الخيط بعد تحرير القفل لتفادي الجمود الذاتي
             }
         });
         Self { state }
@@ -313,33 +314,44 @@ impl Future for TimerFuture {
     }
 }
 
-// 2) Executor يعتمد std::task::Wake الآمن (صفر unsafe) وينام عند rx.recv() بلا Busy-Spin
-struct ReadySignal(mpsc::Sender<()>);
-
-impl Wake for ReadySignal {
-    fn wake(self: Arc<Self>) {
-        let _ = self.0.send(()); // يُعيد المهمة لطابور الجاهزية ويُوقظ خيط المنفّذ
-    }
+// 2) Waker آمن (صفر unsafe) يجمع مقبض thread::Thread مع علم AtomicBool ضد الإيقاظ الزائف
+struct ThreadUnparker {
+    thread: thread::Thread,
+    ready: AtomicBool,
 }
 
-fn block_on_reactor<F: Future>(fut: F) -> F::Output {
-    let (tx, rx) = mpsc::channel();
-    let waker = Waker::from(Arc::new(ReadySignal(tx)));
-    let mut cx = Context::from_waker(&waker);
-    let mut fut = std::pin::pin!(fut);
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(val) => return val,
-            Poll::Pending => {
-                // نوم حقيقي (0% CPU) حتى يستدعي الـ Reactor الدالة waker.wake()
-                rx.recv().expect("lost wakeup: أُغلق الـ Reactor قبل الإيقاظ");
-            }
-        }
+impl Wake for ThreadUnparker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        self.thread.unpark(); // يوقظ الخيط النائم في thread::park()
     }
 }
 
 fn main() {
-    let msg = block_on_reactor(TimerFuture::new(Duration::from_millis(15)));
+    let unparker = Arc::new(ThreadUnparker {
+        thread: thread::current(),
+        ready: AtomicBool::new(false),
+    });
+    let waker = Waker::from(Arc::clone(&unparker));
+    let mut cx = Context::from_waker(&waker);
+    let mut timer = std::pin::pin!(TimerFuture::new(Duration::from_millis(15)));
+
+    let msg = loop {
+        match timer.as_mut().poll(&mut cx) {
+            Poll::Ready(val) => break val,
+            Poll::Pending => {
+                // نوم حقيقي (0% CPU) محمي بعلم AtomicBool ضد الإيقاظ الزائف (Spurious Wakeups)
+                while !unparker.ready.swap(false, Ordering::Acquire) {
+                    thread::park();
+                }
+            }
+        }
+    };
+
     assert_eq!(msg, "استيقظت المهمة من الـ Reactor!");
     println!("{msg}");
 }
@@ -383,7 +395,7 @@ tokio::spawn(async move {
 });
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب المنفّذ والمفاعل الحقيقيّين (`block_on_reactor` + `TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
+> **تطبيق عملي قابل للتشغيل:** جرّب نموذج المفاعل والمستقبِل المؤقَّت (`TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
 
 - **أوامر التشغيل:** `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
 - **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يفصّل جدولة `Work-Stealing`، وقيود `Send` عبر `.await` واختيار الأقفال، وسلامة الإلغاء (`Cancel Safety`) في `tokio::select!`، وعزل `spawn_blocking`/`rayon` وطوابير المهام الدائمة.

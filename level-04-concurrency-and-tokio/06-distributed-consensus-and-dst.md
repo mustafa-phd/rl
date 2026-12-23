@@ -460,25 +460,32 @@ fn main() {
 
 ## توقّع النتيجة
 
-في عنقود Raft مكوّن من **4 عقد**، ما حجم النصاب (`Quorum`) اللازم لانتخاب قائد، وما أقصى عدد عقد يمكن أن تتعطل دون توقف النظام؟
+وفق قيد الانتخاب في **Raft §5.4.1 (`Election Restriction`)**، إذا تقدّم مرشّح بسجل أقصر لكنه يحمل دورة أحدث `(term=3, idx=2)` أمام ناخب بسجل أطول في دورة أقدم `(term=2, idx=10)`، هل يمنحه الناخب صوته؟ وما ناتج الدالة التالية للحالات الثلاث؟
 
 ```rust
-fn raft_quorum(n: usize) -> (usize, usize) {
-    let quorum = n / 2 + 1;
-    let max_faults = n - quorum;
-    (quorum, max_faults)
+// Raft §5.4.1: سجل المرشّح محدَّث على الأقل مثل الناخب إذا كانت دورته الأخيرة أكبر،
+// أو تساوت الدورتان وكان فهرسه الأخير أكبر أو مساويًا.
+fn is_log_up_to_date(cand: (u64, u64), voter: (u64, u64)) -> bool {
+    cand >= voter
 }
 
 fn main() {
-    println!("n=3 -> {:?} | n=4 -> {:?} | n=5 -> {:?}", raft_quorum(3), raft_quorum(4), raft_quorum(5));
+    let cases = [
+        ("shorter_newer_term", (3, 2), (2, 10)),
+        ("same_term_shorter", (3, 4), (3, 5)),
+        ("same_term_equal", (3, 5), (3, 5)),
+    ];
+    for (label, cand, voter) in cases {
+        println!("{label} -> {}", is_log_up_to_date(cand, voter));
+    }
 }
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع: **`n=3 -> (2, 1) | n=4 -> (3, 1) | n=5 -> (3, 2)`**.
-لذلك تُبنى عناقيد Raft بعدد **فردي (3، 5، 7)**: عنقود من 4 عقد يتحمّل عطلًا واحدًا فقط مثل 3 عقد، لكنه يحتاج 3 أصوات بدل 2 (أبطأ وأقل توفرًا).
+سيطبع: **`shorter_newer_term -> true`** ثم **`same_term_shorter -> false`** ثم **`same_term_equal -> true`**.
+تقارن الـ Tuple في Rust الحقل الأول (`last_term`) قبل الثاني (`last_idx`) معجميًا؛ لذا تغلب الدورة الأحدث طولَ السجل الأقدم، وعند تساوي الدورة يشترط Raft §5.4.1 أن يكون الفهرس مساويًا أو أكبر لضمان **Leader Completeness**.
 
 </details>
 
