@@ -49,7 +49,8 @@ pub use api_keys::{
 };
 pub use db_tx::{
     AcidKvLog, AcidWriteTx, DbTxError, LibsqlParam, LibsqlPositionalQuery, LockCoordinator,
-    PragmaCmd, TxBehavior, WriterLockOutcome, build_libsql_insert_item, validate_startup_pragmas,
+    PragmaCmd, TxBehavior, TxLockState, WriterLockOutcome, build_libsql_insert_item,
+    validate_startup_pragmas,
 };
 pub use graphql_guard::{
     GraphqlGuardError, QueryGuardConfig, RequestBatchLoader, SelectionNode,
